@@ -16,14 +16,14 @@
 
 use std::collections::BTreeSet;
 
-use ma_core::IndicatorState;
+use ma_core::{IndicatorState, UnitKind};
 use ma_open::{FormatKind, MediaFile, VideoTrack};
 use ma_store::{MessageFilter, NodeCounts, ReadLane, RunKind, TrStateRow};
 use ma_ts::{AudioKind, EsInfo, Program, StreamKind, TsStructure};
 
 use crate::api::{
-    ApiError, AudioCodecName, NodeKind, NodeState, RootInfo, StreamKindName, Structure,
-    StructureNode,
+    ApiError, AudioCodecName, NodeKind, NodeState, RootInfo, StreamAnalysisName, StreamKindName,
+    Structure, StructureNode,
 };
 use crate::convert;
 
@@ -156,6 +156,19 @@ fn stream_kind(k: StreamKind) -> StreamKindName {
     }
 }
 
+/// Ce que le moteur analyse du flux `es` : piste vidéo indexée (`indexed` : le flux est une piste
+/// de l'index), sinon l'unité que découpe l'extraction des pistes (`ma_ts::stream_unit`, même
+/// règle) : trames audio, ou transport seul (PES, sections).
+fn stream_analysis(es: &EsInfo, indexed: bool) -> StreamAnalysisName {
+    if indexed {
+        return StreamAnalysisName::Indexed;
+    }
+    match ma_ts::stream_unit(es.kind, es.stream_type) {
+        Some(UnitKind::AudioFrame) => StreamAnalysisName::Frames,
+        _ => StreamAnalysisName::Transport,
+    }
+}
+
 struct TsTree<'a> {
     inputs: &'a Inputs,
     /// Lignes d'état non périmées.
@@ -187,14 +200,17 @@ impl TsTree<'_> {
         };
         let video = (es.analysed && self.inputs.videos.iter().any(|v| v.id == u32::from(es.pid)))
             .then_some(u32::from(es.pid));
+        let analysis = stream_analysis(es, video.is_some());
         let kind = NodeKind::Stream {
             pid: es.pid,
             stream_type: es.stream_type,
             kind: stream_kind(es.kind),
             codec,
             carries_pcr: es.carries_pcr,
-            analyzed: es.analysed,
+            // Cohérent avec `analysis` : analysé (au sens du contrat) = piste vidéo de l'index.
+            analyzed: video.is_some(),
             video,
+            analysis,
         };
         node(
             format!("pid:{}", es.pid),
@@ -467,6 +483,42 @@ mod tests {
         assert_eq!((p.errors, p.state), (2, NodeState::Error));
         assert_eq!(tree.root.errors, 2);
         assert_eq!(find(&tree.root, "prog:2").state, NodeState::Ok);
+    }
+
+    /// `analyzed`, `video` et `analysis` disent la même chose d'un flux vidéo : un codec connu
+    /// dont la piste n'est pas (encore) dans l'index n'est ni analysé ni indexé (transport seul).
+    #[test]
+    fn video_flags_agree_with_the_index() {
+        let stream = |tree: &Structure| match find(&tree.root, "pid:256").kind {
+            NodeKind::Stream {
+                analyzed,
+                video,
+                analysis,
+                ..
+            } => (analyzed, video, analysis),
+            ref other => panic!("{other:?}"),
+        };
+        let mut i = inputs(Vec::new(), Vec::new(), true);
+        assert_eq!(
+            stream(&build(&i)),
+            (false, None, StreamAnalysisName::Transport)
+        );
+        i.videos = vec![VideoTrack {
+            id: 0x100,
+            codec: Codec::H264,
+            program: Some(1),
+        }];
+        assert_eq!(
+            stream(&build(&i)),
+            (true, Some(0x100), StreamAnalysisName::Indexed)
+        );
+        // L'AAC est découpé en trames, jamais « analysé » au sens d'une piste vidéo.
+        match find(&build(&i).root, "pid:257").kind {
+            NodeKind::Stream {
+                analyzed, analysis, ..
+            } => assert_eq!((analyzed, analysis), (false, StreamAnalysisName::Frames)),
+            ref other => panic!("{other:?}"),
+        }
     }
 
     #[test]

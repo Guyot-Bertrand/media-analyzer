@@ -10,7 +10,7 @@ use ma_core::{Indicator, IndicatorState};
 use ma_engine::TestHooks;
 use ma_engine::api::{
     ApiError, CodecName, Event, JobResult, NodeKind, NodeState, NotReadyReason, Reply, SessionId,
-    SessionState, Structure, StructureNode,
+    SessionState, StreamAnalysisName, Structure, StructureNode,
 };
 use ma_store::{ReadLane, RunKind, TrBatch, TrStateRow};
 use ma_testkit::{corpus_file, manifest};
@@ -208,6 +208,51 @@ fn tree_follows_the_mux() {
             codec: CodecName::H264,
             video: 0,
         }
+    );
+}
+
+/// Analyse annoncée de chaque flux (STRUCT.TREE.04) : vidéo indexée, audio découpé en trames,
+/// transport seul pour les sous-titres, le SCTE-35 et les flux non pris en charge (VC-1, AC-4) de
+/// `ts_unsupported` (dérivé de `ts_ref`, manifeste).
+#[test]
+fn streams_say_what_the_engine_analyses() {
+    let t = engine_with_ffmpeg();
+    let s = open(&t, &corpus_file("ts_unsupported"));
+    wait_index(&t, &t.rx);
+    let tree = structure(&t, s);
+    let analysis: Vec<(u16, StreamAnalysisName)> = nodes(&tree.root)
+        .into_iter()
+        .filter_map(|n| match n.kind {
+            NodeKind::Stream { pid, analysis, .. } => Some((pid, analysis)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        analysis,
+        vec![
+            (0x0100, StreamAnalysisName::Indexed),
+            (0x0101, StreamAnalysisName::Frames),
+            (0x0102, StreamAnalysisName::Frames),
+            (0x0103, StreamAnalysisName::Transport),
+            (0x01F4, StreamAnalysisName::Transport),
+            (0x0104, StreamAnalysisName::Transport),
+            (0x0105, StreamAnalysisName::Transport),
+        ],
+        "{tree:#?}"
+    );
+    // MPEG audio de tr_cc : découpé en trames.
+    let s = open(&t, &corpus_file("tr_cc"));
+    wait_index(&t, &t.rx);
+    let tree = structure(&t, s);
+    assert!(
+        matches!(
+            find(&tree, "pid:513").kind,
+            NodeKind::Stream {
+                analysis: StreamAnalysisName::Frames,
+                ..
+            }
+        ),
+        "{tree:#?}"
     );
 }
 

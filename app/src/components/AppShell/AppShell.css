@@ -1,0 +1,177 @@
+/* Coque de l'écran principal (Main.dc.html : panneaux séparés de 1 px, fond line entre eux). */
+.shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-0);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.shell-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-group {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.shell-main {
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.shell-panel {
+  background: var(--bg-1);
+}
+
+/* Séparateur de 1 px (couleur line), zone de saisie élargie par la bibliothèque des panneaux. */
+.separator {
+  background: var(--line);
+}
+
+.separator[aria-orientation="vertical"] {
+  width: 1px;
+}
+
+.separator[aria-orientation="horizontal"] {
+  height: 1px;
+}
+
+.separator[data-separator="hover"],
+.separator[data-separator="active"] {
+  background: var(--accent);
+}
+
+.region {
+  height: 100%;
+  box-sizing: border-box;
+  background: var(--bg-1);
+}
+
+/* Focus d'une région : contour intérieur, pour rester visible dans un panneau qui rogne. */
+.region:focus-visible,
+.view:focus-visible {
+  outline-offset: -2px;
+}
+
+.thumbnails {
+  height: 132px;
+  flex: none;
+  border-top: 1px solid var(--line);
+}
+
+.compact .thumbnails {
+  height: 112px;
+}
+
+.center {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-1);
+}
+
+.center-head {
+  height: 32px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 var(--space-2);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.center-spacer {
+  flex: 1;
+}
+
+.center-stream {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  overflow: hidden;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.center-stream .mono {
+  color: var(--text-2);
+}
+
+.view {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+/* Rail d'un panneau masqué : 40 px sur les côtés, 30 px pour le rapport (maquette Portable). */
+.rail {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: var(--space-1);
+  background: var(--bg-1);
+}
+
+.rail-structure {
+  width: 40px;
+  border-right: 1px solid var(--line);
+}
+
+.rail-data {
+  width: 40px;
+  border-left: 1px solid var(--line);
+}
+
+.rail-report {
+  height: 30px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 var(--space-2);
+  border-top: 1px solid var(--line);
+}
+
+.rail-button {
+  width: 28px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.rail-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.statusbar {
+  height: 24px;
+  box-sizing: border-box;
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--bg-0);
+}

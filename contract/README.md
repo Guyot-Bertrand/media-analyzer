@@ -62,6 +62,55 @@ exemples `analysis_available`, des clés fusionnées et du cycle de vie ; `recor
 `es_h264` sous charge avec des réponses différées, et compare aux fichiers commités) ; à la main par
 `cargo xtask mock record --check`.
 
+## Répartiteur et pont (M6a)
+
+- **Répartiteur** (`ma_engine::api::dispatch`, feature `dispatch` de `ma-engine`) : traduit « nom
+  de méthode + requête JSON » en appel d'`Engine` (`call_json`), « nom de méthode d'octets +
+  requête » en octets (`call_bytes`, `EngineByteMethods` : `frame_pixels`, `syntax_bytes`), et un
+  `Event` en JSON (`event_json`). Aucune logique métier : la requête est relue dans son type, la
+  réponse réécrite telle quelle. Les noms servis viennent des listes uniques des méthodes
+  (`api/methods.rs`), les mêmes que les tables `EngineMethods` et `EngineByteMethods` de
+  `engine-api.ts` : un nom du contrat est toujours servi, un nom inconnu est refusé
+  (`DispatchError::UnknownMethod`), une requête illisible aussi (`BadRequest`, avec le chemin du
+  champ). Il sert le pont de M6a et servira l'adaptateur Tauri de M6b.
+- **Pont local** (`crates/ma-bridge`, binaire `ma-bridge`, M6a seulement, jamais livré) : expose le
+  vrai moteur au navigateur sur 127.0.0.1, avec jeton, contrôle d'origine et d'hôte, un seul
+  client. WebSocket `/ws` : appels `{ id, method, request }`, réponses `{ id, ok }`,
+  `{ id, error: ApiError }` ou `{ id, bridge_error }` (appel non transmis : méthode inconnue,
+  requête illisible, méthode d'octets appelée par le WebSocket), dans l'ordre où les appels
+  finissent, et événements `{ event }`. HTTP : `/bytes/<méthode>` pour les octets (forme des
+  futures URL `frame://` de M6b), `/host/…` pour les services d'hôte hors contrat (état d'un
+  fichier, autocomplétion d'un chemin), les autres chemins servent l'application construite
+  (`--static`). Lancé par `cargo xtask ui serve` (voir `BUILD.md`) ; le banc Playwright en lance un
+  par fichier de test, construit dans `target/e2e` avec la feature `test-hooks` (retenue d'une
+  indexation, `MA_TEST_HOLD_INDEX`), que le pont de `serve` n'a jamais.
+
+## Ajouts de M6a au contrat
+
+Le contrat a grandi pendant M6a, sans rupture (`contract_only_grows` vert, `v1-names.txt` jamais
+régénéré, `API_VERSION = 1`) : champs de réponse nouveaux, champs de requête **facultatifs**
+(`champ?:`, `#[serde(default)]`), variantes et types nouveaux. Liste tirée de
+`git diff 63e8643 -- contract/engine-api.ts` :
+
+| Ajout | Où | Pour |
+|---|---|---|
+| `Settings.logs?` (`LogSettings` : `work_dir`, `export_format`) | réglages | SET.LOG.01 (Tâche 8) |
+| `ApiError::settings_changed` ; `SetSettingsRequest.expected?` | réglages | écriture conditionnelle des réglages (Tâche 22) |
+| `StructureNodeKind::stream.analysis` (`StreamAnalysisName` : `indexed`, `frames`, `transport`) | structure | STRUCT.TREE.04 (Tâche 16) |
+| `SyntaxNodeView.more_faults`, `SyntaxNodeView.severity` | syntaxe | plusieurs règles sur un nœud, SYN.ERR.01 (Tâche 17) |
+| `ActiveParamView.offset_known` | syntaxe | jeu dont l'offset n'a pas pu être lu (Tâche 8) |
+| `TrDashboard.indicators` (`IndicatorView`) | transport | tableau de bord par indicateur, PID réunis (Tâche 18) |
+| `TrHistogramRequest.pids?`, `TrHistogram.pids` | transport | filtre par programme (Tâche 18) |
+| `BitrateSeriesRequest.video?`, `SeriesPointView.frame`, `SeriesPointView.frame_pending` | débits | navigation par le temps, TS.BR.02 (Tâche 19) |
+| `OpenRequest.remember?` | ouverture | case « toujours pour cette extension » (Tâche 21) |
+
+Les requêtes d'avant ces champs sont servies comme avant (champ absent : comportement du gel).
+
+Un sens précisé, sans changement de type : `report_of_frame` rend exactement les messages dont
+`ReportRow::frame` est l'image demandée, y compris ceux situés par leur seule position et ceux
+d'un autre PID du programme (Tâche 23 ; avant, seuls ceux rattachés à l'image sur le PID de la
+vidéo). L'enregistrement `tr_cc` en montre deux à l'image 50.
+
 ## Commandes
 
 ```bash

@@ -5,35 +5,46 @@
   description: Codec, profil, niveau (et tier HEVC), résolution, fréquence d'images et balayage, SAR/DAR, format chroma, profondeur de bits, taille de CTB (HEVC), nombre d'images, durée, débit moyen.
   domain: F4
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Sur le TS de référence, les valeurs affichées sont HEVC Main 10, niveau 5.1 Main tier, 3840×2160, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 64×64, et correspondent à ffprobe pour le nombre d'images et la durée.
+  #   - Les mêmes champs sont renseignés pour un H.264 et un MPEG-2 du corpus (champs non applicables marqués « — »).
   acceptance:
-    - Sur le TS de référence, les valeurs affichées sont HEVC Main 10, niveau 5.1 Main tier, 3840×2160, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 64×64, et correspondent à ffprobe pour le nombre d'images et la durée.
-    - Les mêmes champs sont renseignés pour un H.264 et un MPEG-2 du corpus (champs non applicables marqués « — »).
+    - Sur `ts_ref`, les valeurs affichées sont HEVC Main 10, niveau 4.0 Main tier, 1280×720, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 32×32, et correspondent à ffprobe pour le nombre d'images (100) et la durée (2 s).
+    - Les mêmes champs sont renseignés pour un H.264 (`h264_720p_closed`) et un MPEG-2 (`mpeg2_576i_closed`) du corpus (champs non applicables marqués « — »).
   levels: [unit, ui]
   source: 01 §F4 (Seq/Picture) ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.PIC.01
   title: Données de l'image courante
   description: Type d'image (et type de NAL), index de décodage et de présentation, POC (ou référence temporelle MPEG-2), taille en octets, structure (frame/champ), balayage, nombre de slices et tiles, paramètres présents, timecode et AFD s'ils existent.
   domain: F4
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Pour l'image courante 12 450 / 12 452 du TS de référence, les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
+  #   - Les données changent quand l'image courante change.
   acceptance:
-    - Pour l'image courante 12 450 / 12 452 du TS de référence, les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
+    - Pour l'image 25 de `ts_ref` (dans le GOP de 50 images), les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
     - Les données changent quand l'image courante change.
   levels: [unit, ui]
   source: 01 §F4 ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.TS.01
   title: Données de transport de l'image
   description: PID, PTS, DTS, PTS − PTS0, numéro et position du premier paquet de l'image.
   domain: F4
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Pour 10 images du TS de référence, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
   acceptance:
-    - Pour 10 images du TS de référence, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
+    - Pour 10 images de `ts_ref`, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
   levels: [unit, ui]
   source: 01 §F4 (Transport) ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.UI.01
   title: Présentation clé / valeur copiable avec explications
@@ -45,7 +56,7 @@
     - Chaque clé affichée possède une infobulle non vide, en FR et en EN.
   levels: [ui]
   source: 03 §4.8
-  status: validated
+  status: implemented
 
 - id: DATA.UI.02
   title: Statistiques de prédiction annoncées pour plus tard
@@ -56,7 +67,7 @@
     - La rubrique est affichée avec la mention « bientôt » et aucune valeur chiffrée.
   levels: [ui]
   source: 01 §6 (V3) ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.ALIGN.01
   title: Unités des autres pistes alignées sur l'image
@@ -70,4 +81,4 @@
     - Dans un MPTS, les unités de tous les programmes sont alignées dès la fin de l'indexation, sans nouvelle analyse au changement de programme.
   levels: [unit, ui]
   source: spec M2b §3.2, §10.3, §10.5 ; 05 (fil rouge « une image et tout ce qui l'accompagne »)
-  status: validated
+  status: implemented

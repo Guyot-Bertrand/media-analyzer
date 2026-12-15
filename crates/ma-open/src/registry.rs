@@ -376,6 +376,17 @@ pub struct FrameInfo {
     pub captions: bool,
 }
 
+/// Image située par sa position ([`MediaFile::locate_frame_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameAt {
+    /// `decode_idx` de l'image qui contient la position.
+    Frame(u32),
+    /// Aucune image : position avant la première image, programme sans vidéo, autre format.
+    None,
+    /// Pas encore décidable : l'indexation doit avancer.
+    Pending,
+}
+
 /// Média ouvert, quel que soit son format : pistes vidéo, sources d'AU, avancement de
 /// l'indexation, alignement des autres pistes, base de travail.
 pub trait MediaFile: Send + Sync {
@@ -432,7 +443,9 @@ pub trait MediaFile: Send + Sync {
     /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
     /// `offset` (`TsIndex::frame_at` sur la voie [`ma_store::ReadLane::Query`], index peut-être
     /// en cours) : son `decode_idx`, `None` si la position n'a pas (encore) d'image ou pour un
-    /// autre format. [`MediaFile::frame_at_on`] sur la voie des requêtes.
+    /// autre format ; la règle de [`MediaFile::locate_frame_on`] (index complet, la dernière
+    /// image contient tout ce qui la suit), sans distinguer l'attente de l'absence.
+    /// [`MediaFile::frame_at_on`] sur la voie des requêtes.
     ///
     /// # Errors
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
@@ -451,6 +464,41 @@ pub trait MediaFile: Send + Sync {
         offset: u64,
     ) -> Result<Option<u32>, StoreError> {
         let _ = (lane, program, offset);
+        Ok(None)
+    }
+    /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
+    /// `offset`, l'attente dite (`FrameAt::Pending`) : position après la dernière image publiée
+    /// ou vidéo du programme pas encore connue, tant que l'indexation est en cours. Index
+    /// complet, la dernière image contient tout ce qui la suit ; indexation arrêtée avant la fin
+    /// (annulée, en échec), ce qui n'est pas situé ne le sera jamais (`FrameAt::None`). Autre
+    /// format : `FrameAt::None`. [`MediaFile::frame_at_on`] suit la même règle.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn locate_frame_on(
+        &self,
+        lane: ma_store::ReadLane,
+        program: u16,
+        offset: u64,
+    ) -> Result<FrameAt, StoreError> {
+        let _ = (lane, program, offset);
+        Ok(FrameAt::None)
+    }
+    /// Positions que [`MediaFile::locate_frame_on`] situe dans l'image `decode_idx` de la vidéo
+    /// de référence du programme `program` d'un TS : `[début, fin)`, `fin` = `None` (sans borne)
+    /// pour la dernière image d'un index complet. `None` : aucune position n'y est (encore)
+    /// située (programme sans vidéo, image pas publiée, dernière image d'un index en cours ou
+    /// arrêté avant la fin), ou autre format.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn frame_span_on(
+        &self,
+        lane: ma_store::ReadLane,
+        program: u16,
+        decode_idx: u32,
+    ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
+        let _ = (lane, program, decode_idx);
         Ok(None)
     }
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour

@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use ma_open::{OpenOptions, Registry};
-use ma_store::{CleanupReport, StoreOptions};
+use ma_store::{CleanupReport, StoreError, StoreOptions};
 
-use crate::api::DecodeModeName;
+use crate::api::{ApiError, DecodeModeName};
 
 /// Fabrique du registre d'une ouverture : reçoit les options d'ouverture du moteur
 /// (`Launch::OnDemand` partout, lecteur des passes de fond enveloppé par la barrière de
@@ -27,10 +27,28 @@ pub type DecodeModeHook = Arc<dyn Fn() -> DecodeModeName + Send + Sync>;
 #[doc(hidden)]
 pub type TrackHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Test « système de fichiers réseau » des dossiers de `logs.work_dir` à la place de `statfs`
+/// (`TestHooks::is_remote`) : rend le repli testable sans vrai partage réseau.
+pub type RemoteHook = Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>;
+
 /// Appelé sur un fil `ma-search` juste avant sa reconstruction de l'index de recherche (tenir
-/// une reconstruction en cours).
+/// une reconstruction en cours) : une erreur rendue remplace la reconstruction (échec simulé).
 #[doc(hidden)]
-pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
+pub type RebuildHook = Arc<dyn Fn() -> Option<StoreError> + Send + Sync>;
+
+/// Lecture de la place d'un jeu en vigueur par `syntax_frame` où passe [`OffsetReadHook`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffsetRead {
+    /// Lecture de l'AU qui porte le jeu (absente des AU déjà lues).
+    Carrier,
+    /// Lecture des jeux de paramètres de la base.
+    ParamSets,
+}
+
+/// Consulté avant chaque [`OffsetRead`] : une erreur rendue remplace la lecture (échec simulé).
+#[doc(hidden)]
+pub type OffsetReadHook = Arc<dyn Fn(OffsetRead) -> Option<ApiError> + Send + Sync>;
 
 /// Appelé sur le fil `ma-settings` juste avant chaque écriture du fichier de réglages (tenir une
 /// écriture en cours).
@@ -78,10 +96,17 @@ pub struct TestHooks {
     pub tracking_stopped: Option<TrackHook>,
     /// Voir [`RebuildHook`].
     pub search_rebuild: Option<RebuildHook>,
+    /// Voir [`OffsetReadHook`].
+    pub offset_read: Option<OffsetReadHook>,
     /// Voir [`SettingsWriteHook`].
     pub settings_write: Option<SettingsWriteHook>,
     /// Voir [`ExportHook`].
     pub export_point: Option<ExportHook>,
+    /// Dossier de repli des espaces ouverts par `logs.work_dir` (`Workspace::open_with_fs`) à la
+    /// place de `/var/tmp/media-analyzer-<uid>/work` : les tests ne touchent jamais au vrai.
+    pub fallback_dir: Option<std::path::PathBuf>,
+    /// Voir [`RemoteHook`] (avec `fallback_dir` seulement).
+    pub is_remote: Option<RemoteHook>,
     /// Banc seulement (feature `bench`) : capacité du cache du navigateur à la place de celle de
     /// D14 (`48 + 8 × (jump_gops − 1)`), pour mesurer un candidat sans changer le défaut
     /// (`session_bench --nav-cache-frames`, Tâche 21).
@@ -109,11 +134,14 @@ impl std::fmt::Debug for TestHooks {
                 "search_rebuild",
                 &self.search_rebuild.as_ref().map(|_| ".."),
             )
+            .field("offset_read", &self.offset_read.as_ref().map(|_| ".."))
             .field(
                 "settings_write",
                 &self.settings_write.as_ref().map(|_| ".."),
             )
-            .field("export_point", &self.export_point.as_ref().map(|_| ".."));
+            .field("export_point", &self.export_point.as_ref().map(|_| ".."))
+            .field("fallback_dir", &self.fallback_dir)
+            .field("is_remote", &self.is_remote.as_ref().map(|_| ".."));
         #[cfg(feature = "bench")]
         d.field("nav_cache_frames", &self.nav_cache_frames)
             .field("gate_free", &self.gate_free);

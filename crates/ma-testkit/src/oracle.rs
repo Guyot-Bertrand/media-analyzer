@@ -402,11 +402,14 @@ fn check_read_all(log: &str, want: u64, path: &Path) {
     }
 }
 
-/// `tsp -I file <path> -P count --total --tag lus <plugins…> -O drop` ; renvoie la sortie
-/// d'erreur (journal des plugins), après avoir vérifié que tout le fichier a été lu.
+/// `tsp --synchronous-log -I file <path> -P count --total --tag lus <plugins…> -O drop` ;
+/// renvoie la sortie d'erreur (journal des plugins), après avoir vérifié que tout le fichier a été
+/// lu. Journal synchrone : le journal asynchrone par défaut perd des messages quand il en reçoit
+/// beaucoup (21 lignes `continuity` sur 110 097 perdues sur `tr_flood`).
 fn tsp(path: &Path, plugins: &[&str]) -> String {
     let out = run_checked(
         Command::new("tsp")
+            .arg("--synchronous-log")
             .args(["-I", "file"])
             .arg(path)
             .args(["-P", "count", "--total", "--tag", READ_TAG])

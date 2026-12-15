@@ -8,9 +8,10 @@
 //!     [`OPEN_SLICE`] ; puis `Ready` (tâche `Index` créée) ou `Failed` (erreur typée) ;
 //!   - sinon : tête lue et détectée sur ce fil, puis `NeedsFormat` avec le format reconnu, sans
 //!     rien ouvrir. `open(chemin, Some(format))` sur une extension inconnue mémorise l'association
-//!     une fois le fichier ouvert. Une association des réglages prime sur la détection, même
-//!     pour une extension connue : une association périmée (`bin = "h264"` écrite à la main)
-//!     force donc ce format ; le moteur ne mémorise que les extensions inconnues.
+//!     une fois le fichier ouvert (sauf `remember` faux de la requête `open`). Une association
+//!     des réglages prime sur la détection, même pour une extension connue : une association
+//!     périmée (`bin = "h264"` écrite à la main) force donc ce format ; le moteur ne mémorise
+//!     que les extensions inconnues.
 //!
 //!   Aucune méthode de `Engine` n'attend ce fil ; une session fermée pendant l'ouverture
 //!   l'abandonne (le fil `ma-open` n'est jamais attendu).
@@ -52,7 +53,9 @@ use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
     Opener, Registry, Resolver,
 };
-use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspace};
+use ma_store::{
+    CleanupReport, ReadLane, StoreOptions, Workspace, default_work_dir, shared_workspace,
+};
 use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
@@ -73,8 +76,8 @@ use crate::fluent::Renderer;
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
 use crate::hooks::{
-    DecodeModeHook, ExportHook, RebuildHook, RegistryFactory, StoreOptionsHook, TestHooks,
-    TrackHook,
+    DecodeModeHook, ExportHook, OffsetReadHook, RebuildHook, RegistryFactory, StoreOptionsHook,
+    TestHooks, TrackHook,
 };
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
@@ -84,7 +87,7 @@ use crate::report;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
 use crate::search;
 use crate::session::{self, Session};
-use crate::settings::{SettingsStore, config_dir_from};
+use crate::settings::{SettingsStore, config_dir_from, normalize_extension};
 use crate::structure;
 use crate::syntax;
 use crate::transport::{self, TRACK_SLICE};
@@ -242,6 +245,15 @@ fn finished_within(finished: Option<mpsc::Receiver<()>>, timeout: Duration) -> b
     })
 }
 
+/// Même dossier : chemins résolus (liens, `..`) quand ils existent tous deux, sinon comparés par
+/// composants (`/a/b/` vaut `/a/b`).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 /// Ce que partagent la façade, les fils `ma-session`, `ma-reaper` et `ma-launch` (et le lancement
 /// des analyses, `launch.rs`).
 pub(crate) struct Core {
@@ -250,7 +262,16 @@ pub(crate) struct Core {
     journal: Arc<Journal>,
     pub(crate) settings: SettingsStore,
     gate: Arc<NavGate>,
+    /// Espace de travail du démarrage (dossier par défaut), gardé toute la vie du moteur.
     workspace: Arc<Workspace>,
+    /// Espace ouvert pour `logs.work_dir` (dossier demandé, espace) quand il diffère du dossier
+    /// par défaut : ouvert à la première ouverture de fichier qui le demande, réutilisé tant que
+    /// le réglage ne change pas, lâché (verrou d'instance rendu quand ses bases sont fermées)
+    /// quand il change. Tenu seulement par les fils `ma-session`.
+    custom_workspace: Mutex<Option<(PathBuf, Arc<Workspace>)>>,
+    /// Dossier par défaut demandé (`default_work_dir`) quand l'espace du démarrage est l'espace
+    /// partagé : son dossier effectif peut en différer (repli sur `/var/tmp`).
+    default_dir: Option<PathBuf>,
     resolver: Arc<dyn Resolver>,
     decoders: Arc<dyn DecoderFactory>,
     /// Compteur des tickets d'image, jamais réutilisés.
@@ -265,6 +286,13 @@ pub(crate) struct Core {
     pub(crate) search_rebuild: Option<RebuildHook>,
     /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
     pub(crate) export_point: Option<ExportHook>,
+    /// Crochet de test : lecture des jeux de `syntax_frame` (`TestHooks::offset_read`).
+    offset_read: Option<OffsetReadHook>,
+    /// Crochet de test : dossier de repli des espaces de `logs.work_dir`
+    /// (`TestHooks::fallback_dir`).
+    fallback_dir: Option<PathBuf>,
+    /// Crochet de test : test « réseau » des dossiers de `logs.work_dir` (`TestHooks::is_remote`).
+    is_remote: Option<crate::hooks::RemoteHook>,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
@@ -283,17 +311,19 @@ enum Plan {
 }
 
 impl Core {
-    fn plan(&self, path: &Path, format: Option<FormatChoice>) -> Plan {
+    fn plan(&self, path: &Path, format: Option<FormatChoice>, remember: bool) -> Plan {
+        // Rangée comme les clés de `formats.extensions` (même règle que leur écriture).
         let ext = path
             .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
+            .map(|e| normalize_extension(&e.to_string_lossy()))
             .unwrap_or_default();
         let known = KNOWN_EXTENSIONS.contains(&ext.as_str());
         let associated = self.settings.get().formats.extensions.get(&ext).copied();
         match (format, associated) {
             (Some(f), _) => Plan::Open {
                 forced: Some(f),
-                remember: (!ext.is_empty() && !known && associated != Some(f)).then_some(ext),
+                remember: (remember && !ext.is_empty() && !known && associated != Some(f))
+                    .then_some(ext),
             },
             (None, Some(f)) => Plan::Open {
                 forced: Some(f),
@@ -342,6 +372,85 @@ impl Core {
         o
     }
 
+    /// Espace de travail d'une ouverture (SET.LOG.01), lu sur le fil `ma-session`, jamais par
+    /// `set_settings` : `logs.work_dir` absent, vide, égal (après résolution des liens et des
+    /// `..`) au dossier de l'espace du démarrage ou au dossier par défaut demandé (repli sur
+    /// `/var/tmp` d'un dossier par défaut distant) ⇒ l'espace du démarrage, et l'espace
+    /// personnalisé précédent est lâché ; sinon l'espace de ce dossier, ouvert à la première
+    /// demande (nettoyage des instances mortes, messages au journal du cycle de vie) puis
+    /// réutilisé. Un dossier dont l'espace s'ouvre en fait sur celui du démarrage (même repli)
+    /// rend l'espace du démarrage : jamais deux verrous d'instance sur un même dossier. Un
+    /// nouveau dossier remplace le précédent : celui-ci ne reçoit plus aucune base, celles déjà
+    /// ouvertes y restent jusqu'à leur fermeture.
+    ///
+    /// # Errors
+    /// `ApiError::Workspace` : dossier relatif ou inutilisable (voir `Workspace::open`).
+    fn session_workspace(&self) -> Result<Arc<Workspace>, ApiError> {
+        let wanted = self
+            .settings
+            .get()
+            .logs
+            .and_then(|l| l.work_dir)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        if wanted.as_ref().is_some_and(|d| !d.is_absolute()) {
+            let e = std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "dossier de travail relatif",
+            );
+            return Err(convert::workspace_error(&ma_store::StoreError::Io(e)));
+        }
+        let mut custom = self
+            .custom_workspace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let is_default = |d: &Path| {
+            same_dir(d, self.workspace.dir())
+                || self.default_dir.as_deref().is_some_and(|r| same_dir(d, r))
+        };
+        let dir = match wanted {
+            Some(d) if !is_default(&d) => d,
+            _ => {
+                // Lâché hors du verrou : son `Drop` touche au système de fichiers.
+                let old = custom.take();
+                drop(custom);
+                drop(old);
+                return Ok(Arc::clone(&self.workspace));
+            }
+        };
+        if let Some((d, ws)) = &*custom
+            && same_dir(d, &dir)
+        {
+            return Ok(Arc::clone(ws));
+        }
+        let remote = |p: &Path| {
+            self.is_remote
+                .as_ref()
+                .map_or_else(|| ma_store::path_is_on_remote_fs(p), |h| h(p))
+        };
+        let opened = match &self.fallback_dir {
+            Some(fb) => Workspace::open_with_fs(&dir, &remote, fb),
+            None => Workspace::open(&dir),
+        };
+        let (ws, report) = opened.map_err(|e| convert::workspace_error(&e))?;
+        let on_startup = same_dir(ws.dir(), self.workspace.dir());
+        // Retombé sur le dossier de l'espace du démarrage (repli) : son nettoyage a déjà été
+        // rapporté au démarrage ; seuls les messages de l'ouverture (repli) sont ajoutés.
+        let messages = lifecycle::startup(&ws, (!on_startup).then_some(&report));
+        let ws = if on_startup {
+            // Ouvert sur le dossier de l'espace du démarrage (repli) : second verrou rendu.
+            drop(ws);
+            Arc::clone(&self.workspace)
+        } else {
+            Arc::new(ws)
+        };
+        let old = custom.replace((dir, Arc::clone(&ws)));
+        drop(custom);
+        drop(old);
+        self.journal.push_all(messages);
+        Ok(ws)
+    }
+
     /// Fil `ma-session` : suit l'ouverture de `session` jusqu'à `NeedsFormat`, `Ready` ou
     /// `Failed`, ou jusqu'à sa fermeture.
     fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
@@ -351,11 +460,15 @@ impl Core {
             Plan::Open { forced, remember } => {
                 // Langue notée avant la création de la base : un changement de langue pendant
                 // l'ouverture est rattrapé une fois le fichier ouvert (`sync_search`).
+                let workspace = match self.session_workspace() {
+                    Ok(ws) => ws,
+                    Err(e) => return self.fail(session, e),
+                };
                 let locale = self.settings.get().ui.language.locale();
                 session.lock().search.created(locale);
                 let opener = Opener::new(
                     registry,
-                    Arc::clone(&self.workspace),
+                    workspace,
                     Arc::clone(&self.resolver),
                     self.store_options(locale),
                 );
@@ -442,7 +555,7 @@ impl Core {
         }
         // Écriture du fichier de réglages hors de tout verrou de session.
         if let Some((ext, format)) = remember {
-            self.remember(ext, format);
+            self.remember(&ext, format);
         }
         let mut d = session.lock();
         if d.state == SessionState::Closed {
@@ -518,8 +631,13 @@ impl Core {
         self.journal.push(m);
     }
 
-    /// Mémorise `ext → format` ; les messages de l'écriture vont au journal.
-    fn remember(&self, ext: String, format: FormatChoice) {
+    /// Mémorise `ext → format` (rangée par [`normalize_extension`]) ; les messages de l'écriture
+    /// vont au journal.
+    fn remember(&self, ext: &str, format: FormatChoice) {
+        let ext = normalize_extension(ext);
+        if ext.is_empty() {
+            return;
+        }
         // Lue et écrite sous le verrou des écritures : un `set_settings` concurrent n'est pas
         // écrasé par une valeur lue avant lui.
         let (_, messages) = self.settings.update(|s| {
@@ -826,6 +944,7 @@ impl Engine {
                 )
             })
             .ok_or(StartError::ConfigDirMissing)?;
+        let default_dir = workspace.is_none().then(default_work_dir).flatten();
         let (workspace, report): (Arc<Workspace>, Option<CleanupReport>) = match workspace {
             Some(ws) => (ws, test.cleanup),
             None => shared_workspace()
@@ -859,6 +978,8 @@ impl Engine {
             settings,
             gate,
             workspace,
+            custom_workspace: Mutex::new(None),
+            default_dir,
             resolver,
             decoders,
             frame_tickets: Arc::new(AtomicU64::new(0)),
@@ -868,6 +989,9 @@ impl Engine {
             tracking_stopped: test.tracking_stopped,
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
+            offset_read: test.offset_read,
+            fallback_dir: test.fallback_dir,
+            is_remote: test.is_remote,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
             reaper,
@@ -907,6 +1031,17 @@ impl Engine {
     /// ne prend pas de session, elle en crée une. Un chemin qui n'est pas de l'UTF-8 est refusé :
     /// session `Failed` avec `Unsupported { PathNotUtf8 }`.
     pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId {
+        self.open_as(path, format, true)
+    }
+
+    /// [`Engine::open`] ; `remember` faux : un format imposé sur une extension inconnue n'est pas
+    /// mémorisé dans `formats.extensions` (méthode `open` du contrat, champ `remember`).
+    pub(crate) fn open_as(
+        &self,
+        path: &Path,
+        format: Option<FormatChoice>,
+        remember: bool,
+    ) -> SessionId {
         let mut cur = self.lock();
         self.close_current(&cur);
         cur.last_id += 1;
@@ -927,7 +1062,7 @@ impl Engine {
             );
             return id;
         }
-        let plan = self.core.plan(path, format);
+        let plan = self.core.plan(path, format, remember);
         let core = Arc::clone(&self.core);
         let follower = Arc::clone(&session);
         let spawned = thread::Builder::new()
@@ -1047,7 +1182,31 @@ impl Engine {
     /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`). Un changement
     /// de langue reconstruit l'index de recherche du rapport en tâche de fond (`SearchRebuild`).
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
-        let (kept, messages) = self.core.settings.set(s);
+        self.set_settings_if(s, None)
+    }
+
+    /// [`Engine::set_settings`] conditionnelle (méthode `set_settings` du contrat, champ
+    /// `expected`) : avec `expected`, la valeur n'est appliquée que si les réglages courants
+    /// valent `expected`, la valeur lue sur laquelle `s` a été calculée ; comparaison et
+    /// application se font sous le même verrou que la mémorisation d'une extension à
+    /// l'ouverture (`remember`), qu'une écriture de l'interface ne peut donc plus effacer.
+    ///
+    /// # Errors
+    /// `SettingsChanged` : les réglages courants diffèrent de `expected` ; rien n'est appliqué
+    /// ni écrit, aucun message.
+    pub(crate) fn set_settings_if(
+        &self,
+        s: Settings,
+        expected: Option<Settings>,
+    ) -> Result<Settings, ApiError> {
+        let (kept, messages) = match expected {
+            None => self.core.settings.set(s),
+            Some(e) => self
+                .core
+                .settings
+                .set_if(&e, s)
+                .ok_or(ApiError::SettingsChanged)?,
+        };
         self.core.journal.push_all(messages);
         // `ma-frames` compare aux réglages de son service et ne le reconstruit que s'ils
         // diffèrent.
@@ -1436,6 +1595,8 @@ impl Engine {
                     video,
                     decode_idx,
                     lane: ReadLane::Query,
+                    journal: Arc::clone(&self.core.journal),
+                    offset_read: self.core.offset_read.clone(),
                 };
                 drop(s);
                 self.core.sched.query_api(
@@ -1828,6 +1989,8 @@ impl Engine {
                     video,
                     decode_idx,
                     lane: ReadLane::Analysis,
+                    journal: Arc::clone(&self.core.journal),
+                    offset_read: self.core.offset_read.clone(),
                 })
             }
             ExportedView::FrameData { video, decode_idx } => {
@@ -2031,8 +2194,9 @@ impl Engine {
         reply
     }
 
-    /// Messages de l'image `decode_idx` de la piste `video` (ceux de son PID ; ES brut : sans
-    /// PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`] ; `more` s'il y en a d'autres).
+    /// Messages de l'image `decode_idx` de la piste `video` (ceux dont la colonne « Image » est
+    /// cette image : rattachés à l'image sur son PID ou dans son programme, ou situés par leur
+    /// seule position ; ES brut : sans PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`] ; `more` s'il y en a d'autres).
     /// Différable (créneau `"report_of_frame"`).
     ///
     /// # Errors
@@ -2185,8 +2349,9 @@ impl Engine {
         reply
     }
 
-    /// Histogramme des occurrences de l'indicateur `indicator` sur `pid`
-    /// (`None` : tous) de l'analyse TR reflétée, ramené à `points` sommes (au plus
+    /// Histogramme des occurrences de l'indicateur `indicator` sur `pid` et `pids` réunis
+    /// (aucun : tous les PID ; plusieurs : histogrammes des PID sommés part à part) de l'analyse
+    /// TR reflétée, ramené à `points` sommes (au plus
     /// `ma_store::HIST_BUCKETS`). Différable (créneau `"tr_histogram"`).
     ///
     /// # Errors
@@ -2197,6 +2362,7 @@ impl Engine {
         session: SessionId,
         indicator: TrIndicatorCode,
         pid: Option<u16>,
+        pids: Vec<u16>,
         points: u32,
     ) -> Result<Reply<TrHistogram>, ApiError> {
         let reply = self
@@ -2226,7 +2392,7 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |_ctx| transport::histogram(media.as_ref(), snap, ind, pid, points),
+                    move |_ctx| transport::histogram(media.as_ref(), snap, ind, pid, &pids, points),
                 )
             });
         self.still_open(session)?;
@@ -2328,8 +2494,9 @@ impl Engine {
     }
 
     /// Série du graphe des débits de l'analyse reflétée pour `pids` (vide : tous), ramenée à
-    /// `points` points (plafonné à `ma_store::MAX_SERIES_POINTS`). Différable (créneau
-    /// `"bitrate_series"`).
+    /// `points` points (plafonné à `ma_store::MAX_SERIES_POINTS`) ; chaque point situé dans les
+    /// images de la piste `video` si elle est donnée (`SeriesPointView::frame`). Différable
+    /// (créneau `"bitrate_series"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
@@ -2339,6 +2506,7 @@ impl Engine {
         session: SessionId,
         pids: Vec<u16>,
         points: u32,
+        video: Option<u32>,
     ) -> Result<Reply<BitrateSeries>, ApiError> {
         let reply = self
             .transport_source(session, AnalysisKind::Bitrate)
@@ -2366,7 +2534,7 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |_ctx| transport::bitrate_series(media.store(), snap, &pids, points),
+                    move |_ctx| transport::bitrate_series(&*media, snap, &pids, points, video),
                 )
             });
         self.still_open(session)?;

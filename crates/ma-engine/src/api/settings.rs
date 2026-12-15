@@ -9,7 +9,7 @@ use ma_tr101290::TrConfig;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::TrIndicatorCode;
+use super::{ExportFormat, TrIndicatorCode};
 
 /// Version du schéma du fichier de réglages.
 pub const SETTINGS_VERSION: u32 = 1;
@@ -276,6 +276,20 @@ pub struct FormatSettings {
     pub extensions: BTreeMap<String, FormatChoice>,
 }
 
+/// Réglages des journaux (SET.LOG.01).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct LogSettings {
+    /// Dossier de travail (bases des fichiers ouverts) ; `None` (ou vide) : dossier par défaut
+    /// (`MA_WORK_DIR`, sinon `$XDG_CACHE_HOME/media-analyzer/work`…). Pris en compte à la
+    /// **prochaine** ouverture : la base du fichier ouvert reste où elle est ; l'ancien dossier
+    /// ne reçoit plus rien. Dossier inutilisable : cette ouverture échoue
+    /// (`ApiError::Workspace`).
+    pub work_dir: Option<String>,
+    /// Format proposé par défaut à l'export du rapport.
+    pub export_format: ExportFormat,
+}
+
 /// Tous les réglages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -287,6 +301,10 @@ pub struct Settings {
     pub report: ReportSettings,
     pub tr101290: TrSettings,
     pub formats: FormatSettings,
+    /// Réglages des journaux ; `None` : valeurs par défaut (section `[logs]` absente du fichier).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub logs: Option<LogSettings>,
 }
 
 impl Default for Settings {
@@ -299,6 +317,7 @@ impl Default for Settings {
             report: ReportSettings::default(),
             tr101290: TrSettings::default(),
             formats: FormatSettings::default(),
+            logs: None,
         }
     }
 }

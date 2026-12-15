@@ -238,6 +238,28 @@ pub struct SummaryRow {
     pub last: OccurrenceRef,
 }
 
+/// Un indicateur sur les PID de la requête, tous réunis : la ligne du tableau de bord.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct IndicatorView {
+    pub indicator: TrIndicatorCode,
+    /// Priorité de la norme (section du tableau de bord).
+    pub priority: TrPriority,
+    /// Pire état de ses lignes `states` (`IndicatorState::worst` : `Disabled` l'emporte, puis
+    /// `Error` > `Warning` > `NotEvaluable` > `Correct` > `Pending`) ; `Disabled` aussi quand
+    /// l'indicateur est désactivé et que le filtre de PID écarte sa ligne sans PID. Sans aucune
+    /// ligne (jamais contrôlé sur ces PID) : `None` (sans objet pour ces PID) seulement si
+    /// l'analyse est `Complete` ; `Pending` sinon (en cours, annulée ou en échec : le fichier n'a
+    /// pas été lu en entier).
+    pub state: Option<IndicatorStateName>,
+    /// Occurrences de ses résumés réunis (somme des `SummaryRow::total`).
+    #[ts(type = "number")]
+    pub total: u64,
+    /// Première occurrence (plus petit numéro de paquet de ses résumés) ; `None` sans occurrence.
+    pub first: Option<OccurrenceRef>,
+    /// Dernière occurrence (plus grand numéro de paquet de ses résumés) ; `None` sans occurrence.
+    pub last: Option<OccurrenceRef>,
+}
+
 /// Tableau de bord TR 101 290 : états des indicateurs (clés périmées filtrées, lignes sans PID
 /// gardées) et résumés.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -246,9 +268,13 @@ pub struct TrDashboard {
     pub analysis: Option<AnalysisRef>,
     pub states: Vec<IndicatorRow>,
     pub summary: Vec<SummaryRow>,
+    /// Les 13 indicateurs, dans l'ordre de la norme, chacun sur les PID de la requête réunis
+    /// (vide sans analyse TR lancée).
+    pub indicators: Vec<IndicatorView>,
 }
 
-/// Histogramme des occurrences de l'indicateur `indicator` (sur `pid`, ou tous les PID) le long
+/// Histogramme des occurrences de l'indicateur `indicator` (sur `pid` et `pids` réunis, ou tous les
+/// PID si aucun n'est donné) le long
 /// du fichier, en octets : les `buckets` découpent `[offset_from, offset_to)` (de la 1re synchro
 /// à la fin du fichier) en parts contiguës, par offset croissant. L'histogramme est tenu sur
 /// 1 024 tranches égales de cette étendue ; la part `i` sur `n` en somme les tranches
@@ -260,6 +286,8 @@ pub struct TrHistogram {
     /// Indicateur de la requête.
     pub indicator: TrIndicatorCode,
     pub pid: Option<u16>,
+    /// `pids` de la requête (les parts somment les occurrences de `pid` et de `pids` réunis).
+    pub pids: Vec<u16>,
     #[ts(type = "number")]
     pub offset_from: u64,
     #[ts(type = "number")]
@@ -331,7 +359,8 @@ pub struct PidBpsView {
     pub bps: f64,
 }
 
-/// Point de la série des débits : tranches `[slice_from, slice_to)`.
+/// Point de la série des débits : tranches de 100 ms d'arrivée (arrivée / 100 ms)
+/// `[slice_from, slice_to)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SeriesPointView {
     #[ts(type = "number")]
@@ -347,6 +376,16 @@ pub struct SeriesPointView {
     pub bps: Vec<PidBpsView>,
     /// Débit du multiplex sur le groupe.
     pub total_bps: f64,
+    /// Image de la piste `video` de la requête qui contient `offset` (par la vidéo de référence
+    /// de son programme ; index fini, la dernière image contient tout ce qui la suit) ; `None`
+    /// sans `video` demandée, piste qui n'est la vidéo de référence d'aucun programme, position
+    /// avant sa première image, ou pas encore indexée (`frame_pending`).
+    pub frame: Option<FrameRef>,
+    /// `frame` est `None` parce que la position n'est pas encore indexée, l'indexation étant en
+    /// cours : l'image se saura quand elle avancera. Jamais vrai une fois l'indexation finie
+    /// (complète : la dernière image contient la fin du fichier ; annulée ou en échec : `frame`
+    /// reste `None`).
+    pub frame_pending: bool,
 }
 
 /// Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).

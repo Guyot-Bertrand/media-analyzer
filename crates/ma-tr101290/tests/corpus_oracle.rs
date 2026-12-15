@@ -2,7 +2,8 @@
 //! position, sans occurrence absente du manifeste ; aucune occurrence sur les TS propres, sauf
 //! écart consigné (`[[file.tr_gap]]`) ; contre-vérification `TSDuck` sur tout le corpus non `big`
 //! pour 1.4, 2.1, 2.3a, 2.3b, 2.4, 2.5 et les débits, tout écart étant consigné avec sa
-//! justification (`[[file.tsduck_gap]]`).
+//! justification (`[[file.tsduck_gap]]`). `tr_flood` (M6a, défauts en masse) est à part : nombre
+//! d'occurrences du manifeste et accord avec `TSDuck`, analysé sans sourdine.
 //!
 //! L'analyse est celle de l'ouverture d'un fichier par `ma-open` (`TransportAnalysis`, deux
 //! greffons lancés avec l'indexation : `Launch::WithIndex`, explicite depuis que les réglages par
@@ -72,9 +73,9 @@ fn cause_code(c: Cause) -> &'static str {
     }
 }
 
-fn temp_store() -> Arc<Store> {
+fn temp_store(options: StoreOptions) -> Arc<Store> {
     Arc::new(Workspace::temporary().unwrap())
-        .create_store(StoreOptions::default())
+        .create_store(options)
         .unwrap()
 }
 
@@ -84,11 +85,25 @@ fn analyze(name: &str) -> Analysis {
     analyze_path(&corpus_file(name), name)
 }
 
+/// [`analyze_path`] sans sourdine des messages répétés (`tr_flood`).
+fn analyze_unmuted(name: &str) -> Analysis {
+    let options = StoreOptions {
+        mute_after: None,
+        ..StoreOptions::default()
+    };
+    analyze_with(&corpus_file(name), name, options)
+}
+
 /// [`analyze`] d'un fichier quelconque (`name` : libellé des messages d'échec).
 fn analyze_path(path: &Path, name: &str) -> Analysis {
+    analyze_with(path, name, StoreOptions::default())
+}
+
+/// [`analyze_path`] avec les options de la base.
+fn analyze_with(path: &Path, name: &str, options: StoreOptions) -> Analysis {
     let (src, format, start) = probe(path).unwrap();
     let len = std::fs::metadata(path).unwrap().len();
-    let store = temp_store();
+    let store = temp_store(options);
     let (ta, observers) = TransportAnalysis::prepare(
         Arc::clone(&store),
         format,
@@ -274,6 +289,12 @@ fn ts_corpus() -> Vec<&'static CorpusEntry> {
         .iter()
         .filter(|e| !e.big && Path::new(&e.file).extension().is_some_and(|x| x == "ts"))
         .collect()
+}
+
+/// `tr_flood` : ses 1.4 dépassent la sourdine de la base par défaut (1.4 face à `TSDuck` et
+/// corpus propre faussés) ; vérifié à part par [`flood_counts_equal_the_manifest_and_tsduck`].
+fn not_flood(e: &'static CorpusEntry) -> bool {
+    !e.has("tr_flood")
 }
 
 /// TS dans le périmètre de TR 101 290 (hors TTS, dont tous les indicateurs sont « non
@@ -632,6 +653,33 @@ fn injected_defects_are_found_at_their_positions() {
     assert!(report.is_empty(), "écarts au manifeste :\n{report}");
 }
 
+/// TS.ORACLE.01 : `tr_flood` (défauts de continuité en masse), analysé sans sourdine, a
+/// exactement le nombre d'occurrences du manifeste par indicateur, et ses 1.4 sont ceux de
+/// `tsp -P continuity` (même paquet, même PID).
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn flood_counts_equal_the_manifest_and_tsduck() {
+    let files: Vec<_> = all().iter().filter(|e| e.has("tr_flood")).collect();
+    assert_eq!(files.len(), 1);
+    for e in files {
+        let a = analyze_unmuted(&e.name);
+        let mut got: BTreeMap<String, u64> = BTreeMap::new();
+        for o in a.occurrences.iter().map(occ) {
+            *got.entry(o.ind.to_owned()).or_default() += 1;
+        }
+        assert_eq!(&got, e.expect_counts(), "{}", e.name);
+        let theirs: BTreeSet<(u16, u64)> = tsduck_continuity(&corpus_file(&e.name))
+            .into_iter()
+            .map(|t| (t.pid, t.packet))
+            .collect();
+        assert!(
+            occ_keys(&a, "1.4") == theirs,
+            "{} : 1.4 face à TSDuck",
+            e.name
+        );
+    }
+}
+
 /// TS.ORACLE.01 : aucune occurrence sur les TS propres du corpus (hors `tr_injected`, `big` et
 /// TTS), sauf `[[file.tr_gap]]` ; 2.4 « correct » sur `ts_ref` et `ts_tr` (CBR), « non
 /// évaluable » sur `h264_720p_closed` (débit variable).
@@ -641,6 +689,7 @@ fn clean_corpus_has_no_occurrence() {
     let files: Vec<_> = tr_corpus()
         .into_iter()
         .filter(|e| !e.has("tr_injected"))
+        .filter(|e| not_flood(e))
         .collect();
     assert!(files.len() >= 20, "{}", files.len());
     let mut report = String::new();
@@ -696,7 +745,8 @@ fn clean_corpus_has_no_occurrence() {
 #[ma_trace::covers("TS.ORACLE.01")]
 #[test]
 fn continuity_matches_tsduck() {
-    compare_to_tsduck("1.4", &tr_corpus(), |e, path| {
+    let files: Vec<_> = tr_corpus().into_iter().filter(|e| not_flood(e)).collect();
+    compare_to_tsduck("1.4", &files, |e, path| {
         let a = analyze(&e.name);
         let theirs = tsduck_continuity(path)
             .into_iter()
@@ -978,6 +1028,36 @@ fn adaptation_only_discontinuity_matches_tsduck() {
         .collect();
     assert!(theirs.is_empty(), "TSDuck : {theirs:?}");
     assert_eq!(ours, theirs, "1.4 après le paquet {at}");
+}
+
+/// Vue Transport (TS.TR.VIEW.01, filtre par PID), côté moteur : sur chaque PID de `tr_cc`, la
+/// première et la dernière occurrence 1.4 du résumé mènent à l'image qui contient leur position
+/// (`frame_at` du programme 1, index complet), comme la première de tous les PID ci-dessous.
+#[test]
+fn cc_errors_of_tr_cc_lead_to_their_frames_on_each_pid() {
+    let a = analyze("tr_cc");
+    let rows: Vec<_> =
+        a.ta.summary(&[])
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.indicator == Indicator::Continuity)
+            .collect();
+    let pids: BTreeSet<Option<u16>> = rows.iter().map(|r| r.pid).collect();
+    assert_eq!(pids, BTreeSet::from([Some(0x100), Some(0x101)]));
+    for r in rows {
+        for o in [r.first, r.last] {
+            let frame = match a
+                .file
+                .index()
+                .frame_at(ReadLane::Query, 1, o.offset, true)
+                .unwrap()
+            {
+                FrameLookup::Frame(k) => Some(k),
+                other => panic!("pas d'image à l'offset {} : {other:?}", o.offset),
+            };
+            assert_eq!(o.decode_idx, frame, "{r:?}");
+        }
+    }
 }
 
 /// Critères reformulés de TS.TR.VIEW.01, NAV.ERR.01 et RPT.NAV.01, côté moteur : le premier 1.4

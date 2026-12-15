@@ -10,9 +10,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ma_store::{CleanupReport, Workspace};
+use ma_store::{CleanupReport, StoreError, Workspace};
 
-use crate::api::{Event, LifecycleMessage, MsgRef, ParamValue, Severity};
+use crate::api::{ApiError, Event, LifecycleMessage, MsgRef, ParamValue, Severity};
 use crate::convert;
 use crate::events::EventHub;
 use crate::messages;
@@ -84,9 +84,11 @@ fn counted(severity: Severity, def: ma_core::MsgDef, count: usize) -> LifecycleM
     }
 }
 
-/// Messages du démarrage, pris d'une seule source : le rapport de nettoyage quand il existe (ses
-/// `messages` sont ceux de `Workspace::startup_messages`), sinon l'espace. Puis les fichiers que
-/// le nettoyage n'a pas pu supprimer, et ceux qu'il a supprimés.
+/// Messages de l'ouverture d'un espace (démarrage, ou dossier de `logs.work_dir`), pris d'une
+/// seule source : le rapport de nettoyage quand il existe (ses `messages` sont ceux de
+/// `Workspace::startup_messages`), sinon l'espace. Puis un message par dossier non sûr, un par
+/// cause d'échec du nettoyage (accès refusé, illisible, suppression en échec), et les fichiers
+/// supprimés.
 pub(crate) fn startup(ws: &Workspace, report: Option<&CleanupReport>) -> Vec<LifecycleMessage> {
     let from = report.map_or(ws.startup_messages(), |r| &r.messages[..]);
     let mut out: Vec<LifecycleMessage> = from
@@ -98,12 +100,22 @@ pub(crate) fn startup(ws: &Workspace, report: Option<&CleanupReport>) -> Vec<Lif
         })
         .collect();
     if let Some(r) = report {
-        if !r.failed.is_empty() {
-            out.push(counted(
-                Severity::Warning,
-                messages::LIFECYCLE_CLEANUP_FAILED,
-                r.failed.len(),
-            ));
+        out.extend(r.unsafe_dirs.iter().map(|d| LifecycleMessage {
+            seq: 0,
+            severity: Severity::Warning,
+            message: MsgRef::with(
+                messages::LIFECYCLE_CLEANUP_UNSAFE,
+                vec![("dir", ParamValue::Text(d.to_string_lossy().into_owned()))],
+            ),
+        }));
+        for (def, paths) in [
+            (messages::LIFECYCLE_CLEANUP_REFUSED, &r.refused),
+            (messages::LIFECYCLE_CLEANUP_UNREADABLE, &r.unreadable),
+            (messages::LIFECYCLE_CLEANUP_FAILED, &r.failed),
+        ] {
+            if !paths.is_empty() {
+                out.push(counted(Severity::Warning, def, paths.len()));
+            }
         }
         if !r.removed.is_empty() {
             out.push(counted(
@@ -119,6 +131,23 @@ pub(crate) fn startup(ws: &Workspace, report: Option<&CleanupReport>) -> Vec<Lif
 /// Fichiers de la base d'un fichier fermé que `Store::discard` n'a pas pu supprimer.
 pub(crate) fn remove_failed(count: usize) -> LifecycleMessage {
     counted(Severity::Warning, messages::LIFECYCLE_REMOVE_FAILED, count)
+}
+
+/// Place des unités du jeu de paramètres porté par l'image `carrier` de la piste `video`
+/// illisible pendant `syntax_frame` (`error` : l'échec, par son message) : unités non situées.
+pub(crate) fn param_units_unknown(video: u32, carrier: u32, error: &ApiError) -> LifecycleMessage {
+    LifecycleMessage {
+        seq: 0,
+        severity: Severity::Warning,
+        message: MsgRef::with(
+            messages::LIFECYCLE_PARAM_UNITS_UNKNOWN,
+            vec![
+                ("video", ParamValue::UInt(u64::from(video))),
+                ("carrier", ParamValue::UInt(u64::from(carrier))),
+                ("cause", ParamValue::Text(error.message().id)),
+            ],
+        ),
+    }
 }
 
 /// Fils de l'ordonnanceur restés en vie à l'arrêt du moteur (`Scheduler::shutdown`).
@@ -140,12 +169,25 @@ pub(crate) fn threads_stuck(threads: &[String]) -> LifecycleMessage {
 }
 
 /// Reconstruction de l'index de recherche d'une tâche `SearchRebuild` annulée, finie en échec
-/// (la recherche reste dans l'ancienne langue ; le prochain changement de langue relance).
-pub(crate) fn search_rebuild_failed() -> LifecycleMessage {
+/// `e` (la recherche reste dans l'ancienne langue ; le prochain changement de langue relance).
+/// Cause : `io` (entrée-sortie), `store` (SQLite, écrivain arrêté sur une erreur, recherche
+/// indisponible), `cancelled` (écrivain arrêté sous elle), `internal` (toute autre).
+pub(crate) fn search_rebuild_failed(e: &StoreError) -> LifecycleMessage {
+    let cause = match e {
+        StoreError::Io(_) => "io",
+        StoreError::Sqlite(_) | StoreError::WriterFailed(_) | StoreError::SearchUnavailable => {
+            "store"
+        }
+        StoreError::WriterStopped | StoreError::Discarded => "cancelled",
+        _ => "internal",
+    };
     LifecycleMessage {
         seq: 0,
         severity: Severity::Warning,
-        message: MsgRef::plain(messages::SEARCH_REBUILD_FAILED),
+        message: MsgRef::with(
+            messages::SEARCH_REBUILD_FAILED,
+            vec![("cause", ParamValue::Text(cause.to_owned()))],
+        ),
     }
 }
 
@@ -203,5 +245,62 @@ mod tests {
         );
         assert_eq!(got[0].severity, Severity::Warning);
         assert_eq!(got[1].severity, Severity::Info);
+    }
+
+    #[test]
+    fn cleanup_messages_name_their_cause() {
+        let ws = Workspace::temporary().unwrap();
+        let report = CleanupReport {
+            refused: vec!["a".into()],
+            unreadable: vec!["b".into(), "c".into()],
+            failed: vec!["d".into(), "e".into(), "f".into()],
+            unsafe_dirs: vec!["/w".into()],
+            ..CleanupReport::default()
+        };
+        let got: Vec<LifecycleMessage> = startup(&ws, Some(&report));
+        let unsafe_dir = LifecycleMessage {
+            seq: 0,
+            severity: Severity::Warning,
+            message: MsgRef::with(
+                messages::LIFECYCLE_CLEANUP_UNSAFE,
+                vec![("dir", ParamValue::Text("/w".to_owned()))],
+            ),
+        };
+        let counted = |id: &'static str, n| LifecycleMessage {
+            seq: 0,
+            severity: Severity::Warning,
+            message: MsgRef::with(
+                ma_core::MsgDef {
+                    id,
+                    params: &["count"],
+                },
+                vec![("count", ParamValue::UInt(n))],
+            ),
+        };
+        assert_eq!(
+            got,
+            vec![
+                unsafe_dir,
+                counted("lifecycle-cleanup-refused", 1),
+                counted("lifecycle-cleanup-unreadable", 2),
+                counted("lifecycle-cleanup-failed", 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn search_rebuild_causes_are_named() {
+        use ma_store::StoreError;
+        let cause = |e: &StoreError| match search_rebuild_failed(e).message.params.as_slice() {
+            [(k, ParamValue::Text(c))] if k == "cause" => c.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            cause(&StoreError::Io(std::io::ErrorKind::Other.into())),
+            "io"
+        );
+        assert_eq!(cause(&StoreError::SearchUnavailable), "store");
+        assert_eq!(cause(&StoreError::WriterStopped), "cancelled");
+        assert_eq!(cause(&StoreError::FrameIndexOverflow), "internal");
     }
 }

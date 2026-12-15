@@ -13,6 +13,8 @@ ma-core = { path = "../crates/ma-core" }
 ma-ts = { path = "../crates/ma-ts", features = ["testutil"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+# Arrêt des enfants de `ui serve` (pont, groupe de Vite) sur SIGINT et SIGTERM.
+ctrlc = { version = "3", features = ["termination"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "2"
 walkdir = "2"
@@ -22,3 +24,6 @@ sha2 = "0.11"
 syn = { version = "2", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 toml = "1"
+
+[dev-dependencies]
+ma-trace = { path = "../crates/ma-trace" }

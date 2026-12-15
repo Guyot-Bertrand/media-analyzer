@@ -19,6 +19,8 @@
 //! `report_target` → `Option<FrameRef>` ; `set_settings` → `Settings`, comme `settings` ;
 //! `select_video`, `close`, `cancel_job` → `()`), et les octets hors JSON (`frame_pixels`, `syntax_bytes`).
 
+#[cfg(feature = "dispatch")]
+pub mod dispatch;
 mod error;
 mod event;
 mod export;
@@ -76,10 +78,12 @@ pub use session::{
     Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState, VideoInfo,
 };
 pub use settings::{
-    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy,
+    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
     ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
 };
-pub use structure::{NodeKind, NodeState, StreamKindName, Structure, StructureNode};
+pub use structure::{
+    NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,
+};
 pub use syntax::{
     ActiveParamView, AlignRuleName, AlignStatusName, Alignment, AuUnitView, AudioCodecName,
     BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, NodeValue, ParamUnitView,
@@ -90,9 +94,9 @@ pub use syntax::{
 };
 pub use transport::{
     Analyses, AnalysisRef, AnalysisStatus, BitrateSeries, BitrateStats, IndicatorRow,
-    IndicatorStateName, OccurrenceRef, PcrInfo, PcrInfoRowView, PidBpsView, PidRateView,
-    ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TrDashboard, TrHistogram,
-    TrIndicatorCode, TrPriority,
+    IndicatorStateName, IndicatorView, OccurrenceRef, PcrInfo, PcrInfoRowView, PidBpsView,
+    PidRateView, ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TrDashboard,
+    TrHistogram, TrIndicatorCode, TrPriority,
 };
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.

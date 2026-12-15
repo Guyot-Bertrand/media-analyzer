@@ -1,0 +1,82 @@
+/* Ligne clé / valeur (DataPanel.dc.html : 22 px, clé de 112 px en text-3, valeur copiable). */
+.kv {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 22px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+}
+
+.kv[data-copied="true"] {
+  background: var(--bg-selected);
+}
+
+.kv-key {
+  width: 112px;
+  flex: none;
+  overflow: hidden;
+  color: var(--text-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: help;
+}
+
+/* Une ligne copiée (fond bg-selected) n'emploie que text et text-2 (contraste, 12-revue-m6a). */
+.kv[data-copied="true"] .kv-key {
+  color: var(--text-2);
+}
+
+.kv-value {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.kv-value.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+}
+
+button.kv-value {
+  cursor: copy;
+}
+
+button.kv-value:hover {
+  background: var(--bg-hover);
+}
+
+.kv-dim {
+  color: var(--text-3);
+}
+
+.kv-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Icône de copie : visible au survol, au focus et sur la ligne copiée (accent). */
+.kv-copy {
+  flex: none;
+  color: var(--accent);
+  visibility: hidden;
+}
+
+button.kv-value:hover .kv-copy,
+button.kv-value:focus-visible .kv-copy,
+.kv[data-copied="true"] .kv-copy {
+  visibility: visible;
+}

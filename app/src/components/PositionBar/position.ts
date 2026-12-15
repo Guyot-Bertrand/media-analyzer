@@ -1,0 +1,76 @@
+// Géométrie de la barre de position (Thumbnails.dc.html, Indexation.dc.html) : la barre représente
+// le fichier entier ; sa partie indexée (`bytes_done / bytes_total`, toute la barre une fois l'index
+// complet) porte les images publiées, réparties régulièrement ; le reste est hachuré et non
+// cliquable (NAV.BAR.02). Les repères des messages se placent à leur octet dans le fichier
+// (NAV.BAR.01), regroupés quand ils tombent au même endroit.
+import type { Severity } from "@contract";
+
+/**
+ * Image la plus proche du point `x` d'une barre de `width` px dont la part `indexedFraction` porte
+ * `total` images publiées ; `null` dans la partie hachurée (non indexée) ou sans image.
+ */
+export function positionToFrame(
+  x: number,
+  width: number,
+  indexedFraction: number,
+  total: number,
+): number | null {
+  if (width <= 0 || total <= 0 || indexedFraction <= 0) return null;
+  const f = Math.max(0, x / width);
+  if (f > indexedFraction) return null;
+  const pres = Math.round((Math.min(f, indexedFraction) / indexedFraction) * (total - 1));
+  return Math.min(total - 1, Math.max(0, pres));
+}
+
+/** Position (fraction de la barre) de l'image `presIdx` : inverse de `positionToFrame`. */
+export function frameToPosition(presIdx: number, indexedFraction: number, total: number): number {
+  if (total <= 1) return 0;
+  return (Math.min(presIdx, total - 1) / (total - 1)) * indexedFraction;
+}
+
+/** Message d'erreur ou d'avertissement à placer sur la barre. */
+export interface MarkerSource {
+  seq: number;
+  severity: Severity;
+  offset: number | null;
+}
+
+/** Repère : messages tombés au même endroit, leur gravité la plus haute et le premier d'entre eux. */
+export interface MarkerBucket {
+  /** Position dans le fichier, de 0 à 1. */
+  fraction: number;
+  severity: "error" | "warning";
+  /** Messages du repère, dont les erreurs. */
+  count: number;
+  errors: number;
+  /** Message où mène le repère : le plus ancien de sa gravité. */
+  seq: number;
+}
+
+/** Repères par 1/2000 de la barre (moins d'un pixel en 1920 px) : un par endroit. */
+const BUCKETS = 2000;
+
+/** Repères des messages d'un fichier de `size` octets, par position croissante. */
+export function markerBuckets(rows: readonly MarkerSource[], size: number): MarkerBucket[] {
+  if (size <= 0) return [];
+  const byKey = new Map<number, MarkerBucket>();
+  for (const r of rows) {
+    if (r.offset === null || (r.severity !== "error" && r.severity !== "warning")) continue;
+    const fraction = Math.min(1, Math.max(0, r.offset / size));
+    const key = Math.round(fraction * BUCKETS);
+    const b = byKey.get(key);
+    if (b === undefined) {
+      byKey.set(key, { fraction: key / BUCKETS, severity: r.severity, count: 1, errors: r.severity === "error" ? 1 : 0, seq: r.seq });
+      continue;
+    }
+    b.count += 1;
+    if (r.severity === "error") b.errors += 1;
+    if (r.severity === "error" && b.severity === "warning") {
+      b.severity = "error";
+      b.seq = r.seq;
+    } else if (r.severity === b.severity && r.seq < b.seq) {
+      b.seq = r.seq;
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.fraction - b.fraction);
+}

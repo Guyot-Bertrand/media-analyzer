@@ -221,6 +221,22 @@ fn histogram_regroups_to_points() {
         .unwrap();
     assert_eq!(three.len(), 3);
     assert_eq!(three.iter().sum::<u64>(), 1_024);
+    // Plusieurs PID réunis en une lecture (revue finale M6a R-m4) ; aucun : tous.
+    assert_eq!(
+        s.tr_histogram_of(run, Indicator::Continuity, &[0x101, 0x102], 16)
+            .unwrap(),
+        [128; 16]
+    );
+    assert_eq!(
+        s.tr_histogram_of(run, Indicator::Continuity, &[0x102, 0x999], 16)
+            .unwrap(),
+        [64; 16]
+    );
+    assert_eq!(
+        s.tr_histogram_of(run, Indicator::Continuity, &[], 16)
+            .unwrap(),
+        [128; 16]
+    );
 }
 
 #[test]

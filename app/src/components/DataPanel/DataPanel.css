@@ -1,0 +1,169 @@
+/* Panneau Données (DataPanel.dc.html) : en-tête de 32 px sur bg-2, onglets de 30 px, rubriques à
+   titre de 11 px en text-2 suivi d'un filet, lignes clé / valeur (KeyValue.css). */
+.dp {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+}
+
+.dp-head {
+  height: 32px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 6px 0 var(--space-3);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.dp-title {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.dp-spacer {
+  flex: 1;
+}
+
+.dp-icon-button {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.dp-icon-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.dp-tabs {
+  height: 30px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.dp-tab {
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dp-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.dp-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 0 10px;
+}
+
+.dp-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px var(--space-3) var(--space-1);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.dp-group-line {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.dp-soon {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-3);
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 14px;
+}
+
+.dp-note {
+  margin: 0;
+  padding: 2px var(--space-3);
+  color: var(--text-3);
+}
+
+.dp-error {
+  color: var(--err);
+}
+
+/* Badge du type d'image (couleurs des vignettes). */
+.dp-badge {
+  min-width: 16px;
+  flex: none;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-badge);
+  color: var(--on-type);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
+
+.dp-badge-I {
+  background: var(--type-i);
+}
+
+.dp-badge-P {
+  background: var(--type-p);
+}
+
+.dp-badge-B {
+  background: var(--type-b);
+}
+
+.dp-copy-status {
+  flex: none;
+  margin: 0;
+  padding: 0 var(--space-3);
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  line-height: 20px;
+  border-top: 1px solid var(--line);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dp-copy-status:empty {
+  display: none;
+}
+
+.dp-copy-status.dp-error {
+  color: var(--err);
+}

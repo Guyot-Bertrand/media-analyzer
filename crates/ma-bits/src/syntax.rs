@@ -218,6 +218,9 @@ pub struct TreeRecorder {
     last: Option<usize>,
     /// Dernier champ, cible de `interp`.
     last_field: Option<usize>,
+    /// Règles posées par `fault` sur un groupe (avant son premier champ), dans l'ordre : un
+    /// nœud ne garde que la dernière dans `error`, celles-ci les gardent toutes.
+    pub group_rules: Vec<(u32, &'static Rule)>,
 }
 
 fn idx32(n: usize) -> u32 {
@@ -245,6 +248,7 @@ impl TreeRecorder {
             idx: Idx::default(),
             last: None,
             last_field: None,
+            group_rules: Vec::new(),
         }
     }
 
@@ -353,10 +357,16 @@ impl Recorder for TreeRecorder {
     }
 
     fn fault(&mut self, rule: &'static Rule) {
-        if let Some(n) = self.last.and_then(|k| self.nodes.get_mut(k)) {
-            // La feuille opaque de la borne garde la première règle posée sur la suite.
-            if self.capped != self.last || n.error.is_none() {
-                n.error = Some(rule);
+        if let Some(k) = self.last {
+            let capped = self.capped == self.last;
+            if let Some(n) = self.nodes.get_mut(k) {
+                // La feuille opaque de la borne garde la première règle posée sur la suite.
+                if !capped || n.error.is_none() {
+                    n.error = Some(rule);
+                }
+                if n.value.is_none() && self.group_rules.len() < MAX_FAULTS {
+                    self.group_rules.push((idx32(k), rule));
+                }
             }
         }
     }
@@ -867,6 +877,34 @@ mod tests {
         // Le groupe garde sa faute à la sortie sans erreur.
         assert_eq!(t.nodes[1].error, Some(&R));
         assert_eq!(t.nodes[2].error, None);
+    }
+
+    #[test]
+    fn every_rule_set_on_a_group_is_kept() {
+        static R2: Rule = Rule {
+            def: MsgDef {
+                id: "syn-test-2",
+                params: &["clause", "value"],
+            },
+            clause: "§0",
+            severity: Severity::Warning,
+        };
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::new(&[0x12, 0x34], &mut t);
+        s.group("g", |s| {
+            s.fault(&R, 1);
+            s.fault(&R2, 2);
+            s.u("b", 8)?;
+            // Faute du champ : pas une règle du groupe.
+            s.fault(&R, 3);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.faults.as_slice().len(), 3);
+        // Le groupe ne garde que la dernière dans `error`, mais les deux sont notées.
+        assert_eq!(t.nodes[0].error, Some(&R2));
+        assert_eq!(t.group_rules, vec![(0, &R), (0, &R2)]);
+        assert_eq!(t.nodes[1].error, Some(&R));
     }
 
     #[test]

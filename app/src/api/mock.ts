@@ -1,0 +1,222 @@
+// Mock d'enregistrements : rejoue `contract/recordings/*.json` (scénarios enregistrés sur le vrai
+// moteur par `cargo xtask mock record`), pour les tests rapides sans moteur. Une requête absente de
+// l'enregistrement rejette `mock_miss` ; le mock n'invente jamais de valeur, ni d'octets.
+//
+// Ce module n'est jamais importé statiquement par le code de l'application : seulement par un
+// import dynamique en mode mock, pour rester hors de la construction servie par le pont.
+import type { ApiError, Event, JobId, JobInfo, Reply, SessionId } from "@contract";
+import { EngineFailure, TransportFailure } from "./errors";
+import type { ByteMethod, ByteReq, Host, Method, Req, Res, Transport } from "./types";
+
+/** Appel enregistré : réponse ou erreur du moteur. */
+export interface RecordedCall {
+  method: Method;
+  request: unknown;
+  response?: unknown;
+  error?: ApiError;
+}
+
+/** Scénario enregistré sur un fichier du corpus généré. */
+export interface Recording {
+  api_version: number;
+  file: string;
+  calls: RecordedCall[];
+  events: Event[];
+}
+
+const loaders = import.meta.glob<Recording>("../../../contract/recordings/*.json", {
+  import: "default",
+});
+
+/** Enregistrements du contrat, par nom de fichier sans extension (`ts_ref`…). */
+export async function loadRecordings(): Promise<Map<string, Recording>> {
+  const entries = await Promise.all(
+    Object.entries(loaders).map(async ([path, load]): Promise<[string, Recording]> => {
+      const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.json$/, "");
+      return [name, await load()];
+    }),
+  );
+  return new Map(entries.sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/**
+ * JSON canonique d'une requête : clés triées, champs `null` ou absents retirés des objets (un
+ * champ optionnel du contrat peut être omis ou `null`). Les éléments des tableaux restent.
+ */
+export function canonicalJson(v: unknown): string {
+  return JSON.stringify(canonical(v));
+}
+
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) {
+    return v.map((x) => (x === undefined ? null : canonical(x)));
+  }
+  if (typeof v === "object" && v !== null) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(v).sort()) {
+      const x = (v as Record<string, unknown>)[key];
+      if (x !== null && x !== undefined) out[key] = canonical(x);
+    }
+    return out;
+  }
+  return v;
+}
+
+function keyOf(method: string, request: unknown): string {
+  return `${method} ${canonicalJson(request)}`;
+}
+
+function sessionOfEvent(e: Event): SessionId | null {
+  if (e.type === "job") return e.job.session;
+  if ("session" in e) return e.session;
+  return null;
+}
+
+export class MockTransport implements Transport {
+  /**
+   * Réponses par requête canonique, dans l'ordre enregistré. Une requête répétée plus souvent
+   * qu'enregistrée reçoit à nouveau la dernière réponse enregistrée (la dernière se répète).
+   */
+  private readonly replies = new Map<string, { calls: RecordedCall[]; next: number }>();
+  private readonly events = new Set<(e: Event) => void>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private opened = false;
+
+  constructor(private readonly rec: Recording) {
+    for (const call of rec.calls) {
+      const key = keyOf(call.method, call.request);
+      const entry = this.replies.get(key);
+      if (entry === undefined) {
+        this.replies.set(key, { calls: [call], next: 0 });
+      } else {
+        entry.calls.push(call);
+      }
+    }
+  }
+
+  call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>> {
+    const key = keyOf(method, request);
+    const entry = this.replies.get(key);
+    const recorded = entry?.calls[Math.min(entry.next, entry.calls.length - 1)];
+    // Un appel enregistré sans réponse ni erreur ne rend rien d'inventé (pas de `null`).
+    if (
+      entry === undefined ||
+      recorded === undefined ||
+      (recorded.error === undefined && !("response" in recorded))
+    ) {
+      return Promise.reject(
+        new TransportFailure("mock_miss", `${key} not recorded in ${this.rec.file}`),
+      );
+    }
+    entry.next += 1;
+    if (recorded.error !== undefined) {
+      return Promise.reject(new EngineFailure(structuredClone(recorded.error)));
+    }
+    const response = structuredClone(recorded.response) as Res<M>;
+    if (method === "open") {
+      this.emitAfterOpen(response as SessionId);
+    }
+    const reply = response as Partial<Reply<unknown>> | null;
+    if (reply !== null && typeof reply === "object" && reply.type === "deferred") {
+      const deferred = reply as Extract<Reply<unknown>, { type: "deferred" }>;
+      this.completeDeferred(deferred.session, deferred.job);
+    }
+    return Promise.resolve(response);
+  }
+
+  bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null> {
+    return Promise.reject(
+      new TransportFailure("mock_miss", `${keyOf(method, request)}: the mock has no bytes`),
+    );
+  }
+
+  onEvent(listener: (e: Event) => void): () => void {
+    this.events.add(listener);
+    return () => this.events.delete(listener);
+  }
+
+  /** Le mock est toujours « connecté » : l'auditeur l'apprend aussitôt. */
+  onConnection(listener: (up: boolean) => void): () => void {
+    listener(true);
+    return () => undefined;
+  }
+
+  /** Toujours connecté : rien à retenter. */
+  reconnect(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+
+  dispose(): void {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+    this.events.clear();
+  }
+
+  /**
+   * Une réponse différée rejouée dont le `job_result` est enregistré : le mock émet la fin de sa
+   * tâche (les enregistrements ne gardent pas l'événement des tâches de requête), à l'état tiré
+   * du résultat : `done`, `cancelled` pour une erreur `cancelled`, `failed` pour une autre erreur.
+   */
+  private completeDeferred(session: SessionId, job: JobId): void {
+    const result = this.replies.get(keyOf("job_result", { session, job }))?.calls[0];
+    if (result === undefined) return;
+    const error = result.error ?? null;
+    const state: JobInfo["state"] =
+      error === null ? "done" : error.type === "cancelled" ? "cancelled" : "failed";
+    const info: JobInfo = {
+      job,
+      session,
+      kind: "query",
+      priority: "interactive",
+      state,
+      progress: null,
+      step: null,
+      runs: [],
+      error,
+    };
+    this.emitLater([{ type: "job", job: info }]);
+  }
+
+  /** Émet après la livraison de la réponse en cours (tâche suivante de la boucle). */
+  private emitLater(events: Event[]): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      for (const e of events) {
+        for (const l of [...this.events]) {
+          try {
+            l(structuredClone(e));
+          } catch (err) {
+            console.error("mock event listener failed", err);
+          }
+        }
+      }
+    }, 0);
+    this.timers.add(timer);
+  }
+
+  /**
+   * Après la réponse d'`open`, émet les événements enregistrés de la session ouverte (et, à la
+   * première ouverture, ceux qui ne citent aucune session), dans l'ordre enregistré.
+   */
+  private emitAfterOpen(session: SessionId): void {
+    const first = !this.opened;
+    this.opened = true;
+    const events = this.rec.events.filter((e) => {
+      const s = sessionOfEvent(e);
+      return s === session || (s === null && first);
+    });
+    this.emitLater(events);
+  }
+}
+
+/**
+ * Hôte du mock : aucun fichier local (spec, `Host` du mock). `stat` rend donc toujours `null`
+ * (« introuvable ») : voulu, un fichier récent est alors montré disparu dans le mock, et un fichier
+ * ouvert est mémorisé avec la taille rendue par le moteur (date de modification inconnue).
+ */
+export const mockHost: Host = {
+  kind: "mock",
+  stat: () => Promise.resolve(null),
+  complete: () => Promise.resolve([]),
+  canDropFiles: false,
+};

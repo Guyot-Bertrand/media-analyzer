@@ -1,0 +1,204 @@
+//! Banc commun des tests du pont : moteur réel (`FFmpeg` en logiciel, réglages et espace de
+//! travail temporaires), clients WebSocket (`tokio-tungstenite`) et HTTP (`reqwest`). Aucune
+//! attente fixe : les tests attendent des messages.
+
+#![allow(dead_code)]
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use futures_util::{SinkExt, StreamExt};
+use ma_bridge::{Bridge, BridgeConfig};
+use ma_core::Codec;
+use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
+use ma_engine::events::EventReceiver;
+use ma_engine::{Engine, EngineOptions, TestHooks};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Fabrique `FFmpeg` forcée en logiciel (résultats identiques avec ou sans VA-API).
+struct SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory);
+
+impl DecoderFactory for SoftwareFfmpeg {
+    fn open(&self, codec: Codec, _pref: ModePref) -> Result<Box<dyn Decoder>, DecodeError> {
+        self.0.open(codec, ModePref::SoftwareOnly)
+    }
+}
+
+/// Jeton imposé des tests.
+pub fn token() -> String {
+    "t".repeat(64)
+}
+
+/// Réglages des tests : jeton imposé [`token`].
+pub fn cfg() -> BridgeConfig {
+    BridgeConfig {
+        token: Some(token()),
+        ..BridgeConfig::default()
+    }
+}
+
+/// Moteur neuf (réglages et espace de travail temporaires) et son récepteur d'événements.
+pub fn engine() -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
+    let config = tempfile::tempdir().expect("dossier des réglages");
+    let opts = EngineOptions {
+        config_dir: Some(config.path().to_owned()),
+        workspace: Some(Arc::new(
+            ma_store::Workspace::temporary().expect("espace de travail temporaire"),
+        )),
+        decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
+        resolver: Arc::new(ma_open::FsResolver),
+        test: TestHooks::default(),
+    };
+    let (engine, events) = Engine::start(opts).expect("démarrage du moteur");
+    (Arc::new(engine), events, config)
+}
+
+pub struct Harness {
+    pub bridge: Bridge,
+    pub engine: Arc<Engine>,
+    _config: tempfile::TempDir,
+}
+
+/// Pont neuf sur un moteur neuf.
+pub async fn start(cfg: BridgeConfig) -> Harness {
+    let (engine, events, config) = engine();
+    let bridge = Bridge::start(Arc::clone(&engine), events, cfg)
+        .await
+        .expect("démarrage du pont");
+    Harness {
+        bridge,
+        engine,
+        _config: config,
+    }
+}
+
+/// Ouvre `/ws?token=<token>` avec les en-têtes donnés (`Host` remplacé s'il y figure).
+pub async fn connect(b: &Bridge, token: &str, headers: &[(&str, &str)]) -> Result<Ws, WsError> {
+    connect_url(&format!("ws://{}/ws?token={token}", b.addr()), headers)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+/// Poignée de main sur `url` avec `headers` ; rend aussi la réponse du pont.
+pub async fn connect_url(
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<
+    (
+        Ws,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    WsError,
+> {
+    let mut req = url.into_client_request().expect("URL du WebSocket");
+    for (k, v) in headers {
+        req.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            HeaderValue::from_str(v).unwrap(),
+        );
+    }
+    tokio_tungstenite::connect_async(req).await
+}
+
+/// Statut HTTP d'une poignée de main refusée.
+pub fn refused(r: Result<Ws, WsError>) -> u16 {
+    match r {
+        Err(WsError::Http(resp)) => resp.status().as_u16(),
+        Err(e) => panic!("refus attendu, autre erreur : {e}"),
+        Ok(_) => panic!("refus attendu, connexion acceptée"),
+    }
+}
+
+/// Ferme `ws` et attend que le pont ait fermé la connexion.
+pub async fn close(mut ws: Ws) {
+    let _ = ws.close(None).await;
+    while let Some(Ok(_)) = ws.next().await {}
+}
+
+/// Client du protocole : appels par `id`, événements mis de côté pour [`Client::event`].
+pub struct Client {
+    pub ws: Ws,
+    events: VecDeque<Value>,
+    replies: VecDeque<Value>,
+}
+
+impl Client {
+    pub async fn connect(b: &Bridge) -> Client {
+        Client {
+            ws: connect(b, &token(), &[])
+                .await
+                .expect("connexion du client"),
+            events: VecDeque::new(),
+            replies: VecDeque::new(),
+        }
+    }
+
+    pub async fn send(&mut self, id: u64, method: &str, request: Value) {
+        let text = json!({ "id": id, "method": method, "request": request }).to_string();
+        self.ws.send(Message::text(text)).await.expect("envoi");
+    }
+
+    /// Prochain message JSON du pont, rangé dans sa file.
+    async fn pump(&mut self) {
+        loop {
+            match self
+                .ws
+                .next()
+                .await
+                .expect("connexion ouverte")
+                .expect("lecture")
+            {
+                Message::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).expect("JSON du pont");
+                    if v.get("event").is_some() {
+                        self.events.push_back(v["event"].clone());
+                    } else {
+                        self.replies.push_back(v);
+                    }
+                    return;
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                other => panic!("message inattendu : {other:?}"),
+            }
+        }
+    }
+
+    /// Réponse de l'appel `id` (les autres réponses restent en file).
+    pub async fn reply(&mut self, id: u64) -> Value {
+        loop {
+            if let Some(i) = self.replies.iter().position(|r| r["id"] == id) {
+                return self.replies.remove(i).unwrap();
+            }
+            self.pump().await;
+        }
+    }
+
+    pub async fn call(&mut self, id: u64, method: &str, request: Value) -> Value {
+        self.send(id, method, request).await;
+        self.reply(id).await
+    }
+
+    /// Premier événement qui vérifie `pred` (les précédents sont consommés).
+    pub async fn event(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            while let Some(e) = self.events.pop_front() {
+                if pred(&e) {
+                    return e;
+                }
+            }
+            self.pump().await;
+        }
+    }
+}
+
+/// Requête HTTP vers le pont.
+pub fn get(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new().get(format!("http://{}{path}", b.addr()))
+}

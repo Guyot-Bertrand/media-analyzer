@@ -1,0 +1,30 @@
+/* Infobulle (Systeme.dc.html : fond bg-3, bord line-strong, rayon 6 px, 300 px au plus). */
+.tooltip {
+  position: fixed;
+  z-index: 100;
+  max-width: 300px;
+  box-sizing: border-box;
+  padding: var(--space-2) 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--bg-3);
+  box-shadow: var(--shadow-tooltip);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  pointer-events: none;
+}
+
+.tooltip-text {
+  display: block;
+  /* Lignes d'un texte composé (vignette, barre de position) gardées. */
+  white-space: pre-line;
+}
+
+.tooltip-keys {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}

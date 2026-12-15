@@ -25,6 +25,7 @@
   --warn-bg: rgba(240, 136, 62, 0.12);
   --err-bg: rgba(255, 107, 97, 0.12);
   --led-glyph: #0B0E13;
+  --led-run-track: #384152; /* piste de la LED « en cours » (Led.dc.html) */
   --video-bg: #000000;
 }
 
@@ -53,7 +54,11 @@
   --warn-bg: rgba(181, 71, 8, 0.09);
   --err-bg: rgba(196, 35, 45, 0.08);
   --led-glyph: #FFFFFF;
+  --led-run-track: #D8DDE5;
   --video-bg: #15181D;
+  /* Séries du graphe de débits, thème clair (BitrateView.dc.html) */
+  --series-1: #4A5FD6; --series-2: #A8771A; --series-3: #14897C;
+  --series-4: #9A48B8; --series-5: #5C6878; --series-6: #B4BCC8;
 }
 
 :root {
@@ -61,8 +66,17 @@
   --type-i: #C8323A;
   --type-p: #237A35;
   --type-b: #2563D6;
+  --on-type: #FFFFFF;
 
-  /* Séries du graphe de débits (thème sombre ; voir BitrateView pour le clair) */
+  /* Superpositions de la vue Vidéo, sur l'image dans les deux thèmes (VideoView.dc.html) */
+  --grid-slice: #FFFFFF;
+  --grid-tile: #FFD43B;
+  --overlay-label-bg: rgba(0, 0, 0, 0.72);
+  --overlay-bg: rgba(0, 0, 0, 0.78);
+  --overlay-text: #E6EAF0;
+  --overlay-text-2: #AEB7C4;
+
+  /* Séries du graphe de débits (thème sombre ; le clair, plus spécifique, les remplace) */
   --series-1: #8C9EFF; --series-2: #E0B45C; --series-3: #3CC9B8;
   --series-4: #D08CE8; --series-5: #7F8A99; --series-6: #4A5466;
 
@@ -76,6 +90,10 @@
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-6: 24px;
   --radius-badge: 3px; --radius-control: 5px; --radius-panel: 6px; --radius-card: 10px;
   --row-h: 22px; --tree-row-h: 36px; --control-h: 28px;
+
+  /* Ombres des infobulles et des dialogues (Systeme.dc.html, Etats.dc.html) */
+  --shadow-tooltip: 0 8px 20px rgba(0, 0, 0, 0.4);
+  --shadow-dialog: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

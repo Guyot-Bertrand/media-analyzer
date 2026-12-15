@@ -15,10 +15,11 @@ use common::{
 };
 use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
+use ma_engine::api::EngineRequest as _;
 use ma_engine::api::{
     AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
-    JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportFilter, ReportFrom,
-    RootInfo, SessionId, SessionState, UnsupportedReason,
+    JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, OpenRequest, Reply, ReportFilter,
+    ReportFrom, RootInfo, SessionId, SessionState, SetSettingsRequest, UnsupportedReason,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -558,6 +559,118 @@ fn unknown_extension_asks_then_remembers() {
         "{}",
         settings_on_disk(&t)
     );
+}
+
+/// Extension d'un nom de fichier rangée et cherchée par la même règle que les réglages
+/// (`normalize_extension`) : « a.XYZ␣ » se mémorise sous « xyz » et « b.xyz » ne redemande pas son
+/// format (ni « a.XYZ␣ » rouvert).
+#[test]
+fn extension_with_spaces_and_case_is_remembered_and_found_by_the_settings_rule() {
+    let t = engine_with_ffmpeg();
+    let a = copy_as(t.files.path(), &corpus_file("ts_ref"), "a.XYZ ");
+    let s = t.open(&a, None);
+    assert_eq!(wait_state(&t.rx, SessionState::NeedsFormat, WAIT), Some(s));
+    let s = t.open(&a, Some(FormatChoice::Ts));
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let keys: Vec<String> = t.settings().formats.extensions.keys().cloned().collect();
+    assert_eq!(keys, ["xyz"]);
+    for path in [a, copy_as(t.files.path(), &corpus_file("ts_ref"), "b.xyz")] {
+        let s = t.open(&path, None);
+        let states = states_until(&t.rx, SessionState::Ready);
+        assert!(
+            !states.contains(&(Some(s), SessionState::NeedsFormat)),
+            "{path:?} : {states:?}"
+        );
+    }
+}
+
+/// Case « toujours pour cette extension » décochée (`open` avec `remember: false`) : le fichier
+/// s'ouvre au format choisi, l'association n'est pas mémorisée, le fichier suivant de même
+/// extension redemande son format.
+#[test]
+fn forced_format_without_remember_is_not_memorized() {
+    let t = engine_with_ffmpeg();
+    let a = copy_as(t.files.path(), &corpus_file("ts_ref"), "a.xyz");
+    let open = |path: &Path, format, remember| {
+        OpenRequest {
+            path: path.to_str().expect("chemin UTF-8").to_owned(),
+            format,
+            remember,
+        }
+        .call(&t.engine)
+        .expect("open")
+    };
+    let s = open(&a, Some(FormatChoice::Ts), Some(false));
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert!(!t.settings().formats.extensions.contains_key("xyz"));
+
+    let b = copy_as(t.files.path(), &corpus_file("ts_ref"), "b.xyz");
+    let s = open(&b, None, None);
+    assert_eq!(wait_state(&t.rx, SessionState::NeedsFormat, WAIT), Some(s));
+    // `remember` absent : mémorisée, comme `Engine::open`.
+    let s = open(&b, Some(FormatChoice::Ts), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert_eq!(
+        t.settings().formats.extensions.get("xyz"),
+        Some(&FormatChoice::Ts)
+    );
+}
+
+/// Course de l'interface (Tâche 22) : réglages lus, puis extension mémorisée par une ouverture
+/// (`remember`), puis écriture calculée sur la lecture. Conditionnelle (`expected`), elle est
+/// refusée (`SettingsChanged`, rien d'appliqué, aucun message) au lieu d'effacer l'association ;
+/// refaite sur les réglages relus, elle passe et l'association reste.
+#[test]
+fn conditional_set_settings_never_erases_a_remembered_extension() {
+    let t = engine_with_ffmpeg();
+    let call = |settings, expected| SetSettingsRequest { settings, expected }.call(&t.engine);
+    let read = t.settings();
+    let a = copy_as(t.files.path(), &corpus_file("ts_ref"), "a.xyz");
+    let s = OpenRequest {
+        path: a.to_str().expect("chemin UTF-8").to_owned(),
+        format: Some(FormatChoice::Ts),
+        remember: Some(true),
+    }
+    .call(&t.engine)
+    .expect("open");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert_eq!(
+        t.settings().formats.extensions.get("xyz"),
+        Some(&FormatChoice::Ts)
+    );
+    let clamped = || {
+        t.lifecycle()
+            .messages
+            .iter()
+            .filter(|m| m.message.id == "settings-clamped")
+            .count()
+    };
+    assert_eq!(clamped(), 0);
+
+    let mut stale = read.clone();
+    stale.ui.hex_uppercase = !read.ui.hex_uppercase;
+    stale.video.jump_gops = 9;
+    assert_eq!(
+        call(stale, Some(read.clone())),
+        Err(ApiError::SettingsChanged)
+    );
+    let now = t.settings();
+    assert_eq!(
+        now.ui.hex_uppercase, read.ui.hex_uppercase,
+        "rien d'appliqué"
+    );
+    assert_eq!(now.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+    assert_eq!(clamped(), 0, "aucun message pour une écriture refusée");
+
+    let mut fresh = now.clone();
+    fresh.ui.hex_uppercase = !read.ui.hex_uppercase;
+    let kept = call(fresh, Some(now)).expect("réglages relus");
+    assert_eq!(kept.ui.hex_uppercase, !read.ui.hex_uppercase);
+    assert_eq!(kept.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+    assert_eq!(t.settings(), kept);
+    // Sans `expected` : écriture inconditionnelle, comme avant (tout est remplacé).
+    let kept = call(read.clone(), None).expect("inconditionnelle");
+    assert!(kept.formats.extensions.is_empty());
 }
 
 #[test]
@@ -1218,4 +1331,410 @@ fn engine_drop_reports_stuck_threads() {
         matches!(&threads, Some(ma_engine::api::ParamValue::Text(t)) if t.contains("ma-bg")),
         "{threads:?}"
     );
+}
+
+/// Bases (`.sqlite`) du dossier `dir`.
+fn bases_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "sqlite"))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Dossier de repli des espaces ouverts par `logs.work_dir` dans un moteur de [`engine_in`] :
+/// sous les fichiers du test, absent tant que le test ne le crée pas (jamais le vrai
+/// `/var/tmp/media-analyzer-<uid>/work`).
+fn fallback_of(t: &TestEngine) -> PathBuf {
+    t.files.path().join("fallback").join("work")
+}
+
+/// Moteur sur le lecteur factice, dans l'espace `ws` (dossier par défaut de l'essai) ; dossier
+/// de repli : [`fallback_of`].
+fn engine_in(ws: &Arc<Workspace>, src: &FakeSource) -> TestEngine {
+    let config = tempfile::TempDir::new().unwrap();
+    let files = tempfile::TempDir::new().unwrap();
+    let fallback = files.path().join("fallback").join("work");
+    let (engine, rx) = Engine::start(ma_engine::EngineOptions {
+        config_dir: Some(config.path().to_owned()),
+        workspace: Some(Arc::clone(ws)),
+        decoders: Arc::new(ma_decode::fake::FakeFactory::new(src)),
+        resolver: Arc::new(FsResolver),
+        test: TestHooks {
+            registry: Some(common::fake_registry(src)),
+            fallback_dir: Some(fallback),
+            ..TestHooks::default()
+        },
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    TestEngine {
+        engine,
+        rx,
+        config,
+        files,
+    }
+}
+
+fn set_work_dir(t: &TestEngine, dir: &Path) {
+    let mut s = t.settings();
+    s.logs = Some(ma_engine::api::LogSettings {
+        work_dir: Some(dir.to_str().expect("chemin UTF-8").to_owned()),
+        export_format: ma_engine::api::ExportFormat::Csv,
+    });
+    t.set_settings(s).expect("réglages");
+}
+
+#[test]
+#[ma_trace::covers("SET.LOG.01")]
+fn work_dir_setting_applies_to_the_next_open_only() {
+    let src = FakeSource::closed_gops(2, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    let file = fake_file(t.files.path(), &src);
+
+    let s = t.open(&file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let in_a = bases_in(a.dir());
+    assert_eq!(in_a.len(), 1, "base de la session dans A : {in_a:?}");
+
+    // Changé pendant la session : rien ne bouge, ni la base courante ni le dossier B.
+    set_work_dir(&t, &b);
+    assert_eq!(bases_in(a.dir()), in_a, "A garde la base courante");
+    assert!(
+        !b.exists(),
+        "set_settings ne touche pas au système de fichiers"
+    );
+    assert_eq!(t.session().state, SessionState::Ready);
+
+    t.close(s).expect("fermeture");
+    let s = t.open(&file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let in_b = bases_in(&b);
+    assert_eq!(in_b.len(), 1, "base du prochain fichier dans B : {in_b:?}");
+    let new_in_a: Vec<_> = bases_in(a.dir())
+        .into_iter()
+        .filter(|p| !in_a.contains(p))
+        .collect();
+    assert!(new_in_a.is_empty(), "A ne reçoit plus rien : {new_in_a:?}");
+
+    // Ouverture suivante dans le même dossier : même espace (une base de plus, toujours dans B).
+    t.close(s).expect("fermeture");
+    let s = t.open(&file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert!(
+        bases_in(&b).iter().any(|p| !in_b.contains(p)),
+        "nouvelle base dans B"
+    );
+    assert!(
+        bases_in(a.dir()).iter().all(|p| in_a.contains(p)),
+        "A ne reçoit toujours rien"
+    );
+}
+
+#[test]
+fn unusable_work_dir_fails_the_open_with_a_workspace_error() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b = t.files.path().join("not-a-dir");
+    std::fs::write(&b, b"x").unwrap();
+    let file = fake_file(t.files.path(), &src);
+    set_work_dir(&t, &b);
+    let s = t.open(&file, None);
+    let deadline = Instant::now() + WAIT;
+    let error = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Event::Session {
+            session,
+            state: SessionState::Failed,
+            error,
+        } = t.rx.recv_timeout(left).expect("événement Failed")
+        {
+            assert_eq!(session, Some(s));
+            break error.expect("erreur");
+        }
+    };
+    assert!(matches!(error, ApiError::Workspace { .. }), "{error:?}");
+    let json = serde_json::to_value(&error).unwrap();
+    assert_eq!(json["type"], "workspace", "{json}");
+    // Message des catalogues partagés (`open-workspace` de `ma-open`, ou un refus du dossier).
+    let id = error.message().id;
+    assert!(
+        id == "open-workspace" || id.starts_with("store-workdir"),
+        "{id}"
+    );
+    assert!(
+        bases_in(a.dir()).is_empty(),
+        "rien dans le dossier par défaut"
+    );
+}
+
+/// Fichiers de verrou d'instance (`.lock`) du dossier `dir`.
+fn locks_in(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |it| {
+        it.filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "lock"))
+            .count()
+    })
+}
+
+fn clear_work_dir(t: &TestEngine) {
+    let mut s = t.settings();
+    s.logs = None;
+    t.set_settings(s).expect("réglages");
+}
+
+/// Ouvre `file` et attend `Ready`.
+fn open_ready(t: &TestEngine, file: &Path) -> SessionId {
+    let s = t.open(file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    s
+}
+
+/// Attend `cond` (jusqu'à `WAIT`).
+fn eventually(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !cond() {
+        assert!(Instant::now() < deadline, "{what} : pas en {WAIT:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn relative_work_dir_fails_the_open_with_a_workspace_error() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let file = fake_file(t.files.path(), &src);
+    set_work_dir(&t, Path::new("relatif/work"));
+    let s = t.open(&file, None);
+    assert_eq!(wait_state_any(&t.rx, SessionState::Failed), Some(s));
+    let e = t.session().error.expect("erreur");
+    assert!(matches!(e, ApiError::Workspace { .. }), "{e:?}");
+    assert!(
+        !Path::new("relatif").exists(),
+        "rien de créé sous le dossier courant"
+    );
+    assert_eq!(bases_in(a.dir()), Vec::<PathBuf>::new());
+}
+
+/// `Failed` attendu (au contraire de [`wait_state`]).
+fn wait_state_any(rx: &EventReceiver, state: SessionState) -> Option<SessionId> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Event::Session {
+            session,
+            state: got,
+            ..
+        } = rx.recv_timeout(left).expect("événement de session")
+            && got == state
+        {
+            return session;
+        }
+    }
+}
+
+/// Le nettoyage du dossier ouvert par `logs.work_dir` (fichiers d'une instance morte) arrive
+/// au journal du cycle de vie, comme celui du démarrage.
+#[test]
+fn new_work_dir_cleanup_reaches_the_lifecycle_journal() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    std::fs::create_dir(&b).unwrap();
+    std::fs::write(b.join("ma-1-ab-0.sqlite"), b"").unwrap();
+    assert_eq!(has(&t, "lifecycle-cleanup-removed"), 0);
+    set_work_dir(&t, &b);
+    open_ready(&t, &fake_file(t.files.path(), &src));
+    assert!(
+        !b.join("ma-1-ab-0.sqlite").exists(),
+        "base orpheline supprimée"
+    );
+    let removed: Vec<_> = t
+        .lifecycle()
+        .messages
+        .into_iter()
+        .filter(|m| m.message.id == "lifecycle-cleanup-removed")
+        .collect();
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert_eq!(
+        removed[0].message.params,
+        vec![("count".to_owned(), ma_engine::api::ParamValue::UInt(1))]
+    );
+}
+
+/// Second chemin du nettoyage (dossier ouvert par `logs.work_dir`) : chaque cause a son message
+/// au journal, comme au démarrage. Verrou en 0000 (accès refusé), verrou illisible (un dossier
+/// porte son nom), base non supprimable (un dossier non vide porte son nom), dossier de repli
+/// en 0755 (non sûr). L'accès refusé n'est pas vérifié sous root (qui lit un fichier en 0000).
+#[test]
+fn work_dir_cleanup_messages_name_their_cause() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    std::fs::create_dir(&b).unwrap();
+    let root = std::fs::metadata(&b).unwrap().uid() == 0;
+    if root {
+        eprintln!("accès refusé non vérifié : root lit un verrou en 0000");
+    }
+    let refused = b.join("ma-3-ef.lock");
+    std::fs::write(&refused, b"").unwrap();
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::create_dir(b.join("ma-1-ab.lock")).unwrap();
+    std::fs::create_dir(b.join("ma-2-cd-0.sqlite")).unwrap();
+    std::fs::write(b.join("ma-2-cd-0.sqlite").join("x"), b"").unwrap();
+    let fallback = fallback_of(&t);
+    std::fs::create_dir_all(&fallback).unwrap();
+    std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
+    set_work_dir(&t, &b);
+    open_ready(&t, &fake_file(t.files.path(), &src));
+    let count = |id: &str| -> Vec<_> {
+        t.lifecycle()
+            .messages
+            .into_iter()
+            .filter(|m| m.message.id == id)
+            .map(|m| (m.severity, m.message.params))
+            .collect()
+    };
+    let one = vec![(
+        ma_engine::api::Severity::Warning,
+        vec![("count".to_owned(), ma_engine::api::ParamValue::UInt(1))],
+    )];
+    if !root {
+        assert_eq!(count("lifecycle-cleanup-refused"), one);
+    }
+    assert_eq!(count("lifecycle-cleanup-unreadable"), one);
+    assert_eq!(count("lifecycle-cleanup-failed"), one);
+    assert_eq!(
+        count("lifecycle-cleanup-unsafe"),
+        vec![(
+            ma_engine::api::Severity::Warning,
+            vec![(
+                "dir".to_owned(),
+                ma_engine::api::ParamValue::Text(fallback.to_string_lossy().into_owned())
+            )]
+        )]
+    );
+}
+
+/// Dossier de `logs.work_dir` distant qui retombe sur le dossier de repli, celui de l'espace du
+/// démarrage (revue finale M6a R-m11) : le repli est signalé une fois, et le nettoyage de ce
+/// dossier, déjà rapporté au démarrage, ne l'est pas une seconde fois.
+#[test]
+fn remote_work_dir_falling_back_on_the_startup_dir_reports_its_cleanup_once() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let files = tempfile::TempDir::new().unwrap();
+    let fb_root = tempfile::TempDir::new().unwrap();
+    let fb = fb_root.path().join("work");
+    std::fs::create_dir(&fb).unwrap();
+    {
+        // Repli privé : son dossier et son parent en 0700 (`prepare_fallback`).
+        use std::os::unix::fs::PermissionsExt;
+        for d in [fb_root.path(), fb.as_path()] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    // Verrou illisible (un dossier porte son nom) : rapporté par chaque nettoyage du dossier.
+    std::fs::create_dir(fb.join("ma-1-ab.lock")).unwrap();
+    let (ws, report) =
+        Workspace::open_with_fs(&fb, &|_| false, &fb_root.path().join("other")).unwrap();
+    assert_eq!(report.unreadable.len(), 1);
+    let remote_root = tempfile::TempDir::new().unwrap();
+    let remote_dir = remote_root.path().join("work");
+    let remote_prefix = remote_root.path().to_owned();
+    let config = tempfile::TempDir::new().unwrap();
+    let (engine, rx) = Engine::start(ma_engine::EngineOptions {
+        config_dir: Some(config.path().to_owned()),
+        workspace: Some(Arc::new(ws)),
+        decoders: Arc::new(ma_decode::fake::FakeFactory::new(&src)),
+        resolver: Arc::new(FsResolver),
+        test: TestHooks {
+            registry: Some(common::fake_registry(&src)),
+            cleanup: Some(report),
+            fallback_dir: Some(fb.clone()),
+            is_remote: Some(Arc::new(move |p: &Path| p.starts_with(&remote_prefix))),
+            ..TestHooks::default()
+        },
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let t = TestEngine {
+        engine,
+        rx,
+        config,
+        files,
+    };
+    set_work_dir(&t, &remote_dir);
+    open_ready(&t, &fake_file(t.files.path(), &src));
+    let ids: Vec<String> = t
+        .lifecycle()
+        .messages
+        .into_iter()
+        .map(|m| m.message.id)
+        .collect();
+    let count = |id: &str| ids.iter().filter(|i| *i == id).count();
+    assert_eq!(count("store-workdir-remote"), 1, "{ids:?}");
+    assert_eq!(count("lifecycle-cleanup-unreadable"), 1, "{ids:?}");
+    assert!(!remote_dir.exists(), "dossier distant jamais créé");
+}
+
+/// Retour au dossier par défaut : l'espace personnalisé est lâché (son verrou d'instance part
+/// une fois ses bases fermées), la base suivante revient dans A.
+#[test]
+fn back_to_the_default_work_dir_releases_the_custom_one() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    let file = fake_file(t.files.path(), &src);
+    set_work_dir(&t, &b);
+    let s = open_ready(&t, &file);
+    assert_eq!(locks_in(&b), 1);
+    t.close(s).expect("fermeture");
+    clear_work_dir(&t);
+    let before = bases_in(a.dir());
+    open_ready(&t, &file);
+    assert_eq!(
+        bases_in(a.dir()).len(),
+        before.len() + 1,
+        "base revenue dans A"
+    );
+    eventually("verrou de B rendu", || locks_in(&b) == 0);
+    eventually("bases de B supprimées", || bases_in(&b).is_empty());
+}
+
+/// Un lien vers le dossier de l'espace du démarrage (ou un chemin avec `..`) désigne ce
+/// dossier : pas de second espace, pas de second verrou d'instance.
+#[test]
+fn work_dir_naming_the_default_through_a_link_reuses_it() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let file = fake_file(t.files.path(), &src);
+    let links = tempfile::TempDir::new().unwrap();
+    let link = links.path().join("lien");
+    std::os::unix::fs::symlink(a.dir(), &link).unwrap();
+    let name = a.dir().file_name().unwrap();
+    let dotted = a.dir().join("..").join(name);
+    for dir in [link, dotted] {
+        set_work_dir(&t, &dir);
+        let s = open_ready(&t, &file);
+        assert_eq!(locks_in(a.dir()), 1, "{}", dir.display());
+        assert_eq!(bases_in(a.dir()).len(), 1, "{}", dir.display());
+        t.close(s).expect("fermeture");
+        eventually("base fermée supprimée", || bases_in(a.dir()).is_empty());
+    }
 }

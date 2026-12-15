@@ -47,8 +47,8 @@ pub use messages::MESSAGES;
 pub use readers::{EsReader, TsReader};
 pub use registry::{
     AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, ForcedFormat, FormatKind, FormatReader,
-    FrameInfo, FsResolver, Input, Location, MediaFile, OpenError, OpenOptions, Registry, Resolver,
-    RootKind, VideoTrack,
+    FrameAt, FrameInfo, FsResolver, Input, Location, MediaFile, OpenError, OpenOptions, Registry,
+    Resolver, RootKind, VideoTrack,
 };
 pub use syntax::{FrameData, FrameSyntax, MAX_POC_WALK, SeqStats, SyntaxAccess, SyntaxError};
 pub use task::{OpenStatus, OpenTask, Opener};

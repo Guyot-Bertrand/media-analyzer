@@ -3,9 +3,10 @@
 //! (`--check` compare aux fichiers commités) ; le test `recordings_are_fresh` rejoue les quatre
 //! fichiers par ce même code (et `ts_ref`, `es_h264` sous charge, en différé).
 //!
-//! Scénario (identique pour chaque fichier) : réglages (décodage logiciel, analyses lancées
-//! toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; puis
-//! `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
+//! Scénario (identique pour chaque fichier) : `session` avant toute ouverture (état `Idle` que
+//! l'interface relit au démarrage : écran d'accueil du mock), réglages (décodage logiciel, analyses
+//! lancées toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ;
+//! puis `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
 //! (toutes, RAP), `nav_targets` (images 0 et 10), `request_frame` (image 0, 640 × 360) et son
 //! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,
@@ -18,8 +19,8 @@
 //! 160 × 90) et `wait_frame` de chaque vignette ; `decode_mode` ; un **exemple de réponse
 //! différée** gardé tel quel (`report_page` de 5 lignes, voie « requêtes » tenue [`STALL_MS`]) et
 //! son `job_result` ; un export du rapport retenu après son compte (crochet de test), annulé par
-//! `cancel_job`, fini `Cancelled` ; `set_settings` avec `jump_gops = 9` (ramené à 4, message
-//! `settings-clamped`) et `lifecycle`.
+//! `cancel_job`, fini `Cancelled` ; `set_settings` conditionnel (`expected` : les réglages lus) avec
+//! `jump_gops = 9` (ramené à 4, message `settings-clamped`) et `lifecycle`.
 //! Sur [`ON_DEMAND`] seulement, une suite : `close`, réglages `OnDemand`, réouverture, attente de
 //! `Event::AnalysisAvailable` (décodage logiciel : les analyses restent à la demande),
 //! `analyses`, `start_analysis` (syntaxe), fin de l'analyse, `analyses` et `jobs`.
@@ -427,15 +428,24 @@ impl Recorder {
 
     /// Le scénario du contrat (voir la documentation du module).
     fn scenario(&mut self) {
+        self.call(SessionRequest {})
+            .expect("session avant l'ouverture");
         let mut settings = Settings::default();
         settings.ui.language = Language::Fr;
         settings.video.hw_decode = HwDecode::Off;
         settings.analysis.launch = LaunchPolicy::Always;
-        self.call(SetSettingsRequest { settings })
-            .expect("réglages");
+        self.call(SetSettingsRequest {
+            settings,
+            expected: None,
+        })
+        .expect("réglages");
         let path = self.path.clone();
         self.session = self
-            .call(OpenRequest { path, format: None })
+            .call(OpenRequest {
+                path,
+                format: None,
+                remember: None,
+            })
             .expect("ouverture");
         self.until("ouverture", |r| {
             r.sessions.iter().any(|e| {
@@ -474,6 +484,7 @@ impl Recorder {
             session,
             indicator: TrIndicatorCode::Continuity,
             pid: None,
+            pids: Vec::new(),
             points: 64,
         });
         let _ = self.reply(BitrateStatsRequest {
@@ -484,6 +495,7 @@ impl Recorder {
             session,
             pids: Vec::new(),
             points: 64,
+            video: videos.first().copied(),
         });
         let page = self.reply(ReportPageRequest {
             session,
@@ -579,10 +591,15 @@ impl Recorder {
         self.deferred_example();
         self.cancelled_export();
         // `jump_gops` hors bornes : ramené à 4, message `settings-clamped` au journal.
-        let mut settings = self.engine.settings();
+        // Écriture conditionnelle, comme celle de l'interface : sur les réglages lus.
+        let read = self.engine.settings();
+        let mut settings = read.clone();
         settings.video.jump_gops = 9;
-        self.call(SetSettingsRequest { settings })
-            .expect("réglages");
+        self.call(SetSettingsRequest {
+            settings,
+            expected: Some(read),
+        })
+        .expect("réglages");
         self.until("message du cycle de vie", |r| !r.lifecycle.is_empty());
         self.call(LifecycleRequest {}).expect("journal");
         self.until("derniers états", Recorder::merged_settled);
@@ -726,11 +743,18 @@ impl Recorder {
         self.call(CloseRequest { session }).expect("fermeture");
         let mut settings = self.engine.settings();
         settings.analysis.launch = LaunchPolicy::OnDemand;
-        self.call(SetSettingsRequest { settings })
-            .expect("réglages");
+        self.call(SetSettingsRequest {
+            settings,
+            expected: None,
+        })
+        .expect("réglages");
         let path = self.path.clone();
         self.session = self
-            .call(OpenRequest { path, format: None })
+            .call(OpenRequest {
+                path,
+                format: None,
+                remember: None,
+            })
             .expect("réouverture");
         let session = self.session;
         self.until("analyses disponibles", |r| {

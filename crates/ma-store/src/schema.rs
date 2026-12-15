@@ -13,7 +13,8 @@
 //!   TR 101 290 (`packet`, `program`, `arrival`, cause `cause_ind`/`cause_packet`), index
 //!   `(id, pid)` (dépliage d'un groupe), `(severity)` (filtre de gravité, position dans la barre de
 //!   défilement), `(pid)`, `(run, seq)` (suppression d'une analyse remplacée, rang par marques) et
-//!   `(decode_idx, pid)` partiel (messages d'une image) ;
+//!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` partiel sur les messages sans
+//!   `decode_idx` (messages situés par leur position dans une image) ;
 //! - `message_marks` : `seq` du message de rang `k × MARK_STEP` de chaque analyse (rang d'une
 //!   ligne du rapport sans `OFFSET` long), index `(run, seq)` (plus grande marque sous un `seq`) ;
 //! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family)`
@@ -28,7 +29,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "11";
+pub(crate) const SCHEMA_VERSION: &str = "12";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -83,6 +84,7 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX messages_pid ON messages(pid);
          CREATE INDEX messages_run ON messages(run, seq);
          CREATE INDEX messages_frame ON messages(decode_idx, pid) WHERE decode_idx IS NOT NULL;
+         CREATE INDEX messages_span ON messages(offset) WHERE decode_idx IS NULL;
          CREATE TABLE message_marks(
              run INTEGER NOT NULL, k INTEGER NOT NULL, seq INTEGER NOT NULL,
              PRIMARY KEY(run, k)) WITHOUT ROWID;

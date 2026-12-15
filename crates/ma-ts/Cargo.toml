@@ -12,6 +12,8 @@ workspace = true
 [features]
 # Constructeurs de paquets et re-paquetage (tests et génération du corpus uniquement).
 testutil = []
+# Retenues de la passe d'indexation (tests uniquement, `test_hooks`).
+test-hooks = []
 
 [dependencies]
 ma-core = { path = "../ma-core" }
@@ -22,7 +24,7 @@ thiserror = "2"
 
 [dev-dependencies]
 ma-bits = { path = "../ma-bits", features = ["writer"] }
-ma-ts = { path = ".", features = ["testutil"] }
+ma-ts = { path = ".", features = ["testutil", "test-hooks"] }
 serde_json = "1"
 ma-io = { path = "../ma-io", features = ["testing"] }
 ma-decode = { path = "../ma-decode", features = ["fake"] }

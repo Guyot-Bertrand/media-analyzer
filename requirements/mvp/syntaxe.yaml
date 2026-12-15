@@ -10,7 +10,7 @@
     - L'arbre de droite liste toutes les NAL de l'AU dans l'ordre du flux, avec leur type.
   levels: [unit, ui]
   source: 01 §F5 ; 03 §4.5 ; maquette SyntaxView.dc.html
-  status: validated
+  status: implemented
 
 - id: SYN.TREE.02
   title: Colonnes élément, valeur, longueur, offset, interprétation
@@ -22,7 +22,7 @@
     - La somme des longueurs des éléments d'une unité égale la taille de son RBSP (hors octets d'émulation), à l'octet près.
   levels: [unit, ui]
   source: 01 §F5 ; 02 §3.2 (parsing instrumenté)
-  status: validated
+  status: implemented
 
 - id: SYN.TREE.03
   title: Exactitude du parsing par rapport à une référence
@@ -55,7 +55,7 @@
     - La bascule convertit toutes les valeurs numériques affichées ; l'interprétation reste inchangée.
   levels: [ui]
   source: 01 §F5, §F18 ; maquette SyntaxView.dc.html
-  status: validated
+  status: implemented
 
 - id: SYN.VIEW.02
   title: Recherche, tout déplier, tout replier
@@ -66,7 +66,7 @@
     - Rechercher « pic_order » met en évidence pic_order_cnt_lsb et déplie ses parents.
   levels: [ui]
   source: 03 §4.5
-  status: validated
+  status: implemented
 
 - id: SYN.VIEW.03
   title: Vue hexadécimale synchronisée
@@ -78,17 +78,22 @@
     - Cliquer un octet sélectionne le premier élément qui commence dans cet octet.
   levels: [ui]
   source: 03 §4.5 ; maquette SyntaxView.dc.html
-  status: validated
+  status: implemented
 
 - id: SYN.ERR.01
   title: Éléments en erreur mis en évidence
   description: Un élément dont la valeur est interdite ou incohérente (contrôles de base du parseur) est affiché en rouge avec la règle violée en infobulle, et un message est ajouté au rapport.
   domain: F5
   lot: MVP
+  # 2026-12-14 (M6a, Tâche 17) : tranché par le contrôleur, à valider par le porteur — l'élément
+  # prend la couleur de la gravité de la règle rendue par le moteur ; la valeur réservée de
+  # `syn_sps_reserved` (`syn-h264-sps-reserved-zero`) est un avertissement dans ma-h264 : orange.
   acceptance:
     - Un SPS corrompu du corpus (valeur réservée) affiche l'élément en rouge, l'infobulle cite la règle, et le rapport contient un message de famille « Syntaxe ».
   levels: [unit, ui]
   source: 01 §F5 ; 03 §4.5
+  # 2026-12-15 (M6a, revue finale V-I7) : repasse à validated — en attente de la décision du porteur
+  # (sévérité du moteur = avertissement, orange) ; le critère dit « en rouge », le test vérifie l'orange.
   status: validated
 
 - id: SYN.ROBUST.01
