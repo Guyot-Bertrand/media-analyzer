@@ -186,3 +186,25 @@ export function titlePath(): Promise<string | null> {
 export async function waitOpened(path: string, timeout = 60_000): Promise<void> {
   await until(`fichier ouvert : ${path}`, async () => (await titlePath()) === path, timeout);
 }
+
+/** Saut par « Aller à » (clic dans le champ, texte remplacé au clavier, Entrée), puis image `pres` vérifiée sur les pixels. */
+export async function goTo(pres: number): Promise<void> {
+  await $('[data-testid="goto-input"]').click();
+  await browser.keys(["Control", "a"]);
+  // Une touche par action : WebKitWebDriver perd la 2e de deux touches identiques dans une même suite (« 88 » → « 8 »).
+  for (const key of [...String(pres), "Enter"]) await browser.keys(key);
+  await waitFrame(pres);
+}
+
+/** `count` pas (flèche droite ou gauche) depuis l'image `from`, chaque image vérifiée sur les pixels. */
+export async function steps(key: "ArrowRight" | "ArrowLeft", from: number, count: number): Promise<void> {
+  // Raccourcis de l'écran principal : le focus quitte le champ « Aller à ».
+  await browser.execute(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  const delta = key === "ArrowRight" ? 1 : -1;
+  for (let i = 1; i <= count; i++) {
+    await browser.keys(key);
+    await waitFrame(from + i * delta);
+  }
+}
