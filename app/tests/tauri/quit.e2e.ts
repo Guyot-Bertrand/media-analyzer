@@ -3,7 +3,7 @@
 // travail est vidé (bases de la session retirées).
 import { existsSync, readFileSync } from "node:fs";
 import { $, browser, expect } from "@wdio/globals";
-import { instancePids, session, waitFrame, waitOpened } from "./harness";
+import { assertNoConsoleErrors, instancePids, session, waitFrame, waitOpened } from "./harness";
 
 /** Attente bornée de la fin du processus (garde, pas un minutage). */
 const EXIT_TIMEOUT_MS = 20_000;
@@ -15,10 +15,15 @@ describe("quit", () => {
     await waitOpened(file);
     await waitFrame(0);
     expect(instancePids()).toHaveLength(1);
+    // Garde de console.error avant que la fenêtre ne disparaisse.
+    await assertNoConsoleErrors();
     await $('//button[@aria-haspopup="menu"][normalize-space()="Fichier"]').click();
     const quit = $('//*[@role="menuitem"][contains(normalize-space(), "Quitter l’application")]');
-    // La fenêtre disparaît pendant le clic : la réponse de WebDriver peut manquer.
-    await quit.click().catch(() => undefined);
+    // La fenêtre disparaît pendant le clic : la réponse de WebDriver peut manquer (session
+    // terminée), seule erreur admise.
+    await quit.click().catch((e: unknown) => {
+      if (!(e instanceof Error && /Session terminated without a reply/.test(e.message))) throw e;
+    });
     const deadline = Date.now() + EXIT_TIMEOUT_MS;
     while (!existsSync(exitFile) && Date.now() < deadline) await browser.pause(50);
     expect(existsSync(exitFile)).toBe(true);

@@ -1,14 +1,16 @@
 // Vue Vidéo dans la fenêtre, comme au spike : l'image affichée est l'image demandée, vérifiée sur
 // les pixels du canvas WebGL2 (numéro incrusté de `ts_cbr25`, 250 images) après un saut par
 // « Aller à » puis 20 pas avec la flèche droite.
-import { $, browser } from "@wdio/globals";
+import { $, browser, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
-import { session, waitFrame, waitOpened } from "./harness";
+import { guardConsole, session, shownCode, waitFrame, waitOpened } from "./harness";
 
 /** Image du saut : loin de l'image 0, 20 pas restent dans le fichier. */
 const JUMP = 137;
 
 describe("video", () => {
+  guardConsole();
+
   before(async () => {
     const { file } = session();
     if (file === null) throw new Error("video.e2e : fichier de la commande attendu (wdio.conf.ts)");
@@ -33,5 +35,19 @@ describe("video", () => {
       await browser.keys("ArrowRight");
       await waitFrame(pres);
     }
+  });
+
+  it("a cleared canvas is not read as a frame", async () => {
+    // Garde de l'oracle : un canvas noir lirait le code 0 (celui de l'image 0) sans ce refus.
+    const cleared = await browser.execute(() => {
+      const c = document.querySelector('[data-testid="video-canvas"]');
+      const gl = c instanceof HTMLCanvasElement ? c.getContext("webgl2") : null;
+      if (gl === null) return false;
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return true;
+    });
+    expect(cleared).toBe(true);
+    expect(await shownCode()).toBeNull();
   });
 });

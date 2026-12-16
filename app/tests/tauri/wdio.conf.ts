@@ -17,6 +17,7 @@ import { connect, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SevereServiceError } from "webdriverio";
 import { E2E_ENV, type E2eEnv } from "./harness";
 
 const APP = fileURLToPath(new URL("../..", import.meta.url));
@@ -129,6 +130,8 @@ async function startBus(): Promise<string> {
     detached: true,
   });
   bus = { child, dir };
+  // Lanceur qui sort sans `onComplete` (erreur, Ctrl+C) : bus arrêté quand même.
+  process.once("exit", stopBusSync);
   const address = await new Promise<string>((resolve, reject) => {
     let out = "";
     child.once("error", reject);
@@ -143,9 +146,43 @@ async function startBus(): Promise<string> {
   return address;
 }
 
+/** Arrêt immédiat du bus (synchrone, aussi à la sortie du lanceur). */
+function stopBusSync(): void {
+  if (bus === null) return;
+  killGroup(bus.child.pid, "SIGKILL");
+  rmSync(bus.dir, { recursive: true, force: true });
+  bus = null;
+}
+
+/** Adresse du bus privé, posée par `onPrepare` ; jamais celle du bus de l'utilisateur. */
+const BUS_ENV = "MA_E2E_BUS";
+
 /** Session en cours (processus de travail) : `tauri-driver` et dossier temporaire. */
 let driver: ChildProcess | null = null;
 let sessionRoot: string | null = null;
+
+/**
+ * Nettoyage synchrone de la session : groupe de `tauri-driver` (WebKitWebDriver, enveloppe,
+ * application) tué, dossier retiré. Appelé à la sortie du processus de travail, ce qui couvre un
+ * `afterSession` jamais appelé (session non créée).
+ */
+function cleanupSessionSync(): void {
+  killGroup(driver?.pid, "SIGKILL");
+  driver = null;
+  if (sessionRoot !== null) rmSync(sessionRoot, { recursive: true, force: true });
+  sessionRoot = null;
+}
+
+/** Vrai si quelque chose écoute sur `port` de 127.0.0.1. */
+function listening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = connect(port, "127.0.0.1", () => {
+      s.destroy();
+      resolve(true);
+    });
+    s.once("error", () => resolve(false));
+  });
+}
 
 /** Prépare la session de `spec` : dossiers, réglages, fichier, enveloppe ; rend l'environnement. */
 function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string } {
@@ -193,23 +230,25 @@ function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string }
   return { env, args: ["--static", STATIC, ...(file === null ? [] : [file])], wrapper };
 }
 
-/** Attend que `tauri-driver` écoute sur son port (garde bornée, pas un minutage de test). */
+/**
+ * Attend que le `tauri-driver` qu'on vient de lancer écoute sur son port (garde bornée, pas un
+ * minutage de test) ; le port était libre avant son lancement (`beforeSession`) : ce qui y répond
+ * ensuite est lui, tant qu'il n'est pas sorti.
+ */
 async function driverReady(child: ChildProcess): Promise<void> {
   const deadline = Date.now() + 20_000;
   for (;;) {
-    if (child.exitCode !== null) throw new Error(`tauri-driver sorti (${child.exitCode})`);
-    const ok = await new Promise<boolean>((resolve) => {
-      const s = connect(PORT, "127.0.0.1", () => {
-        s.destroy();
-        resolve(true);
-      });
-      s.once("error", () => resolve(false));
-    });
-    if (ok) return;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`tauri-driver sorti (${child.exitCode ?? child.signalCode})`);
+    }
+    if (await listening(PORT)) return;
     if (Date.now() > deadline) throw new Error(`tauri-driver n'écoute pas sur ${PORT}`);
     await new Promise((r) => setTimeout(r, 100));
   }
 }
+
+/** Application impossible à lancer : la création de la session échoue, et le fichier de test avec. */
+const FAILED_APP = "/nonexistent/ma-e2e-session-non-preparee";
 
 /** Fusionne les rapports JSON des sessions en un seul fichier pour la traçabilité. */
 function mergeResults(): void {
@@ -233,7 +272,8 @@ export const config: WebdriverIO.Config = {
   maxInstances: 1,
   hostname: "127.0.0.1",
   port: PORT,
-  capabilities: [{ maxInstances: 1, "tauri:options": { application: BIN, args: [] } } as WebdriverIO.Capabilities],
+  // Application fixée par `beforeSession` ; sans elle, la session échoue.
+  capabilities: [{ maxInstances: 1, "tauri:options": { application: FAILED_APP, args: [] } } as WebdriverIO.Capabilities],
   logLevel: "warn",
   bail: 0,
   reporters: [
@@ -245,67 +285,93 @@ export const config: WebdriverIO.Config = {
   waitforTimeout: 30_000,
   connectionRetryCount: 0,
 
+  // Les erreurs des crochets ne sont que journalisées par WebdriverIO, sauf `SevereServiceError`
+  // (arrêt de l'exécution) : chaque vérification de `onPrepare` en lève une.
   onPrepare: async () => {
     const missing = [
       ["xvfb-run (DISPLAY)", process.env["DISPLAY"] ? "ok" : null],
-      ["tauri-driver (cargo install tauri-driver)", tauriDriver],
+      ["tauri-driver (cargo install tauri-driver --locked)", tauriDriver],
       ["WebKitWebDriver (paquet webkit2gtk-driver)", nativeDriver],
       ["dbus-daemon (paquet dbus)", which("dbus-daemon")],
     ].filter(([, v]) => v === null || v === undefined);
     if (missing.length > 0) {
-      throw new Error(`bout en bout Tauri : absent(s) : ${missing.map(([n]) => n).join(", ")} (BUILD.md)`);
+      throw new SevereServiceError(`bout en bout Tauri : absent(s) : ${missing.map(([n]) => n).join(", ")} (BUILD.md)`);
     }
     rmSync(RESULTS_DIR, { recursive: true, force: true });
     rmSync(RESULTS, { force: true });
     mkdirSync(RESULTS_DIR, { recursive: true });
-    process.env["DBUS_SESSION_BUS_ADDRESS"] = await startBus();
+    // Jamais le bus de l'utilisateur : sans bus privé, aucune session (`beforeSession`).
+    delete process.env["DBUS_SESSION_BUS_ADDRESS"];
+    delete process.env[BUS_ENV];
+    let address: string;
+    try {
+      address = await startBus();
+    } catch (e) {
+      stopBusSync();
+      throw new SevereServiceError(`bout en bout Tauri : bus D-Bus privé non démarré : ${String(e)}`);
+    }
+    process.env["DBUS_SESSION_BUS_ADDRESS"] = address;
+    process.env[BUS_ENV] = address;
   },
 
   onComplete: async () => {
     mergeResults();
     if (bus !== null) {
       await stopGroup(bus.child.pid);
-      rmSync(bus.dir, { recursive: true, force: true });
-      bus = null;
+      stopBusSync();
     }
   },
 
+  // Échec de la préparation : `afterSession` ne serait pas appelé (pas de session) et l'erreur
+  // ne serait que journalisée ; tout est nettoyé ici et la session est rendue impossible, ce qui
+  // fait échouer le fichier de test.
   beforeSession: async (_config, capabilities, specs) => {
-    const spec = basename(fileURLToPath(specs[0] ?? ""));
-    const { env, args, wrapper } = prepare(spec);
     const caps = capabilities as { "tauri:options": { application: string; args: string[] } };
-    caps["tauri:options"] = { application: wrapper, args };
-    Object.assign(process.env, { [E2E_ENV]: JSON.stringify(env) });
-    const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      GDK_BACKEND: "x11",
-      NO_AT_BRIDGE: "1",
-      XDG_CONFIG_HOME: join(env.root, "config"),
-      XDG_DATA_HOME: join(env.root, "data"),
-      XDG_CACHE_HOME: join(env.root, "cache"),
-      XDG_RUNTIME_DIR: join(env.root, "runtime"),
-      MA_WORK_DIR: env.workDir,
-      MA_NO_NOTIFY: "1",
-      MA_TEST_LOG: env.log,
-      MA_E2E_REAL_BIN: BIN,
-      MA_E2E_EXIT_FILE: env.exitFile,
-      ...(env.dialog === null ? {} : { MA_TEST_DIALOG: env.dialog }),
-    };
-    delete childEnv["WAYLAND_DISPLAY"];
-    if (env.dialog === null) delete childEnv["MA_TEST_DIALOG"];
-    driver = spawn(
-      tauriDriver ?? "tauri-driver",
-      ["--port", String(PORT), "--native-port", String(NATIVE_PORT), "--native-driver", nativeDriver ?? "WebKitWebDriver"],
-      { env: childEnv, stdio: ["ignore", "inherit", "inherit"], detached: true },
-    );
-    await driverReady(driver);
+    const spec = basename(fileURLToPath(specs[0] ?? "file:///inconnu"));
+    try {
+      const bus = process.env[BUS_ENV];
+      if (bus === undefined || bus === "") throw new Error(`${BUS_ENV} absent : bus D-Bus privé non démarré`);
+      if (await listening(PORT)) throw new Error(`port ${PORT} déjà occupé (tauri-driver d'une session précédente ?)`);
+      const { env, args, wrapper } = prepare(spec);
+      process.once("exit", cleanupSessionSync);
+      Object.assign(process.env, { [E2E_ENV]: JSON.stringify(env) });
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        DBUS_SESSION_BUS_ADDRESS: bus,
+        GDK_BACKEND: "x11",
+        NO_AT_BRIDGE: "1",
+        XDG_CONFIG_HOME: join(env.root, "config"),
+        XDG_DATA_HOME: join(env.root, "data"),
+        XDG_CACHE_HOME: join(env.root, "cache"),
+        XDG_RUNTIME_DIR: join(env.root, "runtime"),
+        MA_WORK_DIR: env.workDir,
+        MA_NO_NOTIFY: "1",
+        MA_TEST_LOG: env.log,
+        MA_E2E_REAL_BIN: BIN,
+        MA_E2E_EXIT_FILE: env.exitFile,
+      };
+      delete childEnv["WAYLAND_DISPLAY"];
+      delete childEnv["MA_TEST_DIALOG"];
+      if (env.dialog !== null) childEnv["MA_TEST_DIALOG"] = env.dialog;
+      driver = spawn(
+        tauriDriver ?? "tauri-driver",
+        ["--port", String(PORT), "--native-port", String(NATIVE_PORT), "--native-driver", nativeDriver ?? "WebKitWebDriver"],
+        { env: childEnv, stdio: ["ignore", "inherit", "inherit"], detached: true },
+      );
+      await driverReady(driver);
+      caps["tauri:options"] = { application: wrapper, args };
+    } catch (e) {
+      cleanupSessionSync();
+      caps["tauri:options"] = { application: FAILED_APP, args: [] };
+      console.error(`bout en bout Tauri : session de ${spec} non préparée : ${String(e)}`);
+    }
   },
 
   afterSession: async () => {
-    // tauri-driver, WebKitWebDriver, l'enveloppe et l'application : un seul groupe.
+    // tauri-driver, WebKitWebDriver, l'enveloppe et l'application : un seul groupe, arrêté
+    // proprement, puis le nettoyage synchrone (qui n'a plus rien à faire à la sortie).
     await stopGroup(driver?.pid);
-    driver = null;
-    if (sessionRoot !== null) rmSync(sessionRoot, { recursive: true, force: true });
-    sessionRoot = null;
+    cleanupSessionSync();
+    process.removeListener("exit", cleanupSessionSync);
   },
 };

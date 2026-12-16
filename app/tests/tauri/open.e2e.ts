@@ -3,9 +3,11 @@
 // (numéro incrusté lu sur les pixels du canvas) ; puis « Ouvrir un fichier » (Ctrl+O), dont le
 // dialogue natif rend le fichier injecté par `MA_TEST_DIALOG` (`h264_720p_closed`).
 import { browser, expect } from "@wdio/globals";
-import { session, testLog, waitFrame, waitOpened } from "./harness";
+import { guardConsole, session, testLog, waitFrame, waitOpened } from "./harness";
 
 describe("open", () => {
+  guardConsole();
+
   it("file passed on the command line opens on its first frame", async () => {
     const { file } = session();
     if (file === null) throw new Error("open.e2e : fichier de la commande attendu (wdio.conf.ts)");

@@ -106,7 +106,9 @@ export async function shownPres(): Promise<number | null> {
 
 /**
  * Numéro incrusté de l'image dessinée, lu sur les pixels du canvas WebGL2 de la vue (image
- * « Ajustée » : le canvas couvre l'image entière) ; `null` si le canvas n'est pas lisible.
+ * « Ajustée » : le canvas couvre l'image entière) ; `null` si le canvas n'est pas lisible ou s'il
+ * ne porte pas d'image : une ligne du milieu, sous la bande, doit avoir plusieurs teintes (un
+ * canvas noir, effacé ou uni lirait sinon le code 0, celui de l'image 0).
  */
 export function shownCode(): Promise<number | null> {
   return browser.execute(() => {
@@ -117,16 +119,41 @@ export function shownCode(): Promise<number | null> {
     const w = gl.drawingBufferWidth;
     const h = gl.drawingBufferHeight;
     if (w === 0 || h === 0) return null;
-    // Centre de la bande (H/24 de haut), lignes comptées depuis le bas par readPixels.
-    const y = h - 1 - Math.floor(h / 48);
     const row = new Uint8Array(w * 4);
-    gl.readPixels(0, y, w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+    // Contenu de l'image : ligne du milieu (lignes comptées depuis le bas par readPixels).
+    gl.readPixels(0, h >> 1, w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+    const tints = new Set<string>();
+    for (let i = 0; i < row.length; i += 4) tints.add(`${row[i]},${row[i + 1]},${row[i + 2]}`);
+    if (tints.size < 2) return null;
+    // Centre de la bande (H/24 de haut).
+    gl.readPixels(0, h - 1 - Math.floor(h / 48), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
     let code = 0;
     for (let i = 0; i < 16; i++) {
       const x = Math.floor(((i + 0.5) * w) / 16);
       if ((row[x * 4] ?? 0) >= 128) code |= 1 << i;
     }
     return code;
+  });
+}
+
+/** Appels de `console.error` de la page relevés par le crochet de test (`__maConsoleErrors`). */
+export function consoleErrors(): Promise<string[]> {
+  return browser.execute(() => {
+    const seen = (window as unknown as { __maConsoleErrors?: string[] }).__maConsoleErrors;
+    return seen === undefined ? ["__maConsoleErrors absent : binaire construit sans test-hooks ?"] : [...seen];
+  });
+}
+
+/** Échoue si la page a écrit sur `console.error` (contrainte globale des tests). */
+export async function assertNoConsoleErrors(): Promise<void> {
+  const seen = await consoleErrors();
+  if (seen.length > 0) throw new Error(`console.error dans la page : ${JSON.stringify(seen)}`);
+}
+
+/** À appeler dans un `describe` : chaque test échoue (crochet « after each ») si la page a écrit sur `console.error`. */
+export function guardConsole(): void {
+  afterEach(async () => {
+    await assertNoConsoleErrors();
   });
 }
 
