@@ -286,6 +286,13 @@ fn playwright_browsers(app: &Path) -> Browsers {
 }
 
 /// Lance une étape ; affiche son nom en cas d'échec (programme introuvable compris).
+/// Variables du banc de mesure (`MA_MEASURE=1` le lance, environ 3 h) : retirées de chaque
+/// étape, même exportées dans le shell ou posées par l'étape, pour que la CI ne lance jamais le
+/// banc.
+const BENCH_ENV: [&str; 3] = ["MA_MEASURE", "MA_MEASURE_GREP", "MA_MEASURE_REST_S"];
+
+/// Lance l'étape `step` (arguments `extra_args` en plus), sans les variables du banc
+/// ([`BENCH_ENV`]) ; rend `true` si elle réussit.
 pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
     println!("==> {}", step.name);
     let program = if step.program == "cargo" {
@@ -293,12 +300,15 @@ pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
     } else {
         step.program.to_owned()
     };
-    let status = Command::new(program)
-        .args(&step.args)
+    let mut cmd = Command::new(program);
+    cmd.args(&step.args)
         .args(extra_args)
         .envs(step.env.iter().map(|(k, v)| (k, v)))
-        .current_dir(&step.cwd)
-        .status();
+        .current_dir(&step.cwd);
+    for name in BENCH_ENV {
+        cmd.env_remove(name);
+    }
+    let status = cmd.status();
     let ok = match status {
         Ok(s) => s.success(),
         Err(e) => {
@@ -1007,6 +1017,30 @@ mod tests {
 
     fn names(steps: &[UiStep]) -> Vec<&'static str> {
         steps.iter().map(|s| s.name).collect()
+    }
+
+    /// Revue finale (m2) : les variables du banc n'atteignent jamais une étape, même posées.
+    #[test]
+    fn steps_never_see_the_bench_variables() {
+        let step = |script: &str| UiStep {
+            name: "banc",
+            program: "sh",
+            args: vec!["-c".to_owned(), script.to_owned()],
+            cwd: std::env::temp_dir(),
+            env: BENCH_ENV
+                .iter()
+                .map(|n| ((*n).to_owned(), "1".to_owned()))
+                .chain([("MA_OTHER".to_owned(), "1".to_owned())])
+                .collect(),
+        };
+        let unset = BENCH_ENV
+            .iter()
+            .map(|n| format!("test -z \"${{{n}+x}}\""))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        assert!(run_step(&step(&unset), &[]), "{unset}");
+        // Témoin : les autres variables de l'étape passent.
+        assert!(run_step(&step("test \"$MA_OTHER\" = 1"), &[]));
     }
 
     #[test]

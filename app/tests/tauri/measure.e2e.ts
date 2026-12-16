@@ -5,12 +5,14 @@
 // relevés autour de `__TAURI_INTERNALS__.invoke`, mémoire résidente lue dans `/proc` pour
 // `media-analyzer` et ses processus WebKit (ceux de cette exécution seulement). Résultats :
 // `$MA_MEASURE_OUT/window.json` (défaut `target/bench/m6b/ui`).
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { $, $$, browser } from "@wdio/globals";
 import {
   jumpTargets,
+  lastFrame,
   type NavAction,
   type NavPlan,
   type NavResult,
@@ -82,6 +84,16 @@ function statusKiB(pid: number, field: string): number {
   }
 }
 
+/** Tops d'horloge par seconde des temps de `/proc/<pid>/stat` (`getconf CLK_TCK`, 100 à défaut). */
+const CLK_TCK = (() => {
+  try {
+    const v = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
+    return Number.isInteger(v) && v > 0 ? v : 100;
+  } catch {
+    return 100;
+  }
+})();
+
 function cpuTicks(pid: number): number {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -104,17 +116,38 @@ function rss(root: number): Rss {
   return { t: Date.now(), totalMiB: Object.values(byComm).reduce((a, b) => a + b, 0), byComm };
 }
 
+/** Échantillonneurs en cours : arrêtés après chaque test, même en échec (voir `afterEach`). */
+const samplers = new Set<ReturnType<typeof setInterval>>();
+
 /** Relevé de la mémoire toutes les 200 ms jusqu'à `stop()`. */
 function sampler(root: number): { stop(): Rss[] } {
   const seen: Rss[] = [rss(root)];
   const timer = setInterval(() => seen.push(rss(root)), 200);
+  samplers.add(timer);
   return {
     stop: () => {
       clearInterval(timer);
+      samplers.delete(timer);
       seen.push(rss(root));
       return seen;
     },
   };
+}
+
+/** Arrête les échantillonneurs restés en route (test en échec avant `stop()`). */
+function stopSamplers(): void {
+  for (const timer of samplers) clearInterval(timer);
+  samplers.clear();
+}
+
+/** PID de l'unique instance de l'application ; échoue plutôt que de relever 0 Mio sur `NaN`. */
+function appPid(): number {
+  const pids = instancePids();
+  const pid = Number(pids[0]);
+  if (pids.length !== 1 || !Number.isInteger(pid) || pid <= 0) {
+    throw new Error(`measure : une instance attendue, PID lus : ${JSON.stringify(pids)}`);
+  }
+  return pid;
 }
 
 function peak(samples: Rss[]): Rss {
@@ -204,13 +237,13 @@ async function record(name: string, run: () => Promise<Record<string, unknown>>)
   const guard = await waitCalm();
   const t0 = new Date().toISOString();
   const value = await run();
-  series.push({ name, started: t0, launchLoad: guard.load, waitedS: guard.waitedS, endLoad: (await waitLoad()).load, ...value });
+  series.push({ name, started: t0, launchLoad: guard.load, waitedS: guard.waitedS, endLoad: loadNow(), ...value });
   save();
 }
 
 /** Charge à la fin d'une série (relevé, pas une garde). */
-function waitLoad(): Promise<{ load: number }> {
-  return Promise.resolve({ load: Number(readFileSync("/proc/loadavg", "utf8").split(" ")[0]) });
+function loadNow(): number {
+  return Number(readFileSync("/proc/loadavg", "utf8").split(" ")[0]);
 }
 
 async function nav(plan: NavPlan): Promise<NavResult> {
@@ -296,6 +329,7 @@ async function decodeMode(): Promise<string | null> {
 async function navSeries(file: string, total: number, modulo: number, jumps: number): Promise<void> {
   const fwdFrom = total > 1000 ? Math.floor(total / 4) : 0;
   const backFrom = total > 1000 ? Math.floor(total / 2) : total - 1;
+  const prevActions = stepActions("ArrowLeft", backFrom, 200, true);
   await record(`${file}:next`, () =>
     withCalls(async () =>
       summary(
@@ -308,7 +342,7 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
       summary(
         await nav({
           label: `${file}-prev`,
-          actions: stepActions("ArrowLeft", backFrom, 200, true),
+          actions: prevActions,
           paceMs: 200,
           timeoutMs: 30_000,
           modulo,
@@ -318,7 +352,7 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
   );
   await record(`${file}:jump`, () =>
     withCalls(async () => {
-      const targets = jumpTargets(total, jumps);
+      const targets = jumpTargets(total, jumps, lastFrame(prevActions));
       const r = await nav({
         label: `${file}-jump`,
         actions: targets.map((to) => ({ type: "jump", to, measure: true })),
@@ -333,6 +367,8 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
 
 describe("measure", function () {
   guardConsole();
+
+  afterEach(stopSamplers);
 
   before(async function () {
     if (!ENABLED) this.skip();
@@ -381,7 +417,7 @@ describe("measure", function () {
         // Le panneau remonté reprend l'affichage par groupes : retiré avant la fin du rapport.
         if (await group.isSelected()) await group.click();
         await until(
-          "total sans groupes",
+          "liste complète sans groupes (aria-rowcount)",
           async () => Number(await $('[data-testid="report-table"]').getAttribute("aria-rowcount")) === FLOOD_LAST + 2,
           60_000,
         );
@@ -438,7 +474,7 @@ describe("measure", function () {
     await invoke("test_drop", { paths: [join(session().corpus, "uhd_big.ts")] });
     await waitOpened(join(session().corpus, "uhd_big.ts"), 120_000);
     results["uhdOpenToTitleMs"] = Date.now() - t0;
-    const pid = Number(instancePids()[0]);
+    const pid = appPid();
     const mem = sampler(pid);
     results["pid"] = pid;
     await tab("transport");
@@ -522,7 +558,7 @@ describe("measure", function () {
     const restStart = Date.now();
     await browser.pause(60_000);
     const restS = (Date.now() - restStart) / 1000;
-    const cpu = ticks0.map(([p, t]) => (cpuTicks(p) - t) / 100 / restS);
+    const cpu = ticks0.map(([p, t]) => (cpuTicks(p) - t) / CLK_TCK / restS);
     series.push({
       name: "rest-10min",
       rss: rss(pid),
