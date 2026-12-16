@@ -170,7 +170,10 @@ jobs:
           XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
           # Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
           url=http://127.0.0.1:27820/media-analyzer/
-          media-analyzer serve &
+          # Dans un conteneur de job, GitHub fixe HOME=/github/home, monté depuis l'hôte et
+          # appartenant à un autre compte que root : le moteur refuse à raison ce dossier de
+          # travail (ancêtre non sûr). On lance donc avec le HOME réel de root.
+          HOME=/root media-analyzer serve &
           pid=$!
           up=
           for _ in $(seq 30); do
@@ -250,7 +253,10 @@ jobs:
           XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
           # Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
           url=http://127.0.0.1:27820/media-analyzer/
-          media-analyzer serve &
+          # Dans un conteneur de job, GitHub fixe HOME=/github/home, monté depuis l'hôte et
+          # appartenant à un autre compte que root : le moteur refuse à raison ce dossier de
+          # travail (ancêtre non sûr). On lance donc avec le HOME réel de root.
+          HOME=/root media-analyzer serve &
           pid=$!
           up=
           for _ in $(seq 30); do
