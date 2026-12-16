@@ -14,9 +14,9 @@
 # Idempotent : ne refait rien si <préfixe> contient déjà la même construction (même version, même
 # empreinte, mêmes options : fichier <préfixe>/share/ffmpeg-build-stamp). Le préfixe doit être
 # absent, vide ou issu de ce script ; il est alors vidé avant l'installation.
-# Dépendances de construction (installées par packaging/ci/deb-build-deps.sh) : compilateur C,
-# make, nasm, pkg-config, curl, xz, libva-dev (libva, libva-drm) et libdrm-dev. Il en manque une :
-# échec, avec son nom.
+# Dépendances de construction (installées par packaging/ci/deb-build-deps.sh) : compilateur C
+# (gcc, que configure appelle par défaut), make, nasm, pkg-config, curl, xz, libva-dev (libva,
+# libva-drm) et libdrm-dev. Il en manque une : échec, avec son nom.
 set -euo pipefail
 
 version=8.0.4
@@ -55,13 +55,17 @@ if [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$stamp" ]; then
   echo "==> FFmpeg $version déjà construit dans $prefix"
   exit 0
 fi
+if [ -e "$prefix" ] && [ ! -d "$prefix" ]; then
+  echo "erreur : $prefix existe et n'est pas un dossier : choisir un préfixe dédié" >&2
+  exit 1
+fi
 if [ -d "$prefix" ] && [ ! -f "$stamp_file" ] && [ -n "$(ls -A "$prefix")" ]; then
   echo "erreur : $prefix n'est pas vide et ne vient pas de $0 : choisir un préfixe dédié" >&2
   exit 1
 fi
 
 missing=()
-for tool in cc make nasm pkg-config curl xz sha256sum; do
+for tool in gcc make nasm pkg-config curl xz sha256sum; do
   command -v "$tool" >/dev/null || missing+=("$tool")
 done
 if command -v pkg-config >/dev/null; then
