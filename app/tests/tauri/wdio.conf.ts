@@ -54,6 +54,7 @@ const ANALYSE_ALL = 'version = 1\n[analysis]\nlaunch = "always"\n[report]\nmute_
 const SETUPS: Record<string, Setup> = {
   "open.e2e.ts": { file: { copyOf: "ts_cbr25.ts", as: "« dossier é »/l'essai 1.ts" }, dialog: "h264_720p_closed.ts" },
   "video.e2e.ts": { file: "ts_cbr25.ts" },
+  "video-hevc.e2e.ts": { file: "hevc_720p_main10.ts" },
   "drop.e2e.ts": {},
   "report.e2e.ts": { file: "tr_flood.ts", settings: ANALYSE_ALL },
   "quit.e2e.ts": { file: "ts_cbr25.ts" },

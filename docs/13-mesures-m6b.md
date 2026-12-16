@@ -20,7 +20,7 @@
   - navigateur : pas avant p95 **60 ms**, pas arrière p95 67 ms, saut p95 110 ms.
 - **Image exacte** (NAV.ORACLE.01) : le numéro incrusté, lu dans les pixels du canevas après chaque pas et chaque saut, est le bon **à chaque fois** : 0 erreur sur plus de 2 000 contrôles en H.264 et en HEVC, dans la fenêtre et dans le navigateur.
 - **Mémoire** (PERF.MEM.01) : somme des RSS de `media-analyzer`, `WebKitWebProcess` et `WebKitNetworkProcess` de l'exécution :
-  - pic pendant le parcours de mesure (ouverture, analyses, 200 pas avant, 200 arrière, 100 sauts) : **1 171 Mio** (1 188 Mio à la 2e exécution) ;
+  - pic pendant le parcours de mesure (ouverture, analyses, 200 pas avant, 200 arrière, 100 sauts) : **1 171 Mio** (1 188 Mio à la 3e exécution) ;
   - pic de toute l'exécution (avec zoom 100 % et lots de vignettes) : **1 449 Mio** ;
   - au repos, 10 min après la dernière action : **1 155 Mio**, **0,08 %** d'un cœur sur la dernière minute.
   - Seuil 2 Go : **tenu**.
@@ -61,7 +61,7 @@ Durées en ms, mesurées dans l'interface (touche → image peinte). « Octets �
 | Navigateur | pas arrière (200 ms) | 200 | 310 | 502 | 548 | 571 | 475 | — |
 | Navigateur | sauts | 100 | 583 | 709 | 759 | 804 | 691 | — |
 
-- 2e exécution dans la fenêtre (§7, diagnostic) : pas avant p95 951 ms, pas arrière p95 956 ms, sauts p95 1 350 ms. Même ordre.
+- 3e exécution dans la fenêtre (§7, diagnostic) : pas avant p95 951 ms, pas arrière p95 956 ms, sauts p95 1 350 ms. Même ordre.
 - Sauts, 50 premiers : p95 1 344 ms (fenêtre), 683 ms (navigateur).
 - À 100 %, le numéro incrusté n'est pas dans la région visible : pas de contrôle des pixels pour cette série.
 
@@ -78,7 +78,7 @@ Durées en ms, mesurées dans l'interface (touche → image peinte). « Octets �
 
 ### 2.3 Où passe le temps (fenêtre, `uhd_big`, pas avant)
 
-Durées des requêtes vues par la page pendant les 200 pas (2e exécution) :
+Durées des requêtes vues par la page pendant les 200 pas (3e exécution) :
 
 | Requête | Appels (par pas) | p50 | p95 | max |
 |---|---|---|---|---|
@@ -93,8 +93,8 @@ Durées des requêtes vues par la page pendant les 200 pas (2e exécution) :
 - Le moteur seul sert un pas avant en environ 10 ms (p50) et un saut en 260 à 280 ms (p95) sur ce fichier (07 §2, 08 §2, 11 §1).
 - Dans l'interface, un pas déclenche environ **13 requêtes**. Même les plus simples (`nav_targets`, `frames_window`) prennent **≈ 42 ms** chacune pendant une rafale de pas, contre quelques microsecondes dans le moteur (11 §4). C'est l'attente dans la file des appels ou de l'IPC de la fenêtre, pas le calcul.
 - `report_of_frame` prend **181 ms** au p50 sur ce fichier (rapport de 4 Go, analyses finies).
-- Les octets de l'image affichée arrivent p50 331 ms après la touche. La valeur change ≈ 160 ms plus tard (p50 493 ms) : c'est le traitement des octets dans WebKit (conversion et envoi au canevas WebGL).
-- Dans le navigateur (pont WebSocket, Chromium), le même chemin prend 330 ms au p50. L'écart entre les deux modes tient à l'IPC de la fenêtre (`ipc://`, `frame://`) et à WebKit sous Xvfb (WebGL par llvmpipe, §6).
+- La dernière réponse `frame://…/frame_pixels` avant le changement de valeur arrive p50 331 ms après la touche (en-têtes de la réponse, pas la fin du corps ; ce peut être un préchargement plutôt que l'image affichée). La valeur change ≈ 160 ms plus tard (p50 493 ms). **Estimation, non démontrée** : cet écart comprend la lecture du corps (plusieurs Mio) et, probablement, le traitement des octets dans WebKit (conversion et envoi au canevas WebGL). Le banc ne sépare pas ces deux parts.
+- Dans le navigateur (pont WebSocket, Chromium), le même chemin prend 330 ms au p50. L'écart entre les deux modes tient probablement à l'IPC de la fenêtre (`ipc://`, `frame://`) et à WebKit sous Xvfb (WebGL par llvmpipe, §6) ; le banc ne mesure pas chaque part.
 - Sur `ts_cbr25` (720p, rapport vide), la même chaîne coûte 60 ms au p50.
 - **Pistes pour M7** : le nombre de requêtes par pas (3 `request_frame`, 3 lectures d'octets) ; `report_of_frame` sur le chemin du pas (le différer après l'image) ; la file des appels de la fenêtre (les appels sont-ils servis l'un après l'autre ?) ; un profil du processus WebKit. Le pas se juge à l'image peinte, pas au moteur : tant que ces points ne sont pas repris, PERF.STEP et PERF.SEEK restent hors d'atteinte sur le fichier de mesure.
 
@@ -151,7 +151,7 @@ Le texte suivi est celui de la progression (« Fichier analysé 9 % 372 Mo sur 3
 
 | Exigence | Critère | Mesure ou test | Statut |
 |---|---|---|---|
-| NAV.ORACLE.01 | code attendu à chaque saut et pas, en H.264 et en HEVC, lu aussi dans les pixels de l'application | unité (`ma-ffmpeg`, `ma-decode`), e2e `video.e2e.ts` (CI) ; banc : 0 erreur sur plus de 2 000 contrôles, H.264 et HEVC, fenêtre et navigateur | `implemented` |
+| NAV.ORACLE.01 | code attendu à chaque saut et pas, en H.264 et en HEVC, lu aussi dans les pixels de l'application | unité (`ma-ffmpeg`, `ma-decode`, 50 sauts, 20 pas avant et arrière, H.264 et HEVC) ; **e2e en CI**, pixels du canevas de la fenêtre : `video.e2e.ts` (H.264 `ts_cbr25` : 6 sauts, 20 pas avant, 20 pas arrière) et `video-hevc.e2e.ts` (HEVC `hevc_720p_main10` : 5 sauts, 20 pas avant, 20 pas arrière) ; **banc seul (hors CI)** : 50 sauts et plus, `uhd_big` (HEVC 2160p), mode navigateur, plus de 2 000 contrôles sans erreur | `implemented` |
 | TS.TR.PARTIAL.01 | mise à jour au moins une fois par seconde sur un TS de 4 Go | niveau ui en CI ; banc : max 627 à 927 ms | `implemented` |
 | UI.WELCOME.01 | dépôt sur l'accueil (Tauri) ; récent disparu signalé | ui en CI ; e2e `drop.e2e.ts` (CI, Tâche 5) | `implemented` |
 | RPT.SCALE.01 | 5 M de messages : rapport et fin < 1 s, moteur + < 200 Mo | moteur à 5 M (08, 11) ; fenêtre à 220 194 : 106 et 76 ms au p95 | `validated` (pas de mesure à 5 M dans l'interface) |
@@ -166,7 +166,7 @@ Le texte suivi est celui de la progression (« Fichier analysé 9 % 372 Mo sur 3
 
 ## 6. Écarts et limites
 
-- **Xvfb, sans GPU** : la fenêtre tourne sous Xvfb (WebGL de WebKit par llvmpipe, « DRI3 error » au lancement). Le décodage reste matériel (VA-API, « Décodage : matériel »). L'écran du porteur n'a pas servi. Le dessin WebGL d'une image Ajustée par llvmpipe compte dans la part WebKit du pas (§2.3), pas dans l'arrivée des octets. Sur un vrai écran, cette part devrait baisser ; le gros du temps (requêtes, octets) reste.
+- **Xvfb, sans GPU** : la fenêtre tourne sous Xvfb (WebGL de WebKit par llvmpipe, « DRI3 error » au lancement). Le décodage reste matériel (VA-API, « Décodage : matériel »). L'écran du porteur n'a pas servi. Le dessin WebGL d'une image Ajustée par llvmpipe compterait dans l'écart estimé de ≈ 160 ms entre les octets et la valeur (§2.3), pas dans l'arrivée des octets. Sur un vrai écran, cette part devrait baisser ; le gros du temps (requêtes, octets) resterait.
 - **Crochets de test** : les binaires mesurés ont la feature `test-hooks` (dépôt simulé `test_drop`, ouverture sans dialogue). Le chemin des pas, des sauts et du rapport est celui du paquet.
 - **Cache chaud** : les fichiers sont lus avant chaque exécution. PERF.OPEN.01 (cache froid) n'est pas jugé ici.
 - **Chromium contre WebKit** : le navigateur est le Chromium sans tête de Playwright, pas Firefox ; il compare le pont WebSocket à l'IPC de la fenêtre, pas deux usages réels.

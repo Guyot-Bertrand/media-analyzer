@@ -163,9 +163,11 @@
     - La même vérification, faite en lisant les pixels affichés dans l'application, réussit.
   levels: [unit, e2e]
   source: 02 §1 (anti-objectif 2) ; 04 §2.2
-  # 2026-12-16 (M6b, Tâche 13) : passe à implemented — numéro incrusté lu dans les pixels du canevas de l'application
-  # à chaque pas et saut, H.264 (`ts_cbr25`) et HEVC (`uhd_big`), fenêtre Tauri et navigateur : 0 erreur
-  # sur plus de 2 000 contrôles (13-mesures-m6b.md §2) ; e2e en CI : `video.e2e.ts`.
+  # 2026-12-16 (M6b, Tâche 13) : passe à implemented. En CI, niveau e2e, numéro incrusté lu dans les pixels du
+  # canevas de la fenêtre Tauri : `video.e2e.ts` (H.264 `ts_cbr25` : 6 sauts, 20 pas avant, 20 pas arrière) et
+  # `video-hevc.e2e.ts` (HEVC `hevc_720p_main10` : 5 sauts, 20 pas avant, 20 pas arrière) ; 50 sauts au niveau
+  # unit. Par le banc seul (hors CI) : 50 sauts et plus dans l'application, `uhd_big` (HEVC 2160p) et mode
+  # navigateur, 0 erreur sur plus de 2 000 contrôles (13-mesures-m6b.md §2 et §5).
   status: implemented
 
 - id: NAV.ORACLE.02
