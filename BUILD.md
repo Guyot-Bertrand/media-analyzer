@@ -257,6 +257,25 @@ FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) et `xdg-utils` (`--browser`) ; le `.rpm` e
 des applications. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
 et feature FFmpeg de la machine de construction) : il ne sert qu'à vérifier la structure.
 
+#### Essai local d'un paquet Ubuntu dans Docker
+
+```bash
+packaging/ci/docker-trial.sh 26.04     # ou 24.04 ; Docker sans sudo (groupe docker)
+```
+
+Construit le `.deb` dans un conteneur `ubuntu:<version>` comme la CI, avec les scripts qu'elle
+partage : `packaging/ci/deb-build-deps.sh` (dépendances du §1, plus `git` et `ca-certificates`),
+rustup (stable), Node 24, `cargo-deb` 3.8.0, `cargo xtask package --format deb` ; puis l'installe
+et le vérifie dans un second conteneur propre avec `packaging/ci/verify-deb.sh <paquet.deb>`
+(`ldd` complet, FFmpeg et WebKitGTK 4.1 liés, pas de crochets de test, `.desktop`, unité
+systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une copie de `HEAD`
+(`git archive` : **les modifications non commitées sont ignorées**) et rien n'est monté depuis
+l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand les paquets
+24.04 et 26.04 y sont tous deux, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
+`…-1~ubuntu24.04` < `…-1~ubuntu26.04`) et que le paquet 24.04 est refusé par une 26.04
+(dépendances non satisfaites). Les conteneurs `ma-trial-<version>-<pid>-*` sont supprimés à la
+sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
+
 ## 4. Outils de test uniquement (non requis pour construire)
 
 - **TSDuck** (oracle TS ; version de référence 3.45) : paquet `.deb` / `.rpm` des releases https://github.com/tsduck/tsduck/releases. Outils et plugins utilisés : `tsanalyze --json` (débits par PID, débit du multiplex) ; `tsp` avec les plugins `continuity` (discontinuités de compteur), `pcrverify` (gigue des PCR), `pcrextract` (PCR et PTS), `filter` et `count` (paquets TEI par PID) ; chaque chaîne `tsp` commence par `count --total --tag lus` : un oracle échoue si TSDuck n'a pas lu tout le fichier (il s'arrête au premier octet de synchro faux et ne lit pas les paquets de 208 octets) ou si sa sortie n'a pas la ligne attendue ; la génération du corpus (`ts_cbr25`) appelle aussi `tsanalyze`. **Requis par `cargo xtask ci`** : les tests qui l'utilisent échouent s'il est absent (« TSDuck absent : voir BUILD.md §4 »).
