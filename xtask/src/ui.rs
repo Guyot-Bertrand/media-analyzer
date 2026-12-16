@@ -291,10 +291,9 @@ fn playwright_browsers(app: &Path) -> Browsers {
 /// banc.
 const BENCH_ENV: [&str; 3] = ["MA_MEASURE", "MA_MEASURE_GREP", "MA_MEASURE_REST_S"];
 
-/// Lance l'étape `step` (arguments `extra_args` en plus), sans les variables du banc
-/// ([`BENCH_ENV`]) ; rend `true` si elle réussit.
-pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
-    println!("==> {}", step.name);
+/// Commande de l'étape `step` (arguments `extra_args` en plus), sans les variables du banc
+/// ([`BENCH_ENV`]).
+fn step_command(step: &UiStep, extra_args: &[&str]) -> Command {
     let program = if step.program == "cargo" {
         std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())
     } else {
@@ -308,7 +307,13 @@ pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
     for name in BENCH_ENV {
         cmd.env_remove(name);
     }
-    let status = cmd.status();
+    cmd
+}
+
+/// Lance l'étape `step` ([`step_command`]) ; rend `true` si elle réussit.
+pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
+    println!("==> {}", step.name);
+    let status = step_command(step, extra_args).status();
     let ok = match status {
         Ok(s) => s.success(),
         Err(e) => {
@@ -1019,13 +1024,15 @@ mod tests {
         steps.iter().map(|s| s.name).collect()
     }
 
-    /// Revue finale (m2) : les variables du banc n'atteignent jamais une étape, même posées.
+    /// Revue finale (m2) : les variables du banc n'atteignent jamais une étape, même posées par
+    /// l'étape ou exportées (retirées de l'environnement hérité) ; les autres passent. Vérifié
+    /// sur la commande, sans lancer de processus.
     #[test]
     fn steps_never_see_the_bench_variables() {
-        let step = |script: &str| UiStep {
+        let step = UiStep {
             name: "banc",
             program: "sh",
-            args: vec!["-c".to_owned(), script.to_owned()],
+            args: Vec::new(),
             cwd: std::env::temp_dir(),
             env: BENCH_ENV
                 .iter()
@@ -1033,14 +1040,15 @@ mod tests {
                 .chain([("MA_OTHER".to_owned(), "1".to_owned())])
                 .collect(),
         };
-        let unset = BENCH_ENV
-            .iter()
-            .map(|n| format!("test -z \"${{{n}+x}}\""))
-            .collect::<Vec<_>>()
-            .join(" && ");
-        assert!(run_step(&step(&unset), &[]), "{unset}");
-        // Témoin : les autres variables de l'étape passent.
-        assert!(run_step(&step("test \"$MA_OTHER\" = 1"), &[]));
+        let cmd = step_command(&step, &[]);
+        let envs: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        for name in BENCH_ENV {
+            assert_eq!(envs.get(std::ffi::OsStr::new(name)), Some(&None), "{name}");
+        }
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("MA_OTHER")),
+            Some(&Some(std::ffi::OsStr::new("1")))
+        );
     }
 
     #[test]
