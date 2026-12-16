@@ -73,3 +73,26 @@ export function stacked(points: readonly SeriesPointView[]): number[][] {
   }
   return bands;
 }
+
+/**
+ * Instant d'arrivée (s) d'un paquet sur le graphe : début de la tranche du point qui le contient
+ * (dernier point dont le premier paquet n'est pas après lui), là où le graphe place ce point.
+ * `null` : hors de la série (avant son premier point, ou après son dernier alors que l'analyse
+ * n'est pas finie et que la série s'arrête plus tôt), ou série vide.
+ */
+export function packetArrival(packet: number, series: BitrateSeries): number | null {
+  const points = series.points;
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (first === undefined || last === undefined || packet < first.packet) return null;
+  if (packet > last.packet && series.analysis?.state !== "complete") return null;
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if ((points[mid]?.packet ?? 0) <= packet) lo = mid;
+    else hi = mid - 1;
+  }
+  const at = points[lo];
+  return at === undefined ? null : sliceSeconds(at.slice_from);
+}

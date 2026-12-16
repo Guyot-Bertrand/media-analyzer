@@ -11,6 +11,8 @@ import {
   syntheticSeries,
   syntheticStats,
 } from "../../test/fixtures/syntheticBitrate";
+import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
+import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import { SYNTHETIC_TR_JOB, syntheticTrJob } from "../../test/fixtures/syntheticTransport";
 import { renderWithApp } from "../../test/render";
@@ -47,6 +49,22 @@ const plots = vi.hoisted(() => {
       this.data = d;
     }
     setSize(): void {}
+    redraws = 0;
+    redraw(): void {
+      this.redraws++;
+    }
+    /** Zone tracée (px du canevas) et contexte enregistreur du repère. */
+    bbox = { left: 50, top: 10, width: 1000, height: 300 };
+    ctx = (() => {
+      const calls: string[] = [];
+      const rec = (name: string) => (...a: unknown[]) => void calls.push(`${name}(${a.join(",")})`);
+      return { calls, strokeStyle: "", lineWidth: 0, save: rec("save"), restore: rec("restore"), beginPath: rec("beginPath"), moveTo: rec("moveTo"), lineTo: rec("lineTo"), stroke: rec("stroke") };
+    })() as unknown as CanvasRenderingContext2D & { calls: string[]; strokeStyle: string };
+    /** Dessin : crochets `draw` de la vue. */
+    draw(): void {
+      this.ctx.calls.length = 0;
+      for (const h of this.opts.hooks?.draw ?? []) h?.(this as unknown as uPlot);
+    }
     destroy(): void {
       this.destroyed = true;
     }
@@ -91,11 +109,16 @@ function engine(stats: () => BitrateStats | ApiError, series: () => BitrateSerie
       const v = series();
       return "type" in v ? v : { type: "ready", session: r.session, value: v };
     })
+    .on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 40, items: [syntheticFrameItem(r.pres_idx)] },
+    }))
     .on("start_analysis", (r) => ({ session: r.session, value: { jobs: [SYNTHETIC_TR_JOB] } }))
     .on("cancel_job", () => null);
 }
 
-function renderView(transport: FakeTransport, locale: RenderLocale = "fr", jobs = {}) {
+function renderView(transport: FakeTransport, locale: RenderLocale = "fr", jobs = {}, presIdx = 3) {
   return renderWithApp(<BitrateView root={syntheticStructure().root} />, {
     transport,
     locale,
@@ -103,7 +126,7 @@ function renderView(transport: FakeTransport, locale: RenderLocale = "fr", jobs 
       sessionId: 1,
       session: syntheticReadySession(1),
       selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
-      current: { video: SYNTHETIC_VIDEO, presIdx: 3 },
+      current: { video: SYNTHETIC_VIDEO, presIdx },
       published: [{ video: SYNTHETIC_VIDEO, published: 40 }],
       jobs,
     },
@@ -185,6 +208,36 @@ describe("bitrate view", () => {
       document.documentElement.dataset["theme"] = "light";
     });
     await waitFor(() => expect(live().opts.series[2]?.stroke).toBe(d["--series-1"]));
+  });
+
+  test("current_frame_marker_at_arrival_time", async () => {
+    covers("TS.BR.02");
+    document.documentElement.style.setProperty("--accent", "#abcdef");
+    // Image 22 : paquet 2203, dans le point de la tranche 22 (paquet 2200), arrivée 2,2 s.
+    renderView(engine(() => syntheticStats()), "fr", {}, 22);
+    await waitFor(() => expect(screen.getByTestId("br-chart")).toHaveAttribute("data-marker", "2.2"));
+    const p = live();
+    p.draw();
+    // Une ligne verticale (x = 220 px) sur toute la hauteur tracée, de la couleur `--accent`.
+    expect(p.ctx.calls.filter((c) => /^moveTo\(220(\.0*\d*)?,10\)$/.test(c))).toHaveLength(1);
+    expect(p.ctx.calls.filter((c) => /^lineTo\(220(\.0*\d*)?,310\)$/.test(c))).toHaveLength(1);
+    expect(p.ctx.calls).toContain("stroke()");
+    expect(p.ctx.strokeStyle).toBe("#abcdef");
+    // Plugin de dessin : aucune série de plus (x, cinq PID, total).
+    expect(p.opts.series).toHaveLength(7);
+    document.documentElement.style.removeProperty("--accent");
+  });
+
+  test("marker_hidden_when_frame_outside_range", async () => {
+    covers("TS.BR.02");
+    // Image 3 : paquet 303, avant le premier point de la série (paquet 2000).
+    renderView(engine(() => syntheticStats()));
+    await waitFor(() => expect(screen.getByTestId("br-plot")).toHaveAttribute("data-ready", "true"));
+    await waitFor(() => expect(live().opts.hooks?.draw).toBeDefined());
+    expect(screen.getByTestId("br-chart")).not.toHaveAttribute("data-marker");
+    const p = live();
+    p.draw();
+    expect(p.ctx.calls).not.toContain("stroke()");
   });
 
   test("clicking the graph goes to the frame the engine located for that time", async () => {
@@ -421,6 +474,7 @@ describe("bitrate view", () => {
         xRange={[0, 0.2]}
         series={[{ label: "0x0100", slot: 1, values: [1, 2] }]}
         total={[1, 2]}
+        marker={null}
         stacked
         active={null}
         formatTime={String}
