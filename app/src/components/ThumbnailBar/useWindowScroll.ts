@@ -1,7 +1,7 @@
 // Défilement de la barre des vignettes à la molette (NAV.THUMB.04) : décalage de la fenêtre par
 // rapport à sa position centrée, remis à zéro à toute navigation (même vers l'image courante), à
-// tout changement de mode ou de piste ; écouteur `wheel` non passif ; vignettes demandées 150 ms
-// après le dernier cran.
+// tout changement de mode ou de piste ; écouteur `wheel` non passif. Les crans sont comptés (`notch`) :
+// les vignettes attendent le repos de la navigation (`useThumbnailRequests`).
 import { MAX_WINDOW, type NavMode, type SessionId } from "@contract";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { isAbort } from "../../api/errors";
@@ -9,8 +9,6 @@ import { useClient } from "../../store/context";
 import { allStart, wheelSteps } from "./scroll";
 import { windowStart } from "./thumbnails";
 
-/** Attente des vignettes après le dernier cran de molette (spec 2026-12-15 §2). */
-export const WHEEL_SETTLE_MS = 150;
 /** Largeur supposée d'une vignette (écart compris) tant qu'aucune n'est mesurée. */
 const FALLBACK_THUMB_WIDTH = 134;
 /** Écart entre deux vignettes (`.thumbs`). */
@@ -21,8 +19,8 @@ export interface WindowScroll {
   start: number | null;
   /** Décalage voulu, en images du mode (0 : fenêtre centrée). */
   offset: number;
-  /** Vrai de chaque cran jusqu'à 150 ms après le dernier : les vignettes attendent. */
-  wheeled: boolean;
+  /** Crans de molette de la portée courante (0 après toute navigation). */
+  notch: number;
   /** Retour à la fenêtre centrée, sans changer d'image. */
   recenter(): void;
 }
@@ -70,23 +68,12 @@ export function useWindowScroll(o: WindowScrollInput): WindowScroll {
   const [nav, setNav] = useState({ token: navToken, gen: 0 });
   if (nav.token !== navToken) setNav({ token: navToken, gen: nav.gen + 1 });
   const scope = `${session}:${video}:${mode}:${presIdx}:${nav.gen}`;
-  const [scroll, setScroll] = useState({ scope, offset: 0, wheel: false, notch: 0 });
+  const [scroll, setScroll] = useState({ scope, offset: 0, notch: 0 });
   // Autre portée : le décalage est oublié (revenir au mode d'avant ne retrouve pas son défilement).
-  if (scroll.scope !== scope) setScroll({ scope, offset: 0, wheel: false, notch: 0 });
+  if (scroll.scope !== scope) setScroll({ scope, offset: 0, notch: 0 });
   const mine = scroll.scope === scope;
   const offset = mine ? scroll.offset : 0;
-  const wheeled = mine && scroll.wheel;
   const notch = mine ? scroll.notch : 0;
-
-  // Fin de l'attente des vignettes : 150 ms après le dernier cran.
-  useEffect(() => {
-    if (!wheeled) return;
-    const id = setTimeout(
-      () => setScroll((s) => (s.scope === scope && s.notch === notch ? { ...s, wheel: false } : s)),
-      WHEEL_SETTLE_MS,
-    );
-    return () => clearTimeout(id);
-  }, [wheeled, notch, scope]);
 
   // Molette : écouteur natif non passif (jamais transmise à la page), relu à chaque rendu.
   const acc = useRef({ scope, px: 0 });
@@ -109,7 +96,7 @@ export function useWindowScroll(o: WindowScrollInput): WindowScroll {
           mode === "all"
             ? allStart(presIdx, from + r.steps, count, published) - windowStart(presIdx, count, published)
             : from + r.steps;
-        return { scope, offset: next, wheel: true, notch: (same ? prev.notch : 0) + 1 };
+        return { scope, offset: next, notch: (same ? prev.notch : 0) + 1 };
       });
     };
   });
@@ -201,19 +188,7 @@ export function useWindowScroll(o: WindowScrollInput): WindowScroll {
   return {
     start,
     offset,
-    wheeled,
-    recenter: () => setScroll((s) => ({ scope, offset: 0, wheel: false, notch: s.scope === scope ? s.notch : 0 })),
+    notch,
+    recenter: () => setScroll((s) => ({ scope, offset: 0, notch: s.scope === scope ? s.notch : 0 })),
   };
-}
-
-/**
- * Demande appliquée : celle du rendu (`key` la désigne), aussitôt ; gardée telle quelle tant que
- * `defer` (attente après la molette) ou `hold` (nouvelle fenêtre en cours de lecture : la demande du
- * rendu est celle de la fenêtre précédente).
- */
-export function useSettled<T>(key: string | null, req: T, defer: boolean, hold: boolean): { key: string; req: T } | null {
-  const [settled, setSettled] = useState<{ key: string; req: T } | null>(key === null ? null : { key, req });
-  // Ajustement pendant le rendu : React refait aussitôt le rendu avec la nouvelle valeur.
-  if (!defer && !hold && (settled?.key ?? null) !== key) setSettled(key === null ? null : { key, req });
-  return settled;
 }
