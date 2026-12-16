@@ -940,6 +940,56 @@ fn session_ready(l: &Value) -> bool {
     l["event"] == "engine" && l["payload"]["type"] == "session" && l["payload"]["state"] == "ready"
 }
 
+/// Numéro d'affichage X11 que rien ne sert : ni socket dans `/tmp/.X11-unix`, ni socket
+/// abstraite, ni écoute TCP sur `6000 + n` ; `None` si aucun n'est libre dans la plage.
+fn unused_display() -> Option<u32> {
+    let abstract_sockets = std::fs::read_to_string("/proc/net/unix").unwrap_or_default();
+    (4100..4200).find(|n| {
+        let socket = format!("/tmp/.X11-unix/X{n}");
+        !Path::new(&socket).exists()
+            && !abstract_sockets.contains(&format!("@{socket}\n"))
+            && !abstract_sockets.contains(&format!("@{socket} "))
+            && std::net::TcpStream::connect(("127.0.0.1", u16::try_from(6000 + n).unwrap()))
+                .is_err()
+    })
+}
+
+/// Revue finale (I1) : affichage désigné mais inutilisable (`DISPLAY=:<n>` sans serveur X).
+/// `tao` panique en initialisant GTK ; le lanceur sort avec le code 1 et un message en
+/// français qui propose `--browser`, sans texte de panique et sans rien laisser.
+#[test]
+fn unusable_display_suggests_browser_mode() {
+    let Some(n) = unused_display() else {
+        eprintln!("unusable_display_suggests_browser_mode : sauté, aucun affichage libre");
+        return;
+    };
+    let env = Env::new();
+    let o = env
+        .cmd(&["--static", env.static_dir(), "f.ts"])
+        .env("DISPLAY", format!(":{n}"))
+        .env_remove("WAYLAND_DISPLAY")
+        .env("GDK_BACKEND", "x11")
+        .env("NO_AT_BRIDGE", "1")
+        // Jamais le bus de la session : aucune fenêtre déjà ouverte ne doit répondre.
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/ma-test-bus",
+        )
+        .env_remove("RUST_BACKTRACE")
+        .output()
+        .unwrap();
+    let err = stderr(&o);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("affichage inutilisable"), "{err}");
+    assert!(
+        err.contains("relancer avec media-analyzer --browser"),
+        "{err}"
+    );
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(!err.contains("gtk backend"), "{err}");
+    assert_eq!(std::fs::read_dir(env.work.path()).unwrap().count(), 0);
+}
+
 /// Revue (point 6) : sans affichage, code non nul et message qui propose `--browser`, avant
 /// toute tentative de Tauri.
 #[test]
