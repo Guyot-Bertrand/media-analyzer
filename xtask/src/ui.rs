@@ -191,7 +191,7 @@ fn playwright_browsers(app: &Path) -> Browsers {
 }
 
 /// Lance une étape ; affiche son nom en cas d'échec (programme introuvable compris).
-fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
+pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
     println!("==> {}", step.name);
     let program = if step.program == "cargo" {
         std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())
@@ -372,7 +372,7 @@ fn serve_build_steps(root: &Path, args: &ServeArgs, feature: &str, installed: bo
 /// Dossier de construction (`CARGO_TARGET_DIR` ou `target/`), toujours absolu : un
 /// `CARGO_TARGET_DIR` relatif est résolu, comme cargo le fait, contre le dossier courant de
 /// xtask (sinon `MA_BRIDGE_BIN`, lu depuis `app/`, et le binaire de `serve` seraient introuvables).
-fn target_dir(root: &Path) -> PathBuf {
+pub(crate) fn target_dir(root: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
     resolve_target_dir(root, std::env::var_os("CARGO_TARGET_DIR"), &cwd)
 }
@@ -417,11 +417,19 @@ fn bridge_args(root: &Path, args: &ServeArgs) -> Vec<String> {
     out
 }
 
-/// Adresse du pont (`http://127.0.0.1:<port>`) et URL à ouvrir sous Vite, tirées de l'URL
-/// imprimée par le pont (`http://127.0.0.1:<port>/?token=<hex>`).
+/// Origine du pont (`http://127.0.0.1:<port>`) et URL à ouvrir sous Vite (même chemin, préfixe
+/// `/media-analyzer/` compris, et même requête), tirées de l'URL imprimée par le pont
+/// (`http://127.0.0.1:<port>/media-analyzer/?token=<hex>`).
 fn dev_urls(bridge_url: &str) -> Option<(String, String)> {
-    let (base, query) = bridge_url.split_once("/?")?;
-    Some((base.to_owned(), format!("{VITE_ORIGIN}/?{query}")))
+    let rest = bridge_url.strip_prefix("http://")?;
+    let (authority, path) = rest.split_once('/')?;
+    if authority.is_empty() || !path.contains('?') {
+        return None;
+    }
+    Some((
+        format!("http://{authority}"),
+        format!("{VITE_ORIGIN}/{path}"),
+    ))
 }
 
 /// Port du serveur Vite de `--dev` (celui de [`VITE_ORIGIN`]).
@@ -1116,14 +1124,16 @@ mod tests {
         );
         assert!(bridge_bin(root, true).ends_with("release/ma-bridge"));
         assert!(bridge_bin(root, false).ends_with("debug/ma-bridge"));
+        // Préfixe d'URL du pont gardé sous Vite (base de la construction, relais du proxy).
         assert_eq!(
-            dev_urls("http://127.0.0.1:8123/?token=ab12"),
+            dev_urls("http://127.0.0.1:8123/media-analyzer/?token=ab12"),
             Some((
                 "http://127.0.0.1:8123".to_owned(),
-                "http://127.0.0.1:5173/?token=ab12".to_owned()
+                "http://127.0.0.1:5173/media-analyzer/?token=ab12".to_owned()
             ))
         );
-        assert_eq!(dev_urls("http://127.0.0.1:8123/"), None);
+        assert_eq!(dev_urls("http://127.0.0.1:8123/media-analyzer/"), None);
+        assert_eq!(dev_urls("127.0.0.1:8123/media-analyzer/?token=ab12"), None);
     }
 
     #[test]

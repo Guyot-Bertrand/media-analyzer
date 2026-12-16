@@ -4,19 +4,41 @@
 //!   par `--dev-origin` (proxy de développement) : refus 403 sinon (rebinding DNS) ;
 //! - `Origin`, quand il est présent, doit être `http://127.0.0.1:<port>` ou l'origine Vite :
 //!   refus 403 sinon (autre page du navigateur). Absent, il n'est pas exigé : un navigateur
-//!   l'envoie toujours sur un WebSocket et sur une requête d'une autre origine, son absence
-//!   désigne donc un client hors navigateur ou une requête de même origine ;
+//!   l'envoie toujours sur un WebSocket et sur un `fetch` ou une requête `POST` d'une autre
+//!   origine, mais **pas** sur une sous-ressource `GET` (`<img>`, `<script>`, `<link>`), qui
+//!   passe donc ce contrôle ; d'où les deux suivants ;
+//! - `Sec-Fetch-Site` (navigateurs récents), quand il vaut `cross-site` ou `same-site` : refus
+//!   403 sur toutes les routes, sauf la navigation de premier niveau (`Sec-Fetch-Mode: navigate`
+//!   et `Sec-Fetch-Dest: document`) vers l'application ou ses redirections (lien, favori) ;
+//! - en-tête `x-ma-client: 1` exigé par `/bytes/…` et `/host/…` (refus 403) : seule l'interface
+//!   l'envoie ; une page d'un autre site ne peut pas poser cet en-tête sans requête préalable
+//!   CORS, que le pont n'accepte pas (aucun en-tête CORS) : ni sous-ressource ni `fetch` d'une
+//!   autre page ne sert d'oracle d'existence d'un fichier, jeton activé ou non ;
 //! - jeton : pour `/ws`, sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol` (celui du
 //!   navigateur : le jeton n'apparaît pas dans l'URL) ou paramètre `token` (clients hors
 //!   navigateur, tests) ; en-tête `x-ma-token` pour `/bytes/…` et `/host/…` ; comparé en temps
-//!   constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas.
+//!   constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas. Jeton désactivé
+//!   (`Auth::Disabled`, binaire installé par défaut) : ces gardes laissent tout passer, `Host` et
+//!   `Origin` restent contrôlés.
+//!
+//! Un `Host` refusé reçoit un court texte qui donne l'adresse à utiliser (`localhost:<port>`
+//! est refusé : seule `127.0.0.1:<port>` est acceptée).
+//!
+//! Toute réponse porte `Cross-Origin-Resource-Policy: same-origin` (aucune autre origine ne peut
+//! la lire en sous-ressource), `Cross-Origin-Opener-Policy: same-origin` (aucune fenêtre d'une
+//! autre origine ne garde de lien vers l'application), `Content-Security-Policy:
+//! frame-ancestors 'none'` et `X-Frame-Options: DENY` (aucun affichage dans un cadre :
+//! détournement de clic), et une politique de cache ([`cache_policy`]) : les fichiers de
+//! `assets/` (noms qui changent avec leur contenu) sont gardés un an, `index.html` et les autres
+//! fichiers de l'interface sont revalidés à chaque chargement (une mise à jour du paquet est vue
+//! aussitôt), les routes du pont, les redirections et les refus ne sont jamais gardés.
 
 use std::fmt::Write as _;
 use std::io::Read;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -34,18 +56,32 @@ pub const TOKEN_BYTES: usize = 32;
 /// En-tête du jeton des routes HTTP.
 pub const TOKEN_HEADER: &str = "x-ma-token";
 
-/// Ce que le contrôle accepte : valeurs exactes de `Host` et `Origin`, jeton.
+/// En-tête exigé par `/bytes/…` et `/host/…` (valeur [`CLIENT_VALUE`]), posé par l'interface.
+pub const CLIENT_HEADER: &str = "x-ma-client";
+
+/// Valeur de [`CLIENT_HEADER`].
+pub const CLIENT_VALUE: &str = "1";
+
+/// Politique de cadre ajoutée à `Content-Security-Policy`.
+const FRAME_ANCESTORS: &str = "frame-ancestors 'none'";
+
+/// Ce que le contrôle accepte : valeurs exactes de `Host` et `Origin`, jeton (`None` : aucun
+/// jeton exigé).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
     pub hosts: Vec<String>,
     pub origins: Vec<String>,
-    pub token: String,
+    pub token: Option<String>,
 }
 
 impl Access {
     /// Règles d'un pont écoutant sur `port`, avec l'origine Vite facultative (`http://hôte:port`,
     /// sans chemin).
-    pub fn new(port: u16, dev_origin: Option<&str>, token: String) -> std::io::Result<Access> {
+    pub fn new(
+        port: u16,
+        dev_origin: Option<&str>,
+        token: Option<String>,
+    ) -> std::io::Result<Access> {
         let mut hosts = vec![format!("127.0.0.1:{port}")];
         let mut origins = vec![format!("http://127.0.0.1:{port}")];
         if let Some(origin) = dev_origin {
@@ -69,10 +105,24 @@ impl Access {
         })
     }
 
+    /// `Host` est l'une des adresses acceptées.
+    fn host_ok(&self, headers: &HeaderMap) -> bool {
+        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+        host.is_some_and(|h| self.hosts.iter().any(|a| a == h))
+    }
+
+    /// Corps du refus d'un `Host` : l'adresse à utiliser.
+    fn host_hint(&self) -> String {
+        format!(
+            "Utiliser http://{}{}/ (pas localhost)\n",
+            self.hosts[0],
+            crate::URL_PREFIX
+        )
+    }
+
     /// Refus selon `Host` et `Origin` (toutes les routes), `None` si la requête passe.
     fn site_refusal(&self, headers: &HeaderMap) -> Option<StatusCode> {
-        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
-        if !host.is_some_and(|h| self.hosts.iter().any(|a| a == h)) {
+        if !self.host_ok(headers) {
             return Some(StatusCode::FORBIDDEN);
         }
         if let Some(origin) = headers.get(header::ORIGIN) {
@@ -86,14 +136,93 @@ impl Access {
         None
     }
 
-    /// Refus selon le jeton donné (401 s'il manque ou diffère).
+    /// Refus selon le jeton donné (401 s'il manque ou diffère) ; aucun si le jeton est désactivé.
     fn token_refusal(&self, given: Option<&str>) -> Option<StatusCode> {
-        if given.is_some_and(|t| same_secret(t.as_bytes(), self.token.as_bytes())) {
+        let Some(token) = &self.token else {
+            return None;
+        };
+        if given.is_some_and(|t| same_secret(t.as_bytes(), token.as_bytes())) {
             None
         } else {
             Some(StatusCode::UNAUTHORIZED)
         }
     }
+}
+
+/// Chemin d'une route du pont (`/ws`, `/bytes/…`, `/host/…` sous le préfixe), par opposition
+/// à l'application construite et aux redirections.
+fn is_bridge_route(path: &str) -> bool {
+    path.strip_prefix(crate::URL_PREFIX)
+        .is_some_and(|r| r == "/ws" || r.starts_with("/bytes/") || r.starts_with("/host/"))
+}
+
+/// Refus selon `Sec-Fetch-Site` : `cross-site` ou `same-site` sont refusés (403), sauf une
+/// navigation de premier niveau (`navigate`, `document`) hors des routes du pont.
+fn fetch_site_refusal(path: &str, headers: &HeaderMap) -> Option<StatusCode> {
+    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if !matches!(value("sec-fetch-site"), Some("cross-site" | "same-site")) {
+        return None;
+    }
+    let top_level =
+        value("sec-fetch-mode") == Some("navigate") && value("sec-fetch-dest") == Some("document");
+    if top_level && !is_bridge_route(path) {
+        None
+    } else {
+        Some(StatusCode::FORBIDDEN)
+    }
+}
+
+/// `Cache-Control` des fichiers de `assets/` (noms à empreinte de contenu, construits par Vite).
+pub const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+/// `Cache-Control` des autres fichiers de l'interface (`index.html`…) : revalidés à chaque
+/// chargement.
+pub const CACHE_REVALIDATE: &str = "no-cache";
+
+/// `Cache-Control` des routes du pont, des redirections et des refus : jamais gardés.
+pub const CACHE_NEVER: &str = "no-store";
+
+/// Politique de cache de la réponse `status` au chemin `path` : [`CACHE_NEVER`] pour les routes du
+/// pont et toute réponse hors succès (redirection, refus, 404) ; sinon [`CACHE_IMMUTABLE`] sous
+/// `/media-analyzer/assets/` et [`CACHE_REVALIDATE`] ailleurs (`index.html`, icônes…).
+#[must_use]
+pub fn cache_policy(path: &str, status: StatusCode) -> &'static str {
+    let served = status.is_success() || status == StatusCode::NOT_MODIFIED;
+    if !served || is_bridge_route(path) {
+        return CACHE_NEVER;
+    }
+    let asset = path
+        .strip_prefix(crate::URL_PREFIX)
+        .is_some_and(|r| r.starts_with("/assets/"));
+    if asset {
+        CACHE_IMMUTABLE
+    } else {
+        CACHE_REVALIDATE
+    }
+}
+
+/// Pose les en-têtes de protection de toute réponse ; une politique `Content-Security-Policy`
+/// déjà présente est complétée, jamais remplacée.
+fn harden(headers: &mut HeaderMap) {
+    headers.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    let csp = match headers
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(p) if p.contains("frame-ancestors") => return,
+        Some(p) => HeaderValue::from_str(&format!("{p}; {FRAME_ANCESTORS}"))
+            .unwrap_or(HeaderValue::from_static(FRAME_ANCESTORS)),
+        None => HeaderValue::from_static(FRAME_ANCESTORS),
+    };
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp);
 }
 
 /// Valeur du paramètre `token` d'une chaîne de requête (le jeton est hexadécimal : aucun
@@ -104,12 +233,17 @@ fn query_token(query: Option<&str>) -> Option<&str> {
 
 /// Jeton porté par un sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol`.
 fn protocol_token(headers: &HeaderMap) -> Option<&str> {
+    protocol_value(headers, WS_TOKEN_PREFIX)
+}
+
+/// Valeur du premier sous-protocole `<prefix><valeur>` de `Sec-WebSocket-Protocol`.
+pub(crate) fn protocol_value<'a>(headers: &'a HeaderMap, prefix: &str) -> Option<&'a str> {
     headers
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .find_map(|p| p.trim().strip_prefix(WS_TOKEN_PREFIX))
+        .find_map(|p| p.trim().strip_prefix(prefix))
 }
 
 /// Égalité de deux secrets en temps constant (pour une longueur donnée : la longueur du jeton
@@ -139,14 +273,44 @@ async fn pass(refusal: Option<StatusCode>, req: Request, next: Next) -> Response
     }
 }
 
-/// Couche de toutes les routes (statiques comprises) : `Host` et `Origin`.
+/// Couche de toutes les routes (statiques comprises) : `Host` (refus avec l'adresse à
+/// utiliser), `Origin` et `Sec-Fetch-Site` ; en-têtes de protection et politique de cache sur
+/// toute réponse, refus compris.
 pub(crate) async fn guard_site(
     State(shared): State<Arc<Shared>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let refusal = shared.access.site_refusal(req.headers());
-    pass(refusal, req, next).await
+    let path = req.uri().path().to_owned();
+    let mut res = if shared.access.host_ok(req.headers()) {
+        let refusal = shared
+            .access
+            .site_refusal(req.headers())
+            .or_else(|| fetch_site_refusal(&path, req.headers()));
+        pass(refusal, req, next).await
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            shared.access.host_hint(),
+        )
+            .into_response()
+    };
+    let cache = cache_policy(&path, res.status());
+    harden(res.headers_mut());
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    res
+}
+
+/// Couche de `/bytes/…` et `/host/…` : en-tête [`CLIENT_HEADER`] exigé (403 sinon), quel que soit
+/// le réglage du jeton.
+pub(crate) async fn guard_client(req: Request, next: Next) -> Response {
+    let ok = req
+        .headers()
+        .get(CLIENT_HEADER)
+        .is_some_and(|v| v.as_bytes() == CLIENT_VALUE.as_bytes());
+    pass((!ok).then_some(StatusCode::FORBIDDEN), req, next).await
 }
 
 /// Couche de `/ws` : jeton en sous-protocole `ma-token.<jeton>`, sinon en paramètre `token`.
@@ -191,7 +355,7 @@ mod tests {
 
     #[test]
     fn access_rules_check_host_origin_and_token() {
-        let a = Access::new(8000, Some("http://127.0.0.1:5173/"), "ab".into()).unwrap();
+        let a = Access::new(8000, Some("http://127.0.0.1:5173/"), Some("ab".into())).unwrap();
         assert_eq!(a.hosts, ["127.0.0.1:8000", "127.0.0.1:5173"]);
         assert_eq!(
             a.origins,
@@ -214,6 +378,10 @@ mod tests {
         assert_eq!(a.token_refusal(Some("ab")), None);
         assert_eq!(a.token_refusal(Some("ac")), Some(StatusCode::UNAUTHORIZED));
         assert_eq!(a.token_refusal(None), Some(StatusCode::UNAUTHORIZED));
+        // Jeton désactivé : tout passe (le contrôle du site reste, voir `site_refusal`).
+        let open = Access::new(8000, None, None).unwrap();
+        assert_eq!(open.token_refusal(None), None);
+        assert_eq!(open.token_refusal(Some("ab")), None);
         assert_eq!(query_token(Some("x=1&token=ab")), Some("ab"));
         assert_eq!(query_token(Some("x=1")), None);
         assert_eq!(query_token(None), None);
@@ -231,12 +399,99 @@ mod tests {
             "http://",
             "http://a/b",
         ] {
-            assert!(Access::new(1, Some(bad), String::new()).is_err(), "{bad}");
+            assert!(Access::new(1, Some(bad), None).is_err(), "{bad}");
         }
+        assert_eq!(Access::new(1, None, None).unwrap().hosts, ["127.0.0.1:1"]);
+    }
+
+    /// Revue de sécurité S2 : une politique déjà posée est complétée, jamais remplacée.
+    #[test]
+    fn hardening_merges_an_existing_content_security_policy() {
+        let csp = |given: Option<&'static str>| {
+            let mut h = HeaderMap::new();
+            if let Some(v) = given {
+                h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(v));
+            }
+            harden(&mut h);
+            assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+            assert_eq!(h["cross-origin-resource-policy"], "same-origin");
+            assert_eq!(h["cross-origin-opener-policy"], "same-origin");
+            h[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(csp(None), "frame-ancestors 'none'");
         assert_eq!(
-            Access::new(1, None, String::new()).unwrap().hosts,
-            ["127.0.0.1:1"]
+            csp(Some("default-src 'self'")),
+            "default-src 'self'; frame-ancestors 'none'"
         );
+        assert_eq!(
+            csp(Some("frame-ancestors 'self'")),
+            "frame-ancestors 'self'",
+            "une politique de cadre déjà choisie est gardée"
+        );
+        assert!(is_bridge_route("/media-analyzer/ws"));
+        assert!(is_bridge_route("/media-analyzer/host/info"));
+        assert!(!is_bridge_route("/media-analyzer/"));
+        assert!(!is_bridge_route("/media-analyzer/wsx"));
+        assert!(!is_bridge_route("/host/info"));
+    }
+
+    /// Revue finale (paquets 0.6) I1 : `assets/` gardé un an, le reste de l'interface revalidé,
+    /// routes du pont, redirections et refus jamais gardés.
+    #[test]
+    fn cache_policy_follows_the_path_and_the_status() {
+        let ok = StatusCode::OK;
+        for (path, status, want) in [
+            ("/media-analyzer/assets/index-abc.js", ok, CACHE_IMMUTABLE),
+            (
+                "/media-analyzer/assets/x.css",
+                StatusCode::NOT_MODIFIED,
+                CACHE_IMMUTABLE,
+            ),
+            ("/media-analyzer/", ok, CACHE_REVALIDATE),
+            ("/media-analyzer/index.html", ok, CACHE_REVALIDATE),
+            ("/media-analyzer/favicon.svg", ok, CACHE_REVALIDATE),
+            (
+                "/media-analyzer/index.html",
+                StatusCode::NOT_MODIFIED,
+                CACHE_REVALIDATE,
+            ),
+            (
+                "/media-analyzer/assets/missing.js",
+                StatusCode::NOT_FOUND,
+                CACHE_NEVER,
+            ),
+            ("/", StatusCode::PERMANENT_REDIRECT, CACHE_NEVER),
+            (
+                "/media-analyzer",
+                StatusCode::PERMANENT_REDIRECT,
+                CACHE_NEVER,
+            ),
+            ("/media-analyzer/host/info", ok, CACHE_NEVER),
+            ("/media-analyzer/bytes/frame_pixels/1/1", ok, CACHE_NEVER),
+            (
+                "/media-analyzer/ws",
+                StatusCode::SWITCHING_PROTOCOLS,
+                CACHE_NEVER,
+            ),
+            ("/media-analyzer/", StatusCode::FORBIDDEN, CACHE_NEVER),
+            ("/assets/index-abc.js", StatusCode::NOT_FOUND, CACHE_NEVER),
+        ] {
+            assert_eq!(cache_policy(path, status), want, "{path} {status}");
+        }
+    }
+
+    #[test]
+    fn host_hint_names_the_address_to_use() {
+        let a = Access::new(27820, None, None).unwrap();
+        assert_eq!(
+            a.host_hint(),
+            "Utiliser http://127.0.0.1:27820/media-analyzer/ (pas localhost)\n"
+        );
+        assert!(!a.host_ok(&headers(Some("localhost:27820"), None, None)));
+        assert!(a.host_ok(&headers(Some("127.0.0.1:27820"), None, None)));
     }
 
     #[test]

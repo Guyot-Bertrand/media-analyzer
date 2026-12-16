@@ -79,7 +79,8 @@ export function StatusBar(): JSX.Element {
     cancel !== null && cancel.session === sessionId && cancel.job === job ? cancel.state : null;
 
   // Reconnexion : en cours, puis échec dit jusqu'à la liaison rétablie ou un nouvel essai.
-  const [reconnect, setReconnect] = useState<"idle" | "trying" | "failed">("idle");
+  // `taking-back` : « Reprendre ici » en cours (libellé de la prise de main gardé jusqu'à l'issue).
+  const [reconnect, setReconnect] = useState<"idle" | "trying" | "taking-back" | "failed">("idle");
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -96,7 +97,7 @@ export function StatusBar(): JSX.Element {
     [client],
   );
   const tryReconnect = (): void => {
-    setReconnect("trying");
+    setReconnect(connection === "taken-over" ? "taking-back" : "trying");
     store
       .getState()
       .reconnect()
@@ -131,6 +132,8 @@ export function StatusBar(): JSX.Element {
   const journalButton = useRef<HTMLButtonElement>(null);
   const journalId = useId();
   const offline = connection !== "up";
+  const busy = reconnect === "trying" || reconnect === "taking-back" || connection === "connecting";
+  const takeBack = connection === "taken-over" || reconnect === "taking-back";
 
   // Indexation : ce que disent l'index publié et la tâche `index` de la session.
   const latest = latestByKind(jobs);
@@ -164,7 +167,7 @@ export function StatusBar(): JSX.Element {
 
   const lastFallback = fallbacks.at(-1) ?? null;
   // Région polie : seulement le dernier changement utile (fin de l'indexation, repli du décodage,
-  // liaison perdue, reconnexion en échec), jamais le pourcentage ni un cumul d'annonces.
+  // liaison perdue, prise de main par un autre onglet, reconnexion en échec), jamais le pourcentage ni un cumul d'annonces.
   const indexEnd = indexView === null || indexView.kind === "running" || indexView.kind === "stale" ? null : indexView;
   const events: [key: string | null, text: () => string][] = [
     [
@@ -176,6 +179,8 @@ export function StatusBar(): JSX.Element {
     ],
     [lastFallback === null ? null : `${sessionId}:${fallbacks.length}`, () => (lastFallback === null ? "" : msg(lastFallback.reason))],
     [connection === "down" ? "down" : null, () => t("status-connection", { state: "down" })],
+    [connection === "taken-over" ? "taken-over" : null, () => t("status-connection", { state: "taken-over" })],
+    [connection === "token" ? "token" : null, () => t("err-transport-token")],
     [reconnect === "failed" ? "failed" : null, () => t("status-reconnect-failed")],
   ];
   const keys = events.map(([k]) => k).join("|");
@@ -340,7 +345,7 @@ export function StatusBar(): JSX.Element {
           {t("status-lang-failed", { reason: failureText(langFailure).message })}
         </span>
       )}
-      <Tooltip content={t("status-connection-tip")}>
+      <Tooltip content={connection === "token" ? t("err-transport-token") : t("status-connection-tip")}>
         <span className="sb-item" tabIndex={0} data-testid="connection" data-state={connection}>
           <Led state={connectionLed} size={11} label={t(`led-${connectionLed}`)} />
           {t("status-connection", { state: connection })}
@@ -352,17 +357,18 @@ export function StatusBar(): JSX.Element {
         </span>
       )}
       {offline && (
-        <Tooltip content={t("status-reconnect-tip")}>
+        // Prise de main par un autre onglet : aucun retour automatique, « Reprendre ici » la reprend.
+        <Tooltip content={t(takeBack ? "status-take-back-tip" : "status-reconnect-tip")}>
           <button
             type="button"
             className="sb-button"
             data-testid="status-reconnect"
-            aria-disabled={reconnect === "trying" || connection === "connecting" || undefined}
+            aria-disabled={busy || undefined}
             onClick={() => {
-              if (reconnect !== "trying" && connection !== "connecting") tryReconnect();
+              if (!busy) tryReconnect();
             }}
           >
-            {t("status-reconnect")}
+            {t(takeBack ? "status-take-back" : "status-reconnect")}
           </button>
         </Tooltip>
       )}

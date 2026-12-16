@@ -1,4 +1,5 @@
-// Dialogue d'erreur (Etats.dc.html) : réservé à l'ouverture d'un fichier ; les erreurs des vues
+// Dialogue d'erreur (Etats.dc.html) : réservé à l'ouverture d'un fichier et à l'échec de
+// « Quitter l'application » (sans fichier, ni « Réessayer » ni autre fichier) ; les erreurs des vues
 // s'affichent dans la vue (`ViewError`). Titre selon le genre d'échec, chemin du fichier, message
 // et précision du moteur, jamais de code système (UI.ERR.01) ; action principale focalisée,
 // Échap ferme.

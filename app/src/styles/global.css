@@ -22,6 +22,14 @@ body {
 
 .app-root {
   height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* L'écran (accueil, principal, arrêté) prend la hauteur que laisse le bandeau de mise à jour. */
+.app-root > * {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 /* Densité « confortable » des tableaux (préférence, SET.DISPLAY.01) : lignes plus hautes ; la

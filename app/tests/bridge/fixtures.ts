@@ -15,7 +15,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 /** Pont lancé pour le fichier de test en cours. */
 export interface BridgeInfo {
-  /** URL imprimée par le pont (`http://127.0.0.1:<port>/?token=…`). */
+  /** URL imprimée par le pont (`http://127.0.0.1:<port>/media-analyzer/?token=…`), ouverte telle quelle. */
   url: string;
   configDir: string;
   workDir: string;
@@ -244,6 +244,16 @@ function listenReplies(page: Page): EngineReplies {
     });
   });
   return { of: (method) => got.filter((g) => g.method === method).map(({ request, value }) => ({ request, value })) };
+}
+
+/**
+ * Lancement à la demande (`analysis.launch = "on_demand"`) ou décodage logiciel : attend le bandeau
+ * de proposition des analyses, qui s'insère au-dessus de la vue à la fin de l'indexation. Avant de
+ * cliquer un bouton de la vue (« Lancer l'analyse ») : le bandeau déplace la vue, et un clic visé
+ * avant son arrivée tombe à côté du bouton (aucun `start_analysis`, l'état reste « aucune »).
+ */
+export async function analysisProposed(page: Page): Promise<void> {
+  await expect(page.getByTestId("analysis-banner")).toBeVisible({ timeout: 60_000 });
 }
 
 /** Affiche le dialogue d'ouverture par le bouton « Ouvrir… » de la barre d'outils (toute langue). */

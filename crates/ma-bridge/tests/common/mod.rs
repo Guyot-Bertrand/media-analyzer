@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::{Bridge, BridgeConfig};
+use ma_bridge::{Auth, Bridge, BridgeConfig, URL_PREFIX};
 use ma_core::Codec;
 use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::events::EventReceiver;
@@ -39,19 +39,26 @@ pub fn token() -> String {
 /// Réglages des tests : jeton imposé [`token`].
 pub fn cfg() -> BridgeConfig {
     BridgeConfig {
-        token: Some(token()),
+        auth: Auth::Fixed(token()),
         ..BridgeConfig::default()
     }
 }
 
 /// Moteur neuf (réglages et espace de travail temporaires) et son récepteur d'événements.
 pub fn engine() -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
+    engine_in(Arc::new(
+        ma_store::Workspace::temporary().expect("espace de travail temporaire"),
+    ))
+}
+
+/// Moteur neuf sur l'espace de travail `workspace` (réglages temporaires).
+pub fn engine_in(
+    workspace: Arc<ma_store::Workspace>,
+) -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
     let config = tempfile::tempdir().expect("dossier des réglages");
     let opts = EngineOptions {
         config_dir: Some(config.path().to_owned()),
-        workspace: Some(Arc::new(
-            ma_store::Workspace::temporary().expect("espace de travail temporaire"),
-        )),
+        workspace: Some(workspace),
         decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
         resolver: Arc::new(ma_open::FsResolver),
         test: TestHooks::default(),
@@ -63,27 +70,40 @@ pub fn engine() -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
 pub struct Harness {
     pub bridge: Bridge,
     pub engine: Arc<Engine>,
-    _config: tempfile::TempDir,
+    pub config: tempfile::TempDir,
 }
 
 /// Pont neuf sur un moteur neuf.
 pub async fn start(cfg: BridgeConfig) -> Harness {
-    let (engine, events, config) = engine();
+    start_on(engine(), cfg).await
+}
+
+/// Pont neuf sur le moteur `engine` (voir [`engine`], [`engine_in`]).
+pub async fn start_on(
+    (engine, events, config): (Arc<Engine>, EventReceiver, tempfile::TempDir),
+    cfg: BridgeConfig,
+) -> Harness {
     let bridge = Bridge::start(Arc::clone(&engine), events, cfg)
         .await
         .expect("démarrage du pont");
     Harness {
         bridge,
         engine,
-        _config: config,
+        config,
     }
 }
 
-/// Ouvre `/ws?token=<token>` avec les en-têtes donnés (`Host` remplacé s'il y figure).
+/// Ouvre `/media-analyzer/ws?token=<token>` avec les en-têtes donnés (`Host` remplacé s'il y
+/// figure).
 pub async fn connect(b: &Bridge, token: &str, headers: &[(&str, &str)]) -> Result<Ws, WsError> {
-    connect_url(&format!("ws://{}/ws?token={token}", b.addr()), headers)
+    connect_url(&ws_url(b, "/ws", &format!("?token={token}")), headers)
         .await
         .map(|(ws, _)| ws)
+}
+
+/// URL WebSocket de `path` sous le préfixe du pont, suivie de `query` (`""` ou `?…`).
+pub fn ws_url(b: &Bridge, path: &str, query: &str) -> String {
+    format!("ws://{}{URL_PREFIX}{path}{query}", b.addr())
 }
 
 /// Poignée de main sur `url` avec `headers` ; rend aussi la réponse du pont.
@@ -122,19 +142,63 @@ pub async fn close(mut ws: Ws) {
     while let Some(Ok(_)) = ws.next().await {}
 }
 
+/// Lit le salut du pont `{ hello: { conn } }` (premier message d'une connexion acceptée) ; rend
+/// l'identifiant de la connexion.
+pub async fn hello(ws: &mut Ws) -> String {
+    loop {
+        match ws
+            .next()
+            .await
+            .expect("connexion ouverte")
+            .expect("lecture")
+        {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(&t).expect("JSON du pont");
+                return v["hello"]["conn"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("salut attendu en premier : {v}"))
+                    .to_owned();
+            }
+            Message::Ping(_) | Message::Pong(_) => {}
+            other => panic!("salut attendu : {other:?}"),
+        }
+    }
+}
+
+/// Ouvre `/ws` en présentant `prev`, identifiant de la connexion précédente (sous-protocole
+/// `ma-prev.<prev>`, comme une reconnexion automatique de l'interface).
+pub async fn connect_prev(b: &Bridge, prev: &str) -> Ws {
+    let protocols = format!("ma-bridge, ma-prev.{prev}");
+    connect(b, &token(), &[("sec-websocket-protocol", &protocols)])
+        .await
+        .expect("mise à niveau acceptée")
+}
+
 /// Client du protocole : appels par `id`, événements mis de côté pour [`Client::event`].
 pub struct Client {
     pub ws: Ws,
+    /// Identifiant de la connexion, dit par le salut du pont.
+    pub conn: String,
     events: VecDeque<Value>,
     replies: VecDeque<Value>,
 }
 
 impl Client {
     pub async fn connect(b: &Bridge) -> Client {
-        Client {
-            ws: connect(b, &token(), &[])
+        Client::from_ws(
+            connect(b, &token(), &[])
                 .await
                 .expect("connexion du client"),
+        )
+        .await
+    }
+
+    /// Client sur `ws`, après le salut du pont (premier message, identifiant de la connexion).
+    pub async fn from_ws(mut ws: Ws) -> Client {
+        let conn = hello(&mut ws).await;
+        Client {
+            ws,
+            conn,
             events: VecDeque::new(),
             replies: VecDeque::new(),
         }
@@ -198,7 +262,30 @@ impl Client {
     }
 }
 
-/// Requête HTTP vers le pont.
+/// Requête HTTP vers `path` sous le préfixe du pont (`/media-analyzer{path}`), avec l'en-tête
+/// `x-ma-client: 1` de l'interface (exigé par `/bytes/…` et `/host/…`).
 pub fn get(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
-    reqwest::Client::new().get(format!("http://{}{path}", b.addr()))
+    get_bare(b, path).header("x-ma-client", "1")
+}
+
+/// [`get`] sans l'en-tête `x-ma-client` (requête d'une autre page : `<img>`, `<script>`…).
+pub fn get_bare(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new().get(format!("http://{}{URL_PREFIX}{path}", b.addr()))
+}
+
+/// Requête HTTP `POST` vers `path` sous le préfixe du pont (`/media-analyzer{path}`), avec
+/// `x-ma-client: 1`.
+pub fn post(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .post(format!("http://{}{URL_PREFIX}{path}", b.addr()))
+        .header("x-ma-client", "1")
+}
+
+/// Requête HTTP vers `path` tel quel (hors préfixe), sans suivre les redirections.
+pub fn get_raw(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client HTTP")
+        .get(format!("http://{}{path}", b.addr()))
 }

@@ -82,6 +82,7 @@ err-internal = Erreur interne du moteur.
 
 ## Échecs du transport (pont ou enregistrements) : le détail technique n'est pas affiché
 err-transport-disconnected = Connexion au moteur perdue.
+err-transport-token = Jeton du pont absent ou refusé : ouvrir l’URL imprimée au lancement, ou celle que donne « media-analyzer url --with-token ».
 err-transport-unknown-method = Requête refusée par le moteur : opération inconnue.
 err-transport-bad-request = Requête refusée par le moteur : requête mal formée.
 err-transport-bytes-method = Requête refusée par le moteur : opération appelée par la mauvaise voie.
@@ -934,12 +935,16 @@ status-journal-tip = Messages du moteur : cycle de vie (nettoyage du dossier de
 status-connection = { $state ->
     [up] Moteur connecté
     [connecting] Connexion au moteur…
+    [taken-over] Application ouverte dans un autre onglet
+    [token] Jeton du pont requis
    *[down] Moteur déconnecté
 }
 status-connection-tip = Liaison avec le moteur d’analyse (pont local)
 status-reconnect = Reconnecter
 status-reconnect-tip = Rétablir la liaison avec le moteur : l’état du fichier ouvert est relu
 status-reconnect-failed = Reconnexion en échec
+status-take-back = Reprendre ici
+status-take-back-tip = Reprendre la main dans cet onglet : l’autre onglet est alors déconnecté
 status-lang = Langue
 status-lang-tip = Langue de l’interface — appliquée à chaud
 status-lang-fr = FR
@@ -1048,6 +1053,13 @@ open-show-hidden = Fichiers cachés
 open-show-hidden-tip = Montrer les fichiers et dossiers dont le nom commence par un point
 menu-file-close = Fermer le fichier
 menu-file-close-tip = Fermer le fichier ouvert et revenir à l’accueil
+menu-file-quit = Quitter l’application
+menu-file-quit-tip = Arrêter l’application (moteur et serveur local) ; l’onglet peut ensuite être fermé
+stopped-title = Application arrêtée
+stopped-body = Vous pouvez fermer cet onglet.
+update-banner = Mise à jour de l’application
+update-banner-text = L’application a été mise à jour : redémarrez-la pour utiliser la nouvelle version.
+update-banner-serve = Redémarrer le service :
 
 ## Choix du format (extension inconnue, état needs_format)
 fmt-dlg-title = Choisir le format du fichier

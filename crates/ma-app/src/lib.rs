@@ -1,0 +1,740 @@
+//! Binaire livré `media-analyzer` : démarre le moteur et le pont local sur un port fixe de
+//! 127.0.0.1 (`--port` > `launcher.toml` > 27820), jeton facultatif (`launcher.toml`,
+//! `token = true`), et ouvre le navigateur dessus.
+//!
+//! - `media-analyzer [--port N] [--no-browser] [--static DIR]` : premier plan. Une instance qui
+//!   répond déjà sur le port ([`probe`]) est réutilisée (navigateur ouvert dessus, code 0) ; un
+//!   autre programme sur le port : échec (code 1) ; sinon démarre, imprime `URL: <url>`, ouvre le
+//!   navigateur et tourne jusqu'à Ctrl+C, SIGTERM ou « Quitter l'application ».
+//! - `media-analyzer serve [--port N] [--static DIR]` : service de session, jamais de navigateur ;
+//!   port déjà occupé (instance ou autre programme) : échec (code 1).
+//! - `media-analyzer url [--port N] [--with-token]` : imprime l'URL (jeton compris seulement avec
+//!   `--with-token`) et sort. Le jeton n'est jamais imprimé au lancement ni passé en argument à
+//!   `xdg-open` (voir [`browser`]).
+//!
+//! Erreurs du lancement : sur la sortie d'erreur, et en notification du bureau quand elle n'est
+//! pas un terminal (lancement depuis le menu, voir [`notify`]) ; jamais en notification pour
+//! `serve` (journal du service).
+//!
+//! Dossier de l'interface : `--static`, sinon `MA_APP_DIR` fixé à la compilation par `cargo
+//! xtask package` (`/usr/share/media-analyzer/app`). À l'arrêt, le binaire attend la fin du
+//! nettoyage de la session (bases temporaires) avant de libérer l'espace de travail et de sortir.
+
+pub mod browser;
+pub mod config;
+pub mod notify;
+pub mod probe;
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use clap::{Args, Parser, Subcommand};
+use ma_bridge::{Auth, Bridge, BridgeConfig, Mode, URL_PREFIX};
+use ma_engine::{Engine, EngineOptions, TestHooks};
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::browser::Opener;
+use crate::config::Launcher;
+use crate::notify::{Notifier, Report};
+use crate::probe::{PROBE_TIMEOUT, Probe};
+
+/// Version du binaire (celle de l'espace de travail).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Attente, au plus, de la fin du nettoyage de la session après l'arrêt du moteur.
+pub const CLEANUP_WAIT: Duration = Duration::from_secs(2);
+
+/// Code de sortie d'un usage invalide (comme `clap`).
+const USAGE_EXIT: u8 = 2;
+
+/// Texte de `--version` après le nom : `0.6.0 (FFmpeg ffmpeg6)`.
+#[must_use]
+pub fn version_line() -> String {
+    format!("{VERSION} (FFmpeg {})", ma_ffmpeg::FFMPEG_FEATURE)
+}
+
+/// Ligne de commande.
+#[derive(Debug, Parser)]
+#[command(
+    name = "media-analyzer",
+    about = "Media Analyzer : analyse de flux vidéo dans le navigateur, servie sur 127.0.0.1",
+    args_conflicts_with_subcommands = true
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+    #[command(flatten)]
+    pub foreground: Foreground,
+}
+
+impl Cli {
+    /// Lit la ligne de commande du processus ; `--version` imprime `media-analyzer <version>`.
+    ///
+    /// # Errors
+    /// Usage invalide, ou `--help` et `--version` (`clap::Error::exit` les imprime).
+    pub fn parse_with_version(version: &'static str) -> Result<Cli, clap::Error> {
+        let matches = <Cli as clap::CommandFactory>::command()
+            .version(version)
+            .try_get_matches()?;
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+    }
+}
+
+/// Options du premier plan.
+#[derive(Debug, Args)]
+pub struct Foreground {
+    /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 27820).
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// N'ouvre pas le navigateur.
+    #[arg(long)]
+    pub no_browser: bool,
+    /// Dossier de l'interface construite (défaut : celui du paquet).
+    #[arg(long = "static", value_name = "DIR")]
+    pub static_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Service de session : n'ouvre jamais le navigateur.
+    Serve {
+        /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 27820).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Dossier de l'interface construite (défaut : celui du paquet).
+        #[arg(long = "static", value_name = "DIR")]
+        static_dir: Option<PathBuf>,
+    },
+    /// Imprime l'URL de l'application et sort. Avec `token = true` dans launcher.toml, crée le
+    /// fichier du jeton (0600) s'il manque, comme un démarrage.
+    Url {
+        /// Port (défaut : `port` de launcher.toml, sinon 27820).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Jeton activé : imprime l'URL complète, jeton compris (favori).
+        #[arg(long)]
+        with_token: bool,
+    },
+}
+
+/// URL de l'application sur `port` : `http://127.0.0.1:<port>/media-analyzer/`, suivie de
+/// `?token=<jeton>` si le jeton est activé (même forme que [`Bridge::url`]).
+#[must_use]
+pub fn app_url(port: u16, token: Option<&str>) -> String {
+    match token {
+        Some(t) => format!("http://127.0.0.1:{port}{URL_PREFIX}/?token={t}"),
+        None => format!("http://127.0.0.1:{port}{URL_PREFIX}/"),
+    }
+}
+
+/// Attend au plus `timeout` que `arc` n'ait plus que `baseline` détenteurs ; rend `true` s'il y
+/// est arrivé. Sert à l'arrêt : les fils de fermeture du moteur (détachés) tiennent l'espace de
+/// travail jusqu'à la suppression des bases de la session.
+pub fn wait_for_owners<T>(arc: &Arc<T>, baseline: usize, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if Arc::strong_count(arc) <= baseline {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Exécute la ligne de commande ; `opener` ouvre le navigateur (premier plan sans
+/// `--no-browser`) ; `notifier` montre les erreurs du lancement quand la sortie d'erreur n'est pas
+/// un terminal.
+pub async fn run(cli: Cli, opener: &dyn Opener, notifier: &dyn Notifier) -> ExitCode {
+    run_with(cli, opener, &Report::for_stderr(notifier), config_dir()).await
+}
+
+/// [`run`] avec les erreurs dites par `report` et le dossier des réglages `config_dir`.
+pub async fn run_with(
+    cli: Cli,
+    opener: &dyn Opener,
+    report: &Report<'_>,
+    config_dir: Option<PathBuf>,
+) -> ExitCode {
+    let Some(config_dir) = config_dir else {
+        report.error("dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME");
+        return ExitCode::FAILURE;
+    };
+    match cli.command {
+        Some(Command::Url { port, with_token }) => match config::load(&config_dir, port) {
+            Ok(l) => {
+                if with_token {
+                    if l.token.is_some() {
+                        eprintln!("cette URL porte le jeton : la garder secrète");
+                    } else {
+                        eprintln!("aucun jeton configuré (token = false dans launcher.toml)");
+                    }
+                }
+                let token = l.token.as_deref().filter(|_| with_token);
+                println!("{}", app_url(l.port, token));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(report, &e),
+        },
+        Some(Command::Serve { port, static_dir }) => {
+            // Service : erreurs au journal seulement (systemd peut relancer plusieurs fois).
+            let report = &report.stderr_only();
+            let l = match config::load(&config_dir, port) {
+                Ok(l) => l,
+                Err(e) => return fail(report, &e),
+            };
+            match probe::probe(l.port, l.token.as_deref(), PROBE_TIMEOUT).await {
+                Probe::Free => {}
+                Probe::Ours { version, mode } => {
+                    report.error(&format!(
+                        "port {} : media-analyzer {version} y tourne déjà (mode {mode}) ; \
+                         service non démarré",
+                        l.port
+                    ));
+                    return ExitCode::FAILURE;
+                }
+                Probe::Foreign => return foreign(report, l.port, l.token.is_some()),
+            }
+            start(l, config_dir, static_dir, Mode::Serve, None, report).await
+        }
+        None => {
+            let Foreground {
+                port,
+                no_browser,
+                static_dir,
+            } = cli.foreground;
+            let l = match config::load(&config_dir, port) {
+                Ok(l) => l,
+                Err(e) => return fail(report, &e),
+            };
+            let opener = (!no_browser).then_some(opener);
+            match probe::probe(l.port, l.token.as_deref(), PROBE_TIMEOUT).await {
+                Probe::Free => {
+                    start(l, config_dir, static_dir, Mode::Foreground, opener, report).await
+                }
+                Probe::Ours { version, mode } => {
+                    if version != VERSION {
+                        report.error(&format!(
+                            "attention : l'instance du port {} est en version {version} \
+                             (ce binaire : {VERSION}) ; la quitter (ou systemctl --user restart \
+                             media-analyzer) pour utiliser la nouvelle version",
+                            l.port
+                        ));
+                    }
+                    println!(
+                        "media-analyzer tourne déjà sur le port {} (mode {mode})",
+                        l.port
+                    );
+                    announce(l.port, l.token.as_deref(), opener, &config_dir);
+                    ExitCode::SUCCESS
+                }
+                Probe::Foreign => foreign(report, l.port, l.token.is_some()),
+            }
+        }
+    }
+}
+
+/// Avertissement imprimé (une fois, sur la sortie d'erreur) au démarrage sans jeton.
+pub const NO_TOKEN_NOTICE: &str = "jeton désactivé : tout compte local de cette machine peut \
+     utiliser l'application (token = true dans launcher.toml pour l'exiger)";
+
+/// Imprime `URL: <url sans jeton>` (jamais le jeton : la sortie d'un service finit dans le
+/// journal) et, jeton activé, comment l'obtenir ; puis ouvre le navigateur si `opener`
+/// (avec jeton : par la page de lancement, voir [`browser`]).
+fn announce(port: u16, token: Option<&str>, opener: Option<&dyn Opener>, config_dir: &Path) {
+    let url = app_url(port, None);
+    println!("URL: {url}");
+    if token.is_some() {
+        let browser_note = if opener.is_some() {
+            " (le navigateur ouvert ici la reçoit déjà)"
+        } else {
+            ""
+        };
+        println!(
+            "jeton exigé : URL complète avec « media-analyzer url --with-token »{browser_note}"
+        );
+    }
+    let _ = std::io::stdout().flush();
+    if let Some(o) = opener {
+        let dir = browser::page_dir(std::env::var_os("XDG_RUNTIME_DIR"), config_dir);
+        browser::open_app(o, &url, token, &dir, &mut std::io::stderr());
+    }
+}
+
+fn fail(report: &Report<'_>, e: &config::LaunchError) -> ExitCode {
+    report.error_with(&e.to_string(), &e.notice());
+    ExitCode::FAILURE
+}
+
+fn foreign(report: &Report<'_>, port: u16, token: bool) -> ExitCode {
+    let other = if token {
+        " ou une instance lancée avec un autre jeton"
+    } else {
+        ""
+    };
+    report.error(&format!(
+        "port {port} occupé par un autre programme{other} : choisir un autre port avec --port \
+         ou launcher.toml"
+    ));
+    ExitCode::FAILURE
+}
+
+/// Dossier de l'interface : `--static`, sinon `MA_APP_DIR` de la compilation.
+fn static_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
+    let dir = cli
+        .or_else(|| option_env!("MA_APP_DIR").map(PathBuf::from))
+        .ok_or_else(|| {
+            "dossier de l'interface inconnu (binaire construit sans MA_APP_DIR) : passer \
+             --static DIR"
+                .to_owned()
+        })?;
+    if dir.is_dir() {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "dossier de l'interface introuvable : {}",
+            dir.display()
+        ))
+    }
+}
+
+/// Démarre le moteur et le pont sur le port de `l`, puis sert jusqu'à l'arrêt.
+async fn start(
+    l: Launcher,
+    config_dir: PathBuf,
+    static_cli: Option<PathBuf>,
+    mode: Mode,
+    opener: Option<&dyn Opener>,
+    report: &Report<'_>,
+) -> ExitCode {
+    let static_dir = match static_dir(static_cli) {
+        Ok(d) => d,
+        Err(e) => {
+            report.error(&e);
+            return ExitCode::from(USAGE_EXIT);
+        }
+    };
+    let (page_config, token) = (config_dir, l.token.clone());
+    let opts = EngineOptions {
+        config_dir: Some(page_config.clone()),
+        // Espace partagé (`shared_workspace`), ouvert par le moteur avec son rapport de
+        // nettoyage ; repris ci-dessous pour attendre la fin du nettoyage à l'arrêt.
+        workspace: None,
+        decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
+        resolver: Arc::new(ma_open::FsResolver),
+        test: TestHooks::default(),
+    };
+    let (engine, events) = match Engine::start(opts) {
+        Ok(started) => started,
+        Err(e) => {
+            report.error(&format!("démarrage du moteur : {}", StartFailure(&e)));
+            ma_store::release_shared_workspace();
+            return ExitCode::FAILURE;
+        }
+    };
+    // Même `Arc` que celui du moteur (l'espace partagé est ouvert une fois par processus).
+    let workspace = ma_store::shared_workspace().ok().map(|(w, _)| w);
+    let engine = Arc::new(engine);
+    let cfg = BridgeConfig {
+        port: l.port,
+        static_dir: Some(static_dir),
+        dev_origin: None,
+        auth: token.clone().map_or(Auth::Disabled, Auth::Fixed),
+        mode,
+        version: VERSION.to_owned(),
+    };
+    let bridge = match Bridge::start(Arc::clone(&engine), events, cfg).await {
+        Ok(b) => b,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                report.error(&format!(
+                    "port {} occupé : choisir un autre port avec --port ou launcher.toml",
+                    l.port
+                ));
+            } else {
+                report.error(&format!("démarrage du pont sur le port {} : {e}", l.port));
+            }
+            stop_engine(engine, workspace).await;
+            return ExitCode::FAILURE;
+        }
+    };
+    // Signaux installés avant l'impression de l'URL : un SIGTERM reçu dès qu'elle est lue
+    // arrête proprement.
+    // SIGHUP : terminal fermé (premier plan) ; sans gestionnaire, il tuerait le processus sans
+    // nettoyage.
+    let (mut term, mut int, mut hup) = match (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::hangup()),
+    ) {
+        (Ok(t), Ok(i), Ok(h)) => (t, i, h),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+            report.error(&format!("signaux d'arrêt : {e}"));
+            bridge.shutdown().await;
+            stop_engine(engine, workspace).await;
+            return ExitCode::FAILURE;
+        }
+    };
+    if token.is_none() {
+        eprintln!("{NO_TOKEN_NOTICE}");
+    }
+    announce(l.port, token.as_deref(), opener, &page_config);
+    let quit = bridge.quit_requested();
+    tokio::select! {
+        _ = int.recv() => {}
+        _ = term.recv() => {}
+        _ = hup.recv() => {}
+        () = quit => {}
+    }
+    bridge.shutdown().await;
+    stop_engine(engine, workspace).await;
+    ExitCode::SUCCESS
+}
+
+/// Lâche le moteur, attend (au plus [`CLEANUP_WAIT`]) que ses fils de fermeture aient lâché
+/// l'espace de travail (bases de la session supprimées), puis libère l'espace partagé (verrou).
+async fn stop_engine(engine: Arc<Engine>, workspace: Option<Arc<ma_store::Workspace>>) {
+    let _ = tokio::task::spawn_blocking(move || {
+        // `Engine::drop` arrête l'ordonnanceur et les fils du moteur (bloquant).
+        drop(engine);
+        if let Some(ws) = &workspace {
+            // Détenteurs restants : la `static` de l'espace partagé et `ws`. Un appel encore en
+            // cours d'exécution au retour de `Bridge::shutdown` tient le moteur (donc l'espace)
+            // jusqu'à sa fin : l'attente peut alors expirer, et ses fichiers temporaires restent
+            // jusqu'au démarrage suivant, qui les supprime.
+            if !wait_for_owners(ws, 2, CLEANUP_WAIT) {
+                eprintln!(
+                    "arrêt : une opération en cours retient la session ; ses fichiers temporaires \
+                     ({}) seront supprimés au prochain démarrage",
+                    ws.dir().display()
+                );
+            }
+        }
+        ma_store::release_shared_workspace();
+    })
+    .await;
+}
+
+/// Échec du démarrage du moteur, en clair.
+struct StartFailure<'a>(&'a ma_engine::StartError);
+
+impl std::fmt::Display for StartFailure<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use ma_engine::StartError;
+        let detail = |e: &ma_engine::api::ApiError| {
+            let m = e.message();
+            let params: Vec<String> = m
+                .params
+                .iter()
+                .map(|(k, v)| format!("{k} = {v:?}"))
+                .collect();
+            if params.is_empty() {
+                m.id
+            } else {
+                format!("{}, {}", m.id, params.join(", "))
+            }
+        };
+        match self.0 {
+            StartError::Workspace(e) => {
+                write!(f, "dossier de travail indisponible ({})", detail(e))
+            }
+            StartError::ConfigDirMissing => {
+                write!(
+                    f,
+                    "dossier des réglages introuvable (ni XDG_CONFIG_HOME ni HOME)"
+                )
+            }
+            StartError::Internal(e) => write!(f, "erreur interne ({})", detail(e)),
+        }
+    }
+}
+
+/// Dossier des réglages de `media-analyzer` selon l'environnement.
+#[must_use]
+pub fn config_dir() -> Option<PathBuf> {
+    ma_engine::settings::config_dir_from(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notify::tests::Recorder;
+    use std::ffi::{OsStr, OsString};
+    use std::sync::Mutex;
+
+    /// Navigateur de test : garde les cibles ouvertes.
+    #[derive(Default)]
+    struct Opened(Mutex<Vec<OsString>>);
+
+    impl Opener for Opened {
+        fn open(&self, target: &OsStr) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(target.to_owned());
+            Ok(())
+        }
+    }
+
+    impl Opened {
+        fn targets(&self) -> Vec<OsString> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// Dossier des réglages `media-analyzer` avec `launcher.toml` = `toml`.
+    fn config_with(toml: &str) -> (tempfile::TempDir, PathBuf) {
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("media-analyzer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("launcher.toml"), toml).unwrap();
+        (config, dir)
+    }
+
+    /// Revue finale (couverture) : 2e lancement au premier plan sur une instance d'une autre
+    /// version : l'avertissement (comment redémarrer) est notifié hors terminal, puis le
+    /// navigateur s'ouvre sur l'instance, URL sans jeton.
+    #[tokio::test]
+    async fn reusing_an_older_instance_warns_then_opens_it() {
+        let (b, _engine_config) = crate::probe::tests::bridge(Auth::Disabled, "0.0.1").await;
+        let port = b.addr().port();
+        let (_config, dir) = config_with(&format!("port = {port}\n"));
+        let rec = Recorder::default();
+        let opened = Opened::default();
+        let cli = Cli::try_parse_from(["media-analyzer"]).unwrap();
+        let code = run_with(cli, &opened, &Report::new(&rec, false), Some(dir)).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            rec.messages(),
+            [format!(
+                "attention : l'instance du port {port} est en version 0.0.1 (ce binaire : \
+                 {VERSION}) ; la quitter (ou systemctl --user restart media-analyzer) pour \
+                 utiliser la nouvelle version"
+            )]
+        );
+        assert_eq!(opened.targets(), [OsString::from(app_url(port, None))]);
+        b.shutdown().await;
+    }
+
+    /// Jeton activé, même version, sans navigateur : réutilisée sans avertissement ni
+    /// ouverture.
+    #[tokio::test]
+    async fn reusing_a_token_instance_without_browser_opens_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (b, _engine_config) =
+            crate::probe::tests::bridge(Auth::Fixed("tok".into()), VERSION).await;
+        let port = b.addr().port();
+        let (_config, dir) = config_with(&format!("port = {port}\ntoken = true\n"));
+        let token = dir.join("token");
+        std::fs::write(&token, "tok\n").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let rec = Recorder::default();
+        let opened = Opened::default();
+        let cli = Cli::try_parse_from(["media-analyzer", "--no-browser"]).unwrap();
+        let code = run_with(cli, &opened, &Report::new(&rec, false), Some(dir)).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(rec.messages(), Vec::<String>::new());
+        assert_eq!(opened.targets(), Vec::<OsString>::new());
+        b.shutdown().await;
+    }
+
+    /// `serve` : erreurs au journal seulement, jamais notifiées (relances de systemd).
+    #[tokio::test]
+    async fn serve_errors_are_never_notified() {
+        let (_config, dir) = config_with("port = \"x\"\n");
+        let rec = Recorder::default();
+        let cli = Cli::try_parse_from(["media-analyzer", "serve"]).unwrap();
+        let code = run_with(
+            cli,
+            &Opened::default(),
+            &Report::new(&rec, false),
+            Some(dir),
+        )
+        .await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(rec.messages(), Vec::<String>::new());
+        // Instance déjà là : refus, toujours sans notification.
+        let (b, _engine_config) = crate::probe::tests::bridge(Auth::Disabled, VERSION).await;
+        let (_config, dir) = config_with(&format!("port = {}\n", b.addr().port()));
+        let cli = Cli::try_parse_from(["media-analyzer", "serve"]).unwrap();
+        let code = run_with(
+            cli,
+            &Opened::default(),
+            &Report::new(&rec, false),
+            Some(dir),
+        )
+        .await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(rec.messages(), Vec::<String>::new());
+        b.shutdown().await;
+    }
+
+    /// Échec du démarrage du moteur, en clair, pour chaque cas.
+    #[test]
+    fn start_failures_are_spelled_out() {
+        use ma_engine::StartError;
+        use ma_engine::api::{ApiError, MsgRef, ParamValue};
+        let msg = |params: Vec<(String, ParamValue)>| MsgRef {
+            id: "api-internal".into(),
+            params,
+        };
+        let internal = ApiError::Internal {
+            message: msg(vec![]),
+        };
+        assert_eq!(
+            StartFailure(&StartError::Internal(internal)).to_string(),
+            "erreur interne (api-internal)"
+        );
+        let workspace = ApiError::Workspace {
+            message: msg(vec![("path".into(), ParamValue::Text("/w".into()))]),
+        };
+        assert_eq!(
+            StartFailure(&StartError::Workspace(workspace)).to_string(),
+            "dossier de travail indisponible (api-internal, path = Text(\"/w\"))"
+        );
+        assert_eq!(
+            StartFailure(&StartError::ConfigDirMissing).to_string(),
+            "dossier des réglages introuvable (ni XDG_CONFIG_HOME ni HOME)"
+        );
+    }
+
+    #[test]
+    fn app_url_has_the_fixed_prefix() {
+        assert_eq!(
+            app_url(27820, None),
+            "http://127.0.0.1:27820/media-analyzer/"
+        );
+        assert_eq!(
+            app_url(27820, Some("abc")),
+            "http://127.0.0.1:27820/media-analyzer/?token=abc"
+        );
+    }
+
+    /// Revue finale (paquets 0.6) I3 : lancé depuis le menu (sortie d'erreur hors terminal), une
+    /// erreur du lancement est aussi notifiée ; dans un terminal, elle ne l'est pas.
+    #[tokio::test]
+    async fn launch_errors_are_notified_without_a_terminal() {
+        let no_browser = Opened::default();
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("media-analyzer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("launcher.toml"), "port = \"x\"\n").unwrap();
+        for terminal in [false, true] {
+            let rec = Recorder::default();
+            let report = Report::new(&rec, terminal);
+            let cli = Cli::try_parse_from(["media-analyzer", "--no-browser"]).unwrap();
+            let code = run_with(cli, &no_browser, &report, Some(dir.clone())).await;
+            assert_eq!(code, ExitCode::FAILURE);
+            let got = rec.messages();
+            if terminal {
+                assert_eq!(got, Vec::<String>::new());
+            } else {
+                assert_eq!(got.len(), 1, "{got:?}");
+                assert!(got[0].contains("launcher.toml"), "{got:?}");
+            }
+        }
+        let rec = Recorder::default();
+        let cli = Cli::try_parse_from(["media-analyzer"]).unwrap();
+        let code = run_with(cli, &no_browser, &Report::new(&rec, false), None).await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(
+            rec.messages(),
+            ["dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME"]
+        );
+        assert_eq!(no_browser.targets(), Vec::<OsString>::new());
+    }
+
+    /// Revue de sécurité (vague finale) : les arguments de `notify-send` sont lisibles par les
+    /// autres comptes. `launcher.toml` invalide : chemin et ligne seulement, sans le passage du
+    /// fichier ; jeton invalide : ni la notification ni la sortie d'erreur ne citent son texte.
+    #[tokio::test]
+    async fn notifications_never_quote_file_contents() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let no_browser = &Opened::default();
+        let run_in = |dir: PathBuf| async move {
+            let rec = Recorder::default();
+            let cli = Cli::try_parse_from(["media-analyzer", "url"]).unwrap();
+            let code = run_with(cli, no_browser, &Report::new(&rec, false), Some(dir)).await;
+            assert_eq!(code, ExitCode::FAILURE);
+            rec.messages()
+        };
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("media-analyzer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = dir.join("launcher.toml");
+        std::fs::write(&toml, "# réglages\nport = \"secret-passage\"\n").unwrap();
+        let got = run_in(dir.clone()).await;
+        assert_eq!(got, [format!("{} invalide (ligne 2)", toml.display())]);
+        // La sortie d'erreur garde le passage (le terminal est à l'utilisateur).
+        let full = config::load(&dir, None).unwrap_err().to_string();
+        assert!(full.contains("secret-passage"), "{full}");
+
+        let secret = "s3cr3t jeton&privé";
+        std::fs::write(&toml, "token = true\n").unwrap();
+        let token = dir.join("token");
+        std::fs::write(&token, format!("{secret}\n")).unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let got = run_in(dir.clone()).await;
+        let stderr = config::load(&dir, None).unwrap_err().to_string();
+        assert_eq!(got, std::slice::from_ref(&stderr));
+        assert!(stderr.contains(&token.display().to_string()), "{stderr}");
+        assert!(stderr.contains("caractères non permis"), "{stderr}");
+        for part in ["s3cr3t", "jeton&", "privé"] {
+            assert!(!stderr.contains(part), "{stderr}");
+        }
+        std::fs::write(&token, "\n").unwrap();
+        let got = run_in(dir.clone()).await;
+        assert_eq!(
+            got,
+            [format!("jeton {} invalide : fichier vide", token.display())]
+        );
+        assert_eq!(no_browser.targets(), Vec::<OsString>::new());
+    }
+
+    #[test]
+    fn wait_for_owners_returns_once_clones_are_dropped() {
+        let a = Arc::new(());
+        let held = Arc::clone(&a);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+        });
+        assert!(wait_for_owners(&a, 1, Duration::from_secs(5)));
+        assert_eq!(Arc::strong_count(&a), 1);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn wait_for_owners_gives_up_after_the_timeout() {
+        let a = Arc::new(());
+        let _held = Arc::clone(&a);
+        let t0 = Instant::now();
+        assert!(!wait_for_owners(&a, 1, Duration::from_millis(50)));
+        assert!(t0.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn cli_parses_the_three_forms() {
+        let c = Cli::try_parse_from(["media-analyzer", "--port", "5", "--no-browser"]).unwrap();
+        assert!(c.command.is_none());
+        assert_eq!(c.foreground.port, Some(5));
+        assert!(c.foreground.no_browser);
+        let c = Cli::try_parse_from(["media-analyzer", "serve", "--static", "/x"]).unwrap();
+        assert!(matches!(c.command, Some(Command::Serve { port: None, .. })));
+        let c = Cli::try_parse_from(["media-analyzer", "url", "--port", "7"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Url {
+                port: Some(7),
+                with_token: false
+            })
+        ));
+        // `serve` n'ouvre jamais de navigateur : `--no-browser` n'y a pas de sens.
+        assert!(Cli::try_parse_from(["media-analyzer", "serve", "--no-browser"]).is_err());
+        assert!(Cli::try_parse_from(["media-analyzer", "--no-browser", "serve"]).is_err());
+    }
+}

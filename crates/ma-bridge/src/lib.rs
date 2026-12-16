@@ -2,9 +2,14 @@
 //! (`/ws`) porte les appels du contrat et les événements, des URL HTTP (`/bytes/…`) les octets
 //! des méthodes de `EngineByteMethods` (forme des futures URL `frame://` de M6b), `/host/…` les
 //! services d'hôte hors contrat (état d'un fichier, autocomplétion d'un chemin) ; les autres
-//! chemins servent l'application construite. Écoute sur 127.0.0.1 seulement, avec jeton,
-//! contrôle d'origine et d'hôte, un seul client (voir [`security`]). Aucune logique métier :
-//! tout passe par le répartiteur `ma_engine::api::dispatch`. Jamais livré.
+//! chemins servent l'application construite. Toutes ces URL vivent sous [`URL_PREFIX`]
+//! (`/media-analyzer/ws`, `/media-analyzer/bytes/…`, `/media-analyzer/host/…`,
+//! `/media-analyzer/`) ; `/` et `/media-analyzer` y redirigent. Écoute sur 127.0.0.1 seulement,
+//! avec jeton (aléatoire, imposé ou désactivé : [`Auth`]), contrôle d'origine et d'hôte (voir
+//! [`security`]), un seul client, le dernier connecté (voir `ws`). Le mode de lancement
+//! ([`Mode`]) et la version sont rendus par `GET /host/info` ; au premier plan, `POST /host/quit`
+//! résout [`Bridge::quit_requested`]. Aucune logique métier : tout passe par le répartiteur
+//! `ma_engine::api::dispatch`. Jamais livré.
 
 mod bytes;
 mod host;
@@ -19,8 +24,13 @@ pub use host::{
     DirEntry, DirListing, FileStat, ListError, MAX_ENTRIES, MAX_LIST, PathEntry, complete_path,
     list_dir, stat_path,
 };
-pub use server::{Bridge, BridgeConfig};
+pub use server::{Auth, Bridge, BridgeConfig, Mode};
 pub use ws::MAX_MESSAGE;
+
+/// Préfixe de toutes les URL du pont (interface, `/ws`, `/bytes/…`, `/host/…`) : l'application
+/// a une adresse stable, `http://127.0.0.1:<port>/media-analyzer/` ; `/` et `/media-analyzer`
+/// redirigent (308) vers `/media-analyzer/`.
+pub const URL_PREFIX: &str = "/media-analyzer";
 
 /// Usage du binaire.
 pub const USAGE: &str = "usage : ma-bridge [--port N] [--static DIR] [--dev-origin URL]";
@@ -77,7 +87,9 @@ mod tests {
                 port: 8080,
                 static_dir: Some(PathBuf::from("app/dist")),
                 dev_origin: Some("http://127.0.0.1:5173".into()),
-                token: None,
+                auth: Auth::Random,
+                mode: Mode::Dev,
+                version: String::new(),
             }
         );
         let err = parse(&["--port", "x"]).unwrap_err();

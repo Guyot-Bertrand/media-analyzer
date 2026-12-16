@@ -1,21 +1,31 @@
-name: Build
+name: Paquets
 
-# Construction seule, sans tests (ils se lancent en local : `cargo xtask ci`).
-# Déclenchée uniquement par un tag de version posé sur un commit de main.
+# Paquets deb et rpm, vérifiés par une installation dans un conteneur propre, puis publiés dans
+# une version GitHub. Pas de tests ici (ils se lancent en local : `cargo xtask ci`).
+# Déclenchée uniquement par un tag de version `vX.Y.Z` posé sur un commit de main, égal à la
+# version du workspace.
 on:
   push:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  tag-on-main:
-    name: Tag posé sur main
+  guards:
+    name: Gardes (tag sur main, tag = version)
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Le commit du tag appartient à main
@@ -27,13 +37,39 @@ jobs:
             echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) n'est pas sur main : construction refusée"
             exit 1
           fi
+      - name: Le tag égale la version du workspace
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          workspace=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
+          app=$(jq -r .version app/package.json)
+          echo "tag $GITHUB_REF_NAME, workspace ${workspace:-?}, app/package.json ${app:-?}"
+          if [ -z "$workspace" ]; then
+            echo "::error::version de [workspace.package] introuvable dans Cargo.toml"
+            exit 1
+          fi
+          if [ "$tag" != "$workspace" ]; then
+            echo "::error::le tag $GITHUB_REF_NAME ne correspond pas à la version du workspace ($workspace)"
+            exit 1
+          fi
+          if [ "$app" != "$workspace" ]; then
+            echo "::error::app/package.json ($app) et le workspace ($workspace) n'ont pas la même version"
+            exit 1
+          fi
+      - name: Les notes de version existent
+        run: |
+          notes="docs/versions/${GITHUB_REF_NAME#v}.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::notes de version absentes : $notes"
+            exit 1
+          fi
 
-  ubuntu:
-    name: Ubuntu 24.04 — construction
-    needs: tag-on-main
+  deb:
+    name: Paquet deb (Ubuntu 24.04)
+    needs: guards
+    timeout-minutes: 90
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dépendances système (BUILD.md)
         run: |
           sudo apt-get update
@@ -42,46 +78,272 @@ jobs:
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
             libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavfilter-dev libavdevice-dev \
             libswresample-dev libva-dev
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Feature FFmpeg selon libavcodec (comme cargo xtask ci)
-        run: |
-          major=$(pkg-config --modversion libavcodec | cut -d. -f1)
-          case "$major" in
-            60) f=ffmpeg6 ;;
-            61) f=ffmpeg7 ;;
-            62) f=ffmpeg8 ;;
-            *) echo "libavcodec $major non prise en charge (60, 61 ou 62 attendue)"; exit 1 ;;
-          esac
-          echo "libavcodec $(pkg-config --modversion libavcodec) => $f"
-          echo "FFMPEG_FEATURE=ma-ffmpeg/$f" >> "$GITHUB_ENV"
-      - run: cargo build --workspace --release --locked --features "$FFMPEG_FEATURE"
+      # Pas de Swatinem/rust-cache : un cache enregistré sur un tag n'est jamais restauré par les
+      # tags suivants, et aucun workflow ne tourne sur main.
+      # Versions vérifiées en local avec `cargo xtask package`.
+      - name: cargo-deb
+        run: cargo install --locked cargo-deb@3.8.0
+      # Interface (npm ci, npm run build), binaire release avec la feature FFmpeg de la
+      # libavcodec du système, paquet dans target/package/.
+      - run: cargo xtask package --format deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-deb
+          path: target/package/media-analyzer_*.deb
+          if-no-files-found: error
 
-  fedora:
-    name: Fedora — construction
-    needs: tag-on-main
+  # Fedora 44 épinglée, et libclang 21 pour bindgen (à revoir à la prochaine version de rsmpeg) :
+  # - Fedora 45 livre FFmpeg 9 (libavcodec 63), que rsmpeg ne prend pas encore en charge
+  #   (larksuite/rsmpeg, PR 256 « Support FFmpeg 9.0 », ouverte) ;
+  # - bindgen 0.71 (rsmpeg 0.18 → rusty_ffmpeg 0.16.7) génère avec libclang 22 (clang par défaut
+  #   de Fedora 44) des structures vides (`AVFormatContext { _address: u8 }`) : rsmpeg ne compile
+  #   plus. Avec libclang 21 (paquets clang21 et clang21-libs ; clang21-libs seul ne suffit pas),
+  #   les liaisons sont complètes.
+  rpm:
+    name: Paquet rpm (Fedora 44)
+    needs: guards
+    timeout-minutes: 90
     runs-on: ubuntu-24.04
-    container: fedora:latest
+    container: fedora:44
+    env:
+      LIBCLANG_PATH: /usr/lib64/llvm21/lib64
     steps:
       - name: Dépendances système (BUILD.md)
         run: |
-          dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+          dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-"$(rpm -E %fedora)".noarch.rpm
           # --allowerasing : les paquets RPM Fusion remplacent ffmpeg-free s'il est présent.
-          dnf install -y --allowerasing gcc gcc-c++ curl wget file pkgconf-pkg-config clang clang-devel mold git tar \
+          dnf install -y --allowerasing gcc gcc-c++ binutils curl wget file pkgconf-pkg-config clang clang-devel mold \
+            git tar gzip xz \
             webkit2gtk4.1-devel gtk3-devel libsoup3-devel javascriptcoregtk4.1-devel \
-            libxdo-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel ffmpeg-devel libva-devel
-      - uses: actions/checkout@v4
+            libxdo-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel ffmpeg-devel libva-devel \
+            clang21 clang21-libs
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Feature FFmpeg selon libavcodec (comme cargo xtask ci)
+      # Pas de Swatinem/rust-cache : un cache enregistré sur un tag n'est jamais restauré par les
+      # tags suivants, et aucun workflow ne tourne sur main.
+      # Version vérifiée en local avec `cargo xtask package`.
+      - name: cargo-generate-rpm
+        run: cargo install --locked cargo-generate-rpm@0.21.1
+      # Paquet media-analyzer-<version>-1.fc<N>.x86_64.rpm : valable pour cette version de Fedora.
+      - run: cargo xtask package --format rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkg-rpm
+          path: target/package/media-analyzer-*.rpm
+          if-no-files-found: error
+
+  # Les deux jobs de vérification lancent les mêmes contrôles (étape « Vérifications du paquet
+  # installé ») : à garder identiques.
+  verify-deb:
+    name: Vérification deb (ubuntu:24.04 propre)
+    needs: deb
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg-deb
+      - name: Installation
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          major=$(pkg-config --modversion libavcodec | cut -d. -f1)
-          case "$major" in
-            60) f=ffmpeg6 ;;
-            61) f=ffmpeg7 ;;
-            62) f=ffmpeg8 ;;
-            *) echo "libavcodec $major non prise en charge (60, 61 ou 62 attendue)"; exit 1 ;;
-          esac
-          echo "libavcodec $(pkg-config --modversion libavcodec) => $f"
-          echo "FFMPEG_FEATURE=ma-ffmpeg/$f" >> "$GITHUB_ENV"
-      - run: cargo build --workspace --release --locked --features "$FFMPEG_FEATURE"
+          apt-get update
+          apt-get install -y ./media-analyzer_*.deb desktop-file-utils systemd curl
+      - name: Vérifications du paquet installé
+        run: |
+          media-analyzer --version
+          desktop-file-validate /usr/share/applications/media-analyzer.desktop
+          # Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
+          # `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
+          # RuntimeDirectory path »). Un dossier d'exécution vide lui suffit, et l'unité est bien
+          # vérifiée (un ExecStart introuvable la fait échouer).
+          XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
+          # Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
+          url=http://127.0.0.1:27820/media-analyzer/
+          media-analyzer serve &
+          pid=$!
+          up=
+          for _ in $(seq 30); do
+            if curl -fs --max-time 2 -o /dev/null "$url"; then up=1; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              status=0
+              wait "$pid" || status=$?
+              echo "::error::media-analyzer serve s'est arrêté avant de répondre (code $status)"
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ -z "$up" ]; then
+            echo "::error::$url ne répond pas après 30 essais"
+            kill -TERM "$pid" 2>/dev/null || :
+            exit 1
+          fi
+          code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
+          if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
+            echo "::error::$url : code $code, ou page d'accueil inattendue"
+            kill -TERM "$pid"
+            exit 1
+          fi
+          # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
+          asset=$(grep -o 'assets/index-[^"]*\.js' index.html | head -n 1)
+          code=
+          if [ -n "$asset" ]; then
+            code=$(curl -sS --max-time 2 -o /dev/null -D asset.headers -w '%{http_code}' "$url$asset") || :
+          fi
+          if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
+            echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
+            kill -TERM "$pid"
+            exit 1
+          fi
+          kill -TERM "$pid"
+          # Attente bornée (10 s) de la sortie après SIGTERM.
+          for _ in $(seq 20); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.5
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "::error::media-analyzer serve tourne encore 10 s après SIGTERM"
+            kill -KILL "$pid" 2>/dev/null || :
+            exit 1
+          fi
+          status=0
+          wait "$pid" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error::media-analyzer serve est sorti en $status après SIGTERM (0 attendu)"
+            exit 1
+          fi
+          echo "serve : $url → 200, sortie en 0 après SIGTERM"
+
+  verify-rpm:
+    name: Vérification rpm (fedora:44 propre + RPM Fusion)
+    needs: rpm
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    container: fedora:44  # même version que le paquet (job rpm)
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg-rpm
+      - name: Installation
+        run: |
+          dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-"$(rpm -E %fedora)".noarch.rpm
+          dnf install -y ./media-analyzer-*.rpm desktop-file-utils systemd
+          command -v curl >/dev/null || dnf install -y curl
+      - name: Vérifications du paquet installé
+        run: |
+          media-analyzer --version
+          desktop-file-validate /usr/share/applications/media-analyzer.desktop
+          # Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
+          # `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
+          # RuntimeDirectory path »). Un dossier d'exécution vide lui suffit, et l'unité est bien
+          # vérifiée (un ExecStart introuvable la fait échouer).
+          XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
+          # Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
+          url=http://127.0.0.1:27820/media-analyzer/
+          media-analyzer serve &
+          pid=$!
+          up=
+          for _ in $(seq 30); do
+            if curl -fs --max-time 2 -o /dev/null "$url"; then up=1; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              status=0
+              wait "$pid" || status=$?
+              echo "::error::media-analyzer serve s'est arrêté avant de répondre (code $status)"
+              exit 1
+            fi
+            sleep 0.5
+          done
+          if [ -z "$up" ]; then
+            echo "::error::$url ne répond pas après 30 essais"
+            kill -TERM "$pid" 2>/dev/null || :
+            exit 1
+          fi
+          code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
+          if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
+            echo "::error::$url : code $code, ou page d'accueil inattendue"
+            kill -TERM "$pid"
+            exit 1
+          fi
+          # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
+          asset=$(grep -o 'assets/index-[^"]*\.js' index.html | head -n 1)
+          code=
+          if [ -n "$asset" ]; then
+            code=$(curl -sS --max-time 2 -o /dev/null -D asset.headers -w '%{http_code}' "$url$asset") || :
+          fi
+          if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
+            echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
+            kill -TERM "$pid"
+            exit 1
+          fi
+          kill -TERM "$pid"
+          # Attente bornée (10 s) de la sortie après SIGTERM.
+          for _ in $(seq 20); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.5
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "::error::media-analyzer serve tourne encore 10 s après SIGTERM"
+            kill -KILL "$pid" 2>/dev/null || :
+            exit 1
+          fi
+          status=0
+          wait "$pid" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error::media-analyzer serve est sorti en $status après SIGTERM (0 attendu)"
+            exit 1
+          fi
+          echo "serve : $url → 200, sortie en 0 après SIGTERM"
+
+  release:
+    name: Version GitHub
+    needs: [verify-deb, verify-rpm]
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS et publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/versions/${version}.md"
+          if [ ! -s "$notes" ]; then
+            echo "::error::notes de version absentes : $notes"
+            exit 1
+          fi
+          # Liens relatifs des notes (`../X.md`, justes dans le dépôt) rendus absolus au tag :
+          # une page de version GitHub ne résout pas les liens relatifs.
+          base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/"
+          sed "s#](\.\./#](${base}#g" "$notes" > "$RUNNER_TEMP/notes.md"
+          cd dist
+          shopt -s nullglob
+          debs=(media-analyzer_"$version"-*.deb)
+          rpms=(media-analyzer-"$version"-*.rpm)
+          if [ "${#debs[@]}" -ne 1 ] || [ "${#rpms[@]}" -ne 1 ]; then
+            echo "::error::un .deb et un .rpm attendus pour $version, trouvés : ${debs[*]} ${rpms[*]}"
+            exit 1
+          fi
+          sha256sum "${debs[0]}" "${rpms[0]}" > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "media-analyzer ${GITHUB_REF_NAME}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${debs[0]}" "${rpms[0]}" SHA256SUMS

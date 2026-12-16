@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Media Analyzer
+Name[fr]=Media Analyzer
+GenericName=Video stream analyzer
+GenericName[fr]=Analyseur de flux vidéo
+Comment=Analyze video streams and files in the browser
+Comment[fr]=Analyser des flux et des fichiers vidéo dans le navigateur
+Exec=media-analyzer
+Icon=media-analyzer
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=video;stream;MPEG-TS;analyzer;
+Keywords[fr]=vidéo;flux;MPEG-TS;analyseur;

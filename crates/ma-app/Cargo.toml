@@ -1,0 +1,89 @@
+[package]
+name = "ma-app"
+# Résumé du paquet (`cargo xtask package`) : binaire `media-analyzer`, moteur et pont sur un port
+# fixe de 127.0.0.1 (launcher.toml, jeton facultatif), sonde d'instance, premier plan, service.
+description = "Analyse de flux vidéo dans le navigateur, servie sur 127.0.0.1"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "media-analyzer"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+ma-bridge = { path = "../ma-bridge" }
+ma-engine = { path = "../ma-engine", features = ["dispatch"] }
+# `cargo xtask package` construit avec `--features ma-ffmpeg/<ffmpegN>` (version de libavcodec).
+ma-ffmpeg = { path = "../ma-ffmpeg" }
+ma-open = { path = "../ma-open" }
+# Espace de travail partagé : gardé jusqu'à la fin du nettoyage de la session, puis libéré.
+ma-store = { path = "../ma-store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
+toml = "1"
+# UID du programme qui écoute sur le port (sonde, jeton activé). Déjà dans l'espace de travail.
+rustix = { version = "1.1.6", features = ["process"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+ma-testkit = { path = "../ma-testkit" }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tempfile = "3"
+tokio-tungstenite = "0.29"
+
+# Paquets construits par `cargo xtask package` (BUILD.md, « Paquets ») : binaire release
+# (`MA_APP_DIR=/usr/share/media-analyzer/app`), interface `app/dist`, fichiers de `packaging/`.
+# Chemins relatifs à ce dossier (ou à la racine du dépôt pour cargo-generate-rpm) ; pour cargo-deb,
+# `target/release/` désigne le dossier de construction ; le `.rpm` prend la copie débarrassée de
+# ses symboles `target/package/stage/media-analyzer` (`cargo xtask package`). Identité de
+# l'empaqueteur : valeurs fictives (décision du porteur).
+[package.metadata.deb]
+name = "media-analyzer"
+maintainer = "Media Analyzer <media-analyzer@example.invalid>"
+copyright = "2026, Media Analyzer contributors"
+license-file = ["../../packaging/copyright", "0"]
+extended-description = """\
+Analyse de flux et de fichiers vidéo (MPEG-TS, H.264, HEVC) : le moteur et un serveur local \
+sur 127.0.0.1:27820 ; l'interface s'ouvre dans le navigateur."""
+section = "video"
+priority = "optional"
+depends = "$auto, xdg-utils"
+# Notifications du bureau des erreurs du lancement depuis le menu (`notify-send`), facultatives.
+recommends = "libnotify-bin"
+assets = [
+    ["target/release/media-analyzer", "usr/bin/", "755"],
+    ["../../app/dist/**/*", "usr/share/media-analyzer/app/", "644"],
+    ["../../packaging/media-analyzer.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/media-analyzer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../packaging/media-analyzer.service", "usr/lib/systemd/user/", "644"],
+    ["../../packaging/README", "usr/share/doc/media-analyzer/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "media-analyzer"
+url = "https://github.com/Guyot-Bertrand/media-analyzer"
+auto-req = "auto"
+assets = [
+    { source = "target/package/stage/media-analyzer", dest = "/usr/bin/media-analyzer", mode = "755" },
+    { source = "../../app/dist/**/*", dest = "/usr/share/media-analyzer/app/", mode = "644" },
+    { source = "../../packaging/media-analyzer.desktop", dest = "/usr/share/applications/media-analyzer.desktop", mode = "644" },
+    { source = "../../packaging/media-analyzer.svg", dest = "/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg", mode = "644" },
+    { source = "../../packaging/media-analyzer.service", dest = "/usr/lib/systemd/user/media-analyzer.service", mode = "644" },
+    { source = "../../packaging/README", dest = "/usr/share/doc/media-analyzer/README", mode = "644", doc = true },
+    { source = "../../packaging/copyright", dest = "/usr/share/doc/media-analyzer/copyright", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+ffmpeg-libs = "*"
+xdg-utils = "*"
+
+# Notifications du bureau des erreurs du lancement depuis le menu (`notify-send`), facultatives.
+[package.metadata.generate-rpm.recommends]
+libnotify = "*"

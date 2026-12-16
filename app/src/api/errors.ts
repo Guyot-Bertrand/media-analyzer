@@ -13,6 +13,8 @@ export class EngineFailure extends Error {
 /** Genres d'échec du transport ; `unknown_method`, `bad_request` et `bytes_method` sont ceux du pont. */
 export type TransportFailureKind =
   | "disconnected"
+  /** Le pont exige un jeton que l'onglet n'a pas, ou refuse celui donné (connexion impossible). */
+  | "token"
   | "unknown_method"
   | "bad_request"
   | "bytes_method"
@@ -21,11 +23,12 @@ export type TransportFailureKind =
   /** Échec inattendu, hors des genres ci-dessus. */
   | "other";
 
-/** Échec du transport, hors moteur. */
+/** Échec du transport, hors moteur ; `status` : statut HTTP d'une réponse en échec (`http`). */
 export class TransportFailure extends Error {
   constructor(
     readonly kind: TransportFailureKind,
     readonly detail: string,
+    readonly status: number | null = null,
   ) {
     super(`${kind}: ${detail}`);
     this.name = "TransportFailure";

@@ -25,6 +25,7 @@ fn binary_prints_its_url_and_stops_on_sigterm() {
         .unwrap_or_else(|| panic!("{line}"));
     let (base, token) = url.split_once("/?token=").unwrap();
     assert!(base.starts_with("http://127.0.0.1:"), "{url}");
+    assert!(base.ends_with("/media-analyzer"), "{url}");
     assert_eq!(token.len(), 64);
 
     // Le pont répond (statique absent : 404) ; puis SIGTERM l'arrête avec succès.

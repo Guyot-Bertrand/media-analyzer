@@ -1,6 +1,7 @@
 //! Messages du WebSocket du pont. Client → pont : [`ClientMsg`] (`{ id, method, request }`).
-//! Pont → client : [`ServerMsg`], réponse portant l'`id` de son appel (`{ id, ok }`,
-//! `{ id, error: ApiError }`, `{ id, bridge_error }`) ou événement (`{ event }`). Les réponses
+//! Pont → client : [`ServerMsg`], d'abord le salut `{ hello: { conn } }` (identifiant de la
+//! connexion, voir `ws`), puis des réponses portant l'`id` de leur appel (`{ id, ok }`,
+//! `{ id, error: ApiError }`, `{ id, bridge_error }`) et des événements (`{ event }`). Les réponses
 //! arrivent dans l'ordre où les appels finissent, pas dans celui des demandes : l'`id` les relie.
 
 use ma_engine::api::dispatch::DispatchError;
@@ -28,6 +29,16 @@ pub enum ServerMsg {
     Bridge { id: u64, bridge_error: BridgeError },
     /// Événement du moteur (`Event` du contrat).
     Event { event: Value },
+    /// Premier message d'une connexion acceptée : son identifiant, que le client présente à sa
+    /// reconnexion automatique (sous-protocole `ma-prev.<conn>`).
+    Hello { hello: Hello },
+}
+
+/// Contenu du salut [`ServerMsg::Hello`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hello {
+    /// Identifiant de la connexion, unique d'un lancement du pont à l'autre.
+    pub conn: String,
 }
 
 /// Erreur du pont (hors contrat) : l'appel n'a pas atteint de méthode du moteur.

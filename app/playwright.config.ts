@@ -5,6 +5,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const MOCK_PORT = 4173;
+/** Adresse de `dist-mock/` sous `vite preview` : base de la construction (`/media-analyzer/`). */
+const MOCK_URL = `http://127.0.0.1:${MOCK_PORT}/media-analyzer/`;
 
 /**
  * Projets demandés en ligne de commande (`--project=x` ou `--project x`) ; vide : tous. Le serveur
@@ -35,7 +37,8 @@ export default defineConfig({
     {
       name: "mock",
       testDir: "tests/mock",
-      use: { baseURL: `http://127.0.0.1:${MOCK_PORT}` },
+      // Chemins relatifs dans les tests (`./?mock=…`) : résolus sous le préfixe.
+      use: { baseURL: MOCK_URL },
     },
     {
       name: "bridge",
@@ -48,7 +51,7 @@ export default defineConfig({
     ? {
         webServer: {
           command: `npx vite preview --outDir dist-mock --host 127.0.0.1 --port ${MOCK_PORT} --strictPort`,
-          url: `http://127.0.0.1:${MOCK_PORT}`,
+          url: MOCK_URL,
           reuseExistingServer: false,
         },
       }

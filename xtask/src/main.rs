@@ -7,6 +7,7 @@ mod fuzz;
 mod inject;
 mod matrix;
 mod mock;
+mod package;
 mod requirements;
 mod results;
 mod scan_rust;
@@ -52,6 +53,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: UiCmd,
     },
+    /// Paquet `.deb` ou `.rpm` du binaire `media-analyzer` et de l'interface (cargo-deb,
+    /// cargo-generate-rpm), écrit dans `target/package/` (ou `--out`).
+    Package(package::PackageArgs),
     /// Enchaîne toutes les vérifications de la CI.
     Ci {
         /// Applique aussi la garde de livraison de la traçabilité.
@@ -237,6 +241,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Cmd::Ui {
             cmd: UiCmd::Serve(args),
         } => ui::serve(&repo_root(), &args)?,
+        Cmd::Package(args) => package::run(&repo_root(), &args)?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
     Ok(if ok {
@@ -294,5 +299,25 @@ mod tests {
         assert_eq!(parse(&["xtask", "ui", "serve"]), ui::ServeArgs::default());
         assert!(parse(&["xtask", "ui", "serve", "--release"]).release);
         assert!(Cli::try_parse_from(["xtask", "ui", "serve", "--port", "x"]).is_err());
+    }
+
+    #[test]
+    fn package_command_is_parsed() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(Cmd::Package(a)) => a,
+            _ => panic!("{args:?} non reconnue"),
+        };
+        assert_eq!(
+            parse(&["xtask", "package"]),
+            package::PackageArgs::default()
+        );
+        assert_eq!(
+            parse(&["xtask", "package", "--format", "rpm", "--out", "dir"]),
+            package::PackageArgs {
+                format: Some(package::Format::Rpm),
+                out: Some(PathBuf::from("dir")),
+            }
+        );
+        assert!(Cli::try_parse_from(["xtask", "package", "--format", "zip"]).is_err());
     }
 }

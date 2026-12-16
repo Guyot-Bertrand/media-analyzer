@@ -2,7 +2,7 @@
 
 Plateformes : exécution sur **Ubuntu 24.04+** ; construction vérifiée aussi sur **Fedora**.
 
-> **CI GitHub Actions** (`.github/workflows/ci.yml`) : construction seule (Ubuntu 24.04 et Fedora), sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main`. Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
+> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 24.04) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
 
 ## 1. Dépendances système
 
@@ -27,6 +27,21 @@ sudo dnf install -y gcc gcc-c++ curl wget file pkgconf-pkg-config clang clang-de
   libxdo-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel \
   ffmpeg-devel libva-devel
 ```
+
+**Fedora 44** (toute construction de `ma-ffmpeg`, dont le paquet `.rpm` de `cargo xtask
+package`) : installer aussi libclang 21 et la désigner à bindgen, comme la CI :
+
+```bash
+sudo dnf install -y clang21 clang21-libs        # clang21-libs seul ne suffit pas
+export LIBCLANG_PATH=/usr/lib64/llvm21/lib64
+cargo xtask package --format rpm
+```
+
+Pourquoi : rsmpeg 0.18 génère ses liaisons FFmpeg avec bindgen 0.71 (par rusty_ffmpeg 0.16.7) ;
+avec libclang 22, le clang par défaut de Fedora 44, bindgen produit des structures vides
+(`AVFormatContext { _address: u8 }`) et `ma-ffmpeg` ne compile plus. Avec libclang 21, les
+liaisons sont complètes. À revoir à la prochaine version de rsmpeg. **Fedora 45** (FFmpeg 9,
+libavcodec 63) n'est pas prise en charge tant que rsmpeg ne gère pas FFmpeg 9.
 
 ## 2. Rust et outils cargo
 
@@ -178,7 +193,7 @@ cargo xtask ui check                   # étapes de l'interface de la CI, seules
 ```
 
 `cargo xtask ui serve` construit `ma-bridge` (feature `ma-ffmpeg/<f>` de la libavcodec du
-système) et `app/dist/`, lance le pont et imprime `URL: http://127.0.0.1:<port>/?token=…` :
+système) et `app/dist/`, lance le pont et imprime `URL: http://127.0.0.1:<port>/media-analyzer/?token=…` :
 ouvrir cette URL dans un navigateur, puis un fichier par « Ouvrir… » (chemin sur la machine du
 pont). Ctrl+C arrête le pont (et Vite avec `--dev`). `--port N` fixe le port.
 
@@ -190,6 +205,40 @@ construction du pont du banc (`target/e2e`, feature `ma-bridge/test-hooks`, jama
 pont par fichier de test, corpus généré `$MA_CORPUS_DIR` ; IMG.GRID.01 lit aussi le corpus public).
 Navigateurs de Playwright absents : l'étape échoue en citant `npx playwright install chromium`.
 Résultats JSON dans `target/ui/` (Vitest, Playwright mock et pont), lus par la traçabilité.
+
+### Paquets
+
+`cargo xtask package` construit le paquet du binaire livré `media-analyzer` (crate `ma-app`) :
+`.deb` sur Ubuntu/Debian, `.rpm` sur Fedora. Outils (une fois, dans `~/.cargo`) :
+
+```bash
+cargo install cargo-deb cargo-generate-rpm --locked
+cargo xtask package                    # format d'après /etc/os-release (ID, ID_LIKE)
+cargo xtask package --format rpm       # format imposé
+cargo xtask package --out /tmp/paquets # dossier de sortie (défaut : target/package/)
+```
+
+La commande enchaîne `npm ci` et `npm run build` dans `app/`, `cargo build --release -p ma-app
+--features ma-ffmpeg/<f>` (feature de la libavcodec du système, comme `cargo xtask ci`, sans
+`test-hooks`) avec `MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans
+le binaire, `--static` l'emporte), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
+débarrassée de ses symboles (`target/package/stage/`) et `cargo generate-rpm`, et imprime le chemin
+du paquet : `media-analyzer_<version>-1_amd64.deb` ou `media-analyzer-<version>-1.fc<N>.x86_64.rpm`
+sur x86_64 (`arm64` / `aarch64` sur aarch64, autre architecture refusée ; `<N>` : `VERSION_ID` de
+Fedora ; `1` ailleurs, paquet d'essai). Réseau requis (`npm ci`, cargo).
+Outil absent : la commande échoue en citant `cargo install … --locked`.
+
+Contenu (`crates/ma-app/Cargo.toml`, `[package.metadata.deb]` et `[package.metadata.generate-rpm]`,
+fichiers de `packaging/`) : `/usr/bin/media-analyzer`, `/usr/share/media-analyzer/app/`,
+`/usr/share/applications/media-analyzer.desktop`,
+`/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg`,
+`/usr/lib/systemd/user/media-analyzer.service` (désactivée à l'installation),
+`/usr/share/doc/media-analyzer/{README,copyright}`. Dépendances : bibliothèques détectées
+(`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm) et `xdg-utils` ; le `.rpm` exige aussi
+`ffmpeg-libs` de RPM Fusion. Recommandé (facultatif) : `libnotify-bin` (`.deb`) ou `libnotify`
+(`.rpm`), dont `notify-send` montre en notification les erreurs d'un lancement depuis le menu
+des applications. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
+et feature FFmpeg de la machine de construction) : il ne sert qu'à vérifier la structure.
 
 ## 4. Outils de test uniquement (non requis pour construire)
 

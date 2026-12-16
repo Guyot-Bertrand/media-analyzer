@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import type { Host } from "../../api/types";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
-import { renderWithApp } from "../../test/render";
+import { fakeHost, renderWithApp } from "../../test/render";
 import { ExportDialog, withExtension } from "./ExportDialog";
 
 const settings = { ...syntheticSettings(), logs: { work_dir: "/work/logs/", export_format: "text" as const } };
@@ -59,6 +59,8 @@ describe("export dialog", () => {
       },
       list: () => Promise.resolve({ ok: false, reason: "missing" }),
       home: () => Promise.resolve(null),
+      info: () => fakeHost.info(),
+      quit: () => fakeHost.quit(),
     };
     renderWithApp(<ExportDialog session={1} filter={{}} count={3} onClose={() => {}} />, { state, host });
     fireEvent.change(screen.getByTestId("export-path"), { target: { value: "/tmp/ex" } });

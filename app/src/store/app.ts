@@ -21,7 +21,8 @@ import type {
 } from "@contract";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { EngineClient, Snapshot } from "../api/client";
-import { EngineFailure } from "../api/errors";
+import { EngineFailure, type TransportFailure } from "../api/errors";
+import type { HostInfo } from "../api/types";
 import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
@@ -41,8 +42,18 @@ export interface Fallback {
 const FALLBACK_CAP = 64;
 
 export interface AppState {
-  /** `connecting` jusqu'au premier état appris du transport. */
-  connection: "connecting" | "up" | "down";
+  /**
+   * `connecting` jusqu'au premier état appris du transport ; `taken-over` : un autre onglet a pris
+   * la main sur le pont (pas de reconnexion automatique, `reconnect` la reprend) ; `token` : le
+   * pont exige un jeton que l'onglet n'a pas, ou refuse le sien.
+   */
+  connection: "connecting" | "up" | "down" | "taken-over" | "token";
+  /** Lancement (version, mode, jeton), lu auprès de l'hôte ; `null` tant qu'il n'est pas connu. */
+  hostInfo: HostInfo | null;
+  /** « Quitter l'application » a abouti : l'hôte est arrêté, plus rien n'est demandé au moteur. */
+  stopped: boolean;
+  /** « Quitter l'application » a échoué : montré à l'utilisateur jusqu'à ce qu'il le ferme. */
+  quitError: EngineFailure | TransportFailure | null;
   session: Session | null;
   sessionId: SessionId | null;
   index: IndexInfo | null;
@@ -246,6 +257,9 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
   const store = createStore<AppState>()((set, get) => ({
     connection: "connecting",
+    hostInfo: null,
+    stopped: false,
+    quitError: null,
     session: null,
     sessionId: null,
     ...sessionReset(),
@@ -475,8 +489,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
   /** Dernière connexion vue montée : la première relit l'état ; le client relit aux suivantes. */
   let everUp = false;
-  const offConnection = client.onConnection((up) => {
-    store.setState({ connection: up ? "up" : "down" });
+  const offConnection = client.onConnection((up, reason) => {
+    store.setState({ connection: up ? "up" : (reason ?? "down") });
     if (!up) return;
     store.getState().reloadSettings().catch(logFailure("settings load failed"));
     if (!everUp) {
