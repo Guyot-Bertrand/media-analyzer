@@ -47,12 +47,27 @@ if grep -q 'not found' ldd.txt; then
   echo "::error::bibliothèques introuvables pour /usr/bin/media-analyzer (voir ci-dessus)"
   exit 1
 fi
-for lib in libwebkit2gtk-4.1 libavcodec; do
-  if ! grep "$lib" ldd.txt; then
-    echo "::error::$lib absente de ldd /usr/bin/media-analyzer"
+if ! grep libwebkit2gtk-4.1 ldd.txt; then
+  echo "::error::libwebkit2gtk-4.1 absente de ldd /usr/bin/media-analyzer"
+  exit 1
+fi
+if grep libavcodec ldd.txt; then
+  echo "FFmpeg du système (libavcodec liée)"
+else
+  # FFmpeg intégré (paquet Ubuntu 22.04, packaging/ci/build-ffmpeg.sh) : aucune bibliothèque
+  # FFmpeg du système, pas même une seule (liaison à moitié statique), et les décodeurs de FFmpeg
+  # dans le binaire : nom long du décodeur H.264, qui n'est dans le binaire que s'il est lié en statique.
+  if grep -E 'lib(av|sw|postproc)' ldd.txt; then
+    echo "::error::ni libavcodec ni FFmpeg intégré : bibliothèques FFmpeg du système liées (voir ci-dessus)"
     exit 1
   fi
-done
+  marker='H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10'
+  if ! grep -a -q -F "$marker" /usr/bin/media-analyzer; then
+    echo "::error::ni libavcodec dans ldd ni FFmpeg intégré dans /usr/bin/media-analyzer (« $marker » absent)"
+    exit 1
+  fi
+  echo "FFmpeg intégré (aucune libav*, libsw*, libpostproc ; décodeur H.264 dans le binaire)"
+fi
 media-analyzer --version
 # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
 # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.

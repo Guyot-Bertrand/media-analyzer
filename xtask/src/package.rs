@@ -709,6 +709,38 @@ mod tests {
         assert!(svg.contains("<svg") && svg.contains("viewBox"), "{svg}");
     }
 
+    /// L'avis de la copie intégrée de `FFmpeg` (paquet 22.04) suit `packaging/ci/build-ffmpeg.sh` :
+    /// même version, même archive, licence LGPL-2.1-or-later et son texte, script cité.
+    #[test]
+    fn copyright_names_the_embedded_ffmpeg() {
+        let script = std::fs::read_to_string(packaging().join("ci/build-ffmpeg.sh")).unwrap();
+        let version = script
+            .lines()
+            .find_map(|l| l.strip_prefix("version="))
+            .expect("version= absente de build-ffmpeg.sh");
+        let text = std::fs::read_to_string(packaging().join("copyright")).unwrap();
+        for needle in [
+            format!("FFmpeg {version} "),
+            format!("https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz"),
+            "packaging/ci/build-ffmpeg.sh".to_owned(),
+            "\nLicense: LGPL-2.1-or-later\n".to_owned(),
+            "\n\nLicense: LGPL-2.1-or-later\n This library is free software".to_owned(),
+            "/usr/share/common-licenses/LGPL-2.1".to_owned(),
+        ] {
+            assert!(
+                text.contains(&needle),
+                "« {needle} » absent de packaging/copyright"
+            );
+        }
+        // Hors commentaires : le script dit lui-même qu'il n'a ni l'une ni l'autre.
+        for line in script.lines().map(|l| l.split('#').next().unwrap()) {
+            assert!(
+                !line.contains("--enable-gpl") && !line.contains("--enable-nonfree"),
+                "build-ffmpeg.sh sort de la LGPL : {line}"
+            );
+        }
+    }
+
     #[test]
     fn unit_runs_serve() {
         let text = std::fs::read_to_string(packaging().join("media-analyzer.service")).unwrap();
