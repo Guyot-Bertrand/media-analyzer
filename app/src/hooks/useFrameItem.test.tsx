@@ -52,4 +52,36 @@ describe("useFrameItem", () => {
     expect(reads()).toBe(2);
     expect(screen.getByTestId("probe")).toHaveTextContent("image 30");
   });
+
+  // Revue de la Tâche 10 de M6b : à l'entrée en attente, la fenêtre lue connaît déjà ses images
+  // publiées ; un compte du magasin en retard sur elle (ou égal) ne la fait pas relire, seul un
+  // index qui la dépasse.
+  test("frame_item_rereads_only_when_the_index_passes_the_window", async () => {
+    const t = new FakeTransport().on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 25, items: [syntheticFrameItem(24)] },
+    }));
+    const reads = (): number => t.calls.filter((c) => c.method === "frames_window").length;
+    const { store } = renderWithApp(<Probe presIdx={30} />, {
+      transport: t,
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(),
+        published: [{ video: SYNTHETIC_VIDEO, published: 20 }],
+      },
+    });
+    await waitFor(() => expect(screen.getByTestId("probe")).toHaveTextContent("waiting"));
+    await act(settle);
+    expect(reads()).toBe(1);
+    act(() => store.setState({ published: [{ video: SYNTHETIC_VIDEO, published: 25 }] }));
+    await act(settle);
+    expect(reads()).toBe(1);
+    act(() => store.setState({ published: [] }));
+    await act(settle);
+    expect(reads()).toBe(1);
+    act(() => store.setState({ published: [{ video: SYNTHETIC_VIDEO, published: 26 }] }));
+    await waitFor(() => expect(reads()).toBe(2));
+    expect(screen.getByTestId("probe")).toHaveTextContent("waiting");
+  });
 });

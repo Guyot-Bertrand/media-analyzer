@@ -215,6 +215,11 @@ fn harden(headers: &mut HeaderMap) {
         HeaderValue::from_static("same-origin"),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // Le jeton de la page (`?token=`) ne fuit jamais par `Referer` vers une autre adresse.
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     let csp = match headers
         .get(header::CONTENT_SECURITY_POLICY)
         .and_then(|v| v.to_str().ok())
@@ -432,6 +437,7 @@ mod tests {
             assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
             assert_eq!(h["cross-origin-resource-policy"], "same-origin");
             assert_eq!(h["cross-origin-opener-policy"], "same-origin");
+            assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
             h[header::CONTENT_SECURITY_POLICY]
                 .to_str()
                 .unwrap()

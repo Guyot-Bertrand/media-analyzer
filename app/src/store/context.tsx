@@ -72,6 +72,14 @@ export function useHostInfoLoader(): void {
   const stale = useRef(false);
   /** Pertes de connexion vues (une lecture compare le compte de son départ à celui de sa fin). */
   const losses = useRef(0);
+  /** Composant monté : une lecture réglée après le démontage ne relance rien. */
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   useEffect(() => {
     const lostNow = (c: AppState["connection"]): boolean => c === "down" || c === "taken-over" || c === "token";
     const read = (): void => {
@@ -81,6 +89,7 @@ export function useHostInfoLoader(): void {
       /** Fin d'une lecture : refaite si une perte l'a traversée et que la connexion est revenue. */
       const done = (): void => {
         asking.current = false;
+        if (!alive.current) return;
         if (losses.current !== from) {
           stale.current = true;
           if (store.getState().connection === "up") read();

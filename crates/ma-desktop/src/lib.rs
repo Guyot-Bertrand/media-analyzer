@@ -82,7 +82,8 @@ pub(crate) struct Desktop {
     /// (vue détruite plus tard, copies de l'application), le moteur doit pouvoir s'arrêter.
     engine: RwLock<Option<Arc<Engine>>>,
     pub version: String,
-    /// Fichier passé à la commande, pris une seule fois (`take_initial_path`).
+    /// Fichier passé à la commande, pris une seule fois (`take_initial_path`) ; un fichier d'une
+    /// 2e commande reçu avant prime sur lui (le dernier demandé gagne).
     pub initial_path: Mutex<Option<PathBuf>>,
     /// Fichier reçu d'une 2e commande, et si l'interface est prête à le recevoir.
     pub forwarded: Mutex<Forwarded>,

@@ -77,6 +77,20 @@ describe("host info loader", () => {
     expect(h.asked()).toBe(7);
   });
 
+  // Revue de la Tâche 10 de M6b : une lecture en vol au démontage ne relance rien une fois réglée,
+  // même si une perte l'a traversée et que la connexion est revenue.
+  test("host_info_read_is_not_relaunched_after_unmount", async () => {
+    const h = controlledHost();
+    const { store, unmount } = renderWithApp(<Loader />, { host: h.host, state: { connection: "up" } });
+    expect(h.asked()).toBe(1);
+    act(() => store.setState({ connection: "down" }));
+    act(() => store.setState({ connection: "up" }));
+    expect(h.asked()).toBe(1);
+    unmount();
+    await h.answer(0, info("1.0.0"));
+    expect(h.asked()).toBe(1);
+  });
+
   test("first host info read failed across a loss is read again", async () => {
     const h = controlledHost();
     const { store } = renderWithApp(<Loader />, { host: h.host, state: { connection: "up" } });

@@ -1,0 +1,39 @@
+{
+  "framework": "webdriverio",
+  "suites": [
+    {
+      "name": "vidéo",
+      "duration": 2400,
+      "tests": [
+        { "name": "va à l'image demandée", "duration": 1200, "state": "passed" },
+        { "name": "avance de vingt images", "duration": 900, "state": "passed" }
+      ],
+      "hooks": [
+        { "title": "\"after each\" hook for vidéo", "associatedSuite": "vidéo", "associatedTest": "va à l'image demandée", "state": "passed" },
+        { "title": "\"after each\" hook for vidéo", "associatedSuite": "vidéo", "associatedTest": "avance de vingt images", "state": "failed", "error": { "message": "console.error dans la page" } }
+      ]
+    },
+    {
+      "name": "quitter",
+      "duration": 10,
+      "tests": [
+        { "name": "quitte la fenêtre", "duration": 5, "state": "passed" },
+        { "name": "ferme proprement", "duration": 5, "state": "passed" }
+      ],
+      "hooks": [
+        { "title": "\"after all\" hook for quitter", "associatedSuite": "quitter", "associatedTest": "ferme proprement", "state": "failed", "error": { "message": "session" } }
+      ]
+    },
+    {
+      "name": "ouverture",
+      "duration": 10,
+      "tests": [
+        { "name": "ouvre le fichier", "duration": 5, "state": "passed" }
+      ],
+      "hooks": [
+        { "title": "\"before each\" hook for ouverture", "associatedSuite": "ouverture", "state": "passed" }
+      ]
+    }
+  ],
+  "state": { "passed": 5, "failed": 2, "skipped": 0 }
+}

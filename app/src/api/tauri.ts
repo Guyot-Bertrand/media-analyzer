@@ -45,7 +45,10 @@ function hostFailure(e: unknown): TransportFailure {
     // lus par `list` avant ceci, deviennent `other` ailleurs.
     return new TransportFailure(transportKind(e["kind"]), typeof e["detail"] === "string" ? e["detail"] : e["kind"]);
   }
-  return new TransportFailure("other", e instanceof Error ? e.message : String(e));
+  // Objet sans genre (`{ error: … }` mal formé, tableau…) : message fixe, comme le pont, jamais
+  // « [object Object] ».
+  const detail = e instanceof Error ? e.message : typeof e === "string" ? e : "réponse illisible";
+  return new TransportFailure("other", detail);
 }
 
 /** `invoke` d'un service de l'hôte, ses échecs en `TransportFailure`. */

@@ -48,12 +48,19 @@ export function Menu({
   }, [open]);
 
   useEffect(() => {
-    // Fin de l'appui, où que le pointeur soit relâché.
+    // Fin de l'appui, où que le pointeur soit relâché ; aussi quand le `mouseup` n'atteint pas le
+    // document (relâché hors de la fenêtre, qui perd le focus) ou que l'appui est annulé.
     const onUp = (): void => {
       pressed.current = false;
     };
     document.addEventListener("mouseup", onUp);
-    return () => document.removeEventListener("mouseup", onUp);
+    document.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", onUp);
+    return () => {
+      document.removeEventListener("mouseup", onUp);
+      document.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onUp);
+    };
   }, []);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {

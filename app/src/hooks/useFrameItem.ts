@@ -37,7 +37,9 @@ export function useFrameItem(
   const [rereads, setRereads] = useState(0);
   const imageKey = base !== null && presIdx !== null ? `${base.session}:${base.video}:${presIdx}` : null;
   const waitIndex = imageKey !== null && waiting?.key === imageKey;
-  if (waitIndex && waiting.published !== published) {
+  // Relue seulement quand l'index dépasse ce que la fenêtre lue connaissait : un compte du magasin
+  // en retard sur elle, égal, ou absent ne la fait pas relire.
+  if (waitIndex && published !== null && (waiting.published === null || published > waiting.published)) {
     setWaiting({ key: imageKey, published });
     setRereads((n) => n + 1);
   }

@@ -767,8 +767,63 @@ async fn ws_ping_is_answered_and_idle_client_closed() {
     h.bridge.shutdown().await;
 }
 
-/// Revue des paquets 0.6 : `/media-analyzer//x` donnait un reste `//x`, relu comme une autorité
-/// d'URI. Les barres en tête sont ramenées à une : rien n'est servi hors de `dist`.
+/// Revue de la Tâche 9 de M6b : le silence se mesure depuis la dernière trame du client, pas
+/// seulement aux tics de Ping. Dernière trame 5 s après le salut : la fin du silence (65 s) tombe
+/// entre les Ping de 60 et 80 s ; la trame de fermeture arrive `IDLE_TIMEOUT` après elle, à 1 s
+/// près (et non au tic suivant, 75 s après). Temps simulé.
+#[tokio::test(start_paused = true)]
+async fn idle_close_comes_idle_timeout_after_the_last_frame() {
+    use tokio::io::AsyncReadExt as _;
+    use tokio::time::{Instant, sleep};
+    let h = start(cfg()).await;
+    let mut c = Client::connect(&h.bridge).await;
+    sleep(std::time::Duration::from_secs(5)).await;
+    let before = Instant::now();
+    assert!(c.call(1, "settings", json!({})).await.get("ok").is_some());
+    let after = Instant::now();
+    // Client muet ensuite : trames du serveur lues octet par octet (sans répondre aux Ping).
+    let tokio_tungstenite::MaybeTlsStream::Plain(tcp) = c.ws.get_mut() else {
+        panic!("connexion TCP simple attendue");
+    };
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 256];
+    let closed_at = loop {
+        let n = tcp.read(&mut buf).await.expect("lecture");
+        assert!(n > 0, "connexion close sans trame de fermeture : {raw:?}");
+        raw.extend_from_slice(&buf[..n]);
+        // Ping vides (0x89 0x00) jusqu'à la trame de fermeture (0x88).
+        let mut rest = raw.as_slice();
+        while let [0x89, 0x00, tail @ ..] = rest {
+            rest = tail;
+        }
+        if rest.first() == Some(&0x88) {
+            break Instant::now();
+        }
+    };
+    let idle = idle_window(before, after, closed_at);
+    assert!(
+        idle,
+        "fermeture {:?} après la dernière trame",
+        closed_at - before
+    );
+    h.bridge.shutdown().await;
+}
+
+/// La fermeture tombe dans `[IDLE_TIMEOUT, IDLE_TIMEOUT + 1 s]` après la dernière trame (reçue
+/// entre `before` et `after`).
+fn idle_window(
+    before: tokio::time::Instant,
+    after: tokio::time::Instant,
+    closed_at: tokio::time::Instant,
+) -> bool {
+    closed_at >= before + IDLE_TIMEOUT
+        && closed_at <= after + IDLE_TIMEOUT + std::time::Duration::from_secs(1)
+}
+
+/// Revue des paquets 0.6 : `/media-analyzer//x` donnait un reste `//x`. `http::Uri` le lit comme
+/// un chemin (jamais comme une autorité : c'est déjà le chemin d'une requête) ; les barres en
+/// tête sont ramenées à une, et les barres encodées (`%2F`) ne remontent pas non plus : rien
+/// n'est servi hors de `dist`.
 #[tokio::test]
 async fn double_slash_path_serves_nothing_outside_dist() {
     let root = tempfile::tempdir().unwrap();
@@ -792,6 +847,8 @@ async fn double_slash_path_serves_nothing_outside_dist() {
         "/media-analyzer//%2e%2e/secret.txt".to_owned(),
         "/media-analyzer//etc/passwd".to_owned(),
         "/media-analyzer//secret.txt".to_owned(),
+        "/media-analyzer/%2F%2Fetc/passwd".to_owned(),
+        "/media-analyzer/%2F..%2Fsecret.txt".to_owned(),
     ] {
         let r = get_raw(b, &path).send().await.unwrap();
         let status = r.status().as_u16();

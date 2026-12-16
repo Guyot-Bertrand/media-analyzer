@@ -102,7 +102,16 @@ fn playwright_specs(suite: &Value, out: &mut HashMap<String, Outcome>) {
 }
 
 /// Tests d'une suite `WebdriverIO` (`tests[]` : `name`, `state`) ; une suite `Playwright` n'en a pas.
+/// Un crochet en échec (`hooks[]` : `title`, `associatedTest`, `state`) laisse son test « passed »
+/// dans le JSON (garde `console.error` d'un « after each », par exemple) : ce test compte échoué ;
+/// un crochet « before all » ou « after all » en échec fait échouer tous les tests de la suite.
 fn wdio_tests(suite: &Value, out: &mut HashMap<String, Outcome>) {
+    let tests: Vec<&str> = suite["tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
     for t in suite["tests"].as_array().into_iter().flatten() {
         let Some(state) = t["state"].as_str() else {
             continue;
@@ -114,6 +123,21 @@ fn wdio_tests(suite: &Value, out: &mut HashMap<String, Outcome>) {
             _ => Outcome::NotRun,
         };
         merge(out, t["name"].as_str().unwrap_or_default().to_owned(), o);
+    }
+    for h in suite["hooks"].as_array().into_iter().flatten() {
+        if h["state"].as_str() != Some("failed") {
+            continue;
+        }
+        let title = h["title"].as_str().unwrap_or_default();
+        let whole_suite = title.contains("\"before all\"") || title.contains("\"after all\"");
+        let failed: Vec<&str> = if whole_suite {
+            tests.clone()
+        } else {
+            h["associatedTest"].as_str().into_iter().collect()
+        };
+        for name in failed {
+            merge(out, name.to_owned(), Outcome::Failed);
+        }
     }
 }
 
@@ -215,6 +239,21 @@ mod tests {
         // Les noms des suites ne sont pas des tests.
         assert!(!r.contains_key(&(Level::E2e, "ouverture".to_owned())));
         assert_eq!(r.len(), 4);
+    }
+
+    /// Revue de la Tâche 5 de M6b : un crochet `WebdriverIO` en échec (garde `console.error` d'un
+    /// « after each », par exemple) laisse le test « passed » dans le JSON ; il compte échoué. Un
+    /// crochet « all » en échec fait échouer toute sa suite.
+    #[test]
+    fn wdio_failed_hook_fails_its_test() {
+        let r = load_results(&[(Level::E2e, fixture("wdio-hooks.json"))]).unwrap();
+        let get = |n: &str| r[&(Level::E2e, n.to_owned())];
+        assert_eq!(get("va à l'image demandée"), Outcome::Passed);
+        assert_eq!(get("avance de vingt images"), Outcome::Failed);
+        assert_eq!(get("quitte la fenêtre"), Outcome::Failed);
+        assert_eq!(get("ferme proprement"), Outcome::Failed);
+        assert_eq!(get("ouvre le fichier"), Outcome::Passed);
+        assert_eq!(r.len(), 5);
     }
 
     #[test]
