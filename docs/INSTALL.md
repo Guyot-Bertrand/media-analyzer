@@ -258,12 +258,13 @@ Les fichiers de votre compte restent ; les supprimer à la main au besoin :
 
 ## 10. Limites connues
 
-- **Chemins qui ne sont pas de l'UTF-8 valide, passés à une fenêtre déjà ouverte** : un 2e
-  `media-analyzer fichier` (ou « Ouvrir avec ») transmet ses arguments à la fenêtre ouverte sous
-  forme de texte ; un nom de fichier dont les octets ne sont pas de l'UTF-8 valide (rare : anciens
-  noms en Latin-1, par exemple) y arrive altéré (octets invalides remplacés par « � ») et
-  l'ouverture échoue (fichier introuvable). Contournements : ouvrir ce fichier par le
-  bouton « Ouvrir… » ou le glisser-déposer, fermer la fenêtre puis lancer
-  `media-analyzer fichier`, ou renommer le fichier. Les chemins UTF-8 (espaces, accents,
-  apostrophes compris) ne sont pas concernés.
+- **Chemins qui ne sont pas de l'UTF-8 valide** : l'application transmet les chemins de
+  fichier sous forme de texte UTF-8. Un nom de fichier dont les octets ne sont pas de l'UTF-8
+  valide (rare : anciens noms en Latin-1, par exemple) arrive altéré (octets invalides remplacés
+  par « � ») et l'ouverture échoue (fichier introuvable), quel que soit le chemin pris : bouton
+  « Ouvrir… », glisser-déposer, `media-analyzer fichier` (fenêtre déjà ouverte ou non),
+  « Ouvrir avec » ou mode `--browser`. Le seul contournement est de renommer le fichier avec un
+  nom en UTF-8 (sans droit d'écriture sur son dossier : ouvrir un lien symbolique au nom UTF-8
+  qui pointe vers lui). Les chemins UTF-8 (espaces, accents, apostrophes compris) ne sont pas
+  concernés.
 - La fenêtre suppose une session graphique (X11 ou Wayland) ; sinon, `--browser` (section 5).

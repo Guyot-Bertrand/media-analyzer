@@ -367,7 +367,7 @@ Fenêtre et Tauri :
 
 - Fermeture par le gestionnaire de fenêtres non testée à part de « Quitter l'application » (même chemin d'arrêt, `RunEvent::Exit`) ; sous Xvfb, le banc n'a pas de gestionnaire de fenêtres.
 - Signal reçu entre l'installation des gestionnaires et le démarrage de la boucle : la fermeture est mise en file, sans test (fenêtre de quelques millisecondes).
-- Chemins non UTF-8 abîmés par le greffon single-instance (`to_string_lossy`) quand ils sont transmis à une fenêtre déjà ouverte : dit dans `docs/INSTALL.md` (limites connues) ; « Ouvrir… » et le dépôt les ouvrent.
+- Chemins non UTF-8 abîmés partout (`to_string_lossy` du dialogue, du dépôt, du fichier de la commande et du greffon single-instance ; la requête `open` du contrat porte le chemin en `string` JSON) : ils ne s'ouvrent dans aucun mode, seul le renommage du fichier (ou un lien symbolique au nom UTF-8) marche ; dit dans `docs/INSTALL.md` (limites connues). Contrat inchangé.
 - Écouteurs Tauri retirés seulement à la fermeture de l'interface ; `listen` est asynchrone, un événement très précoce peut être perdu : l'interface relit l'état à son démarrage, et les tests se synchronisent sur la ligne `files_ready`.
 - L'indicateur `ready` de l'adaptateur n'est jamais remis à faux si la webview se recharge (rechargement non prévu dans l'application).
 - Surbrillance de glisser (`ma-drag`) non balayée : WebDriver ne glisse pas de fichier, et il n'y a pas de crochet `test_drag` (à ajouter avec le balayage).
