@@ -39,8 +39,8 @@ apt_install "$deb" desktop-file-utils systemd curl
 cd "$(mktemp -d)"
 
 # Vérifications du paquet installé
-# Bibliothèques du binaire (FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) toutes résolues par
-# les dépendances du paquet.
+# Bibliothèques du binaire (FFmpeg du système, sauf pour 22.04 qui l'intègre ; VA-API,
+# WebKitGTK 4.1, GTK 3) toutes résolues par les dépendances du paquet.
 ldd /usr/bin/media-analyzer > ldd.txt
 if grep -q 'not found' ldd.txt; then
   grep 'not found' ldd.txt
