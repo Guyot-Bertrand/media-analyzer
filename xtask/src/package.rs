@@ -288,7 +288,10 @@ mod tests {
     /// quelconques ; rien sur un binaire qui n'en a pas.
     #[test]
     fn test_hook_markers_are_found_in_binary_bytes() {
-        assert!(test_hook_markers(b"\x7fELF\0\0 MA_TEST_ ma_test_log test-drop").is_empty());
+        assert_eq!(
+            test_hook_markers(b"\x7fELF\0\0 MA_TEST_ ma_test_log test-drop"),
+            Vec::<&str>::new()
+        );
         for m in TEST_HOOK_MARKERS {
             let mut bytes = b"\x7fELF\0\xff".to_vec();
             bytes.extend_from_slice(m.as_bytes());
