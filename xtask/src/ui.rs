@@ -79,7 +79,8 @@ pub type Produced = Option<Vec<(Level, PathBuf)>>;
 /// Étapes de l'interface dans l'ordre de la CI ; `corpus` : dossier du corpus généré, passé à
 /// Playwright sur le pont (`MA_CORPUS_DIR`) avec le binaire du pont (`MA_BRIDGE_BIN`), et aux
 /// tests de la fenêtre avec le binaire `media-analyzer` du banc (`MA_E2E_BIN`) et `dist/`
-/// (`MA_E2E_STATIC`).
+/// (`MA_E2E_STATIC`) ; leur pseudo-langue (`pseudo.e2e.ts`) sert `dist-mock/`, à côté de `dist/`,
+/// construit plus tôt par l'étape « build mock ».
 pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
     let app = root.join("app");
     let npm = |name: &'static str, args: &[&str]| UiStep {

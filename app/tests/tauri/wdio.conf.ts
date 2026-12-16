@@ -7,9 +7,9 @@
 //
 // Binaire : `$MA_E2E_BIN` (défaut `target/e2e/debug/media-analyzer`, construit avec
 // `--features test-hooks,ma-ffmpeg/<ffmpegN>` par `cargo xtask ci`, jamais livré). Interface :
-// `$MA_E2E_STATIC` (défaut `app/dist`, `npm run build`) ; pour les balayages en pseudo-langue,
-// `$MA_E2E_STATIC_MOCK` (défaut `dist-mock` à côté, `npm run build:mock`). Corpus généré : `$MA_CORPUS_DIR` (défaut
-// `corpus/generated`). Un bus D-Bus de session privé (instance unique isolée de l'application de
+// `$MA_E2E_STATIC` (défaut `app/dist`, `npm run build`) ; pour la pseudo-langue (`pseudo.e2e.ts`)
+// seulement, `$MA_E2E_STATIC_MOCK` (défaut `dist-mock` à côté, `npm run build:mock`). Corpus
+// généré : `$MA_CORPUS_DIR` (défaut `corpus/generated`). Un bus D-Bus de session privé (instance unique isolée de l'application de
 // l'utilisateur) est lancé pour toute l'exécution. Résultats : `target/ui/tauri-e2e.json` (rapports
 // JSON des sessions fusionnés), lus par `cargo xtask trace` au niveau `e2e`.
 import { type ChildProcess, spawn } from "node:child_process";
@@ -53,7 +53,8 @@ const SETUPS: Record<string, Setup> = {
   "report.e2e.ts": { file: "tr_flood.ts", settings: ANALYSE_ALL },
   "quit.e2e.ts": { file: "ts_cbr25.ts" },
   "csp.e2e.ts": {},
-  "sweeps.e2e.ts": { settings: ANALYSE_ALL, build: "dist-mock" },
+  "sweeps.e2e.ts": { settings: ANALYSE_ALL },
+  "pseudo.e2e.ts": { settings: ANALYSE_ALL, build: "dist-mock" },
 };
 
 /** Chemin d'un fichier du corpus généré ; absent ⇒ échec explicite. */
