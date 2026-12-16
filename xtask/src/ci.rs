@@ -729,7 +729,7 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
     fn trace_receives_ui_results() {
         let root = Path::new("/repo");
         // Étapes du pont sans objet (Tâches 1 à 4) : pas de JSON du pont.
-        let ui = crate::ui::produced_results(root, false);
+        let ui = crate::ui::produced_results(root, false, false);
         assert_eq!(
             trace_args(root, &ui, false),
             [
@@ -743,7 +743,7 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
                 "ui=/repo/target/ui/playwright-mock.json",
             ]
         );
-        let ui = crate::ui::produced_results(root, true);
+        let ui = crate::ui::produced_results(root, true, false);
         let args = trace_args(root, &ui, true);
         assert_eq!(
             &args[args.len() - 3..],
@@ -751,6 +751,17 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
                 "--results",
                 "ui=/repo/target/ui/playwright-bridge.json",
                 "--release"
+            ]
+        );
+        // M6b : tests de la fenêtre Tauri au niveau e2e, après ceux du pont.
+        let ui = crate::ui::produced_results(root, true, true);
+        let args = trace_args(root, &ui, false);
+        assert_eq!(
+            &args[args.len() - 3..],
+            [
+                "ui=/repo/target/ui/playwright-bridge.json",
+                "--results",
+                "e2e=/repo/target/ui/tauri-e2e.json",
             ]
         );
     }

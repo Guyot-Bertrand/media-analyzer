@@ -3,10 +3,12 @@
 //!
 //! Ordre : installation, types, lint, licences npm, Vitest, construction du mock et Playwright sur
 //! le mock, puis les étapes du pont (construction de `ma-bridge` et de l'application, Playwright
-//! sur le pont), « sans objet » tant que `app/tests/bridge/` n'a aucun test. Après la
-//! construction de l'application, `dist/` (servie par le pont) est contrôlée : ni le mock ni les
-//! enregistrements n'y figurent. Les résultats JSON (`target/ui/*.json`) sont rendus pour la
-//! traçabilité, seulement ceux réellement produits.
+//! sur le pont), « sans objet » tant que `app/tests/bridge/` n'a aucun test, puis celles de la
+//! fenêtre Tauri (construction de `media-analyzer` avec ses crochets de test, bout en bout
+//! `WebdriverIO` sous Xvfb), « sans objet » tant que `app/tests/tauri/` n'a aucun `*.e2e.ts`. Après
+//! la construction de l'application, `dist/` (servie par le pont et la fenêtre) est contrôlée : ni
+//! le mock ni les enregistrements n'y figurent. Les résultats JSON (`target/ui/*.json`) sont rendus
+//! pour la traçabilité, seulement ceux réellement produits.
 
 use crate::requirements::Level;
 use std::path::{Path, PathBuf};
@@ -24,6 +26,20 @@ pub struct UiStep {
 
 /// Étapes du pont : « sans objet » tant que `app/tests/bridge/` n'a aucun test (Tâche 5).
 const BRIDGE_STEPS: [&str; 3] = ["build ma-bridge", "build app", "playwright bridge"];
+
+/// Étapes de la fenêtre Tauri : « sans objet » tant que `app/tests/tauri/` n'a aucun `*.e2e.ts`.
+const TAURI_STEPS: [&str; 2] = ["build media-analyzer", "bout en bout Tauri"];
+
+/// Outils des tests bout en bout de la fenêtre : programme et ce qui le fournit.
+const TAURI_TOOLS: [(&str, &str); 4] = [
+    ("xvfb-run", "paquet xvfb / xorg-x11-server-Xvfb"),
+    ("tauri-driver", "cargo install tauri-driver --locked"),
+    (
+        "WebKitWebDriver",
+        "paquet webkit2gtk-driver / webkit2gtk4.1",
+    ),
+    ("dbus-daemon", "paquet dbus"),
+];
 
 /// Message d'échec quand les navigateurs de Playwright ne sont pas installés.
 const PLAYWRIGHT_MISSING: &str =
@@ -54,12 +70,16 @@ impl Browsers {
 const VITEST_JSON: &str = "target/ui/vitest.json";
 const PLAYWRIGHT_MOCK_JSON: &str = "target/ui/playwright-mock.json";
 const PLAYWRIGHT_BRIDGE_JSON: &str = "target/ui/playwright-bridge.json";
+/// Rapports JSON des sessions `WebdriverIO` fusionnés (`app/tests/tauri/wdio.conf.ts`), niveau `e2e`.
+const TAURI_E2E_JSON: &str = "target/ui/tauri-e2e.json";
 
 /// Résultats rendus par les étapes : fichiers et niveau, `None` si une étape a échoué.
 pub type Produced = Option<Vec<(Level, PathBuf)>>;
 
 /// Étapes de l'interface dans l'ordre de la CI ; `corpus` : dossier du corpus généré, passé à
-/// Playwright sur le pont (`MA_CORPUS_DIR`) avec le binaire du pont (`MA_BRIDGE_BIN`).
+/// Playwright sur le pont (`MA_CORPUS_DIR`) avec le binaire du pont (`MA_BRIDGE_BIN`), et aux
+/// tests de la fenêtre avec le binaire `media-analyzer` du banc (`MA_E2E_BIN`) et `dist/`
+/// (`MA_E2E_STATIC`).
 pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
     let app = root.join("app");
     let npm = |name: &'static str, args: &[&str]| UiStep {
@@ -104,6 +124,37 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
                 ),
             ],
             ..npm("playwright bridge", &["run", "e2e:bridge"])
+        },
+        UiStep {
+            name: "build media-analyzer",
+            program: "cargo",
+            args: [
+                "build".to_owned(),
+                "-p".to_owned(),
+                "ma-app".to_owned(),
+                "--target-dir".to_owned(),
+                e2e_target(root).to_string_lossy().into_owned(),
+            ]
+            .to_vec(),
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+        },
+        UiStep {
+            env: vec![
+                (
+                    "MA_E2E_BIN".to_owned(),
+                    e2e_app_bin(root).to_string_lossy().into_owned(),
+                ),
+                (
+                    "MA_E2E_STATIC".to_owned(),
+                    app.join("dist").to_string_lossy().into_owned(),
+                ),
+                (
+                    "MA_CORPUS_DIR".to_owned(),
+                    corpus.to_string_lossy().into_owned(),
+                ),
+            ],
+            ..npm("bout en bout Tauri", &["run", "e2e:tauri"])
         },
     ]
 }
@@ -161,16 +212,59 @@ pub fn bridge_active(root: &Path) -> bool {
         .any(|e| e.file_type().is_file() && e.file_name().to_string_lossy().ends_with(".spec.ts"))
 }
 
-/// Fichiers de résultats produits par les étapes de l'interface, avec leur niveau.
-pub fn produced_results(root: &Path, bridge: bool) -> Vec<(Level, PathBuf)> {
-    let mut files = vec![VITEST_JSON, PLAYWRIGHT_MOCK_JSON];
+/// Vrai si `app/tests/tauri/` contient au moins un test de la fenêtre (`*.e2e.ts`).
+pub fn tauri_active(root: &Path) -> bool {
+    walkdir::WalkDir::new(root.join("app/tests/tauri"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .any(|e| e.file_type().is_file() && e.file_name().to_string_lossy().ends_with(".e2e.ts"))
+}
+
+/// Fichiers de résultats produits par les étapes de l'interface, avec leur niveau : ceux de la
+/// fenêtre (`tauri`) au niveau `e2e`.
+pub fn produced_results(root: &Path, bridge: bool, tauri: bool) -> Vec<(Level, PathBuf)> {
+    let mut files = vec![(Level::Ui, VITEST_JSON), (Level::Ui, PLAYWRIGHT_MOCK_JSON)];
     if bridge {
-        files.push(PLAYWRIGHT_BRIDGE_JSON);
+        files.push((Level::Ui, PLAYWRIGHT_BRIDGE_JSON));
+    }
+    if tauri {
+        files.push((Level::E2e, TAURI_E2E_JSON));
     }
     files
         .into_iter()
-        .map(|f| (Level::Ui, root.join(f)))
+        .map(|(level, f)| (level, root.join(f)))
         .collect()
+}
+
+/// Vrai si `program` est dans `PATH` (ou, pour `tauri-driver`, dans `~/.cargo/bin`, où
+/// `cargo install` le met).
+fn tool_present(program: &str) -> bool {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if program == "tauri-driver"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        dirs.push(PathBuf::from(home).join(".cargo/bin"));
+    }
+    dirs.iter().any(|d| d.join(program).is_file())
+}
+
+/// Outils des tests de la fenêtre absents, avec ce qui les fournit.
+fn tauri_tools_missing() -> Vec<String> {
+    TAURI_TOOLS
+        .iter()
+        .filter(|(p, _)| !tool_present(p))
+        .map(|(p, from)| format!("{p} ({from})"))
+        .collect()
+}
+
+/// Message d'échec des tests de la fenêtre quand des outils manquent (jamais un saut en vert).
+fn tauri_missing_message(missing: &[String]) -> String {
+    format!(
+        "bout en bout Tauri : outil(s) absent(s) : {} (BUILD.md §4)",
+        missing.join(", ")
+    )
 }
 
 /// Le navigateur Chromium de Playwright est-il installé (chemin donné par `@playwright/test`) ?
@@ -226,31 +320,43 @@ fn run(root: &Path, features: &str, with_bridge: bool) -> anyhow::Result<Produce
         features,
         &corpus,
         with_bridge,
-        &playwright_browsers,
+        &Checks {
+            browsers: &playwright_browsers,
+            tauri_tools: &tauri_tools_missing,
+        },
         &run_step,
     )
 }
 
-/// [`run`] avec la vérification des navigateurs et l'exécution d'une étape injectées (tests).
+/// Vérifications préalables injectées (tests) : navigateurs de Playwright, outils de la fenêtre.
+struct Checks<'a> {
+    browsers: &'a dyn Fn(&Path) -> Browsers,
+    tauri_tools: &'a dyn Fn() -> Vec<String>,
+}
+
+/// [`run`] avec les vérifications préalables et l'exécution d'une étape injectées (tests).
 fn run_with(
     root: &Path,
     features: &str,
     corpus: &Path,
     with_bridge: bool,
-    browsers: &dyn Fn(&Path) -> Browsers,
+    checks: &Checks<'_>,
     exec: &dyn Fn(&UiStep, &[&str]) -> bool,
 ) -> anyhow::Result<Produced> {
     std::fs::create_dir_all(root.join("target/ui"))?;
     // Aucun résultat d'une exécution précédente ne doit atteindre la traçabilité.
-    for (_, f) in produced_results(root, true) {
+    for (_, f) in produced_results(root, true, true) {
         if f.exists() {
             std::fs::remove_file(&f)?;
         }
     }
     let bridge = with_bridge && bridge_active(root);
+    // La fenêtre sert `dist/`, construite avec les étapes du pont.
+    let tauri = bridge && tauri_active(root);
     for step in ci_steps(root, corpus) {
         let is_bridge = BRIDGE_STEPS.contains(&step.name);
-        if is_bridge && !with_bridge {
+        let is_tauri = TAURI_STEPS.contains(&step.name);
+        if (is_bridge || is_tauri) && !with_bridge {
             continue;
         }
         if is_bridge && !bridge {
@@ -260,18 +366,34 @@ fn run_with(
             );
             continue;
         }
+        if is_tauri && !tauri {
+            println!(
+                "==> {} : sans objet (aucun test *.e2e.ts dans app/tests/tauri/ ou pont inactif)",
+                step.name
+            );
+            continue;
+        }
         if step.name.starts_with("playwright")
-            && let Some(msg) = browsers(&step.cwd).failure()
+            && let Some(msg) = (checks.browsers)(&step.cwd).failure()
         {
             eprintln!("{msg}");
             eprintln!("échec de l'étape : {}", step.name);
             return Ok(None);
         }
+        if step.name == TAURI_STEPS[0] {
+            let missing = (checks.tauri_tools)();
+            if !missing.is_empty() {
+                eprintln!("{}", tauri_missing_message(&missing));
+                eprintln!("échec de l'étape : {}", TAURI_STEPS[1]);
+                return Ok(None);
+            }
+        }
         let bridge_features = e2e_bridge_features(features);
-        let extra: &[&str] = if step.name == "build ma-bridge" {
-            &["--features", &bridge_features]
-        } else {
-            &[]
+        let app_features = e2e_app_features(features);
+        let extra: &[&str] = match step.name {
+            "build ma-bridge" => &["--features", &bridge_features],
+            "build media-analyzer" => &["--features", &app_features],
+            _ => &[],
         };
         if !exec(&step, extra) {
             return Ok(None);
@@ -280,7 +402,7 @@ fn run_with(
             return Ok(None);
         }
     }
-    Ok(Some(produced_results(root, bridge)))
+    Ok(Some(produced_results(root, bridge, tauri)))
 }
 
 /// Features du pont du banc Playwright : celles du moteur, plus `ma-bridge/test-hooks` (crochet
@@ -290,6 +412,18 @@ fn e2e_bridge_features(features: &str) -> String {
         "ma-bridge/test-hooks".to_owned()
     } else {
         format!("{features},ma-bridge/test-hooks")
+    }
+}
+
+/// Features du binaire de la fenêtre du banc : celles du moteur, plus `test-hooks` de `ma-app`
+/// (crochets `test_drop`, `MA_TEST_DIALOG`, `MA_TEST_LOG` de `ma-desktop` ; jamais livré). Nom
+/// nu, pas `ma-app/test-hooks` : avec `-p ma-app`, cargo l'appliquerait à l'auto-dépendance de
+/// développement de `ma-app`, ignorée par `cargo build` (binaire construit sans les crochets).
+fn e2e_app_features(features: &str) -> String {
+    if features.is_empty() {
+        "test-hooks".to_owned()
+    } else {
+        format!("{features},test-hooks")
     }
 }
 
@@ -401,6 +535,12 @@ fn e2e_target(root: &Path) -> PathBuf {
 /// Binaire du pont du banc Playwright.
 fn e2e_bridge_bin(root: &Path) -> PathBuf {
     e2e_target(root).join("debug").join("ma-bridge")
+}
+
+/// Binaire `media-analyzer` des tests de la fenêtre (crochets de test : jamais celui de
+/// `<target>/debug`).
+fn e2e_app_bin(root: &Path) -> PathBuf {
+    e2e_target(root).join("debug").join("media-analyzer")
 }
 
 /// Arguments du pont : port, puis l'origine Vite (`--dev`) ou le dossier `app/dist`.
@@ -885,11 +1025,13 @@ mod tests {
                 "build ma-bridge",
                 "build app",
                 "playwright bridge",
+                "build media-analyzer",
+                "bout en bout Tauri",
             ]
         );
         let app = root.join("app");
         for s in &steps {
-            let expected_cwd = if s.name == "build ma-bridge" {
+            let expected_cwd = if s.name == "build ma-bridge" || s.name == "build media-analyzer" {
                 root
             } else {
                 &app
@@ -925,7 +1067,38 @@ mod tests {
             ]
         );
         assert_eq!(env("playwright mock"), Vec::<(String, String)>::new());
+        // Fenêtre Tauri : binaire du banc à part (`<target>/e2e`), `dist/`, corpus.
+        assert_eq!(
+            args("build media-analyzer"),
+            [
+                "build",
+                "-p",
+                "ma-app",
+                "--target-dir",
+                &e2e_target(root).to_string_lossy()
+            ]
+        );
+        assert_eq!(args("bout en bout Tauri"), ["run", "e2e:tauri"]);
+        assert!(e2e_app_bin(root).ends_with("e2e/debug/media-analyzer"));
+        assert_eq!(
+            env("bout en bout Tauri"),
+            [
+                (
+                    "MA_E2E_BIN".to_owned(),
+                    e2e_app_bin(root).to_string_lossy().into_owned()
+                ),
+                ("MA_E2E_STATIC".to_owned(), "/repo/app/dist".to_owned()),
+                ("MA_CORPUS_DIR".to_owned(), "/corpus".to_owned()),
+            ]
+        );
+        assert!(TAURI_STEPS.iter().all(|b| names(&steps).contains(b)));
     }
+
+    /// Vérifications préalables toutes satisfaites.
+    const ALL_PRESENT: Checks<'static> = Checks {
+        browsers: &|_| Browsers::Present,
+        tauri_tools: &Vec::new,
+    };
 
     /// Racine temporaire d'un essai de `run_with` : `app/tests/bridge/` (avec un test si `bridge`),
     /// `app/dist/` et `contract/recordings/` (un enregistrement `ts_ref`).
@@ -953,7 +1126,7 @@ mod tests {
             "ma-ffmpeg/ffmpeg7",
             Path::new("/corpus"),
             true,
-            &|_| Browsers::Present,
+            &ALL_PRESENT,
             &|s, extra| {
                 ran.borrow_mut().push((s.name, extra.join(" ")));
                 true
@@ -973,6 +1146,85 @@ mod tests {
             out.unwrap().last().unwrap().1,
             root.join("target/ui/playwright-bridge.json")
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tauri_steps_follow_the_bridge_with_the_test_hooks() {
+        let root = fake_root("tauri", true);
+        std::fs::create_dir_all(root.join("app/tests/tauri")).unwrap();
+        // Un outil de la fenêtre n'est pas un test : étapes encore sans objet.
+        std::fs::write(root.join("app/tests/tauri/harness.ts"), "").unwrap();
+        assert!(!tauri_active(&root));
+        std::fs::write(root.join("app/tests/tauri/open.e2e.ts"), "").unwrap();
+        assert!(tauri_active(&root));
+        let ran = std::cell::RefCell::new(Vec::new());
+        let out = run_with(
+            &root,
+            "ma-ffmpeg/ffmpeg7",
+            Path::new("/corpus"),
+            true,
+            &ALL_PRESENT,
+            &|s, extra| {
+                ran.borrow_mut().push((s.name, extra.join(" ")));
+                true
+            },
+        )
+        .unwrap();
+        let ran = ran.into_inner();
+        let names: Vec<&str> = ran.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            &names[names.len() - 3..],
+            [
+                "playwright bridge",
+                "build media-analyzer",
+                "bout en bout Tauri"
+            ]
+        );
+        assert_eq!(
+            ran[names.len() - 2].1,
+            "--features ma-ffmpeg/ffmpeg7,test-hooks"
+        );
+        assert_eq!(
+            out.unwrap().last().unwrap(),
+            &(Level::E2e, root.join("target/ui/tauri-e2e.json"))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Outils de la fenêtre absents : l'étape échoue avec un message qui les nomme, avant toute
+    /// construction (jamais un saut en vert).
+    #[test]
+    fn missing_tauri_tools_fail_the_tauri_step() {
+        let root = fake_root("tauri-tools", true);
+        std::fs::create_dir_all(root.join("app/tests/tauri")).unwrap();
+        std::fs::write(root.join("app/tests/tauri/quit.e2e.ts"), "").unwrap();
+        let ran = std::cell::RefCell::new(Vec::new());
+        let out = run_with(
+            &root,
+            "",
+            Path::new("/corpus"),
+            true,
+            &Checks {
+                browsers: &|_| Browsers::Present,
+                tauri_tools: &|| {
+                    vec!["tauri-driver (cargo install tauri-driver --locked)".to_owned()]
+                },
+            },
+            &|s, _| {
+                ran.borrow_mut().push(s.name);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(out, None);
+        assert_eq!(ran.into_inner().last(), Some(&"playwright bridge"));
+        assert_eq!(
+            tauri_missing_message(&["xvfb-run (paquet xvfb / xorg-x11-server-Xvfb)".to_owned()]),
+            "bout en bout Tauri : outil(s) absent(s) : xvfb-run (paquet xvfb / \
+             xorg-x11-server-Xvfb) (BUILD.md §4)"
+        );
+        assert_eq!(e2e_app_features(""), "test-hooks");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1017,7 +1269,7 @@ mod tests {
             "ma-ffmpeg/ffmpeg7",
             Path::new("/corpus"),
             true,
-            &|_| Browsers::Present,
+            &ALL_PRESENT,
             &|s, _| {
                 ran.borrow_mut().push(s.name);
                 true
@@ -1035,7 +1287,7 @@ mod tests {
         // et aucun JSON du pont n'est passé à la traçabilité.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ui/no-bridge");
         assert!(!bridge_active(&root));
-        let produced: Vec<PathBuf> = produced_results(&root, false)
+        let produced: Vec<PathBuf> = produced_results(&root, false, false)
             .into_iter()
             .map(|(level, p)| {
                 assert_eq!(level, Level::Ui);
@@ -1050,8 +1302,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            produced_results(&root, true).last().unwrap().1,
+            produced_results(&root, true, false).last().unwrap().1,
             root.join("target/ui/playwright-bridge.json")
+        );
+        assert_eq!(
+            produced_results(&root, true, true).last().unwrap(),
+            &(Level::E2e, root.join("target/ui/tauri-e2e.json"))
         );
     }
 
@@ -1066,7 +1322,10 @@ mod tests {
             "",
             Path::new("/corpus"),
             false,
-            &|_| browsers,
+            &Checks {
+                browsers: &|_| browsers,
+                tauri_tools: &Vec::new,
+            },
             &|s, _| {
                 ran.borrow_mut().push(s.name);
                 true

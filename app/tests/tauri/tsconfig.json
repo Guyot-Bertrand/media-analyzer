@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "@wdio/globals/types", "@wdio/mocha-framework"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": ["."],
+  "exclude": []
+}

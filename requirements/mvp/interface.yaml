@@ -94,7 +94,9 @@
   acceptance:
     - Déposer un fichier TS sur l'écran d'accueil l'ouvre (en M6b, avec Tauri).
     - Un fichier récent disparu ou modifié (taille, date) est signalé.
-  levels: [ui]
+  # 2026-12-16 (M6b, Tâche 5) : niveau e2e ajouté — dépôt sur l'accueil vérifié dans la fenêtre Tauri
+  # (`app/tests/tauri/drop.e2e.ts`).
+  levels: [ui, e2e]
   source: 03 §4.1 ; maquette Accueil.dc.html
   # 2026-12-15 (M6a, Tâche 23) : reste validated — dépôt d'un fichier sur l'accueil (glisser-déposer natif) vérifié sous Tauri en M6b.
   status: validated

@@ -1,4 +1,5 @@
-//! Résultats d'exécution des tests : `JUnit` (`nextest`, `WebdriverIO`), JSON `Playwright`, JSON `Vitest`.
+//! Résultats d'exécution des tests : `JUnit` (`nextest`, `WebdriverIO`), JSON `Playwright`, JSON `Vitest`,
+//! JSON `WebdriverIO` (rapporteur `json`, sessions fusionnées par `app/tests/tauri/wdio.conf.ts`).
 
 use crate::requirements::Level;
 use quick_xml::Reader;
@@ -100,10 +101,27 @@ fn playwright_specs(suite: &Value, out: &mut HashMap<String, Outcome>) {
     }
 }
 
+/// Tests d'une suite `WebdriverIO` (`tests[]` : `name`, `state`) ; une suite `Playwright` n'en a pas.
+fn wdio_tests(suite: &Value, out: &mut HashMap<String, Outcome>) {
+    for t in suite["tests"].as_array().into_iter().flatten() {
+        let Some(state) = t["state"].as_str() else {
+            continue;
+        };
+        let o = match state {
+            "passed" => Outcome::Passed,
+            "failed" => Outcome::Failed,
+            "skipped" | "pending" => Outcome::Skipped,
+            _ => Outcome::NotRun,
+        };
+        merge(out, t["name"].as_str().unwrap_or_default().to_owned(), o);
+    }
+}
+
 fn parse_json(v: &Value, out: &mut HashMap<String, Outcome>) {
     if let Some(suites) = v["suites"].as_array() {
         for s in suites {
             playwright_specs(s, out);
+            wdio_tests(s, out);
         }
     }
     for file in v["testResults"].as_array().into_iter().flatten() {
@@ -123,7 +141,7 @@ fn parse_json(v: &Value, out: &mut HashMap<String, Outcome>) {
 pub type Results = HashMap<(Level, String), Outcome>;
 
 /// Charge les fichiers de résultats, chacun associé à un niveau (format reconnu à l'extension :
-/// `.xml` `JUnit`, `.json` `Playwright` ou `Vitest`).
+/// `.xml` `JUnit`, `.json` `Playwright`, `Vitest` ou `WebdriverIO`).
 pub fn load_results(paths: &[(Level, PathBuf)]) -> anyhow::Result<Results> {
     let mut out = Results::new();
     for (level, p) in paths {
@@ -184,6 +202,19 @@ mod tests {
         let r = |n: &str| r[&(Level::Ui, n.to_owned())];
         assert_eq!(r("affiche une coche pour ok"), Outcome::Passed);
         assert_eq!(r("clignote"), Outcome::Skipped);
+    }
+
+    #[test]
+    fn parses_webdriverio_json() {
+        let r = load_results(&[(Level::E2e, fixture("wdio.json"))]).unwrap();
+        let get = |n: &str| r[&(Level::E2e, n.to_owned())];
+        assert_eq!(get("ouvre le fichier de la commande"), Outcome::Passed);
+        assert_eq!(get("ouvre le dialogue"), Outcome::Failed);
+        assert_eq!(get("quitte la fenêtre"), Outcome::Skipped);
+        assert_eq!(get("attend encore"), Outcome::Skipped);
+        // Les noms des suites ne sont pas des tests.
+        assert!(!r.contains_key(&(Level::E2e, "ouverture".to_owned())));
+        assert_eq!(r.len(), 4);
     }
 
     #[test]
