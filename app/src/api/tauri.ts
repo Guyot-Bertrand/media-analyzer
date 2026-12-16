@@ -200,3 +200,41 @@ export function tauriHost(): Host {
     },
   };
 }
+
+/** Noms des filtres du dialogue d'ouverture natif, dans la langue de l'interface. */
+export interface DialogLabels {
+  known: string;
+  all: string;
+}
+
+/** Dialogue d'ouverture natif ; `null` s'il est annulé. */
+export function pickFile(labels: DialogLabels): Promise<string | null> {
+  return hostCall<string | null>("open_dialog", { known: labels.known, all: labels.all });
+}
+
+/** Fichier à ouvrir au démarrage (passé à la commande, ou reçu d'une 2e commande avant l'abonnement). */
+export function takeInitialPath(): Promise<string | null> {
+  return hostCall<string | null>("take_initial_path");
+}
+
+/** Événements de fichiers de la fenêtre. */
+export interface FileEvents {
+  /** `ma-open-path` : fichier reçu d'une 2e commande. */
+  openPath: (path: string) => void;
+  /** `ma-drop` : fichiers déposés. */
+  drop: (paths: string[]) => void;
+  /** `ma-drag` : des fichiers survolent la fenêtre (`true`) ou l'ont quittée. */
+  drag: (over: boolean) => void;
+}
+
+/** Abonnement aux événements de fichiers ; résolu une fois les trois abonnements pris. */
+export async function listenFiles(on: FileEvents): Promise<() => void> {
+  const offs = await Promise.all([
+    listen<{ path: string }>("ma-open-path", (m) => on.openPath(m.payload.path)),
+    listen<{ paths: string[] }>("ma-drop", (m) => on.drop(m.payload.paths)),
+    listen<{ over: boolean }>("ma-drag", (m) => on.drag(m.payload.over)),
+  ]);
+  return () => {
+    for (const off of offs) off();
+  };
+}

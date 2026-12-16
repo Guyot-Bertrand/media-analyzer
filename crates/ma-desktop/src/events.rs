@@ -5,7 +5,8 @@
 //! - `ma-open-path` : `{ path }`, fichier reçu d'une 2e commande `media-analyzer <fichier>`
 //!   ([`open_path`], appelé par le lancement) ;
 //! - `ma-drop` : `{ paths }`, fichiers déposés sur la fenêtre (`WindowEvent::DragDrop`, état
-//!   « déposé » seulement ; commande `test_drop` avec la feature `test-hooks`).
+//!   « déposé » seulement ; commande `test_drop` avec la feature `test-hooks`) ;
+//! - `ma-drag` : `{ over }`, fichiers qui entrent dans la fenêtre ou en sortent (surlignage).
 //!
 //! Avec la feature `test-hooks`, chaque chemin reçu (fichier de la commande pris, `ma-open-path`
 //! et `ma-drop` émis) et chaque événement du moteur relayé (`{ "event": "engine", "payload" }`)
@@ -23,7 +24,7 @@ use ma_engine::events::EventReceiver;
 use serde::Serialize;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, Runtime, WindowEvent};
 
-use crate::MAIN_WINDOW;
+use crate::{Desktop, MAIN_WINDOW};
 
 /// Nom de l'événement Tauri d'un événement du moteur.
 pub const ENGINE_EVENT: &str = "ma-engine";
@@ -31,6 +32,8 @@ pub const ENGINE_EVENT: &str = "ma-engine";
 pub const OPEN_PATH_EVENT: &str = "ma-open-path";
 /// Nom de l'événement Tauri d'un dépôt de fichiers.
 pub const DROP_EVENT: &str = "ma-drop";
+/// Nom de l'événement Tauri du survol de la fenêtre par des fichiers (surlignage de l'interface).
+pub const DRAG_EVENT: &str = "ma-drag";
 
 /// Attente d'un événement par le fil `ma-desktop-events` avant de relire le signal d'arrêt.
 const EVENT_POLL: Duration = Duration::from_millis(100);
@@ -45,6 +48,12 @@ pub struct OpenPathPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct DropPayload {
     pub paths: Vec<String>,
+}
+
+/// Charge de `ma-drag` : `over` vrai tant que des fichiers survolent la fenêtre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct DragPayload {
+    pub over: bool,
 }
 
 /// Fil des événements du moteur, géré par l'application (arrêté par [`stop`]).
@@ -118,6 +127,21 @@ pub(crate) fn dropped_paths(event: &WindowEvent) -> Option<Vec<String>> {
     }
 }
 
+/// État du survol d'un glisser-déposer : `Some(true)` à l'entrée dans la fenêtre, `Some(false)` à
+/// la sortie ou au dépôt, `None` pour le survol qui se poursuit.
+pub(crate) fn drag_state(event: &WindowEvent) -> Option<bool> {
+    match event {
+        WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => Some(true),
+        WindowEvent::DragDrop(DragDropEvent::Leave | DragDropEvent::Drop { .. }) => Some(false),
+        _ => None,
+    }
+}
+
+/// Émet [`DRAG_EVENT`] vers la fenêtre.
+pub(crate) fn emit_drag<R: Runtime>(app: &AppHandle<R>, over: bool) {
+    let _ = app.emit_to(MAIN_WINDOW, DRAG_EVENT, DragPayload { over });
+}
+
 /// Émet [`DROP_EVENT`] vers la fenêtre.
 pub(crate) fn emit_drop<R: Runtime>(app: &AppHandle<R>, paths: Vec<String>) {
     let payload = DropPayload { paths };
@@ -126,12 +150,24 @@ pub(crate) fn emit_drop<R: Runtime>(app: &AppHandle<R>, paths: Vec<String>) {
     let _ = app.emit_to(MAIN_WINDOW, DROP_EVENT, payload);
 }
 
-/// Donne à la fenêtre le fichier `path` reçu d'une 2e commande ([`OPEN_PATH_EVENT`]) ; à
-/// l'appelant de passer la fenêtre au premier plan.
+/// Donne à la fenêtre le fichier `path` reçu d'une 2e commande ; à l'appelant de passer la
+/// fenêtre au premier plan. Interface déjà prête (`take_initial_path` lue, donc abonnée) : émis
+/// sous [`OPEN_PATH_EVENT`]. Sinon l'événement serait perdu : le dernier fichier reçu est gardé
+/// et rendu par `take_initial_path`, une seule fois.
 pub fn open_path<R: Runtime>(app: &AppHandle<R>, path: &Path) {
     let payload = OpenPathPayload { path: lossy(path) };
     #[cfg(feature = "test-hooks")]
     test_log("open_path", &serde_json::json!({ "path": payload.path }));
+    if let Some(desktop) = app.try_state::<Desktop>() {
+        let mut forwarded = desktop
+            .forwarded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !forwarded.ready {
+            forwarded.pending = Some(path.to_path_buf());
+            return;
+        }
+    }
     let _ = app.emit_to(MAIN_WINDOW, OPEN_PATH_EVENT, payload);
 }
 

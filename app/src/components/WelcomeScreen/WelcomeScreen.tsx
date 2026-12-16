@@ -1,13 +1,14 @@
 // Écran d'accueil (Accueil.dc.html, UI.WELCOME.01), affiché sans fichier ouvert : barre de titre
-// (sans fichier), ouverture d'un fichier (dialogue de saisie du chemin ; pas de zone de dépôt tant
-// que l'hôte ne sait pas déposer un fichier, `Host.canDropFiles`, M6b), extensions reconnues,
+// (sans fichier), ouverture d'un fichier (dialogue de saisie du chemin, ou natif dans l'application à
+// fenêtre ; la zone sert aussi au dépôt d'un fichier quand l'hôte sait en recevoir, `Host.canDropFiles`,
+// surlignée pendant le survol), extensions reconnues,
 // fichiers récents (taille, chemin, date, état du fichier), formats et analyses disponibles, barre
 // d'état. L'ouverture en cours d'un fichier y est dite jusqu'à l'écran principal.
 import { useAnyModal } from "../Dialog/modal";
 import type { JSX } from "react";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
-import { useApp, useAppStore } from "../../store/context";
+import { useApp, useAppStore, useHost } from "../../store/context";
 import type { PanelHidden } from "../../store/prefs";
 import { useNarrow } from "../AppShell/AppShell";
 import { defaultHidden } from "../AppShell/layout";
@@ -38,6 +39,7 @@ export function WelcomeScreen(): JSX.Element {
   const t = useT();
   const store = useAppStore();
   const flow = useOpenFlow();
+  const canDrop = useHost().canDropFiles;
   const settings = useSettingsFlow();
   useShortcuts([{ keys: SETTINGS_SHORTCUT, run: () => settings.openSettings() }]);
   const recent = useApp((s) => s.prefs.recent);
@@ -69,7 +71,11 @@ export function WelcomeScreen(): JSX.Element {
               <h1 className="welcome-title">{t("welcome-title")}</h1>
               <p className="welcome-intro">{t("welcome-intro")}</p>
             </div>
-            <div className="welcome-open">
+            <div
+              className="welcome-open"
+              data-testid="welcome-drop"
+              data-dragging={canDrop && flow.dragging ? "true" : undefined}
+            >
               <OpenIcon />
               <Tooltip content={t("welcome-open-tip")} shortcut="Ctrl+O">
                 <button
@@ -82,6 +88,11 @@ export function WelcomeScreen(): JSX.Element {
                   {t("welcome-open")}
                 </button>
               </Tooltip>
+              {canDrop && (
+                <span className="welcome-drop-hint" data-testid="welcome-drop-hint">
+                  {t("welcome-drop-hint")}
+                </span>
+              )}
               <Tooltip content={t("welcome-extensions-tip")}>
                 <span className="welcome-extensions mono" tabIndex={0}>
                   {t("welcome-extensions")}
