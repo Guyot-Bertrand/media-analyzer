@@ -10,6 +10,9 @@
 # Rien n'est monté depuis l'hôte : aucun fichier root ni target/ d'une autre glibc dans le dépôt.
 # Les conteneurs (ma-trial-<version>-<pid>*) sont supprimés à la sortie, même en échec.
 # Usage : packaging/ci/docker-trial.sh <version d'Ubuntu>   (ex. 26.04)
+# MA_UBUNTU_MIRROR (facultatif, essai local seulement ; la CI garde le miroir de ses runners) :
+# miroir apt des conteneurs, ex. http://fr.archive.ubuntu.com/ubuntu, quand archive.ubuntu.com
+# est lent depuis la machine.
 set -euo pipefail
 
 if [ $# -ne 1 ] || ! [[ $1 =~ ^[0-9]+\.[0-9]+$ ]]; then
@@ -26,6 +29,22 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+# Miroir apt (MA_UBUNTU_MIRROR) dans le conteneur $1, avant tout appel à apt. Archive et sécurité
+# pointent toutes deux vers ce miroir : acceptable pour un essai local (un miroir peut avoir
+# quelques heures de retard sur security.ubuntu.com), jamais utilisé par la CI. Format deb822
+# (/etc/apt/sources.list.d/ubuntu.sources) et ancien sources.list, s'il en a.
+use_mirror() {
+  [ -n "${MA_UBUNTU_MIRROR:-}" ] || return 0
+  docker exec -e MIRROR="$MA_UBUNTU_MIRROR" "$1" sh -c '
+    set -e
+    f=/etc/apt/sources.list.d/ubuntu.sources
+    if [ -f "$f" ]; then sed -i "s#^URIs:.*#URIs: $MIRROR#" "$f"; fi
+    if [ -f /etc/apt/sources.list ]; then
+      sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#$MIRROR#g" /etc/apt/sources.list
+    fi
+    grep -h -E "^URIs:|^deb " "$f" /etc/apt/sources.list 2>/dev/null | sort -u'
+}
+
 # Commande longue (docker exec d'une construction, apt) en arrière-plan puis `wait` : INT ou TERM
 # interrompt `wait` aussitôt, et le trap supprime les conteneurs sans attendre la fin de la
 # commande. `<&0` garde l'entrée standard (heredoc, tube), qu'un `&` remplacerait par /dev/null.
@@ -45,6 +64,7 @@ fi
 
 # 1. Construction
 docker run -d --name "$name-build" "ubuntu:$version" sleep infinity >/dev/null
+use_mirror "$name-build"
 docker exec "$name-build" mkdir -p /src /ci
 git -C "$root" archive --format=tar HEAD | docker exec -i "$name-build" tar -x -C /src
 docker cp "$ci/deb-build-deps.sh" "$name-build:/ci/"
@@ -78,6 +98,7 @@ echo "==> paquet : $deb"
 
 # 3. Vérification dans un conteneur propre
 docker run -d --name "$name-verify" "ubuntu:$version" sleep infinity >/dev/null
+use_mirror "$name-verify"
 docker exec "$name-verify" mkdir -p /ci /pkg
 docker cp "$ci/verify-deb.sh" "$name-verify:/ci/"
 docker cp "$deb" "$name-verify:/pkg/"
@@ -94,6 +115,7 @@ if [ -z "$old" ] || [ -z "$new" ]; then
   exit 0
 fi
 docker run -d --name "$name-cross" ubuntu:26.04 sleep infinity >/dev/null
+use_mirror "$name-cross"
 docker exec "$name-cross" mkdir -p /pkg
 docker cp "$old" "$name-cross:/pkg/"
 docker cp "$new" "$name-cross:/pkg/"
