@@ -61,9 +61,10 @@ intact, elle ne prouve pas son auteur.
    ```
 
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
-aussi les dépendances : bibliothèques FFmpeg et VA-API d'Ubuntu, WebKitGTK 4.1 et GTK 3 (la
-fenêtre), `xdg-utils`. Le paquet d'une autre version d'Ubuntu est refusé par `apt` (bibliothèques
-FFmpeg introuvables), sauf le paquet 22.04 (ci-dessous).
+aussi les dépendances : bibliothèques FFmpeg et VA-API d'Ubuntu (24.04 et 26.04 ; VA-API seulement
+pour 22.04), WebKitGTK 4.1 et GTK 3 (la fenêtre), `xdg-utils`. Le paquet d'une autre version
+d'Ubuntu est refusé par `apt` (bibliothèques FFmpeg introuvables), sauf le paquet 22.04, qui
+s'installe aussi sur 24.04 (ci-dessous).
 
 **Ubuntu 22.04 : FFmpeg intégré.** Ubuntu 22.04 ne livre que FFmpeg 4.4, trop ancien pour Media
 Analyzer. Son paquet contient donc un FFmpeg 8 réduit (décodeurs H.264, HEVC et MPEG-2 Video, avec
