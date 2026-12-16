@@ -1,6 +1,6 @@
 # M7, première partie : fluidité de navigation — conception courte
 
-Date : 2026-12-16. **À approuver par le porteur.** Branche `feat/m7-fluidite`.
+Date : 2026-12-16. Approuvée par le porteur (« oui »). Branche `feat/m7-fluidite`.
 
 ## Intention
 
