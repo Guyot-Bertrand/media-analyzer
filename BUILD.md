@@ -280,6 +280,9 @@ l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`
 `…-1~ubuntu24.04` < `…-1~ubuntu26.04`) et que le paquet 24.04 est refusé par une 26.04
 (code 100 d'apt, `libavcodec60` non satisfaite). Les conteneurs `ma-trial-<version>-<pid>-*`
 sont supprimés à la sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
+Miroir apt lent : `MA_UBUNTU_MIRROR=http://fr.archive.ubuntu.com/ubuntu packaging/ci/docker-trial.sh
+26.04` fait pointer apt (archive et sécurité) des conteneurs de l'essai vers ce miroir ; la CI
+n'en tient pas compte.
 
 ## 4. Outils de test uniquement (non requis pour construire)
 
