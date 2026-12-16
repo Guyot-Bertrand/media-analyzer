@@ -147,7 +147,7 @@ export function ChartArea({
           data-points={points.length}
           data-series={chartSeries.length}
           data-active={activeIndex ?? undefined}
-          data-marker={marker ?? undefined}
+          data-marker={marker === null ? undefined : Math.round(marker * 1000) / 1000}
           onKeyDown={onKey}
         >
           <BitrateChart

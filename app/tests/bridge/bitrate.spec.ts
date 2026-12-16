@@ -88,15 +88,17 @@ test("marker_follows_navigation", async ({ app }) => {
   await expect(page.getByTestId("br-plot")).toHaveAttribute("data-ready", "true");
   const chart = page.getByTestId("br-chart");
   const cursor = page.getByTestId("posbar-cursor");
-  // L'image 0 précède les premiers paquets datés du graphe : pas de repère. L'image 25 en a un ;
-  // « I suivante » (image 50) le déplace plus loin sur l'axe des temps.
-  await expect(chart).not.toHaveAttribute("data-marker");
+  // L'image 0 précède les premiers paquets datés du graphe : repère au bord gauche, jamais absent.
+  // L'image 25 le déplace ; « I suivante » (image 50) plus loin encore sur l'axe des temps.
+  await expect(chart).toHaveAttribute("data-marker", /.+/);
+  const edge = Number(await chart.getAttribute("data-marker"));
   const input = page.getByTestId("goto-input");
   await input.fill("25");
   await input.press("Enter");
   await expect(cursor).toHaveAttribute("data-pres", "25");
   await expect(chart).toHaveAttribute("data-marker", /.+/);
   const before = Number(await chart.getAttribute("data-marker"));
+  expect(before).toBeGreaterThan(edge);
   await page.getByTestId("nav-next_intra").click();
   await expect(cursor).toHaveAttribute("data-pres", "50");
   await expect.poll(async () => Number(await chart.getAttribute("data-marker"))).toBeGreaterThan(before);
