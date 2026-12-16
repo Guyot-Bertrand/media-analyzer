@@ -3,6 +3,11 @@
 import type { ParamSetName } from "@contract";
 import { NARROW_WIDTH } from "../AppShell/layout";
 
+/**
+ * Attente sans navigation (pas, saut, cran de molette) avant de demander les vignettes : constante
+ * partagée de NAV.THUMB.04 (spec 2026-12-15 §2).
+ */
+export const NAV_IDLE_MS = 150;
 /** Vignettes au plus (NAV.THUMB.01 : 7 à 11 autour de l'image courante). */
 export const MAX_THUMBNAILS_SHOWN = 11;
 /** Largeur minimale d'une vignette et écart entre deux (maquette : `flex: 1 1 0`, écart 6 px). */
