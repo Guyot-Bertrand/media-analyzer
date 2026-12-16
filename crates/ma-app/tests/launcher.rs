@@ -169,6 +169,137 @@ fn version_flag_prints_version_and_ffmpeg_feature() {
     assert_eq!(env!("CARGO_PKG_VERSION"), "0.7.0");
 }
 
+/// Reports de la 0.6 : erreurs d'usage et aide de clap en français ; usage invalide : code 2,
+/// message sur la sortie d'erreur ; aide : code 0, sur la sortie standard.
+#[test]
+fn usage_errors_are_french() {
+    let env = Env::new();
+    // Textes anglais de clap qui ne doivent plus paraître.
+    let english = [
+        "error:",
+        "Usage:",
+        "For more information",
+        "unexpected argument",
+        "a value is required",
+        "invalid value",
+        "required arguments",
+        "cannot be used with",
+        "unrecognized subcommand",
+        "invalid digit",
+        "Print help",
+        "Print version",
+        "[OPTIONS]",
+        "Options:",
+        "Commands:",
+        "Arguments:",
+        "tip:",
+    ];
+    let no_english = |text: &str| {
+        for e in english {
+            assert!(!text.contains(e), "« {e} » dans :\n{text}");
+        }
+    };
+    // Arguments, message attendu, ligne d'utilisation donnée (clap n'en joint pas aux erreurs de
+    // valeur).
+    let cases: [(&[&str], &str, bool); 7] = [
+        (&["--inconnue"], "argument inattendu « --inconnue »", true),
+        (
+            &["--browser", "--port"],
+            "une valeur est exigée pour « --port <N> »",
+            false,
+        ),
+        (
+            &["--browser", "--port", "abc"],
+            "valeur « abc » invalide pour « --port <N> » : nombre entier de 0 à 65535 attendu",
+            false,
+        ),
+        (
+            &["--browser", "--port", "70000"],
+            "valeur « 70000 » invalide pour « --port <N> »",
+            false,
+        ),
+        (
+            &["--port", "1"],
+            "arguments obligatoires absents :\n  --browser",
+            true,
+        ),
+        (
+            &["--browser", "f.ts"],
+            "ne peut pas être utilisé avec",
+            true,
+        ),
+        (
+            &["serve", "--with-token"],
+            "argument inattendu « --with-token »",
+            true,
+        ),
+    ];
+    for (args, want, usage) in cases {
+        let o = env.output(args);
+        let err = stderr(&o);
+        assert_eq!(o.status.code(), Some(2), "{args:?} : {err}");
+        assert!(err.starts_with("erreur : "), "{args:?} : {err}");
+        assert!(err.contains(want), "{args:?} : {err}");
+        assert_eq!(
+            err.contains("Utilisation : media-analyzer"),
+            usage,
+            "{args:?} : {err}"
+        );
+        assert!(
+            err.contains("Pour en savoir plus, essayer « --help »."),
+            "{args:?} : {err}"
+        );
+        no_english(&err);
+        assert_eq!(stdout(&o), "", "{args:?}");
+    }
+    // Suggestion d'une option proche, en français.
+    let err = stderr(&env.output(&["--brower"]));
+    assert!(err.contains("vouliez-vous dire « --browser » ?"), "{err}");
+    no_english(&err);
+}
+
+/// Reports de la 0.6 : aide en français (binaire et sous-commandes), code 0, sur la sortie
+/// standard.
+#[test]
+fn help_is_french() {
+    let env = Env::new();
+    // Aide : français, code 0, sur la sortie standard ; celle des sous-commandes aussi.
+    for (args, want) in [
+        (&["--help"][..], "Commandes :"),
+        (&["-h"], "Arguments :"),
+        (
+            &["serve", "--help"],
+            "media-analyzer serve [--port N] [--static DIR]",
+        ),
+        (
+            &["url", "-h"],
+            "media-analyzer url [--port N] [--with-token]",
+        ),
+    ] {
+        let o = env.output(args);
+        assert!(o.status.success(), "{args:?} : {}", stderr(&o));
+        let out = stdout(&o);
+        assert!(out.contains("Utilisation : "), "{args:?} : {out}");
+        assert!(out.contains("Options :"), "{args:?} : {out}");
+        assert!(out.contains("Affiche l'aide"), "{args:?} : {out}");
+        assert!(out.contains(want), "{args:?} : {out}");
+        for e in [
+            "Usage:",
+            "Options:",
+            "Commands:",
+            "Arguments:",
+            "Print help",
+            "Print version",
+            "[OPTIONS]",
+        ] {
+            assert!(!out.contains(e), "« {e} » dans :\n{out}");
+        }
+    }
+    let out = stdout(&env.output(&["--help"]));
+    assert!(out.contains("Affiche la version"), "{out}");
+    assert!(out.contains("media-analyzer --browser"), "{out}");
+}
+
 #[test]
 fn url_prints_the_fixed_url() {
     let env = Env::new();
@@ -473,6 +604,73 @@ fn foreground_serves_a_file_then_stops_on_sigterm_without_leftovers() {
     });
     let left = instance_files(env.work.path(), pid);
     assert_eq!(left, Vec::<String>::new(), "fichiers restés");
+}
+
+/// Reports de la 0.6 : dossier de travail personnalisé (`logs.work_dir` des réglages) : la
+/// base de la session y est créée, et rien n'y reste après l'arrêt (base supprimée, verrou
+/// rendu), comme pour le dossier partagé. L'attente elle-même (fermeture plus lente que l'arrêt
+/// du moteur) est vérifiée par `custom_work_dir_is_cleaned_before_exit` (tests de `ma-app`).
+#[test]
+fn foreground_with_a_custom_work_dir_leaves_nothing() {
+    let env = Env::new();
+    let custom = tempfile::tempdir().unwrap();
+    let settings = env.config.path().join("media-analyzer");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("settings.toml"),
+        format!(
+            "version = 1\n[logs]\nwork_dir = {:?}\n",
+            custom.path().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let port = free_port().to_string();
+    let (mut app, _url) = env.spawn_until_url(&[
+        "--browser",
+        "--port",
+        &port,
+        "--no-browser",
+        "--static",
+        env.static_dir(),
+    ]);
+    let pid = app.pid();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let ws_url = format!("ws://127.0.0.1:{port}/media-analyzer/ws");
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+        let path = ma_testkit::corpus_file("ts_ref");
+        let req = json!({ "id": 1, "method": "open", "request": { "path": path } });
+        ws.send(Message::text(req.to_string())).await.unwrap();
+        let mut ready = false;
+        while let Some(msg) = ws.next().await {
+            let Message::Text(t) = msg.unwrap() else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            let e = &v["event"];
+            if e["type"] == "session" && e["state"] == "ready" {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready);
+        // Base de la session dans le dossier personnalisé, pas dans le dossier partagé.
+        let files = instance_files(custom.path(), pid);
+        assert!(files.iter().any(|f| has_ext(f, "sqlite")), "{files:?}");
+        assert!(files.iter().any(|f| has_ext(f, "lock")), "{files:?}");
+        let shared = instance_files(env.work.path(), pid);
+        assert!(!shared.iter().any(|f| has_ext(f, "sqlite")), "{shared:?}");
+        // Session laissée ouverte : l'arrêt la ferme.
+        app.sigterm();
+        assert!(app.wait().success());
+        drop(ws);
+    });
+    assert_eq!(
+        instance_files(custom.path(), pid),
+        Vec::<String>::new(),
+        "fichiers restés dans le dossier personnalisé"
+    );
+    assert_eq!(instance_files(env.work.path(), pid), Vec::<String>::new());
 }
 
 #[test]

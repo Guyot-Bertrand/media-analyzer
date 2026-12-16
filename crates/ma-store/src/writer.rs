@@ -25,6 +25,16 @@ use crate::store::TextRenderer;
 use crate::tr::{self, TrBatch};
 use crate::units::{PcrRow, TrackRow, insert_pcrs, insert_tracks, insert_units};
 
+/// Retenue de test (`Cmd::Hold`) : relâchement, point de synchronisation (prise de la
+/// retenue), compte des lots joints à sa transaction pendant la retenue.
+#[cfg(feature = "test-hooks")]
+#[derive(Debug)]
+pub(crate) struct HoldCmd {
+    pub(crate) release: Receiver<()>,
+    pub(crate) taken: std::sync::mpsc::Sender<()>,
+    pub(crate) joined: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
 /// Intervalle de consultation de l'arrêt pendant une retenue de test (`Cmd::Hold`).
 #[cfg(feature = "test-hooks")]
 const HOLD_CHECK: Duration = Duration::from_millis(10);
@@ -105,7 +115,7 @@ pub(crate) enum Cmd {
     /// Crochet de test (`Store::hold_writer`, feature `test-hooks`) : l'écrivain attend ici
     /// que l'expéditeur soit lâché (ou l'arrêt), dans la transaction en cours.
     #[cfg(feature = "test-hooks")]
-    Hold(Receiver<()>),
+    Hold(HoldCmd),
     #[cfg(test)]
     Inspect(Box<dyn FnOnce(&Connection) + Send>),
 }
@@ -370,13 +380,16 @@ fn write(
             return Ok(false);
         }
         #[cfg(feature = "test-hooks")]
-        if let Cmd::Hold(release) = cmd {
-            shared.hold(&release);
+        if let Cmd::Hold(h) = cmd {
+            // Point de synchronisation : le test sait que l'écrivain attend, seul.
+            let _ = h.taken.send(());
+            shared.hold(&h.release);
             while taken < MAX_BATCHES_PER_COMMIT {
                 match rx.try_recv() {
                     Ok(c) => {
                         cmds.push_back(c);
                         taken += 1;
+                        h.joined.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                     Err(_) => break,
                 }

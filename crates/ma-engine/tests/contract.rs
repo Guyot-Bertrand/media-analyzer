@@ -818,13 +818,14 @@ fn method_table_is_exact() {
         .map(|m| (m.method, (m.request)(), m.response.map(|r| r())))
         .collect();
     assert_eq!(table, rust);
-    // Méthodes publiques d'`Engine` (hors démarrage et crochets de test).
+    // Méthodes publiques d'`Engine` (hors démarrage, crochets de test et accès réservés au
+    // binaire : `custom_workspace`, attendu à l'arrêt, n'est pas une méthode du contrat).
     let source = include_str!("../src/engine.rs");
     let engine: BTreeSet<&str> = source
         .lines()
         .filter_map(|l| l.strip_prefix("    pub fn "))
         .filter_map(|l| l.split(['(', '<']).next())
-        .filter(|n| *n != "start" && !n.starts_with("test_"))
+        .filter(|n| !["start", "custom_workspace"].contains(n) && !n.starts_with("test_"))
         .collect();
     let listed: BTreeSet<&str> = table.iter().map(|(m, _, _)| *m).collect();
     assert_eq!(listed.len(), table.len(), "méthode listée deux fois");

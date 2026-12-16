@@ -87,10 +87,60 @@ impl Default for StoreOptions {
     }
 }
 
-/// Retenue de l'écrivain ([`Store::hold_writer`], tests) : relâchée en la lâchant.
+/// Retenue de l'écrivain ([`Store::hold_writer`], tests) : relâchée en la lâchant, ou par
+/// [`WriterHold::release`].
 #[cfg(feature = "test-hooks")]
 #[derive(Debug)]
-pub struct WriterHold(#[allow(dead_code)] mpsc::Sender<()>);
+pub struct WriterHold {
+    /// Lâché : l'écrivain reprend.
+    release: mpsc::Sender<()>,
+    /// Point de synchronisation : un message quand l'écrivain prend la retenue.
+    taken: mpsc::Receiver<()>,
+    /// Retenue déjà vue prise par [`WriterHold::wait_taken`].
+    seen_taken: AtomicBool,
+    /// Lots arrivés pendant la retenue et joints à sa transaction.
+    joined: Arc<AtomicUsize>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl WriterHold {
+    /// Attend au plus `timeout` que l'écrivain ait pris la retenue : il attend alors, seul, et
+    /// tout ce qui est envoyé ensuite arrive pendant la retenue. Vrai s'il l'a prise.
+    #[must_use]
+    pub fn wait_taken(&self, timeout: Duration) -> bool {
+        if self.seen_taken.load(Ordering::SeqCst) {
+            return true;
+        }
+        let taken = self.taken.recv_timeout(timeout).is_ok();
+        self.seen_taken.store(taken, Ordering::SeqCst);
+        taken
+    }
+
+    /// Relâche l'écrivain ; rend le compte des lots arrivés pendant la retenue et joints à sa
+    /// transaction (à lire après la validation qui suit le relâchement).
+    #[must_use]
+    pub fn release(self) -> HoldJoined {
+        let WriterHold {
+            release, joined, ..
+        } = self;
+        drop(release);
+        HoldJoined(joined)
+    }
+}
+
+/// Lots joints à la transaction d'une retenue de l'écrivain ([`WriterHold::release`], tests).
+#[cfg(feature = "test-hooks")]
+#[derive(Debug)]
+pub struct HoldJoined(Arc<AtomicUsize>);
+
+#[cfg(feature = "test-hooks")]
+impl HoldJoined {
+    /// Lots arrivés pendant la retenue et validés avec elle (lu après cette validation).
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// Cache de page de la connexion d'écriture et des connexions « requêtes » et « analyses », en
 /// Mio.
@@ -686,7 +736,9 @@ impl Store {
     }
 
     /// Crochet de test (feature `test-hooks`, absente du produit) : retient l'écrivain jusqu'à
-    /// ce que la retenue rendue soit lâchée (ou la base supprimée). Rien de ce qui est envoyé
+    /// ce que la retenue rendue soit lâchée (ou la base supprimée). [`WriterHold::wait_taken`]
+    /// attend que l'écrivain l'ait prise ; [`WriterHold::release`] rend le compte des lots joints
+    /// à sa transaction pendant la retenue. Rien de ce qui est envoyé
     /// après l'appel n'est validé avant ; les lots déjà envoyés et non validés qui partagent sa
     /// transaction non plus. **La retenue bloque aussi les envois** dès que [`WRITE_QUEUE`] lots
     /// attendent dans la file (puis `MAX_BATCHES_PER_COMMIT` dans la transaction retenue) : un
@@ -696,9 +748,20 @@ impl Store {
     /// `Discarded`, `WriterStopped`, `WriterFailed`.
     #[cfg(feature = "test-hooks")]
     pub fn hold_writer(&self) -> Result<WriterHold, StoreError> {
-        let (tx, rx) = mpsc::channel();
-        self.send(Cmd::Hold(rx))?;
-        Ok(WriterHold(tx))
+        let (release, rx) = mpsc::channel();
+        let (taken_tx, taken) = mpsc::channel();
+        let joined = Arc::new(AtomicUsize::new(0));
+        self.send(Cmd::Hold(crate::writer::HoldCmd {
+            release: rx,
+            taken: taken_tx,
+            joined: Arc::clone(&joined),
+        }))?;
+        Ok(WriterHold {
+            release,
+            taken,
+            seen_taken: AtomicBool::new(false),
+            joined,
+        })
     }
 
     /// Lignes de détail validées `[0, n)` de la piste `track`.

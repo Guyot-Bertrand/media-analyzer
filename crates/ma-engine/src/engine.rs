@@ -1109,6 +1109,20 @@ impl Engine {
         }
     }
 
+    /// Espace de travail ouvert pour `logs.work_dir` (dossier personnalisé), s'il y en a un.
+    /// Hors du contrat de l'interface : le binaire le prend avant d'arrêter le moteur, et attend
+    /// d'en être le dernier détenteur (bases de la session supprimées) avant de le lâcher, ce
+    /// qui rend son verrou d'instance (comme pour l'espace partagé).
+    #[must_use]
+    pub fn custom_workspace(&self) -> Option<Arc<Workspace>> {
+        self.core
+            .custom_workspace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(_, ws)| Arc::clone(ws))
+    }
+
     /// Vérifie, après un travail, que `session` est encore la session courante ouverte.
     fn still_open(&self, session: SessionId) -> Result<(), ApiError> {
         self.open_session(session).map(|_| ())

@@ -27,7 +27,7 @@ fn merge(map: &mut HashMap<String, Outcome>, name: String, o: Outcome) {
         .or_insert(o);
 }
 
-fn attr(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
+fn attr(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
     e.attributes()
         .filter_map(Result::ok)
         .find(|a| a.key.as_ref() == key)
@@ -52,17 +52,17 @@ fn parse_junit(text: &str, out: &mut HashMap<String, Outcome>) -> anyhow::Result
     };
     loop {
         match reader.read_event()? {
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testcase" => {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "testcase" => {
                 finish(current.take(), out);
-                let name = attr(&e, b"name").unwrap_or_default();
-                let class = attr(&e, b"classname").unwrap_or_default();
+                let name = attr(&e, "name").unwrap_or_default();
+                let class = attr(&e, "classname").unwrap_or_default();
                 current = Some((format!("{class}\u{0}{name}"), Outcome::Passed));
             }
             Event::Start(e) | Event::Empty(e) => {
                 if let Some(c) = current.as_mut() {
                     match e.name().as_ref() {
-                        b"failure" | b"error" => c.1 = Outcome::Failed,
-                        b"skipped" => c.1 = Outcome::Skipped,
+                        "failure" | "error" => c.1 = Outcome::Failed,
+                        "skipped" => c.1 = Outcome::Skipped,
                         _ => {}
                     }
                 }

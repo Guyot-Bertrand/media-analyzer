@@ -33,6 +33,7 @@ pub mod browser;
 pub mod config;
 pub mod notify;
 pub mod probe;
+pub mod usage;
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -41,7 +42,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 use ma_bridge::{Auth, Bridge, BridgeConfig, Mode, URL_PREFIX};
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, TestHooks};
@@ -67,31 +68,72 @@ pub fn version_line() -> String {
     format!("{VERSION} (FFmpeg {})", ma_ffmpeg::FFMPEG_FEATURE)
 }
 
-/// Ligne de commande.
+/// Ligne de commande ; aide et erreurs d'usage en français ([`usage`]).
 #[derive(Debug, Parser)]
 #[command(
     name = "media-analyzer",
+    version = VERSION,
     about = "Media Analyzer : analyse de flux vidéo, en fenêtre ou dans le navigateur \
              (--browser, servie sur 127.0.0.1)",
-    args_conflicts_with_subcommands = true
+    args_conflicts_with_subcommands = true,
+    disable_help_flag = true,
+    disable_version_flag = true,
+    disable_help_subcommand = true,
+    override_usage = usage::USAGE,
+    help_template = usage::HELP
 )]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
     #[command(flatten)]
     pub foreground: Foreground,
+    /// Affiche l'aide.
+    #[arg(short = 'h', long, action = ArgAction::Help, global = true)]
+    help: Option<bool>,
+    /// Affiche la version.
+    #[arg(short = 'V', long, action = ArgAction::Version)]
+    version: Option<bool>,
 }
 
 impl Cli {
     /// Lit la ligne de commande du processus ; `--version` imprime `media-analyzer <version>`.
     ///
     /// # Errors
-    /// Usage invalide, ou `--help` et `--version` (`clap::Error::exit` les imprime).
-    pub fn parse_with_version(version: &'static str) -> Result<Cli, clap::Error> {
+    /// Usage invalide, ou `--help` et `--version` (`clap::Error::exit` les imprime), en
+    /// français.
+    pub fn parse_with_version(
+        version: &'static str,
+    ) -> Result<Cli, clap::error::Error<usage::Francais>> {
+        Self::parse_fr(std::env::args_os(), version)
+    }
+
+    /// Lit `argv` (programme compris) comme [`Cli::parse_with_version`], version de
+    /// l'espace de travail.
+    ///
+    /// # Errors
+    /// Voir [`Cli::parse_with_version`].
+    pub fn try_parse_fr<I, T>(argv: I) -> Result<Cli, clap::error::Error<usage::Francais>>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        Self::parse_fr(argv, VERSION)
+    }
+
+    fn parse_fr<I, T>(
+        argv: I,
+        version: &'static str,
+    ) -> Result<Cli, clap::error::Error<usage::Francais>>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
         let matches = <Cli as clap::CommandFactory>::command()
             .version(version)
-            .try_get_matches()?;
+            .try_get_matches_from(argv)
+            .map_err(clap::Error::apply::<usage::Francais>)?;
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+            .map_err(clap::Error::apply::<usage::Francais>)
     }
 
     /// Vrai pour le mode fenêtre : ni sous-commande ni `--browser`.
@@ -114,7 +156,7 @@ pub struct Foreground {
     #[arg(long)]
     pub browser: bool,
     /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 27820).
-    #[arg(long, requires = "browser")]
+    #[arg(long, requires = "browser", value_name = "N", value_parser = usage::port)]
     pub port: Option<u16>,
     /// N'ouvre pas le navigateur.
     #[arg(long, requires = "browser")]
@@ -132,9 +174,14 @@ pub struct Foreground {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Service de session : n'ouvre jamais le navigateur.
+    #[command(
+        disable_help_flag = true,
+        override_usage = usage::USAGE_SERVE,
+        help_template = usage::HELP_SUBCOMMAND
+    )]
     Serve {
         /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 27820).
-        #[arg(long)]
+        #[arg(long, value_name = "N", value_parser = usage::port)]
         port: Option<u16>,
         /// Dossier de l'interface construite (défaut : celui du paquet).
         #[arg(long = "static", value_name = "DIR")]
@@ -142,9 +189,14 @@ pub enum Command {
     },
     /// Imprime l'URL de l'application et sort. Avec `token = true` dans launcher.toml, crée le
     /// fichier du jeton (0600) s'il manque, comme un démarrage.
+    #[command(
+        disable_help_flag = true,
+        override_usage = usage::USAGE_URL,
+        help_template = usage::HELP_SUBCOMMAND
+    )]
     Url {
         /// Port (défaut : `port` de launcher.toml, sinon 27820).
-        #[arg(long)]
+        #[arg(long, value_name = "N", value_parser = usage::port)]
         port: Option<u16>,
         /// Jeton activé : imprime l'URL complète, jeton compris (favori).
         #[arg(long)]
@@ -598,18 +650,28 @@ async fn stop_engine(engine: Arc<Engine>, workspace: Option<Arc<ma_store::Worksp
     let _ = tokio::task::spawn_blocking(move || stop_engine_now(engine, workspace.as_ref())).await;
 }
 
-/// Lâche le moteur, attend (au plus [`CLEANUP_WAIT`]) que ses fils de fermeture aient lâché
-/// l'espace de travail (bases de la session supprimées), puis libère l'espace partagé (verrou).
-/// Bloquant.
+/// Lâche le moteur, attend (au plus [`CLEANUP_WAIT`] en tout) que ses fils de fermeture aient
+/// lâché l'espace de travail partagé et celui d'un dossier personnalisé (`logs.work_dir`) :
+/// bases de la session supprimées ; puis lâche l'espace personnalisé (dernier détenteur : verrou
+/// rendu) et libère l'espace partagé (verrou). Bloquant.
 fn stop_engine_now(engine: Arc<Engine>, workspace: Option<&Arc<ma_store::Workspace>>) {
+    // Pris avant l'arrêt : le moteur le tient jusqu'à la fin de ses fils de fermeture.
+    let custom = engine.custom_workspace();
     // `Engine::drop` arrête l'ordonnanceur et les fils du moteur (bloquant).
     drop(engine);
-    if let Some(ws) = workspace {
-        // Détenteurs restants : la `static` de l'espace partagé et `ws`. Un appel encore en
-        // cours d'exécution au retour du pont ou de la fenêtre tient le moteur (donc l'espace)
-        // jusqu'à sa fin : l'attente peut alors expirer, et ses fichiers temporaires restent
-        // jusqu'au démarrage suivant, qui les supprime.
-        if !wait_for_owners(ws, 2, CLEANUP_WAIT) {
+    let deadline = Instant::now() + CLEANUP_WAIT;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    // Détenteurs restants attendus : la `static` de l'espace partagé et `ws` ; `ws` seul pour
+    // l'espace personnalisé. Un appel encore en cours d'exécution au retour du pont ou de la
+    // fenêtre tient le moteur (donc les espaces) jusqu'à sa fin : l'attente peut alors expirer,
+    // et ses fichiers temporaires restent jusqu'au démarrage suivant qui ouvre ce dossier, qui
+    // les supprime.
+    let waits = workspace
+        .map(|ws| (ws, 2))
+        .into_iter()
+        .chain(custom.as_ref().map(|ws| (ws, 1)));
+    for (ws, baseline) in waits {
+        if !wait_for_owners(ws, baseline, left()) {
             eprintln!(
                 "arrêt : une opération en cours retient la session ; ses fichiers temporaires \
                  ({}) seront supprimés au prochain démarrage",
@@ -617,6 +679,7 @@ fn stop_engine_now(engine: Arc<Engine>, workspace: Option<&Arc<ma_store::Workspa
             );
         }
     }
+    drop(custom);
     ma_store::release_shared_workspace();
 }
 
@@ -894,6 +957,69 @@ mod tests {
             [format!("jeton {} invalide : fichier vide", token.display())]
         );
         assert_eq!(no_browser.targets(), Vec::<OsString>::new());
+    }
+
+    /// Reports de la 0.6 : à l'arrêt, le binaire attend aussi le nettoyage d'un dossier de
+    /// travail personnalisé (`logs.work_dir`). Ici, un détenteur de son espace (comme un fil de
+    /// fermeture détaché du moteur) le lâche 300 ms après l'arrêt : `stop_engine_now` ne rend la
+    /// main qu'ensuite, base supprimée et verrou rendu.
+    #[test]
+    fn custom_work_dir_is_cleaned_before_exit() {
+        let config = tempfile::tempdir().unwrap();
+        let custom = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config.path().join("settings.toml"),
+            format!(
+                "version = 1\n[logs]\nwork_dir = {:?}\n",
+                custom.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let shared = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let (engine, _events) = Engine::start(EngineOptions {
+            config_dir: Some(config.path().to_owned()),
+            workspace: Some(Arc::clone(&shared)),
+            decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
+            resolver: Arc::new(ma_open::FsResolver),
+            test: TestHooks::default(),
+        })
+        .unwrap();
+        engine.open(&ma_testkit::corpus_file("ts_ref"), None);
+        let t0 = Instant::now();
+        while engine.session().state != ma_engine::api::SessionState::Ready {
+            assert!(
+                t0.elapsed() < Duration::from_secs(30),
+                "{:?}",
+                engine.session()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let prefix = format!("ma-{}-", std::process::id());
+        let ours = || -> Vec<String> {
+            std::fs::read_dir(custom.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(&prefix))
+                .collect()
+        };
+        let files = ours();
+        let has_ext = |ext: &str| {
+            files
+                .iter()
+                .any(|f| Path::new(f).extension().is_some_and(|e| e == ext))
+        };
+        assert!(has_ext("sqlite") && has_ext("lock"), "{files:?}");
+        let held = engine
+            .custom_workspace()
+            .expect("espace personnalisé ouvert");
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        stop_engine_now(Arc::new(engine), None);
+        assert_eq!(ours(), Vec::<String>::new(), "fichiers restés");
+        late.join().unwrap();
+        drop(shared);
     }
 
     #[test]
