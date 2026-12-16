@@ -188,15 +188,15 @@ fn junit_cases(text: &str) -> anyhow::Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     loop {
         match reader.read_event()? {
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testcase" => {
-                let attr = |key: &[u8]| {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "testcase" => {
+                let attr = |key: &str| {
                     e.attributes()
                         .filter_map(Result::ok)
                         .find(|a| a.key.as_ref() == key)
-                        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                        .map(|a| a.value.into_owned())
                         .unwrap_or_default()
                 };
-                out.push((attr(b"classname"), attr(b"name")));
+                out.push((attr("classname"), attr("name")));
             }
             Event::Eof => break,
             _ => {}
