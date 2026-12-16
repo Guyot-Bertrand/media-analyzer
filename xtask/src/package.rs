@@ -67,6 +67,19 @@ pub fn format_from_os_release(text: &str) -> anyhow::Result<Format> {
     )
 }
 
+/// Révision du `.deb` : `1~ubuntu<VERSION_ID>` sur Ubuntu (`ID` exactement `ubuntu`, `VERSION_ID`
+/// de `/etc/os-release`), chaque version ayant son paquet (bibliothèques
+/// différentes) ; `1` ailleurs (Debian, dérivés, construction d'essai).
+pub fn deb_revision(os_release: &str) -> String {
+    match (
+        os_release_value(os_release, "ID"),
+        os_release_value(os_release, "VERSION_ID"),
+    ) {
+        (Some("ubuntu"), Some(v)) if !v.is_empty() => format!("1~ubuntu{v}"),
+        _ => "1".to_owned(),
+    }
+}
+
 /// Champ `release` du `.rpm` : `1.fc<N>` sur Fedora (`VERSION_ID` de `/etc/os-release`), le
 /// paquet ne valant que pour cette version ; `1` ailleurs (construction d'essai).
 pub fn rpm_release(os_release: &str) -> String {
@@ -109,7 +122,7 @@ pub fn remap_config(root: &Path, home: Option<&Path>) -> String {
 
 /// Étapes de construction : interface, binaire release (feature `ma-ffmpeg/<feature>`, dossier
 /// de l'interface installée, chemins de `root` et de `home` retirés par [`remap_config`]),
-/// paquet écrit dans `out`. `release` : champ `release` du `.rpm` ; `binary` : binaire construit,
+/// paquet écrit dans `out`. `release` : révision du `.deb` ([`deb_revision`]) ou champ `release` du `.rpm` ([`rpm_release`]) ; `binary` : binaire construit,
 /// copié dans [`STAGED_BINARY`] puis débarrassé de ses symboles pour le `.rpm` (cargo-deb le
 /// fait lui-même sur sa copie).
 pub fn steps(
@@ -146,6 +159,7 @@ pub fn steps(
         Format::Deb => {
             let mut args = strings(&["deb", "-p", "ma-app", "--no-build", "-o"]);
             args.push(out);
+            args.extend(["--deb-revision".to_owned(), release.to_owned()]);
             steps.push(step("cargo deb", "cargo", args, root));
         }
         Format::Rpm => {
@@ -164,22 +178,20 @@ pub fn steps(
 }
 
 /// Architecture du paquet pour l'architecture Rust `arch` (`std::env::consts::ARCH`) : `x86_64` ⇒
-/// `amd64` (deb) ou `x86_64` (rpm), aarch64 ⇒ `arm64` ou `aarch64` ; une autre : erreur.
+/// `amd64` (deb) ou `x86_64` (rpm) ; toute autre : erreur.
 pub fn package_arch(format: Format, arch: &str) -> anyhow::Result<&'static str> {
     match (arch, format) {
         ("x86_64", Format::Deb) => Ok("amd64"),
         ("x86_64", Format::Rpm) => Ok("x86_64"),
-        ("aarch64", Format::Deb) => Ok("arm64"),
-        ("aarch64", Format::Rpm) => Ok("aarch64"),
-        _ => anyhow::bail!("architecture {arch} non prise en charge (x86_64 ou aarch64)"),
+        _ => anyhow::bail!("architecture {arch} non prise en charge (x86_64 seulement)"),
     }
 }
 
-/// Nom du paquet attendu : `media-analyzer_<v>-1_<arch>.deb` ou
+/// Nom du paquet attendu : `media-analyzer_<v>-<révision>_<arch>.deb` ou
 /// `media-analyzer-<v>-<release>.<arch>.rpm`.
 pub fn package_file_name(format: Format, version: &str, release: &str, arch: &str) -> String {
     match format {
-        Format::Deb => format!("media-analyzer_{version}-1_{arch}.deb"),
+        Format::Deb => format!("media-analyzer_{version}-{release}_{arch}.deb"),
         Format::Rpm => format!("media-analyzer-{version}-{release}.{arch}.rpm"),
     }
 }
@@ -219,7 +231,10 @@ pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
     anyhow::ensure!(present, "cargo {sub} absent : {install}");
     let (version, feature) = crate::ci::libavcodec_feature()?;
     println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
-    let release = rpm_release(&os_release);
+    let release = match format {
+        Format::Deb => deb_revision(&os_release),
+        Format::Rpm => rpm_release(&os_release),
+    };
     let arch = package_arch(format, std::env::consts::ARCH)?;
     let out = match &args.out {
         Some(d) if d.is_absolute() => d.clone(),
@@ -339,6 +354,29 @@ mod tests {
     }
 
     #[test]
+    fn deb_revision_names_the_ubuntu_version() {
+        assert_eq!(
+            deb_revision("ID=ubuntu\nVERSION_ID=\"26.04\"\n"),
+            "1~ubuntu26.04"
+        );
+        assert_eq!(
+            deb_revision("NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"24.04\"\n"),
+            "1~ubuntu24.04"
+        );
+        assert_eq!(deb_revision("ID=debian\nVERSION_ID=\"13\"\n"), "1");
+        assert_eq!(
+            deb_revision("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"22\"\n"),
+            "1"
+        );
+        assert_eq!(deb_revision("ID=ubuntu\nVERSION_ID=\"\"\n"), "1");
+        assert_eq!(deb_revision(""), "1");
+        assert_eq!(
+            package_file_name(Format::Deb, "0.7.0", "1~ubuntu24.04", "amd64"),
+            "media-analyzer_0.7.0-1~ubuntu24.04_amd64.deb"
+        );
+    }
+
+    #[test]
     fn rpm_release_names_the_fedora_version() {
         assert_eq!(rpm_release("ID=fedora\nVERSION_ID=41\n"), "1.fc41");
         assert_eq!(rpm_release("ID=\"fedora\"\nVERSION_ID=\"42\"\n"), "1.fc42");
@@ -369,7 +407,15 @@ mod tests {
         let bin = Path::new("/repo/target/release/media-analyzer");
         let out = Path::new("/repo/target/package");
         let home = Some(Path::new("/home/u"));
-        let deb = steps(root, home, Format::Deb, "ffmpeg6", "1", bin, out);
+        let deb = steps(
+            root,
+            home,
+            Format::Deb,
+            "ffmpeg6",
+            "1~ubuntu26.04",
+            bin,
+            out,
+        );
         let names: Vec<_> = deb.iter().map(|s| s.name).collect();
         assert_eq!(
             names,
@@ -399,7 +445,9 @@ mod tests {
                 "ma-app",
                 "--no-build",
                 "-o",
-                "/repo/target/package"
+                "/repo/target/package",
+                "--deb-revision",
+                "1~ubuntu26.04"
             ]
         );
         let rpm = steps(root, home, Format::Rpm, "ffmpeg7", "1.fc41", bin, out);
@@ -777,12 +825,11 @@ mod tests {
     fn package_arch_follows_the_build_machine() {
         assert_eq!(package_arch(Format::Deb, "x86_64").unwrap(), "amd64");
         assert_eq!(package_arch(Format::Rpm, "x86_64").unwrap(), "x86_64");
-        assert_eq!(package_arch(Format::Deb, "aarch64").unwrap(), "arm64");
-        assert_eq!(package_arch(Format::Rpm, "aarch64").unwrap(), "aarch64");
-        let err = package_arch(Format::Deb, "riscv64")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("riscv64"), "{err}");
+        for format in [Format::Deb, Format::Rpm] {
+            let err = package_arch(format, "aarch64").unwrap_err().to_string();
+            assert!(err.contains("x86_64"), "{err}");
+            assert!(err.contains("aarch64"), "{err}");
+        }
     }
 
     #[test]
