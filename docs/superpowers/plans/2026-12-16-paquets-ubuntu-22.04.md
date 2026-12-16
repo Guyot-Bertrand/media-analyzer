@@ -82,3 +82,45 @@ cargo-deb 3.8.0, Docker, GitHub Actions.
 - [ ] **Step 2:** docs à jour.
 - [ ] **Step 3:** `cargo test -p xtask` vert ; `cargo xtask ci` complet vert.
 - [ ] **Step 4: commit** `ci(package): paquet Ubuntu 22.04 avec FFmpeg intégré publié avec les autres`.
+
+---
+
+### Task 4 (ajoutée le 2026-12-16 par ruling du contrôleur, constat de la Tâche 1) : image sautée par le décodeur signalée corrompue
+
+**Constat (Tâche 1)** : avec FFmpeg 8 (8.0.4 intégré au paquet 22.04, et FFmpeg 8 système d'Ubuntu
+26.04), le test `corrupted_au_real_decoder` (`crates/ma-ffmpeg/tests/modes.rs:416`) échoue pour
+`hevc_720p_main10` : une AU P dont l'en-tête de tranche est mis à zéro (`CorruptingSource`) est
+sautée par libavcodec sans erreur ni drapeau ; aucun `DecodeEvent::CorruptAu` n'est émis. Avec
+FFmpeg 6 (hôte), l'erreur remonte et le test passe. La CI locale (`cargo xtask ci`) ne tourne que
+sur FFmpeg 6 : jamais vu.
+
+**Attendu** : quelle que soit la version de FFmpeg (6, 7, 8), une AU qui ne produit aucune image
+alors que le décodeur a sorti des images au-delà d'elle (dans l'ordre de présentation, en tenant
+compte du réordonnancement des B) est traitée comme corrompue : `DecodeEvent::CorruptAu` pour
+son `decode_idx`, même chemin que `Navigator::record_corrupt` (`crates/ma-decode/src/navigator.rs:786`),
+et la demande de cette image rend une erreur `FrameError::Decoder` ou `NotDecodable` comme
+aujourd'hui pour une AU en erreur (pas de panique, pas d'attente infinie, pas de faux positif sur un
+flux sain).
+
+**Fichiers probables** : `crates/ma-decode/src/navigator.rs` (détection de la sortie manquante, cas
+`Outcome::Missing { corrupt: None }` vers la ligne 729) ; éventuellement `crates/ma-decode/src/decoder.rs`
+(type d'erreur ou de cause « image sautée par le décodeur ») ; tests.
+
+**Tests** :
+1. Test unitaire déterministe dans `ma-decode` (décodeur factice, voir `fake.rs` et
+   `hardware_failure_is_injected_after_receives`) : un décodeur qui « avale » une AU sans erreur ni
+   image ⇒ `CorruptAu` pour elle, image demandée refusée, images suivantes du GOP suivant correctes ;
+   et un flux sain sans aucun `CorruptAu` (pas de faux positif, y compris avec B réordonnées et à la
+   fin de flux / flush).
+2. Sur FFmpeg 6 (hôte) : `cargo xtask ci` complet vert.
+3. Sur FFmpeg 8 : `cargo test -p ma-ffmpeg --test modes` (et `--test oracle`, `-p ma-decode`) dans
+   un conteneur `ubuntu:26.04` (FFmpeg 8 système, feature `ma-ffmpeg/ffmpeg8`) avec le corpus
+   généré sur l'hôte puis copié (`git archive` + `docker cp`, comme la Tâche 1) ; `corrupted_au_real_decoder`
+   vert. Échec connu sans rapport à laisser tel quel : `framemd5_oracle_checks_out_on_the_generated_corpus`
+   si l'outil `ffmpeg` du conteneur ne connaît pas `-fps_mode` (le noter).
+4. Pas de changement du contrat `contract/engine-api.ts` ni de `contract/v1-names.txt` (gelé) ;
+   un nouveau code d'erreur interne éventuel ne doit pas sortir du contrat.
+
+**Commit** : `fix(decode): AU sautée sans erreur par le décodeur signalée corrompue (FFmpeg 8)`.
+Documenter dans docs/05 (constat, correctif, FFmpeg 8 non couvert par la CI locale : piste d'une
+étape CI ou d'un essai Docker de tests moteur sur FFmpeg 8).
