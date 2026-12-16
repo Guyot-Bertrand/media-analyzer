@@ -339,6 +339,10 @@ impl Session {
     /// - Décodage : vidage terminé, cible encore en attente, et une image envoyée après elle est
     ///   sortie (clé interne supérieure).
     ///
+    /// Une image saine que libavcodec ne sort pas est signalée de même : H.264 dont la profondeur
+    /// de réordonnancement est sous-estimée au premier GOP, HEVC avec `pic_output_flag = 0`.
+    /// Elle était déjà refusée (« absente ») ; seul l'événement compté est nouveau.
+    ///
     /// Un décodeur qui ne sort rien (index qui ment sur un RAP) n'est pas jugé ici. Ne vaut que
     /// pour une session partie du point d'accès aléatoire de la cible (voir `Navigator::attempt`).
     fn skipped(&self, target: &FrameEntry) -> bool {
@@ -807,7 +811,9 @@ impl Navigator {
         let mut r = self.run(&mut session, target, limit, wanted, cancel);
         // Image sautée sans erreur (`FFmpeg` 8 : NAL indécodable ignorée) : signalée comme une AU
         // corrompue. Seulement dans une session neuve, partie du RAP de la cible : une session
-        // poursuivie peut venir d'un autre départ, et `fetch_once` refait alors un essai.
+        // poursuivie peut venir d'un autre départ, et `fetch_once` refait alors un essai. Avec les
+        // threads d'images de `FFmpeg` 6 et 7, un `CorruptAu` déjà imputé (à tort) à une autre AU
+        // par la branche « erreur différée » de `run` peut doubler celui-ci (docs/05).
         if !reused && matches!(r, Ok(Outcome::Missing { corrupt: None })) && session.skipped(target)
         {
             let e = DecodeError {
@@ -914,7 +920,11 @@ impl Navigator {
                     // sur une AU déjà envoyée, au plus `latency` AU plus tôt, sans que le décodeur
                     // dise laquelle. On l'impute à la dernière AU envoyée (la plus plausible : celle
                     // dont l'envoi a déclenché le décodage en échec quand la latence est nulle), ou
-                    // au RAP de départ si rien n'a été envoyé.
+                    // au RAP de départ si rien n'a été envoyé. Avec les threads d'images de
+                    // `FFmpeg` 6 et 7, cette imputation peut viser une AU saine : un `CorruptAu`
+                    // mal attribué (déjà le cas avant l'ajout de `Session::skipped`), auquel peut
+                    // s'ajouter, pour la bonne AU, celui de `attempt` (image sautée) : double
+                    // événement possible, consigné dans docs/05.
                     Err(e)
                         if e.kind == DecodeErrorKind::InvalidData
                             && receive_errors < MAX_RECEIVE_ERRORS =>
@@ -2318,8 +2328,8 @@ mod tests {
     }
 
     /// Image jetée sans erreur par le décodeur pendant un décodage poursuivi : un seul nouvel
-    /// essai, depuis le RAP (branche « poursuivi, absente »), puis `InvalidData` ; la suite reste
-    /// lisible.
+    /// essai, depuis le RAP (branche « poursuivi, absente »), puis un seul `CorruptAu` (image
+    /// sautée) après ce nouvel essai, et `InvalidData` ; la suite reste lisible.
     #[test]
     fn frame_silently_dropped_is_retried_once_from_the_rap() {
         let src = FakeSource::closed_gops(1, 24, 0);
