@@ -2320,6 +2320,7 @@ version = "0.6.0"
 dependencies = [
  "clap",
  "futures-util",
+ "ma-app",
  "ma-bridge",
  "ma-desktop",
  "ma-engine",
@@ -2327,6 +2328,7 @@ dependencies = [
  "ma-open",
  "ma-store",
  "ma-testkit",
+ "ma-ts",
  "reqwest 0.12.28",
  "rustix",
  "serde",

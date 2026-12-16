@@ -253,12 +253,82 @@ fn run_window_with(
             return ExitCode::FAILURE;
         }
     };
+    // Signaux d'arrêt (fin de session, `kill`, Ctrl+C) : fermeture de la fenêtre, donc arrêt
+    // propre, comme le mode de la 0.6 ; sans gestionnaire, ils tueraient le processus sans
+    // nettoyage.
+    if let Err(e) = close_on_signals(window.closer()) {
+        report.error(&format!("signaux d'arrêt : {e}"));
+        return ExitCode::FAILURE;
+    }
+    #[cfg(feature = "test-hooks")]
+    let _hold = test_hold_index();
     let Some((engine, events, workspace)) = start_engine(config_dir, report) else {
         return ExitCode::FAILURE;
     };
     window.run(Arc::clone(&engine), events);
     stop_engine_now(engine, workspace.as_ref());
     ExitCode::SUCCESS
+}
+
+/// Lance le fil `ma-signals` : à chaque SIGINT, SIGTERM ou SIGHUP, ferme la fenêtre
+/// (`closer`). Rend après l'installation des gestionnaires (un signal reçu ensuite n'a plus son
+/// effet par défaut). Runtime tokio propre au fil : la fenêtre reste hors de tout runtime.
+fn close_on_signals(closer: ma_desktop::Closer) -> std::io::Result<()> {
+    let (ready, installed) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("ma-signals".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let (mut term, mut int, mut hup) = match (
+                    signal(SignalKind::terminate()),
+                    signal(SignalKind::interrupt()),
+                    signal(SignalKind::hangup()),
+                ) {
+                    (Ok(t), Ok(i), Ok(h)) => (t, i, h),
+                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                        let _ = ready.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = ready.send(Ok(()));
+                // Toujours à l'écoute après la fermeture : un 2e Ctrl+C n'interrompt pas le
+                // nettoyage (borné par `CLEANUP_WAIT`).
+                loop {
+                    tokio::select! {
+                        _ = term.recv() => {}
+                        _ = int.recv() => {}
+                        _ = hup.recv() => {}
+                    }
+                    closer.close();
+                }
+            });
+        })?;
+    installed
+        .recv()
+        .unwrap_or_else(|_| Err(std::io::Error::other("fil des signaux arrêté")))
+}
+
+/// Crochet de test : `MA_TEST_HOLD_INDEX=<taille>` retient la première passe d'indexation d'un
+/// fichier de cette taille à mi-parcours, images publiées, jusqu'à son annulation (comme le pont
+/// de développement) : une indexation en cours que les tests du lanceur interrompent sans
+/// dépendre du minutage.
+#[cfg(feature = "test-hooks")]
+fn test_hold_index() -> Option<ma_ts::test_hooks::Hold> {
+    let len = std::env::var("MA_TEST_HOLD_INDEX").ok()?.parse().ok()?;
+    Some(ma_ts::test_hooks::hold(
+        len,
+        ma_ts::test_hooks::HoldPoint::Published,
+    ))
 }
 
 /// Exécute la ligne de commande hors mode fenêtre (voir [`run_window`]) ; `opener` ouvre le

@@ -303,6 +303,21 @@ fn second_instance_forwards_its_file_to_the_window() {
     );
 }
 
+/// Revue de la tâche 2 : un signal d'arrêt ferme la fenêtre (même chemin que « Quitter
+/// l'application ») ; sans fenêtre (boucle déjà finie), sans effet.
+#[test]
+fn closing_from_another_thread_ends_the_run() {
+    let (app, _window, engine, _config) = mock_app(None);
+    let handle = app.handle().clone();
+    let h = handle.clone();
+    let closer = std::thread::spawn(move || crate::close_main(&h));
+    crate::run_app(app);
+    closer.join().unwrap();
+    assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
+    // Fenêtre fermée : rien à faire.
+    crate::close_main(&handle);
+}
+
 /// Revue de la tâche 1 : la fenêtre ne navigue que dans l'interface (`tauri://localhost`).
 #[test]
 fn navigation_stays_on_the_app_origin() {

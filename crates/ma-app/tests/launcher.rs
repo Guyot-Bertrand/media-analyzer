@@ -530,6 +530,9 @@ impl Group {
         let child = self.0.as_mut().unwrap();
         loop {
             if let Some(status) = child.try_wait().unwrap() {
+                // Restes du groupe (Xvfb qui finit de s'arrêter) : tués aussi, ils tiendraient
+                // les sorties du test ouvertes.
+                kill_group(child.id());
                 self.0 = None;
                 return status;
             }
@@ -539,12 +542,18 @@ impl Group {
     }
 }
 
+/// Tue le groupe de processus `pgid` (lancé par [`Group::spawn`]) ; groupe vide : sans effet.
+fn kill_group(pgid: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pgid}")])
+        .stderr(Stdio::null())
+        .status();
+}
+
 impl Drop for Group {
     fn drop(&mut self) {
         if let Some(mut c) = self.0.take() {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", c.id())])
-                .status();
+            kill_group(c.id());
             let _ = c.wait();
         }
     }
@@ -701,7 +710,7 @@ impl Desk {
                 return lines;
             }
             if let Some(status) = app.0.as_mut().unwrap().try_wait().unwrap() {
-                app.0 = None;
+                kill_group(app.0.take().unwrap().id());
                 panic!("sorti ({status}) avant : {what} ; journal : {lines:?}");
             }
             assert!(
@@ -806,40 +815,83 @@ fn second_instance_forwards_the_path() {
     assert_eq!(desk.instance_pids().len(), 0, "fichiers restés");
 }
 
-/// Revue (point 5) : fermer la fenêtre pendant l'indexation de `uhd_big` : arrêt propre, code
-/// 0, dossier de travail de l'instance retiré.
-#[test]
-fn closing_during_indexing_cleans_up() {
-    let Some(big) = ma_testkit::corpus_file_if_present("uhd_big") else {
-        eprintln!(
-            "closing_during_indexing_cleans_up : sauté, uhd_big absent (cargo xtask corpus gen --big)"
-        );
-        return;
-    };
-    let Some(desk) = Desk::new("closing_during_indexing_cleans_up") else {
-        return;
-    };
-    let mut app = Group::spawn(desk.window(&[big.to_str().unwrap()]));
-    let lines = desk.wait_log(&mut app, "indexation en cours", |l| {
-        let index = &l["payload"]["index"];
-        l["event"] == "engine"
-            && l["payload"]["type"] == "index_progress"
-            && index["bytes_done"].as_u64() > Some(0)
-            && index["complete"] == false
-    });
-    let started = Instant::now();
-    assert!(desk.quit(&mut app).success());
-    // L'indexation n'était pas finie : elle a été arrêtée, pas attendue.
+/// Fenêtre ouverte sur `ts_cbr25` dont l'indexation est retenue à mi-parcours, images publiées
+/// (crochet `MA_TEST_HOLD_INDEX`, construit avec `test-hooks` : jusqu'à l'annulation de la
+/// passe) ; rend le processus une fois l'avancement incomplet journalisé.
+fn window_mid_indexing(desk: &Desk) -> Group {
+    let file = ma_testkit::corpus_file("ts_cbr25");
+    let len = std::fs::metadata(&file).unwrap().len().to_string();
+    let mut cmd = desk.window(&[file.to_str().unwrap()]);
+    cmd.env("MA_TEST_HOLD_INDEX", &len);
+    let mut app = Group::spawn(cmd);
+    desk.wait_log(&mut app, "indexation en cours", index_running);
+    app
+}
+
+/// Avancement d'indexation journalisé, incomplet.
+fn index_running(l: &Value) -> bool {
+    let index = &l["payload"]["index"];
+    l["event"] == "engine"
+        && l["payload"]["type"] == "index_progress"
+        && index["bytes_done"].as_u64() > Some(0)
+        && index["complete"] == false
+}
+
+/// Fin de l'instance pendant l'indexation : code 0 en moins de 20 s, l'index n'a jamais été
+/// complet (passe arrêtée, pas attendue), dossier de travail vidé.
+fn assert_stopped_cleanly(desk: &Desk, status: std::process::ExitStatus, started: Instant) {
+    assert!(status.success(), "{status}");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let lines = ma_desktop::read_test_log(&desk.log);
     assert!(
         !lines
             .iter()
             .any(|l| l["payload"]["index"]["complete"] == true),
         "{lines:?}"
     );
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(desk.instance_pids().len(), 0, "fichiers restés");
+}
+
+/// Revue (point 5) : fermer la fenêtre pendant une indexation (corpus généré par défaut) :
+/// arrêt propre, job annulé, dossier de travail de l'instance retiré.
+#[test]
+fn closing_during_indexing_cleans_up() {
+    let Some(desk) = Desk::new("closing_during_indexing_cleans_up") else {
+        return;
+    };
+    let mut app = window_mid_indexing(&desk);
+    let started = Instant::now();
+    let status = desk.quit(&mut app);
+    assert_stopped_cleanly(&desk, status, started);
+}
+
+/// Revue de la tâche 2 : SIGTERM (fin de session, `kill`) ou SIGINT (Ctrl+C) au processus de
+/// la fenêtre pendant une indexation : même arrêt propre que la fermeture (code 0, rien ne
+/// reste), comme le mode de la 0.6.
+#[test]
+fn window_stops_on_signals_without_leftovers() {
+    for sig in ["-TERM", "-INT", "-HUP"] {
+        let Some(desk) = Desk::new("window_stops_on_signals_without_leftovers") else {
+            return;
+        };
+        let mut app = window_mid_indexing(&desk);
+        // Le binaire (pas `xvfb-run`) : son PID est dans le nom de ses fichiers de travail.
+        let pids = desk.instance_pids();
+        assert_eq!(pids.len(), 1, "{pids:?}");
+        let pid = pids.first().unwrap();
+        let started = Instant::now();
+        assert!(
+            Command::new("kill")
+                .args([sig, pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = app.wait();
+        assert_stopped_cleanly(&desk, status, started);
+    }
 }
