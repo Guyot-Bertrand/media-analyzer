@@ -11,6 +11,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Crochets des tests du lanceur (`tests/launcher.rs`) : journal `MA_TEST_LOG` de la fenêtre
+# (`ma-desktop/test-hooks`) et `MA_TEST_HOLD_INDEX=<taille>` (indexation retenue à mi-parcours,
+# `ma_ts::test_hooks`). Activée par l'auto-dépendance de développement ci-dessous : jamais dans
+# le binaire livré (`cargo build` ignore les dépendances de développement).
+test-hooks = ["ma-desktop/test-hooks", "dep:ma-ts", "ma-ts/test-hooks"]
+
 [[bin]]
 name = "media-analyzer"
 path = "src/main.rs"
@@ -24,6 +31,7 @@ ma-engine = { path = "../ma-engine", features = ["dispatch"] }
 # `cargo xtask package` construit avec `--features ma-ffmpeg/<ffmpegN>` (version de libavcodec).
 ma-ffmpeg = { path = "../ma-ffmpeg" }
 ma-open = { path = "../ma-open" }
+ma-ts = { path = "../ma-ts", optional = true }
 # Espace de travail partagé : gardé jusqu'à la fin du nettoyage de la session, puis libéré.
 ma-store = { path = "../ma-store" }
 serde = { version = "1", features = ["derive"] }
@@ -35,9 +43,8 @@ rustix = { version = "1.1.6", features = ["process"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-# Binaire des tests du lanceur (`tests/launcher.rs`) construit avec les crochets de la fenêtre
-# (journal `MA_TEST_LOG`) ; jamais dans le binaire livré (`cargo build` ignore cette ligne).
-ma-desktop = { path = "../ma-desktop", features = ["test-hooks"] }
+# Binaire des tests du lanceur construit avec la feature `test-hooks` (comme ma-engine).
+ma-app = { path = ".", features = ["test-hooks"] }
 ma-testkit = { path = "../ma-testkit" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3"

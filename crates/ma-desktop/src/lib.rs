@@ -174,12 +174,39 @@ impl Window {
         Ok(Window { app, cfg })
     }
 
+    /// De quoi fermer la fenêtre depuis un autre fil (signal d'arrêt), à prendre avant
+    /// [`Window::run`].
+    #[must_use]
+    pub fn closer(&self) -> Closer {
+        Closer(self.app.handle().clone())
+    }
+
     /// Monte le moteur, ouvre la fenêtre et bloque jusqu'à sa fermeture. Au retour,
     /// l'application ne tient plus le moteur (fil des événements arrêté, état lâché), sauf un
     /// appel encore en cours d'exécution.
     pub fn run(self, engine: Arc<Engine>, events: EventReceiver) {
         attach(&self.app, engine, events, self.cfg);
         run_app(self.app);
+    }
+}
+
+/// Ferme la fenêtre de l'application depuis n'importe quel fil, comme « Quitter
+/// l'application » : la boucle de [`Window::run`] sort alors par le même chemin (fil des
+/// événements arrêté, moteur lâché). Sans effet si la fenêtre est déjà fermée.
+#[derive(Clone)]
+pub struct Closer(AppHandle<tauri::Wry>);
+
+impl Closer {
+    pub fn close(&self) {
+        close_main(&self.0);
+    }
+}
+
+/// Ferme la fenêtre principale si elle existe encore (jamais `AppHandle::exit`, qui termine le
+/// processus si la boucle est déjà finie, en plein nettoyage).
+pub(crate) fn close_main<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.close();
     }
 }
 
