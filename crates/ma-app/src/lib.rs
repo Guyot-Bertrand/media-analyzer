@@ -1234,7 +1234,7 @@ mod tests {
             open_or_report(&Report::new(&rec, false), || Ok::<_, String>(7)),
             Some(7)
         );
-        assert!(rec.messages().is_empty());
+        assert_eq!(rec.messages(), Vec::<String>::new());
     }
 
     #[test]
