@@ -1,17 +1,30 @@
 Media Analyzer
 ==============
 
-Analyse de flux et de fichiers vidéo, servie sur 127.0.0.1 et affichée dans le navigateur.
+Analyse de flux et de fichiers vidéo, dans une fenêtre de bureau (0.7). Le mode de la 0.6,
+servi sur 127.0.0.1 et affiché dans le navigateur, reste disponible (--browser).
 
 Lancement
 ---------
 
-- Menu des applications : « Media Analyzer ». Ou, dans un terminal : media-analyzer
+- Menu des applications : « Media Analyzer ». Ou, dans un terminal : media-analyzer [FICHIER]
+- Gestionnaire de fichiers : clic droit sur un fichier .ts, « Ouvrir avec » Media Analyzer.
+- Ouvrir un fichier : bouton « Ouvrir… » (dialogue du système), ou glisser-déposer dans la
+  fenêtre.
+- Une seule fenêtre : un 2e media-analyzer FICHIER passe le fichier à la fenêtre ouverte.
+- Arrêt : fermer la fenêtre, ou menu Fichier, « Quitter l’application ».
+- media-analyzer --version : version et version de FFmpeg prise en charge.
+- Pas d'affichage graphique (session SSH, serveur) : media-analyzer --browser.
+- Fenêtre blanche (Wayland, certains pilotes) : lancer
+  WEBKIT_DISABLE_DMABUF_RENDERER=1 media-analyzer
+
+Mode navigateur (0.6) : media-analyzer --browser
+------------------------------------------------
+
 - Le navigateur s'ouvre sur http://127.0.0.1:27820/media-analyzer/
   Un 2e lancement réutilise l'instance qui tourne déjà.
-- media-analyzer --no-browser : démarre sans ouvrir le navigateur.
+- media-analyzer --browser --no-browser : démarre sans ouvrir le navigateur.
 - media-analyzer url : imprime l'URL de l'application.
-- media-analyzer --version : version et version de FFmpeg prise en charge.
 - Arrêt : menu Fichier, « Quitter l’application », ou Ctrl+C dans le terminal.
 - Utiliser 127.0.0.1, pas localhost (refusé).
 - Après une mise à jour du paquet : quitter l'application (ou
@@ -19,7 +32,8 @@ Lancement
 - Erreurs au lancement depuis le menu : aussi en notification du bureau si notify-send est
   installé (libnotify-bin, libnotify).
 
-Réglages : ~/.config/media-analyzer/launcher.toml (ou $XDG_CONFIG_HOME/media-analyzer/)
+Réglages de --browser et serve : ~/.config/media-analyzer/launcher.toml
+(ou $XDG_CONFIG_HOME/media-analyzer/)
 
     port = 27820     # port d'écoute sur 127.0.0.1
     token = false    # true : jeton exigé dans l'URL (media-analyzer url --with-token)
