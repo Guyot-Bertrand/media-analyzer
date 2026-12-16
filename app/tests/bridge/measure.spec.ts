@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { bridgePerFile, expect, test } from "./fixtures";
-import { jumpTargets, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
+import { jumpTargets, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
 
 const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m6b/ui", import.meta.url));
 const FLOOD_TOTAL = "220 194 messages";
@@ -66,6 +66,7 @@ async function analysesDone(page: Page): Promise<void> {
 async function navSeries(page: Page, file: string, total: number, modulo: number): Promise<void> {
   const fwdFrom = total > 1000 ? Math.floor(total / 4) : 0;
   const backFrom = total > 1000 ? Math.floor(total / 2) : total - 1;
+  const prevActions = stepActions("ArrowLeft", backFrom, 200, true);
   await record(`${file}:next`, async () =>
     summary(
       await nav(page, {
@@ -81,7 +82,7 @@ async function navSeries(page: Page, file: string, total: number, modulo: number
     summary(
       await nav(page, {
         label: `${file}-prev`,
-        actions: stepActions("ArrowLeft", backFrom, 200, true),
+        actions: prevActions,
         paceMs: 200,
         timeoutMs: 30_000,
         modulo,
@@ -91,7 +92,7 @@ async function navSeries(page: Page, file: string, total: number, modulo: number
   await record(`${file}:jump`, async () => {
     const r = await nav(page, {
       label: `${file}-jump`,
-      actions: jumpTargets(total, 100).map((to) => ({ type: "jump", to, measure: true })),
+      actions: jumpTargets(total, 100, lastFrame(prevActions)).map((to) => ({ type: "jump", to, measure: true })),
       paceMs: 0,
       timeoutMs: 30_000,
       modulo,

@@ -291,15 +291,29 @@ export function seeded(seed: number): (n: number) => number {
 /** Graine des sauts (fixe : mêmes cibles dans la fenêtre et dans le navigateur). */
 export const JUMP_SEED = 0x6d36;
 
-/** `count` cibles de saut dans `[0, total)`, jamais deux fois la même de suite. */
-export function jumpTargets(total: number, count: number, seed = JUMP_SEED): number[] {
+/**
+ * `count` cibles de saut dans `[0, total)`, jamais deux fois la même de suite ; la première n'est
+ * jamais `current`, l'image affichée avant le premier saut (sinon le saut ne changerait rien et
+ * serait mesuré à 0 ms).
+ */
+export function jumpTargets(total: number, count: number, current: number, seed = JUMP_SEED): number[] {
   const next = seeded(seed);
   const out: number[] = [];
   while (out.length < count) {
     const t = next(total);
-    if (t !== out.at(-1)) out.push(t);
+    if (t !== (out.at(-1) ?? current)) out.push(t);
   }
   return out;
+}
+
+/** Image affichée à la fin de `actions` (dernier pas ou dernier saut). */
+export function lastFrame(actions: NavAction[]): number {
+  for (let i = actions.length - 1; i >= 0; i--) {
+    const a = actions[i];
+    if (a?.type === "step") return a.expect;
+    if (a?.type === "jump") return a.to;
+  }
+  throw new Error("lastFrame : aucun pas ni saut");
 }
 
 /** Plans de navigation d'un fichier : `count` pas depuis `from` (le 1er exclu s'il suit un saut). */
