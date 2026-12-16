@@ -80,45 +80,46 @@ echo "==> $(basename "$deb") vérifié dans ubuntu:$version"
 
 # 4. Paquets 24.04 et 26.04 ensemble
 docker_dir="$root/target/package/docker"
-old=$(ls "$docker_dir"/24.04/media-analyzer_*-1~ubuntu24.04_amd64.deb 2>/dev/null || :)
-new=$(ls "$docker_dir"/26.04/media-analyzer_*-1~ubuntu26.04_amd64.deb 2>/dev/null || :)
+old=$(ls "$docker_dir"/24.04/media-analyzer_*_ubuntu24.04_amd64.deb 2>/dev/null || :)
+new=$(ls "$docker_dir"/26.04/media-analyzer_*_ubuntu26.04_amd64.deb 2>/dev/null || :)
 if [ -z "$old" ] || [ -z "$new" ]; then
   echo "==> paquets 24.04 et 26.04 pas tous deux présents : contrôles croisés non lancés"
   exit 0
 fi
-deb_version() {
-  local base
-  base=$(basename "$1")
-  base=${base#media-analyzer_}
-  echo "${base%_amd64.deb}"
-}
-v_old=$(deb_version "$old")
-v_new=$(deb_version "$new")
 docker run -d --name "$name-cross" ubuntu:26.04 sleep infinity >/dev/null
+docker exec "$name-cross" mkdir -p /pkg
+docker cp "$old" "$name-cross:/pkg/"
+docker cp "$new" "$name-cross:/pkg/"
+# Version Debian lue dans le paquet (le nom livré n'a pas le `~` de la révision).
+v_old=$(docker exec "$name-cross" dpkg-deb -f "/pkg/$(basename "$old")" Version)
+v_new=$(docker exec "$name-cross" dpkg-deb -f "/pkg/$(basename "$new")" Version)
 # 0.6.0-1 : révision des paquets publiés avant les révisions par version d'Ubuntu.
 docker exec "$name-cross" dpkg --compare-versions 0.6.0-1 lt "$v_old"
 docker exec "$name-cross" dpkg --compare-versions "$v_old" lt "$v_new"
 echo "==> ordre : 0.6.0-1 < $v_old < $v_new"
-docker exec "$name-cross" mkdir -p /pkg
-docker cp "$old" "$name-cross:/pkg/"
-# Index apt, avec nouveaux essais comme dans verify-deb.sh.
+# Index apt, avec nouveaux essais et délais comme dans verify-deb.sh.
+apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
 for n in 1 2 3; do
-  if docker exec "$name-cross" apt-get update -qq; then break; fi
+  if docker exec "$name-cross" apt-get "${apt_opts[@]}" update -qq; then break; fi
   echo "apt-get update : échec (essai $n/3)" >&2
   [ "$n" -lt 3 ] || exit 1
   sleep 20
 done
-# Refus attendu pour une dépendance non satisfaite (libavcodec60…), pas pour une autre raison.
+# Refus attendu pour une dépendance non satisfaite (libavcodec60), pas pour une autre raison :
+# code 100 d'apt, dépendance non satisfaite et libavcodec60 cités.
 status=0
 docker exec -e DEBIAN_FRONTEND=noninteractive "$name-cross" \
-  apt-get install -y "/pkg/$(basename "$old")" >"$out/cross-install.log" 2>&1 || status=$?
+  apt-get "${apt_opts[@]}" install -y "/pkg/$(basename "$old")" >"$out/cross-install.log" 2>&1 ||
+  status=$?
 cat "$out/cross-install.log"
 if [ "$status" -eq 0 ]; then
   echo "erreur : le paquet 24.04 s'installe sur ubuntu:26.04 (dépendances non satisfaites attendues)" >&2
   exit 1
 fi
-if ! grep -q -E 'Unsatisfied dependencies|unmet dependencies' "$out/cross-install.log"; then
-  echo "erreur : installation du paquet 24.04 refusée, mais pas pour une dépendance non satisfaite" >&2
+if [ "$status" -ne 100 ] ||
+  ! grep -q -E 'Unsatisfied dependencies|unmet dependencies' "$out/cross-install.log" ||
+  ! grep -q 'libavcodec60' "$out/cross-install.log"; then
+  echo "erreur : installation du paquet 24.04 refusée (code $status), mais pas pour la dépendance libavcodec60 non satisfaite (code 100 attendu)" >&2
   exit 1
 fi
 echo "==> $(basename "$old") refusé par ubuntu:26.04 (dépendances non satisfaites), comme attendu"

@@ -81,12 +81,25 @@ jobs:
       matrix:
         ubuntu: ["24.04", "26.04"]
     steps:
-      # Image nue, sans git : actions/checkout télécharge l'archive du commit par l'API REST
-      # (les fichiers suivis, sans .git, comme le `git archive` de docker-trial.sh). Rien dans la
-      # construction n'appelle git.
+      # Image nue, sans git : installé d'abord, pour un vrai clone par actions/checkout (sans git,
+      # elle se replierait sur une archive téléchargée par l'API REST).
+      - name: git et ca-certificates (pour actions/checkout)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          # Mêmes nouveaux essais et délais que packaging/ci/deb-build-deps.sh (pas encore là).
+          opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+          for n in 1 2 3; do
+            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y git ca-certificates; then
+              exit 0
+            fi
+            echo "apt-get update/install : échec (essai $n/3)" >&2
+            [ "$n" -eq 3 ] || sleep 20
+          done
+          exit 1
       - uses: actions/checkout@v7
-      # Outils de construction, FFmpeg, WebKitGTK…, plus curl, git et ca-certificates (absents de
-      # l'image) : avant setup-node et rust-toolchain, qui téléchargent par curl ou en HTTPS.
+      # Outils de construction, FFmpeg, WebKitGTK…, plus curl : avant setup-node et
+      # rust-toolchain, qui téléchargent par curl ou en HTTPS.
       - name: Dépendances système (BUILD.md)
         run: bash packaging/ci/deb-build-deps.sh
       - uses: actions/setup-node@v7
@@ -100,8 +113,9 @@ jobs:
       - name: cargo-deb
         run: cargo install --locked cargo-deb@3.8.0
       # Interface (npm ci, npm run build), binaire release avec la feature FFmpeg de la
-      # libavcodec du système, paquet media-analyzer_<version>-1~ubuntu<VERSION_ID>_amd64.deb dans
-      # target/package/ : valable pour cette version d'Ubuntu.
+      # libavcodec du système, paquet media-analyzer_<version>_ubuntu<VERSION_ID>_amd64.deb (version
+      # Debian <version>-1~ubuntu<VERSION_ID>) dans target/package/ : valable pour cette version
+      # d'Ubuntu.
       - run: cargo xtask package --format deb
       - uses: actions/upload-artifact@v7
         with:
@@ -159,7 +173,8 @@ jobs:
   verify-deb:
     name: Vérification deb (ubuntu:${{ matrix.ubuntu }} propre)
     needs: deb
-    timeout-minutes: 10
+    # Installation de WebKitGTK, GTK et FFmpeg : miroirs parfois lents (comme verify-rpm).
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
     container: ubuntu:${{ matrix.ubuntu }}  # même version que le paquet (job deb)
     strategy:
@@ -167,8 +182,22 @@ jobs:
       matrix:
         ubuntu: ["24.04", "26.04"]
     steps:
-      # Pour le script seulement. Sans git dans l'image, archive par l'API REST : rien n'est
-      # installé avant le paquet, le système reste propre.
+      # Checkout pour le script seulement ; git et ca-certificates installés avant (vrai clone),
+      # aucune bibliothèque du paquet.
+      - name: git et ca-certificates (pour actions/checkout)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          # Mêmes nouveaux essais et délais que packaging/ci/deb-build-deps.sh (pas encore là).
+          opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+          for n in 1 2 3; do
+            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y git ca-certificates; then
+              exit 0
+            fi
+            echo "apt-get update/install : échec (essai $n/3)" >&2
+            [ "$n" -eq 3 ] || sleep 20
+          done
+          exit 1
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -333,9 +362,10 @@ jobs:
           sed "s#](\.\./#](${base}#g" "$notes" > "$RUNNER_TEMP/notes.md"
           cd dist
           shopt -s nullglob
-          # Exactement trois paquets, ceux de cette version : un par version d'Ubuntu, un rpm.
-          deb2404="media-analyzer_${version}-1~ubuntu24.04_amd64.deb"
-          deb2604="media-analyzer_${version}-1~ubuntu26.04_amd64.deb"
+          # Exactement trois paquets, ceux de cette version : un par version d'Ubuntu, un rpm. Noms
+          # en [A-Za-z0-9._-] (pas de `~`, qu'une version GitHub renommerait).
+          deb2404="media-analyzer_${version}_ubuntu24.04_amd64.deb"
+          deb2604="media-analyzer_${version}_ubuntu26.04_amd64.deb"
           rpms=(media-analyzer-"$version"-*.rpm)
           found=(*)
           if [ "${#found[@]}" -ne 3 ] || [ ! -f "$deb2404" ] || [ ! -f "$deb2604" ] ||
@@ -349,3 +379,11 @@ jobs:
             --title "media-analyzer ${GITHUB_REF_NAME}" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             "$deb2404" "$deb2604" "${rpms[0]}" SHA256SUMS
+          # Noms publiés relus : exactement ceux de SHA256SUMS, plus SHA256SUMS.
+          expected=$( { awk '{print $2}' SHA256SUMS; echo SHA256SUMS; } | sort)
+          published=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name' | sort)
+          if [ "$published" != "$expected" ]; then
+            echo "::error::fichiers publiés différents de SHA256SUMS : publiés [$(paste -sd ' ' <<<"$published")], attendus [$(paste -sd ' ' <<<"$expected")]"
+            exit 1
+          fi
+          echo "fichiers publiés : $(paste -sd ' ' <<<"$published")"

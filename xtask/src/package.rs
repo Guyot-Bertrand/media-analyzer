@@ -4,9 +4,10 @@
 //! Étapes : format (`--format`, sinon `/etc/os-release`), outil d'empaquetage présent, feature
 //! `FFmpeg` d'après la libavcodec du système, `npm ci` et `npm run build` dans `app/`, binaire
 //! release avec `MA_APP_DIR=/usr/share/media-analyzer/app` et sans les chemins de la machine de
-//! construction ([`remap_config`]), paquet écrit dans `target/package/` (ou `--out`) et chemin
-//! imprimé. Le contenu du paquet est décrit dans `crates/ma-app/Cargo.toml`
-//! (`[package.metadata.deb]`, `[package.metadata.generate-rpm]`) et `packaging/`.
+//! construction ([`remap_config`]), paquet écrit dans `target/package/` (ou `--out`) sous son nom
+//! livré ([`package_file_name`]) et chemin imprimé. Le contenu du paquet est décrit dans
+//! `crates/ma-app/Cargo.toml` (`[package.metadata.deb]`, `[package.metadata.generate-rpm]`) et
+//! `packaging/`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -187,12 +188,23 @@ pub fn package_arch(format: Format, arch: &str) -> anyhow::Result<&'static str> 
     }
 }
 
-/// Nom du paquet attendu : `media-analyzer_<v>-<révision>_<arch>.deb` ou
-/// `media-analyzer-<v>-<release>.<arch>.rpm`.
-pub fn package_file_name(format: Format, version: &str, release: &str, arch: &str) -> String {
+/// Nom du fichier écrit par l'outil d'empaquetage : `media-analyzer_<v>-<révision>_<arch>.deb`
+/// (cargo-deb) ou `media-analyzer-<v>-<release>.<arch>.rpm` (cargo-generate-rpm).
+pub fn built_file_name(format: Format, version: &str, release: &str, arch: &str) -> String {
     match format {
         Format::Deb => format!("media-analyzer_{version}-{release}_{arch}.deb"),
         Format::Rpm => format!("media-analyzer-{version}-{release}.{arch}.rpm"),
+    }
+}
+
+/// Nom du paquet livré, en caractères `[A-Za-z0-9._-]` seulement : une page de version GitHub
+/// renomme un fichier joint qui a d'autres caractères (le `~` de la révision Ubuntu). Révision
+/// `1~ubuntu<V>` ⇒ `media-analyzer_<v>_ubuntu<V>_<arch>.deb` (la version Debian du paquet, elle,
+/// garde le `~`) ; sinon le nom de l'outil ([`built_file_name`]).
+pub fn package_file_name(format: Format, version: &str, release: &str, arch: &str) -> String {
+    match (format, release.strip_prefix("1~")) {
+        (Format::Deb, Some(distro)) => format!("media-analyzer_{version}_{distro}_{arch}.deb"),
+        _ => built_file_name(format, version, release, arch),
     }
 }
 
@@ -276,17 +288,17 @@ pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
             }
         }
     }
-    let package = out.join(package_file_name(
-        format,
-        env!("CARGO_PKG_VERSION"),
-        &release,
-        arch,
-    ));
+    let version = env!("CARGO_PKG_VERSION");
+    let built = out.join(built_file_name(format, version, &release, arch));
     anyhow::ensure!(
-        package.is_file(),
+        built.is_file(),
         "paquet attendu introuvable : {}",
-        package.display()
+        built.display()
     );
+    let package = out.join(package_file_name(format, version, &release, arch));
+    if package != built {
+        std::fs::rename(&built, &package)?;
+    }
     println!("paquet : {}", package.display());
     Ok(true)
 }
@@ -371,9 +383,36 @@ mod tests {
         assert_eq!(deb_revision("ID=ubuntu\nVERSION_ID=\"\"\n"), "1");
         assert_eq!(deb_revision(""), "1");
         assert_eq!(
-            package_file_name(Format::Deb, "0.7.0", "1~ubuntu24.04", "amd64"),
+            built_file_name(Format::Deb, "0.7.0", "1~ubuntu24.04", "amd64"),
             "media-analyzer_0.7.0-1~ubuntu24.04_amd64.deb"
         );
+        assert_eq!(
+            package_file_name(Format::Deb, "0.7.0", "1~ubuntu24.04", "amd64"),
+            "media-analyzer_0.7.0_ubuntu24.04_amd64.deb"
+        );
+        assert_eq!(
+            package_file_name(Format::Deb, "0.7.0", "1~ubuntu26.04", "amd64"),
+            "media-analyzer_0.7.0_ubuntu26.04_amd64.deb"
+        );
+    }
+
+    /// Noms livrés en `[A-Za-z0-9._-]` seulement : une version GitHub renomme les autres.
+    #[test]
+    fn delivered_names_use_only_safe_characters() {
+        for (format, release, arch) in [
+            (Format::Deb, "1~ubuntu24.04", "amd64"),
+            (Format::Deb, "1~ubuntu26.04", "amd64"),
+            (Format::Deb, "1", "amd64"),
+            (Format::Rpm, "1.fc44", "x86_64"),
+            (Format::Rpm, "1", "x86_64"),
+        ] {
+            let name = package_file_name(format, "0.7.0", release, arch);
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -382,6 +421,10 @@ mod tests {
         assert_eq!(rpm_release("ID=\"fedora\"\nVERSION_ID=\"42\"\n"), "1.fc42");
         assert_eq!(rpm_release("ID=ubuntu\nVERSION_ID=\"24.04\"\n"), "1");
         assert_eq!(rpm_release(""), "1");
+        assert_eq!(
+            package_file_name(Format::Rpm, "0.6.0", "1.fc41", "x86_64"),
+            built_file_name(Format::Rpm, "0.6.0", "1.fc41", "x86_64")
+        );
         assert_eq!(
             package_file_name(Format::Rpm, "0.6.0", "1.fc41", "x86_64"),
             "media-analyzer-0.6.0-1.fc41.x86_64.rpm"
