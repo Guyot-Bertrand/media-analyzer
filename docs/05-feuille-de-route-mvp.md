@@ -421,7 +421,23 @@ Décisions qui restent au porteur (non tranchées en M6b) : SYN.ERR.01 (rouge ou
   - les artefacts `pkg-deb-24.04` et `pkg-deb-26.04` sont rassemblés par `pattern: pkg-*` et `merge-multiple`, sans collision ;
   - `gh release create` publie les noms tels quels, et `gh release view --json assets` liste les quatre fichiers juste après la création ;
   - les liens relatifs des notes sont réécrits (inchangé, éprouvé en 0.6.0).
-- **Étape suivante : Ubuntu 22.04** (demandée par le porteur). Elle livre FFmpeg 4.4 (`libavcodec58`), sous le minimum de rsmpeg 0.18 (FFmpeg 6 à 8) : un paquet construit sur le FFmpeg du système est impossible. Piste : FFmpeg embarqué dans le paquet (approche 3 de la spec, écartée pour 26.04).
+- **Étape suivante : Ubuntu 22.04** (demandée par le porteur). Elle livre FFmpeg 4.4 (`libavcodec58`), sous le minimum de rsmpeg 0.18 (FFmpeg 6 à 8) : un paquet construit sur le FFmpeg du système est impossible. Piste : FFmpeg embarqué dans le paquet (approche 3 de la spec, écartée pour 26.04). Faite : section suivante.
+
+## Paquet Ubuntu 22.04 (FFmpeg intégré)
+
+Étape demandée par le porteur le 2026-12-16 (branche `feat/paquets-22.04`, spec `docs/superpowers/specs/2026-12-16-paquets-ubuntu-22.04-design.md`, plan `docs/superpowers/plans/2026-12-16-paquets-ubuntu-22.04.md`) :
+
+- **Fait** : `packaging/ci/build-ffmpeg.sh` construit FFmpeg 8.0.4 réduit (décodeurs H.264, HEVC, MPEG-2 Video, parseurs et hwaccels VA-API, `scale_vaapi`), statique, LGPL, archive officielle vérifiée par SHA-256 ; `cargo xtask package` le lie en statique quand `FFMPEG_PKG_CONFIG_PATH` est posée ; paquet `media-analyzer_0.7.0_ubuntu22.04_amd64.deb` (version Debian `0.7.0-1~ubuntu22.04`), avis LGPL de FFmpeg dans `copyright` ; `verify-deb.sh` exige pour lui aucune `libav*`/`libsw*`/`libpostproc` liée et le décodeur H.264 dans le binaire ; essai local `docker-trial.sh 22.04` vert (Tâches 1 et 2). CI sur tag : cellule 22.04 dans les matrices `deb` et `verify-deb` (FFmpeg construit avant `cargo xtask package`, `/opt/ffmpeg` gardé par `actions/cache` sous une clé dérivée du contenu de `build-ffmpeg.sh`, `FFMPEG_PKG_CONFIG_PATH` posée dans cette cellule seulement) ; le job `release` exige et publie quatre paquets.
+- **Constat** : le paquet 22.04 s'installe et passe `verify-deb.sh` sur `ubuntu:24.04` (sans GPU). La notice le dit, en recommandant le paquet 24.04 sur 24.04.
+- **Entretien, à chaque version** (porteur) : le FFmpeg intégré ne reçoit pas les correctifs de sécurité d'Ubuntu. Le remonter à la dernière 8.0.x (`version` et `sha256` de `build-ffmpeg.sh`, version dans `packaging/copyright`), rejouer `docker-trial.sh 22.04` avant le tag (BUILD.md, « FFmpeg intégré »).
+- **Constat de la Tâche 1** : avec FFmpeg 8 (intégré ou système, donc aussi le paquet 26.04), une unité d'accès HEVC dont l'en-tête de tranche est mis à zéro est sautée par le décodeur sans être signalée corrompue (`corrupted_au_real_decoder`). `cargo xtask ci` tourne sur le FFmpeg 6 du poste et ne le voit pas. Correction prévue sur cette branche avant le tag (Tâche 4).
+- **Cache de FFmpeg en CI** : `actions/cache` limite un cache à la ref qui l'a créé (et à la branche par défaut, où aucun workflow ne tourne). Un cache enregistré sur un tag ne sert donc qu'aux relances des jobs de ce tag ; chaque nouveau tag reconstruit FFmpeg (quelques minutes, sous les 90 min du job).
+- **Vérifiable seulement au tag** (l'essai Docker local couvre construction, vérification et contrôles croisés, pas les actions GitHub) :
+  - `actions/cache` restaure et enregistre `/opt/ffmpeg` dans le conteneur `ubuntu:22.04` (tar de l'image, zstd installé par le workflow), et `hashFiles` lit le script dans l'espace de travail du conteneur ;
+  - `FFMPEG_PKG_CONFIG_PATH` écrite dans `$GITHUB_ENV` atteint `cargo xtask package` de la cellule 22.04, et elle seule ;
+  - le Node des actions (checkout, setup-node, cache, upload et download-artifact) et `dtolnay/rust-toolchain` tournent dans `ubuntu:22.04` (glibc 2.35) ;
+  - construction de FFmpeg et du paquet sous 90 min, vérification sous 20 min, sur les miroirs du runner ;
+  - les artefacts `pkg-deb-22.04`, `pkg-deb-24.04`, `pkg-deb-26.04` et `pkg-rpm` rassemblés sans collision, et `gh release` publie les cinq fichiers (quatre paquets et `SHA256SUMS`) sous leurs noms.
 
 ## Reports de M2b vers M8
 

@@ -9,13 +9,14 @@ Paquets publiés, x86_64 seulement :
 
 | Système | Paquet |
 |---|---|
+| Ubuntu 22.04 | `media-analyzer_0.7.0_ubuntu22.04_amd64.deb` |
 | Ubuntu 24.04 | `media-analyzer_0.7.0_ubuntu24.04_amd64.deb` |
 | Ubuntu 26.04 | `media-analyzer_0.7.0_ubuntu26.04_amd64.deb` |
 | Fedora 44 avec RPM Fusion | `media-analyzer-0.7.0-1.fc44.x86_64.rpm` |
 
-Chaque `.deb` est construit pour une version d'Ubuntu (`ubuntu24.04` ou `ubuntu26.04` dans son
-nom) et ne vaut que pour elle : il dépend des bibliothèques FFmpeg de cette version. Ubuntu 22.04
-n'est pas encore prise en charge.
+Chaque `.deb` est construit pour une version d'Ubuntu (`ubuntu22.04`, `ubuntu24.04` ou
+`ubuntu26.04` dans son nom) et ne vaut que pour elle : les paquets 24.04 et 26.04 dépendent des
+bibliothèques FFmpeg de leur version ; le paquet 22.04 embarque son propre FFmpeg (section 2).
 
 **Fedora 45 n'est pas encore prise en charge** : elle livre FFmpeg 9, que la bibliothèque de
 liaison FFmpeg utilisée (rsmpeg) ne gère pas encore. Le `.rpm` est construit pour une version de
@@ -37,9 +38,9 @@ La ligne du paquet téléchargé doit finir par `OK` (`--ignore-missing` : les a
 pas été téléchargés). Les paquets ne sont pas signés : la somme vérifie que le téléchargement est
 intact, elle ne prouve pas son auteur.
 
-## 2. Ubuntu 24.04 et 26.04
+## 2. Ubuntu 22.04, 24.04 et 26.04
 
-1. Vérifier la version d'Ubuntu (imprime `24.04` ou `26.04`) :
+1. Vérifier la version d'Ubuntu (imprime `22.04`, `24.04` ou `26.04`) :
 
    ```bash
    lsb_release -rs     # ou : . /etc/os-release; echo "$VERSION_ID"
@@ -49,10 +50,12 @@ intact, elle ne prouve pas son auteur.
 
    | Version imprimée | Paquet |
    |---|---|
+   | `22.04` | `media-analyzer_0.7.0_ubuntu22.04_amd64.deb` (FFmpeg 8 intégré) |
    | `24.04` | `media-analyzer_0.7.0_ubuntu24.04_amd64.deb` (FFmpeg 6) |
    | `26.04` | `media-analyzer_0.7.0_ubuntu26.04_amd64.deb` (FFmpeg 8) |
 
    ```bash
+   sudo apt install ./media-analyzer_0.7.0_ubuntu22.04_amd64.deb    # Ubuntu 22.04
    sudo apt install ./media-analyzer_0.7.0_ubuntu24.04_amd64.deb    # Ubuntu 24.04
    sudo apt install ./media-analyzer_0.7.0_ubuntu26.04_amd64.deb    # Ubuntu 26.04
    ```
@@ -60,12 +63,31 @@ intact, elle ne prouve pas son auteur.
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
 aussi les dépendances : bibliothèques FFmpeg et VA-API d'Ubuntu, WebKitGTK 4.1 et GTK 3 (la
 fenêtre), `xdg-utils`. Le paquet d'une autre version d'Ubuntu est refusé par `apt` (bibliothèques
-FFmpeg introuvables).
+FFmpeg introuvables), sauf le paquet 22.04 (ci-dessous).
 
-**Mise à niveau d'Ubuntu** (24.04 vers 26.04) : le paquet 24.04 installé ne vaut plus (il dépend
-des bibliothèques FFmpeg 6, que 26.04 ne livre pas). Après la mise à niveau, installer le paquet
-26.04 de la même version de Media Analyzer : il remplace le paquet 24.04 (sa version Debian,
-`0.7.0-1~ubuntu26.04`, est plus récente pour `apt` que `0.7.0-1~ubuntu24.04`).
+**Ubuntu 22.04 : FFmpeg intégré.** Ubuntu 22.04 ne livre que FFmpeg 4.4, trop ancien pour Media
+Analyzer. Son paquet contient donc un FFmpeg 8 réduit (décodeurs H.264, HEVC et MPEG-2 Video, avec
+VA-API), lié dans le binaire `/usr/bin/media-analyzer` ; de FFmpeg, le paquet ne tire que les
+bibliothèques VA-API d'Ubuntu (`libva2`, `libva-drm2`, `libdrm2`). Conséquences :
+
+- les **correctifs de sécurité de FFmpeg ne viennent pas d'Ubuntu** : les mises à jour d'Ubuntu ne
+  touchent pas ce FFmpeg. Ils arrivent avec les nouvelles versions de Media Analyzer, dont le
+  FFmpeg intégré est remonté à chaque version : garder le paquet à jour (section 8) ;
+- licence : ce FFmpeg est sous LGPL 2.1 ou ultérieure (ni `--enable-gpl` ni `--enable-nonfree`) ;
+  l'avis, la version et l'adresse de sa source sont dans
+  `/usr/share/doc/media-analyzer/copyright`. Pour utiliser un autre FFmpeg, reconstruire depuis
+  les sources ([BUILD.md](../BUILD.md), « FFmpeg intégré »).
+
+Le paquet 22.04 s'installe et fonctionne aussi sur Ubuntu 24.04 (constaté en conteneur : installation,
+bibliothèques, démarrage du serveur). Sur 24.04, utiliser pourtant le paquet 24.04 : il suit le
+FFmpeg d'Ubuntu et ses correctifs de sécurité.
+
+**Mise à niveau d'Ubuntu** (22.04 vers 24.04, 24.04 vers 26.04) : après la mise à niveau, installer
+le paquet de la nouvelle version d'Ubuntu, de la même version de Media Analyzer. Il remplace le
+paquet installé : sa version Debian est plus récente pour `apt` (`0.7.0-1~ubuntu22.04` <
+`0.7.0-1~ubuntu24.04` < `0.7.0-1~ubuntu26.04`). Le paquet 24.04 ne vaut plus sur 26.04 (il dépend
+des bibliothèques FFmpeg 6, que 26.04 ne livre pas) ; le paquet 22.04 fonctionnerait encore sur
+24.04, mais sans les correctifs de sécurité de FFmpeg d'Ubuntu (voir ci-dessus).
 
 ## 3. Fedora 44
 

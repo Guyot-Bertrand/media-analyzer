@@ -1,8 +1,8 @@
 # Construire Media Analyzer
 
-Plateformes : exécution sur **Ubuntu 24.04+** ; construction vérifiée aussi sur **Fedora**.
+Plateformes : exécution sur **Ubuntu 24.04+**, et sur **Ubuntu 22.04** avec un FFmpeg intégré (§3, « FFmpeg intégré ») ; construction vérifiée aussi sur **Fedora**.
 
-> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 24.04 et 26.04, construits chacun dans un conteneur `ubuntu:<version>`) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
+> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 22.04, 24.04 et 26.04, construits chacun dans un conteneur `ubuntu:<version>` ; 22.04 avec FFmpeg intégré) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
 
 ## 1. Dépendances système
 
@@ -162,6 +162,22 @@ dynamique. Sans la variable, rien ne change (FFmpeg du système). Seul `cargo xt
 exemple `FFMPEG_PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig FFMPEG_LINK_MODE=static cargo test -p
 ma-ffmpeg --features ma-ffmpeg/ffmpeg8`.
 
+En CI (job `deb`, cellule 22.04 seulement), le workflow lance `build-ffmpeg.sh /opt/ffmpeg` après
+`deb-build-deps.sh`, puis pose `FFMPEG_PKG_CONFIG_PATH` pour les étapes suivantes de cette cellule ;
+les cellules 24.04 et 26.04 ne la voient jamais. `/opt/ffmpeg` est gardé par `actions/cache`, sous
+une clé dérivée du contenu de `build-ffmpeg.sh` : modifier le script reconstruit FFmpeg. Le cache
+d'un tag ne sert qu'aux relances de ses propres jobs (portée de `actions/cache`) : chaque nouveau
+tag reconstruit FFmpeg.
+
+**À chaque version de Media Analyzer**, remonter le FFmpeg intégré : ses correctifs de sécurité ne
+viennent pas d'Ubuntu, seulement d'un nouveau paquet. Prendre la dernière 8.0.x publiée sur
+<https://ffmpeg.org/releases/> (ou une branche plus récente que rsmpeg prend en charge), mettre à
+jour `version` et `sha256` dans `packaging/ci/build-ffmpeg.sh` (empreinte calculée sur l'archive
+`.tar.xz` officielle) et la version citée dans `packaging/copyright` (le test xtask
+`copyright_names_the_embedded_ffmpeg` échoue sinon), puis rejouer
+`packaging/ci/docker-trial.sh 22.04`. Le changement de comportement d'une version de FFmpeg à
+l'autre n'est vu qu'ainsi : `cargo xtask ci` tourne sur le FFmpeg du poste.
+
 ### Décodage matériel dans les tests
 
 Si un périphérique `/dev/dri/renderD*` existe, `cargo xtask ci` fixe `MA_REQUIRE_GPU=1` : les tests
@@ -288,20 +304,23 @@ et feature FFmpeg de la machine de construction) : il ne sert qu'à vérifier la
 #### Essai local d'un paquet Ubuntu dans Docker
 
 ```bash
-packaging/ci/docker-trial.sh 26.04     # ou 24.04 ; Docker sans sudo (groupe docker)
+packaging/ci/docker-trial.sh 26.04     # ou 24.04, 22.04 ; Docker sans sudo (groupe docker)
 ```
 
 Construit le `.deb` dans un conteneur `ubuntu:<version>` comme la CI, avec les scripts qu'elle
 partage : `packaging/ci/deb-build-deps.sh` (dépendances du §1, plus `git` et `ca-certificates`),
-rustup (stable), Node 24, `cargo-deb` 3.8.0, `cargo xtask package --format deb` ; puis l'installe
+rustup (stable), Node 24, `cargo-deb` 3.8.0, `cargo xtask package --format deb` (sur 22.04,
+FFmpeg d'abord construit par `build-ffmpeg.sh /opt/ffmpeg` et `FFMPEG_PKG_CONFIG_PATH` posée) ; puis l'installe
 et le vérifie dans un second conteneur propre avec `packaging/ci/verify-deb.sh <paquet.deb>`
-(`ldd` complet, FFmpeg et WebKitGTK 4.1 liés, pas de crochets de test, `.desktop`, unité
+(`ldd` complet, WebKitGTK 4.1 lié, FFmpeg du système lié ou, pour 22.04, aucune `libav*` et
+FFmpeg intégré dans le binaire, pas de crochets de test, `.desktop`, unité
 systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une copie de `HEAD`
 (`git archive` : **les modifications non commitées sont ignorées**) et rien n'est monté depuis
-l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand les paquets
-24.04 et 26.04 y sont tous deux, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
-`…-1~ubuntu24.04` < `…-1~ubuntu26.04`) et que le paquet 24.04 est refusé par une 26.04
-(code 100 d'apt, `libavcodec60` non satisfaite). Les conteneurs `ma-trial-<version>-<pid>-*`
+l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand au moins
+deux paquets Ubuntu y sont, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
+`…-1~ubuntu22.04` < `…-1~ubuntu24.04` < `…-1~ubuntu26.04`), que le paquet 24.04 est refusé par
+une 26.04 (code 100 d'apt, `libavcodec60` non satisfaite) et constate, sans exigence, ce que fait
+le paquet 22.04 sur une 24.04 (journal `target/package/docker/22.04/cross-2404.log`). Les conteneurs `ma-trial-<version>-<pid>-*`
 sont supprimés à la sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
 Miroir apt lent : `MA_UBUNTU_MIRROR=http://fr.archive.ubuntu.com/ubuntu packaging/ci/docker-trial.sh
 26.04` fait pointer apt (archive et sécurité) des conteneurs de l'essai vers ce miroir ; la CI
