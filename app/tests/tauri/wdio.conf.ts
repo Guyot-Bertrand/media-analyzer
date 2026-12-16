@@ -28,8 +28,13 @@ const STATIC = process.env["MA_E2E_STATIC"] || join(APP, "dist");
 /** Construction `mock` (pseudo-langue honorée par `?pseudo=1`), à côté de l'interface. */
 const STATIC_MOCK = process.env["MA_E2E_STATIC_MOCK"] || join(STATIC, "..", "dist-mock");
 const CORPUS = process.env["MA_CORPUS_DIR"] || join(REPO, "corpus/generated");
-const RESULTS_DIR = join(REPO, "target/ui/tauri-e2e");
-const RESULTS = join(REPO, "target/ui/tauri-e2e.json");
+/**
+ * Banc de mesure (`measure.e2e.ts`, Tâche 13 de M6b) : seulement avec `MA_MEASURE=1`, et alors
+ * seul ; ses rapports vont à côté de ses mesures, jamais dans `target/ui` (lu par la traçabilité).
+ */
+const MEASURE = process.env["MA_MEASURE"] === "1";
+const RESULTS_DIR = join(REPO, MEASURE ? "target/bench/m6b/ui/wdio" : "target/ui/tauri-e2e");
+const RESULTS = join(REPO, MEASURE ? "target/bench/m6b/ui/wdio.json" : "target/ui/tauri-e2e.json");
 
 /** Préparation d'une session, par fichier de test. */
 interface Setup {
@@ -55,7 +60,11 @@ const SETUPS: Record<string, Setup> = {
   "csp.e2e.ts": {},
   "sweeps.e2e.ts": { settings: ANALYSE_ALL },
   "pseudo.e2e.ts": { settings: ANALYSE_ALL, build: "dist-mock" },
+  "measure.e2e.ts": { settings: ANALYSE_ALL },
 };
+
+/** Fichiers lancés : le banc de mesure seul avec `MA_MEASURE=1`, sinon tous les autres. */
+const SPECS = Object.keys(SETUPS).filter((s) => (s === "measure.e2e.ts") === MEASURE);
 
 /** Chemin d'un fichier du corpus généré ; absent ⇒ échec explicite. */
 function corpusFile(name: string): string {
@@ -276,7 +285,7 @@ const nativeDriver = which("WebKitWebDriver");
 export const config: WebdriverIO.Config = {
   runner: "local",
   tsConfigPath: fileURLToPath(new URL("./tsconfig.json", import.meta.url)),
-  specs: Object.keys(SETUPS).map((s) => `./${s}`),
+  specs: SPECS.map((s) => `./${s}`),
   maxInstances: 1,
   hostname: "127.0.0.1",
   port: PORT,
@@ -289,9 +298,17 @@ export const config: WebdriverIO.Config = {
     ["json", { outputDir: RESULTS_DIR, outputFileFormat: (o: { cid: string }) => `results-${o.cid}.json` }],
   ],
   framework: "mocha",
-  mochaOpts: { ui: "bdd", timeout: 180_000 },
+  // Banc de mesure : séries longues (repos de 10 min compris), délai par test relevé.
+  mochaOpts: {
+    ui: "bdd",
+    timeout: MEASURE ? 7_200_000 : 180_000,
+    // Banc de mesure : une partie seulement (`MA_MEASURE_GREP`, titre des tests).
+    ...(MEASURE && process.env["MA_MEASURE_GREP"] ? { grep: process.env["MA_MEASURE_GREP"] } : {}),
+  },
   waitforTimeout: 30_000,
   connectionRetryCount: 0,
+  // Banc de mesure : une série entière tient dans un seul `execute` (plusieurs minutes).
+  ...(MEASURE ? { connectionRetryTimeout: 3_600_000 } : {}),
 
   // Les erreurs des crochets ne sont que journalisées par WebdriverIO, sauf `SevereServiceError`
   // (arrêt de l'exécution) : chaque vérification de `onPrepare` en lève une.

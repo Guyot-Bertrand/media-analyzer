@@ -889,6 +889,10 @@ décision du contrôleur : maintien de la connexion WebSocket (Ping/Close), doub
   (400) ; **jeton** : le navigateur l'envoie comme sous-protocole WebSocket
   (`ma-bridge`, `ma-token.<jeton>`), plus dans l'URL de la connexion (le paramètre `token` reste
   admis pour les clients hors navigateur et les tests).
+  *Note du 2026-12-16 (M6b, Tâche 9, c52dad0)* : le paramètre `token` n'est plus admis sur
+  `/ws` (`/ws?token=…` → 401, même avec le bon sous-protocole) ; le jeton passe par le seul
+  sous-protocole. `?token=` reste sur l'URL de la page (`/media-analyzer/?token=…`), lu puis
+  retiré de l'historique.
 - **Dossier de travail distant** ramené au dossier de démarrage : nettoyage compté une seule fois.
 - **`cargo xtask ui serve`** : dossier cible absolu, processus du pont jamais signalé après sa
   fin, verrou tenu pendant le lancement du pont et de Vite.

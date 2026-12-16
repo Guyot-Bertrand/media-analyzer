@@ -99,7 +99,9 @@
   levels: [ui, e2e]
   source: 03 §4.1 ; maquette Accueil.dc.html
   # 2026-12-15 (M6a, Tâche 23) : reste validated — dépôt d'un fichier sur l'accueil (glisser-déposer natif) vérifié sous Tauri en M6b.
-  status: validated
+  # 2026-12-16 (M6b, Tâche 13) : passe à implemented — dépôt sur l'accueil vérifié dans la fenêtre Tauri
+  # (`drop.e2e.ts`, Tâche 5), récent disparu ou modifié au niveau ui.
+  status: implemented
 
 - id: UI.STATUS.01
   title: Barre d'état

@@ -163,7 +163,10 @@
     - La même vérification, faite en lisant les pixels affichés dans l'application, réussit.
   levels: [unit, e2e]
   source: 02 §1 (anti-objectif 2) ; 04 §2.2
-  status: validated
+  # 2026-12-16 (M6b, Tâche 13) : passe à implemented — numéro incrusté lu dans les pixels du canevas de l'application
+  # à chaque pas et saut, H.264 (`ts_cbr25`) et HEVC (`uhd_big`), fenêtre Tauri et navigateur : 0 erreur
+  # sur plus de 2 000 contrôles (13-mesures-m6b.md §2) ; e2e en CI : `video.e2e.ts`.
+  status: implemented
 
 - id: NAV.ORACLE.02
   title: GOP ouvert HEVC (CRA et images RASL)
