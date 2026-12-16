@@ -212,7 +212,8 @@ describe("bitrate view", () => {
 
   test("current_frame_marker_at_arrival_time", async () => {
     covers("TS.BR.02");
-    document.documentElement.style.setProperty("--accent", "#abcdef");
+    const accent = SYNTHETIC_THEME_COLORS[0]["--series-1"];
+    document.documentElement.style.setProperty("--accent", accent);
     // Image 22 : paquet 2203, dans le point de la tranche 22 (paquet 2200), arrivée 2,2 s.
     renderView(engine(() => syntheticStats()), "fr", {}, 22);
     await waitFor(() => expect(screen.getByTestId("br-chart")).toHaveAttribute("data-marker", "2.2"));
@@ -229,7 +230,7 @@ describe("bitrate view", () => {
     expect(at("lineTo")[0]).toBeCloseTo(220, 6);
     expect(at("lineTo")[1]).toBe(310);
     expect(p.ctx.calls).toContain("stroke()");
-    expect(p.ctx.strokeStyle).toBe("#abcdef");
+    expect(p.ctx.strokeStyle).toBe(accent);
     // Plugin de dessin : aucune série de plus (x, cinq PID, total).
     expect(p.opts.series).toHaveLength(7);
     document.documentElement.style.removeProperty("--accent");
