@@ -595,6 +595,12 @@ async fn every_response_forbids_framing_and_cross_origin_loading() {
             Some("same-origin"),
             "{what}"
         );
+        // Revue de la Tâche 9 de M6b : le jeton de la page ne fuit jamais par `Referer`.
+        assert_eq!(
+            header("referrer-policy").as_deref(),
+            Some("no-referrer"),
+            "{what}"
+        );
     }
     h.bridge.shutdown().await;
 }

@@ -81,6 +81,32 @@ describe("menu keyboard", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  // Revue de la Tâche 10 de M6b : un appui dont le `mouseup` n'atteint pas le document (relâché
+  // hors de la fenêtre, appui annulé) ne laisse pas l'indicateur d'appui vrai : la perte de focus
+  // suivante, sans `relatedTarget`, ferme le menu.
+  test("menu_press_ends_on_window_blur_and_pointercancel", () => {
+    renderMenu([item("Ouvrir"), item("Fermer")]);
+    const button = screen.getByRole("button", { name: "Fichier" });
+    const ends: (() => void)[] = [
+      () => {
+        fireEvent.blur(window);
+      },
+      () => {
+        fireEvent(document, new Event("pointercancel"));
+      },
+    ];
+    for (const end of ends) {
+      act(() => button.focus());
+      fireEvent.keyDown(button, { key: "ArrowDown" });
+      const [open, close] = screen.getAllByRole("menuitem");
+      fireEvent.mouseDown(close as HTMLElement);
+      // Aucun `mouseup` : l'appui se termine hors du document.
+      act(end);
+      fireEvent.blur(open as HTMLElement, { relatedTarget: null });
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+  });
+
   test("an empty menu never opens", () => {
     renderMenu([]);
     const button = screen.getByRole("button", { name: "Fichier" });

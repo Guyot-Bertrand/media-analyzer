@@ -19,13 +19,17 @@ describe("quit", () => {
     await assertNoConsoleErrors();
     await $('//button[@aria-haspopup="menu"][normalize-space()="Fichier"]').click();
     const quit = $('//*[@role="menuitem"][contains(normalize-space(), "Quitter l’application")]');
-    // La fenêtre disparaît pendant le clic : la réponse de WebDriver peut manquer (session
-    // terminée), seule erreur admise.
-    await quit.click().catch((e: unknown) => {
-      if (!(e instanceof Error && /Session terminated without a reply/.test(e.message))) throw e;
-    });
+    // La fenêtre disparaît pendant le clic : la réponse de WebDriver peut manquer. Une erreur du
+    // clic n'est admise que si l'application s'est bien terminée (fichier de sortie écrit), quel
+    // que soit son texte ; sinon elle est rendue telle quelle.
+    const clickErrors: unknown[] = [];
+    await quit.click().catch((e: unknown) => clickErrors.push(e));
     const deadline = Date.now() + EXIT_TIMEOUT_MS;
     while (!existsSync(exitFile) && Date.now() < deadline) await browser.pause(50);
+    const [clickError] = clickErrors;
+    if (!existsSync(exitFile) && clickError !== undefined) {
+      throw clickError instanceof Error ? clickError : new Error("clic sur « Quitter l’application » en échec", { cause: clickError });
+    }
     expect(existsSync(exitFile)).toBe(true);
     expect(readFileSync(exitFile, "utf8").trim()).toBe("0");
     expect(instancePids()).toEqual([]);

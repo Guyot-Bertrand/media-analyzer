@@ -20,7 +20,8 @@
 //! [`IDLE_TIMEOUT`] (onglet gelé, machine en veille, connexion à moitié ouverte) reçoit une trame
 //! [`IDLE_CLOSE`] (1001) et libère le créneau ; l'interface se reconnecte d'elle-même à son réveil.
 //! Le silence n'est mesuré que pendant que le pont lit le client (pas au-delà de [`MAX_CALLS`]
-//! appels en cours).
+//! appels en cours) ; la fermeture tombe [`IDLE_TIMEOUT`] après la dernière trame, et non au tic
+//! de Ping qui suit.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -240,7 +241,16 @@ async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
                     send(&mut socket, ping, &taken, &kill, &mut stop, idle_at).await
                 };
             }
-            p = Arc::clone(&calls).acquire_owned(), if permit.is_none() => permit = p.ok(),
+            // Lecture reprise : le temps passé sans lire le client ne compte pas comme silence.
+            p = Arc::clone(&calls).acquire_owned(), if permit.is_none() => {
+                permit = p.ok();
+                last_seen = Instant::now();
+            }
+            // Fin du délai de silence, au plus juste (les tics de Ping ne la voient qu'au
+            // suivant, jusqu'à `PING_EVERY` plus tard).
+            () = tokio::time::sleep_until(last_seen + IDLE_TIMEOUT), if permit.is_some() => {
+                end = End::Idle;
+            }
             incoming = socket.recv(), if permit.is_some() => {
                 if matches!(incoming, Some(Ok(_))) {
                     last_seen = Instant::now();
@@ -263,6 +273,9 @@ async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
             }
             Some(out) = rx.recv() => {
                 let msg = Message::Text(out.into());
+                // Le pont ne lit pas le client pendant l'envoi : une grosse réponse qu'il ne lit
+                // pas (onglet gelé) est abandonnée à la fin de son délai de silence, comme un
+                // client muet ; elle ne retient pas la connexion au-delà.
                 let idle_at = last_seen + IDLE_TIMEOUT;
                 end = send(&mut socket, msg, &taken, &kill, &mut stop, idle_at).await;
             }

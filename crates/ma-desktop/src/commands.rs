@@ -289,8 +289,10 @@ async fn open_dialog<R: Runtime>(
 }
 
 /// Fichier à ouvrir au démarrage, rendu une seule fois (`null` ensuite, ou s'il n'y en a pas) :
-/// celui passé à la commande, sinon le dernier reçu d'une 2e commande avant cet appel. L'interface
-/// s'abonne à `ma-open-path` avant de l'appeler : dès lors, les fichiers suivants sont émis.
+/// le dernier demandé gagne. Un fichier reçu d'une 2e commande avant cet appel (le dernier, s'il
+/// y en a plusieurs) prime sur celui passé à la commande, donné avant lui ; sinon, celui de la
+/// commande. L'interface s'abonne à `ma-open-path` avant de l'appeler : dès lors, les fichiers
+/// suivants sont émis.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 fn take_initial_path(state: State<'_, Desktop>) -> Option<String> {

@@ -72,6 +72,32 @@ describe("tauri transport", () => {
     expect(stat).toMatchObject({ kind: "other" });
   });
 
+  // Revue de la Tâche 10 de M6b : un échec mal formé n'a jamais le détail « [object Object] », mais
+  // un message fixe, comme le pont.
+  test("malformed_failure_detail_is_fixed", async () => {
+    const malformed: unknown[] = [{ error: { kind: "no_session" } }, { error: null }, { bridge_error: "texte" }, { autre: 1 }, [1, 2]];
+    for (const thrown of malformed) {
+      mockIPC(() => {
+        throw thrown;
+      });
+      const e = await new TauriTransport().call("session", {}).catch((x: unknown) => x);
+      expect(e, JSON.stringify(thrown)).toBeInstanceOf(TransportFailure);
+      expect(e, JSON.stringify(thrown)).toMatchObject({ kind: "other", detail: "réponse illisible" });
+    }
+    // Un texte ou une `Error` gardent leur message.
+    const readable: [unknown, string][] = [
+      ["texte", "texte"],
+      [new Error("cassé"), "cassé"],
+    ];
+    for (const [thrown, detail] of readable) {
+      mockIPC(() => {
+        throw thrown;
+      });
+      const e = await new TauriTransport().call("session", {}).catch((x: unknown) => x);
+      expect(e).toMatchObject({ kind: "other", detail });
+    }
+  });
+
   test("call passes method and request to engine_call", async () => {
     const seen: unknown[] = [];
     mockIPC((cmd, args) => {
