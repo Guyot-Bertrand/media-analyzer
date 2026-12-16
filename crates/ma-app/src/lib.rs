@@ -7,8 +7,9 @@
 //!   Elle tourne sur le fil principal, hors de tout runtime tokio (exigence de GTK). Une fenêtre
 //!   déjà ouverte (même session D-Bus) reçoit le fichier et passe au premier plan ; la 2e
 //!   commande sort alors (code 0) sans démarrer de moteur. Fermer la fenêtre arrête
-//!   l'application. Sans affichage (ni `DISPLAY` ni `WAYLAND_DISPLAY`) ou si la fenêtre ne
-//!   s'ouvre pas : échec (code 1) avec un message qui propose `--browser`.
+//!   l'application. Sans affichage (ni `DISPLAY` ni `WAYLAND_DISPLAY`), avec un affichage
+//!   désigné mais inutilisable, ou si la fenêtre ne s'ouvre pas : échec (code 1) avec un message
+//!   qui propose `--browser`.
 //! - `media-analyzer --browser [--port N] [--no-browser] [--static DIR]` : premier plan de la
 //!   0.6. Une instance qui répond déjà sur le port ([`probe`]) est réutilisée (navigateur ouvert
 //!   dessus, code 0) ; un autre programme sur le port : échec (code 1) ; sinon démarre, imprime
@@ -62,7 +63,7 @@ pub const CLEANUP_WAIT: Duration = Duration::from_secs(2);
 /// Code de sortie d'un usage invalide (comme `clap`).
 const USAGE_EXIT: u8 = 2;
 
-/// Texte de `--version` après le nom : `0.6.0 (FFmpeg ffmpeg6)`.
+/// Texte de `--version` après le nom, par exemple `0.7.0 (FFmpeg ffmpeg6)`.
 #[must_use]
 pub fn version_line() -> String {
     format!("{VERSION} (FFmpeg {})", ma_ffmpeg::FFMPEG_FEATURE)
@@ -298,12 +299,8 @@ fn run_window_with(
     };
     // Une 2e instance sort ici (code 0), avant de démarrer un moteur.
     let forward = |argv: Vec<String>, cwd: String| forwarded_path(&argv, &cwd);
-    let window = match ma_desktop::Window::open(cfg, forward) {
-        Ok(w) => w,
-        Err(e) => {
-            report.error(&format!("{e} ; {RETRY_BROWSER}"));
-            return ExitCode::FAILURE;
-        }
+    let Some(window) = open_or_report(report, || ma_desktop::Window::open(cfg, forward)) else {
+        return ExitCode::FAILURE;
     };
     // Signaux d'arrêt (fin de session, `kill`, Ctrl+C) : fermeture de la fenêtre, donc arrêt
     // propre, comme le mode de la 0.6 ; sans gestionnaire, ils tueraient le processus sans
@@ -320,6 +317,49 @@ fn run_window_with(
     window.run(Arc::clone(&engine), events);
     stop_engine_now(engine, workspace.as_ref());
     ExitCode::SUCCESS
+}
+
+/// Message d'une fenêtre qui n'a pas pu s'ouvrir alors qu'un affichage est désigné : `tao`
+/// panique (au lieu de rendre une erreur) quand GTK ne s'initialise pas.
+pub const UNUSABLE_DISPLAY: &str = "la fenêtre ne peut pas s'ouvrir : affichage inutilisable \
+     (DISPLAY ou WAYLAND_DISPLAY ne mène à aucun affichage accessible) ou GTK en échec";
+
+/// Ouvre la fenêtre par `open` ; en cas d'échec, erreur rendue ou panique (affichage désigné
+/// mais inutilisable, voir [`UNUSABLE_DISPLAY`]), le dit par `report` avec la suite
+/// [`RETRY_BROWSER`] et rend `None`. Le texte de la panique n'est jamais imprimé.
+fn open_or_report<T, E: std::fmt::Display>(
+    report: &Report<'_>,
+    open: impl FnOnce() -> Result<T, E>,
+) -> Option<T> {
+    match quiet_catch(open) {
+        Some(Ok(w)) => Some(w),
+        Some(Err(e)) => {
+            report.error(&format!("{e} ; {RETRY_BROWSER}"));
+            None
+        }
+        None => {
+            report.error(&format!("{UNUSABLE_DISPLAY} ; {RETRY_BROWSER}"));
+            None
+        }
+    }
+}
+
+/// Rend `f()`, ou `None` si `f` panique, sans imprimer la panique : le crochet de panique est
+/// tu pour le fil appelant le temps de l'appel (les autres fils gardent le crochet habituel),
+/// puis rétabli.
+pub fn quiet_catch<T>(f: impl FnOnce() -> T) -> Option<T> {
+    type Hook = dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static;
+    let previous: Arc<Hook> = Arc::from(std::panic::take_hook());
+    let caller = std::thread::current().id();
+    let hook = Arc::clone(&previous);
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() != caller {
+            hook(info);
+        }
+    }));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(Box::new(move |info| previous(info)));
+    result.ok()
 }
 
 /// Lance le fil `ma-signals` : à chaque SIGINT, SIGTERM ou SIGHUP, ferme la fenêtre
@@ -1166,6 +1206,41 @@ mod tests {
             got[0].contains("relancer avec media-analyzer --browser"),
             "{got:?}"
         );
+    }
+
+    /// Revue finale (I1) : `tao` panique quand l'affichage désigné est inutilisable ; la
+    /// panique est attrapée et dite en français avec `--browser`, notifiée hors terminal.
+    #[test]
+    fn window_open_panic_suggests_browser_mode() {
+        let rec = Recorder::default();
+        let got: Option<()> =
+            open_or_report(&Report::new(&rec, false), || -> Result<(), String> {
+                panic!("Failed to initialize gtk backend!")
+            });
+        assert_eq!(got, None);
+        assert_eq!(
+            rec.messages(),
+            [format!("{UNUSABLE_DISPLAY} ; {RETRY_BROWSER}")]
+        );
+        let rec = Recorder::default();
+        let got: Option<()> = open_or_report(&Report::new(&rec, false), || Err("échec de Tauri"));
+        assert_eq!(got, None);
+        assert_eq!(
+            rec.messages(),
+            [format!("échec de Tauri ; {RETRY_BROWSER}")]
+        );
+        let rec = Recorder::default();
+        assert_eq!(
+            open_or_report(&Report::new(&rec, false), || Ok::<_, String>(7)),
+            Some(7)
+        );
+        assert!(rec.messages().is_empty());
+    }
+
+    #[test]
+    fn quiet_catch_returns_the_value_or_none() {
+        assert_eq!(quiet_catch(|| 3), Some(3));
+        assert_eq!(quiet_catch(|| -> u8 { panic!("tue") }), None);
     }
 
     /// Fenêtre : réglages introuvables (code 1) ou interface absente (usage, code 2), dits
