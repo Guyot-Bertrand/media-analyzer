@@ -216,11 +216,18 @@ describe("bitrate view", () => {
     // Image 22 : paquet 2203, dans le point de la tranche 22 (paquet 2200), arrivée 2,2 s.
     renderView(engine(() => syntheticStats()), "fr", {}, 22);
     await waitFor(() => expect(screen.getByTestId("br-chart")).toHaveAttribute("data-marker", "2.2"));
+    await waitFor(() => expect(screen.getByTestId("br-plot")).toHaveAttribute("data-ready", "true"));
     const p = live();
     p.draw();
     // Une ligne verticale (x = 220 px) sur toute la hauteur tracée, de la couleur `--accent`.
-    expect(p.ctx.calls.filter((c) => /^moveTo\(220(\.0*\d*)?,10\)$/.test(c))).toHaveLength(1);
-    expect(p.ctx.calls.filter((c) => /^lineTo\(220(\.0*\d*)?,310\)$/.test(c))).toHaveLength(1);
+    const at = (name: string): number[] => {
+      const c = p.ctx.calls.find((x) => x.startsWith(`${name}(`));
+      return (c ?? "").slice(name.length + 1, -1).split(",").map(Number);
+    };
+    expect(at("moveTo")[0]).toBeCloseTo(220, 6);
+    expect(at("moveTo")[1]).toBe(10);
+    expect(at("lineTo")[0]).toBeCloseTo(220, 6);
+    expect(at("lineTo")[1]).toBe(310);
     expect(p.ctx.calls).toContain("stroke()");
     expect(p.ctx.strokeStyle).toBe("#abcdef");
     // Plugin de dessin : aucune série de plus (x, cinq PID, total).
@@ -230,14 +237,24 @@ describe("bitrate view", () => {
 
   test("marker_hidden_when_frame_outside_range", async () => {
     covers("TS.BR.02");
-    // Image 3 : paquet 303, avant le premier point de la série (paquet 2000).
-    renderView(engine(() => syntheticStats()));
+    // Analyse en cours : la série s'arrête au paquet 2900 ; image 39 (paquet 3903) au-delà.
+    renderView(engine(() => syntheticStats("running"), () => syntheticSeries(10, 1, "running")), "fr", {}, 39);
     await waitFor(() => expect(screen.getByTestId("br-plot")).toHaveAttribute("data-ready", "true"));
     await waitFor(() => expect(live().opts.hooks?.draw).toBeDefined());
     expect(screen.getByTestId("br-chart")).not.toHaveAttribute("data-marker");
     const p = live();
     p.draw();
     expect(p.ctx.calls).not.toContain("stroke()");
+  });
+
+  test("marker_clamped_to_left_edge_before_first_point", async () => {
+    covers("TS.BR.02");
+    // Image 3 : paquet 303, avant le premier point (paquet 2000, 2,0 s) : bord gauche.
+    renderView(engine(() => syntheticStats()));
+    await waitFor(() => expect(screen.getByTestId("br-chart")).toHaveAttribute("data-marker", "2"));
+    const p = live();
+    p.draw();
+    expect(p.ctx.calls).toContain("stroke()");
   });
 
   test("clicking the graph goes to the frame the engine located for that time", async () => {
