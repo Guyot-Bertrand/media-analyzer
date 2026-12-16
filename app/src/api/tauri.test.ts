@@ -39,6 +39,39 @@ describe("tauri transport", () => {
     expect(err).toMatchObject({ kind: "unknown_method", detail: "méthode inconnue" });
   });
 
+  test("call_failure_body_is_type_checked", async () => {
+    const failure = async (thrown: unknown): Promise<unknown> => {
+      mockIPC(() => {
+        throw thrown;
+      });
+      return new TauriTransport().call("session", {}).catch((e: unknown) => e);
+    };
+    // `error` qui n'est pas une `ApiError` (objet à `type`) : jamais une erreur du moteur.
+    for (const error of ["texte", 42, null, { kind: "no_session" }]) {
+      const e = await failure({ error });
+      expect(e, JSON.stringify(error)).toBeInstanceOf(TransportFailure);
+      expect(e).toMatchObject({ kind: "other" });
+    }
+    // `bridge_error` mal formé : genre inconnu ou absent ⇒ `other`, détail non textuel remplacé.
+    const unknown = await failure({ bridge_error: { kind: "inconnu", detail: 3 } });
+    expect(unknown).toBeInstanceOf(TransportFailure);
+    expect(unknown).toMatchObject({ kind: "other", detail: "inconnu" });
+    for (const bridgeError of ["texte", { detail: "x" }]) {
+      const e = await failure({ bridge_error: bridgeError });
+      expect(e, JSON.stringify(bridgeError)).toBeInstanceOf(TransportFailure);
+      expect(e).toMatchObject({ kind: "other" });
+    }
+    // `missing` et `denied` ne viennent que de `host_list` (lus par `list`) : ailleurs, `other`.
+    expect(await failure({ bridge_error: { kind: "missing", detail: "x" } })).toMatchObject({ kind: "other" });
+    mockIPC(() => {
+      // eslint-disable-next-line @typescript-eslint/only-throw-error
+      throw { kind: "denied", detail: "x" };
+    });
+    const stat = await tauriHost().stat("/x").catch((e: unknown) => e);
+    expect(stat).toBeInstanceOf(TransportFailure);
+    expect(stat).toMatchObject({ kind: "other" });
+  });
+
   test("call passes method and request to engine_call", async () => {
     const seen: unknown[] = [];
     mockIPC((cmd, args) => {

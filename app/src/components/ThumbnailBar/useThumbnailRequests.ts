@@ -19,10 +19,13 @@ const DEFAULT_ASPECT = 16 / 9;
 /**
  * Demande appliquée : celle du rendu (`key` la désigne), aussitôt ; gardée telle quelle tant que
  * `defer` (navigation en cours) ou `hold` (nouvelle fenêtre en cours de lecture : la demande du
- * rendu est celle de la fenêtre précédente).
+ * rendu est celle de la fenêtre précédente). Au montage de même : rien d'appliqué pendant `defer`
+ * ou `hold`.
  */
 export function useSettled<T>(key: string | null, req: T, defer: boolean, hold: boolean): { key: string; req: T } | null {
-  const [settled, setSettled] = useState<{ key: string; req: T } | null>(key === null ? null : { key, req });
+  const [settled, setSettled] = useState<{ key: string; req: T } | null>(
+    key === null || defer || hold ? null : { key, req },
+  );
   // Ajustement pendant le rendu : React refait aussitôt le rendu avec la nouvelle valeur.
   if (!defer && !hold && (settled?.key ?? null) !== key) setSettled(key === null ? null : { key, req });
   return settled;
@@ -32,6 +35,12 @@ export function useSettled<T>(key: string | null, req: T, defer: boolean, hold: 
  * Vrai de chaque navigation (pas, saut, « Aller à », cran de molette) jusqu'à `NAV_IDLE_MS` après la
  * dernière : un ensemble lointain déplacerait la session de décodage unique (docs/05). Vrai aussi à
  * l'ouverture, qui est une navigation.
+ *
+ * Règle : seul ce qui change l'image courante (`navToken` : pas, saut, « Aller à », autre piste,
+ * dont l'image courante devient la sienne) ou un nouveau cran (`notch` qui passe à une valeur non
+ * nulle) relance l'attente. Le compte des crans remis à zéro (autre mode, autre portée) ou gardé
+ * (« Recentrer ») ne la relance pas : un changement de mode est demandé aussitôt, qu'un cran l'ait
+ * précédé ou non.
  */
 function useNavigating(navToken: object | null, notch: number): boolean {
   const [seen, setSeen] = useState({ navToken, notch });
@@ -39,7 +48,7 @@ function useNavigating(navToken: object | null, notch: number): boolean {
   // Ajustement pendant le rendu : l'attente est déjà relancée au rendu de la navigation.
   if (seen.navToken !== navToken || seen.notch !== notch) {
     setSeen({ navToken, notch });
-    setBusy(true);
+    if (seen.navToken !== navToken || notch > 0) setBusy(true);
   }
   useEffect(() => {
     if (!busy) return;

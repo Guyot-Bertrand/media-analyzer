@@ -110,25 +110,48 @@ export function bodyFailure(body: unknown): EngineFailure | TransportFailure | n
   if (!isObject(body)) return null;
   if (typeof body["type"] === "string") return new EngineFailure(body as unknown as ApiError);
   if (typeof body["kind"] === "string") {
-    const detail = typeof body["detail"] === "string" ? body["detail"] : "";
-    return new TransportFailure(body["kind"] as TransportFailureKind, detail);
+    const detail = typeof body["detail"] === "string" ? body["detail"] : body["kind"];
+    return new TransportFailure(transportKind(body["kind"]), detail);
   }
   return null;
 }
 
 /**
+ * Genres d'échec du transport qu'un pont ou l'application peuvent envoyer. Ni `mock_miss` (propre au
+ * mock : cette chaîne ne doit pas entrer dans la construction servie, voir `i18n/errors.ts`), ni
+ * `missing` et `denied` de l'application (propres à `host_list`, lus par `list` avant tout autre
+ * lecture d'échec).
+ */
+const KINDS: ReadonlySet<string> = new Set<TransportFailureKind>([
+  "disconnected",
+  "token",
+  "unknown_method",
+  "bad_request",
+  "bytes_method",
+  "http",
+  "other",
+]);
+
+/** Genre reçu, `other` s'il n'est pas l'un de ceux attendus. */
+export function transportKind(kind: string): TransportFailureKind {
+  return KINDS.has(kind) ? (kind as TransportFailureKind) : "other";
+}
+
+/**
  * Échec d'un appel : `{ error: ApiError }` (moteur) ou `{ bridge_error: { kind, detail } }`
  * (transport), formes des réponses du WebSocket du pont et de `engine_call` de l'application ;
- * `null` si `msg` n'en est pas une.
+ * `null` si `msg` n'en est pas une (corps vérifié : une `ApiError` est un objet à `type` textuel,
+ * une erreur du transport un objet à `kind` textuel, de genre connu, sinon `other`).
  */
 export function callFailure(msg: unknown): EngineFailure | TransportFailure | null {
   if (!isObject(msg)) return null;
-  if ("error" in msg) return new EngineFailure(msg["error"] as ApiError);
-  if ("bridge_error" in msg && isObject(msg["bridge_error"])) {
-    return new TransportFailure(
-      msg["bridge_error"]["kind"] as TransportFailureKind,
-      msg["bridge_error"]["detail"] as string,
-    );
+  if ("error" in msg) {
+    const f = isObject(msg["error"]) ? bodyFailure(msg["error"]) : null;
+    return f instanceof EngineFailure ? f : null;
+  }
+  if ("bridge_error" in msg) {
+    const f = isObject(msg["bridge_error"]) ? bodyFailure(msg["bridge_error"]) : null;
+    return f instanceof TransportFailure ? f : null;
   }
   return null;
 }

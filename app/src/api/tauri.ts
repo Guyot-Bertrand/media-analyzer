@@ -7,8 +7,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Event } from "@contract";
-import { MODES, bodyFailure, callFailure, hostInfo } from "./bridge";
-import { TransportFailure, type TransportFailureKind } from "./errors";
+import { MODES, bodyFailure, callFailure, hostInfo, transportKind } from "./bridge";
+import { TransportFailure } from "./errors";
 import type {
   ByteMethod,
   ByteReq,
@@ -29,21 +29,6 @@ const ENGINE_EVENT = "ma-engine";
 /** En-tête de l'état d'une réponse de `frame://`. */
 const STATUS_HEADER = "x-ma-status";
 
-/**
- * Genres que l'application envoie en `{ kind, detail }`. Ni `mock_miss` (propre au mock : cette
- * chaîne ne doit pas entrer dans la construction servie, voir `i18n/errors.ts`), ni `missing` et
- * `denied` (propres à `host_list`, lus par `list` avant `hostFailure`) : ils deviennent `other`.
- */
-const KINDS: ReadonlySet<string> = new Set<TransportFailureKind>([
-  "disconnected",
-  "token",
-  "unknown_method",
-  "bad_request",
-  "bytes_method",
-  "http",
-  "other",
-]);
-
 /** `true` dans la fenêtre de l'application (le moteur injecte `__TAURI_INTERNALS__`). */
 export function isTauri(win: Window): boolean {
   return "__TAURI_INTERNALS__" in win;
@@ -56,8 +41,9 @@ function isObject(v: unknown): v is Record<string, unknown> {
 /** Échec d'un service de l'hôte (`{ kind, detail }`) ; tout autre rejet est un échec `other`. */
 function hostFailure(e: unknown): TransportFailure {
   if (isObject(e) && typeof e["kind"] === "string") {
-    const kind = KINDS.has(e["kind"]) ? (e["kind"] as TransportFailureKind) : "other";
-    return new TransportFailure(kind, typeof e["detail"] === "string" ? e["detail"] : String(e["kind"]));
+    // Genres de l'application (`transportKind`) ; `missing` et `denied`, propres à `host_list` et
+    // lus par `list` avant ceci, deviennent `other` ailleurs.
+    return new TransportFailure(transportKind(e["kind"]), typeof e["detail"] === "string" ? e["detail"] : e["kind"]);
   }
   return new TransportFailure("other", e instanceof Error ? e.message : String(e));
 }

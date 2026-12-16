@@ -309,9 +309,11 @@ fn take_initial_path(state: State<'_, Desktop>) -> Option<String> {
     // l'abonnement.
     #[cfg(feature = "test-hooks")]
     crate::events::test_log("files_ready", &serde_json::json!({}));
-    // Le fichier de la commande prime ; les deux sont vidés, aucun ne peut être rendu deux fois.
+    // Le dernier demandé gagne : un fichier d'une 2e commande, reçu avant que l'interface soit
+    // prête, est venu après celui de la commande (donné au lancement) et prime sur lui. Les deux
+    // sont vidés, aucun ne peut être rendu deux fois.
     let pending = forwarded.pending.take();
-    let path = initial.or(pending)?.to_string_lossy().into_owned();
+    let path = pending.or(initial)?.to_string_lossy().into_owned();
     #[cfg(feature = "test-hooks")]
     crate::events::test_log("initial_path", &serde_json::json!({ "path": path }));
     Some(path)

@@ -339,7 +339,8 @@ fn second_instance_forwards_its_file_to_the_window() {
 
 /// Revue de la tâche 2 : un fichier d'une 2e commande reçu avant que l'interface soit prête
 /// n'est pas perdu : le dernier est rendu par `take_initial_path`, une seule fois, sans événement
-/// (l'interface ne l'ouvrirait pas deux fois) ; le fichier de la commande prime.
+/// (l'interface ne l'ouvrirait pas deux fois). Tâche 10 : il prime sur le fichier de la commande,
+/// donné avant lui (le dernier demandé gagne, rien n'est écarté sans que l'utilisateur le voie).
 #[test]
 fn forwarded_path_before_ui_is_ready_is_taken_once() {
     let h = harness(None);
@@ -360,7 +361,7 @@ fn forwarded_path_before_ui_is_ready_is_taken_once() {
     crate::second_instance(h.app.handle(), Some(std::path::Path::new("/a/3.ts")));
     assert_eq!(
         invoke(&h.window, "take_initial_path", json!({})),
-        Ok(json!("/cli.ts"))
+        Ok(json!("/a/3.ts"))
     );
     assert_eq!(
         invoke(&h.window, "take_initial_path", json!({})),

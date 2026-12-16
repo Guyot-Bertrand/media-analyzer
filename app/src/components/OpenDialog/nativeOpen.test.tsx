@@ -148,6 +148,63 @@ describe("file drop", () => {
     await waitFor(() => expect(opened(transport)).toEqual([{ path: "/d/new.ts" }]));
   });
 
+  test("drop_whose_stat_is_rejected_still_opens_and_logs", async () => {
+    const calls = ipc();
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const host: Host = { ...tauriHost(), stat: () => Promise.reject(new Error("stat refusé")) };
+    const { transport } = renderTauri(host);
+    await subscribed(calls);
+    await act(() => emit("ma-drop", { paths: ["/d/inconnu.ts"] }));
+    // État inconnu : le chemin va au moteur, qui dira s'il s'ouvre ; l'échec est journalisé.
+    await waitFor(() => expect(opened(transport)).toEqual([{ path: "/d/inconnu.ts" }]));
+    expect(error).toHaveBeenCalledWith("dropped file stat failed", expect.any(Error));
+    expect(screen.queryByTestId("drop-notice")).toBeNull();
+  });
+
+  test("two_quick_drops_the_last_wins", async () => {
+    const calls = ipc();
+    // État de chaque chemin réglé par le test, dans l'ordre voulu.
+    const pending = new Map<string, () => void>();
+    const host: Host = {
+      ...tauriHost(),
+      stat: (path) =>
+        new Promise((resolve) => pending.set(path, () => resolve({ isFile: true, size: 10, modifiedMs: 1 }))),
+    };
+    const { transport } = renderTauri(host);
+    await subscribed(calls);
+    await act(() => emit("ma-drop", { paths: ["/d/1.ts"] }));
+    await act(() => emit("ma-drop", { paths: ["/d/2.ts"] }));
+    await waitFor(() => expect([...pending.keys()]).toEqual(["/d/1.ts", "/d/2.ts"]));
+    // Réponses croisées : la 2e arrive d'abord, la 1re ensuite.
+    await act(async () => {
+      pending.get("/d/2.ts")?.();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pending.get("/d/1.ts")?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(opened(transport)).toEqual([{ path: "/d/2.ts" }]));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(opened(transport)).toEqual([{ path: "/d/2.ts" }]);
+
+    // Dépôt en attente puis fichier d'une 2e commande : ce dernier gagne, le dépôt n'ouvre rien.
+    await act(() => emit("ma-drop", { paths: ["/d/3.ts"] }));
+    await waitFor(() => expect(pending.has("/d/3.ts")).toBe(true));
+    await act(() => emit("ma-open-path", { path: "/b/4.ts" }));
+    await act(async () => {
+      pending.get("/d/3.ts")?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(opened(transport)).toEqual([{ path: "/d/2.ts" }, { path: "/b/4.ts" }]));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(opened(transport)).toEqual([{ path: "/d/2.ts" }, { path: "/b/4.ts" }]);
+  });
+
   test("hover_highlights_the_drop_zone_until_the_files_leave", async () => {
     const calls = ipc();
     renderTauri(tauriHost());
