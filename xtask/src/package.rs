@@ -580,7 +580,7 @@ mod tests {
     /// de l'interface viennent de `app/dist` (`assets/` de Vite au moins). Les dossiers du système
     /// (`usr/bin`…) ne sont pas touchés : ils appartiennent à d'autres paquets.
     #[test]
-    fn rpm_declares_its_directories() {
+    fn rpm_post_uninstall_removes_its_directories() {
         const OWN: [&str; 2] = ["usr/share/media-analyzer", "usr/share/doc/media-analyzer"];
         let ui = "usr/share/media-analyzer/app";
         let mut expected = std::collections::BTreeSet::new();
