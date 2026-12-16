@@ -10,18 +10,24 @@
 //! `host_list`, `host_home`, `host_info`, `host_quit`, `open_dialog`, `take_initial_path` ;
 //! avec la feature `test-hooks` seulement, `test_drop`. Événements émis vers la fenêtre :
 //! `ma-engine`, `ma-open-path`, `ma-drop`.
+//!
+//! Lancement en deux temps ([`Window`]) : [`Window::open`] construit l'application, dont le
+//! greffon `tauri-plugin-single-instance` ; une 2e instance y passe ses arguments à la première
+//! et sort (code 0) **avant** que l'appelant ne démarre un moteur. [`Window::run`] monte ensuite
+//! le moteur et bloque jusqu'à la fermeture. La fenêtre ne navigue que dans l'interface
+//! ([`APP_ORIGIN`]).
 
 pub mod assets;
 mod commands;
 pub mod events;
 pub mod frame;
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use ma_engine::Engine;
 use ma_engine::events::EventReceiver;
-use tauri::{App, Manager, RunEvent, Runtime};
+use tauri::{App, AppHandle, Manager, RunEvent, Runtime};
 
 pub use commands::{CallError, ErrorKind, HostInfo, TransportError};
 pub use events::{DropPayload, OpenPathPayload, open_path};
@@ -30,6 +36,10 @@ pub use events::{read_test_log, test_log};
 
 /// Étiquette de la fenêtre de l'application (`tauri.conf.json`, capacités).
 pub const MAIN_WINDOW: &str = "main";
+
+/// Origine de l'interface dans la fenêtre (Linux) : seule destination de navigation permise,
+/// seule origine admise par les réponses de `frame://`.
+pub const APP_ORIGIN: &str = "tauri://localhost";
 
 /// Réglages de la fenêtre.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -68,11 +78,43 @@ impl std::error::Error for DesktopError {
 
 /// État de l'application partagé par les commandes et le protocole `frame://`.
 pub(crate) struct Desktop {
-    pub engine: Arc<Engine>,
+    /// Moteur, lâché à la sortie de la boucle ([`release`]) : Tauri garde son état au-delà
+    /// (vue détruite plus tard, copies de l'application), le moteur doit pouvoir s'arrêter.
+    engine: RwLock<Option<Arc<Engine>>>,
     pub version: String,
     /// Fichier passé à la commande, pris une seule fois (`take_initial_path`).
     pub initial_path: Mutex<Option<PathBuf>>,
 }
+
+impl Desktop {
+    /// Le moteur, `None` après la sortie.
+    pub fn engine(&self) -> Option<Arc<Engine>> {
+        self.engine
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Erreur d'un appel arrivé après la sortie (moteur lâché).
+pub(crate) fn stopped() -> TransportError {
+    TransportError::new(ErrorKind::Other, "application arrêtée".into())
+}
+
+/// Lâche le moteur de l'application (sans effet si elle n'a pas d'état).
+fn release<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(desktop) = app.try_state::<Desktop>() {
+        desktop
+            .engine
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
+
+/// Récepteur des événements du moteur, en attente du démarrage de la boucle (le crochet
+/// `setup` le prend pour lancer le fil des événements).
+struct PendingEvents(Mutex<Option<EventReceiver>>);
 
 /// Application prête pour `.build(context(…))` puis `.run(…)` : greffon du dialogue, état,
 /// commandes, protocole `frame://`, relais des événements du moteur (fil lancé à la
@@ -95,29 +137,77 @@ pub fn context(static_dir: PathBuf) -> tauri::Context<tauri::Wry> {
     context
 }
 
-/// Ouvre la fenêtre et bloque jusqu'à sa fermeture. Au retour, l'application ne tient plus le
-/// moteur (fil des événements arrêté, état lâché), sauf un appel encore en cours d'exécution.
-///
-/// # Errors
-/// [`DesktopError::Tauri`] si l'application ne se construit pas (pas d'affichage, `WebKitGTK`).
-pub fn run(
-    engine: Arc<Engine>,
-    events: EventReceiver,
-    cfg: DesktopConfig,
-) -> Result<(), DesktopError> {
-    let ctx = context(cfg.static_dir.clone());
-    let app = build(engine, events, cfg)
-        .build(ctx)
-        .map_err(DesktopError::Tauri)?;
-    run_app(app);
-    Ok(())
+/// Fichier d'une 2e commande `media-analyzer …`, d'après ses arguments (`argv`, programme
+/// compris) et son dossier courant (`cwd`) ; `None` : rien à ouvrir (fenêtre seulement passée
+/// au premier plan).
+pub trait ForwardedPath:
+    Fn(Vec<String>, String) -> Option<PathBuf> + Send + Sync + 'static
+{
 }
 
-/// Boucle de l'application jusqu'à sa sortie ; arrête alors le fil des événements.
+impl<F: Fn(Vec<String>, String) -> Option<PathBuf> + Send + Sync + 'static> ForwardedPath for F {}
+
+/// Application construite, fenêtre pas encore ouverte (voir la documentation de la crate).
+pub struct Window {
+    app: App<tauri::Wry>,
+    cfg: DesktopConfig,
+}
+
+impl Window {
+    /// Construit l'application (interface lue dans `cfg.static_dir`). Une 2e instance passe ici
+    /// ses arguments à l'instance en cours et **sort du processus** (code 0) ; l'instance en
+    /// cours lit le fichier qu'ils désignent par `forward`, l'émet sous `ma-open-path` et passe
+    /// sa fenêtre au premier plan.
+    ///
+    /// # Errors
+    /// [`DesktopError::Tauri`] si l'application ne se construit pas (`WebKitGTK`, affichage…).
+    pub fn open(cfg: DesktopConfig, forward: impl ForwardedPath) -> Result<Window, DesktopError> {
+        let ctx = context(cfg.static_dir.clone());
+        // Greffon de l'instance unique en premier : la 2e instance sort avant tout le reste.
+        let app = base(
+            tauri::Builder::default().plugin(tauri_plugin_single_instance::init(
+                move |app, argv, cwd| second_instance(app, forward(argv, cwd).as_deref()),
+            )),
+        )
+        .build(ctx)
+        .map_err(DesktopError::Tauri)?;
+        Ok(Window { app, cfg })
+    }
+
+    /// Monte le moteur, ouvre la fenêtre et bloque jusqu'à sa fermeture. Au retour,
+    /// l'application ne tient plus le moteur (fil des événements arrêté, état lâché), sauf un
+    /// appel encore en cours d'exécution.
+    pub fn run(self, engine: Arc<Engine>, events: EventReceiver) {
+        attach(&self.app, engine, events, self.cfg);
+        run_app(self.app);
+    }
+}
+
+/// Instance en cours, à l'arrivée d'une 2e commande : émet `path` sous `ma-open-path` s'il y en
+/// a un, puis passe la fenêtre au premier plan.
+pub(crate) fn second_instance<R: Runtime>(app: &AppHandle<R>, path: Option<&Path>) {
+    if let Some(path) = path {
+        events::open_path(app, path);
+    }
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        // Au mieux : un gestionnaire de fenêtres peut refuser le premier plan.
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Vrai si `url` est dans l'interface de l'application ([`APP_ORIGIN`]).
+pub(crate) fn is_app_origin(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none()
+}
+
+/// Boucle de l'application jusqu'à sa sortie ; arrête alors le fil des événements et lâche le
+/// moteur.
 fn run_app<R: Runtime>(app: App<R>) {
     app.run_return(|app, event| {
         if let RunEvent::Exit = event {
             events::stop(app);
+            release(app);
         }
     });
 }
@@ -129,21 +219,61 @@ fn setup<R: Runtime>(
     events: EventReceiver,
     cfg: DesktopConfig,
 ) -> tauri::Builder<R> {
+    let (desktop, pending) = state(engine, events, cfg);
+    base(builder).manage(desktop).manage(pending)
+}
+
+/// État de l'application sur une application déjà construite ([`Window::run`]).
+fn attach<R: Runtime>(
+    app: &App<R>,
+    engine: Arc<Engine>,
+    events: EventReceiver,
+    cfg: DesktopConfig,
+) {
+    let (desktop, pending) = state(engine, events, cfg);
+    app.manage(desktop);
+    app.manage(pending);
+}
+
+fn state(
+    engine: Arc<Engine>,
+    events: EventReceiver,
+    cfg: DesktopConfig,
+) -> (Desktop, PendingEvents) {
+    let desktop = Desktop {
+        engine: RwLock::new(Some(engine)),
+        version: cfg.version,
+        initial_path: Mutex::new(cfg.initial_path),
+    };
+    (desktop, PendingEvents(Mutex::new(Some(events))))
+}
+
+/// L'adaptateur sans son état : greffons, relais des événements du moteur (lancé au démarrage
+/// de la boucle), protocole `frame://`, dépôt de fichiers, commandes.
+fn base<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .plugin(tauri_plugin_dialog::init())
-        .manage(Desktop {
-            engine,
-            version: cfg.version,
-            initial_path: Mutex::new(cfg.initial_path),
-        })
-        .setup(move |app| {
-            let pump = events::spawn(app.handle().clone(), events)?;
-            app.manage(pump);
+        .plugin(
+            tauri::plugin::Builder::<R>::new("ma-navigation")
+                .on_navigation(|_, url| is_app_origin(url))
+                .build(),
+        )
+        .setup(|app| {
+            let events = app
+                .state::<PendingEvents>()
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(events) = events {
+                let pump = events::spawn(app.handle().clone(), events)?;
+                app.manage(pump);
+            }
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("frame", |ctx, request, responder| {
             frame::serve_blocking(
-                Arc::clone(&ctx.app_handle().state::<Desktop>().engine),
+                ctx.app_handle().state::<Desktop>().engine(),
                 ctx.webview_label().to_owned(),
                 request.uri().to_string(),
                 move |response| responder.respond(response),

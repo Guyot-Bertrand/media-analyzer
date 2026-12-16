@@ -50,26 +50,32 @@ pub fn respond(engine: &Engine, uri: &str) -> Response<Vec<u8>> {
 }
 
 /// Réponse du gestionnaire du protocole : [`respond`] pour la fenêtre de l'application, une
-/// erreur de transport pour toute autre vue ; une panique du moteur pendant l'appel devient une
-/// erreur de transport (`other`) au lieu d'une réponse perdue.
-pub(crate) fn serve(engine: &Engine, webview: &str, uri: &str) -> Response<Vec<u8>> {
+/// erreur de transport pour toute autre vue ou si le moteur a été lâché (sortie) ; une panique
+/// du moteur pendant l'appel devient une erreur de transport (`other`) au lieu d'une réponse
+/// perdue.
+pub(crate) fn serve(engine: Option<&Engine>, webview: &str, uri: &str) -> Response<Vec<u8>> {
     if webview != MAIN_WINDOW {
         return error(&TransportError::new(
             ErrorKind::BadRequest,
             format!("frame:// refusé hors de la fenêtre de l'application ({webview})"),
         ));
     }
-    guarded(|| respond(engine, uri))
+    match engine {
+        Some(engine) => guarded(|| respond(engine, uri)),
+        None => error(&crate::stopped()),
+    }
 }
 
 /// [`serve`] sur un fil bloquant (l'appel peut attendre le moteur), réponse passée à `respond`.
 pub(crate) fn serve_blocking(
-    engine: Arc<Engine>,
+    engine: Option<Arc<Engine>>,
     webview: String,
     uri: String,
     respond: impl FnOnce(Response<Vec<u8>>) + Send + 'static,
 ) {
-    tauri::async_runtime::spawn_blocking(move || respond(serve(&engine, &webview, &uri)));
+    tauri::async_runtime::spawn_blocking(move || {
+        respond(serve(engine.as_deref(), &webview, &uri));
+    });
 }
 
 /// Réponse de `f` ; une panique devient une erreur de transport `other`.
@@ -102,15 +108,15 @@ fn error(e: &TransportError) -> Response<Vec<u8>> {
 }
 
 /// Réponse 200 d'état `status`. `frame://` est une autre origine que la page
-/// (`tauri://localhost`) : l'en-tête d'état doit être exposé ; le protocole n'existe que dans
-/// la vue de l'application (aucune autre page ne l'atteint), l'origine peut rester ouverte.
+/// ([`APP_ORIGIN`](crate::APP_ORIGIN)) : l'en-tête d'état doit être exposé, et seule cette
+/// origine est admise.
 fn reply(status: &str, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
     Response::builder()
         .status(200)
         .header(STATUS_HEADER, status)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "no-store")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, crate::APP_ORIGIN)
         .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, STATUS_HEADER)
         .body(body)
         .expect("en-têtes valides")
@@ -220,13 +226,24 @@ mod tests {
         // l'application.
         let (tx, rx) = std::sync::mpsc::channel();
         serve_blocking(
-            Arc::clone(&engine),
+            Some(Arc::clone(&engine)),
             MAIN_WINDOW.into(),
             uri("frame_pixels", &request),
             move |r| tx.send(r).unwrap(),
         );
         let r = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         assert_eq!(r.body(), &expected);
+    }
+
+    /// Revue de la tâche 1 : `frame://` ne répond qu'à l'origine de l'application.
+    #[test]
+    fn frame_responses_allow_only_the_app_origin() {
+        let r = error(&TransportError::bad_message("x"));
+        assert_eq!(
+            r.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            crate::APP_ORIGIN
+        );
+        assert_eq!(crate::APP_ORIGIN, "tauri://localhost");
     }
 
     #[test]
@@ -239,8 +256,12 @@ mod tests {
     #[test]
     fn frame_protocol_is_refused_outside_the_main_window() {
         let (engine, _events, _config) = engine();
-        let r = serve(&engine, "autre", &uri("frame_pixels", &json!({})));
+        let r = serve(Some(&engine), "autre", &uri("frame_pixels", &json!({})));
         assert_eq!((r.status().as_u16(), status(&r)), (200, "error"));
         assert_eq!(json_body(&r)["kind"], "bad_request");
+        // Moteur lâché à la sortie : erreur de transport, jamais une réponse perdue.
+        let r = serve(None, MAIN_WINDOW, &uri("frame_pixels", &json!({})));
+        assert_eq!((r.status().as_u16(), status(&r)), (200, "error"));
+        assert_eq!(json_body(&r)["kind"], "other");
     }
 }

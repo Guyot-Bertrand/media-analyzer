@@ -9,6 +9,13 @@ ignore = [
   # liaison FFmpeg retenue (docs/04-resultats-spike.md §3.1). Avis « non maintenu », pas une faille.
   # À retirer quand rsmpeg passera à un remplaçant (pastey…).
   { id = "RUSTSEC-2024-0436", reason = "paste, macro de compilation tirée par rsmpeg ; non maintenu, sans faille connue" },
+  # `zbus_names`, `zvariant` et `zvariant_derive` sont fusionnés dans zbus 6 (modules `names`,
+  # `wire`) ; zbus 5 les tire encore, et `tauri-plugin-single-instance` (instance unique de la
+  # fenêtre, M6b) dépend de zbus 5. Avis « non maintenu », pas une faille. À retirer quand le
+  # greffon passera à zbus 6.
+  { id = "RUSTSEC-2026-0370", reason = "zvariant, fusionné dans zbus 6 ; tiré par zbus 5 de tauri-plugin-single-instance ; sans faille connue" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names, fusionné dans zbus 6 ; tiré par zbus 5 de tauri-plugin-single-instance ; sans faille connue" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, fusionné dans zbus 6 ; tiré par zbus 5 de tauri-plugin-single-instance ; sans faille connue" },
 ]
 
 [licenses]
