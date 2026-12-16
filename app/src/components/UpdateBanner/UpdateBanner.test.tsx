@@ -30,6 +30,8 @@ describe("update banner", () => {
     expect(screen.queryByTestId("update-banner")).toBeNull();
     setup({ version: "0.0.1", mode: "dev", token: false });
     expect(screen.queryByTestId("update-banner")).toBeNull();
+    setup({ version: "0.0.1", mode: "window", token: false });
+    expect(screen.queryByTestId("update-banner")).toBeNull();
     setup(null);
     expect(screen.queryByTestId("update-banner")).toBeNull();
   });

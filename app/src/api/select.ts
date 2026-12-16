@@ -1,12 +1,14 @@
 // Choix du transport : mock d'enregistrements (construction `--mode mock`, `VITE_MOCK=1`, et
-// `?mock=<nom>` dans l'URL) ou pont local (jeton de `?token=` s'il y en a un, voir `readToken` ;
-// le pont dit par `host/info` s'il en exige un, voir `connectBridge`).
+// `?mock=<nom>` dans l'URL), application à fenêtre (Tauri : commandes, `frame://`, événements) ou
+// pont local (jeton de `?token=` s'il y en a un, voir `readToken` ; le pont dit par `host/info`
+// s'il en exige un, voir `connectBridge`).
 //
 // Le mock n'est chargé que par un import dynamique sous `import.meta.env.VITE_MOCK === "1"` : la
 // construction normale (`dist/`, servie par le pont) l'élague, enregistrements compris
 // (`cargo xtask ui check` le vérifie).
 import { bridgeBase, connectBridge, readToken } from "./bridge";
 import { TransportFailure } from "./errors";
+import { TauriTransport, isTauri, tauriHost } from "./tauri";
 import type { Host, Transport } from "./types";
 
 const loadMock = import.meta.env.VITE_MOCK === "1" ? () => import("./mock") : null;
@@ -25,6 +27,7 @@ export async function selectBackend(
     }
     return { transport: new MockTransport(rec), host: mockHost };
   }
+  if (isTauri(window)) return { transport: new TauriTransport(), host: tauriHost() };
   const token = readToken(loc, window.history, window.sessionStorage);
   const base = bridgeBase(loc.href, import.meta.env.BASE_URL);
   const { transport, host } = await connectBridge({ base, token });
