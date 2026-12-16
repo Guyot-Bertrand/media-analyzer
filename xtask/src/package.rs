@@ -3,10 +3,11 @@
 //!
 //! Étapes : format (`--format`, sinon `/etc/os-release`), outil d'empaquetage présent, feature
 //! `FFmpeg` d'après la libavcodec du système (ou du `FFmpeg` intégré désigné par
-//! `FFMPEG_PKG_CONFIG_PATH`, alors lié en statique : paquet Ubuntu 22.04), `npm ci` et `npm run build` dans `app/`, binaire
-//! release avec `MA_APP_DIR=/usr/share/media-analyzer/app` et sans les chemins de la machine de
-//! construction ([`remap_config`]), paquet écrit dans `target/package/` (ou `--out`) sous son nom
-//! livré ([`package_file_name`]) et chemin imprimé. Le contenu du paquet est décrit dans
+//! `FFMPEG_PKG_CONFIG_PATH`, alors lié en statique : paquet Ubuntu 22.04), `npm ci` et
+//! `npm run build` dans `app/`, binaire release avec
+//! `MA_APP_DIR=/usr/share/media-analyzer/app` et sans les chemins de la machine de construction
+//! ([`remap_config`]), paquet écrit dans `target/package/` (ou `--out`) sous son nom livré
+//! ([`package_file_name`]) et chemin imprimé. Le contenu du paquet est décrit dans
 //! `crates/ma-app/Cargo.toml` (`[package.metadata.deb]`, `[package.metadata.generate-rpm]`) et
 //! `packaging/`.
 
@@ -256,7 +257,7 @@ pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
         .is_ok_and(|o| o.status.success());
     anyhow::ensure!(present, "cargo {sub} absent : {install}");
     let (version, feature) = crate::ci::libavcodec_feature()?;
-    let embedded = crate::ci::embedded_ffmpeg();
+    let embedded = crate::ci::embedded_ffmpeg()?;
     match &embedded {
         Some(pc) => println!(
             "==> FFmpeg intégré ({}={pc}, liaison statique) : libavcodec {version} ⇒ feature {feature}",

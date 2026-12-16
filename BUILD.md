@@ -272,8 +272,9 @@ cargo xtask package --out /tmp/paquets # dossier de sortie (défaut : target/pac
 
 La commande enchaîne `npm ci` et `npm run build` dans `app/`, `cargo build --release -p ma-app
 --features ma-ffmpeg/<f>` (feature de la libavcodec du système, comme `cargo xtask ci`, ou du
-FFmpeg intégré lié en statique, §3 « FFmpeg intégré » ; sans `test-hooks`) avec `MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans
-le binaire, `--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = [...]"` : deux
+FFmpeg intégré lié en statique, §3 « FFmpeg intégré » ; sans `test-hooks`) avec
+`MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans le binaire,
+`--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = [...]"` : deux
 `--remap-path-prefix`, `$HOME` vers `~` puis la racine du dépôt vers `.` (pas de chemin de la
 machine de construction dans le binaire ; joints aux `rustflags` de `.cargo/config.toml`, là où
 `RUSTFLAGS` les remplacerait), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
@@ -310,8 +311,8 @@ packaging/ci/docker-trial.sh 26.04     # ou 24.04, 22.04 ; Docker sans sudo (gro
 Construit le `.deb` dans un conteneur `ubuntu:<version>` comme la CI, avec les scripts qu'elle
 partage : `packaging/ci/deb-build-deps.sh` (dépendances du §1, plus `git` et `ca-certificates`),
 rustup (stable), Node 24, `cargo-deb` 3.8.0, `cargo xtask package --format deb` (sur 22.04,
-FFmpeg d'abord construit par `build-ffmpeg.sh /opt/ffmpeg` et `FFMPEG_PKG_CONFIG_PATH` posée) ; puis l'installe
-et le vérifie dans un second conteneur propre avec `packaging/ci/verify-deb.sh <paquet.deb>`
+FFmpeg d'abord construit par `build-ffmpeg.sh /opt/ffmpeg` et `FFMPEG_PKG_CONFIG_PATH` posée) ;
+puis l'installe et le vérifie dans un second conteneur propre avec `packaging/ci/verify-deb.sh <paquet.deb>`
 (`ldd` complet, WebKitGTK 4.1 lié, FFmpeg du système lié ou, pour 22.04, aucune `libav*` et
 FFmpeg intégré dans le binaire, pas de crochets de test, `.desktop`, unité
 systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une copie de `HEAD`
@@ -320,8 +321,8 @@ l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`
 deux paquets Ubuntu y sont, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
 `…-1~ubuntu22.04` < `…-1~ubuntu24.04` < `…-1~ubuntu26.04`), que le paquet 24.04 est refusé par
 une 26.04 (code 100 d'apt, `libavcodec60` non satisfaite) et constate, sans exigence, ce que fait
-le paquet 22.04 sur une 24.04 (journal `target/package/docker/22.04/cross-2404.log`). Les conteneurs `ma-trial-<version>-<pid>-*`
-sont supprimés à la sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
+le paquet 22.04 sur une 24.04 (journal `target/package/docker/22.04/cross-2404.log`). Les
+conteneurs `ma-trial-<version>-<pid>-*` sont supprimés à la sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
 Miroir apt lent : `MA_UBUNTU_MIRROR=http://fr.archive.ubuntu.com/ubuntu packaging/ci/docker-trial.sh
 26.04` fait pointer apt (archive et sécurité) des conteneurs de l'essai vers ce miroir ; la CI
 n'en tient pas compte.

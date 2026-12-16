@@ -102,9 +102,23 @@ pub fn split_gpu_exempt(
 /// `rusty_ffmpeg` à la construction de `ma-ffmpeg`.
 pub const FFMPEG_PC_VAR: &str = "FFMPEG_PKG_CONFIG_PATH";
 
-/// Dossier des `.pc` du `FFmpeg` intégré ([`FFMPEG_PC_VAR`]), s'il est désigné.
-pub fn embedded_ffmpeg() -> Option<String> {
-    std::env::var(FFMPEG_PC_VAR).ok()
+/// Dossier des `.pc` du `FFmpeg` intégré ([`FFMPEG_PC_VAR`]), s'il est désigné. Une variable posée
+/// mais vide est une erreur (`rusty_ffmpeg` la traite comme posée) : la retirer ou la remplir.
+pub fn embedded_ffmpeg() -> anyhow::Result<Option<String>> {
+    embedded_from(std::env::var(FFMPEG_PC_VAR).ok())
+}
+
+/// Cœur pur d'[`embedded_ffmpeg`] : `None` (variable absente) reste `None`, une valeur vide est
+/// refusée, toute autre est gardée.
+fn embedded_from(value: Option<String>) -> anyhow::Result<Option<String>> {
+    if let Some(v) = &value {
+        anyhow::ensure!(
+            !v.is_empty(),
+            "{FFMPEG_PC_VAR} est posée mais vide : la retirer, ou y mettre le dossier des .pc \
+             de FFmpeg (packaging/ci/build-ffmpeg.sh, BUILD.md)"
+        );
+    }
+    Ok(value)
 }
 
 /// Environnement de `pkg-config` pour lire la version de `libavcodec` : avec un `FFmpeg` intégré
@@ -137,7 +151,16 @@ pub fn ffmpeg_link_env(ffmpeg_pc: Option<&str>) -> Vec<(String, String)> {
 /// Version de `libavcodec` (`FFmpeg` intégré si [`FFMPEG_PC_VAR`] est posée, sinon du système) et
 /// feature de `ma-ffmpeg` qui lui correspond.
 pub fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
-    let embedded = embedded_ffmpeg();
+    let embedded = embedded_ffmpeg()?;
+    if let Some(pc) = &embedded {
+        // `PKG_CONFIG_PATH` s'ajoute aux dossiers du système : sans ce contrôle, un `libavcodec`
+        // du système serait lu à la place de celui du dossier désigné.
+        anyhow::ensure!(
+            std::path::Path::new(pc).join("libavcodec.pc").is_file(),
+            "{pc}/libavcodec.pc absent ({FFMPEG_PC_VAR}) : lancer packaging/ci/build-ffmpeg.sh \
+             <préfixe> (BUILD.md)"
+        );
+    }
     let out = Command::new("pkg-config")
         .args(["--modversion", "libavcodec"])
         .envs(pkg_config_env(embedded.as_deref()))
@@ -931,8 +954,23 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
         assert_eq!(ffmpeg_feature(""), None);
     }
 
-    /// `FFmpeg` intégré (`FFMPEG_PKG_CONFIG_PATH`) : `pkg-config` lit ses `.pc`, et seulement eux,
-    /// comme `rusty_ffmpeg` ; sans la variable, l'environnement de `pkg-config` n'est pas touché.
+    /// `FFmpeg` intégré (`FFMPEG_PKG_CONFIG_PATH`) : `pkg-config` lit ses `.pc` (son dossier
+    /// s'ajoute à ceux du système ; `libavcodec_feature` exige `libavcodec.pc` dedans), comme
+    /// `rusty_ffmpeg` ; sans la variable, l'environnement de `pkg-config` n'est pas touché.
+    #[test]
+    fn embedded_ffmpeg_refuses_an_empty_variable() {
+        assert_eq!(embedded_from(None).unwrap(), None);
+        assert_eq!(
+            embedded_from(Some("/opt/ff".into())).unwrap().as_deref(),
+            Some("/opt/ff")
+        );
+        let e = embedded_from(Some(String::new())).unwrap_err().to_string();
+        assert!(
+            e.contains("FFMPEG_PKG_CONFIG_PATH") && e.contains("vide"),
+            "{e}"
+        );
+    }
+
     #[test]
     fn embedded_ffmpeg_points_pkg_config_at_its_pc_files() {
         assert_eq!(
