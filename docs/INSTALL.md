@@ -1,14 +1,16 @@
 # Installer Media Analyzer
 
-Notice d'installation de la version 0.6.0 : analyseur de flux et de fichiers vidéo (MPEG-TS,
-H.264, HEVC, MPEG-2 Video) qui tourne en local sur `127.0.0.1` et s'affiche dans le navigateur.
+Notice d'installation de la version 0.7.0 : analyseur de flux et de fichiers vidéo (MPEG-TS,
+H.264, HEVC, MPEG-2 Video) qui s'ouvre dans une fenêtre de bureau. Le mode de la 0.6, servi en
+local sur `127.0.0.1` et affiché dans le navigateur, reste disponible (`media-analyzer
+--browser`, section 5).
 
 Paquets publiés, x86_64 seulement :
 
 | Système | Paquet |
 |---|---|
-| Ubuntu 24.04 | `media-analyzer_0.6.0-1_amd64.deb` |
-| Fedora 44 avec RPM Fusion | `media-analyzer-0.6.0-1.fc44.x86_64.rpm` |
+| Ubuntu 24.04 | `media-analyzer_0.7.0-1_amd64.deb` |
+| Fedora 44 avec RPM Fusion | `media-analyzer-0.7.0-1.fc44.x86_64.rpm` |
 
 **Fedora 45 n'est pas encore prise en charge** : elle livre FFmpeg 9, que la bibliothèque de
 liaison FFmpeg utilisée (rsmpeg) ne gère pas encore. Le `.rpm` est construit pour une version de
@@ -19,7 +21,7 @@ Construire depuis les sources : voir [BUILD.md](../BUILD.md).
 ## 1. Télécharger et vérifier
 
 Sur la page des versions du dépôt
-(<https://github.com/Guyot-Bertrand/media-analyzer/releases>), version `v0.6.0`, télécharger le
+(<https://github.com/Guyot-Bertrand/media-analyzer/releases>), version `v0.7.0`, télécharger le
 paquet de son système et le fichier `SHA256SUMS`, dans le même dossier. Puis, dans ce dossier :
 
 ```bash
@@ -33,11 +35,12 @@ intact, elle ne prouve pas son auteur.
 ## 2. Ubuntu 24.04
 
 ```bash
-sudo apt install ./media-analyzer_0.6.0-1_amd64.deb
+sudo apt install ./media-analyzer_0.7.0-1_amd64.deb
 ```
 
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
-aussi les dépendances : bibliothèques FFmpeg 6 et VA-API d'Ubuntu, `xdg-utils`. Le paquet ne vaut
+aussi les dépendances : bibliothèques FFmpeg 6 et VA-API d'Ubuntu, WebKitGTK 4.1 et GTK 3 (la
+fenêtre), `xdg-utils`. Le paquet ne vaut
 que pour Ubuntu 24.04 (FFmpeg 6 ; les versions suivantes d'Ubuntu livrent un autre FFmpeg).
 
 ## 3. Fedora 44
@@ -60,57 +63,66 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
 3. Installer le paquet :
 
    ```bash
-   sudo dnf install ./media-analyzer-0.6.0-1.fc44.x86_64.rpm
+   sudo dnf install ./media-analyzer-0.7.0-1.fc44.x86_64.rpm
    ```
 
    Si `dnf` signale un conflit avec les bibliothèques FFmpeg de Fedora (paquets `*-free`, déjà
    installés), relancer avec `--allowerasing` : les bibliothèques de RPM Fusion les remplacent.
 
-## 4. Lancer et arrêter
+## 4. Lancer : la fenêtre
 
 - **Lancer** : entrée « Media Analyzer » du menu des applications, ou `media-analyzer` dans un
-  terminal. Le navigateur par défaut s'ouvre sur l'adresse fixe, à mettre en favori :
+  terminal. L'application s'ouvre dans sa propre fenêtre ; aucun port n'est ouvert, aucun
+  navigateur n'est lancé.
+- **Ouvrir un fichier** :
+  - bouton « Ouvrir… » : dialogue d'ouverture du système ;
+  - glisser-déposer un fichier dans la fenêtre (un dossier est refusé avec un message ; de
+    plusieurs fichiers, le premier est ouvert et les autres sont signalés) ;
+  - en ligne de commande : `media-analyzer chemin/du/fichier.ts` ;
+  - depuis le gestionnaire de fichiers : clic droit sur un fichier MPEG-TS (`.ts`), « Ouvrir
+    avec », « Media Analyzer » (l'entrée du menu déclare les types `video/mp2t`).
+- **Une seule fenêtre** : si une fenêtre est déjà ouverte dans la session, un 2e
+  `media-analyzer fichier.ts` (ou « Ouvrir avec ») lui passe le fichier, la met au premier plan
+  et rend la main aussitôt ; aucun 2e moteur ne démarre.
+- **Arrêter** : fermer la fenêtre, ou menu Fichier, « Quitter l'application ». Une indexation
+  en cours est annulée et les bases temporaires sont retirées. Le programme s'arrête aussi
+  proprement sur SIGTERM, SIGINT (Ctrl+C) et SIGHUP.
+- **Pas d'affichage graphique** (session SSH sans X, serveur) : `media-analyzer` sort en erreur
+  avec « aucun affichage (ni DISPLAY ni WAYLAND_DISPLAY) : la fenêtre ne peut pas s'ouvrir ;
+  relancer avec media-analyzer --browser ». Utiliser alors le mode navigateur (section 5) ou le
+  service (section 7).
+- **Fenêtre blanche ou vide** (Wayland, avec certains pilotes graphiques : rendu DMA-BUF de
+  WebKitGTK) : relancer avec
 
-  ```text
-  http://127.0.0.1:27820/media-analyzer/
+  ```bash
+  WEBKIT_DISABLE_DMABUF_RENDERER=1 media-analyzer
   ```
 
-  Utiliser `127.0.0.1`, pas `localhost` : `http://localhost:27820/…` est refusé (protection
-  contre le rebinding DNS), avec le message « Utiliser http://127.0.0.1:27820/media-analyzer/
-  (pas localhost) ».
-
-- **Une seule instance par port** : un 2e lancement ouvre le navigateur sur l'instance qui tourne
-  déjà (ou sur le service de session, section 6) et rend la main.
-- **Un 2e onglet prend la main** : l'ancien onglet affiche « Application ouverte dans un autre
-  onglet » et un bouton « Reprendre ici ».
-- **Arrêter** : menu Fichier, « Quitter l'application » ; l'onglet affiche « Application
-  arrêtée ». Depuis un terminal : Ctrl+C. Le programme s'arrête aussi proprement sur SIGTERM et
-  SIGHUP (terminal fermé). « Quitter l'application » n'existe qu'au lancement au premier plan
-  (menu ou `media-analyzer`), pas pour le service de session.
+  Le programme ne pose pas cette variable lui-même. Pour l'entrée du menu, copier
+  `/usr/share/applications/media-analyzer.desktop` dans `~/.local/share/applications/` et y
+  remplacer la ligne `Exec=` par `Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 media-analyzer %f`.
+  Si la fenêtre reste inutilisable : `media-analyzer --browser`.
 
 Options et commandes :
 
 | Commande | Effet |
 |---|---|
-| `media-analyzer` | Démarre et ouvre le navigateur (premier plan). |
-| `media-analyzer --no-browser` | Démarre sans ouvrir le navigateur. |
-| `media-analyzer --port 48000` | Autre port (l'emporte sur `launcher.toml`). |
-| `media-analyzer url` | Imprime l'URL de l'application et sort. |
+| `media-analyzer` | Ouvre la fenêtre. |
+| `media-analyzer FICHIER` | Ouvre la fenêtre sur `FICHIER` (ou le passe à la fenêtre ouverte). |
+| `media-analyzer --browser` | Mode de la 0.6 : sert l'application sur 127.0.0.1 et ouvre le navigateur (section 5). |
+| `media-analyzer --browser --no-browser` | Mode de la 0.6, sans ouvrir le navigateur. |
+| `media-analyzer --browser --port 48000` | Mode de la 0.6 sur un autre port (l'emporte sur `launcher.toml`). |
+| `media-analyzer url` | Imprime l'URL du mode navigateur et sort. |
 | `media-analyzer url --with-token` | Jeton activé : imprime l'URL complète, jeton compris. |
-| `media-analyzer serve` | Mode service : ne lance jamais le navigateur (section 6). |
+| `media-analyzer serve` | Mode service : ne lance jamais le navigateur (section 7). |
 | `media-analyzer --version` | Version et version de FFmpeg prise en charge. |
 
-Port déjà pris par un autre programme : le démarrage échoue avec « port 27820 occupé par un autre
-programme : choisir un autre port avec --port ou launcher.toml ». Il n'y a pas de port de repli
-(l'adresse doit rester stable). Le port 27820 est hors de la plage des ports éphémères de Linux
-(32768–60999) : une connexion sortante d'un autre programme ne le prend pas.
-
-**Erreurs au lancement depuis le menu** (port occupé, `launcher.toml` invalide, fichier du jeton
-refusé…) : sans terminal, le message s'affiche aussi en notification du bureau, si `notify-send`
-est installé (paquet `libnotify-bin` sous Ubuntu, `libnotify` sous Fedora ; recommandé par le
-paquet, souvent déjà présent sur un poste de bureau). La notification donne le fichier et la
-ligne en cause, jamais le contenu d'un fichier (le jeton n'y figure pas) ; le message complet
-s'obtient en lançant `media-analyzer` dans un terminal.
+**Erreurs au lancement depuis le menu** (pas d'affichage, port occupé, `launcher.toml` invalide,
+fichier du jeton refusé…) : sans terminal, le message s'affiche aussi en notification du bureau,
+si `notify-send` est installé (paquet `libnotify-bin` sous Ubuntu, `libnotify` sous Fedora ;
+recommandé par le paquet, souvent déjà présent sur un poste de bureau). La notification donne le
+fichier et la ligne en cause, jamais le contenu d'un fichier (le jeton n'y figure pas) ; le
+message complet s'obtient en lançant `media-analyzer` dans un terminal.
 
 **Dossier de travail** : bases temporaires d'analyse dans `~/.cache/media-analyzer/work` (ou
 `$XDG_CACHE_HOME/media-analyzer/work`), vidées à chaque démarrage. Si ce dossier est sur un
@@ -118,10 +130,38 @@ système de fichiers réseau (dossier personnel monté par NFS, par exemple), le
 sur le dossier local `/var/tmp/media-analyzer-<uid>/work` (`<uid>` : numéro de votre compte,
 `id -u`) et le signale dans le journal de l'application.
 
-## 5. Réglages : `launcher.toml` et jeton
+## 5. Mode navigateur : `media-analyzer --browser`
+
+Le mode de la 0.6, inchangé : le moteur est servi sur `127.0.0.1` et l'interface s'affiche dans
+le navigateur par défaut, à l'adresse fixe, à mettre en favori :
+
+```text
+http://127.0.0.1:27820/media-analyzer/
+```
+
+Utiliser `127.0.0.1`, pas `localhost` : `http://localhost:27820/…` est refusé (protection
+contre le rebinding DNS), avec le message « Utiliser http://127.0.0.1:27820/media-analyzer/
+(pas localhost) ». Le dialogue natif et le glisser-déposer n'existent qu'en fenêtre ; le
+navigateur garde la fenêtre « Ouvrir un fichier » intégrée.
+
+- **Une seule instance par port** : un 2e `media-analyzer --browser` ouvre le navigateur sur
+  l'instance qui tourne déjà (ou sur le service de session, section 7) et rend la main.
+- **Un 2e onglet prend la main** : l'ancien onglet affiche « Application ouverte dans un autre
+  onglet » et un bouton « Reprendre ici ».
+- **Arrêter** : menu Fichier, « Quitter l'application » ; l'onglet affiche « Application
+  arrêtée ». Depuis un terminal : Ctrl+C. Le programme s'arrête aussi proprement sur SIGTERM et
+  SIGHUP (terminal fermé). « Quitter l'application » n'existe pas pour le service de session.
+
+Port déjà pris par un autre programme : le démarrage échoue avec « port 27820 occupé par un autre
+programme : choisir un autre port avec --port ou launcher.toml ». Il n'y a pas de port de repli
+(l'adresse doit rester stable). Le port 27820 est hors de la plage des ports éphémères de Linux
+(32768–60999) : une connexion sortante d'un autre programme ne le prend pas.
+
+## 6. Réglages du mode navigateur : `launcher.toml` et jeton
 
 Fichier `~/.config/media-analyzer/launcher.toml` (ou `$XDG_CONFIG_HOME/media-analyzer/`),
-facultatif ; à créer à la main. Valeurs par défaut :
+facultatif ; à créer à la main. Il ne vaut que pour `--browser`, `serve` et `url` : la fenêtre
+n'ouvre aucun port et n'a pas de jeton. Valeurs par défaut :
 
 ```toml
 port = 27820     # port d'écoute sur 127.0.0.1
@@ -161,12 +201,13 @@ Le jeton protège en plus des autres comptes locaux.
   ne peut pas lire cette page de lancement. Contournement : imprimer l'URL avec
   `media-analyzer url --with-token`, l'ouvrir une fois dans le navigateur et la mettre en favori.
 
-## 6. Service de session (facultatif)
+## 7. Service de session (facultatif)
 
 L'unité utilisateur `/usr/lib/systemd/user/media-analyzer.service`
 (`ExecStart=/usr/bin/media-analyzer serve`, `Restart=on-failure`) est installée **désactivée**.
 Activée, elle démarre l'application à l'ouverture de session, sans navigateur, à la même adresse ;
-`media-analyzer` ou l'entrée du menu ouvrent alors le navigateur sur elle.
+`media-analyzer --browser` ouvre alors le navigateur sur elle (la fenêtre, elle, démarre son
+propre moteur, sans port).
 
 ```bash
 systemctl --user enable --now media-analyzer     # activer et démarrer
@@ -186,18 +227,19 @@ fichier ouvert, relevés de `/proc/<pid>/status` et `/proc/<pid>/stat` 30 s apr�
 5 min plus tard ; Ubuntu 24.04, Intel Core i7-10710U, poste de bureau en usage ordinaire (charge
 sur 1 min de 0,51 au début et de 0,02 à la fin). Le service est peu coûteux au repos.
 
-## 7. Mettre à jour
+## 8. Mettre à jour
 
 Installer le nouveau paquet comme à la section 2 ou 3 (`apt install` / `dnf install` du nouveau
-fichier). Une instance déjà lancée continue de tourner avec l'ancienne version, mais sert déjà
-la nouvelle interface : l'onglet affiche « L'application a été mise à jour : redémarrez-la pour
-utiliser la nouvelle version. » Pour passer à la nouvelle version :
+fichier). Une fenêtre déjà ouverte continue de tourner avec l'ancienne version : la fermer, puis
+relancer. En mode navigateur, une instance déjà lancée sert déjà la nouvelle interface : l'onglet
+affiche « L'application a été mise à jour : redémarrez-la pour utiliser la nouvelle version. »
+Pour passer à la nouvelle version :
 
-- **lancée au premier plan** (menu ou `media-analyzer`) : « Quitter l'application » (bouton du
-  bandeau ou menu Fichier), ou Ctrl+C dans son terminal, puis relancer ;
+- **mode navigateur au premier plan** (`media-analyzer --browser`) : « Quitter l'application »
+  (bouton du bandeau ou menu Fichier), ou Ctrl+C dans son terminal, puis relancer ;
 - **service de session** : `systemctl --user restart media-analyzer`, puis recharger l'onglet.
 
-## 8. Désinstaller
+## 9. Désinstaller
 
 Désactiver d'abord le service s'il a été activé (`systemctl --user disable --now
 media-analyzer`), puis :
@@ -214,6 +256,14 @@ Les fichiers de votre compte restent ; les supprimer à la main au besoin :
 - `~/.cache/media-analyzer/` : dossier de travail (bases temporaires, vidées à chaque
   démarrage) ; repli éventuel `/var/tmp/media-analyzer-<uid>/` (voir section 4).
 
-Fedora : `dnf remove` peut laisser des dossiers vides, par exemple sous
-`/usr/share/media-analyzer/` (le paquet ne déclare pas ses dossiers) ; sans effet, à supprimer au
-besoin.
+## 10. Limites connues
+
+- **Chemins qui ne sont pas de l'UTF-8 valide, passés à une fenêtre déjà ouverte** : un 2e
+  `media-analyzer fichier` (ou « Ouvrir avec ») transmet ses arguments à la fenêtre ouverte sous
+  forme de texte ; un nom de fichier dont les octets ne sont pas de l'UTF-8 valide (rare : anciens
+  noms en Latin-1, par exemple) y arrive altéré (octets invalides remplacés par « � ») et
+  l'ouverture échoue (fichier introuvable). Contournements : ouvrir ce fichier par le
+  bouton « Ouvrir… » ou le glisser-déposer, fermer la fenêtre puis lancer
+  `media-analyzer fichier`, ou renommer le fichier. Les chemins UTF-8 (espaces, accents,
+  apostrophes compris) ne sont pas concernés.
+- La fenêtre suppose une session graphique (X11 ou Wayland) ; sinon, `--browser` (section 5).

@@ -231,7 +231,10 @@ cargo xtask package --out /tmp/paquets # dossier de sortie (défaut : target/pac
 La commande enchaîne `npm ci` et `npm run build` dans `app/`, `cargo build --release -p ma-app
 --features ma-ffmpeg/<f>` (feature de la libavcodec du système, comme `cargo xtask ci`, sans
 `test-hooks`) avec `MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans
-le binaire, `--static` l'emporte), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
+le binaire, `--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = [...]"` : deux
+`--remap-path-prefix`, `$HOME` vers `~` puis la racine du dépôt vers `.` (pas de chemin de la
+machine de construction dans le binaire ; joints aux `rustflags` de `.cargo/config.toml`, là où
+`RUSTFLAGS` les remplacerait), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
 débarrassée de ses symboles (`target/package/stage/`) et `cargo generate-rpm`, et imprime le chemin
 du paquet : `media-analyzer_<version>-1_amd64.deb` ou `media-analyzer-<version>-1.fc<N>.x86_64.rpm`
 sur x86_64 (`arm64` / `aarch64` sur aarch64, autre architecture refusée ; `<N>` : `VERSION_ID` de
@@ -243,8 +246,12 @@ fichiers de `packaging/`) : `/usr/bin/media-analyzer`, `/usr/share/media-analyze
 `/usr/share/applications/media-analyzer.desktop`,
 `/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg`,
 `/usr/lib/systemd/user/media-analyzer.service` (désactivée à l'installation),
-`/usr/share/doc/media-analyzer/{README,copyright}`. Dépendances : bibliothèques détectées
-(`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm) et `xdg-utils` ; le `.rpm` exige aussi
+`/usr/share/doc/media-analyzer/{README,copyright}` ; le `.rpm` retire aussi ses dossiers à la
+désinstallation (`/usr/share/media-analyzer/`, `app/`, `app/assets/`,
+`/usr/share/doc/media-analyzer/` : `post_uninstall_script`, les entrées `dir = true` de
+cargo-generate-rpm 0.21.1 échouant).
+Dépendances : bibliothèques détectées (`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm :
+FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) et `xdg-utils` (`--browser`) ; le `.rpm` exige aussi
 `ffmpeg-libs` de RPM Fusion. Recommandé (facultatif) : `libnotify-bin` (`.deb`) ou `libnotify`
 (`.rpm`), dont `notify-send` montre en notification les erreurs d'un lancement depuis le menu
 des applications. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques

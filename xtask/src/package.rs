@@ -3,8 +3,9 @@
 //!
 //! Étapes : format (`--format`, sinon `/etc/os-release`), outil d'empaquetage présent, feature
 //! `FFmpeg` d'après la libavcodec du système, `npm ci` et `npm run build` dans `app/`, binaire
-//! release avec `MA_APP_DIR=/usr/share/media-analyzer/app`, paquet écrit dans `target/package/`
-//! (ou `--out`) et chemin imprimé. Le contenu du paquet est décrit dans `crates/ma-app/Cargo.toml`
+//! release avec `MA_APP_DIR=/usr/share/media-analyzer/app` et sans les chemins de la machine de
+//! construction ([`remap_config`]), paquet écrit dans `target/package/` (ou `--out`) et chemin
+//! imprimé. Le contenu du paquet est décrit dans `crates/ma-app/Cargo.toml`
 //! (`[package.metadata.deb]`, `[package.metadata.generate-rpm]`) et `packaging/`.
 
 use std::path::{Path, PathBuf};
@@ -86,12 +87,34 @@ fn tool(format: Format) -> (&'static str, &'static str) {
     }
 }
 
+/// Valeur de `cargo build --config` qui retire du binaire livré les chemins de la machine de
+/// construction (emplacements des paniques, `file!()`) : `--remap-path-prefix` du dossier
+/// personnel `home` (registre de cargo, dépôts git des dépendances) vers `~`, puis de la racine
+/// du dépôt `root` vers `.`. rustc applique le dernier préfixe qui convient : la racine, souvent
+/// sous `home`, l'emporte. Clé `target.'cfg(all())'.rustflags` : cargo la joint aux `rustflags`
+/// de `.cargo/config.toml` (éditeur de liens mold), là où `RUSTFLAGS` les remplacerait. Chemins
+/// cités en chaînes TOML (espaces, guillemets).
+pub fn remap_config(root: &Path, home: Option<&Path>) -> String {
+    let flags: Vec<String> = home
+        .into_iter()
+        .map(|h| (h, "~"))
+        .chain([(root, ".")])
+        .map(|(from, to)| {
+            let flag = format!("--remap-path-prefix={}={to}", from.display());
+            toml::Value::String(flag).to_string()
+        })
+        .collect();
+    format!("target.'cfg(all())'.rustflags = [{}]", flags.join(", "))
+}
+
 /// Étapes de construction : interface, binaire release (feature `ma-ffmpeg/<feature>`, dossier
-/// de l'interface installée), paquet écrit dans `out`. `release` : champ `release` du `.rpm` ;
-/// `binary` : binaire construit, copié dans [`STAGED_BINARY`] puis débarrassé de ses symboles
-/// pour le `.rpm` (cargo-deb le fait lui-même sur sa copie).
+/// de l'interface installée, chemins de `root` et de `home` retirés par [`remap_config`]),
+/// paquet écrit dans `out`. `release` : champ `release` du `.rpm` ; `binary` : binaire construit,
+/// copié dans [`STAGED_BINARY`] puis débarrassé de ses symboles pour le `.rpm` (cargo-deb le
+/// fait lui-même sur sa copie).
 pub fn steps(
     root: &Path,
+    home: Option<&Path>,
     format: Format,
     feature: &str,
     release: &str,
@@ -109,6 +132,7 @@ pub fn steps(
     };
     let mut build = strings(&["build", "--release", "-p", "ma-app", "--features"]);
     build.push(format!("ma-ffmpeg/{feature}"));
+    build.extend(["--config".to_owned(), remap_config(root, home)]);
     let mut steps = vec![
         step("npm ci", "npm", strings(&["ci"]), &app),
         step("build app", "npm", strings(&["run", "build"]), &app),
@@ -187,7 +211,19 @@ pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
     let binary = crate::ui::target_dir(root)
         .join("release")
         .join("media-analyzer");
-    for step in steps(root, format, feature, &release, &binary, &out) {
+    // Un dossier personnel `/` (comptes système) remplacerait tous les chemins absolus : ignoré.
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute() && h.parent().is_some());
+    for step in steps(
+        root,
+        home.as_deref(),
+        format,
+        feature,
+        &release,
+        &binary,
+        &out,
+    ) {
         if !run_step(&step, &[]) {
             return Ok(false);
         }
@@ -266,7 +302,8 @@ mod tests {
         let root = Path::new("/repo");
         let bin = Path::new("/repo/target/release/media-analyzer");
         let out = Path::new("/repo/target/package");
-        let deb = steps(root, Format::Deb, "ffmpeg6", "1", bin, out);
+        let home = Some(Path::new("/home/u"));
+        let deb = steps(root, home, Format::Deb, "ffmpeg6", "1", bin, out);
         let names: Vec<_> = deb.iter().map(|s| s.name).collect();
         assert_eq!(
             names,
@@ -275,7 +312,7 @@ mod tests {
         assert_eq!(deb[0].cwd, root.join("app"));
         let build = &deb[2];
         assert_eq!(
-            build.args,
+            build.args[..6],
             [
                 "build",
                 "--release",
@@ -285,6 +322,7 @@ mod tests {
                 "ma-ffmpeg/ffmpeg6"
             ]
         );
+        assert_eq!(build.args[6..], ["--config", &remap_config(root, home)]);
         assert!(!build.args.iter().any(|a| a.contains("test-hooks")));
         assert_eq!(build.env, [("MA_APP_DIR".to_owned(), APP_DIR.to_owned())]);
         assert_eq!(
@@ -298,7 +336,7 @@ mod tests {
                 "/repo/target/package"
             ]
         );
-        let rpm = steps(root, Format::Rpm, "ffmpeg7", "1.fc41", bin, out);
+        let rpm = steps(root, home, Format::Rpm, "ffmpeg7", "1.fc41", bin, out);
         assert_eq!(rpm[2].args[5], "ma-ffmpeg/ffmpeg7");
         let staged = "/repo/target/package/stage/media-analyzer";
         assert_eq!(rpm[3].program, "install");
@@ -326,6 +364,63 @@ mod tests {
                 "/repo/target/package"
             ]
         );
+    }
+
+    #[test]
+    fn package_build_remaps_home_and_repo_paths() {
+        let root = Path::new("/home/u/src/media analyzer");
+        let home = Path::new("/home/u");
+        let config = remap_config(root, Some(home));
+        // Valeur TOML que cargo lit : la clé, puis les drapeaux dans l'ordre (racine en dernier,
+        // elle l'emporte sur le dossier personnel qui la contient).
+        let doc: toml::Table = config.parse().unwrap();
+        let flags: Vec<&str> = doc["target"]["cfg(all())"]["rustflags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                "--remap-path-prefix=/home/u=~",
+                "--remap-path-prefix=/home/u/src/media analyzer=."
+            ]
+        );
+        // Sans dossier personnel : la racine seule.
+        let doc: toml::Table = remap_config(root, None).parse().unwrap();
+        assert_eq!(
+            doc["target"]["cfg(all())"]["rustflags"].as_array().unwrap(),
+            &[toml::Value::String(
+                "--remap-path-prefix=/home/u/src/media analyzer=.".to_owned()
+            )]
+        );
+        // Guillemets et apostrophe cités en TOML, pas recopiés tels quels.
+        let odd = Path::new("/tmp/l'a \"b\"");
+        let doc: toml::Table = remap_config(odd, None).parse().unwrap();
+        assert_eq!(
+            doc["target"]["cfg(all())"]["rustflags"][0].as_str(),
+            Some("--remap-path-prefix=/tmp/l'a \"b\"=.")
+        );
+        // L'étape de construction du binaire porte la valeur, les autres non.
+        let bin = Path::new("/x/media-analyzer");
+        for format in [Format::Deb, Format::Rpm] {
+            let all = steps(
+                root,
+                Some(home),
+                format,
+                "ffmpeg6",
+                "1",
+                bin,
+                Path::new("/o"),
+            );
+            let with: Vec<_> = all
+                .iter()
+                .filter(|s| s.args.contains(&config))
+                .map(|s| s.name)
+                .collect();
+            assert_eq!(with, ["build media-analyzer"], "{format:?}");
+        }
     }
 
     /// Clés d'une entrée `.desktop` (groupe `[Desktop Entry]`).
@@ -455,25 +550,151 @@ mod tests {
         }
     }
 
+    /// Dossiers que le `.rpm` retire à sa désinstallation : arguments du `rmdir` de son
+    /// `post_uninstall_script`, dans l'ordre, sans `/` initial.
+    fn rpm_removed_dirs() -> Vec<String> {
+        let script = metadata("generate-rpm")["post_uninstall_script"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(script.contains("if [ \"$1\" -eq 0 ]; then"), "{script}");
+        let line = script
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("rmdir "))
+            .unwrap_or_else(|| panic!("pas de rmdir :\n{script}"));
+        assert!(
+            line.starts_with("rmdir --ignore-fail-on-non-empty /") && line.ends_with("|| :"),
+            "{line}"
+        );
+        line.split_whitespace()
+            .filter(|w| w.starts_with('/'))
+            .map(|w| w.trim_start_matches('/').to_owned())
+            .collect()
+    }
+
+    /// Le `.rpm` retire à sa désinstallation les dossiers qui sont à lui (sous
+    /// `usr/share/media-analyzer` et `usr/share/doc/media-analyzer`), du plus profond au plus
+    /// haut : `dnf remove` ne laisse plus de dossiers vides. cargo-generate-rpm 0.21.1 ne sait pas
+    /// les inscrire dans le paquet (`dir = true` échoue), d'où le `post_uninstall_script`. Ceux
+    /// de l'interface viennent de `app/dist` (`assets/` de Vite au moins). Les dossiers du système
+    /// (`usr/bin`…) ne sont pas touchés : ils appartiennent à d'autres paquets.
+    #[test]
+    fn rpm_declares_its_directories() {
+        const OWN: [&str; 2] = ["usr/share/media-analyzer", "usr/share/doc/media-analyzer"];
+        let ui = "usr/share/media-analyzer/app";
+        let mut expected = std::collections::BTreeSet::new();
+        for path in installed("generate-rpm") {
+            let path = path.trim_end_matches('/');
+            // Le dossier de l'interface (motif) et chacun de ses ancêtres propres.
+            let mut dirs: Vec<&Path> = Path::new(path).ancestors().skip(1).collect();
+            if path == ui {
+                dirs.push(Path::new(ui));
+            }
+            for d in dirs {
+                let d = d.to_str().unwrap();
+                if OWN
+                    .iter()
+                    .any(|own| d == *own || d.starts_with(&format!("{own}/")))
+                {
+                    expected.insert(d.to_owned());
+                }
+            }
+        }
+        expected.insert(format!("{ui}/assets"));
+        let dist = crate::repo_root().join("app/dist");
+        if dist.is_dir() {
+            for e in walkdir::WalkDir::new(&dist).min_depth(1) {
+                let e = e.unwrap();
+                if e.file_type().is_dir() {
+                    let rel = e.path().strip_prefix(&dist).unwrap().to_str().unwrap();
+                    expected.insert(format!("{ui}/{rel}"));
+                }
+            }
+        }
+        let removed = rpm_removed_dirs();
+        let set: std::collections::BTreeSet<String> = removed.iter().cloned().collect();
+        assert_eq!(set, expected);
+        assert_eq!(set.len(), removed.len(), "doublon : {removed:?}");
+        // Un dossier vient après tous ses sous-dossiers (sinon il n'est pas encore vide).
+        for (i, d) in removed.iter().enumerate() {
+            for later in &removed[i + 1..] {
+                assert!(
+                    !later.starts_with(&format!("{d}/")),
+                    "{later} après son parent {d}"
+                );
+            }
+        }
+        // Aucune entrée `dir = true` (cassée dans cargo-generate-rpm 0.21.1).
+        for a in metadata("generate-rpm")["assets"].as_array().unwrap() {
+            assert!(a.get("dir").is_none(), "{a}");
+        }
+    }
+
     /// Adresse publique du dépôt, seule mention admise du compte GitHub dans les paquets.
     const REPO_URL: &str = "https://github.com/guyot-bertrand/media-analyzer";
+
+    /// Fichiers à contrôler : le manifeste de `ma-app` et tout `dir`, sous-dossiers compris.
+    fn identity_files(manifest: &Path, dir: &Path) -> Vec<PathBuf> {
+        let mut files = vec![manifest.to_path_buf()];
+        for e in walkdir::WalkDir::new(dir).sort_by_file_name() {
+            let e = e.unwrap();
+            if e.file_type().is_file() {
+                files.push(e.into_path());
+            }
+        }
+        files
+    }
+
+    /// Fichiers de `files` qui citent l'identité du porteur (hors adresse du dépôt).
+    fn identity_leaks(files: &[PathBuf]) -> Vec<String> {
+        let mut leaks = Vec::new();
+        for f in files {
+            let bytes = std::fs::read(f).unwrap();
+            let text = String::from_utf8_lossy(&bytes)
+                .to_lowercase()
+                .replace(REPO_URL, "");
+            for needle in ["guyot", "orange.fr"] {
+                if text.contains(needle) {
+                    leaks.push(format!("{needle} dans {}", f.display()));
+                }
+            }
+        }
+        leaks
+    }
 
     #[test]
     fn packaging_metadata_carries_no_personal_identity() {
         let root = crate::repo_root();
-        let mut files = vec![root.join("crates/ma-app/Cargo.toml")];
-        for e in std::fs::read_dir(root.join("packaging")).unwrap() {
-            files.push(e.unwrap().path());
-        }
-        for f in files {
-            let text = std::fs::read_to_string(&f)
-                .unwrap()
-                .to_lowercase()
-                .replace(REPO_URL, "");
-            for needle in ["guyot", "orange.fr"] {
-                assert!(!text.contains(needle), "{needle} dans {}", f.display());
-            }
-        }
+        let files = identity_files(
+            &root.join("crates/ma-app/Cargo.toml"),
+            &root.join("packaging"),
+        );
+        assert!(files.len() > 5, "{files:?}");
+        assert_eq!(identity_leaks(&files), Vec::<String>::new());
+    }
+
+    #[test]
+    fn packaging_identity_check_is_recursive() {
+        let tmp = std::env::temp_dir().join(format!("ma-xtask-identity-{}", std::process::id()));
+        let nested = tmp.join("packaging/a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let manifest = tmp.join("Cargo.toml");
+        std::fs::write(&manifest, format!("url = \"{REPO_URL}\"\n")).unwrap();
+        std::fs::write(tmp.join("packaging/top"), "rien\n").unwrap();
+        let deep = nested.join("deep.txt");
+        std::fs::write(&deep, "Mainteneur : X GUYOT <x@orange.fr>\n").unwrap();
+        let files = identity_files(&manifest, &tmp.join("packaging"));
+        let leaks = identity_leaks(&files);
+        std::fs::remove_dir_all(&tmp).unwrap();
+        assert!(files.contains(&deep), "{files:?}");
+        assert_eq!(
+            leaks,
+            [
+                format!("guyot dans {}", deep.display()),
+                format!("orange.fr dans {}", deep.display())
+            ]
+        );
     }
 
     #[test]
