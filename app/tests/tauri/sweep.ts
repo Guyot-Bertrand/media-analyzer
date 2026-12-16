@@ -80,7 +80,15 @@ export function expectAreas(areas: Set<string>, expected: readonly string[]): vo
   for (const area of expected) expect({ area, reached: areas.has(area) }).toEqual({ area, reached: true });
 }
 
-/** Message de dépôt affiché : il ne recouvre pas la barre d'état. */
+/**
+ * Aucun message de dépôt affiché : à attendre avant un dépôt, pour que [`noticeShown`] ne prenne
+ * jamais le message encore affiché du dépôt précédent (dit 6 s, `NOTICE_MS` de `openFlow.tsx`).
+ */
+export async function noticeCleared(): Promise<void> {
+  await until("message du dépôt précédent effacé", async () => !(await $(NOTICE).isExisting()), 15_000);
+}
+
+/** Message de dépôt affiché (dépôt fait après [`noticeCleared`]) : il ne recouvre pas la barre d'état. */
 export async function noticeShown(): Promise<void> {
   await until("message de dépôt", () => $(NOTICE).isExisting());
   expect(await driver.run(noticeOverlap, "")).toBe(0);
@@ -99,6 +107,7 @@ export const filesReady = (): number => testLog().filter((l) => l["event"] === "
  */
 export async function dropMain(onNotice: () => Promise<void>): Promise<void> {
   const { corpus } = session();
+  await noticeCleared();
   await invoke("test_drop", { paths: [join(corpus, "tr_cc.ts"), join(corpus, "ts_ref.ts")] });
   await noticeShown();
   await onNotice();
@@ -120,6 +129,7 @@ export async function waitAnalysed(): Promise<void> {
  * écran ; `onNotice` le balaye.
  */
 export async function dropDirectory(onNotice: () => Promise<void>): Promise<void> {
+  await noticeCleared();
   await invoke("test_drop", { paths: [session().corpus] });
   await noticeShown();
   await onNotice();
