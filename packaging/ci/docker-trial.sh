@@ -26,6 +26,13 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+# Commande longue (docker exec d'une construction, apt) en arrière-plan puis `wait` : INT ou TERM
+# interrompt `wait` aussitôt, et le trap supprime les conteneurs sans attendre la fin de la
+# commande. `<&0` garde l'entrée standard (heredoc, tube), qu'un `&` remplacerait par /dev/null.
+long() {
+  "$@" <&0 &
+  wait "$!"
+}
 
 out="$root/target/package/docker/$version"
 mkdir -p "$out"
@@ -41,7 +48,7 @@ docker run -d --name "$name-build" "ubuntu:$version" sleep infinity >/dev/null
 docker exec "$name-build" mkdir -p /src /ci
 git -C "$root" archive --format=tar HEAD | docker exec -i "$name-build" tar -x -C /src
 docker cp "$ci/deb-build-deps.sh" "$name-build:/ci/"
-docker exec -i "$name-build" bash -s <<'BUILD'
+long docker exec -i "$name-build" bash -s <<'BUILD'
 set -euo pipefail
 bash /ci/deb-build-deps.sh
 # Node 24 : archive officielle, vérifiée par SHASUMS256.txt.
@@ -74,7 +81,7 @@ docker run -d --name "$name-verify" "ubuntu:$version" sleep infinity >/dev/null
 docker exec "$name-verify" mkdir -p /ci /pkg
 docker cp "$ci/verify-deb.sh" "$name-verify:/ci/"
 docker cp "$deb" "$name-verify:/pkg/"
-docker exec "$name-verify" bash /ci/verify-deb.sh "/pkg/$(basename "$deb")"
+long docker exec "$name-verify" bash /ci/verify-deb.sh "/pkg/$(basename "$deb")"
 docker rm -f "$name-verify" >/dev/null
 echo "==> $(basename "$deb") vérifié dans ubuntu:$version"
 
@@ -100,7 +107,7 @@ echo "==> ordre : 0.6.0-1 < $v_old < $v_new"
 # Index apt, avec nouveaux essais et délais comme dans verify-deb.sh.
 apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
 for n in 1 2 3; do
-  if docker exec "$name-cross" apt-get "${apt_opts[@]}" update -qq; then break; fi
+  if long docker exec "$name-cross" apt-get "${apt_opts[@]}" update -qq; then break; fi
   echo "apt-get update : échec (essai $n/3)" >&2
   [ "$n" -lt 3 ] || exit 1
   sleep 20
@@ -108,7 +115,7 @@ done
 # Refus attendu pour une dépendance non satisfaite (libavcodec60), pas pour une autre raison :
 # code 100 d'apt, dépendance non satisfaite et libavcodec60 cités.
 status=0
-docker exec -e DEBIAN_FRONTEND=noninteractive "$name-cross" \
+long docker exec -e DEBIAN_FRONTEND=noninteractive "$name-cross" \
   apt-get "${apt_opts[@]}" install -y "/pkg/$(basename "$old")" >"$out/cross-install.log" 2>&1 ||
   status=$?
 cat "$out/cross-install.log"

@@ -123,9 +123,9 @@ pub fn remap_config(root: &Path, home: Option<&Path>) -> String {
 
 /// Étapes de construction : interface, binaire release (feature `ma-ffmpeg/<feature>`, dossier
 /// de l'interface installée, chemins de `root` et de `home` retirés par [`remap_config`]),
-/// paquet écrit dans `out`. `release` : révision du `.deb` ([`deb_revision`]) ou champ `release` du `.rpm` ([`rpm_release`]) ; `binary` : binaire construit,
-/// copié dans [`STAGED_BINARY`] puis débarrassé de ses symboles pour le `.rpm` (cargo-deb le
-/// fait lui-même sur sa copie).
+/// paquet écrit dans `out`. `release` : révision du `.deb` ([`deb_revision`]) ou champ `release`
+/// du `.rpm` ([`rpm_release`]) ; `binary` : binaire construit, copié dans [`STAGED_BINARY`] puis
+/// débarrassé de ses symboles pour le `.rpm` (cargo-deb le fait lui-même sur sa copie).
 pub fn steps(
     root: &Path,
     home: Option<&Path>,
@@ -428,6 +428,10 @@ mod tests {
         assert_eq!(
             package_file_name(Format::Rpm, "0.6.0", "1.fc41", "x86_64"),
             "media-analyzer-0.6.0-1.fc41.x86_64.rpm"
+        );
+        assert_eq!(
+            package_file_name(Format::Rpm, "0.7.0", "1.fc44", "x86_64"),
+            "media-analyzer-0.7.0-1.fc44.x86_64.rpm"
         );
         assert_eq!(
             package_file_name(Format::Deb, "0.6.0", "1", "amd64"),

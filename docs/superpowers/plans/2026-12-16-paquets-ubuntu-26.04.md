@@ -14,6 +14,12 @@ un essai local Docker) ; le workflow de tag publie les trois paquets.
 
 ## Global Constraints
 
+> **Amendement (2026-12-16, ruling du contrôleur, tâche 3)** : les fichiers livrés s'appellent
+> `media-analyzer_<v>_ubuntu<V>_amd64.deb` (`media-analyzer_0.7.0_ubuntu24.04_amd64.deb`,
+> `media-analyzer_0.7.0_ubuntu26.04_amd64.deb`), car GitHub renomme les caractères spéciaux (dont
+> `~`) des fichiers joints à une version. La version Debian reste `<v>-1~ubuntu<V>`. Les noms avec
+> `~` cités plus bas (contraintes, tâches 2 et 3) sont ceux d'avant l'amendement.
+
 - Le PDF `CMA-1820-User-Guide.pdf` n'est jamais commité ni empaqueté (dépôt public).
 - Métadonnées publiées : noms et adresses factices (`Media Analyzer <media-analyzer@example.invalid>`), jamais ceux du porteur.
 - Rien de fusionné, poussé ni tagué sans accord du porteur. Pas de sudo sur la machine hôte.

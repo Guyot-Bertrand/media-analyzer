@@ -20,6 +20,9 @@ sudo apt install -y build-essential curl wget file pkg-config clang libclang-dev
   libswresample-dev libva-dev
 ```
 
+Même liste que `packaging/ci/deb-build-deps.sh` (CI et essai Docker), qui y ajoute `git` et
+`ca-certificates` : modifier les deux ensemble.
+
 ### Fedora
 
 Les décodeurs H.264/HEVC de FFmpeg ne sont pas dans `ffmpeg-free` : activer **RPM Fusion** (free) puis installer `ffmpeg-devel`.
@@ -275,8 +278,8 @@ systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une cop
 l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand les paquets
 24.04 et 26.04 y sont tous deux, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
 `…-1~ubuntu24.04` < `…-1~ubuntu26.04`) et que le paquet 24.04 est refusé par une 26.04
-(code 100 d'apt, `libavcodec60` non satisfaite). Les conteneurs `ma-trial-<version>-<pid>-*` sont supprimés à la
-sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
+(code 100 d'apt, `libavcodec60` non satisfaite). Les conteneurs `ma-trial-<version>-<pid>-*`
+sont supprimés à la sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
 
 ## 4. Outils de test uniquement (non requis pour construire)
 

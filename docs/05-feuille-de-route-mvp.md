@@ -410,6 +410,17 @@ Décisions qui restent au porteur (non tranchées en M6b) : SYN.ERR.01 (rouge ou
 - **Fait** : un `.deb` par version d'Ubuntu, révision `1~ubuntu<VERSION_ID>` (version Debian `0.7.0-1~ubuntu24.04`, `0.7.0-1~ubuntu26.04`) ; fichiers livrés sans `~`, qu'une page de version GitHub renommerait (`media-analyzer_0.7.0_ubuntu24.04_amd64.deb`, `media-analyzer_0.7.0_ubuntu26.04_amd64.deb` ; noms vérifiés après publication par le job `release`) ; CI sur tag : construction et vérification de chaque `.deb` dans un conteneur `ubuntu:<version>` (scripts partagés `packaging/ci/deb-build-deps.sh` et `packaging/ci/verify-deb.sh`), publication des trois paquets et de `SHA256SUMS` ; essai local `packaging/ci/docker-trial.sh <version>`.
 - **libclang sur 26.04** : aucun épinglage nécessaire ; le clang par défaut de 26.04 (libclang 21) donne des liaisons rsmpeg complètes (construction réelle dans Docker), contrairement à la libclang 22 de Fedora 44.
 - **arm retiré** : `cargo xtask package` refuse toute architecture autre que x86_64 ; `deny.toml` ne vise plus que `x86_64-unknown-linux-gnu`. Aucun paquet arm n'avait été publié.
+- **Restes acceptés** (relecture finale de la branche) :
+  - *Noms relus après publication* : le job `release` ne relit les noms des fichiers joints qu'une fois la version publique. Un écart fait échouer le job, mais la version reste publiée avec les mauvais noms. Accepté : les noms n'ont que des caractères `[A-Za-z0-9._-]`, ce qui rend un écart presque impossible ; un passage par un brouillon (`gh release create --draft`, relecture, puis `gh release edit --draft=false`) ajouterait deux appels qui ne peuvent être essayés qu'au tag, sur le seul chemin vérifiable uniquement au tag ; un écart se répare à la main (renommer ou supprimer les fichiers joints).
+  - *Boucle de nouveaux essais d'apt en plusieurs exemplaires* (deux étapes du workflow, `deb-build-deps.sh`, `verify-deb.sh`, `docker-trial.sh`) : les étapes du workflow tournent avant le checkout, quand les scripts ne sont pas encore là ; leur commentaire désigne la source.
+  - *« Installation en 3 lignes »* des notes 0.7.0 : deux lignes apt au choix (24.04 ou 26.04), chaque système reste à trois lignes.
+- **Vérifiable seulement au tag** (l'essai Docker local couvre la construction, la vérification et les contrôles croisés, pas les actions GitHub) :
+  - `ubuntu:26.04` se télécharge sur le runner, et le Node des actions (checkout, setup-node, upload et download-artifact) tourne dans ce conteneur ;
+  - `actions/checkout` fait un vrai clone dans un conteneur ubuntu nu après l'installation de git, et `setup-node` et `dtolnay/rust-toolchain` marchent dans `ubuntu:<version>` (schéma éprouvé sur `fedora:44` seulement) ;
+  - apt sur les miroirs du runner reste sous 90 min (`deb`) et 20 min (`verify-deb`) ;
+  - les artefacts `pkg-deb-24.04` et `pkg-deb-26.04` sont rassemblés par `pattern: pkg-*` et `merge-multiple`, sans collision ;
+  - `gh release create` publie les noms tels quels, et `gh release view --json assets` liste les quatre fichiers juste après la création ;
+  - les liens relatifs des notes sont réécrits (inchangé, éprouvé en 0.6.0).
 - **Étape suivante : Ubuntu 22.04** (demandée par le porteur). Elle livre FFmpeg 4.4 (`libavcodec58`), sous le minimum de rsmpeg 0.18 (FFmpeg 6 à 8) : un paquet construit sur le FFmpeg du système est impossible. Piste : FFmpeg embarqué dans le paquet (approche 3 de la spec, écartée pour 26.04).
 
 ## Reports de M2b vers M8
