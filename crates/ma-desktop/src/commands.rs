@@ -288,17 +288,25 @@ async fn open_dialog<R: Runtime>(
         .map(|p| p.to_string_lossy().into_owned()))
 }
 
-/// Fichier passé à la commande, rendu une seule fois (`null` ensuite, ou s'il n'y en a pas).
+/// Fichier à ouvrir au démarrage, rendu une seule fois (`null` ensuite, ou s'il n'y en a pas) :
+/// celui passé à la commande, sinon le dernier reçu d'une 2e commande avant cet appel. L'interface
+/// s'abonne à `ma-open-path` avant de l'appeler : dès lors, les fichiers suivants sont émis.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 fn take_initial_path(state: State<'_, Desktop>) -> Option<String> {
-    let path = state
+    let initial = state
         .initial_path
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take()?
-        .to_string_lossy()
-        .into_owned();
+        .take();
+    let mut forwarded = state
+        .forwarded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    forwarded.ready = true;
+    // Le fichier de la commande prime ; les deux sont vidés, aucun ne peut être rendu deux fois.
+    let pending = forwarded.pending.take();
+    let path = initial.or(pending)?.to_string_lossy().into_owned();
     #[cfg(feature = "test-hooks")]
     crate::events::test_log("initial_path", &serde_json::json!({ "path": path }));
     Some(path)

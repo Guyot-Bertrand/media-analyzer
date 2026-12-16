@@ -15,7 +15,7 @@ use tauri::test::{
 use tauri::webview::InvokeRequest;
 use tauri::{App, Listener, Manager, WebviewWindow, WebviewWindowBuilder};
 
-use crate::events::{DROP_EVENT, ENGINE_EVENT, OPEN_PATH_EVENT};
+use crate::events::{DRAG_EVENT, DROP_EVENT, ENGINE_EVENT, OPEN_PATH_EVENT};
 use crate::test_support::{EVENT_WAIT, engine, ts_ref};
 use crate::{DesktopConfig, MAIN_WINDOW, events, setup};
 
@@ -256,6 +256,7 @@ fn open_path_and_drops_are_emitted_to_the_window() {
     let h = harness(None);
     let opened = listen(&h.app, OPEN_PATH_EVENT);
     let dropped = listen(&h.app, DROP_EVENT);
+    invoke(&h.window, "take_initial_path", json!({})).unwrap();
     events::open_path(h.app.handle(), std::path::Path::new("/a b/é.ts"));
     assert_eq!(
         opened.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -285,12 +286,45 @@ fn open_path_and_drops_are_emitted_to_the_window() {
     assert!(dropped.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
+/// Survol d'un glisser-déposer : `ma-drag` à l'entrée (`over` vrai) et à la sortie ou au dépôt
+/// (faux), rien tant que le survol se poursuit.
+#[test]
+fn drag_enter_and_leave_are_emitted_for_the_highlight() {
+    let h = harness(None);
+    let dragged = listen(&h.app, DRAG_EVENT);
+    let pos = tauri::PhysicalPosition::new(0.0, 0.0);
+    let window = h.window.as_ref().window();
+    for event in [
+        tauri::DragDropEvent::Enter {
+            paths: vec!["/x/1.ts".into()],
+            position: pos,
+        },
+        tauri::DragDropEvent::Over { position: pos },
+        tauri::DragDropEvent::Leave,
+        tauri::DragDropEvent::Drop {
+            paths: vec![],
+            position: pos,
+        },
+    ] {
+        crate::on_window_event(&window, &tauri::WindowEvent::DragDrop(event));
+    }
+    for over in [true, false, false] {
+        assert_eq!(
+            dragged.recv_timeout(Duration::from_secs(5)).unwrap(),
+            json!({ "over": over })
+        );
+    }
+    assert!(dragged.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
 /// 2e commande `media-analyzer <fichier>` : son fichier part vers la fenêtre (`ma-open-path`) ;
 /// sans fichier, rien n'est émis (la fenêtre est seulement passée au premier plan).
 #[test]
 fn second_instance_forwards_its_file_to_the_window() {
     let h = harness(None);
     let opened = listen(&h.app, OPEN_PATH_EVENT);
+    // Interface prête (elle a lu le fichier de la commande) : les fichiers reçus sont émis.
+    invoke(&h.window, "take_initial_path", json!({})).unwrap();
     crate::second_instance(h.app.handle(), None);
     assert!(opened.recv_timeout(Duration::from_millis(200)).is_err());
     crate::second_instance(
@@ -300,6 +334,37 @@ fn second_instance_forwards_its_file_to_the_window() {
     assert_eq!(
         opened.recv_timeout(Duration::from_secs(5)).unwrap(),
         json!({ "path": "/« dossier é »/l'essai 1.ts" })
+    );
+}
+
+/// Revue de la tâche 2 : un fichier d'une 2e commande reçu avant que l'interface soit prête
+/// n'est pas perdu : le dernier est rendu par `take_initial_path`, une seule fois, sans événement
+/// (l'interface ne l'ouvrirait pas deux fois) ; le fichier de la commande prime.
+#[test]
+fn forwarded_path_before_ui_is_ready_is_taken_once() {
+    let h = harness(None);
+    let opened = listen(&h.app, OPEN_PATH_EVENT);
+    crate::second_instance(h.app.handle(), Some(std::path::Path::new("/a/1.ts")));
+    crate::second_instance(h.app.handle(), Some(std::path::Path::new("/a/2.ts")));
+    assert!(opened.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(json!("/a/2.ts"))
+    );
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(Value::Null)
+    );
+
+    let h = harness(Some("/cli.ts"));
+    crate::second_instance(h.app.handle(), Some(std::path::Path::new("/a/3.ts")));
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(json!("/cli.ts"))
+    );
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(Value::Null)
     );
 }
 

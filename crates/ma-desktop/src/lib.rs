@@ -9,7 +9,7 @@
 //! Commandes (noms appelés par l'interface) : `engine_call`, `host_stat`, `host_complete`,
 //! `host_list`, `host_home`, `host_info`, `host_quit`, `open_dialog`, `take_initial_path` ;
 //! avec la feature `test-hooks` seulement, `test_drop`. Événements émis vers la fenêtre :
-//! `ma-engine`, `ma-open-path`, `ma-drop`.
+//! `ma-engine`, `ma-open-path`, `ma-drop`, `ma-drag`.
 //!
 //! Lancement en deux temps ([`Window`]) : [`Window::open`] construit l'application, dont le
 //! greffon `tauri-plugin-single-instance` ; une 2e instance y passe ses arguments à la première
@@ -84,6 +84,18 @@ pub(crate) struct Desktop {
     pub version: String,
     /// Fichier passé à la commande, pris une seule fois (`take_initial_path`).
     pub initial_path: Mutex<Option<PathBuf>>,
+    /// Fichier reçu d'une 2e commande, et si l'interface est prête à le recevoir.
+    pub forwarded: Mutex<Forwarded>,
+}
+
+/// Fichier d'une 2e commande : gardé tant que l'interface n'a pas lu `take_initial_path` (elle
+/// s'abonne à `ma-open-path` avant), émis ensuite.
+#[derive(Debug, Default)]
+pub(crate) struct Forwarded {
+    /// `take_initial_path` a été appelée : l'interface écoute `ma-open-path`.
+    pub ready: bool,
+    /// Dernier fichier reçu avant ce moment, rendu par `take_initial_path` (une seule fois).
+    pub pending: Option<PathBuf>,
 }
 
 impl Desktop {
@@ -271,6 +283,7 @@ fn state(
         engine: RwLock::new(Some(engine)),
         version: cfg.version,
         initial_path: Mutex::new(cfg.initial_path),
+        forwarded: Mutex::new(Forwarded::default()),
     };
     (desktop, PendingEvents(Mutex::new(Some(events))))
 }
@@ -310,8 +323,12 @@ fn base<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         .invoke_handler(commands::handler())
 }
 
-/// Événements de la fenêtre : un dépôt terminé est émis sous `ma-drop`.
+/// Événements de la fenêtre : un dépôt terminé est émis sous `ma-drop`, l'entrée et la sortie des
+/// fichiers sous `ma-drag`.
 fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if let Some(over) = events::drag_state(event) {
+        events::emit_drag(window.app_handle(), over);
+    }
     if let Some(paths) = events::dropped_paths(event) {
         events::emit_drop(window.app_handle(), paths);
     }
