@@ -29,13 +29,17 @@ const ENGINE_EVENT = "ma-engine";
 /** En-tête de l'état d'une réponse de `frame://`. */
 const STATUS_HEADER = "x-ma-status";
 
+/**
+ * Genres que l'application envoie en `{ kind, detail }`. Ni `mock_miss` (propre au mock : cette
+ * chaîne ne doit pas entrer dans la construction servie, voir `i18n/errors.ts`), ni `missing` et
+ * `denied` (propres à `host_list`, lus par `list` avant `hostFailure`) : ils deviennent `other`.
+ */
 const KINDS: ReadonlySet<string> = new Set<TransportFailureKind>([
   "disconnected",
   "token",
   "unknown_method",
   "bad_request",
   "bytes_method",
-  "mock_miss",
   "http",
   "other",
 ]);

@@ -8,7 +8,6 @@
 // (`cargo xtask ui check` le vérifie).
 import { bridgeBase, connectBridge, readToken } from "./bridge";
 import { TransportFailure } from "./errors";
-import { TauriTransport, isTauri, tauriHost } from "./tauri";
 import type { Host, Transport } from "./types";
 
 const loadMock = import.meta.env.VITE_MOCK === "1" ? () => import("./mock") : null;
@@ -27,7 +26,11 @@ export async function selectBackend(
     }
     return { transport: new MockTransport(rec), host: mockHost };
   }
-  if (isTauri(window)) return { transport: new TauriTransport(), host: tauriHost() };
+  // Test de `isTauri` en ligne : `./tauri` (et `@tauri-apps/api`) ne se charge que dans la fenêtre.
+  if ("__TAURI_INTERNALS__" in window) {
+    const { TauriTransport, tauriHost } = await import("./tauri");
+    return { transport: new TauriTransport(), host: tauriHost() };
+  }
   const token = readToken(loc, window.history, window.sessionStorage);
   const base = bridgeBase(loc.href, import.meta.env.BASE_URL);
   const { transport, host } = await connectBridge({ base, token });
