@@ -1,0 +1,339 @@
+// Banc de mesure de l'interface réelle (M6b, Tâche 13), commun à la fenêtre Tauri
+// (`tests/tauri/measure.e2e.ts`, WebdriverIO) et au mode navigateur (`tests/bridge/measure.spec.ts`,
+// Playwright). Lancé seulement avec `MA_MEASURE=1`, jamais par la CI ; il ne couvre aucune exigence
+// (aucun `covers`). Les fonctions `page*` s'exécutent DANS la page : chacune est autonome (sérialisée
+// par `browser.execute` ou `page.evaluate`, elle ne lit rien du module) et prend un seul argument.
+// Les marques `performance` (`ma-bench:…`) sont posées par ces fonctions, jamais par l'interface
+// livrée. Le reste (graine, statistiques, garde de charge) tourne dans Node.
+import { loadavg } from "node:os";
+
+/** Une action de navigation : pas (flèche), saut (« Aller à »), défilement des vignettes. */
+export type NavAction =
+  | { type: "step"; key: "ArrowRight" | "ArrowLeft"; expect: number; measure: boolean }
+  | { type: "jump"; to: number; measure: boolean }
+  | { type: "wheel"; frames: number; from: number };
+
+/** Série d'actions jouée dans la page. */
+export interface NavPlan {
+  label: string;
+  actions: NavAction[];
+  /** Intervalle minimal entre deux débuts d'action mesurée (ms), 0 : enchaînées. */
+  paceMs: number;
+  /** Attente maximale d'une image (ms) ; au-delà, l'action est comptée en échec. */
+  timeoutMs: number;
+  /** Modulo du numéro incrusté (`code_modulo` du manifeste du corpus). */
+  modulo: number;
+  /** Contrôle du numéro incrusté (faux quand la bande n'est pas dans la région visible). */
+  check?: boolean;
+}
+
+/** Résultat d'une série : durées des actions mesurées (ms), dans l'ordre. */
+export interface NavResult {
+  label: string;
+  /** De l'action à l'animation qui suit l'image affichée (`requestAnimationFrame`). */
+  ms: number[];
+  /** De l'action au rendu React qui pose l'image (`data-pres` de la vue Vidéo). */
+  commitMs: number[];
+  /** Images dont le numéro incrusté (pixels du canvas) ne correspond pas. */
+  badPixels: number;
+  /** Images dont les pixels n'ont pas pu être lus (canvas effacé après présentation). */
+  unchecked: number;
+  /** Actions sans image dans `timeoutMs`. */
+  timeouts: number;
+  /** Durées d'attente des vignettes lointaines (ms), une par défilement. */
+  wheelMs: number[];
+  /**
+   * De l'action à l'arrivée des pixels de l'image (`frame://…/frame_pixels`), quand le banc de la
+   * fenêtre relève ses requêtes (`__maBenchCalls`) ; `NaN` sinon.
+   */
+  bytesMs: number[];
+}
+
+/**
+ * Joue `plan` dans la page : chaque action mesurée part d'une marque `ma-bench:<label>:<i>:start`
+ * et finit à l'animation qui suit l'image demandée (`performance.measure`). Le numéro incrusté
+ * est contrôlé après la mesure, hors de sa durée.
+ */
+export async function pageNav(plan: NavPlan): Promise<NavResult> {
+  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, timeouts: 0, wheelMs: [], bytesMs: [] };
+  const pres = (): number | null => {
+    const v = document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
+    return v === null || v === undefined ? null : Number(v);
+  };
+  const code = (): number | null => {
+    const c = document.querySelector('[data-testid="video-canvas"]');
+    if (!(c instanceof HTMLCanvasElement)) return null;
+    const gl = c.getContext("webgl2");
+    if (gl === null) return null;
+    const w = gl.drawingBufferWidth;
+    const h = gl.drawingBufferHeight;
+    if (w === 0 || h === 0) return null;
+    const row = new Uint8Array(w * 4);
+    gl.readPixels(0, h >> 1, w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+    const tints = new Set<string>();
+    for (let i = 0; i < row.length; i += 4) tints.add(`${row[i]},${row[i + 1]},${row[i + 2]}`);
+    if (tints.size < 2) return null;
+    gl.readPixels(0, h - 1 - Math.floor(h / 48), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+    let n = 0;
+    for (let i = 0; i < 16; i++) {
+      const x = Math.floor(((i + 0.5) * w) / 16);
+      if ((row[x * 4] ?? 0) >= 128) n |= 1 << i;
+    }
+    return n;
+  };
+  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  /** Instant du rendu qui affiche `target`, `null` après `timeout`. */
+  const shown = (target: number, timeout: number): Promise<number | null> =>
+    new Promise((resolve) => {
+      if (pres() === target) {
+        resolve(performance.now());
+        return;
+      }
+      const obs = new MutationObserver(() => {
+        if (pres() !== target) return;
+        obs.disconnect();
+        clearTimeout(timer);
+        resolve(performance.now());
+      });
+      obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-pres"] });
+      const timer = setTimeout(() => {
+        obs.disconnect();
+        resolve(null);
+      }, timeout);
+    });
+  /** Vignettes de la barre toutes à partir de `from`, et leurs images dessinées (ou refusées). */
+  const farThumbsReady = (from: number): boolean => {
+    const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="thumb"]')];
+    if (cards.length === 0) return false;
+    return cards.every((c) => {
+      if (Number(c.dataset["pres"]) < from) return false;
+      const state = c.querySelector("canvas")?.getAttribute("data-state");
+      return state === undefined || state === null || state !== "loading";
+    });
+  };
+  let lastStart = -Infinity;
+  for (const [i, a] of plan.actions.entries()) {
+    if (a.type === "wheel") {
+      const bar = document.querySelector('[data-testid="thumbbar"]');
+      if (bar === null) throw new Error("barre des vignettes absente");
+      const t0 = performance.now();
+      bar.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 * a.frames, deltaMode: 0, bubbles: true, cancelable: true }));
+      while (!farThumbsReady(a.from)) {
+        if (performance.now() - t0 > plan.timeoutMs) throw new Error(`vignettes lointaines non prêtes (${a.from})`);
+        await sleep(10);
+      }
+      out.wheelMs.push(performance.now() - t0);
+      continue;
+    }
+    const target = a.type === "step" ? a.expect : a.to;
+    if (a.measure && plan.paceMs > 0) {
+      const wait = plan.paceMs - (performance.now() - lastStart);
+      if (wait > 0) await sleep(wait);
+    }
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const name = `ma-bench:${plan.label}:${i}`;
+    const t0 = performance.now();
+    lastStart = t0;
+    performance.mark(`${name}:start`);
+    if (a.type === "step") {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: a.key, code: a.key, bubbles: true, cancelable: true }));
+    } else {
+      const input = document.querySelector<HTMLInputElement>('[data-testid="goto-input"]');
+      if (input === null) throw new Error("champ « Aller à » absent");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(a.to));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+    }
+    const committed = await shown(target, plan.timeoutMs);
+    if (committed === null) {
+      out.timeouts += 1;
+      if (!a.measure) throw new Error(`${plan.label} : image ${target} non affichée (vue : ${pres()})`);
+      continue;
+    }
+    const painted = await frame();
+    performance.mark(`${name}:end`);
+    performance.measure(name, `${name}:start`, `${name}:end`);
+    if (a.measure) {
+      out.ms.push(painted - t0);
+      out.commitMs.push(committed - t0);
+      const calls = (window as unknown as { __maBenchCalls?: { m: string; t0: number; t1: number }[] }).__maBenchCalls ?? [];
+      const bytes = calls.filter((c) => c.m === "bytes:frame_pixels" && c.t1 >= t0 && c.t1 <= committed).at(-1);
+      out.bytesMs.push(bytes === undefined ? NaN : bytes.t1 - t0);
+      const c = plan.check === false ? null : code();
+      if (c === null) out.unchecked += 1;
+      else if (c !== target % plan.modulo) out.badPixels += 1;
+    }
+  }
+  return out;
+}
+
+/** Ouverture du panneau du rapport (Ctrl+2 deux fois : masqué, puis montré) jusqu'aux lignes lues (ms). */
+export async function pageReportShow(total: string): Promise<number> {
+  const key = (): boolean =>
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", code: "Digit2", ctrlKey: true, bubbles: true, cancelable: true }));
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  key();
+  const hideStart = performance.now();
+  while (document.querySelector('[data-testid="report-view"]') !== null) {
+    if (performance.now() - hideStart > 10_000) throw new Error("rapport non masqué");
+    await sleep(10);
+  }
+  await frame();
+  const ready = (): boolean => {
+    const totalText = document.querySelector('[data-testid="report-total"]')?.textContent ?? "";
+    if (!totalText.replace(/[\u00a0\u202f]/g, " ").startsWith(total)) return false;
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="report-row"]')];
+    return rows.length > 0 && rows.every((r) => r.getAttribute("aria-busy") !== "true" && r.dataset["seq"] !== undefined);
+  };
+  performance.mark("ma-bench:report-show:start");
+  const t0 = performance.now();
+  key();
+  await new Promise<void>((resolve, reject) => {
+    const obs = new MutationObserver(() => {
+      if (!ready()) return;
+      obs.disconnect();
+      clearTimeout(timer);
+      resolve();
+    });
+    obs.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    const timer = setTimeout(() => {
+      obs.disconnect();
+      reject(new Error("rapport non affiché en 30 s"));
+    }, 30_000);
+  });
+  const t1 = await frame();
+  performance.mark("ma-bench:report-show:end");
+  performance.measure("ma-bench:report-show", "ma-bench:report-show:start", "ma-bench:report-show:end");
+  return t1 - t0;
+}
+
+/**
+ * Fin du rapport (touche Fin dans la grille) jusqu'à la dernière ligne lue (ms), puis retour au
+ * début ; `lastRowIndex` : rang attendu de la dernière ligne (contrôle du nombre de lignes).
+ */
+export async function pageReportEnd(lastRowIndex: number): Promise<number> {
+  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  const grid = document.querySelector<HTMLElement>('[data-testid="report-table"]');
+  if (grid === null) throw new Error("grille du rapport absente");
+  const rowCount = Number(grid.getAttribute("aria-rowcount"));
+  if (rowCount !== lastRowIndex + 2) throw new Error(`grille de ${rowCount - 1} lignes, ${lastRowIndex + 1} attendues`);
+  grid.focus();
+  const last = (): boolean =>
+    document.querySelector<HTMLElement>(`[data-testid="report-row"][aria-rowindex="${lastRowIndex + 2}"]`)?.dataset["seq"] !== undefined;
+  performance.mark("ma-bench:report-end:start");
+  const t0 = performance.now();
+  grid.dispatchEvent(new KeyboardEvent("keydown", { key: "End", code: "End", bubbles: true, cancelable: true }));
+  await new Promise<void>((resolve, reject) => {
+    if (last()) {
+      resolve();
+      return;
+    }
+    const obs = new MutationObserver(() => {
+      if (!last()) return;
+      obs.disconnect();
+      clearTimeout(timer);
+      resolve();
+    });
+    obs.observe(document.body, { subtree: true, childList: true, attributes: true });
+    const timer = setTimeout(() => {
+      obs.disconnect();
+      reject(new Error("dernière ligne non affichée en 30 s"));
+    }, 30_000);
+  });
+  const t1 = await frame();
+  performance.mark("ma-bench:report-end:end");
+  performance.measure("ma-bench:report-end", "ma-bench:report-end:start", "ma-bench:report-end:end");
+  grid.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", code: "Home", bubbles: true, cancelable: true }));
+  return t1 - t0;
+}
+
+/** Relevé des changements de la progression du tableau de bord TR 101 290 (`tr-kpi-progress`). */
+export function pageWatchProgress(): boolean {
+  const w = window as unknown as { __maBenchProgress?: { t: number; text: string }[]; __maBenchProgressObs?: MutationObserver };
+  w.__maBenchProgressObs?.disconnect();
+  const seen: { t: number; text: string }[] = [];
+  w.__maBenchProgress = seen;
+  let last = "";
+  const read = (): void => {
+    const text = document.querySelector('[data-testid="tr-kpi-progress"]')?.textContent ?? "";
+    if (text === last) return;
+    last = text;
+    seen.push({ t: performance.now(), text });
+  };
+  read();
+  const obs = new MutationObserver(read);
+  obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+  w.__maBenchProgressObs = obs;
+  return true;
+}
+
+/** Changements relevés par `pageWatchProgress` (et arrêt du relevé). */
+export function pageProgress(): { t: number; text: string }[] {
+  const w = window as unknown as { __maBenchProgress?: { t: number; text: string }[]; __maBenchProgressObs?: MutationObserver };
+  w.__maBenchProgressObs?.disconnect();
+  return w.__maBenchProgress ?? [];
+}
+
+/** Tirage pseudo-aléatoire à graine fixe (mulberry32) : entiers de `[0, n)`. */
+export function seeded(seed: number): (n: number) => number {
+  let s = seed >>> 0;
+  return (n: number): number => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4_294_967_296) * n);
+  };
+}
+
+/** Graine des sauts (fixe : mêmes cibles dans la fenêtre et dans le navigateur). */
+export const JUMP_SEED = 0x6d36;
+
+/** `count` cibles de saut dans `[0, total)`, jamais deux fois la même de suite. */
+export function jumpTargets(total: number, count: number, seed = JUMP_SEED): number[] {
+  const next = seeded(seed);
+  const out: number[] = [];
+  while (out.length < count) {
+    const t = next(total);
+    if (t !== out.at(-1)) out.push(t);
+  }
+  return out;
+}
+
+/** Plans de navigation d'un fichier : `count` pas depuis `from` (le 1er exclu s'il suit un saut). */
+export function stepActions(key: "ArrowRight" | "ArrowLeft", from: number, count: number, excludeFirst: boolean): NavAction[] {
+  const dir = key === "ArrowRight" ? 1 : -1;
+  const out: NavAction[] = [{ type: "jump", to: from, measure: false }];
+  let at = from;
+  if (excludeFirst) {
+    at += dir;
+    out.push({ type: "step", key, expect: at, measure: false });
+  }
+  for (let i = 0; i < count; i++) {
+    at += dir;
+    out.push({ type: "step", key, expect: at, measure: true });
+  }
+  return out;
+}
+
+/** p50, p95, p99 et maximum (ms), au rang le plus proche. */
+export function stats(values: number[]): { n: number; p50: number; p95: number; p99: number; max: number } {
+  const v = [...values].sort((a, b) => a - b);
+  const at = (q: number): number => v[Math.min(v.length - 1, Math.max(0, Math.ceil(q * v.length) - 1))] ?? NaN;
+  return { n: v.length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: v.at(-1) ?? NaN };
+}
+
+/** Garde de charge de la machine partagée (plans précédents) : charge sur 1 min < 1,5 avant une série. */
+export const LOAD_LIMIT = 1.5;
+
+/** Attend que la charge sur 1 min passe sous `LOAD_LIMIT` ; rend la charge au lancement et l'attente. */
+export async function waitCalm(): Promise<{ load: number; waitedS: number }> {
+  const t0 = Date.now();
+  for (;;) {
+    const load = loadavg()[0] ?? 0;
+    if (load < LOAD_LIMIT) return { load, waitedS: Math.round((Date.now() - t0) / 1000) };
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+}

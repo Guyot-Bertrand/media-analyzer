@@ -12,6 +12,8 @@
     - Un saut au-delà de la partie indexée attend la fin de l'indexation au lieu d'échouer, avec un indicateur d'attente.
   levels: [e2e]
   source: 02 §3.1, §8 ; 04 §3.2 (n° 7)
+  # 2026-12-16 (M6b, Tâche 13) : reste validated — non mesuré à cache froid (banc à cache chaud,
+  # 13-mesures-m6b.md §6).
   status: validated
 
 - id: PERF.SEEK.01
@@ -24,6 +26,8 @@
     - En décodage logiciel, le p95 est mesuré et publié dans le rapport de performance (pas de seuil, cf. 04 §2.1).
   levels: [e2e]
   source: 02 §8 ; 04 §2.1
+  # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : saut p95 1 369 ms sur `uhd_big` dans la
+  # fenêtre, 709 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
   status: validated
 
 - id: PERF.STEP.01
@@ -35,6 +39,8 @@
     - Sur 200 pas consécutifs, le p95 est inférieur à 100 ms au zoom Ajusté et à 100 % (région visible seulement).
   levels: [e2e]
   source: 02 §8 ; 04 §1 (condition 1)
+  # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : pas avant p95 968 ms (Ajusté) et 946 ms (100 %)
+  # sur `uhd_big` dans la fenêtre, 532 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
   status: validated
 
 - id: PERF.STEP.02
@@ -47,6 +53,8 @@
     - Le premier pas vers l'arrière qui suit un saut est exclu de cette série. Il relève du seuil du saut (PERF.SEEK.01) et affiche le même indicateur d'attente.
   levels: [e2e]
   source: 02 §8 ; 04 §1 (condition 2), §2.1 ; 06 §5 (décision du porteur du 2026-10-31, options 1 et 2)
+  # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : pas arrière p95 985 ms, max 1 413 ms sur
+  # `uhd_big` dans la fenêtre (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
   status: validated
 
 - id: PERF.XFER.01
@@ -82,6 +90,9 @@
     - Pendant le parcours de mesure (ouverture, 100 sauts, 200 pas avant, 200 pas arrière) sur le fichier de mesure, la somme des RSS des processus de l'application reste inférieure à 2 Go.
   levels: [e2e]
   source: 02 §8 ; 04 §4.7
+  # 2026-12-16 (M6b, Tâche 13) : reste validated — critère tenu par la mesure : 1 171 à 1 188 Mio pendant le
+  # parcours de mesure, 1 449 Mio au pic de l'exécution, 1 155 Mio au repos (13-mesures-m6b.md §4.2) ;
+  # aucun test e2e en CI (le banc en est exclu), 05 « Reports de M6b ».
   status: validated
 
 - id: PERF.INDEX.01
