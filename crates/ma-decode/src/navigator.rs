@@ -186,6 +186,16 @@ impl Cache {
 /// tort, au pire redemandée).
 const DECODE_IN_FLIGHT: usize = 256;
 
+/// Fin du décodage d'une session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainEnd {
+    /// Vidage terminé ([`Received::Drained`] après `send_eof`) : toute image envoyée que le
+    /// décodeur pouvait produire est sortie.
+    Flushed,
+    /// Plus rien à envoyer, et le décodeur réclame encore des données après `send_eof`.
+    Stalled,
+}
+
 /// Décodage en cours depuis le dernier `reset`.
 ///
 /// Attribution d'une image sortie à une AU envoyée, selon l'ordre des PTS de la source
@@ -207,9 +217,12 @@ struct Session {
     /// Prochaine AU à envoyer.
     next: u32,
     eof_sent: bool,
-    drained: bool,
+    /// Fin du décodage de la session : plus aucune image ne sortira.
+    drained: Option<DrainEnd>,
     /// `pts` de la dernière image sortie du décodeur (ordre de présentation seulement).
     last_out: Option<i64>,
+    /// Plus grand `pts` sorti du décodeur dans la session (les deux ordres).
+    max_out: Option<i64>,
     /// Plus grand `pts` envoyé dans la session (ordre de décodage seulement).
     max_sent: Option<i64>,
     /// AU corrompues envoyées (`decode_idx` → erreur).
@@ -232,8 +245,9 @@ impl Session {
             start,
             next: start,
             eof_sent: false,
-            drained: false,
+            drained: None,
             last_out: None,
+            max_out: None,
             max_sent: None,
             corrupt: HashMap::new(),
             after_corrupt: false,
@@ -286,6 +300,7 @@ impl Session {
     /// Image `pts` sortie : oublie les `pts` qu'aucune image à venir ne peut plus porter (tous
     /// ceux jusqu'à `pts` en présentation, `pts` seul en décodage).
     fn output(&mut self, pts: i64) {
+        self.max_out = self.max_out.max(Some(pts));
         match self.order {
             PtsOrder::Presentation => {
                 self.last_out = Some(pts);
@@ -313,6 +328,30 @@ impl Session {
                     pres_idx: target.pres_idx,
                 },
             })
+    }
+
+    /// L'image `target`, absente de la sortie, a été sautée par le décodeur sans erreur : son AU a
+    /// été envoyée dans la session, n'est ni corrompue ni ambiguë, et le décodeur a prouvé qu'il
+    /// ne la sortira plus en sortant des images au-delà d'elle.
+    ///
+    /// - Présentation : une image de `pts` supérieur est sortie (sortie par `pts` croissant), ou
+    ///   le vidage est terminé et au moins une image est sortie (cible en fin de présentation).
+    /// - Décodage : vidage terminé, cible encore en attente, et une image envoyée après elle est
+    ///   sortie (clé interne supérieure).
+    ///
+    /// Un décodeur qui ne sort rien (index qui ment sur un RAP) n'est pas jugé ici. Ne vaut que
+    /// pour une session partie du point d'accès aléatoire de la cible (voir `Navigator::attempt`).
+    fn skipped(&self, target: &FrameEntry) -> bool {
+        let sent = (self.start..self.next).contains(&target.decode_idx);
+        let clean =
+            !self.ambiguous.contains(&target.pts) && !self.corrupt.contains_key(&target.decode_idx);
+        let beyond = self.max_out.is_some_and(|out| out > target.pts);
+        let flushed = self.drained == Some(DrainEnd::Flushed);
+        let proven = match self.order {
+            PtsOrder::Presentation => beyond || (flushed && self.max_out.is_some()),
+            PtsOrder::Decode => flushed && beyond && self.in_flight.contains(&target.pts),
+        };
+        sent && clean && proven
     }
 
     /// L'image `target` peut encore sortir de cette session (pour la réutiliser) : présentation,
@@ -753,7 +792,7 @@ impl Navigator {
         let reusable = |s: &Session| {
             s.start <= start
                 && (start..=limit).contains(&s.next)
-                && !s.drained
+                && s.drained.is_none()
                 // Après `send_eof`, aucune AU ne peut plus être envoyée.
                 && (!s.eof_sent || s.next >= len)
                 && s.may_still_output(target)
@@ -765,7 +804,22 @@ impl Navigator {
                 (Session::new(start, self.src.pts_order()), false)
             }
         };
-        let r = self.run(&mut session, target, limit, wanted, cancel);
+        let mut r = self.run(&mut session, target, limit, wanted, cancel);
+        // Image sautée sans erreur (`FFmpeg` 8 : NAL indécodable ignorée) : signalée comme une AU
+        // corrompue. Seulement dans une session neuve, partie du RAP de la cible : une session
+        // poursuivie peut venir d'un autre départ, et `fetch_once` refait alors un essai.
+        if !reused && matches!(r, Ok(Outcome::Missing { corrupt: None })) && session.skipped(target)
+        {
+            let e = DecodeError {
+                kind: DecodeErrorKind::InvalidData,
+                detail: format!(
+                    "image {} sautée par le décodeur (AU acceptée sans erreur, aucune image)",
+                    target.pres_idx
+                ),
+            };
+            self.record_corrupt(&mut session, target.decode_idx, e.clone());
+            r = Ok(Outcome::Missing { corrupt: Some(e) });
+        }
         if !matches!(r, Err(FrameError::Decoder(_))) {
             self.session = Some(session);
         }
@@ -887,7 +941,7 @@ impl Navigator {
                 let pts = match received {
                     Received::NeedInput => break,
                     Received::Drained => {
-                        s.drained = true;
+                        s.drained = Some(DrainEnd::Flushed);
                         break;
                     }
                     Received::Discarded { pts } => pts,
@@ -926,7 +980,7 @@ impl Navigator {
                     return Ok(missing(s));
                 }
             }
-            if s.drained {
+            if s.drained.is_some() {
                 return Ok(missing(s));
             }
             if !s.eof_sent && s.next <= limit && s.next < len {
@@ -939,7 +993,7 @@ impl Navigator {
                 s.eof_sent = true;
             } else {
                 // Plus rien à envoyer et le décodeur réclame encore des données.
-                s.drained = true;
+                s.drained = Some(DrainEnd::Stalled);
                 return Ok(missing(s));
             }
         }
@@ -2280,13 +2334,194 @@ mod tests {
         let err = nav.frame(10, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e)
-                if e.kind == DecodeErrorKind::InvalidData && e.detail.contains("absente")),
+                if e.kind == DecodeErrorKind::InvalidData && e.detail.contains("sautée")),
             "{err:?}"
         );
-        // Décodage poursuivi (AU 10 et suivantes), puis nouvel essai depuis l'IDR 0.
+        // Décodage poursuivi (AU 10 et suivantes), puis nouvel essai depuis l'IDR 0 : l'image
+        // sautée n'est signalée qu'après ce nouvel essai, et une seule fois.
         assert!(nav.stats().aus_sent - sent > 11, "{:?}", nav.stats());
-        assert_eq!(nav.take_events(), []);
+        assert_eq!(skipped_events(&mut nav), [10]);
         get(&mut nav, 11);
+        assert_eq!(nav.take_events(), []);
+    }
+
+    /// `decode_idx` des `CorruptAu` en attente (et aucun autre événement).
+    fn skipped_events(nav: &mut Navigator) -> Vec<u32> {
+        nav.take_events()
+            .into_iter()
+            .map(|e| match e {
+                DecodeEvent::CorruptAu { decode_idx, detail } => {
+                    assert!(detail.contains("sautée"), "{detail}");
+                    decode_idx
+                }
+                other => panic!("événement inattendu : {other:?}"),
+            })
+            .collect()
+    }
+
+    /// Navigateur sur `src` dont le décodeur avale sans erreur ni image les AU `dropped`, en
+    /// logiciel ou en matériel (VA-API simulé).
+    fn dropping_nav(src: &FakeSource, dropped: &[u32], latency: u32, pref: ModePref) -> Navigator {
+        let factory = FakeFactory {
+            silent_drop: dropped.iter().copied().collect(),
+            latency,
+            ..FakeFactory::new(src)
+        };
+        Navigator::new(
+            Arc::new(src.clone()),
+            Arc::new(factory),
+            pref,
+            NavConfig::default(),
+        )
+        .unwrap()
+    }
+
+    /// Comme `FFmpeg` 8 sur une P HEVC dont l'en-tête de tranche est mis à zéro : le décodeur
+    /// accepte l'AU sans erreur et n'en sort aucune image, mais sort les suivantes. L'AU est
+    /// signalée corrompue (`CorruptAu`), son image refusée, et le reste du GOP et le GOP suivant
+    /// sont servis, avec des B réordonnées, en logiciel comme en matériel.
+    #[test]
+    fn au_skipped_by_the_decoder_is_reported_corrupt() {
+        let src = FakeSource::closed_gops(2, 24, 2);
+        // P au milieu du premier GOP, suivie en décodage des B qui la précèdent.
+        let bad = (8..src.len())
+            .find(|&d| src.entry(d).unwrap().picture == crate::PictureType::P)
+            .unwrap();
+        let bad_pres = src.entry(bad).unwrap().pres_idx;
+        assert!(bad_pres > 8 && bad_pres < 20, "{bad_pres}");
+        for pref in [ModePref::Auto, ModePref::SoftwareOnly] {
+            for latency in [0, 1, 4] {
+                let ctx = format!("{pref:?}, latence {latency}");
+                let mut nav = dropping_nav(&src, &[bad], latency, pref);
+                for p in 0..bad_pres {
+                    get(&mut nav, p);
+                }
+                assert_eq!(skipped_events(&mut nav), [] as [u32; 0], "{ctx}");
+                let mode = match pref {
+                    ModePref::Auto => DecodeMode::Hardware,
+                    ModePref::SoftwareOnly => DecodeMode::Software,
+                };
+                assert_eq!(nav.mode(), mode, "{ctx}");
+                let err = nav.frame(bad_pres, small(), None, &never).unwrap_err();
+                assert!(
+                    matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
+                    "{ctx} : {err:?}"
+                );
+                assert_eq!(skipped_events(&mut nav), [bad], "{ctx}");
+                for p in bad_pres + 1..src.len() {
+                    get(&mut nav, p);
+                }
+                assert_eq!(nav.take_events(), [], "{ctx}");
+                // Saut direct sur l'image sautée, depuis un navigateur neuf : même signalement.
+                let mut nav = dropping_nav(&src, &[bad], latency, pref);
+                assert!(nav.frame(bad_pres, small(), None, &never).is_err(), "{ctx}");
+                assert_eq!(skipped_events(&mut nav), [bad], "{ctx}");
+                get(&mut nav, 25);
+                assert_eq!(nav.take_events(), [], "{ctx}");
+            }
+        }
+    }
+
+    /// Dernière image (en présentation) sautée : rien ne sort au-delà d'elle, mais le vidage
+    /// complet du décodeur (après `send_eof`) prouve qu'elle ne sortira plus.
+    #[test]
+    fn last_frame_skipped_by_the_decoder_is_reported_after_drain() {
+        let src = FakeSource::closed_gops(1, 24, 2);
+        let last = src.len() - 1;
+        let bad = src.decode_idx_of(last).unwrap();
+        let mut nav = dropping_nav(&src, &[bad], 1, ModePref::Auto);
+        assert!(nav.frame(last, small(), None, &never).is_err());
+        assert_eq!(skipped_events(&mut nav), [bad]);
+        get(&mut nav, last - 1);
+        assert_eq!(nav.take_events(), []);
+    }
+
+    /// Ordre de décodage (ES brut) : l'image sautée est signalée après le vidage, quand des AU
+    /// envoyées après elle sont sorties.
+    #[test]
+    fn decode_order_au_skipped_by_the_decoder_is_reported_corrupt() {
+        let (src, keys) = in_decode_order(&FakeSource::closed_gops(2, 24, 2));
+        let bad = 7;
+        let factory = FakeFactory {
+            silent_drop: HashSet::from([bad]),
+            output_key: Some(keys),
+            ..FakeFactory::new(&src)
+        };
+        let mut nav = nav_with(factory);
+        for d in 0..bad {
+            get(&mut nav, d);
+        }
+        assert!(nav.frame(bad, small(), None, &never).is_err());
+        assert_eq!(skipped_events(&mut nav), [bad]);
+        for d in bad + 1..src.len() {
+            get(&mut nav, d);
+        }
+        assert_eq!(nav.take_events(), []);
+    }
+
+    /// Pas de faux positif : sur des flux sains (B réordonnées, GOP ouverts et leurs RASL, liens
+    /// rompus, recovery points, réordonnancement hiérarchique, ordre de décodage), parcourus par
+    /// sauts, pas en avant, pas en arrière et jusqu'au vidage final, en logiciel et en matériel,
+    /// aucun `CorruptAu` n'est émis. Les images que le décodeur ne sort pas légitimement (RASL
+    /// d'un CRA de départ, tête d'un BLA) ne sont pas signalées.
+    #[test]
+    fn healthy_streams_report_no_skipped_au() {
+        let presentation = [
+            FakeSource::closed_gops(4, 24, 2),
+            FakeSource::open_gops(4, 24, 2),
+            FakeSource::open_gops(4, 24, 3).with_radl(),
+            FakeSource::broken_link_gops(4, 24, 2),
+            FakeSource::recovery(4, 24, 6),
+            hierarchical(6),
+        ];
+        for base in presentation {
+            let (decode, keys) = in_decode_order(&base);
+            for (src, keys) in [(base, None), (decode, Some(keys))] {
+                for pref in [ModePref::Auto, ModePref::SoftwareOnly] {
+                    for latency in [0, 1, 4] {
+                        let factory = FakeFactory {
+                            latency,
+                            output_key: keys.clone(),
+                            ..FakeFactory::new(&src)
+                        };
+                        let new_nav = || {
+                            Navigator::new(
+                                Arc::new(src.clone()),
+                                Arc::new(factory.clone()),
+                                pref,
+                                NavConfig::default(),
+                            )
+                            .unwrap()
+                        };
+                        let ctx = format!("{:?} {pref:?} latence {latency}", src.pts_order());
+                        let decodable: Vec<u32> = (0..src.len())
+                            .filter(|&p| start_for(&src, src.decode_idx_of(p).unwrap()).is_ok())
+                            .collect();
+                        let mut nav = new_nav();
+                        let mut rng = Lcg(0x5C1D);
+                        for _ in 0..40 {
+                            let p = decodable
+                                [rng.below(u32::try_from(decodable.len()).unwrap()) as usize];
+                            get_maybe_preempted(&mut nav, &mut rng, p);
+                        }
+                        for &p in &decodable {
+                            get(&mut nav, p);
+                        }
+                        for &p in decodable.iter().rev() {
+                            get(&mut nav, p);
+                        }
+                        assert_eq!(nav.take_events(), [], "{ctx}");
+                        // Chaque image seule, sur un navigateur neuf : saut depuis le RAP, et
+                        // vidage pour les dernières.
+                        for &p in &decodable {
+                            let mut nav = new_nav();
+                            get(&mut nav, p);
+                            assert_eq!(nav.take_events(), [], "{ctx} : image {p}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
