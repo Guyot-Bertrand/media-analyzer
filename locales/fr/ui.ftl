@@ -972,6 +972,7 @@ drop-extra = { $count ->
    *[other] { $count } autres fichiers ignorés
 }
 drop-directory = Un dossier ne peut pas être ouvert : déposez un fichier.
+drop-notice-tip = Message du dépôt de fichiers, effacé après quelques secondes ; cliquer dessus le ferme
 welcome-recent-title = Fichiers récents
 welcome-recent-hint = Un fichier disparu ou modifié depuis sa dernière ouverture est signalé
 welcome-recent-clear = Effacer la liste

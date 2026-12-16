@@ -169,8 +169,10 @@
   accent-color: var(--accent);
 }
 
+/* Largeur stable de 0 à 100 % (le curseur ne bouge pas), jamais moins que la valeur écrite. */
 .video-alpha-value {
-  width: 40px;
+  flex: none;
+  min-width: 40px;
   color: var(--text-2);
 }
 

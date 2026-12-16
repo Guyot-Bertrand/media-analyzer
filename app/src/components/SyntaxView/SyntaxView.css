@@ -68,7 +68,6 @@
   flex: 1;
   min-width: 0;
   border: 0;
-  outline: none;
   background: transparent;
   color: var(--text);
   font-size: var(--fs-mono);
@@ -198,9 +197,11 @@
   font-size: var(--fs-small);
 }
 
+/* Élément : la place restante, jamais moins que `min-width` ; l'interprétation cède la sienne
+   d'abord (volets étroits : écran étroit, panneaux ouverts). */
 .sx-c-el {
   flex: 1;
-  min-width: 0;
+  min-width: 96px;
 }
 
 .sx-c-val {
@@ -231,13 +232,18 @@
 }
 
 .sx-c-int {
-  width: 210px;
-  flex: none;
+  flex: 0 1 210px;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.sx-cols .sx-c-int {
+  display: block;
+  text-overflow: ellipsis;
 }
 
 .sx-scroller {

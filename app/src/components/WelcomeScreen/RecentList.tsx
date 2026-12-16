@@ -157,7 +157,10 @@ export function RecentList({
                   }}
                 >
                   <span className="recent-col-name">
-                    <span className="recent-name mono">{nameOf(r.path)}</span>
+                    {/* Nom et dossier venus du système de fichiers : jamais traduits. */}
+                    <span className="recent-name mono" translate="no">
+                      {nameOf(r.path)}
+                    </span>
                     {info !== null && (
                       <span className="recent-info" data-testid="recent-info">
                         {info}
@@ -167,7 +170,7 @@ export function RecentList({
                   <span className="recent-col-size mono" data-testid="recent-size">
                     {r.size === null ? t("recent-size-unknown") : formatBytes(r.size, lang)}
                   </span>
-                  <span className="recent-col-dir mono" data-testid="recent-dir">
+                  <span className="recent-col-dir mono" data-testid="recent-dir" translate="no">
                     {dirOf(r.path)}
                   </span>
                   <span className="recent-col-opened" data-testid="recent-opened">

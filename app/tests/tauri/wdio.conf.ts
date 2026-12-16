@@ -7,7 +7,8 @@
 //
 // Binaire : `$MA_E2E_BIN` (défaut `target/e2e/debug/media-analyzer`, construit avec
 // `--features test-hooks,ma-ffmpeg/<ffmpegN>` par `cargo xtask ci`, jamais livré). Interface :
-// `$MA_E2E_STATIC` (défaut `app/dist`, `npm run build`). Corpus généré : `$MA_CORPUS_DIR` (défaut
+// `$MA_E2E_STATIC` (défaut `app/dist`, `npm run build`) ; pour les balayages en pseudo-langue,
+// `$MA_E2E_STATIC_MOCK` (défaut `dist-mock` à côté, `npm run build:mock`). Corpus généré : `$MA_CORPUS_DIR` (défaut
 // `corpus/generated`). Un bus D-Bus de session privé (instance unique isolée de l'application de
 // l'utilisateur) est lancé pour toute l'exécution. Résultats : `target/ui/tauri-e2e.json` (rapports
 // JSON des sessions fusionnés), lus par `cargo xtask trace` au niveau `e2e`.
@@ -24,6 +25,8 @@ const APP = fileURLToPath(new URL("../..", import.meta.url));
 const REPO = join(APP, "..");
 const BIN = process.env["MA_E2E_BIN"] || join(REPO, "target/e2e/debug/media-analyzer");
 const STATIC = process.env["MA_E2E_STATIC"] || join(APP, "dist");
+/** Construction `mock` (pseudo-langue honorée par `?pseudo=1`), à côté de l'interface. */
+const STATIC_MOCK = process.env["MA_E2E_STATIC_MOCK"] || join(STATIC, "..", "dist-mock");
 const CORPUS = process.env["MA_CORPUS_DIR"] || join(REPO, "corpus/generated");
 const RESULTS_DIR = join(REPO, "target/ui/tauri-e2e");
 const RESULTS = join(REPO, "target/ui/tauri-e2e.json");
@@ -36,6 +39,8 @@ interface Setup {
   settings?: string;
   /** Fichier rendu par le dialogue d'ouverture (`MA_TEST_DIALOG`), nom du corpus généré. */
   dialog?: string;
+  /** Interface servie : `dist` (défaut) ou `dist-mock` (même application, pseudo-langue en plus). */
+  build?: "dist" | "dist-mock";
 }
 
 /** Analyses lancées dès la fin de l'indexation, sans sourdine (rapport complet de `tr_flood`). */
@@ -48,6 +53,7 @@ const SETUPS: Record<string, Setup> = {
   "report.e2e.ts": { file: "tr_flood.ts", settings: ANALYSE_ALL },
   "quit.e2e.ts": { file: "ts_cbr25.ts" },
   "csp.e2e.ts": {},
+  "sweeps.e2e.ts": { settings: ANALYSE_ALL, build: "dist-mock" },
 };
 
 /** Chemin d'un fichier du corpus généré ; absent ⇒ échec explicite. */
@@ -188,7 +194,8 @@ function listening(port: number): Promise<boolean> {
 function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string } {
   const setup = SETUPS[spec];
   if (setup === undefined) throw new Error(`${spec} : aucune préparation dans SETUPS (wdio.conf.ts)`);
-  if (!existsSync(join(STATIC, "index.html"))) throw new Error(`${STATIC}/index.html absent : lancer npm run build`);
+  const ui = setup.build === "dist-mock" ? STATIC_MOCK : STATIC;
+  if (!existsSync(join(ui, "index.html"))) throw new Error(`${ui}/index.html absent : lancer npm run build (ou build:mock)`);
   if (!existsSync(BIN)) {
     throw new Error(`${BIN} absent : cargo build -p ma-app --features test-hooks,ma-ffmpeg/<ffmpegN> --target-dir target/e2e`);
   }
@@ -227,7 +234,7 @@ function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string }
       `echo "$code" > "$MA_E2E_EXIT_FILE"\nexit "$code"\n`,
   );
   chmodSync(wrapper, 0o700);
-  return { env, args: ["--static", STATIC, ...(file === null ? [] : [file])], wrapper };
+  return { env, args: ["--static", ui, ...(file === null ? [] : [file])], wrapper };
 }
 
 /**

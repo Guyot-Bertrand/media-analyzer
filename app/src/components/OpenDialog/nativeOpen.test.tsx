@@ -134,7 +134,10 @@ describe("file drop", () => {
     const { transport } = renderTauri(tauriHost({ "/d/dossier": false }));
     await subscribed(calls);
     await act(() => emit("ma-drop", { paths: ["/d/dossier"] }));
-    expect(await screen.findByTestId("drop-notice")).toHaveTextContent("dossier");
+    const notice = await screen.findByTestId("drop-notice");
+    expect(notice).toHaveTextContent("dossier");
+    // Infobulle du message (UI.TOOLTIP.01) : il se ferme d'un clic.
+    expect(notice.getAttribute("data-tip")).toContain("cliquer dessus le ferme");
     expect(opened(transport)).toEqual([]);
   });
 

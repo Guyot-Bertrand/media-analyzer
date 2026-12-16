@@ -5,15 +5,32 @@
 // a son propre fichier (`pseudo.spec.ts`) : elle n'existe que dans la construction `dist-mock`.
 //
 // Les balayages parcourent les quatre onglets de la vue centrale et les deux rubriques du panneau
-// Données, en 1920 × 1080 (tous les panneaux ouverts). Un défaut trouvé est corrigé dans le
-// composant concerné, jamais exempté ici. Analyses lancées dès la fin de l'indexation
+// Données (`probes.ts`) ; infobulles et tabulation à 1280, 1600 et 1920 px de large (à 1280, écran
+// étroit : panneaux repliés par défaut, puis tous ouverts), avec l'écran d'accueil et chaque
+// section des réglages ; le reste en 1920 × 1080. Un défaut
+// trouvé est corrigé dans le composant concerné, jamais exempté ici. Analyses lancées dès la fin de l'indexation
 // (`analysis.launch = "always"` : TR 101 290 et débits).
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, expect, test } from "./fixtures";
-import { CENTRAL_TABS, DATA_TABS, analysed, eachState } from "./sweep";
+import { focusRing, tabRound, untipped } from "./probes";
+import {
+  CENTRAL_TABS,
+  DATA_TABS,
+  MAIN_AREAS,
+  SETTINGS,
+  SWEEP_VIEWPORTS,
+  WELCOME,
+  analysed,
+  closeFile,
+  driver,
+  eachSection,
+  eachState,
+} from "./sweep";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "always"\n' });
+
+const SHELL = '[data-testid="shell"]';
 
 test.use({ viewport: { width: 1920, height: 1080 } });
 
@@ -72,150 +89,68 @@ test.describe("english system language", () => {
   });
 });
 
-/** Éléments interactifs et clés de données visibles sans infobulle non vide (`data-tip`). */
-function untipped(page: Page): Promise<string[]> {
-  return page.getByTestId("shell").evaluate((shell) => {
-    const interactive =
-      'button, input, select, textarea, a[href], [role="tab"], [role="separator"], [role="slider"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="treeitem"], [role="row"][aria-selected], [tabindex]:not([tabindex="-1"])';
-    // Clés des données : lignes clé / valeur, en-têtes de colonnes (cellules d'en-tête, ou
-    // libellés d'une ligne d'en-tête décorative : arbre de structure, volets de la Syntaxe).
-    const keys = '[data-testid="kv-key"], th, [role="columnheader"], .st-cols > *, .sx-cols > *';
-    const out: string[] = [];
-    for (const el of shell.querySelectorAll(`${interactive}, ${keys}`)) {
-      if (!el.checkVisibility({ visibilityProperty: true })) continue;
-      // Infobulle de l'élément, ou de son libellé (champ dans un `label`) ou de son groupe (boutons
-      // radio) : elle s'ouvre au focus de l'élément (`onFocusCapture`) comme au survol.
-      const holder = el.hasAttribute("data-tip") ? el : el.closest('label[data-tip], [role="radiogroup"][data-tip]');
-      if ((holder?.getAttribute("data-tip") ?? "").trim() !== "") continue;
-      out.push(`${el.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"} ${el.outerHTML.slice(0, 120)}`);
-    }
-    return out;
-  });
-}
+for (const viewport of SWEEP_VIEWPORTS) {
+  test.describe(`${viewport.width} px`, () => {
+    test.use({ viewport });
 
-test("every interactive element and data key of the main screen has a tooltip", async ({ app }) => {
-  covers("UI.TOOLTIP.01");
-  const { page } = app;
-  await analysed(app, "tr_cc.ts");
-  const missing: string[] = [];
-  let swept = 0;
-  await eachState(page, async (state) => {
-    swept += 1;
-    for (const m of await untipped(page)) missing.push(`${state} · ${m}`);
-  });
-  expect(swept).toBe(CENTRAL_TABS.length * DATA_TABS.length);
-  expect([...new Set(missing)]).toEqual([]);
-  // L'infobulle portée s'affiche bien au focus : une clé de donnée et un bouton de la vue.
-  const tooltip = page.getByRole("tooltip");
-  for (const el of [page.getByTestId("kv-value").first(), page.getByTestId("toolbar-open")]) {
-    await el.focus();
-    await expect(tooltip).toBeVisible();
-    expect(((await tooltip.textContent()) ?? "").trim()).not.toBe("");
-    await el.blur();
-    await expect(tooltip).toHaveCount(0);
-  }
-});
-
-/** Élément focalisé : marque posée par `tabbables` (vide si posé depuis), zone, contour. */
-interface Focused {
-  mark: string;
-  label: string;
-  area: string;
-  outline: string;
-}
-
-/** Élément actif, sa zone de l'écran et le style de son contour. */
-function focused(page: Page): Promise<Focused | null> {
-  return page.evaluate(() => {
-    const el = document.activeElement as HTMLElement | null;
-    if (el === null || el === document.body) return null;
-    const s = getComputedStyle(el);
-    const area = el.closest("nav")
-      ? "menus"
-      : el.closest(".titlebar [role='toolbar']") !== null
-        ? "toolbar"
-        : (el.closest("[data-testid]")?.getAttribute("data-testid") ?? el.tagName);
-    return {
-      mark: el.dataset["sweep"] ?? "",
-      label: el.outerHTML.slice(0, 100),
-      area,
-      outline: `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`,
-    };
-  });
-}
-
-/**
- * Éléments atteignables à la tabulation (visibles, actifs, `tabIndex` ≥ 0 ; un seul arrêt par
- * groupe de boutons radio natifs), marqués d'un numéro (`data-sweep`) et rendus par numéro.
- */
-function tabbables(page: Page): Promise<Record<string, string>> {
-  return page.getByTestId("shell").evaluate((shell) => {
-    const out: Record<string, string> = {};
-    let i = 0;
-    for (const el of shell.querySelectorAll<HTMLElement>("*")) {
-      delete el.dataset["sweep"];
-      if (el.tabIndex < 0 || (el as HTMLButtonElement).disabled === true || el.closest("[inert]") !== null) continue;
-      if (!el.checkVisibility({ visibilityProperty: true })) continue;
-      if (el instanceof HTMLInputElement && el.type === "radio" && el.name !== "" && !el.checked) {
-        const group = shell.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${el.name}"]`);
-        if ([...group].some((r) => r.checked) || group[0] !== el) continue;
+    test("every interactive element and data key of the main screen has a tooltip", async ({ app }) => {
+      covers("UI.TOOLTIP.01");
+      const { page } = app;
+      const d = driver(page);
+      const missing: string[] = [];
+      const collect = (root: string) => async (state: string) => {
+        for (const m of await d.run(untipped, root)) missing.push(`${state} · ${m}`);
+      };
+      await analysed(app, "tr_cc.ts");
+      const states = new Set<string>();
+      await eachState(page, async (state) => {
+        if (!state.endsWith("/-")) states.add(state.split(":")[1] ?? state);
+        await collect(SHELL)(state);
+      });
+      await eachSection(page, collect(SETTINGS));
+      expect(states.size).toBe(CENTRAL_TABS.length * DATA_TABS.length);
+      expect([...new Set(missing)]).toEqual([]);
+      // L'infobulle portée s'affiche bien au focus : une clé de donnée et un bouton de la vue.
+      const tooltip = page.getByRole("tooltip");
+      for (const el of [page.getByTestId("kv-value").first(), page.getByTestId("toolbar-open")]) {
+        await el.focus();
+        await expect(tooltip).toBeVisible();
+        expect(((await tooltip.textContent()) ?? "").trim()).not.toBe("");
+        await el.blur();
+        await expect(tooltip).toHaveCount(0);
       }
-      i += 1;
-      el.dataset["sweep"] = String(i);
-      out[String(i)] = `${el.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"} ${el.outerHTML.slice(0, 100)}`;
-    }
-    return out;
+      // Accueil après fermeture (une session du test précédent, gardée par le pont, serait reprise
+      // à l'arrivée sur la page) : le fichier dans les récents.
+      await closeFile(page);
+      await collect(WELCOME)("accueil:récent");
+      expect([...new Set(missing)]).toEqual([]);
+    });
+
+    test("tab order covers the whole main screen with a visible focus", async ({ app }) => {
+      covers("UI.A11Y.01");
+      const { page } = app;
+      const d = driver(page);
+      const ring = await d.run(focusRing, "");
+      const unseen: string[] = [];
+      const invisible: string[] = [];
+      const areas = new Set<string>();
+      const round = (root: string) => async (state: string) => {
+        const r = await tabRound(d, root, state, ring);
+        unseen.push(...r.unseen);
+        invisible.push(...r.invisible);
+        for (const a of r.areas) areas.add(a);
+      };
+      await analysed(app, "tr_cc.ts");
+      await eachState(page, round(SHELL));
+      await eachSection(page, round(SETTINGS));
+      await closeFile(page);
+      await round(WELCOME)("accueil:récent");
+      expect([...new Set(unseen)]).toEqual([]);
+      expect([...new Set(invisible)]).toEqual([]);
+      for (const area of [...MAIN_AREAS, "welcome", "recent-list", "settings-dialog"]) expect([...areas], area).toContain(area);
+    });
   });
 }
-
-/** Couleur calculée de `--focus`. */
-function focusColour(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const probe = document.createElement("span");
-    probe.style.color = "var(--focus)";
-    document.body.append(probe);
-    const c = getComputedStyle(probe).color;
-    probe.remove();
-    return c;
-  });
-}
-
-/** Garde : nombre maximal d'arrêts de tabulation parcourus pour un état de l'écran. */
-const MAX_TAB_STOPS = 400;
-
-test("tab order covers the whole main screen with a visible focus", async ({ app }) => {
-  covers("UI.A11Y.01");
-  const { page } = app;
-  await analysed(app, "tr_cc.ts");
-  const ring = `solid 2px ${await focusColour(page)}`;
-  const unseen: string[] = [];
-  const invisible: string[] = [];
-  const areas = new Set<string>();
-  await eachState(page, async (state) => {
-    const expected = await tabbables(page);
-    // Départ du haut du document : focus retiré, puis Tab jusqu'au retour au premier arrêt.
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    const reached = new Set<string>();
-    let first: string | null = null;
-    for (let i = 0; i < MAX_TAB_STOPS; i += 1) {
-      await page.keyboard.press("Tab");
-      const f = await focused(page);
-      if (f === null) continue;
-      const key = f.mark === "" ? f.label : f.mark;
-      if (key === first) break;
-      first ??= key;
-      reached.add(f.mark);
-      areas.add(f.area);
-      if (f.outline !== ring) invisible.push(`${state} · ${f.area} ${f.label} : ${f.outline}`);
-    }
-    for (const [mark, label] of Object.entries(expected)) if (!reached.has(mark)) unseen.push(`${state} · ${label}`);
-  });
-  expect([...new Set(unseen)]).toEqual([]);
-  expect([...new Set(invisible)]).toEqual([]);
-  for (const area of ["menus", "toolbar", "panel-structure", "view", "panel-data", "thumbnails", "panel-report", "statusbar"]) {
-    expect([...areas], area).toContain(area);
-  }
-});
 
 /** Image médiane de `tr_cc`, sous un clic au milieu du graphe des débits (relevée sur le pont). */
 const BITRATE_MIDDLE = 250;

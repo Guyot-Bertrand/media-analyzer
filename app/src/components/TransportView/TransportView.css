@@ -155,7 +155,6 @@
 .tr-grid {
   flex: none;
   padding: 0 10px 10px;
-  outline: none;
 }
 
 .tr-grid:focus-visible {
