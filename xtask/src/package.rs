@@ -2,7 +2,8 @@
 //! (cargo-generate-rpm) du binaire `media-analyzer` (crate `ma-app`) et de l'interface.
 //!
 //! Étapes : format (`--format`, sinon `/etc/os-release`), outil d'empaquetage présent, feature
-//! `FFmpeg` d'après la libavcodec du système, `npm ci` et `npm run build` dans `app/`, binaire
+//! `FFmpeg` d'après la libavcodec du système (ou du `FFmpeg` intégré désigné par
+//! `FFMPEG_PKG_CONFIG_PATH`, alors lié en statique : paquet Ubuntu 22.04), `npm ci` et `npm run build` dans `app/`, binaire
 //! release avec `MA_APP_DIR=/usr/share/media-analyzer/app` et sans les chemins de la machine de
 //! construction ([`remap_config`]), paquet écrit dans `target/package/` (ou `--out`) sous son nom
 //! livré ([`package_file_name`]) et chemin imprimé. Le contenu du paquet est décrit dans
@@ -121,7 +122,18 @@ pub fn remap_config(root: &Path, home: Option<&Path>) -> String {
     format!("target.'cfg(all())'.rustflags = [{}]", flags.join(", "))
 }
 
-/// Étapes de construction : interface, binaire release (feature `ma-ffmpeg/<feature>`, dossier
+/// `FFmpeg` de la construction du binaire livré.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ffmpeg<'a> {
+    /// Feature de `ma-ffmpeg` ([`crate::ci::ffmpeg_feature`]).
+    pub feature: &'a str,
+    /// Dossier des `.pc` d'un `FFmpeg` intégré, lié en statique (paquet Ubuntu 22.04,
+    /// [`crate::ci::FFMPEG_PC_VAR`]) ; `None` : `FFmpeg` du système, lié en dynamique.
+    pub pkg_config_path: Option<&'a str>,
+}
+
+/// Étapes de construction : interface, binaire release (feature `ma-ffmpeg/<feature>`, `FFmpeg`
+/// intégré lié en statique si `ffmpeg` en désigne un, dossier
 /// de l'interface installée, chemins de `root` et de `home` retirés par [`remap_config`]),
 /// paquet écrit dans `out`. `release` : révision du `.deb` ([`deb_revision`]) ou champ `release`
 /// du `.rpm` ([`rpm_release`]) ; `binary` : binaire construit, copié dans [`STAGED_BINARY`] puis
@@ -130,7 +142,7 @@ pub fn steps(
     root: &Path,
     home: Option<&Path>,
     format: Format,
-    feature: &str,
+    ffmpeg: &Ffmpeg<'_>,
     release: &str,
     binary: &Path,
     out: &Path,
@@ -145,13 +157,15 @@ pub fn steps(
         env: Vec::new(),
     };
     let mut build = strings(&["build", "--release", "-p", "ma-app", "--features"]);
-    build.push(format!("ma-ffmpeg/{feature}"));
+    build.push(format!("ma-ffmpeg/{}", ffmpeg.feature));
     build.extend(["--config".to_owned(), remap_config(root, home)]);
     let mut steps = vec![
         step("npm ci", "npm", strings(&["ci"]), &app),
         step("build app", "npm", strings(&["run", "build"]), &app),
         UiStep {
-            env: vec![("MA_APP_DIR".to_owned(), APP_DIR.to_owned())],
+            env: std::iter::once(("MA_APP_DIR".to_owned(), APP_DIR.to_owned()))
+                .chain(crate::ci::ffmpeg_link_env(ffmpeg.pkg_config_path))
+                .collect(),
             ..step("build media-analyzer", "cargo", build, root)
         },
     ];
@@ -242,7 +256,18 @@ pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
         .is_ok_and(|o| o.status.success());
     anyhow::ensure!(present, "cargo {sub} absent : {install}");
     let (version, feature) = crate::ci::libavcodec_feature()?;
-    println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
+    let embedded = crate::ci::embedded_ffmpeg();
+    match &embedded {
+        Some(pc) => println!(
+            "==> FFmpeg intégré ({}={pc}, liaison statique) : libavcodec {version} ⇒ feature {feature}",
+            crate::ci::FFMPEG_PC_VAR
+        ),
+        None => println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}"),
+    }
+    let ffmpeg = Ffmpeg {
+        feature,
+        pkg_config_path: embedded.as_deref(),
+    };
     let release = match format {
         Format::Deb => deb_revision(&os_release),
         Format::Rpm => rpm_release(&os_release),
@@ -265,7 +290,7 @@ pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
         root,
         home.as_deref(),
         format,
-        feature,
+        &ffmpeg,
         &release,
         &binary,
         &out,
@@ -458,7 +483,7 @@ mod tests {
             root,
             home,
             Format::Deb,
-            "ffmpeg6",
+            &system("ffmpeg6"),
             "1~ubuntu26.04",
             bin,
             out,
@@ -497,7 +522,15 @@ mod tests {
                 "1~ubuntu26.04"
             ]
         );
-        let rpm = steps(root, home, Format::Rpm, "ffmpeg7", "1.fc41", bin, out);
+        let rpm = steps(
+            root,
+            home,
+            Format::Rpm,
+            &system("ffmpeg7"),
+            "1.fc41",
+            bin,
+            out,
+        );
         assert_eq!(rpm[2].args[5], "ma-ffmpeg/ffmpeg7");
         let staged = "/repo/target/package/stage/media-analyzer";
         assert_eq!(rpm[3].program, "install");
@@ -525,6 +558,54 @@ mod tests {
                 "/repo/target/package"
             ]
         );
+    }
+
+    /// `FFmpeg` du système, feature `feature`.
+    fn system(feature: &str) -> Ffmpeg<'_> {
+        Ffmpeg {
+            feature,
+            pkg_config_path: None,
+        }
+    }
+
+    /// `FFmpeg` intégré (paquet Ubuntu 22.04) : seule l'étape « build media-analyzer » reçoit
+    /// `FFMPEG_PKG_CONFIG_PATH` et `FFMPEG_LINK_MODE=static`, en plus de `MA_APP_DIR` ; sans
+    /// `FFmpeg` intégré, aucune étape ne les a.
+    #[test]
+    fn embedded_ffmpeg_reaches_only_the_binary_build() {
+        let (root, bin, out) = (Path::new("/r"), Path::new("/r/b"), Path::new("/o"));
+        let pc = "/opt/ffmpeg/lib/pkgconfig";
+        let embedded = Ffmpeg {
+            feature: "ffmpeg8",
+            pkg_config_path: Some(pc),
+        };
+        let has = |s: &UiStep, key: &str| s.env.iter().any(|(k, _)| k == key);
+        for format in [Format::Deb, Format::Rpm] {
+            let all = steps(root, None, format, &embedded, "1", bin, out);
+            let build = all
+                .iter()
+                .find(|s| s.name == "build media-analyzer")
+                .unwrap();
+            assert_eq!(build.args[5], "ma-ffmpeg/ffmpeg8");
+            assert_eq!(
+                build.env,
+                [
+                    ("MA_APP_DIR".to_owned(), APP_DIR.to_owned()),
+                    ("FFMPEG_PKG_CONFIG_PATH".to_owned(), pc.to_owned()),
+                    ("FFMPEG_LINK_MODE".to_owned(), "static".to_owned())
+                ],
+                "{format:?}"
+            );
+            for s in all.iter().filter(|s| s.name != "build media-analyzer") {
+                assert!(!has(s, "FFMPEG_PKG_CONFIG_PATH"), "{}", s.name);
+                assert!(!has(s, "FFMPEG_LINK_MODE"), "{}", s.name);
+            }
+            let all = steps(root, None, format, &system("ffmpeg6"), "1", bin, out);
+            for s in &all {
+                assert!(!has(s, "FFMPEG_PKG_CONFIG_PATH"), "{}", s.name);
+                assert!(!has(s, "FFMPEG_LINK_MODE"), "{}", s.name);
+            }
+        }
     }
 
     #[test]
@@ -570,7 +651,7 @@ mod tests {
                 root,
                 Some(home),
                 format,
-                "ffmpeg6",
+                &system("ffmpeg6"),
                 "1",
                 bin,
                 Path::new("/o"),
