@@ -1,8 +1,16 @@
 /* Bandeau de proposition des analyses, posé sous les onglets de la vue centrale (aucune maquette :
    écart noté dans docs/12) : 36 px, fond bg-2, filet du bas, boutons de 26 px comme ceux des
-   barres d'outils. */
-.ab {
+   barres d'outils. Sa place est réservée sous les onglets tant qu'une session est prête
+   (`.ab-slot`, même hauteur) : la vue ne bouge pas quand il arrive ou se retire. */
+.ab-slot {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 36px;
+}
+
+.ab {
+  flex: auto;
   min-height: 36px;
   box-sizing: border-box;
   display: flex;

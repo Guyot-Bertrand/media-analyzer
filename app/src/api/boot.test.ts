@@ -142,6 +142,9 @@ describe("bootBackend", () => {
     await settle();
     expect(select).toHaveBeenCalledTimes(3);
     expect(inner.reconnects).toBe(0);
+    // Un journal par choix refusé (deux), aucun pour le choix réussi.
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(error).toHaveBeenCalledWith("engine backend unavailable", expect.any(TransportFailure));
     error.mockRestore();
   });
 
@@ -173,6 +176,9 @@ describe("bootBackend", () => {
     await settle();
     expect(select).toHaveBeenCalledTimes(1);
     await expect(boot.transport.reconnect()).resolves.toBe(false);
+    // Seul le premier choix, avant la fermeture, a été refusé et dit.
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith("engine backend unavailable", expect.any(TransportFailure));
     error.mockRestore();
   });
 });

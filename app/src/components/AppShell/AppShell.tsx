@@ -263,7 +263,13 @@ export function AppShell(): JSX.Element {
                         </Tooltip>
                       )}
                     </div>
-                    {ready && <AnalysisBanner />}
+                    {ready && (
+                      // Place réservée au bandeau : son arrivée ou son retrait ne décale pas la vue
+                      // (un clic visé dans la vue ne tombe jamais à côté).
+                      <div className="ab-slot" data-testid="analysis-slot">
+                        <AnalysisBanner />
+                      </div>
+                    )}
                     <Tooltip content={t("region-view-tip")} hover={false}>
                       <div
                         role="tabpanel"

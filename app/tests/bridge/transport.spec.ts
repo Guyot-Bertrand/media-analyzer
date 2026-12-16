@@ -113,3 +113,22 @@ test("software decoding proposes the analyses after indexing", async ({ app }) =
   await expect(page.getByTestId("tr-state")).toHaveAttribute("data-run", "complete", { timeout: 60_000 });
   await expect(row(page, "1.4").getByTestId("tr-occ")).toHaveText("6");
 });
+
+test("analysis_banner_does_not_shift_launch_button", async ({ app }) => {
+  const { page } = app;
+  await app.openFile("tr_cc.ts");
+  await transportTab(page);
+  const launch = page.getByTestId("tr-run");
+  await expect(launch).toBeVisible();
+  // Place du bandeau réservée sous les onglets : le bouton « Lancer » de la vue ne bouge ni à
+  // l'arrivée du bandeau (fin de l'indexation), ni à son retrait (« Plus tard »).
+  const before = await launch.boundingBox();
+  await analysisProposed(page);
+  const shown = await launch.boundingBox();
+  await page.getByTestId("analysis-later").click();
+  await expect(page.getByTestId("analysis-banner")).toHaveCount(0);
+  const after = await launch.boundingBox();
+  expect(before).not.toBeNull();
+  expect(shown).toEqual(before);
+  expect(after).toEqual(shown);
+});
