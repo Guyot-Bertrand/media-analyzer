@@ -509,27 +509,37 @@ fn syntax_run_replaces_the_previous_one() {
 
 /// Lots envoyés pendant la retenue (l'écrivain l'a déjà prise seule) : ils sont validés par la
 /// première validation qui suit le relâchement, pas par une suivante (cause de l'instabilité
-/// de `held_writer_commits_nothing_until_released`, revue finale M6a R-I1).
+/// de `held_writer_commits_nothing_until_released`, revue finale M6a R-I1). Déterministe : le
+/// test attend que l'écrivain ait pris la retenue (point de synchronisation du crochet) avant
+/// d'envoyer la fin de l'analyse, et vérifie que celle-ci a bien rejoint la transaction retenue
+/// pendant la retenue (compteur du crochet) : il échoue si la course n'a pas eu lieu.
 #[test]
-fn batches_sent_during_a_hold_join_the_commit_after_release() {
+fn held_writer_race_is_exercised() {
     let (_w, s) = store_with(None);
     let run = s.begin_run(RunKind::Syntax, String::new(), 10).unwrap();
     s.flush().unwrap();
     let hold = s.hold_writer().unwrap();
-    let seen = s.commit_seq();
-    // L'attente rend la main à l'échéance : l'écrivain a pris la retenue, seule, entre-temps.
-    assert_eq!(
-        s.wait_commit(seen, std::time::Duration::from_millis(50)),
-        seen
+    assert!(
+        hold.wait_taken(std::time::Duration::from_secs(60)),
+        "retenue jamais prise par l'écrivain"
     );
+    let seen = s.commit_seq();
+    // Envoyée pendant la retenue : l'écrivain attend déjà, seul.
     s.end_run(run, RunStatus::Complete).unwrap();
-    drop(hold);
+    assert_eq!(
+        s.run_info(RunKind::Syntax).unwrap().unwrap().status,
+        RunStatus::Running
+    );
+    let joined = hold.release();
     let after = s.wait_commit(seen, std::time::Duration::from_secs(60));
-    assert!(after > seen, "aucune validation vue");
+    assert_eq!(after, seen + 1, "une seule validation après le relâchement");
     assert_eq!(
         s.run_info(RunKind::Syntax).unwrap().unwrap().status,
         RunStatus::Complete
     );
+    // La course a eu lieu : la fin de l'analyse est arrivée pendant la retenue et a rejoint sa
+    // transaction.
+    assert_eq!(joined.count(), 1, "aucun lot joint pendant la retenue");
 }
 
 /// Crochet de test `hold_writer` : rien de ce qui est envoyé après lui n'est validé avant son

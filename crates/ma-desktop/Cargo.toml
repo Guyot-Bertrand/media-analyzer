@@ -1,0 +1,40 @@
+[package]
+name = "ma-desktop"
+description = "Fenêtre de bureau (M6b) : adaptateur Tauri 2 du répartiteur du moteur (commandes, protocole frame://, événements), interface servie depuis le disque ; aucun port ouvert"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Crochets des tests bout en bout (dépôt injecté par la commande `test_drop`, dialogue d'ouverture
+# rendu par `MA_TEST_DIALOG`, journal `MA_TEST_LOG`) : jamais dans le binaire livré.
+test-hooks = []
+
+[dependencies]
+ma-bridge = { path = "../ma-bridge" }
+ma-engine = { path = "../ma-engine", features = ["dispatch"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `custom-protocol` : l'interface vient toujours des fichiers (`tauri://localhost`), jamais d'un
+# serveur de développement, que le binaire soit construit par cargo ou par la CLI de Tauri.
+tauri = { version = "2.13", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+
+[build-dependencies]
+tauri-build = "2.8"
+
+[dev-dependencies]
+ma-core = { path = "../ma-core" }
+ma-decode = { path = "../ma-decode" }
+# Les tests sont construits avec `--features ma-ffmpeg/<ffmpegN>` (version de libavcodec).
+ma-ffmpeg = { path = "../ma-ffmpeg" }
+ma-open = { path = "../ma-open" }
+ma-store = { path = "../ma-store" }
+ma-testkit = { path = "../ma-testkit" }
+tauri = { version = "2.13", features = ["custom-protocol", "test"] }
+tempfile = "3"

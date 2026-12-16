@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
+import { analysisProposed, bridgePerFile, corpusFile, expect, test } from "./fixtures";
 
 // Contrôle de syntaxe lancé depuis la vue (jamais automatiquement) : le bouton est toujours là.
 bridgePerFile({ settings: '[analysis]\nlaunch = "on_demand"\n' });
@@ -116,6 +116,7 @@ test("h264 sps columns and rbsp length sum", async ({ app }) => {
   covers("SYN.TREE.02");
   const { page } = app;
   await app.openFile("es_h264.h264");
+  await analysisProposed(page);
   await openSyntax(page);
   await page.getByTestId("syntax-search").fill("profile_idc");
   const profile = row(page, "params", "profile_idc");
@@ -168,6 +169,7 @@ test("reserved sps value is highlighted in the color of its rule with the rule a
   covers("SYN.ERR.01");
   const { page } = app;
   await app.openFile("syn_sps_reserved.h264");
+  await analysisProposed(page);
   await openSyntax(page);
   await page.getByTestId("syntax-search").fill("reserved_zero_2bits");
   const r = row(page, "params", "reserved_zero_2bits");

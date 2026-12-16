@@ -1,4 +1,5 @@
-//! Résultats d'exécution des tests : `JUnit` (`nextest`, `WebdriverIO`), JSON `Playwright`, JSON `Vitest`.
+//! Résultats d'exécution des tests : `JUnit` (`nextest`, `WebdriverIO`), JSON `Playwright`, JSON `Vitest`,
+//! JSON `WebdriverIO` (rapporteur `json`, sessions fusionnées par `app/tests/tauri/wdio.conf.ts`).
 
 use crate::requirements::Level;
 use quick_xml::Reader;
@@ -26,7 +27,7 @@ fn merge(map: &mut HashMap<String, Outcome>, name: String, o: Outcome) {
         .or_insert(o);
 }
 
-fn attr(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
+fn attr(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
     e.attributes()
         .filter_map(Result::ok)
         .find(|a| a.key.as_ref() == key)
@@ -51,17 +52,17 @@ fn parse_junit(text: &str, out: &mut HashMap<String, Outcome>) -> anyhow::Result
     };
     loop {
         match reader.read_event()? {
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testcase" => {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "testcase" => {
                 finish(current.take(), out);
-                let name = attr(&e, b"name").unwrap_or_default();
-                let class = attr(&e, b"classname").unwrap_or_default();
+                let name = attr(&e, "name").unwrap_or_default();
+                let class = attr(&e, "classname").unwrap_or_default();
                 current = Some((format!("{class}\u{0}{name}"), Outcome::Passed));
             }
             Event::Start(e) | Event::Empty(e) => {
                 if let Some(c) = current.as_mut() {
                     match e.name().as_ref() {
-                        b"failure" | b"error" => c.1 = Outcome::Failed,
-                        b"skipped" => c.1 = Outcome::Skipped,
+                        "failure" | "error" => c.1 = Outcome::Failed,
+                        "skipped" => c.1 = Outcome::Skipped,
                         _ => {}
                     }
                 }
@@ -100,10 +101,51 @@ fn playwright_specs(suite: &Value, out: &mut HashMap<String, Outcome>) {
     }
 }
 
+/// Tests d'une suite `WebdriverIO` (`tests[]` : `name`, `state`) ; une suite `Playwright` n'en a pas.
+/// Un crochet en échec (`hooks[]` : `title`, `associatedTest`, `state`) laisse son test « passed »
+/// dans le JSON (garde `console.error` d'un « after each », par exemple) : ce test compte échoué ;
+/// un crochet « before all » ou « after all » en échec fait échouer tous les tests de la suite.
+fn wdio_tests(suite: &Value, out: &mut HashMap<String, Outcome>) {
+    let tests: Vec<&str> = suite["tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for t in suite["tests"].as_array().into_iter().flatten() {
+        let Some(state) = t["state"].as_str() else {
+            continue;
+        };
+        let o = match state {
+            "passed" => Outcome::Passed,
+            "failed" => Outcome::Failed,
+            "skipped" | "pending" => Outcome::Skipped,
+            _ => Outcome::NotRun,
+        };
+        merge(out, t["name"].as_str().unwrap_or_default().to_owned(), o);
+    }
+    for h in suite["hooks"].as_array().into_iter().flatten() {
+        if h["state"].as_str() != Some("failed") {
+            continue;
+        }
+        let title = h["title"].as_str().unwrap_or_default();
+        let whole_suite = title.contains("\"before all\"") || title.contains("\"after all\"");
+        let failed: Vec<&str> = if whole_suite {
+            tests.clone()
+        } else {
+            h["associatedTest"].as_str().into_iter().collect()
+        };
+        for name in failed {
+            merge(out, name.to_owned(), Outcome::Failed);
+        }
+    }
+}
+
 fn parse_json(v: &Value, out: &mut HashMap<String, Outcome>) {
     if let Some(suites) = v["suites"].as_array() {
         for s in suites {
             playwright_specs(s, out);
+            wdio_tests(s, out);
         }
     }
     for file in v["testResults"].as_array().into_iter().flatten() {
@@ -123,7 +165,7 @@ fn parse_json(v: &Value, out: &mut HashMap<String, Outcome>) {
 pub type Results = HashMap<(Level, String), Outcome>;
 
 /// Charge les fichiers de résultats, chacun associé à un niveau (format reconnu à l'extension :
-/// `.xml` `JUnit`, `.json` `Playwright` ou `Vitest`).
+/// `.xml` `JUnit`, `.json` `Playwright`, `Vitest` ou `WebdriverIO`).
 pub fn load_results(paths: &[(Level, PathBuf)]) -> anyhow::Result<Results> {
     let mut out = Results::new();
     for (level, p) in paths {
@@ -184,6 +226,34 @@ mod tests {
         let r = |n: &str| r[&(Level::Ui, n.to_owned())];
         assert_eq!(r("affiche une coche pour ok"), Outcome::Passed);
         assert_eq!(r("clignote"), Outcome::Skipped);
+    }
+
+    #[test]
+    fn parses_webdriverio_json() {
+        let r = load_results(&[(Level::E2e, fixture("wdio.json"))]).unwrap();
+        let get = |n: &str| r[&(Level::E2e, n.to_owned())];
+        assert_eq!(get("ouvre le fichier de la commande"), Outcome::Passed);
+        assert_eq!(get("ouvre le dialogue"), Outcome::Failed);
+        assert_eq!(get("quitte la fenêtre"), Outcome::Skipped);
+        assert_eq!(get("attend encore"), Outcome::Skipped);
+        // Les noms des suites ne sont pas des tests.
+        assert!(!r.contains_key(&(Level::E2e, "ouverture".to_owned())));
+        assert_eq!(r.len(), 4);
+    }
+
+    /// Revue de la Tâche 5 de M6b : un crochet `WebdriverIO` en échec (garde `console.error` d'un
+    /// « after each », par exemple) laisse le test « passed » dans le JSON ; il compte échoué. Un
+    /// crochet « all » en échec fait échouer toute sa suite.
+    #[test]
+    fn wdio_failed_hook_fails_its_test() {
+        let r = load_results(&[(Level::E2e, fixture("wdio-hooks.json"))]).unwrap();
+        let get = |n: &str| r[&(Level::E2e, n.to_owned())];
+        assert_eq!(get("va à l'image demandée"), Outcome::Passed);
+        assert_eq!(get("avance de vingt images"), Outcome::Failed);
+        assert_eq!(get("quitte la fenêtre"), Outcome::Failed);
+        assert_eq!(get("ferme proprement"), Outcome::Failed);
+        assert_eq!(get("ouvre le fichier"), Outcome::Passed);
+        assert_eq!(r.len(), 5);
     }
 
     #[test]

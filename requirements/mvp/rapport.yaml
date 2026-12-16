@@ -83,6 +83,9 @@
   levels: [unit, ui]
   source: 02 §3.6
   # 2026-12-15 (M6a, Tâche 23) : reste validated — critère de durée (< 1 s) et de mémoire, non mesuré à travers le pont (spec M6a §3.3) : M6b.
+  # 2026-12-16 (M6b, Tâche 13) : reste validated — dans la fenêtre, `tr_flood` (220 194 messages) : rapport
+  # affiché en 106 ms et fin du rapport en 76 ms (p95, 13-mesures-m6b.md §3.1) ; 5 M de messages mesurés
+  # côté moteur seulement (08 §5, 11 §6), pas de corpus à 5 M pour l'interface (05, « Reports de M6b »).
   status: validated
 
 - id: RPT.EXPORT.01

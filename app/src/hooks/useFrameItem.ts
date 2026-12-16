@@ -29,19 +29,33 @@ export function useFrameItem(
   const published = publishedOf(publishedList, base?.video ?? null);
   const index = useApp((s) => s.index);
   const jobs = useApp((s) => s.jobs);
-  // Image courante trouvée absente de la fenêtre (clé session:piste:image), en attente de l'index.
-  const [waiting, setWaiting] = useState<string | null>(null);
+  // Image courante trouvée absente de la fenêtre (clé session:piste:image), en attente de l'index,
+  // avec les images publiées que la fenêtre lue connaissait.
+  const [waiting, setWaiting] = useState<{ key: string; published: number | null } | null>(null);
+  // Relectures demandées par l'avancée de l'index pendant l'attente : la version de la requête ne
+  // change qu'avec elles (ni en entrant dans l'attente, ni en en sortant : aucune relecture de trop).
+  const [rereads, setRereads] = useState(0);
   const imageKey = base !== null && presIdx !== null ? `${base.session}:${base.video}:${presIdx}` : null;
-  const waitIndex = imageKey !== null && waiting === imageKey;
+  const waitIndex = imageKey !== null && waiting?.key === imageKey;
+  // Relue seulement quand l'index dépasse ce que la fenêtre lue connaissait : un compte du magasin
+  // en retard sur elle, égal, ou absent ne la fait pas relire.
+  if (waitIndex && published !== null && (waiting.published === null || published > waiting.published)) {
+    setWaiting({ key: imageKey, published });
+    setRereads((n) => n + 1);
+  }
   const query = useEngineQuery(
     "frames_window",
     base !== null && presIdx !== null ? { ...base, mode: "all", pres_idx: presIdx, count: 1 } : null,
-    { attempt, version: waitIndex ? String(published ?? "") : "" },
+    { attempt, version: String(rereads) },
   );
-  const item = valueOf(query)?.items.find((i) => i.pres_idx === presIdx) ?? null;
+  const read = valueOf(query);
+  const item = read?.items.find((i) => i.pres_idx === presIdx) ?? null;
   // Fenêtre lue sans l'image courante : pas encore indexée (dit, jamais « en cours »), aussi pendant
-  // la relecture qui suit l'avancée de l'index (état ajusté pendant le rendu).
-  if (query.status === "ready" && (item === null) !== waitIndex) setWaiting(item === null ? imageKey : null);
+  // la relecture qui suit l'avancée de l'index (état ajusté pendant le rendu). Les images publiées
+  // retenues sont celles de la fenêtre lue : un index qui a avancé depuis sa lecture la fait relire.
+  if (query.status === "ready" && (item === null) !== waitIndex) {
+    setWaiting(item === null && imageKey !== null ? { key: imageKey, published: read?.published ?? null } : null);
+  }
   const notIndexed = (query.status === "ready" && item === null) || (waitIndex && query.status === "loading");
   const indexFailed = Object.values(jobs).some(
     (j) => base !== null && j.session === base.session && j.kind === "index" && j.state === "failed",

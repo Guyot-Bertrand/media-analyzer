@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Fenêtre de l'application : commandes de l'adaptateur (autorisées par défaut, seules enregistrées) et événements du moteur, du dépôt et de la 2e instance. Aucune permission de greffon : le dialogue d'ouverture passe par la commande open_dialog.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

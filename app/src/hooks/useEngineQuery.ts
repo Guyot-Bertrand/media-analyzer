@@ -9,7 +9,7 @@
 //   progression) : la lecture en vol n'est jamais abandonnée ; une fois réglée (prête ou en échec),
 //   la donnée est relue une seule fois si au moins un tel événement est arrivé entre-temps.
 import type { Event, SessionId } from "@contract";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { asFailure, EngineFailure, isAbort, TransportFailure } from "../api/errors";
 import type { Req, ReplyMethod, ReplyValue } from "../api/types";
 import { useClient } from "../store/context";
@@ -77,7 +77,8 @@ export function useEngineQuery<M extends ReplyMethod>(
     requestKey === null ? null : `${method} ${requestKey} #${tick}:${opts.attempt ?? 0}:${opts.version ?? ""}`;
 
   const refreshOn = useRef(opts.refreshOn);
-  useEffect(() => {
+  // À jour dès la validation du rendu (un événement reçu avant un effet différé verrait l'ancien).
+  useLayoutEffect(() => {
     refreshOn.current = opts.refreshOn;
   });
   useEffect(

@@ -9,7 +9,7 @@
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
 import type { AlignRuleName, Alignment, FrameData, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
-import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
@@ -147,7 +147,11 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
     },
   });
   const statsRead = statsQ.status === "ready" ? statsQ.value : null;
-  useEffect(() => {
+  // Effet de mise en page (pendant la validation du rendu), jamais un effet différé : un événement
+  // reçu entre l'affichage d'une lecture et un effet différé (le planificateur de React rend la main
+  // entre les deux quand la machine est chargée) serait jugé d'après la lecture d'avant, et
+  // relancerait une lecture de trop (cause de l'instabilité du test de la cadence).
+  useLayoutEffect(() => {
     if (statsRead !== null) statsSeen.current = { video: statsRead.video, published: statsRead.published };
   }, [statsRead]);
 
@@ -165,7 +169,8 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   );
   const alignment: Alignment | null = valueOf(alignQ);
   const partial = alignment?.tracks.some((tr) => tr.status.type === "partial") ?? false;
-  useEffect(() => {
+  // Même règle que `statsSeen` : à jour dès la validation du rendu.
+  useLayoutEffect(() => {
     partialAlign.current = partial;
   });
 

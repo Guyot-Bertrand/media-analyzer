@@ -427,7 +427,7 @@ describe("video view", () => {
 
   test("an unavailable webgl2 is explained in the view", () => {
     const engine = videoEngine((r) => frameFor(r));
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     renderWithApp(
       <VideoView
         createRenderer={() => {
@@ -437,7 +437,7 @@ describe("video view", () => {
       { transport: engine.transport, state: { sessionId: 1, session: syntheticReadySession(1), current: { video: SYNTHETIC_VIDEO, presIdx: 0 } } },
     );
     expect(screen.getByRole("alert")).toHaveTextContent("demande WebGL2");
-    expect(console.error).toHaveBeenCalledWith("video renderer unavailable", expect.any(Error));
+    expect(error).toHaveBeenCalledWith("video renderer unavailable", expect.any(Error));
   });
 
   test("values under the pointer are hidden while the engine reduces the picture", async () => {

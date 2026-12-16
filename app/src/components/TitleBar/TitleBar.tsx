@@ -101,7 +101,7 @@ export function TitleBar({
   onSettings: () => void;
 }): JSX.Element {
   const t = useT();
-  const foreground = useApp((s) => s.hostInfo?.mode === "foreground");
+  const foreground = useApp((s) => s.hostInfo?.mode === "foreground" || s.hostInfo?.mode === "window");
   const quit = useQuit();
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
   // Ordre des maquettes et des raccourcis : structure, rapport, données.

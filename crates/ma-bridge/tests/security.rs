@@ -595,6 +595,12 @@ async fn every_response_forbids_framing_and_cross_origin_loading() {
             Some("same-origin"),
             "{what}"
         );
+        // Revue de la Tâche 9 de M6b : le jeton de la page ne fuit jamais par `Referer`.
+        assert_eq!(
+            header("referrer-policy").as_deref(),
+            Some("no-referrer"),
+            "{what}"
+        );
     }
     h.bridge.shutdown().await;
 }
@@ -668,5 +674,35 @@ async fn responses_carry_a_cache_policy() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 403);
     assert_eq!(cache(&r).as_deref(), Some("no-store"));
+    h.bridge.shutdown().await;
+}
+
+/// Choix du contrôleur (M6b) : le jeton ne passe plus dans l'URL de `/ws` (journaux, historique) ;
+/// seul le sous-protocole `ma-token.<jeton>` le porte. `?token=` est refusé (401), même juste et
+/// même accompagné du bon sous-protocole.
+#[tokio::test]
+async fn token_query_parameter_is_refused() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let good = format!("ma-bridge, ma-token.{}", token());
+    let with_query = ws_url(b, "/ws", &format!("?token={}", token()));
+    let r = connect_url(&with_query, &[]).await.map(|(ws, _)| ws);
+    assert_eq!(refused(r), 401, "jeton juste en paramètre");
+    let r = connect_url(&with_query, &[("sec-websocket-protocol", good.as_str())])
+        .await
+        .map(|(ws, _)| ws);
+    assert_eq!(refused(r), 401, "paramètre en plus du sous-protocole");
+    let other = ws_url(b, "/ws", &format!("?x=1&token={}", token()));
+    let r = connect_url(&other, &[]).await.map(|(ws, _)| ws);
+    assert_eq!(refused(r), 401, "paramètre après un autre");
+    // Le sous-protocole reste le canal du jeton.
+    let (ws, resp) = connect_url(
+        &ws_url(b, "/ws", ""),
+        &[("sec-websocket-protocol", good.as_str())],
+    )
+    .await
+    .expect("jeton en sous-protocole accepté");
+    assert_eq!(resp.status().as_u16(), 101);
+    close(ws).await;
     h.bridge.shutdown().await;
 }

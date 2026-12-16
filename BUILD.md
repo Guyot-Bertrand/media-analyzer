@@ -6,6 +6,10 @@ Plateformes : exécution sur **Ubuntu 24.04+** ; construction vérifiée aussi s
 
 ## 1. Dépendances système
 
+WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev` ;
+Fedora : `webkit2gtk4.1-devel`, `libsoup3-devel`, `javascriptcoregtk4.1-devel`) est requis par
+la fenêtre de bureau (crate `ma-desktop`, Tauri 2), donc par toute construction du workspace.
+
 ### Ubuntu 24.04+
 
 ```bash
@@ -204,7 +208,13 @@ construction du pont du banc (`target/e2e`, feature `ma-bridge/test-hooks`, jama
 `serve`) et de `dist/` (contrôlée : ni mock ni enregistrements), puis Playwright sur le pont (un
 pont par fichier de test, corpus généré `$MA_CORPUS_DIR` ; IMG.GRID.01 lit aussi le corpus public).
 Navigateurs de Playwright absents : l'étape échoue en citant `npx playwright install chromium`.
-Résultats JSON dans `target/ui/` (Vitest, Playwright mock et pont), lus par la traçabilité.
+Viennent ensuite les tests bout en bout de la fenêtre (« bout en bout Tauri », `npm run e2e:tauri`,
+WebdriverIO sous `xvfb-run -a`) : `media-analyzer` construit avec la feature `test-hooks` de `ma-app`
+dans `target/e2e` (jamais livré), une instance par fichier de `app/tests/tauri/` sur `dist/` et le
+corpus généré. `xvfb-run`, `tauri-driver`, `WebKitWebDriver` ou `dbus-daemon` absent : l'étape
+échoue en les nommant (§4).
+Résultats JSON dans `target/ui/` (Vitest, Playwright mock et pont ; `tauri-e2e.json` au niveau
+`e2e`), lus par la traçabilité.
 
 ### Paquets
 
@@ -221,7 +231,10 @@ cargo xtask package --out /tmp/paquets # dossier de sortie (défaut : target/pac
 La commande enchaîne `npm ci` et `npm run build` dans `app/`, `cargo build --release -p ma-app
 --features ma-ffmpeg/<f>` (feature de la libavcodec du système, comme `cargo xtask ci`, sans
 `test-hooks`) avec `MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans
-le binaire, `--static` l'emporte), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
+le binaire, `--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = [...]"` : deux
+`--remap-path-prefix`, `$HOME` vers `~` puis la racine du dépôt vers `.` (pas de chemin de la
+machine de construction dans le binaire ; joints aux `rustflags` de `.cargo/config.toml`, là où
+`RUSTFLAGS` les remplacerait), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
 débarrassée de ses symboles (`target/package/stage/`) et `cargo generate-rpm`, et imprime le chemin
 du paquet : `media-analyzer_<version>-1_amd64.deb` ou `media-analyzer-<version>-1.fc<N>.x86_64.rpm`
 sur x86_64 (`arm64` / `aarch64` sur aarch64, autre architecture refusée ; `<N>` : `VERSION_ID` de
@@ -233,8 +246,12 @@ fichiers de `packaging/`) : `/usr/bin/media-analyzer`, `/usr/share/media-analyze
 `/usr/share/applications/media-analyzer.desktop`,
 `/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg`,
 `/usr/lib/systemd/user/media-analyzer.service` (désactivée à l'installation),
-`/usr/share/doc/media-analyzer/{README,copyright}`. Dépendances : bibliothèques détectées
-(`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm) et `xdg-utils` ; le `.rpm` exige aussi
+`/usr/share/doc/media-analyzer/{README,copyright}` ; le `.rpm` retire aussi ses dossiers à la
+désinstallation (`/usr/share/media-analyzer/`, `app/`, `app/assets/`,
+`/usr/share/doc/media-analyzer/` : `post_uninstall_script`, les entrées `dir = true` de
+cargo-generate-rpm 0.21.1 échouant).
+Dépendances : bibliothèques détectées (`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm :
+FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) et `xdg-utils` (`--browser`) ; le `.rpm` exige aussi
 `ffmpeg-libs` de RPM Fusion. Recommandé (facultatif) : `libnotify-bin` (`.deb`) ou `libnotify`
 (`.rpm`), dont `notify-send` montre en notification les erreurs d'un lancement depuis le menu
 des applications. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
@@ -244,7 +261,7 @@ et feature FFmpeg de la machine de construction) : il ne sert qu'à vérifier la
 
 - **TSDuck** (oracle TS ; version de référence 3.45) : paquet `.deb` / `.rpm` des releases https://github.com/tsduck/tsduck/releases. Outils et plugins utilisés : `tsanalyze --json` (débits par PID, débit du multiplex) ; `tsp` avec les plugins `continuity` (discontinuités de compteur), `pcrverify` (gigue des PCR), `pcrextract` (PCR et PTS), `filter` et `count` (paquets TEI par PID) ; chaque chaîne `tsp` commence par `count --total --tag lus` : un oracle échoue si TSDuck n'a pas lu tout le fichier (il s'arrête au premier octet de synchro faux et ne lit pas les paquets de 208 octets) ou si sa sortie n'a pas la ligne attendue ; la génération du corpus (`ts_cbr25`) appelle aussi `tsanalyze`. **Requis par `cargo xtask ci`** : les tests qui l'utilisent échouent s'il est absent (« TSDuck absent : voir BUILD.md §4 »).
 - **Corpus privé** (fichiers `.ts` réels, jamais versionnés) : à déposer dans `corpus/private/` (git-ignoré, voir son `README.md`) ou dans le dossier désigné par `MA_CORPUS_PRIVATE`. Sans fichier, les tests concernés affichent « corpus privé absent : test non exécuté » et passent. Si `MA_CORPUS_PRIVATE` est défini, son dossier doit être lisible et contenir au moins un `.ts` : sinon les tests concernés échouent en citant le chemin.
-- **Tests d'interface de bout en bout** : `webkit2gtk-driver` (Ubuntu) / `webkit2gtk4.1` fournit `WebKitWebDriver` (Fedora), `xvfb` / `xorg-x11-server-Xvfb`, `cargo install tauri-driver --locked`
+- **Tests d'interface de bout en bout** : `webkit2gtk-driver` (Ubuntu) / `webkit2gtk4.1` fournit `WebKitWebDriver` (Fedora), `xvfb` / `xorg-x11-server-Xvfb`, `cargo install tauri-driver --locked` ; `dbus-daemon` (paquet `dbus`). **Requis par `cargo xtask ci`** (étape « bout en bout Tauri »).
 - **Banc interface du transport d'image** (`tools/transport-bench`, hors workspace et hors CI) : Node 24 et npm en plus des outils ci-dessus ; `cd tools/transport-bench && npm ci && npm run tauri build`, puis `npm run e2e -- --spec e2e/transport.e2e.ts [--smoke] [--release] [--native]` (voir son `README.md`). Résultats dans `target/bench/ui-*.json`.
 - **Corpus généré** (`cargo xtask corpus gen`, `--big` pour `uhd_big`, ≥ 4 Go, et `mpts_long`, 6 programmes de 1 h, environ 1,6 Go et une demi-heure environ) : `ffmpeg` et `ffprobe` avec `libx264` et `libx265` (`sudo apt install ffmpeg` ; sous Fedora, `sudo dnf install -y ffmpeg` depuis RPM Fusion, le paquet `ffmpeg-free` n'ayant pas ces encodeurs). Les fichiers vont dans `$MA_CORPUS_DIR` (défaut `corpus/generated` du dépôt, ignoré par git). La génération est idempotente : après un ajout au manifeste (ex. `h264_size_change`, lot `fix/dette-post-m5`), relancer `cargo xtask corpus gen` sur un corpus déjà généré crée les fichiers manquants (un test qui lit un fichier absent échoue en le disant).
 - **Corpus de conformité public** (`cargo xtask corpus fetch`, décision D9) : flux des suites de conformité ITU-T H.264.1 et H.265.1 listés dans `corpus/public.toml` (URL de l'archive officielle, SHA-256 de l'archive et du flux, catégories couvertes). Requiert `curl` et `unzip` (`sudo apt install curl unzip` ; `sudo dnf install -y curl unzip`). Environ 213 Mo téléchargés une fois, 25 Mo gardés : seul le flux extrait reste, dans `$MA_CORPUS_PUBLIC` (défaut `corpus/public` du dépôt, ignoré par git) ; une empreinte qui ne correspond plus fait échouer le téléchargement. Options : `--only <nom>`, `--out <dossier>`, `--record` (relève les empreintes d'un nouveau flux dans le manifeste, écrit après chaque flux ; refusé pour un flux dont les empreintes sont déjà figées), `--force-record` (relève en remplaçant des empreintes figées). Le flux extrait est plafonné à 64 Mio. Sans ces flux, les tests `conformance` de `ma-h264` et `ma-h265` échouent (« corpus public absent : lancer cargo xtask corpus fetch »).

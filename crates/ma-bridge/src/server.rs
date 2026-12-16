@@ -22,7 +22,7 @@ use tower_http::services::ServeDir;
 
 use crate::protocol::ServerMsg;
 use crate::security::{
-    Access, guard_client, guard_header_token, guard_query_token, guard_site, random_token,
+    Access, guard_client, guard_header_token, guard_site, guard_ws_token, random_token,
 };
 use crate::{URL_PREFIX, bytes, host, ws};
 
@@ -32,7 +32,7 @@ const EVENT_POLL: Duration = Duration::from_millis(100);
 /// Attente, au plus, de la fin des connexions (qui tiennent le moteur) à l'arrêt du pont.
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
 
-/// Jeton exigé par `/ws`, `/bytes/…` et `/host/…`.
+/// Jeton exigé par `/media-analyzer/ws`, `/media-analyzer/bytes/…` et `/media-analyzer/host/…`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Auth {
     /// Jeton tiré au lancement (binaire `ma-bridge`, `cargo xtask ui serve`, tests).
@@ -265,7 +265,7 @@ impl Bridge {
         // chaque sous-routeur).
         let ws_routes = Router::new()
             .route("/ws", get(ws::upgrade))
-            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_query_token));
+            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_ws_token));
         let http_routes = Router::new()
             .route(
                 "/bytes/frame_pixels/{session}/{ticket}",
@@ -404,6 +404,10 @@ async fn static_file(files: Option<ServeDir>, mut req: Request) -> Response {
     let (Some(mut files), Some(rest)) = (files, rest) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // `/media-analyzer//x` donne un reste `//x` : `http::Uri` le relit comme un chemin (sans
+    // schéma, pas d'autorité), et `ServeDir` retire les barres de tête puis joint les composants
+    // sous son dossier (`..` décodé ou non : 404) : `//x` sert `dist/x`, rien hors de `dist`
+    // (`tests/bridge.rs`, `double_slash_path_serves_nothing_outside_dist`).
     let target = match req.uri().query() {
         Some(q) => format!("{rest}?{q}"),
         None => rest.to_owned(),

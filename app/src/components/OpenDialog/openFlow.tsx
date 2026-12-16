@@ -5,16 +5,36 @@
 // `Host.stat`). Une réponse de `open` arrivée après une autre ouverture, ou après qu'une session plus
 // récente est apparue, est ignorée. Aucune décision de format ici : le moteur dit `needs_format`.
 //
+// Application à fenêtre (`Host.kind === "tauri"`, M6b) : « Ouvrir » appelle le dialogue natif (annulé :
+// rien) au lieu de la fenêtre d'ouverture ; le fichier passé à la commande (`take_initial_path`), celui
+// d'une 2e commande (`ma-open-path`) et le premier fichier déposé (`ma-drop`) sont ouverts comme un
+// chemin ordinaire (le fichier courant est remplacé). Les abonnements précèdent la lecture du fichier
+// de la commande : un fichier reçu entre-temps est rendu par elle (il prime sur celui de la commande,
+// donné avant lui), jamais ouvert deux fois. Un dépôt de plusieurs fichiers ouvre le premier et le
+// dit ; un dossier est refusé et dit ; de deux dépôts rapides, le dernier gagne. Le survol de fichiers
+// (`ma-drag`) est rendu aux écrans par `dragging` (surlignage).
+//
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
 import type { FormatChoice, OpenRequest, SessionId } from "@contract";
-import { createContext, useContext, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+  type ReactNode,
+} from "react";
 import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../api/errors";
 import { useShortcuts } from "../../hooks/useShortcuts";
+import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient, useHost } from "../../store/context";
 import type { RecentFile } from "../../store/prefs";
 import type { Failure } from "../EmptyState/EmptyState";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { FileBrowser } from "../FileBrowser/FileBrowser";
+import { DropNotice, type Notice } from "./DropNotice";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
 import { OPEN_SHORTCUT } from "../TitleBar/TitleBar";
 
@@ -35,6 +55,8 @@ export interface OpenFlow {
   modal: boolean;
   /** Chemin dont l'ouverture est en cours (réponse de `open` attendue, ou session `opening`). */
   opening: string | null;
+  /** Des fichiers survolent la fenêtre (application à fenêtre) : la zone de dépôt est surlignée. */
+  dragging: boolean;
 }
 
 const OpenFlowContext = createContext<OpenFlow | null>(null);
@@ -54,6 +76,9 @@ function asFailure(e: unknown): Failure {
 /** Élément qui reprend le focus quand un dialogue se ferme sans autre cible (bouton d'ouverture). */
 const FOCUS_AFTER = "[data-open-focus]";
 
+/** Durée d'affichage du message d'un dépôt. */
+const NOTICE_MS = 6000;
+
 function focusOpenButton(): void {
   document.querySelector<HTMLElement>(FOCUS_AFTER)?.focus();
 }
@@ -62,6 +87,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const client = useClient();
   const host = useHost();
   const store = useAppStore();
+  const t = useT();
+  const native = host.kind === "tauri";
   const session = useApp((s) => s.session);
   /** Dialogue d'ouverture affiché, avec sa saisie de départ. */
   const [dialog, setDialog] = useState<{ path: string } | null>(null);
@@ -71,8 +98,16 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const [asking, setAsking] = useState<string | null>(null);
   /** Rejet de `open` (la session n'existe pas). */
   const [rejected, setRejected] = useState<{ error: Failure; path: string } | null>(null);
+  /** Fichiers au-dessus de la fenêtre. */
+  const [dragging, setDragging] = useState(false);
+  /** Message sur un dépôt (fichiers ignorés, dossier refusé). */
+  const [notice, setNotice] = useState<Notice | null>(null);
+  /** Dialogue natif affiché (un seul à la fois). */
+  const picking = useRef(false);
   /** Numéro de la dernière ouverture demandée : une réponse antérieure est périmée. */
   const attempt = useRef(0);
+  /** Numéro du dernier dépôt : l'état lu d'un dépôt antérieur est périmé. */
+  const drops = useRef(0);
   /** Dernière session ajoutée aux récents. */
   const recorded = useRef<SessionId | null>(null);
   /** Dernière session mémorisée dont les réglages ont été relus. */
@@ -104,6 +139,92 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       },
     );
   };
+
+  /**
+   * Dépôt de fichiers : le premier est ouvert, sauf un dossier. Le dernier demandé gagne : l'état lu
+   * d'un dépôt n'ouvre rien si un autre dépôt, ou une autre ouverture, a été demandé entre-temps
+   * (deux dépôts rapides n'ouvrent jamais deux fichiers, ni l'ancien après le récent).
+   */
+  const drop = (paths: string[]): void => {
+    const [first, ...others] = paths;
+    if (first === undefined) return;
+    const n = ++drops.current;
+    const asked = attempt.current;
+    const live = (): boolean => n === drops.current && asked === attempt.current;
+    const go = (): void => {
+      latest.current.open(first);
+      if (others.length > 0) setNotice({ id: "drop-extra", args: { count: others.length } });
+    };
+    host.stat(first).then(
+      (st) => {
+        if (!live()) return;
+        if (st !== null && !st.isFile) setNotice({ id: "drop-directory" });
+        else go();
+      },
+      (e: unknown) => {
+        // État inconnu : le moteur dira si le fichier s'ouvre.
+        console.error("dropped file stat failed", e);
+        if (live()) go();
+      },
+    );
+  };
+
+  /** Dialogue d'ouverture natif ; le fichier choisi est ouvert, annulé : rien. */
+  const pickNative = (): void => {
+    if (picking.current) return;
+    picking.current = true;
+    import("../../api/tauri")
+      .then(({ pickFile }) => pickFile({ known: t("open-native-known"), all: t("open-show-all") }))
+      .then(
+        (path) => {
+          if (path !== null) latest.current.open(path);
+        },
+        (e: unknown) => setRejected({ error: asFailure(e), path: "" }),
+      )
+      .finally(() => {
+        picking.current = false;
+      });
+  };
+
+  // Gestionnaires lus par les abonnements, pris une fois : toujours ceux du dernier rendu.
+  const latest = useRef({ open, drop });
+  useLayoutEffect(() => {
+    latest.current = { open, drop };
+  });
+
+  // Application à fenêtre : abonnements aux fichiers, puis fichier de la commande (dans cet ordre).
+  useEffect(() => {
+    if (!native) return;
+    let gone = false;
+    let off: (() => void) | null = null;
+    import("../../api/tauri")
+      .then(async (m) => {
+        const un = await m.listenFiles({
+          openPath: (p) => latest.current.open(p),
+          drop: (p) => latest.current.drop(p),
+          drag: setDragging,
+        });
+        if (gone) {
+          un();
+          return;
+        }
+        off = un;
+        const initial = await m.takeInitialPath();
+        if (initial !== null) latest.current.open(initial);
+      })
+      .catch((e: unknown) => console.error("native file events failed", e));
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, [native]);
+
+  // Message de dépôt : dit quelques secondes.
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const closeFile = (): void => {
     const id = store.getState().sessionId;
@@ -160,7 +281,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     client.call("close", { session: id }).catch((e: unknown) => console.error("close failed", e));
   };
 
-  const showOpenDialog = (path = ""): void => setDialog({ path });
+  const showOpenDialog = (path = ""): void => {
+    if (native) pickNative();
+    else setDialog({ path });
+  };
   const modal = dialog !== null || failure !== null || needsFormat !== null;
   useShortcuts([{ keys: OPEN_SHORTCUT, run: () => showOpenDialog() }]);
 
@@ -180,10 +304,11 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const waiting =
     opened !== null && (seen === null || seen < opened.id || (mine !== null && mine.state === "opening"));
   const opening = asking ?? (waiting ? opened.path : null);
-  const value: OpenFlow = { open, showOpenDialog, closeFile, modal, opening };
+  const value: OpenFlow = { open, showOpenDialog, closeFile, modal, opening, dragging };
   return (
     <OpenFlowContext.Provider value={value}>
       {children}
+      {notice !== null && <DropNotice notice={notice} onClose={() => setNotice(null)} />}
       {dialog !== null && (
         <FileBrowser initialPath={dialog.path} onOpen={(p) => open(p)} onClose={() => setDialog(null)} />
       )}
@@ -199,7 +324,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       {dialog === null && failure !== null && (
         <ErrorDialog
           error={failure.error}
-          path={failure.path}
+          {...(failure.path === "" ? {} : { path: failure.path })}
           onClose={closeFailure}
           onChooseFile={() => {
             closeFailure();

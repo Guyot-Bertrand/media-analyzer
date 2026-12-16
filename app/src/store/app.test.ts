@@ -202,6 +202,32 @@ describe("app store", () => {
     expect(s.jobs[4]?.state).toBe("done");
   });
 
+  test("early_events_replay_before_first_session_event", async () => {
+    const { t } = engine();
+    const answers: ((s: Session) => void)[] = [];
+    t.on("session", () => new Promise<Session>((r) => answers.push(r)));
+    const store = makeStore(t);
+    t.connect(true);
+    await settle();
+    // Pendant la relecture initiale : un événement ancien de la session 1 (encore inconnue),
+    // puis l'événement `session` qui la fait connaître, puis un événement plus récent.
+    t.emit({ type: "analysis_available", session: 1, kinds: ["tr101290", "bitrate"] });
+    t.emit({ type: "session", session: 1, state: "ready", error: null });
+    t.emit({ type: "analysis_available", session: 1, kinds: ["syntax"] });
+    t.emit({ type: "structure_changed", session: 1, generation: 7 });
+    await settle();
+    // L'ancien événement est rejoué dès l'événement `session`, avant les suivants.
+    expect(store.getState().analysisAvailable).toEqual(["syntax"]);
+    // Réponses : la relecture initiale, puis la relecture de la session (`refreshSession`).
+    expect(answers.length).toBeGreaterThan(0);
+    for (const answer of answers) answer(syntheticReadySession());
+    await settle();
+    // La fin de la relecture ne réécrit rien avec l'ancien événement.
+    const s = store.getState();
+    expect(s.analysisAvailable).toEqual(["syntax"]);
+    expect(s.generation).toBe(7);
+  });
+
   test("current frame is shared and reset by a new session", async () => {
     covers("UI.SYNC.01");
     const { t, state } = engine();

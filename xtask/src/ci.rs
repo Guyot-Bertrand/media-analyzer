@@ -188,15 +188,15 @@ fn junit_cases(text: &str) -> anyhow::Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     loop {
         match reader.read_event()? {
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testcase" => {
-                let attr = |key: &[u8]| {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "testcase" => {
+                let attr = |key: &str| {
                     e.attributes()
                         .filter_map(Result::ok)
                         .find(|a| a.key.as_ref() == key)
-                        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                        .map(|a| a.value.into_owned())
                         .unwrap_or_default()
                 };
-                out.push((attr(b"classname"), attr(b"name")));
+                out.push((attr("classname"), attr("name")));
             }
             Event::Eof => break,
             _ => {}
@@ -469,11 +469,17 @@ fn steps<'a>(
 }
 
 /// Environnement de l'étape des tests : `env` (VA-API), le dossier de travail SQLite des tests,
-/// et `MA_REQUIRE_ACL=1` (un test sauté faute d'ACL POSIX dans `TMPDIR` y échoue).
+/// `MA_REQUIRE_ACL=1` (un test sauté faute d'ACL POSIX dans `TMPDIR` y échoue) et
+/// `MA_REQUIRE_XVFB=1` (un test de la fenêtre sauté faute de `xvfb-run` ou de `dbus-daemon` y
+/// échoue).
 fn test_env<'a>(env: &[(&'a str, &'a str)], work_dir: &'a str) -> Vec<(&'a str, &'a str)> {
     env.iter()
         .copied()
-        .chain([("MA_WORK_DIR", work_dir), ("MA_REQUIRE_ACL", "1")])
+        .chain([
+            ("MA_WORK_DIR", work_dir),
+            ("MA_REQUIRE_ACL", "1"),
+            ("MA_REQUIRE_XVFB", "1"),
+        ])
         .collect()
 }
 
@@ -705,13 +711,16 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
     fn test_step_requires_posix_acl_support() {
         // Revue finale du lot fix/dette-post-m5 : le test de l'ACL du descripteur (ma-store) ne
         // se saute pas en vert dans la CI.
+        // M6b : les tests de la fenêtre sous Xvfb (lanceur de ma-app) ne se sautent pas en vert
+        // dans la CI.
         let env = test_env(&[("MA_REQUIRE_GPU", "1")], "/w");
         assert_eq!(
             env,
             [
                 ("MA_REQUIRE_GPU", "1"),
                 ("MA_WORK_DIR", "/w"),
-                ("MA_REQUIRE_ACL", "1")
+                ("MA_REQUIRE_ACL", "1"),
+                ("MA_REQUIRE_XVFB", "1")
             ]
         );
     }
@@ -720,7 +729,7 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
     fn trace_receives_ui_results() {
         let root = Path::new("/repo");
         // Étapes du pont sans objet (Tâches 1 à 4) : pas de JSON du pont.
-        let ui = crate::ui::produced_results(root, false);
+        let ui = crate::ui::produced_results(root, false, false);
         assert_eq!(
             trace_args(root, &ui, false),
             [
@@ -734,7 +743,7 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
                 "ui=/repo/target/ui/playwright-mock.json",
             ]
         );
-        let ui = crate::ui::produced_results(root, true);
+        let ui = crate::ui::produced_results(root, true, false);
         let args = trace_args(root, &ui, true);
         assert_eq!(
             &args[args.len() - 3..],
@@ -742,6 +751,17 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
                 "--results",
                 "ui=/repo/target/ui/playwright-bridge.json",
                 "--release"
+            ]
+        );
+        // M6b : tests de la fenêtre Tauri au niveau e2e, après ceux du pont.
+        let ui = crate::ui::produced_results(root, true, true);
+        let args = trace_args(root, &ui, false);
+        assert_eq!(
+            &args[args.len() - 3..],
+            [
+                "ui=/repo/target/ui/playwright-bridge.json",
+                "--results",
+                "e2e=/repo/target/ui/tauri-e2e.json",
             ]
         );
     }

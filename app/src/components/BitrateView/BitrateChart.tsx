@@ -70,6 +70,8 @@ export interface ChartProps {
   stacked: boolean;
   /** Point actif choisi au clavier (curseur posé dessus), `null` : aucun. */
   active: number | null;
+  /** Instant d'arrivée (s) de l'image courante : repère vertical ; `null` : hors du graphe. */
+  marker: number | null;
   /** Écriture d'un instant (axe des temps) et d'un débit en Mbit/s (axe des débits). */
   formatTime: (s: number) => string;
   formatMbps: (bps: number) => string;
@@ -143,6 +145,26 @@ export function BitrateChart(p: ChartProps): JSX.Element {
       ],
       bands: p.stacked ? bands(p.series.length) : [],
       hooks: {
+        // Repère de l'image courante : plugin de dessin (aucune série), couleur `--accent` lue à
+        // chaque dessin pour suivre le thème.
+        draw: [
+          (u) => {
+            const at = latest.current.marker;
+            if (at === null) return;
+            const x = u.valToPos(at, "x", true);
+            const { left, top, width, height } = u.bbox;
+            if (x < left || x > left + width) return;
+            const ctx = u.ctx;
+            ctx.save();
+            ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+            ctx.lineWidth = 2 * devicePixelRatio;
+            ctx.beginPath();
+            ctx.moveTo(x, top);
+            ctx.lineTo(x, top + height);
+            ctx.stroke();
+            ctx.restore();
+          },
+        ],
         setCursor: [(u) => latest.current.onHover(u.cursor.idx ?? null)],
       },
     };
@@ -182,6 +204,11 @@ export function BitrateChart(p: ChartProps): JSX.Element {
   useEffect(() => {
     plot.current?.setData(data());
   }, [p.xs, p.series, p.total]);
+
+  // Image courante changée : repère redessiné.
+  useEffect(() => {
+    plot.current?.redraw(false);
+  }, [p.marker, ready]);
 
   // Point actif choisi au clavier : curseur posé dessus, sans rappel `onHover`.
   useEffect(() => {

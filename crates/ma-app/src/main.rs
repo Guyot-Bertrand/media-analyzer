@@ -8,6 +8,12 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
+    let notifier = ma_app::notify::from_env();
+    // Fenêtre : sur le fil principal, hors de tout runtime tokio (exigence de GTK).
+    if cli.is_window() {
+        return ma_app::run_window(&cli, &*notifier);
+    }
+    // Runtime tokio pour `--browser`, `serve` et `url` seulement.
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
@@ -18,6 +24,6 @@ fn main() -> ExitCode {
     runtime.block_on(ma_app::run(
         cli,
         &ma_app::browser::XdgOpen::new(),
-        &*ma_app::notify::from_env(),
+        &*notifier,
     ))
 }
