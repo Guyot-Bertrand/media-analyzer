@@ -249,6 +249,12 @@ describe("data panel", () => {
   });
 
   test("sequence statistics are read again each time the published frames double, and at the end", async () => {
+    // Machine chargée simulée : l'horloge du planificateur de React avance de 50 ms à chaque
+    // lecture, il rend donc la main entre l'affichage d'une lecture et ses effets différés. Un
+    // événement reçu entre les deux ne doit pas être jugé d'après la lecture d'avant (cause de
+    // l'instabilité de ce test, relevée en Tâche 8). Espion retiré après le test.
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 50));
     const nav = syntheticDataEngine();
     let published = 10;
     nav.transport.on("seq_stats", (r) => ({

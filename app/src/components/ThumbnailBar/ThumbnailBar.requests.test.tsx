@@ -148,6 +148,76 @@ describe("thumbnail requests", () => {
     }
   });
 
+  test("first_request_at_opening_waits_150_ms", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    vi.useFakeTimers();
+    try {
+      renderBar(nav, 12);
+      // L'ouverture est une navigation : fenêtre montrée tout de suite, vignettes après 150 ms.
+      await flushTimers(0);
+      expect(shown()).toEqual(range(7, 17));
+      await flushTimers(149);
+      expect(nav.thumbnailRequests).toHaveLength(0);
+      await flushTimers(1);
+      expect(nav.thumbnailRequests).toHaveLength(1);
+      expect(nav.thumbnailRequests[0]).toEqual(range(7, 17).map(Number));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("mode_change_requests_at_once_with_or_without_a_notch", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    renderBar(nav, 13);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      // Sans cran : changer de mode n'est pas une navigation, l'ensemble du mode est demandé aussitôt.
+      fireEvent.click(screen.getByRole("radio", { name: "RAP" }));
+      await flushTimers(0);
+      expect(shown()).toEqual(["0", "12", "24"]);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      // Retour au mode « toutes », puis un cran de molette : il attend 150 ms.
+      fireEvent.click(screen.getByRole("radio", { name: "Toutes" }));
+      await flushTimers(0);
+      expect(nav.thumbnailRequests).toHaveLength(3);
+      wheel(100);
+      await flushTimers(150);
+      expect(nav.thumbnailRequests).toHaveLength(4);
+      // Après un cran : même règle, le changement de mode est demandé aussitôt.
+      fireEvent.click(screen.getByRole("radio", { name: "RAP" }));
+      await flushTimers(0);
+      expect(shown()).toEqual(["0", "12", "24"]);
+      expect(nav.thumbnailRequests).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("recenter_alone_does_not_restart_the_wait", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      wheel(700);
+      await flushTimers(150);
+      expect(shown()).not.toContain("12");
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      // « Recentrer » ramène la fenêtre sur l'image courante sans navigation ni cran : aussitôt.
+      fireEvent.click(screen.getByTestId("thumb-recenter"));
+      await flushTimers(0);
+      expect(shown()).toEqual(range(7, 17));
+      expect(nav.thumbnailRequests).toHaveLength(3);
+      expect(nav.thumbnailRequests[2]).toEqual(range(7, 17).map(Number));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("focus_flag_resets_when_nothing_is_focusable", async () => {
     covers("NAV.THUMB.04");
     const nav = syntheticNavEngine();

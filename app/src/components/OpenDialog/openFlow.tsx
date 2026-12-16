@@ -9,8 +9,9 @@
 // rien) au lieu de la fenêtre d'ouverture ; le fichier passé à la commande (`take_initial_path`), celui
 // d'une 2e commande (`ma-open-path`) et le premier fichier déposé (`ma-drop`) sont ouverts comme un
 // chemin ordinaire (le fichier courant est remplacé). Les abonnements précèdent la lecture du fichier
-// de la commande : un fichier reçu entre-temps est rendu par elle, jamais ouvert deux fois. Un dépôt de
-// plusieurs fichiers ouvre le premier et le dit ; un dossier est refusé et dit. Le survol de fichiers
+// de la commande : un fichier reçu entre-temps est rendu par elle (il prime sur celui de la commande,
+// donné avant lui), jamais ouvert deux fois. Un dépôt de plusieurs fichiers ouvre le premier et le
+// dit ; un dossier est refusé et dit ; de deux dépôts rapides, le dernier gagne. Le survol de fichiers
 // (`ma-drag`) est rendu aux écrans par `dragging` (surlignage).
 //
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
@@ -105,6 +106,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const picking = useRef(false);
   /** Numéro de la dernière ouverture demandée : une réponse antérieure est périmée. */
   const attempt = useRef(0);
+  /** Numéro du dernier dépôt : l'état lu d'un dépôt antérieur est périmé. */
+  const drops = useRef(0);
   /** Dernière session ajoutée aux récents. */
   const recorded = useRef<SessionId | null>(null);
   /** Dernière session mémorisée dont les réglages ont été relus. */
@@ -137,20 +140,31 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     );
   };
 
-  /** Dépôt de fichiers : le premier est ouvert, sauf un dossier. */
+  /**
+   * Dépôt de fichiers : le premier est ouvert, sauf un dossier. Le dernier demandé gagne : l'état lu
+   * d'un dépôt n'ouvre rien si un autre dépôt, ou une autre ouverture, a été demandé entre-temps
+   * (deux dépôts rapides n'ouvrent jamais deux fichiers, ni l'ancien après le récent).
+   */
   const drop = (paths: string[]): void => {
     const [first, ...others] = paths;
     if (first === undefined) return;
+    const n = ++drops.current;
+    const asked = attempt.current;
+    const live = (): boolean => n === drops.current && asked === attempt.current;
     const go = (): void => {
-      open(first);
+      latest.current.open(first);
       if (others.length > 0) setNotice({ id: "drop-extra", args: { count: others.length } });
     };
     host.stat(first).then(
-      (st) => (st !== null && !st.isFile ? setNotice({ id: "drop-directory" }) : go()),
+      (st) => {
+        if (!live()) return;
+        if (st !== null && !st.isFile) setNotice({ id: "drop-directory" });
+        else go();
+      },
       (e: unknown) => {
         // État inconnu : le moteur dira si le fichier s'ouvre.
         console.error("dropped file stat failed", e);
-        go();
+        if (live()) go();
       },
     );
   };
