@@ -93,10 +93,23 @@ pub async fn start_on(
     }
 }
 
-/// Ouvre `/media-analyzer/ws?token=<token>` avec les en-têtes donnés (`Host` remplacé s'il y
-/// figure).
+/// Ouvre `/media-analyzer/ws` avec le jeton `token` en sous-protocole (`ma-bridge,
+/// ma-token.<token>`, comme l'interface) et les en-têtes donnés (`Host` remplacé s'il y figure ;
+/// un `Sec-WebSocket-Protocol` donné est complété du jeton).
 pub async fn connect(b: &Bridge, token: &str, headers: &[(&str, &str)]) -> Result<Ws, WsError> {
-    connect_url(&ws_url(b, "/ws", &format!("?token={token}")), headers)
+    const PROTOCOL: &str = "sec-websocket-protocol";
+    let given = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(PROTOCOL))
+        .map_or("ma-bridge", |(_, v)| *v);
+    let protocols = format!("{given}, ma-token.{token}");
+    let mut all: Vec<(&str, &str)> = headers
+        .iter()
+        .copied()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case(PROTOCOL))
+        .collect();
+    all.push((PROTOCOL, &protocols));
+    connect_url(&ws_url(b, "/ws", ""), &all)
         .await
         .map(|(ws, _)| ws)
 }

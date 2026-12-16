@@ -57,7 +57,8 @@ pub enum BridgeErrorKind {
     UnknownMethod,
     /// Message ou requête qui ne se relit pas.
     BadRequest,
-    /// Méthode de `EngineByteMethods` appelée par le WebSocket (elle se lit par `/bytes/…`).
+    /// Méthode de `EngineByteMethods` appelée par le WebSocket (elle se lit par
+    /// `/media-analyzer/bytes/…`).
     BytesMethod,
 }
 

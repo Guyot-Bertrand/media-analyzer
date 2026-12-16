@@ -25,7 +25,7 @@ pub use host::{
     list_dir, stat_path,
 };
 pub use server::{Auth, Bridge, BridgeConfig, Mode};
-pub use ws::MAX_MESSAGE;
+pub use ws::{IDLE_CLOSE, IDLE_CLOSE_REASON, IDLE_TIMEOUT, MAX_MESSAGE, PING_EVERY};
 
 /// Préfixe de toutes les URL du pont (interface, `/ws`, `/bytes/…`, `/host/…`) : l'application
 /// a une adresse stable, `http://127.0.0.1:<port>/media-analyzer/` ; `/` et `/media-analyzer`

@@ -1,5 +1,13 @@
 // Transport du pont : WebSocket et fetch simulés (aucun pont, aucun délai réel).
+import { act, render, screen } from "@testing-library/react";
+import { createElement, type ReactElement } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { UpdateBanner } from "../components/UpdateBanner/UpdateBanner";
+import { I18nProvider } from "../i18n/I18nProvider";
+import { createAppStore } from "../store/app";
+import { AppProvider, useHostInfoLoader } from "../store/context";
+import { memoryPrefs } from "../store/prefs";
+import { syntheticSettings } from "../test/fixtures/syntheticEngine";
 import { BridgeTransport, bridgeBase, bridgeHost, connectBridge, readToken } from "./bridge";
 import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure } from "./errors";
@@ -856,4 +864,80 @@ describe("bridge review round (security S1, minors M3, M5, M6)", () => {
     );
     expect(refusing).toHaveBeenCalledTimes(1);
   });
+});
+
+/**
+ * Report des paquets 0.6 : `host/info` n'était lu qu'une fois par onglet ; un pont relancé dans une
+ * autre version (mise à jour du paquet) n'était pas vu tant que l'onglet restait ouvert. Il est relu
+ * à chaque connexion rétablie après une perte, et le bandeau de mise à jour paraît.
+ */
+test("host_info_is_reread_after_reconnect", async () => {
+  let version = __APP_VERSION__;
+  const fetchImpl = vi.fn<typeof fetch>(() =>
+    Promise.resolve(
+      new Response(JSON.stringify({ version, mode: "foreground", token: false }), {
+        headers: { "content-type": "application/json" },
+      }),
+    ),
+  );
+  /** Le pont répond à chaque appel du client (relecture de l'état à la connexion). */
+  const serve = (ws: FakeSocket): void => {
+    ws.send = (data: string): void => {
+      const m = JSON.parse(data) as { id: number; method: string };
+      const answers: Record<string, unknown> = {
+        session: { session: null, state: "idle", file: null, error: null, suggested: null },
+        lifecycle: { messages: [] },
+        settings: syntheticSettings(),
+      };
+      queueMicrotask(() => ws.reply({ id: m.id, ok: answers[m.method] ?? null }));
+    };
+  };
+  const pending = connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl });
+  await flush();
+  serve(FakeSocket.last());
+  FakeSocket.last().accept();
+  const b = await pending;
+  const client = new EngineClient(b.transport);
+  const store = createAppStore(client, memoryPrefs());
+  function Loaded(): ReactElement | null {
+    useHostInfoLoader();
+    return createElement(UpdateBanner);
+  }
+  const view = render(
+    createElement(I18nProvider, {
+      locale: "fr",
+      children: createElement(AppProvider, { client, host: b.host, store, children: createElement(Loaded) }),
+    }),
+  );
+  await act(flush);
+  // Même version : aucun bandeau ; le lancement lu par `connectBridge` n'est pas redemandé.
+  expect(store.getState().hostInfo).toEqual({ version: __APP_VERSION__, mode: "foreground", token: false });
+  expect(screen.queryByTestId("update-banner")).toBeNull();
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+  // Le pont est relancé, mis à jour : la connexion tombe, puis revient.
+  version = "99.0.0";
+  act(() => FakeSocket.last().drop());
+  expect(store.getState().connection).toBe("down");
+  let back: Promise<boolean> | undefined;
+  act(() => {
+    back = store.getState().reconnect();
+  });
+  await act(flush);
+  serve(FakeSocket.last());
+  act(() => {
+    FakeSocket.last().accept();
+  });
+  await act(async () => {
+    await expect(back).resolves.toBe(true);
+    await flush();
+  });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(store.getState().hostInfo?.version).toBe("99.0.0");
+  expect((await screen.findByTestId("update-banner")).dataset["mode"]).toBe("foreground");
+
+  view.unmount();
+  store.dispose();
+  client.dispose();
+  b.transport.dispose();
 });

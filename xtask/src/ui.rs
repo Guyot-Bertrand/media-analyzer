@@ -460,8 +460,8 @@ pub struct ServeArgs {
     /// Construit le pont en mode release.
     #[arg(long)]
     pub release: bool,
-    /// Serveur Vite (rechargement à chaud, proxy de `/ws`, `/bytes`, `/host` vers le pont) au
-    /// lieu de l'application construite.
+    /// Serveur Vite (rechargement à chaud, proxy de `/media-analyzer/ws`, `/media-analyzer/bytes`
+    /// et `/media-analyzer/host` vers le pont) au lieu de l'application construite.
     #[arg(long)]
     pub dev: bool,
     /// Port du pont sur 127.0.0.1 (0 : port libre).
