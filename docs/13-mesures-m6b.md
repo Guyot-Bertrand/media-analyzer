@@ -26,7 +26,7 @@
   - Seuil 2 Go : **tenu**.
 - **Rapport de `tr_flood`** (RPT.SCALE.01, 20 ouvertures) : affichage du rapport p95 **106 ms** (max 129 ms), fin du rapport (touche Fin, dernière des 220 194 lignes) p95 **76 ms**. Navigateur : 113 ms et 43 ms. Seuil 1 s : tenu à 220 194 messages ; non mesuré à 5 millions dans l'interface (§3).
 - **TR 101 290 partiel** (TS.TR.PARTIAL.01, `uhd_big`, 4 Go) : progression affichée 28 à 31 fois en 8 s d'analyse, intervalle p95 **422 à 470 ms**, max **627 à 927 ms**. Seuil 1 s : **tenu**.
-- **Annulation** (`mpts_long`) : du clic sur « Arrêter » au bouton disparu **97 à 299 ms** (5 essais) ; `cancel_job` p50 9 ms, max 62 ms, y compris `index_complete` sur le fil appelant. Seuils : 100 ms par appel (règle des appels), 500 ms pour l'arrêt (PERF.JOB.01) : tenus.
+- **Annulation** (`mpts_long`) : du clic sur « Arrêter » au bouton disparu **97 à 299 ms** (5 essais) ; `cancel_job` p50 9 ms, max 62 ms (le chemin `index_complete` sur le fil appelant n'est pas isolé par le banc). Seuils : 100 ms par appel (règle des appels), 500 ms pour l'arrêt (PERF.JOB.01) : tenus.
 - **Agrégat de l'arbre sur `mpts_long`** : `report_counts` p95 **35 ms** (max 55 ms), `structure` p95 36 ms.
 - **Page du rapport** (`report_page`, `tr_flood`) : p95 **67 ms** (max 188 ms) sur 1 932 appels ; sur `mpts_long`, p95 50 ms.
 - **Vignettes au repos** (Tâche 7) : après un lot de vignettes lointaines (10 lots), le premier pas prend p50 **463 ms**, comme un pas ordinaire sur ce fichier (p50 501 ms). Le surcoût du lot (≈ 210 ms en M5, 11 §9) n'apparaît plus au-dessus du pas.
@@ -91,7 +91,7 @@ Durées des requêtes vues par la page pendant les 200 pas (3e exécution) :
 | `request_thumbnails` | 199 (1) | 42 | 54 | 307 |
 
 - Le moteur seul sert un pas avant en environ 10 ms (p50) et un saut en 260 à 280 ms (p95) sur ce fichier (07 §2, 08 §2, 11 §1).
-- Dans l'interface, un pas déclenche environ **13 requêtes**. Même les plus simples (`nav_targets`, `frames_window`) prennent **≈ 42 ms** chacune pendant une rafale de pas, contre quelques microsecondes dans le moteur (11 §4). C'est l'attente dans la file des appels ou de l'IPC de la fenêtre, pas le calcul.
+- Dans l'interface, un pas déclenche environ **14 requêtes** ((583 + 200 + 599 + 400 + 603 + 201 + 199) / 200 ≈ 13,9). Même les plus simples (`nav_targets`, `frames_window`) prennent **≈ 42 ms** chacune pendant une rafale de pas, contre quelques microsecondes dans le moteur (11 §4). C'est l'attente dans la file des appels ou de l'IPC de la fenêtre, pas le calcul.
 - `report_of_frame` prend **181 ms** au p50 sur ce fichier (rapport de 4 Go, analyses finies).
 - La dernière réponse `frame://…/frame_pixels` avant le changement de valeur arrive p50 331 ms après la touche (en-têtes de la réponse, pas la fin du corps ; ce peut être un préchargement plutôt que l'image affichée). La valeur change ≈ 160 ms plus tard (p50 493 ms). **Estimation, non démontrée** : cet écart comprend la lecture du corps (plusieurs Mio) et, probablement, le traitement des octets dans WebKit (conversion et envoi au canevas WebGL). Le banc ne sépare pas ces deux parts.
 - Dans le navigateur (pont WebSocket, Chromium), le même chemin prend 330 ms au p50. L'écart entre les deux modes tient probablement à l'IPC de la fenêtre (`ipc://`, `frame://`) et à WebKit sous Xvfb (WebGL par llvmpipe, §6) ; le banc ne mesure pas chaque part.
@@ -119,7 +119,7 @@ Durées des requêtes vues par la page pendant les 200 pas (3e exécution) :
 
 - Ouverture : 396 ms jusqu'au titre.
 - Analyse du transport lancée puis arrêtée 5 fois (« Arrêter » 1 s après le lancement) : du clic au bouton disparu **299, 97, 190, 194, 213 ms**.
-- `cancel_job` : 5 appels, p50 9 ms, max 62 ms (le dernier appel termine l'index : `index_complete` exécuté sur le fil appelant, 05 « Reports de M6a »).
+- `cancel_job` : 5 appels, p50 9 ms, max 62 ms. Le banc attend la fin de l'indexation avant les arrêts ; rien dans les relevés ne montre lequel de ces appels, s'il y en a un, a lâché la dernière garde d'un index complet et exécuté `index_complete` sur le fil appelant (05 « Reports de M6a ») : chemin non isolé par le banc, le maximum de 62 ms reste une borne de l'appel.
 - `report_counts` (agrégat de l'arbre et compteurs) : 89 appels, p50 10 ms, p95 **35 ms**, max 55 ms ; `structure` : 56 appels, p50 29 ms, max 37 ms ; `report_page` : 212 appels, p95 50 ms, max 81 ms.
 
 ## 4. TR 101 290 partiel, mémoire, repos
@@ -173,7 +173,8 @@ Le texte suivi est celui de la progression (« Fichier analysé 9 % 372 Mo sur 3
 - **Navigateur, première série** : deux essais sont restés bloqués dès le premier pas de `ts_cbr25` (charge 0,04, aucun calcul en cours). Une capture d'écran avant la série suffit à les faire passer ; cause non établie. Essais écartés, l'exécution complète est celle publiée.
 - **Fenêtre, essais 1 à 4 écartés** : instrumentation (l'`invoke` de Tauri n'est pas remplaçable, le banc enveloppe `fetch`), panneau du rapport remonté par groupes, délai de mocha, deux exécutions simultanées par erreur. Aucun écart pour cause de charge.
 - **Fenêtre, exécution 1 coupée** : le délai des requêtes de WebdriverIO (120 s) a coupé la série des 200 pas de `uhd_big` (une série tient dans un seul `execute`). Les séries de `ts_cbr25`, `tr_flood`, `mpts_long` et la cadence du TR partiel de cette exécution sont publiées ; `uhd_big` a été mesuré à nouveau seul (exécution 2, délai relevé), puis une 3e fois pour les durées par requête (§2.3, repos de 1 min seulement).
-- **Charge** : la garde a attendu 10 à 30 s avant quatre séries. Plusieurs séries ont fini au-dessus de 1,5 (jusqu'à 2,11 dans le navigateur) : charge du banc lui-même (décodage, WebKit, Chromium) et du poste, consignée, sans reprise.
+- **Mode de décodage de l'exécution 2** : `window-part2.json` ne l'enregistre pas (`uhdMode: null`, sans `uhdStatusDecode`) ; le relevé du mode (`measure.e2e.ts`, attente « image affichée ») a été ajouté au banc après cette exécution, et la version commitée du banc n'est donc pas exactement celle qui a produit les chiffres principaux de §2.1 et §4.2. Le décodage matériel est relevé dans l'exécution 1 (`cbrMode`) et dans l'exécution 3 (`window-part3-diag.json`), sur les mêmes binaires et la même machine.
+- **Charge** : la garde a attendu 10 à 30 s avant cinq séries publiées (fenêtre 2 : 100 % et vignettes ; navigateur : sauts de `ts_cbr25`, pas arrière et sauts de `uhd_big`, §7). Plusieurs séries ont fini au-dessus de 1,5 (jusqu'à 2,11 dans le navigateur) : charge du banc lui-même (décodage, WebKit, Chromium) et du poste, consignée, sans reprise.
 - **Clone de `TsStructure`** (Tâche 11, mesure moteur, `target/bench/m6b/`) : p95 de 1,27 à 3,33 µs pendant l'indexation de `mpts_long`, 0,33 à 0,38 µs après ; pas de passage à `Arc`.
 
 ## 7. Machine, séries et fichiers bruts
@@ -191,5 +192,7 @@ Fichiers dans `target/bench/m6b/ui/` (non versionné) : `run.sh` (lancement, cac
 | Navigateur : `ts_cbr25` pas avant / arrière / sauts | 0,67 / 0,72 / 1,31 | 0 / 0 / 10 s | 0,72 / 1,55 / 1,18 |
 | Navigateur : `tr_flood` rapport | 1,18 | 0 | 1,45 |
 | Navigateur : `uhd_big` pas avant / arrière / sauts | 1,48 / 1,28 / 1,43 | 0 / 30 s / 10 s | 2,11 / 1,51 / 1,21 |
+
+Précision des charges : au centième pour les lignes « Fenêtre 2 » et « Navigateur », au dixième pour les lignes « Fenêtre 1 » et « Fenêtre 3 » (le zéro final n'y est pas une précision : « 0,70 » vaut 0,7).
 
 Relancer : construire les deux binaires (`cargo build --release -p ma-app --features test-hooks,ma-ffmpeg/ffmpeg6 --target-dir target/measure`, idem `-p ma-bridge`), `npm run build` dans `app/`, puis `MA_MEASURE=1 MA_E2E_BIN=… MA_E2E_STATIC=app/dist npm run e2e:tauri` (fenêtre ; `MA_MEASURE_GREP=uhd_big` pour une partie, `MA_MEASURE_REST_S` pour un repos plus court) et `MA_MEASURE=1 MA_BRIDGE_BIN=… npx playwright test --project=bridge tests/bridge/measure.spec.ts` (navigateur).
