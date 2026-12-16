@@ -90,7 +90,7 @@ jobs:
           # Mêmes nouveaux essais et délais que packaging/ci/deb-build-deps.sh (pas encore là).
           opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
           for n in 1 2 3; do
-            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y git ca-certificates; then
+            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y --no-install-recommends git ca-certificates; then
               exit 0
             fi
             echo "apt-get update/install : échec (essai $n/3)" >&2
@@ -123,7 +123,8 @@ jobs:
           path: target/package/media-analyzer_*.deb
           if-no-files-found: error
 
-  # Fedora 44 épinglée, et libclang 21 pour bindgen (à revoir à la prochaine version de rsmpeg) :
+  # Fedora 44 épinglée (aussi dans le nom du .rpm exigé par le job release), et libclang 21 pour
+  # bindgen (à revoir à la prochaine version de rsmpeg) :
   # - Fedora 45 livre FFmpeg 9 (libavcodec 63), que rsmpeg ne prend pas encore en charge
   #   (larksuite/rsmpeg, PR 256 « Support FFmpeg 9.0 », ouverte) ;
   # - bindgen 0.71 (rsmpeg 0.18 → rusty_ffmpeg 0.16.7) génère avec libclang 22 (clang par défaut
@@ -183,7 +184,7 @@ jobs:
         ubuntu: ["24.04", "26.04"]
     steps:
       # Checkout pour le script seulement ; git et ca-certificates installés avant (vrai clone),
-      # aucune bibliothèque du paquet.
+      # sans leurs paquets recommandés : git et ses dépendances seulement, avant le paquet.
       - name: git et ca-certificates (pour actions/checkout)
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -191,7 +192,7 @@ jobs:
           # Mêmes nouveaux essais et délais que packaging/ci/deb-build-deps.sh (pas encore là).
           opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
           for n in 1 2 3; do
-            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y git ca-certificates; then
+            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y --no-install-recommends git ca-certificates; then
               exit 0
             fi
             echo "apt-get update/install : échec (essai $n/3)" >&2
@@ -366,19 +367,20 @@ jobs:
           # en [A-Za-z0-9._-] (pas de `~`, qu'une version GitHub renommerait).
           deb2404="media-analyzer_${version}_ubuntu24.04_amd64.deb"
           deb2604="media-analyzer_${version}_ubuntu26.04_amd64.deb"
-          rpms=(media-analyzer-"$version"-*.rpm)
+          # fc44 : Fedora du job rpm (container: fedora:44), à changer avec lui.
+          rpm="media-analyzer-${version}-1.fc44.x86_64.rpm"
           found=(*)
           if [ "${#found[@]}" -ne 3 ] || [ ! -f "$deb2404" ] || [ ! -f "$deb2604" ] ||
-            [ "${#rpms[@]}" -ne 1 ]; then
-            echo "::error::attendus pour $version : $deb2404, $deb2604 et un media-analyzer-$version-*.rpm ; trouvés : ${found[*]:-aucun fichier}"
+            [ ! -f "$rpm" ]; then
+            echo "::error::attendus pour $version : $deb2404, $deb2604 et $rpm ; trouvés : ${found[*]:-aucun fichier}"
             exit 1
           fi
-          sha256sum "$deb2404" "$deb2604" "${rpms[0]}" > SHA256SUMS
+          sha256sum "$deb2404" "$deb2604" "$rpm" > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "media-analyzer ${GITHUB_REF_NAME}" \
             --notes-file "$RUNNER_TEMP/notes.md" \
-            "$deb2404" "$deb2604" "${rpms[0]}" SHA256SUMS
+            "$deb2404" "$deb2604" "$rpm" SHA256SUMS
           # Noms publiés relus : exactement ceux de SHA256SUMS, plus SHA256SUMS.
           expected=$( { awk '{print $2}' SHA256SUMS; echo SHA256SUMS; } | sort)
           published=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name' | sort)

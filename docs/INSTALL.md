@@ -33,8 +33,8 @@ paquet de son système et le fichier `SHA256SUMS`, dans le même dossier. Puis, 
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-La ligne du paquet téléchargé doit finir par `OK` (`--ignore-missing` : l'autre paquet n'a pas
-été téléchargé). Les paquets ne sont pas signés : la somme vérifie que le téléchargement est
+La ligne du paquet téléchargé doit finir par `OK` (`--ignore-missing` : les autres paquets n'ont
+pas été téléchargés). Les paquets ne sont pas signés : la somme vérifie que le téléchargement est
 intact, elle ne prouve pas son auteur.
 
 ## 2. Ubuntu 24.04 et 26.04
@@ -254,8 +254,8 @@ sur 1 min de 0,51 au début et de 0,02 à la fin). Le service est peu coûteux a
 ## 8. Mettre à jour
 
 Installer le nouveau paquet comme à la section 2 ou 3 (`apt install` / `dnf install` du nouveau
-fichier, celui de sa version d'Ubuntu ou de Fedora). Une fenêtre déjà ouverte continue de tourner avec l'ancienne version : la fermer, puis
-relancer. En mode navigateur, une instance déjà lancée sert déjà la nouvelle interface : l'onglet
+fichier, celui de sa version d'Ubuntu ou de Fedora). Une fenêtre déjà ouverte continue de
+tourner avec l'ancienne version : la fermer, puis relancer. En mode navigateur, une instance déjà lancée sert déjà la nouvelle interface : l'onglet
 affiche « L'application a été mise à jour : redémarrez-la pour utiliser la nouvelle version. »
 Pour passer à la nouvelle version :
 

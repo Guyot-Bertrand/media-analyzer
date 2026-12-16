@@ -41,6 +41,12 @@ d'intérêt aujourd'hui. Il choisit de commencer par 26.04, le moins risqué ; 2
   Le paquet 26.04 l'emporte sur le 24.04 lors d'une mise à niveau d'Ubuntu ; les deux sont
   au-dessus de la 0.6.0 publiée (`0.6.0-1`). Hors Ubuntu (Debian, dérivées sans `ID=ubuntu`),
   révision `1` comme aujourd'hui (paquet d'essai).
+
+  > **Amendement (2026-12-16, ruling du contrôleur, tâche 3)** : les fichiers livrés s'appellent
+  > `media-analyzer_<v>_ubuntu<V>_amd64.deb` (`media-analyzer_0.7.0_ubuntu24.04_amd64.deb`,
+  > `media-analyzer_0.7.0_ubuntu26.04_amd64.deb`), car GitHub renomme les caractères spéciaux
+  > (dont `~`) des fichiers joints à une version. La version Debian est inchangée :
+  > `<v>-1~ubuntu<V>`, ce qui garde l'ordre des versions ci-dessus.
 - **Retrait d'arm** : `package_arch` refuse toute architecture autre que x86_64 ; `deny.toml`
   `targets = ["x86_64-unknown-linux-gnu"]` ; BUILD.md, INSTALL.md (26.04 ajoutée, paquet à
   choisir selon la version d'Ubuntu) et `docs/versions/0.7.0.md` à jour.
