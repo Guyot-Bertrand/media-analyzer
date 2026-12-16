@@ -236,9 +236,9 @@ le binaire, `--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = 
 machine de construction dans le binaire ; joints aux `rustflags` de `.cargo/config.toml`, là où
 `RUSTFLAGS` les remplacerait), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
 débarrassée de ses symboles (`target/package/stage/`) et `cargo generate-rpm`, et imprime le chemin
-du paquet : `media-analyzer_<version>-1_amd64.deb` ou `media-analyzer-<version>-1.fc<N>.x86_64.rpm`
-sur x86_64 (`arm64` / `aarch64` sur aarch64, autre architecture refusée ; `<N>` : `VERSION_ID` de
-Fedora ; `1` ailleurs, paquet d'essai). Réseau requis (`npm ci`, cargo).
+du paquet : `media-analyzer_<version>-1~ubuntu<VERSION_ID>_amd64.deb` (`1` hors Ubuntu) ou
+`media-analyzer-<version>-1.fc<N>.x86_64.rpm` (`<N>` : `VERSION_ID` de Fedora ; `1` ailleurs, paquet
+d'essai). x86_64 seulement : toute autre architecture est refusée. Réseau requis (`npm ci`, cargo).
 Outil absent : la commande échoue en citant `cargo install … --locked`.
 
 Contenu (`crates/ma-app/Cargo.toml`, `[package.metadata.deb]` et `[package.metadata.generate-rpm]`,
