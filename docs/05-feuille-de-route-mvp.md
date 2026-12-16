@@ -362,11 +362,13 @@ Mesures (`13-mesures-m6b.md`) :
 - **RPT.SCALE.01** : mesuré à 220 194 messages dans la fenêtre (rapport affiché p95 106 ms, fin p95 76 ms) ; 5 M de messages seulement côté moteur. Il faut un corpus à 5 M de messages (dérivé de `tr_flood`, environ 0,7 Go) pour mesurer l'interface. **M7.**
 - **PERF.OPEN.01** : non mesuré à cache froid (le banc lit les fichiers avant chaque exécution). **M7** (vider le cache de pages demande des droits ; sinon un fichier jamais lu depuis le démarrage).
 - Banc de mesure (**Outillage**) : une série entière tient dans un seul `execute` de WebdriverIO (délai relevé à 1 h en mode mesure) ; dans le navigateur, la première série restait bloquée sans une capture d'écran préalable (cause non établie, `13-mesures-m6b.md` §6).
+- Banc de mesure (**Outillage**, revue de la Tâche 13, M7) : `summary`, `record`, `save`, `nav` et `navSeries` restent dupliqués entre `measure.e2e.ts` et `measure.spec.ts`. Non factorisés : le banc ne tourne pas en CI et une exécution complète prend environ 3 h, un remaniement ne serait donc vérifié que par le typage ; à faire avec la prochaine campagne de mesures (M7). Les autres points de M7 et M8 sont corrigés (échantillonneurs arrêtés en échec, PID vérifié, `CLK_TCK` lu, variables du banc retirées des étapes de `cargo xtask`, première cible de saut différente de l'image affichée).
 
 Fenêtre et Tauri :
 
 - Fermeture par le gestionnaire de fenêtres non testée à part de « Quitter l'application » (même chemin d'arrêt, `RunEvent::Exit`) ; sous Xvfb, le banc n'a pas de gestionnaire de fenêtres.
 - Signal reçu entre l'installation des gestionnaires et le démarrage de la boucle : la fermeture est mise en file, sans test (fenêtre de quelques millisecondes).
+- Affichage désigné mais inutilisable : la panique de `tao` à l'initialisation de GTK est attrapée autour de `Window::open` (message `--browser`, code 1, test `unusable_display_suggests_browser_mode`). Une panique plus tardive, pendant `Window::run` (création de la webview, moteur déjà démarré), n'est pas attrapée : aucun cas observé, et l'attraper demanderait d'arrêter proprement un moteur déjà en route.
 - Chemins non UTF-8 abîmés partout (`to_string_lossy` du dialogue, du dépôt, du fichier de la commande et du greffon single-instance ; la requête `open` du contrat porte le chemin en `string` JSON) : ils ne s'ouvrent dans aucun mode, seul le renommage du fichier (ou un lien symbolique au nom UTF-8) marche ; dit dans `docs/INSTALL.md` (limites connues). Contrat inchangé.
 - Écouteurs Tauri retirés seulement à la fermeture de l'interface ; `listen` est asynchrone, un événement très précoce peut être perdu : l'interface relit l'état à son démarrage, et les tests se synchronisent sur la ligne `files_ready`.
 - L'indicateur `ready` de l'adaptateur n'est jamais remis à faux si la webview se recharge (rechargement non prévu dans l'application).
@@ -377,6 +379,7 @@ Tests de bout en bout :
 - Pause fixe de 1,5 s dans le test de la garde de navigation ; port du pilote occupé : attente jusqu'à `connectionRetryTimeout` ; un SIGKILL de toute l'exécution contourne le nettoyage à la sortie ; présence des outils vérifiée sans test d'exécutabilité. **Outillage.**
 - Sonde de débordement des balayages aveugle aux ancêtres `overflow: hidden` sans points de suspension. **Outillage.**
 - Garde des espions de `console.error` par expression régulière (guillemets doubles, même ligne). **Outillage.**
+- Ordre de la cascade CSS différent entre `dist` (`global.css` en fin) et `dist-mock` (`global.css` en tête), revue de la Tâche 12 : des règles de même spécificité se contredisent (`.mono` contre `font: inherit` de `.br-select`, `.tr-select`, `.rp-sub-input`, `.video-toggle` ; `.welcome-open-button` contre `.button`), et `pseudo.e2e.ts` balaye la cascade de `dist-mock`, pas celle livrée. Laissé tel quel : importer `global.css` en premier ou lever les conflits changerait le rendu livré (polices des listes, bouton d'accueil), ce qui demande une revue visuelle avec les maquettes. Risque : un changement de découpage de Vite pourrait inverser l'ordre dans `dist` sans qu'un test le voie. **M7** (avec l'anneau de focus et les écarts aux maquettes).
 
 Interface :
 
