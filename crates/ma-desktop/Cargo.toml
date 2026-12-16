@@ -23,6 +23,7 @@ serde_json = "1"
 # serveur de développement, que le binaire soit construit par cargo ou par la CLI de Tauri.
 tauri = { version = "2.13", features = ["custom-protocol"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
 
 [build-dependencies]
 tauri-build = "2.8"

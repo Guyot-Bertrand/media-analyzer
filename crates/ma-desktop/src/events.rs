@@ -8,8 +8,9 @@
 //!   « déposé » seulement ; commande `test_drop` avec la feature `test-hooks`).
 //!
 //! Avec la feature `test-hooks`, chaque chemin reçu (fichier de la commande pris, `ma-open-path`
-//! et `ma-drop` émis) est aussi écrit en une ligne JSON dans le fichier de `MA_TEST_LOG`
-//! (`test_log`, relu par `read_test_log`).
+//! et `ma-drop` émis) et chaque événement du moteur relayé (`{ "event": "engine", "payload" }`)
+//! est aussi écrit en une ligne JSON dans le fichier de `MA_TEST_LOG` (`test_log`, relu par
+//! `read_test_log`).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,8 +63,11 @@ pub(crate) fn spawn<R: Runtime>(app: AppHandle<R>, events: EventReceiver) -> std
         .spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 if let Some(event) = events.recv_timeout(EVENT_POLL) {
+                    let payload = event_json(&event);
+                    #[cfg(feature = "test-hooks")]
+                    test_log("engine", &serde_json::json!({ "payload": payload }));
                     // Fenêtre déjà fermée : l'événement n'a plus de destinataire.
-                    let _ = app.emit_to(MAIN_WINDOW, ENGINE_EVENT, event_json(&event));
+                    let _ = app.emit_to(MAIN_WINDOW, ENGINE_EVENT, payload);
                 }
             }
         })?;

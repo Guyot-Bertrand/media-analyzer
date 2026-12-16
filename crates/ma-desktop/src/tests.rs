@@ -285,6 +285,43 @@ fn open_path_and_drops_are_emitted_to_the_window() {
     assert!(dropped.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
+/// 2e commande `media-analyzer <fichier>` : son fichier part vers la fenêtre (`ma-open-path`) ;
+/// sans fichier, rien n'est émis (la fenêtre est seulement passée au premier plan).
+#[test]
+fn second_instance_forwards_its_file_to_the_window() {
+    let h = harness(None);
+    let opened = listen(&h.app, OPEN_PATH_EVENT);
+    crate::second_instance(h.app.handle(), None);
+    assert!(opened.recv_timeout(Duration::from_millis(200)).is_err());
+    crate::second_instance(
+        h.app.handle(),
+        Some(std::path::Path::new("/« dossier é »/l'essai 1.ts")),
+    );
+    assert_eq!(
+        opened.recv_timeout(Duration::from_secs(5)).unwrap(),
+        json!({ "path": "/« dossier é »/l'essai 1.ts" })
+    );
+}
+
+/// Revue de la tâche 1 : la fenêtre ne navigue que dans l'interface (`tauri://localhost`).
+#[test]
+fn navigation_stays_on_the_app_origin() {
+    for (url, allowed) in [
+        ("tauri://localhost", true),
+        ("tauri://localhost/index.html?x=1#y", true),
+        ("tauri://ailleurs/", false),
+        ("https://example.com/", false),
+        ("http://localhost/", false),
+        ("http://tauri.localhost/", false),
+        ("frame://localhost/frame_pixels", false),
+        ("file:///etc/passwd", false),
+        ("about:blank", false),
+    ] {
+        let url: tauri::Url = url.parse().unwrap();
+        assert_eq!(crate::is_app_origin(&url), allowed, "{url}");
+    }
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn test_drop_emits_ma_drop() {
@@ -321,6 +358,69 @@ fn quit_closes_the_window_and_ends_the_run() {
     // Fil des événements arrêté par la sortie.
     let pump = handle.state::<events::Pump>();
     assert!(pump.is_stopped());
+}
+
+/// Lancement réel : l'application garde son état après la boucle (fenêtre détruite plus tard,
+/// copies de l'application ailleurs) ; la sortie lâche donc le moteur elle-même, pour que son
+/// arrêt (job annulé, bases supprimées) n'attende rien. Un appel après la sortie échoue.
+#[test]
+fn exit_releases_the_engine() {
+    let (app, window, engine, _config) = mock_app(None);
+    let handle = app.handle().clone();
+    let w = window.clone();
+    let quitter = std::thread::spawn(move || invoke(&w, "host_quit", json!({})));
+    crate::run_app(app);
+    quitter.join().unwrap().unwrap();
+    assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
+    let e = invoke(
+        &window,
+        "engine_call",
+        json!({ "method": "session", "request": {} }),
+    )
+    .unwrap_err();
+    assert_eq!(e["bridge_error"]["kind"], "other", "{e}");
+    drop(handle);
+}
+
+/// Lancement réel en deux temps (`Window`) : l'état est posé sur l'application déjà construite
+/// (après le greffon de l'instance unique) ; commandes et événements marchent comme avec
+/// `setup`.
+#[test]
+fn state_attached_after_build_serves_calls_and_events() {
+    let (engine, events, _config) = engine();
+    let mut app = crate::base(mock_builder())
+        .build(mock_context(noop_assets()))
+        .expect("application simulée");
+    let cfg = DesktopConfig {
+        initial_path: Some("/a/b.ts".into()),
+        ..DesktopConfig::default()
+    };
+    crate::attach(&app, Arc::clone(&engine), events, cfg);
+    #[allow(deprecated)]
+    app.run_iteration(|_, _| {});
+    let window = WebviewWindowBuilder::new(&app, MAIN_WINDOW, tauri::WebviewUrl::default())
+        .build()
+        .expect("fenêtre simulée");
+    let relayed = listen(&app, ENGINE_EVENT);
+    assert_eq!(
+        invoke(&window, "take_initial_path", json!({})),
+        Ok(json!("/a/b.ts"))
+    );
+    invoke(
+        &window,
+        "engine_call",
+        json!({ "method": "open", "request": { "path": ts_ref() } }),
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + EVENT_WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let e = relayed.recv_timeout(left).expect("événement relayé");
+        if e["type"] == "session" && e["state"] == "ready" {
+            break;
+        }
+    }
+    events::stop(app.handle());
 }
 
 #[test]
@@ -395,6 +495,26 @@ fn hooks_child() {
     )
     .unwrap();
     events::open_path(h.app.handle(), std::path::Path::new("/o/2.ts"));
+    // Événements du moteur relayés : journalisés aussi (attendus ici avant de sortir).
+    let session = invoke(
+        &h.window,
+        "engine_call",
+        json!({ "method": "open", "request": { "path": ts_ref() } }),
+    )
+    .unwrap();
+    let log = std::path::PathBuf::from(std::env::var_os("MA_TEST_LOG").unwrap());
+    let deadline = std::time::Instant::now() + EVENT_WAIT;
+    while !crate::read_test_log(&log).iter().any(|l| {
+        l["event"] == "engine"
+            && l["payload"]["session"] == session
+            && l["payload"]["state"] == "ready"
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session prête non journalisée"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -403,7 +523,7 @@ fn test_hooks_follow_the_environment() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("journal.jsonl");
-    assert!(crate::read_test_log(&log).is_empty());
+    assert_eq!(crate::read_test_log(&log), Vec::<Value>::new());
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["tests::hooks_child", "--exact", "--nocapture"])
         .env(HOOKS_CHILD, "1")
@@ -418,8 +538,19 @@ fn test_hooks_follow_the_environment() {
         "{{\"event\":"
     )
     .unwrap();
+    let lines = crate::read_test_log(&log);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["event"] == "engine" && l["payload"]["state"] == "ready"),
+        "{lines:?}"
+    );
+    let paths: Vec<Value> = lines
+        .into_iter()
+        .filter(|l| l["event"] != "engine")
+        .collect();
     assert_eq!(
-        crate::read_test_log(&log),
+        paths,
         [
             json!({ "event": "initial_path", "path": "/i/l'essai 1.ts" }),
             json!({ "event": "drop", "paths": ["/d/1.ts", "/d/b"] }),

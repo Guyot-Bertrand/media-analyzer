@@ -347,7 +347,9 @@ mod tests {
         let keys = desktop_keys(&text);
         for (k, v) in [
             ("Type", "Application"),
-            ("Exec", "media-analyzer"),
+            // M6b : fenêtre ouverte sur le fichier choisi dans le gestionnaire de fichiers.
+            ("Exec", "media-analyzer %f"),
+            ("MimeType", "video/mp2t;video/MP2T;"),
             ("Terminal", "false"),
             ("Categories", "AudioVideo;Video;"),
             ("Icon", "media-analyzer"),
@@ -357,6 +359,14 @@ mod tests {
         }
         for k in ["Name[fr]", "Comment", "Comment[fr]"] {
             assert!(keys.get(k).is_some_and(|v| !v.is_empty()), "clé {k}");
+        }
+        // La fenêtre est le mode par défaut : plus de « dans le navigateur ».
+        for k in ["Comment", "Comment[fr]"] {
+            let v = &keys[k];
+            assert!(
+                !v.contains("browser") && !v.contains("navigateur"),
+                "{k} : {v}"
+            );
         }
         let svg = std::fs::read_to_string(dir.join("media-analyzer.svg")).unwrap();
         assert!(svg.contains("<svg") && svg.contains("viewBox"), "{svg}");

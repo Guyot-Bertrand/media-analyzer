@@ -8,7 +8,7 @@
 //! les réponses 404 et 403 de `/host/list`).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 
 use ma_bridge::{DirListing, FileStat, ListError, PathEntry, complete_path, list_dir, stat_path};
 use ma_engine::api::dispatch::{DispatchError, call_json};
@@ -169,7 +169,9 @@ async fn engine_call(
     method: String,
     request: Value,
 ) -> Result<Value, CallError> {
-    let engine = Arc::clone(&state.engine);
+    let engine = state.engine().ok_or_else(|| CallError::Transport {
+        bridge_error: crate::stopped(),
+    })?;
     blocking("appel du moteur", move || {
         call_json(&engine, &method, request)
     })
@@ -273,6 +275,8 @@ async fn open_dialog<R: Runtime>(
     app.dialog()
         .file()
         .add_filter(known.as_deref().unwrap_or("Flux vidéo"), &patterns)
+        // `*` tel quel : rfd 0.18 le passe à GTK (et au portail) en motif `*`, pas `*.*` ; les
+        // fichiers sans extension restent donc visibles (`rfd/src/backend/gtk3/file_dialog`).
         .add_filter(all.as_deref().unwrap_or("Tous les fichiers"), &["*"])
         .pick_file(move |path| {
             let _ = tx.blocking_send(path);

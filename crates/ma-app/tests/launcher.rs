@@ -1,9 +1,13 @@
 //! Binaire `media-analyzer` : réglages et espace de travail temporaires (`XDG_CONFIG_HOME`,
-//! `MA_WORK_DIR`), port libre choisi par le test, jamais de navigateur (`--no-browser`, `serve`).
+//! `MA_WORK_DIR`). Mode de la 0.6 (`--browser`, `serve`) : port libre choisi par le test, jamais
+//! de navigateur (`--no-browser`, `serve`). Fenêtre : voir « Fenêtre » plus bas.
 
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
@@ -210,8 +214,8 @@ fn token_is_never_printed_and_the_no_token_notice_is_printed_once() {
     let notice = "jeton désactivé : tout compte local de cette machine peut utiliser \
                   l'application (token = true dans launcher.toml pour l'exiger)";
     for (token, args) in [
-        (true, vec!["--no-browser"]),
-        (false, vec!["--no-browser"]),
+        (true, vec!["--browser", "--no-browser"]),
+        (false, vec!["--browser", "--no-browser"]),
         (false, vec!["serve"]),
     ] {
         let env = Env::new();
@@ -344,6 +348,7 @@ fn serve_refuses_a_busy_port() {
     std::fs::write(dir.join("launcher.toml"), "token = true\n").unwrap();
     // Premier plan : même refus.
     let o = env.output(&[
+        "--browser",
         "--port",
         &port,
         "--no-browser",
@@ -368,7 +373,7 @@ fn foreground_reuses_a_running_instance() {
     assert_eq!(url, format!("http://127.0.0.1:{port}/media-analyzer/"));
 
     // Premier plan : l'instance est réutilisée, l'URL du service imprimée, code 0.
-    let o = env.output(&["--port", &port, "--no-browser"]);
+    let o = env.output(&["--browser", "--port", &port, "--no-browser"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(
         stdout(&o).contains(&format!("URL: {url}\n")),
@@ -394,7 +399,7 @@ fn starting_without_an_interface_directory_is_a_usage_error() {
     }
     let env = Env::new();
     let port = free_port().to_string();
-    let o = env.output(&["--port", &port, "--no-browser"]);
+    let o = env.output(&["--browser", "--port", &port, "--no-browser"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(stderr(&o).contains("--static DIR"), "{}", stderr(&o));
     let missing = env.app.path().join("absent");
@@ -420,6 +425,7 @@ fn foreground_serves_a_file_then_stops_on_sigterm_without_leftovers() {
     let env = Env::new();
     let port = free_port().to_string();
     let (mut app, url) = env.spawn_until_url(&[
+        "--browser",
         "--port",
         &port,
         "--no-browser",
@@ -474,6 +480,7 @@ fn foreground_stops_on_quit_request() {
     let env = Env::new();
     let port = free_port().to_string();
     let (mut app, url) = env.spawn_until_url(&[
+        "--browser",
         "--port",
         &port,
         "--no-browser",
@@ -494,4 +501,345 @@ fn foreground_stops_on_quit_request() {
     assert_eq!(status.as_u16(), 202);
     assert!(app.wait().success());
     assert_eq!(instance_files(env.work.path(), pid), Vec::<String>::new());
+}
+
+// --- Fenêtre (mode par défaut) ---------------------------------------------------------------
+//
+// Binaire des tests construit avec les crochets de `ma-desktop` (dépendance de développement,
+// feature `test-hooks`) : chaque chemin reçu et chaque événement du moteur relayé est écrit dans
+// `MA_TEST_LOG`. La fenêtre tourne sous `xvfb-run -a` (jamais sur l'affichage de la machine),
+// avec un bus D-Bus de session privé (instance unique isolée des autres tests et de
+// l'application de l'utilisateur). Interface de test : une page qui ouvre le fichier de la
+// commande et ferme la fenêtre (« Quitter l'application ») dès que le fichier `quit` existe.
+
+/// Attente maximale d'une étape de la fenêtre (démarrage de `WebKitGTK` sous Xvfb compris).
+const WINDOW_WAIT: Duration = Duration::from_secs(60);
+
+/// Processus lancé dans son propre groupe (`xvfb-run` lance Xvfb et le binaire) : tout le
+/// groupe est tué s'il survit au test.
+struct Group(Option<Child>);
+
+impl Group {
+    fn spawn(mut cmd: Command) -> Group {
+        Group(Some(cmd.process_group(0).spawn().unwrap()))
+    }
+
+    /// Code de sortie, attendu au plus [`WINDOW_WAIT`].
+    fn wait(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + WINDOW_WAIT;
+        let child = self.0.as_mut().unwrap();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                self.0 = None;
+                return status;
+            }
+            assert!(Instant::now() < deadline, "processus toujours là");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", c.id())])
+                .status();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Vrai si `program` est dans `PATH`.
+fn in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
+/// Bus D-Bus de session privé, sans activation de services (ni portail ni accessibilité).
+struct Bus {
+    _daemon: Group,
+    address: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Bus {
+    fn start() -> Bus {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("bus.conf");
+        std::fs::write(
+            &conf,
+            format!(
+                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
+                 \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
+                 <busconfig><type>session</type><listen>unix:dir={}</listen><auth>EXTERNAL</auth>\
+                 <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let mut cmd = Command::new("dbus-daemon");
+        cmd.arg(format!("--config-file={}", conf.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut daemon = Group::spawn(cmd);
+        let out = daemon.0.as_mut().unwrap().stdout.take().unwrap();
+        let mut address = String::new();
+        BufReader::new(out).read_line(&mut address).unwrap();
+        let address = address.trim().to_owned();
+        assert!(address.starts_with("unix:"), "adresse du bus : {address:?}");
+        Bus {
+            _daemon: daemon,
+            address,
+            _dir: dir,
+        }
+    }
+}
+
+/// Environnement d'un test de la fenêtre ; `None` (test sauté avec un message) si `xvfb-run` ou
+/// `dbus-daemon` manque, sauf avec `MA_REQUIRE_XVFB=1` (`cargo xtask ci`) : échec.
+struct Desk {
+    env: Env,
+    xdg: tempfile::TempDir,
+    bus: Bus,
+    log: PathBuf,
+    quit: PathBuf,
+}
+
+impl Desk {
+    fn new(test: &str) -> Option<Desk> {
+        let missing: Vec<&str> = ["xvfb-run", "dbus-daemon"]
+            .into_iter()
+            .filter(|p| !in_path(p))
+            .collect();
+        if !missing.is_empty() {
+            assert!(
+                std::env::var_os("MA_REQUIRE_XVFB").is_none_or(|v| v != "1"),
+                "{test} : {} absent(s) et MA_REQUIRE_XVFB=1",
+                missing.join(", ")
+            );
+            eprintln!(
+                "{test} : sauté, {} absent(s) (paquets xvfb et dbus)",
+                missing.join(", ")
+            );
+            return None;
+        }
+        let env = Env::new();
+        let xdg = tempfile::tempdir().unwrap();
+        let log = env.work.path().join("journal.jsonl");
+        let quit = xdg.path().join("quit");
+        // Journal dans le dossier de travail : il n'y compte pas (`instance_pids` ne lit que
+        // les fichiers `ma-<pid>-…`).
+        std::fs::write(
+            env.app.path().join("index.html"),
+            "<!doctype html><html><head><meta charset=\"utf-8\">\
+             <script src=\"main.js\"></script></head><body></body></html>",
+        )
+        .unwrap();
+        std::fs::write(
+            env.app.path().join("main.js"),
+            format!(
+                "const invoke = window.__TAURI_INTERNALS__.invoke;\n\
+                 const QUIT = {};\n\
+                 (async () => {{\n\
+                   const path = await invoke(\"take_initial_path\");\n\
+                   if (path) await invoke(\"engine_call\", {{ method: \"open\", request: {{ path }} }});\n\
+                   setInterval(async () => {{\n\
+                     if (await invoke(\"host_stat\", {{ path: QUIT }})) await invoke(\"host_quit\");\n\
+                   }}, 100);\n\
+                 }})();\n",
+                serde_json::to_string(quit.to_str().unwrap()).unwrap()
+            ),
+        )
+        .unwrap();
+        Some(Desk {
+            env,
+            xdg,
+            bus: Bus::start(),
+            log,
+            quit,
+        })
+    }
+
+    /// `media-analyzer --static <interface de test> args…` sous `xvfb-run -a`.
+    fn window(&self, args: &[&str]) -> Command {
+        let runtime = self.xdg.path().join("runtime");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&runtime)
+            .unwrap();
+        let mut c = Command::new("xvfb-run");
+        c.args(["-a", env!("CARGO_BIN_EXE_media-analyzer"), "--static"])
+            .arg(self.env.app.path())
+            .args(args)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("GDK_BACKEND", "x11")
+            .env("NO_AT_BRIDGE", "1")
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.bus.address)
+            .env("XDG_CONFIG_HOME", self.env.config.path())
+            .env("XDG_DATA_HOME", self.xdg.path().join("data"))
+            .env("XDG_CACHE_HOME", self.xdg.path().join("cache"))
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("MA_WORK_DIR", self.env.work.path())
+            .env("MA_NO_NOTIFY", "1")
+            .env("MA_TEST_LOG", &self.log)
+            .stdin(Stdio::null());
+        c
+    }
+
+    /// Lignes du journal, attendues jusqu'à ce que `pred` en vérifie une (au plus
+    /// [`WINDOW_WAIT`]) ; panique si `app` sort avant.
+    fn wait_log(&self, app: &mut Group, what: &str, pred: impl Fn(&Value) -> bool) -> Vec<Value> {
+        let deadline = Instant::now() + WINDOW_WAIT;
+        loop {
+            let lines = ma_desktop::read_test_log(&self.log);
+            if lines.iter().any(&pred) {
+                return lines;
+            }
+            if let Some(status) = app.0.as_mut().unwrap().try_wait().unwrap() {
+                app.0 = None;
+                panic!("sorti ({status}) avant : {what} ; journal : {lines:?}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "attendu : {what} ; journal : {lines:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// « Quitter l'application » par l'interface de test, puis code de sortie.
+    fn quit(&self, app: &mut Group) -> std::process::ExitStatus {
+        std::fs::write(&self.quit, "").unwrap();
+        app.wait()
+    }
+
+    /// Processus (PID) qui ont des fichiers dans le dossier de travail (verrou, bases).
+    fn instance_pids(&self) -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(self.env.work.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter_map(|n| n.strip_prefix("ma-")?.split('-').next().map(str::to_owned))
+            .collect()
+    }
+}
+
+/// Événement du moteur journalisé : session prête.
+fn session_ready(l: &Value) -> bool {
+    l["event"] == "engine" && l["payload"]["type"] == "session" && l["payload"]["state"] == "ready"
+}
+
+/// Revue (point 6) : sans affichage, code non nul et message qui propose `--browser`, avant
+/// toute tentative de Tauri.
+#[test]
+fn no_display_suggests_browser_mode() {
+    let env = Env::new();
+    let o = env
+        .cmd(&["--static", env.static_dir(), "f.ts"])
+        .env_remove("DISPLAY")
+        .env("WAYLAND_DISPLAY", "")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("relancer avec media-analyzer --browser"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_dir(env.work.path()).unwrap().count(), 0);
+}
+
+/// Revue (point 1) : chemin avec espaces, accents et apostrophe passé à la commande : la
+/// fenêtre le prend et le moteur l'ouvre ; fermeture : code 0, rien ne reste.
+#[test]
+fn window_opens_path_with_spaces_and_accents() {
+    let Some(desk) = Desk::new("window_opens_path_with_spaces_and_accents") else {
+        return;
+    };
+    let dir = desk.xdg.path().join("« dossier é »");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("l'essai 1.ts");
+    std::fs::copy(ma_testkit::corpus_file("ts_ref"), &file).unwrap();
+    let mut app = Group::spawn(desk.window(&[file.to_str().unwrap()]));
+    let lines = desk.wait_log(&mut app, "session prête", session_ready);
+    assert_eq!(
+        lines.iter().find(|l| l["event"] == "initial_path"),
+        Some(&json!({ "event": "initial_path", "path": file.to_str().unwrap() })),
+        "{lines:?}"
+    );
+    assert!(desk.quit(&mut app).success());
+    assert_eq!(desk.instance_pids().len(), 0, "fichiers restés");
+}
+
+/// Revue (point 3) : 2e `media-analyzer <fichier>` (chemin relatif à son dossier courant)
+/// pendant qu'une fenêtre est ouverte : code 0, aucun 2e moteur, le chemin absolu passe à la
+/// fenêtre existante.
+#[test]
+fn second_instance_forwards_the_path() {
+    let Some(desk) = Desk::new("second_instance_forwards_the_path") else {
+        return;
+    };
+    let mut first =
+        Group::spawn(desk.window(&[ma_testkit::corpus_file("ts_ref").to_str().unwrap()]));
+    desk.wait_log(&mut first, "session prête", session_ready);
+    let pids = desk.instance_pids();
+    assert_eq!(pids.len(), 1, "{pids:?}");
+
+    let dir = desk.xdg.path().join("d é");
+    std::fs::create_dir(&dir).unwrap();
+    let mut cmd = desk.window(&["l'essai 2.ts"]);
+    cmd.current_dir(&dir);
+    let mut second = Group::spawn(cmd);
+    assert!(second.wait().success());
+    let expected = dir.join("l'essai 2.ts");
+    desk.wait_log(&mut first, "chemin reçu", |l| {
+        *l == json!({ "event": "open_path", "path": expected.to_str().unwrap() })
+    });
+    // Le 2e lancement n'a démarré aucun moteur : un seul processus a des fichiers de travail.
+    assert_eq!(desk.instance_pids(), pids);
+
+    assert!(desk.quit(&mut first).success());
+    assert_eq!(desk.instance_pids().len(), 0, "fichiers restés");
+}
+
+/// Revue (point 5) : fermer la fenêtre pendant l'indexation de `uhd_big` : arrêt propre, code
+/// 0, dossier de travail de l'instance retiré.
+#[test]
+fn closing_during_indexing_cleans_up() {
+    let Some(big) = ma_testkit::corpus_file_if_present("uhd_big") else {
+        eprintln!(
+            "closing_during_indexing_cleans_up : sauté, uhd_big absent (cargo xtask corpus gen --big)"
+        );
+        return;
+    };
+    let Some(desk) = Desk::new("closing_during_indexing_cleans_up") else {
+        return;
+    };
+    let mut app = Group::spawn(desk.window(&[big.to_str().unwrap()]));
+    let lines = desk.wait_log(&mut app, "indexation en cours", |l| {
+        let index = &l["payload"]["index"];
+        l["event"] == "engine"
+            && l["payload"]["type"] == "index_progress"
+            && index["bytes_done"].as_u64() > Some(0)
+            && index["complete"] == false
+    });
+    let started = Instant::now();
+    assert!(desk.quit(&mut app).success());
+    // L'indexation n'était pas finie : elle a été arrêtée, pas attendue.
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l["payload"]["index"]["complete"] == true),
+        "{lines:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(desk.instance_pids().len(), 0, "fichiers restés");
 }

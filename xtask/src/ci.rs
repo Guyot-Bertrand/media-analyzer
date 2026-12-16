@@ -469,11 +469,17 @@ fn steps<'a>(
 }
 
 /// Environnement de l'étape des tests : `env` (VA-API), le dossier de travail SQLite des tests,
-/// et `MA_REQUIRE_ACL=1` (un test sauté faute d'ACL POSIX dans `TMPDIR` y échoue).
+/// `MA_REQUIRE_ACL=1` (un test sauté faute d'ACL POSIX dans `TMPDIR` y échoue) et
+/// `MA_REQUIRE_XVFB=1` (un test de la fenêtre sauté faute de `xvfb-run` ou de `dbus-daemon` y
+/// échoue).
 fn test_env<'a>(env: &[(&'a str, &'a str)], work_dir: &'a str) -> Vec<(&'a str, &'a str)> {
     env.iter()
         .copied()
-        .chain([("MA_WORK_DIR", work_dir), ("MA_REQUIRE_ACL", "1")])
+        .chain([
+            ("MA_WORK_DIR", work_dir),
+            ("MA_REQUIRE_ACL", "1"),
+            ("MA_REQUIRE_XVFB", "1"),
+        ])
         .collect()
 }
 
@@ -705,13 +711,16 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
     fn test_step_requires_posix_acl_support() {
         // Revue finale du lot fix/dette-post-m5 : le test de l'ACL du descripteur (ma-store) ne
         // se saute pas en vert dans la CI.
+        // M6b : les tests de la fenêtre sous Xvfb (lanceur de ma-app) ne se sautent pas en vert
+        // dans la CI.
         let env = test_env(&[("MA_REQUIRE_GPU", "1")], "/w");
         assert_eq!(
             env,
             [
                 ("MA_REQUIRE_GPU", "1"),
                 ("MA_WORK_DIR", "/w"),
-                ("MA_REQUIRE_ACL", "1")
+                ("MA_REQUIRE_ACL", "1"),
+                ("MA_REQUIRE_XVFB", "1")
             ]
         );
     }
