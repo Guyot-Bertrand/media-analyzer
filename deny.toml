@@ -14,6 +14,8 @@ ignore = [
 [licenses]
 version = 2
 confidence-threshold = 0.9
+# MPL-2.0 (copyleft par fichier, compatible GPL-3) : depuis M6b, tirée par Tauri (`cssparser`,
+# `selectors`, `dtoa-short` pour l'injection de la CSP dans le HTML ; `option-ext` par `dirs`).
 allow = [
   "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
   "ISC", "Zlib", "Unicode-3.0", "MPL-2.0", "LGPL-2.1-or-later", "LGPL-3.0-or-later",

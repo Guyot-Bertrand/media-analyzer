@@ -6,6 +6,10 @@ Plateformes : exécution sur **Ubuntu 24.04+** ; construction vérifiée aussi s
 
 ## 1. Dépendances système
 
+WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev` ;
+Fedora : `webkit2gtk4.1-devel`, `libsoup3-devel`, `javascriptcoregtk4.1-devel`) est requis par
+la fenêtre de bureau (crate `ma-desktop`, Tauri 2), donc par toute construction du workspace.
+
 ### Ubuntu 24.04+
 
 ```bash
