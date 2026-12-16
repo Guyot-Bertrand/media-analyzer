@@ -16,7 +16,7 @@
 - Verdict sur l'écran réel ; Xvfb pour les comparaisons seulement.
 - Contrat du moteur inchangé (`contract/`, `crates/ma-engine/src/api`) ; y toucher demande l'accord du porteur.
 - Aucun repère, panneau ni information retiré. Aucun seuil abaissé.
-- Les tests de CI comptent des appels, jamais des durées.
+- Les tests de `cargo xtask ci` (en local) comptent des appels, jamais des durées.
 - Séries de mesure : garde de charge existante (`waitCalm`), aucune reprise pour cause de charge, ne pas demander de fermer des applications.
 - Commentaires, documentation et messages de commit en français ; noms de tests en anglais. Ni fusion, ni push sans accord.
 
@@ -171,6 +171,6 @@ Paquets 26.04 et 22.04 fusionnés dans `main` ; `feat/m7-fluidite` rebasée dess
 - [ ] **Step 2: prévenir le porteur et attendre son accord** : la fenêtre occupe son écran et doit rester visible pendant les séries.
 - [ ] **Step 3:** `MA_MEASURE_GREP=uhd_big MA_MEASURE_REST_S=60 npm run measure:screen`, avec les variables de `13-mesures-m6b.md` §7. Attendu : `screen: "real"`, rendu WebGL matériel (ni llvmpipe, ni SwiftShader), `uhdMode: "hardware"`, `badPixels: 0`. Sinon, la série ne vaut pas verdict.
 - [ ] **Step 4:** 14 « Verdict » : chaque seuil, sa mesure, tenu ou non ; mémoire comparée au seuil de 2 Go (PERF.MEM.01).
-- [ ] **Step 5:** notes datées dans `performance.yaml`. Les exigences restent `validated` : le banc ne tourne pas en CI (règle de `13` §5) ; accepter une mesure de banc comme preuve sera décidé dans la partie « exigences » de M7. Dans 05 : reports de M6b traités barrés, état de M7.
+- [ ] **Step 5:** notes datées dans `performance.yaml`. Les exigences restent `validated` : le banc ne fait pas partie de `cargo xtask ci` (règle de `13` §5) ; accepter une mesure de banc comme preuve sera décidé dans la partie « exigences » de M7. Dans 05 : reports de M6b traités barrés, état de M7.
 - [ ] **Step 6:** seuil non tenu : mesure, cause et options remises au porteur ; ni seuil abaissé, ni contrat modifié sans lui.
 - [ ] **Step 7: commit** `docs(mesures): M7, verdict de fluidité sur l'écran réel`. Puis relecture de branche et superpowers:finishing-a-development-branch.
