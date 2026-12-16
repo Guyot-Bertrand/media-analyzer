@@ -25,7 +25,7 @@
 | **M6a** | **Interface sur le vrai moteur** | Interface React/TypeScript dans un navigateur (`app/`), branchée au vrai moteur par le pont local `ma-bridge` (répartiteur du contrat `ma_engine::api::dispatch`) ; mock d'enregistrements pour les tests sans moteur ; i18n Fluent FR/EN et pseudo-langue ; composants des maquettes (AppShell, TitleBar, StructureTree, ThumbnailBar, VideoView, SyntaxView, TransportView, BitrateView, DataPanel, ReportTable, StatusBar, Welcome, Settings) ; tests Vitest + Playwright (mock et pont) dans `cargo xtask ci` | M0 (contrat `api`), M5 |
 | **Paquets 0.6** | **Paquets Ubuntu et Fedora** (étape demandée par le porteur le 2026-12-15) | Binaire livré `media-analyzer` (crate `ma-app` : port fixe 27820, préfixe `/media-analyzer/`, jeton facultatif, une instance par port, « Quitter l'application », service de session `serve`), `cargo xtask package` (`.deb` Ubuntu 24.04, `.rpm` Fedora 44 + RPM Fusion), CI sur tag `v*` (paquets, vérification en conteneur propre, version GitHub avec `SHA256SUMS`), notice `docs/INSTALL.md` ; spec `docs/superpowers/specs/2026-12-15-paquets-0.6-design.md` | M6a |
 | **M6b** | **Application Tauri** | Adaptateur Tauri du répartiteur, protocole `frame://`, dialogues et glisser-déposer natifs (la fenêtre « Ouvrir un fichier » intégrée existe depuis M6a, branche `feat/m6a-ouverture-et-molette`, et reste pour le mode navigateur ; le dialogue natif d'ouverture reste en M6b), mesures de l'interface réelle (reports M6b ci-dessous) | M6a |
-| **M7** | **Fluidité et recette** | Navigation fluide dans l'interface réelle (PERF.STEP, PERF.SEEK ; spec `docs/superpowers/specs/2026-12-16-m7-fluidite-design.md`), exigences MVP encore `validated` (implémentées, testées ou reportées), tests bout en bout sur corpus, comparaison visuelle aux maquettes, garde de livraison, recette et publication du MVP. AppImage retirée (porteur, 2026-12-16) : les paquets par distribution couvrent les cibles | tout |
+| **M7** | **Fluidité et recette** | Navigation fluide dans l'interface réelle (PERF.STEP, PERF.SEEK ; spec `docs/superpowers/specs/2026-12-16-m7-fluidite-design.md`), exigences MVP encore `validated` (implémentées, testées ou reportées), tests bout en bout sur corpus, comparaison visuelle aux maquettes, garde de livraison et publication du MVP (recette du porteur à part, non bloquante). AppImage retirée (porteur, 2026-12-16) : les paquets par distribution couvrent les cibles | tout |
 
 **Parallélisation possible** : après M0, M1 et M2a sont indépendants. Après M2a, M2b, M3 et M4 aussi. M6 peut démarrer sur le mock dès que le contrat `api` est fixé, au début de M5.
 
@@ -497,7 +497,7 @@ Relevés à la passe sur les journaux de M1, M2a et M2b (2026-12-03) :
 1. **Fin de M0** : validation du **référentiel d'exigences MVP** (liste, critères d'acceptation, niveaux de test).
 2. **Fin de M1** : mesures de transport d'image. Les conditions du *go* sont tenues, ou bien il faut décider de la suite.
 3. **Fin de M6a** : revue de l'interface sur le vrai moteur (`12-revue-m6a.md`, pont local `cargo xtask ui serve --release`).
-4. **Fin de M7** : recette du MVP.
+4. **Fin de M7** : accord du porteur pour publier le MVP. Sa recette se fait à part, sur ses fichiers, et ne bloque pas M7 (2026-12-16).
 
 ## Après le MVP : étapes M8 et suivantes
 

@@ -1,6 +1,6 @@
-# M7, deuxième partie : exigences, interface finale et recette — conception
+# M7, deuxième partie : exigences, interface finale et publication — conception
 
-Date : 2026-12-16. **À approuver par le porteur.** Branche `feat/m7-fluidite`. Suit la première
+Date : 2026-12-16. Approuvée par le porteur, recette mise à part. Branche `feat/m7-fluidite`. Suit la première
 partie (`2026-12-16-m7-fluidite-design.md`) ; l'exécution attend la fin de M6 (paquets 26.04 et
 22.04 fusionnés).
 
@@ -16,6 +16,10 @@ porteur accepte, et une version qui ne tient pas ses promesses ne peut pas être
   orange pour un avertissement).
 - **Écarts aux maquettes** : tri ci-dessous (§2), puis validation à l'œil ; les captures acceptées
   deviennent la référence.
+
+- **Recette** : le porteur la fait à part, dans un autre contexte, sur des fichiers qui ne peuvent pas
+  venir ici. Elle ne bloque pas M7 ; ses retours seront des demandes ultérieures.
+- **Traduction** : rattraper les écarts que le contrôle révèle fait partie de M7.
 
 ## Constat
 
@@ -38,6 +42,9 @@ porteur accepte, et une version qui ne tient pas ses promesses ne peut pas être
   l'appeler dans `cargo xtask ci` : clé absente d'une langue, paramètres différents, clé utilisée
   nulle part (`ui.ftl` et `engine.ftl`). Les clés composées dans le code (`panel-${id}`) sont
   couvertes par des préfixes déclarés. Reprend `ma-testkit/src/catalog.rs`.
+  Relevé du 2026-12-16 : mêmes clés et mêmes paramètres dans les deux langues (1 063 pour
+  l'interface, 341 pour le moteur). Restent à relire les 144 textes identiques en français et en
+  anglais (noms normatifs, ou oublis) et les textes ajoutés par cette partie ; corriger les écarts.
 - **SYN.ERR.01** : critère réécrit avec note datée ; test de l'orange gardé ; nouveau fichier du
   corpus dont un élément a une valeur interdite, affiché en rouge, règle en infobulle, message
   « Syntaxe » au rapport.
@@ -105,18 +112,16 @@ test d'abord.
 
 `cargo xtask trace --release` refuse la version si une exigence du MVP n'est pas `implemented`, si un
 niveau de test manque, ou si une mesure manque, a échoué ou porte sur un autre commit. Seule
-exception : des commits postérieurs qui ne touchent que `docs/` et les fichiers de version.
+exception : des commits postérieurs qui ne touchent que `docs/`, les statuts de `requirements/` et les
+numéros de version.
 
 Elle se lance en local, avant de poser le tag ; la procédure de version le dit.
 
-### 7. Recette et publication
+### 7. Clôture et publication
 
 - Passage des points ouverts de `12-revue-m6a.md` et des reports « M7 » de `05` : traité, reporté
   avec sa raison, ou présenté au porteur. Aucun ne reste sans réponse.
-- Un parcours court dans `docs/`, que le porteur suit sur ses propres fichiers : ouvrir, naviguer,
-  lire une erreur, remonter à l'image, analyser, exporter.
-- Défaut bloquant : corrigé avant la version. Les autres sont inscrits dans `05`.
-- Publication après accord explicite du porteur (fusion, push, tag).
+- Publication après accord explicite du porteur (fusion, push, tag), sans attendre sa recette.
 
 ## Ordre
 
@@ -125,6 +130,7 @@ d'interface, pour ne faire les captures qu'une fois.
 
 ## Hors périmètre
 
+- Recette du porteur, faite à part.
 - Fichiers sans vidéo (radio), AppImage, journaux persistants, recherche d'un réglage.
 - Tests ou mesures sur GitHub Actions.
 - Abaisser un seuil ou retirer un critère sans décision du porteur.
