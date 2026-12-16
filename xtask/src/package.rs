@@ -723,7 +723,7 @@ mod tests {
             format!("FFmpeg {version} "),
             format!("https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz"),
             "packaging/ci/build-ffmpeg.sh".to_owned(),
-            "\nLicense: LGPL-2.1-or-later\n".to_owned(),
+            "The combined work remains under GPL-3.0-or-later".to_owned(),
             "\n\nLicense: LGPL-2.1-or-later\n This library is free software".to_owned(),
             "/usr/share/common-licenses/LGPL-2.1".to_owned(),
         ] {
@@ -732,6 +732,20 @@ mod tests {
                 "« {needle} » absent de packaging/copyright"
             );
         }
+        // Un seul paragraphe `Files:` (DEP-5 : le dernier qui correspond l'emporte) : l'œuvre
+        // reste sous GPL-3.0-or-later, l'avis de FFmpeg est dans son `Comment`.
+        let files: Vec<_> = text.lines().filter(|l| l.starts_with("Files:")).collect();
+        assert_eq!(
+            files,
+            ["Files: *"],
+            "paragraphes Files de packaging/copyright"
+        );
+        assert!(
+            text.contains(
+                "Files: *\nCopyright: 2026 Media Analyzer contributors\nLicense: GPL-3.0-or-later\n"
+            ),
+            "Files: * doit rester sous GPL-3.0-or-later"
+        );
         // Hors commentaires : le script dit lui-même qu'il n'a ni l'une ni l'autre.
         for line in script.lines().map(|l| l.split('#').next().unwrap()) {
             assert!(
