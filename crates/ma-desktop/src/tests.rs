@@ -1,0 +1,429 @@
+//! Tests de la colle Tauri sur le runtime simulé (`tauri::test`) : commandes appelées comme par
+//! l'interface (`get_ipc_response`), événements écoutés côté Rust.
+
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use ma_engine::Engine;
+use ma_engine::api::dispatch::call_json;
+use serde_json::{Value, json};
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{
+    INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
+};
+use tauri::webview::InvokeRequest;
+use tauri::{App, Listener, Manager, WebviewWindow, WebviewWindowBuilder};
+
+use crate::events::{DROP_EVENT, ENGINE_EVENT, OPEN_PATH_EVENT};
+use crate::test_support::{EVENT_WAIT, engine, ts_ref};
+use crate::{DesktopConfig, MAIN_WINDOW, events, setup};
+
+struct Harness {
+    app: App<MockRuntime>,
+    window: WebviewWindow<MockRuntime>,
+    engine: Arc<Engine>,
+    _config: tempfile::TempDir,
+}
+
+/// Application simulée montée par `setup`, avec sa fenêtre.
+fn mock_app(
+    initial_path: Option<&str>,
+) -> (
+    App<MockRuntime>,
+    WebviewWindow<MockRuntime>,
+    Arc<Engine>,
+    tempfile::TempDir,
+) {
+    let (engine, events, config) = engine();
+    let cfg = DesktopConfig {
+        static_dir: "/nulle-part".into(),
+        initial_path: initial_path.map(Into::into),
+        version: "9.9.9".into(),
+    };
+    let mut app = setup(mock_builder(), Arc::clone(&engine), events, cfg)
+        .build(mock_context(noop_assets()))
+        .expect("application simulée");
+    // Le crochet `setup` (fil des événements) ne s'exécute qu'au démarrage de la boucle : une
+    // itération du runtime simulé (sans effet) le déclenche.
+    #[allow(deprecated)]
+    app.run_iteration(|_, _| {});
+    let window = WebviewWindowBuilder::new(&app, MAIN_WINDOW, tauri::WebviewUrl::default())
+        .build()
+        .expect("fenêtre simulée");
+    (app, window, engine, config)
+}
+
+fn harness(initial_path: Option<&str>) -> Harness {
+    let (app, window, engine, config) = mock_app(initial_path);
+    Harness {
+        app,
+        window,
+        engine,
+        _config: config,
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        events::stop(self.app.handle());
+    }
+}
+
+/// Appel de la commande `cmd` avec les arguments `args`, comme `invoke` de l'interface.
+fn invoke(w: &WebviewWindow<MockRuntime>, cmd: &str, args: Value) -> Result<Value, Value> {
+    get_ipc_response(
+        w,
+        InvokeRequest {
+            cmd: cmd.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "tauri://localhost".parse().unwrap(),
+            body: InvokeBody::Json(args),
+            headers: tauri::http::HeaderMap::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    )
+    .map(|b| b.deserialize::<Value>().expect("réponse JSON"))
+}
+
+/// Charges de l'événement `name`, reçues côté Rust.
+fn listen(app: &App<MockRuntime>, name: &str) -> mpsc::Receiver<Value> {
+    let (tx, rx) = mpsc::channel();
+    app.listen_any(name, move |e| {
+        let _ = tx.send(serde_json::from_str(e.payload()).expect("charge JSON"));
+    });
+    rx
+}
+
+#[test]
+fn engine_call_returns_contract_json() {
+    let h = harness(None);
+    for (method, request) in [("settings", json!({})), ("session", json!({}))] {
+        let expected = call_json(&h.engine, method, request.clone()).expect(method);
+        let got = invoke(
+            &h.window,
+            "engine_call",
+            json!({ "method": method, "request": request }),
+        );
+        assert_eq!(got, Ok(expected), "{method}");
+    }
+}
+
+#[test]
+fn engine_call_error_has_bridge_shape() {
+    let h = harness(None);
+    let call = |method: &str, request: Value| {
+        invoke(
+            &h.window,
+            "engine_call",
+            json!({ "method": method, "request": request }),
+        )
+        .expect_err(method)
+    };
+    let e = call("nope", json!({}));
+    assert_eq!(e["bridge_error"]["kind"], "unknown_method", "{e}");
+    assert!(e["bridge_error"]["detail"].is_string(), "{e}");
+    let e = call("frame_pixels", json!({ "session": 1, "ticket": 1 }));
+    assert_eq!(e["bridge_error"]["kind"], "bytes_method", "{e}");
+    let e = call("open", json!({}));
+    assert_eq!(e["bridge_error"]["kind"], "bad_request", "{e}");
+    // Erreur de la méthode : l'`ApiError` du contrat, telle quelle.
+    let e = call("close", json!({ "session": 99 }));
+    assert!(e["error"]["type"].is_string(), "{e}");
+    assert_eq!(e.as_object().unwrap().len(), 1, "{e}");
+}
+
+#[test]
+fn events_are_relayed_as_ma_engine() {
+    let h = harness(None);
+    let rx = listen(&h.app, ENGINE_EVENT);
+    let session = invoke(
+        &h.window,
+        "engine_call",
+        json!({ "method": "open", "request": { "path": ts_ref() } }),
+    )
+    .expect("open");
+    loop {
+        let e = rx.recv_timeout(EVENT_WAIT).expect("événement du moteur");
+        if e["type"] == "session" && e["session"] == session && e["state"] == "ready" {
+            break;
+        }
+    }
+}
+
+#[test]
+fn host_info_is_window_mode() {
+    let h = harness(None);
+    assert_eq!(
+        invoke(&h.window, "host_info", json!({})),
+        Ok(json!({ "version": "9.9.9", "mode": "window", "token": false }))
+    );
+}
+
+#[test]
+fn host_services_reuse_the_bridge_functions() {
+    let h = harness(None);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), b"0123").unwrap();
+    std::fs::create_dir(dir.path().join("b")).unwrap();
+    let root = dir.path().to_str().unwrap();
+    let file = format!("{root}/a.ts");
+
+    let stat = invoke(&h.window, "host_stat", json!({ "path": file })).unwrap();
+    assert_eq!(
+        (stat["is_file"].clone(), stat["size"].clone()),
+        (json!(true), json!(4))
+    );
+    let absent = format!("{root}/absent");
+    assert_eq!(
+        invoke(&h.window, "host_stat", json!({ "path": absent })),
+        Ok(Value::Null)
+    );
+
+    let entries = invoke(
+        &h.window,
+        "host_complete",
+        json!({ "prefix": format!("{root}/") }),
+    );
+    assert_eq!(
+        entries,
+        Ok(json!([{ "name": "a.ts", "is_dir": false }, { "name": "b", "is_dir": true }]))
+    );
+
+    let listing = invoke(&h.window, "host_list", json!({ "dir": root })).unwrap();
+    assert_eq!(listing["truncated"], false);
+    assert_eq!(listing["entries"].as_array().unwrap().len(), 2);
+    let e = invoke(&h.window, "host_list", json!({ "dir": absent })).unwrap_err();
+    assert_eq!(e["kind"], "missing", "{e}");
+
+    // Chemins relatifs refusés.
+    for (cmd, arg) in [
+        ("host_stat", "path"),
+        ("host_complete", "prefix"),
+        ("host_list", "dir"),
+    ] {
+        let e = invoke(&h.window, cmd, json!({ arg: "relatif" })).unwrap_err();
+        assert_eq!(e["kind"], "bad_request", "{cmd} : {e}");
+    }
+
+    let home = invoke(&h.window, "host_home", json!({})).unwrap();
+    assert_eq!(
+        home.as_str(),
+        std::env::var("HOME")
+            .ok()
+            .filter(|p| p.starts_with('/'))
+            .as_deref()
+    );
+}
+
+#[test]
+fn host_list_of_an_unreadable_dir_is_denied() {
+    let h = harness(None);
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("fermé");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    // root lit tout : rien à vérifier.
+    if std::fs::read_dir(&locked).is_ok() {
+        return;
+    }
+    let e = invoke(&h.window, "host_list", json!({ "dir": locked })).unwrap_err();
+    assert_eq!(e["kind"], "denied", "{e}");
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn initial_path_is_taken_once() {
+    let h = harness(Some("/tmp/« dossier é »/l'essai 1.ts"));
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(json!("/tmp/« dossier é »/l'essai 1.ts"))
+    );
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(Value::Null)
+    );
+    let h = harness(None);
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(Value::Null)
+    );
+}
+
+#[test]
+fn open_path_and_drops_are_emitted_to_the_window() {
+    let h = harness(None);
+    let opened = listen(&h.app, OPEN_PATH_EVENT);
+    let dropped = listen(&h.app, DROP_EVENT);
+    events::open_path(h.app.handle(), std::path::Path::new("/a b/é.ts"));
+    assert_eq!(
+        opened.recv_timeout(Duration::from_secs(5)).unwrap(),
+        json!({ "path": "/a b/é.ts" })
+    );
+    // Seul le dépôt terminé compte.
+    let drop = tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+        paths: vec!["/x/1.ts".into(), "/x/2.ts".into()],
+        position: tauri::PhysicalPosition::new(0.0, 0.0),
+    });
+    let over = tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Over {
+        position: tauri::PhysicalPosition::new(0.0, 0.0),
+    });
+    assert_eq!(events::dropped_paths(&over), None);
+    assert_eq!(
+        events::dropped_paths(&tauri::WindowEvent::Focused(true)),
+        None
+    );
+    let window = h.window.as_ref().window();
+    crate::on_window_event(&window, &over);
+    crate::on_window_event(&window, &drop);
+    // Un seul `ma-drop` : celui du dépôt terminé.
+    assert_eq!(
+        dropped.recv_timeout(Duration::from_secs(5)).unwrap(),
+        json!({ "paths": ["/x/1.ts", "/x/2.ts"] })
+    );
+    assert!(dropped.recv_timeout(Duration::from_millis(200)).is_err());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn test_drop_emits_ma_drop() {
+    let h = harness(None);
+    let dropped = listen(&h.app, DROP_EVENT);
+    assert_eq!(
+        invoke(
+            &h.window,
+            "test_drop",
+            json!({ "paths": ["/d/l'essai 1.ts", "/d/b"] })
+        ),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        dropped.recv_timeout(Duration::from_secs(5)).unwrap(),
+        json!({ "paths": ["/d/l'essai 1.ts", "/d/b"] })
+    );
+}
+
+#[cfg(not(feature = "test-hooks"))]
+#[test]
+fn test_drop_exists_only_with_test_hooks() {
+    let h = harness(None);
+    assert!(invoke(&h.window, "test_drop", json!({ "paths": [] })).is_err());
+}
+
+#[test]
+fn quit_closes_the_window_and_ends_the_run() {
+    let (app, window, _engine, _config) = mock_app(None);
+    let handle = app.handle().clone();
+    let quitter = std::thread::spawn(move || invoke(&window, "host_quit", json!({})));
+    crate::run_app(app);
+    assert_eq!(quitter.join().unwrap(), Ok(Value::Null));
+    // Fil des événements arrêté par la sortie.
+    let pump = handle.state::<events::Pump>();
+    assert!(pump.is_stopped());
+}
+
+#[test]
+fn stopping_without_an_event_thread_is_harmless() {
+    let (engine, events, _config) = engine();
+    let app = setup(mock_builder(), engine, events, DesktopConfig::default())
+        .build(mock_context(noop_assets()))
+        .expect("application simulée");
+    // Boucle jamais démarrée : pas de fil des événements.
+    events::stop(app.handle());
+    assert!(app.try_state::<events::Pump>().is_none());
+}
+
+#[test]
+fn context_reads_the_interface_from_disk_with_a_strict_csp() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), b"<html></html>").unwrap();
+    let ctx = crate::context(dir.path().to_owned());
+    let index = ctx
+        .assets
+        .get(&"index.html".into())
+        .expect("index.html lu sur le disque");
+    assert_eq!(&*index, b"<html></html>");
+    let config = ctx.config();
+    assert_eq!(config.app.windows[0].label, MAIN_WINDOW);
+    assert!(config.build.frontend_dist.is_none(), "rien d'embarqué");
+    assert!(config.build.dev_url.is_none(), "aucune URL distante");
+    let csp = config.app.security.csp.as_ref().expect("CSP").to_string();
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(csp.contains("frame:"), "{csp}");
+    assert!(!csp.contains("unsafe-eval"), "{csp}");
+    // Le constructeur réel se monte sans afficher de fenêtre.
+    let (engine, events, _config) = engine();
+    let _builder = crate::build(engine, events, DesktopConfig::default());
+}
+
+#[test]
+fn desktop_errors_are_spelled_out() {
+    use std::error::Error as _;
+    let e = crate::DesktopError::Tauri(tauri::Error::AssetNotFound("x".into()));
+    assert!(
+        e.to_string().starts_with("ouverture de la fenêtre : "),
+        "{e}"
+    );
+    assert!(e.source().is_some());
+}
+
+/// Variable qui fait de [`hooks_child`] le processus enfant de
+/// [`test_hooks_follow_the_environment`] (l'environnement ne se modifie pas sans `unsafe`).
+#[cfg(feature = "test-hooks")]
+const HOOKS_CHILD: &str = "MA_DESKTOP_HOOKS_CHILD";
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn hooks_child() {
+    if std::env::var_os(HOOKS_CHILD).is_none() {
+        return;
+    }
+    let h = harness(Some("/i/l'essai 1.ts"));
+    assert_eq!(
+        invoke(&h.window, "open_dialog", json!({})),
+        Ok(json!("/choisi/« é ».ts"))
+    );
+    assert_eq!(
+        invoke(&h.window, "take_initial_path", json!({})),
+        Ok(json!("/i/l'essai 1.ts"))
+    );
+    invoke(
+        &h.window,
+        "test_drop",
+        json!({ "paths": ["/d/1.ts", "/d/b"] }),
+    )
+    .unwrap();
+    events::open_path(h.app.handle(), std::path::Path::new("/o/2.ts"));
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn test_hooks_follow_the_environment() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("journal.jsonl");
+    assert!(crate::read_test_log(&log).is_empty());
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["tests::hooks_child", "--exact", "--nocapture"])
+        .env(HOOKS_CHILD, "1")
+        .env("MA_TEST_DIALOG", "/choisi/« é ».ts")
+        .env("MA_TEST_LOG", &log)
+        .status()
+        .expect("processus enfant");
+    assert!(status.success());
+    // Ligne en cours d'écriture : ignorée.
+    write!(
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap(),
+        "{{\"event\":"
+    )
+    .unwrap();
+    assert_eq!(
+        crate::read_test_log(&log),
+        [
+            json!({ "event": "initial_path", "path": "/i/l'essai 1.ts" }),
+            json!({ "event": "drop", "paths": ["/d/1.ts", "/d/b"] }),
+            json!({ "event": "open_path", "path": "/o/2.ts" }),
+        ]
+    );
+}
