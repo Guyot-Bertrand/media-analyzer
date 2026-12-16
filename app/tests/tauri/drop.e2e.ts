@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { $, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
-import { invoke, session, testLog, until, waitFilesReady, waitFrame, waitOpened } from "./harness";
+import { guardConsole, invoke, session, testLog, until, waitFilesReady, waitFrame, waitOpened } from "./harness";
 
 /** Texte du message de dépôt, `null` s'il n'est pas affiché. */
 async function notice(): Promise<string | null> {
@@ -14,6 +14,8 @@ async function notice(): Promise<string | null> {
 }
 
 describe("drop", () => {
+  guardConsole();
+
   before(async () => {
     await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
     await waitFilesReady();

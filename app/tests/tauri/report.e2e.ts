@@ -3,7 +3,7 @@
 // sourdine : réglages de `wdio.conf.ts`) : rapport affiché en entier, puis filtré sur les erreurs.
 import { $, $$, browser, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
-import { session, until, waitOpened } from "./harness";
+import { guardConsole, session, until, waitOpened } from "./harness";
 
 /** Texte, espaces insécables ramenées à l'espace simple. */
 const plain = (s: string): string => s.replace(/[\u00a0\u202f]/g, " ");
@@ -33,6 +33,8 @@ function severities(): Promise<string[]> {
 }
 
 describe("report", () => {
+  guardConsole();
+
   before(async () => {
     const { file } = session();
     if (file === null) throw new Error("report.e2e : fichier de la commande attendu (wdio.conf.ts)");

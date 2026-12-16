@@ -3,12 +3,14 @@
 // pour ses propres fichiers (styles et script module chargés), navigation vers une URL externe
 // bloquée (la page reste sur l'origine de l'application et l'IPC répond toujours).
 import { $, browser, expect } from "@wdio/globals";
-import { invoke, until } from "./harness";
+import { guardConsole, invoke, until } from "./harness";
 
 /** Origine de l'interface dans la fenêtre (Linux), `ma_desktop::APP_ORIGIN`. */
 const APP_ORIGIN = "tauri://localhost";
 
 describe("csp", () => {
+  guardConsole();
+
   before(async () => {
     await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
   });

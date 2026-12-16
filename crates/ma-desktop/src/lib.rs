@@ -291,6 +291,14 @@ fn state(
 /// L'adaptateur sans son état : greffons, relais des événements du moteur (lancé au démarrage
 /// de la boucle), protocole `frame://`, dépôt de fichiers, commandes.
 fn base<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    // Crochet des tests bout en bout : appels de `console.error` de la page relevés dès avant ses
+    // scripts (`window.__maConsoleErrors`), lus par les tests, qui échouent s'il y en a.
+    #[cfg(feature = "test-hooks")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<R>::new("ma-test-console")
+            .js_init_script(CONSOLE_GUARD.to_owned())
+            .build(),
+    );
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -322,6 +330,19 @@ fn base<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         .on_window_event(on_window_event)
         .invoke_handler(commands::handler())
 }
+
+/// Script injecté sous `test-hooks` avant ceux de la page : chaque appel de `console.error` est
+/// gardé (texte des arguments) dans `window.__maConsoleErrors`, puis transmis à l'original.
+#[cfg(feature = "test-hooks")]
+const CONSOLE_GUARD: &str = "(() => {\n\
+  const seen = [];\n\
+  Object.defineProperty(window, '__maConsoleErrors', { value: seen });\n\
+  const original = console.error.bind(console);\n\
+  console.error = (...args) => {\n\
+    seen.push(args.map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : String(a))).join(' '));\n\
+    original(...args);\n\
+  };\n\
+})();\n";
 
 /// Événements de la fenêtre : un dépôt terminé est émis sous `ma-drop`, l'entrée et la sortie des
 /// fichiers sous `ma-drag`.
