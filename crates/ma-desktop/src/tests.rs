@@ -632,6 +632,7 @@ fn test_hooks_follow_the_environment() {
     assert_eq!(
         paths,
         [
+            json!({ "event": "files_ready" }),
             json!({ "event": "initial_path", "path": "/i/l'essai 1.ts" }),
             json!({ "event": "drop", "paths": ["/d/1.ts", "/d/b"] }),
             json!({ "event": "open_path", "path": "/o/2.ts" }),

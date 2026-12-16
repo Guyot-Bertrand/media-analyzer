@@ -304,6 +304,11 @@ fn take_initial_path(state: State<'_, Desktop>) -> Option<String> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     forwarded.ready = true;
+    // Interface abonnée aux fichiers (elle s'abonne avant cet appel) : les tests bout en bout
+    // attendent cette ligne avant d'injecter un dépôt, sans quoi l'événement pourrait précéder
+    // l'abonnement.
+    #[cfg(feature = "test-hooks")]
+    crate::events::test_log("files_ready", &serde_json::json!({}));
     // Le fichier de la commande prime ; les deux sont vidés, aucun ne peut être rendu deux fois.
     let pending = forwarded.pending.take();
     let path = initial.or(pending)?.to_string_lossy().into_owned();
