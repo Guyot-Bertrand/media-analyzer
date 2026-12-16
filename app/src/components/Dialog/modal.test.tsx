@@ -126,5 +126,39 @@ describe("modal convention", () => {
     rerender(<Shell>{null}</Shell>);
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
-});
 
+  test("restore_focus_observer_disconnects_on_unmount", async () => {
+    // Observateurs créés par `restoreFocus` (et eux seuls), pour suivre leur déconnexion.
+    const made: { disconnected: boolean }[] = [];
+    const Real = MutationObserver;
+    class Tracked extends Real {
+      readonly state = { disconnected: false };
+      constructor(cb: MutationCallback) {
+        super(cb);
+        made.push(this.state);
+      }
+      override disconnect(): void {
+        this.state.disconnected = true;
+        super.disconnect();
+      }
+    }
+    const { rerender } = renderWithApp(
+      <Shell>
+        <ErrorDialog error={new TransportFailure("other", "x")} onClose={() => {}} />
+      </Shell>,
+    );
+    const opener = screen.getByText("derrière");
+    vi.stubGlobal("MutationObserver", Tracked);
+    try {
+      restoreFocusFrom(opener);
+    } finally {
+      vi.stubGlobal("MutationObserver", Real);
+    }
+    expect(made).toHaveLength(1);
+    // L'écran inerte est démonté avant de redevenir actif : l'observateur est déconnecté.
+    rerender(<ErrorDialog error={new TransportFailure("other", "x")} onClose={() => {}} />);
+    expect(screen.queryByTestId("behind")).toBeNull();
+    await waitFor(() => expect(made[0]?.disconnected).toBe(true));
+    expect(document.activeElement).not.toBe(opener);
+  });
+});

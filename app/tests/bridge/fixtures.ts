@@ -248,9 +248,10 @@ function listenReplies(page: Page): EngineReplies {
 
 /**
  * Lancement à la demande (`analysis.launch = "on_demand"`) ou décodage logiciel : attend le bandeau
- * de proposition des analyses, qui s'insère au-dessus de la vue à la fin de l'indexation. Avant de
- * cliquer un bouton de la vue (« Lancer l'analyse ») : le bandeau déplace la vue, et un clic visé
- * avant son arrivée tombe à côté du bouton (aucun `start_analysis`, l'état reste « aucune »).
+ * de proposition des analyses, qui arrive au-dessus de la vue à la fin de l'indexation. Sa place est
+ * réservée (la vue ne bouge pas, `analysis_banner_does_not_shift_launch_button`) ; l'attendre avant
+ * de cliquer dans la vue garde chaque test à l'état d'après l'indexation, celui qu'il vérifie
+ * (analyses proposées, aucune lancée), quel que soit le temps de l'indexation.
  */
 export async function analysisProposed(page: Page): Promise<void> {
   await expect(page.getByTestId("analysis-banner")).toBeVisible({ timeout: 60_000 });

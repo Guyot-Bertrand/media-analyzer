@@ -151,6 +151,7 @@ test("hex option applies to the syntax view", async ({ app }) => {
   covers("SET.DISPLAY.01");
   const { page } = app;
   await app.openFile("h264_720p_closed.ts");
+  await analysisProposed(page);
   await page.getByRole("tab", { name: "Syntaxe" }).click();
   const view = page.getByTestId("syntax-view");
   await expect(view).toBeVisible();

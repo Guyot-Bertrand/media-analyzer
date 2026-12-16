@@ -1,6 +1,8 @@
 // Menu déroulant de la barre de menus : bouton à `aria-haspopup`, liste `role="menu"` ; flèches
 // bas sur le bouton ouvre, flèches haut/bas entre les entrées, Échap ferme et rend le focus au
-// bouton, clic ailleurs ou focus sorti du menu (Tab) ferme.
+// bouton, clic ailleurs ou focus sorti du menu (Tab) ferme. Sous WebKit, un clic ne donne pas le
+// focus au bouton cliqué : l'entrée focalisée le perd sans `relatedTarget` ; pendant un appui dans
+// le menu, cette perte ne ferme pas (le clic qui suit lance l'entrée ou referme le menu).
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { shortcutLabel } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
@@ -31,6 +33,8 @@ export function Menu({
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  /** Appui du pointeur en cours dans le menu (de `mousedown` à `mouseup`). */
+  const pressed = useRef(false);
   const empty = items.length === 0;
 
   useEffect(() => {
@@ -42,6 +46,15 @@ export function Menu({
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
+
+  useEffect(() => {
+    // Fin de l'appui, où que le pointeur soit relâché.
+    const onUp = (): void => {
+      pressed.current = false;
+    };
+    document.addEventListener("mouseup", onUp);
+    return () => document.removeEventListener("mouseup", onUp);
+  }, []);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (!open) {
@@ -71,9 +84,19 @@ export function Menu({
       ref={root}
       className="menu"
       onKeyDown={onKeyDown}
+      onMouseDown={() => {
+        pressed.current = true;
+      }}
       onBlur={(e) => {
-        // Focus sorti du menu (Tab, clic ailleurs) : menu fermé.
-        if (!(e.relatedTarget instanceof Node) || !root.current?.contains(e.relatedTarget)) setOpen(false);
+        const to = e.relatedTarget;
+        if (to instanceof Node) {
+          // Focus sorti du menu (Tab, clic sur un élément focalisable ailleurs) : menu fermé.
+          if (!root.current?.contains(to)) setOpen(false);
+          return;
+        }
+        // Focus parti sans destination : fermé, sauf pendant un appui dans le menu (WebKit).
+        // Un clic ailleurs ferme par `mousedown` sur le document.
+        if (!pressed.current) setOpen(false);
       }}
     >
       <Tooltip content={tip}>

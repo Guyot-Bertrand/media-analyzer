@@ -39,7 +39,8 @@ export function trapTab(e: KeyboardEvent<HTMLElement>, root: HTMLElement | null)
 /**
  * Rend le focus à `before` s'il est encore un élément du document. Encore dans un écran inerte (le
  * compte des dialogues se met à jour après la fermeture), le focus est rendu dès que l'écran ne
- * l'est plus : `focus()` sur un élément inerte est sans effet.
+ * l'est plus : `focus()` sur un élément inerte est sans effet. L'observateur est déconnecté dès
+ * que l'écran redevient actif, ou s'il est retiré du document.
  */
 export function restoreFocus(before: Element | null): void {
   if (!(before instanceof HTMLElement) || !before.isConnected) return;
@@ -49,6 +50,11 @@ export function restoreFocus(before: Element | null): void {
     return;
   }
   const watch = new MutationObserver(() => {
+    // Écran inerte démonté avant de redevenir actif : plus rien à attendre.
+    if (!inert.isConnected) {
+      watch.disconnect();
+      return;
+    }
     if (inert.hasAttribute("inert")) return;
     watch.disconnect();
     // Le focus a pu aller ailleurs entre-temps (autre dialogue, clic) : seul un focus perdu revient.
@@ -56,6 +62,8 @@ export function restoreFocus(before: Element | null): void {
     if (before.isConnected && (active === null || active === document.body)) before.focus();
   });
   watch.observe(inert, { attributes: true, attributeFilter: ["inert"] });
+  // Retrait de l'écran (ou d'un de ses ancêtres) : vu par les changements d'enfants du document.
+  watch.observe(document, { childList: true, subtree: true });
 }
 
 // Dialogues montés (compte partagé par toute l'interface).
