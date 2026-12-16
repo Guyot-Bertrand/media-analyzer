@@ -74,7 +74,8 @@ tous les cas.
 ## Vérification
 
 - Tests de composant : un pas ne recalcule aucun texte de repère ; un pas envoie une seule
-  `request_frame` et une seule `frame_data`. Ces comptes sont stables en CI, contrairement aux durées.
+  `request_frame` et une seule `frame_data`. Ces comptes sont stables dans
+  `cargo xtask ci` (en local), contrairement aux durées.
 - Même compte de `request_frame` dans la fenêtre, par un test e2e Tauri.
 - Image exacte (NAV.ORACLE.01) et `cargo xtask ci` verts.
 - Les séries sur l'écran réel sont annoncées au porteur avant lancement : la fenêtre doit rester
