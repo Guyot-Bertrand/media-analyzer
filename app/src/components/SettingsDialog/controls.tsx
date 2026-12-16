@@ -72,7 +72,12 @@ export function Check({
         <Tooltip content={tip}>
           <input type="checkbox" checked={checked} data-testid={testId} onChange={(e) => onChange(e.currentTarget.checked)} />
         </Tooltip>
-        {num !== undefined && <span className="set-num mono">{num}</span>}
+        {/* Numéro de l'indicateur dans la norme (TR 101 290) : jamais traduit. */}
+        {num !== undefined && (
+          <span className="set-num mono" translate="no">
+            {num}
+          </span>
+        )}
         {term ? (
           <span lang="en" translate="no">
             {label}

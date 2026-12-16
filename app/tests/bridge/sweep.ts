@@ -1,65 +1,58 @@
-// Parcours commun des balayages de l'écran principal (`sweeps.spec.ts`, `pseudo.spec.ts`) : un
-// fichier ouvert et analysé, puis chaque état de l'écran — les quatre onglets de la vue centrale
-// croisés avec les deux rubriques du panneau Données —, chacun attendu chargé avant d'être balayé.
+// Banc Playwright des balayages de l'écran principal (`sweeps.spec.ts`, `pseudo.spec.ts`) : un
+// fichier ouvert et analysé, puis chaque état de l'écran (`probes.ts` : les quatre onglets de la
+// vue centrale croisés avec les deux rubriques du panneau Données, dans chaque disposition des
+// panneaux), chacun attendu chargé avant d'être balayé.
 import type { Page } from "@playwright/test";
 import { expect, type AppPage } from "./fixtures";
+import { closeFile as closeFileWith, eachSection as eachSectionWith, eachState as eachStateWith, type SweepDriver } from "./probes";
 
-/** Onglets de la vue centrale (identifiants des boutons d'onglet). */
-export const CENTRAL_TABS = ["video", "syntax", "transport", "bitrate"] as const;
-/** Rubriques du panneau Données. */
-export const DATA_TABS = ["seq", "ts"] as const;
+export { CENTRAL_TABS, DATA_TABS, MAIN_AREAS, SETTINGS, SWEEP_VIEWPORTS, WELCOME } from "./probes";
 
 /** Attente bornée de la fin des analyses (garde, pas un minutage de test). */
 const ANALYSIS_TIMEOUT_MS = 60_000;
 
-/** Ouvre `name` du corpus généré et attend la fin des analyses lancées à l'indexation. */
-export async function analysed(app: AppPage, name: string): Promise<void> {
-  await app.openFile(name);
-  await expect(app.page.getByTestId("report-view")).toHaveAttribute("data-running", "false", { timeout: ANALYSIS_TIMEOUT_MS });
-}
-
-/** Attend que la vue centrale `tab` ait affiché son contenu. */
-async function centralLoaded(page: Page, tab: (typeof CENTRAL_TABS)[number]): Promise<void> {
-  switch (tab) {
-    case "video":
-      await expect(page.getByTestId("video-info")).toBeVisible();
-      break;
-    case "syntax":
-      await expect(page.getByTestId("syntax-sub-au")).toBeVisible();
-      await expect(page.getByTestId("syntax-el").first()).toBeVisible();
-      break;
-    case "transport":
-      await expect(page.getByTestId("tr-row").first()).toBeVisible();
-      break;
-    case "bitrate":
-      await expect(page.getByTestId("br-state")).toHaveAttribute("data-run", "complete", { timeout: ANALYSIS_TIMEOUT_MS });
-      await expect(page.getByTestId("br-plot")).toHaveAttribute("data-ready", "true");
-      break;
-  }
-}
-
-/** Attend que la rubrique `tab` du panneau Données ait affiché ses valeurs. */
-async function dataLoaded(page: Page, tab: (typeof DATA_TABS)[number]): Promise<void> {
-  const key = tab === "seq" ? "data-pres" : "data-pid";
-  await expect(page.getByTestId("data-panel").locator(`[data-testid="kv"][data-key="${key}"]`)).toBeVisible();
-}
-
 /**
- * Appelle `sweep` dans chaque état de l'écran principal (« vue/rubrique », p. ex. `syntax/ts`),
- * contenus chargés ; rend l'écran sur la vue Vidéo et la rubrique Séquence / Image.
+ * Ouvre `name` du corpus généré et attend la fin des analyses lancées à l'indexation, dite par le
+ * rapport ; rapport replié (écran étroit) : ouvert le temps de l'attente (Ctrl+2), puis replié.
  */
-export async function eachState(page: Page, sweep: (state: string) => Promise<void>): Promise<void> {
-  for (const central of CENTRAL_TABS) {
-    await page.locator(`#tab-${central}`).click();
-    await centralLoaded(page, central);
-    for (const data of DATA_TABS) {
-      await page.locator(`#data-tab-${data}`).click();
-      await dataLoaded(page, data);
-      // Infobulle éventuellement ouverte par le clic : fermée (pointeur hors de l'écran).
-      await page.mouse.move(0, 0);
-      await sweep(`${central}/${data}`);
-    }
+export async function analysed(app: AppPage, name: string): Promise<void> {
+  const { page } = app;
+  await app.openFile(name);
+  await expect(page.getByTestId("shell")).toBeVisible();
+  const folded = (await page.getByTestId("report-view").count()) === 0;
+  if (folded) await page.keyboard.press("Control+2");
+  await expect(page.getByTestId("report-view")).toHaveAttribute("data-running", "false", { timeout: ANALYSIS_TIMEOUT_MS });
+  if (folded) {
+    await page.keyboard.press("Control+2");
+    await expect(page.getByTestId("report-view")).toHaveCount(0);
   }
-  await page.locator("#tab-video").click();
-  await page.locator("#data-tab-seq").click();
+}
+
+/** Pilote des parcours communs (`probes.ts`) sur une page Playwright. */
+export function driver(page: Page): SweepDriver {
+  return {
+    run: <R>(probe: (arg: string) => R, arg: string) => page.evaluate<R, string>(probe, arg),
+    click: (selector) => page.locator(selector).first().click(),
+    tab: () => page.keyboard.press("Tab"),
+    escape: () => page.keyboard.press("Escape"),
+    pointerAway: () => page.mouse.move(0, 0),
+    waitFor: async (what, probe, arg) => {
+      await expect.poll(() => page.evaluate(probe, arg), { message: what, timeout: ANALYSIS_TIMEOUT_MS }).toBe(true);
+    },
+  };
+}
+
+/** Appelle `sweep` dans chaque état de l'écran principal (`probes.ts`, `eachState`). */
+export function eachState(page: Page, sweep: (state: string) => Promise<void>): Promise<void> {
+  return eachStateWith(driver(page), sweep);
+}
+
+/** Appelle `sweep` sur chaque section des réglages (`probes.ts`, `eachSection`). */
+export function eachSection(page: Page, sweep: (state: string) => Promise<void>): Promise<void> {
+  return eachSectionWith(driver(page), sweep);
+}
+
+/** Ferme le fichier : accueil, avec le fichier dans les récents (`probes.ts`, `closeFile`). */
+export function closeFile(page: Page): Promise<void> {
+  return closeFileWith(driver(page));
 }

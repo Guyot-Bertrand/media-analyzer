@@ -972,6 +972,7 @@ drop-extra = { $count ->
    *[other] { $count } other files ignored
 }
 drop-directory = A folder cannot be opened: drop a file.
+drop-notice-tip = File drop message, cleared after a few seconds; click it to close it
 welcome-recent-title = Recent files
 welcome-recent-hint = A file that is missing or changed since it was last opened is flagged
 welcome-recent-clear = Clear the list
