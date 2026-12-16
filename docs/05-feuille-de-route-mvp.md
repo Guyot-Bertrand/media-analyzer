@@ -397,11 +397,20 @@ Pont et moteur :
 Paquets et outillage (**Outillage**) :
 
 - rpm : dossiers retirés par un scriptlet `post_uninstall` (cargo-generate-rpm 0.21.1 casse `dir = true`) ; `|| :` masque un échec de `rmdir` ; le test ne parcourt `app/dist` que s'il existe. À revoir à la prochaine version de cargo-generate-rpm.
-- `cargo deny` : 14 doublons exemptés un par un (graphe Linux x86_64 et aarch64) ; avertissements `license-not-encountered` (LGPL-2.1, LGPL-3 et GPL-3 gardées volontairement). Une mise à jour de Tauri, axum ou rsmpeg demande de relire la liste.
+- `cargo deny` : 14 doublons exemptés un par un (graphe Linux x86_64 ; aarch64 retiré avec arm, étape « Paquets Ubuntu 26.04 ») ; avertissements `license-not-encountered` (LGPL-2.1, LGPL-3 et GPL-3 gardées volontairement). Une mise à jour de Tauri, axum ou rsmpeg demande de relire la liste.
 - **Porteur** : `npm audit` signale 12 vulnérabilités modérées restantes (glob et minimatch anciens tirés par WebdriverIO et mocha, développement seulement) ; quatre `overrides` forcent une majeure (`@puppeteer/browsers` 3, `css-what` 8, `readdir-glob` 4, `serialize-javascript` 7), à retirer quand l'amont l'autorise. Décision du porteur à prendre (Ruling 7 de M6b).
 - **Porteur** : licences de développement élargies (Zlib, CC-BY-3.0, `css-value@0.0.1` relevée MIT à la main), outils de test seulement, jamais livrés. Décision du porteur à prendre (Ruling 8 de M6b).
 
 Décisions qui restent au porteur (non tranchées en M6b) : SYN.ERR.01 (rouge ou orange), reformulation de SET.LOG.01, écarts aux maquettes (`12-revue-m6a.md`, anneau de focus ci-dessus), `npm audit` restant et licences de développement.
+
+## Paquets Ubuntu 26.04 et retrait d'arm
+
+Étape demandée par le porteur le 2026-12-16 (branche `feat/paquets-26.04`, spec `docs/superpowers/specs/2026-12-16-paquets-ubuntu-26.04-design.md`) :
+
+- **Fait** : un `.deb` par version d'Ubuntu, révision `1~ubuntu<VERSION_ID>` (`media-analyzer_0.7.0-1~ubuntu24.04_amd64.deb`, `media-analyzer_0.7.0-1~ubuntu26.04_amd64.deb`) ; CI sur tag : construction et vérification de chaque `.deb` dans un conteneur `ubuntu:<version>` (scripts partagés `packaging/ci/deb-build-deps.sh` et `packaging/ci/verify-deb.sh`), publication des trois paquets et de `SHA256SUMS` ; essai local `packaging/ci/docker-trial.sh <version>`.
+- **libclang sur 26.04** : aucun épinglage nécessaire ; le clang par défaut de 26.04 (libclang 21) donne des liaisons rsmpeg complètes (construction réelle dans Docker), contrairement à la libclang 22 de Fedora 44.
+- **arm retiré** : `cargo xtask package` refuse toute architecture autre que x86_64 ; `deny.toml` ne vise plus que `x86_64-unknown-linux-gnu`. Aucun paquet arm n'avait été publié.
+- **Étape suivante : Ubuntu 22.04** (demandée par le porteur). Elle livre FFmpeg 4.4 (`libavcodec58`), sous le minimum de rsmpeg 0.18 (FFmpeg 6 à 8) : un paquet construit sur le FFmpeg du système est impossible. Piste : FFmpeg embarqué dans le paquet (approche 3 de la spec, écartée pour 26.04).
 
 ## Reports de M2b vers M8
 

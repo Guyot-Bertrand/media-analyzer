@@ -2,7 +2,7 @@
 
 Plateformes : exécution sur **Ubuntu 24.04+** ; construction vérifiée aussi sur **Fedora**.
 
-> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 24.04) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
+> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 24.04 et 26.04, construits chacun dans un conteneur `ubuntu:<version>`) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
 
 ## 1. Dépendances système
 
