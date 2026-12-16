@@ -9,8 +9,8 @@ Paquets publiés, x86_64 seulement :
 
 | Système | Paquet |
 |---|---|
-| Ubuntu 24.04 | `media-analyzer_0.7.0-1~ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 | `media-analyzer_0.7.0-1~ubuntu26.04_amd64.deb` |
+| Ubuntu 24.04 | `media-analyzer_0.7.0_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 | `media-analyzer_0.7.0_ubuntu26.04_amd64.deb` |
 | Fedora 44 avec RPM Fusion | `media-analyzer-0.7.0-1.fc44.x86_64.rpm` |
 
 Chaque `.deb` est construit pour une version d'Ubuntu (`ubuntu24.04` ou `ubuntu26.04` dans son
@@ -49,12 +49,12 @@ intact, elle ne prouve pas son auteur.
 
    | Version imprimée | Paquet |
    |---|---|
-   | `24.04` | `media-analyzer_0.7.0-1~ubuntu24.04_amd64.deb` (FFmpeg 6) |
-   | `26.04` | `media-analyzer_0.7.0-1~ubuntu26.04_amd64.deb` (FFmpeg 8) |
+   | `24.04` | `media-analyzer_0.7.0_ubuntu24.04_amd64.deb` (FFmpeg 6) |
+   | `26.04` | `media-analyzer_0.7.0_ubuntu26.04_amd64.deb` (FFmpeg 8) |
 
    ```bash
-   sudo apt install ./media-analyzer_0.7.0-1~ubuntu24.04_amd64.deb    # Ubuntu 24.04
-   sudo apt install ./media-analyzer_0.7.0-1~ubuntu26.04_amd64.deb    # Ubuntu 26.04
+   sudo apt install ./media-analyzer_0.7.0_ubuntu24.04_amd64.deb    # Ubuntu 24.04
+   sudo apt install ./media-analyzer_0.7.0_ubuntu26.04_amd64.deb    # Ubuntu 26.04
    ```
 
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
@@ -63,8 +63,9 @@ fenêtre), `xdg-utils`. Le paquet d'une autre version d'Ubuntu est refusé par `
 FFmpeg introuvables).
 
 **Mise à niveau d'Ubuntu** (24.04 vers 26.04) : le paquet 24.04 installé ne vaut plus (il dépend
-des bibliothèques FFmpeg 6, que 26.04 ne livre pas). Après la mise à niveau, installer le paquet 26.04 de la même version de Media Analyzer : il remplace le paquet
-24.04 (sa version, `…-1~ubuntu26.04`, est plus récente pour `apt`).
+des bibliothèques FFmpeg 6, que 26.04 ne livre pas). Après la mise à niveau, installer le paquet
+26.04 de la même version de Media Analyzer : il remplace le paquet 24.04 (sa version Debian,
+`0.7.0-1~ubuntu26.04`, est plus récente pour `apt` que `0.7.0-1~ubuntu24.04`).
 
 ## 3. Fedora 44
 

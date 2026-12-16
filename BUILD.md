@@ -236,7 +236,9 @@ le binaire, `--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = 
 machine de construction dans le binaire ; joints aux `rustflags` de `.cargo/config.toml`, là où
 `RUSTFLAGS` les remplacerait), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
 débarrassée de ses symboles (`target/package/stage/`) et `cargo generate-rpm`, et imprime le chemin
-du paquet : `media-analyzer_<version>-1~ubuntu<VERSION_ID>_amd64.deb` (`1` hors Ubuntu) ou
+du paquet : `media-analyzer_<version>_ubuntu<VERSION_ID>_amd64.deb` sur Ubuntu (version Debian
+`<version>-1~ubuntu<VERSION_ID>` ; le fichier écrit par cargo-deb est renommé, une page de version
+GitHub renommant elle-même un nom qui a un `~`), `media-analyzer_<version>-1_amd64.deb` ailleurs, ou
 `media-analyzer-<version>-1.fc<N>.x86_64.rpm` (`<N>` : `VERSION_ID` de Fedora ; `1` ailleurs, paquet
 d'essai). x86_64 seulement : toute autre architecture est refusée. Réseau requis (`npm ci`, cargo).
 Outil absent : la commande échoue en citant `cargo install … --locked`.
@@ -273,7 +275,7 @@ systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une cop
 l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand les paquets
 24.04 et 26.04 y sont tous deux, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
 `…-1~ubuntu24.04` < `…-1~ubuntu26.04`) et que le paquet 24.04 est refusé par une 26.04
-(dépendances non satisfaites). Les conteneurs `ma-trial-<version>-<pid>-*` sont supprimés à la
+(code 100 d'apt, `libavcodec60` non satisfaite). Les conteneurs `ma-trial-<version>-<pid>-*` sont supprimés à la
 sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
 
 ## 4. Outils de test uniquement (non requis pour construire)
