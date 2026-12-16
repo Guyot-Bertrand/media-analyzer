@@ -1,11 +1,11 @@
 [graph]
 all-features = true
-# Plateformes livrées : Linux x86_64 et aarch64 (paquets .deb amd64/arm64 et .rpm
-# x86_64/aarch64, `xtask/src/package.rs`, BUILD.md). Les dépendances propres à Windows, macOS,
+# Plateforme livrée : Linux x86_64 (.deb Ubuntu 24.04 et 26.04, .rpm Fedora 44 ;
+# `xtask/src/package.rs`, BUILD.md). Les dépendances propres à Windows, macOS,
 # iOS ou Android (tirées par Tauri : `windows-sys`, `jni`, `ndk`, `swift-rs`…) ne sont jamais
 # compilées ici ; elles sortent du graphe vérifié (doublons, licences, avis), ce qui retire 5
 # des 20 doublons relevés à l'entrée de Tauri (M6b, Tâche 11).
-targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+targets = ["x86_64-unknown-linux-gnu"]
 
 [advisories]
 version = 2

@@ -9,8 +9,13 @@ Paquets publiés, x86_64 seulement :
 
 | Système | Paquet |
 |---|---|
-| Ubuntu 24.04 | `media-analyzer_0.7.0-1_amd64.deb` |
+| Ubuntu 24.04 | `media-analyzer_0.7.0_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 | `media-analyzer_0.7.0_ubuntu26.04_amd64.deb` |
 | Fedora 44 avec RPM Fusion | `media-analyzer-0.7.0-1.fc44.x86_64.rpm` |
+
+Chaque `.deb` est construit pour une version d'Ubuntu (`ubuntu24.04` ou `ubuntu26.04` dans son
+nom) et ne vaut que pour elle : il dépend des bibliothèques FFmpeg de cette version. Ubuntu 22.04
+n'est pas encore prise en charge.
 
 **Fedora 45 n'est pas encore prise en charge** : elle livre FFmpeg 9, que la bibliothèque de
 liaison FFmpeg utilisée (rsmpeg) ne gère pas encore. Le `.rpm` est construit pour une version de
@@ -28,20 +33,39 @@ paquet de son système et le fichier `SHA256SUMS`, dans le même dossier. Puis, 
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-La ligne du paquet téléchargé doit finir par `OK` (`--ignore-missing` : l'autre paquet n'a pas
-été téléchargé). Les paquets ne sont pas signés : la somme vérifie que le téléchargement est
+La ligne du paquet téléchargé doit finir par `OK` (`--ignore-missing` : les autres paquets n'ont
+pas été téléchargés). Les paquets ne sont pas signés : la somme vérifie que le téléchargement est
 intact, elle ne prouve pas son auteur.
 
-## 2. Ubuntu 24.04
+## 2. Ubuntu 24.04 et 26.04
 
-```bash
-sudo apt install ./media-analyzer_0.7.0-1_amd64.deb
-```
+1. Vérifier la version d'Ubuntu (imprime `24.04` ou `26.04`) :
+
+   ```bash
+   lsb_release -rs     # ou : . /etc/os-release; echo "$VERSION_ID"
+   ```
+
+2. Installer le paquet de cette version :
+
+   | Version imprimée | Paquet |
+   |---|---|
+   | `24.04` | `media-analyzer_0.7.0_ubuntu24.04_amd64.deb` (FFmpeg 6) |
+   | `26.04` | `media-analyzer_0.7.0_ubuntu26.04_amd64.deb` (FFmpeg 8) |
+
+   ```bash
+   sudo apt install ./media-analyzer_0.7.0_ubuntu24.04_amd64.deb    # Ubuntu 24.04
+   sudo apt install ./media-analyzer_0.7.0_ubuntu26.04_amd64.deb    # Ubuntu 26.04
+   ```
 
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
-aussi les dépendances : bibliothèques FFmpeg 6 et VA-API d'Ubuntu, WebKitGTK 4.1 et GTK 3 (la
-fenêtre), `xdg-utils`. Le paquet ne vaut
-que pour Ubuntu 24.04 (FFmpeg 6 ; les versions suivantes d'Ubuntu livrent un autre FFmpeg).
+aussi les dépendances : bibliothèques FFmpeg et VA-API d'Ubuntu, WebKitGTK 4.1 et GTK 3 (la
+fenêtre), `xdg-utils`. Le paquet d'une autre version d'Ubuntu est refusé par `apt` (bibliothèques
+FFmpeg introuvables).
+
+**Mise à niveau d'Ubuntu** (24.04 vers 26.04) : le paquet 24.04 installé ne vaut plus (il dépend
+des bibliothèques FFmpeg 6, que 26.04 ne livre pas). Après la mise à niveau, installer le paquet
+26.04 de la même version de Media Analyzer : il remplace le paquet 24.04 (sa version Debian,
+`0.7.0-1~ubuntu26.04`, est plus récente pour `apt` que `0.7.0-1~ubuntu24.04`).
 
 ## 3. Fedora 44
 
@@ -230,8 +254,8 @@ sur 1 min de 0,51 au début et de 0,02 à la fin). Le service est peu coûteux a
 ## 8. Mettre à jour
 
 Installer le nouveau paquet comme à la section 2 ou 3 (`apt install` / `dnf install` du nouveau
-fichier). Une fenêtre déjà ouverte continue de tourner avec l'ancienne version : la fermer, puis
-relancer. En mode navigateur, une instance déjà lancée sert déjà la nouvelle interface : l'onglet
+fichier, celui de sa version d'Ubuntu ou de Fedora). Une fenêtre déjà ouverte continue de
+tourner avec l'ancienne version : la fermer, puis relancer. En mode navigateur, une instance déjà lancée sert déjà la nouvelle interface : l'onglet
 affiche « L'application a été mise à jour : redémarrez-la pour utiliser la nouvelle version. »
 Pour passer à la nouvelle version :
 

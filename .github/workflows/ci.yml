@@ -1,7 +1,9 @@
 name: Paquets
 
-# Paquets deb et rpm, vérifiés par une installation dans un conteneur propre, puis publiés dans
-# une version GitHub. Pas de tests ici (ils se lancent en local : `cargo xtask ci`).
+# Trois paquets (.deb Ubuntu 24.04, .deb Ubuntu 26.04, .rpm Fedora 44), chacun construit dans un
+# conteneur de sa distribution et vérifié par une installation dans un conteneur propre, puis
+# publiés dans une version GitHub. Pas de tests ici (ils se lancent en local : `cargo xtask ci`).
+# Essai local des paquets Ubuntu, mêmes scripts : packaging/ci/docker-trial.sh <version>.
 # Déclenchée uniquement par un tag de version `vX.Y.Z` posé sur un commit de main, égal à la
 # version du workspace.
 on:
@@ -63,21 +65,43 @@ jobs:
             exit 1
           fi
 
+  # Un .deb par version d'Ubuntu, construit dans un conteneur ubuntu:<version> : le binaire est lié
+  # au FFmpeg de cette version (24.04 : FFmpeg 6, libavcodec60 ; 26.04 : FFmpeg 8, libavcodec62).
+  # Pas d'épinglage de libclang : le clang par défaut de 26.04 (libclang 21) donne des liaisons
+  # complètes, contrairement à la libclang 22 de Fedora 44 (job rpm).
   deb:
-    name: Paquet deb (Ubuntu 24.04)
+    name: Paquet deb (Ubuntu ${{ matrix.ubuntu }})
     needs: guards
     timeout-minutes: 90
     runs-on: ubuntu-24.04
+    container: ubuntu:${{ matrix.ubuntu }}
+    strategy:
+      # Un échec sur une version n'interrompt pas l'autre : son diagnostic reste utile.
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
     steps:
-      - uses: actions/checkout@v7
-      - name: Dépendances système (BUILD.md)
+      # Image nue, sans git : installé d'abord, pour un vrai clone par actions/checkout (sans git,
+      # elle se replierait sur une archive téléchargée par l'API REST).
+      - name: git et ca-certificates (pour actions/checkout)
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential curl wget file pkg-config clang libclang-dev mold \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavfilter-dev libavdevice-dev \
-            libswresample-dev libva-dev
+          # Mêmes nouveaux essais et délais que packaging/ci/deb-build-deps.sh (pas encore là).
+          opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+          for n in 1 2 3; do
+            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y --no-install-recommends git ca-certificates; then
+              exit 0
+            fi
+            echo "apt-get update/install : échec (essai $n/3)" >&2
+            [ "$n" -eq 3 ] || sleep 20
+          done
+          exit 1
+      - uses: actions/checkout@v7
+      # Outils de construction, FFmpeg, WebKitGTK…, plus curl : avant setup-node et
+      # rust-toolchain, qui téléchargent par curl ou en HTTPS.
+      - name: Dépendances système (BUILD.md)
+        run: bash packaging/ci/deb-build-deps.sh
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -89,15 +113,18 @@ jobs:
       - name: cargo-deb
         run: cargo install --locked cargo-deb@3.8.0
       # Interface (npm ci, npm run build), binaire release avec la feature FFmpeg de la
-      # libavcodec du système, paquet dans target/package/.
+      # libavcodec du système, paquet media-analyzer_<version>_ubuntu<VERSION_ID>_amd64.deb (version
+      # Debian <version>-1~ubuntu<VERSION_ID>) dans target/package/ : valable pour cette version
+      # d'Ubuntu.
       - run: cargo xtask package --format deb
       - uses: actions/upload-artifact@v7
         with:
-          name: pkg-deb
+          name: pkg-deb-${{ matrix.ubuntu }}
           path: target/package/media-analyzer_*.deb
           if-no-files-found: error
 
-  # Fedora 44 épinglée, et libclang 21 pour bindgen (à revoir à la prochaine version de rsmpeg) :
+  # Fedora 44 épinglée (aussi dans le nom du .rpm exigé par le job release), et libclang 21 pour
+  # bindgen (à revoir à la prochaine version de rsmpeg) :
   # - Fedora 45 livre FFmpeg 9 (libavcodec 63), que rsmpeg ne prend pas encore en charge
   #   (larksuite/rsmpeg, PR 256 « Support FFmpeg 9.0 », ouverte) ;
   # - bindgen 0.71 (rsmpeg 0.18 → rusty_ffmpeg 0.16.7) génère avec libclang 22 (clang par défaut
@@ -141,131 +168,45 @@ jobs:
           path: target/package/media-analyzer-*.rpm
           if-no-files-found: error
 
-  # Les deux jobs de vérification lancent les mêmes contrôles (étape « Vérifications du paquet
-  # installé ») : à garder identiques.
+  # Contrôles du paquet installé : packaging/ci/verify-deb.sh pour les .deb (aussi lancé par
+  # packaging/ci/docker-trial.sh), étape « Vérifications du paquet installé » de verify-rpm pour le
+  # .rpm. Les deux sont à garder identiques.
   verify-deb:
-    name: Vérification deb (ubuntu:24.04 propre)
+    name: Vérification deb (ubuntu:${{ matrix.ubuntu }} propre)
     needs: deb
-    timeout-minutes: 10
+    # Installation de WebKitGTK, GTK et FFmpeg : miroirs parfois lents (comme verify-rpm).
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
-    container: ubuntu:24.04
+    container: ubuntu:${{ matrix.ubuntu }}  # même version que le paquet (job deb)
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: pkg-deb
-      - name: Installation
+      # Checkout pour le script seulement ; git et ca-certificates installés avant (vrai clone),
+      # sans leurs paquets recommandés : git et ses dépendances seulement, avant le paquet.
+      - name: git et ca-certificates (pour actions/checkout)
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          apt-get update
-          apt-get install -y ./media-analyzer_*.deb desktop-file-utils systemd curl
-      - name: Vérifications du paquet installé
-        run: |
-          # Bibliothèques du binaire (FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) toutes résolues par
-          # les dépendances du paquet.
-          ldd /usr/bin/media-analyzer > ldd.txt
-          if grep -q 'not found' ldd.txt; then
-            grep 'not found' ldd.txt
-            echo "::error::bibliothèques introuvables pour /usr/bin/media-analyzer (voir ci-dessus)"
-            exit 1
-          fi
-          for lib in libwebkit2gtk-4.1 libavcodec; do
-            if ! grep "$lib" ldd.txt; then
-              echo "::error::$lib absente de ldd /usr/bin/media-analyzer"
-              exit 1
+          # Mêmes nouveaux essais et délais que packaging/ci/deb-build-deps.sh (pas encore là).
+          opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+          for n in 1 2 3; do
+            if apt-get "${opts[@]}" update && apt-get "${opts[@]}" install -y --no-install-recommends git ca-certificates; then
+              exit 0
             fi
+            echo "apt-get update/install : échec (essai $n/3)" >&2
+            [ "$n" -eq 3 ] || sleep 20
           done
-          media-analyzer --version
-          # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
-          # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
-          hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop'
-          if grep -a -q -E "$hooks" /usr/bin/media-analyzer; then
-            grep -a -o -E "$hooks" /usr/bin/media-analyzer | sort -u
-            echo "::error::crochets de test dans /usr/bin/media-analyzer (voir ci-dessus)"
-            exit 1
-          fi
-          desktop-file-validate /usr/share/applications/media-analyzer.desktop
-          # Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
-          # `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
-          # RuntimeDirectory path »). Un dossier d'exécution vide lui suffit, et l'unité est bien
-          # vérifiée (un ExecStart introuvable la fait échouer).
-          XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
-          # Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
-          url=http://127.0.0.1:27820/media-analyzer/
-          # Dans un conteneur de job, GitHub fixe HOME=/github/home, monté depuis l'hôte et
-          # appartenant à un autre compte que root : le moteur refuse à raison ce dossier de
-          # travail (ancêtre non sûr). On lance donc avec le HOME réel de root.
-          HOME=/root media-analyzer serve &
-          pid=$!
-          # Arrêt sur un échec : SIGTERM seulement si le processus tourne encore, sinon son code.
-          stop_serve() {
-            if kill -0 "$pid" 2>/dev/null; then
-              kill -TERM "$pid" 2>/dev/null || :
-            else
-              status=0
-              wait "$pid" || status=$?
-              echo "media-analyzer serve déjà arrêté (code $status)"
-            fi
-          }
-          up=
-          for _ in $(seq 30); do
-            if curl -fs --max-time 2 -o /dev/null "$url"; then up=1; break; fi
-            if ! kill -0 "$pid" 2>/dev/null; then
-              status=0
-              wait "$pid" || status=$?
-              echo "::error::media-analyzer serve s'est arrêté avant de répondre (code $status)"
-              exit 1
-            fi
-            sleep 0.5
-          done
-          if [ -z "$up" ]; then
-            echo "::error::$url ne répond pas après 30 essais"
-            stop_serve
-            exit 1
-          fi
-          code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
-          if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
-            echo "::error::$url : code $code, ou page d'accueil inattendue"
-            stop_serve
-            exit 1
-          fi
-          # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
-          asset=$(grep -o 'assets/index-[^"]*\.js' index.html | head -n 1)
-          code=
-          if [ -n "$asset" ]; then
-            code=$(curl -sS --max-time 2 -o /dev/null -D asset.headers -w '%{http_code}' "$url$asset") || :
-          fi
-          if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
-            echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
-            stop_serve
-            exit 1
-          fi
-          # Le processus peut être sorti entre le dernier essai et ici : dit, pas un échec muet de
-          # `kill` sous `bash -e`.
-          if ! kill -0 "$pid" 2>/dev/null; then
-            status=0
-            wait "$pid" || status=$?
-            echo "::error::media-analyzer serve s'est arrêté avant SIGTERM (code $status)"
-            exit 1
-          fi
-          kill -TERM "$pid" 2>/dev/null || :
-          # Attente bornée (10 s) de la sortie après SIGTERM.
-          for _ in $(seq 20); do
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 0.5
-          done
-          if kill -0 "$pid" 2>/dev/null; then
-            echo "::error::media-analyzer serve tourne encore 10 s après SIGTERM"
-            kill -KILL "$pid" 2>/dev/null || :
-            exit 1
-          fi
-          status=0
-          wait "$pid" || status=$?
-          if [ "$status" -ne 0 ]; then
-            echo "::error::media-analyzer serve est sorti en $status après SIGTERM (0 attendu)"
-            exit 1
-          fi
-          echo "serve : $url → 200, sortie en 0 après SIGTERM"
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg-deb-${{ matrix.ubuntu }}
+          path: pkg
+      # Installation (apt, avec desktop-file-utils, systemd et curl), puis les contrôles.
+      - name: Installation et vérifications du paquet installé
+        run: bash packaging/ci/verify-deb.sh pkg/media-analyzer_*.deb
 
   verify-rpm:
     name: Vérification rpm (fedora:44 propre + RPM Fusion)
@@ -422,15 +363,29 @@ jobs:
           sed "s#](\.\./#](${base}#g" "$notes" > "$RUNNER_TEMP/notes.md"
           cd dist
           shopt -s nullglob
-          debs=(media-analyzer_"$version"-*.deb)
-          rpms=(media-analyzer-"$version"-*.rpm)
-          if [ "${#debs[@]}" -ne 1 ] || [ "${#rpms[@]}" -ne 1 ]; then
-            echo "::error::un .deb et un .rpm attendus pour $version, trouvés : ${debs[*]} ${rpms[*]}"
+          # Exactement trois paquets, ceux de cette version : un par version d'Ubuntu, un rpm. Noms
+          # en [A-Za-z0-9._-] (pas de `~`, qu'une version GitHub renommerait).
+          deb2404="media-analyzer_${version}_ubuntu24.04_amd64.deb"
+          deb2604="media-analyzer_${version}_ubuntu26.04_amd64.deb"
+          # fc44 : Fedora du job rpm (container: fedora:44), à changer avec lui.
+          rpm="media-analyzer-${version}-1.fc44.x86_64.rpm"
+          found=(*)
+          if [ "${#found[@]}" -ne 3 ] || [ ! -f "$deb2404" ] || [ ! -f "$deb2604" ] ||
+            [ ! -f "$rpm" ]; then
+            echo "::error::attendus pour $version : $deb2404, $deb2604 et $rpm ; trouvés : ${found[*]:-aucun fichier}"
             exit 1
           fi
-          sha256sum "${debs[0]}" "${rpms[0]}" > SHA256SUMS
+          sha256sum "$deb2404" "$deb2604" "$rpm" > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "media-analyzer ${GITHUB_REF_NAME}" \
             --notes-file "$RUNNER_TEMP/notes.md" \
-            "${debs[0]}" "${rpms[0]}" SHA256SUMS
+            "$deb2404" "$deb2604" "$rpm" SHA256SUMS
+          # Noms publiés relus : exactement ceux de SHA256SUMS, plus SHA256SUMS.
+          expected=$( { awk '{print $2}' SHA256SUMS; echo SHA256SUMS; } | sort)
+          published=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name' | sort)
+          if [ "$published" != "$expected" ]; then
+            echo "::error::fichiers publiés différents de SHA256SUMS : publiés [$(paste -sd ' ' <<<"$published")], attendus [$(paste -sd ' ' <<<"$expected")]"
+            exit 1
+          fi
+          echo "fichiers publiés : $(paste -sd ' ' <<<"$published")"

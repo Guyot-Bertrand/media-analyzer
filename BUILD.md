@@ -2,7 +2,7 @@
 
 Plateformes : exécution sur **Ubuntu 24.04+** ; construction vérifiée aussi sur **Fedora**.
 
-> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 24.04) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
+> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 24.04 et 26.04, construits chacun dans un conteneur `ubuntu:<version>`) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
 
 ## 1. Dépendances système
 
@@ -19,6 +19,9 @@ sudo apt install -y build-essential curl wget file pkg-config clang libclang-dev
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavfilter-dev libavdevice-dev \
   libswresample-dev libva-dev
 ```
+
+Même liste que `packaging/ci/deb-build-deps.sh` (CI et essai Docker), qui y ajoute `git` et
+`ca-certificates` : modifier les deux ensemble.
 
 ### Fedora
 
@@ -236,9 +239,11 @@ le binaire, `--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = 
 machine de construction dans le binaire ; joints aux `rustflags` de `.cargo/config.toml`, là où
 `RUSTFLAGS` les remplacerait), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
 débarrassée de ses symboles (`target/package/stage/`) et `cargo generate-rpm`, et imprime le chemin
-du paquet : `media-analyzer_<version>-1_amd64.deb` ou `media-analyzer-<version>-1.fc<N>.x86_64.rpm`
-sur x86_64 (`arm64` / `aarch64` sur aarch64, autre architecture refusée ; `<N>` : `VERSION_ID` de
-Fedora ; `1` ailleurs, paquet d'essai). Réseau requis (`npm ci`, cargo).
+du paquet : `media-analyzer_<version>_ubuntu<VERSION_ID>_amd64.deb` sur Ubuntu (version Debian
+`<version>-1~ubuntu<VERSION_ID>` ; le fichier écrit par cargo-deb est renommé, une page de version
+GitHub renommant elle-même un nom qui a un `~`), `media-analyzer_<version>-1_amd64.deb` ailleurs, ou
+`media-analyzer-<version>-1.fc<N>.x86_64.rpm` (`<N>` : `VERSION_ID` de Fedora ; `1` ailleurs, paquet
+d'essai). x86_64 seulement : toute autre architecture est refusée. Réseau requis (`npm ci`, cargo).
 Outil absent : la commande échoue en citant `cargo install … --locked`.
 
 Contenu (`crates/ma-app/Cargo.toml`, `[package.metadata.deb]` et `[package.metadata.generate-rpm]`,
@@ -256,6 +261,28 @@ FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) et `xdg-utils` (`--browser`) ; le `.rpm` e
 (`.rpm`), dont `notify-send` montre en notification les erreurs d'un lancement depuis le menu
 des applications. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
 et feature FFmpeg de la machine de construction) : il ne sert qu'à vérifier la structure.
+
+#### Essai local d'un paquet Ubuntu dans Docker
+
+```bash
+packaging/ci/docker-trial.sh 26.04     # ou 24.04 ; Docker sans sudo (groupe docker)
+```
+
+Construit le `.deb` dans un conteneur `ubuntu:<version>` comme la CI, avec les scripts qu'elle
+partage : `packaging/ci/deb-build-deps.sh` (dépendances du §1, plus `git` et `ca-certificates`),
+rustup (stable), Node 24, `cargo-deb` 3.8.0, `cargo xtask package --format deb` ; puis l'installe
+et le vérifie dans un second conteneur propre avec `packaging/ci/verify-deb.sh <paquet.deb>`
+(`ldd` complet, FFmpeg et WebKitGTK 4.1 liés, pas de crochets de test, `.desktop`, unité
+systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une copie de `HEAD`
+(`git archive` : **les modifications non commitées sont ignorées**) et rien n'est monté depuis
+l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand les paquets
+24.04 et 26.04 y sont tous deux, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
+`…-1~ubuntu24.04` < `…-1~ubuntu26.04`) et que le paquet 24.04 est refusé par une 26.04
+(code 100 d'apt, `libavcodec60` non satisfaite). Les conteneurs `ma-trial-<version>-<pid>-*`
+sont supprimés à la sortie. Compter une construction release complète (Tauri, FFmpeg) par essai.
+Miroir apt lent : `MA_UBUNTU_MIRROR=http://fr.archive.ubuntu.com/ubuntu packaging/ci/docker-trial.sh
+26.04` fait pointer apt (archive et sécurité) des conteneurs de l'essai vers ce miroir ; la CI
+n'en tient pas compte.
 
 ## 4. Outils de test uniquement (non requis pour construire)
 
