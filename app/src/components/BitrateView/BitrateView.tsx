@@ -8,8 +8,11 @@
 // par le moteur (`MAX_SERIES_POINTS`) est dite. Relue à chaque événement de la tâche `transport`
 // de la session, sans abandonner la lecture en vol ; l'analyse se lance, s'interrompt et se relance
 // d'ici, jamais quand une passe de transport est déjà en cours (elle serait relancée de zéro).
+// L'image courante est repérée par une ligne verticale à son instant d'arrivée (TS.BR.02) : le
+// début de la tranche du point qui contient son paquet, masquée hors de la série.
 // Un point dont l'image n'est pas encore connue (`frame_pending`, index en cours) le dit au lieu
 // de mener à une autre image ; la série est relue quand l'index avance.
+import { useFrameItem } from "../../hooks/useFrameItem";
 import { useSessionAction } from "../../hooks/useSessionAction";
 import { MAX_SERIES_POINTS, type AnalysisRef, type BitrateSeries, type BitrateStats, type JobInfo, type StructureNode } from "@contract";
 import { useEffect, useId, useMemo, useState, type JSX, type KeyboardEvent } from "react";
@@ -27,7 +30,7 @@ import { BitrateTable } from "./BitrateTable";
 import { ChartArea } from "./ChartArea";
 import type { L } from "./format";
 import { pidInfos } from "./pids";
-import { pointAt, sliceSeconds, timeToFrame } from "./series";
+import { packetArrival, pointAt, sliceSeconds, timeToFrame } from "./series";
 import "./BitrateView.css";
 
 /** Fenêtres glissantes proposées pour les extrêmes (ms) ; 1 s par défaut. */
@@ -130,6 +133,12 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
     if (j !== null) action.run((s) => client.call("cancel_job", { session: s, job: j }));
   };
 
+
+  // Image courante (suivie sans attendre) : son paquet donne son instant d'arrivée sur le graphe.
+  const presIdx = useApp((s) => s.current?.presIdx ?? null);
+  const { item: currentItem } = useFrameItem(session !== null && video !== null ? { session, video } : null, presIdx);
+  const marker =
+    series === null || currentItem === null || currentItem.packet === null ? null : packetArrival(currentItem.packet, series);
 
   const points = useMemo(() => series?.points ?? [], [series]);
   const pids = useMemo(() => (points[0]?.bps ?? []).map((b) => b.pid), [points]);
@@ -336,6 +345,7 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
           readoutId={readoutId}
           note={shownNote}
           muxBps={stats.mux_bps}
+          marker={marker}
           onRetry={() => setAttempt((a) => a + 1)}
           onKey={onChartKey}
           onHover={(i) => setActive({ key: seriesKey, index: i, byKey: false })}

@@ -43,6 +43,7 @@ export function ChartArea({
   readoutId,
   note,
   muxBps,
+  marker,
   onRetry,
   onKey,
   onHover,
@@ -62,6 +63,8 @@ export function ChartArea({
   readoutId: string;
   note: string | null;
   muxBps: number | null;
+  /** Instant d'arrivée (s) de l'image courante, `null` : hors du graphe. */
+  marker: number | null;
   onRetry: () => void;
   onKey: (e: KeyboardEvent<HTMLDivElement>) => void;
   onHover: (i: number | null) => void;
@@ -144,6 +147,7 @@ export function ChartArea({
           data-points={points.length}
           data-series={chartSeries.length}
           data-active={activeIndex ?? undefined}
+          data-marker={marker === null ? undefined : Math.round(marker * 1000) / 1000}
           onKeyDown={onKey}
         >
           <BitrateChart
@@ -153,6 +157,7 @@ export function ChartArea({
             total={total}
             stacked={isStacked}
             active={activeIndex}
+            marker={marker}
             formatTime={(s) => clock(s, span)}
             formatMbps={(v) => formatDecimal(v / 1e6, v % 1e6 === 0 ? 0 : 1, l)}
             onHover={onHover}

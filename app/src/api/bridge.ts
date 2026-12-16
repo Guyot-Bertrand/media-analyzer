@@ -102,19 +102,67 @@ function disconnected(detail: string): TransportFailure {
   return new TransportFailure("disconnected", detail);
 }
 
+/**
+ * Échec décrit par un corps d'erreur du pont (ou de `frame://`) : `ApiError` (clé `type`) ou
+ * `{ kind, detail }` ; `null` si le corps n'est ni l'un ni l'autre.
+ */
+export function bodyFailure(body: unknown): EngineFailure | TransportFailure | null {
+  if (!isObject(body)) return null;
+  if (typeof body["type"] === "string") return new EngineFailure(body as unknown as ApiError);
+  if (typeof body["kind"] === "string") {
+    const detail = typeof body["detail"] === "string" ? body["detail"] : body["kind"];
+    return new TransportFailure(transportKind(body["kind"]), detail);
+  }
+  return null;
+}
+
+/**
+ * Genres d'échec du transport qu'un pont ou l'application peuvent envoyer. Ni `mock_miss` (propre au
+ * mock : cette chaîne ne doit pas entrer dans la construction servie, voir `i18n/errors.ts`), ni
+ * `missing` et `denied` de l'application (propres à `host_list`, lus par `list` avant tout autre
+ * lecture d'échec).
+ */
+const KINDS: ReadonlySet<string> = new Set<TransportFailureKind>([
+  "disconnected",
+  "token",
+  "unknown_method",
+  "bad_request",
+  "bytes_method",
+  "http",
+  "other",
+]);
+
+/** Genre reçu, `other` s'il n'est pas l'un de ceux attendus. */
+export function transportKind(kind: string): TransportFailureKind {
+  return KINDS.has(kind) ? (kind as TransportFailureKind) : "other";
+}
+
+/**
+ * Échec d'un appel : `{ error: ApiError }` (moteur) ou `{ bridge_error: { kind, detail } }`
+ * (transport), formes des réponses du WebSocket du pont et de `engine_call` de l'application ;
+ * `null` si `msg` n'en est pas une (corps vérifié : une `ApiError` est un objet à `type` textuel,
+ * une erreur du transport un objet à `kind` textuel, de genre connu, sinon `other`).
+ */
+export function callFailure(msg: unknown): EngineFailure | TransportFailure | null {
+  if (!isObject(msg)) return null;
+  if ("error" in msg) {
+    const f = isObject(msg["error"]) ? bodyFailure(msg["error"]) : null;
+    return f instanceof EngineFailure ? f : null;
+  }
+  if ("bridge_error" in msg) {
+    const f = isObject(msg["bridge_error"]) ? bodyFailure(msg["bridge_error"]) : null;
+    return f instanceof TransportFailure ? f : null;
+  }
+  return null;
+}
+
 /** Lève l'échec rendu par une route HTTP du pont (409 : `ApiError`, 400 : `BridgeError`). */
 async function httpFailure(res: Response): Promise<never> {
   if (res.status === 409 || res.status === 400) {
     const body: unknown = await res.json().catch(() => null);
-    if (isObject(body)) {
-      if (res.status === 409 && typeof body["type"] === "string") {
-        throw new EngineFailure(body as unknown as ApiError);
-      }
-      if (res.status === 400 && typeof body["kind"] === "string") {
-        const detail = typeof body["detail"] === "string" ? body["detail"] : "";
-        throw new TransportFailure(body["kind"] as TransportFailureKind, detail);
-      }
-    }
+    const failure = bodyFailure(body);
+    if (failure instanceof EngineFailure && res.status === 409) throw failure;
+    if (failure instanceof TransportFailure && res.status === 400) throw failure;
   }
   // Corps absent ou illisible : échec HTTP brut.
   throw new TransportFailure("http", `${res.status} ${res.statusText}`, res.status);
@@ -487,20 +535,16 @@ export class BridgeTransport implements Transport {
     this.pending.delete(msg.id);
     if ("ok" in msg) {
       p.resolve(msg.ok);
-    } else if ("error" in msg) {
-      p.reject(new EngineFailure(msg.error));
-    } else if ("bridge_error" in msg && isObject(msg.bridge_error)) {
-      p.reject(new TransportFailure(msg.bridge_error.kind, msg.bridge_error.detail));
     } else {
-      p.reject(new TransportFailure("bad_request", "réponse du pont illisible"));
+      p.reject(callFailure(msg) ?? new TransportFailure("bad_request", "réponse du pont illisible"));
     }
   }
 }
 
-const MODES: ReadonlySet<string> = new Set<HostInfo["mode"]>(["foreground", "serve", "dev"]);
+export const MODES: ReadonlySet<string> = new Set<HostInfo["mode"]>(["foreground", "serve", "dev", "window"]);
 
 /** `HostInfo` lu dans le corps de `host/info` ; `null` s'il n'en est pas un. */
-function hostInfo(body: unknown): HostInfo | null {
+export function hostInfo(body: unknown): HostInfo | null {
   if (!isObject(body)) return null;
   const { version, mode, token } = body;
   if (typeof version !== "string" || typeof mode !== "string" || !MODES.has(mode) || typeof token !== "boolean") {
@@ -518,10 +562,14 @@ export function bridgeHost(
   base: URL,
   token: string | null,
   fetchImpl?: typeof fetch,
-  /** Lancement déjà lu (`connectBridge`) : rendu par `info()` sans nouvelle requête. */
+  /**
+   * Lancement déjà lu (`connectBridge`) : rendu par le premier `info()` sans nouvelle requête ; les
+   * suivants (relecture après une reconnexion, pont peut-être relancé) interrogent le pont.
+   */
   known?: HostInfo,
 ): Host {
   const f = fetchImpl ?? ((input, init) => fetch(input, init));
+  let first = known;
   return {
     kind: "bridge",
     canDropFiles: false,
@@ -576,7 +624,11 @@ export function bridgeHost(
       return ((await res.json()) as { path: string }).path;
     },
     async info(): Promise<HostInfo> {
-      if (known !== undefined) return { ...known };
+      if (first !== undefined) {
+        const info = first;
+        first = undefined;
+        return { ...info };
+      }
       const res = await get(f, base, "host/info", token);
       if (!res.ok) return httpFailure(res);
       const info = hostInfo(await res.json().catch(() => null));
@@ -616,7 +668,7 @@ const TOKEN_HINT = "jeton du pont absent ou refusé : URL imprimée au lancement
  * Connexion au pont : lit `host/info` (avec `token` s'il est connu ; retenté tant que le pont n'est
  * pas joignable, voir `readInfo`), puis ouvre le transport avec le jeton si le pont en exige un,
  * sans sinon (un jeton gardé d'un ancien favori n'est plus envoyé). L'hôte rendu garde ce
- * lancement (`info()` sans nouvelle requête). Rejette `token` si le pont exige un jeton inconnu
+ * lancement pour son premier `info()` (sans nouvelle requête), puis relit `host/info`. Rejette `token` si le pont exige un jeton inconnu
  * ou refuse celui donné.
  */
 export async function connectBridge(opts: {

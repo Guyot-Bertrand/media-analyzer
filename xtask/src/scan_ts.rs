@@ -157,9 +157,17 @@ fn level_of(rel: &Path) -> Option<Level> {
     let component =
         s.starts_with("app/src/") && (name.ends_with(".test.ts") || name.ends_with(".test.tsx"));
     let functional = s.starts_with("app/tests/") && name.ends_with(".spec.ts");
-    if component || functional {
+    // Bout en bout : `e2e/` à la racine, ou la fenêtre Tauri pilotée par WebdriverIO (M6b).
+    let end_to_end =
+        (s.starts_with("e2e/") || s.starts_with("app/tests/tauri/")) && name.ends_with(".e2e.ts");
+    // Bancs de mesure de M6b (`measure.e2e.ts`, `measure.spec.ts`) : lancés à la main avec
+    // `MA_MEASURE=1`, jamais par la CI ; ils ne couvrent aucune exigence.
+    let bench = s.starts_with("app/tests/") && name.starts_with("measure.");
+    if bench {
+        None
+    } else if component || functional {
         Some(Level::Ui)
-    } else if s.starts_with("e2e/") && name.ends_with(".e2e.ts") {
+    } else if end_to_end {
         Some(Level::E2e)
     } else {
         None
@@ -282,7 +290,8 @@ fn scan_file(src: &str, file: &Path, level: Level, out: &mut (Vec<TestLink>, Vec
     }
 }
 
-/// Parcourt `app/src/**/*.test.ts(x)`, `app/tests/**/*.spec.ts` et `e2e/**/*.e2e.ts` sous `root`.
+/// Parcourt `app/src/**/*.test.ts(x)`, `app/tests/**/*.spec.ts`, `app/tests/tauri/**/*.e2e.ts` et
+/// `e2e/**/*.e2e.ts` sous `root`.
 pub fn scan_ts(root: &Path) -> (Vec<TestLink>, Vec<Diagnostic>) {
     let mut out = (Vec::new(), Vec::new());
     for top in ["app", "e2e"] {
@@ -335,8 +344,18 @@ mod tests {
                 ("UI.LED.01", "affiche une coche pour ok", Level::Ui),
                 ("NAV.NEXT.01", "navigue à l'image \"suivante\"", Level::Ui),
                 ("NAV.KEY.01", "navigue à l'image \"suivante\"", Level::Ui),
+                ("UI.QUIT.01", "quitte la fenêtre", Level::E2e),
                 ("PERF.OPEN.01", "ouvre un TS de 4 Go", Level::E2e),
             ]
+        );
+        // M6b : les `.e2e.ts` de `app/tests/tauri/` sont du niveau e2e ; ses autres fichiers
+        // (outils) ne sont pas des tests.
+        assert!(!links.iter().any(|l| l.req_id == "HARNESS.01"));
+        // Bancs de mesure (hors CI) : jamais comptés comme couverture.
+        assert!(
+            !links
+                .iter()
+                .any(|l| l.req_id == "MEASURE.01" || l.req_id == "MEASURE.02")
         );
         // `app/src/Led.test.tsx` et `app/tests/nav.spec.ts` sont reliés ; l'ancienne racine `ui/` ne l'est plus.
         assert!(links.iter().all(|l| !l.file.starts_with(root().join("ui"))));

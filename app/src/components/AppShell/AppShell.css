@@ -1,4 +1,9 @@
 /* Coque de l'écran principal (Main.dc.html : panneaux séparés de 1 px, fond line entre eux). */
+.shell[data-dragging] {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
+
 .shell {
   height: 100%;
   display: flex;

@@ -965,6 +965,14 @@ welcome-open-tip = Ouvrir un fichier TS ou ES brut
 welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv
 welcome-extensions-tip = Extensions reconnues ; pour une autre extension, le format est demandé à l’ouverture
 welcome-opening = Ouverture de { $path }…
+welcome-drop-hint = ou déposez un fichier ici
+open-native-known = Flux vidéo
+drop-extra = { $count ->
+    [one] 1 autre fichier ignoré
+   *[other] { $count } autres fichiers ignorés
+}
+drop-directory = Un dossier ne peut pas être ouvert : déposez un fichier.
+drop-notice-tip = Message du dépôt de fichiers, effacé après quelques secondes ; cliquer dessus le ferme
 welcome-recent-title = Fichiers récents
 welcome-recent-hint = Un fichier disparu ou modifié depuis sa dernière ouverture est signalé
 welcome-recent-clear = Effacer la liste

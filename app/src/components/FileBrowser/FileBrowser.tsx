@@ -1,39 +1,23 @@
 // Fenêtre « Ouvrir un fichier » (spec 2026-12-15 §1, UI.OPEN.01) : navigation dans le disque local
-// par l'hôte (`Host.list`, `Host.home`). En haut le champ de chemin avec autocomplétion
-// (`PathField`), puis le fil d'Ariane du dossier courant ; à gauche les raccourcis (dossier
-// personnel, récents, racine) ; au centre la liste triable (`FileList`), filtrée par défaut sur les
-// formats ouvrables (cases « Tous les fichiers », « Fichiers cachés », gardées dans les
-// préférences). Dossier de départ : celui de `initialPath`, sinon du 1er récent, sinon le dossier
-// personnel ; s'il a disparu, le dossier personnel puis la racine. Une réponse de l'hôte arrivée
-// après une autre demande est ignorée. Le champ reflète le dossier courant après chaque
-// navigation, sauf pendant que l'utilisateur tape. Focus piégé, rendu à l'élément d'origine à la
-// fermeture.
+// par l'hôte (`useFolderNav`). En haut le champ de chemin avec autocomplétion (`PathField`), puis le
+// fil d'Ariane du dossier courant ; à gauche les raccourcis (dossier personnel, récents, racine) ;
+// au centre la liste triable (`FileList`), filtrée par défaut sur les formats ouvrables (cases
+// « Tous les fichiers », « Fichiers cachés », gardées dans les préférences). Focus piégé, rendu à
+// l'élément d'origine à la fermeture.
 import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DirEntry } from "../../api/types";
 import { useT } from "../../i18n/I18nProvider";
-import { useApp, useAppStore, useHost } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { FileList } from "./FileList";
-import { crumbs, dirOfFile, joinPath, normDir, parentOf, sortEntries, visibleEntries, type Sort, type SortKey } from "./model";
+import { crumbs, joinPath, parentOf, sortEntries, visibleEntries, type Sort, type SortKey } from "./model";
 import { PathField } from "./PathField";
+import { useFolderNav } from "./useFolderNav";
 import "./FileBrowser.css";
 
-/** Étape de la recherche du dossier de départ : un dossier, ou le dossier personnel. */
-const HOME = "~home";
-
-type View = { kind: "dir"; dir: string } | { kind: "recent" };
-type Listing =
-  | { kind: "loading" }
-  | { kind: "ok"; entries: DirEntry[]; truncated: boolean }
-  | { kind: "error"; reason: "missing" | "denied" | "unavailable" };
-
-/** Dossier tel que le champ le montre : avec « / » final. */
-function withSlash(dir: string): string {
-  return dir === "/" ? "/" : `${dir}/`;
-}
 
 /** Raccourci de la colonne de gauche. */
 function Place({
@@ -70,7 +54,6 @@ export function FileBrowser({
 }): JSX.Element {
   useModal();
   const t = useT();
-  const host = useHost();
   const store = useAppStore();
   const id = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -80,192 +63,17 @@ export function FileBrowser({
   const showHidden = useApp((s) => s.prefs.openShowHidden);
   const extensions = useApp((s) => s.settings?.formats.extensions ?? NO_EXTENSIONS);
 
-  const [value, setValue] = useState(initialPath);
-  const [view, setView] = useState<View | null>(null);
-  const [listing, setListing] = useState<Listing>({ kind: "loading" });
+  const nav = useFolderNav(initialPath, onOpen);
+  const { value, view, listing, active, setActive, homeDir, go, goHome, showRecent, submit } = nav;
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
-  const [active, setActive] = useState<string | null>(null);
-  /** Dossier personnel, une fois lu (raccourci courant quand on y est, même atteint en tapant). */
-  const [homeDir, setHomeDir] = useState<string | null>(null);
-  /** Numéro de la dernière lecture du dossier personnel : une réponse antérieure est périmée. */
-  const homeAsked = useRef(0);
-  /** Numéro de la dernière demande de dossier : une réponse antérieure est périmée. */
-  const asked = useRef(0);
-  /** Numéro du dernier chemin saisi validé (lecture de son état par l'hôte). */
-  const submitted = useRef(0);
-  /** L'utilisateur a tapé dans le champ depuis la dernière navigation : la saisie est gardée. */
-  const typing = useRef(initialPath.trim() !== "" && !initialPath.endsWith("/"));
 
-  /**
-   * Dossier personnel absolu, `null` s'il est inconnu ou relatif (il dépendrait du dossier courant
-   * de l'hôte) ; la dernière réponse demandée devient le raccourci courant.
-   */
-  const lookupHome = (): Promise<string | null> => {
-    const n = ++homeAsked.current;
-    return host.home().then((h) => {
-      const home = h !== null && h.startsWith("/") ? normDir(h) : null;
-      if (n === homeAsked.current) setHomeDir(home);
-      return home;
-    });
-  };
-
-  /** Affiche `dir` ; s'il a disparu (ou est relatif), la suite de `fallback` est essayée. */
-  const navigate = (to: string, fallback: readonly string[] = [], select: string | null = null): void => {
-    if (!to.startsWith("/") && fallback.length > 0) {
-      // L'hôte ne liste que les chemins absolus : étape suivante.
-      follow(fallback);
-      return;
-    }
-    const dir = normDir(to);
-    const n = ++asked.current;
-    setView({ kind: "dir", dir });
-    setListing({ kind: "loading" });
-    setActive(select);
-    if (!typing.current) setValue(withSlash(dir));
-    if (!dir.startsWith("/")) {
-      // L'hôte ne liste que les chemins absolus.
-      setListing({ kind: "error", reason: "missing" });
-      return;
-    }
-    host.list(dir).then(
-      (r) => {
-        if (n !== asked.current) return;
-        if (!r.ok && r.reason === "missing" && fallback.length > 0) {
-          follow(fallback);
-          return;
-        }
-        setListing(
-          r.ok
-            ? { kind: "ok", entries: r.listing.entries, truncated: r.listing.truncated }
-            : { kind: "error", reason: r.reason },
-        );
-      },
-      (e: unknown) => {
-        if (n !== asked.current) return;
-        console.error("folder listing failed", e);
-        setListing({ kind: "error", reason: "unavailable" });
-      },
-    );
-  };
-
-  /** Premier dossier de `chain` qui existe (le dossier personnel lu à son tour). */
-  const follow = (chain: readonly string[]): void => {
-    const [first, ...rest] = chain;
-    if (first === undefined) return;
-    if (first !== HOME) {
-      navigate(first, rest);
-      return;
-    }
-    const n = ++asked.current;
-    lookupHome().then(
-      (home) => {
-        if (n !== asked.current) return;
-        if (home === null) follow(rest);
-        else navigate(home, rest);
-      },
-      (e: unknown) => {
-        if (n !== asked.current) return;
-        console.error("home folder lookup failed", e);
-        follow(rest);
-      },
-    );
-  };
-
-  /** Navigation demandée par l'utilisateur : le champ reprend le dossier. */
-  const go = (dir: string, select: string | null = null): void => {
-    // Un chemin saisi dont l'état est en cours de lecture ne vaut plus.
-    ++submitted.current;
-    typing.current = false;
-    navigate(dir, [], select);
-  };
-
-  const goHome = (): void => {
-    ++submitted.current;
-    typing.current = false;
-    const n = ++asked.current;
-    lookupHome().then(
-      (home) => {
-        if (n !== asked.current) return;
-        if (home !== null) {
-          navigate(home);
-          return;
-        }
-        // Dossier personnel inconnu : dit dans la liste, sans fil d'Ariane (aucun dossier courant).
-        setView(null);
-        setListing({ kind: "error", reason: "missing" });
-      },
-      (e: unknown) => {
-        if (n !== asked.current) return;
-        console.error("home folder lookup failed", e);
-        setView(null);
-        setListing({ kind: "error", reason: "unavailable" });
-      },
-    );
-  };
-
-  const showRecent = (): void => {
-    ++asked.current;
-    ++submitted.current;
-    typing.current = false;
-    setView({ kind: "recent" });
-    setActive(null);
-  };
-
-  // Dossier de départ ; focus dans le champ à l'ouverture, rendu à l'élément d'origine à la
-  // fermeture (s'il est encore là).
+  // Focus dans le champ à l'ouverture, rendu à l'élément d'origine à la fermeture (s'il est encore
+  // là).
   useEffect(() => {
     const before = document.activeElement;
     field.current?.focus();
-    const p = initialPath.trim();
-    const first = store.getState().prefs.recent[0]?.path;
-    const start = p.startsWith("/")
-      ? p.endsWith("/")
-        ? normDir(p)
-        : dirOfFile(p)
-      : first?.startsWith("/") === true
-        ? dirOfFile(first)
-        : null;
-    if (start === null) follow([HOME, "/"]);
-    else {
-      follow([start, HOME, "/"]);
-      // Dossier personnel lu dès l'ouverture, pour marquer son raccourci quand on y arrive. Échec :
-      // le raccourci n'est simplement pas marqué (il redemandera au clic).
-      lookupHome().catch(() => undefined);
-    }
-    return () => {
-      // Démontage : toute réponse en vol est périmée.
-      asked.current += 1;
-      submitted.current += 1;
-      homeAsked.current += 1;
-      restoreFocus(before);
-    };
-    // Une seule fois, à l'ouverture de la fenêtre.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => restoreFocus(before);
   }, []);
-
-  /** Chemin saisi validé : un dossier y navigue, un fichier s'ouvre. */
-  const submit = (raw: string): void => {
-    const path = raw.trim();
-    if (path === "") return;
-    if (path.endsWith("/")) {
-      go(normDir(path));
-      return;
-    }
-    const n = ++submitted.current;
-    const decide = (isDir: boolean): void => {
-      if (n !== submitted.current) return;
-      if (isDir) go(path);
-      else onOpen(path);
-    };
-    host.stat(path).then(
-      (st) => decide(st !== null && !st.isFile),
-      (e: unknown) => {
-        // État illisible : le chemin va au moteur, qui dira ce qu'il en est à l'ouverture.
-        console.error("typed path stat failed", e);
-        decide(false);
-      },
-    );
-  };
 
   const remembered = useMemo(() => Object.keys(extensions), [extensions]);
   const recentRows = useMemo(
@@ -293,18 +101,13 @@ export function FileBrowser({
     if (parent !== null) go(parent, dir.slice(dir.lastIndexOf("/") + 1));
   };
 
-  /** La liste prend la main : le bouton « Ouvrir » vaut pour l'entrée active, plus pour la saisie. */
-  const engage = (): void => {
-    typing.current = false;
-  };
-
   const onSort = (key: SortKey): void =>
     setSort((s) => (s.key === key ? { key, descending: !s.descending } : { key, descending: false }));
 
   /** Bouton « Ouvrir » : la saisie si l'utilisateur a tapé, sinon l'entrée active. */
   const openChosen = (): void => {
     const entry = rows.find((r) => r.name === active) ?? rows[0];
-    if (typing.current || entry === undefined) submit(value);
+    if (nav.typing() || entry === undefined) submit(value);
     else activate(entry);
   };
 
@@ -348,10 +151,7 @@ export function FileBrowser({
         <PathField
           value={value}
           inputRef={field}
-          onEdit={(v) => {
-            typing.current = true;
-            setValue(v);
-          }}
+          onEdit={nav.edit}
           onSubmit={submit}
           onOpenFile={onOpen}
         />
@@ -387,7 +187,7 @@ export function FileBrowser({
               onActive={setActive}
               onActivate={activate}
               onUp={up}
-              onEngage={engage}
+              onEngage={nav.engage}
               busy={!recentView && listing.kind === "loading"}
             />
             {message !== null && (

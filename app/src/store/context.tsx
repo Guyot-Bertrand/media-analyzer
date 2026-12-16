@@ -55,28 +55,65 @@ export function useHost(): Host {
 }
 
 /**
- * Lit le lancement auprès de l'hôte (`Host.info`) tant qu'il n'est pas connu : à l'ouverture, puis
- * à chaque connexion rétablie si la lecture précédente a échoué (choix du transport en échec au
- * démarrage). Un hôte injoignable n'est pas une erreur à journaliser : la barre d'état le dit.
+ * Lit le lancement auprès de l'hôte (`Host.info`) : à l'ouverture, à chaque connexion rétablie si la
+ * lecture précédente a échoué (choix du transport en échec au démarrage), et de nouveau à chaque
+ * connexion rétablie après une perte : le pont a pu être relancé dans une autre version (bandeau de
+ * mise à jour) ou un autre mode. Une lecture en vol pendant une perte et un retour ne vaut pas pour
+ * l'hôte revenu : réglée (réponse ou échec), elle est refaite aussitôt si la connexion est là ; un
+ * échec sans perte attend le prochain retour (jamais de boucle). Un hôte injoignable n'est pas une
+ * erreur à journaliser : la barre d'état le dit.
  */
 export function useHostInfoLoader(): void {
   const { host, store } = useAppContext();
   const known = useStore(store, (s) => s.hostInfo !== null);
   const connection = useStore(store, (s) => s.connection);
   const asking = useRef(false);
+  /** Connexion perdue depuis la dernière lecture : relire à son retour. */
+  const stale = useRef(false);
+  /** Pertes de connexion vues (une lecture compare le compte de son départ à celui de sa fin). */
+  const losses = useRef(0);
+  /** Composant monté : une lecture réglée après le démontage ne relance rien. */
+  const alive = useRef(true);
   useEffect(() => {
-    if (known || asking.current || connection === "down" || connection === "taken-over" || connection === "token") return;
-    asking.current = true;
-    host.info().then(
-      (hostInfo) => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const lostNow = (c: AppState["connection"]): boolean => c === "down" || c === "taken-over" || c === "token";
+    const read = (): void => {
+      stale.current = false;
+      asking.current = true;
+      const from = losses.current;
+      /** Fin d'une lecture : refaite si une perte l'a traversée et que la connexion est revenue. */
+      const done = (): void => {
         asking.current = false;
-        store.setState({ hostInfo });
-      },
-      (e: unknown) => {
-        asking.current = false;
-        if (!(e instanceof TransportFailure && (e.kind === "disconnected" || e.kind === "token"))) console.error("host info failed", e);
-      },
-    );
+        if (!alive.current) return;
+        if (losses.current !== from) {
+          stale.current = true;
+          if (store.getState().connection === "up") read();
+        }
+      };
+      host.info().then(
+        (hostInfo) => {
+          store.setState({ hostInfo });
+          done();
+        },
+        (e: unknown) => {
+          if (!(e instanceof TransportFailure && (e.kind === "disconnected" || e.kind === "token"))) console.error("host info failed", e);
+          // Déjà connu : l'information gardée est peut-être périmée, relue au prochain retour.
+          if (store.getState().hostInfo !== null) stale.current = true;
+          done();
+        },
+      );
+    };
+    const lost = lostNow(connection);
+    if (lost) losses.current += 1;
+    if (known && lost) stale.current = true;
+    const reread = known && stale.current && connection === "up";
+    if ((known && !reread) || asking.current || lost) return;
+    read();
   }, [host, store, known, connection]);
 }
 

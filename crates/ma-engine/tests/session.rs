@@ -1700,13 +1700,19 @@ fn back_to_the_default_work_dir_releases_the_custom_one() {
     let b_root = tempfile::TempDir::new().unwrap();
     let b = b_root.path().join("work");
     let file = fake_file(t.files.path(), &src);
+    assert!(t.custom_workspace().is_none(), "aucun espace personnalisé");
     set_work_dir(&t, &b);
     let s = open_ready(&t, &file);
     assert_eq!(locks_in(&b), 1);
+    // Espace personnalisé rendu au binaire (attente du nettoyage à l'arrêt).
+    let custom = t.custom_workspace().expect("espace de B");
+    assert_eq!(custom.dir(), b.as_path());
+    drop(custom);
     t.close(s).expect("fermeture");
     clear_work_dir(&t);
     let before = bases_in(a.dir());
     open_ready(&t, &file);
+    assert!(t.custom_workspace().is_none(), "espace de B lâché");
     assert_eq!(
         bases_in(a.dir()).len(),
         before.len() + 1,

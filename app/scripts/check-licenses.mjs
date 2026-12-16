@@ -9,7 +9,10 @@
 //
 // Outils de développement seulement (paquets hors de l'arbre de production, jamais livrés) :
 // CC-BY-4.0 et MIT-0 admis en plus (décision du porteur pour M6a : données et outillage de
-// construction courants, par exemple `caniuse-lite` et `@csstools/*`).
+// construction courants, par exemple `caniuse-lite` et `@csstools/*`). M6b (WebdriverIO 9, tests
+// bout en bout de la fenêtre) : Zlib (`pako`, via `jszip`) et CC-BY-3.0 (`spdx-exceptions`, données)
+// admis de même ; `css-value@0.0.1` ne déclare pas sa licence dans son `package.json`, son `Readme.md`
+// porte la licence MIT (relevée à la main, version exacte seulement).
 //
 // Les expressions SPDX sont évaluées ici (`OR` : l'une admise suffit ; `AND` : toutes admises ;
 // une liste de licences : toutes admises). Un paquet sans licence déclarée est refusé.
@@ -33,7 +36,9 @@ const ALLOWED = [
 ];
 const FONT_LICENSE = "OFL-1.1";
 const FONT_PREFIX = "@fontsource/";
-const DEV_ONLY = ["CC-BY-4.0", "MIT-0"];
+const DEV_ONLY = ["CC-BY-4.0", "CC-BY-3.0", "MIT-0", "Zlib"];
+/** Licence relevée à la main (`nom@version` exacts) quand le `package.json` n'en déclare pas. */
+const DEV_DECLARED = { "css-value@0.0.1": "MIT" };
 
 const start = fileURLToPath(new URL("..", import.meta.url));
 
@@ -56,7 +61,9 @@ function packages(production) {
   for (const dir of out.split("\n").map((l) => l.trim()).filter((l) => l !== "")) {
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     if (pkg.private === true) continue;
-    pkgs[`${pkg.name}@${pkg.version}`] = { licenses: declared(pkg) };
+    const id = `${pkg.name}@${pkg.version}`;
+    const manual = production ? undefined : DEV_DECLARED[id];
+    pkgs[id] = { licenses: manual === undefined ? declared(pkg) : [manual] };
   }
   return pkgs;
 }

@@ -308,6 +308,15 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
               suggested: prev?.suggested ?? null,
             },
           });
+          // Pendant la relecture initiale : les événements mis de côté de cette session sont
+          // rejoués tout de suite, avant ceux qui suivent (sinon la fin de la relecture les
+          // rejouerait après eux, et une valeur plus ancienne réécrirait la plus récente).
+          // Ceux d'une session encore inconnue restent de côté.
+          if (early !== null && early.length > 0) {
+            const held = early;
+            early = [];
+            for (const h of held) get().applyEvent(h);
+          }
           refreshSession(e.session);
           return;
         }

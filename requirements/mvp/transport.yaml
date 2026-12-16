@@ -200,7 +200,11 @@
   levels: [ui]
   source: 03 §4.11 ; maquette TransportView.dc.html (état partiel)
   # 2026-12-15 (M6a, Tâche 23) : reste validated — cadence d'une mise à jour par seconde, non mesurée à travers le pont (spec M6a §3.3) : M6b.
-  status: validated
+  # 2026-12-16 (M6b, Tâche 13) : passe à implemented — dans la fenêtre, analyse de `uhd_big` (4 Go) :
+  # progression affichée toutes les 254 ms (p50), 627 à 927 ms au plus (13-mesures-m6b.md §4.1).
+  # La cadence repose sur le banc (hors CI) ; le test ui (TransportView.test.tsx) ne vérifie que le
+  # mécanisme (une relecture par événement de progression).
+  status: implemented
 
 - id: TS.ORACLE.01
   title: Défauts injectés trouvés à leur position, contre-vérification TSDuck

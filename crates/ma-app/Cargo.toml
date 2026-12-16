@@ -1,8 +1,9 @@
 [package]
 name = "ma-app"
-# Résumé du paquet (`cargo xtask package`) : binaire `media-analyzer`, moteur et pont sur un port
-# fixe de 127.0.0.1 (launcher.toml, jeton facultatif), sonde d'instance, premier plan, service.
-description = "Analyse de flux vidéo dans le navigateur, servie sur 127.0.0.1"
+# Résumé du paquet (`cargo xtask package`) : binaire `media-analyzer`, fenêtre de bureau (Tauri,
+# WebKitGTK 4.1) par défaut ; avec `--browser` ou `serve`, moteur et pont sur un port fixe de
+# 127.0.0.1 (launcher.toml, jeton facultatif), sonde d'instance, premier plan, service.
+description = "Analyse de flux et de fichiers vidéo, application de bureau"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -11,6 +12,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Crochets des tests du lanceur (`tests/launcher.rs`) : journal `MA_TEST_LOG` de la fenêtre
+# (`ma-desktop/test-hooks`) et `MA_TEST_HOLD_INDEX=<taille>` (indexation retenue à mi-parcours,
+# `ma_ts::test_hooks`). Activée par l'auto-dépendance de développement ci-dessous : jamais dans
+# le binaire livré (`cargo build` ignore les dépendances de développement).
+test-hooks = ["ma-desktop/test-hooks", "dep:ma-ts", "ma-ts/test-hooks"]
+
 [[bin]]
 name = "media-analyzer"
 path = "src/main.rs"
@@ -18,10 +26,13 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 ma-bridge = { path = "../ma-bridge" }
+# Fenêtre (mode par défaut).
+ma-desktop = { path = "../ma-desktop" }
 ma-engine = { path = "../ma-engine", features = ["dispatch"] }
 # `cargo xtask package` construit avec `--features ma-ffmpeg/<ffmpegN>` (version de libavcodec).
 ma-ffmpeg = { path = "../ma-ffmpeg" }
 ma-open = { path = "../ma-open" }
+ma-ts = { path = "../ma-ts", optional = true }
 # Espace de travail partagé : gardé jusqu'à la fin du nettoyage de la session, puis libéré.
 ma-store = { path = "../ma-store" }
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +44,8 @@ rustix = { version = "1.1.6", features = ["process"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Binaire des tests du lanceur construit avec la feature `test-hooks` (comme ma-engine).
+ma-app = { path = ".", features = ["test-hooks"] }
 ma-testkit = { path = "../ma-testkit" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3"
@@ -43,15 +56,18 @@ tokio-tungstenite = "0.29"
 # Chemins relatifs à ce dossier (ou à la racine du dépôt pour cargo-generate-rpm) ; pour cargo-deb,
 # `target/release/` désigne le dossier de construction ; le `.rpm` prend la copie débarrassée de
 # ses symboles `target/package/stage/media-analyzer` (`cargo xtask package`). Identité de
-# l'empaqueteur : valeurs fictives (décision du porteur).
+# l'empaqueteur : valeurs fictives (décision du porteur). Dépendances système calculées depuis le
+# binaire (`$auto` de dpkg-shlibdeps, `auto-req` de rpm) : FFmpeg, VA-API, WebKitGTK 4.1, GTK 3.
+# `xdg-utils` reste exigé pour `--browser` (xdg-open).
 [package.metadata.deb]
 name = "media-analyzer"
 maintainer = "Media Analyzer <media-analyzer@example.invalid>"
 copyright = "2026, Media Analyzer contributors"
 license-file = ["../../packaging/copyright", "0"]
 extended-description = """\
-Analyse de flux et de fichiers vidéo (MPEG-TS, H.264, HEVC) : le moteur et un serveur local \
-sur 127.0.0.1:27820 ; l'interface s'ouvre dans le navigateur."""
+Analyse de flux et de fichiers vidéo (MPEG-TS, H.264, HEVC, MPEG-2 Video) dans une fenêtre de \
+bureau (WebKitGTK). Avec --browser ou serve, le moteur est servi sur 127.0.0.1:27820 et \
+l'interface s'ouvre dans le navigateur."""
 section = "video"
 priority = "optional"
 depends = "$auto, xdg-utils"
@@ -79,6 +95,16 @@ assets = [
     { source = "../../packaging/README", dest = "/usr/share/doc/media-analyzer/README", mode = "644", doc = true },
     { source = "../../packaging/copyright", dest = "/usr/share/doc/media-analyzer/copyright", mode = "644", doc = true },
 ]
+# Dossiers propres au paquet, retirés à la désinstallation (`$1` = 0 ; pas à une mise à jour) :
+# cargo-generate-rpm n'inscrit que des fichiers, et ses entrées de dossier (`dir = true`) échouent
+# en 0.21.1 (« No such file or directory » : il lit les métadonnées d'une source vide). Du plus
+# profond au plus haut ; `assets` : seul sous-dossier de `app/dist` (Vite). Un dossier qui n'est
+# pas vide (fichier ajouté à la main) reste.
+post_uninstall_script = """
+if [ "$1" -eq 0 ]; then
+  rmdir --ignore-fail-on-non-empty /usr/share/media-analyzer/app/assets /usr/share/media-analyzer/app /usr/share/media-analyzer /usr/share/doc/media-analyzer 2>/dev/null || :
+fi
+"""
 
 [package.metadata.generate-rpm.requires]
 ffmpeg-libs = "*"

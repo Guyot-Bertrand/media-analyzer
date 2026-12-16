@@ -63,6 +63,16 @@
   text-align: center;
 }
 
+.welcome-open[data-dragging] {
+  border-color: var(--accent);
+  background: var(--bg-2);
+}
+
+.welcome-drop-hint {
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}
+
 .welcome-open-icon {
   fill: none;
   stroke: var(--accent);

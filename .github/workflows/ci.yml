@@ -161,7 +161,29 @@ jobs:
           apt-get install -y ./media-analyzer_*.deb desktop-file-utils systemd curl
       - name: Vérifications du paquet installé
         run: |
+          # Bibliothèques du binaire (FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) toutes résolues par
+          # les dépendances du paquet.
+          ldd /usr/bin/media-analyzer > ldd.txt
+          if grep -q 'not found' ldd.txt; then
+            grep 'not found' ldd.txt
+            echo "::error::bibliothèques introuvables pour /usr/bin/media-analyzer (voir ci-dessus)"
+            exit 1
+          fi
+          for lib in libwebkit2gtk-4.1 libavcodec; do
+            if ! grep "$lib" ldd.txt; then
+              echo "::error::$lib absente de ldd /usr/bin/media-analyzer"
+              exit 1
+            fi
+          done
           media-analyzer --version
+          # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
+          # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
+          hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop'
+          if grep -a -q -E "$hooks" /usr/bin/media-analyzer; then
+            grep -a -o -E "$hooks" /usr/bin/media-analyzer | sort -u
+            echo "::error::crochets de test dans /usr/bin/media-analyzer (voir ci-dessus)"
+            exit 1
+          fi
           desktop-file-validate /usr/share/applications/media-analyzer.desktop
           # Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
           # `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
@@ -175,6 +197,16 @@ jobs:
           # travail (ancêtre non sûr). On lance donc avec le HOME réel de root.
           HOME=/root media-analyzer serve &
           pid=$!
+          # Arrêt sur un échec : SIGTERM seulement si le processus tourne encore, sinon son code.
+          stop_serve() {
+            if kill -0 "$pid" 2>/dev/null; then
+              kill -TERM "$pid" 2>/dev/null || :
+            else
+              status=0
+              wait "$pid" || status=$?
+              echo "media-analyzer serve déjà arrêté (code $status)"
+            fi
+          }
           up=
           for _ in $(seq 30); do
             if curl -fs --max-time 2 -o /dev/null "$url"; then up=1; break; fi
@@ -188,13 +220,13 @@ jobs:
           done
           if [ -z "$up" ]; then
             echo "::error::$url ne répond pas après 30 essais"
-            kill -TERM "$pid" 2>/dev/null || :
+            stop_serve
             exit 1
           fi
           code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
           if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
             echo "::error::$url : code $code, ou page d'accueil inattendue"
-            kill -TERM "$pid"
+            stop_serve
             exit 1
           fi
           # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
@@ -205,10 +237,18 @@ jobs:
           fi
           if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
             echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
-            kill -TERM "$pid"
+            stop_serve
             exit 1
           fi
-          kill -TERM "$pid"
+          # Le processus peut être sorti entre le dernier essai et ici : dit, pas un échec muet de
+          # `kill` sous `bash -e`.
+          if ! kill -0 "$pid" 2>/dev/null; then
+            status=0
+            wait "$pid" || status=$?
+            echo "::error::media-analyzer serve s'est arrêté avant SIGTERM (code $status)"
+            exit 1
+          fi
+          kill -TERM "$pid" 2>/dev/null || :
           # Attente bornée (10 s) de la sortie après SIGTERM.
           for _ in $(seq 20); do
             kill -0 "$pid" 2>/dev/null || break
@@ -230,7 +270,8 @@ jobs:
   verify-rpm:
     name: Vérification rpm (fedora:44 propre + RPM Fusion)
     needs: rpm
-    timeout-minutes: 10
+    # Installation de WebKitGTK, GTK et FFmpeg de RPM Fusion : miroirs parfois lents.
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
     container: fedora:44  # même version que le paquet (job rpm)
     steps:
@@ -244,7 +285,29 @@ jobs:
           command -v curl >/dev/null || dnf install -y curl
       - name: Vérifications du paquet installé
         run: |
+          # Bibliothèques du binaire (FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) toutes résolues par
+          # les dépendances du paquet.
+          ldd /usr/bin/media-analyzer > ldd.txt
+          if grep -q 'not found' ldd.txt; then
+            grep 'not found' ldd.txt
+            echo "::error::bibliothèques introuvables pour /usr/bin/media-analyzer (voir ci-dessus)"
+            exit 1
+          fi
+          for lib in libwebkit2gtk-4.1 libavcodec; do
+            if ! grep "$lib" ldd.txt; then
+              echo "::error::$lib absente de ldd /usr/bin/media-analyzer"
+              exit 1
+            fi
+          done
           media-analyzer --version
+          # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
+          # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
+          hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop'
+          if grep -a -q -E "$hooks" /usr/bin/media-analyzer; then
+            grep -a -o -E "$hooks" /usr/bin/media-analyzer | sort -u
+            echo "::error::crochets de test dans /usr/bin/media-analyzer (voir ci-dessus)"
+            exit 1
+          fi
           desktop-file-validate /usr/share/applications/media-analyzer.desktop
           # Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
           # `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
@@ -258,6 +321,16 @@ jobs:
           # travail (ancêtre non sûr). On lance donc avec le HOME réel de root.
           HOME=/root media-analyzer serve &
           pid=$!
+          # Arrêt sur un échec : SIGTERM seulement si le processus tourne encore, sinon son code.
+          stop_serve() {
+            if kill -0 "$pid" 2>/dev/null; then
+              kill -TERM "$pid" 2>/dev/null || :
+            else
+              status=0
+              wait "$pid" || status=$?
+              echo "media-analyzer serve déjà arrêté (code $status)"
+            fi
+          }
           up=
           for _ in $(seq 30); do
             if curl -fs --max-time 2 -o /dev/null "$url"; then up=1; break; fi
@@ -271,13 +344,13 @@ jobs:
           done
           if [ -z "$up" ]; then
             echo "::error::$url ne répond pas après 30 essais"
-            kill -TERM "$pid" 2>/dev/null || :
+            stop_serve
             exit 1
           fi
           code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
           if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
             echo "::error::$url : code $code, ou page d'accueil inattendue"
-            kill -TERM "$pid"
+            stop_serve
             exit 1
           fi
           # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
@@ -288,10 +361,18 @@ jobs:
           fi
           if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
             echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
-            kill -TERM "$pid"
+            stop_serve
             exit 1
           fi
-          kill -TERM "$pid"
+          # Le processus peut être sorti entre le dernier essai et ici : dit, pas un échec muet de
+          # `kill` sous `bash -e`.
+          if ! kill -0 "$pid" 2>/dev/null; then
+            status=0
+            wait "$pid" || status=$?
+            echo "::error::media-analyzer serve s'est arrêté avant SIGTERM (code $status)"
+            exit 1
+          fi
+          kill -TERM "$pid" 2>/dev/null || :
           # Attente bornée (10 s) de la sortie après SIGTERM.
           for _ in $(seq 20); do
             kill -0 "$pid" 2>/dev/null || break

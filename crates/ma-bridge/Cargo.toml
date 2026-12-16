@@ -40,4 +40,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json"] }
 # Déjà dans l'espace de travail (ma-store) : test du refus d'un dossier illisible, sauté en root.
 rustix = { version = "1.1.6", features = ["process"] }
 tempfile = "3"
+# Temps simulé (`start_paused`) : maintien du WebSocket (Ping toutes les 20 s, client muet 60 s).
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.29"

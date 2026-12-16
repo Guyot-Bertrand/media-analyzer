@@ -26,8 +26,8 @@ function fileMenuEntries(): string[] {
 }
 
 describe("quit entry of the file menu", () => {
-  test("present in the foreground only", () => {
-    renderBar({ version: "0.6.0", mode: "foreground", token: false });
+  test.each(["foreground", "window"] as const)("present in %s mode", (mode) => {
+    renderBar({ version: "0.6.0", mode, token: false });
     expect(fileMenuEntries()).toEqual(["Ouvrir…", "Quitter l’application"]);
   });
 
