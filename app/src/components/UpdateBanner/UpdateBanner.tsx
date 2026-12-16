@@ -17,7 +17,7 @@ export function UpdateBanner({ appVersion = __APP_VERSION__ }: { appVersion?: st
   const t = useT();
   const quit = useQuit();
   const info = useApp((s) => s.hostInfo);
-  if (info === null || info.mode === "dev" || info.version === appVersion) return null;
+  if (info === null || info.mode === "dev" || info.mode === "window" || info.version === appVersion) return null;
   return (
     <div className="ub" role="region" aria-label={t("update-banner")} data-testid="update-banner" data-mode={info.mode}>
       <Led state="warn" size={12} label={t("led-warn")} />

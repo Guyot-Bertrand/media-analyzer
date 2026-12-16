@@ -85,11 +85,11 @@ export type ListResult =
 /**
  * Lancement de l'application (`GET host/info` du pont) : version, mode (`foreground` : binaire
  * installé au premier plan, seul à accepter « Quitter » ; `serve` : service de session ; `dev` :
- * développement, mock) et jeton exigé ou non.
+ * développement, mock ; `window` : application à fenêtre, sans pont ni jeton) et jeton exigé ou non.
  */
 export interface HostInfo {
   version: string;
-  mode: "foreground" | "serve" | "dev";
+  mode: "foreground" | "serve" | "dev" | "window";
   token: boolean;
 }
 

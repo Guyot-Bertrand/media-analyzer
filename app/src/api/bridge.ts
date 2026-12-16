@@ -102,19 +102,44 @@ function disconnected(detail: string): TransportFailure {
   return new TransportFailure("disconnected", detail);
 }
 
+/**
+ * Échec décrit par un corps d'erreur du pont (ou de `frame://`) : `ApiError` (clé `type`) ou
+ * `{ kind, detail }` ; `null` si le corps n'est ni l'un ni l'autre.
+ */
+export function bodyFailure(body: unknown): EngineFailure | TransportFailure | null {
+  if (!isObject(body)) return null;
+  if (typeof body["type"] === "string") return new EngineFailure(body as unknown as ApiError);
+  if (typeof body["kind"] === "string") {
+    const detail = typeof body["detail"] === "string" ? body["detail"] : "";
+    return new TransportFailure(body["kind"] as TransportFailureKind, detail);
+  }
+  return null;
+}
+
+/**
+ * Échec d'un appel : `{ error: ApiError }` (moteur) ou `{ bridge_error: { kind, detail } }`
+ * (transport), formes des réponses du WebSocket du pont et de `engine_call` de l'application ;
+ * `null` si `msg` n'en est pas une.
+ */
+export function callFailure(msg: unknown): EngineFailure | TransportFailure | null {
+  if (!isObject(msg)) return null;
+  if ("error" in msg) return new EngineFailure(msg["error"] as ApiError);
+  if ("bridge_error" in msg && isObject(msg["bridge_error"])) {
+    return new TransportFailure(
+      msg["bridge_error"]["kind"] as TransportFailureKind,
+      msg["bridge_error"]["detail"] as string,
+    );
+  }
+  return null;
+}
+
 /** Lève l'échec rendu par une route HTTP du pont (409 : `ApiError`, 400 : `BridgeError`). */
 async function httpFailure(res: Response): Promise<never> {
   if (res.status === 409 || res.status === 400) {
     const body: unknown = await res.json().catch(() => null);
-    if (isObject(body)) {
-      if (res.status === 409 && typeof body["type"] === "string") {
-        throw new EngineFailure(body as unknown as ApiError);
-      }
-      if (res.status === 400 && typeof body["kind"] === "string") {
-        const detail = typeof body["detail"] === "string" ? body["detail"] : "";
-        throw new TransportFailure(body["kind"] as TransportFailureKind, detail);
-      }
-    }
+    const failure = bodyFailure(body);
+    if (failure instanceof EngineFailure && res.status === 409) throw failure;
+    if (failure instanceof TransportFailure && res.status === 400) throw failure;
   }
   // Corps absent ou illisible : échec HTTP brut.
   throw new TransportFailure("http", `${res.status} ${res.statusText}`, res.status);
@@ -487,20 +512,16 @@ export class BridgeTransport implements Transport {
     this.pending.delete(msg.id);
     if ("ok" in msg) {
       p.resolve(msg.ok);
-    } else if ("error" in msg) {
-      p.reject(new EngineFailure(msg.error));
-    } else if ("bridge_error" in msg && isObject(msg.bridge_error)) {
-      p.reject(new TransportFailure(msg.bridge_error.kind, msg.bridge_error.detail));
     } else {
-      p.reject(new TransportFailure("bad_request", "réponse du pont illisible"));
+      p.reject(callFailure(msg) ?? new TransportFailure("bad_request", "réponse du pont illisible"));
     }
   }
 }
 
-const MODES: ReadonlySet<string> = new Set<HostInfo["mode"]>(["foreground", "serve", "dev"]);
+export const MODES: ReadonlySet<string> = new Set<HostInfo["mode"]>(["foreground", "serve", "dev", "window"]);
 
 /** `HostInfo` lu dans le corps de `host/info` ; `null` s'il n'en est pas un. */
-function hostInfo(body: unknown): HostInfo | null {
+export function hostInfo(body: unknown): HostInfo | null {
   if (!isObject(body)) return null;
   const { version, mode, token } = body;
   if (typeof version !== "string" || typeof mode !== "string" || !MODES.has(mode) || typeof token !== "boolean") {
