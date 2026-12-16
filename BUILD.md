@@ -139,6 +139,29 @@ Sa feature doit correspondre à la version de libavcodec (`pkg-config --modversi
 À la main, hors FFmpeg 6 : `cargo build --workspace --features ma-ffmpeg/ffmpeg7`. Les features
 sont cumulatives (`ffmpeg7` inclut `ffmpeg6`).
 
+#### FFmpeg intégré (Ubuntu 22.04)
+
+Ubuntu 22.04 n'a que FFmpeg 4.4 (libavcodec 58), trop ancien pour rsmpeg 0.18. Son paquet embarque
+un FFmpeg 8 réduit, construit par `packaging/ci/build-ffmpeg.sh` et lié en statique : version
+fixée, archive officielle de ffmpeg.org vérifiée par son empreinte SHA-256, LGPL (ni `--enable-gpl`
+ni `--enable-nonfree`), composants limités à ceux du moteur (décodeurs H.264, HEVC et MPEG-2, leurs
+parseurs et hwaccels VA-API, filtre `scale_vaapi`). Dépendances de construction en plus du §1, sans
+les paquets `libav*-dev` : `nasm`, `libdrm-dev`, `xz-utils` (et `libva-dev`, `curl`, `pkg-config`).
+
+```bash
+packaging/ci/build-ffmpeg.sh /opt/ffmpeg   # préfixe dédié, hors de /usr ; idempotent
+FFMPEG_PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig cargo xtask package
+```
+
+Avec `FFMPEG_PKG_CONFIG_PATH` posée, `cargo xtask package` lit la version de libavcodec dans ces
+`.pc` (`PKG_CONFIG_PATH` = ce dossier ; 62 ⇒ `ffmpeg8`) et passe `FFMPEG_PKG_CONFIG_PATH` et
+`FFMPEG_LINK_MODE=static` à la construction du binaire : rusty_ffmpeg lie alors les bibliothèques
+FFmpeg en statique, et leurs dépendances du système (libva, libva-drm, libdrm) en
+dynamique. Sans la variable, rien ne change (FFmpeg du système). Seul `cargo xtask package` pose
+`FFMPEG_LINK_MODE` : pour `cargo xtask ci` ou des tests à la main, poser les deux variables, par
+exemple `FFMPEG_PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig FFMPEG_LINK_MODE=static cargo test -p
+ma-ffmpeg --features ma-ffmpeg/ffmpeg8`.
+
 ### Décodage matériel dans les tests
 
 Si un périphérique `/dev/dri/renderD*` existe, `cargo xtask ci` fixe `MA_REQUIRE_GPU=1` : les tests
@@ -232,8 +255,8 @@ cargo xtask package --out /tmp/paquets # dossier de sortie (défaut : target/pac
 ```
 
 La commande enchaîne `npm ci` et `npm run build` dans `app/`, `cargo build --release -p ma-app
---features ma-ffmpeg/<f>` (feature de la libavcodec du système, comme `cargo xtask ci`, sans
-`test-hooks`) avec `MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans
+--features ma-ffmpeg/<f>` (feature de la libavcodec du système, comme `cargo xtask ci`, ou du
+FFmpeg intégré lié en statique, §3 « FFmpeg intégré » ; sans `test-hooks`) avec `MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans
 le binaire, `--static` l'emporte) et `--config "target.'cfg(all())'.rustflags = [...]"` : deux
 `--remap-path-prefix`, `$HOME` vers `~` puis la racine du dépôt vers `.` (pas de chemin de la
 machine de construction dans le binaire ; joints aux `rustflags` de `.cargo/config.toml`, là où
