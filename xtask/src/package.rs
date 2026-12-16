@@ -184,6 +184,25 @@ pub fn package_file_name(format: Format, version: &str, release: &str, arch: &st
     }
 }
 
+/// Chaînes que seuls les crochets de test (feature `test-hooks` de `ma-app`, `ma-desktop`,
+/// `ma-bridge` et `ma-ts`) mettent dans le binaire : variables lues à l'exécution et commande
+/// Tauri du dépôt simulé. Absentes d'un binaire livré (vérifié par [`test_hook_markers`]).
+pub const TEST_HOOK_MARKERS: [&str; 4] = [
+    "MA_TEST_DIALOG",
+    "MA_TEST_LOG",
+    "MA_TEST_HOLD_INDEX",
+    "test_drop",
+];
+
+/// Marqueurs des crochets de test ([`TEST_HOOK_MARKERS`]) présents dans `binary` (octets).
+#[must_use]
+pub fn test_hook_markers(binary: &[u8]) -> Vec<&'static str> {
+    TEST_HOOK_MARKERS
+        .into_iter()
+        .filter(|m| binary.windows(m.len()).any(|w| w == m.as_bytes()))
+        .collect()
+}
+
 /// Exécute `cargo xtask package` ; renvoie `false` si une étape échoue.
 pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
     let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -227,6 +246,20 @@ pub fn run(root: &Path, args: &PackageArgs) -> anyhow::Result<bool> {
         if !run_step(&step, &[]) {
             return Ok(false);
         }
+        // Binaire livré sans crochets de test, quelle que soit la façon dont la feature y serait
+        // arrivée (argument, dépendance, unification de features).
+        if step.name == "build media-analyzer" {
+            let found = test_hook_markers(&std::fs::read(&binary)?);
+            if !found.is_empty() {
+                eprintln!(
+                    "{} contient des crochets de test ({}) : feature test-hooks activée",
+                    binary.display(),
+                    found.join(", ")
+                );
+                eprintln!("échec de l'étape : {}", step.name);
+                return Ok(false);
+            }
+        }
     }
     let package = out.join(package_file_name(
         format,
@@ -249,6 +282,36 @@ mod tests {
 
     fn packaging() -> PathBuf {
         crate::repo_root().join("packaging")
+    }
+
+    /// Revue finale (m1) : chaque marqueur des crochets est trouvé, même au milieu d'octets
+    /// quelconques ; rien sur un binaire qui n'en a pas.
+    #[test]
+    fn test_hook_markers_are_found_in_binary_bytes() {
+        assert!(test_hook_markers(b"\x7fELF\0\0 MA_TEST_ ma_test_log test-drop").is_empty());
+        for m in TEST_HOOK_MARKERS {
+            let mut bytes = b"\x7fELF\0\xff".to_vec();
+            bytes.extend_from_slice(m.as_bytes());
+            bytes.extend_from_slice(b"\0\xfe");
+            assert_eq!(test_hook_markers(&bytes), [m]);
+        }
+    }
+
+    /// Les marqueurs sont bien dans un binaire construit avec `test-hooks` : celui du banc
+    /// bout en bout (`<target>/e2e/debug`, construit par `cargo xtask ci`) ; sauté s'il manque.
+    #[test]
+    fn test_hook_markers_are_in_the_e2e_binary() {
+        let bin = crate::ui::target_dir(&crate::repo_root()).join("e2e/debug/media-analyzer");
+        let Ok(bytes) = std::fs::read(&bin) else {
+            eprintln!("sauté : {} absent", bin.display());
+            return;
+        };
+        assert_eq!(
+            test_hook_markers(&bytes),
+            TEST_HOOK_MARKERS,
+            "{}",
+            bin.display()
+        );
     }
 
     #[test]

@@ -176,6 +176,14 @@ jobs:
             fi
           done
           media-analyzer --version
+          # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
+          # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
+          hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop'
+          if grep -a -q -E "$hooks" /usr/bin/media-analyzer; then
+            grep -a -o -E "$hooks" /usr/bin/media-analyzer | sort -u
+            echo "::error::crochets de test dans /usr/bin/media-analyzer (voir ci-dessus)"
+            exit 1
+          fi
           desktop-file-validate /usr/share/applications/media-analyzer.desktop
           # Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
           # `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
@@ -292,6 +300,14 @@ jobs:
             fi
           done
           media-analyzer --version
+          # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
+          # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
+          hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop'
+          if grep -a -q -E "$hooks" /usr/bin/media-analyzer; then
+            grep -a -o -E "$hooks" /usr/bin/media-analyzer | sort -u
+            echo "::error::crochets de test dans /usr/bin/media-analyzer (voir ci-dessus)"
+            exit 1
+          fi
           desktop-file-validate /usr/share/applications/media-analyzer.desktop
           # Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
           # `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
