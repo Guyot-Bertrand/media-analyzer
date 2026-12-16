@@ -10,16 +10,17 @@
 //! - `Sec-Fetch-Site` (navigateurs récents), quand il vaut `cross-site` ou `same-site` : refus
 //!   403 sur toutes les routes, sauf la navigation de premier niveau (`Sec-Fetch-Mode: navigate`
 //!   et `Sec-Fetch-Dest: document`) vers l'application ou ses redirections (lien, favori) ;
-//! - en-tête `x-ma-client: 1` exigé par `/bytes/…` et `/host/…` (refus 403) : seule l'interface
-//!   l'envoie ; une page d'un autre site ne peut pas poser cet en-tête sans requête préalable
-//!   CORS, que le pont n'accepte pas (aucun en-tête CORS) : ni sous-ressource ni `fetch` d'une
-//!   autre page ne sert d'oracle d'existence d'un fichier, jeton activé ou non ;
-//! - jeton : pour `/ws`, sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol` (celui du
-//!   navigateur : le jeton n'apparaît pas dans l'URL) ou paramètre `token` (clients hors
-//!   navigateur, tests) ; en-tête `x-ma-token` pour `/bytes/…` et `/host/…` ; comparé en temps
-//!   constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas. Jeton désactivé
-//!   (`Auth::Disabled`, binaire installé par défaut) : ces gardes laissent tout passer, `Host` et
-//!   `Origin` restent contrôlés.
+//! - en-tête `x-ma-client: 1` exigé par `/media-analyzer/bytes/…` et `/media-analyzer/host/…`
+//!   (refus 403) : seule l'interface l'envoie ; une page d'un autre site ne peut pas poser cet
+//!   en-tête sans requête préalable CORS, que le pont n'accepte pas (aucun en-tête CORS) : ni
+//!   sous-ressource ni `fetch` d'une autre page ne sert d'oracle d'existence d'un fichier, jeton
+//!   activé ou non ;
+//! - jeton : pour `/media-analyzer/ws`, sous-protocole `ma-token.<jeton>` de
+//!   `Sec-WebSocket-Protocol`, seul canal (le jeton n'apparaît jamais dans l'URL : un paramètre
+//!   `token` est refusé) ; en-tête `x-ma-token` pour `/media-analyzer/bytes/…` et
+//!   `/media-analyzer/host/…` ; comparé en temps constant ; refus 401 sinon. Les fichiers
+//!   statiques n'en demandent pas. Jeton désactivé (`Auth::Disabled`, binaire installé par
+//!   défaut) : ces gardes laissent tout passer, `Host` et `Origin` restent contrôlés.
 //!
 //! Un `Host` refusé reçoit un court texte qui donne l'adresse à utiliser (`localhost:<port>`
 //! est refusé : seule `127.0.0.1:<port>` est acceptée).
@@ -56,7 +57,8 @@ pub const TOKEN_BYTES: usize = 32;
 /// En-tête du jeton des routes HTTP.
 pub const TOKEN_HEADER: &str = "x-ma-token";
 
-/// En-tête exigé par `/bytes/…` et `/host/…` (valeur [`CLIENT_VALUE`]), posé par l'interface.
+/// En-tête exigé par `/media-analyzer/bytes/…` et `/media-analyzer/host/…` (valeur
+/// [`CLIENT_VALUE`]), posé par l'interface.
 pub const CLIENT_HEADER: &str = "x-ma-client";
 
 /// Valeur de [`CLIENT_HEADER`].
@@ -225,10 +227,13 @@ fn harden(headers: &mut HeaderMap) {
     headers.insert(header::CONTENT_SECURITY_POLICY, csp);
 }
 
-/// Valeur du paramètre `token` d'une chaîne de requête (le jeton est hexadécimal : aucun
-/// décodage d'URL n'est nécessaire ; un jeton encodé ne correspond simplement pas).
-fn query_token(query: Option<&str>) -> Option<&str> {
-    query?.split('&').find_map(|kv| kv.strip_prefix("token="))
+/// La chaîne de requête porte un paramètre `token` (refusé sur `/media-analyzer/ws` : le jeton n'y
+/// passe que par le sous-protocole).
+fn has_query_token(query: Option<&str>) -> bool {
+    query.is_some_and(|q| {
+        q.split('&')
+            .any(|kv| kv == "token" || kv.starts_with("token="))
+    })
 }
 
 /// Jeton porté par un sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol`.
@@ -303,8 +308,8 @@ pub(crate) async fn guard_site(
     res
 }
 
-/// Couche de `/bytes/…` et `/host/…` : en-tête [`CLIENT_HEADER`] exigé (403 sinon), quel que soit
-/// le réglage du jeton.
+/// Couche de `/media-analyzer/bytes/…` et `/media-analyzer/host/…` : en-tête [`CLIENT_HEADER`]
+/// exigé (403 sinon), quel que soit le réglage du jeton.
 pub(crate) async fn guard_client(req: Request, next: Next) -> Response {
     let ok = req
         .headers()
@@ -313,18 +318,26 @@ pub(crate) async fn guard_client(req: Request, next: Next) -> Response {
     pass((!ok).then_some(StatusCode::FORBIDDEN), req, next).await
 }
 
-/// Couche de `/ws` : jeton en sous-protocole `ma-token.<jeton>`, sinon en paramètre `token`.
-pub(crate) async fn guard_query_token(
+/// Couche de `/media-analyzer/ws` : jeton en sous-protocole `ma-token.<jeton>`, seul canal
+/// accepté. Un paramètre `token` dans l'URL (accepté jusqu'à 0.6) est refusé (401) dès que le jeton
+/// est activé, même juste et même avec le bon sous-protocole : un jeton d'URL finit dans les
+/// journaux et l'historique.
+pub(crate) async fn guard_ws_token(
     State(shared): State<Arc<Shared>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let given = protocol_token(req.headers()).or_else(|| query_token(req.uri().query()));
+    let given = if has_query_token(req.uri().query()) {
+        None
+    } else {
+        protocol_token(req.headers())
+    };
     let refusal = shared.access.token_refusal(given);
     pass(refusal, req, next).await
 }
 
-/// Couche de `/bytes/…` et `/host/…` : jeton en en-tête `x-ma-token`.
+/// Couche de `/media-analyzer/bytes/…` et `/media-analyzer/host/…` : jeton en en-tête
+/// `x-ma-token`.
 pub(crate) async fn guard_header_token(
     State(shared): State<Arc<Shared>>,
     req: Request,
@@ -382,9 +395,12 @@ mod tests {
         let open = Access::new(8000, None, None).unwrap();
         assert_eq!(open.token_refusal(None), None);
         assert_eq!(open.token_refusal(Some("ab")), None);
-        assert_eq!(query_token(Some("x=1&token=ab")), Some("ab"));
-        assert_eq!(query_token(Some("x=1")), None);
-        assert_eq!(query_token(None), None);
+        assert!(has_query_token(Some("x=1&token=ab")));
+        assert!(has_query_token(Some("token")));
+        assert!(has_query_token(Some("token=")));
+        assert!(!has_query_token(Some("x=1&tokens=ab")));
+        assert!(!has_query_token(Some("x=1")));
+        assert!(!has_query_token(None));
         // Revue finale M6a C-m8 : jeton porté par un sous-protocole.
         let mut h = HeaderMap::new();
         h.insert(

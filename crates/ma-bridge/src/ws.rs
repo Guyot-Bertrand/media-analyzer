@@ -1,4 +1,4 @@
-//! Route `/ws` : appels et événements. Un seul client à la fois : le suivant prend la main, le
+//! Route `/media-analyzer/ws` : appels et événements. Un seul client à la fois : le suivant prend la main, le
 //! précédent reçoit une trame de fermeture [`TAKEN_OVER`] (`taken-over`) et n'est plus servi.
 //! Chaque connexion acceptée commence par un salut qui dit son identifiant ; une reconnexion
 //! automatique le présente (sous-protocole [`WS_PREV_PREFIX`]) : elle ne prend la main que si le
@@ -15,11 +15,18 @@
 //! finisse), [`OUT_QUEUE`] messages et [`OUT_BYTES`] octets en attente d'envoi (au-delà, pour un
 //! événement, la connexion se ferme ; une réponse attend sa place). Un appel qui panique ferme la
 //! connexion : le client rejette ses appels en cours.
+//! Maintien : le pont envoie un Ping toutes les [`PING_EVERY`] (un navigateur y répond seul par un
+//! Pong) ; toute trame du client compte comme signe de vie, Pong compris. Un client muet depuis
+//! [`IDLE_TIMEOUT`] (onglet gelé, machine en veille, connexion à moitié ouverte) reçoit une trame
+//! [`IDLE_CLOSE`] (1001) et libère le créneau ; l'interface se reconnecte d'elle-même à son réveil.
+//! Le silence n'est mesuré que pendant que le pont lit le client (pas au-delà de [`MAX_CALLS`]
+//! appels en cours).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::http::HeaderMap;
@@ -27,6 +34,7 @@ use axum::response::Response;
 use ma_engine::api::dispatch::{DispatchError, call_json};
 use serde_json::Value;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::protocol::{BridgeError, ClientMsg, Hello, ServerMsg};
 use crate::security::protocol_value;
@@ -57,6 +65,19 @@ pub const WS_PREV_PREFIX: &str = "ma-prev.";
 
 /// Identifiants de connexions remplacées gardés, au plus (les plus anciens sont oubliés).
 pub const SUPERSEDED_KEEP: usize = 256;
+
+/// Intervalle entre deux Ping du pont (maintien de la connexion).
+pub const PING_EVERY: Duration = Duration::from_secs(20);
+
+/// Silence du client (aucune trame reçue, Pong compris) au-delà duquel le pont ferme la connexion
+/// avec [`IDLE_CLOSE`].
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Code de fermeture d'un client muet (1001, « going away »), raison [`IDLE_CLOSE_REASON`].
+pub const IDLE_CLOSE: u16 = 1001;
+
+/// Raison de la fermeture [`IDLE_CLOSE`].
+pub const IDLE_CLOSE_REASON: &str = "idle";
 
 /// Attente, au plus, de la fermeture [`TAKEN_OVER`] (envoi de la trame et réponse du client) : un
 /// client qui ne lit plus ne retient pas la connexion au-delà.
@@ -137,7 +158,7 @@ fn claim(shared: &Arc<Shared>, prev: Option<&str>) -> Option<Conn> {
     })
 }
 
-/// `GET /ws` (jeton vérifié par `security::guard_query_token`) : mise à niveau en WebSocket ; un
+/// `GET /media-analyzer/ws` (jeton vérifié par `security::guard_ws_token`) : mise à niveau en WebSocket ; un
 /// client déjà connecté perd la main, sauf refus d'une reconnexion automatique (voir [`claim`] :
 /// la connexion est alors fermée avec [`TAKEN_OVER`]).
 pub async fn upgrade(
@@ -165,9 +186,10 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|s| *s).await;
 }
 
-/// Connexion du client : lit ses appels, écrit réponses et événements, jusqu'à sa fermeture, une
-/// erreur (message trop grand compris), un signal de fermeture, la prise de main par un autre
-/// client (trame [`TAKEN_OVER`]) ou l'arrêt du pont.
+/// Connexion du client : lit ses appels, écrit réponses et événements, envoie un Ping toutes les
+/// [`PING_EVERY`], jusqu'à sa fermeture, une erreur (message trop grand compris), un signal de
+/// fermeture, la prise de main par un autre client (trame [`TAKEN_OVER`]), un silence de
+/// [`IDLE_TIMEOUT`] (trame [`IDLE_CLOSE`]) ou l'arrêt du pont.
 async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
     let Conn {
         claim,
@@ -177,64 +199,121 @@ async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
         kill,
         taken,
     } = conn;
-    let mut taken_over = false;
     let mut stop = shared.stop.clone();
     // Salut d'abord : le client ne se dit connecté qu'à sa réception.
     let hello = ServerMsg::Hello {
         hello: Hello { conn: id },
     }
     .to_text();
-    let mut open = tokio::select! {
+    let mut end = tokio::select! {
         biased;
-        () = taken.notified() => { taken_over = true; false }
-        () = stopped(&mut stop) => false,
-        sent = socket.send(Message::Text(hello.into())) => sent.is_ok(),
+        () = taken.notified() => End::TakenOver,
+        () = stopped(&mut stop) => End::Closed,
+        sent = socket.send(Message::Text(hello.into())) => {
+            if sent.is_ok() { End::Open } else { End::Closed }
+        }
     };
     let calls = Arc::new(Semaphore::new(MAX_CALLS));
     let mut permit: Option<OwnedSemaphorePermit> = None;
-    while open {
+    // Premier Ping une période après le salut ; un retard (pont occupé) décale les suivants.
+    let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_seen = Instant::now();
+    while end == End::Open {
         // Signaux d'abord (`biased`) : une prise de main signalée en même temps qu'un autre
         // signal envoie toujours sa trame [`TAKEN_OVER`].
         tokio::select! {
             biased;
-            () = taken.notified() => { taken_over = true; open = false }
-            () = kill.notified() => open = false,
-            () = stopped(&mut stop) => open = false,
+            () = taken.notified() => end = End::TakenOver,
+            () = kill.notified() => end = End::Closed,
+            () = stopped(&mut stop) => end = End::Closed,
+            _ = ping.tick() => {
+                // Pont qui ne lit plus le client (appels au plafond) : son silence ne compte pas.
+                if permit.is_none() {
+                    last_seen = Instant::now();
+                }
+                end = if last_seen.elapsed() >= IDLE_TIMEOUT {
+                    End::Idle
+                } else {
+                    let ping = Message::Ping(Bytes::new());
+                    let idle_at = last_seen + IDLE_TIMEOUT;
+                    send(&mut socket, ping, &taken, &kill, &mut stop, idle_at).await
+                };
+            }
             p = Arc::clone(&calls).acquire_owned(), if permit.is_none() => permit = p.ok(),
-            incoming = socket.recv(), if permit.is_some() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    let p = permit.take().expect("lecture seulement avec une place");
-                    call(&shared, &tx, &kill, p, text.as_str());
+            incoming = socket.recv(), if permit.is_some() => {
+                if matches!(incoming, Some(Ok(_))) {
+                    last_seen = Instant::now();
                 }
-                Some(Ok(Message::Binary(_))) => {
-                    let msg = ServerMsg::Bridge {
-                        id: 0,
-                        bridge_error: BridgeError::bad_message("message binaire"),
-                    };
-                    deliver(&tx, &kill, msg.to_text());
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let p = permit.take().expect("lecture seulement avec une place");
+                        call(&shared, &tx, &kill, p, text.as_str());
+                    }
+                    Some(Ok(Message::Binary(_))) => {
+                        let msg = ServerMsg::Bridge {
+                            id: 0,
+                            bridge_error: BridgeError::bad_message("message binaire"),
+                        };
+                        deliver(&tx, &kill, msg.to_text());
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => end = End::Closed,
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_)) | Err(_)) | None => open = false,
-            },
+            }
             Some(out) = rx.recv() => {
-                // L'envoi reste interruptible : un client qui ne lit plus ne retient pas l'arrêt.
-                tokio::select! {
-                    biased;
-                    () = taken.notified() => { taken_over = true; open = false }
-                    () = kill.notified() => open = false,
-                    () = stopped(&mut stop) => open = false,
-                    sent = socket.send(Message::Text(out.into())) => open = sent.is_ok(),
-                }
+                let msg = Message::Text(out.into());
+                let idle_at = last_seen + IDLE_TIMEOUT;
+                end = send(&mut socket, msg, &taken, &kill, &mut stop, idle_at).await;
             }
         }
     }
     // Le créneau est libéré avant la fermeture de la socket : un client qui a vu la connexion se
     // fermer peut se reconnecter aussitôt.
     drop(claim);
-    if taken_over {
-        let _ = tokio::time::timeout(CLOSE_WAIT, close_taken_over(&mut socket)).await;
+    let closing = match end {
+        End::TakenOver => Some((TAKEN_OVER, TAKEN_OVER_REASON)),
+        End::Idle => Some((IDLE_CLOSE, IDLE_CLOSE_REASON)),
+        End::Open | End::Closed => None,
+    };
+    if let Some((code, reason)) = closing {
+        let _ = tokio::time::timeout(CLOSE_WAIT, close_with(&mut socket, code, reason)).await;
     }
     drop(socket);
+}
+
+/// Issue d'une connexion, ou d'un envoi ([`send`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Toujours ouverte (envoi réussi).
+    Open,
+    /// Fermée sans trame du pont : client parti, erreur, signal `kill`, arrêt du pont.
+    Closed,
+    /// Un autre client a pris la main : trame [`TAKEN_OVER`].
+    TakenOver,
+    /// Client muet depuis [`IDLE_TIMEOUT`] : trame [`IDLE_CLOSE`].
+    Idle,
+}
+
+/// Envoie `msg`, interruptible : un client qui ne lit plus ne retient ni l'arrêt, ni une prise de
+/// main, ni la fermeture pour silence (à `idle_at`, fin de son délai de silence : le pont ne lit
+/// pas le client pendant l'envoi).
+async fn send(
+    socket: &mut WebSocket,
+    msg: Message,
+    taken: &Notify,
+    kill: &Notify,
+    stop: &mut watch::Receiver<bool>,
+    idle_at: Instant,
+) -> End {
+    tokio::select! {
+        biased;
+        () = taken.notified() => End::TakenOver,
+        () = kill.notified() => End::Closed,
+        () = stopped(stop) => End::Closed,
+        sent = socket.send(msg) => if sent.is_ok() { End::Open } else { End::Closed },
+        () = tokio::time::sleep_until(idle_at) => End::Idle,
+    }
 }
 
 /// Ferme la connexion d'un client remplacé : trame [`TAKEN_OVER`] (il apprend pourquoi et ne se
@@ -243,9 +322,15 @@ async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
 /// par un `RST` : fermeture brutale côté navigateur (`wasClean` faux), au risque d'y perdre la
 /// trame (une fermeture vue `1006` relancerait la reconnexion automatique).
 async fn close_taken_over(socket: &mut WebSocket) {
+    close_with(socket, TAKEN_OVER, TAKEN_OVER_REASON).await;
+}
+
+/// Envoie la trame de fermeture `code` (`reason`), puis lit jusqu'à la réponse du client (voir
+/// [`close_taken_over`]).
+async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let frame = CloseFrame {
-        code: TAKEN_OVER,
-        reason: TAKEN_OVER_REASON.into(),
+        code,
+        reason: reason.into(),
     };
     if socket.send(Message::Close(Some(frame))).await.is_err() {
         return;

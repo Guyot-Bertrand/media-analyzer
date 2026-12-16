@@ -55,17 +55,25 @@ export function useHost(): Host {
 }
 
 /**
- * Lit le lancement auprès de l'hôte (`Host.info`) tant qu'il n'est pas connu : à l'ouverture, puis
- * à chaque connexion rétablie si la lecture précédente a échoué (choix du transport en échec au
- * démarrage). Un hôte injoignable n'est pas une erreur à journaliser : la barre d'état le dit.
+ * Lit le lancement auprès de l'hôte (`Host.info`) : à l'ouverture, à chaque connexion rétablie si la
+ * lecture précédente a échoué (choix du transport en échec au démarrage), et de nouveau à chaque
+ * connexion rétablie après une perte : le pont a pu être relancé dans une autre version (bandeau de
+ * mise à jour) ou un autre mode. Un hôte injoignable n'est pas une erreur à journaliser : la barre
+ * d'état le dit.
  */
 export function useHostInfoLoader(): void {
   const { host, store } = useAppContext();
   const known = useStore(store, (s) => s.hostInfo !== null);
   const connection = useStore(store, (s) => s.connection);
   const asking = useRef(false);
+  /** Connexion perdue depuis la dernière lecture : relire à son retour. */
+  const stale = useRef(false);
   useEffect(() => {
-    if (known || asking.current || connection === "down" || connection === "taken-over" || connection === "token") return;
+    const lost = connection === "down" || connection === "taken-over" || connection === "token";
+    if (known && lost) stale.current = true;
+    const reread = known && stale.current && connection === "up";
+    if ((known && !reread) || asking.current || lost) return;
+    stale.current = false;
     asking.current = true;
     host.info().then(
       (hostInfo) => {

@@ -1,7 +1,7 @@
-//! Routes `/bytes/…` : méthodes de `EngineByteMethods`, octets bruts hors JSON. 200 : corps
-//! (pixels : plans bout à bout dans l'ordre de `FrameDescriptor.planes`) ; 204 : pixels du ticket
-//! plus gardés ; 409 : `ApiError` de la méthode, en JSON ; 400 : requête que le répartiteur ne
-//! relit pas (`BridgeError`). Même forme que les URL `frame://` de M6b.
+//! Routes `/media-analyzer/bytes/…` : méthodes de `EngineByteMethods`, octets bruts hors JSON.
+//! 200 : corps (pixels : plans bout à bout dans l'ordre de `FrameDescriptor.planes`) ; 204 :
+//! pixels du ticket plus gardés ; 409 : `ApiError` de la méthode, en JSON ; 400 : requête que le
+//! répartiteur ne relit pas (`BridgeError`). Même forme que les URL `frame://` de M6b.
 
 use std::sync::Arc;
 

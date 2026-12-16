@@ -539,10 +539,14 @@ export function bridgeHost(
   base: URL,
   token: string | null,
   fetchImpl?: typeof fetch,
-  /** Lancement déjà lu (`connectBridge`) : rendu par `info()` sans nouvelle requête. */
+  /**
+   * Lancement déjà lu (`connectBridge`) : rendu par le premier `info()` sans nouvelle requête ; les
+   * suivants (relecture après une reconnexion, pont peut-être relancé) interrogent le pont.
+   */
   known?: HostInfo,
 ): Host {
   const f = fetchImpl ?? ((input, init) => fetch(input, init));
+  let first = known;
   return {
     kind: "bridge",
     canDropFiles: false,
@@ -597,7 +601,11 @@ export function bridgeHost(
       return ((await res.json()) as { path: string }).path;
     },
     async info(): Promise<HostInfo> {
-      if (known !== undefined) return { ...known };
+      if (first !== undefined) {
+        const info = first;
+        first = undefined;
+        return { ...info };
+      }
       const res = await get(f, base, "host/info", token);
       if (!res.ok) return httpFailure(res);
       const info = hostInfo(await res.json().catch(() => null));
@@ -637,7 +645,7 @@ const TOKEN_HINT = "jeton du pont absent ou refusé : URL imprimée au lancement
  * Connexion au pont : lit `host/info` (avec `token` s'il est connu ; retenté tant que le pont n'est
  * pas joignable, voir `readInfo`), puis ouvre le transport avec le jeton si le pont en exige un,
  * sans sinon (un jeton gardé d'un ancien favori n'est plus envoyé). L'hôte rendu garde ce
- * lancement (`info()` sans nouvelle requête). Rejette `token` si le pont exige un jeton inconnu
+ * lancement pour son premier `info()` (sans nouvelle requête), puis relit `host/info`. Rejette `token` si le pont exige un jeton inconnu
  * ou refuse celui donné.
  */
 export async function connectBridge(opts: {

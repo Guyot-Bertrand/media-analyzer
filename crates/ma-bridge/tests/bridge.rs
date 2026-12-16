@@ -5,7 +5,9 @@ mod common;
 
 use common::{Client, cfg, connect_url, get, get_raw, refused, start, token};
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::{BridgeConfig, URL_PREFIX};
+use ma_bridge::{
+    BridgeConfig, IDLE_CLOSE, IDLE_CLOSE_REASON, IDLE_TIMEOUT, PING_EVERY, URL_PREFIX,
+};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
@@ -463,9 +465,10 @@ async fn a_second_client_takes_over_the_first() {
             .is_some()
     );
 
+    let protocols = format!("ma-bridge, ma-token.{}", token());
     let (ws, resp) = connect_url(
-        &common::ws_url(b, "/ws", &format!("?token={}", token())),
-        &[],
+        &common::ws_url(b, "/ws", ""),
+        &[("sec-websocket-protocol", &protocols)],
     )
     .await
     .expect("2e client accepté");
@@ -701,5 +704,116 @@ async fn a_forgotten_superseded_id_is_still_refused_while_another_client_holds_t
             .get("ok")
             .is_some()
     );
+    h.bridge.shutdown().await;
+}
+
+/// Reports M6a et paquets 0.6 : maintien de la connexion. Le pont envoie un Ping toutes les
+/// [`PING_EVERY`] ; un client qui répond (Pong automatique d'un navigateur) reste servi ; un
+/// client muet pendant [`IDLE_TIMEOUT`] reçoit une trame de fermeture [`IDLE_CLOSE`] (1001). Temps
+/// simulé : aucune attente réelle.
+#[tokio::test(start_paused = true)]
+async fn ws_ping_is_answered_and_idle_client_closed() {
+    use tokio::time::{Instant, sleep, sleep_until};
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    assert_eq!(PING_EVERY, std::time::Duration::from_secs(20));
+    assert_eq!(IDLE_TIMEOUT, std::time::Duration::from_secs(60));
+    assert_eq!(IDLE_CLOSE, 1001);
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+
+    // Client qui lit : chaque Ping reçoit son Pong (tungstenite répond en lisant, comme un
+    // navigateur) ; la connexion vit bien au-delà de `IDLE_TIMEOUT`.
+    let mut c = Client::connect(b).await;
+    let end = Instant::now() + IDLE_TIMEOUT * 5;
+    let mut pings = 0;
+    loop {
+        tokio::select! {
+            () = sleep_until(end) => break,
+            msg = c.ws.next() => match msg {
+                Some(Ok(Message::Ping(_))) => pings += 1,
+                other => panic!("Ping attendu : {other:?}"),
+            },
+        }
+    }
+    assert!(pings >= 14, "{pings} Ping en 300 s");
+    let r = c.call(1, "settings", json!({})).await;
+    assert!(r.get("ok").is_some(), "{r}");
+    common::close(c.ws).await;
+
+    // Client muet (ne lit rien, donc ne répond à rien) : fermé 1001 après `IDLE_TIMEOUT`, après
+    // deux Ping (20 s, 40 s). Lu sous tungstenite, octet par octet : lire une trame Ping avec lui
+    // y répondrait (Pong), sur une connexion déjà fermée.
+    let mut c = Client::connect(b).await;
+    sleep(IDLE_TIMEOUT + PING_EVERY / 2).await;
+    let tokio_tungstenite::MaybeTlsStream::Plain(tcp) = c.ws.get_mut() else {
+        panic!("connexion TCP simple attendue");
+    };
+    let mut raw = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(tcp, &mut raw)
+        .await
+        .expect("lecture jusqu'à la fin");
+    // Trames du serveur, non masquées : Ping vide (0x89 0x00) deux fois, puis fermeture (0x88)
+    // portant le code 1001 et la raison.
+    let mut want = vec![0x89, 0x00, 0x89, 0x00, 0x88];
+    want.push(u8::try_from(2 + IDLE_CLOSE_REASON.len()).unwrap());
+    want.extend_from_slice(&IDLE_CLOSE.to_be_bytes());
+    want.extend_from_slice(IDLE_CLOSE_REASON.as_bytes());
+    assert_eq!(raw, want);
+    assert_eq!(CloseCode::from(IDLE_CLOSE), CloseCode::Away);
+    // Le créneau est libre : un nouveau client est servi.
+    let mut c = Client::connect(b).await;
+    assert!(c.call(2, "settings", json!({})).await.get("ok").is_some());
+    common::close(c.ws).await;
+    h.bridge.shutdown().await;
+}
+
+/// Revue des paquets 0.6 : `/media-analyzer//x` donnait un reste `//x`, relu comme une autorité
+/// d'URI. Les barres en tête sont ramenées à une : rien n'est servi hors de `dist`.
+#[tokio::test]
+async fn double_slash_path_serves_nothing_outside_dist() {
+    let root = tempfile::tempdir().unwrap();
+    let dist = root.path().join("dist");
+    std::fs::create_dir(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html><p>app</p>").unwrap();
+    std::fs::write(root.path().join("secret.txt"), "secret").unwrap();
+    let h = start(BridgeConfig {
+        static_dir: Some(dist.clone()),
+        ..cfg()
+    })
+    .await;
+    let b = &h.bridge;
+    let secret = root.path().join("secret.txt");
+    let secret = secret.to_str().unwrap();
+    for path in [
+        format!("/media-analyzer/{secret}"),
+        format!("/media-analyzer//{secret}"),
+        format!("/media-analyzer///{secret}"),
+        "/media-analyzer//../secret.txt".to_owned(),
+        "/media-analyzer//%2e%2e/secret.txt".to_owned(),
+        "/media-analyzer//etc/passwd".to_owned(),
+        "/media-analyzer//secret.txt".to_owned(),
+    ] {
+        let r = get_raw(b, &path).send().await.unwrap();
+        let status = r.status().as_u16();
+        let body = r.text().await.unwrap();
+        assert_ne!(status, 200, "{path} : {body}");
+        assert!(
+            !body.contains("secret") && !body.contains("root:"),
+            "{path}"
+        );
+    }
+    // Les barres en trop ne changent pas le fichier servi.
+    for path in [
+        "/media-analyzer//index.html",
+        "/media-analyzer///index.html",
+    ] {
+        let r = get_raw(b, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{path}");
+        assert_eq!(
+            r.text().await.unwrap(),
+            "<!doctype html><p>app</p>",
+            "{path}"
+        );
+    }
     h.bridge.shutdown().await;
 }
