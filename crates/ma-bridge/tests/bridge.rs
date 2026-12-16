@@ -3,11 +3,11 @@
 
 mod common;
 
-use common::{Client, cfg, get, start, token};
+use common::{Client, cfg, connect_url, get, get_raw, refused, start, token};
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::BridgeConfig;
+use ma_bridge::{BridgeConfig, URL_PREFIX};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 #[tokio::test]
 async fn call_round_trip_reports_ok_and_api_errors() {
@@ -340,6 +340,8 @@ fn completion_is_sorted_and_capped() {
 async fn static_files_are_served_without_token() {
     let dist = tempfile::tempdir().unwrap();
     std::fs::write(dist.path().join("index.html"), "<!doctype html><p>app</p>").unwrap();
+    std::fs::create_dir(dist.path().join("assets")).unwrap();
+    std::fs::write(dist.path().join("assets/app.js"), "export {};").unwrap();
     let h = start(BridgeConfig {
         static_dir: Some(dist.path().to_owned()),
         ..cfg()
@@ -348,11 +350,85 @@ async fn static_files_are_served_without_token() {
     let r = get(&h.bridge, "/").send().await.unwrap();
     assert_eq!(r.status().as_u16(), 200);
     assert_eq!(r.text().await.unwrap(), "<!doctype html><p>app</p>");
+    let r = get(&h.bridge, "/assets/app.js").send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.text().await.unwrap(), "export {};");
+    // Hors du préfixe : rien n'est servi.
+    for path in [
+        "/index.html",
+        "/assets/app.js",
+        "/media-analyzerx/index.html",
+    ] {
+        let r = get_raw(&h.bridge, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 404, "{path}");
+    }
     h.bridge.shutdown().await;
     // Sans dossier statique : 404 hors des routes du pont.
     let h = start(cfg()).await;
     let r = get(&h.bridge, "/").send().await.unwrap();
     assert_eq!(r.status().as_u16(), 404);
+    h.bridge.shutdown().await;
+}
+
+/// Tout vit sous `/media-analyzer/` : `/` et `/media-analyzer` y redirigent (308, requête
+/// gardée) ; les routes du pont sans préfixe n'existent pas.
+#[tokio::test]
+async fn routes_live_under_the_url_prefix() {
+    assert_eq!(URL_PREFIX, "/media-analyzer");
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    assert!(
+        b.url()
+            .ends_with(&format!("/media-analyzer/?token={}", token())),
+        "{}",
+        b.url()
+    );
+    for (path, to) in [
+        ("/", "/media-analyzer/"),
+        ("/media-analyzer", "/media-analyzer/"),
+        ("/?token=ab", "/media-analyzer/?token=ab"),
+        (
+            "/media-analyzer?token=ab&x=1",
+            "/media-analyzer/?token=ab&x=1",
+        ),
+    ] {
+        let r = get_raw(b, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 308, "{path}");
+        assert_eq!(r.headers()["location"].to_str().unwrap(), to, "{path}");
+    }
+    // Sans préfixe : 404, jeton valide ou non.
+    for path in [
+        "/ws?token=x",
+        "/host/stat?path=/",
+        "/bytes/frame_pixels/1/1",
+    ] {
+        let r = get_raw(b, path)
+            .header("x-ma-token", token())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 404, "{path}");
+    }
+    let bare = format!("ws://{}/ws?token={}", b.addr(), token());
+    assert_eq!(
+        refused(connect_url(&bare, &[]).await.map(|(ws, _)| ws)),
+        404
+    );
+    // Sous le préfixe : comme avant.
+    let r = get(b, "/host/stat?path=/")
+        .header("x-ma-token", token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let r = get(b, "/bytes/frame_pixels/1/1")
+        .header("x-ma-token", token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    let mut c = Client::connect(b).await;
+    assert!(c.call(1, "settings", json!({})).await.get("ok").is_some());
     h.bridge.shutdown().await;
 }
 
@@ -369,4 +445,261 @@ async fn shutdown_closes_the_open_client() {
             Some(Ok(_)) => {}
         }
     }
+}
+
+/// Décision du porteur (paquets 0.6) : un 2e client prend la main. Il est accepté (101) ; le 1er
+/// reçoit une trame de fermeture 4001 `taken-over`, puis plus rien ; les événements vont au 2e.
+#[tokio::test]
+async fn a_second_client_takes_over_the_first() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let mut first = Client::connect(b).await;
+    assert!(
+        first
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+
+    let (ws, resp) = connect_url(
+        &common::ws_url(b, "/ws", &format!("?token={}", token())),
+        &[],
+    )
+    .await
+    .expect("2e client accepté");
+    assert_eq!(resp.status().as_u16(), 101);
+    let mut second = Client::from_ws(ws).await;
+
+    // Le 1er : trame de fermeture 4001 `taken-over`, puis fin du flux.
+    let frame = loop {
+        match first.ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            other => panic!("fermeture attendue : {other:?}"),
+        }
+    };
+    let frame = frame.expect("trame de fermeture avec code");
+    assert_eq!(frame.code, CloseCode::Library(4001));
+    assert_eq!(frame.reason.as_str(), "taken-over");
+
+    // Les événements vont au 2e (`open_ts_ref` attend l'événement `session` prête).
+    open_ts_ref(&mut second).await;
+    // Le 1er ne reçoit plus rien.
+    loop {
+        match first.ws.next().await {
+            None | Some(Err(_)) => break,
+            Some(Ok(Message::Close(_) | Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(other)) => panic!("rien après la prise de main : {other:?}"),
+        }
+    }
+
+    // Le 1er reprend la main à son tour : le 2e est fermé de même.
+    let mut again = Client::connect(b).await;
+    assert!(
+        again
+            .call(9, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    let frame = loop {
+        match second.ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(_)) => {}
+            other => panic!("fermeture attendue : {other:?}"),
+        }
+    };
+    assert_eq!(frame.expect("code").code, CloseCode::Library(4001));
+    h.bridge.shutdown().await;
+}
+
+/// Prise de main sous charge, répétée : le client remplacé, qui envoie encore des appels, reçoit
+/// toujours la trame 4001 `taken-over` avant la fin du flux.
+#[tokio::test]
+async fn a_takeover_always_delivers_the_close_frame() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let mut old = Client::connect(b).await;
+    for round in 0..200 {
+        let (mut sink, mut stream) = old.ws.split();
+        // Appels envoyés sans relâche jusqu'à la fermeture.
+        let sender = tokio::spawn(async move {
+            for id in 0u64.. {
+                let text = json!({ "id": id, "method": "settings", "request": {} }).to_string();
+                if sink.send(Message::text(text)).await.is_err() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        let new = Client::connect(b).await;
+        let end = loop {
+            match stream.next().await {
+                Some(Ok(Message::Close(frame))) => break Ok(frame),
+                Some(Ok(_)) => {}
+                other => break Err(format!("{other:?}")),
+            }
+        };
+        // Fermeture propre : le pont attend la réponse du client avant de clore la connexion TCP
+        // (pas de `RST`, qui peut faire perdre la trame au navigateur).
+        let after = stream.next().await;
+        sender.abort();
+        assert!(
+            after.is_none()
+                || matches!(
+                    after,
+                    Some(Err(WsError::ConnectionClosed | WsError::AlreadyClosed))
+                ),
+            "tour {round} : fin brutale après la trame : {after:?}"
+        );
+        let frame = end.unwrap_or_else(|e| panic!("tour {round} : fermeture 4001 attendue, {e}"));
+        let frame = frame.unwrap_or_else(|| panic!("tour {round} : trame sans code"));
+        assert_eq!(frame.code, CloseCode::Library(4001), "tour {round}");
+        assert_eq!(frame.reason.as_str(), "taken-over", "tour {round}");
+        old = new;
+    }
+    h.bridge.shutdown().await;
+}
+
+/// Une reconnexion automatique qui présente une connexion remplacée par une prise de main est
+/// fermée aussitôt avec 4001, sans salut ni prise de main ; sans identifiant précédent (ou avec
+/// celui d'une connexion perdue autrement), la connexion prend la main.
+#[tokio::test]
+async fn a_superseded_reconnection_is_refused_and_a_fresh_one_takes_over() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let first = Client::connect(b).await;
+    let replaced = first.conn.clone();
+    let mut second = Client::connect(b).await;
+    assert_ne!(second.conn, replaced);
+    // Le 1er a perdu la main ; sa reconnexion automatique est refusée par une trame 4001.
+    let mut ws = common::connect_prev(b, &replaced).await;
+    let frame = loop {
+        match ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            other => panic!("fermeture 4001 attendue, sans salut : {other:?}"),
+        }
+    };
+    assert_eq!(frame.expect("code").code, CloseCode::Library(4001));
+    // Le 2e garde la main.
+    assert!(
+        second
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+
+    // Connexion du 2e perdue sans prise de main (fermée par le client) : sa reconnexion
+    // automatique avec son identifiant prend la main.
+    let lost = second.conn.clone();
+    common::close(second.ws).await;
+    let mut back = Client::from_ws(common::connect_prev(b, &lost).await).await;
+    assert!(
+        back.call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+
+    // Sans identifiant (« Reprendre ici », page neuve) : prise de main, même pour le 1er.
+    let mut fresh = Client::connect(b).await;
+    assert!(
+        fresh
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    let frame = loop {
+        match back.ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(_)) => {}
+            other => panic!("fermeture 4001 attendue : {other:?}"),
+        }
+    };
+    assert_eq!(frame.expect("code").code, CloseCode::Library(4001));
+    drop(first);
+    h.bridge.shutdown().await;
+}
+
+/// Attend la trame de fermeture 4001 sur `ws`, sans salut ni autre message texte avant.
+async fn refused_with_4001(ws: &mut common::Ws) {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let frame = loop {
+        match ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            other => panic!("fermeture 4001 attendue, sans salut : {other:?}"),
+        }
+    };
+    assert_eq!(frame.expect("code").code, CloseCode::Library(4001));
+}
+
+/// Une reconnexion automatique ne prend le créneau que s'il est libre ou tenu par sa propre
+/// connexion précédente : un identifiant inconnu (pont relancé entre-temps) ne prend jamais la
+/// main à un autre onglet vivant.
+#[tokio::test]
+async fn an_automatic_reconnection_never_takes_over_another_live_client() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    // Créneau tenu par X : identifiant inconnu (d'un autre lancement) refusé, X reste servi.
+    let mut x = Client::connect(b).await;
+    let mut ws = common::connect_prev(b, "0123456789abcdef-1").await;
+    refused_with_4001(&mut ws).await;
+    assert!(x.call(1, "settings", json!({})).await.get("ok").is_some());
+
+    // Identifiant de la connexion qui tient le créneau (sa socket morte, pas encore vue par le
+    // pont) : acceptée, elle reprend le créneau.
+    let mut again = Client::from_ws(common::connect_prev(b, &x.conn).await).await;
+    assert!(
+        again
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    common::close(again.ws).await;
+    drop(x);
+
+    // Créneau libre (pont relancé, aucun autre onglet) : identifiant inconnu accepté.
+    let mut alone = Client::from_ws(common::connect_prev(b, "0123456789abcdef-2").await).await;
+    assert!(
+        alone
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    h.bridge.shutdown().await;
+}
+
+/// Au-delà de `SUPERSEDED_KEEP` (256) prises de main, les plus anciens identifiants remplacés sont
+/// oubliés : ils tombent sous la règle de l'identifiant inconnu, refusé tant qu'un autre client
+/// tient le créneau.
+#[tokio::test]
+async fn a_forgotten_superseded_id_is_still_refused_while_another_client_holds_the_slot() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let first = Client::connect(b).await;
+    let oldest = first.conn.clone();
+    let mut holder = first;
+    for _ in 0..300 {
+        holder = Client::connect(b).await;
+    }
+    let mut ws = common::connect_prev(b, &oldest).await;
+    refused_with_4001(&mut ws).await;
+    assert!(
+        holder
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    h.bridge.shutdown().await;
 }

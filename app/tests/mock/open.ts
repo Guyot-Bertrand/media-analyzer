@@ -5,7 +5,7 @@ import { expect, type Page } from "@playwright/test";
 
 /** Ouvre le fichier de l'enregistrement `name` (`ts_ref` ⇒ `ts_ref.ts`) depuis l'accueil. */
 export async function openRecorded(page: Page, name: string, file: string): Promise<void> {
-  await page.goto(`/?mock=${name}`);
+  await page.goto(`./?mock=${name}`);
   await expect(page.getByTestId("welcome")).toBeVisible();
   await page.getByTestId("welcome-open").click();
   await page.getByTestId("open-path").fill(file);

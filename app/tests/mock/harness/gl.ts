@@ -138,6 +138,8 @@ const host: Host = {
   complete: () => Promise.resolve([]),
   list: () => Promise.resolve({ ok: false, reason: "missing" }),
   home: () => Promise.resolve(null),
+  info: () => Promise.resolve({ version: "mock", mode: "dev", token: false }),
+  quit: () => Promise.resolve(),
 };
 const view = createElement(VideoView, { createRenderer: renderer });
 createRoot(root).render(

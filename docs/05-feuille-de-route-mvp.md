@@ -23,8 +23,9 @@
 | **M4** | **Syntaxe vidéo** | `ma-h264`, `ma-h265`, `ma-mpeg2v` : arbres syntaxiques (mode rapide / détaillé), paramètres actifs, données Séquence/Image, grilles de slices/tiles | M2a |
 | **M5** | **Moteur applicatif** | `ma-engine` : session, jobs annulables avec progression, API de requêtes (structure, images, syntaxe, rapport paginé, débits, TR 101 290), exports, intégration de M1 à M4 | M1, M3, M4 |
 | **M6a** | **Interface sur le vrai moteur** | Interface React/TypeScript dans un navigateur (`app/`), branchée au vrai moteur par le pont local `ma-bridge` (répartiteur du contrat `ma_engine::api::dispatch`) ; mock d'enregistrements pour les tests sans moteur ; i18n Fluent FR/EN et pseudo-langue ; composants des maquettes (AppShell, TitleBar, StructureTree, ThumbnailBar, VideoView, SyntaxView, TransportView, BitrateView, DataPanel, ReportTable, StatusBar, Welcome, Settings) ; tests Vitest + Playwright (mock et pont) dans `cargo xtask ci` | M0 (contrat `api`), M5 |
+| **Paquets 0.6** | **Paquets Ubuntu et Fedora** (étape demandée par le porteur le 2026-12-15) | Binaire livré `media-analyzer` (crate `ma-app` : port fixe 27820, préfixe `/media-analyzer/`, jeton facultatif, une instance par port, « Quitter l'application », service de session `serve`), `cargo xtask package` (`.deb` Ubuntu 24.04, `.rpm` Fedora 44 + RPM Fusion), CI sur tag `v*` (paquets, vérification en conteneur propre, version GitHub avec `SHA256SUMS`), notice `docs/INSTALL.md` ; spec `docs/superpowers/specs/2026-12-15-paquets-0.6-design.md` | M6a |
 | **M6b** | **Application Tauri** | Adaptateur Tauri du répartiteur, protocole `frame://`, dialogues et glisser-déposer natifs (la fenêtre « Ouvrir un fichier » intégrée existe depuis M6a, branche `feat/m6a-ouverture-et-molette`, et reste pour le mode navigateur ; le dialogue natif d'ouverture reste en M6b), mesures de l'interface réelle (reports M6b ci-dessous) | M6a |
-| **M7** | **Intégration et livraison** | Tests bout en bout WebdriverIO sur corpus, comparaison visuelle aux maquettes, paquets AppImage / .deb, garde de livraison (toutes les exigences MVP implémentées et couvertes) | tout |
+| **M7** | **Intégration et livraison** | Tests bout en bout WebdriverIO sur corpus, comparaison visuelle aux maquettes, paquets de livraison restants (AppImage ; `.deb` et `.rpm` faits en 0.6), garde de livraison (toutes les exigences MVP implémentées et couvertes) | tout |
 
 **Parallélisation possible** : après M0, M1 et M2a sont indépendants. Après M2a, M2b, M3 et M4 aussi. M6 peut démarrer sur le mock dès que le contrat `api` est fixé, au début de M5.
 
@@ -40,6 +41,7 @@
 | **M4** | Implémenté (branche mvp/m4-syntaxe-video) ; mesures dans 10-mesures-m4.md ; contrôle de syntaxe : à la demande (10 §1). |
 | **M5** | Implémenté (branche mvp/m5-moteur-applicatif) ; mesures dans 11-mesures-m5.md ; contrat de l'interface figé à la version 1 (contract/), commit cd2cf1c. |
 | **M6a** | Implémenté (branche `mvp/m6a-interface`) : interface dans un navigateur sur le vrai moteur par le pont local ; revue de l'interface sur le vrai moteur dans `12-revue-m6a.md` (point de passage n° 3). Retours du porteur traités le 2026-12-15 (branche `feat/m6a-ouverture-et-molette`) : fenêtre « Ouvrir un fichier » qui parcourt le disque (UI.OPEN.01), défilement des vignettes à la molette (NAV.THUMB.04), corpus dans `corpus/generated` et `corpus/public`. |
+| **Paquets 0.6** | Implémenté (branche `feat/paquets-0.6`) : paquets `media-analyzer_0.6.0-1_amd64.deb` et `media-analyzer-0.6.0-1.fc44.x86_64.rpm` (Fedora 45 non prise en charge : FFmpeg 9), notice `docs/INSTALL.md` (consommation au repos du service mesurée). Publication : pousser `main` et poser le tag `v0.6.0` avec l'accord du porteur. |
 | M6b et M7 | À faire. |
 
 ## Reports de M2a vers les sous-plans suivants
@@ -318,6 +320,35 @@ Relevés à la relecture finale de la branche `feat/m6a-ouverture-et-molette` (m
 - Barre des vignettes, suivi du focus (`focusInList`, `app/src/components/ThumbnailBar/ThumbnailBar.tsx`) : si le focus tombe alors que la liste ne peut pas le reprendre (aucune vignette, erreur affichée), l'indicateur reste vrai ; un focus tombé ensuite ailleurs sur `body` serait ramené dans les vignettes au prochain changement d'image ou de fenêtre. Correctif : remettre l'indicateur à faux quand rien n'est focalisable.
 - `ThumbnailBar.tsx` (737 lignes, ajustements d'état pendant le rendu) et `FileBrowser.tsx` (plus de 400 lignes) : à découper.
 - Fenêtre d'ouverture : liste non virtualisée (10 000 lignes au plus, `content-visibility: auto` sur les lignes) ; `/host/home` refusé quand `HOME` est relatif, vérifié sur la fonction seulement (fixer `HOME` dans un test demanderait du code `unsafe`).
+
+## Reports de l'étape Paquets 0.6
+
+Relevés pendant l'étape (branche `feat/paquets-0.6`, revues des tâches), non bloquants — **M6b**, ou première occasion, sauf mention.
+
+Interface et pont :
+
+- Bannière de proposition d'analyse affichée à la fin de l'indexation : elle décale le bouton « Lancer » de la vue Transport (~18 px), un vrai clic peut donc être perdu (cause du test instable, corrigé côté tests par `analysisProposed`). Décision de mise en page à prendre.
+- **Outillage** : les autres specs e2e en mode « à la demande » sans `analysisProposed` ont la même course latente.
+- Commentaires de doc obsolètes qui citent des routes sans le préfixe `/media-analyzer/` : en-tête de `ma-bridge/src/security.rs`, `ws.rs:1`, `bytes.rs:1`, `protocol.rs:49`, aide de `--dev` dans `xtask/src/ui.rs`.
+- `static_file` : un chemin `/media-analyzer//x` donne un reste qui commence par `//` ; sûr en pratique (`ServeDir` n'utilise que le chemin), ni commenté ni testé.
+- Prise de main différée possible : après un clic « Reprendre ici » raté pendant que le pont est arrêté, les reconnexions automatiques sans identifiant précédent peuvent reprendre la main à un autre onglet revenu entre-temps (pas de boucle). Le drapeau `explicit` reste vrai si `open()` rejette (théorique).
+- `host/info` est mis en cache dans l'onglet et jamais relu : un pont relancé dans un autre mode ou une autre version n'est pas vu tant que l'onglet reste ouvert.
+- **Outillage** : `ui serve --dev` : la page servie par Vite n'a pas les en-têtes anti-cadre (développement seulement).
+
+Binaire `media-analyzer` :
+
+- Erreurs d'usage de clap en anglais.
+- L'attente du nettoyage à l'arrêt couvre le dossier de travail partagé, pas un dossier de travail personnalisé (ses fichiers sont balayés au démarrage suivant).
+- **Résolu (revue finale des paquets 0.6, avant le premier tag public)** : le port par défaut était 47820, dans la plage éphémère de Linux (32768–60999), où une auto-connexion TCP était possible (la sonde rendait alors « Foreign » au lieu de « Free »). Il passe à **27820**, hors de cette plage ; aucun favori publié n'avait l'ancien port.
+- `token = true` avec un navigateur en snap ou en flatpak (Firefox d'Ubuntu) : la page de lancement (0600, dans `$XDG_RUNTIME_DIR/media-analyzer/`) n'est pas lisible par le navigateur confiné ; contournement documenté dans `docs/INSTALL.md` (`media-analyzer url --with-token` et un favori). Piste robuste : `OpenURI` de xdg-desktop-portal avec un descripteur.
+- Binaire construit en local : ~276 chemins `/home/<compte>/…` (emplacements des paniques) ; `--remap-path-prefix` les retirerait. Les paquets publiés viennent de la CI.
+
+Paquets et CI (**Outillage**) :
+
+- rpm : cargo-generate-rpm ne déclare pas les dossiers, des dossiers vides restent après `dnf remove` (dit dans `docs/INSTALL.md`). La description du rpm est le résumé.
+- Le test d'identité des paquets (`packaging_metadata_carries_no_personal_identity`) ne parcourt pas `packaging/` récursivement.
+- rpm construit sur Fedora 44 avec libclang 21 (`LIBCLANG_PATH=/usr/lib64/llvm21/lib64`, BUILD.md) : bindgen 0.71 (rsmpeg 0.18 → rusty_ffmpeg 0.16.7) produit des structures vides avec libclang 22. À revoir à la prochaine version de rsmpeg. **Fedora 45** (FFmpeg 9, libavcodec 63) n'est pas prise en charge tant que rsmpeg ne gère pas FFmpeg 9 (PR 256).
+- CI : le `kill -TERM` du test de fumée n'est pas gardé (course rare : échec sans message) ; le délai de 10 min de `verify-rpm` est peut-être juste si les miroirs sont lents.
 
 ## Reports de M2b vers M8
 

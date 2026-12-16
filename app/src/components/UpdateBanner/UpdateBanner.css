@@ -1,0 +1,47 @@
+/* Bandeau de mise à jour, en haut de l'application (aucune maquette : même gabarit que le bandeau
+   des analyses, AnalysisBanner.css) : 36 px, fond bg-2, filet du bas. */
+.ub {
+  flex: none;
+  min-height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: var(--fs-ui);
+}
+
+.ub-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ub-hint {
+  color: var(--text-2);
+}
+
+.ub-command {
+  font-family: var(--font-mono);
+  color: var(--text);
+  user-select: all;
+}
+
+.ub-button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Au-dessus de l'écran, dans la colonne de `.app-root` (global.css) : hauteur propre. */
+.app-root > .ub {
+  flex: none;
+}

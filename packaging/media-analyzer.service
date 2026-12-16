@@ -1,0 +1,10 @@
+[Unit]
+Description=Media Analyzer
+Documentation=file:///usr/share/doc/media-analyzer/README
+
+[Service]
+ExecStart=/usr/bin/media-analyzer serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

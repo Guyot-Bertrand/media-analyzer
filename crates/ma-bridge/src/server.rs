@@ -1,5 +1,6 @@
 //! Serveur du pont : écoute, routes, état partagé, fil des événements, arrêt.
 
+use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -7,41 +8,85 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
-use axum::middleware::from_fn_with_state;
-use axum::routing::get;
+use axum::extract::Request;
+use axum::http::{StatusCode, Uri};
+use axum::middleware::{from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
 use ma_engine::Engine;
 use ma_engine::api::dispatch::event_json;
 use ma_engine::events::EventReceiver;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tower_http::services::ServeDir;
 
 use crate::protocol::ServerMsg;
-use crate::security::{Access, guard_header_token, guard_query_token, guard_site, random_token};
-use crate::{bytes, host, ws};
+use crate::security::{
+    Access, guard_client, guard_header_token, guard_query_token, guard_site, random_token,
+};
+use crate::{URL_PREFIX, bytes, host, ws};
 
 /// Attente d'un événement par le fil `ma-bridge-events` avant de relire le signal d'arrêt.
 const EVENT_POLL: Duration = Duration::from_millis(100);
+
+/// Attente, au plus, de la fin des connexions (qui tiennent le moteur) à l'arrêt du pont.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
+
+/// Jeton exigé par `/ws`, `/bytes/…` et `/host/…`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Auth {
+    /// Jeton tiré au lancement (binaire `ma-bridge`, `cargo xtask ui serve`, tests).
+    #[default]
+    Random,
+    /// Jeton imposé (jeton persistant du binaire installé, tests).
+    Fixed(String),
+    /// Aucun jeton : les gardes de jeton laissent passer ; `Host` et `Origin` restent contrôlés
+    /// sur toutes les routes.
+    Disabled,
+}
+
+/// Mode de lancement, rendu par `GET /host/info` ; seul le premier plan accepte
+/// `POST /host/quit`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Binaire installé lancé au premier plan (menu des applications, terminal).
+    Foreground,
+    /// Binaire installé en service de session (`media-analyzer serve`).
+    Serve,
+    /// Développement : binaire `ma-bridge`, `cargo xtask ui serve`, tests.
+    #[default]
+    Dev,
+}
 
 /// Réglages du pont.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BridgeConfig {
     /// Port d'écoute sur 127.0.0.1 ; 0 : port libre choisi par le système.
     pub port: u16,
-    /// Dossier servi pour les chemins hors `/ws`, `/bytes/…` et `/host/…` (`app/dist`).
+    /// Dossier servi sous `/media-analyzer/` pour les chemins hors `ws`, `bytes/…` et `host/…`
+    /// (`app/dist`).
     pub static_dir: Option<PathBuf>,
     /// Origine du serveur Vite (`http://127.0.0.1:5173`) acceptée en plus de celle du pont.
     pub dev_origin: Option<String>,
-    /// Jeton imposé (tests seulement) ; `None` : tiré au lancement.
-    pub token: Option<String>,
+    /// Jeton exigé (tiré au lancement par défaut).
+    pub auth: Auth,
+    /// Mode de lancement (`GET /host/info`, `POST /host/quit`).
+    pub mode: Mode,
+    /// Version rendue par `GET /host/info` (`env!("CARGO_PKG_VERSION")` de l'appelant).
+    pub version: String,
 }
 
 /// Client WebSocket courant : file bornée de ses messages sortants et signal de fermeture.
 pub(crate) struct ClientSlot {
     pub conn: u64,
+    /// Identifiant dit au client (salut), gardé dans [`Shared::superseded`] s'il perd la main.
+    pub id: String,
     pub tx: Outbox,
     /// Ferme la connexion (file pleine, appel en panique).
     pub kill: Arc<Notify>,
+    /// Ferme la connexion avec la trame `ws::TAKEN_OVER` : un autre client a pris la main.
+    pub taken: Arc<Notify>,
 }
 
 impl ClientSlot {
@@ -138,24 +183,45 @@ pub(crate) fn deliver(tx: &Outbox, kill: &Notify, text: String) {
 pub(crate) struct Shared {
     pub engine: Arc<Engine>,
     pub access: Access,
-    /// Un seul client à la fois.
+    /// Un seul client à la fois (le dernier connecté).
     pub slot: Mutex<Option<ClientSlot>>,
     pub next_conn: AtomicU64,
+    /// Préfixe aléatoire du lancement : les identifiants de connexion ne se répètent pas d'un
+    /// lancement du pont à l'autre.
+    pub instance: String,
+    /// Identifiants des dernières connexions remplacées par une prise de main (au plus
+    /// `ws::SUPERSEDED_KEEP`) : leur reconnexion automatique est refusée.
+    pub superseded: Mutex<VecDeque<String>>,
     /// Passe à `true` à l'arrêt du pont : les connexions WebSocket se ferment.
     pub stop: watch::Receiver<bool>,
+    pub mode: Mode,
+    pub version: String,
+    /// Passe à `true` à la demande « Quitter » (`POST /host/quit`, premier plan).
+    pub quit: watch::Sender<bool>,
+    /// Lâché avec le dernier `Arc<Shared>` : `Bridge::shutdown` attend que plus rien ne tienne
+    /// le moteur par le pont.
+    _released: oneshot::Sender<()>,
 }
 
 impl Shared {
     pub fn slot(&self) -> MutexGuard<'_, Option<ClientSlot>> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    pub fn superseded(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.superseded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Pont en marche.
 pub struct Bridge {
     addr: SocketAddr,
-    token: String,
+    token: Option<String>,
     stop: watch::Sender<bool>,
+    quit: watch::Receiver<bool>,
+    released: Option<oneshot::Receiver<()>>,
     events_stop: Arc<AtomicBool>,
     server: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
     events: Option<std::thread::JoinHandle<()>>,
@@ -172,21 +238,31 @@ impl Bridge {
     ) -> std::io::Result<Bridge> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port)).await?;
         let addr = listener.local_addr()?;
-        let token = match cfg.token {
-            Some(t) => t,
-            None => random_token()?,
+        let token = match cfg.auth {
+            Auth::Random => Some(random_token()?),
+            Auth::Fixed(t) => Some(t),
+            Auth::Disabled => None,
         };
         let access = Access::new(addr.port(), cfg.dev_origin.as_deref(), token.clone())?;
         let (stop, stop_rx) = watch::channel(false);
+        let (quit_tx, quit) = watch::channel(false);
+        let (released_tx, released) = oneshot::channel();
         let shared = Arc::new(Shared {
             engine,
             access,
             slot: Mutex::new(None),
             next_conn: AtomicU64::new(1),
+            instance: random_token()?[..16].to_owned(),
+            superseded: Mutex::new(VecDeque::new()),
             stop: stop_rx.clone(),
+            mode: cfg.mode,
+            version: cfg.version,
+            quit: quit_tx,
+            _released: released_tx,
         });
 
-        // Routes protégées : le jeton est exigé par construction (couche de chaque sous-routeur).
+        // Routes protégées : le jeton (s'il est activé) est exigé par construction (couche de
+        // chaque sous-routeur).
         let ws_routes = Router::new()
             .route("/ws", get(ws::upgrade))
             .route_layer(from_fn_with_state(Arc::clone(&shared), guard_query_token));
@@ -203,12 +279,20 @@ impl Bridge {
             .route("/host/complete", get(host::complete))
             .route("/host/list", get(host::list))
             .route("/host/home", get(host::home))
-            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_header_token));
-        let mut router = ws_routes.merge(http_routes);
-        if let Some(dir) = cfg.static_dir {
-            router = router.fallback_service(ServeDir::new(dir));
-        }
-        // `Host` et `Origin` : toutes les routes, fichiers statiques compris.
+            .route("/host/info", get(host::info))
+            .route("/host/quit", post(host::quit))
+            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_header_token))
+            // Couche externe, vue d'abord : `x-ma-client` (voir `security`).
+            .route_layer(from_fn(guard_client));
+        // Tout vit sous `URL_PREFIX` ; `/` et le préfixe sans `/` final y redirigent ; les autres
+        // chemins du préfixe servent l'application construite, le reste est 404.
+        let files = cfg.static_dir.map(ServeDir::new);
+        let router = Router::new()
+            .nest(URL_PREFIX, ws_routes.merge(http_routes))
+            .route("/", get(to_prefix))
+            .route(URL_PREFIX, get(to_prefix))
+            .fallback(move |req: Request| static_file(files.clone(), req));
+        // `Host` et `Origin` : toutes les routes, fichiers statiques et redirections compris.
         let app = router
             .layer(from_fn_with_state(Arc::clone(&shared), guard_site))
             .with_state(Arc::clone(&shared));
@@ -227,6 +311,8 @@ impl Bridge {
             addr,
             token,
             stop,
+            quit,
+            released: Some(released),
             events_stop,
             server: Some(server),
             events: Some(events),
@@ -239,20 +325,39 @@ impl Bridge {
         self.addr
     }
 
-    /// Jeton du lancement.
+    /// Jeton du lancement ; `None` si le jeton est désactivé ([`Auth::Disabled`]).
     #[must_use]
-    pub fn token(&self) -> &str {
-        &self.token
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
     }
 
-    /// URL à ouvrir dans le navigateur (`http://127.0.0.1:<port>/?token=<hex>`).
+    /// URL à ouvrir dans le navigateur : `http://127.0.0.1:<port>/media-analyzer/`, suivie de
+    /// `?token=<jeton>` si un jeton est exigé.
     #[must_use]
     pub fn url(&self) -> String {
-        format!("http://{}/?token={}", self.addr, self.token)
+        match &self.token {
+            Some(t) => format!("http://{}{URL_PREFIX}/?token={t}", self.addr),
+            None => format!("http://{}{URL_PREFIX}/", self.addr),
+        }
+    }
+
+    /// Se résout à la demande « Quitter l'application » (`POST /host/quit`, premier plan
+    /// seulement), aussitôt si elle a déjà eu lieu ; jamais sinon. À l'appelant d'arrêter alors
+    /// le pont ([`Bridge::shutdown`]) puis le moteur.
+    pub fn quit_requested(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut quit = self.quit.clone();
+        async move {
+            if quit.wait_for(|q| *q).await.is_err() {
+                // Pont détruit sans demande : rien ne viendra.
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     /// Arrête le pont : ferme la connexion du client, cesse d'écouter, arrête le fil des
-    /// événements.
+    /// événements, puis attend (au plus `RELEASE_WAIT`) que les connexions aient lâché l'état
+    /// partagé : au retour, le pont ne tient plus le moteur, sauf un appel encore en cours
+    /// d'exécution (il le lâche en finissant).
     pub async fn shutdown(mut self) {
         self.signal_stop();
         if let Some(server) = self.server.take() {
@@ -260,6 +365,9 @@ impl Bridge {
         }
         if let Some(events) = self.events.take() {
             let _ = tokio::task::spawn_blocking(move || events.join()).await;
+        }
+        if let Some(released) = self.released.take() {
+            let _ = tokio::time::timeout(RELEASE_WAIT, released).await;
         }
     }
 
@@ -272,6 +380,41 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.signal_stop();
+    }
+}
+
+/// `GET /` et `GET /media-analyzer` : redirection permanente (308) vers `/media-analyzer/`,
+/// chaîne de requête gardée (`?token=` d'un favori).
+async fn to_prefix(uri: Uri) -> Redirect {
+    let to = match uri.query() {
+        Some(q) => format!("{URL_PREFIX}/?{q}"),
+        None => format!("{URL_PREFIX}/"),
+    };
+    Redirect::permanent(&to)
+}
+
+/// Fichier de l'application construite pour un chemin `/media-analyzer/…` (préfixe retiré) ;
+/// 404 hors du préfixe ou sans dossier statique.
+async fn static_file(files: Option<ServeDir>, mut req: Request) -> Response {
+    let rest = req
+        .uri()
+        .path()
+        .strip_prefix(URL_PREFIX)
+        .filter(|r| r.starts_with('/'));
+    let (Some(mut files), Some(rest)) = (files, rest) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let target = match req.uri().query() {
+        Some(q) => format!("{rest}?{q}"),
+        None => rest.to_owned(),
+    };
+    match target.parse::<Uri>() {
+        Ok(uri) => *req.uri_mut() = uri,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    }
+    match files.try_call(req).await {
+        Ok(res) => res.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -309,8 +452,10 @@ mod tests {
         let kill = Arc::new(Notify::new());
         let client = ClientSlot {
             conn: 1,
+            id: "t-1".into(),
             tx,
             kill: Arc::clone(&kill),
+            taken: Arc::new(Notify::new()),
         };
         client.deliver("a".into());
         client.deliver("b".into());
@@ -331,8 +476,10 @@ mod tests {
         let kill = Arc::new(Notify::new());
         let client = ClientSlot {
             conn: 1,
+            id: "t-1".into(),
             tx,
             kill: Arc::clone(&kill),
+            taken: Arc::new(Notify::new()),
         };
         client.deliver("123456".into());
         client.deliver("abcdef".into());

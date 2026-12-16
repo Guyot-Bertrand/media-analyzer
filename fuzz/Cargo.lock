@@ -140,7 +140,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "ma-bits"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-core",
  "thiserror",
@@ -148,11 +148,11 @@ dependencies = [
 
 [[package]]
 name = "ma-core"
-version = "0.1.0"
+version = "0.6.0"
 
 [[package]]
 name = "ma-es"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h264"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h265"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -196,14 +196,14 @@ dependencies = [
 
 [[package]]
 name = "ma-io"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "ma-mpeg2v"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "ma-store"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-core",
  "rusqlite",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "ma-tr101290"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "ma-ts"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "ma-core",
  "ma-es",
