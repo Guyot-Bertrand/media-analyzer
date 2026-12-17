@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { bridgePerFile, expect, test } from "./fixtures";
-import { jumpTargets, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
+import { jumpTargets, limited, SERIES_LIMIT_MS, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
 
 const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
 const FLOOD_TOTAL = "220 194 messages";
@@ -45,24 +45,16 @@ function summary(r: NavResult): Record<string, unknown> {
     bytes: stats(r.bytesMs.filter((v) => !Number.isNaN(v))),
     badPixels: r.badPixels,
     unchecked: r.unchecked,
-    timeouts: r.timeouts,
     raw: r.ms.map((v) => Math.round(v * 10) / 10),
   };
 }
 
-/** Durée maximale d'une série dans la page (la plus longue, 100 sauts de `uhd_big`, en prend 3 à 5 min). */
-const NAV_LIMIT_MS = 15 * 60_000;
-
 /**
- * Série dans la page, bornée côté Node : au-delà de `NAV_LIMIT_MS` elle échoue. Une sonde (`1 + 1`,
+ * Série dans la page, bornée côté Node (`limited`, `SERIES_LIMIT_MS`) : au-delà elle échoue. Une sonde (`1 + 1`,
  * puis une image) est lancée après 2 min sans réponse et son résultat est journalisé (page figée ou
  * seulement lente).
  */
 async function nav(page: Page, plan: NavPlan): Promise<NavResult> {
-  let timer: NodeJS.Timeout | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${plan.label} : série sans fin après ${NAV_LIMIT_MS / 60_000} min`)), NAV_LIMIT_MS);
-  });
   const probeTimer = setTimeout(() => {
     const probe = (name: string, p: Promise<unknown>): void => {
       void Promise.race([p.then((v) => String(v)), new Promise<string>((r) => setTimeout(() => r("sans réponse en 5 s"), 5000))]).then((v) =>
@@ -74,9 +66,8 @@ async function nav(page: Page, plan: NavPlan): Promise<NavResult> {
     probe("état", page.evaluate(() => `${document.visibilityState} focus=${document.hasFocus()} pres=${document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres")}`));
   }, 120_000);
   try {
-    return await Promise.race([page.evaluate(pageNav, plan), limit]);
+    return await limited(plan.label, SERIES_LIMIT_MS, page.evaluate(pageNav, plan));
   } finally {
-    clearTimeout(timer);
     clearTimeout(probeTimer);
   }
 }
