@@ -147,6 +147,8 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const frameQ = useEngineQuery(
     "frame_data",
     seqTab && base !== null && read !== null ? { ...base, decode_idx: read.decode_idx } : null,
+    // Même lecture que la vue Vidéo.
+    { shared: true },
   );
   // Nombre d'images, durée et débit grandissent pendant l'indexation : relus à la fin, et entre-temps
   // chaque fois que les images publiées de la piste ont doublé depuis la dernière lecture (un nombre
