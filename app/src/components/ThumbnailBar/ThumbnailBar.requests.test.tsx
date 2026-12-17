@@ -148,6 +148,56 @@ describe("thumbnail requests", () => {
     }
   });
 
+  test("thumbnails kept from one set to the next are not drawn again", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store, drawInto } = renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+    await waitFor(() => expect(drawInto).toHaveBeenCalledTimes(11));
+    vi.useFakeTimers();
+    try {
+      act(() => store.getState().setCurrent(13));
+      await flushTimers(150);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      await flushTimers(0);
+      // Les 10 images restées dans la fenêtre gardent leur dessin (M7, Tâche 5b) : ni effacées
+      // pendant la demande du nouvel ensemble, ni redessinées à sa réponse.
+      expect(drawInto).toHaveBeenCalledTimes(11);
+      for (const p of range(8, 17)) expect(card(Number(p)).querySelector("canvas")).toHaveAttribute("data-state", "ready");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("no thumbnail is read or drawn while stepping", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store, drawInto } = renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+    await waitFor(() => expect(drawInto).toHaveBeenCalledTimes(11));
+    vi.useFakeTimers();
+    try {
+      act(() => store.getState().setCurrent(13));
+      await flushTimers(150);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      const before = drawInto.mock.calls.length;
+      // Pas suivant, puis l'issue de la vignette entrée (image 18) arrive pendant le pas : ses
+      // octets ne sont lus, et elle n'est dessinée, qu'au repos de la navigation (M7, Tâche 5b).
+      act(() => store.getState().setCurrent(14));
+      emitThumbs(nav, [18]);
+      await flushTimers(149);
+      expect(drawInto).toHaveBeenCalledTimes(before);
+      expect(card(18).querySelector("canvas")).toHaveAttribute("data-state", "loading");
+      await flushTimers(1);
+      expect(card(18).querySelector("canvas")).toHaveAttribute("data-state", "ready");
+      expect(drawInto.mock.calls.slice(before)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("first_request_at_opening_waits_150_ms", async () => {
     covers("NAV.THUMB.04");
     const nav = syntheticNavEngine();

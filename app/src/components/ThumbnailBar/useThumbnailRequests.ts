@@ -75,7 +75,10 @@ export interface ThumbnailRequestsInput {
 }
 
 export interface ThumbnailRequests {
-  /** Ticket de chaque image de l'ensemble appliqué (`null` tant qu'il n'est pas obtenu). */
+  /**
+   * Ticket de chaque image de l'ensemble appliqué ; tant qu'il n'est pas obtenu, ceux de l'ensemble
+   * précédent de la même piste (ses images restent affichées), sinon `null`.
+   */
   tickets: ReadonlyMap<number, number> | null;
   /** Issues des tickets, par `session:ticket`. */
   results: ReadonlyMap<string, ThumbResult>;
@@ -105,7 +108,7 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
   // demandée) ne l'est pas.
   const applied = useSettled(thumbsKey, thumbsReq, navigating, newWindow);
   const appliedKey = applied?.key ?? null;
-  const [tickets, setTickets] = useState<{ key: string; byPres: Map<number, number> } | null>(null);
+  const [tickets, setTickets] = useState<{ key: string; owner: string; byPres: Map<number, number> } | null>(null);
   const [thumbsFailed, setThumbsFailed] = useState<{ key: string; error: EngineFailure | TransportFailure } | null>(null);
   useEffect(() => {
     if (applied === null || applied.req === null) return;
@@ -120,7 +123,7 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
           const p = pres[i];
           if (p !== undefined) byPres.set(p, ticket);
         });
-        setTickets({ key, byPres });
+        setTickets({ key, owner: `${req.session}:${req.video}`, byPres });
       },
       (e: unknown) => {
         // Vignettes refusées : chaque carte voulue dit la raison (index et type restent affichés).
@@ -144,8 +147,31 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
       const next = new Map([...m].filter(([key]) => asked.current.has(key)));
       return next.set(k, r);
     });
-  // Pendant l'attente de la navigation, l'ensemble appliqué reste lu : ses images restent affichées.
   const currentTickets = tickets !== null && tickets.key === appliedKey ? tickets.byPres : null;
+  // Pendant la demande d'un nouvel ensemble, les images de l'ensemble précédent (même piste)
+  // restent affichées : une image gardée d'un ensemble à l'autre n'est ni effacée ni redessinée
+  // (M7, Tâche 5b : 10 dessins de plus à chaque pas).
+  const shownTickets = currentTickets ?? (tickets !== null && tickets.owner === owner ? tickets.byPres : null);
+  // Octets lus seulement au repos de la navigation : l'issue d'une vignette arrivée pendant un pas
+  // attend, et ni la lecture de ses octets ni son dessin ne prennent rien au pas (M7, Tâche 5b).
+  // Les images déjà lues restent affichées.
+  const idle = useRef<{ now: boolean; waiters: (() => void)[] }>({ now: !navigating, waiters: [] });
+  useEffect(() => {
+    idle.current.now = !navigating;
+    if (!navigating) for (const w of idle.current.waiters.splice(0)) w();
+  }, [navigating]);
+  // Démontage : plus rien n'attend (l'issue d'une lecture abandonnée est ignorée).
+  useEffect(() => {
+    const gate = idle.current;
+    return () => {
+      gate.now = true;
+      for (const w of gate.waiters.splice(0)) w();
+    };
+  }, []);
+  const whenIdle = useCallback(
+    (): Promise<void> => (idle.current.now ? Promise.resolve() : new Promise((resolve) => idle.current.waiters.push(resolve))),
+    [],
+  );
   useEffect(() => {
     if (currentTickets === null || session === null) return;
     const keep = new Set([...currentTickets.values()].map((tk) => `${session}:${tk}`));
@@ -154,7 +180,7 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
       const k = `${session}:${ticket}`;
       if (asked.current.has(k)) continue;
       asked.current.add(k);
-      feed.fetch(session, ticket).then(
+      feed.fetch(session, ticket, whenIdle).then(
         (r) => {
           if (!asked.current.has(k)) return;
           settle(k, r);
@@ -176,7 +202,7 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
         },
       );
     }
-  }, [feed, currentTickets, session, owner]);
+  }, [feed, currentTickets, session, owner, whenIdle]);
 
   // Rendu partagé, créé à la première vignette à dessiner.
   const renderer = useRef<SharedRenderer | null>(null);
@@ -211,5 +237,5 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
   );
 
   const refused = thumbsFailed !== null && thumbsFailed.key === appliedKey && appliedKey === thumbsKey ? thumbsFailed.error : null;
-  return { tickets: currentTickets, results, refused, rendererFailed, restorations, draw };
+  return { tickets: shownTickets, results, refused, rendererFailed, restorations, draw };
 }
