@@ -29,7 +29,7 @@ import { formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { useRootData } from "../../theme";
-import { goToFrame } from "../../store/goto";
+import { beginNavigation, goToFrame } from "../../store/goto";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
@@ -283,22 +283,22 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     setExpanded({ owner: listOwner, keys: next });
   };
 
-  /** L'image du message `seq` devient l'image courante (réponse ignorée si la session a changé). */
+  /** L'image du message `seq` devient l'image courante (réponse ignorée après une navigation plus récente). */
   const navigate = (seq: number): void => {
     if (session === null) return;
+    const holds = beginNavigation(store);
     client.query("report_target", { session, seq }).then(
       (ref) => {
-        const s = store.getState();
-        if (s.sessionId !== session) return;
+        if (!holds()) return;
         if (ref !== null && ref.pres_idx !== null) {
           setNotice(null);
-          goToFrame(s, ref.pres_idx, ref.video);
+          goToFrame(store.getState(), ref.pres_idx, ref.video);
         } else {
           setNotice({ session, text: t("nav-message-no-frame") });
         }
       },
       (e: unknown) => {
-        if (store.getState().sessionId !== session) return;
+        if (!holds()) return;
         setNotice({ session, text: failureText(asFailure(e)).message });
       },
     );

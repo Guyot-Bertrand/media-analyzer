@@ -17,7 +17,7 @@ import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
-import { goToFrame } from "../../store/goto";
+import { beginNavigation, goToFrame } from "../../store/goto";
 import { publishedOf } from "../../store/app";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { createSharedRenderer, type ContextEvents, type SharedRenderer } from "../../video/gl";
@@ -150,12 +150,15 @@ export function ThumbnailBar({
   const onFrame = useMemo(() => (video === null ? new Map<number, "error" | "warning">() : issuesByFrame(issues.rows, video)), [issues.rows, video]);
   const goToMessage = (seq: number): void => {
     if (session === null) return;
+    const holds = beginNavigation(store);
     client.query("report_target", { session, seq }).then(
       (ref) => {
+        if (!holds()) return;
         if (ref !== null && ref.pres_idx !== null) go(ref.pres_idx, ref.video);
         else setNotice(t("nav-message-no-frame"));
       },
       (e: unknown) => {
+        if (!holds()) return;
         const f = asFailure(e);
         setNotice(failureText(f).message);
       },

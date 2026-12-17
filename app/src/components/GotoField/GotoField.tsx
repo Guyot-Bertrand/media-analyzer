@@ -3,11 +3,12 @@
 // image ou pas encore indexée est refusée avec un message, l'image courante ne change pas. Hors
 // saisie, le champ montre l'image courante ; Échap rend cette valeur.
 import type { SessionId } from "@contract";
-import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
+import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { asFailure } from "../../api/errors";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
-import { useClient } from "../../store/context";
+import { useAppStore, useClient } from "../../store/context";
+import { beginNavigation } from "../../store/goto";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { parseGoto } from "./goto";
@@ -32,30 +33,30 @@ export function GotoField({
   const t = useT();
   const locale = useLocale();
   const client = useClient();
+  const store = useAppStore();
   const failureText = useFailureText();
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? (presIdx === null ? "" : String(presIdx));
 
-  // Session et flux courants, relus à l'arrivée de la réponse de `goto_frame`.
-  const live = useRef({ session, video });
-  useEffect(() => {
-    live.current = { session, video };
-  }, [session, video]);
-
   const submit = (raw: string): void => {
     if (session === null || video === null) return;
+    // Réponse dépassée (navigation plus récente, autre session) : elle ne change ni l'image ni le
+    // message ; sa saisie, si elle est encore là, laisse la place à l'image courante.
+    const holds = beginNavigation(store);
+    const dropped = (): boolean => {
+      if (holds()) return false;
+      setDraft((d) => (d === raw ? null : d));
+      return true;
+    };
     const parsed = parseGoto(raw);
     if (!parsed.ok) {
       onNotice(t("goto-not-a-number", { value: raw.trim() }));
       return;
     }
     const n = formatInt(parsed.presIdx, locale === "en" ? "en" : "fr");
-    const asked = { session, video };
-    // Réponse arrivée après un changement de session ou de flux : elle ne vaut plus rien.
-    const stale = (): boolean => live.current.session !== asked.session || live.current.video !== asked.video;
     client.answer("goto_frame", { session, video, pres_idx: parsed.presIdx }).then(
       (g) => {
-        if (stale()) return;
+        if (dropped()) return;
         if (g.target.type === "frame") {
           setDraft(null);
           onNotice(null);
@@ -65,7 +66,7 @@ export function GotoField({
         }
       },
       (e: unknown) => {
-        if (stale()) return;
+        if (dropped()) return;
         const f = asFailure(e);
         onNotice(failureText(f).message);
       },

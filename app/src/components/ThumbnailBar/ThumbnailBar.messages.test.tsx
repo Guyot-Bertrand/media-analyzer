@@ -1,10 +1,10 @@
 
 import { FluentBundle } from "@fluent/bundle";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { syntheticReadySession } from "../../test/fixtures/syntheticEngine";
+import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { syntheticIssueRow, syntheticNavEngine } from "../../test/fixtures/syntheticNav";
-import { mockBarWidth, plain, renderBar } from "../../test/fixtures/thumbnailBar";
+import { card, currentPres, mockBarWidth, plain, renderBar } from "../../test/fixtures/thumbnailBar";
 import { ThumbnailBar } from "./ThumbnailBar";
 
 // Rendus des repères : l'infobulle de chaque repère est rendue avec lui.
@@ -84,6 +84,104 @@ describe("thumbnail bar messages", () => {
       await held;
     });
     expect(screen.queryByTestId("nav-notice")).toBeNull();
+  });
+
+  /** Réponses de `goto_frame` retenues, rendues une à une dans l'ordre choisi par le test. */
+  function heldGotos(nav: ReturnType<typeof syntheticNavEngine>): Map<number, () => Promise<void>> {
+    const replies = new Map<number, () => Promise<void>>();
+    nav.transport.on("goto_frame", async (r) => {
+      await new Promise<void>((resolve) =>
+        replies.set(r.pres_idx, () =>
+          act(async () => {
+            resolve();
+            await new Promise((done) => setTimeout(done, 0));
+          }),
+        ),
+      );
+      const target = r.pres_idx < 25 ? { type: "frame" as const, pres_idx: r.pres_idx } : { type: "none" as const };
+      return { session: r.session, value: { video: r.video, pres_idx: r.pres_idx, target } };
+    });
+    return replies;
+  }
+  const goTo = (text: string): void => {
+    const input = screen.getByTestId("goto-input");
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  };
+
+  test.each([
+    ["the next button", () => fireEvent.click(screen.getByTestId("nav-next")), 6],
+    ["an arrow key", () => fireEvent.keyDown(document.body, { key: "ArrowLeft" }), 4],
+    ["a thumbnail", () => fireEvent.click(card(8)), 8],
+  ])("a late goto reply never undoes %s", async (_name, act2, expected) => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    await waitFor(() => expect(card(8)).toBeInTheDocument());
+    goTo("20");
+    await waitFor(() => expect(replies.has(20)).toBe(true));
+    act2();
+    expect(currentPres(store)).toBe(expected);
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(expected);
+    // Le saut abandonné ne reste pas affiché comme une saisie en cours.
+    expect(screen.getByTestId("goto-input")).toHaveValue(String(expected));
+  });
+
+  test("a late refused goto says nothing after a newer navigation", async () => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    goTo("500");
+    await waitFor(() => expect(replies.has(500)).toBe(true));
+    fireEvent.click(screen.getByTestId("nav-next"));
+    await replies.get(500)?.();
+    expect(screen.queryByTestId("nav-notice")).toBeNull();
+  });
+
+  test("the last of two gotos wins whatever the order of the replies", async () => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("goto-input")).toHaveValue("5"));
+    goTo("20");
+    await waitFor(() => expect(replies.has(20)).toBe(true));
+    goTo("10");
+    await waitFor(() => expect(replies.has(10)).toBe(true));
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(5);
+    expect(screen.getByTestId("goto-input")).toHaveValue("10");
+    await replies.get(10)?.();
+    expect(currentPres(store)).toBe(10);
+    goTo("20");
+    goTo("12");
+    await waitFor(() => expect(replies.has(12)).toBe(true));
+    await replies.get(12)?.();
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(12);
+  });
+
+  test("a late issue target never undoes a newer navigation", async () => {
+    const nav = syntheticNavEngine({ rows: [syntheticIssueRow(4, 15)] });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    nav.transport.on("report_target", async (r) => {
+      await held;
+      return { type: "ready", session: r.session, value: { video: SYNTHETIC_VIDEO, decode_idx: 15, pres_idx: 15 } };
+    });
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.keyDown(document.body, { key: "F8" });
+    await waitFor(() => expect(nav.transport.calls.some((c) => c.method === "report_target")).toBe(true));
+    fireEvent.click(screen.getByTestId("nav-next"));
+    await act(async () => {
+      release();
+      await new Promise((done) => setTimeout(done, 0));
+    });
+    expect(currentPres(store)).toBe(6);
   });
 
   test("a list filled exactly to the cap learns it is cut from the counts without a request", async () => {
