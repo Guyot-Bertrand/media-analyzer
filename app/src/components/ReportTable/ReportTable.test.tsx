@@ -375,6 +375,39 @@ describe("report table", () => {
     await waitFor(() => expect(store.getState().current).toEqual({ video: 0x0100, presIdx: 7 }));
   });
 
+  test("a late message target never undoes a newer navigation", async () => {
+    const { transport } = syntheticReportEngine({ total: 30 });
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    const replies = new Map<number, () => void>();
+    transport.on("report_target", async (r) => {
+      await new Promise<void>((resolve) => replies.set(r.seq, resolve));
+      return { type: "ready", session: r.session, value: { video: SYNTHETIC_VIDEO, decode_idx: r.seq, pres_idx: r.seq } };
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: { ...ready, current: { video: SYNTHETIC_VIDEO, presIdx: 2 } } });
+    const open = async (seq: number): Promise<void> => {
+      fireEvent.doubleClick(rows().find((r) => r.dataset["seq"] === String(seq)) as HTMLElement);
+      await waitFor(() => expect(replies.has(seq)).toBe(true));
+    };
+    const reply = (seq: number): Promise<void> =>
+      act(async () => {
+        replies.get(seq)?.();
+        await new Promise((done) => setTimeout(done, 0));
+      });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(7));
+    // Pas fait avant la réponse.
+    await open(7);
+    act(() => store.getState().setCurrent(3));
+    await reply(7);
+    expect(store.getState().current?.presIdx).toBe(3);
+    // Deux messages ouverts : le dernier gagne, quel que soit l'ordre des réponses.
+    await open(8);
+    await open(9);
+    await reply(9);
+    await reply(8);
+    expect(store.getState().current?.presIdx).toBe(9);
+  });
+
   test("messages of the current frame are marked", async () => {
     const { transport } = syntheticReportEngine({ total: 30 });
     // Image courante : présentation 3, décodage 4 ; ses messages : rangs 3 et 28.
