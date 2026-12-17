@@ -386,6 +386,22 @@ export function stepActions(key: "ArrowRight" | "ArrowLeft", from: number, count
   return out;
 }
 
+/**
+ * Pas avant cadencé, même forme que la série arrière : 200 pas, un toutes les 200 ms, le 1er après le
+ * saut exclu. Les vignettes, demandées 150 ms après le dernier pas, tombent alors sur le pas suivant
+ * (`docs/14-mesures-m7.md` §4.5), ce que la série avant sans pause ne montre pas. Départ au huitième de
+ * la piste, loin des images des autres séries de pas.
+ */
+export function pacedNextPlan(file: string, total: number, modulo: number): NavPlan {
+  return {
+    label: `${file}-next-200ms`,
+    actions: stepActions("ArrowRight", Math.floor(total / 8), 200, true),
+    paceMs: 200,
+    timeoutMs: 30_000,
+    modulo,
+  };
+}
+
 /** p50, p95, p99 et maximum (ms), au rang le plus proche. */
 export function stats(values: number[]): { n: number; p50: number; p95: number; p99: number; max: number } {
   const v = [...values].sort((a, b) => a - b);
