@@ -5,10 +5,10 @@
 //! Toutes les demandes passent par un canal. Deux compteurs de demandes en attente (explicites,
 //! proches) sont consultés par le `cancel` des travaux de moindre priorité : une demande
 //! explicite qui arrive préempte, entre deux AU, une demande proche ou un préchargement ; une
-//! demande proche préempte un préchargement. Après chaque demande explicite servie, le fil
-//! précharge, pour le même viewport et du plus proche au plus lointain, les images du sens de la
-//! navigation ([`prefetch_direction`]), puis celles de l'autre sens. Une demande proche ne
-//! déplace ni le centre du préchargement ni son sens. L'état observable (images prêtes, mode,
+//! demande proche préempte le préchargement de l'autre sens. Après chaque demande explicite
+//! servie, le fil précharge, pour le même viewport et du plus proche au plus lointain, les images
+//! du sens de la navigation ([`prefetch_direction`]), avant toute demande proche, puis celles de
+//! l'autre sens. Une demande proche ne déplace ni le centre du préchargement ni son sens. L'état observable (images prêtes, mode,
 //! compteurs, événements) est publié dans un état partagé après chaque étape : le lire ne bloque
 //! jamais derrière un décodage en cours.
 
@@ -201,6 +201,11 @@ impl Plan {
         })
     }
 
+    /// Reste à précharger dans le sens de la navigation (`order[0]`).
+    fn leading(&self) -> bool {
+        self.peek().is_some_and(|(_, dir)| dir == self.order[0])
+    }
+
     /// Passe à l'image suivante du sens `dir`.
     fn advance(&mut self, dir: Direction) {
         let i = self.index(dir);
@@ -305,9 +310,9 @@ impl FrameService {
         rx
     }
 
-    /// Demande « proche » : servie quand aucune demande explicite n'attend ; préemptée par une
-    /// demande explicite (`FrameError::Preempted`) ; ne déplace ni le centre du préchargement ni
-    /// son sens.
+    /// Demande « proche » : servie quand aucune demande explicite n'attend et que le
+    /// préchargement dans le sens de la navigation est fait ; préemptée par une demande explicite
+    /// (`FrameError::Preempted`) ; ne déplace ni le centre du préchargement ni son sens.
     #[must_use]
     pub fn request_near(
         &self,
@@ -473,6 +478,13 @@ impl Worker {
                 Err(TryRecvError::Disconnected) => break,
                 Err(TryRecvError::Empty) => {}
             }
+            // Préchargement dans le sens de la navigation : avant les vignettes. Servie avant,
+            // une vignette (décodée le plus souvent depuis son RAP) défait la session du
+            // navigateur, et le pas suivant n'est plus en cache (M7, Tâche 5b).
+            if self.plan.as_ref().is_some_and(Plan::leading) {
+                self.prefetch_step();
+                continue;
+            }
             if let Some((req, epoch)) = self.near.pop_front() {
                 self.serve_near(&req, epoch);
                 self.near_served = true;
@@ -606,11 +618,18 @@ impl Worker {
             plan.advance(dir);
             return;
         }
+        // Sens de la navigation : seule une demande explicite l'interrompt (les vignettes
+        // attendent) ; l'autre sens cède aussi aux vignettes.
+        let leading = dir == plan.order[0];
         let shared = Arc::clone(&self.shared);
         let result = self
             .nav
             .request(pres_idx, vp, full, Purpose::View(dir), &|| {
-                shared.preempted()
+                if leading {
+                    shared.explicit_waiting()
+                } else {
+                    shared.preempted()
+                }
             });
         match result {
             // Préempté : l'image sera reprise si le plan reste le même (par exemple après un
@@ -1212,6 +1231,40 @@ mod tests {
         let hits = svc.stats().cache_hits;
         get(&svc, 101, small());
         assert_eq!(svc.stats().cache_hits, hits + 1);
+    }
+
+    /// M7, Tâche 5b : une vignette déjà en file quand la vue est servie attend le préchargement
+    /// dans le sens de la navigation. Servie avant, son décodage (le plus souvent depuis le RAP)
+    /// défaisait la session du navigateur : au pas suivant, l'image n'était plus préchargée.
+    #[test]
+    fn near_requests_wait_for_the_prefetch_ahead() {
+        let src = FakeSource::closed_gops(220, 24, 2);
+        // RAP de la vignette 2000, loin de la vue : seule la vignette le lit.
+        let rap = src.decode_idx_of(1992).unwrap();
+        let gated = Arc::new(GatedSource::new(src.clone(), &[rap]));
+        let svc = service_on(
+            Arc::clone(&gated) as Arc<dyn AuSource>,
+            FakeFactory::new(&src),
+        );
+        let _open_all = gated.release_on_drop();
+        let view = svc.request(100, small(), None);
+        let near = svc.request_near(2000, thumb(), None);
+        assert!(
+            gated.wait_reached(rap, Duration::from_secs(5)),
+            "vignette jamais lancée"
+        );
+        // Le fil est arrêté dans la 1re lecture de la vignette : rien d'autre n'avance.
+        let at_thumb = svc.readiness();
+        gated.open(rap);
+        let f = view.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(oracle(&f.image), Some(100));
+        let t = near.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!((t.pres_idx, oracle(&t.image)), (2000, Some(2000)));
+        assert_eq!(
+            (at_thumb.center, at_thumb.ahead_ready),
+            (100, 8),
+            "vignette décodée avant le préchargement de la vue : {at_thumb:?}"
+        );
     }
 
     /// Mineur de revue de M5 : `near_requests_do_not_undo_the_prefetch` passe sans réarmement
