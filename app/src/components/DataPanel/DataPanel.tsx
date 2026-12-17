@@ -8,7 +8,7 @@
 // l'index (`entry.time`) : seul le PTS du flux est affiché.
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
-import type { AlignRuleName, Alignment, FrameData, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
+import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
 import { useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
@@ -122,7 +122,14 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const base = session !== null && video !== null ? { session, video } : null;
   // Règle commune `useFrameItem` : l'image cherchée par son rang (jamais `items[0]`), absente
   // dite pas encore indexée (relue quand l'index avance) ou jamais (indexation arrêtée).
-  const { item, query: itemQ, missing } = useFrameItem(base, presIdx);
+  const { item: read, query: itemQ, missing } = useFrameItem(base, presIdx);
+  // Pendant la lecture d'une autre image de la même piste, les lignes de l'image d'avant restent
+  // affichées (`aria-busy`) : les remplacer par l'attente démonterait tout le panneau à chaque pas.
+  const track = base === null ? null : `${base.session}:${base.video}`;
+  const [kept, setKept] = useState<{ track: string; item: FrameItem } | null>(null);
+  if (read !== null && track !== null && (kept?.item !== read || kept.track !== track)) setKept({ track, item: read });
+  const stale = read === null && missing === null && itemQ.status === "loading" && kept !== null && kept.track === track;
+  const item = stale ? kept.item : read;
 
   // Rubrique « Séquence / Image ».
   const seqTab = tab === "seq";
@@ -278,7 +285,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
           </Tooltip>
         ))}
       </div>
-      <div className="dp-body" role="tabpanel" id="data-tabpanel" aria-labelledby={`data-tab-${tab}`}>
+      <div className="dp-body" role="tabpanel" id="data-tabpanel" aria-labelledby={`data-tab-${tab}`} aria-busy={stale || undefined}>
         <CopyContext.Provider value={copyState}>{body}</CopyContext.Provider>
       </div>
       <p className={`dp-copy-status${copyStatus?.ok === false ? " dp-error" : ""}`} role="status" data-testid="data-copy-status">

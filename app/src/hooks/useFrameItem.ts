@@ -49,7 +49,8 @@ export function useFrameItem(
     { attempt, version: String(rereads) },
   );
   const read = valueOf(query);
-  const item = read?.items.find((i) => i.pres_idx === presIdx) ?? null;
+  // Pendant une lecture, la fenêtre d'avant peut être celle d'une autre piste de la même session.
+  const item = (read?.video === base?.video ? read?.items.find((i) => i.pres_idx === presIdx) : undefined) ?? null;
   // Fenêtre lue sans l'image courante : pas encore indexée (dit, jamais « en cours »), aussi pendant
   // la relecture qui suit l'avancée de l'index (état ajusté pendant le rendu). Les images publiées
   // retenues sont celles de la fenêtre lue : un index qui a avancé depuis sa lecture la fait relire.
