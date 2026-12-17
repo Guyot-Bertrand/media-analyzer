@@ -72,7 +72,7 @@ describe("position bar", () => {
     const { onFrame, onMarker } = renderBar({ indexedFraction: 1, indexing: false });
     expect(screen.queryByTestId("posbar-unindexed")).toBeNull();
     const marker = screen.getAllByTestId("posbar-marker")[0] as HTMLElement;
-    expect(marker.style.left).toBe("25%");
+    expect(marker.style.marginLeft).toBe("calc(25% - 3px)");
     expect(marker).toHaveAttribute("aria-label", "message 11 (2)");
     fireEvent.click(marker, { clientX: 250 });
     expect(onMarker).toHaveBeenCalledWith(11);
@@ -128,5 +128,39 @@ describe("position bar markers", () => {
     fireEvent.click(screen.getAllByTestId("posbar-marker")[1] as HTMLElement);
     expect(latest).toHaveBeenCalledWith(12);
     expect(onMarker).not.toHaveBeenCalled();
+  });
+
+  test("a step leaves the marker list alone while the tab stop stays", () => {
+    // La liste rendue relit le texte de chaque repère : aucune lecture, liste pas rendue à nouveau.
+    const read = vi.fn<(seq: number) => void>();
+    class ReadLabels extends Map<number, string> {
+      override get(seq: number): string | undefined {
+        read(seq);
+        return super.get(seq);
+      }
+    }
+    const texts = new ReadLabels(labels);
+    const bar = (presIdx: number, cursor: number): React.ReactElement => (
+      <PositionBar indexedFraction={1} indexing={false} total={65} presIdx={presIdx} markers={markers} markerLabels={texts} markersNote={null} cursorFraction={cursor} onFrame={vi.fn()} onMarker={vi.fn()} />
+    );
+    const { rerender } = renderWithApp(bar(16, 0.26));
+    expect(read).toHaveBeenCalledTimes(3);
+    read.mockClear();
+    rerender(bar(17, 0.27));
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.getByTestId("posbar-cursor").style.left).toBe("27%");
+    // Repère le plus proche changé : la liste est rendue une fois.
+    rerender(bar(51, 0.79));
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  test("markers are in their own layer, apart from the cursor", () => {
+    // Couche isolée (`contain`) : un déplacement du curseur ne remet pas en page ni ne repeint les repères.
+    renderWithApp(
+      <PositionBar indexedFraction={1} indexing={false} total={65} presIdx={16} markers={markers} markerLabels={labels} markersNote={null} onFrame={vi.fn()} onMarker={vi.fn()} />,
+    );
+    const layer = screen.getByTestId("posbar-markers");
+    expect(screen.getAllByTestId("posbar-marker").map((m) => m.parentElement)).toEqual([layer, layer, layer]);
+    expect(layer).not.toContainElement(screen.getByTestId("posbar-cursor"));
   });
 });

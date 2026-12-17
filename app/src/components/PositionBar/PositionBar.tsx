@@ -37,12 +37,37 @@ const Marker = memo(function Marker({
         tabIndex={isStop ? 0 : -1}
         data-fraction={m.fraction}
         aria-label={label}
-        style={{ left: pct(m.fraction) }}
+        style={{ marginLeft: `calc(${pct(m.fraction)} - 3px)` }}
         onClick={() => onMarker(m.seq)}
       >
         <span aria-hidden="true" />
       </button>
     </Tooltip>
+  );
+});
+
+/**
+ * Tous les repères, dans une couche isolée (`contain`, `PositionBar.css`) : jusqu'à 2 000 éléments, que le
+ * déplacement du curseur ne doit ni rendre à nouveau, ni remettre en page, ni repeindre.
+ */
+const Markers = memo(function Markers({
+  markers,
+  labels,
+  stop,
+  onMarker,
+}: {
+  markers: readonly MarkerBucket[];
+  labels: ReadonlyMap<number, string>;
+  /** Rang du repère qui porte l'arrêt de tabulation, -1 sans repère. */
+  stop: number;
+  onMarker: (seq: number) => void;
+}): JSX.Element {
+  return (
+    <div className="posbar-markers" data-testid="posbar-markers">
+      {markers.map((m, i) => (
+        <Marker key={`${m.fraction}`} marker={m} label={labels.get(m.seq) ?? ""} isStop={i === stop} onMarker={onMarker} />
+      ))}
+    </div>
   );
 });
 
@@ -126,9 +151,7 @@ export function PositionBar({
               <div className="posbar-front" style={{ left: pct(indexedFraction) }} />
             </>
           )}
-          {markers.map((m, i) => (
-            <Marker key={`${m.fraction}`} marker={m} label={markerLabels.get(m.seq) ?? ""} isStop={i === stop} onMarker={markerClick} />
-          ))}
+          <Markers markers={markers} labels={markerLabels} stop={stop} onMarker={markerClick} />
           {presIdx !== null && cursorAt !== null && (
             <div
               className="posbar-cursor"
