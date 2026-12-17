@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { analysesDone, bridgePerFile, expect, test } from "./fixtures";
-import { jumpTargets, limited, SERIES_LIMIT_MS, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, pageWarmUp, stats, stepActions, waitCalm } from "./measure";
+import { jumpTargets, limited, SERIES_LIMIT_MS, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
 
 const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
 const FLOOD_TOTAL = "220 194 messages";
@@ -43,6 +43,7 @@ function summary(r: NavResult): Record<string, unknown> {
     ...stats(r.ms),
     commit: stats(r.commitMs),
     bytes: stats(r.bytesMs.filter((v) => !Number.isNaN(v))),
+    ...(r.gateMs.length > 0 ? { gate: stats(r.gateMs) } : {}),
     badPixels: r.badPixels,
     unchecked: r.unchecked,
     raw: r.ms.map((v) => Math.round(v * 10) / 10),
@@ -76,7 +77,6 @@ async function navSeries(page: Page, file: string, total: number, modulo: number
   const fwdFrom = total > 1000 ? Math.floor(total / 4) : 0;
   const backFrom = total > 1000 ? Math.floor(total / 2) : total - 1;
   const prevActions = stepActions("ArrowLeft", backFrom, 200, true);
-  results[`warmUp:${file}`] = await page.evaluate(pageWarmUp);
   await record(`${file}:next`, async () =>
     summary(
       await nav(page, {

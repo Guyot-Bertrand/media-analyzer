@@ -220,13 +220,20 @@ async function nav(plan: NavPlan): Promise<NavResult> {
   return limited(plan.label, SERIES_LIMIT_MS, browser.execute(pageNav, plan));
 }
 
+/** Appels bruts des séries, à part de `window.json` (`window-calls.json`) : détail d'un pas lent. */
+const rawCalls: Record<string, Call[]> = {};
+
 /** Durées de chaque méthode appelée pendant `run` (appels du moteur et octets de `frame://`). */
-async function withCalls(run: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+async function withCalls(name: string, run: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
   await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
   const value = await run();
   const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+  rawCalls[name] = calls;
+  mkdirSync(OUT, { recursive: true });
+  writeFileSync(join(OUT, "window-calls.json"), JSON.stringify(rawCalls));
+  const timers = calls.flatMap((c) => (c.m === "nav_targets" && c.timerMs !== null ? [c.timerMs] : []));
   const methods = [...new Set(calls.map((c) => c.m))].sort();
-  return { ...value, calls: Object.fromEntries(methods.map((m) => [m, stats(calls.filter((c) => c.m === m).map((c) => c.t1 - c.t0))])) };
+  return { ...value, timerAtNavTargets: stats(timers), calls: Object.fromEntries(methods.map((m) => [m, stats(calls.filter((c) => c.m === m).map((c) => c.t1 - c.t0))])) };
 }
 
 function summary(r: NavResult): Record<string, unknown> {
@@ -234,8 +241,11 @@ function summary(r: NavResult): Record<string, unknown> {
     ...stats(r.ms),
     commit: stats(r.commitMs),
     bytes: stats(r.bytesMs.filter((v) => !Number.isNaN(v))),
+    ...(r.gateMs.length > 0 ? { gate: stats(r.gateMs) } : {}),
     badPixels: r.badPixels,
     unchecked: r.unchecked,
+    startMs: r.startMs,
+    commitRaw: r.commitMs,
     raw: r.ms.map((v) => Math.round(v * 10) / 10),
   };
 }
@@ -300,14 +310,14 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
   const backFrom = total > 1000 ? Math.floor(total / 2) : total - 1;
   const prevActions = stepActions("ArrowLeft", backFrom, 200, true);
   await record(`${file}:next`, () =>
-    withCalls(async () =>
+    withCalls(`${file}:next`, async () =>
       summary(
         await nav({ label: `${file}-next`, actions: stepActions("ArrowRight", fwdFrom, 200, false), paceMs: 0, timeoutMs: 30_000, modulo }),
       ),
     ),
   );
   await record(`${file}:prev`, () =>
-    withCalls(async () =>
+    withCalls(`${file}:prev`, async () =>
       summary(
         await nav({
           label: `${file}-prev`,
@@ -320,7 +330,7 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
     ),
   );
   await record(`${file}:jump`, () =>
-    withCalls(async () => {
+    withCalls(`${file}:jump`, async () => {
       const targets = jumpTargets(total, jumps, lastFrame(prevActions));
       const r = await nav({
         label: `${file}-jump`,

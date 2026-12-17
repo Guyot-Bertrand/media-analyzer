@@ -9,6 +9,13 @@ export interface Call {
   job: number | null;
   /** Requête envoyée au moteur (`engine_call`), ou adresse `frame://` pour les octets. */
   request: unknown;
+  /** Ticket rendu par `request_frame` (celui de la lecture d'octets qui suit), `null` sinon. */
+  ticket: number | null;
+  /**
+   * `nav_targets` et `request_frame` : retard (ms) d'un `setTimeout(0)` posé au même instant que
+   * l'appel (fil de la page occupé) ; `null` sinon.
+   */
+  timerMs: number | null;
 }
 
 /**
@@ -33,25 +40,33 @@ export function pageInstrument(): boolean {
         t1: performance.now(),
         job: null,
         request: url,
+        ticket: null,
+        timerMs: null,
       });
       return res;
     }
     if (!url.startsWith("ipc://localhost/engine_call") || typeof init?.body !== "string") return orig(input, init);
     const payload = JSON.parse(init.body) as { method?: string; request?: { job?: number } };
     const method = String(payload.method);
+    const timed = method === "nav_targets" || method === "request_frame";
     const t0 = performance.now();
+    const timer = timed ? new Promise<number>((resolve) => setTimeout(() => resolve(performance.now() - t0), 0)) : null;
     const res = await orig(input, init);
     const t1 = performance.now();
+    let ticket: number | null = null;
     let job: number | null = method === "job_result" ? Number(payload.request?.job) : null;
     if (job === null) {
       try {
-        const v = (await res.clone().json()) as { type?: string; job?: number } | null;
+        const v = (await res.clone().json()) as { type?: string; job?: number; value?: unknown } | null;
         if (v !== null && v.type === "deferred" && typeof v.job === "number") job = v.job;
+        if (method === "request_frame" && typeof v?.value === "number") ticket = v.value;
       } catch {
         // Réponse non JSON : rien à relever.
       }
     }
-    (w.__maBenchCalls ??= []).push({ m: method, t0, t1, job, request: payload.request ?? null });
+    const call: Call = { m: method, t0, t1, job, request: payload.request ?? null, ticket, timerMs: null };
+    (w.__maBenchCalls ??= []).push(call);
+    void timer?.then((ms) => (call.timerMs = ms));
     return res;
   };
   return true;
