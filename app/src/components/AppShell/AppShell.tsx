@@ -96,6 +96,9 @@ function Region({
   );
 }
 
+/** Style de la rangée des panneaux (constante : même objet à chaque rendu). */
+const ROW_HEIGHT = { height: "auto" } as const;
+
 /** Rail d'un panneau masqué : bouton qui le réaffiche. */
 function Rail({ id, onShow }: { id: PanelId; onShow: () => void }): JSX.Element {
   const t = useT();
@@ -240,6 +243,10 @@ export function AppShell(): JSX.Element {
                 defaultLayout={horizontal}
                 onLayoutChanged={onUserLayout(["structure", "data"])}
                 className="shell-group"
+                // Hauteur de la rangée (étirement), jamais le 100 % de la bibliothèque : WebKitGTK le
+                // calculait sur le contenu le plus haut (panneau Données), si bien que la rangée passait
+                // sous les vignettes et que la vidéo changeait de taille avec ce contenu.
+                style={ROW_HEIGHT}
               >
                 <Panel id="structure" className="shell-panel">
                   {!hidden.structure && (
