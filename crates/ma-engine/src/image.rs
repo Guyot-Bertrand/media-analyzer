@@ -12,7 +12,8 @@
 //!   décodées. Chaque demande tient une garde de la barrière de navigation (`NavGate`, D5) de
 //!   `request_frame` à son issue.
 //! - **Vignettes.** Demandes « proches » (`FrameService::request_near`) : servies quand aucune
-//!   demande de la vue n'attend. Un nouvel ensemble remplace l'ancien : les demandes hors du
+//!   demande de la vue n'attend, après le préchargement de la vue dans le sens de la navigation
+//!   (M7, Tâche 5b : décodée avant, une vignette défaisait la session du navigateur). Un nouvel ensemble remplace l'ancien : les demandes hors du
 //!   nouvel ensemble finissent `Cancelled`, `cancel_near` abandonne la file du service, et les
 //!   demandes encore attendues lui sont renvoyées. Une vignette déjà demandée (même piste, même
 //!   image, même taille) garde son ticket : en attente, elle continue ; finie et gardée, son
