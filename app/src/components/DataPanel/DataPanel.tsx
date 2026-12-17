@@ -97,6 +97,24 @@ function Pending(): JSX.Element {
   return <p className="dp-note">{t("state-loading")}</p>;
 }
 
+/** Valeurs propres à une image, montrées ensemble : celles de l'onglet `tab`, `null` si pas encore lues. */
+interface Picture {
+  session: number;
+  video: number;
+  tab: TabId;
+  item: FrameItem;
+  /** Onglet « Séquence / Image ». */
+  frame: FrameData | null;
+  /** Onglet « Transport ». */
+  alignment: Alignment | null;
+}
+
+function samePicture(a: Picture, b: Picture): boolean {
+  return (
+    a.session === b.session && a.video === b.video && a.tab === b.tab && a.item === b.item && a.frame === b.frame && a.alignment === b.alignment
+  );
+}
+
 export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const t = useT();
   const msg = useMsg();
@@ -123,19 +141,12 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   // Règle commune `useFrameItem` : l'image cherchée par son rang (jamais `items[0]`), absente
   // dite pas encore indexée (relue quand l'index avance) ou jamais (indexation arrêtée).
   const { item: read, query: itemQ, missing } = useFrameItem(base, presIdx);
-  // Pendant la lecture d'une autre image de la même piste, les lignes de l'image d'avant restent
-  // affichées (`aria-busy`) : les remplacer par l'attente démonterait tout le panneau à chaque pas.
-  const track = base === null ? null : `${base.session}:${base.video}`;
-  const [kept, setKept] = useState<{ track: string; item: FrameItem } | null>(null);
-  if (read !== null && track !== null && (kept?.item !== read || kept.track !== track)) setKept({ track, item: read });
-  const stale = read === null && missing === null && itemQ.status === "loading" && kept !== null && kept.track === track;
-  const item = stale ? kept.item : read;
 
   // Rubrique « Séquence / Image ».
   const seqTab = tab === "seq";
   const frameQ = useEngineQuery(
     "frame_data",
-    seqTab && base !== null && item !== null ? { ...base, decode_idx: item.decode_idx } : null,
+    seqTab && base !== null && read !== null ? { ...base, decode_idx: read.decode_idx } : null,
   );
   // Nombre d'images, durée et débit grandissent pendant l'indexation : relus à la fin, et entre-temps
   // chaque fois que les images publiées de la piste ont doublé depuis la dernière lecture (un nombre
@@ -174,12 +185,46 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
     // Liste peut-être incomplète pendant l'indexation : relue quand l'index avance.
     { refreshOn: (e) => e.type === "index_progress" && partialAlign.current },
   );
-  const alignment: Alignment | null = valueOf(alignQ);
-  const partial = alignment?.tracks.some((tr) => tr.status.type === "partial") ?? false;
+  const lastAlignment = valueOf(alignQ);
+  const partial = lastAlignment?.tracks.some((tr) => tr.status.type === "partial") ?? false;
   // Même règle que `statsSeen` : à jour dès la validation du rendu.
   useLayoutEffect(() => {
     partialAlign.current = partial;
   });
+
+  // Une seule image à la fois : les valeurs de l'image d'avant restent toutes en place (`aria-busy`)
+  // jusqu'à ce que celles de la nouvelle soient toutes lues, puis changent ensemble. L'appartenance se
+  // lit dans les données (session, piste, image), pas dans l'état des requêtes : `valueOf` peut rendre
+  // la réponse d'une autre image ou d'une autre piste. Un échec, une image absente de l'index, un autre
+  // onglet, une autre piste ou un autre fichier retirent l'image gardée.
+  const isCurrent = (v: { video: number; pres_idx: number }): boolean => v.video === video && v.pres_idx === presIdx;
+  const lastFrame = valueOf(frameQ);
+  const fresh: Picture | null =
+    session === null || video === null || read === null
+      ? null
+      : {
+          session,
+          video,
+          tab,
+          item: read,
+          frame: seqTab && lastFrame !== null && isCurrent({ video: lastFrame.video, pres_idx: lastFrame.entry.pres_idx }) ? lastFrame : null,
+          alignment: !seqTab && lastAlignment !== null && isCurrent(lastAlignment) ? lastAlignment : null,
+        };
+  const complete = fresh !== null && (seqTab ? fresh.frame : fresh.alignment) !== null;
+  const failed = missing !== null || (errorOf(itemQ) ?? (seqTab ? errorOf(frameQ) : errorOf(alignQ))) !== null;
+  const [kept, setKept] = useState<Picture | null>(null);
+  let next: Picture | null = null;
+  if (complete) next = kept !== null && samePicture(kept, fresh) ? kept : fresh;
+  else if (!failed && kept !== null && kept.session === session && kept.video === video && kept.tab === tab) next = kept;
+  if (next !== kept) setKept(next);
+  // Rien de gardé (première image, échec…) : ce qui est déjà lu de l'image courante.
+  const picture = next ?? fresh;
+  const stale = picture !== null && picture.item.pres_idx !== presIdx;
+  // Valeurs de la piste : jamais celles d'une autre, rendues par `valueOf` pendant la lecture.
+  const lastStats = valueOf(statsQ);
+  const stats = lastStats?.video === video ? lastStats : null;
+  const lastFirst = valueOf(firstQ);
+  const first = lastFirst?.video === video ? (lastFirst.items[0] ?? null) : null;
 
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
     const i = TABS.indexOf(tab);
@@ -193,7 +238,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   let body: ReactNode;
   if (session === null || current === null) {
     body = <EmptyState led="off" title={t("data-empty")} body={t("data-empty-body")} />;
-  } else if (item === null) {
+  } else if (picture === null) {
     const error = errorOf(itemQ);
     body =
       error !== null ? (
@@ -206,8 +251,8 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   } else if (seqTab) {
     body = (
       <>
-        <SequenceGroup frame={valueOf(frameQ)} stats={valueOf(statsQ)} error={errorOf(frameQ) ?? errorOf(statsQ)} interp={interp} n={n} />
-        <PictureGroup frame={valueOf(frameQ)} error={errorOf(frameQ)} n={n} />
+        <SequenceGroup frame={picture.frame} stats={stats} error={errorOf(frameQ) ?? errorOf(statsQ)} interp={interp} n={n} />
+        <PictureGroup frame={picture.frame} error={errorOf(frameQ)} n={n} />
         <Group id="stats" titleId="data-group-stats" soon>
           {(["intra", "inter", "skip"] as const).map((k) => (
             <KeyValue key={k} keyId={`data-stat-${k}`} tipId="data-stat-tip" value="—" copyable={false} dim />
@@ -216,7 +261,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
       </>
     );
   } else {
-    const first = valueOf(firstQ)?.items[0] ?? null;
+    const { item, alignment } = picture;
     const pts0 = first?.pts ?? null;
     const stamp = (v: number): string => `${n(v)} · ${seconds(v)}`;
     const pts =
