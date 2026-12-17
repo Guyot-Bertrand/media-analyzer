@@ -390,10 +390,12 @@ Toutes sous 1 s. Lot de vignettes lointaines (molette, `thumbsReadyMs`, 10 lots)
 
 **Pendant une navigation continue** (fenêtre, estimation depuis `window-calls.json` : chaque ensemble ajoute une image, dont le ticket suit celui de la vue ; `t5b-diag/analyses/vignettes-et-pas.txt`) : délai entre l'entrée d'une image dans la fenêtre et la lecture de ses octets, et images jamais lues tant qu'elles y restaient (11 pas, 2,2 s) :
 
-| Série | `t5` : p50 / p95, jamais lues | `t5b` : p50 / p95, jamais lues |
-|---|---|---|
-| Pas avant à 200 ms | 339 / 895 ms, 6 | **790 / 2 168 ms, 75 sur 211** |
-| Pas arrière (200 ms) | 409 / 990 ms, 5 | 356 / 805 ms, 1 |
+| Série | `t5` : p50 / p95, jamais lues | Moteur corrigé (`t5b-moteur`) | `t5b` : p50 / p95, jamais lues |
+|---|---|---|---|
+| Pas avant à 200 ms | 339 / 895 ms, 6 | 781 / 2 123 ms, 86 sur 211 | **790 / 2 168 ms, 75 sur 211** |
+| Pas arrière (200 ms) | 409 / 990 ms, 5 | 317 / 768 ms, 1 | 356 / 805 ms, 1 |
+
+Le recul vient du moteur : il est déjà entier dans `t5b-moteur`, où l'interface est encore celle de `t5`.
 
 **En avant à 5 pas par seconde, les vignettes de fin de GOP ne sont plus dessinées pendant la navigation** : le décodeur n'a pas le temps de faire et le préchargement de la vue et la vignette entrante (décodée depuis son RAP, jusqu'à 50 images de `uhd_big`). Elles le sont dès l'arrêt (ligne « pas avant à 200 ms » du tableau précédent). En arrière, rien de tel.
 
@@ -406,7 +408,11 @@ Toutes sous 1 s. Lot de vignettes lointaines (molette, `thumbsReadyMs`, 10 lots)
 | (c) Vignette tirée de l'image de la vue déjà en cache (réduction dans le moteur) | inchangé (a) | toutes, sans décodage | image réduite deux fois (pas au pixel près de l'actuelle) ; seulement au zoom Ajusté ; code nouveau |
 | (d) Second décodeur réservé aux vignettes | inchangé (a) attendu | toutes | exclu par la spec de M5 §3.3 ; mémoire et GPU partagés |
 
-### 6.6 Réserves
+### 6.6 Tâche 6 (lectures annexes après l'image) : sans objet
+
+Le plan ne la fait que si un seuil n'est pas tenu avec 20 % de marge sous Xvfb. En `t5b` (fenêtre), la marge est d'au moins 25 % partout : pas avant p95 59 ms (41 % sous 100), pas avant à 200 ms p95 68 ms (32 %), pas arrière p95 75 ms (25 %) et max 105 ms (58 % sous 250), sauts p95 348 ms (30 % sous 500). Navigateur : p95 60, 68, 71 et 280 ms (40, 32, 29 et 44 %), max du pas arrière 74 ms. La Tâche 6 n'est donc pas faite ; on passe à la Tâche 7.
+
+### 6.7 Réserves
 
 - Une seule exécution par mode ; la marge du pas avant cadencé (68 contre 100 ms au p95) est plus large que l'écart entre deux exécutions vu jusqu'ici.
 - « Pas après un lot de vignettes » : p95 102 ms contre 95 en `t5` (10 lots, 100 pas) ; écart de l'ordre du bruit, sans cible.
