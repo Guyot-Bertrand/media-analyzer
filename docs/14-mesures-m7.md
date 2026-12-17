@@ -310,3 +310,105 @@ Durées en ms, p50 / p95 / max.
 - **Aucun gain de durée établi** : une lecture de `frame_data` sur deux disparaît, mais elle n'était pas sur le chemin de l'image (la vue dessine sans attendre ses données). Les écarts entre `t4` et `t5` sont dans ce qu'une exécution unique permet de voir.
 - **Pas avant cadencé** (série ajoutée au banc, `pacedNextPlan` de `measure.ts` : 200 pas, un toutes les 200 ms, depuis l'image 7 750, après les autres séries) : il retrouve dans la campagne ce que le §4.5 avait vu en essai (p95 287 à 323 ms). Fenêtre : 62 pas sur 200 au-delà de 100 ms, 30 au-delà de 250 ms ; 200 `request_thumbnails` pendant la série, contre aucun pour le pas avant sans pause ; 409 lectures d'octets pour 202 images. C'est le point de départ de la tâche des vignettes.
 - Charges au lancement des séries : 1,08 à 1,45 ; à la fin, jusqu'à 1,92 (fenêtre) et 2,59 (navigateur, pas arrière), consignées dans les JSON.
+
+## 6. Vignettes et pas (Tâche 5b)
+
+Le 2026-12-18, campagne `t5b/` (fenêtre 00 h 26 – 00 h 32, navigateur 00 h 33 – 00 h 41), code cadaa6a (`t5b/version.txt`), binaires reconstruits (moteur changé), même protocole qu'au §5 (`MA_MEASURE_GREP=uhd_big`, `MA_MEASURE_REST_S=60`), une seule exécution, sans reprise. `badPixels` vaut 0 partout, 200 images non contrôlées à 100 %, comme avant. Étape intermédiaire `t5b-moteur/` (2026-12-17, 23 h 51 – 23 h 57, fenêtre seulement) : moteur corrigé, interface de `t5`. Essais du moteur seul et analyses : `t5b-diag/` (`moteur/`, `analyses/`).
+
+### 6.1 Cause
+
+**Dans le moteur, d'abord.** Une vignette est une demande « proche » du service d'images (`ma-decode`, `service.rs`). Elle passait avant le préchargement de la vue et l'interrompait. Or la vignette qui entre dans la fenêtre à chaque pas (l'image courante + 5 en avant, − 5 en arrière) est déjà passée par la session du décodeur, à la taille de la vue : elle est décodée de nouveau, depuis le RAP de son GOP, ce qui défait la session. Le préchargement repart alors de là où la vignette s'est arrêtée. En fin de GOP, cela coûte plus que les 200 ms entre deux pas : l'avance du préchargement fond, et le pas sort du cache.
+
+Moteur seul (`t5b-diag/moteur/`, exemple temporaire non versionné, `diag_paced.rs` conservé là) : `uhd_big`, vue 891 × 501, 200 pas à 200 ms, vignettes 100 × 56 demandées 150 ms après le début de chaque pas, comme l'interface ; durée de `request_frame` à l'issue de l'image (ms) et pas non servis par le cache :
+
+| Essai (moteur seul) | p50 / p95 / max | Pas décodés |
+|---|---|---|
+| Pas avant, sans vignettes | 0 / 0 / 1 | 0 |
+| Pas avant, avec vignettes | 7 / **274** / 314 | **68** |
+| Pas arrière, sans vignettes | 0 / 5 / 53 | 7 |
+| Pas arrière, avec vignettes | 4 / 10 / 295 | 3 |
+| Pas avant, avec vignettes, après correction | 4 / 9 / 17 | 0 |
+| Pas arrière, avec vignettes, après correction | 3 / 9 / 34 | 2 |
+
+Dans la fenêtre (`t5`, pas avant cadencé), le même motif : des images 7 786 à 7 799 (fin du GOP 7 750 – 7 799), l'attente entre la réponse de `request_frame` et la lecture des octets croît de 180 à 310 ms, puis retombe à 3 ms à l'image 7 800 (`t5b-diag/analyses/t5-next-200ms-par-pas.txt`) ; 35 pas sur 200 attendent ainsi plus de 100 ms.
+
+**Dans la page, ensuite.**
+
+- À chaque nouvel ensemble de vignettes (un par pas), les 10 vignettes restées dans la fenêtre repassaient par « en cours » (canevas masqué) pendant la demande, puis étaient redessinées à la réponse : 21 dessins au lieu de 11 dans le test de composant.
+- L'issue d'une vignette arrivait souvent pendant le pas suivant : ses octets étaient lus et elle était dessinée pendant le pas. Avec le moteur corrigé (`t5b-moteur`, pas avant cadencé), les 34 pas où des octets de vignette sont lus de 60 ms avant le pas à sa fin font p50 / p95 / max 70 / 147 / 160 ms, les 166 autres 63 / 93 / 121.
+
+**Partage** (fenêtre, ms, p50 / p95 / max ; pas au-delà de 100 et de 250 ms) :
+
+| Série | `t5` | Moteur corrigé (`t5b-moteur`) | Moteur et page (`t5b`) |
+|---|---|---|---|
+| Pas avant à 200 ms | 82 / 323 / 354 ; 62 et 30 | 63 / 93 / 160 ; 8 et 0 | **58 / 68 / 112 ; 1 et 0** |
+| Pas arrière (200 ms) | 83 / 138 / 373 ; 41 et 2 | 66 / 94 / 121 ; 7 et 0 | **60 / 75 / 105 ; 1 et 0** |
+
+Le moteur porte l'essentiel du pas avant cadencé (p95 de 323 à 93 ms) et la plus grande part du pas arrière ; la page fait le reste (p95 de 93 à 68 ms et de 94 à 75 ms). Une exécution par campagne : l'écart entre `t5b-moteur` et `t5b` est du même ordre que le bruit d'une exécution unique.
+
+### 6.2 Corrections
+
+- **Moteur** (a2f4e28, `ma-decode`, `service.rs`) : le préchargement dans le sens de la navigation passe avant les demandes proches et n'est interrompu que par une demande explicite ; celui de l'autre sens leur cède toujours. Contrat du moteur inchangé (`contract/`, `crates/ma-engine/src/api` non touchés).
+- **Interface** (6e610fc, `useThumbnailRequests`, `FrameFeed.fetch`) :
+  - pendant la demande d'un nouvel ensemble, les tickets de l'ensemble précédent de la même piste restent affichés : une vignette gardée d'un ensemble à l'autre n'est ni effacée ni redessinée ;
+  - les octets d'une vignette ne sont lus qu'au repos de la navigation (150 ms sans pas, saut ni cran, la règle de NAV.THUMB.04) : l'issue arrivée pendant un pas attend.
+- **Banc** (cadaa6a) : `thumbsAfter` mesure, après la dernière action d'une série, le délai jusqu'à ce que les vignettes de la position finale soient toutes dessinées (`thumbsAfterMs`), borné par `timeoutMs` (30 s) ; un dépassement fait échouer la série.
+- Ni temporisation ajoutée sur le chemin de l'image de la vue, ni demande de la vue retardée ; les 150 ms de NAV.THUMB.04 sont inchangées.
+
+### 6.3 Pas et sauts, `uhd_big`
+
+Durées en ms, p50 / p95 / max.
+
+| Mode | Série | Tâche 5 (`t5`) | Tâche 5b (`t5b`) | Cible |
+|---|---|---|---|---|
+| Fenêtre | pas avant | 48 / 67 / 139 | **45 / 59 / 122** | p95 < 100 : tenue |
+| Fenêtre | pas avant à 200 ms | 82 / 323 / 354 | **58 / 68 / 112** | p95 < 100 : **tenue** |
+| Fenêtre | pas arrière (200 ms) | 83 / 138 / 373 | **60 / 75 / 105** | p95 < 100, max < 250 : **tenues** |
+| Fenêtre | sauts | 257 / 372 / 447 | **241 / 348 / 356** | p95 < 500 : tenue |
+| Fenêtre | pas avant à 100 % | 50 / 76 / 121 | 47 / 74 / 95 | — |
+| Fenêtre | pas après un lot de vignettes | 48 / 95 / 143 | 45 / 102 / 116 | — |
+| Navigateur | pas avant | 58 / 70 / 75 | 58 / 60 / 76 | — |
+| Navigateur | pas avant à 200 ms | 62 / 257 / 285 | **29 / 68 / 81** | — |
+| Navigateur | pas arrière (200 ms) | 61 / 75 / 125 | 59 / 71 / 74 | — |
+| Navigateur | sauts | 175 / 288 / 318 | 172 / 280 / 310 | — |
+
+- Appels (fenêtre) : `request_frame` inchangé (202 pour 200 pas cadencés, 100 pour 100 sauts) ; `request_thumbnails` 201 pour le pas avant cadencé, comme avant (200).
+- Charges au lancement des séries : 0,89 à 1,46 ; à la fin, jusqu'à 2,02 (fenêtre, pas à 100 %) et 2,97 (navigateur, pas avant), consignées dans les JSON.
+
+### 6.4 Délai des vignettes
+
+**Position finale** (`thumbsAfterMs`, du début de la dernière action aux vignettes toutes dessinées, une mesure par série, aucune en échec) :
+
+| Série | Fenêtre | Navigateur |
+|---|---|---|
+| pas avant | 483 | 463 |
+| pas arrière (200 ms) | 348 | 209 |
+| sauts (dernier saut) | 488 | 397 |
+| pas avant à 200 ms | 432 | 384 |
+
+Toutes sous 1 s. Lot de vignettes lointaines (molette, `thumbsReadyMs`, 10 lots) : p50 / p95 392 / 556 ms, contre 385 / 556 en `t5`. Moteur seul : vignettes de la position finale prêtes 341 ms (avant) et 370 ms (arrière) après le dernier pas, contre 372 et 241 ms avant correction.
+
+**Pendant une navigation continue** (fenêtre, estimation depuis `window-calls.json` : chaque ensemble ajoute une image, dont le ticket suit celui de la vue ; `t5b-diag/analyses/vignettes-et-pas.txt`) : délai entre l'entrée d'une image dans la fenêtre et la lecture de ses octets, et images jamais lues tant qu'elles y restaient (11 pas, 2,2 s) :
+
+| Série | `t5` : p50 / p95, jamais lues | `t5b` : p50 / p95, jamais lues |
+|---|---|---|
+| Pas avant à 200 ms | 339 / 895 ms, 6 | **790 / 2 168 ms, 75 sur 211** |
+| Pas arrière (200 ms) | 409 / 990 ms, 5 | 356 / 805 ms, 1 |
+
+**En avant à 5 pas par seconde, les vignettes de fin de GOP ne sont plus dessinées pendant la navigation** : le décodeur n'a pas le temps de faire et le préchargement de la vue et la vignette entrante (décodée depuis son RAP, jusqu'à 50 images de `uhd_big`). Elles le sont dès l'arrêt (ligne « pas avant à 200 ms » du tableau précédent). En arrière, rien de tel.
+
+### 6.5 Choix d'ergonomie (non tranché)
+
+| Option | Pas avant à 200 ms (fenêtre) | Vignettes pendant le défilement | Coût |
+|---|---|---|---|
+| (a) Telle que livrée ici | p95 68 ms | en avant, fin de GOP non dessinée (75 sur 211) ; dès l'arrêt, toutes en moins de 0,5 s | — |
+| (b) Vignettes avant le préchargement (comportement de `t5`), corrections de la page gardées | p95 de l'ordre de 300 ms attendu (moteur seul : 274) | toutes, p50 0,34 s | cible du pas non tenue |
+| (c) Vignette tirée de l'image de la vue déjà en cache (réduction dans le moteur) | inchangé (a) | toutes, sans décodage | image réduite deux fois (pas au pixel près de l'actuelle) ; seulement au zoom Ajusté ; code nouveau |
+| (d) Second décodeur réservé aux vignettes | inchangé (a) attendu | toutes | exclu par la spec de M5 §3.3 ; mémoire et GPU partagés |
+
+### 6.6 Réserves
+
+- Une seule exécution par mode ; la marge du pas avant cadencé (68 contre 100 ms au p95) est plus large que l'écart entre deux exécutions vu jusqu'ici.
+- « Pas après un lot de vignettes » : p95 102 ms contre 95 en `t5` (10 lots, 100 pas) ; écart de l'ordre du bruit, sans cible.
+- Sous Xvfb, le dessin WebGL n'est pas celui de l'écran réel ; la part de la page peut y différer (§4.6).
+- Le délai pendant la navigation continue est une estimation (rapprochement des tickets) ; le navigateur n'a pas de relevé d'appels.
