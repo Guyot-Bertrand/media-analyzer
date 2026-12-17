@@ -17,7 +17,7 @@
   - image attendue après une action : 30 s, et un dépassement fait **échouer** la série (il était compté en silence et la série continuait, 30 s par pas) ;
   - garde de charge : 30 min, puis échec avec message (pas une reprise) ;
   - série dans la page (côté Node, `limited` de `measure.ts`, fenêtre et navigateur) : 15 min, avec sonde de la page après 2 min sans réponse (navigateur) ; fenêtre : 5 min pour l'affichage ou la fin du rapport, 2 min pour les autres `execute` ;
-  - amorçage avant chaque série du navigateur (voir §2.4) : 30 s ;
+  - amorçage avant chaque série du navigateur (voir §2.4 ; retiré à la Tâche 4) : 30 s ;
   - lancement : `timeout` de 40 min dans `run.sh` (non versionné), surveillance d'avancement toutes les 3 min environ.
 
 ## 2. Départ (avant toute optimisation)
@@ -71,7 +71,7 @@ Requêtes vues par la page (`engine_call` par méthode, `bytes:frame_pixels` pou
 
 ### 2.4 Réserves et incidents du banc
 
-- **Séries navigateur bloquées (5 essais écartés)** : jusqu'ici attribué sans preuve à une capture d'écran manquante (`13-mesures-m6b.md` §6). Cause trouvée : la première touche envoyée sans attente après le saut de départ est **perdue** (reproduit 3 fois sur 3 : `data-pres` reste à 0, une vraie touche envoyée ensuite passe) ; la série attendait alors 30 s par pas, sans message, soit près de 100 min, et le banc avait l'air figé (page répondante, processeur au repos). Ni `requestAnimationFrame` ni les minuteurs n'étaient en cause (sonde : réponses immédiates). Un essai s'est figé à l'image 3 : une touche peut donc aussi se perdre plus tard dans la série (alors désormais signalée par un échec, pas par une attente). Pourquoi la touche est perdue (la page vient de finir ses analyses) n'est pas établi (**établi depuis : §4.2**, l'amorçage est retiré) ; le banc l'amorce désormais (touche renvoyée chaque seconde jusqu'au changement d'image : une tentative suffit dans les deux séries publiées) et échoue sur toute image manquée. Les essais écartés sont dans `target/bench/m7/ui/depart/essai-bloque/`.
+- **Séries navigateur bloquées (5 essais écartés)** : jusqu'ici attribué sans preuve à une capture d'écran manquante (`13-mesures-m6b.md` §6). Cause trouvée : la première touche envoyée sans attente après le saut de départ est **perdue** (reproduit 3 fois sur 3 : `data-pres` reste à 0, une vraie touche envoyée ensuite passe) ; la série attendait alors 30 s par pas, sans message, soit près de 100 min, et le banc avait l'air figé (page répondante, processeur au repos). Ni `requestAnimationFrame` ni les minuteurs n'étaient en cause (sonde : réponses immédiates). Un essai s'est figé à l'image 3 : une touche peut donc aussi se perdre plus tard dans la série (alors désormais signalée par un échec, pas par une attente). Pourquoi la touche est perdue (la page vient de finir ses analyses) n'est pas établi à ce moment-là (cause établie depuis : §4.2) ; le banc l'amorçait alors (touche renvoyée chaque seconde jusqu'au changement d'image : une tentative avait suffi dans les deux séries publiées), amorçage retiré à la Tâche 4. Il échoue sur toute image manquée. Les essais écartés sont dans `target/bench/m7/ui/depart/essai-bloque/`.
 - **Écouteur de console** : le banc navigateur enregistre les messages de la console (`consoleMessages` : 4 avertissements « GPU stall due to ReadPixels », lecture des pixels du banc). Son ajout n'a pas changé le comportement du blocage ; il ne modifie pas les durées (messages hors des séries mesurées pour l'essentiel ; non vérifié séparément).
 - **Fenêtre : une seule exécution**, sans reprise. Charge au lancement de la première série 3,99 (le garde a attendu 40 s) ; plusieurs séries ont fini au-dessus de 1,5 (jusqu'à 1,66), charge du banc lui-même et du poste, consignée.
 - **Navigateur : exécution complète unique** après les essais écartés ; elle n'a pas de relevé des appels par méthode (le relevé n'existe que dans la fenêtre).
@@ -178,11 +178,12 @@ Le 2026-12-17, code de l'interface et du banc : 1d937ab. Campagne `t4/` (fenêtr
 ### 4.1 Trois demandes d'image par pas : cause établie
 
 - **Reproduit** avec l'interface d'après la Tâche 2 (55d1ed3) : 58 `request_frame` pour 20 pas. Elles diffèrent par la taille : 948 × 533, puis 891 × 501, puis de nouveau 948 × 533. Le relevé ne compte pas deux fois un même appel.
-- **Élément qui bouge** : la rangée des panneaux (arbre, vue, Données). Sa hauteur de 100 % était calculée par WebKitGTK sur le contenu le plus haut, le panneau Données. Rempli, il faisait 692 px pour une rangée de 660,8 px ; réduit à « Chargement », la rangée reprenait 660,8 px. La vidéo changeait donc de taille deux fois par pas.
+- **Élément qui bouge** : la rangée des panneaux (arbre, vue, Données). Sa hauteur de 100 % était calculée par WebKitGTK sur le contenu du panneau Données. Rempli, il faisait 692 px pour une rangée de 660,8 px ; réduit à « Chargement », la rangée reprenait 660,8 px. La vidéo changeait donc de taille deux fois par pas.
 - **Pourquoi c'était passé à 1** : 706f75c (Tâche 3) garde le panneau rempli pendant un pas. Le défaut de mise en page restait : 31 px de la rangée passaient sous les vignettes, et un clic sur l'onglet « Transport » du panneau Données changeait encore la taille de la vidéo.
+- **Quand** : vu quand ce contenu dépasse un peu la place (de 25 à 41 px dans les essais), pas quand il la dépasse de beaucoup ; avec le rapport affiché seulement (7 tailles de fenêtre, rapport affiché puis masqué). La règle exacte de WebKitGTK n'est pas établie.
 - **Correction** (83a6c3d) : la rangée est étirée, sans hauteur tirée de son contenu. Appliquée seule à 55d1ed3, elle ramène les 58 demandes à 20.
 - **Conséquence visible** : à 1920 × 1080, l'image « Ajustée » passe de 948 × 533 à 891 × 501 ; le bas de la rangée n'est plus caché. Les mesures d'avant portaient sur une image 13 % plus grande en surface.
-- **Tests** : `the data panel content never resizes the video` (`video.e2e.ts`) échouait avant la correction (bas du panneau à 756 px, vignettes à 725,8 px). `twenty steps send twenty frame requests` (`ts_cbr25`) et `one step sends one frame request` (Vitest) passaient déjà : ce sont des gardes, pas la reproduction (jsdom ne met rien en page).
+- **Tests** : `the data panel content never resizes the video` (`video.e2e.ts`) échouait avant la correction à 1920 × 1080 (bas du panneau à 756 px, vignettes à 725,8 px) et dans une petite fenêtre avec le rapport (1280 × 640) ; petite fenêtre sans le rapport : garde. `twenty steps send twenty frame requests` (`ts_cbr25`) et `one step sends one frame request` (Vitest) passaient déjà : ce sont des gardes, pas la reproduction (jsdom ne met rien en page).
 
 ### 4.2 Touche perdue après « Aller à »
 
@@ -190,10 +191,19 @@ Trois mécanismes, observés dans Chromium sur `ts_cbr25` :
 
 | Cas | Ce qui se passe | Nature |
 |---|---|---|
-| Banc, 3 fois sur 3 | Le saut de départ visait l'image 0, déjà affichée : le banc n'attendait rien et envoyait la flèche avant la réponse de `goto_frame`. Le pas avait lieu (image 1), puis la réponse ramenait l'image 0, 5 à 8 ms après. | Artefact du banc |
-| Clavier réel | Après Entrée, le focus reste dans le champ « Aller à » : les flèches y déplacent le point d'insertion et ne changent pas d'image (2 sur 2, même 1 s après). | Produit, comportement voulu (raccourcis inactifs dans un champ) mais gênant |
-| Touches rapprochées | Une flèche est ignorée tant que `nav_targets` n'a pas répondu pour l'image courante. 10 flèches réelles espacées de 0, 5, 10, 20, 33 et 60 ms donnent 2, 4, 4, 6, 7 et 10 pas. | Produit |
+| Réponse tardive de « Aller à » (banc, 3 fois sur 3) | Le saut de départ visait l'image 0, déjà affichée : le banc n'attendait rien et envoyait la flèche avant la réponse de `goto_frame`. Le pas avait lieu (image 1), puis la réponse ramenait l'image 0, 4 à 9 ms après. | **Défaut du produit, corrigé** ; le banc ne faisait que le provoquer à coup sûr |
+| Clavier réel après « Aller à » | Après Entrée, le focus reste dans le champ : les flèches y déplacent le point d'insertion et ne changent pas d'image (2 flèches sur 2, 1 s et 1,5 s après, dans chacune des deux exécutions). | Produit, comportement voulu (raccourcis inactifs dans un champ) mais gênant |
+| Touches rapprochées | Une flèche est ignorée tant que `nav_targets` n'a pas répondu pour l'image courante (voir ci-dessous). | Produit |
 
+Images avancées pour 10 flèches réelles (navigateur, 6 essais par écart : 3 avant la correction, 3 après) :
+
+| Écart entre les touches | 0 ms | 5 ms | 10 ms | 20 ms | 33 ms (répétition automatique) | 60 ms |
+|---|---|---|---|---|---|---|
+| Images avancées sur 10 | 1 à 2 | 3 à 4 | 3 à 4 | 6 à 7 | 6 | 10 |
+
+Sorties et script : `t4-diag/touches/` (`avant-correction.log`, `apres-correction.log`). Ces nombres valent pour le navigateur, où `nav_targets` prend souvent 41 ms (§4.6) ; ils n'ont pas été relevés dans la fenêtre.
+
+- **Réponse tardive corrigée : la dernière action gagne.** Une réponse de `goto_frame` ou de `report_target` est abandonnée si l'image courante a changé, ou si un autre saut a été demandé, depuis sa demande. Le même défaut existait dans les trois vues qui attendent leur cible du moteur : « Aller à », les messages de la barre des vignettes (F8, Maj+F8, repères) et les lignes du rapport. Les autres navigations sont sûres : pas, vignettes, débit, tableau TR 101 290 et « image I suivante » appliquent aussitôt une cible déjà connue.
 - **Banc corrigé** : le saut vers l'image déjà affichée n'est plus joué, et chaque pas attend, hors de sa durée, que le bouton du pas soit actif (p95 de cette attente : 1 ms au plus). L'amorçage est retiré ; les séries passent sans lui.
 - L'arrêt à l'image 3 du §2.4 s'explique par le troisième cas ; il n'a pas été rejoué.
 - **Produit non corrigé : choix d'ergonomie à faire.**
@@ -238,12 +248,21 @@ Durées en ms ; `badPixels` vaut 0 partout, 200 images non contrôlées à 100 %
 
 - **Le pas avant est touché aussi, et davantage** : au rythme de 200 ms, son p95 est de 287 à 323 ms. La série « pas avant » de la campagne ne le voit pas, car elle enchaîne les pas sans pause. Un utilisateur qui avance cinq fois par seconde est dans ce cas.
 - **Pas entre 100 et 250 ms** (64 pas arrière sur 260, trois essais) : 124 ms en moyenne, dont 98 ms de fil de la page occupé et 26 ms d'attente (moteur ou IPC). Dans la campagne, 46 pas sur 200 dépassent 100 ms, dont 37 avec des vignettes en vol.
-- **Pas au-delà de 250 ms** (4 sur 200 dans la campagne : 381, 371, 336 et 278 ms) : c'est l'attente du moteur, 198 à 336 ms entre le ticket et l'image prête. Deux tombent sur la dernière image d'un GOP (30 949 et 30 899, GOP de 50) : le GOP précédent est à décoder. Les deux autres (30 878, 30 844) sont au milieu d'un GOP, avec des vignettes en vol. Que les vignettes fassent alors perdre sa position au décodeur est probable, non vérifié dans le moteur.
+- **Pas au-delà de 250 ms** (4 sur 200 dans la campagne : 381, 371, 336 et 278 ms) : l'essentiel se passe entre la réponse à `request_frame` et la lecture des octets, 198 à 336 ms. C'est une **borne haute** de l'attente du moteur, pas sa mesure : la page ne traite l'arrivée de l'image que quand son fil est libre, et la campagne n'a pas de sonde du fil. Les trois pas de ce genre des essais avec sonde le montrent (ms) :
+
+| Essai | Image | Pas entier | dont fil occupé | Ticket → octets | dont fil occupé |
+|---|---|---|---|---|---|
+| `tete` | 30 949 | 341 | 222 | 251 | 132 |
+| `cadences` | 28 944 | 327 | 207 | 220 | 125 |
+| `sans-vignettes` (témoin, avec vignettes) | 28 945 | 327 | 171 | 262 | 116 |
+
+  En moyenne : 332 ms, dont 200 de fil occupé et 132 libres. Environ la moitié de l'intervalle ticket → octets recouvre du travail de la page ; les deux peuvent avancer en même temps, donc la part propre au moteur n'est pas établie.
+- **Position de ces pas** : dans la campagne, deux tombent sur la dernière image d'un GOP (30 949 et 30 899, GOP de 50), où le GOP précédent est à décoder ; les deux autres (30 878, 30 844) sont au milieu d'un GOP, avec des vignettes en vol. Que les vignettes fassent alors perdre sa position au décodeur est probable, non vérifié dans le moteur.
 - Sans vignettes, le pas arrière tient les deux cibles sous Xvfb (p95 67 ms, max 141 ms sur 100 pas, soit deux changements de GOP).
 - **Non corrigé ici** : le moment et la priorité des vignettes ne relèvent pas de cette tâche. Pistes : ne pas les dessiner pendant un pas, ne pas laisser leur décodage déplacer celui de la vue.
 
 ### 4.6 Réserves
 
-- Le dessin WebGL sous Xvfb n'est pas celui de l'écran réel : la part de la page peut y être plus faible. L'attente du moteur, elle, ne dépend pas de l'écran.
+- Le dessin WebGL sous Xvfb n'est pas celui de l'écran réel : la part de la page peut y être plus faible. L'intervalle ticket → octets peut donc changer lui aussi, puisqu'il recouvre du travail de la page.
 - « Fil occupé » : trous de plus de 8 ms dans une suite de `setTimeout(0)` ; cette sonde tourne pendant les essais de diagnostic, pas pendant la campagne.
-- Navigateur : `nav_targets` y répond souvent en 41 à 43 ms, presque constants, alors que d'autres réponses arrivent en moins de 1 ms. Cela ressemble à l'attente d'acquittement de TCP (algorithme de Nagle, `TCP_NODELAY` absent de `ma-bridge`). Hypothèse non vérifiée, hors de cette tâche.
+- Navigateur : `nav_targets` y répond en 40,7 à 42,7 ms dans 186 cas sur 244, et en moins de 19 ms dans les 58 autres, rien entre les deux (`t4-diag/touches/`, les deux exécutions). Cela ressemble à l'attente d'acquittement de TCP (algorithme de Nagle, `TCP_NODELAY` absent de `ma-bridge`). Hypothèse non vérifiée, hors de cette tâche.
