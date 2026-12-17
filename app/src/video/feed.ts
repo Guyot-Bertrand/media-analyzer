@@ -70,11 +70,13 @@ export class FrameFeed {
 
   /**
    * Issue d'un ticket déjà demandé (vue ou vignette), octets compris ; rejette un échec du
-   * transport.
+   * transport. `before` : attendu entre l'issue et la lecture des octets (vignettes : repos de la
+   * navigation).
    */
-  async fetch(session: SessionId, ticket: FrameTicket): Promise<FrameResult> {
+  async fetch(session: SessionId, ticket: FrameTicket, before?: () => Promise<void>): Promise<FrameResult> {
     const outcome = await this.outcome(session, ticket);
     if (outcome.type === "failed") return { type: "failed", error: outcome.error };
+    if (before !== undefined) await before();
     return this.pixels(session, ticket, outcome);
   }
 
