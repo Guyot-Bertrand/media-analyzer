@@ -160,9 +160,10 @@ fn level_of(rel: &Path) -> Option<Level> {
     // Bout en bout : `e2e/` à la racine, ou la fenêtre Tauri pilotée par WebdriverIO (M6b).
     let end_to_end =
         (s.starts_with("e2e/") || s.starts_with("app/tests/tauri/")) && name.ends_with(".e2e.ts");
-    // Bancs de mesure de M6b (`measure.e2e.ts`, `measure.spec.ts`) : lancés à la main avec
+    // Bancs de mesure (`measure.e2e.ts`, `measure.spec.ts`) et profil (`profile.spec.ts`) : lancés à la main avec
     // `MA_MEASURE=1`, jamais par la CI ; ils ne couvrent aucune exigence.
-    let bench = s.starts_with("app/tests/") && name.starts_with("measure.");
+    let bench =
+        s.starts_with("app/tests/") && (name.starts_with("measure.") || name == "profile.spec.ts");
     if bench {
         None
     } else if component || functional {
@@ -355,7 +356,7 @@ mod tests {
         assert!(
             !links
                 .iter()
-                .any(|l| l.req_id == "MEASURE.01" || l.req_id == "MEASURE.02")
+                .any(|l| ["MEASURE.01", "MEASURE.02", "PROFILE.01"].contains(&l.req_id.as_str()))
         );
         // `app/src/Led.test.tsx` et `app/tests/nav.spec.ts` sont reliés ; l'ancienne racine `ui/` ne l'est plus.
         assert!(links.iter().all(|l| !l.file.starts_with(root().join("ui"))));
