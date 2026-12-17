@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { analysesDone, bridgePerFile, expect, test } from "./fixtures";
-import { jumpTargets, limited, SERIES_LIMIT_MS, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
+import { jumpTargets, limited, SERIES_LIMIT_MS, lastFrame, type NavPlan, type NavResult, pacedNextPlan, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
 
 const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
 const FLOOD_TOTAL = "220 194 messages";
@@ -157,6 +157,8 @@ test("measure browser steps jumps and report", async ({ app }) => {
   await analysesDone(page);
   results["uhdMode"] = await page.getByTestId("video-mode").getAttribute("data-mode");
   await navSeries(page, "uhd_big", 62_000, 1000);
+  // Après les autres séries, dont les conditions restent celles des campagnes précédentes.
+  await record("uhd_big:next-200ms", async () => summary(await nav(page, pacedNextPlan("uhd_big", 62_000, 1000))));
   results["finished"] = new Date().toISOString();
   save();
 });

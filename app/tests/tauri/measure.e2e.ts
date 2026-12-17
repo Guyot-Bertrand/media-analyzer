@@ -18,6 +18,7 @@ import {
   type NavAction,
   type NavPlan,
   type NavResult,
+  pacedNextPlan,
   pageNav,
   pageProgress,
   pageReportEnd,
@@ -486,6 +487,10 @@ describe("measure", function () {
     const courseSamples = course.stop();
     series.push({ name: "uhd_big:memory-course", peak: peak(courseSamples), samples: courseSamples.length });
     save();
+    // Après le relevé de mémoire du parcours, qui reste celui des campagnes précédentes.
+    await record("uhd_big:next-200ms", () =>
+      withCalls("uhd_big:next-200ms", async () => summary(await nav(pacedNextPlan("uhd_big", UHD_FRAMES, 1000)))),
+    );
     // Zoom à 100 % (région visible seulement), puis Ajustée.
     results["zoomLabel"] = await zoom(2);
     // À 100 %, la bande du numéro incrusté n'est pas dans la région visible : pas de contrôle des pixels.
