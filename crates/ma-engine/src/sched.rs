@@ -1670,25 +1670,41 @@ mod tests {
             !ran.load(Ordering::Acquire),
             "lancée avant la fin de la première"
         );
-        // Relevé continu pendant la fin de `first` : jamais deux tâches en vie.
-        let watch = std::thread::scope(|scope| {
+        // Relevé continu pendant la fin de `first` : jamais deux tâches en vie. Le premier relevé
+        // précède la libération (barrière) : sous charge, le fil de relevé pourrait sinon ne
+        // tourner qu'une fois les deux tâches finies et ne voir aucune tâche en vie.
+        let sampled = std::sync::Barrier::new(2);
+        let (before, live_max) = std::thread::scope(|scope| {
             let w = scope.spawn(|| {
-                let mut live_max = 0;
+                let live = |jobs: &[JobInfo]| -> Vec<JobId> {
+                    jobs.iter()
+                        .filter(|j| !is_final(j.state))
+                        .map(|j| j.job)
+                        .collect()
+                };
+                let before = live(&sched.jobs(S));
+                let mut live_max = before.len();
+                sampled.wait();
                 let deadline = Instant::now() + Duration::from_secs(2);
                 while Instant::now() < deadline {
                     let jobs = sched.jobs(S);
-                    let live = jobs.iter().filter(|j| !is_final(j.state)).count();
-                    live_max = live_max.max(live);
+                    live_max = live_max.max(live(&jobs).len());
                     if jobs.iter().any(|j| j.job == next && is_final(j.state)) {
                         break;
                     }
                 }
-                live_max
+                (before, live_max)
             });
+            sampled.wait();
             release.store(true, Ordering::Release);
             w.join().expect("relevé")
         });
-        assert_eq!(watch, 1);
+        assert_eq!(
+            before,
+            vec![first],
+            "avant la libération, seule la première est en vie"
+        );
+        assert_eq!(live_max, 1);
         let got = finals(&rx, &[first, next], Duration::from_secs(2));
         assert_eq!(
             (got[&first].state, got[&next].state),

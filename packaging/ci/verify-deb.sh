@@ -39,20 +39,44 @@ apt_install "$deb" desktop-file-utils systemd curl
 cd "$(mktemp -d)"
 
 # Vérifications du paquet installé
-# Bibliothèques du binaire (FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) toutes résolues par
-# les dépendances du paquet.
+# Bibliothèques du binaire (FFmpeg du système, sauf pour 22.04 qui l'intègre ; VA-API,
+# WebKitGTK 4.1, GTK 3) toutes résolues par les dépendances du paquet.
 ldd /usr/bin/media-analyzer > ldd.txt
 if grep -q 'not found' ldd.txt; then
   grep 'not found' ldd.txt
   echo "::error::bibliothèques introuvables pour /usr/bin/media-analyzer (voir ci-dessus)"
   exit 1
 fi
-for lib in libwebkit2gtk-4.1 libavcodec; do
-  if ! grep "$lib" ldd.txt; then
-    echo "::error::$lib absente de ldd /usr/bin/media-analyzer"
+if ! grep libwebkit2gtk-4.1 ldd.txt; then
+  echo "::error::libwebkit2gtk-4.1 absente de ldd /usr/bin/media-analyzer"
+  exit 1
+fi
+# Variante attendue lue dans le paquet, pas dans ldd : le paquet Ubuntu 22.04 (révision
+# ~ubuntu22.04) intègre FFmpeg (packaging/ci/build-ffmpeg.sh), les autres lient celui du système.
+# Vrai quel que soit le système où le paquet est vérifié (22.04 sur 24.04 compris).
+ffmpeg_libs='lib(av(codec|format|util|filter|device)|sw(scale|resample)|postproc)\.so'
+version=$(dpkg-deb -f "$deb" Version)
+if [[ $version == *~ubuntu22.04 ]]; then
+  # Aucune bibliothèque FFmpeg du système, pas même une seule (liaison à moitié statique), et
+  # les décodeurs de FFmpeg dans le binaire : nom long du décodeur H.264, qui n'est dans le
+  # binaire que s'il est lié en statique.
+  if grep -E "$ffmpeg_libs" ldd.txt; then
+    echo "::error::paquet $version (FFmpeg intégré) : bibliothèques FFmpeg du système liées (voir ci-dessus)"
     exit 1
   fi
-done
+  marker='H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10'
+  if ! grep -a -q -F "$marker" /usr/bin/media-analyzer; then
+    echo "::error::paquet $version : FFmpeg intégré absent de /usr/bin/media-analyzer (« $marker » absent)"
+    exit 1
+  fi
+  echo "FFmpeg intégré (paquet $version : aucune bibliothèque FFmpeg liée, décodeur H.264 dans le binaire)"
+else
+  if ! grep -E 'libavcodec\.so' ldd.txt; then
+    echo "::error::paquet $version : libavcodec absente de ldd /usr/bin/media-analyzer"
+    exit 1
+  fi
+  echo "FFmpeg du système (paquet $version : libavcodec liée)"
+fi
 media-analyzer --version
 # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
 # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
