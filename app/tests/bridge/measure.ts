@@ -25,6 +25,11 @@ export interface NavPlan {
   modulo: number;
   /** Contrôle du numéro incrusté (faux quand la bande n'est pas dans la région visible). */
   check?: boolean;
+  /**
+   * Après la dernière action, attente des vignettes de la position finale toutes dessinées
+   * (`thumbsAfterMs`), au plus `timeoutMs` : au-delà, la série échoue.
+   */
+  thumbsAfter?: boolean;
 }
 
 /** Résultat d'une série : durées des actions mesurées (ms), dans l'ordre. */
@@ -49,6 +54,13 @@ export interface NavResult {
    * fenêtre relève ses requêtes (`__maBenchCalls`) ; `NaN` sinon.
    */
   bytesMs: number[];
+  /**
+   * Du début de la dernière action à ses vignettes toutes dessinées (fenêtre de la position finale,
+   * aucune image « en cours ») ; `null` sans `thumbsAfter`.
+   */
+  thumbsAfterMs: number | null;
+  /** Vignettes de la position finale en échec (image refusée ou impossible) ; `null` sans `thumbsAfter`. */
+  thumbsFailed: number | null;
 }
 
 /**
@@ -57,7 +69,7 @@ export interface NavResult {
  * est contrôlé après la mesure, hors de sa durée.
  */
 export async function pageNav(plan: NavPlan): Promise<NavResult> {
-  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, startMs: [], gateMs: [], wheelMs: [], bytesMs: [] };
+  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, startMs: [], gateMs: [], wheelMs: [], bytesMs: [], thumbsAfterMs: null, thumbsFailed: null };
   const pres = (): number | null => {
     const v = document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
     return v === null || v === undefined ? null : Number(v);
@@ -139,6 +151,25 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
       return state === undefined || state === null || state !== "loading";
     });
   };
+  /**
+   * Vignettes de la position finale `target` toutes dessinées : la fenêtre est celle de `target`
+   * (centrée, ou calée au début du fichier ; après un saut, calée à la fin), et aucune image n'est
+   * « en cours ». Rend le nombre de vignettes en échec, `null` tant que ce n'est pas le cas.
+   */
+  const finalThumbs = (target: number, afterJump: boolean): number | null => {
+    const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="thumb"]')];
+    const half = Math.floor(cards.length / 2);
+    const idx = cards.findIndex((c) => Number(c.dataset["pres"]) === target);
+    if (idx < 0 || cards[idx]?.getAttribute("aria-selected") !== "true") return null;
+    const placed = idx === half || (Number(cards[0]?.dataset["pres"]) === 0 && idx < half) || (afterJump && idx > half);
+    if (!placed) return null;
+    const states = cards.flatMap((c) => {
+      const s = c.querySelector("canvas")?.getAttribute("data-state");
+      return s === undefined || s === null ? [] : [s];
+    });
+    if (states.some((s) => s === "loading")) return null;
+    return states.filter((s) => s === "failed").length;
+  };
   let lastStart = -Infinity;
   for (const [i, a] of plan.actions.entries()) {
     if (a.type === "wheel") {
@@ -194,6 +225,22 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
       const c = plan.check === false ? null : code();
       if (c === null) out.unchecked += 1;
       else if (c !== target % plan.modulo) out.badPixels += 1;
+    }
+  }
+  const last = plan.actions.at(-1);
+  if (plan.thumbsAfter === true && last !== undefined && last.type !== "wheel") {
+    const target = last.type === "step" ? last.expect : last.to;
+    for (;;) {
+      const failed = finalThumbs(target, last.type === "jump");
+      if (failed !== null) {
+        out.thumbsAfterMs = performance.now() - lastStart;
+        out.thumbsFailed = failed;
+        break;
+      }
+      if (performance.now() - lastStart > plan.timeoutMs) {
+        throw new Error(`${plan.label} : vignettes de l'image ${target} non dessinées en ${plan.timeoutMs} ms`);
+      }
+      await sleep(5);
     }
   }
   return out;
@@ -399,6 +446,7 @@ export function pacedNextPlan(file: string, total: number, modulo: number): NavP
     paceMs: 200,
     timeoutMs: 30_000,
     modulo,
+    thumbsAfter: true,
   };
 }
 
