@@ -17,7 +17,7 @@
   - image attendue après une action : 30 s, et un dépassement fait **échouer** la série (il était compté en silence et la série continuait, 30 s par pas) ;
   - garde de charge : 30 min, puis échec avec message (pas une reprise) ;
   - série dans la page (côté Node, `limited` de `measure.ts`, fenêtre et navigateur) : 15 min, avec sonde de la page après 2 min sans réponse (navigateur) ; fenêtre : 5 min pour l'affichage ou la fin du rapport, 2 min pour les autres `execute` ;
-  - amorçage avant chaque série du navigateur (voir §3) : 30 s ;
+  - amorçage avant chaque série du navigateur (voir §2.4) : 30 s ;
   - lancement : `timeout` de 40 min dans `run.sh` (non versionné), surveillance d'avancement toutes les 3 min environ.
 
 ## 2. Départ (avant toute optimisation)
@@ -69,7 +69,7 @@ Requêtes vues par la page (`engine_call` par méthode, `bytes:frame_pixels` pou
 - Un pas avant ou arrière : **environ 14 requêtes** ((589 + 601 + 400 + 603 + 201 + 200 + 200) / 200 = 14,0 en avant ; 14,1 en arrière). Un saut : 23,5 (dont 12,5 lectures d'octets ; même règle de compte, sans `goto_frame`).
 - Mêmes ordres de grandeur qu'en M6b §2.3 : 3 `request_frame`, 3 lectures d'octets, un `report_of_frame` à 186 ms au p50 sur le chemin du pas.
 
-## 3. Réserves et incidents du banc
+### 2.4 Réserves et incidents du banc
 
 - **Séries navigateur bloquées (5 essais écartés)** : jusqu'ici attribué sans preuve à une capture d'écran manquante (`13-mesures-m6b.md` §6). Cause trouvée : la première touche envoyée sans attente après le saut de départ est **perdue** (reproduit 3 fois sur 3 : `data-pres` reste à 0, une vraie touche envoyée ensuite passe) ; la série attendait alors 30 s par pas, sans message, soit près de 100 min, et le banc avait l'air figé (page répondante, processeur au repos). Ni `requestAnimationFrame` ni les minuteurs n'étaient en cause (sonde : réponses immédiates). Un essai s'est figé à l'image 3 : une touche peut donc aussi se perdre plus tard dans la série (alors désormais signalée par un échec, pas par une attente). Pourquoi la touche est perdue (la page vient de finir ses analyses) n'est pas établi ; le banc l'amorce désormais (touche renvoyée chaque seconde jusqu'au changement d'image : une tentative suffit dans les deux séries publiées) et échoue sur toute image manquée. Les essais écartés sont dans `target/bench/m7/ui/depart/essai-bloque/`.
 - **Écouteur de console** : le banc navigateur enregistre les messages de la console (`consoleMessages` : 4 avertissements « GPU stall due to ReadPixels », lecture des pixels du banc). Son ajout n'a pas changé le comportement du blocage ; il ne modifie pas les durées (messages hors des séries mesurées pour l'essentiel ; non vérifié séparément).
@@ -78,3 +78,88 @@ Requêtes vues par la page (`engine_call` par méthode, `bytes:frame_pixels` pou
 - **Écran réel** : `measure:screen` non exécuté (voir §1). `GDK_BACKEND=x11` reste forcé par `wdio.conf.ts` dans les deux modes ; la fenêtre est ramenée à 1920×1080 par le banc, même sur l'écran réel.
 - **Décodage** : matériel (`uhdMode: hardware`, « Décodage : matériel ») dans les deux modes.
 - **Ordre des corrections** : la campagne fenêtre (19 h 14) a précédé les limites de `pageNav` (image peinte 10 s, échec sur image manquée) ; aucune de ses séries n'a eu d'image manquée (le champ `timeouts`, toujours à 0, a été retiré ensuite), la logique de mesure est la même. La campagne navigateur les a toutes.
+
+## 3. Effet des repères et profil du rendu (Tâche 3)
+
+Mêmes binaires, même protocole et mêmes réglages qu'au départ (§1), le 2026-12-17. Une seule exécution par campagne, sans reprise. `badPixels` vaut 0 partout, avec les mêmes 200 images non contrôlées à 100 %.
+
+| Campagne | Code de l'interface | Heures | Dossier (`target/bench/m7/ui/`) |
+|---|---|---|---|
+| Départ | 5daffd3 | 19 h 14 – 20 h 29 | `depart/` |
+| Repères | 55d1ed3 (textes des repères calculés une fois, Tâche 2) | 20 h 45 – 20 h 58 | `t3-reperes/` |
+| Rendu | 706f75c (corrections du §3.3) | 21 h 31 – 21 h 43 | `t3-rendu/` |
+
+`version.txt`, dans chacun des deux nouveaux dossiers : commit et empreintes de l'interface et des binaires mesurés.
+
+### 3.1 Pas et sauts, `uhd_big`
+
+Durées en ms.
+
+| Mode | Série | Départ p50 / p95 / max | Repères p50 / p95 / max | Rendu p50 / p95 / max | Cible |
+|---|---|---|---|---|---|
+| Fenêtre | pas avant | 532 / 979 / 1 277 | 169 / 368 / 451 | **49 / 78 / 142** | p95 < 100 : tenue |
+| Fenêtre | pas arrière (200 ms) | 535 / 960 / 1 461 | 172 / 357 / 597 | **96 / 169 / 344** | p95 < 100, max < 250 : **non tenues** |
+| Fenêtre | sauts | 923 / 1 494 / 1 925 | 326 / 403 / 421 | **271 / 387 / 417** | p95 < 500 : tenue |
+| Fenêtre | pas avant à 100 % | 577 / 829 / 1 117 | 231 / 407 / 553 | 56 / 82 / 125 | — |
+| Fenêtre | pas après un lot de vignettes | 531 / 931 / 1 121 | 163 / 383 / 478 | 53 / 107 / 146 | — |
+| Navigateur | pas avant | 354 / 519 / 615 | 75 / 78 / 144 | 59 / 60 / 75 | — |
+| Navigateur | pas arrière (200 ms) | 337 / 525 / 547 | 84 / 113 / 224 | 68 / 82 / 278 | — |
+| Navigateur | sauts | 586 / 716 / 887 | 205 / 299 / 333 | 186 / 311 / 333 | — |
+
+- **Diagnostic confirmé** : dans le navigateur, le pas avant passe de 519 à 78 ms au p95 avec la seule Tâche 2.
+- `ts_cbr25` (navigateur) ne bouge pas : pas avant p95 60,9, 60,0 puis 59,8 ms.
+- Les cibles se jugent sur l'écran réel (Tâche 7) ; ces chiffres sont sous Xvfb.
+
+### 3.2 Profil du fil de la page
+
+`app/tests/bridge/profile.spec.ts` (ignoré sans `MA_MEASURE=1`) : `uhd_big`, analyses finies, 50 pas avant depuis l'image 15 500, Chromium, trace `devtools.timeline` et `v8.cpu_profiler`. L'interface est construite à part : `npx vite build --minify false --sourcemap --outDir <dossier temporaire>`, dossier donné par `MA_PROFILE_STATIC`. Une seconde passe de 50 pas compte les rendus React par composant. Les parts sont rapportées au temps **occupé** du fil (hors attente).
+
+| Poste (50 pas) | Après la Tâche 2 (`t3-profil/`) | Après corrections (`t3-rendu/`) |
+|---|---|---|
+| Fil occupé | 3 166 ms | 1 841 ms |
+| Code natif du navigateur (mise en page, peinture…) | 2 304 ms (72,8 %) | 1 332 ms (72,4 %) |
+| dont peinture (`Paint`) | 519 ms | 185 ms |
+| dont mise en page (`Layout`) | 394 ms | 98 ms |
+| dont recherche sous le pointeur (`HitTest`) | 207 ms | 12 ms |
+| React (`react-dom`, temps propre) | 436 ms (13,8 %) | 203 ms (11,0 %) |
+| Fonction de l'application la plus lourde (temps total) | `PositionBar`, 82 ms (2,6 %) | `onKey` (raccourcis), 35 ms (1,9 %) |
+
+- **Aucune fonction de l'application ne dépasse 10 %**, ni en temps propre ni en temps total. Les 30 premières par temps propre sont dans `profile.json`.
+- Le poids est dans le travail natif, que la trace n'attribue à aucun composant. Il a été attribué en masquant un composant (`display: none`) pendant le même profil :
+
+| Composant masqué | Fil occupé, témoin | Composant masqué | Poids |
+|---|---|---|---|
+| Après la Tâche 2 : repères (2 001) | 2 939 ms | 2 177 ms | **26 %** |
+| Repères corrigés : repères | 2 086 et 2 235 ms | 2 155 ms | dans le bruit |
+| Repères corrigés : panneau Données | 2 086 et 2 235 ms | 1 808 ms | **13 à 19 %** |
+| Repères corrigés : vignettes | 2 086 et 2 235 ms | 1 983 ms | 5 à 11 %, proche du bruit |
+| Repères corrigés : lignes du rapport | 2 086 et 2 235 ms | 2 096 ms | dans le bruit |
+| Tout corrigé : panneau Données (2 paires) | 1 955 et 2 139 ms | 1 733 et 1 773 ms | 11 et 17 % |
+
+Deux profils identiques diffèrent de 7 à 9 % : un écart de cet ordre n'est pas une preuve.
+
+### 3.3 Corrections
+
+- **Repères de la barre de position** (c227594) : leurs données ne changent pas d'un pas à l'autre, mais le déplacement du curseur les remettait tous en page et les repeignait. Ils sont maintenant dans un composant sous `memo` et une couche isolée (`contain: strict`), placés en grille : en position absolue, chacun formait une couche parcourue par `HitTest`, et il restait 13 % du fil. Barre identique au pixel près (Chromium).
+- **Panneau Données** (706f75c) : il était démonté et remonté à chaque pas (en 50 pas : 1 200 montages de lignes, 50 passages par « Chargement »). Les lignes de l'image d'avant restent affichées, avec `aria-busy`, pendant la lecture de la nouvelle ; seules les lignes dont la valeur change sont rendues (aucun montage, 354 rendus). Le gain propre sur le fil occupé n'est pas établi : il est de l'ordre du bruit.
+- Le panneau pèse encore plus de 10 % : ce sont ses valeurs qui changent à chaque pas (peinture et mise en page du texte), pas un rendu inutile. Pas de correction de plus ici.
+
+### 3.4 Pour les tâches suivantes
+
+| Appels par pas avant (fenêtre) | Départ | Repères | Rendu |
+|---|---|---|---|
+| `request_frame` | 601 pour 200 pas | 581 | **201** |
+| `bytes:frame_pixels` | 589 | 542 | 201 |
+| `frame_data` | 400 | 402 | 402 |
+| `frames_window` | 603 | 603 | 603 |
+| `nav_targets`, p50 | 42 ms | 47 ms | 18 ms |
+
+- **Tâche 4** : les 3 `request_frame` par pas ont disparu dans la fenêtre (1 par pas, en avant, en arrière : 202, et au saut : 100), sans que `VideoView` ait été touché. La cause n'a pas été cherchée ici. `nav_targets` reste au-dessus de 10 ms au p50.
+- **Tâche 5** : `frame_data` est toujours lu deux fois par pas.
+- **Pas arrière** : 2 lectures d'octets par pas (408 pour 200) et des pointes isolées (20 pas au-delà de 150 ms) : à examiner. C'est maintenant la seule série hors cible sous Xvfb.
+
+### 3.5 Réserves
+
+- Le profil vient de Chromium. WebKitGTK n'a pas été profilé ; l'effet dans la fenêtre est mesuré par la campagne seulement, pour les deux corrections ensemble.
+- Les profils `t3-profil/` sont d'une seule exécution chacun, avec la garde de charge du banc.
+- Fenêtre : des séries ont fini au-dessus de 1,5 de charge (jusqu'à 2,73 pour les repères et 2,21 pour le rendu), charge du banc comprise, consignée dans les JSON.
