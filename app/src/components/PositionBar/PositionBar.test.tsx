@@ -4,6 +4,20 @@ import { covers } from "../../test/covers";
 import { renderWithApp } from "../../test/render";
 import { PositionBar } from "./PositionBar";
 
+// Rendus des repères : l'infobulle de chaque repère est rendue avec lui.
+const markerRenders = vi.hoisted(() => ({ labels: [] as string[] }));
+vi.mock("../Tooltip/Tooltip", async (orig) => {
+  const actual = await orig<typeof import("../Tooltip/Tooltip")>();
+  return {
+    ...actual,
+    Tooltip: (props: Parameters<typeof actual.Tooltip>[0]) => {
+      const child = props.children as { props: { "data-testid"?: string } };
+      if (child.props["data-testid"] === "posbar-marker") markerRenders.labels.push(props.content);
+      return actual.Tooltip(props);
+    },
+  };
+});
+
 function renderBar(o: { indexedFraction: number; indexing: boolean; note?: string; cursorFraction?: number }) {
   const onFrame = vi.fn();
   const onMarker = vi.fn();
@@ -17,7 +31,7 @@ function renderBar(o: { indexedFraction: number; indexing: boolean; note?: strin
         { fraction: 0.25, severity: "error", count: 2, errors: 1, seq: 11 },
         { fraction: 0.3, severity: "warning", count: 1, errors: 0, seq: 12 },
       ]}
-      markerTip={(seq, count) => `message ${seq} (${count})`}
+      markerLabels={new Map([[11, "message 11 (2)"], [12, "message 12 (1)"]])}
       markersNote={o.note ?? null}
       {...(o.cursorFraction === undefined ? {} : { cursorFraction: o.cursorFraction })}
       onFrame={onFrame}
@@ -80,4 +94,39 @@ test("cursor follows the frame offset and only the nearest marker is a tab stop"
   expect(second).toHaveAttribute("tabindex", "0");
   expect(screen.getByTestId("posbar").getAttribute("data-tip")).toContain("Repères des 20 000 premiers messages");
   vi.restoreAllMocks();
+});
+
+describe("position bar markers", () => {
+  const markers = [
+    { fraction: 0.25, severity: "error" as const, count: 2, errors: 1, seq: 11 },
+    { fraction: 0.5, severity: "warning" as const, count: 1, errors: 0, seq: 12 },
+    { fraction: 0.8, severity: "warning" as const, count: 1, errors: 0, seq: 13 },
+  ];
+  const labels = new Map([[11, "message 11"], [12, "message 12"], [13, "message 13"]]);
+
+  test("a step renders again only the markers whose tab stop changes", () => {
+    const onFrame = vi.fn();
+    const onMarker = vi.fn();
+    const bar = (cursor: number, mark = onMarker): React.ReactElement => (
+      <PositionBar indexedFraction={1} indexing={false} total={65} presIdx={32} markers={markers} markerLabels={labels} markersNote={null} cursorFraction={cursor} onFrame={onFrame} onMarker={mark} />
+    );
+    const { rerender } = renderWithApp(bar(0.26));
+    markerRenders.labels.length = 0;
+    // Le curseur avance, même repère le plus proche : aucun repère rendu à nouveau.
+    rerender(bar(0.27));
+    expect(markerRenders.labels).toEqual([]);
+    expect(screen.getByTestId("posbar-cursor").style.left).toBe("27%");
+    // L'arrêt de tabulation passe du premier au dernier repère : eux seuls.
+    rerender(bar(0.79));
+    expect([...markerRenders.labels].sort()).toEqual(["message 11", "message 13"]);
+    expect(screen.getAllByTestId("posbar-marker").map((m) => m.getAttribute("tabindex"))).toEqual(["-1", "-1", "0"]);
+    // Une nouvelle fonction `onMarker` n'en rend aucun à nouveau et la dernière est appelée.
+    markerRenders.labels.length = 0;
+    const latest = vi.fn();
+    rerender(bar(0.79, latest));
+    expect(markerRenders.labels).toEqual([]);
+    fireEvent.click(screen.getAllByTestId("posbar-marker")[1] as HTMLElement);
+    expect(latest).toHaveBeenCalledWith(12);
+    expect(onMarker).not.toHaveBeenCalled();
+  });
 });

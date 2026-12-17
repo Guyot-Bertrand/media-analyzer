@@ -26,7 +26,7 @@ import { useFailureText } from "../EmptyState/EmptyState";
 import { GotoField } from "../GotoField/GotoField";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { PositionBar } from "../PositionBar/PositionBar";
-import { markerBuckets } from "../PositionBar/position";
+import { markerBuckets, markerLabels } from "../PositionBar/position";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
 import { BUTTON_KEYS, ICONS, NavButton, type ButtonId } from "./NavButton";
@@ -241,11 +241,15 @@ export function ThumbnailBar({
     index === null ? 0 : index.complete ? 1 : index.bytes_total > 0 ? index.bytes_done / index.bytes_total : 0;
   const size = index?.bytes_total ?? file?.size ?? 0;
   const markers = useMemo(() => markerBuckets(issues.rows, size), [issues.rows, size]);
-  const markerTip = (seq: number, count: number): string => {
-    const row = issues.rows.find((r) => r.seq === seq);
-    const text = row === undefined ? "" : msg(row.description);
-    return count > 1 ? t("bar-marker-more", { message: text, more: count - 1 }) : text;
-  };
+  // Textes des repères : traduits une fois par repère, pas à chaque image (rien n'en dépend).
+  const markerTexts = useMemo(
+    () =>
+      markerLabels(markers, issues.rows, (row, count) => {
+        const text = msg(row.description);
+        return count > 1 ? t("bar-marker-more", { message: text, more: count - 1 }) : text;
+      }),
+    [markers, issues.rows, msg, t],
+  );
   const markersNote =
     issues.error !== null
       ? t("bar-markers-failed", { reason: failureText(issues.error).message })
@@ -361,7 +365,7 @@ export function ThumbnailBar({
         total={published}
         presIdx={presIdx}
         markers={markers}
-        markerTip={markerTip}
+        markerLabels={markerTexts}
         markersNote={markersNote}
         cursorFraction={cursorFraction}
         onFrame={(p) => go(p)}

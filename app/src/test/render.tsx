@@ -38,14 +38,14 @@ export function renderWithApp(
     state?: Partial<AppState>;
     host?: Host;
   } = {},
-): RenderResult & { store: AppStore; transport: FakeTransport } {
+): Omit<RenderResult, "rerender"> & { rerender: (ui: ReactElement, lang?: RenderLocale) => void; store: AppStore; transport: FakeTransport } {
   const transport = o.transport ?? new FakeTransport();
   const client = new EngineClient(transport);
   const store = createAppStore(client, memoryPrefs({ ...DEFAULT_PREFS, ...o.prefs }));
   if (o.state !== undefined) store.setState(o.state);
   const locale = o.locale ?? "fr";
-  const wrap = (child: ReactElement): ReactElement => (
-    <I18nProvider locale={locale}>
+  const wrap = (child: ReactElement, lang: RenderLocale = locale): ReactElement => (
+    <I18nProvider locale={lang}>
       <AppProvider client={client} host={o.host ?? fakeHost} store={store}>
         <StoreLifetime store={store}>{child}</StoreLifetime>
       </AppProvider>
@@ -54,8 +54,8 @@ export function renderWithApp(
   const result = render(wrap(ui));
   return {
     ...result,
-    // Un nouveau rendu garde le même client, le même store et la même langue.
-    rerender: (next) => result.rerender(wrap(<>{next}</>)),
+    // Un nouveau rendu garde le même client et le même store ; la langue aussi, sauf si `lang` la change.
+    rerender: (next, lang) => result.rerender(wrap(<>{next}</>, lang ?? locale)),
     store,
     transport,
   };
