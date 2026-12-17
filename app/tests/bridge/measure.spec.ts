@@ -7,8 +7,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
-import { bridgePerFile, expect, test } from "./fixtures";
-import { jumpTargets, limited, SERIES_LIMIT_MS, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, stats, stepActions, waitCalm } from "./measure";
+import { analysesDone, bridgePerFile, expect, test } from "./fixtures";
+import { jumpTargets, limited, SERIES_LIMIT_MS, lastFrame, type NavPlan, type NavResult, pageNav, pageReportEnd, pageReportShow, pageWarmUp, stats, stepActions, waitCalm } from "./measure";
 
 const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
 const FLOOD_TOTAL = "220 194 messages";
@@ -72,40 +72,11 @@ async function nav(page: Page, plan: NavPlan): Promise<NavResult> {
   }
 }
 
-/** Analyses finies, après les avoir vues lancées (au plus 30 s). */
-async function analysesDone(page: Page): Promise<void> {
-  const view = page.getByTestId("report-view");
-  await expect(view)
-    .toHaveAttribute("data-running", "true", { timeout: 30_000 })
-    .catch(() => undefined);
-  await expect(view).toHaveAttribute("data-running", "false", { timeout: 900_000 });
-}
-
-/**
- * Amorçage avant chaque série : juste après la fin des analyses, la première touche envoyée sans
- * attente après le saut de départ est perdue (l'image ne change pas, puis la série attendait en
- * silence ; observé 3 fois sur 3 sans amorçage, cause non établie, l'interface n'est pas en cause
- * ici). La touche est renvoyée chaque seconde jusqu'à ce que l'image change, au plus 30 s (sinon
- * échec) ; l'image 0 est rétablie par le saut de départ de la série. Tentatives : `warmUp:<fichier>`.
- */
-async function warmUp(page: Page): Promise<number> {
-  return page.evaluate(async () => {
-    const pres = (): string | null | undefined => document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
-    const before = pres();
-    for (let attempt = 1; attempt <= 30; attempt++) {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", code: "ArrowRight", bubbles: true, cancelable: true }));
-      await new Promise((r) => setTimeout(r, 1000));
-      if (pres() !== before) return attempt;
-    }
-    throw new Error(`amorçage : aucune touche acceptée en 30 s (image ${before})`);
-  });
-}
-
 async function navSeries(page: Page, file: string, total: number, modulo: number): Promise<void> {
   const fwdFrom = total > 1000 ? Math.floor(total / 4) : 0;
   const backFrom = total > 1000 ? Math.floor(total / 2) : total - 1;
   const prevActions = stepActions("ArrowLeft", backFrom, 200, true);
-  results[`warmUp:${file}`] = await warmUp(page);
+  results[`warmUp:${file}`] = await page.evaluate(pageWarmUp);
   await record(`${file}:next`, async () =>
     summary(
       await nav(page, {

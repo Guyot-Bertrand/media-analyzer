@@ -43,8 +43,8 @@ export default defineConfig({
     {
       name: "bridge",
       testDir: "tests/bridge",
-      // Banc de mesure (M6b, Tâche 13) : seulement avec `MA_MEASURE=1`, jamais dans la CI.
-      testIgnore: process.env["MA_MEASURE"] === "1" ? [] : ["**/measure.spec.ts"],
+      // Banc de mesure (M6b, Tâche 13) et profil (M7, Tâche 3) : seulement avec `MA_MEASURE=1`, jamais dans la CI.
+      testIgnore: process.env["MA_MEASURE"] === "1" ? [] : ["**/measure.spec.ts", "**/profile.spec.ts"],
       // Un seul client par pont, un pont par fichier : les fichiers s'enchaînent.
       workers: 1,
     },
