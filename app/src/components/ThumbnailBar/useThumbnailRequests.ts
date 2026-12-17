@@ -2,7 +2,7 @@
 // `request_thumbnails` seulement quand la navigation est au repos (NAV.THUMB.04), puis lu ticket par
 // ticket et dessiné par un seul contexte WebGL2 partagé.
 import type { FrameItem, SessionId } from "@contract";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EngineFailure, TransportFailure, asFailure } from "../../api/errors";
 import { useClient } from "../../store/context";
 import { FrameFeed, type FrameResult } from "../../video/feed";
@@ -77,7 +77,7 @@ export interface ThumbnailRequestsInput {
 export interface ThumbnailRequests {
   /**
    * Ticket de chaque image de l'ensemble appliqué ; tant qu'il n'est pas obtenu, ceux de l'ensemble
-   * précédent de la même piste (ses images restent affichées), sinon `null`.
+   * précédent de la même piste et de la même taille (ses images restent affichées), sinon `null`.
    */
   tickets: ReadonlyMap<number, number> | null;
   /** Issues des tickets, par `session:ticket`. */
@@ -123,7 +123,7 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
           const p = pres[i];
           if (p !== undefined) byPres.set(p, ticket);
         });
-        setTickets({ key, owner: `${req.session}:${req.video}`, byPres });
+        setTickets({ key, owner: `${req.session}:${req.video}:${req.out_width}x${req.out_height}`, byPres });
       },
       (e: unknown) => {
         // Vignettes refusées : chaque carte voulue dit la raison (index et type restent affichés).
@@ -148,30 +148,47 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
       return next.set(k, r);
     });
   const currentTickets = tickets !== null && tickets.key === appliedKey ? tickets.byPres : null;
-  // Pendant la demande d'un nouvel ensemble, les images de l'ensemble précédent (même piste)
-  // restent affichées : une image gardée d'un ensemble à l'autre n'est ni effacée ni redessinée
-  // (M7, Tâche 5b : 10 dessins de plus à chaque pas).
-  const shownTickets = currentTickets ?? (tickets !== null && tickets.owner === owner ? tickets.byPres : null);
-  // Octets lus seulement au repos de la navigation : l'issue d'une vignette arrivée pendant un pas
-  // attend, et ni la lecture de ses octets ni son dessin ne prennent rien au pas (M7, Tâche 5b).
-  // Les images déjà lues restent affichées.
-  const idle = useRef<{ now: boolean; waiters: (() => void)[] }>({ now: !navigating, waiters: [] });
+  // Pendant la demande d'un nouvel ensemble, les images de l'ensemble précédent (même piste, même
+  // taille) restent affichées : une image gardée d'un ensemble à l'autre n'est ni effacée ni
+  // redessinée (M7, Tâche 5b : 10 dessins de plus à chaque pas).
+  const sized = owner === null ? null : `${owner}:${out.width}x${out.height}`;
+  const shownTickets = currentTickets ?? (tickets !== null && tickets.owner === sized ? tickets.byPres : null);
+  // Octets lus seulement au repos de la navigation, ensemble courant connu : l'issue d'une vignette
+  // arrivée pendant un pas attend, et ni la lecture de ses octets ni son dessin ne prennent rien
+  // au pas (M7, Tâche 5b). Une vignette sortie de l'ensemble entre-temps n'est jamais lue. Les
+  // images déjà lues restent affichées.
+  const gate = useRef<{ open: boolean; keep: Set<number> | null; waiters: Map<number, (go: boolean) => void> }>({
+    open: false,
+    keep: null,
+    waiters: new Map(),
+  });
+  // Mise à jour au commit (effet de mise en page) : aucune réponse ne passe entre le rendu d'un pas
+  // et la fermeture de la porte.
+  useLayoutEffect(() => {
+    const g = gate.current;
+    g.open = !navigating && currentTickets !== null;
+    g.keep = currentTickets === null ? g.keep : new Set(currentTickets.values());
+    for (const [ticket, w] of [...g.waiters]) {
+      if (currentTickets !== null && !g.keep?.has(ticket)) w(false);
+      else if (g.open) w(true);
+      else continue;
+      g.waiters.delete(ticket);
+    }
+  }, [navigating, currentTickets]);
+  // Démontage : plus rien n'attend, rien n'est lu.
   useEffect(() => {
-    idle.current.now = !navigating;
-    if (!navigating) for (const w of idle.current.waiters.splice(0)) w();
-  }, [navigating]);
-  // Démontage : plus rien n'attend (l'issue d'une lecture abandonnée est ignorée).
-  useEffect(() => {
-    const gate = idle.current;
+    const g = gate.current;
     return () => {
-      gate.now = true;
-      for (const w of gate.waiters.splice(0)) w();
+      for (const w of g.waiters.values()) w(false);
+      g.waiters.clear();
     };
   }, []);
-  const whenIdle = useCallback(
-    (): Promise<void> => (idle.current.now ? Promise.resolve() : new Promise((resolve) => idle.current.waiters.push(resolve))),
-    [],
-  );
+  const whenIdle = useCallback((ticket: number): Promise<boolean> => {
+    const g = gate.current;
+    if (g.keep !== null && !g.keep.has(ticket)) return Promise.resolve(false);
+    if (g.open) return Promise.resolve(true);
+    return new Promise((resolve) => g.waiters.set(ticket, resolve));
+  }, []);
   useEffect(() => {
     if (currentTickets === null || session === null) return;
     const keep = new Set([...currentTickets.values()].map((tk) => `${session}:${tk}`));
@@ -180,9 +197,9 @@ export function useThumbnailRequests(o: ThumbnailRequestsInput): ThumbnailReques
       const k = `${session}:${ticket}`;
       if (asked.current.has(k)) continue;
       asked.current.add(k);
-      feed.fetch(session, ticket, whenIdle).then(
+      feed.fetch(session, ticket, () => whenIdle(ticket)).then(
         (r) => {
-          if (!asked.current.has(k)) return;
+          if (!asked.current.has(k) || gate.current.keep?.has(ticket) === false) return;
           settle(k, r);
           if (r.type === "ready" && owner !== null) {
             const d = r.planes.descriptor;
