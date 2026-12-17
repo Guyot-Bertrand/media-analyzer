@@ -51,19 +51,35 @@ export function errorOf<T>(q: QueryState<T>): EngineFailure | TransportFailure |
   return q.status === "error" ? q.error : null;
 }
 
+export type EngineQueryOptions = {
+  /** Essai : le changer relance la requête (bouton « Réessayer » après un échec). */
+  attempt?: number;
+} & (
+  | {
+      shared?: false;
+      refreshOn?: (e: Event) => boolean;
+      /**
+       * Version des données attendue : la changer relance la requête (par exemple la génération de
+       * la structure et les compteurs du rapport). Comparée en égalité seulement.
+       */
+      version?: string;
+    }
+  | {
+      /**
+       * Lecture partagée avec les autres vues (`EngineClient.queryShared`) : réponses définitives
+       * seulement, d'où l'exclusion de `refreshOn` et de `version` (une relecture rendrait la valeur
+       * gardée).
+       */
+      shared: true;
+      refreshOn?: never;
+      version?: never;
+    }
+);
+
 export function useEngineQuery<M extends ReplyMethod>(
   method: M,
   request: Req<M> | null,
-  opts: {
-    refreshOn?: (e: Event) => boolean;
-    /** Essai : le changer relance la requête (bouton « Réessayer » après un échec). */
-    attempt?: number;
-    /**
-     * Version des données attendue : la changer relance la requête (par exemple la génération de
-     * la structure et les compteurs du rapport). Comparée en égalité seulement.
-     */
-    version?: string;
-  } = {},
+  opts: EngineQueryOptions = {},
 ): QueryState<ReplyValue<M>> {
   const client = useClient();
   /** Rafraîchissements demandés par `refreshOn` (événements reconnus). */
@@ -75,6 +91,8 @@ export function useEngineQuery<M extends ReplyMethod>(
   const requestKey = request === null ? null : JSON.stringify(request);
   const key =
     requestKey === null ? null : `${method} ${requestKey} #${tick}:${opts.attempt ?? 0}:${opts.version ?? ""}`;
+
+  const shared = opts.shared === true;
 
   const refreshOn = useRef(opts.refreshOn);
   // À jour dès la validation du rendu (un événement reçu avant un effet différé verrait l'ancien).
@@ -94,7 +112,8 @@ export function useEngineQuery<M extends ReplyMethod>(
     const req = JSON.parse(requestKey) as Req<M>;
     const session = sessionOf(req);
     const ctrl = new AbortController();
-    client.query(method, req, { signal: ctrl.signal }).then(
+    const read = { signal: ctrl.signal };
+    (shared ? client.queryShared(method, req, read) : client.query(method, req, read)).then(
       (value) => {
         if (!ctrl.signal.aborted) {
           setSettled({ key, outcome: { ok: true, value }, last: { value, session } });
@@ -110,7 +129,7 @@ export function useEngineQuery<M extends ReplyMethod>(
       },
     );
     return () => ctrl.abort();
-  }, [client, method, key, requestKey]);
+  }, [client, method, key, requestKey, shared]);
 
   // Lecture réglée (ou aucune) : les rafraîchissements arrivés pendant elle sont relus en une fois
   // (état ajusté pendant le rendu, d'après le rendu précédent).

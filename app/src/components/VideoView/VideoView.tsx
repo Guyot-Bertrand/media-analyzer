@@ -305,13 +305,14 @@ export function VideoView({
     queueMicrotask(() => setDrawFailed(!ok));
   }, [renderer, image, zoom, show, drawn?.width, drawn?.height, restorations]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Données de l'image affichée (grilles, type d'image, bloc sous le pointeur).
+  // Données de l'image affichée (grilles, type d'image, bloc sous le pointeur), lues une seule fois
+  // avec le panneau Données.
   const shownDesc = image?.planes.descriptor ?? null;
   const dataReq =
     sessionId !== null && shownDesc !== null
       ? { session: sessionId, video: shownDesc.video, decode_idx: shownDesc.decode_idx }
       : null;
-  const frameData = dataOf(useEngineQuery("frame_data", dataReq), shownDesc?.decode_idx ?? null);
+  const frameData = dataOf(useEngineQuery("frame_data", dataReq, { shared: true }), shownDesc?.decode_idx ?? null);
   const { slices, tiles } = useGridLayouts(frameData);
   const tilesView = frameData?.tiles ?? null;
 

@@ -1,9 +1,14 @@
 import type { Event, StructureRequest } from "@contract";
-import { act, screen } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import type * as React from "react";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { DataPanel } from "../components/DataPanel/DataPanel";
+import { VideoView } from "../components/VideoView/VideoView";
 import { FakeTransport } from "../test/fakeTransport";
-import { syntheticStructure } from "../test/fixtures/syntheticEngine";
+import { syntheticDataEngine } from "../test/fixtures/syntheticData";
+import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticStructure } from "../test/fixtures/syntheticEngine";
+import { syntheticPlanes } from "../test/fixtures/syntheticFrames";
+import { SYNTHETIC_NAV_FRAMES } from "../test/fixtures/syntheticNav";
 import { renderWithApp } from "../test/render";
 import { useEngineQuery } from "./useEngineQuery";
 
@@ -204,5 +209,55 @@ describe("useEngineQuery", () => {
     expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
     expect(t.calls.filter((c) => c.method === "structure")).toHaveLength(2);
     expect(t.calls.filter((c) => c.method === "cancel_job")).toHaveLength(0);
+  });
+
+  test("video view and data panel read frame data once", async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 800, height: 450 }));
+    try {
+      const { transport } = syntheticDataEngine();
+      const bytes = new Map<number, ArrayBuffer>();
+      let ticket = 0;
+      transport.on("request_frame", (r) => {
+        const { pres_idx, out_width, out_height } = r.request;
+        const planes = syntheticPlanes("planar10", out_width, out_height, { full: { width: 1280, height: 720 }, pres_idx, decode_idx: pres_idx });
+        const id = ++ticket;
+        bytes.set(id, planes.bytes);
+        void Promise.resolve().then(() =>
+          transport.emit({ type: "frame", session: 1, ticket: id, outcome: { type: "ready", descriptor: { ...planes.descriptor, ticket: id } } }),
+        );
+        return { session: 1, value: id };
+      });
+      transport.onBytes((_m, r) => bytes.get((r as { ticket: number }).ticket) ?? null);
+      const { store } = renderWithApp(
+        <>
+          <VideoView createRenderer={() => ({ draw: () => undefined, dispose: () => undefined })} />
+          <DataPanel />
+        </>,
+        {
+          transport,
+          state: {
+            sessionId: 1,
+            session: syntheticReadySession(1),
+            selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+            current: { video: SYNTHETIC_VIDEO, presIdx: 12 },
+            published: [{ video: SYNTHETIC_VIDEO, published: SYNTHETIC_NAV_FRAMES }],
+          },
+        },
+      );
+      const reads = (decode: number): number =>
+        transport.calls.filter((c) => c.method === "frame_data" && (c.request as { decode_idx: number }).decode_idx === decode).length;
+      const shown = async (pres: number): Promise<void> => {
+        await waitFor(() => expect(screen.getByTestId("video-info")).toHaveAttribute("data-pres", String(pres)));
+        await waitFor(() => expect(document.querySelector('[data-key="data-poc"] [data-testid="kv-text"]')).toHaveTextContent(String(pres)));
+        await flush();
+      };
+      await shown(12);
+      expect(reads(12)).toBe(1);
+      act(() => store.getState().setCurrent(13));
+      await shown(13);
+      expect(reads(13)).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

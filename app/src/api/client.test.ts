@@ -1,6 +1,7 @@
-import type { JobInfo, JobResult, JobState, ReportPage, ReportPageRequest } from "@contract";
+import type { FrameData, JobInfo, JobResult, JobState, ReportPage, ReportPageRequest } from "@contract";
 import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { FakeTransport } from "../test/fakeTransport";
+import { syntheticFrameData } from "../test/fixtures/syntheticData";
 import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure, isAbort } from "./errors";
 import type { AnswerMethod, AnswerValue, ReplyMethod, ReplyValue } from "./types";
@@ -458,5 +459,236 @@ describe("EngineClient", () => {
     client.dispose();
     await expect(client.reconnect()).resolves.toBe(false);
     expect(t.reconnects).toBe(2);
+  });
+});
+
+describe("EngineClient shared queries", () => {
+  const frame = (decode_idx: number, session = 1) => ({ session, video: 256, decode_idx });
+  const count = (t: FakeTransport, method: string): number => t.calls.filter((c) => c.method === method).length;
+  /** Chaque `frame_data` répond aussitôt ; `size` : rang de l'appel (valeur propre à chaque lecture). */
+  const readyFrames = (): FakeTransport => {
+    let call = 0;
+    return new FakeTransport().on("frame_data", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { ...syntheticFrameData(r.decode_idx, r.video), size: ++call },
+    }));
+  };
+  /** Chaque `frame_data` est différée (tâches 10, 11…), finie par le test ; `size` : numéro de tâche. */
+  const deferredFrames = (): FakeTransport => {
+    let next = 10;
+    return new FakeTransport()
+      .on("frame_data", (r) => ({ type: "deferred", session: r.session, job: next++ }))
+      .on("job_result", (r) => ({
+        session: r.session,
+        value: { type: "frame_data", value: { ...syntheticFrameData(0, 256), size: r.job } },
+      }))
+      .on("cancel_job", () => null);
+  };
+  const sizeOf = (p: Promise<FrameData>): Promise<number> => p.then((v) => v.size);
+
+  test("shared query sends one call for two readers", async () => {
+    const t = readyFrames();
+    const client = new EngineClient(t);
+    const both = await Promise.all([client.queryShared("frame_data", frame(3)), client.queryShared("frame_data", frame(3))]);
+    expect(both.map((v) => [v.entry.decode_idx, v.size])).toEqual([[3, 1], [3, 1]]);
+    await expect(sizeOf(client.queryShared("frame_data", frame(3)))).resolves.toBe(1);
+    expect(count(t, "frame_data")).toBe(1);
+  });
+
+  test("another request, video, session or method never gets the shared value", async () => {
+    const t = readyFrames().on("report_page", (r) => ({ type: "ready", session: r.session, value: page }));
+    const client = new EngineClient(t);
+    // En même temps (lecture en vol), puis l'une après l'autre (valeur gardée).
+    const first = client.queryShared("frame_data", frame(3));
+    await expect(sizeOf(client.queryShared("frame_data", frame(4)))).resolves.toBe(2);
+    await expect(sizeOf(first)).resolves.toBe(1);
+    await expect(sizeOf(client.queryShared("frame_data", { ...frame(3), video: 257 }))).resolves.toBe(3);
+    await expect(sizeOf(client.queryShared("frame_data", frame(3, 2)))).resolves.toBe(4);
+    await expect(client.queryShared("report_page", request())).resolves.toEqual(page);
+  });
+
+  test("one reader leaving keeps the other's answer", async () => {
+    const t = deferredFrames();
+    const client = new EngineClient(t);
+    const [a, b] = [new AbortController(), new AbortController()];
+    const first = client.queryShared("frame_data", frame(0), { signal: a.signal });
+    const second = client.queryShared("frame_data", frame(0), { signal: b.signal });
+    await settle();
+    a.abort();
+    expect(isAbort(await first.catch((e: unknown) => e))).toBe(true);
+    t.emit({ type: "job", job: job(10, "done") });
+    await expect(sizeOf(second)).resolves.toBe(10);
+    expect(count(t, "cancel_job")).toBe(0);
+    expect(count(t, "frame_data")).toBe(1);
+
+    // Les deux abandonnent : la lecture est annulée.
+    const [c, d] = [new AbortController(), new AbortController()];
+    const gone = [c, d].map((ctrl) => client.queryShared("frame_data", frame(1), { signal: ctrl.signal }).catch((e: unknown) => e));
+    await settle();
+    c.abort();
+    expect(count(t, "cancel_job")).toBe(0);
+    d.abort();
+    expect((await Promise.all(gone)).map(isAbort)).toEqual([true, true]);
+    expect(t.calls.filter((x) => x.method === "cancel_job").map((x) => x.request)).toEqual([{ session: 1, job: 11 }]);
+  });
+
+  test("a reader arriving right after the shared read was dropped starts its own", async () => {
+    const t = deferredFrames();
+    const client = new EngineClient(t);
+    const a = new AbortController();
+    const first = client.queryShared("frame_data", frame(0), { signal: a.signal }).catch((e: unknown) => e);
+    await settle();
+    a.abort();
+    const second = client.queryShared("frame_data", frame(0));
+    expect(isAbort(await first)).toBe(true);
+    expect(count(t, "frame_data")).toBe(2);
+    // Fin de la tâche abandonnée, après coup : sans effet sur la nouvelle lecture.
+    t.emit({ type: "job", job: job(10, "cancelled") });
+    t.emit({ type: "job", job: job(11, "done") });
+    await expect(sizeOf(second)).resolves.toBe(11);
+  });
+
+  test("a reader that joined a read replaced by the engine reads again, once", async () => {
+    // Le moteur annule une lecture différée quand une autre image est demandée : celui qui l'a
+    // lancée l'apprend, celui qui l'a rejointe ensuite n'en hérite pas.
+    const t = deferredFrames();
+    const client = new EngineClient(t);
+    const starter = client.queryShared("frame_data", frame(0));
+    await settle();
+    const joined = [client.queryShared("frame_data", frame(0)), client.queryShared("frame_data", frame(0))];
+    t.emit({ type: "job", job: job(10, "cancelled") });
+    await expect(starter).rejects.toMatchObject({ error: { type: "cancelled" } });
+    await settle();
+    expect(count(t, "frame_data")).toBe(2);
+    t.emit({ type: "job", job: job(11, "done") });
+    await expect(Promise.all(joined.map(sizeOf))).resolves.toEqual([11, 11]);
+    expect(count(t, "frame_data")).toBe(2);
+  });
+
+  test("a reader that joined a read whose result was dropped by the engine reads again", async () => {
+    const t = deferredFrames();
+    let dropped = true;
+    t.on("job_result", (r) => {
+      if (dropped) {
+        dropped = false;
+        return { type: "unknown_job", job: r.job };
+      }
+      return { session: r.session, value: { type: "frame_data", value: { ...syntheticFrameData(0, 256), size: r.job } } };
+    });
+    const client = new EngineClient(t);
+    const starter = client.queryShared("frame_data", frame(0)).catch((e: unknown) => e);
+    const joined = client.queryShared("frame_data", frame(0));
+    await settle();
+    t.emit({ type: "job", job: job(10, "done") });
+    expect(await starter).toMatchObject({ error: { type: "unknown_job" } });
+    await settle();
+    t.emit({ type: "job", job: job(11, "done") });
+    await expect(sizeOf(joined)).resolves.toBe(11);
+  });
+
+  test("a shared failure is not kept", async () => {
+    let fail = true;
+    const t = new FakeTransport().on("frame_data", (r) =>
+      fail
+        ? { type: "not_ready", reason: "index_incomplete" }
+        : { type: "ready", session: r.session, value: syntheticFrameData(r.decode_idx, r.video) },
+    );
+    const client = new EngineClient(t);
+    const failed = [client.queryShared("frame_data", frame(5)), client.queryShared("frame_data", frame(5))];
+    for (const p of failed) await expect(p).rejects.toMatchObject({ error: { type: "not_ready" } });
+    expect(count(t, "frame_data")).toBe(1);
+    fail = false;
+    await expect(client.queryShared("frame_data", frame(5))).resolves.toMatchObject({ entry: { decode_idx: 5 } });
+    expect(count(t, "frame_data")).toBe(2);
+  });
+
+  test("shared values are bounded", async () => {
+    const t = readyFrames();
+    const client = new EngineClient(t);
+    for (const i of [1, 2, 3]) await client.queryShared("frame_data", frame(i));
+    await client.queryShared("frame_data", frame(2));
+    expect(count(t, "frame_data")).toBe(3);
+    await client.queryShared("frame_data", frame(1));
+    expect(count(t, "frame_data")).toBe(4);
+  });
+
+  test("closing or replacing a session forgets its shared values", async () => {
+    for (const next of [
+      { type: "session", session: 1, state: "closed", error: null },
+      { type: "session", session: 1, state: "failed", error: null },
+      { type: "session", session: 2, state: "opening", error: null },
+    ] as const) {
+      const t = readyFrames();
+      const client = new EngineClient(t);
+      await client.queryShared("frame_data", frame(3));
+      t.emit(next);
+      await client.queryShared("frame_data", frame(3));
+      // Réponse d'une session close : jamais gardée non plus.
+      await client.queryShared("frame_data", frame(3));
+      expect(count(t, "frame_data"), JSON.stringify(next)).toBe(3);
+    }
+  });
+
+  test("closing the session rejects every reader of a shared read", async () => {
+    const t = deferredFrames();
+    const client = new EngineClient(t);
+    const readers = [client.queryShared("frame_data", frame(0)), client.queryShared("frame_data", frame(0))];
+    await settle();
+    t.emit({ type: "session", session: 1, state: "closed", error: null });
+    for (const p of readers) await expect(p).rejects.toMatchObject({ error: { type: "session_closed", session: 1 } });
+    expect(count(t, "frame_data")).toBe(1);
+  });
+
+  test("a resync that finds another session forgets the shared values of the previous one", async () => {
+    const t = readyFrames()
+      .on("session", () => ({ session: 2, state: "ready", file: null, error: null, suggested: null }))
+      .on("lifecycle", () => ({ messages: [] }))
+      .on("jobs", (r) => ({ session: r.session, value: { jobs: [] } }));
+    const client = new EngineClient(t);
+    await client.queryShared("frame_data", frame(3));
+    t.emit({ type: "resync" });
+    await settle();
+    await client.queryShared("frame_data", frame(3));
+    expect(count(t, "frame_data")).toBe(2);
+  });
+
+  test("a lost connection forgets shared values and reads in flight", async () => {
+    // Un moteur relancé recommence ses numéros de session : la même requête peut viser un autre fichier.
+    const t = readyFrames();
+    const client = new EngineClient(t);
+    t.connect(true);
+    await client.queryShared("frame_data", frame(3));
+    t.connect(false);
+    await expect(sizeOf(client.queryShared("frame_data", frame(3)))).resolves.toBe(2);
+
+    const before = client.queryShared("frame_data", frame(4));
+    t.connect(false);
+    const after = client.queryShared("frame_data", frame(4));
+    await expect(Promise.all([sizeOf(before), sizeOf(after)])).resolves.toEqual([3, 4]);
+    // La lecture d'avant la coupure, arrivée la première, n'est pas la valeur gardée.
+    await expect(sizeOf(client.queryShared("frame_data", frame(4)))).resolves.toBe(4);
+  });
+
+  test("already aborted signal rejects a shared query without calling the engine", async () => {
+    const t = readyFrames();
+    const client = new EngineClient(t);
+    const p = client.queryShared("frame_data", frame(3), { signal: AbortSignal.abort() });
+    expect(isAbort(await p.catch((e: unknown) => e))).toBe(true);
+    expect(t.calls).toEqual([]);
+    // Même règle quand la valeur est gardée.
+    await client.queryShared("frame_data", frame(3));
+    const q = client.queryShared("frame_data", frame(3), { signal: AbortSignal.abort() });
+    expect(isAbort(await q.catch((e: unknown) => e))).toBe(true);
+  });
+
+  test("dispose rejects shared queries, in flight, kept or new", async () => {
+    const t = readyFrames();
+    const client = new EngineClient(t);
+    await client.queryShared("frame_data", frame(3));
+    const p = client.queryShared("frame_data", frame(4));
+    client.dispose();
+    await expect(p).rejects.toMatchObject({ kind: "disconnected" });
+    await expect(client.queryShared("frame_data", frame(3))).rejects.toMatchObject({ kind: "disconnected" });
   });
 });
