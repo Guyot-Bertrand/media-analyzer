@@ -38,7 +38,10 @@ export interface NavResult {
   badPixels: number;
   /** Images dont les pixels n'ont pas pu être lus (canvas effacé après présentation). */
   unchecked: number;
-  /** Actions sans image dans `timeoutMs`. */
+  /** Début de chaque action mesurée (`performance.now`), pour la rapprocher des appels relevés. */
+  startMs: number[];
+  /** Attente, avant chaque pas mesuré et hors de sa durée, des cibles du moteur (voir `targetsKnown`). */
+  gateMs: number[];
   /** Durées d'attente des vignettes lointaines (ms), une par défilement. */
   wheelMs: number[];
   /**
@@ -54,7 +57,7 @@ export interface NavResult {
  * est contrôlé après la mesure, hors de sa durée.
  */
 export async function pageNav(plan: NavPlan): Promise<NavResult> {
-  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, wheelMs: [], bytesMs: [] };
+  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, startMs: [], gateMs: [], wheelMs: [], bytesMs: [] };
   const pres = (): number | null => {
     const v = document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
     return v === null || v === undefined ? null : Number(v);
@@ -112,6 +115,20 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
         resolve(null);
       }, timeout);
     });
+  /**
+   * Cible du pas connue : l'interface ignore une flèche tant que `nav_targets` n'a pas répondu pour
+   * l'image courante (bouton du même pas inactif) ; sans cette attente, la série perdrait un pas.
+   */
+  const targetsKnown = async (key: "ArrowRight" | "ArrowLeft"): Promise<number> => {
+    const id = key === "ArrowRight" ? "nav-next" : "nav-prev";
+    const t0 = performance.now();
+    for (;;) {
+      const button = document.querySelector(`[data-testid="${id}"]`);
+      if (button !== null && button.getAttribute("aria-disabled") !== "true") return performance.now() - t0;
+      if (performance.now() - t0 > plan.timeoutMs) throw new Error(`${plan.label} : cible du pas (${id}) inconnue après ${plan.timeoutMs} ms`);
+      await sleep(1);
+    }
+  };
   /** Vignettes de la barre toutes à partir de `from`, et leurs images dessinées (ou refusées). */
   const farThumbsReady = (from: number): boolean => {
     const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="thumb"]')];
@@ -137,10 +154,14 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
       continue;
     }
     const target = a.type === "step" ? a.expect : a.to;
+    // Saut vers l'image déjà affichée : rien ne changerait à l'écran, et la série continuerait avant la
+    // réponse de `goto_frame`, qui ramènerait ensuite l'image en arrière (14 §4.2).
+    if (a.type === "jump" && !a.measure && pres() === target) continue;
     if (a.measure && plan.paceMs > 0) {
       const wait = plan.paceMs - (performance.now() - lastStart);
       if (wait > 0) await sleep(wait);
     }
+    const gate = a.type === "step" ? await targetsKnown(a.key) : 0;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const name = `ma-bench:${plan.label}:${i}`;
     const t0 = performance.now();
@@ -164,6 +185,8 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     performance.measure(name, `${name}:start`, `${name}:end`);
     if (a.measure) {
       out.ms.push(painted - t0);
+      out.startMs.push(t0);
+      if (a.type === "step") out.gateMs.push(gate);
       out.commitMs.push(committed - t0);
       const calls = (window as unknown as { __maBenchCalls?: { m: string; t0: number; t1: number }[] }).__maBenchCalls ?? [];
       const bytes = calls.filter((c) => c.m === "bytes:frame_pixels" && c.t1 >= t0 && c.t1 <= committed).at(-1);
@@ -174,24 +197,6 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     }
   }
   return out;
-}
-
-/**
- * Amorçage avant chaque série : juste après la fin des analyses, la première touche envoyée sans
- * attente après le saut de départ est perdue (l'image ne change pas, puis la série attendait en
- * silence ; observé 3 fois sur 3 sans amorçage, cause non établie, l'interface n'est pas en cause
- * ici). La touche est renvoyée chaque seconde jusqu'à ce que l'image change, au plus 30 s (sinon
- * échec) ; l'image 0 est rétablie par le saut de départ de la série. Rend le nombre de tentatives.
- */
-export async function pageWarmUp(): Promise<number> {
-  const pres = (): string | null | undefined => document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
-  const before = pres();
-  for (let attempt = 1; attempt <= 30; attempt++) {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", code: "ArrowRight", bubbles: true, cancelable: true }));
-    await new Promise((r) => setTimeout(r, 1000));
-    if (pres() !== before) return attempt;
-  }
-  throw new Error(`amorçage : aucune touche acceptée en 30 s (image ${before})`);
 }
 
 /** Ouverture du panneau du rapport (Ctrl+2 deux fois : masqué, puis montré) jusqu'aux lignes lues (ms). */

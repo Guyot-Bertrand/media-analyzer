@@ -10,7 +10,7 @@ import { SourceMap, type SourceMapPayload } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analysesDone, bridgePerFile, expect, test } from "./fixtures";
-import { limited, type NavAction, pageNav, pageWarmUp, SERIES_LIMIT_MS, stats, stepActions, waitCalm } from "./measure";
+import { limited, type NavAction, pageNav, SERIES_LIMIT_MS, stats, stepActions, waitCalm } from "./measure";
 
 const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
 const STATIC = process.env["MA_PROFILE_STATIC"] ?? "";
@@ -263,7 +263,6 @@ test("profile fifty forward steps", async ({ browser, page, app }) => {
   await app.openFile("uhd_big.ts");
   await expect(page.getByTestId("status-index")).toHaveAttribute("data-state", "complete", { timeout: 600_000 });
   await analysesDone(page);
-  await page.evaluate(pageWarmUp);
 
   const play = (label: string, actions: NavAction[]): Promise<number[]> =>
     limited(
