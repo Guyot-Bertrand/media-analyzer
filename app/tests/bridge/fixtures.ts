@@ -92,6 +92,8 @@ export interface BridgeOptions {
    * sans `?mock=` dans l'URL, `dist-mock` parle au pont comme `dist`.
    */
   build?: keyof typeof BUILDS;
+  /** Dossier d'une autre construction, à la place de `build` (profil du rendu, `profile.spec.ts`). */
+  staticDir?: string;
 }
 
 /** Lance `$MA_BRIDGE_BIN --port 0 --static <construction>` et lit sa ligne `URL:`. */
@@ -101,8 +103,9 @@ async function launch(o: BridgeOptions): Promise<Running> {
     throw new Error("MA_BRIDGE_BIN non défini (cargo build -p ma-bridge, puis son chemin)");
   }
   const build = o.build ?? "dist";
-  const dist = BUILDS[build];
+  const dist = o.staticDir ?? BUILDS[build];
   if (!existsSync(join(dist, "index.html"))) {
+    if (o.staticDir !== undefined) throw new Error(`construction à servir absente : « ${dist} » (pas d'index.html)`);
     throw new Error(`${dist}/index.html absent : lancer ${build === "dist" ? "npm run build" : "npm run build:mock"}`);
   }
   const root = mkdtempSync(join(tmpdir(), "ma-bridge-e2e-"));
@@ -255,6 +258,15 @@ function listenReplies(page: Page): EngineReplies {
  */
 export async function analysisProposed(page: Page): Promise<void> {
   await expect(page.getByTestId("analysis-banner")).toBeVisible({ timeout: 60_000 });
+}
+
+/** Analyses finies, après les avoir vues lancées (au plus 30 s). */
+export async function analysesDone(page: Page): Promise<void> {
+  const view = page.getByTestId("report-view");
+  await expect(view)
+    .toHaveAttribute("data-running", "true", { timeout: 30_000 })
+    .catch(() => undefined);
+  await expect(view).toHaveAttribute("data-running", "false", { timeout: 900_000 });
 }
 
 /** Affiche le dialogue d'ouverture par le bouton « Ouvrir… » de la barre d'outils (toute langue). */

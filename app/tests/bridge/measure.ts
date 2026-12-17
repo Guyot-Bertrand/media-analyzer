@@ -176,6 +176,24 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
   return out;
 }
 
+/**
+ * Amorçage avant chaque série : juste après la fin des analyses, la première touche envoyée sans
+ * attente après le saut de départ est perdue (l'image ne change pas, puis la série attendait en
+ * silence ; observé 3 fois sur 3 sans amorçage, cause non établie, l'interface n'est pas en cause
+ * ici). La touche est renvoyée chaque seconde jusqu'à ce que l'image change, au plus 30 s (sinon
+ * échec) ; l'image 0 est rétablie par le saut de départ de la série. Rend le nombre de tentatives.
+ */
+export async function pageWarmUp(): Promise<number> {
+  const pres = (): string | null | undefined => document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
+  const before = pres();
+  for (let attempt = 1; attempt <= 30; attempt++) {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", code: "ArrowRight", bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 1000));
+    if (pres() !== before) return attempt;
+  }
+  throw new Error(`amorçage : aucune touche acceptée en 30 s (image ${before})`);
+}
+
 /** Ouverture du panneau du rapport (Ctrl+2 deux fois : masqué, puis montré) jusqu'aux lignes lues (ms). */
 export async function pageReportShow(total: string): Promise<number> {
   const key = (): boolean =>
