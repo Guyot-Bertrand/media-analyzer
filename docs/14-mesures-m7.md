@@ -205,7 +205,7 @@ Sorties et script : `t4-diag/touches/` (`avant-correction.log`, `apres-correctio
 
 - **Réponse tardive corrigée : la dernière action gagne.** Une réponse de `goto_frame` ou de `report_target` est abandonnée si l'image courante a changé, ou si un autre saut a été demandé, depuis sa demande. Le même défaut existait dans les trois vues qui attendent leur cible du moteur : « Aller à », les messages de la barre des vignettes (F8, Maj+F8, repères) et les lignes du rapport. Les autres navigations sont sûres : pas, vignettes, débit, tableau TR 101 290 et « image I suivante » appliquent aussitôt une cible déjà connue.
 - **Banc corrigé** : le saut vers l'image déjà affichée n'est plus joué, et chaque pas attend, hors de sa durée, que le bouton du pas soit actif (p95 de cette attente : 1 ms au plus). L'amorçage est retiré ; les séries passent sans lui.
-- L'arrêt à l'image 3 du §2.4 s'explique par le troisième cas ; il n'a pas été rejoué.
+- L'arrêt à l'image 3 du §2.4 s'expliquerait par le troisième cas ; il n'a pas été rejoué.
 - **Produit non corrigé : choix d'ergonomie à faire.**
   - Focus après un saut réussi : (a) le rendre à la vue, les flèches marchent aussitôt, mais un second saut demande Ctrl+G ; (b) le laisser dans le champ, comme aujourd'hui.
   - Flèche reçue avant les cibles : (a) retenir toutes les flèches, aucune perdue, mais une touche maintenue continue à défiler après son relâchement ; (b) retenir toutes les frappes distinctes et ignorer seulement la répétition automatique ; (c) calculer la cible dans la page en mode « toutes », sans attendre le moteur ; (d) ne rien changer.
