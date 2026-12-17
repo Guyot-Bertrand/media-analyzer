@@ -266,3 +266,47 @@ Durées en ms ; `badPixels` vaut 0 partout, 200 images non contrôlées à 100 %
 - Le dessin WebGL sous Xvfb n'est pas celui de l'écran réel : la part de la page peut y être plus faible. L'intervalle ticket → octets peut donc changer lui aussi, puisqu'il recouvre du travail de la page.
 - « Fil occupé » : trous de plus de 8 ms dans une suite de `setTimeout(0)` ; cette sonde tourne pendant les essais de diagnostic, pas pendant la campagne.
 - Navigateur : `nav_targets` y répond en 40,7 à 42,7 ms dans 186 cas sur 244, et en moins de 19 ms dans les 58 autres, rien entre les deux (`t4-diag/touches/`, les deux exécutions). Cela ressemble à l'attente d'acquittement de TCP (algorithme de Nagle, `TCP_NODELAY` absent de `ma-bridge`). Hypothèse non vérifiée, hors de cette tâche.
+
+## 5. `frame_data` lu une fois par image (Tâche 5)
+
+Le 2026-12-17, campagne `t5/` (fenêtre 23 h 14 – 23 h 20, navigateur 23 h 20 – 23 h 25), code de l'interface et du banc 45bae40 (`t5/version.txt`) ; mêmes binaires que `t4` (empreintes identiques), même protocole, `MA_MEASURE_GREP=uhd_big`, `MA_MEASURE_REST_S=60`, une seule exécution, sans reprise. `badPixels` vaut 0 partout, 200 images non contrôlées à 100 %, comme avant.
+
+### 5.1 Correction
+
+- `EngineClient.queryShared` : les lecteurs d'une même requête (méthode et requête JSON, session comprise) partagent un appel, en vol ou parmi les 2 dernières valeurs reçues. Option `shared: true` de `useEngineQuery`, posée pour `frame_data` dans la vue Vidéo et dans le panneau Données ; elle exclut `refreshOn` et `version` (vérifié à la compilation), une relecture rendant sinon la valeur gardée.
+- Réservé aux réponses définitives : `frame_data` ne répond que pour une image publiée et validée (`NotCommitted` sinon, un échec, jamais gardé) ; une image publiée ne change plus (`crates/ma-open/src/syntax.rs`, en-tête du module).
+- Rien de gardé ni de rejoint : d'une session close, en échec ou remplacée (événement `session` ou relecture `resync`), après une perte de connexion (un moteur relancé recommence ses numéros de session), après `dispose`. Un échec n'est pas gardé.
+- Chaque lecteur a son signal : la lecture n'est annulée (`cancel_job`) que si tous l'abandonnent, et elle est alors oubliée aussitôt (un lecteur qui arrive ensuite en lance une). Un signal déjà levé est rejeté sans appel.
+- Le moteur annule une lecture différée de `frame_data` quand une autre image est demandée (créneau par méthode, `sched.rs`), ou retire son résultat. Le lecteur qui l'a lancée reçoit l'échec, comme avant ; ceux qui l'ont rejointe relancent la leur (au plus une chacun : pas de boucle).
+
+### 5.2 Appels (fenêtre, `uhd_big`)
+
+| Série | `frame_data` `t4` | `frame_data` `t5` | durée de l'appel `t5`, p50 / p95 / max (ms) |
+|---|---|---|---|
+| pas avant (200) | 402 | **201** | 33 / 44 / 56 |
+| pas arrière (200 ms) | 403 | **202** | 35 / 84 / 158 |
+| sauts (100) | 199 | **100** | 41 / 58 / 66 |
+| pas avant à 200 ms (nouvelle) | — | 202 | 45 / 80 / 96 |
+
+Une lecture par image (le saut ou le pas de départ compris). Les autres méthodes ne changent pas (`window-calls.json`).
+
+### 5.3 Pas et sauts, `uhd_big`
+
+Durées en ms, p50 / p95 / max.
+
+| Mode | Série | Tâche 4 (`t4`) | Tâche 5 (`t5`) | Cible |
+|---|---|---|---|---|
+| Fenêtre | pas avant | 48 / 66 / 143 | **48 / 67 / 139** | p95 < 100 : tenue |
+| Fenêtre | pas avant à 200 ms (nouvelle) | — | **82 / 323 / 354** | p95 < 100 : **non tenue** |
+| Fenêtre | pas arrière (200 ms) | 79 / 139 / 381 | **83 / 138 / 373** | p95 < 100, max < 250 : **non tenues** |
+| Fenêtre | sauts | 254 / 355 / 370 | **257 / 372 / 447** | p95 < 500 : tenue |
+| Fenêtre | pas avant à 100 % | 51 / 114 / 178 | 50 / 76 / 121 | — |
+| Fenêtre | pas après un lot de vignettes | 50 / 87 / 121 | 48 / 95 / 143 | — |
+| Navigateur | pas avant | 58 / 60 / 76 | 58 / 70 / 75 | — |
+| Navigateur | pas avant à 200 ms (nouvelle) | — | 62 / 257 / 285 | — |
+| Navigateur | pas arrière (200 ms) | 66 / 82 / 123 | 61 / 75 / 125 | — |
+| Navigateur | sauts | 176 / 285 / 324 | 175 / 288 / 318 | — |
+
+- **Aucun gain de durée établi** : une lecture de `frame_data` sur deux disparaît, mais elle n'était pas sur le chemin de l'image (la vue dessine sans attendre ses données). Les écarts entre `t4` et `t5` sont dans ce qu'une exécution unique permet de voir.
+- **Pas avant cadencé** (série ajoutée au banc, `pacedNextPlan` de `measure.ts` : 200 pas, un toutes les 200 ms, depuis l'image 7 750, après les autres séries) : il retrouve dans la campagne ce que le §4.5 avait vu en essai (p95 287 à 323 ms). Fenêtre : 62 pas sur 200 au-delà de 100 ms, 30 au-delà de 250 ms ; 200 `request_thumbnails` pendant la série, contre aucun pour le pas avant sans pause ; 409 lectures d'octets pour 202 images. C'est le point de départ de la tâche des vignettes.
+- Charges au lancement des séries : 1,08 à 1,45 ; à la fin, jusqu'à 1,92 (fenêtre) et 2,59 (navigateur, pas arrière), consignées dans les JSON.
