@@ -39,7 +39,6 @@ export interface NavResult {
   /** Images dont les pixels n'ont pas pu être lus (canvas effacé après présentation). */
   unchecked: number;
   /** Actions sans image dans `timeoutMs`. */
-  timeouts: number;
   /** Durées d'attente des vignettes lointaines (ms), une par défilement. */
   wheelMs: number[];
   /**
@@ -55,7 +54,7 @@ export interface NavResult {
  * est contrôlé après la mesure, hors de sa durée.
  */
 export async function pageNav(plan: NavPlan): Promise<NavResult> {
-  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, timeouts: 0, wheelMs: [], bytesMs: [] };
+  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, wheelMs: [], bytesMs: [] };
   const pres = (): number | null => {
     const v = document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
     return v === null || v === undefined ? null : Number(v);
@@ -158,7 +157,6 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     const committed = await shown(target, plan.timeoutMs);
     if (committed === null) {
       // Un dépassement n'est jamais une mesure : la série échoue (une image manquée décale toutes les suivantes).
-      out.timeouts += 1;
       throw new Error(`${plan.label} : image ${target} non affichée en ${plan.timeoutMs} ms, action ${i} (vue : ${pres()})`);
     }
     const painted = await frame();
@@ -384,7 +382,26 @@ export async function waitCalm(): Promise<{ load: number; waitedS: number }> {
   for (;;) {
     const load = loadavg()[0] ?? 0;
     if (load < LOAD_LIMIT) return { load, waitedS: Math.round((Date.now() - t0) / 1000) };
-    if (Date.now() - t0 > CALM_TIMEOUT_MS) throw new Error(`charge 1 min toujours à ${load} (limite ${LOAD_LIMIT}) après 30 min d'attente : série non lancée`);
+    if (Date.now() - t0 > CALM_TIMEOUT_MS) throw new Error(`charge 1 min toujours à ${load} (limite ${LOAD_LIMIT}) après ${CALM_TIMEOUT_MS / 60_000} min d'attente : série non lancée`);
     await new Promise((r) => setTimeout(r, 10_000));
+  }
+}
+
+/** Durée maximale d'une série de pas ou de sauts exécutée dans la page (la plus longue en prend 3 à 5). */
+export const SERIES_LIMIT_MS = 15 * 60_000;
+
+/**
+ * Borne côté Node d'un travail envoyé à la page (`evaluate`, `execute`) : si la page se fige, le
+ * travail n'a pas de fin ; au-delà de `ms`, échec avec `label` dans le message.
+ */
+export async function limited<T>(label: string, ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} : page sans réponse après ${Math.round(ms / 1000)} s (limite côté banc)`)), ms);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -14,6 +14,7 @@ import { $, $$, browser } from "@wdio/globals";
 import {
   jumpTargets,
   lastFrame,
+  limited,
   type NavAction,
   type NavPlan,
   type NavResult,
@@ -22,6 +23,7 @@ import {
   pageReportEnd,
   pageReportShow,
   pageWatchProgress,
+  SERIES_LIMIT_MS,
   stats,
   stepActions,
   waitCalm,
@@ -177,30 +179,35 @@ function save(): void {
 }
 
 async function record(name: string, run: () => Promise<Record<string, unknown>>): Promise<void> {
-  await assertVisible();
   const guard = await waitCalm();
+  await assertVisible();
   const t0 = new Date().toISOString();
   const value = await run();
   series.push({ name, started: t0, launchLoad: guard.load, waitedS: guard.waitedS, endLoad: loadNow(), ...value });
   save();
 }
 
+/** Limite des petits `execute` de la page (relevés, sondes) : large, mais jamais une heure de silence. */
+const EXEC_LIMIT_MS = 120_000;
+/** Limite d'un affichage ou d'une fin de rapport (leurs attentes internes sont de 60 s). */
+const REPORT_LIMIT_MS = 300_000;
+
 /** Échoue si la page n'est pas visible : une page masquée n'est pas peinte, la mesure n'aurait aucun sens. */
 async function assertVisible(): Promise<void> {
-  const state = await browser.execute(() => document.visibilityState);
+  const state = await limited("visibilityState", EXEC_LIMIT_MS, browser.execute(() => document.visibilityState));
   if (state !== "visible") throw new Error(`document.visibilityState vaut « ${state} » avant une série : fenêtre non visible`);
 }
 
 /** Écran, taille intérieure, `devicePixelRatio` et rendu WebGL de la page (relevé de `screen`). */
 async function pageScreen(): Promise<Record<string, unknown>> {
-  const page = await browser.execute(() => {
+  const page = await limited("pageScreen", EXEC_LIMIT_MS, browser.execute(() => {
     const gl = document.createElement("canvas").getContext("webgl");
     const ext = gl?.getExtension("WEBGL_debug_renderer_info");
     return {
       inner: [window.innerWidth, window.innerHeight, window.devicePixelRatio],
       webglRenderer: gl !== null && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : null,
     };
-  });
+  }));
   return { screen: process.env["MA_MEASURE_SCREEN"] === "real" ? "real" : "xvfb", ...page };
 }
 
@@ -210,14 +217,14 @@ function loadNow(): number {
 }
 
 async function nav(plan: NavPlan): Promise<NavResult> {
-  return browser.execute(pageNav, plan);
+  return limited(plan.label, SERIES_LIMIT_MS, browser.execute(pageNav, plan));
 }
 
 /** Durées de chaque méthode appelée pendant `run` (appels du moteur et octets de `frame://`). */
 async function withCalls(run: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
-  await browser.execute(pageCalls);
+  await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
   const value = await run();
-  const calls = await browser.execute(pageCalls);
+  const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
   const methods = [...new Set(calls.map((c) => c.m))].sort();
   return { ...value, calls: Object.fromEntries(methods.map((m) => [m, stats(calls.filter((c) => c.m === m).map((c) => c.t1 - c.t0))])) };
 }
@@ -229,7 +236,6 @@ function summary(r: NavResult): Record<string, unknown> {
     bytes: stats(r.bytesMs.filter((v) => !Number.isNaN(v))),
     badPixels: r.badPixels,
     unchecked: r.unchecked,
-    timeouts: r.timeouts,
     raw: r.ms.map((v) => Math.round(v * 10) / 10),
   };
 }
@@ -344,7 +350,7 @@ describe("measure", function () {
     results["inner"] = screen["inner"];
     results["webglRenderer"] = screen["webglRenderer"];
     await assertVisible();
-    results["instrumented"] = await browser.execute(pageInstrument);
+    results["instrumented"] = await limited("pageInstrument", EXEC_LIMIT_MS, browser.execute(pageInstrument));
     results["load"] = readFileSync("/proc/loadavg", "utf8").trim();
     save();
   });
@@ -356,7 +362,7 @@ describe("measure", function () {
     await analysesDone(true);
     results["cbrMode"] = await decodeMode();
     await navSeries("ts_cbr25", CBR_FRAMES, 65_536, 100);
-    results["cbrCalls"] = { cancel_job: callStats(await browser.execute(pageCalls), "cancel_job") };
+    results["cbrCalls"] = { cancel_job: callStats(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)), "cancel_job") };
   });
 
   it("tr_flood report, 20 openings", async function () {
@@ -380,7 +386,7 @@ describe("measure", function () {
           60_000,
         );
         whole.push(Date.now() - t0);
-        show.push(await browser.execute(pageReportShow, FLOOD_TOTAL));
+        show.push(await limited("pageReportShow", REPORT_LIMIT_MS, browser.execute(pageReportShow, FLOOD_TOTAL)));
         // Le panneau remonté reprend l'affichage par groupes : retiré avant la fin du rapport.
         if (await group.isSelected()) await group.click();
         await until(
@@ -388,8 +394,8 @@ describe("measure", function () {
           async () => Number(await $('[data-testid="report-table"]').getAttribute("aria-rowcount")) === FLOOD_LAST + 2,
           60_000,
         );
-        end.push(await browser.execute(pageReportEnd, FLOOD_LAST));
-        calls = calls.concat(await browser.execute(pageCalls));
+        end.push(await limited("pageReportEnd", REPORT_LIMIT_MS, browser.execute(pageReportEnd, FLOOD_LAST)));
+        calls = calls.concat(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)));
       }
       return {
         show: { ...stats(show), raw: show },
@@ -422,7 +428,7 @@ describe("measure", function () {
       }
       await relaunch();
       await analysesDone(true);
-      const calls = await browser.execute(pageCalls);
+      const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
       return {
         openMs,
         stopClickToIdleMs: stops,
@@ -445,11 +451,11 @@ describe("measure", function () {
     const mem = sampler(pid);
     results["pid"] = pid;
     await tab("transport");
-    await browser.execute(pageWatchProgress);
+    await limited("pageWatchProgress", EXEC_LIMIT_MS, browser.execute(pageWatchProgress));
     await indexed();
     results["uhdIndexedMs"] = Date.now() - t0;
     await analysesDone(true);
-    const progress = await browser.execute(pageProgress);
+    const progress = await limited("pageProgress", EXEC_LIMIT_MS, browser.execute(pageProgress));
     const gaps = progress.slice(1).map((p, i) => p.t - (progress[i]?.t ?? p.t));
     series.push({
       name: "uhd_big:tr-progress",
@@ -513,7 +519,7 @@ describe("measure", function () {
         raw: lots.map((l) => l.ms.map((v) => Math.round(v * 10) / 10)),
       };
     });
-    results["uhdCalls"] = { cancel_job: callStats(await browser.execute(pageCalls), "cancel_job") };
+    results["uhdCalls"] = { cancel_job: callStats(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)), "cancel_job") };
     const all = mem.stop();
     const hwm: Record<string, number> = {};
     for (const p of tree(pid)) hwm[`${p.comm}:${p.pid}`] = statusKiB(p.pid, "VmHWM") / 1024;

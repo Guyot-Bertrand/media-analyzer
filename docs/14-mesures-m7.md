@@ -1,6 +1,6 @@
 # Mesures de M7 : fluidité de navigation
 
-> Plan : `docs/superpowers/plans/2026-12-16-mvp-m7-fluidite.md` (Tâche 1, banc prêt et mesure de départ). Branche `feat/m7-fluidite`, code à 5daffd3 plus le banc de la Tâche 1 (aucun composant de `app/src` modifié). Suite de `13-mesures-m6b.md`.
+> Plan : `docs/superpowers/plans/2026-12-16-mvp-m7-fluidite.md` (Tâche 1, banc prêt et mesure de départ). Branche `feat/m7-fluidite`, code mesuré : 5daffd3 (aucun composant de `app/src` modifié), banc de la Tâche 1 au commit 291dccb. Suite de `13-mesures-m6b.md`.
 > Date : 2026-12-17 ; fenêtre de 19 h 14 à 19 h 26, navigateur de 20 h 22 à 20 h 29 (heure de Paris).
 > Machine : celle de `13-mesures-m6b.md` (Intel NUC, i7-10710U, 31 Gio, Ubuntu 24.04, noyau 6.8.0-155, WebKitGTK 4.1, Chromium 160 de Playwright), **machine de bureau partagée**.
 
@@ -16,7 +16,7 @@
   - image peinte (`requestAnimationFrame`) : 10 s, sinon la série échoue ;
   - image attendue après une action : 30 s, et un dépassement fait **échouer** la série (il était compté en silence et la série continuait, 30 s par pas) ;
   - garde de charge : 30 min, puis échec avec message (pas une reprise) ;
-  - série dans la page (côté Node) : 15 min, avec sonde de la page après 2 min sans réponse ;
+  - série dans la page (côté Node, `limited` de `measure.ts`, fenêtre et navigateur) : 15 min, avec sonde de la page après 2 min sans réponse (navigateur) ; fenêtre : 5 min pour l'affichage ou la fin du rapport, 2 min pour les autres `execute` ;
   - amorçage avant chaque série du navigateur (voir §3) : 30 s ;
   - lancement : `timeout` de 40 min dans `run.sh` (non versionné), surveillance d'avancement toutes les 3 min environ.
 
@@ -66,7 +66,7 @@ Requêtes vues par la page (`engine_call` par méthode, `bytes:frame_pixels` pou
 | `request_thumbnails` | 200 (1,0) | 42 | 48 | 166 | 199 (1,0) | 42 | 142 | 213 | 100 (1,0) | 39 | 175 | 402 |
 | `goto_frame` | 1 | 2 | 2 | 2 | 1 | 24 | 24 | 24 | 100 (1,0) | 30 | 58 | 204 |
 
-- Un pas avant ou arrière : **environ 14 requêtes** ((589 + 601 + 400 + 603 + 201 + 200 + 200) / 200 = 14,0 en avant ; 14,1 en arrière). Un saut : environ 23 (dont 12,5 lectures d'octets).
+- Un pas avant ou arrière : **environ 14 requêtes** ((589 + 601 + 400 + 603 + 201 + 200 + 200) / 200 = 14,0 en avant ; 14,1 en arrière). Un saut : 23,5 (dont 12,5 lectures d'octets ; même règle de compte, sans `goto_frame`).
 - Mêmes ordres de grandeur qu'en M6b §2.3 : 3 `request_frame`, 3 lectures d'octets, un `report_of_frame` à 186 ms au p50 sur le chemin du pas.
 
 ## 3. Réserves et incidents du banc
@@ -77,4 +77,4 @@ Requêtes vues par la page (`engine_call` par méthode, `bytes:frame_pixels` pou
 - **Navigateur : exécution complète unique** après les essais écartés ; elle n'a pas de relevé des appels par méthode (le relevé n'existe que dans la fenêtre).
 - **Écran réel** : `measure:screen` non exécuté (voir §1). `GDK_BACKEND=x11` reste forcé par `wdio.conf.ts` dans les deux modes ; la fenêtre est ramenée à 1920×1080 par le banc, même sur l'écran réel.
 - **Décodage** : matériel (`uhdMode: hardware`, « Décodage : matériel ») dans les deux modes.
-- **Ordre des corrections** : la campagne fenêtre (19 h 14) a précédé les limites de `pageNav` (image peinte 10 s, échec sur image manquée) ; ses séries ont `timeouts` à 0, la logique de mesure est la même. La campagne navigateur les a toutes.
+- **Ordre des corrections** : la campagne fenêtre (19 h 14) a précédé les limites de `pageNav` (image peinte 10 s, échec sur image manquée) ; aucune de ses séries n'a eu d'image manquée (le champ `timeouts`, toujours à 0, a été retiré ensuite), la logique de mesure est la même. La campagne navigateur les a toutes.
