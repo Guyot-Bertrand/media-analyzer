@@ -8,9 +8,9 @@
 //! demande proche préempte le préchargement de l'autre sens. Après chaque demande explicite
 //! servie, le fil précharge, pour le même viewport et du plus proche au plus lointain, les images
 //! du sens de la navigation ([`prefetch_direction`]), avant toute demande proche, puis celles de
-//! l'autre sens. Une demande proche ne déplace ni le centre du préchargement ni son sens. L'état observable (images prêtes, mode,
-//! compteurs, événements) est publié dans un état partagé après chaque étape : le lire ne bloque
-//! jamais derrière un décodage en cours.
+//! l'autre sens. Une demande proche ne déplace ni le centre du préchargement ni son sens. L'état
+//! observable (images prêtes, mode, compteurs, événements) est publié dans un état partagé après
+//! chaque étape : le lire ne bloque jamais derrière un décodage en cours.
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::SeqCst;
@@ -619,7 +619,7 @@ impl Worker {
             return;
         }
         // Sens de la navigation : seule une demande explicite l'interrompt (les vignettes
-        // attendent) ; l'autre sens cède aussi aux vignettes.
+        // attendent) ; l'autre sens leur cède.
         let leading = dir == plan.order[0];
         let shared = Arc::clone(&self.shared);
         let result = self
