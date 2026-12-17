@@ -155,7 +155,7 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     }
     const target = a.type === "step" ? a.expect : a.to;
     // Saut vers l'image déjà affichée : rien ne changerait à l'écran, et la série continuerait avant la
-    // réponse de `goto_frame`, qui ramènerait ensuite l'image en arrière (14 §4.2).
+    // réponse de `goto_frame` (qui annulait alors le pas suivant : 14 §4.2).
     if (a.type === "jump" && !a.measure && pres() === target) continue;
     if (a.measure && plan.paceMs > 0) {
       const wait = plan.paceMs - (performance.now() - lastStart);
