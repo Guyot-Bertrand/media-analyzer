@@ -954,9 +954,7 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
         assert_eq!(ffmpeg_feature(""), None);
     }
 
-    /// `FFmpeg` intégré (`FFMPEG_PKG_CONFIG_PATH`) : `pkg-config` lit ses `.pc` (son dossier
-    /// s'ajoute à ceux du système ; `libavcodec_feature` exige `libavcodec.pc` dedans), comme
-    /// `rusty_ffmpeg` ; sans la variable, l'environnement de `pkg-config` n'est pas touché.
+    /// `FFMPEG_PKG_CONFIG_PATH` vide : refusée avec un message qui la nomme.
     #[test]
     fn embedded_ffmpeg_refuses_an_empty_variable() {
         assert_eq!(embedded_from(None).unwrap(), None);
@@ -971,6 +969,9 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
         );
     }
 
+    /// `FFmpeg` intégré (`FFMPEG_PKG_CONFIG_PATH`) : `pkg-config` lit ses `.pc` (son dossier
+    /// s'ajoute à ceux du système ; `libavcodec_feature` exige `libavcodec.pc` dedans), comme
+    /// `rusty_ffmpeg` ; sans la variable, l'environnement de `pkg-config` n'est pas touché.
     #[test]
     fn embedded_ffmpeg_points_pkg_config_at_its_pc_files() {
         assert_eq!(
