@@ -1,5 +1,5 @@
-import { describe, expect, test } from "vitest";
-import { frameToPosition, markerBuckets, positionToFrame } from "./position";
+import { describe, expect, test, vi } from "vitest";
+import { frameToPosition, markerBuckets, markerLabels, positionToFrame } from "./position";
 
 describe("position bar geometry", () => {
   test("position maps to the nearest frame of the indexed part", () => {
@@ -40,5 +40,25 @@ describe("position bar geometry", () => {
       { fraction: 0.001, severity: "error", count: 2, errors: 1, seq: 1 },
       { fraction: 0.6, severity: "error", count: 1, errors: 1, seq: 7 },
     ]);
+  });
+
+  test("marker labels are built once per marker", () => {
+    const rows = Array.from({ length: 1_000 }, (_, i) => ({ seq: i + 1, text: `m${i + 1}` }));
+    const markers = [
+      { fraction: 0.1, severity: "error" as const, count: 2, errors: 1, seq: 5 },
+      { fraction: 0.5, severity: "warning" as const, count: 1, errors: 0, seq: 500 },
+      { fraction: 0.9, severity: "error" as const, count: 3, errors: 3, seq: 1_000 },
+    ];
+    const label = vi.fn((row: { seq: number; text: string }, count: number) => `${row.text}/${count}`);
+    const labels = markerLabels(markers, rows, label);
+    expect(label).toHaveBeenCalledTimes(3);
+    expect(labels.size).toBe(3);
+    expect(labels.get(5)).toBe("m5/2");
+    expect(labels.get(500)).toBe("m500/1");
+    expect(labels.get(1_000)).toBe("m1000/3");
+    // Message absent de la liste : texte vide, sans appel.
+    const missing = markerLabels([{ fraction: 0.2, severity: "error", count: 1, errors: 1, seq: 5_000 }], rows, label);
+    expect(missing.get(5_000)).toBe("");
+    expect(label).toHaveBeenCalledTimes(3);
   });
 });

@@ -1,9 +1,25 @@
 
+import { FluentBundle } from "@fluent/bundle";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { syntheticIssueRow, syntheticNavEngine } from "../../test/fixtures/syntheticNav";
 import { mockBarWidth, plain, renderBar } from "../../test/fixtures/thumbnailBar";
+import { ThumbnailBar } from "./ThumbnailBar";
+
+// Rendus des repères : l'infobulle de chaque repère est rendue avec lui.
+const markerRenders = vi.hoisted(() => ({ labels: [] as string[] }));
+vi.mock("../Tooltip/Tooltip", async (orig) => {
+  const actual = await orig<typeof import("../Tooltip/Tooltip")>();
+  return {
+    ...actual,
+    Tooltip: (props: Parameters<typeof actual.Tooltip>[0]) => {
+      const child = props.children as { props: { "data-testid"?: string } };
+      if (child.props["data-testid"] === "posbar-marker") markerRenders.labels.push(props.content);
+      return actual.Tooltip(props);
+    },
+  };
+});
 
 describe("thumbnail bar messages", () => {
   beforeEach(mockBarWidth);
@@ -141,5 +157,74 @@ describe("thumbnail bar messages", () => {
     await waitFor(() => expect(froms()[2]).toEqual({ type: "after", seq: 500 }));
     await waitFor(() => expect(froms().at(-1)).toEqual({ type: "after", seq: 1_000 }));
     expect(answered.size).toBe(1);
+  });
+
+  test("stepping does not translate marker texts again", async () => {
+    // Trois repères, dont un de deux messages au même endroit (texte « et N de plus »).
+    const rows = [syntheticIssueRow(1, 2), syntheticIssueRow(2, 2), syntheticIssueRow(3, 10), syntheticIssueRow(4, 20)];
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(3));
+    const spy = vi.spyOn(FluentBundle.prototype, "getMessage");
+    act(() => store.getState().setCurrent(13));
+    act(() => store.getState().setCurrent(14));
+    await waitFor(() => expect(screen.getByTestId("posbar-cursor").dataset["pres"]).toBe("14"));
+    const ids = spy.mock.calls.map((c) => c[0]);
+    expect(ids).not.toContain("tr-cc-duplicate");
+    expect(ids).not.toContain("bar-marker-more");
+  });
+
+  test("stepping renders again only the markers whose tab stop changes", async () => {
+    const rows = [syntheticIssueRow(1, 2), syntheticIssueRow(3, 10), syntheticIssueRow(4, 20)];
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(3));
+    const stops = (): string[] => screen.getAllByTestId("posbar-marker").map((m) => m.getAttribute("tabindex") ?? "");
+    const before = stops();
+    markerRenders.labels.length = 0;
+    act(() => store.getState().setCurrent(13));
+    await waitFor(() => expect(screen.getByTestId("posbar-cursor").dataset["pres"]).toBe("13"));
+    expect(stops()).toEqual(before);
+    expect(markerRenders.labels).toEqual([]);
+    // Le curseur change de repère le plus proche : seuls l'ancien et le nouvel arrêt sont rendus.
+    act(() => store.getState().setCurrent(24));
+    await waitFor(() => expect(screen.getByTestId("posbar-cursor").dataset["pres"]).toBe("24"));
+    expect(stops()).not.toEqual(before);
+    expect(markerRenders.labels).toHaveLength(2);
+  });
+
+  test("marker texts follow the language", async () => {
+    const rows = [syntheticIssueRow(1, 2), syntheticIssueRow(2, 2)];
+    const nav = syntheticNavEngine({ rows });
+    const { create, rerender } = renderBar(nav, 12);
+    const marker = async (): Promise<HTMLElement> => {
+      await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(1));
+      return screen.getByTestId("posbar-marker");
+    };
+    const fr = await marker();
+    expect(plain(fr.getAttribute("aria-label"))).toContain("Erreur de continuité");
+    expect(plain(fr.getAttribute("aria-label"))).toContain("au même endroit");
+    rerender(<ThumbnailBar createRenderer={create} />, "en");
+    const en = await marker();
+    for (const text of [en.getAttribute("aria-label"), en.getAttribute("data-tip")]) {
+      expect(plain(text)).toContain("Continuity count error");
+      expect(plain(text)).toContain("at the same place");
+    }
+  });
+
+  test("markers follow new messages", async () => {
+    const rows = [syntheticIssueRow(1, 2)];
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(1));
+    const marker = (): HTMLElement => screen.getByTestId("posbar-marker");
+    expect(marker().getAttribute("data-count")).toBe("1");
+    expect(plain(marker().getAttribute("aria-label"))).not.toContain("au même endroit");
+    // Un message de plus au même endroit : compteur et texte « et N de plus » mis à jour.
+    rows.push(syntheticIssueRow(2, 2));
+    act(() => store.setState({ reportCounts: { errors: 2, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    await waitFor(() => expect(marker().getAttribute("data-count")).toBe("2"));
+    expect(plain(marker().getAttribute("aria-label"))).toContain("+1 au même endroit");
+    expect(plain(marker().getAttribute("data-tip"))).toContain("+1 au même endroit");
   });
 });
