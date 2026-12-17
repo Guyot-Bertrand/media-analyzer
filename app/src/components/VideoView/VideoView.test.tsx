@@ -153,6 +153,49 @@ describe("video view", () => {
     expect(screen.getByTestId("video-mode")).toHaveTextContent("Logiciel");
   });
 
+  test("one step sends one frame request", async () => {
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+    const before = engine.requests.length;
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(1));
+    expect(engine.requests.slice(before).map((r) => r.pres_idx)).toEqual([1]);
+  });
+
+  test("a new stage size sends its own frame request", async () => {
+    // Ce qui triplait les demandes dans la fenêtre : la scène changeait de taille à chaque pas.
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          resized.push(cb);
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    try {
+      const engine = videoEngine((r) => frameFor(r));
+      const renderer = new FakeRenderer();
+      renderVideo(engine, renderer);
+      await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+      const before = engine.requests.length;
+      // Observateur rappelé sans changement de taille : aucune demande.
+      act(() => resized.forEach((f) => f()));
+      expect(engine.requests).toHaveLength(before);
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 800, height: 400 }));
+      act(() => resized.forEach((f) => f()));
+      await waitFor(() => expect(renderer.last?.target.height).toBe(400));
+      expect(engine.requests.slice(before)).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("gpu fallback switches to software keeps the frame and adds a message", async () => {
     covers("PERF.HW.01");
     // Images rendues par le décodeur matériel, jusqu'au repli.
