@@ -81,7 +81,18 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     }
     return n;
   };
-  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  /** Instant de l'image peinte suivante ; sans image après 10 s, la série échoue (jamais d'attente muette). */
+  const frame = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`aucune image peinte en 10 s (requestAnimationFrame muet ; visibilité : ${document.visibilityState})`)),
+        10_000,
+      );
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve(performance.now());
+      });
+    });
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   /** Instant du rendu qui affiche `target`, `null` après `timeout`. */
   const shown = (target: number, timeout: number): Promise<number | null> =>
@@ -146,9 +157,9 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     }
     const committed = await shown(target, plan.timeoutMs);
     if (committed === null) {
+      // Un dépassement n'est jamais une mesure : la série échoue (une image manquée décale toutes les suivantes).
       out.timeouts += 1;
-      if (!a.measure) throw new Error(`${plan.label} : image ${target} non affichée (vue : ${pres()})`);
-      continue;
+      throw new Error(`${plan.label} : image ${target} non affichée en ${plan.timeoutMs} ms, action ${i} (vue : ${pres()})`);
     }
     const painted = await frame();
     performance.mark(`${name}:end`);
@@ -172,7 +183,18 @@ export async function pageReportShow(total: string): Promise<number> {
   const key = (): boolean =>
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", code: "Digit2", ctrlKey: true, bubbles: true, cancelable: true }));
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  /** Instant de l'image peinte suivante ; sans image après 10 s, la série échoue (jamais d'attente muette). */
+  const frame = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`aucune image peinte en 10 s (requestAnimationFrame muet ; visibilité : ${document.visibilityState})`)),
+        10_000,
+      );
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve(performance.now());
+      });
+    });
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   key();
   const hideStart = performance.now();
@@ -214,7 +236,18 @@ export async function pageReportShow(total: string): Promise<number> {
  * début ; `lastRowIndex` : rang attendu de la dernière ligne (contrôle du nombre de lignes).
  */
 export async function pageReportEnd(lastRowIndex: number): Promise<number> {
-  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  /** Instant de l'image peinte suivante ; sans image après 10 s, la série échoue (jamais d'attente muette). */
+  const frame = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`aucune image peinte en 10 s (requestAnimationFrame muet ; visibilité : ${document.visibilityState})`)),
+        10_000,
+      );
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve(performance.now());
+      });
+    });
   const grid = document.querySelector<HTMLElement>('[data-testid="report-table"]');
   if (grid === null) throw new Error("grille du rapport absente");
   const rowCount = Number(grid.getAttribute("aria-rowcount"));
@@ -342,12 +375,16 @@ export function stats(values: number[]): { n: number; p50: number; p95: number; 
 /** Garde de charge de la machine partagée (plans précédents) : charge sur 1 min < 1,5 avant une série. */
 export const LOAD_LIMIT = 1.5;
 
+/** Attente maximale de la garde de charge (30 min) : au-delà, échec, jamais une reprise pour cause de charge. */
+export const CALM_TIMEOUT_MS = 30 * 60_000;
+
 /** Attend que la charge sur 1 min passe sous `LOAD_LIMIT` ; rend la charge au lancement et l'attente. */
 export async function waitCalm(): Promise<{ load: number; waitedS: number }> {
   const t0 = Date.now();
   for (;;) {
     const load = loadavg()[0] ?? 0;
     if (load < LOAD_LIMIT) return { load, waitedS: Math.round((Date.now() - t0) / 1000) };
+    if (Date.now() - t0 > CALM_TIMEOUT_MS) throw new Error(`charge 1 min toujours à ${load} (limite ${LOAD_LIMIT}) après 30 min d'attente : série non lancée`);
     await new Promise((r) => setTimeout(r, 10_000));
   }
 }
