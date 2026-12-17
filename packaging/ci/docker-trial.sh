@@ -2,11 +2,15 @@
 # Essai local du paquet .deb d'une version d'Ubuntu, dans Docker, comme la CI :
 #   1. conteneur ubuntu:<version> qui reçoit une copie de HEAD (`git archive` : les
 #      modifications non commitées sont ignorées), packaging/ci/deb-build-deps.sh, rustup (stable),
-#      Node 24, cargo-deb 3.8.0, puis `cargo xtask package --format deb` ;
+#      Node 24, cargo-deb 3.8.0, puis `cargo xtask package --format deb` ; sur 22.04, FFmpeg est
+#      d'abord construit par packaging/ci/build-ffmpeg.sh dans /opt/ffmpeg et lié en statique
+#      (FFMPEG_PKG_CONFIG_PATH, BUILD.md) ;
 #   2. le paquet sort par `docker cp` vers target/package/docker/<version>/ ;
 #   3. packaging/ci/verify-deb.sh dans un second conteneur ubuntu:<version> propre ;
-#   4. si les paquets 24.04 et 26.04 sont tous deux dans target/package/docker/ : ordre des
-#      versions (dpkg --compare-versions) et refus du paquet 24.04 sur une 26.04.
+#   4. contrôles croisés des paquets 22.04, 24.04 et 26.04 présents dans target/package/docker/ :
+#      ordre des versions (dpkg --compare-versions) ; refus du paquet 24.04 sur une 26.04 ;
+#      constat (sans exigence) du paquet 22.04 sur une 24.04 : verify-deb.sh, journal dans
+#      target/package/docker/22.04/cross-2404.log.
 # Rien n'est monté depuis l'hôte : aucun fichier root ni target/ d'une autre glibc dans le dépôt.
 # Les conteneurs (ma-trial-<version>-<pid>*) sont supprimés à la sortie, même en échec.
 # Usage : packaging/ci/docker-trial.sh <version d'Ubuntu>   (ex. 26.04)
@@ -23,7 +27,7 @@ version=$1
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 ci="$root/packaging/ci"
 name="ma-trial-$version-$$"
-containers=("$name-build" "$name-verify" "$name-cross")
+containers=("$name-build" "$name-verify" "$name-order" "$name-cross" "$name-cross2204")
 cleanup() {
   docker rm -f "${containers[@]}" >/dev/null 2>&1 || :
 }
@@ -68,9 +72,18 @@ use_mirror "$name-build"
 docker exec "$name-build" mkdir -p /src /ci
 git -C "$root" archive --format=tar HEAD | docker exec -i "$name-build" tar -x -C /src
 docker cp "$ci/deb-build-deps.sh" "$name-build:/ci/"
-long docker exec -i "$name-build" bash -s <<'BUILD'
+docker cp "$ci/build-ffmpeg.sh" "$name-build:/ci/"
+# FFmpeg intégré : Ubuntu 22.04 seulement (FFmpeg 4.4 du système trop ancien).
+embed_ffmpeg=
+[ "$version" != 22.04 ] || embed_ffmpeg=1
+long docker exec -i -e EMBED_FFMPEG="$embed_ffmpeg" "$name-build" bash -s <<'BUILD'
 set -euo pipefail
 bash /ci/deb-build-deps.sh
+# FFMPEG_PKG_CONFIG_PATH posée seulement pour le FFmpeg intégré : vide, elle compterait aussi.
+if [ -n "$EMBED_FFMPEG" ]; then
+  bash /ci/build-ffmpeg.sh /opt/ffmpeg
+  export FFMPEG_PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig
+fi
 # Node 24 : archive officielle, vérifiée par SHASUMS256.txt.
 dist=https://nodejs.org/dist/latest-v24.x
 tmp=$(mktemp -d)
@@ -106,49 +119,97 @@ long docker exec "$name-verify" bash /ci/verify-deb.sh "/pkg/$(basename "$deb")"
 docker rm -f "$name-verify" >/dev/null
 echo "==> $(basename "$deb") vérifié dans ubuntu:$version"
 
-# 4. Paquets 24.04 et 26.04 ensemble
+# 4. Contrôles croisés des paquets Ubuntu présents (essais précédents compris)
 docker_dir="$root/target/package/docker"
-old=$(ls "$docker_dir"/24.04/media-analyzer_*_ubuntu24.04_amd64.deb 2>/dev/null || :)
-new=$(ls "$docker_dir"/26.04/media-analyzer_*_ubuntu26.04_amd64.deb 2>/dev/null || :)
-if [ -z "$old" ] || [ -z "$new" ]; then
-  echo "==> paquets 24.04 et 26.04 pas tous deux présents : contrôles croisés non lancés"
+declare -A pkg
+present=()
+for v in 22.04 24.04 26.04; do
+  f=$(ls "$docker_dir/$v"/media-analyzer_*_ubuntu"$v"_amd64.deb 2>/dev/null || :)
+  if [ -n "$f" ]; then
+    pkg[$v]=$f
+    present+=("$v")
+  fi
+done
+if [ "${#present[@]}" -lt 2 ]; then
+  echo "==> moins de deux paquets Ubuntu dans $docker_dir : contrôles croisés non lancés"
   exit 0
 fi
-docker run -d --name "$name-cross" ubuntu:26.04 sleep infinity >/dev/null
-use_mirror "$name-cross"
-docker exec "$name-cross" mkdir -p /pkg
-docker cp "$old" "$name-cross:/pkg/"
-docker cp "$new" "$name-cross:/pkg/"
-# Version Debian lue dans le paquet (le nom livré n'a pas le `~` de la révision).
-v_old=$(docker exec "$name-cross" dpkg-deb -f "/pkg/$(basename "$old")" Version)
-v_new=$(docker exec "$name-cross" dpkg-deb -f "/pkg/$(basename "$new")" Version)
-# 0.6.0-1 : révision des paquets publiés avant les révisions par version d'Ubuntu.
-docker exec "$name-cross" dpkg --compare-versions 0.6.0-1 lt "$v_old"
-docker exec "$name-cross" dpkg --compare-versions "$v_old" lt "$v_new"
-echo "==> ordre : 0.6.0-1 < $v_old < $v_new"
-# Index apt, avec nouveaux essais et délais comme dans verify-deb.sh.
-apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
-for n in 1 2 3; do
-  if long docker exec "$name-cross" apt-get "${apt_opts[@]}" update -qq; then break; fi
-  echo "apt-get update : échec (essai $n/3)" >&2
-  [ "$n" -lt 3 ] || exit 1
-  sleep 20
+# Ordre : 0.6.0-1 (révision des paquets publiés avant les révisions par version d'Ubuntu), puis
+# les paquets présents, de la plus ancienne version d'Ubuntu à la plus récente. Version Debian
+# lue dans le paquet (le nom livré n'a pas le `~` de la révision).
+docker run -d --name "$name-order" "ubuntu:$version" sleep infinity >/dev/null
+docker exec "$name-order" mkdir -p /pkg
+prev=0.6.0-1
+chain=$prev
+for v in "${present[@]}"; do
+  docker cp "${pkg[$v]}" "$name-order:/pkg/"
+  cur=$(docker exec "$name-order" dpkg-deb -f "/pkg/$(basename "${pkg[$v]}")" Version)
+  docker exec "$name-order" dpkg --compare-versions "$prev" lt "$cur"
+  prev=$cur
+  chain="$chain < $cur"
 done
-# Refus attendu pour une dépendance non satisfaite (libavcodec60), pas pour une autre raison :
-# code 100 d'apt, dépendance non satisfaite et libavcodec60 cités.
-status=0
-long docker exec -e DEBIAN_FRONTEND=noninteractive "$name-cross" \
-  apt-get "${apt_opts[@]}" install -y "/pkg/$(basename "$old")" >"$out/cross-install.log" 2>&1 ||
-  status=$?
-cat "$out/cross-install.log"
-if [ "$status" -eq 0 ]; then
-  echo "erreur : le paquet 24.04 s'installe sur ubuntu:26.04 (dépendances non satisfaites attendues)" >&2
-  exit 1
+docker rm -f "$name-order" >/dev/null
+echo "==> ordre : $chain"
+
+# Index apt du conteneur $1, avec nouveaux essais et délais comme dans verify-deb.sh.
+apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+apt_update() {
+  local n
+  for n in 1 2 3; do
+    if long docker exec "$1" apt-get "${apt_opts[@]}" update -qq; then return 0; fi
+    echo "apt-get update : échec (essai $n/3)" >&2
+    [ "$n" -lt 3 ] || return 1
+    sleep 20
+  done
+}
+
+# Paquet 24.04 sur une 26.04 : refus attendu pour une dépendance non satisfaite (libavcodec60),
+# pas pour une autre raison : code 100 d'apt, dépendance non satisfaite et libavcodec60 cités.
+if [ -n "${pkg[24.04]:-}" ] && [ -n "${pkg[26.04]:-}" ]; then
+  old=${pkg[24.04]}
+  docker run -d --name "$name-cross" ubuntu:26.04 sleep infinity >/dev/null
+  use_mirror "$name-cross"
+  docker exec "$name-cross" mkdir -p /pkg
+  docker cp "$old" "$name-cross:/pkg/"
+  apt_update "$name-cross"
+  log="$docker_dir/24.04/cross-install.log"
+  status=0
+  long docker exec -e DEBIAN_FRONTEND=noninteractive "$name-cross" \
+    apt-get "${apt_opts[@]}" install -y "/pkg/$(basename "$old")" >"$log" 2>&1 ||
+    status=$?
+  cat "$log"
+  docker rm -f "$name-cross" >/dev/null
+  if [ "$status" -eq 0 ]; then
+    echo "erreur : le paquet 24.04 s'installe sur ubuntu:26.04 (dépendances non satisfaites attendues)" >&2
+    exit 1
+  fi
+  if [ "$status" -ne 100 ] ||
+    ! grep -q -E 'Unsatisfied dependencies|unmet dependencies' "$log" ||
+    ! grep -q 'libavcodec60' "$log"; then
+    echo "erreur : installation du paquet 24.04 refusée (code $status), mais pas pour la dépendance libavcodec60 non satisfaite (code 100 attendu)" >&2
+    exit 1
+  fi
+  echo "==> $(basename "$old") refusé par ubuntu:26.04 (dépendances non satisfaites), comme attendu"
 fi
-if [ "$status" -ne 100 ] ||
-  ! grep -q -E 'Unsatisfied dependencies|unmet dependencies' "$out/cross-install.log" ||
-  ! grep -q 'libavcodec60' "$out/cross-install.log"; then
-  echo "erreur : installation du paquet 24.04 refusée (code $status), mais pas pour la dépendance libavcodec60 non satisfaite (code 100 attendu)" >&2
-  exit 1
+
+# Paquet 22.04 sur une 24.04 : constat seulement (docs/INSTALL.md), jamais un échec de l'essai.
+# verify-deb.sh dit s'il s'installe et s'il fonctionne (bibliothèques, serveur).
+if [ -n "${pkg[22.04]:-}" ]; then
+  old=${pkg[22.04]}
+  docker run -d --name "$name-cross2204" ubuntu:24.04 sleep infinity >/dev/null
+  use_mirror "$name-cross2204"
+  docker exec "$name-cross2204" mkdir -p /ci /pkg
+  docker cp "$ci/verify-deb.sh" "$name-cross2204:/ci/"
+  docker cp "$old" "$name-cross2204:/pkg/"
+  log="$docker_dir/22.04/cross-2404.log"
+  status=0
+  long docker exec "$name-cross2204" bash /ci/verify-deb.sh "/pkg/$(basename "$old")" >"$log" 2>&1 ||
+    status=$?
+  docker rm -f "$name-cross2204" >/dev/null
+  tail -n 15 "$log"
+  if [ "$status" -eq 0 ]; then
+    echo "==> constat : $(basename "$old") s'installe et passe verify-deb.sh sur ubuntu:24.04"
+  else
+    echo "==> constat : $(basename "$old") échoue sur ubuntu:24.04 (verify-deb.sh, code $status ; journal $log)"
+  fi
 fi
-echo "==> $(basename "$old") refusé par ubuntu:26.04 (dépendances non satisfaites), comme attendu"

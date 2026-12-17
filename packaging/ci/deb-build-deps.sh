@@ -26,9 +26,20 @@ apt_install() {
   done
   return 1
 }
+# FFmpeg : celui du système, sauf sur Ubuntu 22.04 (FFmpeg 4.4, trop ancien pour rsmpeg 0.18) ;
+# FFmpeg y est construit par packaging/ci/build-ffmpeg.sh, avec ses dépendances de construction.
+# shellcheck source=/dev/null
+. /etc/os-release
+if [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 22.04 ]; then
+  ffmpeg=(nasm xz-utils libdrm-dev libva-dev)
+else
+  ffmpeg=(
+    libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavfilter-dev libavdevice-dev
+    libswresample-dev libva-dev
+  )
+fi
 apt_install \
   build-essential curl wget file pkg-config clang libclang-dev mold git ca-certificates \
   libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
   libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavfilter-dev libavdevice-dev \
-  libswresample-dev libva-dev
+  "${ffmpeg[@]}"

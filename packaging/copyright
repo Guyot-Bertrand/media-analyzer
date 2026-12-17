@@ -13,6 +13,19 @@ Comment:
  and IBM Plex Mono (SIL Open Font License 1.1). The binary statically links
  Rust crates under GPL-compatible licenses (MIT, Apache-2.0, BSD, ISC, Zlib,
  MPL-2.0, Unicode-3.0, LGPL), listed in the source's Cargo.lock.
+ .
+ Ubuntu 22.04 package only (version ~ubuntu22.04): the binary also statically
+ links FFmpeg 8.0.4 (libavcodec, libavformat, libavutil, libavfilter,
+ libavdevice, libswscale, libswresample), Copyright the FFmpeg developers
+ <https://ffmpeg.org/>, under LGPL-2.1-or-later (see below). It is reduced to
+ the H.264, HEVC and MPEG-2 Video decoders with VA-API and configured without
+ --enable-gpl or --enable-nonfree. FFmpeg source:
+ https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz
+ Build script, with its configure options and the source's SHA-256:
+ packaging/ci/build-ffmpeg.sh in the source of media-analyzer (Source above).
+ To use another FFmpeg, rebuild media-analyzer from its source (BUILD.md).
+ The combined work remains under GPL-3.0-or-later. The other packages use
+ the FFmpeg libraries of the distribution.
 
 License: GPL-3.0-or-later
  This program is free software: you can redistribute it and/or modify
@@ -30,3 +43,17 @@ License: GPL-3.0-or-later
  .
  On Debian and Ubuntu systems, the complete text of the GNU General Public
  License version 3 can be found in "/usr/share/common-licenses/GPL-3".
+
+License: LGPL-2.1-or-later
+ This library is free software; you can redistribute it and/or
+ modify it under the terms of the GNU Lesser General Public
+ License as published by the Free Software Foundation; either
+ version 2.1 of the License, or (at your option) any later version.
+ .
+ This library is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ Lesser General Public License for more details.
+ .
+ On Debian and Ubuntu systems, the complete text of the GNU Lesser General
+ Public License version 2.1 can be found in "/usr/share/common-licenses/LGPL-2.1".

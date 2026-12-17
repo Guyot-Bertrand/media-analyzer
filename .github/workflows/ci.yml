@@ -1,6 +1,6 @@
 name: Paquets
 
-# Trois paquets (.deb Ubuntu 24.04, .deb Ubuntu 26.04, .rpm Fedora 44), chacun construit dans un
+# Quatre paquets (.deb Ubuntu 22.04, 24.04 et 26.04, .rpm Fedora 44), chacun construit dans un
 # conteneur de sa distribution et vérifié par une installation dans un conteneur propre, puis
 # publiés dans une version GitHub. Pas de tests ici (ils se lancent en local : `cargo xtask ci`).
 # Essai local des paquets Ubuntu, mêmes scripts : packaging/ci/docker-trial.sh <version>.
@@ -66,7 +66,10 @@ jobs:
           fi
 
   # Un .deb par version d'Ubuntu, construit dans un conteneur ubuntu:<version> : le binaire est lié
-  # au FFmpeg de cette version (24.04 : FFmpeg 6, libavcodec60 ; 26.04 : FFmpeg 8, libavcodec62).
+  # au FFmpeg de cette version (24.04 : FFmpeg 6, libavcodec60 ; 26.04 : FFmpeg 8, libavcodec62),
+  # sauf sur 22.04, dont le FFmpeg 4.4 est trop ancien pour rsmpeg : FFmpeg 8 réduit y est construit
+  # par packaging/ci/build-ffmpeg.sh et lié en statique (FFMPEG_PKG_CONFIG_PATH, BUILD.md), mêmes
+  # étapes et même ordre que packaging/ci/docker-trial.sh 22.04.
   # Pas d'épinglage de libclang : le clang par défaut de 26.04 (libclang 21) donne des liaisons
   # complètes, contrairement à la libclang 22 de Fedora 44 (job rpm).
   deb:
@@ -76,10 +79,10 @@ jobs:
     runs-on: ubuntu-24.04
     container: ubuntu:${{ matrix.ubuntu }}
     strategy:
-      # Un échec sur une version n'interrompt pas l'autre : son diagnostic reste utile.
+      # Un échec sur une version n'interrompt pas les autres : son diagnostic reste utile.
       fail-fast: false
       matrix:
-        ubuntu: ["24.04", "26.04"]
+        ubuntu: ["22.04", "24.04", "26.04"]
     steps:
       # Image nue, sans git : installé d'abord, pour un vrai clone par actions/checkout (sans git,
       # elle se replierait sur une archive téléchargée par l'API REST).
@@ -102,6 +105,40 @@ jobs:
       # rust-toolchain, qui téléchargent par curl ou en HTTPS.
       - name: Dépendances système (BUILD.md)
         run: bash packaging/ci/deb-build-deps.sh
+      # FFmpeg intégré, 22.04 seulement. actions/cache dans un conteneur : tar est dans l'image, zstd
+      # non ; sans lui l'archive serait en gzip (cache valable, mais plus lent). Installé d'abord.
+      - name: zstd (pour actions/cache)
+        if: matrix.ubuntu == '22.04'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+          for n in 1 2 3; do
+            if apt-get "${opts[@]}" install -y --no-install-recommends zstd; then
+              exit 0
+            fi
+            echo "apt-get install zstd : échec (essai $n/3)" >&2
+            [ "$n" -eq 3 ] || { sleep 20; apt-get "${opts[@]}" update || :; }
+          done
+          exit 1
+      # Clé dérivée du contenu de build-ffmpeg.sh (version, SHA-256 et options de configure y sont
+      # fixées) : toute modification du script reconstruit FFmpeg. Le script ne refait rien si
+      # /opt/ffmpeg restauré porte déjà la même empreinte. Portée du cache : la ref du tag (et la
+      # branche par défaut, où aucun workflow ne tourne) ; il sert donc aux relances d'un job du même
+      # tag, pas aux tags suivants.
+      - name: Cache de FFmpeg intégré
+        if: matrix.ubuntu == '22.04'
+        uses: actions/cache@v6
+        with:
+          path: /opt/ffmpeg
+          key: ffmpeg-ubuntu22.04-${{ hashFiles('packaging/ci/build-ffmpeg.sh') }}
+      # FFMPEG_PKG_CONFIG_PATH posée pour les étapes suivantes de cette cellule seulement : ailleurs
+      # elle reste absente (même vide, elle désignerait un FFmpeg intégré).
+      - name: FFmpeg 8 réduit, lié en statique (packaging/ci/build-ffmpeg.sh)
+        if: matrix.ubuntu == '22.04'
+        run: |
+          bash packaging/ci/build-ffmpeg.sh /opt/ffmpeg
+          echo "FFMPEG_PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -113,9 +150,9 @@ jobs:
       - name: cargo-deb
         run: cargo install --locked cargo-deb@3.8.0
       # Interface (npm ci, npm run build), binaire release avec la feature FFmpeg de la
-      # libavcodec du système, paquet media-analyzer_<version>_ubuntu<VERSION_ID>_amd64.deb (version
-      # Debian <version>-1~ubuntu<VERSION_ID>) dans target/package/ : valable pour cette version
-      # d'Ubuntu.
+      # libavcodec du système (22.04 : celle du FFmpeg intégré, lié en statique), paquet
+      # media-analyzer_<version>_ubuntu<VERSION_ID>_amd64.deb (version Debian
+      # <version>-1~ubuntu<VERSION_ID>) dans target/package/ : valable pour cette version d'Ubuntu.
       - run: cargo xtask package --format deb
       - uses: actions/upload-artifact@v7
         with:
@@ -181,7 +218,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ["24.04", "26.04"]
+        ubuntu: ["22.04", "24.04", "26.04"]
     steps:
       # Checkout pour le script seulement ; git et ca-certificates installés avant (vrai clone),
       # sans leurs paquets recommandés : git et ses dépendances seulement, avant le paquet.
@@ -363,24 +400,25 @@ jobs:
           sed "s#](\.\./#](${base}#g" "$notes" > "$RUNNER_TEMP/notes.md"
           cd dist
           shopt -s nullglob
-          # Exactement trois paquets, ceux de cette version : un par version d'Ubuntu, un rpm. Noms
+          # Exactement quatre paquets, ceux de cette version : un par version d'Ubuntu, un rpm. Noms
           # en [A-Za-z0-9._-] (pas de `~`, qu'une version GitHub renommerait).
+          deb2204="media-analyzer_${version}_ubuntu22.04_amd64.deb"
           deb2404="media-analyzer_${version}_ubuntu24.04_amd64.deb"
           deb2604="media-analyzer_${version}_ubuntu26.04_amd64.deb"
           # fc44 : Fedora du job rpm (container: fedora:44), à changer avec lui.
           rpm="media-analyzer-${version}-1.fc44.x86_64.rpm"
           found=(*)
-          if [ "${#found[@]}" -ne 3 ] || [ ! -f "$deb2404" ] || [ ! -f "$deb2604" ] ||
-            [ ! -f "$rpm" ]; then
-            echo "::error::attendus pour $version : $deb2404, $deb2604 et $rpm ; trouvés : ${found[*]:-aucun fichier}"
+          if [ "${#found[@]}" -ne 4 ] || [ ! -f "$deb2204" ] || [ ! -f "$deb2404" ] ||
+            [ ! -f "$deb2604" ] || [ ! -f "$rpm" ]; then
+            echo "::error::attendus pour $version : $deb2204, $deb2404, $deb2604 et $rpm ; trouvés : ${found[*]:-aucun fichier}"
             exit 1
           fi
-          sha256sum "$deb2404" "$deb2604" "$rpm" > SHA256SUMS
+          sha256sum "$deb2204" "$deb2404" "$deb2604" "$rpm" > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "media-analyzer ${GITHUB_REF_NAME}" \
             --notes-file "$RUNNER_TEMP/notes.md" \
-            "$deb2404" "$deb2604" "$rpm" SHA256SUMS
+            "$deb2204" "$deb2404" "$deb2604" "$rpm" SHA256SUMS
           # Noms publiés relus : exactement ceux de SHA256SUMS, plus SHA256SUMS.
           expected=$( { awk '{print $2}' SHA256SUMS; echo SHA256SUMS; } | sort)
           published=$(gh release view "$GITHUB_REF_NAME" --json assets -q '.assets[].name' | sort)

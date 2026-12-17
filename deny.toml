@@ -1,6 +1,6 @@
 [graph]
 all-features = true
-# Plateforme livrée : Linux x86_64 (.deb Ubuntu 24.04 et 26.04, .rpm Fedora 44 ;
+# Plateforme livrée : Linux x86_64 (.deb Ubuntu 22.04, 24.04 et 26.04, .rpm Fedora 44 ;
 # `xtask/src/package.rs`, BUILD.md). Les dépendances propres à Windows, macOS,
 # iOS ou Android (tirées par Tauri : `windows-sys`, `jni`, `ndk`, `swift-rs`…) ne sont jamais
 # compilées ici ; elles sortent du graphe vérifié (doublons, licences, avis), ce qui retire 5
