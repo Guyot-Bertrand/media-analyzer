@@ -13,12 +13,13 @@
 //!   `request_frame` à son issue.
 //! - **Vignettes.** Demandes « proches » (`FrameService::request_near`) : servies quand aucune
 //!   demande de la vue n'attend, après le préchargement de la vue dans le sens de la navigation
-//!   (M7, Tâche 5b : décodée avant, une vignette défaisait la session du navigateur). Un nouvel ensemble remplace l'ancien : les demandes hors du
-//!   nouvel ensemble finissent `Cancelled`, `cancel_near` abandonne la file du service, et les
-//!   demandes encore attendues lui sont renvoyées. Une vignette déjà demandée (même piste, même
-//!   image, même taille) garde son ticket : en attente, elle continue ; finie et gardée, son
-//!   issue est rendue à nouveau par `Event::Frame`. Une image répétée dans `pres` rend le même
-//!   ticket et n'est demandée qu'une fois. Une vignette préemptée par la vue est redemandée.
+//!   (M7, Tâche 5b : décodée avant, une vignette défaisait la session du navigateur). Un nouvel
+//!   ensemble remplace l'ancien : les demandes hors du nouvel ensemble finissent `Cancelled`,
+//!   `cancel_near` abandonne la file du service, et les demandes encore attendues lui sont
+//!   renvoyées. Une vignette déjà demandée (même piste, même image, même taille) garde son ticket :
+//!   en attente, elle continue ; finie et gardée, son issue est rendue à nouveau par
+//!   `Event::Frame`. Une image répétée dans `pres` rend le même ticket et n'est demandée qu'une
+//!   fois. Une vignette préemptée par la vue est redemandée.
 //! - **Pixels.** Gardés par ticket : les 2 dernières images de la vue, et les vignettes les plus
 //!   récemment rendues ou demandées (LRU d'au plus [`THUMB_KEEP`] images et [`THUMB_BYTES`]
 //!   octets, la plus récente toujours gardée) ; jamais dans une tâche de l'ordonnanceur. Les
