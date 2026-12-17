@@ -33,8 +33,11 @@ const CORPUS = process.env["MA_CORPUS_DIR"] || join(REPO, "corpus/generated");
  * seul ; ses rapports vont à côté de ses mesures, jamais dans `target/ui` (lu par la traçabilité).
  */
 const MEASURE = process.env["MA_MEASURE"] === "1";
-const RESULTS_DIR = join(REPO, MEASURE ? "target/bench/m6b/ui/wdio" : "target/ui/tauri-e2e");
-const RESULTS = join(REPO, MEASURE ? "target/bench/m6b/ui/wdio.json" : "target/ui/tauri-e2e.json");
+const MEASURE_OUT = process.env["MA_MEASURE_OUT"] || join(REPO, "target/bench/m7/ui");
+const RESULTS_DIR = MEASURE ? join(MEASURE_OUT, "wdio") : join(REPO, "target/ui/tauri-e2e");
+const RESULTS = MEASURE ? join(MEASURE_OUT, "wdio.json") : join(REPO, "target/ui/tauri-e2e.json");
+/** Mesure sur l'écran réel (`npm run measure:screen`) : l'affichage Wayland de l'utilisateur est gardé. */
+const REAL_SCREEN = MEASURE && process.env["MA_MEASURE_SCREEN"] === "real";
 
 /** Préparation d'une session, par fichier de test. */
 interface Setup {
@@ -315,7 +318,7 @@ export const config: WebdriverIO.Config = {
   // (arrêt de l'exécution) : chaque vérification de `onPrepare` en lève une.
   onPrepare: async () => {
     const missing = [
-      ["xvfb-run (DISPLAY)", process.env["DISPLAY"] ? "ok" : null],
+      ["xvfb-run (DISPLAY)", process.env["DISPLAY"] || REAL_SCREEN ? "ok" : null],
       ["tauri-driver (cargo install tauri-driver --locked)", tauriDriver],
       ["WebKitWebDriver (paquet webkit2gtk-driver)", nativeDriver],
       ["dbus-daemon (paquet dbus)", which("dbus-daemon")],
@@ -376,7 +379,7 @@ export const config: WebdriverIO.Config = {
         MA_E2E_REAL_BIN: BIN,
         MA_E2E_EXIT_FILE: env.exitFile,
       };
-      delete childEnv["WAYLAND_DISPLAY"];
+      if (!REAL_SCREEN) delete childEnv["WAYLAND_DISPLAY"];
       delete childEnv["MA_TEST_DIALOG"];
       if (env.dialog !== null) childEnv["MA_TEST_DIALOG"] = env.dialog;
       driver = spawn(

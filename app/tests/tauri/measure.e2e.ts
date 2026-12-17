@@ -4,7 +4,8 @@
 // généré, `uhd_big` compris) ; durées prises dans la page (`../bridge/measure.ts`), appels du moteur
 // relevés autour de `__TAURI_INTERNALS__.invoke`, mémoire résidente lue dans `/proc` pour
 // `media-analyzer` et ses processus WebKit (ceux de cette exécution seulement). Résultats :
-// `$MA_MEASURE_OUT/window.json` (défaut `target/bench/m6b/ui`).
+// `$MA_MEASURE_OUT/window.json` (défaut `target/bench/m7/ui`). `MA_MEASURE_SCREEN=real` (script
+// `measure:screen`) : fenêtre sur l'écran réel, sans Xvfb ; le fichier enregistre alors `screen: "real"`.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,10 +26,11 @@ import {
   stepActions,
   waitCalm,
 } from "../bridge/measure";
+import { pageCalls, pageInstrument, type Call } from "./calls";
 import { guardConsole, instancePids, invoke, session, until, waitFilesReady, waitOpened } from "./harness";
 
 const ENABLED = process.env["MA_MEASURE"] === "1";
-const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m6b/ui", import.meta.url));
+const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
 
 /** Images de `uhd_big` (segment de 1000 images bouclé, `11-mesures-m5.md`) et de `ts_cbr25`. */
 const UHD_FRAMES = 62_000;
@@ -156,65 +158,6 @@ function peak(samples: Rss[]): Rss {
 
 // ── Relevé des appels du moteur ─────────────────────────────────────────────────────────────
 
-interface Call {
-  m: string;
-  t0: number;
-  t1: number;
-  job: number | null;
-}
-
-/**
- * Enveloppe `fetch` (banc seulement) : `invoke` de Tauri passe par `fetch("ipc://localhost/<commande>")`
- * (`__TAURI_INTERNALS__.invoke` n'est pas modifiable) ; relève méthode, durée et tâche différée de
- * chaque `engine_call`.
- */
-function pageInstrument(): boolean {
-  const w = window as unknown as { __maBenchCalls?: Call[] };
-  if (w.__maBenchCalls !== undefined) return true;
-  w.__maBenchCalls = [];
-  const orig = window.fetch.bind(window);
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url.startsWith("frame://localhost/")) {
-      // Octets (`frame_pixels`, `syntax_bytes`) : durée jusqu'aux en-têtes de la réponse.
-      const t0 = performance.now();
-      const res = await orig(input, init);
-      (w.__maBenchCalls ??= []).push({
-        m: `bytes:${url.slice("frame://localhost/".length).split("?")[0]}`,
-        t0,
-        t1: performance.now(),
-        job: null,
-      });
-      return res;
-    }
-    if (!url.startsWith("ipc://localhost/engine_call") || typeof init?.body !== "string") return orig(input, init);
-    const payload = JSON.parse(init.body) as { method?: string; request?: { job?: number } };
-    const method = String(payload.method);
-    const t0 = performance.now();
-    const res = await orig(input, init);
-    const t1 = performance.now();
-    let job: number | null = method === "job_result" ? Number(payload.request?.job) : null;
-    if (job === null) {
-      try {
-        const v = (await res.clone().json()) as { type?: string; job?: number } | null;
-        if (v !== null && v.type === "deferred" && typeof v.job === "number") job = v.job;
-      } catch {
-        // Réponse non JSON : rien à relever.
-      }
-    }
-    (w.__maBenchCalls ??= []).push({ m: method, t0, t1, job });
-    return res;
-  };
-  return true;
-}
-
-function pageCalls(): Call[] {
-  const w = window as unknown as { __maBenchCalls?: Call[] };
-  const out = w.__maBenchCalls ?? [];
-  w.__maBenchCalls = [];
-  return out;
-}
-
 /** Durées d'une méthode : appel seul, et appel + `job_result` de sa tâche différée. */
 function callStats(calls: Call[], method: string): Record<string, unknown> {
   const direct = calls.filter((c) => c.m === method);
@@ -234,11 +177,31 @@ function save(): void {
 }
 
 async function record(name: string, run: () => Promise<Record<string, unknown>>): Promise<void> {
+  await assertVisible();
   const guard = await waitCalm();
   const t0 = new Date().toISOString();
   const value = await run();
   series.push({ name, started: t0, launchLoad: guard.load, waitedS: guard.waitedS, endLoad: loadNow(), ...value });
   save();
+}
+
+/** Échoue si la page n'est pas visible : une page masquée n'est pas peinte, la mesure n'aurait aucun sens. */
+async function assertVisible(): Promise<void> {
+  const state = await browser.execute(() => document.visibilityState);
+  if (state !== "visible") throw new Error(`document.visibilityState vaut « ${state} » avant une série : fenêtre non visible`);
+}
+
+/** Écran, taille intérieure, `devicePixelRatio` et rendu WebGL de la page (relevé de `screen`). */
+async function pageScreen(): Promise<Record<string, unknown>> {
+  const page = await browser.execute(() => {
+    const gl = document.createElement("canvas").getContext("webgl");
+    const ext = gl?.getExtension("WEBGL_debug_renderer_info");
+    return {
+      inner: [window.innerWidth, window.innerHeight, window.devicePixelRatio],
+      webglRenderer: gl !== null && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : null,
+    };
+  });
+  return { screen: process.env["MA_MEASURE_SCREEN"] === "real" ? "real" : "xvfb", ...page };
 }
 
 /** Charge à la fin d'une série (relevé, pas une garde). */
@@ -376,7 +339,11 @@ describe("measure", function () {
     await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
     await waitFilesReady();
     await browser.setWindowSize(1920, 1080);
-    results["inner"] = await browser.execute(() => [window.innerWidth, window.innerHeight, window.devicePixelRatio]);
+    const screen = await pageScreen();
+    results["screen"] = screen["screen"];
+    results["inner"] = screen["inner"];
+    results["webglRenderer"] = screen["webglRenderer"];
+    await assertVisible();
     results["instrumented"] = await browser.execute(pageInstrument);
     results["load"] = readFileSync("/proc/loadavg", "utf8").trim();
     save();
