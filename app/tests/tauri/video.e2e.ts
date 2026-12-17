@@ -4,7 +4,7 @@
 // HEVC : `video-hevc.e2e.ts`.
 import { $, browser, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
-import { type Call, pageCalls, pageInstrument } from "./calls";
+import { type Call, pageCalls, pageInFlight, pageInstrument } from "./calls";
 import { goTo, guardConsole, session, shownCode, steps, until, waitFrame, waitOpened } from "./harness";
 
 /** Image du saut : loin de l'image 0, 20 pas restent dans le fichier. */
@@ -12,8 +12,14 @@ const JUMP = 137;
 /** Sauts répartis (début, fin, dernière image, retours en arrière) ; le dernier laisse 20 pas arrière. */
 const JUMPS = [31, 212, 249, 4, 180];
 
-/** Demandes d'image (`request_frame`) relevées depuis le dernier relevé. */
+/**
+ * Demandes d'image (`request_frame`) envoyées depuis le dernier relevé : une demande due au dernier
+ * rendu part avant la 2e image peinte ; puis plus aucune requête en vol (10 s au plus), car un appel
+ * n'est relevé qu'à sa réponse.
+ */
 async function frameRequests(): Promise<Call[]> {
+  await browser.execute(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await until("requêtes de la page toutes répondues", async () => (await browser.execute(pageInFlight)) === 0, 10_000);
   return (await browser.execute(pageCalls)).filter((c) => c.m === "request_frame");
 }
 
@@ -66,35 +72,53 @@ describe("video", () => {
     expect(asked).toEqual(Array.from({ length: 20 }, (_, i) => 41 + i));
   });
 
-  it("the data panel content never resizes the video", async () => {
-    // Fenêtre où l'onglet « Séquence / Image » est plus haut que la rangée centrale, et « Transport »
-    // plus court : WebKitGTK donnait à la rangée la hauteur du plus haut des deux.
-    const { width, height } = await browser.getWindowSize();
-    await browser.setWindowSize(1920, 1080);
-    try {
-      await until("panneau Données affiché", () => $("#data-tab-seq").isDisplayed());
-      await browser.execute(pageInstrument);
-      const seen: { stage: [number, number]; panel: [number, number] }[] = [];
-      for (const tab of ["seq", "ts", "seq"]) {
-        await $(`#data-tab-${tab}`).click();
-        await until(`onglet ${tab} choisi`, async () => (await $(`#data-tab-${tab}`).getAttribute("aria-selected")) === "true");
-        // Une image peinte, puis les observateurs de taille : une demande due au changement est partie.
-        await browser.execute(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
-        if (seen.length === 0) await browser.execute(pageCalls);
-        seen.push({ stage: await edges('[data-testid="video-stage"]'), panel: await edges('[data-testid="data-panel"]') });
+  // WebKitGTK donnait à la rangée des panneaux la hauteur du contenu du panneau Données quand il la
+  // dépasse un peu : onglet « Séquence / Image » dans la grande fenêtre, « Transport » dans la petite
+  // avec le rapport. Rapport masqué : garde (le défaut n'y a pas été vu). Dans les petites fenêtres,
+  // les panneaux masqués d'office sont rouverts par leur rail (un choix gardé d'un cas au suivant).
+  for (const [name, w, h, shownByRail] of [
+    ["with every panel", 1920, 1080, []],
+    ["in a small window without the report", 1366, 700, ["data"]],
+    ["in a small window with the report", 1280, 640, ["report"]],
+  ] as const) {
+    it(`the data panel content never resizes the video ${name}`, async () => {
+      const { width, height } = await browser.getWindowSize();
+      await browser.setWindowSize(w, h);
+      try {
+        await until(`largeur de ${w}`, async () => (await browser.execute(() => window.innerWidth)) === w);
+        for (const id of shownByRail) {
+          const rail = $(`[data-testid="rail-${id}"] button`);
+          await until(`rail ${id}`, () => rail.isDisplayed());
+          await rail.click();
+        }
+        await until("panneau Données affiché", () => $("#data-tab-seq").isDisplayed());
+        await browser.execute(pageInstrument);
+        const seen: { stage: [number, number]; panel: [number, number] }[] = [];
+        for (const tab of ["seq", "ts", "seq"]) {
+          await $(`#data-tab-${tab}`).click();
+          await until(`onglet ${tab} choisi`, async () => (await $(`#data-tab-${tab}`).getAttribute("aria-selected")) === "true");
+          const asked = await frameRequests();
+          // Le premier relevé comprend les demandes dues à la taille de la fenêtre.
+          if (seen.length > 0) expect(asked).toEqual([]);
+          seen.push({ stage: await edges('[data-testid="video-stage"]'), panel: await edges('[data-testid="data-panel"]') });
+        }
+        const content = await browser.execute(() => document.querySelector(".dp-body")?.scrollHeight ?? 0);
+        const [first] = seen;
+        if (first === undefined) throw new Error("aucun relevé");
+        // Condition du défaut : un contenu plus haut que sa place.
+        expect(content).toBeGreaterThan(first.panel[1] - first.panel[0] - 62);
+        const [thumbsTop] = await edges('[data-testid="thumbbar"]');
+        for (const s of seen) {
+          expect(s).toEqual(first);
+          // Rien sous la barre des vignettes.
+          expect(s.panel[1]).toBeLessThanOrEqual(thumbsTop);
+          expect(s.stage[1]).toBeLessThanOrEqual(thumbsTop);
+        }
+      } finally {
+        await browser.setWindowSize(width, height);
       }
-      const [thumbsTop] = await edges("[data-testid=\"thumbbar\"]");
-      for (const s of seen) {
-        expect(s).toEqual(seen[0]);
-        // Rien sous la barre des vignettes.
-        expect(s.panel[1]).toBeLessThanOrEqual(thumbsTop);
-        expect(s.stage[1]).toBeLessThanOrEqual(thumbsTop);
-      }
-      expect(await frameRequests()).toEqual([]);
-    } finally {
-      await browser.setWindowSize(width, height);
-    }
-  });
+    });
+  }
 
   it("a cleared canvas is not read as a frame", async () => {
     // Garde de l'oracle : un canvas noir lirait le code 0 (celui de l'image 0) sans ce refus.

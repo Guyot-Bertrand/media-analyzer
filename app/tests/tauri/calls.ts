@@ -28,7 +28,9 @@ export function pageInstrument(): boolean {
   if (w.__maBenchCalls !== undefined) return true;
   w.__maBenchCalls = [];
   const orig = window.fetch.bind(window);
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const flight = window as unknown as { __maBenchInFlight?: number };
+  flight.__maBenchInFlight = 0;
+  const recorded = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith("frame://localhost/")) {
       // Octets (`frame_pixels`, `syntax_bytes`) : durée jusqu'aux en-têtes de la réponse.
@@ -69,7 +71,20 @@ export function pageInstrument(): boolean {
     void timer?.then((ms) => (call.timerMs = ms));
     return res;
   };
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    flight.__maBenchInFlight = (flight.__maBenchInFlight ?? 0) + 1;
+    try {
+      return await recorded(input, init);
+    } finally {
+      flight.__maBenchInFlight -= 1;
+    }
+  };
   return true;
+}
+
+/** Requêtes de la page envoyées et pas encore relevées (un appel n'est relevé qu'à sa réponse). */
+export function pageInFlight(): number {
+  return (window as unknown as { __maBenchInFlight?: number }).__maBenchInFlight ?? 0;
 }
 
 /** Rend les appels relevés depuis le dernier appel, et vide le relevé. */
