@@ -21,6 +21,11 @@ const CATEGORIES = ["-*", "devtools.timeline", "v8.execute", "disabled-by-defaul
 /** Arrêt et lecture de la trace. */
 const TRACE_LIMIT_MS = 120_000;
 
+// Vide, le pont servirait le dossier courant : refusé avant tout lancement.
+if (process.env["MA_MEASURE"] === "1" && STATIC.trim() === "") {
+  throw new Error("MA_PROFILE_STATIC non définie ou vide : dossier de la construction lisible (npx vite build --minify false --sourcemap --outDir <dossier>)");
+}
+
 bridgePerFile({ staticDir: STATIC, settings: 'version = 1\n[analysis]\nlaunch = "always"\n[report]\nmute_after = 0\n' });
 test.use({ viewport: { width: 1920, height: 1080 } });
 test.skip(process.env["MA_MEASURE"] !== "1", "banc de mesure : MA_MEASURE=1");

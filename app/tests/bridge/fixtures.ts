@@ -105,7 +105,7 @@ async function launch(o: BridgeOptions): Promise<Running> {
   const build = o.build ?? "dist";
   const dist = o.staticDir ?? BUILDS[build];
   if (!existsSync(join(dist, "index.html"))) {
-    if (o.staticDir !== undefined) throw new Error(`construction à servir absente : « ${dist} » (pas d'index.html)`);
+    if (o.staticDir !== undefined) throw new Error(`${dist}/index.html absent (construction donnée par staticDir)`);
     throw new Error(`${dist}/index.html absent : lancer ${build === "dist" ? "npm run build" : "npm run build:mock"}`);
   }
   const root = mkdtempSync(join(tmpdir(), "ma-bridge-e2e-"));
