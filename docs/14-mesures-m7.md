@@ -149,7 +149,7 @@ Deux profils identiques diffèrent de 7 à 9 % : un écart de cet ordre n'est pa
 - **Panneau Données** (706f75c, puis b6d0bcf) : il était démonté et remonté à chaque pas (en 50 pas : 1 200 montages de lignes, 50 passages par « Chargement »). Il reste monté et seules les lignes dont la valeur change sont rendues. **Gain de temps non établi** : la correction vaut pour la fin du clignotement, pas pour la vitesse.
 - **Une seule image à la fois** (b6d0bcf) : 706f75c pouvait montrer les horodatages d'une image à côté des pistes audio d'une autre, et retirait `aria-busy` trop tôt. Les valeurs de l'image d'avant restent maintenant toutes en place, avec `aria-busy`, jusqu'à ce que celles de la nouvelle soient toutes lues ; elles changent alors ensemble. Un échec, une image absente de l'index, une autre piste ou un autre fichier les retirent.
 - **Conséquence** : quand les pas s'enchaînent plus vite que les lectures, le panneau saute des images (38 et 34 images montrées sur 50 dans les deux profils), sans jamais en mêler deux.
-- **Profil refait après b6d0bcf** (même séance, deux exécutions chacun) : fil occupé 1 845 et 1 835 ms, contre 1 942 et 2 076 ms pour 706f75c. L'écart (2 à 12 %) est de l'ordre du bruit : pas de régression, pas de gain établi. Les campagnes du §3.1 datent d'avant b6d0bcf ; la Tâche 4 remesurera.
+- **Profil refait après b6d0bcf** (même séance, deux exécutions chacun) : fil occupé 1 845 et 1 835 ms, contre 1 942 et 2 076 ms pour 706f75c. L'écart (5 à 12 %) est proche du bruit : pas de régression, pas de gain établi. Les campagnes du §3.1 datent d'avant b6d0bcf ; la Tâche 4 remesurera.
 
 ### 3.4 Pour les tâches suivantes
 
