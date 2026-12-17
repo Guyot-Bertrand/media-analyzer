@@ -130,19 +130,26 @@ Durées en ms.
 | Composant masqué | Fil occupé, témoin | Composant masqué | Poids |
 |---|---|---|---|
 | Après la Tâche 2 : repères (2 001) | 2 939 ms | 2 177 ms | **26 %** |
+| Après la Tâche 2 : panneau Données | 2 939 ms | 3 089 ms | aucun gain |
 | Repères corrigés : repères | 2 086 et 2 235 ms | 2 155 ms | dans le bruit |
-| Repères corrigés : panneau Données | 2 086 et 2 235 ms | 1 808 ms | **13 à 19 %** |
+| Repères corrigés : panneau Données | 2 086 et 2 235 ms | 1 808 ms | 13 à 19 % |
 | Repères corrigés : vignettes | 2 086 et 2 235 ms | 1 983 ms | 5 à 11 %, proche du bruit |
 | Repères corrigés : lignes du rapport | 2 086 et 2 235 ms | 2 096 ms | dans le bruit |
-| Tout corrigé : panneau Données (2 paires) | 1 955 et 2 139 ms | 1 733 et 1 773 ms | 11 et 17 % |
+| Panneau gardé monté, lignes toutes rendues : panneau Données (2 paires) | 2 224 et 2 033 ms | 1 934 et 1 907 ms | 13 et 6 % |
+| Panneau gardé monté, lignes sous `memo` (706f75c) : panneau Données (2 paires) | 1 955 et 2 139 ms | 1 733 et 1 773 ms | 11 et 17 % |
 
 Deux profils identiques diffèrent de 7 à 9 % : un écart de cet ordre n'est pas une preuve.
+
+- **Repères** : poids établi (26 %, trois fois le bruit).
+- **Panneau Données** : poids **non établi**. Selon la paire, le masquer ne gagne rien ou gagne jusqu'à 19 % ; le seuil de 10 % n'est donc pas démontré pour lui.
 
 ### 3.3 Corrections
 
 - **Repères de la barre de position** (c227594) : leurs données ne changent pas d'un pas à l'autre, mais le déplacement du curseur les remettait tous en page et les repeignait. Ils sont maintenant dans un composant sous `memo` et une couche isolée (`contain: strict`), placés en grille : en position absolue, chacun formait une couche parcourue par `HitTest`, et il restait 13 % du fil. Barre identique au pixel près (Chromium).
-- **Panneau Données** (706f75c) : il était démonté et remonté à chaque pas (en 50 pas : 1 200 montages de lignes, 50 passages par « Chargement »). Les lignes de l'image d'avant restent affichées, avec `aria-busy`, pendant la lecture de la nouvelle ; seules les lignes dont la valeur change sont rendues (aucun montage, 354 rendus). Le gain propre sur le fil occupé n'est pas établi : il est de l'ordre du bruit.
-- Le panneau pèse encore plus de 10 % : ce sont ses valeurs qui changent à chaque pas (peinture et mise en page du texte), pas un rendu inutile. Pas de correction de plus ici.
+- **Panneau Données** (706f75c, puis b6d0bcf) : il était démonté et remonté à chaque pas (en 50 pas : 1 200 montages de lignes, 50 passages par « Chargement »). Il reste monté et seules les lignes dont la valeur change sont rendues. **Gain de temps non établi** : la correction vaut pour la fin du clignotement, pas pour la vitesse.
+- **Une seule image à la fois** (b6d0bcf) : 706f75c pouvait montrer les horodatages d'une image à côté des pistes audio d'une autre, et retirait `aria-busy` trop tôt. Les valeurs de l'image d'avant restent maintenant toutes en place, avec `aria-busy`, jusqu'à ce que celles de la nouvelle soient toutes lues ; elles changent alors ensemble. Un échec, une image absente de l'index, une autre piste ou un autre fichier les retirent.
+- **Conséquence** : quand les pas s'enchaînent plus vite que les lectures, le panneau saute des images (38 et 34 images montrées sur 50 dans les deux profils), sans jamais en mêler deux.
+- **Profil refait après b6d0bcf** (même séance, deux exécutions chacun) : fil occupé 1 845 et 1 835 ms, contre 1 942 et 2 076 ms pour 706f75c. L'écart (2 à 12 %) est de l'ordre du bruit : pas de régression, pas de gain établi. Les campagnes du §3.1 datent d'avant b6d0bcf ; la Tâche 4 remesurera.
 
 ### 3.4 Pour les tâches suivantes
 
