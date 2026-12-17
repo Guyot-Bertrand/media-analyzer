@@ -245,6 +245,7 @@ function summary(r: NavResult): Record<string, unknown> {
     ...(r.gateMs.length > 0 ? { gate: stats(r.gateMs) } : {}),
     badPixels: r.badPixels,
     unchecked: r.unchecked,
+    ...(r.thumbsAfterMs !== null ? { thumbsAfterMs: r.thumbsAfterMs, thumbsFailed: r.thumbsFailed } : {}),
     startMs: r.startMs,
     commitRaw: r.commitMs,
     raw: r.ms.map((v) => Math.round(v * 10) / 10),
@@ -313,7 +314,7 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
   await record(`${file}:next`, () =>
     withCalls(`${file}:next`, async () =>
       summary(
-        await nav({ label: `${file}-next`, actions: stepActions("ArrowRight", fwdFrom, 200, false), paceMs: 0, timeoutMs: 30_000, modulo }),
+        await nav({ label: `${file}-next`, actions: stepActions("ArrowRight", fwdFrom, 200, false), paceMs: 0, timeoutMs: 30_000, modulo, thumbsAfter: true }),
       ),
     ),
   );
@@ -326,6 +327,7 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
           paceMs: 200,
           timeoutMs: 30_000,
           modulo,
+          thumbsAfter: true,
         }),
       ),
     ),
@@ -339,6 +341,7 @@ async function navSeries(file: string, total: number, modulo: number, jumps: num
         paceMs: 0,
         timeoutMs: 30_000,
         modulo,
+        thumbsAfter: true,
       });
       return { ...summary(r), first50: stats(r.ms.slice(0, 50)) };
     }),

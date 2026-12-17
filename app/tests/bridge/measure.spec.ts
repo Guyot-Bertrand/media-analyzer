@@ -46,6 +46,7 @@ function summary(r: NavResult): Record<string, unknown> {
     ...(r.gateMs.length > 0 ? { gate: stats(r.gateMs) } : {}),
     badPixels: r.badPixels,
     unchecked: r.unchecked,
+    ...(r.thumbsAfterMs !== null ? { thumbsAfterMs: r.thumbsAfterMs, thumbsFailed: r.thumbsFailed } : {}),
     raw: r.ms.map((v) => Math.round(v * 10) / 10),
   };
 }
@@ -85,6 +86,7 @@ async function navSeries(page: Page, file: string, total: number, modulo: number
         paceMs: 0,
         timeoutMs: 30_000,
         modulo,
+        thumbsAfter: true,
       }),
     ),
   );
@@ -96,6 +98,7 @@ async function navSeries(page: Page, file: string, total: number, modulo: number
         paceMs: 200,
         timeoutMs: 30_000,
         modulo,
+        thumbsAfter: true,
       }),
     ),
   );
@@ -106,6 +109,7 @@ async function navSeries(page: Page, file: string, total: number, modulo: number
       paceMs: 0,
       timeoutMs: 30_000,
       modulo,
+      thumbsAfter: true,
     });
     return { ...summary(r), first50: stats(r.ms.slice(0, 50)) };
   });
