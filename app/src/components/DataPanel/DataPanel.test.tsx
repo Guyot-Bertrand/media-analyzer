@@ -11,6 +11,20 @@ import type { AlignRuleName, TrackKindName, UnitKindName } from "@contract";
 import { makeBundles } from "../../i18n/bundles";
 import { DataPanel } from "./DataPanel";
 
+// Rendus des lignes : l'infobulle de la clé est rendue avec sa ligne.
+const rowRenders = vi.hoisted(() => ({ keys: [] as string[] }));
+vi.mock("../Tooltip/Tooltip", async (orig) => {
+  const actual = await orig<typeof import("../Tooltip/Tooltip")>();
+  return {
+    ...actual,
+    Tooltip: (props: Parameters<typeof actual.Tooltip>[0]) => {
+      const child = props.children as { props: { "data-testid"?: string; children?: unknown } };
+      if (child.props["data-testid"] === "kv-key") rowRenders.keys.push(String(child.props.children));
+      return actual.Tooltip(props);
+    },
+  };
+});
+
 /** Noms du contrat qui composent des identifiants Fluent (exhaustivité vérifiée à la compilation). */
 const TRACK_KINDS: Record<TrackKindName["type"], true> = { audio: true, subtitles: true, teletext: true, scte35: true, video_other: true, data: true };
 const RULES: Record<AlignRuleName, true> = { overlap: true, last_at_or_before: true, starts_in: true };
@@ -195,6 +209,70 @@ describe("data panel", () => {
     expect(value("data-type")).toBe("TRAIL_R (1)");
     const frameReqs = nav.transport.calls.filter((c) => c.method === "frame_data").map((c) => (c.request as { decode_idx: number }).decode_idx);
     expect(frameReqs).toContain(13);
+  });
+
+  /** `frames_window` retenue pour les images de `held` jusqu'à `release`. */
+  function holdWindows(nav: SyntheticNav, held: (video: number, pres: number) => boolean): { release: () => void } {
+    const waiting: (() => void)[] = [];
+    nav.transport.on("frames_window", (r) => {
+      const answer = {
+        type: "ready" as const,
+        session: r.session,
+        value: { video: r.video, mode: r.mode, published: 25, items: [syntheticFrameItem(r.pres_idx)] },
+      };
+      return held(r.video, r.pres_idx) ? new Promise((resolve) => waiting.push(() => resolve(answer))) : answer;
+    });
+    return { release: () => waiting.splice(0).forEach((f) => f()) };
+  }
+
+  test("a step keeps the rows mounted while the next picture is read", async () => {
+    const nav = syntheticDataEngine();
+    const { release } = holdWindows(nav, (_, pres) => pres === 13);
+    const r = renderPanel(nav);
+    await waitFor(() => expect(value("data-poc")).toBe("12"));
+    const body = screen.getByRole("tabpanel");
+    expect(body).not.toHaveAttribute("aria-busy");
+    const before = screen.getAllByTestId("kv");
+    act(() => r.store.getState().setCurrent(13));
+    // Image 13 en lecture : lignes de l'image 12 gardées (dites en cours), pas d'état « Chargement ».
+    expect(screen.queryAllByTestId("kv")).toEqual(before);
+    expect(body).toHaveAttribute("aria-busy", "true");
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(value("data-poc")).toBe("13"));
+    expect(body).not.toHaveAttribute("aria-busy");
+    expect(screen.getAllByTestId("kv")).toEqual(before);
+    const reads = nav.transport.calls.filter((c) => c.method === "frame_data").map((c) => (c.request as { decode_idx: number }).decode_idx);
+    expect(reads).toEqual([syntheticFrameItem(12).decode_idx, syntheticFrameItem(13).decode_idx]);
+  });
+
+  test("a step renders again only the rows whose value changes", async () => {
+    const nav = syntheticDataEngine();
+    const r = renderPanel(nav);
+    await waitFor(() => expect(value("data-poc")).toBe("12"));
+    const texts = (): Map<string, string> =>
+      new Map(screen.getAllByTestId("kv").map((el) => [el.querySelector('[data-testid="kv-key"]')?.textContent ?? "", plain(within(el).getByTestId("kv-text").textContent)]));
+    const before = texts();
+    rowRenders.keys.length = 0;
+    act(() => r.store.getState().setCurrent(13));
+    await waitFor(() => expect(value("data-poc")).toBe("13"));
+    const changed = [...texts()].filter(([k, v]) => before.get(k) !== v).map(([k]) => k);
+    expect(changed.length).toBeGreaterThan(0);
+    expect(changed.length).toBeLessThan(before.size / 2);
+    // La ligne du type d'image porte un badge (élément neuf à chaque rendu) : elle change aussi.
+    expect([...new Set(rowRenders.keys)].sort()).toEqual([...changed].sort());
+  });
+
+  test("rows of another track are never kept while the new one is read", async () => {
+    const nav = syntheticDataEngine();
+    const OTHER = SYNTHETIC_VIDEO + 1;
+    holdWindows(nav, (video) => video === OTHER);
+    const { store } = renderPanel(nav);
+    await waitFor(() => expect(value("data-poc")).toBe("12"));
+    act(() => store.setState({ current: { video: OTHER, presIdx: 12 }, published: [{ video: OTHER, published: 25 }] }));
+    expect(screen.queryAllByTestId("kv")).toEqual([]);
   });
 
   test("only normative names are marked untranslatable in the sequence data", async () => {

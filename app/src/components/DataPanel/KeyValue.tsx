@@ -3,7 +3,7 @@
 // clic (icône de copie) dans le presse-papiers (DATA.UI.01). L'infobulle de la valeur (survol et
 // focus clavier) reprend l'explication de la clé, puis « cliquer pour copier ». Un conteneur
 // (`CopyContext`) garde une seule ligne copiée à la fois et annonce l'issue de la copie.
-import { createContext, useContext, useId, useState, type JSX, type ReactNode } from "react";
+import { createContext, memo, useContext, useId, useMemo, useState, type JSX, type ReactNode } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "./KeyValue.css";
@@ -24,14 +24,18 @@ export const CopyContext = createContext<CopyState | null>(null);
 export function useCopyState(): CopyState & { outcome: CopyOutcome | null } {
   const [copied, setCopied] = useState<CopyState["copied"]>(null);
   const [outcome, setOutcome] = useState<CopyOutcome | null>(null);
-  return {
-    copied,
-    outcome,
-    report: (row, o) => {
-      setCopied(o.ok ? { row, value: o.value } : null);
-      setOutcome(o);
-    },
-  };
+  // Même objet tant qu'aucune copie n'a lieu : fourni par contexte, il rendrait sinon toutes les lignes.
+  return useMemo(
+    () => ({
+      copied,
+      outcome,
+      report: (row, o) => {
+        setCopied(o.ok ? { row, value: o.value } : null);
+        setOutcome(o);
+      },
+    }),
+    [copied, outcome],
+  );
 }
 
 /** Copie dans le presse-papiers ; rejet ⇒ raison lisible. */
@@ -47,7 +51,8 @@ async function copyText(value: string): Promise<CopyOutcome> {
   }
 }
 
-export function KeyValue(p: {
+/** Sous `memo` : un pas ne rend à nouveau que les lignes dont la valeur change. */
+export const KeyValue = memo(function KeyValue(p: {
   keyId: string;
   tipId: string;
   value: string;
@@ -128,4 +133,4 @@ export function KeyValue(p: {
       )}
     </div>
   );
-}
+});
