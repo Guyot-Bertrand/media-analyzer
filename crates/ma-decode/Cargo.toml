@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 ma-core = { path = "../ma-core" }
+ma-es = { path = "../ma-es" }
 crossbeam-channel = "0.5"
 thiserror = "2"
 

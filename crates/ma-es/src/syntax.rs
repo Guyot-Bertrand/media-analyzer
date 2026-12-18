@@ -243,6 +243,93 @@ impl SyntaxContext {
     }
 }
 
+/// Couleurs déclarées par la séquence active d'une image (M7, Tâche 8) : `matrix_coefficients`
+/// (H.264 et HEVC : VUI, si `colour_description_present_flag` ; MPEG-2 :
+/// `sequence_display_extension`, si `colour_description`) et plage pleine (H.264 et HEVC :
+/// `video_full_range_flag`, si `video_signal_type_present_flag` ; MPEG-2 : jamais déclarée).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeclaredColors {
+    pub matrix_coefficients: Option<u8>,
+    pub full_range: Option<bool>,
+}
+
+/// Suivi des couleurs déclarées, unité d'accès après unité d'accès, dans l'ordre où elles sont
+/// envoyées au décodeur : jeux de paramètres lus et gardés (un jeu remplacé l'est avec ses
+/// couleurs, une séquence sans couleurs n'hérite pas de la précédente), séquence active de
+/// chaque image d'après sa 1re tranche. Seuls les jeux, les extensions MPEG-2 et le début de la
+/// 1re tranche sont lus.
+#[derive(Clone)]
+pub struct ColorTracker {
+    cx: SyntaxContext,
+}
+
+impl ColorTracker {
+    #[must_use]
+    pub fn new(codec: Codec) -> ColorTracker {
+        ColorTracker {
+            cx: SyntaxContext::new(codec),
+        }
+    }
+
+    /// Lit l'unité d'accès `au` et rend les couleurs déclarées par la séquence active de son
+    /// image (rien de déclaré si la séquence est inconnue).
+    pub fn au(&mut self, au: &[u8]) -> DeclaredColors {
+        let codec = self.cx.codec();
+        let mut pps_id = None;
+        for (_, u) in units(codec, au) {
+            let Some(&first) = u.first() else { continue };
+            let t = unit_type(codec, first);
+            if startcode::is_slice(codec, t) {
+                if codec == Codec::Mpeg2 || pps_id.is_some() {
+                    continue;
+                }
+                let head = &u[..u.len().min(crate::MAX_SLICE_HEADER_BYTES)];
+                let whole = head.len() == u.len();
+                pps_id = match self.cx.parse(head, whole, &mut Fast) {
+                    Parsed::H264(ma_h264::Parsed {
+                        unit: ma_h264::Unit::Slice(h),
+                        ..
+                    }) => Some(h.pps_id),
+                    Parsed::Hevc(ma_h265::Parsed {
+                        unit: ma_h265::Unit::Slice(h),
+                        ..
+                    }) => Some(h.pps_id),
+                    _ => None,
+                };
+            } else if param_kind(codec, t).is_some() || (codec == Codec::Mpeg2 && t == 0xB5) {
+                self.cx.parse(u, true, &mut Fast);
+            }
+        }
+        self.declared(pps_id)
+    }
+
+    fn declared(&self, pps_id: Option<u32>) -> DeclaredColors {
+        let pps = pps_id.and_then(|id| u8::try_from(id).ok());
+        let of = |full_range, matrix_coefficients| DeclaredColors {
+            matrix_coefficients,
+            full_range,
+        };
+        match &self.cx.ctx {
+            Ctx::H264(c) => pps
+                .and_then(|id| c.pps(id))
+                .and_then(|p| c.sps(p.sps_id))
+                .and_then(|s| s.vui.as_ref())
+                .map(|v| of(v.full_range, v.matrix_coefficients))
+                .unwrap_or_default(),
+            Ctx::Hevc(c) => pps
+                .and_then(|id| c.pps(id))
+                .and_then(|p| c.sps(p.sps_id))
+                .and_then(|s| s.vui.as_ref())
+                .map(|v| of(v.full_range, v.matrix_coefficients))
+                .unwrap_or_default(),
+            Ctx::Mpeg2(c) => c
+                .sequence()
+                .map(|q| of(None, q.matrix_coefficients))
+                .unwrap_or_default(),
+        }
+    }
+}
+
 /// Jeux qu'active la 1re tranche d'une image.
 #[derive(Default)]
 struct Activated {

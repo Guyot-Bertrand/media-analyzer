@@ -162,6 +162,21 @@ pub enum ColorMatrix {
     Bt2020Ncl,
 }
 
+impl ColorMatrix {
+    /// Matrice d'un code `matrix_coefficients` (UIT-T H.273, table E-5 de H.264 et H.265, et
+    /// MPEG-2 §6.3.6) : 1 ⇒ BT.709, 5 et 6 ⇒ BT.601, 9 ⇒ BT.2020 à luminance non constante ;
+    /// `None` pour tout autre code (non précisée ou matrice non prise en charge : même repli).
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<ColorMatrix> {
+        match code {
+            1 => Some(ColorMatrix::Bt709),
+            5 | 6 => Some(ColorMatrix::Bt601),
+            9 => Some(ColorMatrix::Bt2020Ncl),
+            _ => None,
+        }
+    }
+}
+
 /// Matrice et plage de couleur d'une image décodée, telles que le rendu doit les appliquer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ColorSpec {
@@ -204,8 +219,9 @@ pub struct DecodedFrame {
     pub corrupt: bool,
     /// Taille d'affichage réelle de l'image décodée.
     pub full: Size,
-    /// Matrice et plage de couleur de l'image décodée (lues sur chaque image : elles suivent un
-    /// changement de séquence).
+    /// Matrice et plage de couleur de l'image : celles que déclare la séquence active de son AU
+    /// (jeux de paramètres lus par le navigateur), sinon le repli de [`ColorSpec::resolve`] ;
+    /// elles suivent un changement de séquence.
     pub color: ColorSpec,
     pub blocks: Option<BlockTree>,
 }
@@ -385,6 +401,18 @@ mod tests {
             for h in [480, 576, 720, 2160] {
                 assert_eq!(ColorSpec::resolve(Some(m), Some(false), h).matrix, m);
             }
+        }
+    }
+
+    #[test]
+    fn matrix_codes_follow_h273() {
+        assert_eq!(ColorMatrix::from_code(1), Some(ColorMatrix::Bt709));
+        assert_eq!(ColorMatrix::from_code(5), Some(ColorMatrix::Bt601));
+        assert_eq!(ColorMatrix::from_code(6), Some(ColorMatrix::Bt601));
+        assert_eq!(ColorMatrix::from_code(9), Some(ColorMatrix::Bt2020Ncl));
+        // 0 RVB, 2 non précisée, 4 FCC, 7 SMPTE 240M, 8 YCgCo, 10 BT.2020 CL, 14 ICtCp.
+        for other in [0, 2, 3, 4, 7, 8, 10, 11, 12, 13, 14, 255] {
+            assert_eq!(ColorMatrix::from_code(other), None, "{other}");
         }
     }
 

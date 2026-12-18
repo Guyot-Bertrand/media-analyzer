@@ -1,10 +1,11 @@
-//! Couleurs du flux (M7, Tâche 8) : matrice et plage lues sur l'image décodée, avant toute mise à
-//! l'échelle ; la réduction (zoom Ajusté) ne convertit ni la matrice ni la plage (même image qu'à
-//! 100 %, à 2 près par composante), en logiciel (libswscale) comme en VA-API (VPP).
+//! Couleurs du flux (M7, Tâche 8) : matrice et plage déclarées par la séquence active de chaque
+//! image (lues par le navigateur dans les jeux de paramètres) ; la réduction (zoom Ajusté) ne
+//! convertit ni la matrice ni la plage (même image qu'à 100 %, à 2 près par composante), en
+//! logiciel (libswscale) comme en VA-API (VPP).
 
 mod common;
 
-use common::{quiet_ffmpeg, require_vpp};
+use common::{navigator, never, quiet_ffmpeg, require_vpp, source};
 use ma_decode::{
     AuSource, ColorMatrix, ColorSpec, ConvertPath, DecodeMode, Decoder, ModePref, PixelLayout,
     Planes, Received, Rect, Size, Viewport,
@@ -20,22 +21,15 @@ fn open(src: &TsAuSource, pref: ModePref) -> FfmpegDecoder {
         .unwrap()
 }
 
-/// Les `n` premières images sorties, converties pour `vp` : (plans, taille, couleurs).
-fn decode(
-    d: &mut FfmpegDecoder,
-    src: &TsAuSource,
-    n: usize,
-    vp: Viewport,
-) -> Vec<(Planes, Size, ColorSpec)> {
+/// Les `n` premières images sorties, converties pour `vp` : (plans, taille).
+fn decode(d: &mut FfmpegDecoder, src: &TsAuSource, n: usize, vp: Viewport) -> Vec<(Planes, Size)> {
     let mut out = Vec::new();
     let mut buf = Vec::new();
     let mut next = 0;
     let mut eof = false;
     while out.len() < n {
         match d.receive(&|_| Some(vp)).unwrap() {
-            Received::Frame {
-                image, full, color, ..
-            } => out.push((image, full, color)),
+            Received::Frame { image, full, .. } => out.push((image, full)),
             Received::NeedInput if next < src.len() => {
                 src.read_au(next, &mut buf).unwrap();
                 d.send(src.entry(next).unwrap().pts, &buf).unwrap();
@@ -85,16 +79,16 @@ fn decoded_frames_carry_the_stream_colors() {
         ("h264_720p_unspecified", spec(ColorMatrix::Bt709, false)),
         // Repli à 576 lignes, MPEG-2 sans matrice déclarée.
         ("mpeg2_576i_open", spec(ColorMatrix::Bt601, false)),
-        // HEVC Main 10 : x265 ne déclare pas de matrice.
+        // HEVC Main 10 : x265 déclare la plage limitée, pas la matrice.
         ("hevc_720p_main10", spec(ColorMatrix::Bt709, false)),
     ] {
-        let src = TsAuSource::open(&corpus_file(name)).unwrap();
+        let full = manifest(name).dims();
         for pref in prefs() {
-            let mut d = open(&src, pref);
-            let full = manifest(name).dims();
-            for (_, got_full, color) in decode(&mut d, &src, 3, whole(full)) {
-                assert_eq!(got_full, full, "{name} {pref:?}");
-                assert_eq!(color, want, "{name} {pref:?} ({:?})", d.mode());
+            let mut nav = navigator(source(name), pref);
+            for pres in [0, 1, 30, 2] {
+                let f = nav.frame(pres, whole(full), None, &never).unwrap();
+                assert_eq!(f.full, full, "{name} {pref:?}");
+                assert_eq!(f.color, want, "{name} {pref:?} image {pres}");
             }
         }
     }
@@ -190,8 +184,7 @@ fn fit_matches_one_to_one(pref: ModePref, path: Option<ConvertPath>) {
         let mut reference = open(&src, ModePref::SoftwareOnly);
         let big = decode(&mut reference, &src, 3, whole(full));
         let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-        for ((reduced, _, reduced_color), (one, _, one_color)) in small.iter().zip(&big) {
-            assert_eq!(reduced_color, one_color, "{name} {pref:?}");
+        for ((reduced, _), (one, _)) in small.iter().zip(&big) {
             let (count, low, high) = compare_flat(reduced, one, 2, &format!("{name} {pref:?}"));
             assert!(count > 500, "{name} : {count} points comparés");
             (lo, hi) = (lo.min(low), hi.max(high));

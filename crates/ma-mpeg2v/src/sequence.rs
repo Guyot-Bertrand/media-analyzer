@@ -280,11 +280,13 @@ fn display_extension<R: Recorder>(
 ) -> Result<(), BitError> {
     let f = sat8(s.u("video_format", 3)?);
     s.interp(labels::video_format(f));
+    let mut matrix = None;
     if s.flag("colour_description")? {
         s.u("colour_primaries", 8)?;
         s.u("transfer_characteristics", 8)?;
-        s.u("matrix_coefficients", 8)?;
+        matrix = Some(sat8(s.u("matrix_coefficients", 8)?));
     }
+    update(ctx, |q| q.matrix_coefficients = matrix);
     let w = sat16(s.u("display_horizontal_size", 14)?);
     marker(s, &rules::MARKER_BIT_DISPLAY)?;
     let h = sat16(s.u("display_vertical_size", 14)?);

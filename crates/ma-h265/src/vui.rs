@@ -68,11 +68,11 @@ fn body<R: Recorder>(
     }
     if s.flag("video_signal_type_present_flag")? {
         s.u("video_format", 3)?;
-        s.flag("video_full_range_flag")?;
+        v.full_range = Some(s.flag("video_full_range_flag")?);
         if s.flag("colour_description_present_flag")? {
             s.u("colour_primaries", 8)?;
             s.u("transfer_characteristics", 8)?;
-            s.u("matrix_coeffs", 8)?;
+            v.matrix_coefficients = Some(sat8(s.u("matrix_coeffs", 8)?));
         }
     }
     if s.flag("chroma_loc_info_present_flag")? {

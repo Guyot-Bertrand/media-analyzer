@@ -886,19 +886,29 @@ fn descriptor_carries_the_stream_colors() {
 }
 
 /// Review Focus 4 : changement de séquence en cours de fichier, les couleurs suivent chaque image
-/// (1re séquence sans couleurs déclarées : BT.601 limitée à 240 lignes ; 2e : BT.709 pleine).
+/// (1re séquence sans couleurs déclarées : BT.601 limitée à 240 lignes ; 2e : BT.709 pleine), que
+/// l'on commence à l'image 0 ou par la 2e séquence.
 #[test]
 fn colors_follow_each_sequence() {
+    for order in [
+        &[0, 9, 10, 19, 12, 3, 0, 15][..],
+        &[15, 3, 12, 4, 19, 0][..],
+    ] {
+        colors_follow_in(order);
+    }
+}
+
+fn colors_follow_in(order: &[u32]) {
     let t = engine_with_ffmpeg();
     let (s, video) = open_indexed(&t, &corpus_file("h264_size_change"));
-    for pres in [0, 9, 10, 19, 12, 3, 0, 15] {
+    for &pres in order {
         let want = if pres < 10 {
             (ColorMatrixName::Bt601, false)
         } else {
             (ColorMatrixName::Bt709, true)
         };
         let (_, d) = frame(&t, s, req(video, pres, (320, 240)));
-        assert_eq!((d.matrix, d.full_range), want, "image {pres}");
+        assert_eq!((d.matrix, d.full_range), want, "{order:?} : image {pres}");
     }
 }
 

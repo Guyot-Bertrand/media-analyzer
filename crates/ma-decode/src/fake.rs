@@ -17,7 +17,7 @@ use std::io;
 use std::time::Duration;
 
 use crate::{
-    AuReadError, AuSource, Codec, ColorSpec, DecodeError, DecodeErrorKind, DecodeMode, Decoder,
+    AuReadError, AuSource, Codec, DecodeError, DecodeErrorKind, DecodeMode, Decoder,
     DecoderFactory, DecoderStats, FrameEntry, Leading, ModePref, PictureType, PixelLayout, Planes,
     PtsOrder, RapKind, Received, Rect, Size, Viewport,
 };
@@ -735,7 +735,6 @@ impl Decoder for FakeDecoder {
             image: FakeDecoder::render(p.pres_idx, vp.out),
             corrupt: p.corrupt,
             full: size,
-            color: ColorSpec::resolve(None, None, size.h),
         })
     }
 

@@ -1521,10 +1521,6 @@ fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// ES bruts : `ffmpeg -map 0:v:0 -c copy -f <format>` de la source.
-/// `size_change` : ES H.264 brut de deux séquences encodées à part puis mises bout à bout,
-/// `frames / 2` images à `size`, puis autant à `second_size` (nouvelle séquence : SPS, PPS et
-/// IDR) ; le numéro incrusté continue d'une séquence à l'autre.
 /// Arguments d'encodage de la séquence `k` (0 ou 1) d'un `size_change` : ceux de l'entrée ; la 2e
 /// séquence déclare en plus BT.709 en plage pleine (`second_bt709_full`), pour que les couleurs du
 /// rendu suivent chaque image (M7, Tâche 8).
@@ -1548,6 +1544,10 @@ fn sequence_args(e: &Entry, k: usize) -> anyhow::Result<Vec<String>> {
     Ok(args)
 }
 
+/// ES bruts : `ffmpeg -map 0:v:0 -c copy -f <format>` de la source.
+/// `size_change` : ES H.264 brut de deux séquences encodées à part puis mises bout à bout,
+/// `frames / 2` images à `size`, puis autant à `second_size` (nouvelle séquence : SPS, PPS et
+/// IDR) ; le numéro incrusté continue d'une séquence à l'autre.
 fn make_size_change(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     if e.codec != "h264" {
         bail!("{} : size_change n'est prévu qu'en H.264", e.name);
