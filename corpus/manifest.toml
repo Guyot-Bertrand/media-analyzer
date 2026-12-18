@@ -1551,6 +1551,31 @@ value = 3
 frame = 0
 offset = 12
 
+# Valeur interdite (SYN.ERR.01) : dans le 1er SPS de es_h264 seulement, `bit_depth_luma_minus8` porté de 0 à 7 (règle
+# `syn-h264-sps-bit-depth`, gravité erreur, H.264 §7.4.2.1.1) ; le SPS est réécrit en entier (code Exp-Golomb plus long).
+# La lecture de l'arbre continue : les images restent interprétables. Un seul message (D4 a), au 1er SPS.
+[[file]]
+name = "syn_sps_forbidden"
+file = "syn_sps_forbidden.h264"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["syntax_error"]
+big = false
+derived_from = "es_h264"
+
+[[file.syntax]]
+id = "syn-h264-sps-bit-depth"
+value = 7
+frame = 0
+offset = 14
+
 # NAL tronquée (SYN.ROBUST.01) : le PPS de la 1re image de es_hevc (octet 85) réduit à ses 3 premiers octets ; les
 # 24 bits lus vont jusqu'à `sign_data_hiding_enabled_flag`, la lecture de `cabac_init_present_flag` (1 bit, octet 88)
 # échoue. Rangé sans `core_ok` (F3) : les images qui le citent ne sont pas interprétables, un seul message (valeur =

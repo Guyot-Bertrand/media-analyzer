@@ -1576,6 +1576,77 @@ fn sps_reserved_es(es: &mut [u8]) -> Vec<usize> {
     at
 }
 
+/// `bit_depth_luma_minus8` du 1er SPS H.264 de l'ES `es` (profil High, `chroma_format_idc` 1, sans plan
+/// de couleur séparé) porté à 7 : valeur interdite (profondeur de 15 bits, `syn-h264-sps-bit-depth`) que la
+/// lecture de l'arbre tolère. Le code Exp-Golomb passe de 1 à 7 bits : le SPS est réécrit en entier (octets
+/// d'émulation retirés, bits suivants décalés, bit d'arrêt et octets d'émulation refaits).
+fn sps_forbidden_es(es: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let (p, unit) = annexb_units(es)
+        .into_iter()
+        .find(|(_, u)| h264_type(u) == Some(7))
+        .context("aucun SPS")?;
+    anyhow::ensure!(unit.len() > 5, "SPS de {} octets", unit.len());
+    // Charge utile sans octets d'émulation (00 00 03 -> 00 00), en bits.
+    let mut rbsp = Vec::new();
+    let mut zeros = 0;
+    for &b in &unit[1..] {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        rbsp.push(b);
+    }
+    let bits: Vec<bool> = rbsp
+        .iter()
+        .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 == 1))
+        .collect();
+    // Début des champs : profile_idc, contraintes, level_idc (24 bits) ; puis seq_parameter_set_id et
+    // chroma_format_idc (ue) ; la profondeur de luma doit valoir 0 (un seul bit à 1).
+    let ue_len = |at: usize| -> anyhow::Result<usize> {
+        let z = bits[at..].iter().position(|&b| b).context("ue illisible")?;
+        Ok(2 * z + 1)
+    };
+    let mut at = 24;
+    anyhow::ensure!(rbsp[0] == 100, "profil {} : High (100) attendu", rbsp[0]);
+    at += ue_len(at)?;
+    let chroma = &bits[at..at + ue_len(at)?];
+    anyhow::ensure!(
+        chroma == [false, true, false],
+        "chroma_format_idc différent de 1"
+    );
+    at += 3;
+    anyhow::ensure!(bits[at], "bit_depth_luma_minus8 différent de 0");
+    // ue(7) = 0001000.
+    let mut out_bits = bits[..at].to_vec();
+    out_bits.extend([false, false, false, true, false, false, false]);
+    out_bits.extend_from_slice(&bits[at + 1..]);
+    // Bits d'arrêt de la charge utile : le dernier bit à 1 et les zéros qui le suivent restent en queue.
+    let last = out_bits
+        .iter()
+        .rposition(|&b| b)
+        .context("SPS sans bit d'arrêt")?;
+    out_bits.truncate(last + 1);
+    while !out_bits.len().is_multiple_of(8) {
+        out_bits.push(false);
+    }
+    let bytes: Vec<u8> = out_bits
+        .chunks(8)
+        .map(|c| c.iter().fold(0, |a, &b| a << 1 | u8::from(b)))
+        .collect();
+    let mut sps = vec![unit[0]];
+    let mut zeros = 0;
+    for b in bytes {
+        if zeros >= 2 && b <= 3 {
+            sps.push(3);
+            zeros = 0;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        sps.push(b);
+    }
+    Ok([&es[..p], &sps, &es[p + unit.len()..]].concat())
+}
+
 /// ES HEVC dont le 1er PPS est réduit à ses 3 premiers octets.
 fn truncate_first_pps(es: &[u8]) -> anyhow::Result<Vec<u8>> {
     let (p, unit) = annexb_units(es)
@@ -1634,6 +1705,7 @@ fn derive_syntax_error(e: &Entry, source: &[u8]) -> anyhow::Result<Vec<u8>> {
                 e.name
             );
         }
+        "syn_sps_forbidden" => out = sps_forbidden_es(source)?,
         "syn_ts_sps_reserved" => {
             sps_reserved_ts(&mut out)?;
         }
@@ -2269,7 +2341,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 47);
+        assert_eq!(entries.len(), 48);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
         for e in &entries {
             let kinds = [
@@ -2508,6 +2580,7 @@ mod tests {
         }
         for n in [
             "syn_sps_reserved",
+            "syn_sps_forbidden",
             "syn_nal_truncated",
             "syn_ts_sps_reserved",
         ] {

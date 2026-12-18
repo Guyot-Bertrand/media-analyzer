@@ -2464,6 +2464,40 @@ fn reserved_sps_value_is_marked_and_reported() {
     assert_eq!(entries, entries_of(clean.as_ref()));
 }
 
+/// Valeur interdite (règle de gravité erreur) : feuille marquée, message de syntaxe unique, images
+/// toutes interprétables (la lecture de l'arbre continue).
+#[ma_trace::covers("SYN.ERR.01")]
+#[test]
+fn forbidden_sps_value_is_an_error() {
+    let (media, syn, msgs) = corrupted("syn_sps_forbidden");
+    let f = frame(&syn, 0);
+    assert!(f.syntax.interpretable);
+    let sps = active(&f, ParamKind::Sps);
+    let leaf = sps.trees[0]
+        .nodes
+        .iter()
+        .find(|n| n.name == "bit_depth_luma_minus8" && n.value.is_some())
+        .expect("bit_depth_luma_minus8");
+    assert_eq!(leaf.value, Some(Value::U(7)));
+    let rule = leaf.error.expect("faute marquée sur la feuille");
+    assert_eq!(rule.def.id, "syn-h264-sps-bit-depth");
+    assert_eq!(rule.clause, "H.264 §7.4.2.1.1");
+    assert_eq!(rule.severity, ma_core::Severity::Error);
+    let want = ma_testkit::manifest("syn_sps_forbidden")
+        .syntax_expect()
+        .to_vec();
+    assert_eq!(want.len(), 1);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    let m = &msgs[0];
+    assert_eq!(m.id, "syn-h264-sps-bit-depth");
+    assert_eq!(m.severity, ma_core::Severity::Error);
+    assert_eq!(m.family, Family::Syntax);
+    assert_eq!(msg_value(m), 7);
+    assert_eq!(m.decode_idx, Some(0));
+    assert_eq!(m.offset, Some(want[0].offset));
+    assert_eq!(entries_of(media.as_ref()).len(), 250);
+}
+
 #[ma_trace::covers("SYN.ERR.01")]
 #[test]
 fn reserved_sps_value_in_a_ts() {
@@ -2532,7 +2566,7 @@ fn corrupted_corpus_messages_equal_the_manifest() {
         .iter()
         .filter(|e| e.has("syntax_error"))
         .collect();
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 4);
     for e in files {
         let (_media, _syn, msgs) = corrupted(&e.name);
         let mut got: Vec<_> = msgs
