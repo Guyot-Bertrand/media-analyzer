@@ -72,4 +72,4 @@
     - Au démarrage, les bases laissées par une instance arrêtée (plantage, kill -9) sont supprimées ; celles d'une autre instance en cours sont conservées.
   levels: [unit, e2e]
   source: spec M2b §2 (décision 2), §3.1, §3.4
-  status: validated
+  status: implemented

@@ -70,6 +70,8 @@ const SETUPS: Record<string, Setup> = {
   "measure.e2e.ts": { settings: ANALYSE_ALL },
   "sync.e2e.ts": { file: "tr_cc.ts", settings: ANALYSE_ALL },
   "layout.e2e.ts": { file: "ts_ref.ts" },
+  "image.e2e.ts": { file: "bars_8bit.ts" },
+  "workspace.e2e.ts": { file: "ts_cbr25.ts" },
 };
 
 /** Fichiers lancés : le banc de mesure seul avec `MA_MEASURE=1`, sinon tous les autres. */
@@ -242,6 +244,8 @@ function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string }
     file,
     dialog: setup.dialog === undefined ? null : corpusFile(setup.dialog),
     corpus: CORPUS,
+    bin: BIN,
+    ui,
   };
   // Enveloppe : pose les variables passées en tête des arguments (`--e2e-env NOM=valeur`, voir
   // `envArgs` de `harness.ts`), relaie les signaux au binaire et écrit son code de sortie (« Quitter

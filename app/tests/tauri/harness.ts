@@ -26,6 +26,10 @@ export interface E2eEnv {
   dialog: string | null;
   /** Dossier du corpus généré. */
   corpus: string;
+  /** Binaire de l'application (`$MA_E2E_BIN`), pour les instances lancées par un test. */
+  bin: string;
+  /** Interface servie à l'instance de la session (`--static`). */
+  ui: string;
 }
 
 /** Argument de l'enveloppe qui pose une variable d'environnement de l'application (`--e2e-env NOM=valeur`). */
