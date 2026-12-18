@@ -131,3 +131,24 @@ test("analysis and help menus follow the state of the analyses", async ({ app })
   await expect(page.getByRole("button", { name: "Aide" })).toBeFocused();
   await expect(page.getByRole("button", { name: "Outils" })).toHaveCount(0);
 });
+
+test("tab leds header and status bar show what the engine renders", async ({ app }) => {
+  const { page } = app;
+  await analysed(app, "ts_ref.ts");
+  // En-tête : codec et définition à côté du PID ; barre d'état : format, paquets, programmes.
+  await expect(page.getByTestId("stream-head")).toHaveText("HEVC · 1280 × 720 · 0x0100");
+  await expect(page.getByTestId("status-format")).toHaveText("MPEG-2 TS · 188 o · 1 programme");
+  // Passe du transport finie : jamais « en cours », jamais « conforme » (indicateurs non évaluables).
+  const views = page.getByRole("tablist", { name: "Vues d’analyse" });
+  const transportLed = views.getByTestId("tab-led-transport").locator(".led");
+  await expect(transportLed).toHaveAttribute("data-state", /^(info|warn|err)$/);
+  await expect(views.getByTestId("tab-led-syntax").locator(".led")).toHaveAttribute("data-state", /^(ok|warn|err|run|off)$/);
+  await expect(views.getByTestId("tab-led-video")).toHaveCount(0);
+
+  await app.openFile("mpts_3prog.ts");
+  await expect(page.getByTestId("status-format")).toHaveText("MPEG-2 TS · 188 o · 3 programmes");
+
+  await app.openFile("es_h264.h264");
+  await expect(page.getByTestId("status-format")).toHaveText("ES H.264");
+  await expect(page.getByTestId("stream-head")).toHaveText("H.264 · 1280 × 720");
+});

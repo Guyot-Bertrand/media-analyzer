@@ -64,6 +64,13 @@ export const CODEC_NAMES: Record<CodecName, string> = {
   mpeg2: "MPEG-2 Video",
 };
 
+/** Noms courts des codecs vidéo (en-tête de la vue, barre d'état ; jamais traduits). */
+export const CODEC_SHORT_NAMES: Record<CodecName, string> = {
+  hevc: "HEVC",
+  h264: "H.264",
+  mpeg2: "MPEG-2",
+};
+
 /** Noms normatifs des codecs audio (jamais traduits). */
 export const AUDIO_CODEC_NAMES: Record<AudioCodecName, string> = {
   aac_adts: "AAC (ADTS)",

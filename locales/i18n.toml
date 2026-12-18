@@ -80,6 +80,7 @@ same_text = [
     "set-grp-export",
     "set-grp-volume",
     "set-ovr-ext",
+    "stream-head-size",
     "syntax-base",
     "syntax-base-hex",
     "syntax-col-off",

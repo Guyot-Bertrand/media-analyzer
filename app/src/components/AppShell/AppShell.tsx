@@ -31,6 +31,7 @@ import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
 import { tabsFor, type SelectionKind } from "../Tabs/tabs";
+import { useTabLeds } from "../Tabs/useTabLeds";
 import { useOpenFlow } from "../OpenDialog/openFlow";
 import { ExportDialog, type ExportSource } from "../ExportDialog/ExportDialog";
 import type { MenuItem } from "../TitleBar/Menu";
@@ -45,11 +46,12 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
-import { formatPid } from "../../format/pid";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
 import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
+import { StreamHead } from "./StreamHead";
+import { fedByTransport, transportRunning } from "./exportPartial";
 import "./AppShell.css";
 
 /** Genre d'un flux de l'arbre, cherché par PID. */
@@ -221,6 +223,7 @@ export function AppShell(): JSX.Element {
     else kind = "ts";
   }
   const tabs = tabsFor({ kind });
+  const leds = useTabLeds(ready ? sessionId : null);
   const [chosenTab, setChosenTab] = useState<string | null>(null);
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
@@ -231,6 +234,7 @@ export function AppShell(): JSX.Element {
   // suivi au rendu (un pas d'image ne lit rien de plus).
   const client = useClient();
   const hasCurrent = useApp((s) => s.current !== null);
+  const transportBusy = useApp((s) => transportRunning(s.jobs));
   const [exporting, setExporting] = useState<{ session: SessionId; source: ExportSource } | null>(null);
   /** Dernier export choisi : la réponse d'un choix plus ancien est ignorée. */
   const exportAsked = useRef(0);
@@ -382,16 +386,9 @@ export function AppShell(): JSX.Element {
                 <Panel id="center" className="shell-panel">
                   <div className="center">
                     <div className="center-head">
-                      <TabBar tabs={tabs} active={activeTab} onSelect={setChosenTab} />
+                      <TabBar tabs={tabs} active={activeTab} onSelect={setChosenTab} leds={leds} />
                       <div className="center-spacer" />
-                      {selection.pid !== null && (
-                        <Tooltip content={t("stream-selected-tip")}>
-                          <div className="center-stream" tabIndex={0}>
-                            <span>{t("stream-selected")}</span>
-                            <span className="mono">{formatPid(selection.pid, hexUpper)}</span>
-                          </div>
-                        </Tooltip>
-                      )}
+                      {ready && <StreamHead root={root} hexUpper={hexUpper} />}
                     </div>
                     {ready && (
                       // Place réservée au bandeau : son arrivée ou son retrait ne décale pas la vue
@@ -445,9 +442,14 @@ export function AppShell(): JSX.Element {
         </Group>
         {hidden.report && <Rail id="report" onShow={() => togglePanel("report")} />}
       </div>
-      <StatusBar />
+      <StatusBar root={root} />
       {exporting !== null && (
-        <ExportDialog session={exporting.session} source={exporting.source} onClose={closeExport} />
+        <ExportDialog
+          session={exporting.session}
+          source={exporting.source}
+          running={transportBusy && exporting.session === sessionId && fedByTransport(exporting.source)}
+          onClose={closeExport}
+        />
       )}
     </div>
   );
