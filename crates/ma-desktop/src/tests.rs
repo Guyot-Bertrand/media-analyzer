@@ -2,6 +2,7 @@
 //! l'interface (`get_ipc_response`), événements écoutés côté Rust.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -377,11 +378,37 @@ fn closing_from_another_thread_ends_the_run() {
     let handle = app.handle().clone();
     let h = handle.clone();
     let closer = std::thread::spawn(move || crate::close_main(&h));
-    crate::run_app(app);
+    crate::run_app(app, Arc::new(AtomicBool::new(false)));
     closer.join().unwrap();
     assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
     // Fenêtre fermée : rien à faire.
     crate::close_main(&handle);
+}
+
+/// M7, Tâche 12 : une fermeture demandée avant le lancement de la boucle (signal d'arrêt reçu
+/// au démarrage, avant la création de la fenêtre) n'est pas perdue : la boucle ferme la fenêtre
+/// dès son lancement et sort.
+#[test]
+fn a_close_requested_before_the_run_ends_it() {
+    let (app, _window, engine, _config) = mock_app(None);
+    // Garde : sans la demande, la boucle ne sortirait jamais ; la garde la ferme après 20 s et
+    // le test échoue au lieu de rester bloqué.
+    let handle = app.handle().clone();
+    let (ended, stop) = mpsc::channel::<()>();
+    let guard = std::thread::spawn(move || {
+        let fired = stop.recv_timeout(Duration::from_secs(20)).is_err();
+        if fired {
+            crate::close_main(&handle);
+        }
+        fired
+    });
+    crate::run_app(app, Arc::new(AtomicBool::new(true)));
+    let _ = ended.send(());
+    assert!(
+        !guard.join().unwrap(),
+        "fermeture demandée avant le lancement perdue : boucle fermée par la garde"
+    );
+    assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
 }
 
 /// Revue de la tâche 1 : la fenêtre ne navigue que dans l'interface (`tauri://localhost`).
@@ -434,7 +461,7 @@ fn quit_closes_the_window_and_ends_the_run() {
     let (app, window, _engine, _config) = mock_app(None);
     let handle = app.handle().clone();
     let quitter = std::thread::spawn(move || invoke(&window, "host_quit", json!({})));
-    crate::run_app(app);
+    crate::run_app(app, Arc::new(AtomicBool::new(false)));
     assert_eq!(quitter.join().unwrap(), Ok(Value::Null));
     // Fil des événements arrêté par la sortie.
     let pump = handle.state::<events::Pump>();
@@ -450,7 +477,7 @@ fn exit_releases_the_engine() {
     let handle = app.handle().clone();
     let w = window.clone();
     let quitter = std::thread::spawn(move || invoke(&w, "host_quit", json!({})));
-    crate::run_app(app);
+    crate::run_app(app, Arc::new(AtomicBool::new(false)));
     quitter.join().unwrap().unwrap();
     assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
     let e = invoke(

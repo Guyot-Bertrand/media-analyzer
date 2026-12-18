@@ -25,6 +25,7 @@ pub mod frame;
 mod locale;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use ma_engine::Engine;
@@ -166,6 +167,8 @@ impl<F: Fn(Vec<String>, String) -> Option<PathBuf> + Send + Sync + 'static> Forw
 pub struct Window {
     app: App<tauri::Wry>,
     cfg: DesktopConfig,
+    /// Fermeture demandée par un [`Closer`] (voir [`run_app`]).
+    close_requested: Arc<AtomicBool>,
 }
 
 impl Window {
@@ -186,14 +189,21 @@ impl Window {
         )
         .build(ctx)
         .map_err(DesktopError::Tauri)?;
-        Ok(Window { app, cfg })
+        Ok(Window {
+            app,
+            cfg,
+            close_requested: Arc::default(),
+        })
     }
 
     /// De quoi fermer la fenêtre depuis un autre fil (signal d'arrêt), à prendre avant
     /// [`Window::run`].
     #[must_use]
     pub fn closer(&self) -> Closer {
-        Closer(self.app.handle().clone())
+        Closer {
+            app: self.app.handle().clone(),
+            requested: Arc::clone(&self.close_requested),
+        }
     }
 
     /// Monte le moteur, ouvre la fenêtre et bloque jusqu'à sa fermeture. Au retour,
@@ -201,19 +211,27 @@ impl Window {
     /// appel encore en cours d'exécution.
     pub fn run(self, engine: Arc<Engine>, events: EventReceiver) {
         attach(&self.app, engine, events, self.cfg);
-        run_app(self.app);
+        run_app(self.app, self.close_requested);
     }
 }
 
 /// Ferme la fenêtre de l'application depuis n'importe quel fil, comme « Quitter
 /// l'application » : la boucle de [`Window::run`] sort alors par le même chemin (fil des
-/// événements arrêté, moteur lâché). Sans effet si la fenêtre est déjà fermée.
+/// événements arrêté, moteur lâché). Sans effet si la fenêtre est déjà fermée. Une demande
+/// reçue avant que la fenêtre existe (signal d'arrêt au démarrage) est gardée : la fenêtre se
+/// ferme dès sa création, au lancement de la boucle de [`Window::run`].
 #[derive(Clone)]
-pub struct Closer(AppHandle<tauri::Wry>);
+pub struct Closer {
+    app: AppHandle<tauri::Wry>,
+    requested: Arc<AtomicBool>,
+}
 
 impl Closer {
     pub fn close(&self) {
-        close_main(&self.0);
+        // Demande notée avant de chercher la fenêtre : ou bien la fenêtre existe ici, ou bien
+        // `run_app` lira la demande après l'avoir créée (ordre `SeqCst` des deux côtés).
+        self.requested.store(true, Ordering::SeqCst);
+        close_main(&self.app);
     }
 }
 
@@ -244,13 +262,16 @@ pub(crate) fn is_app_origin(url: &tauri::Url) -> bool {
 }
 
 /// Boucle de l'application jusqu'à sa sortie ; arrête alors le fil des événements et lâche le
-/// moteur.
-fn run_app<R: Runtime>(app: App<R>) {
-    app.run_return(|app, event| {
-        if let RunEvent::Exit = event {
+/// moteur. Fermeture demandée (`close_requested`) avant la création de la fenêtre, qui a lieu
+/// au lancement de la boucle : la fenêtre est fermée dès qu'elle existe (`Ready`).
+fn run_app<R: Runtime>(app: App<R>, close_requested: Arc<AtomicBool>) {
+    app.run_return(move |app, event| match event {
+        RunEvent::Ready if close_requested.load(Ordering::SeqCst) => close_main(app),
+        RunEvent::Exit => {
             events::stop(app);
             release(app);
         }
+        _ => {}
     });
 }
 
