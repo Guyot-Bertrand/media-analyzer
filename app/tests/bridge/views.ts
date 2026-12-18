@@ -99,13 +99,24 @@ export function panelsAt(s: ViewsState, pres: number): boolean {
   );
 }
 
+/** Ce que `everyViewAt` vérifie en plus des vues. */
+export interface ViewsExpect {
+  /** Nombre exact de lignes du rapport rendues sur l'image (toutes marquées courantes). */
+  messages?: number;
+  /** Au moins une ligne du rapport rendue sur l'image (et marquée courante). */
+  someMessage?: boolean;
+  /** Décalage du numéro incrusté de la vidéo montrée (`code_offsets` du manifeste ; 0 par défaut). */
+  codeOffset?: number;
+}
+
 /**
  * Attend que toutes les vues soient sur l'image `pres` : vignettes, barre de position, panneau
- * Données et rapport, puis la vue Vidéo (image annoncée et numéro incrusté de ses pixels) et la
- * vue Syntaxe ; rend l'écran sur la vue Vidéo. `messages` : nombre de lignes du rapport attendues
- * sur cette image (toutes marquées courantes), non vérifié si absent. L'échec dit l'état des vues.
+ * Données et rapport, puis la vue Vidéo (image annoncée et numéro incrusté de ses pixels,
+ * `(pres + codeOffset) mod 65 536`) et la vue Syntaxe ; rend l'écran sur la vue Vidéo. L'échec
+ * dit l'état des vues et l'erreur d'origine.
  */
-export async function everyViewAt(d: SweepDriver, pres: number, messages?: number): Promise<void> {
+export async function everyViewAt(d: SweepDriver, pres: number, want: ViewsExpect = {}): Promise<void> {
+  const expectedCode = codeOf(pres + (want.codeOffset ?? 0));
   let last: ViewsState | null = null;
   let code: number | null = null;
   const wait = async (what: string, cond: (s: ViewsState) => boolean, pixels = false): Promise<void> => {
@@ -113,13 +124,18 @@ export async function everyViewAt(d: SweepDriver, pres: number, messages?: numbe
       await d.until(what, async () => {
         last = await d.run(viewsState, "");
         code = pixels ? await d.run(frameCode, VIDEO_CANVAS) : null;
-        return cond(last) && (!pixels || code === codeOf(pres));
+        return cond(last) && (!pixels || code === expectedCode);
       });
-    } catch {
-      throw new Error(`attendu : ${what} ; vues : ${JSON.stringify(last)}${pixels ? `, pixels : ${code}` : ""}`);
+    } catch (e) {
+      const seen = `vues : ${JSON.stringify(last)}${pixels ? `, pixels : ${code} (attendus ${expectedCode})` : ""}`;
+      throw new Error(`attendu : ${what} ; ${seen} ; origine : ${e instanceof Error ? e.message : String(e)}`, { cause: e });
     }
   };
-  await wait(`vignettes, position, données et rapport sur l'image ${pres}`, (s) => panelsAt(s, pres) && (messages === undefined || reportRowsAt(s, pres) === messages));
+  const report = (s: ViewsState): boolean => {
+    const n = reportRowsAt(s, pres);
+    return (want.messages === undefined || n === want.messages) && (want.someMessage !== true || n > 0);
+  };
+  await wait(`vignettes, position, données et rapport sur l'image ${pres}`, (s) => panelsAt(s, pres) && report(s));
   await d.click("#tab-video");
   await wait(`vue Vidéo sur l'image ${pres}`, (s) => s.video === pres, true);
   await d.click("#tab-syntax");
