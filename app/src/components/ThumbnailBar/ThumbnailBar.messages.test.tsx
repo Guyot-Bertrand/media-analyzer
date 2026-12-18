@@ -163,6 +163,18 @@ describe("thumbnail bar messages", () => {
     expect(currentPres(store)).toBe(12);
   });
 
+  test("an entry that is not a number leaves a pending goto alone", async () => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("goto-input")).toHaveValue("5"));
+    goTo("20");
+    await waitFor(() => expect(replies.has(20)).toBe(true));
+    goTo("abc");
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(20);
+  });
+
   test("a late issue target never undoes a newer navigation", async () => {
     const nav = syntheticNavEngine({ rows: [syntheticIssueRow(4, 15)] });
     let release: () => void = () => undefined;
