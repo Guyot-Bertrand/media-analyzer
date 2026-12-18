@@ -15,6 +15,7 @@
     "test:unit": "vitest run",
     "build": "vite build",
     "build:mock": "vite build --mode mock",
+    "visual:compare": "vite build && node scripts/compare-mockups.mjs",
     "e2e:mock": "PLAYWRIGHT_JSON_OUTPUT_FILE=../target/ui/playwright-mock.json playwright test --project=mock",
     "e2e:bridge": "PLAYWRIGHT_JSON_OUTPUT_FILE=../target/ui/playwright-bridge.json playwright test --project=bridge",
     "e2e:tauri": "xvfb-run -a -s '-screen 0 1920x1200x24' wdio run tests/tauri/wdio.conf.ts",
