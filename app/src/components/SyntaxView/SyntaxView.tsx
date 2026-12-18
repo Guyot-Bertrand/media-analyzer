@@ -53,6 +53,8 @@ export const SYNTAX_SHORTCUTS = {
   next: "F3",
   expand: "Ctrl+Shift++",
   collapse: "Ctrl+Shift+-",
+  /** Autre notation du même raccourci (claviers où le tiret demande Maj). */
+  collapseAlt: "Ctrl+Shift+_",
   hex: "Ctrl+Shift+H",
 } as const;
 
@@ -208,7 +210,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     { keys: SYNTAX_SHORTCUTS.next, run: () => stepMatch(1) },
     { keys: SYNTAX_SHORTCUTS.expand, run: () => setExp({ all: true, flipped: new Set() }) },
     { keys: SYNTAX_SHORTCUTS.collapse, run: () => setExp({ all: false, flipped: new Set() }) },
-    { keys: "Ctrl+Shift+_", run: () => setExp({ all: false, flipped: new Set() }) },
+    { keys: SYNTAX_SHORTCUTS.collapseAlt, run: () => setExp({ all: false, flipped: new Set() }) },
     { keys: SYNTAX_SHORTCUTS.hex, run: () => setShowHex((h) => !h) },
   ]);
 

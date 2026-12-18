@@ -62,6 +62,22 @@ const DEFAULT_ALPHA = 70;
 /** Pas du réglage de transparence au clavier (T / Maj+T). */
 const ALPHA_STEP = 10;
 
+/** Raccourcis de la vue (lus aussi par le dialogue « Raccourcis clavier »). */
+export const VIDEO_SHORTCUTS = {
+  zoomIn: "Ctrl++",
+  zoomInShift: "Ctrl+Shift++",
+  zoomInEquals: "Ctrl+=",
+  zoomOut: "Ctrl+-",
+  fit: "Ctrl+0",
+  planeY: "Shift+Y",
+  planeU: "Shift+U",
+  planeV: "Shift+V",
+  slices: "G",
+  tiles: "Shift+G",
+  alphaUp: "T",
+  alphaDown: "Shift+T",
+} as const;
+
 /** Taille d'un élément, suivie (boîte mesurée au montage, puis `ResizeObserver`). */
 function useSize(ref: React.RefObject<HTMLElement | null>): Size {
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
@@ -407,18 +423,18 @@ export function VideoView({
   const toggleShow = (k: "y" | "u" | "v"): void => setShow((s) => ({ ...s, [k]: !s[k] }));
   const toggleGrid = (k: "slices" | "tiles"): void => setGrids((g) => ({ ...g, [k]: !g[k] }));
   const shortcuts: Shortcut[] = [
-    { keys: "Ctrl++", run: () => zoomBy(1) },
-    { keys: "Ctrl+Shift++", run: () => zoomBy(1) },
-    { keys: "Ctrl+=", run: () => zoomBy(1) },
-    { keys: "Ctrl+-", run: () => zoomBy(-1) },
-    { keys: "Ctrl+0", run: fit },
-    { keys: "Shift+Y", run: () => toggleShow("y") },
-    { keys: "Shift+U", run: () => toggleShow("u") },
-    { keys: "Shift+V", run: () => toggleShow("v") },
-    { keys: "G", run: () => toggleGrid("slices") },
-    { keys: "Shift+G", run: () => toggleGrid("tiles") },
-    { keys: "T", run: () => setAlpha((a) => Math.min(100, a + ALPHA_STEP)) },
-    { keys: "Shift+T", run: () => setAlpha((a) => Math.max(0, a - ALPHA_STEP)) },
+    { keys: VIDEO_SHORTCUTS.zoomIn, run: () => zoomBy(1) },
+    { keys: VIDEO_SHORTCUTS.zoomInShift, run: () => zoomBy(1) },
+    { keys: VIDEO_SHORTCUTS.zoomInEquals, run: () => zoomBy(1) },
+    { keys: VIDEO_SHORTCUTS.zoomOut, run: () => zoomBy(-1) },
+    { keys: VIDEO_SHORTCUTS.fit, run: fit },
+    { keys: VIDEO_SHORTCUTS.planeY, run: () => toggleShow("y") },
+    { keys: VIDEO_SHORTCUTS.planeU, run: () => toggleShow("u") },
+    { keys: VIDEO_SHORTCUTS.planeV, run: () => toggleShow("v") },
+    { keys: VIDEO_SHORTCUTS.slices, run: () => toggleGrid("slices") },
+    { keys: VIDEO_SHORTCUTS.tiles, run: () => toggleGrid("tiles") },
+    { keys: VIDEO_SHORTCUTS.alphaUp, run: () => setAlpha((a) => Math.min(100, a + ALPHA_STEP)) },
+    { keys: VIDEO_SHORTCUTS.alphaDown, run: () => setAlpha((a) => Math.max(0, a - ALPHA_STEP)) },
   ];
   useShortcuts(shortcuts);
 

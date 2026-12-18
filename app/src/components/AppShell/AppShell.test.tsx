@@ -16,8 +16,23 @@ import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import type { ExportViewRequest } from "@contract";
+import type { Shortcut } from "../../hooks/useShortcuts";
+import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
 import { AppShell, viewToExport } from "./AppShell";
 import { layoutFor } from "./layout";
+
+// Touches passées à `useShortcuts` par toutes les vues montées (test des raccourcis de l'aide).
+const bound = vi.hoisted(() => new Set<string>());
+vi.mock("../../hooks/useShortcuts", async (orig) => {
+  const m = await orig<typeof import("../../hooks/useShortcuts")>();
+  return {
+    ...m,
+    useShortcuts: (list: Shortcut[]) => {
+      for (const s of list) bound.add(s.keys);
+      m.useShortcuts(list);
+    },
+  };
+});
 
 // Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
 vi.mock("../../video/gl", () => import("../../test/fakeGl"));
@@ -524,5 +539,19 @@ describe("view export", () => {
     expect(screen.getByRole("button", { name: "Récents" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Analyse" }));
     expect(screen.getAllByRole("menuitem")).toHaveLength(3);
+  });
+
+  test("shortcuts dialog lists exactly the keys bound by the views", () => {
+    bound.clear();
+    renderWithApp(<Shell />, {
+      transport: new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() })),
+      prefs: { hidden: SHOWN },
+      state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO } },
+    });
+    // Vidéo montée d'office ; Syntaxe ensuite (Alt+2) : chaque vue câble ses touches à son montage.
+    fireEvent.keyDown(document.body, alt(2));
+    const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
+    expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
+    expect([...listed].filter((k) => !bound.has(k))).toEqual([]);
   });
 });

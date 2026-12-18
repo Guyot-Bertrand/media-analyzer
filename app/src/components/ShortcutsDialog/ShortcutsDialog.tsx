@@ -20,9 +20,11 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }): JSX.Eleme
                 {/* Noms de touches : traduits seulement la touche Maj et les libellés de `key-*`. */}
                 <kbd
                   className="mono"
-                  {...(row.keysLabelId !== undefined || row.keys?.includes("Shift") === true ? {} : { translate: "no" as const })}
+                  {...(row.keysLabelId !== undefined || (row.shown === undefined && row.keys[0]?.includes("Shift") === true) ? {} : { translate: "no" as const })}
                 >
-                  {row.keysLabelId !== undefined ? t(row.keysLabelId) : shortcutLabel(row.keys ?? "", t("key-shift"))}
+                  {row.keysLabelId !== undefined
+                    ? t(row.keysLabelId)
+                    : (row.shown ?? shortcutLabel(row.keys[0] ?? "", t("key-shift")))}
                 </kbd>
               </li>
             ))}
