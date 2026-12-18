@@ -9,7 +9,8 @@
 //! Commandes (noms appelés par l'interface) : `engine_call`, `host_stat`, `host_complete`,
 //! `host_list`, `host_home`, `host_info`, `host_quit`, `open_dialog`, `take_initial_path` ;
 //! avec la feature `test-hooks` seulement, `test_drop`. Événements émis vers la fenêtre :
-//! `ma-engine`, `ma-open-path`, `ma-drop`, `ma-drag`.
+//! `ma-engine`, `ma-open-path`, `ma-drop`, `ma-drag`. Avant les scripts de la page, la locale du
+//! système lue dans l'environnement est posée dans `window.__MA_SYSTEM_LANG` (voir [`locale`]).
 //!
 //! Lancement en deux temps ([`Window`]) : [`Window::open`] construit l'application, dont le
 //! greffon `tauri-plugin-single-instance` ; une 2e instance y passe ses arguments à la première
@@ -21,6 +22,7 @@ pub mod assets;
 mod commands;
 pub mod events;
 pub mod frame;
+mod locale;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -300,7 +302,15 @@ fn base<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             .js_init_script(CONSOLE_GUARD.to_owned())
             .build(),
     );
+    // Locale du système lue dans l'environnement, posée avant les scripts de la page (voir
+    // [`locale`]) : la langue de l'interface est juste dès le premier rendu.
+    let system = locale::system_locale(|name| std::env::var(name).ok());
     builder
+        .plugin(
+            tauri::plugin::Builder::<R>::new("ma-system-locale")
+                .js_init_script(locale::init_script(&system))
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri::plugin::Builder::<R>::new("ma-navigation")

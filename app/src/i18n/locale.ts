@@ -23,6 +23,28 @@ export function resolveLocale(setting: Language, navigatorLanguages: readonly st
   return first !== undefined && isEnglish(first) ? "en" : "fr";
 }
 
+/**
+ * Langues du système d'après une locale POSIX (`de_DE.UTF-8` ⇒ `de-DE`) : jeu de caractères et
+ * modificateur (`@euro`) retirés ; `C`, `POSIX` (avec ou sans jeu de caractères) et le vide ne
+ * désignent aucune langue (⇒ français par défaut).
+ */
+export function systemLanguages(posix: string): string[] {
+  const base = (posix.trim().split("@")[0] ?? "").split(".")[0] ?? "";
+  if (base === "" || base === "C" || base === "POSIX") return [];
+  return [base.replace("_", "-")];
+}
+
+/**
+ * Locale du système posée par la fenêtre de bureau avant les scripts de la page
+ * (`window.__MA_SYSTEM_LANG`, lue dans l'environnement : WebKitGTK la tire de la locale chargée et
+ * annonce `en-US` pour une locale absente ou `C`) ; `undefined` hors de la fenêtre (le pont garde
+ * les langues du navigateur).
+ */
+export function windowSystemLanguages(w: object): string[] | undefined {
+  const raw = (w as { __MA_SYSTEM_LANG?: unknown }).__MA_SYSTEM_LANG;
+  return typeof raw === "string" ? systemLanguages(raw) : undefined;
+}
+
 /** Mode de construction (sous-ensemble de `import.meta.env`). */
 export interface BuildEnv {
   readonly DEV: boolean;

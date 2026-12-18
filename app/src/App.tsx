@@ -8,7 +8,7 @@ import { StoppedScreen } from "./components/StoppedScreen/StoppedScreen";
 import { UpdateBanner } from "./components/UpdateBanner/UpdateBanner";
 import { WelcomeScreen } from "./components/WelcomeScreen/WelcomeScreen";
 import { I18nProvider } from "./i18n/I18nProvider";
-import { resolveLocale, type RenderLocale } from "./i18n/locale";
+import { resolveLocale, windowSystemLanguages, type RenderLocale } from "./i18n/locale";
 import { useApp, useAppStore, useHostInfoLoader } from "./store/context";
 import { useTheme } from "./theme";
 
@@ -74,12 +74,13 @@ export function App({ pseudo = false }: { pseudo?: boolean }): React.JSX.Element
 }
 
 /**
- * Langue de l'interface : réglage `ui.language` du moteur résolu contre les langues du navigateur
- * (« système »), ou pseudo-langue si `pseudo` ; changée à chaud, sans relire les données
+ * Langue de l'interface : réglage `ui.language` du moteur résolu contre la langue du système (dans
+ * la fenêtre, la locale de l'environnement posée par la fenêtre ; sinon les langues du
+ * navigateur), ou pseudo-langue si `pseudo` ; changée à chaud, sans relire les données
  * (I18N.SWITCH.01).
  */
 export function AppLocale({ pseudo = false, children }: { pseudo?: boolean; children: React.ReactNode }): React.JSX.Element {
   const language = useApp((s) => s.settings?.ui.language ?? "system");
-  const locale: RenderLocale = pseudo ? "pseudo" : resolveLocale(language, navigator.languages);
+  const locale: RenderLocale = pseudo ? "pseudo" : resolveLocale(language, windowSystemLanguages(window) ?? navigator.languages);
   return <I18nProvider locale={locale}>{children}</I18nProvider>;
 }
