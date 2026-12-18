@@ -218,6 +218,31 @@ fn stale_base_of_killed_instance_is_removed_at_startup() {
     assert_eq!(names(d.path()), vec![format!("{}.lock", w.instance())]);
 }
 
+/// Instance tuée pendant le passage de sa base en WAL (création) : SQLite y laisse un journal
+/// d'annulation (`-journal`), supprimé au démarrage suivant avec le reste (M7, Tâche 12 : vu
+/// dans `workspace.e2e.ts`).
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn rollback_journal_of_killed_instance_is_removed_at_startup() {
+    let d = private_tempdir();
+    let mut child = spawn_child(d.path());
+    let base = child_files(d.path(), &child)
+        .into_iter()
+        .find(|n| n.ends_with(".sqlite"))
+        .expect("base de l'enfant");
+    child.kill();
+    let journal = format!("{base}-journal");
+    fs::write(d.path().join(&journal), b"x").unwrap();
+    let (w, report) = Workspace::open(d.path()).unwrap();
+    assert!(
+        report.removed.iter().any(|p| p.ends_with(&journal)),
+        "{journal} absent de removed : {:?}",
+        report.removed
+    );
+    assert!(child_files(d.path(), &child).is_empty());
+    assert_eq!(names(d.path()), vec![format!("{}.lock", w.instance())]);
+}
+
 #[ma_trace::covers("SET.WORK.01")]
 #[test]
 fn live_instance_base_is_kept() {
