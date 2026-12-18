@@ -28,6 +28,8 @@
   source: 02 §8 ; 04 §2.1
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : saut p95 1 369 ms sur `uhd_big` dans la
   # fenêtre, 709 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
+  # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), saut p95
+  # 340 ms ; verdict sur l'écran réel en attente du porteur ; reste validated (le banc n'est pas dans cargo xtask ci).
   status: validated
 
 - id: PERF.STEP.01
@@ -41,6 +43,8 @@
   source: 02 §8 ; 04 §1 (condition 1)
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : pas avant p95 968 ms (Ajusté) et 946 ms (100 %)
   # sur `uhd_big` dans la fenêtre, 532 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
+  # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), pas avant
+  # p95 62 ms (Ajusté), 68 ms (100 %) ; verdict sur l'écran réel en attente du porteur ; reste validated.
   status: validated
 
 - id: PERF.STEP.02
@@ -55,6 +59,8 @@
   source: 02 §8 ; 04 §1 (condition 2), §2.1 ; 06 §5 (décision du porteur du 2026-10-31, options 1 et 2)
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : pas arrière p95 985 ms, max 1 413 ms sur
   # `uhd_big` dans la fenêtre (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
+  # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), pas arrière
+  # p95 80 ms, max 216 ms ; verdict sur l'écran réel en attente du porteur ; reste validated.
   status: validated
 
 - id: PERF.XFER.01
@@ -93,6 +99,8 @@
   # 2026-12-16 (M6b, Tâche 13) : reste validated — critère tenu par la mesure : 1 171 à 1 188 Mio pendant le
   # parcours de mesure, 1 449 Mio au pic de l'exécution, 1 155 Mio au repos (13-mesures-m6b.md §4.2) ;
   # aucun test e2e en CI (le banc en est exclu), 05 « Reports de M6b ».
+  # 2026-12-18 (M7, 14-mesures-m7.md §7.2) : retrouvé sous Xvfb (campagne t4b), 1 169 Mio au pic du parcours (banc),
+  # 1 192 Mio (ps toutes les 5 s) ; reste validated.
   status: validated
 
 - id: PERF.INDEX.01
