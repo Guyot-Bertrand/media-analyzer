@@ -59,6 +59,9 @@ pub struct Entry {
     pub muxrate: Option<u64>,
     /// `size_change` : taille (« `WxH` ») de la 2e séquence, à partir de l'image `frames / 2`.
     pub second_size: Option<String>,
+    /// MPTS : décalage du numéro incrusté par vidéo, dans l'ordre des programmes (absent = 0).
+    #[serde(default)]
+    pub code_offsets: Vec<u32>,
     /// Empreinte du fichier entier (« fnv1a64:<16 chiffres hexadécimaux> ») : une source
     /// d'injections dont `FFmpeg` changerait le contenu fait échouer la génération (« source
     /// modifiée : mettre à jour le manifeste »).
@@ -597,19 +600,34 @@ fn make_ref(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Recette de `mpts_3prog` : trois vidéos H.264, un programme chacun.
+/// Filtres d'incrustation des trois vidéos de `mpts_3prog`, un par programme : la vidéo `k`
+/// commence au numéro `code_offsets[k]` (vidéos distinctes).
+fn mpts_filters(e: &Entry) -> anyhow::Result<Vec<String>> {
+    let (w, h) = e.dims()?;
+    Ok((0..3)
+        .map(|k| {
+            let first = e.code_offsets.get(k).copied().unwrap_or(0);
+            code_filter_from(w, h, e.code_modulo, "yuv420p", first)
+        })
+        .collect())
+}
+
+/// Recette de `mpts_3prog` : trois vidéos H.264, un programme chacun, numéros décalés par
+/// programme (`code_offsets`).
 fn make_mpts(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     let (w, h) = e.dims()?;
     let src = format!("testsrc2=size={w}x{h}:rate={}", e.fps);
-    let filter = code_filter(w, h, e.code_modulo, "yuv420p");
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error", "-y"]);
     for _ in 0..3 {
         cmd.args(["-f", "lavfi", "-i", &src]);
     }
     cmd.args(["-map", "0:v", "-map", "1:v", "-map", "2:v"])
-        .args(["-frames:v", &e.frames.to_string(), "-vf", &filter])
-        .args(encoder_args(e)?);
+        .args(["-frames:v", &e.frames.to_string()]);
+    for (k, filter) in mpts_filters(e)?.iter().enumerate() {
+        cmd.args([format!("-filter:v:{k}").as_str(), filter]);
+    }
+    cmd.args(encoder_args(e)?);
     for k in 0..3 {
         cmd.args([
             "-program",
@@ -2560,6 +2578,28 @@ mod tests {
         assert!(second.contains("-colorspace bt709"), "{second}");
         assert!(second.contains("-color_range pc"), "{second}");
         assert!(recheck_present(sc));
+    }
+
+    #[test]
+    fn mpts_filters_start_each_program_at_its_offset() {
+        let mut e: Entry = toml::from_str(
+            "name = \"m\"\nfile = \"m.ts\"\ncodec = \"h264\"\nprofile = \"High\"\nsize = \"640x360\"\n\
+             fps = 25\nframes = 50\ngop = 25\nbframes = 2\ncode_bits = 16\ncode_modulo = 65536\n\
+             features = [\"mpts\"]\nbig = false\ncode_offsets = [0, 1000, 2000]\n",
+        )
+        .unwrap();
+        let f = mpts_filters(&e).unwrap();
+        assert!(f[0].contains("mod(N,65536)"), "{}", f[0]);
+        assert!(f[1].contains("mod((N+1000),65536)"), "{}", f[1]);
+        assert!(f[2].contains("mod((N+2000),65536)"), "{}", f[2]);
+        // Sans `code_offsets` : les trois vidéos numérotées depuis 0.
+        e.code_offsets.clear();
+        assert!(
+            mpts_filters(&e)
+                .unwrap()
+                .iter()
+                .all(|f| f.contains("mod(N,65536)"))
+        );
     }
 
     #[test]

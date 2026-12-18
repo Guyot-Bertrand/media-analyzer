@@ -308,6 +308,33 @@ fn engine_with_real_ffmpeg() -> TestEngine {
     )
 }
 
+/// Les trois vidéos de `mpts_3prog` sont distinctes : la vidéo du programme `p` porte le numéro
+/// décalé du manifeste (`code_offsets`), et chacune montre ses propres images.
+#[ma_trace::covers("STRUCT.TREE.05")]
+#[test]
+fn each_program_of_mpts_3prog_shows_its_own_pictures() {
+    let t = engine_with_real_ffmpeg();
+    let m = ma_testkit::manifest("mpts_3prog");
+    let (s, _) = open_indexed(&t, &corpus_file("mpts_3prog"));
+    let mut videos = t.session().file.expect("fichier").videos;
+    videos.sort_by_key(|v| v.program);
+    assert_eq!(
+        videos.iter().map(|v| v.program).collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(3)]
+    );
+    for (k, v) in videos.iter().enumerate() {
+        for pres in [0, m.frames - 1] {
+            let (ticket, d) = frame(&t, s, req(v.video, pres, (640, 360)));
+            assert_eq!(
+                corpus_code(&t, s, ticket, &d),
+                (pres + m.code_offset(k)) % m.code_modulo,
+                "programme {:?}, image {pres}",
+                v.program
+            );
+        }
+    }
+}
+
 #[ma_trace::covers("SET.VIDEO.01")]
 #[test]
 fn hardware_decoding_disabled_gives_software_and_correct_pictures() {
