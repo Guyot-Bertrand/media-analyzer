@@ -238,10 +238,11 @@ impl std::fmt::Debug for Store {
     }
 }
 
-/// Supprime la base, `-wal` et `-shm` ; rend le nombre de suppressions en échec.
+/// Supprime la base, `-wal`, `-shm` et `-journal` (laissé par une création interrompue) ; rend
+/// le nombre de suppressions en échec.
 fn remove_files(path: &Path) -> usize {
     let mut failures = 0;
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = path.to_path_buf().into_os_string();
         name.push(suffix);
         match std::fs::remove_file(PathBuf::from(name)) {
