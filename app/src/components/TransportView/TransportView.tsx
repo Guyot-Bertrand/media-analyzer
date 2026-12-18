@@ -15,6 +15,7 @@ import { formatPid } from "../../format/pid";
 import { useCoalescedQuery } from "../../hooks/useCoalescedQuery";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
+import type { TrFilter } from "../../store/app";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { goToFrame } from "../../store/goto";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
@@ -23,7 +24,7 @@ import { Tooltip } from "../Tooltip/Tooltip";
 import { TtsNotice } from "../StructureTree/TtsNotice";
 import { isTts } from "../StructureTree/tree";
 import { Histogram } from "./Histogram";
-import { INDICATOR_NAMES, formatArrival, pidsOf, stateLabelId, stateLed } from "./indicators";
+import { INDICATOR_NAMES, formatArrival, pidsOf, stateLabelId, stateLed, trFilterPids } from "./indicators";
 import { PcrPanel } from "./PcrPanel";
 import "./TransportView.css";
 
@@ -88,18 +89,13 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
   }, [client, session]);
   const wanted = String(events.session === session ? events.n : 0);
 
-  // Filtre par PID ou par programme (l'un ou l'autre), propre à la session. Les PID d'un
-  // programme sont ceux que l'arbre du moteur range sous lui (PMT, flux, PCR).
-  const [filter, setFilter] = useState<{ session: number | null; by: "pid" | "program" | null; value: number }>({
-    session: null,
-    by: null,
-    value: 0,
-  });
-  const by = filter.session === session ? filter.by : null;
+  // Filtre par PID ou par programme (l'un ou l'autre), propre à la session (remis à zéro par une
+  // nouvelle session) ; gardé dans le store, que l'export de la vue relit. Les PID d'un programme
+  // sont ceux que l'arbre du moteur range sous lui (PMT, flux, PCR).
+  const filter = useApp((s) => s.trFilter);
+  const setFilter = (f: TrFilter): void => store.getState().setTrFilter(f);
   const { pids: allPids, pcrPids, programs } = useMemo(() => pidsOf(root), [root]);
-  const pid = by === "pid" ? filter.value : null;
-  const program = by === "program" ? (programs.find((p) => p.program === filter.value) ?? null) : null;
-  const filterPids = pid !== null ? [pid] : (program?.pids ?? []);
+  const { pid, program, pids: filterPids } = trFilterPids(session === null ? { by: null, value: 0 } : filter, programs);
   const filtered = filterPids.length > 0;
 
   const [attempt, setAttempt] = useState(0);
@@ -179,7 +175,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
             data-testid="tr-filter-program"
             disabled={session === null}
             onChange={(e) =>
-              setFilter({ session, by: e.target.value === "" ? null : "program", value: Number(e.target.value) })
+              setFilter({ by: e.target.value === "" ? null : "program", value: Number(e.target.value) })
             }
           >
             <option value="">{t("tr-all")}</option>
@@ -199,7 +195,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
             value={pid === null ? "" : String(pid)}
             data-testid="tr-filter-pid"
             disabled={session === null}
-            onChange={(e) => setFilter({ session, by: e.target.value === "" ? null : "pid", value: Number(e.target.value) })}
+            onChange={(e) => setFilter({ by: e.target.value === "" ? null : "pid", value: Number(e.target.value) })}
           >
             <option value="">{t("tr-all")}</option>
             {allPids.map((p) => (

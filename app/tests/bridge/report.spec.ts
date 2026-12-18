@@ -1,6 +1,6 @@
 // Rapport sur le pont (vrai moteur, corpus généré) : colonnes de `tr_cc` et message global de
 // `tts_h264`, compteur des erreurs et recherche « PCR » sur `tr_pcr`, groupe « × 4 » des erreurs 1.4
-// de `tr_cc` sur 0x0101, navigation par double-clic, exports CSV et texte, défilement jusqu'au
+// de `tr_cc` sur 0x0101, navigation par double-clic, exports CSV et texte (rapport, vue Débits), défilement jusqu'au
 // dernier message de `tr_flood`. Analyses lancées dès la fin de l'indexation, sans sourdine
 // (`report.mute_after = 0` : les 110 097 erreurs 1.4 de `tr_flood` sont toutes enregistrées).
 // Les valeurs fixées par les critères (YAML, manifeste du corpus) sont écrites en dur.
@@ -340,6 +340,36 @@ test.describe("english interface", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("bitrate view csv export starts with its columns", async ({ app }) => {
+  covers("RPT.EXPORT.01");
+  const { page } = app;
+  const dir = mkdtempSync(join(tmpdir(), "ma-view-export-"));
+  try {
+    await open(app, "tr_cc.ts", "6", "8", "0");
+    // Vue Vidéo : rien à exporter, le bouton est inactif.
+    const button = page.getByTestId("toolbar-export");
+    await expect(page.getByTestId("view")).toHaveAttribute("data-tab", "video");
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await page.locator("#tab-bitrate").click();
+    await expect(button).not.toHaveAttribute("aria-disabled", "true");
+    await button.click();
+    await page.getByRole("menuitem", { name: "Vue Débits…" }).click();
+    const dialog = page.getByTestId("export-dialog");
+    await expect(page.getByTestId("export-scope")).toHaveText(/fenêtre de 1\s000 ms/);
+    await page.getByTestId("export-format-csv").check();
+    const path = join(dir, "debits.csv");
+    await page.getByTestId("export-path").fill(path);
+    await page.getByTestId("export-start").click();
+    await expect(dialog).toHaveAttribute("data-state", "done");
+    const lines = readFileSync(path, "utf8").split("\n");
+    expect(lines[0]).toBe("pid,packets,share,mean_bps,min_bps,max_bps");
+    // Le multiplex d'abord (PID vide, part 1), puis un PID par ligne.
+    expect(lines[1]).toMatch(/^,\d+,1\.000000,/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("tr_flood report scrolls to its last message", async ({ app, engine }) => {

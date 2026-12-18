@@ -14,7 +14,9 @@ import { renderWithApp } from "../../test/render";
 import { TabBar } from "../Tabs/Tabs";
 import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
-import { AppShell } from "./AppShell";
+import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
+import type { ExportViewRequest } from "@contract";
+import { AppShell, viewToExport } from "./AppShell";
 import { layoutFor } from "./layout";
 
 // Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
@@ -229,12 +231,15 @@ describe("app shell", () => {
     act(() => recent.focus());
     expect(screen.getByRole("tooltip")).toHaveTextContent("Rouvrir un fichier récent (bientôt)");
     act(() => recent.blur());
+    // Export sans fichier : inactif, l'infobulle dit pourquoi.
     const exportView = screen.getByRole("button", { name: "Exporter la vue" });
     expect(exportView).toHaveAttribute("aria-disabled", "true");
     fireEvent.mouseEnter(exportView);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("(bientôt)");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("aucun fichier ouvert");
     expect(screen.getByRole("tooltip")).not.toHaveTextContent("Ctrl");
     fireEvent.mouseLeave(exportView);
+    fireEvent.click(exportView);
+    expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(recent);
     expect(store.getState().prefs.recent).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -259,5 +264,161 @@ describe("app shell", () => {
       expect(transport.calls).toContainEqual({ method: "open", request: { path: "/synthetic/one_program.ts" } }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+/** Moteur de l'export des vues : arbre, image courante (rang de décodage = présentation + 100), export. */
+function exportEngine(): FakeTransport {
+  const t: FakeTransport = new FakeTransport();
+  t
+    .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+    .on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 25, items: [syntheticFrameItem(r.pres_idx, { decode_idx: r.pres_idx + 100 })] },
+    }))
+    .on("export_view", (r) => ({ session: r.session, value: { job: 8 + viewExports(t).length } }));
+  return t;
+}
+
+/** Tâche d'export `job` finie, puis dialogue fermé. */
+async function finishExport(transport: FakeTransport, job: number): Promise<void> {
+  const dialog = screen.getByTestId("export-dialog");
+  await waitFor(() => expect(dialog).toHaveAttribute("data-state", "running"));
+  act(() =>
+    transport.emit({
+      type: "job",
+      job: { job, session: 1, kind: "export", priority: "background", state: "done", progress: 1, step: "writing", runs: [], error: null },
+    }),
+  );
+  fireEvent.click(within(dialog).getByTestId("export-close"));
+  await waitFor(() => expect(screen.queryByTestId("export-dialog")).toBeNull());
+}
+
+const viewExports = (t: FakeTransport): ExportViewRequest[] =>
+  t.calls.filter((c) => c.method === "export_view").map((c) => c.request as ExportViewRequest);
+
+/** Entrées du menu d'export, ouvert par le bouton de la barre d'outils. */
+function exportMenu(): string[] {
+  fireEvent.click(screen.getByRole("button", { name: "Exporter la vue" }));
+  const menu = screen.getByRole("menu");
+  return within(menu)
+    .getAllByRole("menuitem")
+    .map((e) => e.querySelector(".menu-item-label")?.textContent ?? "");
+}
+
+function pickExport(label: string): void {
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: label }));
+}
+
+describe("view export", () => {
+  let restoreGeometry: () => void = () => undefined;
+  beforeEach(() => {
+    restoreGeometry = installPanelGeometry();
+  });
+  afterEach(() => restoreGeometry());
+
+  const ready = {
+    sessionId: 1,
+    session: syntheticReadySession(1),
+    selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+    current: { video: SYNTHETIC_VIDEO, presIdx: 12 },
+    published: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+  };
+
+  test("viewToExport names the content of each view", () => {
+    covers("RPT.EXPORT.01");
+    const ctx = { frame: { video: SYNTHETIC_VIDEO, decodeIdx: 7 }, trPids: [0x0100, 0x0101], bitrateWindowMs: 100 };
+    expect(viewToExport("syntax", ctx)).toEqual({ type: "syntax_tree", video: SYNTHETIC_VIDEO, decode_idx: 7 });
+    expect(viewToExport("transport", ctx)).toEqual({ type: "tr_summary", pids: [0x0100, 0x0101] });
+    expect(viewToExport("bitrate", ctx)).toEqual({ type: "bitrates", window_ms: 100 });
+    expect(viewToExport("video", ctx)).toBeNull();
+    // Sans image courante, la syntaxe n'a rien à exporter.
+    expect(viewToExport("syntax", { ...ctx, frame: null })).toBeNull();
+  });
+
+  test("export button is inactive on the video view and says why", () => {
+    covers("RPT.EXPORT.01");
+    renderWithApp(<Shell />, { transport: exportEngine(), prefs: { hidden: SHOWN }, state: ready });
+    expect(viewTabs().getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
+    const button = screen.getByRole("button", { name: "Exporter la vue" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    fireEvent.mouseEnter(button);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("La vue Vidéo n’a pas de contenu à exporter");
+    fireEvent.mouseLeave(button);
+    fireEvent.click(button);
+    expect(screen.queryByRole("menu")).toBeNull();
+    // Syntaxe : actif ; le menu propose aussi la structure et les données de l'image.
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Syntaxe" }));
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(exportMenu()).toEqual(["Vue Syntaxe…", "Structure du fichier…", "Données de l’image…"]);
+  });
+
+  test("exported frame is the one named in the dialog", async () => {
+    covers("RPT.EXPORT.01");
+    const transport = exportEngine();
+    const { store } = renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN }, state: ready });
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Syntaxe" }));
+    exportMenu();
+    pickExport("Vue Syntaxe…");
+    const dialog = await screen.findByTestId("export-dialog");
+    const scope = within(dialog).getByTestId("export-scope");
+    expect(scope).toHaveTextContent("Syntaxe de l’image 12 (rang de décodage 112)");
+    // L'image courante change pendant que le dialogue attend : l'export garde celle qu'il annonce.
+    act(() => store.getState().setCurrent(13));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(scope).toHaveTextContent("Syntaxe de l’image 12 (rang de décodage 112)");
+    fireEvent.click(within(dialog).getByTestId("export-start"));
+    await waitFor(() => expect(viewExports(transport)).toHaveLength(1));
+    expect(viewExports(transport)[0]?.export.view).toEqual({ type: "syntax_tree", video: SYNTHETIC_VIDEO, decode_idx: 112 });
+  });
+
+  test("structure and frame data are offered by the export menu", async () => {
+    covers("RPT.EXPORT.01");
+    const transport = exportEngine();
+    renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN }, state: ready });
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Transport" }));
+    exportMenu();
+    pickExport("Données de l’image…");
+    let dialog = await screen.findByTestId("export-dialog");
+    expect(within(dialog).getByTestId("export-scope")).toHaveTextContent("Données de l’image 12 (rang de décodage 112)");
+    fireEvent.click(within(dialog).getByTestId("export-start"));
+    await waitFor(() => expect(viewExports(transport)).toHaveLength(1));
+    expect(viewExports(transport)[0]?.export.view).toEqual({ type: "frame_data", video: SYNTHETIC_VIDEO, decode_idx: 112 });
+    await finishExport(transport, 9);
+    exportMenu();
+    pickExport("Structure du fichier…");
+    dialog = await screen.findByTestId("export-dialog");
+    expect(within(dialog).getByTestId("export-scope")).toHaveTextContent("Structure du fichier");
+    expect(within(dialog).getByTestId("export-path")).toHaveValue("/synthetic/one_program-arbre.csv");
+    fireEvent.click(within(dialog).getByTestId("export-start"));
+    await waitFor(() => expect(viewExports(transport)).toHaveLength(2));
+    expect(viewExports(transport)[1]?.export.view).toEqual({ type: "structure" });
+  });
+
+  test("transport filter and bitrate window come from the views", async () => {
+    covers("RPT.EXPORT.01");
+    const transport = exportEngine();
+    const { store } = renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN }, state: ready });
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Transport" }));
+    fireEvent.change(await screen.findByTestId("tr-filter-pid"), { target: { value: String(0x0101) } });
+    expect(store.getState().trFilter).toEqual({ by: "pid", value: 0x0101 });
+    exportMenu();
+    pickExport("Vue Transport…");
+    let dialog = await screen.findByTestId("export-dialog");
+    fireEvent.click(within(dialog).getByTestId("export-start"));
+    await waitFor(() => expect(viewExports(transport)).toHaveLength(1));
+    expect(viewExports(transport)[0]?.export.view).toEqual({ type: "tr_summary", pids: [0x0101] });
+    await finishExport(transport, 9);
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Débits" }));
+    fireEvent.change(await screen.findByTestId("br-window"), { target: { value: "100" } });
+    expect(store.getState().bitrateWindowMs).toBe(100);
+    exportMenu();
+    pickExport("Vue Débits…");
+    dialog = await screen.findByTestId("export-dialog");
+    expect(within(dialog).getByTestId("export-scope")).toHaveTextContent("fenêtre de 100 ms");
+    fireEvent.click(within(dialog).getByTestId("export-start"));
+    await waitFor(() => expect(viewExports(transport)).toHaveLength(2));
+    expect(viewExports(transport)[1]?.export.view).toEqual({ type: "bitrates", window_ms: 100 });
   });
 });

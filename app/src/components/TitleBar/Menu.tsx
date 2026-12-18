@@ -3,7 +3,7 @@
 // bouton, clic ailleurs ou focus sorti du menu (Tab) ferme. Sous WebKit, un clic ne donne pas le
 // focus au bouton cliqué : l'entrée focalisée le perd sans `relatedTarget` ; pendant un appui dans
 // le menu, cette perte ne ferme pas (le clic qui suit lance l'entrée ou referme le menu).
-import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { shortcutLabel } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -23,11 +23,17 @@ export function Menu({
   label,
   tip,
   items,
+  trigger,
 }: {
   label: string;
   tip: string;
   /** Entrées ; aucune : menu inactif (rien à proposer pour l'instant). */
   items: MenuItem[];
+  /**
+   * Bouton autre que celui de la barre de menus (bouton de la barre d'outils) : classe, contenu
+   * (le libellé reste son nom accessible), identifiant de test.
+   */
+  trigger?: { className: string; content: ReactNode; testId?: string };
 }): JSX.Element {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -110,15 +116,17 @@ export function Menu({
         <button
           ref={button}
           type="button"
-          className="menu-button"
+          className={trigger?.className ?? "menu-button"}
+          aria-label={trigger === undefined ? undefined : label}
           aria-haspopup="menu"
           aria-expanded={open}
           aria-disabled={empty || undefined}
+          data-testid={trigger?.testId}
           onClick={() => {
             if (!empty) setOpen((o) => !o);
           }}
         >
-          {label}
+          {trigger?.content ?? label}
         </button>
       </Tooltip>
       {open && (
