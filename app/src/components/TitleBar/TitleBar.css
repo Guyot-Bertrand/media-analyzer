@@ -184,6 +184,11 @@
   color: var(--text);
 }
 
+.tool-button[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 .tool-button[aria-disabled="true"] {
   color: var(--text-disabled);
   cursor: default;

@@ -708,8 +708,11 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
       {exporting !== null && (
         <ExportDialog
           session={exporting.session}
-          filter={exporting.session === session ? filter : exporting.filter}
-          count={exporting.session === session ? total : exporting.count}
+          source={
+            exporting.session === session
+              ? { kind: "report", filter, count: total }
+              : { kind: "report", filter: exporting.filter, count: exporting.count }
+          }
           running={exporting.session === session ? running : exporting.running}
           onClose={() => setExporting(null)}
         />

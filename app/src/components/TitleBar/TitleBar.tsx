@@ -3,8 +3,10 @@
 // étroit, les boutons perdent leur libellé (maquette Portable). Sans fichier (accueil), les actions
 // sur le fichier sont inactives. Au premier plan (binaire installé, `Host.info`), le menu Fichier
 // propose « Quitter l'application ». « Aller à » et erreur précédente / suivante passent par la barre de
-// vignettes ; réglages (fenêtre des réglages) ; les actions des tâches suivantes (récents, export) sont posées inactives
-// (`aria-disabled`, focalisables, sans action).
+// vignettes ; réglages (fenêtre des réglages) ; « Exporter la vue » ouvre un menu (contenu de la vue,
+// structure, données de l'image) préparé par la coque, inactif avec sa raison quand rien n'est à
+// exporter ; les actions des tâches suivantes (récents) sont posées inactives (`aria-disabled`,
+// focalisables, sans action).
 import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useQuit } from "../../store/context";
@@ -12,7 +14,7 @@ import type { PanelHidden } from "../../store/prefs";
 import type { PanelId } from "../AppShell/layout";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { Icon, Logo, type IconName } from "./icons";
-import { Menu } from "./Menu";
+import { Menu, type MenuItem } from "./Menu";
 import "./TitleBar.css";
 
 /** Raccourci de chaque bascule de panneau (Ctrl+1/2/3 : structure, rapport, données — maquettes). */
@@ -80,6 +82,7 @@ export function TitleBar({
   opening = null,
   navigation,
   onSettings,
+  exportMenu,
 }: {
   compact: boolean;
   hidden: PanelHidden;
@@ -99,6 +102,11 @@ export function TitleBar({
   navigation: { goto: () => void; nextError: () => void; prevError: () => void } | null;
   /** Fenêtre des réglages (sur la section de la vue courante). */
   onSettings: () => void;
+  /**
+   * Menu « Exporter la vue » : entrées, infobulle du bouton ; sans entrée, bouton inactif et
+   * l'infobulle dit pourquoi. Absent : inactif, aucun fichier ouvert.
+   */
+  exportMenu?: { items: MenuItem[]; tip: string };
 }): JSX.Element {
   const t = useT();
   const foreground = useApp((s) => s.hostInfo?.mode === "foreground" || s.hostInfo?.mode === "window");
@@ -178,10 +186,24 @@ export function TitleBar({
           testId="toolbar-open"
           onClick={onOpen}
         />
-        {/* Pas encore faits (M6b) : inactifs, infobulle « bientôt » sans raccourci, comme les menus vides. */}
+        {/* Pas encore fait (M6b) : inactif, infobulle « bientôt » sans raccourci, comme les menus vides. */}
         <ToolButton icon="recent" labelId="tb-recent" compact={compact} disabled />
         <div aria-hidden="true" className="toolbar-divider" />
-        <ToolButton icon="export" labelId="tb-export" compact={compact} disabled />
+        <Menu
+          label={t("tb-export")}
+          tip={exportMenu?.tip ?? t("tb-export-none-tip")}
+          items={exportMenu?.items ?? []}
+          trigger={{
+            className: "tool-button",
+            testId: "toolbar-export",
+            content: (
+              <>
+                <Icon name="export" />
+                {!compact && <span>{t("tb-export")}</span>}
+              </>
+            ),
+          }}
+        />
         <ToolButton icon="goto" labelId="tb-goto" shortcut="Ctrl+G" compact={compact} disabled={navigation === null} onClick={navigation?.goto} />
         <ToolButton
           icon="prevError"

@@ -3,6 +3,7 @@
 // (`IndicatorView.state`), écriture d'un instant d'arrivée. Aucun état n'est déduit ici.
 import type { IndicatorStateName, StructureNode, TrIndicatorCode } from "@contract";
 import type { LedState } from "../Led/Led";
+import type { TrFilter } from "../../store/app";
 
 /** Nom normatif de chaque indicateur (ETSI TR 101 290 §5.2), affiché tel quel. */
 export const INDICATOR_NAMES: Record<TrIndicatorCode, string> = {
@@ -71,6 +72,19 @@ export function formatArrival(ticks: number): string {
 export interface ProgramPids {
   program: number;
   pids: number[];
+}
+
+/**
+ * PID retenus par le filtre de la vue Transport : le PID choisi, ou ceux du programme choisi (vide :
+ * aucun filtre, ou programme absent de l'arbre).
+ */
+export function trFilterPids(
+  filter: TrFilter,
+  programs: readonly ProgramPids[],
+): { pid: number | null; program: ProgramPids | null; pids: number[] } {
+  const pid = filter.by === "pid" ? filter.value : null;
+  const program = filter.by === "program" ? (programs.find((p) => p.program === filter.value) ?? null) : null;
+  return { pid, program, pids: pid !== null ? [pid] : (program?.pids ?? []) };
 }
 
 /**

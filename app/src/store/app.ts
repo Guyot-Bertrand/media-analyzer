@@ -39,6 +39,18 @@ export interface Fallback {
   reason: MsgRef;
 }
 
+/**
+ * Filtre de la vue Transport : par PID ou par programme (l'un ou l'autre), propre à la session.
+ * Gardé dans le store pour que « Exporter la vue » exporte ce que la vue montre.
+ */
+export interface TrFilter {
+  by: "pid" | "program" | null;
+  value: number;
+}
+
+/** Fenêtre des débits par défaut (ms). */
+export const DEFAULT_BITRATE_WINDOW_MS = 1000;
+
 /** Nombre de replis gardés par session. */
 const FALLBACK_CAP = 64;
 
@@ -64,6 +76,10 @@ export interface AppState {
   selection: { video: number | null; pid: number | null };
   /** Image courante globale (présentation), suivie par toutes les vues. */
   current: Current | null;
+  /** Filtre de la vue Transport (session courante). */
+  trFilter: TrFilter;
+  /** Fenêtre des statistiques de la vue Débits (ms). */
+  bitrateWindowMs: number;
   jobs: Record<JobId, JobInfo>;
   decodeMode: Record<number, DecodeModeName>;
   /** Replis du décodage matériel vers le logiciel (`decode`, `fell_back_to_software`), par arrivée. */
@@ -83,6 +99,8 @@ export interface AppState {
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
   selectStream(pid: number | null, video: number | null): void;
+  setTrFilter(f: TrFilter): void;
+  setBitrateWindow(ms: number): void;
   applyEvent(e: Event): void;
   applySnapshot(s: Snapshot): void;
   /**
@@ -124,6 +142,7 @@ function sessionReset(): Pick<
   | "generation"
   | "selection"
   | "current"
+  | "trFilter"
   | "jobs"
   | "decodeMode"
   | "fallbacks"
@@ -136,6 +155,7 @@ function sessionReset(): Pick<
     generation: null,
     selection: { video: null, pid: null },
     current: null,
+    trFilter: { by: null, value: 0 },
     jobs: {},
     decodeMode: {},
     fallbacks: [],
@@ -268,6 +288,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     settings: null,
     prefs: prefsStorage.load(),
     reportSearch: false,
+    bitrateWindowMs: DEFAULT_BITRATE_WINDOW_MS,
 
     setCurrent(presIdx, video) {
       const s = get();
@@ -288,6 +309,14 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           .answer("select_video", { session: s.sessionId, video })
           .catch(logFailure("select_video failed"));
       }
+    },
+
+    setTrFilter(f) {
+      set({ trFilter: f });
+    },
+
+    setBitrateWindow(ms) {
+      set({ bitrateWindowMs: ms });
     },
 
     applyEvent(e) {
