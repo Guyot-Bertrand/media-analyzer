@@ -10,7 +10,7 @@
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, expect, test } from "./fixtures";
 import { pseudoDefects } from "./probes";
-import { SETTINGS, SWEEP_VIEWPORTS, WELCOME, analysed, closeFile, driver, eachSection, eachState } from "./sweep";
+import { SETTINGS, SWEEP_VIEWPORTS, WELCOME, analysed, closeFile, driver, eachPopup, eachSection, eachState } from "./sweep";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "always"\n', build: "dist-mock" });
 
@@ -35,6 +35,7 @@ for (const viewport of SWEEP_VIEWPORTS) {
       await expect(page.locator("#tab-video")).toContainText("⟦");
       await eachState(page, collect('[data-testid="shell"]'));
       await eachSection(page, collect(SETTINGS));
+      await eachPopup(page, (state, root) => collect(root)(state));
       // Accueil après fermeture, le fichier dans les récents.
       await closeFile(page);
       await collect(WELCOME)("accueil:récent");

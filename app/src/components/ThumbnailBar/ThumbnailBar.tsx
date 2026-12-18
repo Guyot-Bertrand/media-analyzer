@@ -29,7 +29,7 @@ import { PositionBar } from "../PositionBar/PositionBar";
 import { markerBuckets, markerLabels } from "../PositionBar/position";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
-import { BUTTON_KEYS, ICONS, NavButton, type ButtonId } from "./NavButton";
+import { BUTTON_KEYS, GOTO_SHORTCUT, ICONS, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT, NavButton, type ButtonId } from "./NavButton";
 import { useHeldKeys, useNavTargets, useWidth, useWindowStart } from "./navHooks";
 import { ThumbCard } from "./ThumbCard";
 import { imageHeight, thumbnailCount } from "./thumbnails";
@@ -212,9 +212,9 @@ export function ThumbnailBar({
       run: (e: { repeat: boolean }) => keys.press(id, e.repeat),
       enabled: arrowsFree,
     })),
-    { keys: "Ctrl+G", run: focusGoto, enabled: () => navOn },
-    { keys: "F8", run: (e: { repeat: boolean }) => stepIssue(1, e.repeat), enabled: () => navOn },
-    { keys: "Shift+F8", run: (e: { repeat: boolean }) => stepIssue(-1, e.repeat), enabled: () => navOn },
+    { keys: GOTO_SHORTCUT, run: focusGoto, enabled: () => navOn },
+    { keys: NEXT_ISSUE_SHORTCUT, run: (e: { repeat: boolean }) => stepIssue(1, e.repeat), enabled: () => navOn },
+    { keys: PREV_ISSUE_SHORTCUT, run: (e: { repeat: boolean }) => stepIssue(-1, e.repeat), enabled: () => navOn },
   ];
   useShortcuts(shortcuts);
 

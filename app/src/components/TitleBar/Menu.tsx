@@ -16,6 +16,8 @@ export interface MenuItem {
   shortcut?: string;
   /** Case cochée (`menuitemcheckbox`) ; absent : entrée simple. */
   checked?: boolean;
+  /** Entrée inactive (sans effet) : focalisable, infobulle lisible, ni action ni fermeture. */
+  disabled?: boolean;
   run(): void;
 }
 
@@ -137,10 +139,15 @@ export function Menu({
                 type="button"
                 role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
                 aria-checked={item.checked}
+                aria-disabled={item.disabled || undefined}
                 tabIndex={-1}
                 className="menu-item"
                 onClick={() => {
+                  if (item.disabled === true) return;
                   setOpen(false);
+                  // Le focus revient au bouton du menu avant l'action : un dialogue ouvert par l'entrée
+                  // le lui rend à sa fermeture.
+                  button.current?.focus();
                   item.run();
                 }}
               >
