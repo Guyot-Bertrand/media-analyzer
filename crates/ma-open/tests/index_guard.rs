@@ -95,6 +95,14 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "h264_720p_unspecified",
         "couleurs non déclarées, repli du rendu (M7, Tâche 8)",
     ),
+    (
+        "bars_8bit",
+        "mire de barres 8 bits, IMG.VIEW.01 (M7, Tâche 12)",
+    ),
+    (
+        "bars_10bit",
+        "mire de barres 10 bits, IMG.VIEW.01 (M7, Tâche 12)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].

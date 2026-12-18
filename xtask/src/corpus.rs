@@ -79,6 +79,25 @@ pub struct Entry {
     /// indicateurs, hors 2.4), trop nombreuses pour `[[file.expect]]`.
     #[serde(default)]
     pub expect_count: BTreeMap<String, u64>,
+    /// Mire (`bars`) : zones de référence de l'image 0, égales à [`bars_zones`].
+    #[serde(default)]
+    pub zone: Vec<Zone>,
+}
+
+/// Zone de référence d'une mire (`[[file.zone]]`), lue aussi par `ma-testkit` et les tests de
+/// l'interface.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone {
+    pub name: String,
+    /// `[x, y, largeur, hauteur]`, en pixels luma.
+    pub rect: [u32; 4],
+    /// `[Y, U, V]` à la profondeur du fichier.
+    pub yuv: [u32; 3],
+    /// Damier : valeurs des pixels où `x + y` est impair (`yuv` ailleurs).
+    pub yuv_odd: Option<[u32; 3]>,
+    /// Barre : couleur nominale (R'G'B' 8 bits).
+    pub rgb: Option<[u8; 3]>,
 }
 
 /// Occurrence attendue (`[[file.expect]]`), lue aussi par `ma-testkit`.
@@ -214,7 +233,7 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
             "-pix_fmt",
             pix_fmt,
         ]),
-        ("hevc", "Main 10") => strs(&[
+        ("hevc", "Main" | "Main 10") => strs(&[
             "-c:v",
             "libx265",
             "-preset",
@@ -284,9 +303,7 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
             "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:{b_adapt}:open-gop={open}{interlaced}{cbr}"
         )
     } else {
-        format!(
-            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:b-adapt=0:open-gop={open}:repeat-headers=1:log-level=error"
-        )
+        x265_params(entry, open)
     };
     args.push(
         if entry.codec == "h264" {
@@ -297,14 +314,44 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
         .to_owned(),
     );
     args.push(params);
-    args.extend(strs(&["-b:v", entry.bitrate.as_deref().unwrap_or("4M")]));
+    // Sans perte : aucun débit cible.
+    if !entry.has("lossless") {
+        args.extend(strs(&["-b:v", entry.bitrate.as_deref().unwrap_or("4M")]));
+    }
     Ok(args)
 }
 
-/// Couleurs déclarées dans la VUI (M7, Tâche 8) : matrice BT.601 (`color_bt601`), plage pleine
-/// (`full_range`).
+/// Paramètres x265 d'une entrée HEVC (`open` : GOP ouvert). Sans perte (`lossless`, mire) : x265
+/// contourne la quantification.
+fn x265_params(entry: &Entry, open: u8) -> String {
+    let (gop, bframes) = (entry.gop, entry.bframes);
+    let lossless = if entry.has("lossless") {
+        "lossless=1:"
+    } else {
+        ""
+    };
+    format!(
+        "{lossless}keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:b-adapt=0:open-gop={open}:repeat-headers=1:log-level=error"
+    )
+}
+
+/// Couleurs déclarées dans la VUI (M7, Tâche 8) : matrice BT.601 (`color_bt601`) ou BT.709
+/// (`color_bt709`, mire de la Tâche 12), plage pleine (`full_range`).
 fn color_args(entry: &Entry) -> Vec<String> {
     let mut args = Vec::new();
+    if entry.has("color_bt709") {
+        args.extend(
+            [
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+            ]
+            .map(str::to_owned),
+        );
+    }
     if entry.has("color_bt601") {
         args.extend(
             [
@@ -325,17 +372,20 @@ fn color_args(entry: &Entry) -> Vec<String> {
 }
 
 /// `color_space` et `color_range` attendus de ffprobe pour une entrée à feature de couleur
-/// (`color_bt601`, `full_range`, `color_unspecified`) ; `None` sans feature de couleur (non
-/// vérifié). Une matrice déclarée sans plage fait écrire à l'encodeur une plage limitée (`tv`).
+/// (`color_bt601`, `color_bt709`, `full_range`, `color_unspecified`) ; `None` sans feature de
+/// couleur (non vérifié). Une matrice déclarée sans plage fait écrire à l'encodeur une plage
+/// limitée (`tv`).
 fn expected_color(e: &Entry) -> Option<(&'static str, &'static str)> {
     if e.has("color_unspecified") {
         return Some(("unknown", "unknown"));
     }
-    if !e.has("color_bt601") && !e.has("full_range") {
+    if !e.has("color_bt601") && !e.has("color_bt709") && !e.has("full_range") {
         return None;
     }
     let space = if e.has("color_bt601") {
         "smpte170m"
+    } else if e.has("color_bt709") {
+        "bt709"
     } else {
         "unknown"
     };
@@ -355,6 +405,210 @@ fn verify_color(e: &Entry, path: &Path) -> anyhow::Result<()> {
             "{} : couleurs {got_space}/{got_range} au lieu de {space}/{range}",
             e.name
         );
+    }
+    Ok(())
+}
+
+/// Barres de la mire (M7, Tâche 12), de gauche à droite : nom, `[Y, U, V]` 8 bits (BT.709, plage
+/// limitée, 75 %, arrondies), couleur nominale R'G'B' 8 bits.
+const BARS: [(&str, [u32; 3], [u8; 3]); 8] = [
+    ("blanc", [180, 128, 128], [191, 191, 191]),
+    ("jaune", [168, 44, 136], [191, 191, 0]),
+    ("cyan", [145, 147, 44], [0, 191, 191]),
+    ("vert", [133, 63, 52], [0, 191, 0]),
+    ("magenta", [63, 193, 204], [191, 0, 191]),
+    ("rouge", [51, 109, 212], [191, 0, 0]),
+    ("bleu", [28, 212, 120], [0, 0, 191]),
+    ("noir", [16, 128, 128], [0, 0, 0]),
+];
+/// Luma du damier (8 bits) : pixels où `x + y` est pair, puis impair.
+const CHECKER_LUMA: [u32; 2] = [16, 235];
+/// Marge des zones de référence des barres (pixels luma) : loin des bords de la barre.
+const BAR_MARGIN: u32 = 8;
+
+/// Géométrie de la mire d'une image `w` × `h` : (largeur d'une barre, hauteur de la bande du
+/// numéro, origine x et y du damier, côté du damier), toutes paires (chroma 4:2:0 alignée).
+fn bars_geometry(w: u32, h: u32) -> anyhow::Result<(u32, u32, u32, u32, u32)> {
+    let (bar, band, side) = (w / 8, h / 24, h / 6);
+    let (cx, cy) = (w / 2 - side / 2, h / 2 - side / 2);
+    if !w.is_multiple_of(16) || [bar, band, side, cx, cy].iter().any(|v| v % 2 != 0) {
+        bail!("mire : taille {w}x{h} sans géométrie paire");
+    }
+    Ok((bar, band, cx, cy, side))
+}
+
+/// Multiplicateur des valeurs 8 bits à la profondeur de l'entrée (× 4 en 10 bits).
+fn depth_mult(e: &Entry) -> u32 {
+    if pix_fmt(e) == "yuv420p" { 1 } else { 4 }
+}
+
+/// Zones de référence de l'image 0 de la mire `e` (celles que le manifeste doit porter).
+fn bars_zones(e: &Entry) -> anyhow::Result<Vec<Zone>> {
+    let (w, h) = e.dims()?;
+    let (bar, band, cx, cy, side) = bars_geometry(w, h)?;
+    let m = depth_mult(e);
+    let mid = 128 * m;
+    let mut zones = vec![Zone {
+        name: "code".to_owned(),
+        rect: [0, 0, w, band],
+        // Image 0 : numéro 0, tous les blocs noirs.
+        yuv: [0, mid, mid],
+        yuv_odd: None,
+        rgb: None,
+    }];
+    let top = band + BAR_MARGIN;
+    for (i, (name, yuv, rgb)) in (0u32..).zip(BARS) {
+        zones.push(Zone {
+            name: name.to_owned(),
+            rect: [
+                bar * i + BAR_MARGIN,
+                top,
+                bar - 2 * BAR_MARGIN,
+                cy - BAR_MARGIN - top,
+            ],
+            yuv: yuv.map(|c| c * m),
+            yuv_odd: None,
+            rgb: Some(rgb),
+        });
+    }
+    zones.push(Zone {
+        name: "damier".to_owned(),
+        rect: [cx, cy, side, side],
+        yuv: [CHECKER_LUMA[0] * m, mid, mid],
+        yuv_odd: Some([CHECKER_LUMA[1] * m, mid, mid]),
+        rgb: None,
+    });
+    Ok(zones)
+}
+
+/// Filtre `ffmpeg` de la mire `e` (source `color` noire à la taille de l'image) : `geq` évalué à la
+/// profondeur du fichier (valeurs exactes, sans conversion), bande du numéro comme [`code_filter`].
+fn bars_filter(entry: &Entry) -> anyhow::Result<String> {
+    let (width, height) = entry.dims()?;
+    let (bar, band, cx, cy, side) = bars_geometry(width, height)?;
+    let m = depth_mult(entry);
+    let fmt = pix_fmt(entry);
+    // Valeur de la barre `ld(0)` pour la composante `c`.
+    let pick = |c: usize| {
+        BARS.iter()
+            .enumerate()
+            .rev()
+            .fold(String::new(), |acc, (i, (_, yuv, _))| {
+                let v = yuv[c] * m;
+                if acc.is_empty() {
+                    v.to_string()
+                } else {
+                    format!("if(eq(ld(0),{i}),{v},{acc})")
+                }
+            })
+    };
+    let code_w = width / 16;
+    let modulo = entry.code_modulo;
+    let (lo, hi) = (CHECKER_LUMA[0] * m, CHECKER_LUMA[1] * m);
+    let patch = |d: u32| {
+        format!(
+            "between(X,{},{})*between(Y,{},{})",
+            cx / d,
+            (cx + side) / d - 1,
+            cy / d,
+            (cy + side) / d - 1
+        )
+    };
+    let lum = format!(
+        "st(0,floor(X/{bar}));if(lt(Y,{band}),{white}*mod(floor(mod(N,{modulo})/pow(2,floor(X/{code_w}))),2),\
+if({p},if(mod(X+Y,2),{hi},{lo}),{bars}))",
+        white = 255 * m,
+        p = patch(1),
+        bars = pick(0)
+    );
+    let chroma = |c: usize| {
+        format!(
+            "st(0,floor(X/{}));if(lt(Y,{})+{},{},{})",
+            bar / 2,
+            band / 2,
+            patch(2),
+            128 * m,
+            pick(c)
+        )
+    };
+    Ok(format!(
+        "format={fmt},geq=lum='{lum}':cb='{}':cr='{}',format={fmt}",
+        chroma(1),
+        chroma(2)
+    ))
+}
+
+/// Débit du multiplex de la mire (bit/s). Sans débit fixé, `FFmpeg` envoie l'image I sans perte
+/// (~54 Ko, une par seconde) sans PCR ni tables pendant plus de 0,5 s (1.3, 2.3a, 2.5 sur un TS
+/// propre) ; à débit constant, PCR et tables restent réguliers. Pas de `muxrate` au manifeste :
+/// la mire n'entre pas dans les contre-vérifications CBR (2.4).
+const BARS_MUXRATE: &str = "3000000";
+
+/// Encode la mire `e` (sans perte, voir [`bars_filter`]), multiplex à débit constant.
+fn make_bars(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let (w, h) = e.dims()?;
+    let src = format!("color=black:size={w}x{h}:rate={}", e.fps);
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
+        .args(["-frames:v", &e.frames.to_string(), "-vf", &bars_filter(e)?])
+        .args(encoder_args(e)?)
+        .args(["-muxrate", BARS_MUXRATE, "-f", "mpegts"])
+        .arg(tmp_path(dest)))
+}
+
+/// Mire : zones du manifeste égales à celles du générateur, et image 0 décodée par `ffmpeg` égale
+/// aux zones, pixel par pixel (sans perte).
+fn verify_bars(entry: &Entry, path: &Path) -> anyhow::Result<()> {
+    if entry.zone != bars_zones(entry)? {
+        bail!(
+            "{} : zones du manifeste différentes de celles du générateur",
+            entry.name
+        );
+    }
+    let (width, height) = entry.dims()?;
+    let fmt = pix_fmt(entry);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", fmt, "-"])
+        .output()
+        .context("lancement de ffmpeg")?;
+    if !out.status.success() {
+        bail!("{} : décodage de l'image 0 en échec", entry.name);
+    }
+    let bytes = if fmt == "yuv420p" { 1 } else { 2 };
+    let (cols, rows) = (width as usize, height as usize);
+    let plane_offsets = [0, cols * rows, cols * rows * 5 / 4];
+    let sample = |c: usize, x: usize, y: usize| -> Option<u32> {
+        let (pw, sub) = if c == 0 { (cols, 1) } else { (cols / 2, 2) };
+        let i = (plane_offsets[c] + (y / sub) * pw + x / sub) * bytes;
+        let b = out.stdout.get(i..i + bytes)?;
+        Some(if bytes == 1 {
+            u32::from(b[0])
+        } else {
+            u32::from(u16::from_le_bytes([b[0], b[1]]))
+        })
+    };
+    for z in &entry.zone {
+        let [zx, zy, zw, zh] = z.rect.map(|v| v as usize);
+        for y in zy..zy + zh {
+            for x in zx..zx + zw {
+                let want = match z.yuv_odd {
+                    Some(odd) if (x + y) % 2 == 1 => odd,
+                    _ => z.yuv,
+                };
+                for (c, &v) in want.iter().enumerate() {
+                    let got = sample(c, x, y).context("image 0 trop courte")?;
+                    if got != v {
+                        bail!(
+                            "{} : zone {} ({x}, {y}) composante {c} : {got} au lieu de {v}",
+                            entry.name,
+                            z.name
+                        );
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -2302,6 +2556,7 @@ enum Recipe {
     MptsTracks,
     Tracks,
     Mpts,
+    Bars,
     Encode,
 }
 
@@ -2344,6 +2599,8 @@ fn recipe(e: &Entry) -> Recipe {
         Recipe::Tracks
     } else if e.has("mpts") {
         Recipe::Mpts
+    } else if e.has("bars") {
+        Recipe::Bars
     } else {
         Recipe::Encode
     }
@@ -2361,6 +2618,7 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
         (Recipe::Inject, Some(src_e), Some(src)) => verify_injected(e, src_e, path, src),
         (Recipe::Pes, _, Some(src)) => verify_pes(e, path, src),
         (Recipe::SyntaxError, _, Some(src)) => verify_syntax_error(e, path, src),
+        (Recipe::Bars, ..) => verify_bars(e, path),
         (Recipe::Encode, ..) if e.codec == "mpeg2video" && e.has("open_gop") => {
             verify_open_gop_mpeg2(e, path)
         }
@@ -2425,6 +2683,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::MptsTracks => make_mpts_tracks(e, &dest)?,
             Recipe::Tracks => make_tracks(e, &dest)?,
             Recipe::Mpts => make_mpts(e, &dest)?,
+            Recipe::Bars => make_bars(e, &dest)?,
         }
         let part = tmp_path(&dest);
         check(e, &part, &entries, &dir).with_context(|| format!("vérification de {}", e.name))?;
@@ -2469,7 +2728,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 51);
+        assert_eq!(entries.len(), 53);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
         for e in &entries {
             let kinds = [
@@ -3082,6 +3341,49 @@ mod tests {
             &pes[cut..],
         ));
         assert_eq!(gop_closed_flags(&ts), [true, false]);
+    }
+
+    #[test]
+    fn bars_zones_in_the_manifest_match_the_generator() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let e = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("{name} absent du manifeste"))
+        };
+        let (b8, b10) = (e("bars_8bit"), e("bars_10bit"));
+        for b in [b8, b10] {
+            assert!(b.has("bars") && b.has("lossless") && b.has("color_bt709"));
+            assert_eq!(recipe(b), Recipe::Bars);
+            assert_eq!(b.zone, bars_zones(b).unwrap(), "{}", b.name);
+            let args = encoder_args(b).unwrap().join(" ");
+            assert!(args.contains("lossless=1"), "{args}");
+            assert!(!args.contains("-b:v"), "{args}");
+            assert!(args.contains("-colorspace bt709"), "{args}");
+            assert_eq!(expected_color(b), Some(("bt709", "tv")));
+        }
+        // Même mire : mêmes zones, valeurs 10 bits = valeurs 8 bits × 4 ; les huit barres à 75 %.
+        assert_eq!(b8.size, b10.size);
+        assert_eq!(b8.zone.len(), b10.zone.len());
+        for (z8, z10) in b8.zone.iter().zip(&b10.zone) {
+            assert_eq!((&z8.name, z8.rect, z8.rgb), (&z10.name, z10.rect, z10.rgb));
+            assert_eq!(z8.yuv.map(|c| c * 4), z10.yuv);
+            assert_eq!(z8.yuv_odd.map(|v| v.map(|c| c * 4)), z10.yuv_odd);
+        }
+        assert_eq!(b8.zone.iter().filter(|z| z.rgb.is_some()).count(), 8);
+        assert!(
+            b8.zone.iter().any(|z| z.name == "jaune"
+                && z.yuv == [168, 44, 136]
+                && z.rgb == Some([191, 191, 0]))
+        );
+        // Filtre : une expression par plan, aux valeurs de la profondeur.
+        let f10 = bars_filter(b10).unwrap();
+        assert!(
+            f10.contains("format=yuv420p10le") && f10.contains("672"),
+            "{f10}"
+        );
     }
 
     #[test]

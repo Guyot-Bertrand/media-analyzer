@@ -1760,3 +1760,160 @@ big = false
 [[file.tr_gap]]
 ind = "2.3a"
 reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Mire de barres (M7, Tâche 12 ; IMG.VIEW.01, IMG.ZOOM.01, IMG.YUV.01, IMG.PIX.01) : même mire en 8 et 10 bits, HEVC
+# sans perte (`lossless`, x265 `lossless=1`), BT.709 en plage limitée déclarée dans la VUI (`color_bt709`), multiplex à
+# débit constant (3 Mb/s, fixé par le générateur, hors des contre-vérifications CBR : pas de `muxrate`).
+# Image : bande du numéro incrusté (H/24 lignes, chroma neutre sur H/48 lignes de chroma) ; huit barres à 75 % de
+# W/8 colonnes (blanc, jaune, cyan, vert, magenta, rouge, bleu, noir, valeurs BT.709 à 75 % arrondies) ; au centre,
+# un damier d'un pixel de côté (H/6 de côté, luma 16 et 235, chroma neutre). Valeurs 10 bits = valeurs 8 bits × 4.
+# - [[file.zone]] : zone de référence, valeurs exactes de l'image 0 (sans perte) : rect = [x, y, largeur, hauteur]
+#   en pixels luma, yuv = [Y, U, V] à la profondeur du fichier ; yuv_odd : valeurs des pixels où x + y est impair
+#   (damier) ; rgb : couleur nominale de la barre (R'G'B' 8 bits). Vérifiées contre le générateur (`xtask`).
+[[file]]
+name = "bars_8bit"
+file = "bars_8bit.ts"
+codec = "hevc"
+profile = "Main"
+size = "640x384"
+fps = 25
+frames = 50
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "bars", "lossless", "color_bt709"]
+big = false
+
+[[file.zone]]
+name = "code"
+rect = [0, 0, 640, 16]
+yuv = [0, 128, 128]
+
+[[file.zone]]
+name = "blanc"
+rect = [8, 24, 64, 128]
+yuv = [180, 128, 128]
+rgb = [191, 191, 191]
+
+[[file.zone]]
+name = "jaune"
+rect = [88, 24, 64, 128]
+yuv = [168, 44, 136]
+rgb = [191, 191, 0]
+
+[[file.zone]]
+name = "cyan"
+rect = [168, 24, 64, 128]
+yuv = [145, 147, 44]
+rgb = [0, 191, 191]
+
+[[file.zone]]
+name = "vert"
+rect = [248, 24, 64, 128]
+yuv = [133, 63, 52]
+rgb = [0, 191, 0]
+
+[[file.zone]]
+name = "magenta"
+rect = [328, 24, 64, 128]
+yuv = [63, 193, 204]
+rgb = [191, 0, 191]
+
+[[file.zone]]
+name = "rouge"
+rect = [408, 24, 64, 128]
+yuv = [51, 109, 212]
+rgb = [191, 0, 0]
+
+[[file.zone]]
+name = "bleu"
+rect = [488, 24, 64, 128]
+yuv = [28, 212, 120]
+rgb = [0, 0, 191]
+
+[[file.zone]]
+name = "noir"
+rect = [568, 24, 64, 128]
+yuv = [16, 128, 128]
+rgb = [0, 0, 0]
+
+[[file.zone]]
+name = "damier"
+rect = [288, 160, 64, 64]
+yuv = [16, 128, 128]
+yuv_odd = [235, 128, 128]
+
+[[file]]
+name = "bars_10bit"
+file = "bars_10bit.ts"
+codec = "hevc"
+profile = "Main 10"
+size = "640x384"
+fps = 25
+frames = 50
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "bars", "lossless", "color_bt709"]
+big = false
+
+[[file.zone]]
+name = "code"
+rect = [0, 0, 640, 16]
+yuv = [0, 512, 512]
+
+[[file.zone]]
+name = "blanc"
+rect = [8, 24, 64, 128]
+yuv = [720, 512, 512]
+rgb = [191, 191, 191]
+
+[[file.zone]]
+name = "jaune"
+rect = [88, 24, 64, 128]
+yuv = [672, 176, 544]
+rgb = [191, 191, 0]
+
+[[file.zone]]
+name = "cyan"
+rect = [168, 24, 64, 128]
+yuv = [580, 588, 176]
+rgb = [0, 191, 191]
+
+[[file.zone]]
+name = "vert"
+rect = [248, 24, 64, 128]
+yuv = [532, 252, 208]
+rgb = [0, 191, 0]
+
+[[file.zone]]
+name = "magenta"
+rect = [328, 24, 64, 128]
+yuv = [252, 772, 816]
+rgb = [191, 0, 191]
+
+[[file.zone]]
+name = "rouge"
+rect = [408, 24, 64, 128]
+yuv = [204, 436, 848]
+rgb = [191, 0, 0]
+
+[[file.zone]]
+name = "bleu"
+rect = [488, 24, 64, 128]
+yuv = [112, 848, 480]
+rgb = [0, 0, 191]
+
+[[file.zone]]
+name = "noir"
+rect = [568, 24, 64, 128]
+yuv = [64, 512, 512]
+rgb = [0, 0, 0]
+
+[[file.zone]]
+name = "damier"
+rect = [288, 160, 64, 64]
+yuv = [64, 512, 512]
+yuv_odd = [940, 512, 512]

@@ -200,6 +200,35 @@ pub struct CorpusEntry {
     tr_gap: Vec<Gap>,
     #[serde(default)]
     syntax: Vec<SyntaxExpected>,
+    /// Mire : zones de référence de l'image 0 ; voir [`CorpusEntry::zones`].
+    #[serde(default)]
+    zone: Vec<Zone>,
+}
+
+/// Zone de référence d'une mire (`[[file.zone]]`) : valeurs exactes de l'image 0.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone {
+    pub name: String,
+    /// `[x, y, largeur, hauteur]`, en pixels luma.
+    pub rect: [u32; 4],
+    /// `[Y, U, V]` à la profondeur du fichier.
+    pub yuv: [u32; 3],
+    /// Damier : valeurs des pixels où `x + y` est impair (`yuv` ailleurs).
+    pub yuv_odd: Option<[u32; 3]>,
+    /// Barre : couleur nominale (R'G'B' 8 bits).
+    pub rgb: Option<[u8; 3]>,
+}
+
+impl Zone {
+    /// Valeurs `[Y, U, V]` attendues au pixel luma (`x`, `y`) de la zone.
+    #[must_use]
+    pub fn yuv_at(&self, x: u32, y: u32) -> [u32; 3] {
+        match self.yuv_odd {
+            Some(odd) if (x + y) % 2 == 1 => odd,
+            _ => self.yuv,
+        }
+    }
 }
 
 /// Message de syntaxe attendu d'un fichier `syntax_error` (`[[file.syntax]]`) : la liste du
@@ -306,6 +335,12 @@ impl CorpusEntry {
     #[must_use]
     pub fn syntax_expect(&self) -> &[SyntaxExpected] {
         &self.syntax
+    }
+
+    /// Zones de référence d'une mire (`bars`), valeurs de l'image 0 ; vide ailleurs.
+    #[must_use]
+    pub fn zones(&self) -> &[Zone] {
+        &self.zone
     }
 
     /// Débit du multiplex CBR, en bit/s.
@@ -473,8 +508,8 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 51);
-        assert_eq!(all().len(), 51);
+        assert_eq!(entries().len(), 53);
+        assert_eq!(all().len(), 53);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 4);
         let flood = manifest("tr_flood");

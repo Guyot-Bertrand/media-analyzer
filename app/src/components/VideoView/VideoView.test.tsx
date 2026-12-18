@@ -528,6 +528,7 @@ describe("video view", () => {
   });
 
   test("hover shows the position, the yuv values and the block under the pointer", async () => {
+    covers("IMG.PIX.01");
     const full = { width: 512, height: 256 };
     const engine = videoEngine((r) => frameFor(r, full), { frameData: syntheticGridFrameData });
     renderVideo(engine, new FakeRenderer());
@@ -548,6 +549,7 @@ describe("video view", () => {
   });
 
   test("components y u v toggle the rendered planes", async () => {
+    covers("IMG.YUV.01");
     const engine = videoEngine((r) => frameFor(r));
     const renderer = new FakeRenderer();
     renderVideo(engine, renderer);
