@@ -16,6 +16,7 @@ import {
 import { renderWithApp } from "../test/render";
 import { SETTINGS_ATTEMPTS, createAppStore, firstVideo } from "./app";
 import { useApp } from "./context";
+import { beginNavigation } from "./goto";
 import { DEFAULT_PREFS, type UiPrefs, localPrefs, memoryPrefs } from "./prefs";
 
 /** Laisse passer les promesses en attente (microtâches), sans délai d'horloge. */
@@ -368,6 +369,20 @@ describe("app store", () => {
     await settle();
     expect(store.getState().selection.video).toBe(SYNTHETIC_VIDEO);
     expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 0 });
+  });
+
+  test("automatic first video does not cancel a navigation the user asked for", async () => {
+    const { t } = engine();
+    const store = makeStore(t);
+    store.setState({ sessionId: 1, current: { video: 0x0300, presIdx: 5 } });
+    const holds = beginNavigation(store);
+    t.emit({ type: "session", session: 1, state: "ready", error: null });
+    await settle();
+    expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 0 });
+    expect(holds()).toBe(true);
+    // Une vraie action de l'utilisateur, elle, annule.
+    store.getState().setCurrent(3, SYNTHETIC_VIDEO);
+    expect(holds()).toBe(false);
   });
 
   test("a disposed store no longer follows the engine", () => {

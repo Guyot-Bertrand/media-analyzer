@@ -7,6 +7,17 @@ import type { AppState } from "./app";
 const latest = new WeakMap<StoreApi<AppState>, object>();
 
 /**
+ * Images courantes posées par la sélection automatique de la première vidéo, avec l'image courante
+ * qu'elles remplacent : ce n'est pas une action de l'utilisateur, elle n'invalide aucune navigation.
+ */
+const automatic = new WeakMap<object, object | null>();
+
+/** Note `next` comme image courante automatique, venue de `previous`. */
+export function markAutomaticCurrent(next: object, previous: object | null): void {
+  automatic.set(next, previous);
+}
+
+/**
  * Début d'une navigation dont la cible vient du moteur (« Aller à », message du rapport, F8) : la
  * dernière action gagne. La fonction rendue dit, à l'arrivée de la réponse, si celle-ci vaut encore :
  * ni autre navigation de ce genre demandée depuis, ni image courante changée (pas, vignette, clic :
@@ -18,7 +29,8 @@ export function beginNavigation(store: StoreApi<AppState>): () => boolean {
   const { current, sessionId } = store.getState();
   return () => {
     const s = store.getState();
-    return latest.get(store) === mine && s.current === current && s.sessionId === sessionId;
+    const unchanged = s.current === current || (s.current !== null && automatic.has(s.current) && automatic.get(s.current) === current);
+    return latest.get(store) === mine && unchanged && s.sessionId === sessionId;
   };
 }
 
