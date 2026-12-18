@@ -178,6 +178,10 @@ pub struct CorpusEntry {
     pub big: bool,
     pub bitrate: Option<String>,
     pub derived_from: Option<String>,
+    /// MPTS : décalage du numéro incrusté par vidéo, dans l'ordre des programmes ; voir
+    /// [`CorpusEntry::code_offset`].
+    #[serde(default)]
+    code_offsets: Vec<u32>,
     /// Débit du multiplex CBR (`-muxrate`), en bit/s ; voir [`CorpusEntry::muxrate`].
     #[serde(default)]
     muxrate: Option<u64>,
@@ -251,6 +255,13 @@ pub struct Gap {
 }
 
 impl CorpusEntry {
+    /// Décalage du numéro incrusté de la `k`-ième vidéo (ordre des programmes) : son image `n`
+    /// porte `(n + décalage) mod code_modulo` ; 0 sans `code_offsets`.
+    #[must_use]
+    pub fn code_offset(&self, k: usize) -> u32 {
+        self.code_offsets.get(k).copied().unwrap_or(0)
+    }
+
     /// Vrai si le fichier porte la caractéristique `feature`.
     #[must_use]
     pub fn has(&self, feature: &str) -> bool {

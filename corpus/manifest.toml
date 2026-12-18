@@ -8,7 +8,9 @@
 # Champs : name, file, codec (nom ffprobe), profile (profil ffprobe), size (WxH), fps, frames,
 # gop, bframes, code_bits, code_modulo, features, big.
 # Champs optionnels : bitrate (débit cible), derived_from (fichier source d'un fichier dérivé), second_size (taille de
-# la 2e séquence d'un fichier `size_change`, à partir de l'image frames / 2).
+# la 2e séquence d'un fichier `size_change`, à partir de l'image frames / 2), code_offsets (MPTS : décalage du numéro
+# incrusté par vidéo, dans l'ordre des programmes ; la vidéo k porte (n + code_offsets[k]) mod code_modulo, ce qui rend
+# les vidéos distinctes ; absent = 0 partout).
 #
 # Corpus TR 101 290 (M3) :
 # - muxrate : débit du multiplex CBR (`-muxrate`, bit/s) ; fingerprint : empreinte FNV-1a 64 bits du fichier entier
@@ -467,7 +469,8 @@ ind = "2.5"
 pid = 0x105
 reason = "même cas que 0x104 (flux audio AC-4 déclaré sans aucun PES)"
 
-# MPTS : 3 programmes H.264 640x360 (`-program` × 3), services « P1 », « P2 », « P3 ».
+# MPTS : 3 programmes H.264 640x360 (`-program` × 3), services « P1 », « P2 », « P3 ». Vidéos distinctes (M7) :
+# numéro incrusté décalé de 0, 1000 et 2000 selon le programme.
 [[file]]
 name = "mpts_3prog"
 file = "mpts_3prog.ts"
@@ -482,6 +485,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts"]
 big = false
+code_offsets = [0, 1000, 2000]
 
 [[file.tr_gap]]
 ind = "2.3a"

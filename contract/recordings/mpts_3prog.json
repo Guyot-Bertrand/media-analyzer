@@ -71,11 +71,11 @@
       "response": {
         "error": null,
         "file": {
-          "index": {"bytes_done": 1797280, "bytes_total": 1797280, "cancelled": false, "complete": true},
+          "index": {"bytes_done": 1796716, "bytes_total": 1796716, "cancelled": false, "complete": true},
           "name": "mpts_3prog.ts",
           "path": "mpts_3prog.ts",
           "root": {"packet_size": 188, "type": "transport_stream"},
-          "size": 1797280,
+          "size": 1796716,
           "video": 256,
           "videos": [
             {"codec": "h264", "program": 1, "published": 50, "video": 256},
@@ -175,19 +175,19 @@
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
               "kind": "tr101290"
             },
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
               "kind": "bitrate"
             },
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
+              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
               "kind": "syntax"
             }
           ]
@@ -343,8 +343,8 @@
               "dts": 133200,
               "fields": 1,
               "leading": "none",
-              "offset": 74636,
-              "packet": 397,
+              "offset": 75012,
+              "packet": 399,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 1,
@@ -360,8 +360,8 @@
               "dts": 136800,
               "fields": 1,
               "leading": "none",
-              "offset": 97948,
-              "packet": 521,
+              "offset": 98324,
+              "packet": 523,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 2,
@@ -377,8 +377,8 @@
               "dts": 129600,
               "fields": 1,
               "leading": "none",
-              "offset": 44744,
-              "packet": 238,
+              "offset": 45120,
+              "packet": 240,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 3,
@@ -394,8 +394,8 @@
               "dts": 144000,
               "fields": 1,
               "leading": "none",
-              "offset": 148144,
-              "packet": 788,
+              "offset": 148520,
+              "packet": 790,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 4,
@@ -411,8 +411,8 @@
               "dts": 147600,
               "fields": 1,
               "leading": "none",
-              "offset": 170892,
-              "packet": 909,
+              "offset": 171268,
+              "packet": 911,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 5,
@@ -428,8 +428,8 @@
               "dts": 140400,
               "fields": 1,
               "leading": "none",
-              "offset": 118816,
-              "packet": 632,
+              "offset": 119192,
+              "packet": 634,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 6,
@@ -445,8 +445,8 @@
               "dts": 154800,
               "fields": 1,
               "leading": "none",
-              "offset": 222216,
-              "packet": 1182,
+              "offset": 222592,
+              "packet": 1184,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 7,
@@ -462,8 +462,8 @@
               "dts": 158400,
               "fields": 1,
               "leading": "none",
-              "offset": 245528,
-              "packet": 1306,
+              "offset": 245904,
+              "packet": 1308,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 8,
@@ -479,8 +479,8 @@
               "dts": 151200,
               "fields": 1,
               "leading": "none",
-              "offset": 191196,
-              "packet": 1017,
+              "offset": 191572,
+              "packet": 1019,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 9,
@@ -496,8 +496,8 @@
               "dts": 165600,
               "fields": 1,
               "leading": "none",
-              "offset": 296852,
-              "packet": 1579,
+              "offset": 297416,
+              "packet": 1582,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 10,
@@ -513,8 +513,8 @@
               "dts": 169200,
               "fields": 1,
               "leading": "none",
-              "offset": 319600,
-              "packet": 1700,
+              "offset": 320352,
+              "packet": 1704,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 11,
@@ -530,8 +530,8 @@
               "dts": 162000,
               "fields": 1,
               "leading": "none",
-              "offset": 267524,
-              "packet": 1423,
+              "offset": 268088,
+              "packet": 1426,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 12,
@@ -547,8 +547,8 @@
               "dts": 176400,
               "fields": 1,
               "leading": "none",
-              "offset": 380136,
-              "packet": 2022,
+              "offset": 380888,
+              "packet": 2026,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 13,
@@ -564,8 +564,8 @@
               "dts": 180000,
               "fields": 1,
               "leading": "none",
-              "offset": 405140,
-              "packet": 2155,
+              "offset": 405892,
+              "packet": 2159,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 14,
@@ -581,8 +581,8 @@
               "dts": 172800,
               "fields": 1,
               "leading": "none",
-              "offset": 341784,
-              "packet": 1818,
+              "offset": 342536,
+              "packet": 1822,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 15,
@@ -598,8 +598,8 @@
               "dts": 187200,
               "fields": 1,
               "leading": "none",
-              "offset": 472820,
-              "packet": 2515,
+              "offset": 473384,
+              "packet": 2518,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 16,
@@ -615,8 +615,8 @@
               "dts": 190800,
               "fields": 1,
               "leading": "none",
-              "offset": 502900,
-              "packet": 2675,
+              "offset": 503464,
+              "packet": 2678,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 17,
@@ -632,8 +632,8 @@
               "dts": 183600,
               "fields": 1,
               "leading": "none",
-              "offset": 431084,
-              "packet": 2293,
+              "offset": 431836,
+              "packet": 2297,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 18,
@@ -649,8 +649,8 @@
               "dts": 198000,
               "fields": 1,
               "leading": "none",
-              "offset": 573400,
-              "packet": 3050,
+              "offset": 573964,
+              "packet": 3053,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 19,
@@ -666,8 +666,8 @@
               "dts": 201600,
               "fields": 1,
               "leading": "none",
-              "offset": 605172,
-              "packet": 3219,
+              "offset": 606112,
+              "packet": 3224,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 20,
@@ -683,8 +683,8 @@
               "dts": 194400,
               "fields": 1,
               "leading": "none",
-              "offset": 532792,
-              "packet": 2834,
+              "offset": 533356,
+              "packet": 2837,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 21,
@@ -700,8 +700,8 @@
               "dts": 208800,
               "fields": 1,
               "leading": "none",
-              "offset": 680184,
-              "packet": 3618,
+              "offset": 681312,
+              "packet": 3624,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 22,
@@ -717,8 +717,8 @@
               "dts": 212400,
               "fields": 1,
               "leading": "none",
-              "offset": 714212,
-              "packet": 3799,
+              "offset": 715340,
+              "packet": 3805,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 23,
@@ -734,8 +734,8 @@
               "dts": 205200,
               "fields": 1,
               "leading": "none",
-              "offset": 635628,
-              "packet": 3381,
+              "offset": 636568,
+              "packet": 3386,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 24,
@@ -751,8 +751,8 @@
               "dts": 216000,
               "fields": 1,
               "leading": "none",
-              "offset": 747112,
-              "packet": 3974,
+              "offset": 748240,
+              "packet": 3980,
               "param_sets": ["sps", "pps", "aud"],
               "picture": "I",
               "pres_idx": 25,
@@ -768,8 +768,8 @@
               "dts": 223200,
               "fields": 1,
               "leading": "none",
-              "offset": 849196,
-              "packet": 4517,
+              "offset": 850324,
+              "packet": 4523,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 26,
@@ -785,8 +785,8 @@
               "dts": 226800,
               "fields": 1,
               "leading": "none",
-              "offset": 884352,
-              "packet": 4704,
+              "offset": 885480,
+              "packet": 4710,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 27,
@@ -802,8 +802,8 @@
               "dts": 219600,
               "fields": 1,
               "leading": "none",
-              "offset": 803512,
-              "packet": 4274,
+              "offset": 804640,
+              "packet": 4280,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 28,
@@ -819,8 +819,8 @@
               "dts": 234000,
               "fields": 1,
               "leading": "none",
-              "offset": 965004,
-              "packet": 5133,
+              "offset": 965756,
+              "packet": 5137,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 29,
@@ -836,8 +836,8 @@
               "dts": 237600,
               "fields": 1,
               "leading": "none",
-              "offset": 1000160,
-              "packet": 5320,
+              "offset": 1000912,
+              "packet": 5324,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 30,
@@ -853,8 +853,8 @@
               "dts": 230400,
               "fields": 1,
               "leading": "none",
-              "offset": 918756,
-              "packet": 4887,
+              "offset": 919884,
+              "packet": 4893,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 31,
@@ -870,8 +870,8 @@
               "dts": 244800,
               "fields": 1,
               "leading": "none",
-              "offset": 1080812,
-              "packet": 5749,
+              "offset": 1081188,
+              "packet": 5751,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 32,
@@ -887,8 +887,8 @@
               "dts": 248400,
               "fields": 1,
               "leading": "none",
-              "offset": 1117096,
-              "packet": 5942,
+              "offset": 1117472,
+              "packet": 5944,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 33,
@@ -904,8 +904,8 @@
               "dts": 241200,
               "fields": 1,
               "leading": "none",
-              "offset": 1033436,
-              "packet": 5497,
+              "offset": 1034188,
+              "packet": 5501,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 34,
@@ -955,8 +955,8 @@
               "dts": 252000,
               "fields": 1,
               "leading": "none",
-              "offset": 1152064,
-              "packet": 6128,
+              "offset": 1152440,
+              "packet": 6130,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 37,
@@ -989,8 +989,8 @@
               "dts": 270000,
               "fields": 1,
               "leading": "none",
-              "offset": 1364692,
-              "packet": 7259,
+              "offset": 1364880,
+              "packet": 7260,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 39,
@@ -1057,8 +1057,8 @@
               "dts": 273600,
               "fields": 1,
               "leading": "none",
-              "offset": 1403044,
-              "packet": 7463,
+              "offset": 1403232,
+              "packet": 7464,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 43,
@@ -1125,8 +1125,8 @@
               "dts": 298800,
               "fields": 1,
               "leading": "none",
-              "offset": 1714748,
-              "packet": 9121,
+              "offset": 1714184,
+              "packet": 9118,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 47,
@@ -1142,8 +1142,8 @@
               "dts": 302400,
               "fields": 1,
               "leading": "none",
-              "offset": 1757236,
-              "packet": 9347,
+              "offset": 1756484,
+              "packet": 9343,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 48,
@@ -1159,8 +1159,8 @@
               "dts": 295200,
               "fields": 1,
               "leading": "none",
-              "offset": 1664552,
-              "packet": 8854,
+              "offset": 1664364,
+              "packet": 8853,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 49,
@@ -1208,8 +1208,8 @@
               "dts": 216000,
               "fields": 1,
               "leading": "none",
-              "offset": 747112,
-              "packet": 3974,
+              "offset": 748240,
+              "packet": 3980,
               "param_sets": ["sps", "pps", "aud"],
               "picture": "I",
               "pres_idx": 25,
@@ -6417,7 +6417,7 @@
               "pts": 133200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 13764
+              "size": 13836
             },
             {
               "damaged": false,
@@ -6426,8 +6426,8 @@
               "dts": 133200,
               "fields": 1,
               "leading": "none",
-              "offset": 82156,
-              "packet": 437,
+              "offset": 82532,
+              "packet": 439,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 1,
@@ -6443,15 +6443,15 @@
               "dts": 136800,
               "fields": 1,
               "leading": "none",
-              "offset": 104904,
-              "packet": 558,
+              "offset": 105280,
+              "packet": 560,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 2,
               "pts": 140400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 6628
+              "size": 6663
             },
             {
               "damaged": false,
@@ -6460,15 +6460,15 @@
               "dts": 129600,
               "fields": 1,
               "leading": "none",
-              "offset": 54708,
-              "packet": 291,
+              "offset": 55084,
+              "packet": 293,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 3,
               "pts": 144000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9691
+              "size": 9687
             },
             {
               "damaged": false,
@@ -6477,15 +6477,15 @@
               "dts": 144000,
               "fields": 1,
               "leading": "none",
-              "offset": 155476,
-              "packet": 827,
+              "offset": 155852,
+              "packet": 829,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 4,
               "pts": 147600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7070
+              "size": 7100
             },
             {
               "damaged": false,
@@ -6494,15 +6494,15 @@
               "dts": 147600,
               "fields": 1,
               "leading": "none",
-              "offset": 177660,
-              "packet": 945,
+              "offset": 178036,
+              "packet": 947,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 5,
               "pts": 151200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 6464
+              "size": 6502
             },
             {
               "damaged": false,
@@ -6511,15 +6511,15 @@
               "dts": 140400,
               "fields": 1,
               "leading": "none",
-              "offset": 128592,
-              "packet": 684,
+              "offset": 128968,
+              "packet": 686,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 6,
               "pts": 154800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9488
+              "size": 9436
             },
             {
               "damaged": false,
@@ -6528,15 +6528,15 @@
               "dts": 154800,
               "fields": 1,
               "leading": "none",
-              "offset": 229736,
-              "packet": 1222,
+              "offset": 230112,
+              "packet": 1224,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 7,
               "pts": 158400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7229
+              "size": 7294
             },
             {
               "damaged": false,
@@ -6545,15 +6545,15 @@
               "dts": 158400,
               "fields": 1,
               "leading": "none",
-              "offset": 252860,
-              "packet": 1345,
+              "offset": 253236,
+              "packet": 1347,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 8,
               "pts": 162000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7081
+              "size": 7176
             },
             {
               "damaged": false,
@@ -6562,15 +6562,15 @@
               "dts": 151200,
               "fields": 1,
               "leading": "none",
-              "offset": 201536,
-              "packet": 1072,
+              "offset": 201912,
+              "packet": 1074,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 9,
               "pts": 165600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9987
+              "size": 10009
             },
             {
               "damaged": false,
@@ -6579,15 +6579,15 @@
               "dts": 165600,
               "fields": 1,
               "leading": "none",
-              "offset": 304184,
-              "packet": 1618,
+              "offset": 304748,
+              "packet": 1621,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 10,
               "pts": 169200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7146
+              "size": 7166
             },
             {
               "damaged": false,
@@ -6596,15 +6596,15 @@
               "dts": 169200,
               "fields": 1,
               "leading": "none",
-              "offset": 326932,
-              "packet": 1739,
+              "offset": 327684,
+              "packet": 1743,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 11,
               "pts": 172800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7138
+              "size": 7134
             },
             {
               "damaged": false,
@@ -6613,15 +6613,15 @@
               "dts": 162000,
               "fields": 1,
               "leading": "none",
-              "offset": 277300,
-              "packet": 1475,
+              "offset": 277864,
+              "packet": 1478,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 12,
               "pts": 176400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9442
+              "size": 9480
             },
             {
               "damaged": false,
@@ -6630,15 +6630,15 @@
               "dts": 176400,
               "fields": 1,
               "leading": "none",
-              "offset": 388220,
-              "packet": 2065,
+              "offset": 388972,
+              "packet": 2069,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 13,
               "pts": 180000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7826
+              "size": 7813
             },
             {
               "damaged": false,
@@ -6647,15 +6647,15 @@
               "dts": 180000,
               "fields": 1,
               "leading": "none",
-              "offset": 413788,
-              "packet": 2201,
+              "offset": 414540,
+              "packet": 2205,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 14,
               "pts": 183600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 8431
+              "size": 8371
             },
             {
               "damaged": false,
@@ -6664,15 +6664,15 @@
               "dts": 172800,
               "fields": 1,
               "leading": "none",
-              "offset": 354568,
-              "packet": 1886,
+              "offset": 355320,
+              "packet": 1890,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 15,
               "pts": 187200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12480
+              "size": 12465
             },
             {
               "damaged": false,
@@ -6681,15 +6681,15 @@
               "dts": 187200,
               "fields": 1,
               "leading": "none",
-              "offset": 482596,
-              "packet": 2567,
+              "offset": 483160,
+              "packet": 2570,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 16,
               "pts": 190800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9443
+              "size": 9396
             },
             {
               "damaged": false,
@@ -6698,15 +6698,15 @@
               "dts": 190800,
               "fields": 1,
               "leading": "none",
-              "offset": 512864,
-              "packet": 2728,
+              "offset": 513428,
+              "packet": 2731,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 17,
               "pts": 194400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9689
+              "size": 9686
             },
             {
               "damaged": false,
@@ -6715,15 +6715,15 @@
               "dts": 183600,
               "fields": 1,
               "leading": "none",
-              "offset": 444996,
-              "packet": 2367,
+              "offset": 445748,
+              "packet": 2371,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 18,
               "pts": 198000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13432
+              "size": 13298
             },
             {
               "damaged": false,
@@ -6732,15 +6732,15 @@
               "dts": 198000,
               "fields": 1,
               "leading": "none",
-              "offset": 583740,
-              "packet": 3105,
+              "offset": 584304,
+              "packet": 3108,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 19,
               "pts": 201600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 10086
+              "size": 10113
             },
             {
               "damaged": false,
@@ -6749,15 +6749,15 @@
               "dts": 201600,
               "fields": 1,
               "leading": "none",
-              "offset": 615324,
-              "packet": 3273,
+              "offset": 616264,
+              "packet": 3278,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 20,
               "pts": 205200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9848
+              "size": 9847
             },
             {
               "damaged": false,
@@ -6766,15 +6766,15 @@
               "dts": 194400,
               "fields": 1,
               "leading": "none",
-              "offset": 546328,
-              "packet": 2906,
+              "offset": 546892,
+              "packet": 2909,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 21,
               "pts": 208800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13134
+              "size": 13047
             },
             {
               "damaged": false,
@@ -6783,15 +6783,15 @@
               "dts": 208800,
               "fields": 1,
               "leading": "none",
-              "offset": 691276,
-              "packet": 3677,
+              "offset": 692404,
+              "packet": 3683,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 22,
               "pts": 212400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 10682
+              "size": 10674
             },
             {
               "damaged": false,
@@ -6800,15 +6800,15 @@
               "dts": 212400,
               "fields": 1,
               "leading": "none",
-              "offset": 724928,
-              "packet": 3856,
+              "offset": 726056,
+              "packet": 3862,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 23,
               "pts": 216000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 10372
+              "size": 10358
             },
             {
               "damaged": false,
@@ -6817,15 +6817,15 @@
               "dts": 205200,
               "fields": 1,
               "leading": "none",
-              "offset": 650480,
-              "packet": 3460,
+              "offset": 651420,
+              "packet": 3465,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 24,
               "pts": 219600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 14447
+              "size": 14623
             },
             {
               "damaged": false,
@@ -6834,15 +6834,15 @@
               "dts": 216000,
               "fields": 1,
               "leading": "none",
-              "offset": 766100,
-              "packet": 4075,
+              "offset": 767228,
+              "packet": 4081,
               "param_sets": ["sps", "pps", "aud"],
               "picture": "I",
               "pres_idx": 25,
               "pts": 223200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 17770
+              "size": 17769
             },
             {
               "damaged": false,
@@ -6851,15 +6851,15 @@
               "dts": 223200,
               "fields": 1,
               "leading": "none",
-              "offset": 860664,
-              "packet": 4578,
+              "offset": 861792,
+              "packet": 4584,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 26,
               "pts": 226800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11104
+              "size": 11088
             },
             {
               "damaged": false,
@@ -6868,15 +6868,15 @@
               "dts": 226800,
               "fields": 1,
               "leading": "none",
-              "offset": 895820,
-              "packet": 4765,
+              "offset": 896948,
+              "packet": 4771,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 27,
               "pts": 230400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11018
+              "size": 11026
             },
             {
               "damaged": false,
@@ -6885,15 +6885,15 @@
               "dts": 219600,
               "fields": 1,
               "leading": "none",
-              "offset": 818740,
-              "packet": 4355,
+              "offset": 819868,
+              "packet": 4361,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 28,
               "pts": 234000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 14725
+              "size": 14813
             },
             {
               "damaged": false,
@@ -6902,15 +6902,15 @@
               "dts": 234000,
               "fields": 1,
               "leading": "none",
-              "offset": 976472,
-              "packet": 5194,
+              "offset": 977224,
+              "packet": 5198,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 29,
               "pts": 237600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11025
+              "size": 11086
             },
             {
               "damaged": false,
@@ -6919,8 +6919,8 @@
               "dts": 237600,
               "fields": 1,
               "leading": "none",
-              "offset": 1011252,
-              "packet": 5379,
+              "offset": 1012004,
+              "packet": 5383,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 30,
@@ -6936,15 +6936,15 @@
               "dts": 230400,
               "fields": 1,
               "leading": "none",
-              "offset": 934172,
-              "packet": 4969,
+              "offset": 935300,
+              "packet": 4975,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 31,
               "pts": 244800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 14894
+              "size": 14822
             },
             {
               "damaged": false,
@@ -6953,15 +6953,15 @@
               "dts": 244800,
               "fields": 1,
               "leading": "none",
-              "offset": 1092656,
-              "packet": 5812,
+              "offset": 1093032,
+              "packet": 5814,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 32,
               "pts": 248400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11532
+              "size": 11514
             },
             {
               "damaged": false,
@@ -6970,15 +6970,15 @@
               "dts": 248400,
               "fields": 1,
               "leading": "none",
-              "offset": 1128752,
-              "packet": 6004,
+              "offset": 1129128,
+              "packet": 6006,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 33,
               "pts": 252000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11285
+              "size": 11254
             },
             {
               "damaged": false,
@@ -6987,15 +6987,15 @@
               "dts": 241200,
               "fields": 1,
               "leading": "none",
-              "offset": 1049228,
-              "packet": 5581,
+              "offset": 1049980,
+              "packet": 5585,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 34,
               "pts": 255600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 15253
+              "size": 15241
             },
             {
               "damaged": false,
@@ -7012,7 +7012,7 @@
               "pts": 259200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12087
+              "size": 12107
             },
             {
               "damaged": false,
@@ -7029,7 +7029,7 @@
               "pts": 262800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11572
+              "size": 11530
             },
             {
               "damaged": false,
@@ -7038,15 +7038,15 @@
               "dts": 252000,
               "fields": 1,
               "leading": "none",
-              "offset": 1168608,
-              "packet": 6216,
+              "offset": 1168984,
+              "packet": 6218,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 37,
               "pts": 266400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16006
+              "size": 15931
             },
             {
               "damaged": false,
@@ -7063,7 +7063,7 @@
               "pts": 270000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12491
+              "size": 12486
             },
             {
               "damaged": false,
@@ -7072,15 +7072,15 @@
               "dts": 270000,
               "fields": 1,
               "leading": "none",
-              "offset": 1377476,
-              "packet": 7327,
+              "offset": 1377664,
+              "packet": 7328,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 39,
               "pts": 273600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12405
+              "size": 12398
             },
             {
               "damaged": false,
@@ -7097,7 +7097,7 @@
               "pts": 277200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16230
+              "size": 16268
             },
             {
               "damaged": false,
@@ -7114,7 +7114,7 @@
               "pts": 280800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13126
+              "size": 13118
             },
             {
               "damaged": false,
@@ -7131,7 +7131,7 @@
               "pts": 284400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12216
+              "size": 12209
             },
             {
               "damaged": false,
@@ -7140,15 +7140,15 @@
               "dts": 273600,
               "fields": 1,
               "leading": "none",
-              "offset": 1420340,
-              "packet": 7555,
+              "offset": 1420528,
+              "packet": 7556,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 43,
               "pts": 288000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16794
+              "size": 16717
             },
             {
               "damaged": false,
@@ -7165,7 +7165,7 @@
               "pts": 291600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12898
+              "size": 12916
             },
             {
               "damaged": false,
@@ -7182,7 +7182,7 @@
               "pts": 295200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12874
+              "size": 12834
             },
             {
               "damaged": false,
@@ -7199,7 +7199,7 @@
               "pts": 298800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16065
+              "size": 16033
             },
             {
               "damaged": false,
@@ -7208,15 +7208,15 @@
               "dts": 298800,
               "fields": 1,
               "leading": "none",
-              "offset": 1728660,
-              "packet": 9195,
+              "offset": 1728096,
+              "packet": 9192,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 47,
               "pts": 302400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13472
+              "size": 13385
             },
             {
               "damaged": false,
@@ -7225,15 +7225,15 @@
               "dts": 302400,
               "fields": 1,
               "leading": "none",
-              "offset": 1770584,
-              "packet": 9418,
+              "offset": 1769832,
+              "packet": 9414,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 48,
               "pts": 306000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13003
+              "size": 13065
             },
             {
               "damaged": false,
@@ -7242,15 +7242,15 @@
               "dts": 295200,
               "fields": 1,
               "leading": "none",
-              "offset": 1681284,
-              "packet": 8943,
+              "offset": 1681096,
+              "packet": 8942,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 49,
               "pts": 309600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16180
+              "size": 16131
             }
           ],
           "mode": "all",
@@ -7282,7 +7282,7 @@
               "pts": 133200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 13764
+              "size": 13836
             },
             {
               "damaged": false,
@@ -7291,15 +7291,15 @@
               "dts": 216000,
               "fields": 1,
               "leading": "none",
-              "offset": 766100,
-              "packet": 4075,
+              "offset": 767228,
+              "packet": 4081,
               "param_sets": ["sps", "pps", "aud"],
               "picture": "I",
               "pres_idx": 25,
               "pts": 223200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 17770
+              "size": 17769
             }
           ],
           "mode": "rap",
@@ -8507,7 +8507,7 @@
           "interpretable": true,
           "omitted": 0,
           "pres_idx": 0,
-          "size": 13764,
+          "size": 13836,
           "units": [
             {
               "offset": 4,
@@ -10254,7 +10254,7 @@
                 "end": "complete",
                 "nodes": [
                   {
-                    "bit_len": 104112,
+                    "bit_len": 104688,
                     "bit_offset": 0,
                     "children": [1, 21],
                     "fault": null,
@@ -10302,7 +10302,7 @@
                     "value": {"type": "u", "value": 5}
                   },
                   {
-                    "bit_len": 104104,
+                    "bit_len": 104680,
                     "bit_offset": 8,
                     "children": [5, 21],
                     "fault": null,
@@ -10494,7 +10494,7 @@
                     "value": {"type": "s", "value": 0}
                   },
                   {
-                    "bit_len": 104072,
+                    "bit_len": 104648,
                     "bit_offset": 40,
                     "children": [21, 21],
                     "fault": null,
@@ -10506,7 +10506,7 @@
                     "value": {"type": "opaque"}
                   }
                 ],
-                "stream_len": 13014
+                "stream_len": 13086
               },
               "unit_type": 5
             }
@@ -10620,7 +10620,7 @@
             "tier": null,
             "width": 640
           },
-          "size": 13764,
+          "size": 13836,
           "tiles": null,
           "video": 257
         }
@@ -11781,7 +11781,7 @@
           "interpretable": true,
           "omitted": 0,
           "pres_idx": 3,
-          "size": 9691,
+          "size": 9687,
           "units": [
             {
               "offset": 4,
@@ -11947,7 +11947,7 @@
                 "end": "complete",
                 "nodes": [
                   {
-                    "bit_len": 77448,
+                    "bit_len": 77416,
                     "bit_offset": 0,
                     "children": [1, 32],
                     "fault": null,
@@ -11995,7 +11995,7 @@
                     "value": {"type": "u", "value": 1}
                   },
                   {
-                    "bit_len": 77440,
+                    "bit_len": 77408,
                     "bit_offset": 8,
                     "children": [5, 32],
                     "fault": null,
@@ -12319,7 +12319,7 @@
                     "value": {"type": "flag", "value": true}
                   },
                   {
-                    "bit_len": 77400,
+                    "bit_len": 77368,
                     "bit_offset": 48,
                     "children": [32, 32],
                     "fault": null,
@@ -12331,7 +12331,7 @@
                     "value": {"type": "opaque"}
                   }
                 ],
-                "stream_len": 9681
+                "stream_len": 9677
               },
               "unit_type": 1
             }
@@ -12445,7 +12445,7 @@
             "tier": null,
             "width": 640
           },
-          "size": 9691,
+          "size": 9687,
           "tiles": null,
           "video": 257
         }
@@ -12457,7 +12457,7 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": {"duration": 180000, "mean_bps": 2299940, "published": 50, "video": 257}
+        "value": {"duration": 180000, "mean_bps": 2299508, "published": 50, "video": 257}
       }
     },
     {
@@ -12492,15 +12492,15 @@
               "dts": 126000,
               "fields": 1,
               "leading": "none",
-              "offset": 30644,
-              "packet": 163,
+              "offset": 30832,
+              "packet": 164,
               "param_sets": ["sps", "pps", "sei", "aud"],
               "picture": "I",
               "pres_idx": 0,
               "pts": 133200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 13764
+              "size": 13822
             },
             {
               "damaged": false,
@@ -12509,15 +12509,15 @@
               "dts": 133200,
               "fields": 1,
               "leading": "none",
-              "offset": 89676,
-              "packet": 477,
+              "offset": 90052,
+              "packet": 479,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 1,
               "pts": 136800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7201
+              "size": 7208
             },
             {
               "damaged": false,
@@ -12526,15 +12526,15 @@
               "dts": 136800,
               "fields": 1,
               "leading": "none",
-              "offset": 111860,
-              "packet": 595,
+              "offset": 112236,
+              "packet": 597,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 2,
               "pts": 140400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 6628
+              "size": 6660
             },
             {
               "damaged": false,
@@ -12543,15 +12543,15 @@
               "dts": 129600,
               "fields": 1,
               "leading": "none",
-              "offset": 64672,
-              "packet": 344,
+              "offset": 65048,
+              "packet": 346,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 3,
               "pts": 144000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9691
+              "size": 9664
             },
             {
               "damaged": false,
@@ -12560,15 +12560,15 @@
               "dts": 144000,
               "fields": 1,
               "leading": "none",
-              "offset": 162808,
-              "packet": 866,
+              "offset": 163184,
+              "packet": 868,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 4,
               "pts": 147600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7070
+              "size": 7073
             },
             {
               "damaged": false,
@@ -12577,15 +12577,15 @@
               "dts": 147600,
               "fields": 1,
               "leading": "none",
-              "offset": 184428,
-              "packet": 981,
+              "offset": 184804,
+              "packet": 983,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 5,
               "pts": 151200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 6464
+              "size": 6488
             },
             {
               "damaged": false,
@@ -12594,15 +12594,15 @@
               "dts": 140400,
               "fields": 1,
               "leading": "none",
-              "offset": 138368,
-              "packet": 736,
+              "offset": 138744,
+              "packet": 738,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 6,
               "pts": 154800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9488
+              "size": 9444
             },
             {
               "damaged": false,
@@ -12611,15 +12611,15 @@
               "dts": 154800,
               "fields": 1,
               "leading": "none",
-              "offset": 237256,
-              "packet": 1262,
+              "offset": 237632,
+              "packet": 1264,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 7,
               "pts": 158400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7229
+              "size": 7248
             },
             {
               "damaged": false,
@@ -12628,15 +12628,15 @@
               "dts": 158400,
               "fields": 1,
               "leading": "none",
-              "offset": 260192,
-              "packet": 1384,
+              "offset": 260756,
+              "packet": 1387,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 8,
               "pts": 162000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7081
+              "size": 7098
             },
             {
               "damaged": false,
@@ -12645,15 +12645,15 @@
               "dts": 151200,
               "fields": 1,
               "leading": "none",
-              "offset": 211876,
-              "packet": 1127,
+              "offset": 212252,
+              "packet": 1129,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 9,
               "pts": 165600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9987
+              "size": 9980
             },
             {
               "damaged": false,
@@ -12662,15 +12662,15 @@
               "dts": 165600,
               "fields": 1,
               "leading": "none",
-              "offset": 311516,
-              "packet": 1657,
+              "offset": 312268,
+              "packet": 1661,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 10,
               "pts": 169200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7146
+              "size": 7152
             },
             {
               "damaged": false,
@@ -12679,15 +12679,15 @@
               "dts": 169200,
               "fields": 1,
               "leading": "none",
-              "offset": 334264,
-              "packet": 1778,
+              "offset": 335016,
+              "packet": 1782,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 11,
               "pts": 172800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7138
+              "size": 7143
             },
             {
               "damaged": false,
@@ -12696,15 +12696,15 @@
               "dts": 162000,
               "fields": 1,
               "leading": "none",
-              "offset": 287076,
-              "packet": 1527,
+              "offset": 287640,
+              "packet": 1530,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 12,
               "pts": 176400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9442
+              "size": 9435
             },
             {
               "damaged": false,
@@ -12713,15 +12713,15 @@
               "dts": 176400,
               "fields": 1,
               "leading": "none",
-              "offset": 396304,
-              "packet": 2108,
+              "offset": 397056,
+              "packet": 2112,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 13,
               "pts": 180000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 7826
+              "size": 7807
             },
             {
               "damaged": false,
@@ -12730,15 +12730,15 @@
               "dts": 180000,
               "fields": 1,
               "leading": "none",
-              "offset": 422436,
-              "packet": 2247,
+              "offset": 423188,
+              "packet": 2251,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 14,
               "pts": 183600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 8431
+              "size": 8394
             },
             {
               "damaged": false,
@@ -12747,15 +12747,15 @@
               "dts": 172800,
               "fields": 1,
               "leading": "none",
-              "offset": 367352,
-              "packet": 1954,
+              "offset": 368104,
+              "packet": 1958,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 15,
               "pts": 187200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12480
+              "size": 12344
             },
             {
               "damaged": false,
@@ -12764,15 +12764,15 @@
               "dts": 187200,
               "fields": 1,
               "leading": "none",
-              "offset": 492372,
-              "packet": 2619,
+              "offset": 492936,
+              "packet": 2622,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 16,
               "pts": 190800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9443
+              "size": 9433
             },
             {
               "damaged": false,
@@ -12781,8 +12781,8 @@
               "dts": 190800,
               "fields": 1,
               "leading": "none",
-              "offset": 522828,
-              "packet": 2781,
+              "offset": 523392,
+              "packet": 2784,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 17,
@@ -12798,15 +12798,15 @@
               "dts": 183600,
               "fields": 1,
               "leading": "none",
-              "offset": 458908,
-              "packet": 2441,
+              "offset": 459472,
+              "packet": 2444,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 18,
               "pts": 198000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13432
+              "size": 13562
             },
             {
               "damaged": false,
@@ -12815,15 +12815,15 @@
               "dts": 198000,
               "fields": 1,
               "leading": "none",
-              "offset": 594080,
-              "packet": 3160,
+              "offset": 594832,
+              "packet": 3164,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 19,
               "pts": 201600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 10086
+              "size": 10099
             },
             {
               "damaged": false,
@@ -12832,15 +12832,15 @@
               "dts": 201600,
               "fields": 1,
               "leading": "none",
-              "offset": 625476,
-              "packet": 3327,
+              "offset": 626416,
+              "packet": 3332,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 20,
               "pts": 205200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 9848
+              "size": 9845
             },
             {
               "damaged": false,
@@ -12849,15 +12849,15 @@
               "dts": 194400,
               "fields": 1,
               "leading": "none",
-              "offset": 559864,
-              "packet": 2978,
+              "offset": 560428,
+              "packet": 2981,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 21,
               "pts": 208800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13134
+              "size": 13180
             },
             {
               "damaged": false,
@@ -12866,15 +12866,15 @@
               "dts": 208800,
               "fields": 1,
               "leading": "none",
-              "offset": 702368,
-              "packet": 3736,
+              "offset": 703496,
+              "packet": 3742,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 22,
               "pts": 212400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 10682
+              "size": 10677
             },
             {
               "damaged": false,
@@ -12883,15 +12883,15 @@
               "dts": 212400,
               "fields": 1,
               "leading": "none",
-              "offset": 735644,
-              "packet": 3913,
+              "offset": 736772,
+              "packet": 3919,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 23,
               "pts": 216000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 10372
+              "size": 10389
             },
             {
               "damaged": false,
@@ -12900,15 +12900,15 @@
               "dts": 205200,
               "fields": 1,
               "leading": "none",
-              "offset": 665332,
-              "packet": 3539,
+              "offset": 666460,
+              "packet": 3545,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 24,
               "pts": 219600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 14447
+              "size": 14437
             },
             {
               "damaged": false,
@@ -12917,15 +12917,15 @@
               "dts": 216000,
               "fields": 1,
               "leading": "none",
-              "offset": 785088,
-              "packet": 4176,
+              "offset": 786216,
+              "packet": 4182,
               "param_sets": ["sps", "pps", "aud"],
               "picture": "I",
               "pres_idx": 25,
               "pts": 223200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 17770
+              "size": 17810
             },
             {
               "damaged": false,
@@ -12934,15 +12934,15 @@
               "dts": 223200,
               "fields": 1,
               "leading": "none",
-              "offset": 872132,
-              "packet": 4639,
+              "offset": 873260,
+              "packet": 4645,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 26,
               "pts": 226800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11104
+              "size": 11105
             },
             {
               "damaged": false,
@@ -12951,15 +12951,15 @@
               "dts": 226800,
               "fields": 1,
               "leading": "none",
-              "offset": 907288,
-              "packet": 4826,
+              "offset": 908416,
+              "packet": 4832,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 27,
               "pts": 230400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11018
+              "size": 11026
             },
             {
               "damaged": false,
@@ -12968,15 +12968,15 @@
               "dts": 219600,
               "fields": 1,
               "leading": "none",
-              "offset": 833968,
-              "packet": 4436,
+              "offset": 835096,
+              "packet": 4442,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 28,
               "pts": 234000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 14725
+              "size": 14742
             },
             {
               "damaged": false,
@@ -12985,15 +12985,15 @@
               "dts": 234000,
               "fields": 1,
               "leading": "none",
-              "offset": 987940,
-              "packet": 5255,
+              "offset": 988692,
+              "packet": 5259,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 29,
               "pts": 237600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11025
+              "size": 11102
             },
             {
               "damaged": false,
@@ -13002,15 +13002,15 @@
               "dts": 237600,
               "fields": 1,
               "leading": "none",
-              "offset": 1022344,
-              "packet": 5438,
+              "offset": 1023096,
+              "packet": 5442,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 30,
               "pts": 241200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 10761
+              "size": 10756
             },
             {
               "damaged": false,
@@ -13019,15 +13019,15 @@
               "dts": 230400,
               "fields": 1,
               "leading": "none",
-              "offset": 949588,
-              "packet": 5051,
+              "offset": 950528,
+              "packet": 5056,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 31,
               "pts": 244800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 14894
+              "size": 14821
             },
             {
               "damaged": false,
@@ -13036,15 +13036,15 @@
               "dts": 244800,
               "fields": 1,
               "leading": "none",
-              "offset": 1104500,
-              "packet": 5875,
+              "offset": 1104876,
+              "packet": 5877,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 32,
               "pts": 248400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11532
+              "size": 11509
             },
             {
               "damaged": false,
@@ -13053,15 +13053,15 @@
               "dts": 248400,
               "fields": 1,
               "leading": "none",
-              "offset": 1140408,
-              "packet": 6066,
+              "offset": 1140784,
+              "packet": 6068,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 33,
               "pts": 252000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11285
+              "size": 11256
             },
             {
               "damaged": false,
@@ -13070,15 +13070,15 @@
               "dts": 241200,
               "fields": 1,
               "leading": "none",
-              "offset": 1065020,
-              "packet": 5665,
+              "offset": 1065584,
+              "packet": 5668,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 34,
               "pts": 255600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 15253
+              "size": 15223
             },
             {
               "damaged": false,
@@ -13095,7 +13095,7 @@
               "pts": 259200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12087
+              "size": 12101
             },
             {
               "damaged": false,
@@ -13112,7 +13112,7 @@
               "pts": 262800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 11572
+              "size": 11536
             },
             {
               "damaged": false,
@@ -13121,15 +13121,15 @@
               "dts": 252000,
               "fields": 1,
               "leading": "none",
-              "offset": 1185152,
-              "packet": 6304,
+              "offset": 1185340,
+              "packet": 6305,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 37,
               "pts": 266400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16006
+              "size": 15957
             },
             {
               "damaged": false,
@@ -13146,7 +13146,7 @@
               "pts": 270000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12491
+              "size": 12498
             },
             {
               "damaged": false,
@@ -13155,8 +13155,8 @@
               "dts": 270000,
               "fields": 1,
               "leading": "none",
-              "offset": 1390260,
-              "packet": 7395,
+              "offset": 1390448,
+              "packet": 7396,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 39,
@@ -13180,7 +13180,7 @@
               "pts": 277200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16230
+              "size": 16260
             },
             {
               "damaged": false,
@@ -13197,7 +13197,7 @@
               "pts": 280800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13126
+              "size": 13155
             },
             {
               "damaged": false,
@@ -13214,7 +13214,7 @@
               "pts": 284400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12216
+              "size": 12222
             },
             {
               "damaged": false,
@@ -13231,7 +13231,7 @@
               "pts": 288000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16794
+              "size": 16782
             },
             {
               "damaged": false,
@@ -13248,7 +13248,7 @@
               "pts": 291600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12898
+              "size": 12884
             },
             {
               "damaged": false,
@@ -13257,15 +13257,15 @@
               "dts": 291600,
               "fields": 1,
               "leading": "none",
-              "offset": 1651204,
-              "packet": 8783,
+              "offset": 1651016,
+              "packet": 8782,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 45,
               "pts": 295200,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 12874
+              "size": 12877
             },
             {
               "damaged": false,
@@ -13282,7 +13282,7 @@
               "pts": 298800,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16065
+              "size": 16049
             },
             {
               "damaged": false,
@@ -13291,15 +13291,15 @@
               "dts": 298800,
               "fields": 1,
               "leading": "none",
-              "offset": 1742572,
-              "packet": 9269,
+              "offset": 1741820,
+              "packet": 9265,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 47,
               "pts": 302400,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13472
+              "size": 13474
             },
             {
               "damaged": false,
@@ -13308,15 +13308,15 @@
               "dts": 302400,
               "fields": 1,
               "leading": "none",
-              "offset": 1783932,
-              "packet": 9489,
+              "offset": 1783368,
+              "packet": 9486,
               "param_sets": ["aud"],
               "picture": "B",
               "pres_idx": 48,
               "pts": 306000,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 13003
+              "size": 13018
             },
             {
               "damaged": false,
@@ -13325,15 +13325,15 @@
               "dts": 295200,
               "fields": 1,
               "leading": "none",
-              "offset": 1698016,
-              "packet": 9032,
+              "offset": 1697640,
+              "packet": 9030,
               "param_sets": ["aud"],
               "picture": "P",
               "pres_idx": 49,
               "pts": 309600,
               "pts_estimated": false,
               "rap": {"type": "none"},
-              "size": 16180
+              "size": 16168
             }
           ],
           "mode": "all",
@@ -13357,15 +13357,15 @@
               "dts": 126000,
               "fields": 1,
               "leading": "none",
-              "offset": 30644,
-              "packet": 163,
+              "offset": 30832,
+              "packet": 164,
               "param_sets": ["sps", "pps", "sei", "aud"],
               "picture": "I",
               "pres_idx": 0,
               "pts": 133200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 13764
+              "size": 13822
             },
             {
               "damaged": false,
@@ -13374,15 +13374,15 @@
               "dts": 216000,
               "fields": 1,
               "leading": "none",
-              "offset": 785088,
-              "packet": 4176,
+              "offset": 786216,
+              "packet": 4182,
               "param_sets": ["sps", "pps", "aud"],
               "picture": "I",
               "pres_idx": 25,
               "pts": 223200,
               "pts_estimated": false,
               "rap": {"type": "idr"},
-              "size": 17770
+              "size": 17810
             }
           ],
           "mode": "rap",
@@ -13447,7 +13447,7 @@
               "decode_idx": 0,
               "id": 0,
               "kind": "sps",
-              "offset": 30644,
+              "offset": 30832,
               "offset_known": true,
               "trees": [
                 {
@@ -14220,7 +14220,7 @@
               "decode_idx": 0,
               "id": 0,
               "kind": "pps",
-              "offset": 30644,
+              "offset": 30832,
               "offset_known": true,
               "trees": [
                 {
@@ -14590,7 +14590,7 @@
           "interpretable": true,
           "omitted": 0,
           "pres_idx": 0,
-          "size": 13764,
+          "size": 13822,
           "units": [
             {
               "offset": 4,
@@ -16337,7 +16337,7 @@
                 "end": "complete",
                 "nodes": [
                   {
-                    "bit_len": 104112,
+                    "bit_len": 104576,
                     "bit_offset": 0,
                     "children": [1, 21],
                     "fault": null,
@@ -16385,7 +16385,7 @@
                     "value": {"type": "u", "value": 5}
                   },
                   {
-                    "bit_len": 104104,
+                    "bit_len": 104568,
                     "bit_offset": 8,
                     "children": [5, 21],
                     "fault": null,
@@ -16577,7 +16577,7 @@
                     "value": {"type": "s", "value": 0}
                   },
                   {
-                    "bit_len": 104072,
+                    "bit_len": 104536,
                     "bit_offset": 40,
                     "children": [21, 21],
                     "fault": null,
@@ -16589,7 +16589,7 @@
                     "value": {"type": "opaque"}
                   }
                 ],
-                "stream_len": 13014
+                "stream_len": 13072
               },
               "unit_type": 5
             }
@@ -16703,7 +16703,7 @@
             "tier": null,
             "width": 640
           },
-          "size": 13764,
+          "size": 13822,
           "tiles": null,
           "video": 258
         }
@@ -16721,7 +16721,7 @@
               "decode_idx": 0,
               "id": 0,
               "kind": "sps",
-              "offset": 30644,
+              "offset": 30832,
               "offset_known": true,
               "trees": [
                 {
@@ -17494,7 +17494,7 @@
               "decode_idx": 0,
               "id": 0,
               "kind": "pps",
-              "offset": 30644,
+              "offset": 30832,
               "offset_known": true,
               "trees": [
                 {
@@ -17864,7 +17864,7 @@
           "interpretable": true,
           "omitted": 0,
           "pres_idx": 3,
-          "size": 9691,
+          "size": 9664,
           "units": [
             {
               "offset": 4,
@@ -18030,7 +18030,7 @@
                 "end": "complete",
                 "nodes": [
                   {
-                    "bit_len": 77448,
+                    "bit_len": 77232,
                     "bit_offset": 0,
                     "children": [1, 32],
                     "fault": null,
@@ -18078,7 +18078,7 @@
                     "value": {"type": "u", "value": 1}
                   },
                   {
-                    "bit_len": 77440,
+                    "bit_len": 77224,
                     "bit_offset": 8,
                     "children": [5, 32],
                     "fault": null,
@@ -18402,7 +18402,7 @@
                     "value": {"type": "flag", "value": true}
                   },
                   {
-                    "bit_len": 77400,
+                    "bit_len": 77184,
                     "bit_offset": 48,
                     "children": [32, 32],
                     "fault": null,
@@ -18414,7 +18414,7 @@
                     "value": {"type": "opaque"}
                   }
                 ],
-                "stream_len": 9681
+                "stream_len": 9654
               },
               "unit_type": 1
             }
@@ -18528,7 +18528,7 @@
             "tier": null,
             "width": 640
           },
-          "size": 9691,
+          "size": 9664,
           "tiles": null,
           "video": 258
         }
@@ -18540,7 +18540,7 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": {"duration": 180000, "mean_bps": 2299940, "published": 50, "video": 258}
+        "value": {"duration": 180000, "mean_bps": 2300028, "published": 50, "video": 258}
       }
     },
     {
@@ -18570,7 +18570,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
           "indicators": [
             {"first": null, "indicator": "1.1", "last": null, "priority": "p1", "state": "correct", "total": 0},
             {"first": null, "indicator": "1.2", "last": null, "priority": "p1", "state": "correct", "total": 0},
@@ -18584,15 +18584,15 @@
               "first": {
                 "arrival": 4320000,
                 "frame": {"decode_idx": 4, "pres_idx": 6, "video": 256},
-                "offset": 118816,
-                "packet": 632
+                "offset": 119192,
+                "packet": 634
               },
               "indicator": "2.3a",
               "last": {
-                "arrival": 53668465,
+                "arrival": 53663442,
                 "frame": {"decode_idx": 48, "pres_idx": 47, "video": 258},
-                "offset": 1783180,
-                "packet": 9485
+                "offset": 1782428,
+                "packet": 9481
               },
               "priority": "p2",
               "state": "warning",
@@ -18604,14 +18604,14 @@
             {"first": null, "indicator": "2.6", "last": null, "priority": "p2", "state": "correct", "total": 0}
           ],
           "states": [
-            {"checks": 9560, "indicator": "1.1", "mean_bps": null, "pid": null, "program": null, "state": "correct"},
-            {"checks": 9560, "indicator": "1.2", "mean_bps": null, "pid": null, "program": null, "state": "correct"},
+            {"checks": 9557, "indicator": "1.1", "mean_bps": null, "pid": null, "program": null, "state": "correct"},
+            {"checks": 9557, "indicator": "1.2", "mean_bps": null, "pid": null, "program": null, "state": "correct"},
             {"checks": 44, "indicator": "1.3", "mean_bps": null, "pid": 0, "program": null, "state": "correct"},
             {"checks": 21, "indicator": "1.4", "mean_bps": null, "pid": 0, "program": null, "state": "correct"},
             {"checks": 3, "indicator": "1.4", "mean_bps": null, "pid": 17, "program": null, "state": "correct"},
             {"checks": 3155, "indicator": "1.4", "mean_bps": null, "pid": 256, "program": 1, "state": "correct"},
-            {"checks": 3155, "indicator": "1.4", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
-            {"checks": 3155, "indicator": "1.4", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
+            {"checks": 3153, "indicator": "1.4", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
+            {"checks": 3154, "indicator": "1.4", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
             {"checks": 21, "indicator": "1.4", "mean_bps": null, "pid": 4096, "program": 1, "state": "correct"},
             {"checks": 21, "indicator": "1.4", "mean_bps": null, "pid": 4097, "program": 2, "state": "correct"},
             {"checks": 21, "indicator": "1.4", "mean_bps": null, "pid": 4098, "program": 3, "state": "correct"},
@@ -18619,13 +18619,13 @@
             {"checks": 44, "indicator": "1.5", "mean_bps": null, "pid": 4097, "program": 2, "state": "correct"},
             {"checks": 44, "indicator": "1.5", "mean_bps": null, "pid": 4098, "program": 3, "state": "correct"},
             {"checks": 3156, "indicator": "1.6", "mean_bps": null, "pid": 256, "program": 1, "state": "correct"},
-            {"checks": 3156, "indicator": "1.6", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
-            {"checks": 3156, "indicator": "1.6", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
+            {"checks": 3154, "indicator": "1.6", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
+            {"checks": 3155, "indicator": "1.6", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
             {"checks": 22, "indicator": "2.1", "mean_bps": null, "pid": 0, "program": null, "state": "correct"},
             {"checks": 4, "indicator": "2.1", "mean_bps": null, "pid": 17, "program": null, "state": "correct"},
             {"checks": 3156, "indicator": "2.1", "mean_bps": null, "pid": 256, "program": 1, "state": "correct"},
-            {"checks": 3156, "indicator": "2.1", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
-            {"checks": 3156, "indicator": "2.1", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
+            {"checks": 3154, "indicator": "2.1", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
+            {"checks": 3155, "indicator": "2.1", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
             {"checks": 22, "indicator": "2.1", "mean_bps": null, "pid": 4096, "program": 1, "state": "correct"},
             {"checks": 22, "indicator": "2.1", "mean_bps": null, "pid": 4097, "program": 2, "state": "correct"},
             {"checks": 22, "indicator": "2.1", "mean_bps": null, "pid": 4098, "program": 3, "state": "correct"},
@@ -18640,62 +18640,62 @@
             {"checks": 25, "indicator": "2.3b", "mean_bps": null, "pid": 256, "program": 1, "state": "correct"},
             {"checks": 25, "indicator": "2.3b", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
             {"checks": 25, "indicator": "2.3b", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
-            {"checks": 0, "indicator": "2.4", "mean_bps": 7225461, "pid": 256, "program": 1, "state": "not_evaluable"},
-            {"checks": 0, "indicator": "2.4", "mean_bps": 7250472, "pid": 257, "program": 2, "state": "not_evaluable"},
-            {"checks": 0, "indicator": "2.4", "mean_bps": 7275875, "pid": 258, "program": 3, "state": "not_evaluable"},
+            {"checks": 0, "indicator": "2.4", "mean_bps": 7222421, "pid": 256, "program": 1, "state": "not_evaluable"},
+            {"checks": 0, "indicator": "2.4", "mean_bps": 7247445, "pid": 257, "program": 2, "state": "not_evaluable"},
+            {"checks": 0, "indicator": "2.4", "mean_bps": 7272281, "pid": 258, "program": 3, "state": "not_evaluable"},
             {"checks": 50, "indicator": "2.5", "mean_bps": null, "pid": 256, "program": 1, "state": "correct"},
             {"checks": 50, "indicator": "2.5", "mean_bps": null, "pid": 257, "program": 2, "state": "correct"},
             {"checks": 50, "indicator": "2.5", "mean_bps": null, "pid": 258, "program": 3, "state": "correct"},
-            {"checks": 9560, "indicator": "2.6", "mean_bps": null, "pid": 1, "program": null, "state": "correct"}
+            {"checks": 9557, "indicator": "2.6", "mean_bps": null, "pid": 1, "program": null, "state": "correct"}
           ],
           "summary": [
             {
               "first": {
                 "arrival": 4320000,
                 "frame": {"decode_idx": 4, "pres_idx": 6, "video": 256},
-                "offset": 118816,
-                "packet": 632
+                "offset": 119192,
+                "packet": 634
               },
               "indicator": "2.3a",
               "last": {
-                "arrival": 53176186,
+                "arrival": 53171163,
                 "frame": {"decode_idx": 49, "pres_idx": 48, "video": 256},
-                "offset": 1764756,
-                "packet": 9387
+                "offset": 1764004,
+                "packet": 9383
               },
               "pid": 256,
               "total": 23
             },
             {
               "first": {
-                "arrival": 4678278,
+                "arrival": 4677138,
                 "frame": {"decode_idx": 4, "pres_idx": 6, "video": 257},
-                "offset": 128592,
-                "packet": 684
+                "offset": 128968,
+                "packet": 686
               },
               "indicator": "2.3a",
               "last": {
                 "arrival": 53296744,
                 "frame": {"decode_idx": 48, "pres_idx": 47, "video": 257},
-                "offset": 1769268,
-                "packet": 9411
+                "offset": 1768704,
+                "packet": 9408
               },
               "pid": 257,
               "total": 23
             },
             {
               "first": {
-                "arrival": 5036555,
+                "arrival": 5034277,
                 "frame": {"decode_idx": 4, "pres_idx": 6, "video": 258},
-                "offset": 138368,
-                "packet": 736
+                "offset": 138744,
+                "packet": 738
               },
               "indicator": "2.3a",
               "last": {
-                "arrival": 53668465,
+                "arrival": 53663442,
                 "frame": {"decode_idx": 48, "pres_idx": 47, "video": 258},
-                "offset": 1783180,
-                "packet": 9485
+                "offset": 1782428,
+                "packet": 9481
               },
               "pid": 258,
               "total": 23
@@ -18711,11 +18711,11 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
           "buckets": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
           "indicator": "1.4",
           "offset_from": 0,
-          "offset_to": 1797280,
+          "offset_to": 1796716,
           "pid": null,
           "pids": []
         }
@@ -18728,19 +18728,19 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
-          "mux_bps": 7290954.543090406,
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+          "mux_bps": 7286870.8898233,
           "pids": [
-            {"max_bps": 16544.0, "mean_bps": 16778.34727489424, "min_bps": 15040.0, "packets": 22, "pid": 0, "share": 0.002301255230125523},
-            {"max_bps": 3008.0, "mean_bps": 3050.608595435316, "min_bps": 3008.0, "packets": 4, "pid": 17, "share": 0.00041841004184100416},
-            {"max_bps": 2779392.0, "mean_bps": 2406930.1817984646, "min_bps": 1935648.0, "packets": 3156, "pid": 256, "share": 0.3301255230125523},
-            {"max_bps": 2779392.0, "mean_bps": 2406930.1817984646, "min_bps": 1926624.0, "packets": 3156, "pid": 257, "share": 0.3301255230125523},
-            {"max_bps": 2780896.0, "mean_bps": 2406930.1817984646, "min_bps": 1926624.0, "packets": 3156, "pid": 258, "share": 0.3301255230125523},
-            {"max_bps": 16544.0, "mean_bps": 16778.34727489424, "min_bps": 15040.0, "packets": 22, "pid": 4096, "share": 0.002301255230125523},
-            {"max_bps": 16544.0, "mean_bps": 16778.34727489424, "min_bps": 15040.0, "packets": 22, "pid": 4097, "share": 0.002301255230125523},
-            {"max_bps": 16544.0, "mean_bps": 16778.34727489424, "min_bps": 15040.0, "packets": 22, "pid": 4098, "share": 0.002301255230125523}
+            {"max_bps": 16544.0, "mean_bps": 16774.213621022558, "min_bps": 15040.0, "packets": 22, "pid": 0, "share": 0.0023019776080359946},
+            {"max_bps": 3008.0, "mean_bps": 3049.8570220041015, "min_bps": 3008.0, "packets": 4, "pid": 17, "share": 0.00041854138327927174},
+            {"max_bps": 2779392.0, "mean_bps": 2406337.190361236, "min_bps": 1937152.0, "packets": 3156, "pid": 256, "share": 0.3302291514073454},
+            {"max_bps": 2770368.0, "mean_bps": 2404812.261850234, "min_bps": 1931136.0, "packets": 3154, "pid": 257, "share": 0.33001988071570576},
+            {"max_bps": 2776384.0, "mean_bps": 2405574.726105735, "min_bps": 1928128.0, "packets": 3155, "pid": 258, "share": 0.3301245160615256},
+            {"max_bps": 16544.0, "mean_bps": 16774.213621022558, "min_bps": 15040.0, "packets": 22, "pid": 4096, "share": 0.0023019776080359946},
+            {"max_bps": 16544.0, "mean_bps": 16774.213621022558, "min_bps": 15040.0, "packets": 22, "pid": 4097, "share": 0.0023019776080359946},
+            {"max_bps": 16544.0, "mean_bps": 16774.213621022558, "min_bps": 15040.0, "packets": 22, "pid": 4098, "share": 0.0023019776080359946}
           ],
-          "total_packets": 9560
+          "total_packets": 9557
         }
       }
     },
@@ -18756,13 +18756,13 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
           "points": [
             {
               "bps": [
                 {"bps": 0.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
-                {"bps": 797120.0, "pid": 256},
+                {"bps": 812160.0, "pid": 256},
                 {"bps": 782080.0, "pid": 257},
                 {"bps": 782080.0, "pid": 258},
                 {"bps": 0.0, "pid": 4096},
@@ -18771,17 +18771,17 @@
               ],
               "frame": {"decode_idx": 4, "pres_idx": 6, "video": 256},
               "frame_pending": false,
-              "offset": 118816,
-              "packet": 632,
+              "offset": 119192,
+              "packet": 634,
               "slice_from": 1,
               "slice_to": 2,
-              "total_bps": 2361280.0
+              "total_bps": 2376320.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
-                {"bps": 1940160.0, "pid": 256},
+                {"bps": 1925120.0, "pid": 256},
                 {"bps": 1804800.0, "pid": 257},
                 {"bps": 1128000.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
@@ -18790,18 +18790,18 @@
               ],
               "frame": {"decode_idx": 5, "pres_idx": 4, "video": 256},
               "frame_pending": false,
-              "offset": 148332,
-              "packet": 789,
+              "offset": 148896,
+              "packet": 792,
               "slice_from": 2,
               "slice_to": 3,
-              "total_bps": 4933120.0
+              "total_bps": 4918080.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 1188160.0, "pid": 256},
-                {"bps": 1338560.0, "pid": 257},
+                {"bps": 1353600.0, "pid": 257},
                 {"bps": 2015360.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
@@ -18809,18 +18809,18 @@
               ],
               "frame": {"decode_idx": 7, "pres_idx": 9, "video": 256},
               "frame_pending": false,
-              "offset": 209996,
-              "packet": 1117,
+              "offset": 210372,
+              "packet": 1119,
               "slice_from": 3,
               "slice_to": 4,
-              "total_bps": 4602240.0
+              "total_bps": 4617280.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 1955200.0, "pid": 256},
-                {"bps": 1834880.0, "pid": 257},
+                {"bps": 1849920.0, "pid": 257},
                 {"bps": 1368640.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
@@ -18828,11 +18828,11 @@
               ],
               "frame": {"decode_idx": 10, "pres_idx": 12, "video": 256},
               "frame_pending": false,
-              "offset": 267524,
-              "packet": 1423,
+              "offset": 268088,
+              "packet": 1426,
               "slice_from": 4,
               "slice_to": 5,
-              "total_bps": 5218880.0
+              "total_bps": 5233920.0
             },
             {
               "bps": [
@@ -18847,8 +18847,8 @@
               ],
               "frame": {"decode_idx": 12, "pres_idx": 11, "video": 256},
               "frame_pending": false,
-              "offset": 332760,
-              "packet": 1770,
+              "offset": 333512,
+              "packet": 1774,
               "slice_from": 5,
               "slice_to": 6,
               "total_bps": 5880640.0
@@ -18858,16 +18858,16 @@
                 {"bps": 0.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 1714560.0, "pid": 256},
-                {"bps": 1804800.0, "pid": 257},
-                {"bps": 1594240.0, "pid": 258},
+                {"bps": 1789760.0, "pid": 257},
+                {"bps": 1609280.0, "pid": 258},
                 {"bps": 0.0, "pid": 4096},
                 {"bps": 0.0, "pid": 4097},
                 {"bps": 0.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 15, "pres_idx": 14, "video": 256},
               "frame_pending": false,
-              "offset": 406268,
-              "packet": 2161,
+              "offset": 407020,
+              "packet": 2165,
               "slice_from": 6,
               "slice_to": 7,
               "total_bps": 5113600.0
@@ -18878,44 +18878,44 @@
                 {"bps": 0.0, "pid": 17},
                 {"bps": 2662080.0, "pid": 256},
                 {"bps": 2271040.0, "pid": 257},
-                {"bps": 1789760.0, "pid": 258},
+                {"bps": 1774720.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 15040.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 16, "pres_idx": 18, "video": 256},
               "frame_pending": false,
-              "offset": 470188,
-              "packet": 2501,
+              "offset": 470940,
+              "packet": 2505,
               "slice_from": 7,
               "slice_to": 8,
-              "total_bps": 6783040.0
+              "total_bps": 6768000.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 2692160.0, "pid": 256},
-                {"bps": 2030400.0, "pid": 257},
-                {"bps": 2722240.0, "pid": 258},
+                {"bps": 2045440.0, "pid": 257},
+                {"bps": 2737280.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 15040.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 19, "pres_idx": 21, "video": 256},
               "frame_pending": false,
-              "offset": 554976,
-              "packet": 2952,
+              "offset": 555540,
+              "packet": 2955,
               "slice_from": 8,
               "slice_to": 9,
-              "total_bps": 7504960.0
+              "total_bps": 7535040.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 1880000.0, "pid": 256},
-                {"bps": 2932800.0, "pid": 257},
+                {"bps": 2947840.0, "pid": 257},
                 {"bps": 2782400.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
@@ -18923,17 +18923,17 @@
               ],
               "frame": {"decode_idx": 22, "pres_idx": 24, "video": 256},
               "frame_pending": false,
-              "offset": 648788,
-              "packet": 3451,
+              "offset": 649728,
+              "packet": 3456,
               "slice_from": 9,
               "slice_to": 10,
-              "total_bps": 7655360.0
+              "total_bps": 7670400.0
             },
             {
               "bps": [
                 {"bps": 45120.0, "pid": 0},
                 {"bps": 15040.0, "pid": 17},
-                {"bps": 2767360.0, "pid": 256},
+                {"bps": 2782400.0, "pid": 256},
                 {"bps": 2677120.0, "pid": 257},
                 {"bps": 2827520.0, "pid": 258},
                 {"bps": 45120.0, "pid": 4096},
@@ -18942,18 +18942,18 @@
               ],
               "frame": {"decode_idx": 24, "pres_idx": 23, "video": 256},
               "frame_pending": false,
-              "offset": 744480,
-              "packet": 3960,
+              "offset": 745608,
+              "packet": 3966,
               "slice_from": 10,
               "slice_to": 11,
-              "total_bps": 8467520.0
+              "total_bps": 8482560.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
-                {"bps": 2977920.0, "pid": 256},
-                {"bps": 2827520.0, "pid": 257},
+                {"bps": 2962880.0, "pid": 256},
+                {"bps": 2857600.0, "pid": 257},
                 {"bps": 1834880.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
@@ -18961,75 +18961,75 @@
               ],
               "frame": {"decode_idx": 27, "pres_idx": 26, "video": 256},
               "frame_pending": false,
-              "offset": 850324,
-              "packet": 4523,
+              "offset": 851640,
+              "packet": 4530,
               "slice_from": 11,
               "slice_to": 12,
-              "total_bps": 7700480.0
+              "total_bps": 7715520.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 3068160.0, "pid": 256},
-                {"bps": 2105600.0, "pid": 257},
-                {"bps": 3038080.0, "pid": 258},
+                {"bps": 2060480.0, "pid": 257},
+                {"bps": 3023040.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 15040.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 29, "pres_idx": 31, "video": 256},
               "frame_pending": false,
-              "offset": 946580,
-              "packet": 5035,
+              "offset": 948084,
+              "packet": 5043,
               "slice_from": 12,
               "slice_to": 13,
-              "total_bps": 8272000.0
+              "total_bps": 8211840.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 1880000.0, "pid": 256},
-                {"bps": 3083200.0, "pid": 257},
-                {"bps": 3083200.0, "pid": 258},
+                {"bps": 3068160.0, "pid": 257},
+                {"bps": 3068160.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 15040.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 32, "pres_idx": 34, "video": 256},
               "frame_pending": false,
-              "offset": 1049980,
-              "packet": 5585,
+              "offset": 1050732,
+              "packet": 5589,
               "slice_from": 13,
               "slice_to": 14,
-              "total_bps": 8106560.0
+              "total_bps": 8076480.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 3263680.0, "pid": 256},
-                {"bps": 2571840.0, "pid": 257},
-                {"bps": 2376320.0, "pid": 258},
+                {"bps": 2556800.0, "pid": 257},
+                {"bps": 2361280.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 15040.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 34, "pres_idx": 33, "video": 256},
               "frame_pending": false,
-              "offset": 1151312,
-              "packet": 6124,
+              "offset": 1151688,
+              "packet": 6126,
               "slice_from": 14,
               "slice_to": 15,
-              "total_bps": 8272000.0
+              "total_bps": 8241920.0
             },
             {
               "bps": [
                 {"bps": 0.0, "pid": 0},
                 {"bps": 15040.0, "pid": 17},
                 {"bps": 2361280.0, "pid": 256},
-                {"bps": 2722240.0, "pid": 257},
+                {"bps": 2707200.0, "pid": 257},
                 {"bps": 2286080.0, "pid": 258},
                 {"bps": 0.0, "pid": 4096},
                 {"bps": 0.0, "pid": 4097},
@@ -19041,7 +19041,7 @@
               "packet": 6674,
               "slice_from": 15,
               "slice_to": 16,
-              "total_bps": 7384640.0
+              "total_bps": 7369600.0
             },
             {
               "bps": [
@@ -19049,18 +19049,18 @@
                 {"bps": 0.0, "pid": 17},
                 {"bps": 3489280.0, "pid": 256},
                 {"bps": 3233600.0, "pid": 257},
-                {"bps": 3429120.0, "pid": 258},
+                {"bps": 3444160.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 15040.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 39, "pres_idx": 38, "video": 256},
               "frame_pending": false,
-              "offset": 1347020,
-              "packet": 7165,
+              "offset": 1346832,
+              "packet": 7164,
               "slice_from": 16,
               "slice_to": 17,
-              "total_bps": 10212160.0
+              "total_bps": 10227200.0
             },
             {
               "bps": [
@@ -19086,7 +19086,7 @@
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 3474240.0, "pid": 256},
-                {"bps": 2436480.0, "pid": 257},
+                {"bps": 2421440.0, "pid": 257},
                 {"bps": 2932800.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
@@ -19098,26 +19098,26 @@
               "packet": 8371,
               "slice_from": 18,
               "slice_to": 19,
-              "total_bps": 8903680.0
+              "total_bps": 8888640.0
             },
             {
               "bps": [
                 {"bps": 15040.0, "pid": 0},
                 {"bps": 0.0, "pid": 17},
                 {"bps": 2180800.0, "pid": 256},
-                {"bps": 3218560.0, "pid": 257},
-                {"bps": 3384000.0, "pid": 258},
+                {"bps": 3203520.0, "pid": 257},
+                {"bps": 3368960.0, "pid": 258},
                 {"bps": 15040.0, "pid": 4096},
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 15040.0, "pid": 4098}
               ],
               "frame": {"decode_idx": 47, "pres_idx": 49, "video": 256},
               "frame_pending": false,
-              "offset": 1685044,
-              "packet": 8963,
+              "offset": 1684856,
+              "packet": 8962,
               "slice_from": 19,
               "slice_to": 20,
-              "total_bps": 8843520.0
+              "total_bps": 8813440.0
             },
             {
               "bps": [
@@ -19132,8 +19132,8 @@
               ],
               "frame": {"decode_idx": 49, "pres_idx": 48, "video": 256},
               "frame_pending": false,
-              "offset": 1795588,
-              "packet": 9551,
+              "offset": 1795024,
+              "packet": 9548,
               "slice_from": 20,
               "slice_to": 21,
               "total_bps": 135360.0
@@ -19175,15 +19175,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 397}
+                    {"type": "uint", "value": 399}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 4, "pres_idx": 6, "video": 256},
               "indicator": "2.3a",
-              "offset": 118816,
-              "packet": 632,
+              "offset": 119192,
+              "packet": 634,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19193,7 +19193,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 4678278,
+              "arrival": 4677138,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19204,15 +19204,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 437}
+                    {"type": "uint", "value": 439}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 4, "pres_idx": 6, "video": 257},
               "indicator": "2.3a",
-              "offset": 128592,
-              "packet": 684,
+              "offset": 128968,
+              "packet": 686,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19222,7 +19222,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 5036555,
+              "arrival": 5034277,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19233,15 +19233,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 477}
+                    {"type": "uint", "value": 479}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 4, "pres_idx": 6, "video": 258},
               "indicator": "2.3a",
-              "offset": 138368,
-              "packet": 736,
+              "offset": 138744,
+              "packet": 738,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19251,7 +19251,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 5401722,
+              "arrival": 5405151,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19262,15 +19262,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 632}
+                    {"type": "uint", "value": 634}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 5, "pres_idx": 4, "video": 256},
               "indicator": "2.3a",
-              "offset": 148332,
-              "packet": 789,
+              "offset": 148896,
+              "packet": 792,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19280,7 +19280,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 5760000,
+              "arrival": 5762289,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19291,15 +19291,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 684}
+                    {"type": "uint", "value": 686}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 5, "pres_idx": 4, "video": 257},
               "indicator": "2.3a",
-              "offset": 158108,
-              "packet": 841,
+              "offset": 158672,
+              "packet": 844,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19309,7 +19309,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 6118278,
+              "arrival": 6119428,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19320,15 +19320,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 736}
+                    {"type": "uint", "value": 738}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 5, "pres_idx": 4, "video": 258},
               "indicator": "2.3a",
-              "offset": 167884,
-              "packet": 893,
+              "offset": 168448,
+              "packet": 896,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19349,15 +19349,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 909}
+                    {"type": "uint", "value": 911}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 7, "pres_idx": 9, "video": 256},
               "indicator": "2.3a",
-              "offset": 197024,
-              "packet": 1048,
+              "offset": 197400,
+              "packet": 1050,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19378,15 +19378,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 945}
+                    {"type": "uint", "value": 947}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 7, "pres_idx": 9, "video": 257},
               "indicator": "2.3a",
-              "offset": 203792,
-              "packet": 1084,
+              "offset": 204168,
+              "packet": 1086,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19407,15 +19407,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 981}
+                    {"type": "uint", "value": 983}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 6, "pres_idx": 5, "video": 258},
               "indicator": "2.3a",
-              "offset": 210560,
-              "packet": 1120,
+              "offset": 210936,
+              "packet": 1122,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19436,15 +19436,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1182}
+                    {"type": "uint", "value": 1184}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 9, "pres_idx": 8, "video": 256},
               "indicator": "2.3a",
-              "offset": 248348,
-              "packet": 1321,
+              "offset": 248724,
+              "packet": 1323,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19465,15 +19465,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1222}
+                    {"type": "uint", "value": 1224}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 9, "pres_idx": 8, "video": 257},
               "indicator": "2.3a",
-              "offset": 255868,
-              "packet": 1361,
+              "offset": 256244,
+              "packet": 1363,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19494,15 +19494,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1262}
+                    {"type": "uint", "value": 1264}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 9, "pres_idx": 8, "video": 258},
               "indicator": "2.3a",
-              "offset": 263388,
-              "packet": 1401,
+              "offset": 263764,
+              "packet": 1403,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19523,15 +19523,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1423}
+                    {"type": "uint", "value": 1426}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 10, "pres_idx": 12, "video": 256},
               "indicator": "2.3a",
-              "offset": 293280,
-              "packet": 1560,
+              "offset": 293844,
+              "packet": 1563,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19552,15 +19552,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1475}
+                    {"type": "uint", "value": 1478}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 10, "pres_idx": 12, "video": 257},
               "indicator": "2.3a",
-              "offset": 303056,
-              "packet": 1612,
+              "offset": 303620,
+              "packet": 1615,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19581,15 +19581,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1527}
+                    {"type": "uint", "value": 1530}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 11, "pres_idx": 10, "video": 258},
               "indicator": "2.3a",
-              "offset": 312832,
-              "packet": 1664,
+              "offset": 313396,
+              "packet": 1667,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19599,7 +19599,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 14067292,
+              "arrival": 14075090,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19610,15 +19610,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1700}
+                    {"type": "uint", "value": 1704}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 13, "pres_idx": 15, "video": 256},
               "indicator": "2.3a",
-              "offset": 346296,
-              "packet": 1842,
+              "offset": 347236,
+              "packet": 1847,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19639,15 +19639,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1739}
+                    {"type": "uint", "value": 1743}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 12, "pres_idx": 11, "video": 257},
               "indicator": "2.3a",
-              "offset": 353064,
-              "packet": 1878,
+              "offset": 353816,
+              "packet": 1882,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19668,15 +19668,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 1778}
+                    {"type": "uint", "value": 1782}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 12, "pres_idx": 11, "video": 258},
               "indicator": "2.3a",
-              "offset": 360396,
-              "packet": 1917,
+              "offset": 361148,
+              "packet": 1921,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19697,15 +19697,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2022}
+                    {"type": "uint", "value": 2026}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 15, "pres_idx": 14, "video": 256},
               "indicator": "2.3a",
-              "offset": 414540,
-              "packet": 2205,
+              "offset": 415292,
+              "packet": 2209,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19726,15 +19726,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2065}
+                    {"type": "uint", "value": 2069}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 15, "pres_idx": 14, "video": 257},
               "indicator": "2.3a",
-              "offset": 414540,
-              "packet": 2205,
+              "offset": 415292,
+              "packet": 2209,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19755,15 +19755,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2108}
+                    {"type": "uint", "value": 2112}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 15, "pres_idx": 14, "video": 258},
               "indicator": "2.3a",
-              "offset": 422436,
-              "packet": 2247,
+              "offset": 423188,
+              "packet": 2251,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19784,15 +19784,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2293}
+                    {"type": "uint", "value": 2297}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 16, "pres_idx": 18, "video": 256},
               "indicator": "2.3a",
-              "offset": 457216,
-              "packet": 2432,
+              "offset": 457968,
+              "packet": 2436,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19813,15 +19813,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2367}
+                    {"type": "uint", "value": 2371}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 16, "pres_idx": 18, "video": 257},
               "indicator": "2.3a",
-              "offset": 471128,
-              "packet": 2506,
+              "offset": 471880,
+              "packet": 2510,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19831,7 +19831,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 19517978,
+              "arrival": 19510181,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19842,15 +19842,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2441}
+                    {"type": "uint", "value": 2444}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 16, "pres_idx": 18, "video": 258},
               "indicator": "2.3a",
-              "offset": 485040,
-              "packet": 2580,
+              "offset": 485604,
+              "packet": 2583,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19871,15 +19871,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2675}
+                    {"type": "uint", "value": 2678}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 19, "pres_idx": 21, "video": 256},
               "indicator": "2.3a",
-              "offset": 542004,
-              "packet": 2883,
+              "offset": 542568,
+              "packet": 2886,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19900,15 +19900,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2728}
+                    {"type": "uint", "value": 2731}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 18, "pres_idx": 17, "video": 257},
               "indicator": "2.3a",
-              "offset": 542004,
-              "packet": 2883,
+              "offset": 542568,
+              "packet": 2886,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -19929,15 +19929,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 2781}
+                    {"type": "uint", "value": 2784}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 18, "pres_idx": 17, "video": 258},
               "indicator": "2.3a",
-              "offset": 548960,
-              "packet": 2920,
+              "offset": 549524,
+              "packet": 2923,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -19947,7 +19947,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 23221949,
+              "arrival": 23223885,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19958,15 +19958,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 3050}
+                    {"type": "uint", "value": 3053}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 21, "pres_idx": 20, "video": 256},
               "indicator": "2.3a",
-              "offset": 612504,
-              "packet": 3258,
+              "offset": 613256,
+              "packet": 3262,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -19976,7 +19976,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 23221949,
+              "arrival": 23223885,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19987,15 +19987,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 3105}
+                    {"type": "uint", "value": 3108}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 20, "pres_idx": 19, "video": 257},
               "indicator": "2.3a",
-              "offset": 612504,
-              "packet": 3258,
+              "offset": 613256,
+              "packet": 3262,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20005,7 +20005,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 23541661,
+              "arrival": 23550216,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20016,15 +20016,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 3160}
+                    {"type": "uint", "value": 3164}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 20, "pres_idx": 19, "video": 258},
               "indicator": "2.3a",
-              "offset": 620212,
-              "packet": 3299,
+              "offset": 621152,
+              "packet": 3304,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20034,7 +20034,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 25257184,
+              "arrival": 25267338,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20045,15 +20045,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 3381}
+                    {"type": "uint", "value": 3386}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 22, "pres_idx": 24, "video": 256},
               "indicator": "2.3a",
-              "offset": 671724,
-              "packet": 3573,
+              "offset": 673040,
+              "packet": 3580,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20063,7 +20063,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 25459928,
+              "arrival": 25461583,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20074,15 +20074,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 3460}
+                    {"type": "uint", "value": 3465}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 22, "pres_idx": 24, "video": 257},
               "indicator": "2.3a",
-              "offset": 676612,
-              "packet": 3599,
+              "offset": 677740,
+              "packet": 3605,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20092,7 +20092,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 26075957,
+              "arrival": 26083165,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20103,15 +20103,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 3539}
+                    {"type": "uint", "value": 3545}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 22, "pres_idx": 24, "video": 258},
               "indicator": "2.3a",
-              "offset": 691464,
-              "packet": 3678,
+              "offset": 692780,
+              "packet": 3685,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20121,7 +20121,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 30089909,
+              "arrival": 30090811,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20132,15 +20132,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 4274}
+                    {"type": "uint", "value": 4280}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 27, "pres_idx": 26, "video": 256},
               "indicator": "2.3a",
-              "offset": 861416,
-              "packet": 4582,
+              "offset": 862920,
+              "packet": 4590,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20150,7 +20150,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 30089909,
+              "arrival": 30090811,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20161,15 +20161,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 4355}
+                    {"type": "uint", "value": 4361}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 27, "pres_idx": 26, "video": 257},
               "indicator": "2.3a",
-              "offset": 861416,
-              "packet": 4582,
+              "offset": 862920,
+              "packet": 4590,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20179,7 +20179,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 30220423,
+              "arrival": 30214054,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20190,15 +20190,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 4436}
+                    {"type": "uint", "value": 4442}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 26, "pres_idx": 28, "video": 258},
               "indicator": "2.3a",
-              "offset": 865176,
-              "packet": 4602,
+              "offset": 866492,
+              "packet": 4609,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20208,7 +20208,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 31864894,
+              "arrival": 31861622,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20219,15 +20219,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 4704}
+                    {"type": "uint", "value": 4710}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 29, "pres_idx": 31, "video": 256},
               "indicator": "2.3a",
-              "offset": 931164,
-              "packet": 4953,
+              "offset": 932480,
+              "packet": 4960,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20237,7 +20237,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 31864894,
+              "arrival": 31861622,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20248,15 +20248,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 4765}
+                    {"type": "uint", "value": 4771}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 28, "pres_idx": 27, "video": 257},
               "indicator": "2.3a",
-              "offset": 931164,
-              "packet": 4953,
+              "offset": 932480,
+              "packet": 4960,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20266,7 +20266,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 32119396,
+              "arrival": 32114595,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20277,15 +20277,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 4826}
+                    {"type": "uint", "value": 4832}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 28, "pres_idx": 27, "video": 258},
               "indicator": "2.3a",
-              "offset": 938496,
-              "packet": 4992,
+              "offset": 939812,
+              "packet": 4999,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20295,7 +20295,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 34024894,
+              "arrival": 34021622,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20306,15 +20306,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 5133}
+                    {"type": "uint", "value": 5137}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 31, "pres_idx": 30, "video": 256},
               "indicator": "2.3a",
-              "offset": 1011816,
-              "packet": 5382,
+              "offset": 1012756,
+              "packet": 5387,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20324,7 +20324,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 34024894,
+              "arrival": 34021622,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20335,15 +20335,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 5194}
+                    {"type": "uint", "value": 5198}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 31, "pres_idx": 30, "video": 257},
               "indicator": "2.3a",
-              "offset": 1011816,
-              "packet": 5382,
+              "offset": 1012756,
+              "packet": 5387,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20353,7 +20353,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 34279396,
+              "arrival": 34274595,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20364,15 +20364,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 5255}
+                    {"type": "uint", "value": 5259}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 30, "pres_idx": 29, "video": 258},
               "indicator": "2.3a",
-              "offset": 1019148,
-              "packet": 5421,
+              "offset": 1020088,
+              "packet": 5426,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20382,7 +20382,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 35849829,
+              "arrival": 35837486,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20393,15 +20393,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 5497}
+                    {"type": "uint", "value": 5501}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 32, "pres_idx": 34, "video": 256},
               "indicator": "2.3a",
-              "offset": 1072728,
-              "packet": 5706,
+              "offset": 1073104,
+              "packet": 5708,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20422,15 +20422,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 5581}
+                    {"type": "uint", "value": 5585}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 32, "pres_idx": 34, "video": 257},
               "indicator": "2.3a",
-              "offset": 1082316,
-              "packet": 5757,
+              "offset": 1083068,
+              "packet": 5761,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20440,7 +20440,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 36682971,
+              "arrival": 36676800,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20451,15 +20451,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 5665}
+                    {"type": "uint", "value": 5668}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 32, "pres_idx": 34, "video": 258},
               "indicator": "2.3a",
-              "offset": 1098108,
-              "packet": 5841,
+              "offset": 1098672,
+              "packet": 5844,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20480,15 +20480,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 5942}
+                    {"type": "uint", "value": 5944}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 35, "pres_idx": 37, "video": 256},
               "indicator": "2.3a",
-              "offset": 1168608,
-              "packet": 6216,
+              "offset": 1168984,
+              "packet": 6218,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20509,15 +20509,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 6004}
+                    {"type": "uint", "value": 6006}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 35, "pres_idx": 37, "video": 257},
               "indicator": "2.3a",
-              "offset": 1168608,
-              "packet": 6216,
+              "offset": 1168984,
+              "packet": 6218,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20538,15 +20538,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 6066}
+                    {"type": "uint", "value": 6068}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 34, "pres_idx": 33, "video": 258},
               "indicator": "2.3a",
-              "offset": 1174812,
-              "packet": 6249,
+              "offset": 1175188,
+              "packet": 6251,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20556,7 +20556,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 40469760,
+              "arrival": 40458240,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20574,8 +20574,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 37, "pres_idx": 36, "video": 256},
               "indicator": "2.3a",
-              "offset": 1253584,
-              "packet": 6668,
+              "offset": 1253208,
+              "packet": 6666,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20585,7 +20585,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 40469760,
+              "arrival": 40458240,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20603,8 +20603,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 37, "pres_idx": 36, "video": 257},
               "indicator": "2.3a",
-              "offset": 1253584,
-              "packet": 6668,
+              "offset": 1253208,
+              "packet": 6666,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20643,7 +20643,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 42210471,
+              "arrival": 42207874,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20661,8 +20661,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 38, "pres_idx": 40, "video": 256},
               "indicator": "2.3a",
-              "offset": 1314120,
-              "packet": 6990,
+              "offset": 1313932,
+              "packet": 6989,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20672,7 +20672,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 42628901,
+              "arrival": 42627402,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20690,8 +20690,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 38, "pres_idx": 40, "video": 257},
               "indicator": "2.3a",
-              "offset": 1328032,
-              "packet": 7064,
+              "offset": 1327844,
+              "packet": 7063,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20701,7 +20701,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 43132147,
+              "arrival": 43131969,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20719,8 +20719,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 38, "pres_idx": 40, "video": 258},
               "indicator": "2.3a",
-              "offset": 1344764,
-              "packet": 7153,
+              "offset": 1344576,
+              "packet": 7152,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20730,7 +20730,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 44807570,
+              "arrival": 44818619,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20741,15 +20741,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 7259}
+                    {"type": "uint", "value": 7260}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 41, "pres_idx": 43, "video": 256},
               "indicator": "2.3a",
-              "offset": 1419400,
-              "packet": 7550,
+              "offset": 1419964,
+              "packet": 7553,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20759,7 +20759,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 44807570,
+              "arrival": 44818619,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20770,15 +20770,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 7327}
+                    {"type": "uint", "value": 7328}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 40, "pres_idx": 39, "video": 257},
               "indicator": "2.3a",
-              "offset": 1419400,
-              "packet": 7550,
+              "offset": 1419964,
+              "packet": 7553,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20799,15 +20799,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 7395}
+                    {"type": "uint", "value": 7396}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 40, "pres_idx": 39, "video": 258},
               "indicator": "2.3a",
-              "offset": 1427108,
-              "packet": 7591,
+              "offset": 1427296,
+              "packet": 7592,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -20817,7 +20817,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 46930909,
+              "arrival": 46922005,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20835,8 +20835,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 43, "pres_idx": 42, "video": 256},
               "indicator": "2.3a",
-              "offset": 1512084,
-              "packet": 8043,
+              "offset": 1511896,
+              "packet": 8042,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20846,7 +20846,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 46930909,
+              "arrival": 46922005,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20864,8 +20864,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 43, "pres_idx": 42, "video": 257},
               "indicator": "2.3a",
-              "offset": 1512084,
-              "packet": 8043,
+              "offset": 1511896,
+              "packet": 8042,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -20875,7 +20875,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 47189282,
+              "arrival": 47184916,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20904,7 +20904,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 48612827,
+              "arrival": 48607696,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20922,8 +20922,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 44, "pres_idx": 46, "video": 256},
               "indicator": "2.3a",
-              "offset": 1574124,
-              "packet": 8373,
+              "offset": 1573936,
+              "packet": 8372,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -20991,7 +20991,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 51064615,
+              "arrival": 51066042,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21009,8 +21009,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 47, "pres_idx": 49, "video": 256},
               "indicator": "2.3a",
-              "offset": 1676208,
-              "packet": 8916,
+              "offset": 1676020,
+              "packet": 8915,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -21020,7 +21020,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 51120000,
+              "arrival": 51121686,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21038,8 +21038,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 46, "pres_idx": 45, "video": 257},
               "indicator": "2.3a",
-              "offset": 1678276,
-              "packet": 8927,
+              "offset": 1678088,
+              "packet": 8926,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -21049,7 +21049,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 51477483,
+              "arrival": 51475785,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21060,15 +21060,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 8783}
+                    {"type": "uint", "value": 8782}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 46, "pres_idx": 45, "video": 258},
               "indicator": "2.3a",
-              "offset": 1691624,
-              "packet": 8998,
+              "offset": 1691248,
+              "packet": 8996,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -21078,7 +21078,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 53176186,
+              "arrival": 53171163,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21089,15 +21089,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 9121}
+                    {"type": "uint", "value": 9118}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 49, "pres_idx": 48, "video": 256},
               "indicator": "2.3a",
-              "offset": 1764756,
-              "packet": 9387,
+              "offset": 1764004,
+              "packet": 9383,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -21118,15 +21118,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 9195}
+                    {"type": "uint", "value": 9192}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 48, "pres_idx": 47, "video": 257},
               "indicator": "2.3a",
-              "offset": 1769268,
-              "packet": 9411,
+              "offset": 1768704,
+              "packet": 9408,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -21136,7 +21136,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 53668465,
+              "arrival": 53663442,
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21147,15 +21147,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 9269}
+                    {"type": "uint", "value": 9265}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 48, "pres_idx": 47, "video": 258},
               "indicator": "2.3a",
-              "offset": 1783180,
-              "packet": 9485,
+              "offset": 1782428,
+              "packet": 9481,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -21165,7 +21165,7 @@
               "tr_priority": "p2"
             },
             {
-              "arrival": 52091748,
+              "arrival": 52087869,
               "cause": null,
               "description": {
                 "id": "tr-pcr-accuracy-vbr",
@@ -21174,8 +21174,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 48, "pres_idx": 47, "video": 256},
               "indicator": null,
-              "offset": 1714748,
-              "packet": 9121,
+              "offset": 1714184,
+              "packet": 9118,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -21194,8 +21194,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 48, "pres_idx": 47, "video": 257},
               "indicator": null,
-              "offset": 1728660,
-              "packet": 9195,
+              "offset": 1728096,
+              "packet": 9192,
               "pid": 257,
               "program": 2,
               "run": 1,
@@ -21205,7 +21205,7 @@
               "tr_priority": null
             },
             {
-              "arrival": 52583442,
+              "arrival": 52578419,
               "cause": null,
               "description": {
                 "id": "tr-pcr-accuracy-vbr",
@@ -21214,8 +21214,8 @@
               "family": "tr101290",
               "frame": {"decode_idx": 48, "pres_idx": 47, "video": 258},
               "indicator": null,
-              "offset": 1742572,
-              "packet": 9269,
+              "offset": 1741820,
+              "packet": 9265,
               "pid": 258,
               "program": 3,
               "run": 1,
@@ -21336,25 +21336,25 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1797280, "bytes_total": 1797280, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
           "pid": 256,
           "rows": [
-            {"dev_max_ns": 8178360, "dev_min_ns": 8178360, "mean_bps": 6016979, "pcrs": 1, "pid": 256, "slice": 1},
-            {"dev_max_ns": 6485385, "dev_min_ns": 6485385, "mean_bps": 5607807, "pcrs": 1, "pid": 256, "slice": 2},
-            {"dev_max_ns": 5638711, "dev_min_ns": 5638711, "mean_bps": 5427060, "pcrs": 1, "pid": 256, "slice": 3},
-            {"dev_max_ns": 9570194, "dev_min_ns": 5630636, "mean_bps": 5181448, "pcrs": 2, "pid": 256, "slice": 4},
-            {"dev_max_ns": -4490164, "dev_min_ns": -4490164, "mean_bps": 5224532, "pcrs": 1, "pid": 256, "slice": 5},
-            {"dev_max_ns": -1550052, "dev_min_ns": -19597931, "mean_bps": 5294539, "pcrs": 2, "pid": 256, "slice": 6},
-            {"dev_max_ns": -26808402, "dev_min_ns": -29063530, "mean_bps": 5612244, "pcrs": 2, "pid": 256, "slice": 8},
-            {"dev_max_ns": -40544442, "dev_min_ns": -40544442, "mean_bps": 5760563, "pcrs": 1, "pid": 256, "slice": 9},
-            {"dev_max_ns": -34155842, "dev_min_ns": -53837744, "mean_bps": 5994485, "pcrs": 2, "pid": 256, "slice": 10},
-            {"dev_max_ns": -61863018, "dev_min_ns": -61863018, "mean_bps": 6143276, "pcrs": 1, "pid": 256, "slice": 11},
-            {"dev_max_ns": -56757617, "dev_min_ns": -66204874, "mean_bps": 6447118, "pcrs": 3, "pid": 256, "slice": 12},
-            {"dev_max_ns": -68560339, "dev_min_ns": -68560339, "mean_bps": 6646211, "pcrs": 1, "pid": 256, "slice": 14},
-            {"dev_max_ns": -61528102, "dev_min_ns": -61528102, "mean_bps": 6743387, "pcrs": 1, "pid": 256, "slice": 15},
-            {"dev_max_ns": -70474912, "dev_min_ns": -77627539, "mean_bps": 6953083, "pcrs": 2, "pid": 256, "slice": 16},
-            {"dev_max_ns": -72607663, "dev_min_ns": -72607663, "mean_bps": 7043991, "pcrs": 1, "pid": 256, "slice": 17},
-            {"dev_max_ns": -78554605, "dev_min_ns": -82774830, "mean_bps": 7180519, "pcrs": 2, "pid": 256, "slice": 18}
+            {"dev_max_ns": 8268707, "dev_min_ns": 8268707, "mean_bps": 6038536, "pcrs": 1, "pid": 256, "slice": 1},
+            {"dev_max_ns": 6616744, "dev_min_ns": 6616744, "mean_bps": 5620936, "pcrs": 1, "pid": 256, "slice": 2},
+            {"dev_max_ns": 5775162, "dev_min_ns": 5775162, "mean_bps": 5435763, "pcrs": 1, "pid": 256, "slice": 3},
+            {"dev_max_ns": 9551383, "dev_min_ns": 5532474, "mean_bps": 5191191, "pcrs": 2, "pid": 256, "slice": 4},
+            {"dev_max_ns": -4446517, "dev_min_ns": -4446517, "mean_bps": 5233926, "pcrs": 1, "pid": 256, "slice": 5},
+            {"dev_max_ns": -1436767, "dev_min_ns": -19250138, "mean_bps": 5302089, "pcrs": 2, "pid": 256, "slice": 6},
+            {"dev_max_ns": -26921382, "dev_min_ns": -28772576, "mean_bps": 5617865, "pcrs": 2, "pid": 256, "slice": 8},
+            {"dev_max_ns": -40720346, "dev_min_ns": -40720346, "mean_bps": 5767060, "pcrs": 1, "pid": 256, "slice": 9},
+            {"dev_max_ns": -34244745, "dev_min_ns": -53836639, "mean_bps": 6001529, "pcrs": 2, "pid": 256, "slice": 10},
+            {"dev_max_ns": -61771009, "dev_min_ns": -61771009, "mean_bps": 6150238, "pcrs": 1, "pid": 256, "slice": 11},
+            {"dev_max_ns": -56318172, "dev_min_ns": -65696672, "mean_bps": 6451523, "pcrs": 3, "pid": 256, "slice": 12},
+            {"dev_max_ns": -67606352, "dev_min_ns": -67606352, "mean_bps": 6647796, "pcrs": 1, "pid": 256, "slice": 14},
+            {"dev_max_ns": -60772741, "dev_min_ns": -60772741, "mean_bps": 6743663, "pcrs": 1, "pid": 256, "slice": 15},
+            {"dev_max_ns": -70058067, "dev_min_ns": -77134596, "mean_bps": 6951891, "pcrs": 2, "pid": 256, "slice": 16},
+            {"dev_max_ns": -72228327, "dev_min_ns": -72228327, "mean_bps": 7042247, "pcrs": 1, "pid": 256, "slice": 17},
+            {"dev_max_ns": -78271781, "dev_min_ns": -82059765, "mean_bps": 7177927, "pcrs": 2, "pid": 256, "slice": 18}
           ]
         }
       }
@@ -21390,15 +21390,15 @@
                   ],
                   [
                     "since_packet",
-                    {"type": "uint", "value": 397}
+                    {"type": "uint", "value": 399}
                   ]
                 ]
               },
               "family": "tr101290",
               "frame": {"decode_idx": 4, "pres_idx": 6, "video": 256},
               "indicator": "2.3a",
-              "offset": 118816,
-              "packet": 632,
+              "offset": 119192,
+              "packet": 634,
               "pid": 256,
               "program": 1,
               "run": 1,
@@ -21547,15 +21547,15 @@
                     ],
                     [
                       "since_packet",
-                      {"type": "uint", "value": 397}
+                      {"type": "uint", "value": 399}
                     ]
                   ]
                 },
                 "family": "tr101290",
                 "frame": {"decode_idx": 4, "pres_idx": 6, "video": 256},
                 "indicator": "2.3a",
-                "offset": 118816,
-                "packet": 632,
+                "offset": 119192,
+                "packet": 634,
                 "pid": 256,
                 "program": 1,
                 "run": 1,
@@ -21565,7 +21565,7 @@
                 "tr_priority": "p2"
               },
               {
-                "arrival": 4678278,
+                "arrival": 4677138,
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21576,15 +21576,15 @@
                     ],
                     [
                       "since_packet",
-                      {"type": "uint", "value": 437}
+                      {"type": "uint", "value": 439}
                     ]
                   ]
                 },
                 "family": "tr101290",
                 "frame": {"decode_idx": 4, "pres_idx": 6, "video": 257},
                 "indicator": "2.3a",
-                "offset": 128592,
-                "packet": 684,
+                "offset": 128968,
+                "packet": 686,
                 "pid": 257,
                 "program": 2,
                 "run": 1,
@@ -21594,7 +21594,7 @@
                 "tr_priority": "p2"
               },
               {
-                "arrival": 5036555,
+                "arrival": 5034277,
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21605,15 +21605,15 @@
                     ],
                     [
                       "since_packet",
-                      {"type": "uint", "value": 477}
+                      {"type": "uint", "value": 479}
                     ]
                   ]
                 },
                 "family": "tr101290",
                 "frame": {"decode_idx": 4, "pres_idx": 6, "video": 258},
                 "indicator": "2.3a",
-                "offset": 138368,
-                "packet": 736,
+                "offset": 138744,
+                "packet": 738,
                 "pid": 258,
                 "program": 3,
                 "run": 1,
@@ -21623,7 +21623,7 @@
                 "tr_priority": "p2"
               },
               {
-                "arrival": 5401722,
+                "arrival": 5405151,
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21634,15 +21634,15 @@
                     ],
                     [
                       "since_packet",
-                      {"type": "uint", "value": 632}
+                      {"type": "uint", "value": 634}
                     ]
                   ]
                 },
                 "family": "tr101290",
                 "frame": {"decode_idx": 5, "pres_idx": 4, "video": 256},
                 "indicator": "2.3a",
-                "offset": 148332,
-                "packet": 789,
+                "offset": 148896,
+                "packet": 792,
                 "pid": 256,
                 "program": 1,
                 "run": 1,
@@ -21652,7 +21652,7 @@
                 "tr_priority": "p2"
               },
               {
-                "arrival": 5760000,
+                "arrival": 5762289,
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21663,15 +21663,15 @@
                     ],
                     [
                       "since_packet",
-                      {"type": "uint", "value": 684}
+                      {"type": "uint", "value": 686}
                     ]
                   ]
                 },
                 "family": "tr101290",
                 "frame": {"decode_idx": 5, "pres_idx": 4, "video": 257},
                 "indicator": "2.3a",
-                "offset": 158108,
-                "packet": 841,
+                "offset": 158672,
+                "packet": 844,
                 "pid": 257,
                 "program": 2,
                 "run": 1,
@@ -21827,7 +21827,7 @@
         {"published": 50, "video": 257},
         {"published": 50, "video": 258}
       ],
-      "index": {"bytes_done": 1797280, "bytes_total": 1797280, "cancelled": false, "complete": true},
+      "index": {"bytes_done": 1796716, "bytes_total": 1796716, "cancelled": false, "complete": true},
       "session": 1,
       "type": "index_progress"
     },
