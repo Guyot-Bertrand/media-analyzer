@@ -387,3 +387,21 @@ export function noticeOverlap(): number | null {
   const y = Math.min(notice.bottom, bar.bottom) - Math.max(notice.top, bar.top);
   return x > 0 && y > 0 ? Math.round(y) : 0;
 }
+
+/**
+ * Clés et valeurs du panneau Données (`root`) coupées : texte visible plus large que sa boîte
+ * (points de suspension), avec le texte entier.
+ */
+export function clippedData(root: string): string[] {
+  const scope = document.querySelector(root);
+  if (scope === null) return [`${root} absent`];
+  const out: string[] = [];
+  for (const el of scope.querySelectorAll<HTMLElement>(".kv-key, .kv-text")) {
+    if (!el.checkVisibility({ visibilityProperty: true })) continue;
+    if (el.scrollWidth > el.clientWidth + 1) {
+      const key = el.closest('[data-testid="kv"]')?.getAttribute("data-key") ?? "?";
+      out.push(`${key} ${el.className} ${el.scrollWidth} > ${el.clientWidth} : ${(el.textContent ?? "").trim()}`);
+    }
+  }
+  return out;
+}

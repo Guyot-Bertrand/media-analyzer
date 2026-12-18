@@ -51,8 +51,18 @@ function takePress(target: EventTarget): boolean {
   return pressed;
 }
 
-/** Position fixe de l'infobulle d'après la boîte de l'élément. */
-function place(r: DOMRect): CSSProperties {
+/** Côté de l'infobulle : sous l'élément (au-dessus faute de place), ou à sa droite. */
+export type TooltipSide = "below" | "end";
+
+/**
+ * Position fixe de l'infobulle d'après la boîte de l'élément. `end` (élément d'une liste
+ * verticale) : à droite de l'élément, à sa hauteur, pour ne pas couvrir l'élément suivant ; sous
+ * l'élément faute de place à droite.
+ */
+function place(r: DOMRect, side: TooltipSide): CSSProperties {
+  if (side === "end" && r.right + GAP + MAX_WIDTH + GAP <= window.innerWidth) {
+    return { left: r.right + GAP, top: r.top };
+  }
   const left = Math.max(GAP, Math.min(r.left, window.innerWidth - MAX_WIDTH - GAP));
   return r.bottom + ROOM_BELOW > window.innerHeight
     ? { left, bottom: window.innerHeight - r.top + GAP }
@@ -63,10 +73,13 @@ export function Tooltip({
   content,
   shortcut,
   hover = true,
+  side = "below",
   children,
 }: {
   content: string;
   shortcut?: string;
+  /** Côté de l'infobulle (`below` par défaut). */
+  side?: TooltipSide;
   /** Ouverte aussi au survol (faux pour une région qui contient d'autres éléments à infobulle). */
   hover?: boolean;
   children: ReactElement;
@@ -136,7 +149,7 @@ export function Tooltip({
       {trigger}
       {anchor !== null &&
         createPortal(
-          <div role="tooltip" id={id} className="tooltip" style={place(anchor)}>
+          <div role="tooltip" id={id} className="tooltip" style={place(anchor, side)}>
             <span className="tooltip-text">{content}</span>
             {shortcut !== undefined && (
               <span className="tooltip-keys mono">{shortcutLabel(shortcut, t("key-shift"))}</span>
