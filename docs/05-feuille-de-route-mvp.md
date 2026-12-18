@@ -511,6 +511,7 @@ Les lots de `01-analyse-fonctionnelle.md` §6 sont rattachés ici à des étapes
 | **M11** | V3 : décodeurs instrumentés | overlays de blocs H.264/HEVC/MPEG-2 (type, QP, vecteurs, partitions), Data view Slice/MB, coefficients et étapes du décodage, modèle de blocs générique | M1 (modèle de blocs), M4 |
 | **M12** | V4 restant | MKV/WebM, Opus ; **WebVTT, SMPTE-TT/IMSC** ; AV1, VP9, VVC | M8, M11 |
 | **M13** | V5 : audio nouvelle génération | MPEG-H 3D Audio, AC-4 : parsing, métadonnées, conformité, puis décodage et loudness selon faisabilité (01 §7) | M9 |
-| **M14+** | Plus tard | AV2, mode ligne de commande / batch, VC-1, ASF, FLV, MXF | selon le besoin |
+| **M14** | Flux live (porteur, 2026-12-18) | Analyser un flux en direct et non plus un fichier : se brancher sur une adresse multicast (ou une autre source selon le besoin) ou sur un serveur de fichiers OTT, capturer le flux, tenir une fenêtre de capture bornée pour ne saturer ni la mémoire ni le stockage, analyser le média lu. Gros chantier, sans doute très impactant : besoin à analyser quand on y arrivera, puis à redécouper | M8 (sources autres qu'un fichier local, HLS/DASH), M10 (lecteur TS) |
+| **M15+** | Plus tard | AV2, mode ligne de commande / batch, VC-1, ASF, FLV, MXF | selon le besoin |
 
 **Fil rouge « une image et tout ce qui l'accompagne »** (besoin du porteur, 2026-11-09) : pointer une image précise et lire ses données propres (type, PTS, DTS…) et ce que les autres pistes portent au même instant. L'alignement (quelles unités de quelle piste sont actives à l'image N) est posé en **M2b** (index), exposé en **M5** (API), affiché en **M6** (liste des unités alignées, sans leur contenu) ; le contenu décodé des sous-titres arrive en **M10** (broadcast) et **M12** (OTT).
