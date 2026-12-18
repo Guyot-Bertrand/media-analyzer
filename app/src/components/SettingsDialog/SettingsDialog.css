@@ -407,30 +407,3 @@
   opacity: 0.5;
   cursor: default;
 }
-
-/* Réglages « bientôt » (SET.LOG.01) : contrôles inactifs, mention comme les autres « bientôt ». */
-.set-soon .set-row-label.is-off {
-  color: var(--text-3);
-}
-
-.set-soon input[aria-disabled="true"] {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-.set-soon .set-check {
-  cursor: default;
-}
-
-.set-soon-text {
-  width: 220px;
-}
-
-.set-soon-badge {
-  padding: 0 5px;
-  border-radius: 3px;
-  background: var(--bg-3);
-  color: var(--text-3);
-  font-size: 10px;
-  line-height: 14px;
-}

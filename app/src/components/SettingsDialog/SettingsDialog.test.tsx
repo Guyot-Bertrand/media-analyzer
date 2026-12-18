@@ -283,36 +283,20 @@ describe("settings dialog", () => {
     expect(writes(t)).toEqual([]);
   });
 
-  test("persistent log settings of the mockup are shown disabled and marked soon", async () => {
+  test("log settings show only what exists", async () => {
     covers("SET.LOG.01");
     const { t } = settingsEngine();
     renderWithApp(<Harness section="logs" />, { transport: t });
     const d = await dialog();
-    const rows = ["set-soon-log-file", "set-soon-log-dir", "set-soon-log-reopen", "set-soon-log-info"].map((id) => within(d).getByTestId(id));
-    for (const row of rows) {
-      expect(within(row).getByTestId("set-soon")).toHaveTextContent("bientôt");
-      const inputs = [...row.querySelectorAll("input")];
-      expect(inputs.length).toBeGreaterThan(0);
-      for (const input of inputs) {
-        expect(input).toHaveAttribute("aria-disabled", "true");
-        expect(input).not.toBeDisabled(); // focalisable pour son infobulle
-        expect(input.getAttribute("data-tip")).toMatch(/bientôt\u00a0: le rapport vit dans la base de travail/u);
-      }
-    }
-    expect(within(rows[0]!).getByRole("checkbox", { name: "Écrire le rapport dans un fichier journal" })).toBeInTheDocument();
-    expect(within(rows[1]!).getByRole("textbox", { name: "Dossier des journaux" })).toBeInTheDocument();
-    expect(within(rows[2]!).getByRole("radiogroup", { name: "À la réouverture d’un fichier" })).toHaveAttribute("aria-disabled", "true");
-    // Sans effet au clic et au clavier : rien ne change, rien n'est écrit.
-    const file = within(rows[0]!).getByRole("checkbox");
-    fireEvent.click(file);
-    fireEvent.keyDown(file, { key: " " });
-    expect(file).not.toBeChecked();
-    const version = within(rows[2]!).getByRole("radio", { name: "Versionner" });
-    fireEvent.click(version);
-    expect(version).not.toBeChecked();
-    fireEvent.click(within(d).getByRole("button", { name: "OK" }));
-    await screen.findByTestId("closed");
-    expect(writes(t)).toEqual([]);
+    // Aucun réglage de journal persistant (le moteur n'en a pas) : ni contrôle inactif ni « bientôt ».
+    expect(within(d).queryByText(/fichier journal|Dossier des journaux|réouverture|messages d’information/iu)).toBeNull();
+    expect(within(d).queryByTestId("set-soon")).toBeNull();
+    expect(d.querySelectorAll('[aria-disabled="true"]')).toHaveLength(0);
+    // Ce qui existe : dossier de travail, seuil de sourdine, format d'export.
+    expect(within(d).getByRole("group", { name: "Dossiers" })).toBeInTheDocument();
+    expect(within(d).getByRole("group", { name: "Volume" })).toBeInTheDocument();
+    expect(within(d).getByRole("group", { name: "Export" })).toBeInTheDocument();
+    expect(within(d).queryByRole("group", { name: "Fichier journal" })).toBeNull();
   });
 
   test("only the edited fields are written over the settings read again", async () => {

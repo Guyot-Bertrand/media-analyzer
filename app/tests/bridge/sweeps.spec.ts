@@ -165,6 +165,54 @@ for (const viewport of SWEEP_VIEWPORTS) {
   });
 }
 
+/** Contour calculé de l'élément de test `id`, tel que le dit le style (« style largeur couleur »). */
+async function outlineOf(page: Page, id: string): Promise<string> {
+  return page.getByTestId(id).evaluate((el) => {
+    const s = getComputedStyle(el);
+    return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`;
+  });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`common focus rule shows 2px solid focus on syntax search and tr grid in the ${theme} theme`, async ({ app }) => {
+    covers("UI.A11Y.01");
+    const { page } = app;
+    await page.emulateMedia({ colorScheme: theme });
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await analysed(app, "tr_cc.ts");
+    const ring = await driver(page).run(focusRing, "");
+    await page.keyboard.press("Tab"); // le focus vient du clavier : `:focus-visible`
+    await page.getByRole("tab", { name: "Syntaxe" }).click();
+    await page.keyboard.press("Tab");
+    await page.getByTestId("syntax-search").focus();
+    expect(await outlineOf(page, "syntax-search")).toBe(ring);
+    await page.locator("#tab-transport").click();
+    await page.keyboard.press("Tab");
+    await page.getByTestId("tr-grid").focus();
+    expect(await outlineOf(page, "tr-grid")).toBe(ring);
+  });
+}
+
+test("video view shows the focus after a keyboard goto and none after a mouse click", async ({ app }) => {
+  covers("UI.A11Y.01");
+  const { page } = app;
+  await analysed(app, "tr_cc.ts");
+  const ring = await driver(page).run(focusRing, "");
+  const view = page.getByTestId("video-view");
+  // Clavier : « Aller à » validé par Entrée rend le focus à la vue, contour visible.
+  await page.keyboard.press("Tab");
+  await page.getByTestId("goto-input").focus();
+  await page.keyboard.type("5");
+  await page.keyboard.press("Enter");
+  await expect(view).toBeFocused();
+  expect(await outlineOf(page, "video-view")).toBe(ring);
+  // Souris : le clic donne le focus à la vue sans contour.
+  await page.getByTestId("goto-input").click();
+  await view.click({ position: { x: 5, y: 5 } });
+  await expect(view).toBeFocused();
+  expect(await outlineOf(page, "video-view")).toMatch(/^none /u);
+});
+
 /** Image médiane de `tr_cc`, sous un clic au milieu du graphe des débits (relevée sur le pont). */
 const BITRATE_MIDDLE = 250;
 
