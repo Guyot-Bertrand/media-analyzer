@@ -387,7 +387,7 @@ Durées en ms, p50 / p95 / max.
 | sauts (dernier saut) | 488 | 397 |
 | pas avant à 200 ms | 432 | 384 |
 
-Toutes sous 1 s. Lot de vignettes lointaines (molette, `thumbsReadyMs`, 10 lots) : p50 / p95 392 / 556 ms, contre 385 / 556 en `t5`. Moteur seul : vignettes de la position finale prêtes 341 ms (avant) et 370 ms (arrière) après le dernier pas, contre 372 et 241 ms avant correction.
+Toutes sous 1 s, avec les réglages par défaut (`video.jump_gops` = 1). Le préchargement de la vue dans le sens de la navigation (8 × `jump_gops` images, `crates/ma-decode/src/service.rs`) passe avant les vignettes : un `jump_gops` élevé allonge donc ce délai, que la garde « vignettes ≤ 1 s après le dernier pas » ne couvre qu'au défaut. Lot de vignettes lointaines (molette, `thumbsReadyMs`, 10 lots) : p50 / p95 392 / 556 ms, contre 385 / 556 en `t5`. Moteur seul : vignettes de la position finale prêtes 341 ms (avant) et 370 ms (arrière) après le dernier pas, contre 372 et 241 ms avant correction.
 
 **Pendant une navigation continue** (fenêtre, estimation depuis `window-calls.json` : chaque ensemble ajoute une image, dont le ticket suit celui de la vue ; `t5b-diag/analyses/vignettes-et-pas.txt`) : délai entre l'entrée d'une image dans la fenêtre et la lecture de ses octets, et images jamais lues tant qu'elles y restaient (11 pas, 2,2 s) :
 
@@ -454,7 +454,7 @@ Le banc relève la mémoire : somme des RSS des processus de l'application (`med
 | pics par processus (`hwmMiB`) | 611 + 641 + 49 | 623 + 566 + 49 |
 | repos après 10 min (0,07 % d'un cœur) | 1 072 Mio | 1 092 Mio |
 
-Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,comm` toutes les 5 s (`timeout` de 40 min), somme des processus `media-analyzer*` et `WebKit*`, 178 échantillons sur toute l'exécution (ouverture, analyses, séries et repos). Pic : **1 192 Mio** (moteur 622, WebKit 570), à 09 h 08, soit pendant le parcours. Le seuil est 2 Go (2 048 Mio) : **tenu avec 42 % de marge** par les deux relevés (1 169 et 1 192 Mio). Les valeurs de M6b (1 171 à 1 188 Mio pendant le parcours, 1 449 Mio au pic de l'exécution) sont retrouvées. Réserve : `ps` et `/proc` donnent le RSS (mémoire partagée comptée dans chaque processus), c'est la définition du critère.
+Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,comm` toutes les 5 s (`timeout` de 40 min), somme des processus `media-analyzer*` et `WebKit*`, 179 relevés (`target/bench/m7/ui/t4b/rss.csv`, lignes hors en-tête) : le premier à zéro (avant le lancement de l'application), les 26 derniers à zéro (application fermée), soit 152 relevés non nuls sur toute l'exécution (ouverture, analyses, séries et repos). Pic : **1 192 Mio** (moteur 622, WebKit 570), à 09 h 08, soit pendant le parcours. Le seuil est 2 Go (2 048 Mio) : **tenu avec 42 % de marge** par les deux relevés (1 169 et 1 192 Mio). Les valeurs de M6b (1 171 à 1 188 Mio pendant le parcours, 1 449 Mio au pic de l'exécution) sont retrouvées. Réserve : `ps` et `/proc` donnent le RSS (mémoire partagée comptée dans chaque processus), c'est la définition du critère.
 
 ### 7.3 Verdict
 
@@ -465,7 +465,7 @@ Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,com
 | PERF.SEEK.01 | saut p95 < 500 ms | 340 ms | tenu |
 | PERF.MEM.01 | somme des RSS < 2 Go | 1 169 Mio (banc), 1 192 Mio (`ps`) | tenu |
 
-**Verdict sous Xvfb : les quatre seuils sont tenus** en décodage matériel (`uhdMode: hardware`), sans pixel faux. La marge sur chaque p95 est d'au moins 20 % (80 ms contre 100 pour le pas arrière). Navigateur : non remesuré à cette campagne (la Tâche 4b ne touche que le traitement des touches de la fenêtre ; dernière mesure : `t5b`, §6.3).
+**Verdict sous Xvfb : les quatre seuils sont tenus** en décodage matériel (`uhdMode: hardware`), sans pixel faux. La marge sur les p95 est de 20 % pour le pas arrière (80 ms contre 100) et d'au moins 29 % ailleurs (pas avant à 200 ms : 71 ms contre 100). Navigateur : non remesuré à cette campagne (la Tâche 4b ne touche que le traitement des touches de la fenêtre ; dernière mesure : `t5b`, §6.3).
 
 **Verdict sur l'écran réel : en attente de l'accord du porteur.** Aucune série n'a été lancée sur son écran. Commande prête : `MA_MEASURE_GREP=uhd_big MA_MEASURE_REST_S=60 npm run measure:screen` (dans `app/`, avec les variables de `13-mesures-m6b.md` §7 : `MA_E2E_BIN`, `MA_E2E_STATIC`, `MA_CORPUS_DIR`, binaires de mesure et `app/dist` à jour). Points à vérifier dans `window.json` : `screen: "real"` ; rendu matériel prouvé autrement que par le nom WebGL, que WebKitGTK masque (« Apple GPU » ; par exemple processeur et GPU relevés pendant la série, ou comparaison des durées au profil de rendu) ; `uhdMode: "hardware"` ; `badPixels: 0` sur toutes les séries ; garde de visibilité franchie (`document.visibilityState` visible).
 
