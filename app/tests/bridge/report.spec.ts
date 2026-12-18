@@ -1,5 +1,5 @@
 // Rapport sur le pont (vrai moteur, corpus généré) : colonnes de `tr_cc` et message global de
-// `tts_h264`, compteur des erreurs et recherche « PCR » sur `tr_pcr`, groupe « × 4 » des erreurs 1.4
+// `tts_h264`, état vide de `ts_ref` sur tout le panneau, compteur des erreurs et recherche « PCR » sur `tr_pcr`, groupe « × 4 » des erreurs 1.4
 // de `tr_cc` sur 0x0101, navigation par double-clic, exports CSV et texte (rapport, vue Débits), défilement jusqu'au
 // dernier message de `tr_flood`. Analyses lancées dès la fin de l'indexation, sans sourdine
 // (`report.mute_after = 0` : les 110 097 erreurs 1.4 de `tr_flood` sont toutes enregistrées).
@@ -134,6 +134,21 @@ test("tr_cc messages fill the six columns", async ({ app }) => {
   const global = await cells(rows(page).first());
   expect(global.slice(0, 5)).toEqual(["Info", "TR 101 290", "p1", "—", "—"]);
   expect(global[5]).toMatch(/hors du périmètre de la TR 101 290/);
+});
+
+test("empty report state spans the whole report panel", async ({ app }) => {
+  const { page } = app;
+  // `ts_ref` : aucun message (relevé du moteur).
+  await open(app, "ts_ref.ts", "0", "0", "0");
+  const empty = page.getByTestId("report-empty");
+  await expect(empty).toBeVisible();
+  const outer = await empty.boundingBox();
+  const inner = await empty.locator(".empty-state").boundingBox();
+  expect(outer).not.toBeNull();
+  expect(inner).not.toBeNull();
+  // État centré dans tout le panneau, pas réduit à la largeur de son texte.
+  expect(inner?.width).toBe(outer?.width);
+  expect(inner?.height).toBe(outer?.height);
 });
 
 test("error counter and pcr search filter the report", async ({ app }) => {

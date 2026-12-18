@@ -1,5 +1,6 @@
 // Balayages de l'écran principal sur le pont (vrai moteur, corpus généré) : sur `tr_cc`, aucun
 // texte français en anglais, infobulle sur chaque élément interactif et chaque clé de donnée,
+// clés et valeurs du panneau Données jamais coupées,
 // tabulation sur tout l'écran avec un focus visible, synchronisation de toutes les vues sur
 // l'image courante quelle que soit la vue qui la change (vignettes, rapport, débits, « Aller à »). La pseudo-langue
 // a son propre fichier (`pseudo.spec.ts`) : elle n'existe que dans la construction `dist-mock`.
@@ -13,7 +14,7 @@
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, expect, test } from "./fixtures";
-import { focusRing, tabRound, untipped } from "./probes";
+import { clippedData, focusRing, tabRound, untipped } from "./probes";
 import {
   CENTRAL_TABS,
   DATA_TABS,
@@ -132,6 +133,19 @@ for (const viewport of SWEEP_VIEWPORTS) {
       await closeFile(page);
       await collect(WELCOME)("accueil:récent");
       expect([...new Set(missing)]).toEqual([]);
+    });
+
+    test("data panel shows every key and value whole", async ({ app }) => {
+      covers("DATA.UI.01");
+      const { page } = app;
+      const d = driver(page);
+      const clipped: string[] = [];
+      await analysed(app, "tr_cc.ts");
+      await eachState(page, async (state) => {
+        if (state.endsWith("/-")) return;
+        for (const c of await d.run(clippedData, '[data-testid="data-panel"]')) clipped.push(`${state} · ${c}`);
+      });
+      expect([...new Set(clipped)]).toEqual([]);
     });
 
     test("tab order covers the whole main screen with a visible focus", async ({ app }) => {

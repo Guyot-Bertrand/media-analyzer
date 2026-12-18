@@ -96,3 +96,21 @@ test("a focus given by a click closes with the pointer", () => {
   fireEvent.mouseLeave(button);
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
+
+test("an end side tooltip opens beside its element, not over the next one", () => {
+  render(
+    <I18nProvider locale="fr">
+      <Tooltip content="Flèches haut et bas : changer de section" side="end">
+        <button type="button">Affichage</button>
+      </Tooltip>
+    </I18nProvider>,
+  );
+  const button = screen.getByRole("button", { name: "Affichage" });
+  // Onglet d'une liste verticale (réglages) : 180 × 32 px à (20, 100).
+  button.getBoundingClientRect = () => new DOMRect(20, 100, 180, 32);
+  act(() => button.focus());
+  const tip = screen.getByRole("tooltip");
+  // À droite de l'élément (écart de 6 px), à sa hauteur : l'onglet suivant (sous lui) reste visible.
+  expect(tip.style.left).toBe("206px");
+  expect(tip.style.top).toBe("100px");
+});

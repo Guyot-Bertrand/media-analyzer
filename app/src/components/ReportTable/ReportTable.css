@@ -189,6 +189,12 @@
   display: flex;
 }
 
+/* L'état vide occupe tout le panneau (centré), pas la seule largeur de son texte. */
+.rp-empty > .empty-state {
+  flex: 1;
+  min-width: 0;
+}
+
 .rp-grid {
   flex: 1;
   min-height: 0;
