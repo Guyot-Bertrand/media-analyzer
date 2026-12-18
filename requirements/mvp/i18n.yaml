@@ -5,9 +5,15 @@
   description: L'interface démarre dans la langue du système si elle est française ou anglaise, en français sinon ; l'anglais couvre toute l'interface.
   domain: TRANS
   lot: MVP
+  # 2026-12-18 (M7, Tâche 10) : second critère réécrit (spec M7 §3), la référence est la capture acceptée et non
+  # plus la maquette. Ancien texte : « Aucun texte français n'apparaît dans l'écran principal en anglais (capture
+  # comparée à la maquette MainEN). »
+  # 2026-12-18 (M7, Tâche 10) : références anglaises proposées commitées (`app/tests/bridge/visual.spec.ts-snapshots/`,
+  # en-dark, en-light) ; acceptation du porteur en attente, demandée à la fin de M7. Statut laissé à validated
+  # jusque-là.
   acceptance:
     - Avec LANG=en_US.UTF-8, l'interface démarre en anglais ; avec LANG=de_DE.UTF-8, en français.
-    - Aucun texte français n'apparaît dans l'écran principal en anglais (capture comparée à la maquette MainEN).
+    - Aucun texte français n'apparaît dans l'écran principal en anglais (capture comparée à la capture de référence anglaise, acceptée par le porteur le jour de son accord).
   levels: [ui, e2e]
   source: 02 §4.3 ; maquette MainEN.dc.html
   status: validated

@@ -8,8 +8,12 @@
 // (`ui.language`, `ui.theme`), posés dans son `settings.toml` avant son lancement : l'interface
 // suit son vrai chemin, sans rien de propre à la comparaison dans son code.
 //
+// Mêmes états pour les captures de référence (`tests/bridge/visual.spec.ts`, M7 Tâche 10).
+//
 // Module chargé aussi par Node (`scripts/compare-mockups.mjs`, types effacés) : syntaxe TypeScript
 // effaçable seulement, aucun import relatif.
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 /** Langue de l'interface comparée. */
@@ -36,6 +40,26 @@ export const VISUAL_STATES: readonly VisualState[] = Object.freeze([
 
 /** Fichier du corpus généré ouvert (celui de l'enregistrement `ts_ref` du mock). */
 export const VISUAL_FILE = "ts_ref.ts";
+
+/**
+ * Dossier fixe d'où le fichier est ouvert (copie) : la barre de titre montre son dossier, le même à
+ * chaque capture, sur toute machine, sans le chemin du dépôt ni nom d'utilisateur. Chemin écrit en
+ * dur (pas `os.tmpdir()`, qui suit `$TMPDIR`) : il fait partie des captures de référence.
+ */
+export const VISUAL_SHOWN_DIR = "/tmp/media-analyzer-visual";
+
+/** Copie `source` (le `ts_ref.ts` du corpus) dans `VISUAL_SHOWN_DIR` ; rend le chemin à ouvrir. */
+export function stageVisualFile(source: string): string {
+  mkdirSync(VISUAL_SHOWN_DIR, { recursive: true });
+  const shown = join(VISUAL_SHOWN_DIR, VISUAL_FILE);
+  copyFileSync(source, shown);
+  return shown;
+}
+
+/** Retire la copie faite par `stageVisualFile`. */
+export function unstageVisualFile(): void {
+  rmSync(VISUAL_SHOWN_DIR, { recursive: true, force: true });
+}
 
 /** Nom court d'un état (`fr-dark`…), pour les fichiers. */
 export function visualName(s: VisualState): string {

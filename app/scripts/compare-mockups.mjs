@@ -13,7 +13,7 @@
 // Captures par le Chromium sans tête de Playwright, jamais dans une fenêtre. Aucune requête ne
 // sort de la machine : toute adresse externe est refusée.
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -21,6 +21,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "@playwright/test";
 import {
   openVisual,
+  stageVisualFile,
+  unstageVisualFile,
   VISUAL_FILE,
   VISUAL_STATES,
   VISUAL_VIEWPORT,
@@ -37,11 +39,6 @@ const MAIN_BOARD = "Écran principal — onglet Vidéo";
 const DIST = join(APP, "dist");
 const BRIDGE = process.env.MA_BRIDGE_BIN || join(ROOT, "target", "e2e", "debug", "ma-bridge");
 const CORPUS = process.env.MA_CORPUS_DIR || join(ROOT, "corpus", "generated");
-/**
- * Dossier fixe d'où le fichier est ouvert (copie) : la barre de titre montre son chemin, le même à
- * chaque comparaison et sans le chemin du dépôt (ni nom d'utilisateur).
- */
-const SHOWN_DIR = join(tmpdir(), "media-analyzer-visual");
 /** Durée maximale de toute la comparaison. */
 const DEADLINE_MS = 10 * 60_000;
 /** Attente bornée de la ligne `URL:` du pont. */
@@ -61,7 +58,7 @@ const deadline = setTimeout(() => {
     b.child.kill("SIGKILL");
     rmSync(b.root, { recursive: true, force: true });
   }
-  rmSync(SHOWN_DIR, { recursive: true, force: true });
+  unstageVisualFile();
   process.exit(2);
 }, DEADLINE_MS);
 deadline.unref();
@@ -209,13 +206,13 @@ async function stopBridge(bridge) {
 }
 
 /** Capture de l'application à l'état `s`, sur un pont à ses réglages. */
-async function captureApp(context, s, file) {
+async function captureApp(context, s, shown, file) {
   const bridge = await startBridge(s);
   try {
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
-    await openVisual(page, bridge.url, join(SHOWN_DIR, VISUAL_FILE), s);
+    await openVisual(page, bridge.url, shown, s);
     await page.screenshot({ path: file, animations: "disabled", caret: "hide" });
     await page.close();
     if (errors.length > 0) console.warn(`application ${visualName(s)} : ${errors.join(" ; ")}`);
@@ -304,8 +301,7 @@ async function main() {
   mkdirSync(join(OUT, "src"), { recursive: true });
   // Page d'une comparaison précédente retirée : un échec ne laisse pas une page périmée.
   rmSync(join(OUT, "index.html"), { force: true });
-  mkdirSync(SHOWN_DIR, { recursive: true });
-  copyFileSync(join(CORPUS, VISUAL_FILE), join(SHOWN_DIR, VISUAL_FILE));
+  const shown = stageVisualFile(join(CORPUS, VISUAL_FILE));
   const browser = await chromium.launch({ headless: true });
   try {
     const src = await mainBoardSource(browser);
@@ -321,7 +317,7 @@ async function main() {
       context.setDefaultTimeout(30_000);
       const n = visualName(s);
       await captureMockup(context, src, s, join(OUT, `maquette-${n}.png`));
-      await captureApp(context, s, join(OUT, `app-${n}.png`));
+      await captureApp(context, s, shown, join(OUT, `app-${n}.png`));
       await context.close();
       console.log(`${n} : capturé`);
     }
@@ -332,7 +328,7 @@ async function main() {
     console.log(`page : ${join(OUT, "index.html")}`);
   } finally {
     await browser.close();
-    rmSync(SHOWN_DIR, { recursive: true, force: true });
+    unstageVisualFile();
   }
 }
 

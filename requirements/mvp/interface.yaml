@@ -5,8 +5,14 @@
   description: Barre de menus et d'outils, arbre de structure à gauche, onglets et vue principale au centre, panneau Données à droite, vignettes puis rapport en bas, barre d'état.
   domain: TRANS
   lot: MVP
+  # 2026-12-18 (M7, Tâche 10) : critère réécrit (spec M7 §3), la référence est la capture acceptée et non plus
+  # la maquette. Ancien texte : « La capture de l'écran principal sur les données d'exemple ne s'écarte pas de
+  # la maquette Main au-delà du seuil de comparaison visuelle fixé en M7. »
+  # 2026-12-18 (M7, Tâche 10) : références proposées commitées (`app/tests/bridge/visual.spec.ts-snapshots/`,
+  # fr et en, sombre et clair) ; acceptation du porteur en attente, demandée à la fin de M7. Statut laissé à
+  # validated jusque-là.
   acceptance:
-    - La capture de l'écran principal sur les données d'exemple ne s'écarte pas de la maquette Main au-delà du seuil de comparaison visuelle fixé en M7.
+    - La capture de l'écran principal (fichier ts_ref du corpus, 1920 × 1080, français et anglais, thèmes sombre et clair) ne s'écarte pas de la capture de référence au-delà du seuil fixé en M7 (0,1 % des pixels de l'écran entier et de chacune des huit zones de la disposition) ; la référence est la capture acceptée par le porteur le jour de son accord.
   levels: [ui, e2e]
   source: 03 §3 ; maquette Main.dc.html
   status: validated

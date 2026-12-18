@@ -27,6 +27,9 @@ const withMock = requested.length === 0 || requested.includes("mock");
 
 export default defineConfig({
   forbidOnly: true,
+  // Captures de référence (`tests/bridge/visual.spec.ts`) : une référence absente fait échouer sans
+  // être écrite ; seul `npm run visual:accept` (`--update-snapshots=all`) les refait.
+  updateSnapshots: "none",
   reporter: [["list"], ["json"]],
   use: {
     ...devices["Desktop Chrome"],
@@ -47,6 +50,8 @@ export default defineConfig({
       testIgnore: process.env["MA_MEASURE"] === "1" ? [] : ["**/measure.spec.ts", "**/profile.spec.ts"],
       // Un seul client par pont, un pont par fichier : les fichiers s'enchaînent.
       workers: 1,
+      // Références des captures à côté de leur fichier de test, sans nom de projet ni de plateforme.
+      snapshotPathTemplate: "{testDir}/{testFilePath}-snapshots/{arg}{ext}",
     },
   ],
   ...(withMock
