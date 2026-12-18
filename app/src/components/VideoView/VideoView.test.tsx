@@ -415,6 +415,39 @@ describe("video view", () => {
     });
   }
 
+  test("a failed read of the frame messages is said with retry, never shown as no message", async () => {
+    let hold = false;
+    let fail = true;
+    const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));
+    engine.transport
+      .on("nav_targets", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }))
+      .on("frames_window", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: { video: r.video, mode: "all", published: 25, items: [syntheticFrameItem(r.pres_idx ?? 0, { decode_idx: 7 })] },
+      }))
+      .on("report_of_frame", (r) =>
+        fail
+          ? { type: "internal", message: { id: "err-internal-x", params: [] } }
+          : { type: "ready", session: r.session, value: { video: r.video, decode_idx: r.decode_idx, more: false, rows: [syntheticReportRow(42)] } },
+      );
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+    hold = true;
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
+    act(() => engine.release({ type: "not_decodable", reason: "before_first_rap" }));
+    const alert = await screen.findByRole("alert");
+    const failed = await within(alert).findByTestId("video-bad-report-failed");
+    expect(failed).toHaveTextContent("Messages de l’image illisibles");
+    expect(within(alert).queryByRole("button", { name: "Voir dans le rapport" })).toBeNull();
+    fail = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Réessayer" }));
+    await within(alert).findByRole("button", { name: "Voir dans le rapport" });
+    expect(within(alert).queryByTestId("video-bad-report-failed")).toBeNull();
+  });
+
   test("an engine refusal of the next i frame is shown as unknown and never logged", async () => {
     let hold = false;
     const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));

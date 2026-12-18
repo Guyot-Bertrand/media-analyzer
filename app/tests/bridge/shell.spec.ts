@@ -138,11 +138,12 @@ test("tab leds header and status bar show what the engine renders", async ({ app
   // En-tête : codec et définition à côté du PID ; barre d'état : format, paquets, programmes.
   await expect(page.getByTestId("stream-head")).toHaveText("HEVC · 1280 × 720 · 0x0100");
   await expect(page.getByTestId("status-format")).toHaveText("MPEG-2 TS · 188 o · 1 programme");
-  // Passe du transport finie : jamais « en cours », jamais « conforme » (indicateurs non évaluables).
+  // ts_ref après ses passes : transport sans faute ⇒ « information », jamais « conforme » (des
+  // indicateurs peuvent être non évaluables) ; syntaxe contrôlée sans faute ⇒ « conforme ».
   const views = page.getByRole("tablist", { name: "Vues d’analyse" });
   const transportLed = views.getByTestId("tab-led-transport").locator(".led");
-  await expect(transportLed).toHaveAttribute("data-state", /^(info|warn|err)$/);
-  await expect(views.getByTestId("tab-led-syntax").locator(".led")).toHaveAttribute("data-state", /^(ok|warn|err|run|off)$/);
+  await expect(transportLed).toHaveAttribute("data-state", "info");
+  await expect(views.getByTestId("tab-led-syntax").locator(".led")).toHaveAttribute("data-state", "ok");
   await expect(views.getByTestId("tab-led-video")).toHaveCount(0);
 
   await app.openFile("mpts_3prog.ts");

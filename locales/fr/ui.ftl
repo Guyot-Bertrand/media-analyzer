@@ -260,6 +260,7 @@ video-bad-next-tip = Afficher la prochaine image I décodable
 video-bad-next-none-tip = Aucune image I décodable connue après celle-ci
 video-bad-report = Voir dans le rapport
 video-bad-report-tip = Sélectionner dans le rapport le message du moteur sur cette image (rapport rouvert s’il est replié)
+video-bad-report-failed = Messages de l’image illisibles : { $reason }
 video-cursor = x { $x }  y { $y }
 video-cursor-none = x –  y –
 video-cursor-tip = Position du pointeur en pixels luma

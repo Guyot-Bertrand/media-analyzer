@@ -3,8 +3,8 @@ import { tabLed } from "./tabLed";
 
 const NONE = { errors: 0, warnings: 0 };
 
-test("errors come first then warnings whatever the state of the analysis", () => {
-  for (const run of [null, "running", "complete", "cancelled", "failed"] as const) {
+test("errors come first then warnings once an analysis was launched", () => {
+  for (const run of ["running", "complete", "cancelled", "failed"] as const) {
     expect(tabLed("syntax", run, { errors: 2, warnings: 5 })).toBe("err");
     expect(tabLed("transport", run, { errors: 1, warnings: 0 })).toBe("err");
     expect(tabLed("syntax", run, { errors: 0, warnings: 3 })).toBe("warn");
@@ -17,6 +17,14 @@ test("a running analysis without fault is shown running", () => {
   expect(tabLed("transport", "running", NONE)).toBe("run");
   // Compteurs pas encore lus : l'analyse tourne quand même.
   expect(tabLed("transport", "running", null)).toBe("run");
+});
+
+test("a never launched analysis is inactive even with indexing messages", () => {
+  // Spec M7 §2 n°4 : pas encore analysé = inactive (les messages de l'indexation n'y changent rien).
+  for (const tab of ["syntax", "transport"] as const) {
+    expect(tabLed(tab, null, { errors: 3, warnings: 1 })).toBe("off");
+    expect(tabLed(tab, null, { errors: 0, warnings: 2 })).toBe("off");
+  }
 });
 
 test("never launched cancelled or failed analysis is never green", () => {
