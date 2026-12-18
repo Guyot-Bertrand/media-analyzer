@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 ma-core = { path = "../crates/ma-core" }
+ma-testkit = { path = "../crates/ma-testkit" }
 ma-ts = { path = "../crates/ma-ts", features = ["testutil"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

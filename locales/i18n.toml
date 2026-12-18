@@ -1,0 +1,333 @@
+# Contrôle des catalogues (`cargo xtask i18n check`, I18N.KEYS.01).
+
+# Clés dont le texte est identique en français et en anglais parce que le nom est normatif
+# ou propre (jamais traduit), pas par oubli.
+same_text = [
+    # Noms normatifs, acronymes, formats et termes de syntaxe : jamais traduits (I18N.TERMS.01).
+    "br-col-pid",
+    "data-afd",
+    "data-aspect",
+    "data-captions",
+    "data-dts",
+    "data-pid",
+    "data-poc",
+    "data-pts",
+    "data-pts-delta",
+    "data-slices",
+    "data-stat-inter",
+    "data-stat-intra",
+    "data-stat-skip",
+    "data-track-scte35",
+    "data-tref",
+    "fmt-h264",
+    "fmt-hevc",
+    "fmt-mpeg2",
+    "fmt-ts",
+    "fmt-ts-tip",
+    "nav-mode-rap",
+    "set-gops-unit",
+    "set-grp-interface",
+    "thumb-tip-pts",
+    "tr-pid",
+    "tree-program-info",
+    "video-mode-hardware",
+    "video-slices",
+    "video-tiles",
+    "video-where-ctb",
+    "video-where-slice",
+    "video-where-tile",
+    "welcome-extensions",
+    "welcome-mod-es-v",
+    "welcome-mod-tr-tip",
+    "welcome-mod-ts",
+    "welcome-mod-ts-tip",
+    "export-view-col-pid",
+    "export-view-col-stream-type",
+    "export-view-key-tier",
+    "export-view-key-tiles",
+
+    # Noms de langue : chacun s'écrit dans sa propre langue, dans les deux catalogues.
+    "lang-en",
+    "lang-fr",
+
+    # Mots identiques en français et en anglais (cognats, abréviations d'usage) : relus, rien à traduire.
+    "app-name",
+    "br-col-max",
+    "br-col-min",
+    "br-col-type",
+    "data-chroma",
+    "data-codec",
+    "data-group-pos",
+    "data-group-ts",
+    "data-offset",
+    "data-offset-hex",
+    "data-structure",
+    "data-tab-ts",
+    "data-track-audio",
+    "data-track-teletext",
+    "data-type",
+    "export-dlg-format",
+    "key-ctrl-left",
+    "key-ctrl-right",
+    "led-info",
+    "open-col-date",
+    "report-col-description",
+    "report-col-offset",
+    "report-col-type",
+    "report-family-transport",
+    "report-type-info",
+    "set-ext",
+    "set-ext-format",
+    "set-grp-export",
+    "set-grp-volume",
+    "set-ovr-ext",
+    "syntax-base",
+    "syntax-base-hex",
+    "syntax-col-off",
+    "tab-transport",
+    "tr-col-occ",
+    "tr-ind-correct",
+    "tree-kind-audio",
+    "tree-title",
+    "video-zoom",
+    "video-zoom-pct-tip",
+    "welcome-formats-analyses",
+    "welcome-mod-audio",
+    "welcome-mod-structure",
+    "export-col-description",
+    "export-col-offset",
+    "export-col-type",
+    "export-family-transport",
+    "export-severity-info",
+    "export-view-chroma-monochrome",
+    "export-view-col-codec",
+    "export-view-col-fault-clause",
+    "export-view-col-idx",
+    "export-view-col-total",
+    "export-view-indicator-correct",
+    "export-view-key-structure",
+    "export-view-kind-audio",
+    "export-view-multiplex",
+
+    # Gabarits sans mot à traduire (variables, ponctuation, symboles, touches).
+    "analysis-kind-tr101290",
+    "analysis-list-separator",
+    "br-pid-tip",
+    "br-point",
+    "br-point-pid",
+    "br-window-option",
+    "data-units-pes",
+    "data-units-section",
+    "key-left",
+    "key-right",
+    "recent-size-unknown",
+    "report-family-tr101290",
+    "report-group-count",
+    "report-row-hover-tip",
+    "report-total",
+    "set-mute-n",
+    "set-ok",
+    "set-sec-tr101290",
+    "set-unit-ms",
+    "set-unit-ns",
+    "set-unit-s",
+    "status-index-detail",
+    "status-lang-en",
+    "status-lang-fr",
+    "thumb-pres",
+    "thumb-tip-sep",
+    "tr-kpi-none",
+    "tr-kpi-occ",
+    "tree-footer-tables",
+    "tree-rail-item-tip",
+    "video-cursor",
+    "video-cursor-none",
+    "video-ovl-qp",
+    "video-values",
+    "video-values-none",
+    "video-where-mb",
+    "video-where-sep",
+    "video-zoom-pct",
+    "welcome-mod-tr",
+    "export-view-list-separator",
+    "syn-level",
+    "syn-rate",
+    "syn-ratio",
+
+]
+
+# Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
+# est utilisé. Chaque entrée nomme le fichier qui compose la clé.
+[[dynamic_prefixes]]
+prefix = "analysis-kind-"
+file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
+
+[[dynamic_prefixes]]
+prefix = "rail-"
+file = "app/src/components/AppShell/AppShell.tsx"
+
+[[dynamic_prefixes]]
+prefix = "panel-"
+file = "app/src/components/TitleBar/TitleBar.tsx"
+
+[[dynamic_prefixes]]
+prefix = "br-mode-"
+file = "app/src/components/BitrateView/BitrateView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "data-rule-"
+file = "app/src/components/DataPanel/DataPanel.tsx"
+
+[[dynamic_prefixes]]
+prefix = "data-stat-"
+file = "app/src/components/DataPanel/DataPanel.tsx"
+
+[[dynamic_prefixes]]
+prefix = "data-tab-"
+file = "app/src/components/DataPanel/DataPanel.tsx"
+
+[[dynamic_prefixes]]
+prefix = "data-track-"
+file = "app/src/components/DataPanel/DataPanel.tsx"
+
+[[dynamic_prefixes]]
+prefix = "data-units-"
+file = "app/src/components/DataPanel/DataPanel.tsx"
+
+[[dynamic_prefixes]]
+prefix = "export-dlg-format-"
+file = "app/src/components/ExportDialog/ExportDialog.tsx"
+
+[[dynamic_prefixes]]
+prefix = "fmt-"
+file = "app/src/components/FormatChoiceDialog/FormatChoiceDialog.tsx"
+
+[[dynamic_prefixes]]
+prefix = "nav-"
+file = "app/src/components/ThumbnailBar/NavButton.tsx"
+
+[[dynamic_prefixes]]
+prefix = "open-col-"
+file = "app/src/components/FileBrowser/FileList.tsx"
+
+[[dynamic_prefixes]]
+prefix = "open-home"
+file = "app/src/components/FileBrowser/FileBrowser.tsx"
+
+[[dynamic_prefixes]]
+prefix = "open-root"
+file = "app/src/components/FileBrowser/FileBrowser.tsx"
+
+[[dynamic_prefixes]]
+prefix = "open-recent"
+file = "app/src/components/FileBrowser/FileBrowser.tsx"
+
+[[dynamic_prefixes]]
+prefix = "recent-state-"
+file = "app/src/components/WelcomeScreen/RecentList.tsx"
+
+[[dynamic_prefixes]]
+prefix = "report-chip-"
+file = "app/src/components/ReportTable/ReportTable.tsx"
+
+[[dynamic_prefixes]]
+prefix = "report-family-"
+file = "app/src/components/ReportTable/ReportTable.tsx"
+
+[[dynamic_prefixes]]
+prefix = "report-type-"
+file = "app/src/components/ReportTable/ReportTable.tsx"
+
+[[dynamic_prefixes]]
+prefix = "set-sec-"
+file = "app/src/components/SettingsDialog/SettingsDialog.tsx"
+
+[[dynamic_prefixes]]
+prefix = "set-thr-"
+file = "app/src/components/SettingsDialog/TrSection.tsx"
+
+[[dynamic_prefixes]]
+prefix = "set-unit-"
+file = "app/src/components/SettingsDialog/TrSection.tsx"
+
+[[dynamic_prefixes]]
+prefix = "status-index-"
+file = "app/src/components/StatusBar/StatusBar.tsx"
+
+[[dynamic_prefixes]]
+prefix = "status-job-"
+file = "app/src/components/StatusBar/StatusBar.tsx"
+
+[[dynamic_prefixes]]
+prefix = "status-lang-"
+file = "app/src/components/StatusBar/StatusBar.tsx"
+
+[[dynamic_prefixes]]
+prefix = "syntax-base-"
+file = "app/src/components/SyntaxView/SyntaxView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "syntax-end-"
+file = "app/src/components/SyntaxView/rowView.ts"
+
+[[dynamic_prefixes]]
+prefix = "term-"
+file = "app/src/components/TransportView/TransportView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "tr-ind-"
+file = "app/src/components/TransportView/indicators.ts"
+
+[[dynamic_prefixes]]
+prefix = "tr-p1"
+file = "app/src/components/TransportView/TransportView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "tr-p2"
+file = "app/src/components/TransportView/TransportView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "tr-kpi-"
+file = "app/src/components/TransportView/TransportView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "tr-pcr-col-"
+file = "app/src/components/TransportView/PcrPanel.tsx"
+
+[[dynamic_prefixes]]
+prefix = "video-mode-"
+file = "app/src/components/VideoView/VideoView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "video-ovl-"
+file = "app/src/components/VideoView/VideoView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "video-y"
+file = "app/src/components/VideoView/VideoView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "video-u"
+file = "app/src/components/VideoView/VideoView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "video-v"
+file = "app/src/components/VideoView/VideoView.tsx"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+
+# Infobulles composées : `<clé>-tip` est utilisée quand `<clé>` l'est.
+[[dynamic_suffixes]]
+suffix = "-tip"
+file = "app/src/components/TitleBar/TitleBar.tsx"
+
+[[dynamic_suffixes]]
+suffix = "-tip"
+file = "app/src/components/Tabs/tabs.ts"
+
+[[dynamic_suffixes]]
+suffix = "-tip"
+file = "app/src/components/AppShell/AppShell.tsx"
+

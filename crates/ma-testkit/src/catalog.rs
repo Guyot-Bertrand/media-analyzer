@@ -54,8 +54,55 @@ fn vars_in_expression(e: &Expression<&str>, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Lit un catalogue : identifiant de message → variables utilisées.
-fn load(path: &Path) -> Result<Vec<(String, BTreeSet<String>)>, String> {
+/// Message d'un catalogue : identifiant, variables utilisées et texte (placeables normalisés).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub vars: BTreeSet<String>,
+    /// Texte du message et de ses attributs ; une variable devient `{$nom}`, toute autre
+    /// expression un marqueur stable : sert à comparer deux langues, pas à l'affichage.
+    pub text: String,
+}
+
+fn text_in_pattern(p: &Pattern<&str>, out: &mut String) {
+    for el in &p.elements {
+        match el {
+            PatternElement::TextElement { value } => out.push_str(value),
+            PatternElement::Placeable { expression } => {
+                out.push('{');
+                text_in_expression(expression, out);
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn text_in_expression(e: &Expression<&str>, out: &mut String) {
+    match e {
+        Expression::Inline(InlineExpression::VariableReference { id }) => {
+            out.push('$');
+            out.push_str(id.name);
+        }
+        Expression::Inline(InlineExpression::MessageReference { id, .. }) => out.push_str(id.name),
+        Expression::Inline(InlineExpression::StringLiteral { value }) => out.push_str(value),
+        Expression::Inline(_) => out.push('?'),
+        Expression::Select { selector, variants } => {
+            text_in_expression(&Expression::Inline(selector.clone()), out);
+            for v in variants {
+                out.push('[');
+                out.push_str(if v.default { "*" } else { "" });
+                text_in_pattern(&v.value, out);
+                out.push(']');
+            }
+        }
+    }
+}
+
+/// Lit un catalogue : identifiant de message → variables utilisées et texte.
+///
+/// # Errors
+/// Fichier illisible ou entrée Fluent invalide.
+pub fn read_entries(path: &Path) -> Result<Vec<CatalogEntry>, String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let res = parser::parse(src.as_str()).map_err(|(_, errs)| {
         format!(
@@ -68,16 +115,34 @@ fn load(path: &Path) -> Result<Vec<(String, BTreeSet<String>)>, String> {
     for entry in &res.body {
         if let Entry::Message(m) = entry {
             let mut vars = BTreeSet::new();
+            let mut text = String::new();
             if let Some(p) = &m.value {
                 vars_in_pattern(p, &mut vars);
+                text_in_pattern(p, &mut text);
             }
             for a in &m.attributes {
                 vars_in_pattern(&a.value, &mut vars);
+                text.push_str("\n.");
+                text.push_str(a.id.name);
+                text.push('=');
+                text_in_pattern(&a.value, &mut text);
             }
-            out.push((m.id.name.to_string(), vars));
+            out.push(CatalogEntry {
+                id: m.id.name.to_string(),
+                vars,
+                text,
+            });
         }
     }
     Ok(out)
+}
+
+/// Lit un catalogue : identifiant de message → variables utilisées.
+fn load(path: &Path) -> Result<Vec<(String, BTreeSet<String>)>, String> {
+    Ok(read_entries(path)?
+        .into_iter()
+        .map(|e| (e.id, e.vars))
+        .collect())
 }
 
 /// Compare `defs` aux catalogues `locales/<langue>/engine.ftl` : renvoie les écarts (identifiant

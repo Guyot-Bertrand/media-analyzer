@@ -5634,6 +5634,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "ma-core",
+ "ma-testkit",
  "ma-trace",
  "ma-ts",
  "proc-macro2",

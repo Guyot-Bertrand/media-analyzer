@@ -477,6 +477,8 @@ fn steps<'a>(
 ) -> Vec<(&'static str, Vec<&'a str>)> {
     let mut steps: Vec<(&'static str, Vec<&'a str>)> = vec![
         ("formatage", vec!["fmt", "--check"]),
+        // Catalogues de traduction (I18N.KEYS.01) : avant les étapes longues.
+        ("i18n", vec!["xtask", "i18n", "check"]),
         (
             "clippy",
             vec![
@@ -796,6 +798,15 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
     }
 
     #[test]
+    fn i18n_check_runs_before_the_long_steps() {
+        let steps = steps("f", "f,b", "lcov");
+        let pos = |n: &str| steps.iter().position(|(name, _)| *name == n).unwrap();
+        assert_eq!(steps[pos("i18n")].1, ["xtask", "i18n", "check"]);
+        assert!(pos("i18n") < pos("clippy"));
+        assert!(pos("i18n") < pos("tests + couverture"));
+    }
+
+    #[test]
     fn trace_receives_ui_results() {
         let root = Path::new("/repo");
         // Étapes du pont sans objet (Tâches 1 à 4) : pas de JSON du pont.
@@ -850,6 +861,7 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
             names,
             [
                 "formatage",
+                "i18n",
                 "clippy",
                 "clippy des bancs (feature bench de ma-engine)",
                 RUSTDOC_STEP,
