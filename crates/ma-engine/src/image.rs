@@ -831,6 +831,8 @@ fn descriptor(
         planes,
         corrupt: frame.corrupt,
         mode,
+        matrix: convert::color_matrix(frame.color.matrix),
+        full_range: frame.color.full_range,
     }
 }
 
@@ -1270,7 +1272,8 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ma_decode::{PixelLayout, Planes};
+    use crate::api::ColorMatrixName;
+    use ma_decode::{ColorMatrix, ColorSpec, PixelLayout, Planes};
 
     /// Revue finale de M5 (B5) : une fois la session fermée (`Frames::close_events`, posé par
     /// `Session::close` avant `Closed`), `ma-frames` n'émet plus rien pour elle.
@@ -1328,6 +1331,10 @@ mod tests {
             },
             corrupt: false,
             full: Size { w: 10, h: 6 },
+            color: ColorSpec {
+                matrix: ColorMatrix::Bt2020Ncl,
+                full_range: true,
+            },
             blocks: None,
         };
         let d = descriptor(1, 0x100, 9, &frame, DecodeModeName::Software);
@@ -1351,6 +1358,8 @@ mod tests {
             ]
         );
         assert_eq!(d.byte_len, 30);
+        // Couleurs de l'image décodée, telles quelles.
+        assert_eq!((d.matrix, d.full_range), (ColorMatrixName::Bt2020Ncl, true));
         // Région demandée entière : bornée à l'image réelle.
         assert_eq!(
             d.region,
@@ -1382,6 +1391,7 @@ mod tests {
                 },
                 corrupt: false,
                 full: size,
+                color: ColorSpec::resolve(None, None, size.h),
                 blocks: None,
             }),
         })
@@ -1474,6 +1484,7 @@ mod tests {
                 },
                 corrupt: false,
                 full: size,
+                color: ColorSpec::resolve(None, None, size.h),
                 blocks: None,
             }),
         })

@@ -177,8 +177,15 @@ fn pix_fmt(entry: &Entry) -> &'static str {
     }
 }
 
-/// Arguments d'encodage (codec, profil, structure de GOP) d'une entrée.
+/// Arguments d'encodage (codec, profil, structure de GOP, couleurs déclarées) d'une entrée.
 fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
+    let mut args = codec_args(entry)?;
+    args.extend(color_args(entry));
+    Ok(args)
+}
+
+/// Arguments du codec (codec, profil, structure de GOP) d'une entrée.
+fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     let open = u8::from(entry.has("open_gop"));
     let pix_fmt = pix_fmt(entry);
     let (gop, bframes) = (entry.gop, entry.bframes);
@@ -289,6 +296,64 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     args.push(params);
     args.extend(strs(&["-b:v", entry.bitrate.as_deref().unwrap_or("4M")]));
     Ok(args)
+}
+
+/// Couleurs déclarées dans la VUI (M7, Tâche 8) : matrice BT.601 (`color_bt601`), plage pleine
+/// (`full_range`).
+fn color_args(entry: &Entry) -> Vec<String> {
+    let mut args = Vec::new();
+    if entry.has("color_bt601") {
+        args.extend(
+            [
+                "-colorspace",
+                "smpte170m",
+                "-color_primaries",
+                "smpte170m",
+                "-color_trc",
+                "smpte170m",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    if entry.has("full_range") {
+        args.extend(["-color_range", "pc"].map(str::to_owned));
+    }
+    args
+}
+
+/// `color_space` et `color_range` attendus de ffprobe pour une entrée à feature de couleur
+/// (`color_bt601`, `full_range`, `color_unspecified`) ; `None` sans feature de couleur (non
+/// vérifié). Une matrice déclarée sans plage fait écrire à l'encodeur une plage limitée (`tv`).
+fn expected_color(e: &Entry) -> Option<(&'static str, &'static str)> {
+    if e.has("color_unspecified") {
+        return Some(("unknown", "unknown"));
+    }
+    if !e.has("color_bt601") && !e.has("full_range") {
+        return None;
+    }
+    let space = if e.has("color_bt601") {
+        "smpte170m"
+    } else {
+        "unknown"
+    };
+    let range = if e.has("full_range") { "pc" } else { "tv" };
+    Some((space, range))
+}
+
+/// Vérifie la matrice et la plage déclarées d'une entrée à feature de couleur.
+fn verify_color(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let Some((space, range)) = expected_color(e) else {
+        return Ok(());
+    };
+    let got_space = probe(path, "stream=color_space", &[])?;
+    let got_range = probe(path, "stream=color_range", &[])?;
+    if got_space != space || got_range != range {
+        bail!(
+            "{} : couleurs {got_space}/{got_range} au lieu de {space}/{range}",
+            e.name
+        );
+    }
+    Ok(())
 }
 
 fn run(cmd: &mut Command) -> anyhow::Result<()> {
@@ -1460,6 +1525,29 @@ fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
 /// `size_change` : ES H.264 brut de deux séquences encodées à part puis mises bout à bout,
 /// `frames / 2` images à `size`, puis autant à `second_size` (nouvelle séquence : SPS, PPS et
 /// IDR) ; le numéro incrusté continue d'une séquence à l'autre.
+/// Arguments d'encodage de la séquence `k` (0 ou 1) d'un `size_change` : ceux de l'entrée ; la 2e
+/// séquence déclare en plus BT.709 en plage pleine (`second_bt709_full`), pour que les couleurs du
+/// rendu suivent chaque image (M7, Tâche 8).
+fn sequence_args(e: &Entry, k: usize) -> anyhow::Result<Vec<String>> {
+    let mut args = encoder_args(e)?;
+    if k == 1 && e.has("second_bt709_full") {
+        args.extend(
+            [
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "pc",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    Ok(args)
+}
+
 fn make_size_change(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     if e.codec != "h264" {
         bail!("{} : size_change n'est prévu qu'en H.264", e.name);
@@ -1474,7 +1562,7 @@ fn make_size_change(e: &Entry, dest: &Path) -> anyhow::Result<()> {
         run(Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
             .args(["-frames:v", &half.to_string(), "-vf", &filter])
-            .args(encoder_args(e)?)
+            .args(sequence_args(e, k)?)
             .args(["-f", "h264"])
             .arg(&part))?;
         data.extend(std::fs::read(&part)?);
@@ -1503,6 +1591,22 @@ fn verify_size_change(e: &Entry, path: &Path) -> anyhow::Result<()> {
             "{} : tailles des images {got:?} au lieu de {want:?}",
             e.name
         );
+    }
+    if e.has("second_bt709_full") {
+        let text = probe_raw(path, "frame=color_range,color_space", &[])?;
+        let got: Vec<&str> = text
+            .lines()
+            .map(|l| l.trim().trim_end_matches(','))
+            .collect();
+        let want: Vec<&str> = std::iter::repeat_n("unknown,unknown", half)
+            .chain(std::iter::repeat_n("pc,bt709", half))
+            .collect();
+        if got != want {
+            bail!(
+                "{} : couleurs des images {got:?} au lieu de {want:?}",
+                e.name
+            );
+        }
     }
     Ok(())
 }
@@ -1987,6 +2091,7 @@ fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
     if dims != want_dims {
         bail!("{} : taille {dims:?} au lieu de {want_dims:?}", e.name);
     }
+    verify_color(e, path)?;
     if e.big {
         let size = std::fs::metadata(path)?.len();
         if size < BIG_TARGET_BYTES {
@@ -2251,7 +2356,12 @@ fn recheck_present(e: &Entry) -> bool {
     e.big
         || matches!(
             recipe(e),
-            Recipe::TrBase | Recipe::Cbr | Recipe::Inject | Recipe::SyntaxError
+            Recipe::TrBase
+                | Recipe::Cbr
+                | Recipe::Inject
+                | Recipe::SyntaxError
+                // Couleurs de la 2e séquence ajoutées en M7 : une ancienne génération est refaite.
+                | Recipe::SizeChange
         )
 }
 
@@ -2341,7 +2451,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 48);
+        assert_eq!(entries.len(), 51);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
         for e in &entries {
             let kinds = [
@@ -2401,6 +2511,55 @@ mod tests {
             .unwrap();
         assert_eq!(packet_format(plain), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn color_features_declare_matrix_and_range() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let args = |name: &str| {
+            let e = entries.iter().find(|e| e.name == name).unwrap();
+            encoder_args(e).unwrap().join(" ")
+        };
+        let bt601 = args("h264_576p_bt601");
+        assert!(bt601.contains("-colorspace smpte170m"), "{bt601}");
+        assert!(!bt601.contains("-color_range"), "{bt601}");
+        let full = args("h264_720p_full_range");
+        assert!(full.contains("-colorspace smpte170m"), "{full}");
+        assert!(full.contains("-color_range pc"), "{full}");
+        for name in ["h264_720p_unspecified", "h264_720p_closed"] {
+            let plain = args(name);
+            assert!(
+                !plain.contains("-colorspace") && !plain.contains("-color_range"),
+                "{plain}"
+            );
+        }
+        // ffprobe : valeurs attendues de `color_space` et `color_range` (`unknown` : non déclarée).
+        let e = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
+        assert_eq!(
+            expected_color(e("h264_576p_bt601")),
+            Some(("smpte170m", "tv"))
+        );
+        assert_eq!(
+            expected_color(e("h264_720p_full_range")),
+            Some(("smpte170m", "pc"))
+        );
+        assert_eq!(
+            expected_color(e("h264_720p_unspecified")),
+            Some(("unknown", "unknown"))
+        );
+        assert_eq!(expected_color(e("h264_720p_closed")), None);
+        // `h264_size_change` : 2e séquence en BT.709, plage pleine ; 1re sans couleurs déclarées.
+        let sc = e("h264_size_change");
+        let first = sequence_args(sc, 0).unwrap().join(" ");
+        let second = sequence_args(sc, 1).unwrap().join(" ");
+        assert!(
+            !first.contains("-colorspace") && !first.contains("-color_range"),
+            "{first}"
+        );
+        assert!(second.contains("-colorspace bt709"), "{second}");
+        assert!(second.contains("-color_range pc"), "{second}");
+        assert!(recheck_present(sc));
     }
 
     #[test]

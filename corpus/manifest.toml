@@ -698,6 +698,8 @@ derived_from = "h264_720p_closed"
 # Changement de taille (M5, Tâche 14) : ES H.264 brut de deux séquences encodées à part et mises bout à bout,
 # 10 images en 320x240 (`size`), puis 10 en 160x120 (`second_size`, nouvelle séquence : SPS, PPS, IDR) ; le
 # numéro incrusté continue (10 à 19 dans la 2e séquence). GOP fermé de 5 images, sans B.
+# Feature `second_bt709_full` (M7, Tâche 8) : la 2e séquence déclare BT.709 en plage pleine, la 1re aucune couleur
+# (repli BT.601, limitée) : les couleurs du rendu suivent chaque image. Vérifié par image avec ffprobe.
 
 [[file]]
 name = "h264_size_change"
@@ -712,7 +714,7 @@ gop = 5
 bframes = 0
 code_bits = 16
 code_modulo = 65536
-features = ["closed_gop", "raw_es", "size_change"]
+features = ["closed_gop", "raw_es", "size_change", "second_bt709_full"]
 big = false
 
 # Longue durée (1 h, `--big` ; la durée de 2 h visée aurait demandé ~66 min de génération : voir 08) : 6 programmes « L1 » à « L6 », chacun H.264 320x180 25 i/s 90 000 images (1 h), GOP 25, 2 B,
@@ -1685,6 +1687,70 @@ bframes = 2
 code_bits = 16
 code_modulo = 65536
 features = ["open_gop", "interlaced"]
+big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Couleurs (M7, Tâche 8) : matrice et plage déclarées dans la VUI du SPS (`colour_description`,
+# `video_full_range_flag`) par les options `-colorspace` et `-color_range` de l'encodeur.
+# - feature `color_bt601` : matrice BT.601 déclarée (`smpte170m`, primaires et transfert idem) ;
+# - feature `full_range` : plage pleine déclarée (`pc`) ;
+# - feature `color_unspecified` : ni matrice ni plage déclarées (repli : BT.709 au-delà de 576 lignes, limitée).
+# La génération vérifie `color_space` et `color_range` avec ffprobe.
+[[file]]
+name = "h264_576p_bt601"
+file = "h264_576p_bt601.ts"
+codec = "h264"
+profile = "High"
+size = "720x576"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "color_bt601"]
+big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Plage pleine à 720 lignes, matrice BT.601 déclarée : la matrice déclarée l'emporte sur le repli (BT.709 à 720 lignes).
+[[file]]
+name = "h264_720p_full_range"
+file = "h264_720p_full_range.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "color_bt601", "full_range"]
+big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file]]
+name = "h264_720p_unspecified"
+file = "h264_720p_unspecified.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "color_unspecified"]
 big = false
 
 [[file.tr_gap]]

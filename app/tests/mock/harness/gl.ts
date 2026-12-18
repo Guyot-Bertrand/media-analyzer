@@ -1,11 +1,12 @@
 // Banc Playwright de la vue Vidéo sans moteur (construction `mock`) : la vraie `VideoView`, rendue
 // en WebGL2 par Chromium, sur un transport factice qui sert une mire synthétique de valeurs connues
 // (`syntheticPlanes`). Disposition des plans : `?layout=planar10` (défaut), `planar8`,
-// `semi_planar8` ou `semi_planar10` ; taille : `?w=160&h=90`. Le banc expose `window.readRgba` (RVB
+// `semi_planar8` ou `semi_planar10` ; taille : `?w=160&h=90` ; couleurs : `?matrix=bt601` (`bt709` par
+// défaut, ou `bt2020_ncl`) et `?full=1` (plage pleine). Le banc expose `window.readRgba` (RVB
 // d'un pixel du canvas), `window.viewContext` (perte et restauration du contexte) et
 // `window.sharedThumb` (rendu partagé des vignettes), et pose `data-drawn` sur `#root` à chaque
 // image dessinée.
-import type { PixelLayoutName } from "@contract";
+import type { ColorMatrixName, PixelLayoutName } from "@contract";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { EngineClient } from "../../../src/api/client";
@@ -43,6 +44,8 @@ declare global {
 const params = new URLSearchParams(window.location.search);
 const layout = (params.get("layout") ?? "planar10") as PixelLayoutName;
 const full = { width: Number(params.get("w") ?? 160), height: Number(params.get("h") ?? 90) };
+const matrix = (params.get("matrix") ?? "bt709") as ColorMatrixName;
+const fullRange = params.get("full") === "1";
 const root = document.getElementById("root");
 if (root === null) throw new Error("#root absent");
 
@@ -57,6 +60,8 @@ transport.on("request_frame", (r) => {
     region: n.region,
     full,
     pres_idx: r.request.pres_idx,
+    matrix,
+    full_range: fullRange,
   });
   bytes.set(t, planes.bytes);
   void Promise.resolve().then(() =>
@@ -115,7 +120,7 @@ window.viewContext = (action) => {
 window.sharedThumb = (w, h) => {
   const shared = createSharedRenderer();
   const thumb = document.createElement("canvas");
-  const planes = syntheticPlanes(layout, full.width, full.height, { full });
+  const planes = syntheticPlanes(layout, full.width, full.height, { full, matrix, full_range: fullRange });
   const show = { y: true, u: true, v: true };
   if (!shared.drawInto(thumb, planes, { zoom: "fit", show }, { width: w, height: h })) {
     throw new Error("contexte perdu");

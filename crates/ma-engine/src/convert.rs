@@ -11,7 +11,8 @@ use ma_core::{
     TileGrid, TimeKind, Timecode, TrackKind, TrackUnits, Unit, UnitKind,
 };
 use ma_decode::{
-    DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, FrameError, NotDecodable, PixelLayout,
+    ColorMatrix, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, FrameError, NotDecodable,
+    PixelLayout,
 };
 use ma_es::ParamSet;
 use ma_io::IoError;
@@ -24,12 +25,12 @@ use ma_tr101290::{AnalyzeError, TransportFailure};
 
 use crate::api::{
     AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, AudioCodecName,
-    BlockRunView, ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice,
-    FrameEntryView, FrameIndex, FrameRef, IndicatorRow, IndicatorStateName, InterpView, IoKind,
-    LeadingName, MsgRef, NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName,
-    ParamValue, PcrInfoRowView, PicInfoView, PicStructureName, PictureKind, PidBpsView,
-    PidRateView, PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField, RootInfo,
-    RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView,
+    BlockRunView, ChromaName, CodecName, ColorMatrixName, DecodeModeName, DecodeNotice,
+    FormatChoice, FrameEntryView, FrameIndex, FrameRef, IndicatorRow, IndicatorStateName,
+    InterpView, IoKind, LeadingName, MsgRef, NotDecodableReason, NotReadyReason, OccurrenceRef,
+    ParamSetName, ParamValue, PcrInfoRowView, PicInfoView, PicStructureName, PictureKind,
+    PidBpsView, PidRateView, PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField,
+    RootInfo, RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView,
     SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName, TimecodeView,
     TrIndicatorCode, TrackKindName, TrackUnitsView, UnitKindName, UnitView, UnsupportedReason,
 };
@@ -538,6 +539,14 @@ pub(crate) fn decode_mode(m: DecodeMode) -> DecodeModeName {
         DecodeMode::Unknown => DecodeModeName::Unknown,
         DecodeMode::Hardware => DecodeModeName::Hardware,
         DecodeMode::Software => DecodeModeName::Software,
+    }
+}
+
+pub(crate) fn color_matrix(m: ColorMatrix) -> ColorMatrixName {
+    match m {
+        ColorMatrix::Bt601 => ColorMatrixName::Bt601,
+        ColorMatrix::Bt709 => ColorMatrixName::Bt709,
+        ColorMatrix::Bt2020Ncl => ColorMatrixName::Bt2020Ncl,
     }
 }
 

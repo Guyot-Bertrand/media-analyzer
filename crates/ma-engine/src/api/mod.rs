@@ -52,8 +52,8 @@ pub use frames::{
 };
 pub use ids::{JobId, SessionId};
 pub use image::{
-    DecodeModeName, DecodeNotice, FrameDescriptor, FrameOutcome, FramePixels, FrameRequest,
-    FrameTicket, PixelLayoutName, PlaneDesc, Thumbnails, ViewRect,
+    ColorMatrixName, DecodeModeName, DecodeNotice, FrameDescriptor, FrameOutcome, FramePixels,
+    FrameRequest, FrameTicket, PixelLayoutName, PlaneDesc, Thumbnails, ViewRect,
 };
 pub use job::{
     AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Jobs, Priority, RunRef,

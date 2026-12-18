@@ -13,6 +13,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
+mod color;
 mod cpu_scale;
 mod decoder;
 mod gpu_scale;
