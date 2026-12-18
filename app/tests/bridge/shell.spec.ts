@@ -1,9 +1,12 @@
 // Coque de l'écran principal sur le pont (vrai moteur, corpus généré) : ouverture par le dialogue
 // d'ouverture, dialogue d'erreur d'ouverture, disposition retrouvée après un rechargement.
+import { copyFileSync, rmSync } from "node:fs";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, showOpenDialog, test } from "./fixtures";
+import { bridgePerFile, corpusFile, expect, showOpenDialog, test } from "./fixtures";
+import { analysed } from "./sweep";
 
-bridgePerFile();
+// Analyses lancées dès la fin de l'indexation : le menu Analyse est lu une fois la passe terminée.
+bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "always"\n' });
 
 test("open dialog opens a corpus file and enables the video tabs", async ({ app }) => {
   await app.openFile("ts_ref.ts");
@@ -71,4 +74,60 @@ test("panel layout survives a reload", async ({ app }) => {
   // Ctrl+2 de nouveau : rapport réaffiché.
   await page.keyboard.press("Control+Digit2");
   await expect(page.getByTestId("panel-report")).toBeVisible();
+});
+
+test("recent files panel reopens a file and says a removed one is missing", async ({ app }, info) => {
+  const { page } = app;
+  const gone = info.outputPath("gone.ts");
+  copyFileSync(corpusFile("ts_ref.ts"), gone);
+  await app.openPath(gone);
+  await app.openFile("ts_ref.ts");
+  rmSync(gone);
+  const recent = page.getByTestId("toolbar-recent");
+  await recent.click();
+  const rows = page.getByTestId("recent-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: "gone.ts" })).toHaveAttribute("data-state", "missing");
+  // Échap : panneau fermé, le focus revient au bouton.
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("recent-panel")).toHaveCount(0);
+  await expect(recent).toBeFocused();
+  // Fichier disparu choisi (Entrée) : rien n'est ouvert, l'écran principal garde son fichier.
+  await recent.click();
+  await expect(page.getByTestId("recent-list")).toBeFocused();
+  await expect(rows.filter({ hasText: "gone.ts" })).toHaveAttribute("data-state", "missing");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("recent-panel")).toBeVisible();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByTestId("shell")).toBeVisible();
+  await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
+  await page.keyboard.press("Escape");
+  // Fichier présent (Entrée sur le premier) : rouvert.
+  await recent.click();
+  await expect(page.getByTestId("recent-list")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("recent-panel")).toHaveCount(0);
+  await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+  await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
+});
+
+test("analysis and help menus follow the state of the analyses", async ({ app }) => {
+  const { page } = app;
+  await analysed(app, "ts_ref.ts");
+  const item = (name: RegExp) => page.getByRole("menuitem", { name });
+  await page.getByRole("button", { name: "Analyse" }).click();
+  // Passe terminée : rien à interrompre, relancer est permis (comme « Relancer » de la vue Transport).
+  await expect(item(/Lancer TR 101 290/)).not.toHaveAttribute("aria-disabled", "true");
+  await expect(item(/Interrompre/)).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.getByRole("button", { name: "Aide" }).click();
+  await item(/À propos/).click();
+  const about = page.getByRole("dialog", { name: "À propos" });
+  await expect(about.getByTestId("about-version")).toContainText(/\d+\.\d+\.\d+/);
+  await page.keyboard.press("Escape");
+  await expect(about).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Aide" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Outils" })).toHaveCount(0);
 });

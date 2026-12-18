@@ -144,6 +144,55 @@ export async function eachState(d: SweepDriver, sweep: (state: string) => Promis
   await d.click("#data-tab-seq");
 }
 
+/** Menu de la barre de menus (rang de 1) : Fichier, Affichage, Analyse, Aide. */
+const MENU = (n: number): string => `.titlebar-menus .menu:nth-child(${n}) .menu-button`;
+
+/** Ce que `eachPopup` ouvre : panneau des récents, menus Analyse et Aide, dialogues de l'Aide. */
+export type PopupKind = "panel" | "menu" | "dialog";
+
+/**
+ * Ouvre tour à tour les panneaux et dialogues de l'écran principal (fichier ouvert, au moins un
+ * fichier récent) et appelle `sweep(état, racine, genre)` : panneau des fichiers récents, menus
+ * Analyse et Aide ouverts, dialogues « Raccourcis clavier » et « À propos ». Chacun est refermé
+ * (Échap) avant le suivant.
+ */
+export async function eachPopup(
+  d: SweepDriver,
+  sweep: (state: string, root: string, kind: PopupKind) => Promise<void>,
+): Promise<void> {
+  const SHELL_ROOT = '[data-testid="shell"]';
+  await d.click('[data-testid="toolbar-recent"]');
+  await d.waitFor("récents lus", exists, '[data-testid="recent-panel"] [data-testid="recent-row"]:not([data-state="checking"])');
+  await d.pointerAway();
+  await sweep("récents", SHELL_ROOT, "panel");
+  await d.escape();
+  await d.waitFor("récents fermés", absent, '[data-testid="recent-panel"]');
+  await d.click(MENU(3));
+  await d.waitFor("menu Analyse", exists, ".titlebar-menus .menu-list");
+  await d.pointerAway();
+  await sweep("menu:analyse", SHELL_ROOT, "menu");
+  await d.escape();
+  await d.waitFor("menu fermé", absent, ".titlebar-menus .menu-list");
+  await d.click(MENU(4));
+  await d.waitFor("menu Aide", exists, ".titlebar-menus .menu-list");
+  await d.pointerAway();
+  await sweep("menu:aide", SHELL_ROOT, "menu");
+  await d.escape();
+  for (const [entry, dialog] of [
+    [1, "shortcuts-dialog"],
+    [2, "about-dialog"],
+  ] as const) {
+    await d.click(MENU(4));
+    await d.click(`.titlebar-menus .menu:nth-child(4) .menu-list > :nth-child(${entry})`);
+    const root = `[data-testid="${dialog}"]`;
+    await d.waitFor(`dialogue ${dialog}`, exists, root);
+    await d.pointerAway();
+    await sweep(`aide:${dialog}`, root, "dialog");
+    await d.escape();
+    await d.waitFor(`dialogue ${dialog} fermé`, absent, root);
+  }
+}
+
 /** Éléments interactifs et clés de données visibles de `root` (compris) sans infobulle non vide (`data-tip`). */
 export function untipped(root: string): string[] {
   const scope = document.querySelector(root);

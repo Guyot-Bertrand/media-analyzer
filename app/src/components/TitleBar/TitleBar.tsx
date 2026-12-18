@@ -5,8 +5,8 @@
 // propose « Quitter l'application ». « Aller à » et erreur précédente / suivante passent par la barre de
 // vignettes ; réglages (fenêtre des réglages) ; « Exporter la vue » ouvre un menu (contenu de la vue,
 // structure, données de l'image) préparé par la coque, inactif avec sa raison quand rien n'est à
-// exporter ; les actions des tâches suivantes (récents) sont posées inactives (`aria-disabled`,
-// focalisables, sans action).
+// exporter ; « Récents » ouvre la liste des fichiers récents de l'accueil dans un panneau ;
+// menus Analyse (lancer, interrompre) et Aide (raccourcis, version).
 import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useQuit } from "../../store/context";
@@ -14,7 +14,11 @@ import type { PanelHidden } from "../../store/prefs";
 import type { PanelId } from "../AppShell/layout";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { Icon, Logo, type IconName } from "./icons";
+import { GOTO_SHORTCUT, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT } from "../ThumbnailBar/NavButton";
+import { HelpMenu } from "./HelpMenu";
 import { Menu, type MenuItem } from "./Menu";
+import { RecentMenu } from "./RecentMenu";
+import { useAnalysisMenu } from "./useAnalysisMenu";
 import "./TitleBar.css";
 
 /** Raccourci de chaque bascule de panneau (Ctrl+1/2/3 : structure, rapport, données — maquettes). */
@@ -77,6 +81,7 @@ export function TitleBar({
   hidden,
   onTogglePanel,
   onOpen,
+  onOpenRecent,
   onCloseFile,
   file,
   opening = null,
@@ -89,6 +94,8 @@ export function TitleBar({
   onTogglePanel: (id: PanelId) => void;
   /** Dialogue d'ouverture. */
   onOpen: () => void;
+  /** Ouvre un fichier récent (panneau « Récents »). */
+  onOpenRecent: (path: string) => void;
   /** Ferme le fichier ouvert (entrée du menu Fichier, avec un fichier). */
   onCloseFile: () => void;
   /** Fichier ouvert : nom et chemin complet. */
@@ -111,6 +118,7 @@ export function TitleBar({
   const t = useT();
   const foreground = useApp((s) => s.hostInfo?.mode === "foreground" || s.hostInfo?.mode === "window");
   const quit = useQuit();
+  const analysisItems = useAnalysisMenu();
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
   // Ordre des maquettes et des raccourcis : structure, rapport, données.
   const panels: PanelId[] = ["structure", "report", "data"];
@@ -147,9 +155,8 @@ export function TitleBar({
               run: () => onTogglePanel(id),
             }))}
           />
-          <Menu label={t("menu-analysis")} tip={t("menu-analysis-tip")} items={[]} />
-          <Menu label={t("menu-tools")} tip={t("menu-tools-tip")} items={[]} />
-          <Menu label={t("menu-help")} tip={t("menu-help-tip")} items={[]} />
+          <Menu label={t("menu-analysis")} tip={t("menu-analysis-tip")} items={analysisItems} />
+          <HelpMenu />
         </nav>
         <div className="titlebar-spacer" />
         {opening !== null ? (
@@ -186,8 +193,7 @@ export function TitleBar({
           testId="toolbar-open"
           onClick={onOpen}
         />
-        {/* Pas encore fait (M6b) : inactif, infobulle « bientôt » sans raccourci, comme les menus vides. */}
-        <ToolButton icon="recent" labelId="tb-recent" compact={compact} disabled />
+        <RecentMenu compact={compact} onOpen={onOpenRecent} />
         <div aria-hidden="true" className="toolbar-divider" />
         <Menu
           label={t("tb-export")}
@@ -204,11 +210,11 @@ export function TitleBar({
             ),
           }}
         />
-        <ToolButton icon="goto" labelId="tb-goto" shortcut="Ctrl+G" compact={compact} disabled={navigation === null} onClick={navigation?.goto} />
+        <ToolButton icon="goto" labelId="tb-goto" shortcut={GOTO_SHORTCUT} compact={compact} disabled={navigation === null} onClick={navigation?.goto} />
         <ToolButton
           icon="prevError"
           labelId="tb-prev-error"
-          shortcut="Shift+F8"
+          shortcut={PREV_ISSUE_SHORTCUT}
           compact={compact}
           disabled={navigation === null}
           onClick={navigation?.prevError}
@@ -216,7 +222,7 @@ export function TitleBar({
         <ToolButton
           icon="nextError"
           labelId="tb-next-error"
-          shortcut="F8"
+          shortcut={NEXT_ISSUE_SHORTCUT}
           compact={compact}
           disabled={navigation === null}
           onClick={navigation?.nextError}

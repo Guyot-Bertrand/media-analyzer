@@ -224,12 +224,12 @@ describe("app shell", () => {
     const recent = screen.getByRole("button", { name: "Récents" });
     expect(recent).toHaveAttribute("aria-disabled", "true");
     fireEvent.mouseEnter(recent);
-    // « Bientôt » sans raccourci (comme les menus vides) : rien qui promette une action absente.
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Rouvrir un fichier récent (bientôt)");
+    // Sans fichier récent : l'infobulle le dit, sans raccourci.
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Aucun fichier récent");
     expect(screen.getByRole("tooltip")).not.toHaveTextContent("Ctrl");
     fireEvent.mouseLeave(recent);
     act(() => recent.focus());
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Rouvrir un fichier récent (bientôt)");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Aucun fichier récent");
     act(() => recent.blur());
     // Export sans fichier : inactif, l'infobulle dit pourquoi.
     const exportView = screen.getByRole("button", { name: "Exporter la vue" });
@@ -492,5 +492,37 @@ describe("view export", () => {
     fireEvent.click(within(dialog).getByTestId("export-start"));
     await waitFor(() => expect(viewExports(transport)).toHaveLength(2));
     expect(viewExports(transport)[1]?.export.view).toEqual({ type: "bitrates", window_ms: 100 });
+  });
+  test("missing recent file keeps the main screen", async () => {
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+      .on("open", () => ({ type: "io", kind: "not_found" }));
+    const gone = { path: "/data/gone.ts", size: 10, modifiedMs: 5, openedAt: 1 };
+    renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN, recent: [gone] },
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(1),
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+      },
+    });
+    // La liste dit le fichier introuvable (le disque ne l'a plus).
+    fireEvent.click(screen.getByRole("button", { name: "Récents" }));
+    await waitFor(() => expect(screen.getByTestId("recent-row")).toHaveAttribute("data-state", "missing"));
+    // Entrée sur un fichier introuvable : le moteur fermerait le fichier courant pour un échec
+    // annoncé, rien n'est donc ouvert ; l'écran principal garde son fichier et reste utilisable.
+    fireEvent.keyDown(screen.getByTestId("recent-list"), { key: "Enter" });
+    expect(transport.calls.filter((c) => c.method === "open")).toEqual([]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByTestId("recent-list")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId("recent-list"), { key: "Escape" });
+    expect(screen.queryByTestId("recent-list")).toBeNull();
+    expect(screen.getByTestId("shell")).not.toHaveAttribute("inert");
+    expect(screen.getByTestId("panel-structure")).toBeInTheDocument();
+    expect(viewTabs().getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Récents" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Analyse" }));
+    expect(screen.getAllByRole("menuitem")).toHaveLength(3);
   });
 });

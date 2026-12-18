@@ -51,6 +51,7 @@ same_text = [
     "lang-fr",
 
     # Mots identiques en français et en anglais (cognats, abréviations d'usage) : relus, rien à traduire.
+    "about-version",
     "app-name",
     "br-col-max",
     "br-col-min",

@@ -1,0 +1,63 @@
+/* Dialogue d'information (même carte que le dialogue d'export) ; fond `.dialog-backdrop`. */
+.info-dialog {
+  width: 480px;
+  max-width: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 18px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-2);
+  box-shadow: var(--shadow-dialog);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  overflow: auto;
+}
+
+.info-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.info-group {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}
+
+.info-keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.info-keys li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 3px 0;
+  border-top: 1px solid var(--line);
+}
+
+.info-keys kbd {
+  color: var(--text-2);
+  font-size: var(--fs-mono);
+}
+
+.info-text {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.info-actions {
+  display: flex;
+  justify-content: flex-end;
+}

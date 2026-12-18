@@ -59,6 +59,7 @@ export function WelcomeScreen(): JSX.Element {
         hidden={hidden}
         onTogglePanel={togglePanel}
         onOpen={() => flow.showOpenDialog()}
+        onOpenRecent={(path) => flow.open(path)}
         onCloseFile={() => flow.closeFile()}
         onSettings={() => settings.openSettings()}
         file={null}

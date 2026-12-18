@@ -333,6 +333,7 @@ export function AppShell(): JSX.Element {
         hidden={hidden}
         onTogglePanel={togglePanel}
         onOpen={() => flow.showOpenDialog()}
+        onOpenRecent={(path) => flow.open(path)}
         onCloseFile={() => flow.closeFile()}
         onSettings={openSettings}
         exportMenu={{ items: exportItems, tip: exportTip }}

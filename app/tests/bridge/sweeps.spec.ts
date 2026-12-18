@@ -24,6 +24,7 @@ import {
   analysed,
   closeFile,
   driver,
+  eachPopup,
   eachSection,
   eachState,
 } from "./sweep";
@@ -48,8 +49,8 @@ const FRENCH_WORDS =
  * Textes visibles de l'écran principal et textes portés par ses éléments (infobulles, noms
  * accessibles, indications de saisie), avec l'élément qui les porte.
  */
-function shownTexts(page: Page): Promise<{ where: string; text: string }[]> {
-  return page.getByTestId("shell").evaluate((shell) => {
+function shownTexts(page: Page, root = '[data-testid="shell"]'): Promise<{ where: string; text: string }[]> {
+  return page.locator(root).first().evaluate((shell) => {
     const out: { where: string; text: string }[] = [];
     const where = (el: Element): string =>
       `${el.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"} <${el.tagName.toLowerCase()} class="${el.getAttribute("class") ?? ""}">`;
@@ -85,6 +86,12 @@ test.describe("english system language", () => {
         if (FRENCH_MARKS.test(text) || FRENCH_WORDS.test(text)) found.push(`${state} · ${where} : ${text}`);
       }
     });
+    // Panneau des récents, menus Analyse et Aide, dialogues de l'Aide.
+    await eachPopup(page, async (state, root) => {
+      for (const { where, text } of await shownTexts(page, root)) {
+        if (FRENCH_MARKS.test(text) || FRENCH_WORDS.test(text)) found.push(`${state} · ${where} : ${text}`);
+      }
+    });
     expect([...new Set(found)]).toEqual([]);
   });
 });
@@ -108,6 +115,7 @@ for (const viewport of SWEEP_VIEWPORTS) {
         await collect(SHELL)(state);
       });
       await eachSection(page, collect(SETTINGS));
+      await eachPopup(page, (state, root) => collect(root)(state));
       expect(states.size).toBe(CENTRAL_TABS.length * DATA_TABS.length);
       expect([...new Set(missing)]).toEqual([]);
       // L'infobulle portée s'affiche bien au focus : une clé de donnée et un bouton de la vue.
@@ -143,11 +151,16 @@ for (const viewport of SWEEP_VIEWPORTS) {
       await analysed(app, "tr_cc.ts");
       await eachState(page, round(SHELL));
       await eachSection(page, round(SETTINGS));
+      // Dialogues de l'Aide : tabulation gardée dans le dialogue, contour visible ; menus et panneau
+      // se ferment à la sortie du focus, ils n'ont pas de tour de tabulation.
+      await eachPopup(page, async (state, root, kind) => {
+        if (kind === "dialog") await round(root)(state);
+      });
       await closeFile(page);
       await round(WELCOME)("accueil:récent");
       expect([...new Set(unseen)]).toEqual([]);
       expect([...new Set(invisible)]).toEqual([]);
-      for (const area of [...MAIN_AREAS, "welcome", "recent-list", "settings-dialog"]) expect([...areas], area).toContain(area);
+      for (const area of [...MAIN_AREAS, "welcome", "recent-list", "settings-dialog", "shortcuts-dialog", "about-dialog"]) expect([...areas], area).toContain(area);
     });
   });
 }
