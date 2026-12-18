@@ -2496,6 +2496,29 @@ fn forbidden_sps_value_is_an_error() {
     assert_eq!(m.decode_idx, Some(0));
     assert_eq!(m.offset, Some(want[0].offset));
     assert_eq!(entries_of(media.as_ref()).len(), 250);
+    // Les éléments du SPS après `bit_depth_luma_minus8` (réécrit avec décalage des bits) gardent les
+    // valeurs de es_h264, VUI compris ; seule la profondeur de luma diffère.
+    let leaves = |syn: &SyntaxAccess| -> Vec<(String, String)> {
+        let f = frame(syn, 0);
+        active(&f, ParamKind::Sps).trees[0]
+            .nodes
+            .iter()
+            // Le nombre de bits de bourrage d'alignement dépend de la longueur : hors comparaison.
+            .filter(|n| n.value.is_some() && n.name != "rbsp_alignment_zero_bit")
+            .map(|n| (n.name.to_string(), format!("{:?}", n.value)))
+            .collect()
+    };
+    let (_clean, clean_syn, _) = corrupted("es_h264");
+    let (before, after) = (leaves(&clean_syn), leaves(&syn));
+    assert!(before.len() > 20, "{before:?}");
+    assert_eq!(before.len(), after.len(), "{before:?}\n{after:?}");
+    for (b, a) in before.iter().zip(&after) {
+        if b.0 == "bit_depth_luma_minus8" {
+            assert_eq!((b.1.as_str(), a.1.as_str()), ("Some(U(0))", "Some(U(7))"));
+        } else {
+            assert_eq!(b, a);
+        }
+    }
 }
 
 #[ma_trace::covers("SYN.ERR.01")]
