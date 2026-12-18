@@ -620,6 +620,8 @@ tree-footer-tables = { $n ->
 }
 tree-search-note = Node states ignore the report search
 tree-search-note-tip = LEDs count every message, without the report full-text search
+tts-notice = TTS: timing analyses (PCR, buffers) not guaranteed
+tts-notice-tip = The packets of this file carry a 4-byte timestamp: the timing analyses specific to TS (PCR, buffers) may not be reliable
 tree-empty = No file open
 tree-empty-body = The file tree appears here once it is opened.
 tree-rail-label = File streams

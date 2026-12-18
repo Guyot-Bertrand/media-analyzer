@@ -20,9 +20,9 @@
   acceptance:
     - Un TTS du corpus s'ouvre ; l'arbre de structure est identique à celui du TS équivalent.
     - L'interface indique que les analyses de timing propres au TS (PCR, buffers) ne sont pas garanties sur un TTS.
-  levels: [unit]
+  levels: [unit, ui]
   source: 01 §2.3 (restriction TTS), §F1
-  status: validated
+  status: implemented
 
 - id: STRUCT.OPEN.03
   title: Ouverture d'ES bruts H.264, HEVC et MPEG-2 Video

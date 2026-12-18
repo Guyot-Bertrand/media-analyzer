@@ -163,3 +163,19 @@ test("collapsed tree rail selects a stream on the real engine", async ({ app }) 
   await rail.getByRole("button", { name: "Afficher le panneau Structure" }).click();
   await expect(row(page, "pid:257")).toHaveAttribute("aria-selected", "true");
 });
+
+test("tts file says timing analyses are not guaranteed in the tree", async ({ app }) => {
+  covers("STRUCT.OPEN.02");
+  await app.openFile("tts_h264.ts");
+  const { page } = app;
+  await expect(row(page, "ts").getByTestId("tree-info")).toContainText("paquets de 192");
+  await expect(page.getByTestId("tts-notice").first()).toHaveText("TTS\u00a0: analyses de temps (PCR, tampons) non garanties");
+  await expect(page.getByTestId("tree").locator("xpath=..").getByTestId("tts-notice")).toHaveCount(1);
+});
+
+test("ts_ref tree has no timing notice", async ({ app }) => {
+  covers("STRUCT.OPEN.02");
+  await app.openFile("ts_ref.ts");
+  await expect(row(app.page, "ts")).toBeVisible();
+  await expect(app.page.getByTestId("tts-notice")).toHaveCount(0);
+});

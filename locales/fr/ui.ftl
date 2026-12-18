@@ -620,6 +620,8 @@ tree-footer-tables = { $n ->
 }
 tree-search-note = L’état des nœuds ignore la recherche du rapport
 tree-search-note-tip = Les LED comptent tous les messages, sans la recherche plein texte du rapport
+tts-notice = TTS : analyses de temps (PCR, tampons) non garanties
+tts-notice-tip = Les paquets de ce fichier portent un horodatage de 4 octets : les analyses de temps propres au TS (PCR, tampons) peuvent ne pas être fiables
 tree-empty = Aucun fichier ouvert
 tree-empty-body = L’arbre du fichier s’affiche ici à son ouverture.
 tree-rail-label = Flux du fichier
