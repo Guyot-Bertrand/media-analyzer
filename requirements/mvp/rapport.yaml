@@ -71,7 +71,7 @@
     - Double-cliquer la première erreur 1.4 du fichier tr_cc (paquet inscrit au manifeste) rend courante l'image de ce paquet dans toutes les vues.
   levels: [ui, e2e]
   source: 03 §3 (synchronisation), §4.9 ; critère reformulé en M3 (spec M3 §7, §10)
-  status: validated
+  status: implemented
 
 - id: RPT.SCALE.01
   title: Rapport de plusieurs millions de messages

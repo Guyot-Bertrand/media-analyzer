@@ -34,6 +34,7 @@ export const driver: SweepDriver = {
   escape: () => browser.keys("Escape"),
   pointerAway: () => browser.action("pointer").move({ x: 0, y: 0 }).perform(),
   waitFor: (what, probe, arg) => until(what, () => browser.execute<boolean, [string]>(probe, arg), LOAD_TIMEOUT_MS),
+  until: (what, cond) => until(what, cond, LOAD_TIMEOUT_MS),
 };
 
 /** Défauts relevés, préfixés de l'écran et de l'état. */

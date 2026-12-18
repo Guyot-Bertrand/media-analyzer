@@ -39,6 +39,9 @@ export function driver(page: Page): SweepDriver {
     waitFor: async (what, probe, arg) => {
       await expect.poll(() => page.evaluate(probe, arg), { message: what, timeout: ANALYSIS_TIMEOUT_MS }).toBe(true);
     },
+    until: async (what, cond) => {
+      await expect.poll(cond, { message: what, timeout: ANALYSIS_TIMEOUT_MS }).toBe(true);
+    },
   };
 }
 

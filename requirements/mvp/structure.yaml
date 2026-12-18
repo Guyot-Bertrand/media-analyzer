@@ -124,7 +124,7 @@
     - Sélectionner une vidéo du 2e programme affiche ses images.
   levels: [unit, e2e]
   source: 01 §F1
-  status: validated
+  status: implemented
 
 - id: STRUCT.TREE.06
   title: Sélection automatique de la première vidéo
@@ -135,7 +135,7 @@
     - À l'ouverture du TS de référence, le flux 0x0100 est sélectionné et l'image 0 est affichée.
   levels: [ui, e2e]
   source: 01 §F1
-  status: validated
+  status: implemented
 
 - id: STRUCT.TREE.07
   title: État d'analyse agrégé par nœud

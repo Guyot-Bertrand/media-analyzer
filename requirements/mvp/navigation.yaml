@@ -151,7 +151,7 @@
     - Depuis l'image 0 du fichier tr_cc du corpus à défauts injectés, « erreur suivante » mène à l'image courante de la première erreur 1.4 inscrite au manifeste.
   levels: [ui, e2e]
   source: 03 §2 ; maquette TitleBar.dc.html ; critère reformulé en M3 (spec M3 §7, §10)
-  status: validated
+  status: implemented
 
 - id: NAV.ORACLE.01
   title: L'image affichée est l'image demandée

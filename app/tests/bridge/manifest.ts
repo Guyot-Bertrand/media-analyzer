@@ -1,0 +1,126 @@
+// Manifeste du corpus généré (`corpus/manifest.toml`), lu par les tests du pont et de la fenêtre
+// Tauri pour leurs valeurs attendues (jamais recopiées). Lecteur du seul sous-ensemble de TOML que
+// le manifeste emploie : tableaux de tables `[[file]]` et `[[file.<liste>]]`, une clé par ligne,
+// valeurs chaîne, entier (décimal ou 0x…), nombre, booléen, tableau de chaînes ; une table en ligne
+// (`{ … }`) est gardée telle quelle, en texte. Une ligne hors de ce sous-ensemble fait échouer la
+// lecture : le manifeste a changé de forme, ce lecteur doit suivre.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+/** Valeur d'une clé du manifeste. */
+export type Value = string | number | boolean | string[];
+
+/** Occurrence attendue d'un indicateur TR 101 290 (`[[file.expect]]`). */
+export interface Expect {
+  ind: string;
+  pid: number;
+  packet: number;
+  since?: number;
+  cause?: string;
+}
+
+/** Fichier du manifeste (`[[file]]`) : ses clés, et ses listes `[[file.<liste>]]`. */
+export interface ManifestFile {
+  name: string;
+  file: string;
+  frames: number;
+  fps: number;
+  code_modulo: number;
+  features: string[];
+  /** Toutes les clés, y compris celles qui n'ont pas de champ ci-dessus. */
+  keys: Record<string, Value>;
+  /** Listes `[[file.<liste>]]`, par nom (`expect`, `inject`, `tr_gap`…). */
+  lists: Record<string, Record<string, Value>[]>;
+  /** Occurrences attendues (`[[file.expect]]`), dans l'ordre du manifeste. */
+  expect: Expect[];
+}
+
+const MANIFEST = fileURLToPath(new URL("../../../corpus/manifest.toml", import.meta.url));
+
+/** Valeur TOML d'une ligne (sous-ensemble du manifeste). */
+function parseValue(raw: string, where: string): Value {
+  if (raw.startsWith('"')) {
+    const end = raw.indexOf('"', 1);
+    if (end < 0) throw new Error(`${where} : chaîne non fermée`);
+    return raw.slice(1, end);
+  }
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end < 0) throw new Error(`${where} : tableau non fermé`);
+    return [...raw.slice(1, end).matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
+  }
+  if (raw.startsWith("{")) {
+    const end = raw.indexOf("}");
+    if (end < 0) throw new Error(`${where} : table en ligne non fermée`);
+    return raw.slice(0, end + 1);
+  }
+  const token = (raw.split("#")[0] ?? "").trim().replace(/_/g, "");
+  if (token === "true" || token === "false") return token === "true";
+  const n = /^-?0x/i.test(token) ? Number.parseInt(token, 16) : Number(token);
+  if (token === "" || Number.isNaN(n)) throw new Error(`${where} : valeur non reconnue « ${raw} »`);
+  return n;
+}
+
+let cache: Map<string, ManifestFile> | null = null;
+
+/** Fichiers du manifeste, par nom. */
+export function manifest(): Map<string, ManifestFile> {
+  if (cache !== null) return cache;
+  const files = new Map<string, ManifestFile>();
+  let current: ManifestFile | null = null;
+  let table: Record<string, Value> | null = null;
+  for (const [i, line] of readFileSync(MANIFEST, "utf8").split("\n").entries()) {
+    const where = `corpus/manifest.toml:${i + 1}`;
+    const t = line.trim();
+    if (t === "" || t.startsWith("#")) continue;
+    const header = /^\[\[file(?:\.([a-z_]+))?\]\]$/.exec(t);
+    if (header !== null) {
+      const list = header[1];
+      if (list === undefined) {
+        current = { name: "", file: "", frames: 0, fps: 0, code_modulo: 0, features: [], keys: {}, lists: {}, expect: [] };
+        table = current.keys;
+      } else {
+        if (current === null) throw new Error(`${where} : [[file.${list}]] avant tout [[file]]`);
+        table = {};
+        (current.lists[list] ??= []).push(table);
+      }
+      continue;
+    }
+    const kv = /^([a-z_0-9]+)\s*=\s*(.+)$/.exec(t);
+    if (kv === null || table === null) throw new Error(`${where} : ligne hors du sous-ensemble lu (« ${t} »)`);
+    table[kv[1] ?? ""] = parseValue((kv[2] ?? "").trim(), where);
+    if (current !== null && table === current.keys && kv[1] === "name") files.set(String(table["name"]), current);
+  }
+  for (const f of files.values()) {
+    const k = f.keys;
+    f.name = String(k["name"]);
+    f.file = String(k["file"]);
+    f.frames = Number(k["frames"] ?? 0);
+    f.fps = Number(k["fps"] ?? 0);
+    f.code_modulo = Number(k["code_modulo"] ?? 0);
+    f.features = Array.isArray(k["features"]) ? k["features"] : [];
+    f.expect = (f.lists["expect"] ?? []).map((e) => ({
+      ind: String(e["ind"]),
+      pid: Number(e["pid"]),
+      packet: Number(e["packet"]),
+      ...(e["since"] === undefined ? {} : { since: Number(e["since"]) }),
+      ...(e["cause"] === undefined ? {} : { cause: String(e["cause"]) }),
+    }));
+  }
+  cache = files;
+  return files;
+}
+
+/** Fichier `name` du manifeste ; absent ⇒ échec explicite. */
+export function manifestFile(name: string): ManifestFile {
+  const f = manifest().get(name);
+  if (f === undefined) throw new Error(`${name} absent de corpus/manifest.toml`);
+  return f;
+}
+
+/** Occurrences attendues de l'indicateur `ind` (et du PID `pid` s'il est donné), par paquet croissant. */
+export function expected(name: string, ind: string, pid?: number): Expect[] {
+  return manifestFile(name)
+    .expect.filter((e) => e.ind === ind && (pid === undefined || e.pid === pid))
+    .sort((a, b) => a.packet - b.packet);
+}
