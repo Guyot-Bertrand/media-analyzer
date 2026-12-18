@@ -47,7 +47,19 @@ export function withExtension(path: string, format: ExportFormat): string {
  */
 export type ExportSource =
   | { kind: "report"; filter: ReportFilter; count: number }
-  | { kind: "view"; view: ExportedView; presIdx?: number };
+  | { kind: "view"; view: ExportedView; presIdx?: number }
+  | FrameWait;
+
+/**
+ * Vue d'image dont le rang de décodage se lit encore (`problem` : `null`), ou n'a pas pu se lire
+ * (échec de la lecture, image absente de l'index) : l'image est nommée, l'export reste inactif.
+ */
+export interface FrameWait {
+  kind: "frame";
+  type: "syntax_tree" | "frame_data";
+  presIdx: number;
+  problem: Failure | "missing" | null;
+}
 
 /** Nom de fichier proposé pour chaque vue (`{ $stem }` : nom du fichier ouvert). */
 const VIEW_NAME_IDS: Record<ExportedView["type"], string> = {
@@ -94,6 +106,9 @@ export function ExportDialog({
   // Rien à exporter : seul le rapport sous un filtre sans message est vide.
   const count = source.kind === "report" ? source.count : null;
   const empty = count === 0;
+  // Vue d'image sans rang de décodage (en lecture ou illisible) : rien à lancer.
+  const frameWait = source.kind === "frame" ? source : null;
+  const blocked = empty || frameWait !== null;
   const file = useApp((s) => s.session?.file ?? null);
   const currentSession = useApp((s) => s.sessionId);
   const current = currentSession === session;
@@ -102,7 +117,8 @@ export function ExportDialog({
     const work = logs?.work_dir?.trim() ?? "";
     const dir = work !== "" ? `${work.replace(/\/+$/, "")}/` : file === null ? "/" : dirOf(file.path);
     const stem = file === null ? "media" : stemOf(file.name);
-    const name = source.kind === "report" ? t("export-dlg-default-name", { stem }) : t(VIEW_NAME_IDS[source.view.type], { stem });
+    const viewType = source.kind === "view" ? source.view.type : source.kind === "frame" ? source.type : null;
+    const name = viewType === null ? t("export-dlg-default-name", { stem }) : t(VIEW_NAME_IDS[viewType], { stem });
     return `${dir}${name}.${EXTENSION[format]}`;
   });
   const [suggestions, setSuggestions] = useState<string[]>([]);
@@ -167,6 +183,12 @@ export function ExportDialog({
     state = "failed";
     failure = new EngineFailure({ type: "session_closed", session });
   }
+  // Rang de décodage de l'image illisible : dit dans le dialogue (aucun export lancé).
+  const frameProblem = frameWait?.problem ?? null;
+  if (frameProblem !== null && phase.kind === "idle") {
+    state = "failed";
+    if (frameProblem !== "missing") failure = frameProblem;
+  }
   const busy = state === "running" || state === "starting";
   // Autre fichier ouvert pendant que le dialogue attend : il se ferme (un export en cours, lui,
   // finit sur « fichier fermé »).
@@ -176,8 +198,8 @@ export function ExportDialog({
   }, [idleElsewhere, onClose]);
 
   const start = (): void => {
-    // Rien à exporter : ce refus prime sur un chemin invalide.
-    if (empty) return;
+    // Rien à exporter (ou rang de l'image pas encore lu) : ce refus prime sur un chemin invalide.
+    if (blocked) return;
     const p = path.trim();
     if (p === "") {
       setInvalid(t("export-dlg-path-empty"));
@@ -190,6 +212,7 @@ export function ExportDialog({
     setInvalid(null);
     cancelAsked.current = false;
     setPhase({ kind: "starting" });
+    if (source.kind === "frame") return;
     const asked =
       source.kind === "report"
         ? client.answer("export_report", { session, export: { path: p, format, filter: source.filter, lang } })
@@ -251,7 +274,13 @@ export function ExportDialog({
     message = t(source.kind === "report" ? "export-dlg-done" : "export-dlg-view-done", { path: phase.path });
   }
   else if (state === "cancelled") message = t("export-dlg-cancelled");
-  else if (failure !== null) message = t("export-dlg-failed", { reason: failureText(failure).message });
+  else if (frameProblem !== null && phase.kind === "idle") {
+    const pres = formatInt(frameWait?.presIdx ?? 0, lang);
+    message =
+      frameProblem === "missing"
+        ? t("export-dlg-frame-missing", { pres })
+        : t("export-dlg-frame-failed", { pres, reason: failureText(frameProblem).message });
+  } else if (failure !== null) message = t("export-dlg-failed", { reason: failureText(failure).message });
 
   return createPortal(
     <div className="dialog-backdrop">
@@ -269,7 +298,11 @@ export function ExportDialog({
           {t(source.kind === "report" ? "export-dlg-title" : "export-dlg-view-title")}
         </span>
         <span className="export-scope" data-testid="export-scope">
-          {count === null
+          {frameWait !== null
+            ? t(frameWait.type === "syntax_tree" ? "export-dlg-view-syntax-wait" : "export-dlg-view-frame-wait", {
+                pres: formatInt(frameWait.presIdx, lang),
+              })
+            : count === null
             ? viewScope(source.kind === "view" ? source : null)
             : count === 0
               ? t("export-dlg-nothing")
@@ -346,7 +379,7 @@ export function ExportDialog({
           </div>
         )}
         {message !== null && (
-          <div className="export-message" role={failure !== null ? "alert" : "status"} data-testid="export-message">
+          <div className="export-message" role={state === "failed" ? "alert" : "status"} data-testid="export-message">
             {failure !== null && <Led state={failureLed(failure)} size={14} label={t(LED_LABEL_IDS[failureLed(failure)])} />}
             {state === "done" && <Led state="ok" size={14} label={t(LED_LABEL_IDS.ok)} />}
             <span>{message}</span>
@@ -366,14 +399,16 @@ export function ExportDialog({
               </button>
             </Tooltip>
           )}
-          <Tooltip content={t(empty ? "export-dlg-nothing" : "export-dlg-start-tip")}>
+          <Tooltip
+            content={t(empty ? "export-dlg-nothing" : frameWait !== null ? "export-dlg-frame-wait-tip" : "export-dlg-start-tip")}
+          >
             <button
               ref={startButton}
               type="button"
               className="button button-primary"
               data-testid="export-start"
               disabled={busy}
-              aria-disabled={empty}
+              aria-disabled={blocked}
               onClick={start}
             >
               {t("export-dlg-start")}

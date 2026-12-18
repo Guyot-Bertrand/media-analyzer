@@ -373,6 +373,78 @@ describe("view export", () => {
     expect(viewExports(transport)[0]?.export.view).toEqual({ type: "syntax_tree", video: SYNTHETIC_VIDEO, decode_idx: 112 });
   });
 
+  test("frame read in flight keeps the dialog waiting on the frame it names", async () => {
+    covers("RPT.EXPORT.01");
+    const transport = exportEngine();
+    // Lecture de l'image 12 demandée après `hold` (celle de l'export) tenue à la main ; les autres
+    // répondent tout de suite.
+    let hold = false;
+    let release = null as (() => void) | null;
+    transport.on("frames_window", (r) => {
+      const value = { video: r.video, mode: r.mode, published: 25, items: [syntheticFrameItem(r.pres_idx, { decode_idx: r.pres_idx + 100 })] };
+      const answer = { type: "ready" as const, session: r.session, value };
+      if (!hold || r.pres_idx !== 12) return answer;
+      return new Promise((resolve) => {
+        release = () => resolve(answer);
+      });
+    });
+    const { store } = renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN }, state: ready });
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Syntaxe" }));
+    hold = true;
+    exportMenu();
+    pickExport("Vue Syntaxe…");
+    // Dialogue ouvert tout de suite, sur l'image choisie ; export inactif tant que son rang n'est pas lu.
+    const dialog = screen.getByTestId("export-dialog");
+    const scope = within(dialog).getByTestId("export-scope");
+    expect(scope).toHaveTextContent("Syntaxe de l’image 12 (rang de décodage en lecture…)");
+    const start = within(dialog).getByTestId("export-start");
+    expect(start).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(start);
+    expect(viewExports(transport)).toHaveLength(0);
+    // L'image courante change avant la réponse : le dialogue garde l'image 12.
+    await waitFor(() => expect(release).not.toBeNull());
+    act(() => store.getState().setCurrent(13));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(scope).toHaveTextContent("Syntaxe de l’image 12 (rang de décodage en lecture…)");
+    act(() => release?.());
+    await waitFor(() => expect(scope).toHaveTextContent("Syntaxe de l’image 12 (rang de décodage 112)"));
+    expect(start).toHaveAttribute("aria-disabled", "false");
+    fireEvent.click(start);
+    await waitFor(() => expect(viewExports(transport)).toHaveLength(1));
+    expect(viewExports(transport)[0]?.export.view).toEqual({ type: "syntax_tree", video: SYNTHETIC_VIDEO, decode_idx: 112 });
+  });
+
+  test("an unreadable frame rank is said in the dialog", async () => {
+    covers("RPT.EXPORT.01");
+    const transport = exportEngine().on("frames_window", (r) => ({ type: "session_closed", session: r.session }));
+    renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN }, state: ready });
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Transport" }));
+    exportMenu();
+    pickExport("Données de l’image…");
+    const dialog = screen.getByTestId("export-dialog");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Rang de décodage de l’image 12 illisible");
+    expect(dialog).toHaveAttribute("data-state", "failed");
+    fireEvent.click(within(dialog).getByTestId("export-start"));
+    expect(viewExports(transport)).toHaveLength(0);
+  });
+
+  test("a frame missing from the index is said in the dialog", async () => {
+    covers("RPT.EXPORT.01");
+    const transport = exportEngine().on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 25, items: [] },
+    }));
+    renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN }, state: ready });
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Transport" }));
+    exportMenu();
+    pickExport("Données de l’image…");
+    const dialog = screen.getByTestId("export-dialog");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Image 12 absente de l’index");
+    fireEvent.click(within(dialog).getByTestId("export-start"));
+    expect(viewExports(transport)).toHaveLength(0);
+  });
+
   test("structure and frame data are offered by the export menu", async () => {
     covers("RPT.EXPORT.01");
     const transport = exportEngine();

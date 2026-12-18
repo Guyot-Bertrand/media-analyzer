@@ -24,6 +24,8 @@ import {
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
+import { asFailure } from "../../api/errors";
+import type { Failure } from "../EmptyState/EmptyState";
 import type { PanelHidden, UiPrefs } from "../../store/prefs";
 import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
@@ -261,18 +263,27 @@ export function AppShell(): JSX.Element {
       show(null);
       return;
     }
-    // Rang de décodage de l'image courante (une lecture, au choix de l'export seulement).
+    // Dialogue ouvert tout de suite sur l'image choisie, en attente de son rang de décodage (une
+    // lecture, au choix de l'export seulement) ; un échec y est dit.
+    const type = choice === "frame" ? "frame_data" : "syntax_tree";
+    const waiting = (problem: Failure | "missing" | null): void => {
+      if (asked !== exportAsked.current) return;
+      setExporting({ session, source: { kind: "frame", type, presIdx: cur.presIdx, problem } });
+    };
+    waiting(null);
     client.query("frames_window", { session, video: cur.video, mode: "all", pres_idx: cur.presIdx, count: 1 }).then(
       (w) => {
         const item = w.video === cur.video ? w.items.find((i) => i.pres_idx === cur.presIdx) : undefined;
-        if (item === undefined) {
-          console.error("export: image courante absente de l'index", cur);
-          return;
-        }
-        show({ video: cur.video, decodeIdx: item.decode_idx });
+        if (item === undefined) waiting("missing");
+        else show({ video: cur.video, decodeIdx: item.decode_idx });
       },
-      (e: unknown) => console.error("export: rang de décodage de l'image courante illisible", e),
+      (e: unknown) => waiting(asFailure(e)),
     );
+  };
+  /** Dialogue fermé : une lecture encore en vol ne le rouvre pas. */
+  const closeExport = (): void => {
+    exportAsked.current++;
+    setExporting(null);
   };
   const activeSpec = tabs.find((tab) => tab.id === activeTab);
   const viewName = activeSpec === undefined ? "" : t(activeSpec.labelId);
@@ -435,7 +446,7 @@ export function AppShell(): JSX.Element {
       </div>
       <StatusBar />
       {exporting !== null && (
-        <ExportDialog session={exporting.session} source={exporting.source} onClose={() => setExporting(null)} />
+        <ExportDialog session={exporting.session} source={exporting.source} onClose={closeExport} />
       )}
     </div>
   );
