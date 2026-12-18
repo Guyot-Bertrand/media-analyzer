@@ -12,6 +12,14 @@ export const NULL_PID = 0x1fff;
 /** PID fixés par les normes (ISO/IEC 13818-1 tableau 2-3, ETSI EN 300 468 §5.1.3). */
 const TABLE_PIDS: Record<string, number> = { pat: 0x0000, cat: 0x0001, sdt: 0x0011 };
 
+/** Taille des paquets d'un TTS : 188 octets de TS précédés d'un horodatage de 4 octets. */
+const TTS_PACKET_SIZE = 192;
+
+/** Vrai quand la racine rendue par le moteur est un flux de transport à paquets de 192 octets (TTS). */
+export function isTts(root: StructureNode | null): boolean {
+  return root !== null && root.kind.type === "transport_stream" && root.kind.packet_size === TTS_PACKET_SIZE;
+}
+
 /** Icônes de la maquette (tracés 24 × 24). */
 export const TREE_ICONS = {
   ts: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",

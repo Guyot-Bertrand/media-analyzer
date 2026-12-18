@@ -5,7 +5,7 @@
 import { $, browser, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
 import { type Call, pageCalls, pageInFlight, pageInstrument } from "./calls";
-import { goTo, guardConsole, session, shownCode, steps, until, waitFrame, waitOpened } from "./harness";
+import { goTo, guardConsole, session, shownCode, shownPres, steps, until, waitFrame, waitOpened } from "./harness";
 
 /** Image du saut : loin de l'image 0, 20 pas restent dans le fichier. */
 const JUMP = 137;
@@ -46,6 +46,27 @@ describe("video", () => {
   it("goto shows the requested frame on the canvas", async () => {
     covers("NAV.GOTO.01", "NAV.ORACLE.01");
     await goTo(JUMP);
+  });
+
+  it("goto refuses out of range and non numeric input and keeps the frame", async () => {
+    covers("NAV.GOTO.01");
+    // Saisie touche par touche (voir `goTo`), sans attendre d'image : l'image affichée ne doit pas bouger.
+    for (const [text, message] of [
+      ["abc", "n’est pas un index d’image"],
+      ["9999", "est au-delà de la dernière image du fichier"],
+    ] as const) {
+      await $('[data-testid="goto-input"]').click();
+      await browser.keys(["Control", "a"]);
+      for (const key of [...text, "Enter"]) await browser.keys(key);
+      const notice = $('[data-testid="nav-notice"]');
+      await until(`message de refus de « ${text} »`, () => notice.isDisplayed());
+      expect(await notice.getProperty("textContent")).toContain(message);
+      expect(await shownPres()).toBe(JUMP);
+      await waitFrame(JUMP);
+    }
+    // Un saut valide efface le message et rend le focus à la vue (les pas suivants en dépendent).
+    await goTo(JUMP);
+    expect(await $('[data-testid="nav-notice"]').isExisting()).toBe(false);
   });
 
   it("twenty steps forward show each frame on the canvas", async () => {

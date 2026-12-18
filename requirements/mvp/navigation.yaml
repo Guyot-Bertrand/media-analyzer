@@ -78,7 +78,7 @@
     - Une valeur hors limites ou non numérique est refusée avec un message, sans changer l'image.
   levels: [ui, e2e]
   source: 01 §F2 ; 03 §4.3
-  status: validated
+  status: implemented
 
 - id: NAV.MODE.01
   title: Modes RAP et I seulement

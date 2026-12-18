@@ -20,6 +20,8 @@ import { goToFrame } from "../../store/goto";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { TtsNotice } from "../StructureTree/TtsNotice";
+import { isTts } from "../StructureTree/tree";
 import { Histogram } from "./Histogram";
 import { INDICATOR_NAMES, formatArrival, pidsOf, stateLabelId, stateLed } from "./indicators";
 import { PcrPanel } from "./PcrPanel";
@@ -326,6 +328,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
   return (
     <div className={compact ? "tr compact" : "tr"} data-testid="transport-view">
       {toolbar}
+      {isTts(root) && <TtsNotice />}
       <div className="tr-body">{body}</div>
     </div>
   );
