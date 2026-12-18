@@ -9,6 +9,11 @@
   color: var(--text);
 }
 
+/* Reçoit le focus après un « Aller à » (flèches aussitôt actives) : pas de cadre autour de la vue. */
+.video-view:focus {
+  outline: none;
+}
+
 .video-toolbar {
   min-height: 36px;
   box-sizing: border-box;

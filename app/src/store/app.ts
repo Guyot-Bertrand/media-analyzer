@@ -23,6 +23,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { EngineClient, Snapshot } from "../api/client";
 import { EngineFailure, type TransportFailure } from "../api/errors";
 import type { HostInfo } from "../api/types";
+import { markAutomaticCurrent } from "./goto";
 import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
@@ -480,7 +481,10 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         if (first !== null) {
           patch.selection = first;
           // L'image courante suit la piste choisie (gardée si elle y est déjà).
-          if (s.current?.video !== first.video) patch.current = { video: first.video, presIdx: 0 };
+          if (s.current?.video !== first.video) {
+            patch.current = { video: first.video, presIdx: 0 };
+            markAutomaticCurrent(patch.current, s.current);
+          }
           if (first.video !== s.session?.file?.video) {
             client
               .answer("select_video", { session: id, video: first.video })

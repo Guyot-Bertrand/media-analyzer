@@ -91,6 +91,10 @@ export function syntheticNavEngine(
     items?: (item: FrameItem) => FrameItem;
     framesError?: ApiError;
     thumbnailsError?: ApiError;
+    /** Retient la réponse de `nav_targets` jusqu'à la résolution de la promesse rendue. */
+    targetsGate?: () => Promise<void>;
+    /** Retient la réponse de `goto_frame` (une promesse par demande). */
+    gotoGate?: () => Promise<void>;
   } = {},
 ): SyntheticNav {
   const transport = new FakeTransport();
@@ -106,7 +110,8 @@ export function syntheticNavEngine(
     }
     return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: n, items } };
   });
-  transport.on("nav_targets", (r) => {
+  transport.on("nav_targets", async (r) => {
+    await o.targetsGate?.();
     const p = r.pres_idx;
     const prevIn = (pred: (q: number) => boolean): NavTarget => {
       for (let q = p - 1; q >= 0; q--) if (pred(q)) return frame(q);
@@ -132,8 +137,9 @@ export function syntheticNavEngine(
       },
     };
   });
-  transport.on("goto_frame", (r) => {
+  transport.on("goto_frame", async (r) => {
     gotos.push(r.pres_idx);
+    await o.gotoGate?.();
     return {
       session: r.session,
       value: { video: r.video, pres_idx: r.pres_idx, target: r.pres_idx < n ? frame(r.pres_idx) : none },

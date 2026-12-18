@@ -528,7 +528,7 @@ export function VideoView({
   };
 
   return (
-    <div className={compact ? "video-view compact" : "video-view"} data-testid="video-view">
+    <div className={compact ? "video-view compact" : "video-view"} data-testid="video-view" data-video-focus="" tabIndex={-1}>
       <div role="toolbar" aria-label={t("video-toolbar")} className="video-toolbar">
         <div role="group" aria-label={t("video-zoom")} className="video-group">
           <Tooltip content={t("video-zoom-out-tip")} shortcut="Ctrl+-">

@@ -10,7 +10,7 @@
 // remplace l'ensemble précédent (jamais par `request_frame`, réservé à la vue), 150 ms après la
 // dernière navigation, et dessinées par un seul contexte WebGL2 partagé (`createSharedRenderer`),
 // recopié dans le canevas 2D de chaque vignette. Le focus dans la liste : `useThumbFocus`.
-import type { FrameItem, NavMode, NavTarget } from "@contract";
+import type { FrameItem, NavMode, NavTarget, ReportRow } from "@contract";
 import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { asFailure } from "../../api/errors";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
@@ -30,7 +30,7 @@ import { markerBuckets, markerLabels } from "../PositionBar/position";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
 import { BUTTON_KEYS, ICONS, NavButton, type ButtonId } from "./NavButton";
-import { useNavTargets, useWidth, useWindowStart } from "./navHooks";
+import { useHeldKeys, useNavTargets, useWidth, useWindowStart } from "./navHooks";
 import { ThumbCard } from "./ThumbCard";
 import { imageHeight, thumbnailCount } from "./thumbnails";
 import { useThumbFocus } from "./useThumbFocus";
@@ -98,6 +98,7 @@ export function ThumbnailBar({
 
   // Cibles des boutons et fenêtre de vignettes.
   const targets = useNavTargets(session, video, mode, presIdx);
+  const keys = useHeldKeys(store, session, mode, targets, go);
   const centred = useWindowStart(session, video, mode, presIdx, count, published);
   const scroll = useWindowScroll({
     rootRef,
@@ -148,8 +149,12 @@ export function ThumbnailBar({
   // Messages d'erreur et d'avertissement : repères, LED des vignettes, F8 / Maj+F8.
   const issues = useIssues(session, counts);
   const onFrame = useMemo(() => (video === null ? new Map<number, "error" | "warning">() : issuesByFrame(issues.rows, video)), [issues.rows, video]);
-  const goToMessage = (seq: number): void => {
-    if (session === null) return;
+  // F8 en cours : message visé et validité de la navigation. Un second F8 distinct part de ce
+  // message (pas de l'image courante, pas encore changée) ; sa propre navigation remplace la
+  // première (dernière action gagne), qui est abandonnée à son arrivée.
+  const issueMove = useRef<{ row: ReportRow; holds: () => boolean } | null>(null);
+  const goToMessage = (seq: number): (() => boolean) | null => {
+    if (session === null) return null;
     const holds = beginNavigation(store);
     client.query("report_target", { session, seq }).then(
       (ref) => {
@@ -163,16 +168,24 @@ export function ThumbnailBar({
         setNotice(failureText(f).message);
       },
     );
+    return holds;
   };
-  const stepIssue = (dir: 1 | -1): void => {
+  const stepIssue = (dir: 1 | -1, repeat = false): void => {
     if (video === null || presIdx === null) return;
-    const row = nextIssue(issues.rows, video, presIdx, dir);
+    const moving = issueMove.current !== null && issueMove.current.holds() ? issueMove.current.row : null;
+    // Répétition automatique pendant une navigation F8 en cours : ignorée.
+    if (repeat && moving !== null) return;
+    const from = moving?.frame ?? null;
+    const row = from === null || from.pres_idx === null ? nextIssue(issues.rows, video, presIdx, dir) : nextIssue(issues.rows, from.video, from.pres_idx, dir);
     // Rien trouvé : « aucune erreur » seulement si la liste est entière et à jour.
     if (row === null && issues.error !== null) setNotice(t("nav-issues-unavailable", { reason: failureText(issues.error).message }));
     else if (row === null && issues.pending) setNotice(t("nav-issues-reading"));
     else if (row === null && issues.truncated) setNotice(t("nav-issues-truncated", { n: n(MAX_ISSUES) }));
     else if (row === null) setNotice(t(dir === 1 ? "nav-no-next-issue" : "nav-no-prev-issue"));
-    else goToMessage(row.seq);
+    else {
+      const holds = goToMessage(row.seq);
+      issueMove.current = holds === null ? null : { row, holds };
+    }
   };
   const focusGoto = (): void => {
     gotoRef.current?.focus();
@@ -192,12 +205,12 @@ export function ThumbnailBar({
   const shortcuts: Shortcut[] = [
     ...(Object.keys(BUTTON_KEYS) as ButtonId[]).map((id) => ({
       keys: BUTTON_KEYS[id].keys,
-      run: () => goTarget(targets?.[id]),
+      run: (e: { repeat: boolean }) => keys.press(id, e.repeat),
       enabled: arrowsFree,
     })),
     { keys: "Ctrl+G", run: focusGoto, enabled: () => navOn },
-    { keys: "F8", run: () => stepIssue(1), enabled: () => navOn },
-    { keys: "Shift+F8", run: () => stepIssue(-1), enabled: () => navOn },
+    { keys: "F8", run: (e: { repeat: boolean }) => stepIssue(1, e.repeat), enabled: () => navOn },
+    { keys: "Shift+F8", run: (e: { repeat: boolean }) => stepIssue(-1, e.repeat), enabled: () => navOn },
   ];
   useShortcuts(shortcuts);
 
