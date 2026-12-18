@@ -82,7 +82,7 @@
     - Changer d'image depuis les vignettes, le rapport, le graphe des débits ou « Aller à » met à jour toutes les vues sur la même image.
   levels: [ui, e2e]
   source: 03 §3 ; design/HANDOFF.md §4
-  status: validated
+  status: implemented
 
 - id: UI.WELCOME.01
   title: Écran d'accueil et fichiers récents

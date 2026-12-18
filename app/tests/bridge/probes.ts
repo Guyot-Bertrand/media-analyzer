@@ -37,6 +37,8 @@ export interface SweepDriver {
   pointerAway(): Promise<void>;
   /** Attend que `probe(arg)` rende vrai ; échec avec `what`. */
   waitFor(what: string, probe: (arg: string) => boolean, arg: string): Promise<void>;
+  /** Attend que `cond` (côté test, sondes comprises) rende vrai ; échec avec `what`. */
+  until(what: string, cond: () => Promise<boolean>): Promise<void>;
 }
 
 /** Vrai si la vue centrale `tab` a affiché son contenu. */

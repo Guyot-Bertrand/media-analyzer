@@ -29,6 +29,7 @@ import {
   eachSection,
   eachState,
 } from "./sweep";
+import { everyViewAt as everyViewAtWith } from "./views";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "always"\n' });
 
@@ -240,25 +241,11 @@ const BITRATE_MIDDLE = 250;
 const MESSAGES_AT: Readonly<Record<number, number>> = { 50: 1, 150: 2, 200: 4, 300: 1 };
 
 /**
- * Toutes les vues présentes sur l'image `pres` : vignettes, barre de position, panneau Données,
- * rapport (`data-current` sur les seuls messages de l'image, qui sont tous ceux dont la colonne
- * « Image » vaut `pres`), vue Vidéo, puis vue Syntaxe ; rend l'écran sur la vue Vidéo.
+ * Toutes les vues sur l'image `pres` (`views.ts`), rapport compris : les seuls messages de l'image
+ * (`MESSAGES_AT`) marqués courants ; rend l'écran sur la vue Vidéo.
  */
-async function everyViewAt(page: Page, pres: number): Promise<void> {
-  const n = String(pres);
-  await expect(page.locator('[data-testid="thumb"][aria-selected="true"]')).toHaveAttribute("data-pres", n);
-  await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", n);
-  await expect(page.getByTestId("data-panel").locator('[data-testid="kv"][data-key="data-pres"]').getByTestId("kv-text")).toHaveText(n);
-  const rows = page.getByTestId("report-row");
-  const count = MESSAGES_AT[pres] ?? 0;
-  await expect(rows.and(page.locator(`[data-pres="${n}"]`))).toHaveCount(count);
-  await expect(rows.and(page.locator('[data-current="true"]'))).toHaveCount(count);
-  await expect(rows.and(page.locator(`[data-current="true"]:not([data-pres="${n}"])`))).toHaveCount(0);
-  await page.locator("#tab-video").click();
-  await expect(page.getByTestId("video-info")).toHaveAttribute("data-pres", n);
-  await page.locator("#tab-syntax").click();
-  await expect(page.getByTestId("syntax-sub-au")).toHaveAttribute("data-pres", n);
-  await page.locator("#tab-video").click();
+function everyViewAt(page: Page, pres: number): Promise<void> {
+  return everyViewAtWith(driver(page), pres, MESSAGES_AT[pres] ?? 0);
 }
 
 test("thumbnails report bitrate and goto move every view to the same frame", async ({ app }) => {

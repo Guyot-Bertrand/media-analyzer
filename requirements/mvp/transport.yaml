@@ -188,7 +188,7 @@
     - Filtrer sur le PID 0x0100 masque les occurrences de 0x0101.
   levels: [ui, e2e]
   source: 03 §4.6 ; maquette TransportView.dc.html ; critère reformulé en M3 (spec M3 §7, §10)
-  status: validated
+  status: implemented
 
 - id: TS.TR.PARTIAL.01
   title: Résultats progressifs pendant l'analyse
