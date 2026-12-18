@@ -163,6 +163,7 @@ key-shift = Shift
 views-label = Analysis views
 stream-selected = Selected stream
 stream-selected-tip = PID of the stream selected in the structure tree
+stream-head-size = { $width } × { $height }
 tab-video = Video
 tab-video-tip = Decoded picture, zoom, Y/U/V components and grids
 tab-syntax = Syntax
@@ -172,6 +173,7 @@ tab-transport-tip = TR 101 290 priority 1 and 2 indicators
 tab-bitrate = Bitrates
 tab-bitrate-tip = Bitrate over time per PID
 tab-unavailable-tip = No file open: view unavailable
+tab-led-tip = { $tip } — state: { $state }
 region-structure = Stream structure
 region-structure-tip = Structure tree of the open file
 region-view = Analysis view
@@ -256,6 +258,8 @@ video-bad-title = Picture cannot be decoded: { $n }
 video-bad-next = Go to next I picture
 video-bad-next-tip = Show the next decodable I picture
 video-bad-next-none-tip = No decodable I picture known after this one
+video-bad-report = Show in report
+video-bad-report-tip = Select the engine message about this picture in the report (reopened if collapsed)
 video-cursor = x { $x }  y { $y }
 video-cursor-none = x –  y –
 video-cursor-tip = Pointer position in luma pixels
@@ -560,6 +564,7 @@ export-dlg-scope = { $n ->
 }
 export-dlg-nothing = No message to export with the report filters.
 export-dlg-partial = Analysis running: the export will only hold the messages recorded so far.
+export-dlg-partial-view = Transport analysis running: the export will only hold what has been measured so far.
 export-dlg-path = File
 export-dlg-path-tip = Absolute path of the file to write; folder entries are suggested while typing
 export-dlg-default-name = { $stem }-report
@@ -949,6 +954,13 @@ br-frame-pending = Position not indexed yet: the frame at that time will be know
 status-no-file = No file open
 status-file-tip = Open file: { $path }
 status-size-tip = { $bytes } bytes
+status-format-packet = { $size } B
+status-format-programs = { $n ->
+    [one] { $count } program
+   *[other] { $count } programs
+}
+status-format-ts-tip = Detected container, packet size and number of programs (PAT)
+status-format-es-tip = Raw elementary stream: detected format
 status-index = Indexing { $percent }%
 status-index-detail = { $done } / { $total }
 status-index-tip = File indexing in progress: the part already indexed is usable

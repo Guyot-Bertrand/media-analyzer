@@ -95,6 +95,11 @@ export interface AppState {
    * pas (le moteur compte les messages sans elle), l'arbre le dit.
    */
   reportSearch: boolean;
+  /**
+   * Message à sélectionner dans le rapport (« Voir dans le rapport » d'une image non décodable),
+   * jusqu'à ce que le rapport l'ait sélectionné ou abandonné ; propre à la session.
+   */
+  reportReveal: ReportReveal | null;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
@@ -131,6 +136,17 @@ export interface AppState {
  */
 export const SETTINGS_ATTEMPTS = 3;
 
+/** Message du rapport à sélectionner (voir `ReportTable/reveal.ts`). */
+export interface ReportReveal {
+  session: SessionId;
+  seq: number;
+  /** Clé de son groupe : identifiant Fluent et PID. */
+  id: string;
+  pid: number | null;
+  /** Navigation encore valable (`beginNavigation` : la dernière gagne, image courante inchangée). */
+  holds: () => boolean;
+}
+
 /** Nombre de messages du journal gardés (`LIFECYCLE_CAP` du moteur). */
 const LIFECYCLE_CAP = 256;
 
@@ -148,6 +164,7 @@ function sessionReset(): Pick<
   | "fallbacks"
   | "reportCounts"
   | "analysisAvailable"
+  | "reportReveal"
 > {
   return {
     index: null,
@@ -161,6 +178,7 @@ function sessionReset(): Pick<
     fallbacks: [],
     reportCounts: null,
     analysisAvailable: null,
+    reportReveal: null,
   };
 }
 

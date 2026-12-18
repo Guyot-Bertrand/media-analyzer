@@ -5,7 +5,8 @@
 // (même message, même PID) regroupés en lignes dépliables, regroupement désactivable (RPT.GROUP.01).
 // Double-clic ou Entrée : l'image du message devient l'image courante de toutes les vues (RPT.NAV.01).
 // Liste virtualisée et lue par pages (RPT.SCALE.01, voir `pages.ts` et `useReportRows.ts`). Export
-// du rapport filtré par `ExportDialog` (RPT.EXPORT.01).
+// du rapport filtré par `ExportDialog` (RPT.EXPORT.01). Un message demandé par une autre vue
+// (« Voir dans le rapport ») y est sélectionné (`useReveal`).
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
@@ -37,6 +38,7 @@ import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
 import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
+import { useReveal } from "./useReveal";
 import "./ReportTable.css";
 
 const SEVERITIES: readonly Severity[] = ["error", "warning", "info"];
@@ -282,6 +284,43 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     else next.delete(k);
     setExpanded({ owner: listOwner, keys: next });
   };
+
+  // Message demandé par une autre vue : sélectionné une fois la liste à jour (groupe déplié compris).
+  const [pendingRow, setPendingRow] = useState<{ owner: string; index: number } | null>(null);
+  useReveal({
+    session,
+    ready: countsQ.status === "ready" && (!grouped || groupsQ.status === "ready"),
+    grouped,
+    groups,
+    groupSegs,
+    all,
+    expandedKeys,
+    filtered: severities.length > 0 || Object.keys(base).length > 0,
+    clearFilters: () => {
+      setSeverities([]);
+      setFamily("");
+      setSubFamily("");
+      setText("");
+    },
+    expand: (key) => setExpanded({ owner: listOwner, keys: new Set(expandedKeys).add(key) }),
+    select: (index) => setPendingRow({ owner: listOwner, index }),
+    fail: (e) => {
+      if (session !== null) setNotice({ session, text: failureText(asFailure(e)).message });
+    },
+  });
+  // Autre liste (filtre, session) : la sélection attendue n'a plus de sens.
+  if (pendingRow !== null && pendingRow.owner !== listOwner) setPendingRow(null);
+  // Liste rendue avec la ligne attendue (groupe déplié) : sélection, défilement et focus sur la
+  // liste, après la mise en page (la hauteur défilable est celle de la nouvelle liste).
+  useLayoutEffect(() => {
+    if (pendingRow === null || pendingRow.owner !== listOwner || pendingRow.index >= count) return;
+    const index = pendingRow.index;
+    queueMicrotask(() => {
+      setPendingRow(null);
+      focusRow(index);
+      scrollerRef.current?.closest<HTMLElement>('[role="treegrid"]')?.focus();
+    });
+  }, [pendingRow, listOwner, count]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** L'image du message `seq` devient l'image courante (réponse ignorée après une navigation plus récente). */
   const navigate = (seq: number): void => {

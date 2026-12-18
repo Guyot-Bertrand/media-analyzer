@@ -10,6 +10,8 @@ import {
   syntheticNormalized,
   syntheticPlanes,
 } from "../../test/fixtures/syntheticFrames";
+import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
+import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
 import { renderWithApp } from "../../test/render";
 import type { ContextEvents, FrameRenderer } from "../../video/gl";
 import type { Planes, ViewOptions } from "../../video/pixels";
@@ -112,13 +114,14 @@ function frameFor(r: FrameRequest, full = { width: 1280, height: 720 }): Planes 
   });
 }
 
-function renderVideo(engine: ReturnType<typeof videoEngine>, renderer: FakeRenderer) {
+function renderVideo(engine: ReturnType<typeof videoEngine>, renderer: FakeRenderer, hidden?: { report: boolean }) {
   const create = (_c: HTMLCanvasElement, events: ContextEvents): FrameRenderer => {
     renderer.events = events;
     return renderer;
   };
   return renderWithApp(<VideoView createRenderer={create} />, {
     transport: engine.transport,
+    ...(hidden === undefined ? {} : { prefs: { hidden: { structure: false, data: false, report: hidden.report } } }),
     state: {
       sessionId: 1,
       session: syntheticReadySession(1),
@@ -357,6 +360,60 @@ describe("video view", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("video-canvas")).toBeVisible();
   });
+
+  for (const withMessage of [true, false]) {
+    test(`an undecodable frame ${withMessage ? "links to its message in the report" : "without message has no report link"}`, async () => {
+      let hold = false;
+      const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));
+      engine.transport
+        .on("nav_targets", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }))
+        .on("frames_window", (r) => ({
+          type: "ready",
+          session: r.session,
+          value: { video: r.video, mode: "all", published: 25, items: [syntheticFrameItem(r.pres_idx ?? 0, { decode_idx: 7 })] },
+        }))
+        .on("report_of_frame", (r) => ({
+          type: "ready",
+          session: r.session,
+          value: {
+            video: r.video,
+            decode_idx: r.decode_idx,
+            more: false,
+            rows: withMessage
+              ? [
+                  syntheticReportRow(40, { severity: "info", family: "video" }),
+                  syntheticReportRow(42, { severity: "error", family: "decode", description: { id: "dec-corrupt", params: [] } }),
+                ]
+              : [],
+          },
+        }));
+      const renderer = new FakeRenderer();
+      const { store } = renderVideo(engine, renderer, { report: true });
+      await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+      // Image décodée : ni rang ni messages lus par la vue.
+      act(() => store.getState().setCurrent(2));
+      await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(2));
+      expect(engine.transport.calls.filter((c) => c.method === "report_of_frame" || c.method === "frames_window")).toEqual([]);
+      hold = true;
+      act(() => store.getState().setCurrent(1));
+      await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
+      act(() => engine.release({ type: "not_decodable", reason: "before_first_rap" }));
+      const alert = await screen.findByRole("alert");
+      await waitFor(() => expect(engine.transport.calls.some((c) => c.method === "report_of_frame")).toBe(true));
+      const ofFrame = engine.transport.calls.find((c) => c.method === "report_of_frame")?.request as { decode_idx: number };
+      expect(ofFrame.decode_idx).toBe(7);
+      if (!withMessage) {
+        await act(async () => Promise.resolve());
+        expect(within(alert).queryByRole("button", { name: "Voir dans le rapport" })).toBeNull();
+        return;
+      }
+      const link = await within(alert).findByRole("button", { name: "Voir dans le rapport" });
+      fireEvent.click(link);
+      // Message le plus grave de l'image, rapport replié rouvert.
+      expect(store.getState().reportReveal).toMatchObject({ session: 1, seq: 42, id: "dec-corrupt", pid: 0x0101 });
+      expect(store.getState().prefs.hidden?.report).toBe(false);
+    });
+  }
 
   test("an engine refusal of the next i frame is shown as unknown and never logged", async () => {
     let hold = false;

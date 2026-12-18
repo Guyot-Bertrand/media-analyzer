@@ -86,7 +86,10 @@ export function ExportDialog({
   session: SessionId;
   /** Rapport (filtre à l'écran, messages sous ce filtre) ou contenu d'une vue. */
   source: ExportSource;
-  /** Une analyse tourne : l'export du rapport ne contiendra que les messages déjà enregistrés. */
+  /**
+   * Une analyse tourne : l'export du rapport ne contiendra que les messages déjà enregistrés ; celui
+   * d'une vue remplie par l'analyse du transport (Transport, Débits), que ce qui est déjà mesuré.
+   */
   running?: boolean;
   onClose: () => void;
 }): JSX.Element {
@@ -308,10 +311,10 @@ export function ExportDialog({
               ? t("export-dlg-nothing")
               : t("export-dlg-scope", { n: count, count: formatInt(count, lang) })}
         </span>
-        {source.kind === "report" && running && !empty && (
+        {running && !empty && (source.kind === "report" || source.kind === "view") && (
           <span className="export-partial" role="status" data-testid="export-partial">
             <Led state="run" size={12} label={t(LED_LABEL_IDS.run)} />
-            {t("export-dlg-partial")}
+            {t(source.kind === "report" ? "export-dlg-partial" : "export-dlg-partial-view")}
           </span>
         )}
         <label className="export-label" htmlFor={`${id}-path`}>

@@ -511,4 +511,53 @@ describe("report table", () => {
     await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent(/^0 /));
     expect(screen.getByTestId("export-scope")).toHaveTextContent("3");
   });
+
+  test("a message asked by the video view is selected in its expanded group", async () => {
+    const groups: ReportGroup[] = [
+      { id: "tr-pat-error", pid: 0, severity: "error", family: "tr101290", stored: 1, total: 1, first_seq: 5000 },
+      { id: "tr-cc-error", pid: 0x0101, severity: "error", family: "tr101290", stored: 1200, total: 1200, first_seq: 0 },
+    ];
+    const { transport } = syntheticReportEngine({
+      groups,
+      rowsOf: (f) => {
+        if (f?.ids?.[0] === "tr-cc-error") return { count: 1200, row: (r) => syntheticReportRow(r) };
+        if (f?.ids?.[0] === "tr-pat-error") return { count: 1, row: () => syntheticReportRow(5000, { description: { id: "tr-pat-error", params: [] }, pid: 0 }) };
+        return { count: 1201, row: (r) => syntheticReportRow(r) };
+      },
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    await waitFor(() => expect(rows().map((r) => r.dataset["kind"])).toEqual(["head", "head"]));
+    act(() => store.setState({ reportReveal: { session: 1, seq: 700, id: "tr-cc-error", pid: 0x0101, holds: () => true } }));
+    await waitFor(() => expect(screen.getByRole("row", { selected: true })).toHaveAttribute("data-seq", "700"));
+    expect(screen.getByRole("row", { selected: true })).toHaveAttribute("data-kind", "member");
+    expect(screen.getByTestId("report-table")).toHaveFocus();
+    expect(store.getState().reportReveal).toBeNull();
+    // Rang cherché ligne à ligne : jamais la liste entière.
+    const probes = pageRequests(transport).filter((r) => r.filter?.ids?.[0] === "tr-cc-error" && r.limit === 1);
+    expect(probes.length).toBeLessThanOrEqual(12);
+  });
+
+  test("a message hidden by the filters clears them before being selected", async () => {
+    const { transport } = syntheticReportEngine({
+      rowsOf: (f) => (f?.severities?.includes("warning") === true ? { count: 0, row: (r) => syntheticReportRow(r) } : { count: 30, row: (r) => syntheticReportRow(r) }),
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    fireEvent.click(screen.getByTestId("report-chip-warning"));
+    await waitFor(() => expect(screen.getByTestId("report-empty")).toBeInTheDocument());
+    act(() => store.setState({ reportReveal: { session: 1, seq: 25, id: "tr-cc-error", pid: 0x0101, holds: () => true } }));
+    await waitFor(() => expect(screen.getByRole("row", { selected: true })).toHaveAttribute("data-seq", "25"));
+    expect(screen.getByTestId("report-chip-warning")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("a message request overtaken by another navigation selects nothing", async () => {
+    const { transport } = syntheticReportEngine({ total: 30 });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    act(() => store.setState({ reportReveal: { session: 1, seq: 3, id: "tr-cc-error", pid: 0x0101, holds: () => false } }));
+    await waitFor(() => expect(store.getState().reportReveal).toBeNull());
+    expect(screen.queryByRole("row", { selected: true })).toBeNull();
+  });
 });

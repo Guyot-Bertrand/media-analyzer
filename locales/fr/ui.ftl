@@ -163,6 +163,7 @@ key-shift = Maj
 views-label = Vues d’analyse
 stream-selected = Flux sélectionné
 stream-selected-tip = PID du flux sélectionné dans l’arbre de structure
+stream-head-size = { $width } × { $height }
 tab-video = Vidéo
 tab-video-tip = Image décodée, zoom, composantes Y/U/V et grilles
 tab-syntax = Syntaxe
@@ -172,6 +173,7 @@ tab-transport-tip = Indicateurs TR 101 290 priorités 1 et 2
 tab-bitrate = Débits
 tab-bitrate-tip = Débit dans le temps par PID
 tab-unavailable-tip = Aucun fichier ouvert : vue indisponible
+tab-led-tip = { $tip } — état : { $state }
 region-structure = Structure du flux
 region-structure-tip = Arbre de structure du fichier ouvert
 region-view = Vue d’analyse
@@ -256,6 +258,8 @@ video-bad-title = Image non décodable : { $n }
 video-bad-next = Aller à l’image I suivante
 video-bad-next-tip = Afficher la prochaine image I décodable
 video-bad-next-none-tip = Aucune image I décodable connue après celle-ci
+video-bad-report = Voir dans le rapport
+video-bad-report-tip = Sélectionner dans le rapport le message du moteur sur cette image (rapport rouvert s’il est replié)
 video-cursor = x { $x }  y { $y }
 video-cursor-none = x –  y –
 video-cursor-tip = Position du pointeur en pixels luma
@@ -560,6 +564,7 @@ export-dlg-scope = { $n ->
 }
 export-dlg-nothing = Aucun message à exporter avec les filtres du rapport.
 export-dlg-partial = Analyse en cours : l’export ne contiendra que les messages déjà enregistrés.
+export-dlg-partial-view = Analyse du transport en cours : l’export ne contiendra que ce qui est déjà mesuré.
 export-dlg-path = Fichier
 export-dlg-path-tip = Chemin absolu du fichier à écrire ; les entrées du dossier sont proposées pendant la saisie
 export-dlg-default-name = { $stem }-rapport
@@ -949,6 +954,13 @@ br-frame-pending = Position pas encore indexée : l’image de cet instant sera
 status-no-file = Aucun fichier ouvert
 status-file-tip = Fichier ouvert : { $path }
 status-size-tip = { $bytes } octets
+status-format-packet = { $size } o
+status-format-programs = { $n ->
+    [one] { $count } programme
+   *[other] { $count } programmes
+}
+status-format-ts-tip = Conteneur détecté, taille des paquets et nombre de programmes (PAT)
+status-format-es-tip = Flux élémentaire brut : format détecté
 status-index = Indexation { $percent } %
 status-index-detail = { $done } / { $total }
 status-index-tip = Indexation du fichier en cours : la partie déjà indexée est utilisable

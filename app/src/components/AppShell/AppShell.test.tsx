@@ -5,6 +5,7 @@ import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import {
   SYNTHETIC_VIDEO,
+  syntheticJob,
   syntheticReadySession,
   syntheticSettings,
   syntheticStructure,
@@ -15,7 +16,8 @@ import { TabBar } from "../Tabs/Tabs";
 import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
-import type { ExportViewRequest } from "@contract";
+import { syntheticFrameData } from "../../test/fixtures/syntheticData";
+import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
 import type { Shortcut } from "../../hooks/useShortcuts";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
 import { AppShell, viewToExport } from "./AppShell";
@@ -60,6 +62,14 @@ function panelSize(id: string): string {
 
 const ctrl = (digit: number) => ({ key: String(digit), code: `Digit${digit}`, ctrlKey: true });
 const alt = (digit: number) => ({ key: String(digit), code: `Digit${digit}`, altKey: true });
+
+/** Texte rendu, espaces insécables ramenées à l'espace simple. */
+const plainText = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+
+/** Analyse rendue par `analyses` (numéro 1, tâche 3). */
+function analysisRef(kind: AnalysisKind, state: RunState): AnalysisRef {
+  return { kind, run: 1, state, bytes_done: 100, bytes_total: 100, job: 3 };
+}
 
 /** Onglets de la vue centrale (le panneau Données a les siens). */
 const viewTabs = () => within(screen.getByRole("tablist", { name: "Vues d’analyse" }));
@@ -508,6 +518,36 @@ describe("view export", () => {
     await waitFor(() => expect(viewExports(transport)).toHaveLength(2));
     expect(viewExports(transport)[1]?.export.view).toEqual({ type: "bitrates", window_ms: 100 });
   });
+  test("transport and bitrate exports say their content is partial while the transport analysis runs", async () => {
+    const transport = exportEngine();
+    const { store } = renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN }, state: ready });
+    const job = (state: "running" | "done") => ({ ...syntheticJob(3, state, 1), kind: "transport" as const });
+    act(() => store.setState({ jobs: { 3: job("running") } }));
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Transport" }));
+    exportMenu();
+    pickExport("Vue Transport…");
+    let dialog = await screen.findByTestId("export-dialog");
+    expect(within(dialog).getByTestId("export-partial")).toHaveTextContent("Analyse du transport en cours");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("export-dialog")).toBeNull());
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Débits" }));
+    exportMenu();
+    pickExport("Vue Débits…");
+    dialog = await screen.findByTestId("export-dialog");
+    expect(within(dialog).getByTestId("export-partial")).toBeInTheDocument();
+    // Passe finie pendant que le dialogue est ouvert : l'avis disparaît.
+    act(() => store.setState({ jobs: { 3: job("done") } }));
+    expect(within(dialog).queryByTestId("export-partial")).toBeNull();
+    // Structure : jamais dite partielle.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("export-dialog")).toBeNull());
+    act(() => store.setState({ jobs: { 3: job("running") } }));
+    exportMenu();
+    pickExport("Structure du fichier…");
+    dialog = await screen.findByTestId("export-dialog");
+    expect(within(dialog).queryByTestId("export-partial")).toBeNull();
+  });
+
   test("missing recent file keeps the main screen", async () => {
     const transport = new FakeTransport()
       .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
@@ -553,5 +593,126 @@ describe("view export", () => {
     const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
     expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
     expect([...listed].filter((k) => !bound.has(k))).toEqual([]);
+  });
+
+  test("tab leds show the state and the counters the engine renders", async () => {
+    const tr: RunState[] = ["running"];
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+      .on("analyses", (r) => ({
+        session: r.session,
+        value: {
+          analyses: [
+            { kind: "tr101290", available: true, current: analysisRef("tr101290", tr[0] ?? "running"), auto: true },
+            { kind: "bitrate", available: true, current: null, auto: true },
+            { kind: "syntax", available: true, current: analysisRef("syntax", "complete"), auto: true },
+          ],
+        },
+      }))
+      .on("report_counts", (r) => {
+        const families = r.filter?.families ?? [];
+        const warnings = families.includes("tr101290") && tr[0] === "complete" ? 2 : 0;
+        return { type: "ready", session: r.session, value: { errors: 0, warnings, infos: 0, muted: 0, runs: [0] } };
+      });
+    const { store } = renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(1),
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+        current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+      },
+    });
+    const led = (name: string) => viewTabs().getByRole("tab", { name }).querySelector(".led");
+    await waitFor(() => expect(led("Syntaxe")).toHaveAttribute("data-state", "ok"));
+    expect(led("Transport")).toHaveAttribute("data-state", "run");
+    expect(led("Vidéo")).toBeNull();
+    expect(led("Débits")).toBeNull();
+    // Compteurs lus par famille : syntaxe seule, puis TR 101 290 et transport.
+    const filters = transport.calls
+      .filter((c) => c.method === "report_counts")
+      .map((c) => (c.request as ReportCountsRequest).filter?.families);
+    expect(filters).toContainEqual(["syntax"]);
+    expect(filters).toContainEqual(["tr101290", "transport"]);
+    // Un pas d'image ne relit rien.
+    const reads = (): number => transport.calls.filter((c) => c.method === "report_counts" || c.method === "analyses").length;
+    const before = reads();
+    act(() => store.getState().setCurrent(1));
+    act(() => store.getState().setCurrent(2));
+    await act(async () => Promise.resolve());
+    expect(reads()).toBe(before);
+    // Passe finie avec deux avertissements : relue sur l'état de la tâche et les compteurs.
+    tr[0] = "complete";
+    act(() => transport.emit({ type: "job", job: { ...syntheticJob(3, "done", 1), kind: "transport" } }));
+    act(() => transport.emit({ type: "report_counts", session: 1, counts: { errors: 0, warnings: 2, infos: 0, muted: 0, runs: [0, 1] } }));
+    await waitFor(() => expect(led("Transport")).toHaveAttribute("data-state", "warn"));
+  });
+
+  test("a cancelled transport analysis leaves its tab led inactive", async () => {
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+      .on("analyses", (r) => ({
+        session: r.session,
+        value: {
+          analyses: [
+            { kind: "tr101290", available: true, current: analysisRef("tr101290", "cancelled"), auto: true },
+            { kind: "bitrate", available: true, current: null, auto: true },
+            { kind: "syntax", available: true, current: null, auto: false },
+          ],
+        },
+      }))
+      .on("report_counts", (r) => ({ type: "ready", session: r.session, value: { errors: 0, warnings: 0, infos: 0, muted: 0, runs: [0] } }));
+    renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO } },
+    });
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "analyses")).toBe(true));
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "report_counts").length).toBeGreaterThanOrEqual(2));
+    await act(async () => Promise.resolve());
+    const tab = viewTabs().getByRole("tab", { name: "Transport" });
+    expect(tab.querySelector(".led")).toHaveAttribute("data-state", "off");
+    expect(viewTabs().getByRole("tab", { name: "Syntaxe" }).querySelector(".led")).toHaveAttribute("data-state", "off");
+  });
+
+  test("view header gives codec and definition next to the pid once read", async () => {
+    // Lectures de l'image 0 gardées (en-tête, panneau Données) : réglées ensemble par le test.
+    const held: (() => void)[] = [];
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+      .on("frame_data", (r) =>
+        r.decode_idx === 0
+          ? new Promise((resolve) => {
+              held.push(() => resolve({ type: "ready", session: r.session, value: syntheticFrameData(0, SYNTHETIC_VIDEO) }));
+            })
+          : { type: "ready", session: r.session, value: syntheticFrameData(r.decode_idx, SYNTHETIC_VIDEO) },
+      );
+    const { store } = renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(1),
+        published: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+        current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+      },
+    });
+    const head = screen.getByTestId("stream-head");
+    // Définition pas encore lue : codec (de l'arbre) et PID seuls.
+    await waitFor(() => expect(plainText(head.textContent)).toBe("H.264 · 0x0100"));
+    await waitFor(() => expect(held.length).toBeGreaterThan(0));
+    act(() => held.splice(0).forEach((f) => f()));
+    await waitFor(() => expect(plainText(head.textContent)).toBe("H.264 · 1280 × 720 · 0x0100"));
+    // Un pas d'image ne relit pas la définition.
+    const reads = (): number => transport.calls.filter((c) => c.method === "frame_data" && (c.request as { decode_idx: number }).decode_idx === 0).length;
+    const before = reads();
+    act(() => store.getState().setCurrent(1));
+    await act(async () => Promise.resolve());
+    expect(reads()).toBe(before);
+    // Flux audio de codec inconnu : son PID seul.
+    act(() => store.setState({ selection: { video: null, pid: 0x0101 } }));
+    await waitFor(() => expect(plainText(screen.getByTestId("stream-head").textContent)).toBe("0x0101"));
   });
 });

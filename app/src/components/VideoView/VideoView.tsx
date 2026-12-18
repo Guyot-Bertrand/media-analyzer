@@ -2,11 +2,12 @@
 // (`video/gl.ts`), zoom au plus proche voisin (Ajusté, 50 à 400 %), composantes Y/U/V, grilles de
 // slices et de tiles avec leur transparence, overlays futurs inactifs, valeurs sous le pointeur,
 // mode de décodage, états (chargement discret qui garde l'image précédente, image non décodable avec
-// « aller à l'image I suivante », erreur de lecture affichée sur l'image gardée).
+// « aller à l'image I suivante » et « Voir dans le rapport » quand le moteur a un message pour elle,
+// erreur de lecture affichée sur l'image gardée).
 //
 // Règle (report `Viewport::normalized`) : le tracé et la conversion d'écran à source suivent la
 // région et la taille de sortie **rendues** (`FrameDescriptor`), jamais la demande.
-import type { FrameData, NavTarget } from "@contract";
+import { MAX_PAGE, type FrameData, type NavTarget } from "@contract";
 import {
   useCallback,
   useEffect,
@@ -19,7 +20,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { asFailure, EngineFailure, TransportFailure } from "../../api/errors";
-import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { useEngineQuery, valueOf, type QueryState } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
@@ -39,6 +40,7 @@ import {
 } from "../../video/viewport";
 import { EmptyState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { messageToReveal, revealInReport } from "../ReportTable/reveal";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { locate, useGridLayouts } from "./grid";
 import "./VideoView.css";
@@ -357,6 +359,26 @@ export function VideoView({
     if (nextTarget?.type === "frame") store.getState().setCurrent(nextTarget.pres_idx);
   };
 
+  // Message de l'image non décodable (« Voir dans le rapport ») : son rang de décodage, puis les
+  // messages que le moteur rattache à l'image (`report_of_frame`, relus quand les compteurs du rapport
+  // changent). Lus pour une image non décodable seulement : un pas d'image ne lit rien de plus.
+  const badBase = badKey !== null && sessionId !== null && video !== null ? { session: sessionId, video } : null;
+  const badWindow = valueOf(
+    useEngineQuery("frames_window", badBase !== null && presIdx !== null ? { ...badBase, mode: "all", pres_idx: presIdx, count: 1 } : null),
+  );
+  const badItem = badBase !== null && badWindow?.video === video ? (badWindow.items.find((i) => i.pres_idx === presIdx) ?? null) : null;
+  const ofFrame = valueOf(
+    useEngineQuery(
+      "report_of_frame",
+      badBase !== null && badItem !== null ? { ...badBase, decode_idx: badItem.decode_idx, limit: MAX_PAGE } : null,
+      { refreshOn: (e) => e.type === "report_counts" && e.session === sessionId },
+    ),
+  );
+  const badMessage =
+    badItem !== null && ofFrame !== null && ofFrame.video === video && ofFrame.decode_idx === badItem.decode_idx
+      ? messageToReveal(ofFrame.rows)
+      : null;
+
   // Pointeur : valeurs sous le curseur, déplacement par glisser.
   const [hover, setHover] = useState<{ x: number; y: number; sample: Sample | null } | null>(null);
   const drag = useRef<{ px: number; py: number; from: Point; scale: number } | null>(null);
@@ -515,6 +537,13 @@ export function VideoView({
             {t("video-bad-next")}
           </button>
         </Tooltip>
+        {badMessage !== null && (
+          <Tooltip content={t("video-bad-report-tip")}>
+            <button type="button" className="button button-secondary" onClick={() => revealInReport(store, badMessage)}>
+              {t("video-bad-report")}
+            </button>
+          </Tooltip>
+        )}
       </EmptyState>
     );
   } else if (image === null && failure !== null) {

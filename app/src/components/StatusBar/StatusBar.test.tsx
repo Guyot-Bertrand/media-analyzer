@@ -1,4 +1,4 @@
-import type { IndexInfo, JobInfo, MsgRef } from "@contract";
+import type { IndexInfo, JobInfo, MsgRef, Session, StructureNode } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
@@ -23,7 +23,16 @@ function indexJob(job: number, state: JobInfo["state"], session = 1): JobInfo {
   return { ...syntheticJob(job, state, session), kind: "index", progress: state === "done" ? 1 : 0.4 };
 }
 
-function renderBar(o: { transport?: FakeTransport; index?: IndexInfo | null; jobs?: JobInfo[]; locale?: "fr" | "en" } = {}) {
+function renderBar(
+  o: {
+    transport?: FakeTransport;
+    index?: IndexInfo | null;
+    jobs?: JobInfo[];
+    locale?: "fr" | "en";
+    root?: StructureNode | null;
+    session?: Session;
+  } = {},
+) {
   const transport = o.transport ?? new FakeTransport();
   // Moteur simulé pour la relecture faite à la connexion (réglages, session, journal, tâches) :
   // aucun échec de relecture inventé par l'absence de gestionnaire (revue finale V-I9).
@@ -36,13 +45,13 @@ function renderBar(o: { transport?: FakeTransport; index?: IndexInfo | null; job
     .on("select_video", (r) => ({ session: r.session, value: null }));
   const jobs: Record<number, JobInfo> = {};
   for (const j of o.jobs ?? []) jobs[j.job] = j;
-  const r = renderWithApp(<StatusBar />, {
+  const r = renderWithApp(<StatusBar {...(o.root === undefined ? {} : { root: o.root })} />, {
     transport,
     ...(o.locale === undefined ? {} : { locale: o.locale }),
     state: {
       connection: "up",
       sessionId: 1,
-      session: syntheticReadySession(1),
+      session: o.session ?? syntheticReadySession(1),
       index: o.index === undefined ? RUNNING : o.index,
       jobs,
       settings: syntheticSettings(),
@@ -326,6 +335,32 @@ describe("status bar", () => {
     const settings = syntheticSettings();
     act(() => store.setState({ settings: { ...settings, ui: { ...settings.ui, language: "system" } } }));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("file format gives the container the packet size and the programs of the tree", () => {
+    const root = syntheticStructure().root;
+    const { unmount } = renderBar({ root });
+    expect(plain(screen.getByTestId("status-format").textContent)).toBe("MPEG-2 TS · 188 o · 1 programme");
+    unmount();
+    // Trois programmes dans l'arbre du moteur.
+    const prog = root.children[1];
+    if (prog === undefined) throw new Error("programme absent");
+    const three = { ...root, children: [...root.children, { ...prog, id: "prog:2" }, { ...prog, id: "prog:3" }] };
+    renderBar({ root: three, locale: "en" });
+    expect(plain(screen.getByTestId("status-format").textContent)).toBe("MPEG-2 TS · 188 B · 3 programs");
+  });
+
+  test("file format waits for the tree before counting programs", () => {
+    renderBar({ root: null });
+    expect(plain(screen.getByTestId("status-format").textContent)).toBe("MPEG-2 TS · 188 o");
+  });
+
+  test("an elementary stream shows its format alone", () => {
+    const session = syntheticReadySession(1);
+    if (session.file === null) throw new Error("fichier absent");
+    const es: Session = { ...session, file: { ...session.file, root: { type: "raw_es", codec: "h264" } } };
+    renderBar({ session: es, root: { id: "file", kind: { type: "raw_es", codec: "h264", video: 0 }, state: "ok", errors: 0, warnings: 0, children: [] } });
+    expect(plain(screen.getByTestId("status-format").textContent)).toBe("ES H.264");
   });
 
   test("the bar is complete in english", () => {
