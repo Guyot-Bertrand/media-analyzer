@@ -52,6 +52,12 @@ export function GotoField({
 
   const submit = (raw: string): void => {
     if (session === null || video === null) return;
+    const parsed = parseGoto(raw);
+    if (!parsed.ok) {
+      onNotice(t("goto-not-a-number", { value: raw.trim() }));
+      // Image inchangée : les navigations en cours (frappes, F8, rapport) ne sont pas annulées.
+      return;
+    }
     // Réponse dépassée (navigation plus récente, autre session) : elle ne change ni l'image ni le
     // message. Sa saisie, si elle est encore là, laisse la place à l'image courante seulement si
     // l'image courante ou la session a changé depuis la demande (pas pour une simple demande plus
@@ -66,11 +72,6 @@ export function GotoField({
       }
       return true;
     };
-    const parsed = parseGoto(raw);
-    if (!parsed.ok) {
-      onNotice(t("goto-not-a-number", { value: raw.trim() }));
-      return;
-    }
     const n = formatInt(parsed.presIdx, locale === "en" ? "en" : "fr");
     client.answer("goto_frame", { session, video, pres_idx: parsed.presIdx }).then(
       (g) => {
