@@ -97,8 +97,8 @@ export function ThumbnailBar({
   };
 
   // Cibles des boutons et fenêtre de vignettes.
-  const targets = useNavTargets(session, video, mode, presIdx);
-  const keys = useHeldKeys(store, session, mode, targets, go);
+  const { targets, failed: targetsFailed } = useNavTargets(session, video, mode, presIdx);
+  const keys = useHeldKeys(store, session, mode, targets, targetsFailed, go);
   const centred = useWindowStart(session, video, mode, presIdx, count, published);
   const scroll = useWindowScroll({
     rootRef,
@@ -160,10 +160,14 @@ export function ThumbnailBar({
       (ref) => {
         if (!holds()) return;
         if (ref !== null && ref.pres_idx !== null) go(ref.pres_idx, ref.video);
-        else setNotice(t("nav-message-no-frame"));
+        else {
+          issueMove.current = null;
+          setNotice(t("nav-message-no-frame"));
+        }
       },
       (e: unknown) => {
         if (!holds()) return;
+        issueMove.current = null;
         const f = asFailure(e);
         setNotice(failureText(f).message);
       },

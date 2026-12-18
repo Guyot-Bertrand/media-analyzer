@@ -93,6 +93,10 @@ export function syntheticNavEngine(
     thumbnailsError?: ApiError;
     /** Retient la réponse de `nav_targets` jusqu'à la résolution de la promesse rendue. */
     targetsGate?: () => Promise<void>;
+    /** Refus de `nav_targets` quand elle rend une erreur (appelée à chaque demande). */
+    targetsError?: () => ApiError | null;
+    /** `report_target` répond « pas d'image » (`null`). */
+    reportTargetNone?: boolean;
     /** Retient la réponse de `goto_frame` (une promesse par demande). */
     gotoGate?: () => Promise<void>;
   } = {},
@@ -112,6 +116,8 @@ export function syntheticNavEngine(
   });
   transport.on("nav_targets", async (r) => {
     await o.targetsGate?.();
+    const refused = o.targetsError?.() ?? null;
+    if (refused !== null) return refused;
     const p = r.pres_idx;
     const prevIn = (pred: (q: number) => boolean): NavTarget => {
       for (let q = p - 1; q >= 0; q--) if (pred(q)) return frame(q);
@@ -158,7 +164,7 @@ export function syntheticNavEngine(
   transport.on("report_target", (r) => ({
     type: "ready",
     session: r.session,
-    value: rows.find((row) => row.seq === r.seq)?.frame ?? null,
+    value: o.reportTargetNone === true ? null : (rows.find((row) => row.seq === r.seq)?.frame ?? null),
   }));
   return { transport, thumbnailRequests, gotos };
 }
