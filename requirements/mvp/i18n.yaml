@@ -33,7 +33,7 @@
     - Aucun message produit par le moteur ne contient de texte en langue naturelle (vérification sur l'ensemble des messages du corpus).
   levels: [unit]
   source: 02 §4.3
-  status: validated
+  status: implemented
 
 - id: I18N.PSEUDO.01
   title: Pseudo-localisation

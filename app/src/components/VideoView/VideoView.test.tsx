@@ -300,7 +300,7 @@ describe("video view", () => {
     covers("IMG.OVL.01");
     const engine = videoEngine((r) => frameFor(r));
     renderVideo(engine, new FakeRenderer());
-    const group = screen.getByRole("group", { name: "Overlays" });
+    const group = screen.getByRole("group", { name: "Surimpressions" });
     const buttons = within(group).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(["Type de blocbientôt", "QPbientôt", "Vecteursbientôt"]);
     for (const b of buttons) {

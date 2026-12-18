@@ -9,9 +9,6 @@ action-close = Fermer
 action-retry = Réessayer
 
 ## Langue
-lang-label = Langue
-lang-tip = Langue de l’interface (Ctrl+Maj+L) — appliquée à chaud
-lang-system = Langue du système
 lang-fr = Français
 lang-en = English
 
@@ -203,7 +200,7 @@ video-slices-tip = Grille des slices issue du parsing des en-têtes de tranche
 video-tiles = Tiles
 video-tiles-tip = Grille des tiles HEVC ({ $cols } colonnes × { $rows } lignes)
 video-tiles-none-tip = Grille des tiles HEVC : pas de tiles dans cette image
-video-overlays = Overlays
+video-overlays = Surimpressions
 video-soon = bientôt
 video-ovl-block = Type de bloc
 video-ovl-block-tip = Type de CU : intra, inter, skip, merge — avec les décodeurs instrumentés
@@ -559,7 +556,6 @@ tree-label = Arbre de structure
 tree-tip = Flèches pour parcourir, Entrée pour sélectionner un flux, ← et → pour replier ou déplier
 tree-hide = Masquer
 tree-hide-tip = Replier le panneau Structure en rail d’icônes
-tree-show = Afficher la structure
 tree-show-tip = Déplier le panneau Structure
 tree-col-hier = Hiérarchie
 tree-col-hier-tip = Conteneur → tables PSI/SI → programmes → flux élémentaires

@@ -4,6 +4,7 @@ mod ci;
 mod corpus;
 mod fetch;
 mod fuzz;
+mod i18n;
 mod inject;
 mod matrix;
 mod mock;
@@ -53,6 +54,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: UiCmd,
     },
+    /// Catalogues de traduction (`locales/`) : clés, paramètres, textes identiques.
+    I18n {
+        #[command(subcommand)]
+        cmd: I18nCmd,
+    },
     /// Paquet `.deb` ou `.rpm` du binaire `media-analyzer` et de l'interface (cargo-deb,
     /// cargo-generate-rpm), écrit dans `target/package/` (ou `--out`).
     Package(package::PackageArgs),
@@ -62,6 +68,13 @@ enum Cmd {
         #[arg(long)]
         release: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum I18nCmd {
+    /// Échoue si une clé manque dans une langue, n'est utilisée nulle part, a des paramètres
+    /// différents ou un texte identique non déclaré (`locales/i18n.toml`).
+    Check,
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -241,6 +254,9 @@ fn main() -> anyhow::Result<ExitCode> {
         Cmd::Ui {
             cmd: UiCmd::Serve(args),
         } => ui::serve(&repo_root(), &args)?,
+        Cmd::I18n {
+            cmd: I18nCmd::Check,
+        } => i18n::run(&repo_root())?,
         Cmd::Package(args) => package::run(&repo_root(), &args)?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
