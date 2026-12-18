@@ -260,6 +260,7 @@ video-bad-next-tip = Show the next decodable I picture
 video-bad-next-none-tip = No decodable I picture known after this one
 video-bad-report = Show in report
 video-bad-report-tip = Select the engine message about this picture in the report (reopened if collapsed)
+video-bad-report-failed = Picture messages could not be read: { $reason }
 video-cursor = x { $x }  y { $y }
 video-cursor-none = x –  y –
 video-cursor-tip = Pointer position in luma pixels

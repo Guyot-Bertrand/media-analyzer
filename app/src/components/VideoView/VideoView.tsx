@@ -20,7 +20,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { asFailure, EngineFailure, TransportFailure } from "../../api/errors";
-import { useEngineQuery, valueOf, type QueryState } from "../../hooks/useEngineQuery";
+import { errorOf, useEngineQuery, valueOf, type QueryState } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
@@ -362,20 +362,26 @@ export function VideoView({
   // Message de l'image non décodable (« Voir dans le rapport ») : son rang de décodage, puis les
   // messages que le moteur rattache à l'image (`report_of_frame`, relus quand les compteurs du rapport
   // changent). Lus pour une image non décodable seulement : un pas d'image ne lit rien de plus.
+  // Lecture en échec (rang ou messages) : dite avec « Réessayer », jamais présentée comme « aucun
+  // message ».
+  const [badAttempt, setBadAttempt] = useState(0);
   const badBase = badKey !== null && sessionId !== null && video !== null ? { session: sessionId, video } : null;
-  const badWindow = valueOf(
-    useEngineQuery("frames_window", badBase !== null && presIdx !== null ? { ...badBase, mode: "all", pres_idx: presIdx, count: 1 } : null),
+  const badWindowQ = useEngineQuery(
+    "frames_window",
+    badBase !== null && presIdx !== null ? { ...badBase, mode: "all", pres_idx: presIdx, count: 1 } : null,
+    { attempt: badAttempt },
   );
+  const badWindow = valueOf(badWindowQ);
   const badItem = badBase !== null && badWindow?.video === video ? (badWindow.items.find((i) => i.pres_idx === presIdx) ?? null) : null;
-  const ofFrame = valueOf(
-    useEngineQuery(
-      "report_of_frame",
-      badBase !== null && badItem !== null ? { ...badBase, decode_idx: badItem.decode_idx, limit: MAX_PAGE } : null,
-      { refreshOn: (e) => e.type === "report_counts" && e.session === sessionId },
-    ),
+  const ofFrameQ = useEngineQuery(
+    "report_of_frame",
+    badBase !== null && badItem !== null ? { ...badBase, decode_idx: badItem.decode_idx, limit: MAX_PAGE } : null,
+    { refreshOn: (e) => e.type === "report_counts" && e.session === sessionId, attempt: badAttempt },
   );
+  const ofFrame = valueOf(ofFrameQ);
+  const badReadError = badBase === null ? null : (errorOf(badWindowQ) ?? (badItem === null ? null : errorOf(ofFrameQ)));
   const badMessage =
-    badItem !== null && ofFrame !== null && ofFrame.video === video && ofFrame.decode_idx === badItem.decode_idx
+    badReadError === null && badItem !== null && ofFrame !== null && ofFrame.video === video && ofFrame.decode_idx === badItem.decode_idx
       ? messageToReveal(ofFrame.rows)
       : null;
 
@@ -537,6 +543,18 @@ export function VideoView({
             {t("video-bad-next")}
           </button>
         </Tooltip>
+        {badReadError !== null && (
+          <span className="video-bad-report-failed" role="status" data-testid="video-bad-report-failed">
+            {t("video-bad-report-failed", { reason: failureText(badReadError).message })}
+          </span>
+        )}
+        {badReadError !== null && (
+          <Tooltip content={t("view-retry-tip")}>
+            <button type="button" className="button button-secondary" onClick={() => setBadAttempt((x) => x + 1)}>
+              {t("action-retry")}
+            </button>
+          </Tooltip>
+        )}
         {badMessage !== null && (
           <Tooltip content={t("video-bad-report-tip")}>
             <button type="button" className="button button-secondary" onClick={() => revealInReport(store, badMessage)}>

@@ -1,8 +1,9 @@
 // LED des onglets Syntaxe et Transport (Main.dc.html) : ce que rend le moteur, jamais déduit.
 // État de la dernière analyse du genre (`analyses`, `AnalysisRef::state`) et compteurs du rapport
-// de la famille de l'onglet (`report_counts`), dans cet ordre de priorité : erreurs, avertissements,
-// analyse en cours, puis jamais lancée, annulée ou en échec (inactive : une analyse qui n'a pas fini
-// ne dit rien de conforme), enfin finie sans faute. Transport finie sans faute : « information »,
+// de la famille de l'onglet (`report_counts`). Jamais lancée : inactive, quels que soient les
+// messages de l'indexation (spec M7 §2 n°4 : pas encore analysé = inactive). Sinon, dans cet ordre :
+// erreurs, avertissements, analyse en cours, annulée ou en échec (inactive : une analyse qui n'a pas
+// fini ne dit rien de conforme), enfin finie sans faute. Transport finie sans faute : « information »,
 // jamais « conforme » (des indicateurs TR 101 290 peuvent rester non évaluables).
 import type { RunState } from "@contract";
 import type { LedState } from "../Led/Led";
@@ -15,6 +16,7 @@ export function tabLed(
   run: RunState | null,
   counts: { errors: number; warnings: number } | null,
 ): LedState {
+  if (run === null) return "off";
   if (counts !== null && counts.errors > 0) return "err";
   if (counts !== null && counts.warnings > 0) return "warn";
   if (run === "running") return "run";
