@@ -49,13 +49,19 @@ const URL_TIMEOUT_MS = 30_000;
 
 /** Ponts en vie, arrêtés à l'abandon. */
 const bridges = new Set();
+/** Requêtes hors de la machine refusées (toutes pages) : une seule fait échouer la comparaison. */
+const refused = [];
 
 /** Adresse fictive des polices locales servies à la maquette. */
 const FONT_HOST = "https://fonts.gstatic.com/__local/";
 
 const deadline = setTimeout(() => {
   console.error(`comparaison non finie en ${DEADLINE_MS / 1000} s : abandon`);
-  for (const b of bridges) b.child.kill("SIGKILL");
+  for (const b of bridges) {
+    b.child.kill("SIGKILL");
+    rmSync(b.root, { recursive: true, force: true });
+  }
+  rmSync(SHOWN_DIR, { recursive: true, force: true });
   process.exit(2);
 }, DEADLINE_MS);
 deadline.unref();
@@ -78,7 +84,10 @@ function localFontCss() {
     .join("\n");
 }
 
-/** Refuse toute requête hors de la machine ; sert les polices de la maquette depuis `@fontsource`. */
+/**
+ * Refuse toute requête hors de la machine (notée dans `refused`) ; sert les polices de la maquette
+ * depuis `@fontsource`. À poser sur chaque contexte avant sa première page.
+ */
 async function offline(context) {
   const css = localFontCss();
   await context.route(/^https?:\/\/(?!127\.0\.0\.1[:/])/, async (route) => {
@@ -90,6 +99,7 @@ async function offline(context) {
       const path = join(APP, "node_modules", "@fontsource", pkg, "files", file);
       await route.fulfill({ contentType: file.endsWith(".woff2") ? "font/woff2" : "font/woff", body: readFileSync(path) });
     } else {
+      refused.push(url);
       await route.abort();
     }
   });
@@ -100,12 +110,14 @@ async function offline(context) {
  * déballe chaque planche en document `blob:`).
  */
 async function mainBoardSource(browser) {
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  await offline(context);
+  const page = await context.newPage();
   await page.goto(pathToFileURL(EXPORT).href);
   const frame = page.locator(`section.board iframe[title="${MAIN_BOARD}"]`);
   await frame.waitFor({ state: "attached", timeout: 60_000 });
   const src = await frame.evaluate(async (f) => (await fetch(f.src)).text());
-  await page.close();
+  await context.close();
   return src;
 }
 
@@ -290,6 +302,8 @@ async function main() {
     if (!existsSync(path)) throw new Error(`${what} absent : ${path} (${hint})`);
   }
   mkdirSync(join(OUT, "src"), { recursive: true });
+  // Page d'une comparaison précédente retirée : un échec ne laisse pas une page périmée.
+  rmSync(join(OUT, "index.html"), { force: true });
   mkdirSync(SHOWN_DIR, { recursive: true });
   copyFileSync(join(CORPUS, VISUAL_FILE), join(SHOWN_DIR, VISUAL_FILE));
   const browser = await chromium.launch({ headless: true });
@@ -310,6 +324,9 @@ async function main() {
       await captureApp(context, s, join(OUT, `app-${n}.png`));
       await context.close();
       console.log(`${n} : capturé`);
+    }
+    if (refused.length > 0) {
+      throw new Error(`requêtes hors de la machine refusées (${refused.length}) : ${[...new Set(refused)].join(", ")}`);
     }
     writeFileSync(join(OUT, "index.html"), indexHtml());
     console.log(`page : ${join(OUT, "index.html")}`);

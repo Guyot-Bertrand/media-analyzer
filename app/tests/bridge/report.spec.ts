@@ -1,8 +1,9 @@
 // Rapport sur le pont (vrai moteur, corpus généré) : colonnes de `tr_cc` et message global de
-// `tts_h264`, état vide de `ts_ref` sur tout le panneau, compteur des erreurs et recherche « PCR » sur `tr_pcr`, groupe « × 4 » des erreurs 1.4
-// de `tr_cc` sur 0x0101, navigation par double-clic, exports CSV et texte (rapport, vue Débits), défilement jusqu'au
-// dernier message de `tr_flood`. Analyses lancées dès la fin de l'indexation, sans sourdine
-// (`report.mute_after = 0` : les 110 097 erreurs 1.4 de `tr_flood` sont toutes enregistrées).
+// `tts_h264`, état vide de `ts_ref` sur tout le panneau, compteur des erreurs et recherche « PCR »
+// sur `tr_pcr`, groupe « × 4 » des erreurs 1.4 de `tr_cc` sur 0x0101, navigation par double-clic,
+// exports CSV et texte (rapport, vue Débits), défilement jusqu'au dernier message de `tr_flood`.
+// Analyses lancées dès la fin de l'indexation, sans sourdine (`report.mute_after = 0` : les
+// 110 097 erreurs 1.4 de `tr_flood` sont toutes enregistrées).
 // Les valeurs fixées par les critères (YAML, manifeste du corpus) sont écrites en dur.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

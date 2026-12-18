@@ -114,3 +114,33 @@ test("an end side tooltip opens beside its element, not over the next one", () =
   expect(tip.style.left).toBe("206px");
   expect(tip.style.top).toBe("100px");
 });
+
+function endTip(rect: DOMRect): HTMLElement {
+  render(
+    <I18nProvider locale="fr">
+      <Tooltip content="Flèches haut et bas : changer de section" side="end">
+        <button type="button">Vidéo</button>
+      </Tooltip>
+    </I18nProvider>,
+  );
+  const button = screen.getByRole("button", { name: "Vidéo" });
+  button.getBoundingClientRect = () => rect;
+  act(() => button.focus());
+  return screen.getByRole("tooltip");
+}
+
+test("an end side tooltip near the bottom of the window opens upward from its element", () => {
+  // Fenêtre de jsdom : 1024 × 768. Élément de 32 px dont le haut est à 40 px du bas.
+  const tip = endTip(new DOMRect(20, 728, 180, 32));
+  expect(tip.style.left).toBe("206px");
+  expect(tip.style.top).toBe("");
+  expect(tip.style.bottom).toBe("8px");
+});
+
+test("an end side tooltip without room on the right falls back below its element", () => {
+  // Bord droit à 900 px : 900 + 6 + 300 + 6 > 1024.
+  const tip = endTip(new DOMRect(700, 100, 200, 32));
+  expect(tip.style.top).toBe("138px");
+  // Bord gauche borné comme une infobulle `below` (1024 − 300 − 6 = 718) : 700 reste.
+  expect(tip.style.left).toBe("700px");
+});

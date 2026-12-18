@@ -1,8 +1,8 @@
 // Balayages de l'écran principal sur le pont (vrai moteur, corpus généré) : sur `tr_cc`, aucun
 // texte français en anglais, infobulle sur chaque élément interactif et chaque clé de donnée,
-// clés et valeurs du panneau Données jamais coupées,
-// tabulation sur tout l'écran avec un focus visible, synchronisation de toutes les vues sur
-// l'image courante quelle que soit la vue qui la change (vignettes, rapport, débits, « Aller à »). La pseudo-langue
+// clés et valeurs du panneau Données jamais coupées, tabulation sur tout l'écran avec un focus
+// visible, synchronisation de toutes les vues sur l'image courante quelle que soit la vue qui la
+// change (vignettes, rapport, débits, « Aller à »). La pseudo-langue
 // a son propre fichier (`pseudo.spec.ts`) : elle n'existe que dans la construction `dist-mock`.
 //
 // Les balayages parcourent les quatre onglets de la vue centrale et les deux rubriques du panneau

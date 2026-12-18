@@ -56,12 +56,15 @@ export type TooltipSide = "below" | "end";
 
 /**
  * Position fixe de l'infobulle d'après la boîte de l'élément. `end` (élément d'une liste
- * verticale) : à droite de l'élément, à sa hauteur, pour ne pas couvrir l'élément suivant ; sous
- * l'élément faute de place à droite.
+ * verticale) : à droite de l'élément, à sa hauteur (son bas près du bas de la fenêtre), pour ne
+ * pas couvrir l'élément suivant ; sous l'élément faute de place à droite.
  */
 function place(r: DOMRect, side: TooltipSide): CSSProperties {
   if (side === "end" && r.right + GAP + MAX_WIDTH + GAP <= window.innerWidth) {
-    return { left: r.right + GAP, top: r.top };
+    // Près du bas de la fenêtre : alignée sur le bas de l'élément, vers le haut.
+    return r.top + ROOM_BELOW > window.innerHeight
+      ? { left: r.right + GAP, bottom: window.innerHeight - r.bottom }
+      : { left: r.right + GAP, top: r.top };
   }
   const left = Math.max(GAP, Math.min(r.left, window.innerWidth - MAX_WIDTH - GAP));
   return r.bottom + ROOM_BELOW > window.innerHeight
