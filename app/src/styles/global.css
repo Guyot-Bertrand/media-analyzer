@@ -14,6 +14,9 @@ body,
   margin: 0;
 }
 
+/* Focus : une seule règle, `:focus-visible` de tokens.css (2px solid `--focus`, thèmes sombre et clair) ;
+   les règles locales ne règlent que `outline-offset`. */
+
 body {
   background: var(--bg-0);
   color: var(--text);

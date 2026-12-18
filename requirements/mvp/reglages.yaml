@@ -37,7 +37,10 @@
 
 - id: SET.LOG.01
   title: Réglages des journaux
-  description: Dossier des journaux et du dossier de travail temporaire, seuil de mise en sourdine, format d'export par défaut.
+  # 2026-12-18 : l'ancienne description (« Dossier des journaux et du dossier de travail temporaire, seuil de
+  # mise en sourdine, format d'export par défaut. ») citait des journaux persistants que le moteur n'a pas
+  # depuis M2b ; alignée sur les réglages qui existent, sans changer le critère.
+  description: Dossier de travail temporaire, seuil de mise en sourdine, format d'export par défaut.
   domain: F18
   lot: MVP
   acceptance:
