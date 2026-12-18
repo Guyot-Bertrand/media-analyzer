@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
 import { expected, manifestFile } from "../bridge/manifest";
-import { everyViewAt as everyViewAtWith } from "../bridge/views";
+import { type ViewsExpect, everyViewAt as everyViewAtWith } from "../bridge/views";
 import { catalogue, goTo, guardConsole, invoke, session, until, waitFrame, waitOpened } from "./harness";
 import { driver } from "./sweep";
 
@@ -27,7 +27,14 @@ const FILTER_PID = 0x0100;
 /** Texte, espaces (insécables comprises) retirées : nombres formatés relus en chiffres. */
 const digits = (s: string | null): string => (s ?? "").replace(/[\s\u00a0\u202f]/g, "");
 
-const everyViewAt = (pres: number, messages?: number): Promise<void> => everyViewAtWith(driver, pres, messages);
+const everyViewAt = (pres: number, want: ViewsExpect = {}): Promise<void> => everyViewAtWith(driver, pres, want);
+
+/** Ligne `index` du rapport, qui doit exister (sinon échec tout de suite), double-cliquée. */
+async function doubleClickRow(index: number): Promise<void> {
+  const row = $$('[data-testid="report-row"]')[index];
+  if (row === undefined || !(await row.isExisting())) throw new Error(`ligne ${index} du rapport absente`);
+  await row.doubleClick();
+}
 
 /** Ligne rendue du rapport : message, image, cellules. */
 interface Row {
@@ -92,7 +99,8 @@ async function firstCcErrorRow(): Promise<{ index: number; pres: number }> {
   let found: { index: number; pres: number } | null = null;
   await until(`message du paquet ${first.packet} au rapport`, async () => {
     const rows = await reportRows();
-    const index = rows.findIndex((r) => r.cells.some((c) => digits(c) === offset));
+    // Ligne du paquet (position) et message 1.4 (« (1.4) » dans le texte du message).
+    const index = rows.findIndex((r) => r.cells.some((c) => digits(c) === offset) && r.cells.some((c) => c.includes("(1.4)")));
     const pres = rows[index]?.pres;
     found = index < 0 || pres === undefined || pres === null ? null : { index, pres };
     return found !== null;
@@ -133,7 +141,9 @@ describe("sync", () => {
     await everyViewAt(0);
     // Bouton « Erreur suivante » de la barre d'outils.
     await $(`.titlebar [role="toolbar"] button[aria-label="${catalogue("fr", "tb-next-error")}"]`).click();
-    await everyViewAt(pres);
+    // Filtre « erreurs » actif : la ligne de l'erreur est rendue et marquée courante.
+    await everyViewAt(pres, { someMessage: true });
+    await chip("error", false);
   });
 
   it("double click on the first 1.4 error of tr_cc moves every view to its frame", async () => {
@@ -141,8 +151,8 @@ describe("sync", () => {
     await goTo(0);
     const { index, pres } = await firstCcErrorRow();
     await everyViewAt(0);
-    await $$('[data-testid="report-row"]')[index]?.doubleClick();
-    await everyViewAt(pres);
+    await doubleClickRow(index);
+    await everyViewAt(pres, { someMessage: true });
     await chip("error", false);
   });
 
@@ -177,8 +187,8 @@ describe("sync", () => {
     const index = rows.findIndex((r) => r.pres !== null && r.pres !== target);
     const pres = rows[index]?.pres;
     if (pres === undefined || pres === null) throw new Error(`aucune ligne située hors de l'image ${target} : ${JSON.stringify(rows)}`);
-    await $$('[data-testid="report-row"]')[index]?.doubleClick();
-    await everyViewAt(pres);
+    await doubleClickRow(index);
+    await everyViewAt(pres, { someMessage: true });
     await flatReport();
   });
 
@@ -242,15 +252,19 @@ describe("sync", () => {
     for (const p of programs) expect({ program: p.node, streams: p.streams.length > 0 }).toEqual({ program: p.node, streams: true });
     const pids = programs.flatMap((p) => p.streams.map((s) => s.node));
     expect(new Set(pids).size).toBe(pids.length);
-    // Vidéo du 2e programme choisie : ses images s'affichent (numéro incrusté), jusqu'à la dernière.
+    // Vidéos distinctes (manifeste, `code_offsets`) : à l'ouverture, celle du 1er programme ; la
+    // vidéo du 2e programme choisie montre ses images à elle (numéro décalé), jusqu'à la dernière.
+    const [first = 0, second] = mpts.code_offsets;
+    if (second === undefined || second === first) throw new Error(`vidéos de mpts_3prog non distinctes au manifeste : ${JSON.stringify(mpts.code_offsets)}`);
+    await everyViewAt(0, { codeOffset: first });
     const video = programs[1]?.streams.find((s) => /^Vidéo/.test(s.label));
     if (video === undefined) throw new Error(`aucune vidéo sous le 2e programme : ${JSON.stringify(programs[1])}`);
     const pick = $(`[data-testid="tree-row"][data-node="${video.node}"]`);
     await pick.click();
     await until(`${video.node} sélectionné`, async () => (await pick.getAttribute("aria-selected")) === "true");
-    await waitFrame(0);
-    await goTo(mpts.frames - 1);
-    await everyViewAt(mpts.frames - 1);
+    await everyViewAt(0, { codeOffset: second });
+    await goTo(mpts.frames - 1, second);
+    await everyViewAt(mpts.frames - 1, { codeOffset: second });
     // Le panneau Données dit le PID de la vidéo choisie.
     await $("#data-tab-ts").click();
     const pid = Number(video.node.slice("pid:".length));

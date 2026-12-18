@@ -245,7 +245,7 @@ const MESSAGES_AT: Readonly<Record<number, number>> = { 50: 1, 150: 2, 200: 4, 3
  * (`MESSAGES_AT`) marqués courants ; rend l'écran sur la vue Vidéo.
  */
 function everyViewAt(page: Page, pres: number): Promise<void> {
-  return everyViewAtWith(driver(page), pres, MESSAGES_AT[pres] ?? 0);
+  return everyViewAtWith(driver(page), pres, { messages: MESSAGES_AT[pres] ?? 0 });
 }
 
 test("thumbnails report bitrate and goto move every view to the same frame", async ({ app }) => {

@@ -1,14 +1,14 @@
 // Manifeste du corpus généré (`corpus/manifest.toml`), lu par les tests du pont et de la fenêtre
 // Tauri pour leurs valeurs attendues (jamais recopiées). Lecteur du seul sous-ensemble de TOML que
 // le manifeste emploie : tableaux de tables `[[file]]` et `[[file.<liste>]]`, une clé par ligne,
-// valeurs chaîne, entier (décimal ou 0x…), nombre, booléen, tableau de chaînes ; une table en ligne
+// valeurs chaîne, entier (décimal ou 0x…), nombre, booléen, tableau de chaînes ou de nombres ; une table en ligne
 // (`{ … }`) est gardée telle quelle, en texte. Une ligne hors de ce sous-ensemble fait échouer la
 // lecture : le manifeste a changé de forme, ce lecteur doit suivre.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 /** Valeur d'une clé du manifeste. */
-export type Value = string | number | boolean | string[];
+export type Value = string | number | boolean | string[] | number[];
 
 /** Occurrence attendue d'un indicateur TR 101 290 (`[[file.expect]]`). */
 export interface Expect {
@@ -27,6 +27,8 @@ export interface ManifestFile {
   fps: number;
   code_modulo: number;
   features: string[];
+  /** MPTS : décalage du numéro incrusté par vidéo, dans l'ordre des programmes (vide = 0 partout). */
+  code_offsets: number[];
   /** Toutes les clés, y compris celles qui n'ont pas de champ ci-dessus. */
   keys: Record<string, Value>;
   /** Listes `[[file.<liste>]]`, par nom (`expect`, `inject`, `tr_gap`…). */
@@ -47,7 +49,13 @@ function parseValue(raw: string, where: string): Value {
   if (raw.startsWith("[")) {
     const end = raw.indexOf("]");
     if (end < 0) throw new Error(`${where} : tableau non fermé`);
-    return [...raw.slice(1, end).matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
+    const body = raw.slice(1, end).trim();
+    if (body === "" || body.startsWith('"')) return [...body.matchAll(/"([^"]*)"/g)].map((m) => m[1] ?? "");
+    return body.split(",").map((t) => {
+      const n = parseValue(t.trim(), where);
+      if (typeof n !== "number") throw new Error(`${where} : tableau mêlé « ${raw} »`);
+      return n;
+    });
   }
   if (raw.startsWith("{")) {
     const end = raw.indexOf("}");
@@ -77,7 +85,7 @@ export function manifest(): Map<string, ManifestFile> {
     if (header !== null) {
       const list = header[1];
       if (list === undefined) {
-        current = { name: "", file: "", frames: 0, fps: 0, code_modulo: 0, features: [], keys: {}, lists: {}, expect: [] };
+        current = { name: "", file: "", frames: 0, fps: 0, code_modulo: 0, features: [], code_offsets: [], keys: {}, lists: {}, expect: [] };
         table = current.keys;
       } else {
         if (current === null) throw new Error(`${where} : [[file.${list}]] avant tout [[file]]`);
@@ -98,7 +106,9 @@ export function manifest(): Map<string, ManifestFile> {
     f.frames = Number(k["frames"] ?? 0);
     f.fps = Number(k["fps"] ?? 0);
     f.code_modulo = Number(k["code_modulo"] ?? 0);
-    f.features = Array.isArray(k["features"]) ? k["features"] : [];
+    const strings = (v: Value | undefined): string[] => (Array.isArray(v) ? v.map(String) : []);
+    f.features = strings(k["features"]);
+    f.code_offsets = Array.isArray(k["code_offsets"]) ? k["code_offsets"].map(Number) : [];
     f.expect = (f.lists["expect"] ?? []).map((e) => ({
       ind: String(e["ind"]),
       pid: Number(e["pid"]),

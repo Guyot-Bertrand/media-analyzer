@@ -89,7 +89,9 @@ function signal(pids: number[], sig: NodeJS.Signals): void {
  * de la session WebDriver tue l'enveloppe sans que l'arrêt soit relayé : l'application lui survit.
  */
 async function stopApp(): Promise<void> {
-  signal(appPids(), "SIGTERM");
+  const pids = appPids();
+  if (pids.length === 0) throw new Error(`application de la session introuvable (MA_WORK_DIR=${session().workDir}) : rien à arrêter avant la relance`);
+  signal(pids, "SIGTERM");
   const deadline = Date.now() + 20_000;
   let killed = false;
   while (appPids().length > 0) {
@@ -235,14 +237,17 @@ export function guardConsole(): void {
   });
 }
 
-/** Attend que l'image `pres` soit annoncée par la vue et que ses pixels portent son numéro. */
-export async function waitFrame(pres: number, timeout = 30_000): Promise<void> {
+/**
+ * Attend que l'image `pres` soit annoncée par la vue et que ses pixels portent son numéro (décalé de
+ * `codeOffset` : `code_offsets` du manifeste, MPTS).
+ */
+export async function waitFrame(pres: number, timeout = 30_000, codeOffset = 0): Promise<void> {
   let last: [number | null, number | null] = [null, null];
   try {
     await browser.waitUntil(
       async () => {
         last = [await shownPres(), await shownCode()];
-        return last[0] === pres && last[1] === codeOf(pres);
+        return last[0] === pres && last[1] === codeOf(pres + codeOffset);
       },
       { timeout, interval: 50 },
     );
@@ -265,13 +270,16 @@ export async function waitOpened(path: string, timeout = 60_000): Promise<void> 
   await until(`fichier ouvert : ${path}`, async () => (await titlePath()) === path, timeout);
 }
 
-/** Saut par « Aller à » (clic dans le champ, texte remplacé au clavier, Entrée), puis image `pres` vérifiée sur les pixels. */
-export async function goTo(pres: number): Promise<void> {
+/**
+ * Saut par « Aller à » (clic dans le champ, texte remplacé au clavier, Entrée), puis image `pres`
+ * vérifiée sur les pixels (numéro décalé de `codeOffset`, voir `waitFrame`).
+ */
+export async function goTo(pres: number, codeOffset = 0): Promise<void> {
   await $('[data-testid="goto-input"]').click();
   await browser.keys(["Control", "a"]);
   // Une touche par action : WebKitWebDriver perd la 2e de deux touches identiques dans une même suite (« 88 » → « 8 »).
   for (const key of [...String(pres), "Enter"]) await browser.keys(key);
-  await waitFrame(pres);
+  await waitFrame(pres, 30_000, codeOffset);
 }
 
 /** `count` pas (flèche droite ou gauche) depuis l'image `from`, chaque image vérifiée sur les pixels. */

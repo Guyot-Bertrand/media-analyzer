@@ -4,9 +4,9 @@
 // fichier de la commande) et un environnement propre : `MA_WORK_DIR`, dossiers XDG (réglages),
 // journal `MA_TEST_LOG`, dialogue injecté `MA_TEST_DIALOG` (voir `SETUPS`). Les variables passent
 // par `tauri-driver`, lancé par session avec elles ; WebKitWebDriver et l'application en héritent.
-// Variables de l'application seule (langue du système, par exemple) : `env` d'une préparation,
-// passées à l'enveloppe en tête des arguments ; un test les change en relançant l'application
-// (`relaunch` de `harness.ts`, nouvelle session WebDriver sur le même `tauri-driver`).
+// Variables de l'application seule (langue du système, par exemple) : un test les pose en
+// relançant l'application (`relaunch` de `harness.ts`, nouvelle session WebDriver sur le même
+// `tauri-driver`) ; l'enveloppe les reçoit en tête de ses arguments (`envArgs`).
 //
 // Binaire : `$MA_E2E_BIN` (défaut `target/e2e/debug/media-analyzer`, construit avec
 // `--features test-hooks,ma-ffmpeg/<ffmpegN>` par `cargo xtask ci`, jamais livré). Interface :
@@ -22,7 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SevereServiceError } from "webdriverio";
-import { E2E_ENV, ENV_ARG, type E2eEnv, WRAPPER, envArgs } from "./harness";
+import { E2E_ENV, ENV_ARG, type E2eEnv, WRAPPER } from "./harness";
 
 const APP = fileURLToPath(new URL("../..", import.meta.url));
 const REPO = join(APP, "..");
@@ -52,12 +52,6 @@ interface Setup {
   dialog?: string;
   /** Interface servie : `dist` (défaut) ou `dist-mock` (même application, pseudo-langue en plus). */
   build?: "dist" | "dist-mock";
-  /**
-   * Variables d'environnement de l'application seule (pas de `tauri-driver` ni de WebKitWebDriver),
-   * posées par l'enveloppe (`envArgs` de `harness.ts`) ; un test peut en changer en relançant
-   * l'application (`relaunch`).
-   */
-  env?: Record<string, string>;
 }
 
 /** Analyses lancées dès la fin de l'indexation, sans sourdine (rapport complet de `tr_flood`). */
@@ -250,7 +244,7 @@ function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string }
     corpus: CORPUS,
   };
   // Enveloppe : pose les variables passées en tête des arguments (`--e2e-env NOM=valeur`, voir
-  // `envArgs`), relaie les signaux au binaire et écrit son code de sortie (« Quitter
+  // `envArgs` de `harness.ts`), relaie les signaux au binaire et écrit son code de sortie (« Quitter
   // l'application » ⇒ 0), que WebKitWebDriver, son parent, ne rend pas.
   const wrapper = join(root, WRAPPER);
   writeFileSync(
@@ -261,7 +255,7 @@ function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string }
       `echo "$code" > "$MA_E2E_EXIT_FILE"\nexit "$code"\n`,
   );
   chmodSync(wrapper, 0o700);
-  return { env, args: [...envArgs(setup.env ?? {}), "--static", ui, ...(file === null ? [] : [file])], wrapper };
+  return { env, args: ["--static", ui, ...(file === null ? [] : [file])], wrapper };
 }
 
 /**
