@@ -35,6 +35,10 @@ struct Dynamic {
     prefix: String,
     /// Fichier (relatif à la racine) qui compose la clé.
     file: String,
+    /// Forme écrite dans `file` quand elle diffère du préfixe ou du suffixe (`open-${kind}`,
+    /// `video-${k}-tip`) ; par défaut, le préfixe ou le suffixe lui-même.
+    #[serde(default)]
+    needle: Option<String>,
 }
 
 /// Fichiers sources où une clé peut être citée : `app/src` et `crates/*/src`, hors tests.
@@ -167,6 +171,18 @@ pub fn check(root: &Path) -> anyhow::Result<Vec<String>> {
             issues.push(format!("i18n.toml : same_text : {k} : clé inconnue"));
         }
     }
+    check_declarations(root, &cfg, &all_keys, &mut issues);
+    Ok(issues)
+}
+
+/// Déclarations de préfixes et de suffixes : chacune correspond à une clé, et son fichier contient
+/// la forme qui compose la clé.
+fn check_declarations(
+    root: &Path,
+    cfg: &Config,
+    all_keys: &BTreeSet<String>,
+    issues: &mut Vec<String>,
+) {
     for (kind, list) in [
         ("dynamic_prefixes", &cfg.dynamic_prefixes),
         ("dynamic_suffixes", &cfg.dynamic_suffixes),
@@ -186,15 +202,20 @@ pub fn check(root: &Path) -> anyhow::Result<Vec<String>> {
                     d.prefix
                 ));
             }
-            if !root.join(&d.file).is_file() {
-                issues.push(format!(
+            let needle = d.needle.as_deref().unwrap_or(&d.prefix);
+            match std::fs::read_to_string(root.join(&d.file)) {
+                Ok(src) if src.contains(needle) => {}
+                Ok(_) => issues.push(format!(
+                    "i18n.toml : {kind} : « {} » : {} ne contient pas « {needle} »",
+                    d.prefix, d.file
+                )),
+                Err(_) => issues.push(format!(
                     "i18n.toml : {kind} : « {} » : fichier {} introuvable",
                     d.prefix, d.file
-                ));
+                )),
             }
         }
     }
-    Ok(issues)
 }
 
 /// `cargo xtask i18n check` : imprime les écarts, `false` s'il y en a.
@@ -330,6 +351,38 @@ mod tests {
         f.put("app/src/x.tsx", "t(\"a\"); t(\"b\");");
         one(&check(&f.0).unwrap(), "a");
         f.put("locales/i18n.toml", "same_text = [\"a\"]\n");
+        assert_eq!(check(&f.0).unwrap(), Vec::<String>::new());
+    }
+
+    #[covers("I18N.KEYS.01")]
+    #[test]
+    fn declared_file_not_composing_prefix_is_reported() {
+        let f = Fake::new("composing");
+        f.put("locales/fr/ui.ftl", "panel-a = Un\nopen-home = Maison\n");
+        f.put("locales/en/ui.ftl", "panel-a = One\nopen-home = Home\n");
+        f.put("app/src/x.tsx", "t(`panel-${id}`);");
+        f.put("app/src/y.tsx", "t(`open-${kind}`);");
+        let cfg = |panel_file: &str, needle: &str| {
+            format!(
+                "[[dynamic_prefixes]]\nprefix = \"panel-\"\nfile = \"{panel_file}\"\n\
+                 [[dynamic_prefixes]]\nprefix = \"open-home\"\nfile = \"app/src/y.tsx\"\n{needle}"
+            )
+        };
+        // Le fichier déclaré pour `panel-` ne le compose pas ; `open-home` sans needle non plus.
+        f.put("locales/i18n.toml", &cfg("app/src/y.tsx", ""));
+        let issues = check(&f.0).unwrap();
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.contains("panel-") && i.contains("y.tsx"))
+        );
+        assert!(issues.iter().any(|i| i.contains("open-home")));
+        // Fichier juste et needle explicite : plus d'écart.
+        f.put(
+            "locales/i18n.toml",
+            &cfg("app/src/x.tsx", "needle = \"open-${kind}\"\n"),
+        );
         assert_eq!(check(&f.0).unwrap(), Vec::<String>::new());
     }
 }

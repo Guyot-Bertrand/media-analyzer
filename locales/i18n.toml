@@ -59,8 +59,6 @@ same_text = [
     "data-codec",
     "data-group-pos",
     "data-group-ts",
-    "data-offset",
-    "data-offset-hex",
     "data-structure",
     "data-tab-ts",
     "data-track-audio",
@@ -157,7 +155,8 @@ same_text = [
 ]
 
 # Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
-# est utilisé. Chaque entrée nomme le fichier qui compose la clé.
+# est utilisé. `file` doit contenir le préfixe, ou le champ `needle` quand le code écrit une autre
+# forme (`open-${kind}`) : `cargo xtask i18n check` le vérifie.
 [[dynamic_prefixes]]
 prefix = "analysis-kind-"
 file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
@@ -199,12 +198,49 @@ prefix = "export-dlg-format-"
 file = "app/src/components/ExportDialog/ExportDialog.tsx"
 
 [[dynamic_prefixes]]
-prefix = "fmt-"
+prefix = "fmt-ts"
 file = "app/src/components/FormatChoiceDialog/FormatChoiceDialog.tsx"
+needle = "fmt-${f}"
 
 [[dynamic_prefixes]]
-prefix = "nav-"
+prefix = "fmt-h264"
+file = "app/src/components/FormatChoiceDialog/FormatChoiceDialog.tsx"
+needle = "fmt-${f}"
+
+[[dynamic_prefixes]]
+prefix = "fmt-hevc"
+file = "app/src/components/FormatChoiceDialog/FormatChoiceDialog.tsx"
+needle = "fmt-${f}"
+
+[[dynamic_prefixes]]
+prefix = "fmt-mpeg2"
+file = "app/src/components/FormatChoiceDialog/FormatChoiceDialog.tsx"
+needle = "fmt-${f}"
+
+[[dynamic_prefixes]]
+prefix = "nav-first"
 file = "app/src/components/ThumbnailBar/NavButton.tsx"
+needle = "nav-${id"
+
+[[dynamic_prefixes]]
+prefix = "nav-prev"
+file = "app/src/components/ThumbnailBar/NavButton.tsx"
+needle = "nav-${id"
+
+[[dynamic_prefixes]]
+prefix = "nav-next"
+file = "app/src/components/ThumbnailBar/NavButton.tsx"
+needle = "nav-${id"
+
+[[dynamic_prefixes]]
+prefix = "nav-last"
+file = "app/src/components/ThumbnailBar/NavButton.tsx"
+needle = "nav-${id"
+
+[[dynamic_prefixes]]
+prefix = "nav-mode-"
+file = "app/src/components/ThumbnailBar/ThumbnailBar.tsx"
+needle = "nav-mode-${m}"
 
 [[dynamic_prefixes]]
 prefix = "open-col-"
@@ -213,14 +249,17 @@ file = "app/src/components/FileBrowser/FileList.tsx"
 [[dynamic_prefixes]]
 prefix = "open-home"
 file = "app/src/components/FileBrowser/FileBrowser.tsx"
+needle = "open-${kind}"
 
 [[dynamic_prefixes]]
 prefix = "open-root"
 file = "app/src/components/FileBrowser/FileBrowser.tsx"
+needle = "open-${kind}"
 
 [[dynamic_prefixes]]
 prefix = "open-recent"
 file = "app/src/components/FileBrowser/FileBrowser.tsx"
+needle = "open-${kind}"
 
 [[dynamic_prefixes]]
 prefix = "recent-state-"
@@ -273,6 +312,7 @@ file = "app/src/components/SyntaxView/rowView.ts"
 [[dynamic_prefixes]]
 prefix = "term-"
 file = "app/src/components/TransportView/TransportView.tsx"
+needle = "term-${name}"
 
 [[dynamic_prefixes]]
 prefix = "tr-ind-"
@@ -281,18 +321,41 @@ file = "app/src/components/TransportView/indicators.ts"
 [[dynamic_prefixes]]
 prefix = "tr-p1"
 file = "app/src/components/TransportView/TransportView.tsx"
+needle = "tr-${p}"
 
 [[dynamic_prefixes]]
 prefix = "tr-p2"
 file = "app/src/components/TransportView/TransportView.tsx"
+needle = "tr-${p}"
 
 [[dynamic_prefixes]]
 prefix = "tr-kpi-"
 file = "app/src/components/TransportView/TransportView.tsx"
 
 [[dynamic_prefixes]]
-prefix = "tr-pcr-col-"
+prefix = "tr-pcr-col-time"
 file = "app/src/components/TransportView/PcrPanel.tsx"
+needle = "tr-pcr-col-${c}"
+
+[[dynamic_prefixes]]
+prefix = "tr-pcr-col-rate"
+file = "app/src/components/TransportView/PcrPanel.tsx"
+needle = "tr-pcr-col-${c}"
+
+[[dynamic_prefixes]]
+prefix = "tr-pcr-col-dev-min"
+file = "app/src/components/TransportView/PcrPanel.tsx"
+needle = "tr-pcr-col-${c}"
+
+[[dynamic_prefixes]]
+prefix = "tr-pcr-col-dev-max"
+file = "app/src/components/TransportView/PcrPanel.tsx"
+needle = "tr-pcr-col-${c}"
+
+[[dynamic_prefixes]]
+prefix = "tr-pcr-col-pcrs"
+file = "app/src/components/TransportView/PcrPanel.tsx"
+needle = "tr-pcr-col-${c}"
 
 [[dynamic_prefixes]]
 prefix = "video-mode-"
@@ -303,20 +366,59 @@ prefix = "video-ovl-"
 file = "app/src/components/VideoView/VideoView.tsx"
 
 [[dynamic_prefixes]]
-prefix = "video-y"
+prefix = "video-y-tip"
 file = "app/src/components/VideoView/VideoView.tsx"
+needle = "video-${k}-tip"
 
 [[dynamic_prefixes]]
-prefix = "video-u"
+prefix = "video-u-tip"
 file = "app/src/components/VideoView/VideoView.tsx"
+needle = "video-${k}-tip"
 
 [[dynamic_prefixes]]
-prefix = "video-v"
+prefix = "video-v-tip"
 file = "app/src/components/VideoView/VideoView.tsx"
+needle = "video-${k}-tip"
 
 [[dynamic_prefixes]]
-prefix = "welcome-mod-"
+prefix = "welcome-mod-ts"
 file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-es"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-audio"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-structure"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-tr"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-syntax"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-image"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-report"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
 
 # Infobulles composées : `<clé>-tip` est utilisée quand `<clé>` l'est.
 [[dynamic_suffixes]]
