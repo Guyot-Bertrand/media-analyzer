@@ -400,7 +400,7 @@ Le recul vient du moteur : il est déjà entier dans `t5b-moteur`, où l'interfa
 
 **En avant à 5 pas par seconde, les vignettes de fin de GOP ne sont plus dessinées pendant la navigation** : le décodeur n'a pas le temps de faire et le préchargement de la vue et la vignette entrante (décodée depuis son RAP, jusqu'à 50 images de `uhd_big`). Elles le sont dès l'arrêt (ligne « pas avant à 200 ms » du tableau précédent). En arrière, rien de tel.
 
-### 6.5 Choix d'ergonomie (non tranché)
+### 6.5 Choix d'ergonomie (tranché le 2026-12-18)
 
 | Option | Pas avant à 200 ms (fenêtre) | Vignettes pendant le défilement | Coût |
 |---|---|---|---|
@@ -408,6 +408,8 @@ Le recul vient du moteur : il est déjà entier dans `t5b-moteur`, où l'interfa
 | (b) Vignettes avant le préchargement (comportement de `t5`), corrections de la page gardées | p95 de l'ordre de 300 ms attendu (moteur seul : 274) | toutes, p50 0,34 s | cible du pas non tenue |
 | (c) Vignette tirée de l'image de la vue déjà en cache (réduction dans le moteur) | inchangé (a) | toutes, sans décodage | image réduite deux fois (pas au pixel près de l'actuelle) ; seulement au zoom Ajusté ; code nouveau |
 | (d) Second décodeur réservé aux vignettes | inchangé (a) attendu | toutes | exclu par la spec de M5 §3.3 ; mémoire et GPU partagés |
+
+**Choix du 2026-12-18** : l'option (a) est gardée, c'est-à-dire que les vignettes de fin de GOP ne sont pas dessinées pendant un défilement avant rapide (5 pas par seconde) et le sont dès l'arrêt. Décision du coordinateur, faute de réponse du porteur ; **réversible** (les options (b) à (d) restent ouvertes, au prix indiqué ci-dessus).
 
 ### 6.6 Tâche 6 (lectures annexes après l'image) : sans objet
 
@@ -419,3 +421,56 @@ Le plan ne la fait que si un seuil n'est pas tenu avec 20 % de marge sous Xvfb. 
 - « Pas après un lot de vignettes » : p95 102 ms contre 95 en `t5` (10 lots, 100 pas) ; écart de l'ordre du bruit, sans cible.
 - Sous Xvfb, le dessin WebGL n'est pas celui de l'écran réel ; la part de la page peut y différer (§4.6).
 - Le délai pendant la navigation continue est une estimation (rapprochement des tickets) ; le navigateur n'a pas de relevé d'appels.
+
+## 7. Tâche 4b et verdict
+
+Campagne `t4b` : code mesuré b1a2821 (Tâche 4b : traitement des touches changé, focus rendu à la vue après « Aller à », frappes de navigation gardées, pas vers l'image courante sans effet). Le code Rust n'a pas changé depuis `t5b` (dernier commit sous `crates/` : 25caf4c, commentaires) ; l'interface (`app/dist`) change. Fenêtre sous Xvfb (1920×1080, dpr 1), `MA_MEASURE_GREP=uhd_big`, repos final de 10 min (valeur par défaut), le 2026-12-18 de 09 h 06 à 09 h 18 (heure de Paris). Résultats : `target/bench/m7/ui/t4b/` (non versionné) ; `version.txt` : commit, SHA-256 de `app/dist/assets/index-*.js`, de `ma-bridge` et de `media-analyzer`.
+
+### 7.1 Pas et sauts, `uhd_big` (fenêtre)
+
+Durées en ms, p50 / p95 / max. `badPixels` 0 partout (`unchecked` 200 au zoom 100 %, comme en `t5b`). `uhdMode` : `hardware`. Sauts : 100, graine `0x6d36`.
+
+| Série | `t5b` | `t4b` | Écart du p95 | Cible |
+|---|---|---|---|---|
+| pas avant | 45 / 59 / 122 | 45 / 62 / 109 | +5 % | p95 < 100 : tenue |
+| pas avant à 200 ms | 58 / 68 / 112 | 54 / 71 / 133 | +4 % | p95 < 100 : tenue |
+| pas arrière (200 ms) | 60 / 75 / 105 | 61 / 80 / 216 | +7 % | p95 < 100, max < 250 : tenues |
+| sauts | 241 / 348 / 356 | 240 / 340 / 416 | -2 % | p95 < 500 : tenue |
+| pas avant à 100 % | 47 / 74 / 95 | 48 / 68 / 118 | -8 % | p95 < 100 : tenue |
+| pas après un lot de vignettes | 45 / 102 / 116 | 47 / 82 / 111 | -20 % | — |
+
+Aucun p95 ne dérive de plus de 20 % vers le haut. Les maxima sont plus larges sur trois séries (pas arrière 216 contre 105, sauts 416 contre 356, pas avant à 200 ms 133 contre 112) : le p99 du pas arrière reste à 109 ms, c'est donc une valeur isolée ; le maximum du pas arrière (216) reste sous le seuil de 250 ms, mais avec 14 % de marge seulement, et une seule exécution ne dit pas si ce pic revient (voir §7.4).
+
+Délai des vignettes à la position finale (`thumbsAfterMs`, aucune en échec) : pas avant 497 ms (483), pas arrière 422 (348), sauts 466 (488), pas avant à 200 ms 410 (432) ; toutes sous 1 s. Charges au lancement des séries : 0,78 à 1,49 ; à la fin : 0,92 à 1,49 (garde de charge jamais déclenchée, `waitedS` 0). Ouverture jusqu'au titre 809 ms, indexation 5,8 s, analyses 17,3 s. Suivi TR 101 290 pendant l'analyse : 30 changements d'affichage (31 en `t5b`).
+
+### 7.2 Mémoire (PERF.MEM.01)
+
+Le banc relève la mémoire : somme des RSS des processus de l'application (`media-analyzer`, `WebKitNetworkProcess`, `WebKitWebProcess`) lue dans `/proc` pendant la série de mémoire (`uhd_big:memory-course`) et pendant le parcours de mesure (`memory-run`), plus les maxima par processus (`hwmMiB`) et un relevé au repos.
+
+| Mesure | `t5b` | `t4b` |
+|---|---|---|
+| pic du parcours (ouverture, 100 sauts, 200 pas avant, 200 pas arrière) | 1 136 Mio | **1 169 Mio** (moteur 620, WebKitWebProcess 501, WebKitNetworkProcess 49) |
+| pic de la série `memory-course` | 1 012 Mio | 1 028 Mio |
+| pics par processus (`hwmMiB`) | 611 + 641 + 49 | 623 + 566 + 49 |
+| repos après 10 min (0,07 % d'un cœur) | 1 072 Mio | 1 092 Mio |
+
+Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,comm` toutes les 5 s (`timeout` de 40 min), somme des processus `media-analyzer*` et `WebKit*`, 178 échantillons sur toute l'exécution (ouverture, analyses, séries et repos). Pic : **1 192 Mio** (moteur 622, WebKit 570), à 09 h 08, soit pendant le parcours. Le seuil est 2 Go (2 048 Mio) : **tenu avec 42 % de marge** par les deux relevés (1 169 et 1 192 Mio). Les valeurs de M6b (1 171 à 1 188 Mio pendant le parcours, 1 449 Mio au pic de l'exécution) sont retrouvées. Réserve : `ps` et `/proc` donnent le RSS (mémoire partagée comptée dans chaque processus), c'est la définition du critère.
+
+### 7.3 Verdict
+
+| Exigence | Seuil | Mesure sous Xvfb (`t4b`, fenêtre, `uhd_big`) | Résultat |
+|---|---|---|---|
+| PERF.STEP.01 | pas avant p95 < 100 ms, zoom Ajusté et 100 % | 62 ms (cadencé à 200 ms : 71) ; 100 % : 68 ms | tenu |
+| PERF.STEP.02 | pas arrière p95 < 100 ms, max < 250 ms | p95 80 ms, max 216 ms | tenu (marge du maximum 14 %) |
+| PERF.SEEK.01 | saut p95 < 500 ms | 340 ms | tenu |
+| PERF.MEM.01 | somme des RSS < 2 Go | 1 169 Mio (banc), 1 192 Mio (`ps`) | tenu |
+
+**Verdict sous Xvfb : les quatre seuils sont tenus** en décodage matériel (`uhdMode: hardware`), sans pixel faux. La marge sur chaque p95 est d'au moins 20 % (80 ms contre 100 pour le pas arrière). Navigateur : non remesuré à cette campagne (la Tâche 4b ne touche que le traitement des touches de la fenêtre ; dernière mesure : `t5b`, §6.3).
+
+**Verdict sur l'écran réel : en attente de l'accord du porteur.** Aucune série n'a été lancée sur son écran. Commande prête : `MA_MEASURE_GREP=uhd_big MA_MEASURE_REST_S=60 npm run measure:screen` (dans `app/`, avec les variables de `13-mesures-m6b.md` §7 : `MA_E2E_BIN`, `MA_E2E_STATIC`, `MA_CORPUS_DIR`, binaires de mesure et `app/dist` à jour). Points à vérifier dans `window.json` : `screen: "real"` ; rendu matériel prouvé autrement que par le nom WebGL, que WebKitGTK masque (« Apple GPU » ; par exemple processeur et GPU relevés pendant la série, ou comparaison des durées au profil de rendu) ; `uhdMode: "hardware"` ; `badPixels: 0` sur toutes les séries ; garde de visibilité franchie (`document.visibilityState` visible).
+
+### 7.4 Réserves
+
+- Une seule exécution (fenêtre seulement). Le maximum du pas arrière (216 ms) n'a pas été revu : il peut être du bruit de la machine partagée (charge 0,9 pendant la série) comme un effet de la Tâche 4b ; à surveiller à la prochaine campagne.
+- Sous Xvfb, le dessin WebGL n'est pas celui de l'écran réel (§4.6) ; le verdict de fin de M7 reste lié à la mesure sur l'écran réel.
+- Pas de campagne navigateur pour `t4b`.
