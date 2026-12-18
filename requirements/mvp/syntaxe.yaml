@@ -88,13 +88,20 @@
   # 2026-12-14 (M6a, Tâche 17) : tranché par le contrôleur, à valider par le porteur — l'élément
   # prend la couleur de la gravité de la règle rendue par le moteur ; la valeur réservée de
   # `syn_sps_reserved` (`syn-h264-sps-reserved-zero`) est un avertissement dans ma-h264 : orange.
+  # 2026-12-16 (M7, décision du porteur) : la gravité du moteur est gardée, le critère est corrigé
+  # (rouge pour une erreur, orange pour un avertissement) ; le test de l'orange est gardé et un
+  # fichier du corpus à valeur interdite (`syn_sps_forbidden`, règle `syn-h264-sps-bit-depth`,
+  # gravité erreur) couvre le rouge.
+  # Ancien critère : « Un SPS corrompu du corpus (valeur réservée) affiche l'élément en rouge,
+  # l'infobulle cite la règle, et le rapport contient un message de famille « Syntaxe ». »
   acceptance:
-    - Un SPS corrompu du corpus (valeur réservée) affiche l'élément en rouge, l'infobulle cite la règle, et le rapport contient un message de famille « Syntaxe ».
+    - Une valeur interdite du corpus affiche l'élément en rouge, une valeur réservée que le décodeur ignore en orange ; l'infobulle cite la règle et le rapport contient un message de famille « Syntaxe ».
   levels: [unit, ui]
   source: 01 §F5 ; 03 §4.5
   # 2026-12-15 (M6a, revue finale V-I7) : repasse à validated — en attente de la décision du porteur
   # (sévérité du moteur = avertissement, orange) ; le critère dit « en rouge », le test vérifie l'orange.
-  status: validated
+  # 2026-12-16 (M7) : décision du porteur prise, critère aligné.
+  status: implemented
 
 - id: SYN.ROBUST.01
   title: Parseurs tolérants aux flux corrompus
