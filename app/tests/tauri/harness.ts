@@ -3,9 +3,7 @@
 // d'image incrusté dans les pixels du canvas (lecture commune au pont, `tests/bridge/views.ts`),
 // attentes qui disent l'état de la page en cas d'échec, relance de l'application dans un autre
 // environnement (`relaunch`).
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { $, browser } from "@wdio/globals";
 import { VIDEO_CANVAS, codeOf, frameCode } from "../bridge/views";
 
@@ -44,29 +42,15 @@ export function envArgs(env: Record<string, string>): string[] {
   });
 }
 
-/** Nom de locale normalisé comme `locale -a` (« de_DE.UTF-8 » ⇒ « de_de.utf8 »). */
-const localeKey = (name: string): string => name.toLowerCase().replace(/-/g, "");
-
 /**
- * Langue du système `lang` (valeur de `LANG`, « de_DE.UTF-8 ») : les variables qui l'emporteraient
- * sur `LANG` (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LC_CTYPE`), héritées de l'environnement du
- * lanceur, sont vidées (vide = absente pour la glibc et GLib). Locale absente de la machine
- * (`locale -a`) : compilée par `localedef` dans le dossier de la session, désigné par `LOCPATH`,
- * comme sur un système installé dans cette langue (WebKitGTK tire la langue du navigateur de la
- * locale chargée : une locale absente ne se charge pas et vaudrait « C »).
+ * Langue du système : `LANG` = `lang`, plus les variables de `extra` (`LC_MESSAGES`, `LANGUAGE`…) ;
+ * celles qui l'emporteraient sur `LANG` (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LC_CTYPE`),
+ * héritées de l'environnement du lanceur, sont vidées (vide = absente pour la glibc et GLib).
+ * Aucune locale n'est compilée : une locale absente de la machine reste absente, comme chez un
+ * utilisateur qui ne l'a pas générée.
  */
-export function langEnv(lang: string): Record<string, string> {
-  const env: Record<string, string> = { LANGUAGE: "", LC_ALL: "", LC_MESSAGES: "", LC_CTYPE: "", LANG: lang };
-  const installed = execFileSync("locale", ["-a"], { encoding: "utf8", timeout: 10_000 }).split("\n").map(localeKey);
-  if (installed.includes(localeKey(lang))) return env;
-  const [name, charset = "UTF-8"] = lang.split(".");
-  if (name === undefined || !/^[a-z]{2,3}_[A-Z]{2}$/.test(name)) throw new Error(`locale refusée : ${lang}`);
-  const dir = join(session().root, "locales");
-  if (!existsSync(join(dir, lang))) {
-    mkdirSync(dir, { recursive: true });
-    execFileSync("localedef", ["-i", name, "-f", charset, join(dir, lang)], { stdio: "inherit", timeout: 60_000 });
-  }
-  return { ...env, LOCPATH: dir };
+export function langEnv(lang: string, extra: Record<string, string> = {}): Record<string, string> {
+  return { LANGUAGE: "", LC_ALL: "", LC_MESSAGES: "", LC_CTYPE: "", LANG: lang, ...extra };
 }
 
 /**

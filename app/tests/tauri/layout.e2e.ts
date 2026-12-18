@@ -130,21 +130,38 @@ describe("layout", () => {
     expect(overlaps).toEqual([]);
   });
 
+  /** Relance l'application avec `env` et rend la langue affichée (document et barre d'outils). */
+  async function startedIn(env: Record<string, string>, lang: "fr" | "en"): Promise<void> {
+    await relaunch(env);
+    await waitOpened(session().file ?? "");
+    const shown = await shownLanguage();
+    expect({ env, lang: shown.lang }).toEqual({ env, lang });
+    expect(shown.labels).toContain(catalogue(lang, "tb-next-error"));
+  }
+
   it("system language en_US starts the interface in english", async () => {
     covers("I18N.LANG.01");
-    await relaunch(langEnv("en_US.UTF-8"));
-    await waitOpened(session().file ?? "");
-    const { lang, labels } = await shownLanguage();
-    expect(lang).toBe("en");
-    expect(labels).toContain(catalogue("en", "tb-next-error"));
+    await startedIn(langEnv("en_US.UTF-8"), "en");
   });
 
-  it("system language de_DE starts the interface in french", async () => {
+  it("system language de_DE starts the interface in french even without its locale installed", async () => {
     covers("I18N.LANG.01");
-    await relaunch(langEnv("de_DE.UTF-8"));
-    await waitOpened(session().file ?? "");
-    const { lang, labels } = await shownLanguage();
-    expect(lang).toBe("fr");
-    expect(labels).toContain(catalogue("fr", "tb-next-error"));
+    // Aucune locale compilée : sur cette machine, de_DE peut manquer (WebKitGTK annoncerait alors en-US).
+    await startedIn(langEnv("de_DE.UTF-8"), "fr");
+  });
+
+  it("c and empty system languages start the interface in french", async () => {
+    covers("I18N.LANG.01");
+    await startedIn(langEnv("C"), "fr");
+    await startedIn(langEnv("POSIX"), "fr");
+    await startedIn(langEnv(""), "fr");
+  });
+
+  it("messages language decides over the character type language", async () => {
+    covers("I18N.LANG.01");
+    // LC_MESSAGES anglais, LANG français : WebKitGTK (LC_CTYPE) dirait français ; la langue des
+    // messages du système, lue par l'application, est l'anglais.
+    await startedIn(langEnv("fr_FR.UTF-8", { LC_MESSAGES: "en_US.UTF-8" }), "en");
+    await startedIn(langEnv("en_US.UTF-8", { LC_ALL: "fr_FR.UTF-8" }), "fr");
   });
 });
