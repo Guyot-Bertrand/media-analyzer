@@ -34,10 +34,12 @@ export function useNavTargets(
   video: number | null,
   mode: NavMode,
   presIdx: number | null,
-): NavTargets | null {
+): { targets: NavTargets | null; failed: boolean } {
   const client = useClient();
   const [tick, setTick] = useState(0);
   const [got, setGot] = useState<{ key: string; targets: NavTargets } | null>(null);
+  // Image dont la dernière lecture des cibles a échoué (effacée à la lecture suivante réussie).
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   useEffect(() => client.onEvent((e) => e.type === "index_progress" && setTick((t) => t + 1)), [client]);
   const key = session === null || video === null || presIdx === null ? null : `${session}:${video}:${mode}:${presIdx}`;
   useEffect(() => {
@@ -45,10 +47,14 @@ export function useNavTargets(
     let live = true;
     client.answer("nav_targets", { session, video, mode, pres_idx: presIdx }).then(
       (targets) => {
-        if (live) setGot({ key, targets });
+        if (!live) return;
+        setGot({ key, targets });
+        setFailedKey(null);
       },
       (e: unknown) => {
-        // Cibles inconnues : les boutons restent inactifs (la vue dit l'échec de l'image).
+        // Cibles inconnues : les boutons restent inactifs (la vue dit l'échec de l'image) et les
+        // frappes retenues sont abandonnées (`failed`).
+        if (live) setFailedKey(key);
         if (live && !(e instanceof EngineFailure || e instanceof TransportFailure)) console.error("nav_targets failed", e);
       },
     );
@@ -56,7 +62,7 @@ export function useNavTargets(
       live = false;
     };
   }, [client, key, session, video, mode, presIdx, tick]);
-  return got !== null && got.key === key ? got.targets : null;
+  return { targets: got !== null && got.key === key ? got.targets : null, failed: failedKey !== null && failedKey === key };
 }
 
 /**
@@ -125,6 +131,7 @@ export function useHeldKeys(
   session: SessionId | null,
   mode: NavMode,
   targets: NavTargets | null,
+  failed: boolean,
   go: (presIdx: number) => void,
 ): { press(id: ButtonId, repeat: boolean): void } {
   const held = useRef<Held | null>(null);
@@ -138,7 +145,9 @@ export function useHeldKeys(
   };
   const step = (t: NavTargets, id: ButtonId): boolean => {
     const target = t[id];
-    if (target.type !== "frame") return false;
+    // Pas vers l'image déjà courante (Début sur la première, Fin sur la dernière) : rien ne change,
+    // les cibles restent celles de cette image et ne sont pas « employées ».
+    if (target.type !== "frame" || target.pres_idx === store.getState().current?.presIdx) return false;
     used.current = t;
     go(target.pres_idx);
     return true;
@@ -159,13 +168,20 @@ export function useHeldKeys(
     if (targets !== null && targets !== used.current) play(targets);
   }, [targets]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Lecture des cibles échouée : les frappes retenues seraient jouées bien plus tard, à une lecture
+  // réussie sans rapport avec elles ; elles sont abandonnées.
+  useLayoutEffect(() => {
+    if (failed) held.current = null;
+  }, [failed]);
+
   const press = (id: ButtonId, repeat: boolean): void => {
     const known = targets !== null && targets !== used.current ? targets : null;
     if (known !== null && live() === null) {
       step(known, id);
       return;
     }
-    if (repeat) return;
+    // Cibles illisibles : la frappe ne serait jouée que par une lecture réussie bien plus tard.
+    if (repeat || failed) return;
     const h = live();
     if (h === null) held.current = { keys: [id], holds: beginNavigation(store), mode, session };
     else h.keys.push(id);

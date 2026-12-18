@@ -145,6 +145,82 @@ describe("held keystrokes", () => {
   });
 });
 
+describe("keystrokes and failures", () => {
+  beforeEach(mockBarWidth);
+  afterEach(() => vi.restoreAllMocks());
+
+  const progress = (nav: { transport: { emit(e: never): void } }): void =>
+    act(() =>
+      nav.transport.emit({
+        type: "index_progress",
+        session: 1,
+        index: { bytes_done: 1_880_000, bytes_total: 1_880_000, complete: true, cancelled: false },
+        frames: [],
+      } as never),
+    );
+
+  test("home on the first frame then an arrow is one step", async () => {
+    const { store } = renderBar(syntheticNavEngine(), 0);
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    press("Home");
+    expect(currentPres(store)).toBe(0);
+    press("ArrowRight");
+    await waitFor(() => expect(currentPres(store)).toBe(1));
+    // Une touche maintenue après un pas vers l'image déjà courante : la répétition n'est pas perdue.
+    await waitFor(() => expect(screen.getByTestId("nav-first")).not.toHaveAttribute("aria-disabled"));
+    press("Home");
+    await waitFor(() => expect(currentPres(store)).toBe(0));
+  });
+
+  test("end on the last frame then an arrow is one step", async () => {
+    const { store } = renderBar(syntheticNavEngine(), 24);
+    await waitFor(() => expect(screen.getByTestId("nav-prev")).not.toHaveAttribute("aria-disabled"));
+    press("End");
+    expect(currentPres(store)).toBe(24);
+    press("ArrowLeft");
+    await waitFor(() => expect(currentPres(store)).toBe(23));
+  });
+
+  test("a held key is dropped when the targets cannot be read, not replayed later", async () => {
+    let calls = 0;
+    const nav = syntheticNavEngine({ targetsError: () => (calls++ === 0 ? { type: "io", kind: "truncated" } : null) });
+    const { store } = renderBar(nav, 5);
+    press("ArrowRight");
+    await settle();
+    expect(calls).toBe(1);
+    // Lecture réussie plus tard (progression de l'index) : la frappe n'est pas rejouée.
+    progress(nav);
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    await settle();
+    expect(currentPres(store)).toBe(5);
+  });
+
+  test("a keystroke after the targets failed is not held", async () => {
+    let calls = 0;
+    const nav = syntheticNavEngine({ targetsError: () => (calls++ === 0 ? { type: "io", kind: "truncated" } : null) });
+    const { store } = renderBar(nav, 5);
+    await settle();
+    press("ArrowRight");
+    progress(nav);
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    await settle();
+    expect(currentPres(store)).toBe(5);
+  });
+
+  test("f8 repeat is not ignored once the message had no frame", async () => {
+    const rows = [syntheticIssueRow(10, 15), syntheticIssueRow(4, 4)];
+    const nav = syntheticNavEngine({ rows, reportTargetNone: true });
+    renderBar(nav, 0);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(2));
+    const asked = (): number => nav.transport.calls.filter((c) => c.method === "report_target").length;
+    press("F8");
+    await waitFor(() => expect(screen.getByTestId("nav-notice")).toBeInTheDocument());
+    expect(asked()).toBe(1);
+    press("F8", { repeat: true });
+    await waitFor(() => expect(asked()).toBe(2));
+  });
+});
+
 describe("goto focus", () => {
   beforeEach(mockBarWidth);
   afterEach(() => {
