@@ -70,6 +70,9 @@ pub struct Sequence {
     pub chroma_format: Option<u8>,
     /// `display_horizontal_size`, `display_vertical_size` (`sequence_display_extension`).
     pub display_size: Option<(u16, u16)>,
+    /// `matrix_coefficients` (`sequence_display_extension`, si `colour_description`). MPEG-2 n'a
+    /// pas d'indicateur de plage : toujours limitée.
+    pub matrix_coefficients: Option<u8>,
     /// Aucune `sequence_extension` reçue depuis le `sequence_header`.
     pub mpeg1: bool,
 }
