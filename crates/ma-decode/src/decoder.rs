@@ -1,7 +1,7 @@
 //! Traits `Decoder` et `DecoderFactory`, et types associés.
 
 use crate::Codec;
-use crate::types::{Planes, Size, Viewport};
+use crate::types::{ColorSpec, Planes, Size, Viewport};
 
 /// Mode de décodage effectif, déduit des images produites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,12 +47,14 @@ pub enum Received {
     Drained,
     /// Image décodée puis jetée (`want` a renvoyé `None`) : aucune conversion ni transfert.
     Discarded { pts: i64 },
-    /// Image décodée et convertie ; `full` est la taille d'affichage réelle de l'image décodée.
+    /// Image décodée et convertie ; `full` est la taille d'affichage réelle de l'image décodée,
+    /// `color` la matrice et la plage à appliquer à ses échantillons.
     Frame {
         pts: i64,
         image: Planes,
         corrupt: bool,
         full: Size,
+        color: ColorSpec,
     },
 }
 

@@ -1,12 +1,13 @@
 // Rendu WebGL2 d'une image rendue par le moteur (plans YUV 4:2:0 des quatre dispositions du
 // contrat), repris du banc de M1 (`tools/transport-bench/src/gl.ts`) : agrandissement ou réduction
-// au plus proche voisin vers toute la surface du canvas, BT.709 en plage limitée, composantes
+// au plus proche voisin vers toute la surface du canvas, matrice (BT.601, BT.709, BT.2020 à
+// luminance non constante) et plage (limitée ou pleine) de l'image rendue, composantes
 // masquables (Y masqué : valeur médiane ; U et V masqués : gris). Perte du contexte (pilote,
 // mémoire du GPU) : signalée, puis ressources reconstruites à sa restauration. Les vignettes
 // partagent un seul contexte (`createSharedRenderer` : canevas hors écran recopié dans le canevas
 // 2D de chaque vignette) plutôt qu'un contexte par vignette (le navigateur en limite le nombre).
 import type { PlaneDesc } from "@contract";
-import { isSemiPlanar, isWide, type Planes, type ViewOptions } from "./pixels";
+import { bitDepth, colorTransform, isSemiPlanar, isWide, type Planes, type ViewOptions } from "./pixels";
 
 export interface FrameRenderer {
   /**
@@ -51,6 +52,11 @@ uniform ivec2 canvasSize;
 uniform ivec2 texSize;
 uniform ivec2 chromaSize;
 uniform bvec3 show;
+// Matrice et plage de l'image (colorTransform de pixels.ts, référence rgbOfYuv) :
+// range = (décalage de Y, échelle de Y, décalage de Cb/Cr, échelle de Cb/Cr), à l'échelle 8 bits ;
+// coef = (Cr → R, Cb → G, Cr → G, Cb → B).
+uniform vec4 range;
+uniform vec4 coef;
 // Valeur ramenée à l'échelle 8 bits.
 float to8(uint v) {
   if (wide == 0) return float(v);
@@ -76,14 +82,25 @@ void main() {
   if (!show.x) y = 128.0;
   if (!show.y) u = 128.0;
   if (!show.z) v = 128.0;
-  // BT.709, plage limitée.
-  float Y = (y - 16.0) / 219.0;
-  float Cb = (u - 128.0) / 224.0;
-  float Cr = (v - 128.0) / 224.0;
-  color = vec4(clamp(vec3(Y + 1.5748 * Cr, Y - 0.1873 * Cb - 0.4681 * Cr, Y + 1.8556 * Cb), 0.0, 1.0), 1.0);
+  float Y = (y - range.x) * range.y;
+  float Cb = (u - range.z) * range.w;
+  float Cr = (v - range.z) * range.w;
+  color = vec4(clamp(vec3(Y + coef.x * Cr, Y + coef.y * Cb + coef.z * Cr, Y + coef.w * Cb), 0.0, 1.0), 1.0);
 }`;
 
-const UNIFORMS = ["texY", "texU", "texV", "wide", "semi", "canvasSize", "texSize", "chromaSize", "show"] as const;
+const UNIFORMS = [
+  "texY",
+  "texU",
+  "texV",
+  "wide",
+  "semi",
+  "canvasSize",
+  "texSize",
+  "chromaSize",
+  "show",
+  "range",
+  "coef",
+] as const;
 
 /** Objets GPU d'un contexte (recréés à sa restauration). */
 interface Resources {
@@ -246,6 +263,10 @@ class GlRenderer implements FrameRenderer {
     gl.uniform2i(loc.texSize, py.width, py.height);
     gl.uniform2i(loc.chromaSize, pc.width, pc.height);
     gl.uniform3i(loc.show, o.show.y ? 1 : 0, o.show.u ? 1 : 0, o.show.v ? 1 : 0);
+    // Matrice et plage du descripteur (lues sur chaque image) : aucune lecture du moteur en plus.
+    const color = colorTransform(d.matrix, d.full_range, bitDepth(d.layout));
+    gl.uniform4fv(loc.range, color.range);
+    gl.uniform4fv(loc.coef, color.coef);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 

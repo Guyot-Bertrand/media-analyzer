@@ -1,7 +1,7 @@
 // Images et données d'image synthétiques des tests de la vue Vidéo : mire de valeurs connues dans
 // les quatre dispositions de plans du contrat (strides avec bourrage), descripteur d'image rendue,
 // données d'une image HEVC à 4 tranches et 8 tiles. Pas des données du corpus ni des maquettes.
-import type { FrameData, FrameDescriptor, PixelLayoutName, PlaneDesc, ViewRect } from "@contract";
+import type { ColorMatrixName, FrameData, FrameDescriptor, PixelLayoutName, PlaneDesc, ViewRect } from "@contract";
 import type { Planes } from "../../video/pixels";
 
 export const SYNTHETIC_TICKET = 7;
@@ -31,13 +31,21 @@ const PAD = 6;
 
 /**
  * Mire `outW × outH` dans la disposition `layout`, rendue de la région `region` d'une image
- * `full` (par défaut : l'image entière, sans réduction).
+ * `full` (par défaut : l'image entière, sans réduction), en matrice `matrix` et plage `full_range`
+ * (par défaut : BT.709, plage limitée).
  */
 export function syntheticPlanes(
   layout: PixelLayoutName,
   outW: number,
   outH: number,
-  o: { region?: ViewRect; full?: { width: number; height: number }; pres_idx?: number; decode_idx?: number } = {},
+  o: {
+    region?: ViewRect;
+    full?: { width: number; height: number };
+    pres_idx?: number;
+    decode_idx?: number;
+    matrix?: ColorMatrixName;
+    full_range?: boolean;
+  } = {},
 ): Planes {
   const wide = layout === "planar10" || layout === "semi_planar10";
   const semi = layout === "semi_planar8" || layout === "semi_planar10";
@@ -103,6 +111,8 @@ export function syntheticPlanes(
     byte_len: offset,
     corrupt: false,
     mode: "software",
+    matrix: o.matrix ?? "bt709",
+    full_range: o.full_range ?? false,
   };
   return { descriptor, bytes };
 }

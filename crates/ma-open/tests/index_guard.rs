@@ -83,6 +83,18 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "mpeg2_576i_open",
         "MPEG-2 à GOP ouvert pour le mode RAP de l'interface (M6a, Tâche 10)",
     ),
+    (
+        "h264_576p_bt601",
+        "matrice BT.601 déclarée, couleurs du rendu (M7, Tâche 8)",
+    ),
+    (
+        "h264_720p_full_range",
+        "plage pleine déclarée, couleurs du rendu (M7, Tâche 8)",
+    ),
+    (
+        "h264_720p_unspecified",
+        "couleurs non déclarées, repli du rendu (M7, Tâche 8)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].

@@ -22,9 +22,10 @@ use ma_decode::{
     Received, Rect, Size, Viewport,
 };
 use ma_engine::api::{
-    ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameIndex, FrameOutcome,
-    FramePixels, FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply,
-    ReportFilter, ReportFrom, RequestField, SessionId, SessionState, UnsupportedReason, ViewRect,
+    ApiError, ColorMatrixName, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameIndex,
+    FrameOutcome, FramePixels, FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE,
+    PixelLayoutName, Reply, ReportFilter, ReportFrom, RequestField, SessionId, SessionState,
+    UnsupportedReason, ViewRect,
 };
 use ma_engine::{QUERY_BUDGET, RETIRE_WAIT, THUMB_KEEP, TestHooks};
 use ma_io::{IoError, ReadAt};
@@ -855,6 +856,49 @@ fn size_change_in_the_stream_bounds_the_viewport() {
             (bounded.out_width, bounded.out_height),
             (expected.width, expected.height)
         );
+    }
+}
+
+/// Couleurs du flux (M7, Tâche 8) : matrice et plage de l'image rendue, déclarées ou en repli
+/// (BT.601 jusqu'à 576 lignes, BT.709 au-delà ; plage limitée), au zoom Ajusté comme à 100 %.
+#[test]
+fn descriptor_carries_the_stream_colors() {
+    let t = engine_with_ffmpeg();
+    for (name, matrix, full_range) in [
+        ("h264_576p_bt601", ColorMatrixName::Bt601, false),
+        ("h264_720p_full_range", ColorMatrixName::Bt601, true),
+        ("h264_720p_unspecified", ColorMatrixName::Bt709, false),
+    ] {
+        let (s, video) = open_indexed(&t, &corpus_file(name));
+        let dims = ma_testkit::manifest(name).dims();
+        for out in [(dims.w, dims.h), (dims.w / 2, dims.h / 2)] {
+            for pres in [0, 30] {
+                let (_, d) = frame(&t, s, req(video, pres, out));
+                assert_eq!(
+                    (d.matrix, d.full_range),
+                    (matrix, full_range),
+                    "{name} {pres} {out:?}"
+                );
+            }
+        }
+        t.close(s).unwrap();
+    }
+}
+
+/// Review Focus 4 : changement de séquence en cours de fichier, les couleurs suivent chaque image
+/// (1re séquence sans couleurs déclarées : BT.601 limitée à 240 lignes ; 2e : BT.709 pleine).
+#[test]
+fn colors_follow_each_sequence() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("h264_size_change"));
+    for pres in [0, 9, 10, 19, 12, 3, 0, 15] {
+        let want = if pres < 10 {
+            (ColorMatrixName::Bt601, false)
+        } else {
+            (ColorMatrixName::Bt709, true)
+        };
+        let (_, d) = frame(&t, s, req(video, pres, (320, 240)));
+        assert_eq!((d.matrix, d.full_range), want, "image {pres}");
     }
 }
 

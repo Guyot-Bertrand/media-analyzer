@@ -151,6 +151,50 @@ impl Planes {
     }
 }
 
+/// Matrice de passage `Y'CbCr` → `R'G'B'` du flux (coefficients Kr, Kb).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorMatrix {
+    /// UIT-R BT.601 (Kr 0,299, Kb 0,114).
+    Bt601,
+    /// UIT-R BT.709 (Kr 0,2126, Kb 0,0722).
+    Bt709,
+    /// UIT-R BT.2020, luminance non constante (Kr 0,2627, Kb 0,0593).
+    Bt2020Ncl,
+}
+
+/// Matrice et plage de couleur d'une image décodée, telles que le rendu doit les appliquer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ColorSpec {
+    pub matrix: ColorMatrix,
+    /// Plage pleine (0 à 2^n − 1) ; sinon limitée (16 à 235, 16 à 240 en chroma, sur 8 bits).
+    pub full_range: bool,
+}
+
+/// Hauteur (lignes) jusqu'à laquelle une matrice non précisée est BT.601 ; BT.709 au-delà.
+pub const SD_MAX_LINES: u32 = 576;
+
+impl ColorSpec {
+    /// Valeurs à appliquer à une image de `height` lignes : la matrice déclarée par le flux si
+    /// elle est l'une des trois connues (`None` : non précisée ou autre), sinon BT.601 jusqu'à
+    /// [`SD_MAX_LINES`] lignes et BT.709 au-delà ; plage non précisée : limitée.
+    #[must_use]
+    pub fn resolve(
+        declared: Option<ColorMatrix>,
+        full_range: Option<bool>,
+        height: u32,
+    ) -> ColorSpec {
+        let fallback = if height <= SD_MAX_LINES {
+            ColorMatrix::Bt601
+        } else {
+            ColorMatrix::Bt709
+        };
+        ColorSpec {
+            matrix: declared.unwrap_or(fallback),
+            full_range: full_range.unwrap_or(false),
+        }
+    }
+}
+
 /// Image décodée pour un viewport donné.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedFrame {
@@ -160,6 +204,9 @@ pub struct DecodedFrame {
     pub corrupt: bool,
     /// Taille d'affichage réelle de l'image décodée.
     pub full: Size,
+    /// Matrice et plage de couleur de l'image décodée (lues sur chaque image : elles suivent un
+    /// changement de séquence).
+    pub color: ColorSpec,
     pub blocks: Option<BlockTree>,
 }
 
@@ -322,8 +369,50 @@ mod tests {
             },
             corrupt: false,
             full: frame,
+            color: ColorSpec::resolve(None, None, frame.h),
             blocks: None,
         };
         assert_eq!(d.clone(), d);
+    }
+
+    #[test]
+    fn color_spec_keeps_a_declared_matrix() {
+        for m in [
+            ColorMatrix::Bt601,
+            ColorMatrix::Bt709,
+            ColorMatrix::Bt2020Ncl,
+        ] {
+            for h in [480, 576, 720, 2160] {
+                assert_eq!(ColorSpec::resolve(Some(m), Some(false), h).matrix, m);
+            }
+        }
+    }
+
+    #[test]
+    fn color_spec_falls_back_on_the_height() {
+        assert_eq!(
+            ColorSpec::resolve(None, None, 576).matrix,
+            ColorMatrix::Bt601
+        );
+        assert_eq!(
+            ColorSpec::resolve(None, None, 480).matrix,
+            ColorMatrix::Bt601
+        );
+        assert_eq!(
+            ColorSpec::resolve(None, None, 577).matrix,
+            ColorMatrix::Bt709
+        );
+        assert_eq!(
+            ColorSpec::resolve(None, None, 2160).matrix,
+            ColorMatrix::Bt709
+        );
+    }
+
+    #[test]
+    fn color_spec_range_defaults_to_limited() {
+        assert!(!ColorSpec::resolve(None, None, 720).full_range);
+        assert!(!ColorSpec::resolve(Some(ColorMatrix::Bt709), Some(false), 720).full_range);
+        assert!(ColorSpec::resolve(Some(ColorMatrix::Bt709), Some(true), 720).full_range);
+        assert!(ColorSpec::resolve(None, Some(true), 576).full_range);
     }
 }

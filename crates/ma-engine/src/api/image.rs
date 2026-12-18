@@ -55,6 +55,20 @@ pub enum PixelLayoutName {
     SemiPlanar10,
 }
 
+/// Matrice `Y'CbCr` → `R'G'B'` à appliquer à une image rendue : déclarée par le flux, sinon BT.601
+/// jusqu'à 576 lignes et BT.709 au-delà (matrice non précisée, ou autre).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorMatrixName {
+    /// UIT-R BT.601 (Kr 0,299, Kb 0,114).
+    Bt601,
+    /// UIT-R BT.709 (Kr 0,2126, Kb 0,0722).
+    Bt709,
+    /// UIT-R BT.2020, luminance non constante (Kr 0,2627, Kb 0,0593).
+    #[serde(rename = "bt2020_ncl")]
+    Bt2020Ncl,
+}
+
 /// Mode de décodage effectif.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +121,10 @@ pub struct FrameDescriptor {
     pub corrupt: bool,
     /// Mode du décodeur qui l'a rendue.
     pub mode: DecodeModeName,
+    /// Matrice de couleur de l'image (lue sur chaque image : suit un changement de séquence).
+    pub matrix: ColorMatrixName,
+    /// Plage pleine ; sinon limitée (plage non précisée : limitée).
+    pub full_range: bool,
 }
 
 /// Issue d'une demande d'image.

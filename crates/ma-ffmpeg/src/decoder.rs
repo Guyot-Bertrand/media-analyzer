@@ -15,7 +15,7 @@ use rsmpeg::ffi;
 use crate::cpu_scale::CpuScaler;
 use crate::gpu_scale::{self, GpuScaler};
 use crate::refusal::RefusalMemo;
-use crate::{hw, packet};
+use crate::{color, hw, packet};
 
 /// Fabrique de [`FfmpegDecoder`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,6 +102,12 @@ pub struct FfmpegDecoder {
     vpp_refused: RefusalMemo,
     /// Réduction et recadrage des images logicielles (libswscale).
     cpu: CpuScaler,
+    /// Matrice et plage brutes (`colorspace`, `color_range`) de la dernière image sortie.
+    colors: Option<(ffi::AVColorSpace, ffi::AVColorRange)>,
+    /// Les couleurs brutes ont changé au moins une fois dans le flux (voir `reset`).
+    colors_changed: bool,
+    /// Périphérique VA-API du contexte (nouvelle référence pour un contexte neuf).
+    device: Option<AVHWDeviceContext>,
 }
 
 impl FfmpegDecoder {
@@ -112,26 +118,12 @@ impl FfmpegDecoder {
     /// Sans périphérique, le mode est [`DecodeMode::Software`] dès l'ouverture ; avec,
     /// [`DecodeMode::Unknown`] jusqu'à la première image (`FFmpeg` peut repasser en logiciel).
     fn open(dec: &AVCodec, device: Option<AVHWDeviceContext>) -> Result<Self, DecodeError> {
-        let mut ctx = AVCodecContext::new(dec);
         let hw_device = device.is_some();
         let vaapi_path = match &device {
             Some(dev) if hw::has_vpp(dev) => ConvertPath::VaapiVpp,
             _ => ConvertPath::VaapiMapped,
         };
-        if let Some(dev) = device {
-            ctx.set_hw_device_ctx(dev);
-        }
-        // SAFETY: contexte alloué, pas encore ouvert ; `thread_count` est un simple entier lu à
-        // l'ouverture (0 : nombre automatique).
-        unsafe { (*ctx.as_mut_ptr()).thread_count = c_int::from(hw_device) };
-        ctx.open(None).map_err(|e| DecodeError {
-            kind: if hw_device {
-                DecodeErrorKind::Device
-            } else {
-                DecodeErrorKind::Internal
-            },
-            detail: format!("ouverture du décodeur : {e}"),
-        })?;
+        let ctx = Self::context(dec, device.clone())?;
         // Après l'ouverture, `thread_count` vaut le nombre de threads retenu : la sortie est
         // retardée d'autant d'images (défaut n° 1 du spike).
         let threads = u32::try_from(ctx.thread_count).unwrap_or(1).max(1);
@@ -150,7 +142,44 @@ impl FfmpegDecoder {
             gpu: GpuScaler::default(),
             vpp_refused: RefusalMemo::default(),
             cpu: CpuScaler::default(),
+            colors: None,
+            colors_changed: false,
+            device,
         })
+    }
+
+    /// Contexte de décodage ouvert pour `dec`, sur le périphérique VA-API `device` s'il est donné
+    /// (un seul thread), sinon en logiciel (nombre de threads automatique).
+    fn context(
+        dec: &AVCodec,
+        device: Option<AVHWDeviceContext>,
+    ) -> Result<AVCodecContext, DecodeError> {
+        let mut ctx = AVCodecContext::new(dec);
+        let hw_device = device.is_some();
+        if let Some(dev) = device {
+            ctx.set_hw_device_ctx(dev);
+        }
+        // SAFETY: contexte alloué, pas encore ouvert ; `thread_count` est un simple entier lu à
+        // l'ouverture (0 : nombre automatique).
+        unsafe { (*ctx.as_mut_ptr()).thread_count = c_int::from(hw_device) };
+        ctx.open(None).map_err(|e| DecodeError {
+            kind: if hw_device {
+                DecodeErrorKind::Device
+            } else {
+                DecodeErrorKind::Internal
+            },
+            detail: format!("ouverture du décodeur : {e}"),
+        })?;
+        Ok(ctx)
+    }
+
+    /// Contexte neuf, de même codec et sur le même périphérique que le contexte courant.
+    fn fresh_context(&self) -> Result<AVCodecContext, DecodeError> {
+        let dec = AVCodec::find_decoder(self.ctx.codec_id).ok_or_else(|| DecodeError {
+            kind: DecodeErrorKind::Internal,
+            detail: "décodeur absent à la réouverture".into(),
+        })?;
+        Self::context(&dec, self.device.clone())
     }
 
     /// Diagnostic : pourquoi VA-API n'a pas pu être ouvert alors que [`ModePref::Auto`] était
@@ -314,6 +343,12 @@ impl FfmpegDecoder {
         // Taille d'affichage : `FFmpeg` rogne les images logicielles, mais n'applique aux images
         // matérielles que le rognage droit et bas (le gauche et le haut restent dans `crop_*`).
         let full = gpu_scale::display_size(frame);
+        // Couleurs lues sur l'image décodée, avant toute mise à l'échelle : elles suivent chaque
+        // image (changement de séquence en cours de flux compris).
+        let color = color::of_frame(frame, full.h);
+        let raw = (frame.colorspace, frame.color_range);
+        self.colors_changed |= self.colors.is_some_and(|prev| prev != raw);
+        self.colors = Some(raw);
         let vp = vp.normalized(full).map_err(|e| DecodeError {
             kind: DecodeErrorKind::Unsupported,
             detail: format!(
@@ -335,6 +370,7 @@ impl FfmpegDecoder {
             image,
             corrupt: is_corrupt(frame.decode_error_flags, frame.flags),
             full,
+            color,
         })
     }
 }
@@ -387,6 +423,16 @@ impl Decoder for FfmpegDecoder {
     }
 
     fn reset(&mut self) {
+        // Couleurs changées en cours de flux : libavcodec ne réécrit la matrice et la plage du
+        // contexte (et de ses threads) qu'à l'activation d'un SPS qui les déclare. Après un saut,
+        // une image d'une séquence sans couleurs déclarées hériterait de celles de la séquence
+        // décodée avant : contexte neuf à chaque saut, dès qu'un tel changement a été vu dans le
+        // flux (cas rare ; jamais pour un flux aux couleurs constantes).
+        if self.colors_changed
+            && let Ok(ctx) = self.fresh_context()
+        {
+            self.ctx = ctx;
+        }
         self.ctx.flush_buffers();
     }
 

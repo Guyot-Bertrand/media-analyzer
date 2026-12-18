@@ -960,6 +960,7 @@ impl Navigator {
                         image,
                         corrupt,
                         full,
+                        color,
                     } => {
                         self.size = Some(full);
                         if let Some(&pres_idx) =
@@ -971,6 +972,7 @@ impl Navigator {
                                 image,
                                 corrupt,
                                 full,
+                                color,
                                 blocks: None,
                             });
                             if wanted.cache {

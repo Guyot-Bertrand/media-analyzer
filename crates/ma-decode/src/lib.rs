@@ -24,7 +24,10 @@ pub use plan::{
     last_decodable, last_decodable_within, start_for, start_for_within,
 };
 pub use service::{FrameResult, FrameService, PrefetchConfig, Readiness};
-pub use types::{DecodedFrame, PixelLayout, Planes, Rect, Size, Viewport, ViewportError};
+pub use types::{
+    ColorMatrix, ColorSpec, DecodedFrame, PixelLayout, Planes, Rect, SD_MAX_LINES, Size, Viewport,
+    ViewportError,
+};
 
 #[cfg(test)]
 mod tests {

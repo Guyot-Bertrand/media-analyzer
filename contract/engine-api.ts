@@ -282,6 +282,12 @@ out_width: number, out_height: number, };
 export type PixelLayoutName = "planar8" | "planar10" | "semi_planar8" | "semi_planar10";
 
 /**
+ * Matrice `Y'CbCr` → `R'G'B'` à appliquer à une image rendue : déclarée par le flux, sinon BT.601
+ * jusqu'à 576 lignes et BT.709 au-delà (matrice non précisée, ou autre).
+ */
+export type ColorMatrixName = "bt601" | "bt709" | "bt2020_ncl";
+
+/**
  * Mode de décodage effectif.
  */
 export type DecodeModeName = "unknown" | "hardware" | "software" | "unavailable";
@@ -326,7 +332,15 @@ corrupt: boolean,
 /**
  * Mode du décodeur qui l'a rendue.
  */
-mode: DecodeModeName, };
+mode: DecodeModeName,
+/**
+ * Matrice de couleur de l'image (lue sur chaque image : suit un changement de séquence).
+ */
+matrix: ColorMatrixName,
+/**
+ * Plage pleine ; sinon limitée (plage non précisée : limitée).
+ */
+full_range: boolean, };
 
 /**
  * Issue d'une demande d'image.

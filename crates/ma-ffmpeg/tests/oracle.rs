@@ -395,3 +395,42 @@ fn size_change_never_gives_another_frame() {
         assert_eq!(common::code_of(&f, band(full)), Some(pres), "image {pres}");
     }
 }
+
+/// Review Focus 4 de M7 (Tâche 8) : les couleurs suivent chaque image d'un changement de séquence
+/// (1re séquence sans couleurs déclarées : repli BT.601 limitée ; 2e : BT.709 pleine déclarée),
+/// y compris en revenant sur la 1re séquence après la 2e, sans reprendre celles de la séquence
+/// décodée auparavant ; en logiciel et en VA-API.
+#[test]
+fn colors_follow_each_sequence() {
+    use ma_decode::{ColorMatrix, ColorSpec};
+    let name = "h264_size_change";
+    let mut prefs = vec![ModePref::SoftwareOnly];
+    if require_vaapi() {
+        prefs.push(ModePref::Auto);
+    }
+    for pref in prefs {
+        let src = raw_es_source(name, ma_decode::Codec::H264);
+        let mut nav = navigator(Arc::clone(&src) as Arc<dyn AuSource>, pref);
+        for pres in [0, 9, 10, 19, 12, 3, 0, 15, 4, 14, 5] {
+            let full = if pres < 10 {
+                manifest(name).dims()
+            } else {
+                ma_decode::Size { w: 160, h: 120 }
+            };
+            let want = if pres < 10 {
+                ColorSpec {
+                    matrix: ColorMatrix::Bt601,
+                    full_range: false,
+                }
+            } else {
+                ColorSpec {
+                    matrix: ColorMatrix::Bt709,
+                    full_range: true,
+                }
+            };
+            let f = nav.frame(pres, band(full), None, &never).unwrap();
+            assert_eq!(f.pres_idx, pres);
+            assert_eq!(f.color, want, "{pref:?} : image {pres}");
+        }
+    }
+}

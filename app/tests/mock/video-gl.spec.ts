@@ -14,9 +14,12 @@ import { bitDepth, median, rgbOfYuv } from "../../src/video/pixels";
 type Layout = "planar8" | "planar10" | "semi_planar8" | "semi_planar10";
 type Rgb = [number, number, number];
 
-/** Banc sur la mire 160 × 90 dans la disposition `layout`, puis zoom 400 % (canvas 640 × 360). */
-async function openAt400(page: Page, layout: Layout): Promise<void> {
-  await page.goto(`tests/mock/harness/gl.html?layout=${layout}`);
+/**
+ * Banc sur la mire 160 × 90 dans la disposition `layout` (couleurs du descripteur : `colors`, par
+ * défaut BT.709 en plage limitée), puis zoom 400 % (canvas 640 × 360).
+ */
+async function openAt400(page: Page, layout: Layout, colors = ""): Promise<void> {
+  await page.goto(`tests/mock/harness/gl.html?layout=${layout}${colors}`);
   await expect(page.locator("#root")).toHaveAttribute("data-drawn", /\d+/);
   await page.getByTestId("video-zoom-presets").getByRole("button", { name: "400 %" }).click();
   await expect(page.getByTestId("video-canvas")).toHaveJSProperty("width", 640);
@@ -63,7 +66,7 @@ test("at 400 percent one source pixel covers 4 by 4 screen pixels", async ({ pag
     // Les 16 pixels du bloc sont identiques, et de la couleur de la mire (BT.709, plage limitée).
     expect(new Set(block.map((c) => c.join(","))).size, `bloc (${sx}, ${sy})`).toBe(1);
     const m = mire("planar10", sx, sy);
-    expect(near(block[0] ?? [0, 0, 0], rgbOfYuv(m.y, m.u, m.v, 10), 2), `couleur (${sx}, ${sy})`).toBe(true);
+    expect(near(block[0] ?? [0, 0, 0], rgbOfYuv(m.y, m.u, m.v, 10, "bt709", false), 2), `couleur (${sx}, ${sy})`).toBe(true);
     // Le bloc voisin (luma différente) a une autre couleur : pas de lissage entre les blocs.
     if (sx + 1 < 160) {
       expect(await readRgba(page, 4 * (sx + 1), 4 * sy)).not.toEqual(block[0]);
@@ -81,7 +84,7 @@ test("hiding u and v shows the luma in grey and hiding y shows the median", asyn
     await page.getByRole("button", { name: "V", exact: true }).click();
     for (const [sx, sy] of PROBES) {
       const m = mire(layout, sx, sy);
-      const grey = rgbOfYuv(m.y, median(depth), median(depth), depth);
+      const grey = rgbOfYuv(m.y, median(depth), median(depth), depth, "bt709", false);
       await expect
         .poll(
           async () => {
@@ -98,12 +101,42 @@ test("hiding u and v shows the luma in grey and hiding y shows the median", asyn
     await page.getByRole("button", { name: "Y", exact: true }).click();
     for (const [sx, sy] of PROBES) {
       const m = mire(layout, sx, sy);
-      const want = rgbOfYuv(median(depth), m.u, m.v, depth);
+      const want = rgbOfYuv(median(depth), m.u, m.v, depth, "bt709", false);
       await expect
         .poll(async () => near(await readRgba(page, 4 * sx + 1, 4 * sy + 1), want, 2), {
           message: `${layout} Y masqué (${sx}, ${sy}) : ${want.join(",")}`,
         })
         .toBe(true);
+    }
+  }
+});
+
+test("each matrix and range of the descriptor is rendered like rgbOfYuv", async ({ page }) => {
+  // Six combinaisons (BT.601, BT.709, BT.2020 NCL ; plage limitée ou pleine), en 10 et 8 bits : le
+  // nuanceur applique les uniformes de `colorTransform`, comme la référence `rgbOfYuv`.
+  for (const matrix of ["bt601", "bt709", "bt2020_ncl"] as const) {
+    for (const full of [false, true]) {
+      for (const layout of ["planar10", "semi_planar8"] as const) {
+        const depth = bitDepth(layout);
+        await openAt400(page, layout, `&matrix=${matrix}${full ? "&full=1" : ""}`);
+        for (const [sx, sy] of PROBES) {
+          const m = mire(layout, sx, sy);
+          const want = rgbOfYuv(m.y, m.u, m.v, depth, matrix, full);
+          const got = await readRgba(page, 4 * sx + 1, 4 * sy + 1);
+          const what = `${matrix} ${full ? "pleine" : "limitée"} ${layout} (${sx}, ${sy})`;
+          expect(near(got, want, 2), `${what} : ${got.join(",")} au lieu de ${want.join(",")}`).toBe(true);
+        }
+        // Composante masquée : valeur médiane, quelle que soit la plage.
+        await page.getByRole("button", { name: "U", exact: true }).click();
+        await page.getByRole("button", { name: "V", exact: true }).click();
+        const m = mire(layout, 7, 3);
+        const grey = rgbOfYuv(m.y, median(depth), median(depth), depth, matrix, full);
+        await expect
+          .poll(async () => near(await readRgba(page, 4 * 7 + 1, 4 * 3 + 1), grey, 1), {
+            message: `${matrix} ${full ? "pleine" : "limitée"} ${layout} gris : ${grey.join(",")}`,
+          })
+          .toBe(true);
+      }
     }
   }
 });
@@ -133,7 +166,7 @@ test("a lost webgl context shows a message and the picture comes back once resto
   await expect(page.getByTestId("video-canvas")).toBeVisible();
   const m = mire("planar10", 7, 3);
   await expect
-    .poll(async () => near(await readRgba(page, 4 * 7 + 1, 4 * 3 + 1), rgbOfYuv(m.y, m.u, m.v, 10), 2))
+    .poll(async () => near(await readRgba(page, 4 * 7 + 1, 4 * 3 + 1), rgbOfYuv(m.y, m.u, m.v, 10, "bt709", false), 2))
     .toBe(true);
 });
 
@@ -144,6 +177,6 @@ test("the shared renderer draws a thumbnail into a 2d canvas", async ({ page }) 
   const [first, last] = await page.evaluate(() => window.sharedThumb(32, 18));
   const a = mire("semi_planar10", 0, 0);
   const b = mire("semi_planar10", 155, 85);
-  expect(near(first, rgbOfYuv(a.y, a.u, a.v, 10), 2), first.join(",")).toBe(true);
-  expect(near(last, rgbOfYuv(b.y, b.u, b.v, 10), 2), last.join(",")).toBe(true);
+  expect(near(first, rgbOfYuv(a.y, a.u, a.v, 10, "bt709", false), 2), first.join(",")).toBe(true);
+  expect(near(last, rgbOfYuv(b.y, b.u, b.v, 10, "bt709", false), 2), last.join(",")).toBe(true);
 });
