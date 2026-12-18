@@ -67,12 +67,13 @@ const SHARED_VALUES_KEPT = 2;
 
 /** Lecteur d'une lecture partagée. */
 interface SharedReader {
-  /** Arrivé après le départ de la lecture : il n'en a lancé aucune lui-même. */
-  readonly joined: boolean;
   resolve(v: unknown): void;
   reject(e: unknown): void;
-  /** Relance sa propre lecture (remplacée dans le moteur avant d'aboutir). */
-  reread(): void;
+  /**
+   * Relit après une lecture remplacée dans le moteur avant d'aboutir ; `null` une fois la relance
+   * faite (une seule par lecteur).
+   */
+  readonly reread: (() => void) | null;
   detach(): void;
 }
 
@@ -206,13 +207,24 @@ export class EngineClient {
    * Comme `query`, mais les lecteurs d'une même requête partagent un seul appel, en vol ou parmi les
    * dernières valeurs reçues. Réservé aux réponses définitives (`frame_data` : une image publiée ne
    * change plus) : une valeur appelée à changer resterait figée. Chaque lecteur a son `signal` ; la
-   * lecture n'est annulée que si tous l'abandonnent. Un échec n'est pas gardé. Rien n'est gardé d'une
-   * session close ou remplacée, ni au-delà d'une perte de connexion.
+   * lecture n'est annulée que si tous l'abandonnent. Remplacée dans le moteur (`cancelled`,
+   * `unknown_job`), elle est relue une fois pour ses lecteurs restants. Un échec n'est pas gardé.
+   * Rien n'est gardé d'une session close ou remplacée, ni au-delà d'une perte de connexion.
    */
   queryShared<M extends ReplyMethod>(
     method: M,
     request: Req<M>,
     opts: QueryOptions = {},
+  ): Promise<ReplyValue<M>> {
+    return this.readShared(method, request, opts, true);
+  }
+
+  /** `queryShared` ; `mayReread` : le lecteur n'a pas encore relu après une lecture remplacée. */
+  private readShared<M extends ReplyMethod>(
+    method: M,
+    request: Req<M>,
+    opts: QueryOptions,
+    mayReread: boolean,
   ): Promise<ReplyValue<M>> {
     const { signal } = opts;
     if (this.disposed) return Promise.reject(disposed());
@@ -221,8 +233,7 @@ export class EngineClient {
     const kept = this.sharedValues.get(key);
     if (kept !== undefined) return Promise.resolve(kept.value as ReplyValue<M>);
     return new Promise<ReplyValue<M>>((resolve, reject) => {
-      const flying = this.sharedReads.get(key);
-      const read = flying ?? this.startShared(key, method, request);
+      const read = this.sharedReads.get(key) ?? this.startShared(key, method, request);
       const onAbort = (): void => {
         read.readers.delete(reader);
         reject(abortError());
@@ -232,10 +243,9 @@ export class EngineClient {
         read.ctrl.abort();
       };
       const reader: SharedReader = {
-        joined: flying !== undefined,
         resolve,
         reject,
-        reread: () => void this.queryShared(method, request, opts).then(resolve, reject),
+        reread: mayReread ? () => void this.readShared(method, request, opts, false).then(resolve, reject) : null,
         detach: () => signal?.removeEventListener("abort", onAbort),
       };
       read.readers.add(reader);
@@ -329,13 +339,14 @@ export class EngineClient {
       },
       (e: unknown) => {
         this.forgetShared(key, read);
-        // Le lecteur qui a lancé la lecture reçoit l'échec, comme avec `query`. Ceux qui l'ont rejointe
-        // n'ont pas encore lancé la leur : le premier la relance, les autres la rejoignent. Chaque
-        // lecteur lance donc au plus une lecture, jamais une suite sans fin.
+        // Lecture remplacée dans le moteur par une autre image (pas rapides : la vue et le panneau
+        // lisent tour à tour deux images) : ses lecteurs encore là (aucun n'a abandonné) relisent, le
+        // premier la relance, les autres la rejoignent. Une seule relance par lecteur : remplacée de
+        // nouveau, elle rend l'échec, sans aller-retour sans fin entre deux lectures.
         const replaced = replacedByEngine(e);
         for (const reader of read.readers) {
           reader.detach();
-          if (replaced && reader.joined) reader.reread();
+          if (replaced && reader.reread !== null) reader.reread();
           else reader.reject(e);
         }
       },
