@@ -549,20 +549,51 @@ describe("EngineClient shared queries", () => {
     await expect(sizeOf(second)).resolves.toBe(11);
   });
 
-  test("a reader that joined a read replaced by the engine reads again, once", async () => {
-    // Le moteur annule une lecture différée quand une autre image est demandée : celui qui l'a
-    // lancée l'apprend, celui qui l'a rejointe ensuite n'en hérite pas.
+  test("every reader of a read replaced by the engine reads again, once", async () => {
+    // Le moteur annule une lecture différée quand une autre image est demandée : ni celui qui l'a
+    // lancée ni ceux qui l'ont rejointe n'en héritent tant qu'ils ne l'ont pas abandonnée.
     const t = deferredFrames();
     const client = new EngineClient(t);
     const starter = client.queryShared("frame_data", frame(0));
     await settle();
     const joined = [client.queryShared("frame_data", frame(0)), client.queryShared("frame_data", frame(0))];
     t.emit({ type: "job", job: job(10, "cancelled") });
-    await expect(starter).rejects.toMatchObject({ error: { type: "cancelled" } });
     await settle();
     expect(count(t, "frame_data")).toBe(2);
     t.emit({ type: "job", job: job(11, "done") });
-    await expect(Promise.all(joined.map(sizeOf))).resolves.toEqual([11, 11]);
+    await expect(Promise.all([starter, ...joined].map(sizeOf))).resolves.toEqual([11, 11, 11]);
+    expect(count(t, "frame_data")).toBe(2);
+  });
+
+  test("a starter replaced by a read of another frame reads again and gets its frame", async () => {
+    // Pas rapides : le panneau lance F, la vue relit l'image précédente et le moteur annule F.
+    const t = deferredFrames();
+    const client = new EngineClient(t);
+    const panel = client.queryShared("frame_data", frame(5));
+    await settle();
+    const view = client.queryShared("frame_data", frame(4));
+    await settle();
+    t.emit({ type: "job", job: job(10, "cancelled") });
+    await settle();
+    const asked = t.calls.filter((c) => c.method === "frame_data");
+    expect(asked.map((c) => (c.request as { decode_idx: number }).decode_idx)).toEqual([5, 4, 5]);
+    t.emit({ type: "job", job: job(11, "done") });
+    t.emit({ type: "job", job: job(12, "done") });
+    await expect(sizeOf(view)).resolves.toBe(11);
+    await expect(sizeOf(panel)).resolves.toBe(12);
+  });
+
+  test("a read replaced twice in a row gives the failure to its readers", async () => {
+    const t = deferredFrames();
+    const client = new EngineClient(t);
+    const starter = client.queryShared("frame_data", frame(0)).catch((e: unknown) => e);
+    await settle();
+    const joined = client.queryShared("frame_data", frame(0)).catch((e: unknown) => e);
+    t.emit({ type: "job", job: job(10, "cancelled") });
+    await settle();
+    t.emit({ type: "job", job: job(11, "cancelled") });
+    expect(await starter).toMatchObject({ error: { type: "cancelled" } });
+    expect(await joined).toMatchObject({ error: { type: "cancelled" } });
     expect(count(t, "frame_data")).toBe(2);
   });
 
@@ -577,13 +608,13 @@ describe("EngineClient shared queries", () => {
       return { session: r.session, value: { type: "frame_data", value: { ...syntheticFrameData(0, 256), size: r.job } } };
     });
     const client = new EngineClient(t);
-    const starter = client.queryShared("frame_data", frame(0)).catch((e: unknown) => e);
+    const starter = client.queryShared("frame_data", frame(0));
     const joined = client.queryShared("frame_data", frame(0));
     await settle();
     t.emit({ type: "job", job: job(10, "done") });
-    expect(await starter).toMatchObject({ error: { type: "unknown_job" } });
     await settle();
     t.emit({ type: "job", job: job(11, "done") });
+    await expect(sizeOf(starter)).resolves.toBe(11);
     await expect(sizeOf(joined)).resolves.toBe(11);
   });
 

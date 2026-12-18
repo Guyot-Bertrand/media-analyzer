@@ -74,7 +74,8 @@ async function setup(tab: Tab, held: readonly Reader[], failing: Partial<Record<
   const nav = syntheticDataEngine();
   const waiting: { method: Reader; pres: number; go: () => void }[] = [];
   let holding = false;
-  const error: ApiError = { type: "unknown_job", job: 1 };
+  // Échec définitif : une lecture partagée remplacée dans le moteur (`cancelled`, `unknown_job`) est relue.
+  const error: ApiError = { type: "not_ready", reason: "index_incomplete" };
   function reply<T>(method: Reader, pres: number, value: T): Promise<T | ApiError> {
     const out = failing[method] === pres ? error : value;
     if (!holding || !held.includes(method)) return Promise.resolve(out);
