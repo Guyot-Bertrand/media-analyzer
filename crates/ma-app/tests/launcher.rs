@@ -1143,3 +1143,44 @@ fn window_stops_on_signals_without_leftovers() {
         assert_stopped_cleanly(&desk, status, started);
     }
 }
+
+/// SIGTERM reçu au démarrage, gestionnaires installés mais fenêtre pas encore créée (verrou de
+/// l'instance déjà posé par le moteur) : même arrêt propre qu'après l'ouverture (code 0 en moins
+/// de 20 s, rien ne reste). Le signal ne doit pas se perdre faute de fenêtre à fermer (M7,
+/// Tâche 12 : vu dans `workspace.e2e.ts`).
+#[test]
+fn window_stops_on_a_signal_received_before_it_opens() {
+    let Some(desk) = Desk::new("window_stops_on_a_signal_received_before_it_opens") else {
+        return;
+    };
+    let mut app = Group::spawn(desk.window(&[]));
+    // Signal dès que le verrou de l'instance existe (moteur démarré, boucle de la fenêtre pas
+    // encore lancée).
+    let deadline = Instant::now() + WINDOW_WAIT;
+    let pid = loop {
+        if let Some(pid) = desk.instance_pids().into_iter().next() {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "verrou de l'instance jamais posé"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let started = Instant::now();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let status = app.wait();
+    assert!(status.success(), "{status}");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(desk.instance_pids().len(), 0, "fichiers restés");
+}
