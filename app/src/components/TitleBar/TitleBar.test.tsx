@@ -167,6 +167,35 @@ describe("analysis menu", () => {
     expect(transport.calls[0]).toEqual({ method: "cancel_job", request: { session: 1, job: 7 } });
   });
 
+  test("interrupt also stops a running syntax check, and only then is it active", async () => {
+    const transport = transportOf();
+    const { store } = renderBar(null, { state: { ...READY, jobs: { 3: job(3, "syntax_check", "running") } }, transport });
+    expect(analysisMenu()["Interrompre"]).toBe(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Interrompre/ }));
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    expect(transport.calls[0]).toEqual({ method: "cancel_job", request: { session: 1, job: 3 } });
+    // Les deux tâches vivantes : chacune est interrompue.
+    act(() => store.setState({ jobs: { 3: job(3, "syntax_check", "running"), 7: job(7, "transport", "pending") } }));
+    fireEvent.click(screen.getByRole("button", { name: "Analyse" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Interrompre/ }));
+    await waitFor(() => expect(transport.calls).toHaveLength(3));
+    expect(transport.calls.slice(1).map((c) => (c.request as { job: number }).job).sort()).toEqual([3, 7]);
+    // Plus aucune analyse vivante : inactif.
+    act(() => store.setState({ jobs: { 3: job(3, "syntax_check", "done") } }));
+    expect(analysisMenu()["Interrompre"]).toBe(false);
+  });
+
+  test("a refused action of the menu is said in an error dialog", async () => {
+    const transport = new FakeTransport().on("start_analysis", () => ({ type: "io", kind: "not_found" }));
+    renderBar(null, { state: READY, transport });
+    analysisMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Contrôler la syntaxe/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Fichier ou dossier introuvable.");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
   test("the syntax check follows the state of its last job", () => {
     const { store } = renderBar(null, { state: { ...READY, jobs: { 3: job(3, "syntax_check", "running") } } });
     const syntax = (): boolean | undefined => analysisMenu()["Contrôler la syntaxe"];

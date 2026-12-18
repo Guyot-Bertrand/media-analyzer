@@ -15,6 +15,7 @@ import type { PanelId } from "../AppShell/layout";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { Icon, Logo, type IconName } from "./icons";
 import { GOTO_SHORTCUT, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT } from "../ThumbnailBar/NavButton";
+import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { HelpMenu } from "./HelpMenu";
 import { Menu, type MenuItem } from "./Menu";
 import { RecentMenu } from "./RecentMenu";
@@ -118,7 +119,7 @@ export function TitleBar({
   const t = useT();
   const foreground = useApp((s) => s.hostInfo?.mode === "foreground" || s.hostInfo?.mode === "window");
   const quit = useQuit();
-  const analysisItems = useAnalysisMenu();
+  const analysis = useAnalysisMenu();
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
   // Ordre des maquettes et des raccourcis : structure, rapport, données.
   const panels: PanelId[] = ["structure", "report", "data"];
@@ -155,7 +156,8 @@ export function TitleBar({
               run: () => onTogglePanel(id),
             }))}
           />
-          <Menu label={t("menu-analysis")} tip={t("menu-analysis-tip")} items={analysisItems} />
+          <Menu label={t("menu-analysis")} tip={t("menu-analysis-tip")} items={analysis.items} />
+          {analysis.failure !== null && <ErrorDialog error={analysis.failure} onClose={analysis.dismissFailure} />}
           <HelpMenu />
         </nav>
         <div className="titlebar-spacer" />
