@@ -593,6 +593,8 @@ pub const PROBE_CONNECTIONS: usize = 4;
 
   Les segments reconstitués (Tâche 11b) entrent dans le sondage, l'alignement et le débit ; leurs messages portent `reconstructed = true`.
 
+  **Table d'alignement** : le contrôle garde en mémoire, pour chaque numéro de séquence et chaque variante vidéo, le premier PTS mesuré (`AlignmentTable`, dans `OttMedia`). La tolérance vient du réglage `ott.align_tolerance_ms` (0 = demi-durée d'image mesurée, 20 ms par défaut). La table sert l'onglet Variantes et le sous-onglet Alignement (Tâche 14).
+
   Le contrôle est une `RunKind::Manifest` : il tourne une fois par ouverture de manifeste, en priorité de fond, sans passe de fichier (`file_pass: false`). Ses messages restent en mémoire dans `OttMedia` (Tâche 14) et sont réécrits dans la base de chaque variante ouverte ensuite. Le `TestServer` sert au plus `PROBE_CONNECTIONS` requêtes simultanées par contrôle.
 
 - [ ] **Étape 1 :** écrire les tests de `hls_control.rs`. Chaque faute est construite par le test sur la fixture de la Tâche 11 : variante décalée par un segment de PTS différent, `CODECS` faux, `BANDWIDTH` trop bas, un segment en 404, `INDEPENDENT-SEGMENTS` avec un segment qui commence par une P.
@@ -667,6 +669,8 @@ pub struct EventsRequest { pub session: SessionId, pub from: u64, pub count: u32
 pub struct OttMarksRequest { pub session: SessionId, pub buckets: u32 }                   // ott_marks -> Reply<OttMarks>
 pub struct ReconstructRequest { pub session: SessionId, pub variant: u32 }               // reconstruct -> SessionId (variante rouverte avec ses segments reconstitués)
 pub struct ManifestTextRequest { pub session: SessionId, pub playlist: ManifestRef }      // manifest_text -> Reply<ManifestText>
+pub struct VariantsRequest { pub session: SessionId }                                    // variants -> Reply<VariantsSummary>
+pub struct AlignmentRequest { pub session: SessionId, pub from: u32, pub count: u32 }     // alignment -> Reply<AlignmentPage>
 pub struct WorkspaceUsageRequest {}                                                       // workspace_usage -> WorkspaceUsageView
 pub struct EmptyWorkspaceRequest {}                                                       // empty_workspace -> CleanupSummary (refus typé si un contenu est ouvert)
 // vues (api/ott.rs)
@@ -680,6 +684,11 @@ pub enum ManifestRef { Master, Variant(u32), Rendition(u32) }
 pub enum ManifestLineKind { Original { line: u32 }, Reconstructed { segment: u32 } }
 pub struct ManifestLine { pub kind: ManifestLineKind, pub text: String, pub errors: u32, pub warnings: u32, pub infos: u32 }
 pub struct ManifestText { pub uri: String, pub lines: Vec<ManifestLine> }   // texte d'origine intact ; lignes reconstituées (#EXTINF mesuré + URI) insérées à leur place
+pub struct VariantSummaryRow { pub variant: u32, pub label: String, pub bandwidth: Option<u64>, pub resolution: Option<(u32, u32)>, pub codecs: Option<String>, pub segments: u32, pub listed_s: f64, pub reconstructed_s: f64, pub led: NodeState, pub errors: u64, pub warnings: u64, pub encrypted: bool, pub error: Option<String>, pub analyzed: bool, pub misaligned: u32 /* segments hors tolérance */ }
+pub struct VariantsSummary { pub variants: Vec<VariantSummaryRow>, pub renditions: Vec<RenditionSummaryRow>, pub tolerance_ms: f64 }
+pub struct RenditionSummaryRow { pub rendition: u32, pub kind: RenditionKindName, pub name: String, pub language: Option<String>, pub group_id: String, pub led: NodeState, pub analyzed: bool }
+pub struct AlignmentRow { pub seq: u64, pub reconstructed: bool, pub starts_s: Vec<Option<f64>> /* par variante, ordre de `variants` */, pub offsets_ms: Vec<Option<f64>> /* écart à la variante de référence */, pub out_of_tolerance: Vec<bool> }
+pub struct AlignmentPage { pub variants: Vec<u32>, pub reference: u32, pub total: u32, pub rows: Vec<AlignmentRow>, pub tolerance_ms: f64 }
 pub struct WorkspaceUsageView { pub used_bytes: u64, pub max_bytes: Option<u64>, pub free_disk_bytes: Option<u64>, pub can_empty: bool }
 // ajouts optionnels à des types existants
 NodeKind::Manifest { format: OttFormatName, live: bool, encrypted: bool }
@@ -692,7 +701,7 @@ Event::TlsInsecure { session: SessionId, host: String }
 // réglages
 pub struct NetworkSettings { pub connect_timeout_ms: u32 /*3000, 100..=60000*/, pub read_timeout_ms: u32 /*10000, 500..=120000*/, pub retries: u8 /*2, 0..=5*/, pub ca_file: Option<String>, pub insecure_tls: bool /*false*/ }
 pub struct WorkspaceSettings { pub max_size_mib: u32 /*20480, 1024..=1048576*/ }
-pub struct OttSettings { pub reconstruct: bool /*true*/ }
+pub struct OttSettings { pub reconstruct: bool /*true*/, pub align_tolerance_ms: u32 /*0 = auto, 0..=1000*/ }
 Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceSettings>, Settings.ott: Option<OttSettings>   // #[ts(optional = nullable)]
 ```
 - Décidé :
@@ -709,6 +718,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
   - `segments_paged` : `from` 1 et `count` 1 donnent la bonne ligne, `total` juste, `first_frame` cohérent avec `frame_data`.
   - `frame_data_has_segment` : la 1re image du segment 2 donne `segment.index == 2`.
   - `events_and_marks` : `ott_marks` a autant de limites que de segments moins 1.
+  - `variants_summary_and_alignment` : `variants` rend 4 lignes dont 360p en erreur ; `alignment` page 0 donne `offsets_ms` à 40 sur le segment décalé de la fixture et `out_of_tolerance` vrai seulement là ; avec `align_tolerance_ms: 50`, plus aucun hors tolérance.
   - `manifest_text_marks_reconstructed` : variante en direct avec fenêtre 4 à 6 et segments 1 à 9 sur le serveur ; `manifest_text` rend les lignes d'origine intactes et dans l'ordre, plus 6 paires de lignes `Reconstructed` à leur place ; `segments` rend `reconstructed: true` sur les lignes 1 à 3 et 7 à 9.
   - `reconstruct_on_demand_for_vod` : `reconstruct` sur une variante VOD rouvre la variante avec les segments en plus.
   - `open_url_plain_ts_segment` : l'URL d'un segment `.ts` seul, sans playlist, s'ouvre comme un TS local (images, TR 101 290, syntaxe). Il n'y a ni nœud `manifest` ni onglet Segments. Un 2e test fait de même avec un segment sur un partage, ouvert par son chemin.
@@ -724,7 +734,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 
 ### Tâche 15 : interface, « Ouvrir une URL » et récents
 
-> **Préalable aux Tâches 15 à 19 et 17b :** les maquettes de M8 issues de Claude Design (`docs/16-brief-design-m8.md`) sont **validées par le porteur** et versées dans `docs/design/` (fichiers `.dc.html` mis à jour et nouveaux, `tokens.css`, section M8 de `HANDOFF.md`). Les maquettes font foi pour la mise en page, les libellés et les jetons. Là où elles tranchent autrement que ce plan (questions Q1 à Q5 du brief), on suit les maquettes et on ajuste les tests de la tâche, en le notant dans le journal. Les noms d'API restent ceux de la Tâche 14.
+> **Préalable aux Tâches 15 à 19 et 17b, rempli :** les maquettes de M8 issues de Claude Design (`docs/16-brief-design-m8.md`) ont été **validées par le porteur le 2026-12-19** et versées dans `docs/design/` (fichiers `.dc.html` mis à jour et nouveaux, `tokens.css`, section M8 de `HANDOFF.md`). Les maquettes font foi pour la mise en page, les libellés et les jetons. Là où elles tranchent autrement que ce plan (questions Q1 à Q5 du brief), on suit les maquettes et on ajuste les tests de la tâche, en le notant dans le journal. Les noms d'API restent ceux de la Tâche 14.
 
 **Fichiers :**
 - Créer : `app/src/components/OpenUrlDialog/OpenUrlDialog.tsx`, `OpenUrlDialog.css`, `OpenUrlDialog.test.tsx`, `url.ts`
@@ -764,15 +774,20 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): arbre des manifestes et variantes`.
 
-### Tâche 17 : interface, onglet Segments
+### Tâche 17 : interface, onglets Variantes et Segments (sous-onglets Segments, Événements, Alignement)
 
 **Fichiers :**
-- Créer : `app/src/components/SegmentsView/SegmentsView.tsx`, `SegmentTable.tsx`, `SegmentDetail.tsx`, `SegmentsView.css`, `SegmentsView.test.tsx`
+- Créer : `app/src/components/SegmentsView/SegmentsView.tsx`, `SegmentTable.tsx`, `SegmentDetail.tsx`, `EventsList.tsx`, `AlignmentView.tsx`, `SegmentsView.css`, `SegmentsView.test.tsx`, `app/src/components/VariantsSummary/VariantsSummary.tsx`, `VariantsSummary.css`, `VariantsSummary.test.tsx`
+- Maquettes : `SegmentsView`, `EventsList`, `AlignmentView`, `VariantsSummary`, `M8Segments`, `M8Evenements`, `M8Alignement`, `M8Variantes`, `M8Portable`
 - Modifier : `app/src/components/Tabs/tabs.ts` (onglet `segments`), `app/src/components/AppShell/AppShell.tsx` (rendu), `locales/{fr,en}/ui.ftl`
 
 **Interfaces :**
-- Consomme : `segments`, `segment_detail` et `events` (Tâche 14).
-- Décidé : l'onglet est disponible quand la racine de la structure est un `manifest` et qu'une variante ou un rendu est analysé, quel que soit le nœud choisi. Pages de 200 lignes, avec défilement qui charge la page suivante. Colonnes : n°, URI (raccourcie au dernier élément de chemin, entière en infobulle), début, durée, taille, LED, événements. Cliquer sur une ligne affiche le détail (PSI et événements) ; double-cliquer ou `Entrée` va à `first_frame`. Les événements de manifeste ont le marqueur « manifeste ».
+- Consomme : `segments`, `segment_detail`, `events`, `variants` et `alignment` (Tâche 14).
+- Décidé (maquettes) :
+  - onglet **Variantes** : disponible dès qu'un manifeste est ouvert, actif par défaut tant qu'aucune variante n'est analysée ; une ligne par variante et par rendu, avec mini-frise d'alignement et bouton « Analyser » ;
+  - onglet **Segments** : disponible quand une variante ou un rendu est analysé, quel que soit le nœud choisi ; trois sous-onglets, **Segments**, **Événements** (liste complète, virtualisée) et **Alignement** (frises par variante, décalages hors tolérance en rouge) ;
+  - le détail d'un segment s'affiche **sous** le tableau ;
+  - raccourcis Alt+5 (Segments) et Alt+6 (Manifeste), qui décalent les `Alt+n` existants si besoin selon `HANDOFF.md`. Pages de 200 lignes, avec défilement qui charge la page suivante. Colonnes : n°, URI (raccourcie au dernier élément de chemin, entière en infobulle), début, durée, taille, LED, événements. Cliquer sur une ligne affiche le détail (PSI et événements) ; double-cliquer ou `Entrée` va à `first_frame`. Les événements de manifeste ont le marqueur « manifeste ».
 
 - [ ] **Étape 1 :** écrire les tests Vitest, avec `FakeTransport`.
   - Deux pages chargées au défilement.
@@ -781,6 +796,9 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
   - Double-cliquer demande l'image `first_frame`.
   - Un événement de manifeste a son marqueur.
   - L'onglet est absent pour un TS local.
+  - `VariantsSummary` : 4 lignes et 2 rendus ; « Analyser » appelle `analyze_variant` ; la ligne en 404 a sa LED rouge et pas de bouton ; la mini-frise marque le segment hors tolérance.
+  - Sous-onglet Événements : pagination, colonne origine (manifeste ou segment), double-clic qui mène à l'image.
+  - Sous-onglet Alignement : une frise par variante, la cellule hors tolérance en rouge avec l'écart en infobulle.
   - Chacun porte `covers("UI.SEG.TAB.01", …)`.
 - [ ] **Étape 2 :** lancer. Attendu : ÉCHEC.
 - [ ] **Étape 3 :** implémenter. Libellés `tab-segments`, `tab-segments-tip`, `seg-col-*`, `seg-state-*`, `seg-detail-*`, `seg-event-source-manifest`.
@@ -791,6 +809,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 
 **Fichiers :**
 - Créer : `app/src/components/ManifestView/ManifestView.tsx`, `ManifestView.css`, `ManifestView.test.tsx`
+- Maquettes : `ManifestView`, `M8Manifeste` (onglet ; l'écran partagé `ManifesteSplit` est écarté)
 - Modifier : `app/src/components/Tabs/tabs.ts` (onglet `manifest`), `AppShell.tsx`, `SegmentsView` (colonne « origine », style, légende), `StructureTree` (« 1 min listée + 4 min 30 reconstituées », action « Reconstituer les segments non listés » sur une variante VOD), `ReportTable` (marqueur « reconstitué » ; message qui porte une ligne : aller à la ligne), `locales/{fr,en}/ui.ftl`
 
 **Interfaces :**
@@ -827,7 +846,8 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
   - `PositionBar` teinte la zone des segments reconstitués ;
   - `PositionBar` dessine N-1 limites et un losange par case d'événements ; cliquer sur un losange appelle `onEvent` (`covers("UI.SEG.MARKS.01", …)`).
   - `DataPanel` affiche le groupe « Segment » (n°, URI, copiable) et les événements actifs (`covers("DATA.SEG.01", …)`).
-  - `TransportView` affiche pour une variante les champs segment (index, 1re image, début, durée, URI).
+  - `TransportView` affiche pour une variante le bandeau segment (index, 1re image, début, durée, URI, origine, préc./suiv.) ; Page préc./suiv. change de segment.
+  - `DataPanel` affiche l'onglet **Manifeste** quand aucune variante n'est analysée (maquette `DataPanel`).
   - `StatusBar` affiche la marque « certificat ignoré » après un `TlsInsecure`, avec l'hôte en infobulle (`covers("NET.TLS.02", …)`).
 - [ ] **Étape 2 :** lancer. Attendu : ÉCHEC.
 - [ ] **Étape 3 :** implémenter.
@@ -842,6 +862,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 
 - [ ] **Étape 1 :** écrire les tests Vitest.
   - Les délais et les reprises sont édités et bornés comme les autres nombres (`setNumber`).
+  - Section OTT : « Reconstituer les segments non listés » (cochée par défaut) et la tolérance d'alignement (0 = auto).
   - Le fichier de CA se choisit par `WorkDirField` en mode fichier (ou un champ de chemin avec `Host.complete`).
   - Cocher « Ignorer les erreurs de certificat » affiche un avertissement en ligne.
   - « Vider l'espace de travail » est grisé quand `can_empty` est faux et demande une confirmation sinon ; après le vidage, la place occupée est relue (`workspace_usage`).
