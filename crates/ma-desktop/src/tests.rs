@@ -454,6 +454,18 @@ fn test_drop_emits_ma_drop() {
 fn test_drop_exists_only_with_test_hooks() {
     let h = harness(None);
     assert!(invoke(&h.window, "test_drop", json!({ "paths": [] })).is_err());
+    assert!(invoke(&h.window, "test_frame_stats", json!({ "session": 1 })).is_err());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn test_frame_stats_is_null_without_a_frame_service() {
+    let h = harness(None);
+    // Session inconnue, ou aucune image demandée : rien à relever (jamais un compteur inventé).
+    assert_eq!(
+        invoke(&h.window, "test_frame_stats", json!({ "session": 99 })),
+        Ok(Value::Null)
+    );
 }
 
 #[test]

@@ -8,7 +8,7 @@
 //!
 //! Commandes (noms appelés par l'interface) : `engine_call`, `host_stat`, `host_complete`,
 //! `host_list`, `host_home`, `host_info`, `host_quit`, `open_dialog`, `take_initial_path` ;
-//! avec la feature `test-hooks` seulement, `test_drop`. Événements émis vers la fenêtre :
+//! avec la feature `test-hooks` seulement, `test_drop` et `test_frame_stats`. Événements émis vers la fenêtre :
 //! `ma-engine`, `ma-open-path`, `ma-drop`, `ma-drag`. Avant les scripts de la page, la locale du
 //! système lue dans l'environnement est posée dans `window.__MA_SYSTEM_LANG` (module `locale`).
 //!

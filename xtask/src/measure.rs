@@ -28,8 +28,9 @@ const RAW: &str = "target/measure/raw";
 /// Dossier de construction du binaire de mesure (release, crochets de test).
 const TARGET: &str = "target/measure";
 /// Limites de durée des étapes (délai tenu par [`crate::proc`], groupe arrêté à l'expiration).
-/// Banc de la fenêtre (le test `uhd_big` a sa propre limite de 90 min).
-const BENCH_LIMIT: Duration = Duration::from_hours(3);
+/// Banc de la fenêtre (le test `uhd_big` a sa propre limite de 90 min, celui du rapport à 5 M
+/// et celui du partage NFS 60 min chacun).
+const BENCH_LIMIT: Duration = Duration::from_hours(4);
 /// `npm ci` (réseau).
 const NPM_CI_LIMIT: Duration = Duration::from_mins(20);
 /// `npm run build`.
@@ -276,10 +277,37 @@ struct BenchCmd {
     remove: Vec<&'static str>,
 }
 
-/// Banc de la fenêtre (`app/tests/tauri/measure.e2e.ts`, partie `uhd_big`) : `npm run e2e:tauri`
-/// sous Xvfb, `npm run measure:screen` sur l'écran réel. Sous Xvfb, `MA_MEASURE_SCREEN` et
-/// `WAYLAND_DISPLAY` sont retirés : jamais de fenêtre sur l'écran réel par une variable héritée.
-fn bench_cmd(root: &Path, screen: Screen, corpus: &Path) -> BenchCmd {
+/// Partage NFS monté par `packaging/ci/nfs-latency.sh` : point de montage (lecture seule) et
+/// dossier exporté vu de l'hôte (troncature côté serveur).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NfsShare {
+    mount: std::path::PathBuf,
+    server: std::path::PathBuf,
+}
+
+/// Étiquette des tests du banc à lancer (`MA_MEASURE_GREP`, titre des tests de `measure.e2e.ts`) :
+/// `@uhd` (parcours de `uhd_big` : ouverture à froid, sauts, pas, transferts, mémoire, tâches de
+/// fond), `@scale` (rapport à 5 M de messages), `@nfs` (partage NFS) ; `@measure` : les trois.
+fn bench_grep(wanted: &[String]) -> &'static str {
+    match wanted {
+        [one] if one == "RPT.SCALE.01" => "@scale",
+        [one] if one == "PERF.NET.01" => "@nfs",
+        [_] => "@uhd",
+        _ => "@measure",
+    }
+}
+
+/// Banc de la fenêtre (`app/tests/tauri/measure.e2e.ts`, tests choisis par `grep`) :
+/// `npm run e2e:tauri` sous Xvfb, `npm run measure:screen` sur l'écran réel. Sous Xvfb,
+/// `MA_MEASURE_SCREEN` et `WAYLAND_DISPLAY` sont retirés : jamais de fenêtre sur l'écran réel par
+/// une variable héritée. Sans partage NFS monté, ses variables sont retirées de même.
+fn bench_cmd(
+    root: &Path,
+    screen: Screen,
+    corpus: &Path,
+    grep: &str,
+    nfs: Option<&NfsShare>,
+) -> BenchCmd {
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let script = match screen {
         Screen::Xvfb => "e2e:tauri",
@@ -288,7 +316,7 @@ fn bench_cmd(root: &Path, screen: Screen, corpus: &Path) -> BenchCmd {
     let mut env = vec![
         ("MA_MEASURE".to_owned(), "1".to_owned()),
         ("MA_MEASURE_OUT".to_owned(), path(&root.join(RAW))),
-        ("MA_MEASURE_GREP".to_owned(), "uhd_big".to_owned()),
+        ("MA_MEASURE_GREP".to_owned(), grep.to_owned()),
         // Repos final réduit à sa dernière minute : aucune exigence mesurée ne le lit.
         ("MA_MEASURE_REST_S".to_owned(), "60".to_owned()),
         (
@@ -298,10 +326,18 @@ fn bench_cmd(root: &Path, screen: Screen, corpus: &Path) -> BenchCmd {
         ("MA_E2E_STATIC".to_owned(), path(&root.join("app/dist"))),
         ("MA_CORPUS_DIR".to_owned(), path(corpus)),
     ];
-    let mut remove = vec!["MA_MEASURE_SCREEN", "WAYLAND_DISPLAY"];
+    let mut remove = Vec::new();
     if screen == Screen::Real {
         env.push(("MA_MEASURE_SCREEN".to_owned(), "real".to_owned()));
-        remove.clear();
+    } else {
+        remove.extend(["MA_MEASURE_SCREEN", "WAYLAND_DISPLAY"]);
+    }
+    match nfs {
+        Some(share) => env.extend([
+            ("MA_MEASURE_NFS_DIR".to_owned(), path(&share.mount)),
+            ("MA_MEASURE_NFS_SERVER_DIR".to_owned(), path(&share.server)),
+        ]),
+        None => remove.extend(["MA_MEASURE_NFS_DIR", "MA_MEASURE_NFS_SERVER_DIR"]),
     }
     BenchCmd {
         args: vec!["run".to_owned(), script.to_owned()],
@@ -446,7 +482,7 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     crate::proc::install_stop_handler()?;
     let before = git_state(root)?;
     let window = if wanted.iter().any(|r| !probes(r).is_empty()) {
-        run_window(root, args.screen)?
+        run_window(root, args.screen, &wanted)?
     } else {
         None
     };
@@ -527,11 +563,16 @@ fn final_state(before: &(String, bool), after: &(String, bool)) -> (String, bool
 
 /// Construit le binaire de mesure et `app/dist`, lance le banc de la fenêtre et rend son
 /// `window.json` (`None` s'il n'en a écrit aucun).
-fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::Value>> {
+fn run_window(
+    root: &Path,
+    screen: Screen,
+    wanted: &[String],
+) -> anyhow::Result<Option<serde_json::Value>> {
     let corpus = std::env::var_os("MA_CORPUS_DIR")
         .map_or_else(|| root.join("corpus/generated"), std::path::PathBuf::from);
+    // `tr_flood_5m` absent : le banc le dit, et ses critères restent manquants.
     anyhow::ensure!(
-        corpus.join("uhd_big.ts").is_file(),
+        bench_grep(wanted) == "@scale" || corpus.join("uhd_big.ts").is_file(),
         "{} absent : lancer cargo xtask corpus gen --big",
         corpus.join("uhd_big.ts").display()
     );
@@ -573,9 +614,24 @@ fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::
     if raw.exists() {
         std::fs::remove_dir_all(&raw)?;
     }
-    let cmd = bench_cmd(root, screen, &corpus);
+    let grep = bench_grep(wanted);
+    // Partage NFS seulement pour PERF.NET.01 ; démonté et conteneur arrêté après le banc, même
+    // en échec (le banc lui-même est lancé dans tous les cas : sans partage, critères manquants).
+    let state = root
+        .join(TARGET)
+        .join(format!("nfs-{}", std::process::id()));
+    let nfs = if wanted.iter().any(|r| r == "PERF.NET.01") {
+        Some(nfs_up(root, &state, &corpus))
+    } else {
+        None
+    };
+    let share = match &nfs {
+        Some(Ok(share)) => share.as_ref(),
+        _ => None,
+    };
+    let cmd = bench_cmd(root, screen, &corpus, grep, share);
     println!(
-        "==> banc de la fenêtre ({screen:?}), limite {} s",
+        "==> banc de la fenêtre ({screen:?}, tests {grep}), limite {} s",
         BENCH_LIMIT.as_secs()
     );
     let mut c = Command::new("npm");
@@ -583,7 +639,14 @@ fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::
     for v in cmd.remove {
         c.env_remove(v);
     }
-    if !crate::proc::run_limited("banc de la fenêtre", &mut c, BENCH_LIMIT)? {
+    let bench = match &nfs {
+        Some(Err(e)) => Err(anyhow::anyhow!("partage NFS : {e}")),
+        _ => crate::proc::run_limited("banc de la fenêtre", &mut c, BENCH_LIMIT),
+    };
+    if nfs.is_some() {
+        nfs_down(root, &state);
+    }
+    if !bench? {
         eprintln!(
             "le banc de la fenêtre a échoué : séries absentes comptées manquantes (journal ci-dessus)"
         );
@@ -591,6 +654,74 @@ fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::
     Ok(std::fs::read_to_string(raw.join("window.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+/// Script du partage NFS (serveur en conteneur, latence de 5 ms, montage en lecture seule).
+const NFS_SCRIPT: &str = "packaging/ci/nfs-latency.sh";
+/// Code de sortie de `nfs-latency.sh up` quand une commande privilégiée est nécessaire (commandes
+/// imprimées pour le porteur).
+const NFS_NEEDS_PRIVILEGE: i32 = 3;
+/// Mise en place du partage : conteneur, période de grâce `NFSv4` (90 s) comprise.
+const NFS_UP_LIMIT: Duration = Duration::from_mins(10);
+/// Démontage et arrêt du conteneur.
+const NFS_DOWN_LIMIT: Duration = Duration::from_mins(3);
+
+/// Partage NFS monté par `nfs-latency.sh up <state> <corpus>` (variables `MOUNT` et `SERVER` de
+/// `<state>/share.env`) ; `Ok(None)` si le script n'a pas pu le monter (droits manquants : les
+/// commandes à lancer par le porteur sont imprimées, et les critères NFS restent manquants).
+fn nfs_up(root: &Path, state: &Path, corpus: &Path) -> anyhow::Result<Option<NfsShare>> {
+    println!(
+        "==> partage NFS ({NFS_SCRIPT} up), limite {} s",
+        NFS_UP_LIMIT.as_secs()
+    );
+    let mut c = Command::new("bash");
+    c.arg(root.join(NFS_SCRIPT))
+        .arg("up")
+        .arg(state)
+        .arg(corpus)
+        .current_dir(root);
+    if !crate::proc::run_limited("partage NFS", &mut c, NFS_UP_LIMIT)? {
+        eprintln!(
+            "partage NFS non monté (code {NFS_NEEDS_PRIVILEGE} : droits du porteur nécessaires, \
+             commandes ci-dessus) : critères de PERF.NET.01 manquants"
+        );
+        return Ok(None);
+    }
+    let env = std::fs::read_to_string(state.join("share.env"))?;
+    Ok(parse_share(&env))
+}
+
+/// `MOUNT=…` et `SERVER=…` d'un `share.env`.
+fn parse_share(env: &str) -> Option<NfsShare> {
+    let get = |k: &str| {
+        env.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(std::path::PathBuf::from)
+    };
+    Some(NfsShare {
+        mount: get("MOUNT")?,
+        server: get("SERVER")?,
+    })
+}
+
+/// Démonte le partage et arrête le conteneur (`nfs-latency.sh down`), même après une demande
+/// d'arrêt ; un échec est dit, avec ce qui reste à faire.
+fn nfs_down(root: &Path, state: &Path) {
+    println!("==> partage NFS : démontage et arrêt du conteneur");
+    let mut c = Command::new("bash");
+    c.arg(root.join(NFS_SCRIPT))
+        .arg("down")
+        .arg(state)
+        .current_dir(root);
+    match crate::proc::cleanup_limited("partage NFS (arrêt)", &mut c, NFS_DOWN_LIMIT) {
+        Ok(true) => {}
+        Ok(false) => eprintln!(
+            "AVERTISSEMENT : arrêt du partage NFS incomplet : voir les commandes ci-dessus \
+             ({NFS_SCRIPT} down {})",
+            state.display()
+        ),
+        Err(e) => eprintln!("AVERTISSEMENT : arrêt du partage NFS impossible : {e}"),
+    }
 }
 
 // ── Résultats du banc de la fenêtre ─────────────────────────────────────────────────────────
@@ -619,6 +750,272 @@ enum Probe {
         series: &'static str,
         threshold_mo: f64,
     },
+    /// Valeur d'un champ d'une série (bancs de la Tâche 14).
+    Value(Value),
+}
+
+/// Condition sans laquelle une série ne mesure pas ce que dit l'exigence : le critère compte
+/// alors manquant, jamais tenu.
+#[derive(Clone, Copy, Debug)]
+enum Gate {
+    /// Champ (chemin pointé) au plus égal à la borne : pages encore résidentes après l'éviction
+    /// du cache, en %.
+    AtMost(&'static str, f64),
+    /// Champ au moins égal à la borne : essai fait (`tested`), fichier sur NFS (`onNfs`), nombre
+    /// de messages du rapport.
+    AtLeast(&'static str, f64),
+}
+
+/// Critère lu dans un champ d'une série du banc de la fenêtre.
+#[derive(Clone, Copy, Debug)]
+struct Value {
+    series: &'static str,
+    /// Chemin pointé de la valeur dans la série (`show.max`).
+    field: &'static str,
+    /// Nom du critère dans les résultats.
+    name: &'static str,
+    unit: &'static str,
+    /// Facteur vers l'unité du critère (octets → Mo : 10⁻⁶ ; Mio → Mo : 1,048 576).
+    scale: f64,
+    /// Seuil strict ; `None` : valeur publiée.
+    threshold: Option<f64>,
+    /// Champ du nombre de mesures et minimum exigé.
+    count: Option<(&'static str, u64)>,
+    gates: &'static [Gate],
+    /// Critère du décodage matériel : manquant si le banc n'a pas décodé en matériel.
+    hardware: bool,
+}
+
+impl Value {
+    const fn new(
+        series: &'static str,
+        field: &'static str,
+        name: &'static str,
+        unit: &'static str,
+        threshold: Option<f64>,
+    ) -> Self {
+        Value {
+            series,
+            field,
+            name,
+            unit,
+            scale: 1.0,
+            threshold,
+            count: None,
+            gates: &[],
+            hardware: false,
+        }
+    }
+
+    const fn count(self, field: &'static str, min: u64) -> Self {
+        Value {
+            count: Some((field, min)),
+            ..self
+        }
+    }
+
+    const fn gates(self, gates: &'static [Gate]) -> Self {
+        Value { gates, ..self }
+    }
+
+    const fn scale(self, scale: f64) -> Self {
+        Value { scale, ..self }
+    }
+
+    const fn hardware(self) -> Self {
+        Value {
+            hardware: true,
+            ..self
+        }
+    }
+}
+
+/// Mio → Mo (10⁶ octets).
+const MIB_TO_MO: f64 = 1.048_576;
+
+/// Critères des bancs de la Tâche 14 (`app/tests/tauri/measure.e2e.ts`), par exigence : une table,
+/// plus lisible d'un seul tenant.
+#[allow(clippy::too_many_lines)]
+fn task14_values(req: &str) -> Vec<Value> {
+    const FROZEN: &[Gate] = &[Gate::AtMost("residentPct.max", 1.0)];
+    const TESTED: &[Gate] = &[Gate::AtLeast("tested", 1.0)];
+    const NFS: &[Gate] = &[Gate::AtLeast("onNfs", 1.0)];
+    const NFS_COLD: &[Gate] = &[
+        Gate::AtLeast("onNfs", 1.0),
+        Gate::AtMost("residentPct", 1.0),
+    ];
+    const NFS_TESTED: &[Gate] = &[Gate::AtLeast("onNfs", 1.0), Gate::AtLeast("tested", 1.0)];
+    const FIVE_MILLION: &[Gate] = &[Gate::AtLeast("messages", 5_000_000.0)];
+    match req {
+        // 1re image < 2 s à cache froid (chaque ouverture : le maximum) ; saut au-delà de la
+        // partie indexée : attente affichée puis image, aucun refus.
+        "PERF.OPEN.01" => vec![
+            Value::new(
+                "uhd_big:open-cold",
+                "firstImageMs.max",
+                "uhd_big:open-cold première image max (cache froid)",
+                "ms",
+                Some(2000.0),
+            )
+            .count("firstImageMs.n", 3)
+            .gates(FROZEN),
+            Value::new(
+                "uhd_big:jump-beyond-index",
+                "failures",
+                "uhd_big:jump-beyond-index échecs (attente puis image)",
+                "",
+                Some(1.0),
+            )
+            .gates(TESTED),
+        ],
+        // Octets par image < 4 Mo au zoom Ajusté ; compteur du moteur nul en matériel.
+        "PERF.XFER.01" => vec![
+            Value::new(
+                "uhd_big:xfer-fit",
+                "bytes.max",
+                "uhd_big:xfer-fit octets par image max (zoom Ajusté)",
+                "Mo",
+                Some(4.0),
+            )
+            .count("bytes.n", 20)
+            .scale(1e-6),
+            Value::new(
+                "uhd_big:xfer-fit",
+                "transfers",
+                "uhd_big:xfer-fit transferts pleine résolution (décodage matériel)",
+                "transferts",
+                Some(1.0),
+            )
+            .count("bytes.n", 20)
+            .hardware(),
+        ],
+        // Réponse à une navigation < 100 ms pendant l'indexation et l'analyse ; annulation
+        // < 500 ms (chaque essai : le maximum), résultats partiels lisibles.
+        "PERF.JOB.01" => vec![
+            Value::new(
+                "uhd_big:job-respond",
+                "indexing.p95",
+                "uhd_big:job-respond p95 pendant l'indexation",
+                "ms",
+                Some(100.0),
+            )
+            .count("indexing.n", 10),
+            Value::new(
+                "uhd_big:job-respond",
+                "analysis.p95",
+                "uhd_big:job-respond p95 pendant l'analyse",
+                "ms",
+                Some(100.0),
+            )
+            .count("analysis.n", 10),
+            Value::new(
+                "uhd_big:job-cancel",
+                "max",
+                "uhd_big:job-cancel max",
+                "ms",
+                Some(500.0),
+            )
+            .count("n", 5),
+            Value::new(
+                "uhd_big:job-cancel",
+                "partialFailures",
+                "uhd_big:job-cancel résultats partiels illisibles",
+                "essais",
+                Some(1.0),
+            )
+            .count("n", 5),
+        ],
+        // NFS à 5 ms : 1re image et sauts publiés ; troncature : message, application utilisable.
+        "PERF.NET.01" => vec![
+            Value::new(
+                "nfs:uhd_big",
+                "firstImageMs",
+                "nfs:uhd_big première image (cache froid, 5 ms)",
+                "ms",
+                None,
+            )
+            .gates(NFS_COLD),
+            Value::new(
+                "nfs:uhd_big",
+                "jump.p95",
+                "nfs:uhd_big:jump p95 (5 ms)",
+                "ms",
+                None,
+            )
+            .count("jump.n", 100)
+            .gates(NFS),
+            Value::new(
+                "nfs:truncate",
+                "failures",
+                "nfs:truncate échecs (message, application utilisable)",
+                "",
+                Some(1.0),
+            )
+            .gates(NFS_TESTED),
+        ],
+        // Rapport d'au moins 5 M de messages : affichage et fin < 1 s (chaque essai : le
+        // maximum) ; mémoire du moteur < +200 Mo.
+        "RPT.SCALE.01" => vec![
+            Value::new(
+                "tr_flood_5m:report",
+                "show.max",
+                "tr_flood_5m:report affichage max",
+                "ms",
+                Some(1000.0),
+            )
+            .count("show.n", 10)
+            .gates(FIVE_MILLION),
+            Value::new(
+                "tr_flood_5m:report",
+                "end.max",
+                "tr_flood_5m:report fin max",
+                "ms",
+                Some(1000.0),
+            )
+            .count("end.n", 10)
+            .gates(FIVE_MILLION),
+            Value::new(
+                "tr_flood_5m:report",
+                "engineRiseMiB",
+                "tr_flood_5m:report hausse mémoire du moteur",
+                "Mo",
+                Some(200.0),
+            )
+            .scale(MIB_TO_MO)
+            .gates(FIVE_MILLION),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Nombre au chemin pointé `path` de `v`.
+fn number_at(v: &serde_json::Value, path: &str) -> Option<f64> {
+    path.split('.').try_fold(v, |v, k| v.get(k))?.as_f64()
+}
+
+/// Valeur d'un critère [`Value`] lu dans la série `s`, dans l'unité du critère (au millième) ;
+/// `None` si la série manque, est trop courte, ne remplit pas ses conditions, ou n'est pas en
+/// décodage matériel pour un critère qui l'exige.
+fn value_of(v: &Value, s: Option<&serde_json::Value>, mode: Option<&str>) -> Option<f64> {
+    let s = s?;
+    if v.hardware && mode != Some("hardware") {
+        return None;
+    }
+    if let Some((field, min)) = v.count {
+        #[allow(clippy::cast_precision_loss)]
+        let enough = number_at(s, field).is_some_and(|n| n >= min as f64);
+        if !enough {
+            return None;
+        }
+    }
+    let gated = v.gates.iter().all(|g| match *g {
+        Gate::AtMost(field, max) => number_at(s, field).is_some_and(|x| x <= max),
+        Gate::AtLeast(field, min) => number_at(s, field).is_some_and(|x| x >= min),
+    });
+    if !gated {
+        return None;
+    }
+    number_at(s, v.field).map(|x| (x * v.scale * 1000.0).round() / 1000.0)
 }
 
 /// Critères de l'exigence `req` lus dans le banc de la fenêtre (vide : aucun banc).
@@ -645,7 +1042,7 @@ fn probes(req: &str) -> Vec<Probe> {
             series: "memory-run",
             threshold_mo: 2000.0,
         }],
-        _ => Vec::new(),
+        _ => task14_values(req).into_iter().map(Probe::Value).collect(),
     }
 }
 
@@ -686,6 +1083,7 @@ pub fn expected_criteria(req: &str) -> Option<Vec<(String, Option<f64>)>> {
                 series,
                 threshold_mo,
             } => out.push((format!("{series} pic RSS"), Some(threshold_mo))),
+            Probe::Value(v) => out.push((v.name.to_owned(), v.threshold)),
         }
     }
     Some(out)
@@ -798,6 +1196,10 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
                     "Mo",
                     Some(threshold_mo),
                 ));
+            }
+            Probe::Value(v) => {
+                let value = value_of(&v, series(v.series), mode);
+                out.push(result(v.name.to_owned(), value, v.unit, v.threshold));
             }
         }
     }
@@ -1293,7 +1695,7 @@ mod tests {
                 .collect();
             assert_eq!(Some(got), expected_criteria(req), "{req}");
         }
-        assert_eq!(expected_criteria("PERF.OPEN.01"), None);
+        assert_eq!(expected_criteria("X.01"), None);
     }
 
     #[test]
@@ -1351,6 +1753,7 @@ mod tests {
                 .iter()
                 .all(|r| r.verdict == Verdict::Missing)
         );
+        // Séries des bancs de la Tâche 14 absentes (fixture t4b) : tous leurs critères manquent.
         for req in [
             "PERF.OPEN.01",
             "PERF.XFER.01",
@@ -1359,9 +1762,16 @@ mod tests {
             "RPT.SCALE.01",
         ] {
             let r = window_results(Some(&window()), req);
-            assert_eq!(r.len(), 1, "{req}");
-            assert_eq!((r[0].req.as_str(), r[0].verdict), (req, Verdict::Missing));
+            assert_eq!(r.len(), expected_criteria(req).unwrap().len(), "{req}");
+            assert!(
+                r.iter()
+                    .all(|r| r.req == req && r.verdict == Verdict::Missing && r.value.is_none()),
+                "{req}"
+            );
         }
+        // Une exigence inconnue n'a pas de banc.
+        let r = window_results(Some(&window()), "X.01");
+        assert_eq!((r.len(), r[0].verdict), (1, Verdict::Missing));
     }
 
     #[test]
@@ -1402,9 +1812,48 @@ mod tests {
     }
 
     #[test]
+    fn bench_runs_the_tests_of_the_wanted_requirements() {
+        let all = measured_reqs(&crate::repo_root()).unwrap();
+        assert_eq!(bench_grep(&all), "@measure");
+        let one = |r: &str| bench_grep(&[r.to_owned()]);
+        assert_eq!(one("RPT.SCALE.01"), "@scale");
+        assert_eq!(one("PERF.NET.01"), "@nfs");
+        for r in [
+            "PERF.OPEN.01",
+            "PERF.SEEK.01",
+            "PERF.STEP.01",
+            "PERF.STEP.02",
+            "PERF.XFER.01",
+            "PERF.MEM.01",
+            "PERF.JOB.01",
+        ] {
+            assert_eq!(one(r), "@uhd", "{r}");
+        }
+        let root = Path::new("/repo");
+        let has = |c: &BenchCmd, k: &str, v: &str| c.env.contains(&(k.to_owned(), v.to_owned()));
+        let x = bench_cmd(root, Screen::Xvfb, Path::new("/c"), "@scale", None);
+        assert!(has(&x, "MA_MEASURE_GREP", "@scale"));
+        // Sans partage monté : jamais un dossier NFS hérité de l'environnement.
+        assert!(
+            x.remove.contains(&"MA_MEASURE_NFS_DIR")
+                && x.remove.contains(&"MA_MEASURE_NFS_SERVER_DIR")
+        );
+        let share = NfsShare {
+            mount: "/t/mnt".into(),
+            server: "/t/export".into(),
+        };
+        let x = bench_cmd(root, Screen::Xvfb, Path::new("/c"), "@nfs", Some(&share));
+        assert!(has(&x, "MA_MEASURE_NFS_DIR", "/t/mnt"));
+        assert!(has(&x, "MA_MEASURE_NFS_SERVER_DIR", "/t/export"));
+        assert!(!x.remove.contains(&"MA_MEASURE_NFS_DIR"));
+        assert_eq!(parse_share("MOUNT=/t/mnt\nSERVER=/t/export\n"), Some(share));
+        assert_eq!(parse_share("MOUNT=/t/mnt\n"), None);
+    }
+
+    #[test]
     fn xvfb_bench_never_reaches_the_real_screen() {
         let root = Path::new("/repo");
-        let x = bench_cmd(root, Screen::Xvfb, Path::new("/c"));
+        let x = bench_cmd(root, Screen::Xvfb, Path::new("/c"), "@measure", None);
         assert_eq!(x.args, ["run", "e2e:tauri"]);
         assert!(x.remove.contains(&"MA_MEASURE_SCREEN") && x.remove.contains(&"WAYLAND_DISPLAY"));
         assert!(!x.env.iter().any(|(k, _)| k == "MA_MEASURE_SCREEN"));
@@ -1413,10 +1862,10 @@ mod tests {
             x.env
                 .contains(&("MA_MEASURE_OUT".into(), "/repo/target/measure/raw".into()))
         );
-        let r = bench_cmd(root, Screen::Real, Path::new("/c"));
+        let r = bench_cmd(root, Screen::Real, Path::new("/c"), "@measure", None);
         assert_eq!(r.args, ["run", "measure:screen"]);
         assert!(r.env.contains(&("MA_MEASURE_SCREEN".into(), "real".into())));
-        assert_eq!(r.remove, Vec::<&str>::new());
+        assert!(!r.remove.contains(&"WAYLAND_DISPLAY") && !r.remove.contains(&"MA_MEASURE_SCREEN"));
     }
 
     #[test]
@@ -1622,6 +2071,216 @@ mod tests {
         assert_eq!(at(0), "1970-01-01T00:00:00Z");
         assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(at(1_797_581_224), "2026-12-18T08:07:04Z");
+    }
+
+    /// Fixture t4b complétée des séries des bancs de la Tâche 14 (valeurs d'essai, forme écrite par
+    /// `app/tests/tauri/measure.e2e.ts`) : ouverture à froid, saut au-delà de l'index, transferts
+    /// au zoom Ajusté, réponse pendant les tâches de fond, annulation, NFS et rapport à 5 M.
+    fn window_t14() -> serde_json::Value {
+        let stats = |n: u64, p95: f64, max: f64| serde_json::json!({ "n": n, "p50": p95 / 2.0, "p95": p95, "p99": max, "max": max });
+        let mut w = window();
+        w["series"].as_array_mut().unwrap().extend([
+            serde_json::json!({ "name": "uhd_big:open-cold", "firstImageMs": stats(3, 900.0, 950.0),
+                "residentPct": stats(3, 0.2, 0.3) }),
+            serde_json::json!({ "name": "uhd_big:jump-beyond-index", "tested": 1, "failures": 0 }),
+            serde_json::json!({ "name": "uhd_big:xfer-fit", "bytes": stats(50, 3_100_000.0, 3_110_400.0),
+                "transfers": 0 }),
+            serde_json::json!({ "name": "uhd_big:job-respond", "indexing": stats(30, 40.0, 60.0),
+                "analysis": stats(80, 45.0, 70.0) }),
+            serde_json::json!({ "name": "uhd_big:job-cancel", "n": 5, "max": 210.0, "partialFailures": 0 }),
+            serde_json::json!({ "name": "nfs:uhd_big", "onNfs": 1, "firstImageMs": 1200.0, "residentPct": 0.1,
+                "jump": stats(100, 420.0, 600.0) }),
+            serde_json::json!({ "name": "nfs:truncate", "onNfs": 1, "tested": 1, "failures": 0 }),
+            serde_json::json!({ "name": "tr_flood_5m:report", "messages": 5_060_000, "show": stats(10, 300.0, 320.0),
+                "end": stats(10, 150.0, 160.0), "engineRiseMiB": 120.0 }),
+        ]);
+        w
+    }
+
+    fn series_mut<'a>(w: &'a mut serde_json::Value, name: &str) -> &'a mut serde_json::Value {
+        w["series"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["name"] == name)
+            .unwrap()
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn task14_series_become_results_against_thresholds() {
+        let w = window_t14();
+        let got = |req| verdicts(&window_results(Some(&w), req));
+        assert_eq!(
+            got("PERF.OPEN.01"),
+            [
+                (
+                    "uhd_big:open-cold première image max (cache froid)".into(),
+                    Some(950.0),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:jump-beyond-index échecs (attente puis image)".into(),
+                    Some(0.0),
+                    Verdict::Passed
+                ),
+            ]
+        );
+        assert_eq!(
+            got("PERF.XFER.01"),
+            [
+                (
+                    "uhd_big:xfer-fit octets par image max (zoom Ajusté)".into(),
+                    Some(3.11),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:xfer-fit transferts pleine résolution (décodage matériel)".into(),
+                    Some(0.0),
+                    Verdict::Passed
+                ),
+            ]
+        );
+        assert_eq!(
+            got("PERF.JOB.01"),
+            [
+                (
+                    "uhd_big:job-respond p95 pendant l'indexation".into(),
+                    Some(40.0),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:job-respond p95 pendant l'analyse".into(),
+                    Some(45.0),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:job-cancel max".into(),
+                    Some(210.0),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:job-cancel résultats partiels illisibles".into(),
+                    Some(0.0),
+                    Verdict::Passed
+                ),
+            ]
+        );
+        assert_eq!(
+            got("PERF.NET.01"),
+            [
+                (
+                    "nfs:uhd_big première image (cache froid, 5 ms)".into(),
+                    Some(1200.0),
+                    Verdict::Published
+                ),
+                (
+                    "nfs:uhd_big:jump p95 (5 ms)".into(),
+                    Some(420.0),
+                    Verdict::Published
+                ),
+                (
+                    "nfs:truncate échecs (message, application utilisable)".into(),
+                    Some(0.0),
+                    Verdict::Passed
+                ),
+            ]
+        );
+        assert_eq!(
+            got("RPT.SCALE.01"),
+            [
+                (
+                    "tr_flood_5m:report affichage max".into(),
+                    Some(320.0),
+                    Verdict::Passed
+                ),
+                (
+                    "tr_flood_5m:report fin max".into(),
+                    Some(160.0),
+                    Verdict::Passed
+                ),
+                (
+                    "tr_flood_5m:report hausse mémoire du moteur".into(),
+                    Some(125.829),
+                    Verdict::Passed
+                ),
+            ]
+        );
+        // Unités et seuils : 2 s, 4 Mo, 100 ms, 500 ms, 1 s, 200 Mo ; NFS publié sans seuil.
+        let first = |req| window_results(Some(&w), req).remove(0);
+        for (req, unit, threshold) in [
+            ("PERF.OPEN.01", "ms", Some(2000.0)),
+            ("PERF.XFER.01", "Mo", Some(4.0)),
+            ("PERF.JOB.01", "ms", Some(100.0)),
+            ("PERF.NET.01", "ms", None),
+            ("RPT.SCALE.01", "ms", Some(1000.0)),
+        ] {
+            let r = first(req);
+            assert_eq!((r.unit.as_str(), r.threshold), (unit, threshold), "{req}");
+        }
+        assert_eq!(
+            window_results(Some(&w), "RPT.SCALE.01")[2].threshold,
+            Some(200.0)
+        );
+        assert_eq!(
+            window_results(Some(&w), "PERF.JOB.01")[2].threshold,
+            Some(500.0)
+        );
+    }
+
+    #[test]
+    fn every_measured_requirement_has_a_bench_and_its_results_are_the_expected_criteria() {
+        let w = window_t14();
+        for req in measured_reqs(&crate::repo_root()).unwrap() {
+            let got: Vec<(String, Option<f64>)> = window_results(Some(&w), &req)
+                .into_iter()
+                .map(|r| (r.name, r.threshold))
+                .collect();
+            assert_eq!(Some(got), expected_criteria(&req), "{req}");
+        }
+    }
+
+    #[test]
+    fn invalid_conditions_make_task14_criteria_missing() {
+        let missing = |w: &serde_json::Value, req: &str, i: usize| {
+            let r = &window_results(Some(w), req)[i];
+            (r.value, r.verdict)
+        };
+        // Cache pas assez froid : plus de 1 % des pages encore résidentes.
+        let mut w = window_t14();
+        series_mut(&mut w, "uhd_big:open-cold")["residentPct"]["max"] = 1.5.into();
+        assert_eq!(missing(&w, "PERF.OPEN.01", 0), (None, Verdict::Missing));
+        // Index déjà complet au saut : rien n'est éprouvé.
+        series_mut(&mut w, "uhd_big:jump-beyond-index")["tested"] = 0.into();
+        assert_eq!(missing(&w, "PERF.OPEN.01", 1), (None, Verdict::Missing));
+        // Trop peu de réponses pendant l'indexation ; trop peu d'annulations.
+        series_mut(&mut w, "uhd_big:job-respond")["indexing"]["n"] = 5.into();
+        assert_eq!(missing(&w, "PERF.JOB.01", 0), (None, Verdict::Missing));
+        assert_eq!(missing(&w, "PERF.JOB.01", 1).1, Verdict::Passed);
+        series_mut(&mut w, "uhd_big:job-cancel")["n"] = 4.into();
+        assert_eq!(missing(&w, "PERF.JOB.01", 2), (None, Verdict::Missing));
+        // Fichier hors NFS : rien n'est publié.
+        series_mut(&mut w, "nfs:uhd_big")["onNfs"] = 0.into();
+        assert_eq!(missing(&w, "PERF.NET.01", 0), (None, Verdict::Missing));
+        assert_eq!(missing(&w, "PERF.NET.01", 1), (None, Verdict::Missing));
+        // Moins de 5 millions de messages : ce n'est pas le rapport de l'exigence.
+        series_mut(&mut w, "tr_flood_5m:report")["messages"] = 4_999_999.into();
+        for i in 0..3 {
+            assert_eq!(missing(&w, "RPT.SCALE.01", i), (None, Verdict::Missing));
+        }
+        // Compteur de transferts : critère du décodage matériel, manquant en logiciel.
+        let mut w = window_t14();
+        w["uhdMode"] = "software".into();
+        assert_eq!(missing(&w, "PERF.XFER.01", 1), (None, Verdict::Missing));
+        assert_eq!(missing(&w, "PERF.XFER.01", 0).1, Verdict::Passed);
+        // Seuils dépassés : échecs.
+        let mut w = window_t14();
+        series_mut(&mut w, "uhd_big:xfer-fit")["bytes"]["max"] = 4_000_000.into();
+        series_mut(&mut w, "uhd_big:jump-beyond-index")["failures"] = 1.into();
+        series_mut(&mut w, "nfs:truncate")["failures"] = 1.into();
+        assert_eq!(missing(&w, "PERF.XFER.01", 0).1, Verdict::Failed);
+        assert_eq!(missing(&w, "PERF.OPEN.01", 1).1, Verdict::Failed);
+        assert_eq!(missing(&w, "PERF.NET.01", 2).1, Verdict::Failed);
     }
 
     #[test]

@@ -641,13 +641,14 @@ mod tests {
 
     #[test]
     fn requirement_without_bench_cannot_pass() {
+        // Exigence fictive : depuis la Tâche 14 de M7, les neuf exigences mesurées ont un banc.
         let r = req(
-            "PERF.OPEN.01",
+            "PERF.NONE.01",
             Lot::Mvp,
             Status::Implemented,
             &[Level::Measure],
         );
-        let m = checked(vec![measured("PERF.OPEN.01", "x", Some(1.0), Some(2.0))]);
+        let m = checked(vec![measured("PERF.NONE.01", "x", Some(1.0), Some(2.0))]);
         let (_, errs) = evaluate(&[r], &[], &Results::new(), Lot::Mvp, true, Some(&m));
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(errs[0].message.contains("aucun banc"), "{}", errs[0]);

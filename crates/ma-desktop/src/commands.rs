@@ -148,6 +148,7 @@ pub(crate) fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync 
             open_dialog,
             take_initial_path,
             test_drop,
+            test_frame_stats,
         ]
     }
 }
@@ -327,6 +328,21 @@ fn take_initial_path(state: State<'_, Desktop>) -> Option<String> {
 #[allow(clippy::needless_pass_by_value)]
 fn test_drop<R: Runtime>(app: AppHandle<R>, paths: Vec<String>) {
     crate::events::emit_drop(&app, paths);
+}
+
+/// Crochet de test (banc de mesure, PERF.XFER.01) : compteurs du service d'images de la session
+/// `session` au dernier relevé du moteur ; `null` pour une session inconnue ou sans image
+/// demandée.
+#[cfg(feature = "test-hooks")]
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn test_frame_stats(state: State<'_, Desktop>, session: u64) -> Option<Value> {
+    let engine = state.engine()?;
+    let (nav, _) = engine.test_frame_stats(ma_engine::api::SessionId(session))?;
+    Some(serde_json::json!({
+        "full_res_transfers": nav.decoder.full_res_transfers,
+        "software_reopens": nav.software_reopens,
+    }))
 }
 
 #[cfg(test)]

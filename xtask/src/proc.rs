@@ -169,25 +169,30 @@ fn run_group(
     limit: Duration,
     on_spawn: impl FnOnce(&mut Child),
 ) -> anyhow::Result<Ended> {
-    run_group_with(name, cmd, limit, on_spawn, &killpg)
+    run_group_with(name, cmd, limit, on_spawn, &killpg, false)
 }
 
+/// `cleanup` : étape de nettoyage, lancée et menée à son terme (dans son délai) même après une
+/// demande d'arrêt ; son groupe n'est pas inscrit, une demande d'arrêt ne l'interrompt pas.
 fn run_group_with(
     name: &str,
     cmd: &mut Command,
     limit: Duration,
     on_spawn: impl FnOnce(&mut Child),
     send: &Sender,
+    cleanup: bool,
 ) -> anyhow::Result<Ended> {
     cmd.process_group(0).stdin(Stdio::null());
     let mut s = state();
-    anyhow::ensure!(!s.stopped, "{name} : arrêt demandé, non lancé");
+    anyhow::ensure!(cleanup || !s.stopped, "{name} : arrêt demandé, non lancé");
     let mut child = cmd
         .spawn()
         .map_err(|e| anyhow::anyhow!("{name} : lancement impossible : {e}"))?;
     let group = child.id();
     // Inscription sous le verrou : un signal reçu entre le lancement et l'inscription attend.
-    s.group = Some(group);
+    if !cleanup {
+        s.group = Some(group);
+    }
     drop(s);
     on_spawn(&mut child);
     let deadline = Instant::now() + limit;
@@ -195,7 +200,7 @@ fn run_group_with(
         if chief_ended(&child)? {
             break true;
         }
-        if state().stopped || Instant::now() >= deadline {
+        if (!cleanup && state().stopped) || Instant::now() >= deadline {
             break false;
         }
         std::thread::sleep(POLL);
@@ -204,8 +209,10 @@ fn run_group_with(
     let emptied = (finished && live_members(group) == 0) || stop_group(group, GRACE, send);
     let stopped = {
         let mut s = state();
-        s.group = None;
-        s.stopped
+        if !cleanup {
+            s.group = None;
+        }
+        s.stopped && !cleanup
     };
     // Groupe resté plein : le chef n'est récolté que s'il a fini (jamais d'attente sans fin).
     let status = if emptied || chief_ended(&child)? {
@@ -232,6 +239,14 @@ fn run_group_with(
 /// [`run_group`] avec sortie et erreurs héritées : vrai si l'étape a réussi dans son délai.
 pub fn run_limited(name: &str, cmd: &mut Command, limit: Duration) -> anyhow::Result<bool> {
     let ended = run_group(name, cmd, limit, |_| {})?;
+    Ok(ended.is_some_and(|s| s.success()))
+}
+
+/// Étape de nettoyage (démontage, arrêt d'un conteneur), sortie et erreurs héritées : lancée même
+/// après une demande d'arrêt, groupe arrêté à l'expiration de `limit` ; vrai si elle a réussi
+/// dans son délai.
+pub fn cleanup_limited(name: &str, cmd: &mut Command, limit: Duration) -> anyhow::Result<bool> {
+    let ended = run_group_with(name, cmd, limit, |_| {}, &killpg, true)?;
     Ok(ended.is_some_and(|s| s.success()))
 }
 
@@ -408,6 +423,34 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_still_runs_after_a_stop_request() {
+        request_stop();
+        assert!(run_limited("après", &mut Command::new("true"), Duration::from_secs(5)).is_err());
+        // Le nettoyage (démontage, arrêt d'un conteneur) se lance quand même, borné.
+        assert!(
+            cleanup_limited(
+                "nettoyage",
+                &mut Command::new("true"),
+                Duration::from_secs(5)
+            )
+            .unwrap()
+        );
+        assert!(
+            !cleanup_limited(
+                "nettoyage",
+                &mut Command::new("false"),
+                Duration::from_secs(5)
+            )
+            .unwrap()
+        );
+        let t = Trial::new("cleanup");
+        assert!(
+            !cleanup_limited("nettoyage", &mut t.tree(LIFE_S), Duration::from_millis(500)).unwrap()
+        );
+        assert_eq!(t.alive(), Vec::<i32>::new());
+    }
+
+    #[test]
     fn refused_signals_are_reported_not_taken_for_an_empty_group() {
         // Signaux qui ne partent pas (comme un `kill` externe sans processus disponible).
         let refuse: &Sender = &|_, _| Err(Errno::EAGAIN);
@@ -420,6 +463,7 @@ mod tests {
             Duration::from_millis(500),
             |_| {},
             refuse,
+            false,
         )
         .unwrap_err();
         assert!(err.to_string().contains("impossible à arrêter"), "{err}");

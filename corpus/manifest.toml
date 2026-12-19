@@ -1674,6 +1674,58 @@ at = 0.1
 every = 3
 cc_shift = 8
 
+# Mesure du rapport à 5 millions de messages (M7, Tâche 14 ; RPT.SCALE.01 dans la fenêtre). Générés avec `--big`
+# seulement (environ 0,8 Go chacun).
+# - ts_cbr25_loop : ts_cbr25 répété 23 fois bout à bout par le démultiplexeur `concat` de FFmpeg, en copie (raccords à
+#   horodatage continu, comme uhd_big), remultiplexé à 27 Mb/s (`-muxrate`) ; feature `loop` : nombre de répétitions =
+#   frames / images de la source. Source de tr_flood_5m : empreinte vérifiée à la génération de celui-ci.
+# - tr_flood_5m : la recette de tr_flood appliquée à ts_cbr25_loop (un paquet à charge utile sur 3 à partir de 0,1 s
+#   a son compteur avancé de 8) ; `expect_count` : prévision de `inject::forecast`. Avec les autres messages de
+#   l'analyse, plus de 5 millions de messages au rapport (compté par le banc, qui exige au moins 5 000 000).
+[[file]]
+name = "ts_cbr25_loop"
+file = "ts_cbr25_loop.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 5750
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "cbr", "loop"]
+big = true
+derived_from = "ts_cbr25"
+muxrate = 27000000
+fingerprint = "fnv1a64:bb0e5129221f4721"
+expected_bps = { 0x100 = 25001237 }
+
+[[file]]
+name = "tr_flood_5m"
+file = "tr_flood_5m.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 5750
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["tr_flood"]
+big = true
+derived_from = "ts_cbr25_loop"
+muxrate = 27000000
+expect_count = { "1.4" = 2547462 }
+
+[[file.inject]]
+op = "cc_every"
+pid = 0x100
+at = 0.1
+every = 3
+cc_shift = 8
+
 # MPEG-2 à GOP ouvert (NAV.MODE.01) : comme mpeg2_576i_closed, sans `+cgop` ; GOP de 12 images (I B B P…), B = 2.
 # `closed_gop = 0` sur chaque GOP sauf le premier (vérifié à la génération) : les deux B qui précèdent chaque I en
 # présentation la suivent en décodage et s'appuient sur le GOP précédent. Le mode RAP retient ces I (décision du

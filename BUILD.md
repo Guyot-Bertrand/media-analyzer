@@ -342,12 +342,26 @@ cargo xtask measure --screen real --real-screen-consent   # écran réel : accor
 
 La commande construit `app/dist` (`npm ci`, `npm run build`) et le binaire de mesure (release,
 crochets de test, `target/measure/`), puis lance le banc de la fenêtre
-(`app/tests/tauri/measure.e2e.ts`, partie `uhd_big`, garde de charge, jamais de reprise) sous Xvfb
+(`app/tests/tauri/measure.e2e.ts`, garde de charge, jamais de reprise) sous Xvfb
 (`npm run e2e:tauri`, `MA_MEASURE_SCREEN` et `WAYLAND_DISPLAY` retirés) ou, avec `--screen real`,
 sur l'écran réel (`npm run measure:screen`). Sans `--real-screen-consent`, `--screen real` est
 refusé : une série sur l'écran du porteur ne se lance qu'avec son accord, donné pour cette série.
-Prérequis : `uhd_big` (`cargo xtask corpus gen --big`) et les outils des tests de la fenêtre (§4).
-Limite : 3 h (`timeout`).
+Tests du banc lancés (`MA_MEASURE_GREP`) : `@uhd` (parcours de `uhd_big` : ouverture à cache froid,
+saut au-delà de l'index, réponse pendant les tâches de fond, annulation, pas, sauts, transferts,
+mémoire), `@scale` (rapport de `tr_flood_5m`, 5 M de messages), `@nfs` (partage NFS) ; tous sans
+`--only`. Prérequis : `uhd_big` et `tr_flood_5m` (`cargo xtask corpus gen --big` : environ 4 Go et
+0,8 Go, plus 0,8 Go pour `ts_cbr25_loop`, sa source) et les outils des tests de la fenêtre (§4).
+Limite : 4 h (`timeout`).
+
+PERF.NET.01 se mesure sur un partage NFS à 5 ms de latence monté par
+`packaging/ci/nfs-latency.sh` (`up`, puis `down` même en échec : démontage, conteneur arrêté) :
+serveur NFSv4 dans un conteneur Docker local (image publique `itsthenetwork/nfs-server-alpine:12`,
+`--privileged`, aucun fichier du porteur hors du corpus), latence posée dans le conteneur
+(`tc … netem`), montage en lecture seule dans `target/measure/nfs-<pid>/mnt`. Le script ne lance
+jamais `sudo` ni ne demande de mot de passe : si le module noyau `nfsd` (ou `sch_netem`) manque, ou
+si le montage demande les droits de root, il imprime les commandes à lancer par le porteur
+(`sudo modprobe nfsd sch_netem`, `sudo mount …` ou une ligne `user,noauto` de `/etc/fstab`) et
+PERF.NET.01 est `missing`.
 
 Résultats : `target/measure/results.json`, `{ commit, dirty, date, host: { cpu, gpu, screen },
 results: [{ req, name, value, unit, threshold, verdict }] }`, un résultat par critère ; `verdict`
