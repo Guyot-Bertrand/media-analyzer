@@ -9,11 +9,12 @@
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
 import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
-import { useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
+import { EngineFailure } from "../../api/errors";
 import { EmptyState, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -105,8 +106,21 @@ interface Picture {
   item: FrameItem;
   /** Onglet « Séquence / Image ». */
   frame: FrameData | null;
-  /** Onglet « Transport ». */
-  alignment: Alignment | null;
+  /**
+   * Onglet « Transport » : alignement, ou refus propre à la piste (vidéo qui n'est la vidéo de
+   * référence d'aucun programme : `unsupported`, `not_reference_video`), réponse aussi complète.
+   */
+  alignment: Alignment | AlignRefusal | null;
+}
+
+/** Refus de l'alignement qui vaut pour toute la piste, à chaque image (réponse, pas un échec). */
+interface AlignRefusal {
+  refused: Failure;
+}
+
+/** Vrai pour un refus qui vaut pour la piste entière : l'alignement ne s'y applique pas. */
+function isTrackRefusal(e: Failure | null): e is EngineFailure {
+  return e instanceof EngineFailure && e.error.type === "unsupported" && e.error.reason === "not_reference_video";
 }
 
 function samePicture(a: Picture, b: Picture): boolean {
@@ -180,18 +194,26 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
     "frames_window",
     !seqTab && base !== null ? { ...base, mode: "all", pres_idx: 0, count: 1 } : null,
   );
-  const partialAlign = useRef(false);
+  const alignAgain = useRef(false);
   const alignQ = useEngineQuery(
     "alignment",
     !seqTab && base !== null && presIdx !== null ? { ...base, pres_idx: presIdx } : null,
-    // Liste peut-être incomplète pendant l'indexation : relue quand l'index avance.
-    { refreshOn: (e) => e.type === "index_progress" && partialAlign.current },
+    // Liste peut-être incomplète, ou image pas encore publiée (`not_ready`), pendant l'indexation :
+    // relue quand l'index avance (sans attendre le pas suivant).
+    { refreshOn: (e) => e.type === "index_progress" && alignAgain.current },
   );
   const lastAlignment = valueOf(alignQ);
-  const partial = lastAlignment?.tracks.some((tr) => tr.status.type === "partial") ?? false;
+  // Refus propre à la piste : réponse de l'image courante (`errorOf` ne rend que l'échec de la
+  // requête en cours), jamais un échec qui retire l'image gardée.
+  const alignError = errorOf(alignQ);
+  // Objet stable d'un rendu à l'autre (`samePicture` compare par identité).
+  const refusal = useMemo<AlignRefusal | null>(() => (isTrackRefusal(alignError) ? { refused: alignError } : null), [alignError]);
+  const again =
+    (alignError instanceof EngineFailure && alignError.error.type === "not_ready") ||
+    (lastAlignment?.tracks.some((tr) => tr.status.type === "partial") ?? false);
   // Même règle que `statsSeen` : à jour dès la validation du rendu.
   useLayoutEffect(() => {
-    partialAlign.current = partial;
+    alignAgain.current = again;
   });
 
   // Une seule image à la fois : les valeurs de l'image d'avant restent toutes en place (`aria-busy`)
@@ -210,10 +232,10 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
           tab,
           item: read,
           frame: seqTab && lastFrame !== null && isCurrent({ video: lastFrame.video, pres_idx: lastFrame.entry.pres_idx }) ? lastFrame : null,
-          alignment: !seqTab && lastAlignment !== null && isCurrent(lastAlignment) ? lastAlignment : null,
+          alignment: seqTab ? null : refusal ?? (lastAlignment !== null && isCurrent(lastAlignment) ? lastAlignment : null),
         };
   const complete = fresh !== null && (seqTab ? fresh.frame : fresh.alignment) !== null;
-  const failed = missing !== null || (errorOf(itemQ) ?? (seqTab ? errorOf(frameQ) : errorOf(alignQ))) !== null;
+  const failed = missing !== null || (errorOf(itemQ) ?? (seqTab ? errorOf(frameQ) : refusal === null ? alignError : null)) !== null;
   const [kept, setKept] = useState<Picture | null>(null);
   let next: Picture | null = null;
   if (complete) next = kept !== null && samePicture(kept, fresh) ? kept : fresh;
@@ -289,7 +311,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
           <KeyValue keyId="data-offset" tipId="data-offset-tip" value={n(item.offset)} />
           <KeyValue keyId="data-offset-hex" tipId="data-offset-hex-tip" value={`0x${item.offset.toString(16).toUpperCase()}`} />
         </Group>
-        <TracksGroup alignment={alignment} error={errorOf(alignQ)} n={n} />
+        <TracksGroup alignment={alignment} error={refusal === null ? alignError : null} n={n} />
       </>
     );
   }
@@ -484,13 +506,24 @@ function TracksGroup({
   error,
   n,
 }: {
-  alignment: Alignment | null;
+  alignment: Alignment | AlignRefusal | null;
   error: Failure | null;
   n: (v: number) => string;
 }): JSX.Element {
   const t = useT();
+  const failureText = useFailureText();
   if (alignment === null) {
     return <Group id="tracks" titleId="data-group-tracks" error={error}>{error === null && <Pending />}</Group>;
+  }
+  if ("refused" in alignment) {
+    // Ce que le moteur dit de la piste, en note : une réponse, pas une alerte répétée à chaque pas.
+    return (
+      <Group id="tracks" titleId="data-group-tracks">
+        <p className="dp-note" data-testid="data-tracks-refused">
+          {failureText(alignment.refused).message}
+        </p>
+      </Group>
+    );
   }
   const trackValue = (track: TrackUnitsView): string => {
     const codec = track.kind.type === "audio" && track.kind.codec !== null ? ` ${AUDIO_CODEC_NAMES[track.kind.codec]}` : "";

@@ -6,10 +6,14 @@
 // présentation = ordre des PTS, rang de décodage = ordre des paquets ; paquet = position / 188) et
 // structure du GOP tirée du manifeste (`corpus/manifest.toml` : GOP fermé de 50, POC = rang depuis
 // l'IDR). Les réponses du moteur (`engine`) ne servent qu'à savoir quand l'affichage est à jour.
-import type { Alignment } from "@contract";
+import type { Alignment, FrameItem } from "@contract";
 import type { Locator, Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, test } from "./fixtures";
+import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
 
 bridgePerFile();
 
@@ -213,4 +217,73 @@ test("other tracks aligned on the frame in ts_tracks", async ({ app, engine }) =
   await expect
     .poll(async () => plain(await tracks.locator('[data-key="data-track-scte35"]').getByTestId("kv-text").textContent()))
     .toContain(`arrivée ${fr(section?.pts33 ?? -1)}`);
+});
+
+// Tâche 17c, A1 : deux vidéos de `mpts_3prog` réunies dans un seul programme (FFmpeg, copie sans
+// réencodage) ; la 2e (0x0101) n'est la vidéo de référence d'aucun programme, le moteur refuse donc
+// son alignement à chaque image (`unsupported`, `not_reference_video`). Choisie dans l'arbre,
+// l'onglet Transport montre les paquets de son image à chaque pas, avec ce refus en note, jamais
+// « Chargement ».
+function twoVideosOneProgram(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ma-two-videos-"));
+  const out = join(dir, "two_videos.ts");
+  execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", "-i", corpusFile("mpts_3prog.ts"), "-map", "0:v:0", "-map", "0:v:1", "-c", "copy", "-f", "mpegts", out], {
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  });
+  return out;
+}
+
+test("transport tab follows a video that is not the reference of its program", async ({ app, engine }) => {
+  covers("DATA.TS.01");
+  const file = twoVideosOneProgram();
+  try {
+    await app.openPath(file);
+    const { page } = app;
+    await openTab(page, "Transport");
+    await expectValue(page, "data-pid", "0x0100 (256)");
+    const pick = page.locator('[data-testid="tree-row"][data-node="pid:257"]');
+    await pick.click();
+    await expect(pick).toHaveAttribute("aria-selected", "true");
+    await expectValue(page, "data-pid", "0x0101 (257)");
+    // Chaque passage par « Chargement » est noté, entre deux lectures du test comprises.
+    await page.evaluate(() => {
+      const w = window as unknown as { loadingSeen: number };
+      w.loadingSeen = 0;
+      const p = document.querySelector('[data-testid="data-panel"] [role="tabpanel"]');
+      if (p === null) throw new Error("panneau absent");
+      new MutationObserver(() => {
+        if (p.textContent?.includes("Chargement") === true) w.loadingSeen += 1;
+      }).observe(p, { subtree: true, childList: true, characterData: true });
+    });
+    const tracks = panel(page).getByTestId("data-group-tracks");
+    const refusal = "n’est la vidéo de référence d’aucun programme";
+    await expect(tracks).toContainText(refusal);
+    await page.getByTestId("view").focus();
+    for (let pres = 1; pres <= 10; pres++) {
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", String(pres));
+      // Image de la piste choisie, lue par le moteur, puis montrée : son paquet de début de PES.
+      const item = (): FrameItem | undefined =>
+        engine
+          .of("frames_window")
+          .map((r) => r.value as { video: number; items: FrameItem[] })
+          .filter((v) => v.video === 0x101)
+          .flatMap((v) => v.items)
+          .find((i) => i.pres_idx === pres);
+      await expect.poll(() => item() !== undefined).toBe(true);
+      const packet = item()?.packet ?? null;
+      expect(packet).not.toBeNull();
+      await expect(panel(page).locator('[role="tabpanel"]')).not.toHaveAttribute("aria-busy", "true");
+      await expectValue(page, "data-pid", "0x0101 (257)");
+      await expectValue(page, "data-packet", fr(packet ?? -1));
+      await expect(tracks).toContainText(refusal);
+    }
+    expect(await page.evaluate(() => (window as unknown as { loadingSeen: number }).loadingSeen)).toBe(0);
+    // Le refus est une réponse : en note, jamais une alerte répétée à chaque pas.
+    await expect(panel(page).getByTestId("data-tracks-refused")).toContainText(refusal);
+    await expect(panel(page).getByRole("alert")).toHaveCount(0);
+  } finally {
+    rmSync(dirname(file), { recursive: true, force: true });
+  }
 });

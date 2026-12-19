@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
-import { syntheticDataEngine, syntheticIndexTime } from "../../test/fixtures/syntheticData";
+import { syntheticAlignment, syntheticDataEngine, syntheticIndexTime } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticFrameItem, type SyntheticNav } from "../../test/fixtures/syntheticNav";
 import { renderWithApp } from "../../test/render";
@@ -237,6 +237,32 @@ describe("data panel", () => {
     expect(text("data-profile")).toHaveAttribute("translate", "no");
     expect(text("data-level")).not.toHaveAttribute("translate");
     expect(text("data-codec")).toHaveAttribute("translate", "no");
+  });
+
+  // Tâche 17c (relevé de la Tâche 3) : `alignment` en `not_published` pendant l'indexation est relu
+  // quand l'index avance, sans attendre le pas suivant.
+  test("alignment not yet published is read again when the index moves", async () => {
+    const nav = syntheticDataEngine();
+    let published = false;
+    nav.transport.on("alignment", (r) =>
+      published
+        ? { type: "ready", session: r.session, value: syntheticAlignment(r.video, r.pres_idx, { type: "complete" }) }
+        : { type: "not_ready", reason: "not_published" },
+    );
+    renderPanel(nav);
+    await openTab(/Transport/);
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    published = true;
+    act(() =>
+      nav.transport.emit({
+        type: "index_progress",
+        session: 1,
+        index: { bytes_done: 10, bytes_total: 1_000, complete: false, cancelled: false },
+        frames: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+      }),
+    );
+    await waitFor(() => expect(value("data-track-audio")).toContain("0x0101"));
+    expect(screen.queryAllByRole("alert")).toEqual([]);
   });
 
   test("near discontinuity of a track is shown in its row", async () => {
