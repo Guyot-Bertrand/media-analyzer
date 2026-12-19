@@ -475,6 +475,8 @@ Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,com
 - Sous Xvfb, le dessin WebGL n'est pas celui de l'écran réel (§4.6) ; le verdict de fin de M7 reste lié à la mesure sur l'écran réel.
 - Pas de campagne navigateur pour `t4b`.
 
+> Garde de charge changée le 2026-12-19 (décision du porteur, Tâche 17a) : la série attend que la charge sur 1 min passe sous **un tiers des cœurs, 4 au moins** (`LOAD_LIMIT` de `app/tests/bridge/measure.ts` ; 4,0 sur ce poste de 12 cœurs), au lieu de 1,5 dans toutes les campagnes ci-dessus. L'attente reste plafonnée à 30 min (puis échec, jamais une reprise) ; charges au lancement et à la fin de chaque série toujours relevées (`launchLoad`, `endLoad`). Les campagnes antérieures restent décrites avec la garde à 1,5.
+
 ## 8. M7, 2e partie : exigences de mesure (Tâche 14, 2026-12-19)
 
 Plan : `docs/superpowers/plans/2026-12-16-mvp-m7-exigences.md` (Tâche 14, mesures manquantes). Branche `feat/m7-exigences`, code mesuré : **dfb577b** (banc corrigé après relecture, copie propre, `dirty: false`). Campagne unique sur ce commit : `cargo xtask measure --screen xvfb`, fenêtre sous Xvfb (1920×1080, dpr 1), le 2026-12-19 de 13 h 13 à 13 h 29 (heure de Paris). Le banc a duré 16 min, avec un repos final de 60 s posé par la commande (`MA_MEASURE_REST_S`). `uptime` au début : charge 0,80 / 2,46 / 4,10 (fin de `cargo xtask ci`). À la fin : 1,41 / 1,64 / 2,54. Garde de charge (charge sur 1 min < 1,5 avant chaque série) : attentes de 20 à 90 s sur la plupart des séries, aucune reprise. Résultats : `target/measure/results.json` et `target/measure/raw/window.json` (non versionnés). Machine : celle des sections précédentes (i7-10710U, Intel UHD Comet Lake), **machine de bureau partagée**.

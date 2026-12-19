@@ -5,7 +5,7 @@
 // par `browser.execute` ou `page.evaluate`, elle ne lit rien du module) et prend un seul argument.
 // Les marques `performance` (`ma-bench:…`) sont posées par ces fonctions, jamais par l'interface
 // livrée. Le reste (graine, statistiques, garde de charge) tourne dans Node.
-import { loadavg } from "node:os";
+import { cpus, loadavg } from "node:os";
 
 /** Une action de navigation : pas (flèche), saut (« Aller à »), défilement des vignettes. */
 export type NavAction =
@@ -457,8 +457,12 @@ export function stats(values: number[]): { n: number; p50: number; p95: number; 
   return { n: v.length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: v.at(-1) ?? NaN };
 }
 
-/** Garde de charge de la machine partagée (plans précédents) : charge sur 1 min < 1,5 avant une série. */
-export const LOAD_LIMIT = 1.5;
+/**
+ * Garde de charge de la machine partagée : charge sur 1 min sous un tiers des cœurs, 4 au moins,
+ * avant une série (décision du porteur du 2026-12-19 : 1,5 était trop strict pour un poste de
+ * 12 cœurs dont la charge ambiante tourne autour de 2). Ancienne valeur : 1,5.
+ */
+export const LOAD_LIMIT = Math.max(4, cpus().length / 3);
 
 /** Attente maximale de la garde de charge (30 min) : au-delà, échec, jamais une reprise pour cause de charge. */
 export const CALM_TIMEOUT_MS = 30 * 60_000;
