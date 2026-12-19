@@ -1,0 +1,1362 @@
+//! Mesures locales liées au commit (`cargo xtask measure`, spec M7 §5 et §6).
+//!
+//! La commande construit le binaire de mesure (release avec crochets de test,
+//! `target/measure/`) et `app/dist`, lance le banc de la fenêtre (`app/tests/tauri/measure.e2e.ts`,
+//! sous Xvfb par défaut), compare ses séries aux seuils des exigences de niveau `measure` et écrit
+//! `target/measure/results.json` : commit, copie de travail modifiée ou non (`dirty`), date, machine
+//! (processeur, GPU, écran, sans nom d'utilisateur, de machine ni chemin personnel) et un résultat
+//! par critère (`passed`, `failed`, `published` sans seuil, `missing`).
+//!
+//! Les mesures restent hors de `cargo xtask ci` (trop longues, sensibles à la charge). La garde de
+//! livraison (`cargo xtask trace --release`, donc `cargo xtask ci --release`) lit le fichier : un
+//! résultat ne vaut que pour son commit, sauf changements postérieurs limités à `docs/`, aux statuts
+//! de `requirements/` et aux numéros de version ([`measure_valid`]).
+//!
+//! Écran réel (`--screen real`) : jamais sans `--real-screen-consent`, posé par le porteur qui a
+//! donné son accord pour cette série (spec M7 §5).
+
+use crate::requirements::{self, Level};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Command;
+
+/// Résultats, relatifs à la racine du dépôt.
+pub const RESULTS: &str = "target/measure/results.json";
+/// Sorties brutes du banc de la fenêtre (`window.json`), vidées avant chaque lancement.
+const RAW: &str = "target/measure/raw";
+/// Dossier de construction du binaire de mesure (release, crochets de test).
+const TARGET: &str = "target/measure";
+/// Limite de durée du banc de la fenêtre (le test `uhd_big` a sa propre limite de 90 min).
+const BENCH_TIMEOUT_S: u64 = 3 * 3600;
+
+/// Fichiers de version : liste fermée, celle du test de cohérence des versions
+/// (`package::tests::version_files_carry_the_workspace_version`). Une version se change dans
+/// chacun d'eux et nulle part ailleurs (hors `docs/`).
+pub const VERSION_FILES: [&str; 6] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "fuzz/Cargo.lock",
+    "app/package.json",
+    "app/package-lock.json",
+    "crates/ma-app/tests/launcher.rs",
+];
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Screen {
+    /// Fenêtre sous Xvfb (1920×1200), défaut.
+    #[default]
+    Xvfb,
+    /// Fenêtre sur l'écran réel du porteur (`npm run measure:screen`) ; demande
+    /// `--real-screen-consent`.
+    Real,
+}
+
+#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
+pub struct MeasureArgs {
+    /// Une seule exigence (ex. `PERF.SEEK.01`) ; ses résultats remplacent les siens dans le fichier
+    /// existant s'il porte sur le même commit, sans modification ni changement de machine.
+    #[arg(long)]
+    pub only: Option<String>,
+    /// Écran de la fenêtre mesurée.
+    #[arg(long, value_enum, default_value_t = Screen::Xvfb)]
+    pub screen: Screen,
+    /// Accord explicite du porteur pour une série sur son écran (exigé par `--screen real`).
+    #[arg(long)]
+    pub real_screen_consent: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    /// Sous le seuil du critère.
+    Passed,
+    /// Au seuil ou au-dessus.
+    Failed,
+    /// Critère sans seuil : valeur publiée, sans verdict.
+    Published,
+    /// Non mesurée (banc absent, série incomplète, droits manquants) : jamais une réussite.
+    Missing,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Host {
+    pub cpu: String,
+    pub gpu: String,
+    pub screen: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MeasureResult {
+    pub req: String,
+    pub name: String,
+    pub value: Option<f64>,
+    pub unit: String,
+    /// Seuil strict (`value < threshold`) ; absent si le critère n'en a pas.
+    pub threshold: Option<f64>,
+    pub verdict: Verdict,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MeasureFile {
+    pub commit: String,
+    pub dirty: bool,
+    pub date: String,
+    pub host: Host,
+    pub results: Vec<MeasureResult>,
+}
+
+/// Mesures lues par la garde : résultats, et raison pour laquelle ils ne valent pas pour l'état
+/// courant du dépôt (`stale`), s'il y en a une.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    pub results: Vec<MeasureResult>,
+    pub stale: Option<String>,
+}
+
+// ── Validité d'un résultat pour l'état courant du dépôt ─────────────────────────────────────
+
+/// Côté d'une comparaison de fichier : au commit du résultat, ou dans la copie de travail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Result,
+    Head,
+}
+
+/// Vrai si les mesures prises au commit `result_commit` valent encore pour `head` (commit courant),
+/// `changed` étant les fichiers modifiés depuis `result_commit` jusqu'à la copie de travail
+/// (commits postérieurs, modifications non commitées et fichiers non suivis). Le contenu « head »
+/// est lu dans la copie de travail, celui du résultat par `git show`. Un résultat pris sur une
+/// copie modifiée (`dirty`) n'est jamais valable : voir [`check`].
+pub fn measure_valid(result_commit: &str, head: &str, changed: &[String]) -> bool {
+    let root = crate::repo_root();
+    let read = |side: Side, path: &str| match side {
+        Side::Result => git_show(&root, result_commit, path),
+        Side::Head => std::fs::read_to_string(root.join(path)).ok(),
+    };
+    stale_files(result_commit, head, changed, &read).is_empty()
+}
+
+/// Fichiers de `changed` qui retirent sa valeur à la mesure (vide : mesure valable).
+/// Permis : `docs/**` ; dans `requirements/**`, les statuts et les commentaires seulement ; dans
+/// [`VERSION_FILES`], le passage de la version du workspace à une autre, ligne à ligne.
+fn stale_files(
+    result_commit: &str,
+    head: &str,
+    changed: &[String],
+    read: &dyn Fn(Side, &str) -> Option<String>,
+) -> Vec<String> {
+    if result_commit == head && changed.is_empty() {
+        return Vec::new();
+    }
+    let version = |side| read(side, "Cargo.toml").and_then(|t| workspace_version(&t));
+    let versions = version(Side::Result).zip(version(Side::Head));
+    changed
+        .iter()
+        .filter(|path| {
+            let both = || read(Side::Result, path).zip(read(Side::Head, path));
+            let kept = if path.starts_with("docs/") {
+                true
+            } else if path.starts_with("requirements/") {
+                both().is_some_and(|(old, new)| requirements::same_but_status(&old, &new))
+            } else if VERSION_FILES.contains(&path.as_str()) {
+                both()
+                    .zip(versions.as_ref())
+                    .is_some_and(|((old, new), (v_old, v_new))| {
+                        version_only(&old, &new, v_old, v_new)
+                    })
+            } else {
+                false
+            };
+            !kept
+        })
+        .cloned()
+        .collect()
+}
+
+/// Version du workspace (`[workspace.package] version`) d'un `Cargo.toml`.
+fn workspace_version(cargo_toml: &str) -> Option<String> {
+    let v: toml::Table = cargo_toml.parse().ok()?;
+    v.get("workspace")?
+        .get("package")?
+        .get("version")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Vrai si `new` ne diffère de `old` que par la version citée (`"v_old"` devenu `"v_new"`), ligne
+/// à ligne : même nombre de lignes, et chaque ligne changée l'est par cette seule substitution. Une
+/// version inchangée ne permet aucune modification.
+fn version_only(old: &str, new: &str, v_old: &str, v_new: &str) -> bool {
+    if v_old == v_new {
+        return old == new;
+    }
+    let (from, to) = (format!("\"{v_old}\""), format!("\"{v_new}\""));
+    old.lines().count() == new.lines().count()
+        && old
+            .lines()
+            .zip(new.lines())
+            .all(|(a, b)| a == b || (a.contains(&from) && a.replace(&from, &to) == b))
+}
+
+/// État des mesures pour la garde, d'après le fichier lu, le commit courant, les fichiers changés
+/// depuis le commit du fichier et un lecteur des deux côtés.
+fn checked_with(
+    file: MeasureFile,
+    head: &str,
+    changed: &[String],
+    read: &dyn Fn(Side, &str) -> Option<String>,
+) -> Checked {
+    let stale = if file.dirty {
+        Some(format!(
+            "mesures prises sur une copie de travail modifiée au commit {}",
+            file.commit
+        ))
+    } else {
+        let bad = stale_files(&file.commit, head, changed, read);
+        (!bad.is_empty()).then(|| {
+            let shown: Vec<&str> = bad.iter().take(5).map(String::as_str).collect();
+            format!(
+                "mesures du commit {}, changé depuis : {}{}",
+                file.commit,
+                shown.join(", "),
+                if bad.len() > shown.len() { ", …" } else { "" }
+            )
+        })
+    };
+    Checked {
+        results: file.results,
+        stale,
+    }
+}
+
+fn git_show(root: &Path, rev: &str, path: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["show", &format!("{rev}:{path}")])
+        .current_dir(root)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// ── Commande ────────────────────────────────────────────────────────────────────────────────
+
+/// Raison du refus d'une série sur l'écran réel sans l'accord explicite du porteur.
+pub fn screen_refusal(args: &MeasureArgs) -> Option<String> {
+    (args.screen == Screen::Real && !args.real_screen_consent).then(|| {
+        "--screen real refusé : une série sur l'écran réel ouvre la fenêtre sur l'écran du porteur \
+         et ne se lance qu'avec son accord explicite, donné pour cette série (spec M7 §5). \
+         Ajouter --real-screen-consent une fois cet accord obtenu, ou mesurer sous Xvfb \
+         (--screen xvfb, défaut)."
+            .to_owned()
+    })
+}
+
+/// Lancement du banc de la fenêtre : arguments de `timeout`, variables posées et retirées.
+#[derive(Debug, PartialEq, Eq)]
+struct BenchCmd {
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    remove: Vec<&'static str>,
+}
+
+/// Banc de la fenêtre (`app/tests/tauri/measure.e2e.ts`, partie `uhd_big`) : `npm run e2e:tauri`
+/// sous Xvfb, `npm run measure:screen` sur l'écran réel. Sous Xvfb, `MA_MEASURE_SCREEN` et
+/// `WAYLAND_DISPLAY` sont retirés : jamais de fenêtre sur l'écran réel par une variable héritée.
+fn bench_cmd(root: &Path, screen: Screen, corpus: &Path) -> BenchCmd {
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let script = match screen {
+        Screen::Xvfb => "e2e:tauri",
+        Screen::Real => "measure:screen",
+    };
+    let mut env = vec![
+        ("MA_MEASURE".to_owned(), "1".to_owned()),
+        ("MA_MEASURE_OUT".to_owned(), path(&root.join(RAW))),
+        ("MA_MEASURE_GREP".to_owned(), "uhd_big".to_owned()),
+        // Repos final réduit à sa dernière minute : aucune exigence mesurée ne le lit.
+        ("MA_MEASURE_REST_S".to_owned(), "60".to_owned()),
+        (
+            "MA_E2E_BIN".to_owned(),
+            path(&root.join(TARGET).join("release/media-analyzer")),
+        ),
+        ("MA_E2E_STATIC".to_owned(), path(&root.join("app/dist"))),
+        ("MA_CORPUS_DIR".to_owned(), path(corpus)),
+    ];
+    let mut remove = vec!["MA_MEASURE_SCREEN", "WAYLAND_DISPLAY"];
+    if screen == Screen::Real {
+        env.push(("MA_MEASURE_SCREEN".to_owned(), "real".to_owned()));
+        remove.clear();
+    }
+    BenchCmd {
+        args: [
+            "--kill-after=60",
+            &BENCH_TIMEOUT_S.to_string(),
+            "npm",
+            "run",
+            script,
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        env,
+        remove,
+    }
+}
+
+/// Exigences de niveau `measure` du référentiel, dans l'ordre des fichiers.
+fn measured_reqs(root: &Path) -> anyhow::Result<Vec<String>> {
+    let (_, reqs) = requirements::load(&root.join("requirements")).map_err(|d| {
+        let lines: Vec<String> = d.iter().map(ToString::to_string).collect();
+        anyhow::anyhow!("référentiel invalide :\n{}", lines.join("\n"))
+    })?;
+    Ok(reqs
+        .into_iter()
+        .filter(|r| r.levels.contains(&Level::Measure))
+        .map(|r| r.id)
+        .collect())
+}
+
+fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = Command::new("git").args(args).current_dir(root).output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git {} : {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Commit courant et copie de travail modifiée (fichiers suivis ou non suivis, hors ignorés).
+fn git_state(root: &Path) -> anyhow::Result<(String, bool)> {
+    let head = git(root, &["rev-parse", "HEAD"])?.trim().to_owned();
+    let dirty = !git(root, &["status", "--porcelain"])?.trim().is_empty();
+    Ok((head, dirty))
+}
+
+/// Fichiers changés depuis `commit` jusqu'à la copie de travail : commits, modifications non
+/// commitées, fichiers non suivis.
+fn changed_since(root: &Path, commit: &str) -> anyhow::Result<Vec<String>> {
+    let mut v: Vec<String> = git(root, &["diff", "--name-only", "--no-renames", commit])?
+        .lines()
+        .chain(git(root, &["ls-files", "--others", "--exclude-standard"])?.lines())
+        .map(str::to_owned)
+        .collect();
+    v.sort();
+    v.dedup();
+    Ok(v)
+}
+
+/// État des mesures pour la garde (`None` : pas de fichier de résultats). Un fichier illisible,
+/// ou un commit que git ne connaît pas, rend des mesures non valables, jamais une erreur muette.
+pub fn check(root: &Path, path: &Path) -> anyhow::Result<Option<Checked>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => anyhow::bail!("{} illisible : {e}", path.display()),
+    };
+    let file: MeasureFile = serde_json::from_str(&text)
+        .map_err(|e| anyhow::anyhow!("{} invalide : {e}", path.display()))?;
+    let (head, _) = git_state(root)?;
+    let changed = match changed_since(root, &file.commit) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(Some(Checked {
+                results: file.results,
+                stale: Some(format!("commit {} illisible : {e}", file.commit)),
+            }));
+        }
+    };
+    if !file.dirty && measure_valid(&file.commit, &head, &changed) {
+        return Ok(Some(Checked {
+            results: file.results,
+            stale: None,
+        }));
+    }
+    // Non valables : raison détaillée (copie modifiée, fichiers changés depuis le commit).
+    let commit = file.commit.clone();
+    let read = |side: Side, p: &str| match side {
+        Side::Result => git_show(root, &commit, p),
+        Side::Head => std::fs::read_to_string(root.join(p)).ok(),
+    };
+    Ok(Some(checked_with(file, &head, &changed, &read)))
+}
+
+/// `cargo xtask measure` : rend vrai si chaque critère mesuré est tenu (ou publié sans seuil).
+pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
+    if let Some(why) = screen_refusal(args) {
+        eprintln!("{why}");
+        return Ok(false);
+    }
+    let all = measured_reqs(root)?;
+    let wanted: Vec<String> = match &args.only {
+        Some(id) if all.contains(id) => vec![id.clone()],
+        Some(id) => {
+            eprintln!(
+                "{id} : pas une exigence de niveau measure ({})",
+                all.join(", ")
+            );
+            return Ok(false);
+        }
+        None => all,
+    };
+    let (commit, dirty) = git_state(root)?;
+    if dirty {
+        eprintln!(
+            "avertissement : copie de travail modifiée : résultats marqués dirty, qui ne valent \
+             pas preuve à la livraison"
+        );
+    }
+    let window = if wanted.iter().any(|r| !probes(r).is_empty()) {
+        run_window(root, args.screen)?
+    } else {
+        None
+    };
+    let results: Vec<MeasureResult> = wanted
+        .iter()
+        .flat_map(|r| window_results(window.as_ref(), r))
+        .collect();
+    let file = MeasureFile {
+        commit,
+        dirty,
+        date: iso_utc(std::time::SystemTime::now()),
+        host: host(args.screen, window.as_ref(), &identity()),
+        results,
+    };
+    let path = root.join(RESULTS);
+    let old = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<MeasureFile>(&t).ok());
+    let had_old = old.is_some();
+    let (file, merged) = merge(old, file, args.only.as_deref());
+    if args.only.is_some() && had_old && !merged {
+        eprintln!(
+            "avertissement : résultats précédents d'un autre commit, d'une copie modifiée ou d'une \
+             autre machine : remplacés"
+        );
+    }
+    std::fs::create_dir_all(root.join(TARGET))?;
+    std::fs::write(&path, serde_json::to_string_pretty(&file)? + "\n")?;
+    let mut ok = true;
+    for r in file.results.iter().filter(|r| wanted.contains(&r.req)) {
+        let shown = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"));
+        println!(
+            "{} {} : {} {} (seuil {}) : {}",
+            r.req,
+            r.name,
+            shown(r.value),
+            r.unit,
+            shown(r.threshold),
+            serde_json::to_string(&r.verdict)?.trim_matches('"')
+        );
+        ok &= matches!(
+            (r.verdict, r.threshold),
+            (Verdict::Passed, _) | (Verdict::Published, None)
+        );
+    }
+    println!("résultats : {}", path.display());
+    Ok(ok)
+}
+
+/// Construit le binaire de mesure et `app/dist`, lance le banc de la fenêtre et rend son
+/// `window.json` (`None` s'il n'en a écrit aucun).
+fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::Value>> {
+    let corpus = std::env::var_os("MA_CORPUS_DIR")
+        .map_or_else(|| root.join("corpus/generated"), std::path::PathBuf::from);
+    anyhow::ensure!(
+        corpus.join("uhd_big.ts").is_file(),
+        "{} absent : lancer cargo xtask corpus gen --big",
+        corpus.join("uhd_big.ts").display()
+    );
+    let (version, feature) = crate::ci::libavcodec_feature()?;
+    println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
+    let app = root.join("app");
+    for (name, args) in [
+        ("npm ci", ["ci"].as_slice()),
+        ("npm run build", &["run", "build"]),
+    ] {
+        println!("==> {name}");
+        anyhow::ensure!(
+            Command::new("npm")
+                .args(args)
+                .current_dir(&app)
+                .status()?
+                .success(),
+            "échec : {name}"
+        );
+    }
+    println!("==> binaire de mesure (release, crochets de test)");
+    let ffmpeg_env = crate::ci::ffmpeg_link_env(crate::ci::embedded_ffmpeg()?.as_deref());
+    let built = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["build", "--release", "-p", "ma-app", "--features"])
+        .arg(format!("ma-ffmpeg/{feature},test-hooks"))
+        .arg("--target-dir")
+        .arg(root.join(TARGET))
+        .envs(ffmpeg_env)
+        .current_dir(root)
+        .status()?;
+    anyhow::ensure!(
+        built.success(),
+        "échec de la construction du binaire de mesure"
+    );
+    let raw = root.join(RAW);
+    if raw.exists() {
+        std::fs::remove_dir_all(&raw)?;
+    }
+    let cmd = bench_cmd(root, screen, &corpus);
+    println!("==> banc de la fenêtre ({screen:?}), limite {BENCH_TIMEOUT_S} s");
+    let mut c = Command::new("timeout");
+    c.args(&cmd.args).envs(cmd.env).current_dir(&app);
+    for v in cmd.remove {
+        c.env_remove(v);
+    }
+    if !c.status()?.success() {
+        eprintln!(
+            "le banc de la fenêtre a échoué : séries absentes comptées manquantes (journal ci-dessus)"
+        );
+    }
+    Ok(std::fs::read_to_string(raw.join("window.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+// ── Résultats du banc de la fenêtre ─────────────────────────────────────────────────────────
+
+/// Ce qu'une exigence lit dans `window.json`.
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    /// Statistique `stat` (ms) d'une série de navigation d'au moins `min_n` mesures ; `hardware` :
+    /// critère du décodage matériel (en logiciel, valeur publiée et critère manquant).
+    Nav {
+        series: &'static str,
+        stat: &'static str,
+        min_n: u64,
+        threshold: f64,
+        hardware: bool,
+    },
+    /// Pic de la somme des RSS de l'application pendant le parcours (`peak.totalMiB`), en Mo
+    /// (10⁶ octets : « 2 Go » lu au plus strict).
+    Rss {
+        series: &'static str,
+        threshold_mo: f64,
+    },
+}
+
+/// Critères de l'exigence `req` lus dans le banc de la fenêtre (vide : aucun banc).
+fn probes(req: &str) -> Vec<Probe> {
+    let nav = |series, stat, min_n, threshold, hardware| Probe::Nav {
+        series,
+        stat,
+        min_n,
+        threshold,
+        hardware,
+    };
+    match req {
+        "PERF.SEEK.01" => vec![nav("uhd_big:jump", "p95", 100, 500.0, true)],
+        "PERF.STEP.01" => vec![
+            nav("uhd_big:next", "p95", 200, 100.0, false),
+            nav("uhd_big:next-100pct", "p95", 200, 100.0, false),
+        ],
+        "PERF.STEP.02" => vec![
+            nav("uhd_big:prev", "p95", 200, 100.0, false),
+            nav("uhd_big:prev", "max", 200, 250.0, false),
+        ],
+        "PERF.MEM.01" => vec![Probe::Rss {
+            series: "uhd_big:memory-course",
+            threshold_mo: 2000.0,
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// Verdict d'une valeur : seuil strict, publiée sans seuil, manquante si elle n'est pas finie.
+fn judge(value: Option<f64>, threshold: Option<f64>) -> Verdict {
+    match (value, threshold) {
+        (Some(v), _) if !v.is_finite() => Verdict::Missing,
+        (None, _) => Verdict::Missing,
+        (Some(_), None) => Verdict::Published,
+        (Some(v), Some(t)) if v < t => Verdict::Passed,
+        (Some(_), Some(_)) => Verdict::Failed,
+    }
+}
+
+/// Résultats de l'exigence `req` d'après `window.json` (`None` : banc non lancé ou sans fichier).
+/// Une série absente ou incomplète compte manquante ; chaque série de navigation lue ajoute son
+/// contrôle d'images (`badPixels`, images affichées qui ne sont pas celles demandées : 0 attendu).
+fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureResult> {
+    let result =
+        |name: String, value: Option<f64>, unit: &str, threshold: Option<f64>| MeasureResult {
+            req: req.to_owned(),
+            name,
+            value,
+            unit: unit.to_owned(),
+            verdict: judge(value, threshold),
+            threshold,
+        };
+    let probes = probes(req);
+    if probes.is_empty() {
+        return vec![MeasureResult {
+            verdict: Verdict::Missing,
+            ..result(
+                "aucun banc de mesure pour cette exigence".into(),
+                None,
+                "",
+                None,
+            )
+        }];
+    }
+    let series = |name: &str| {
+        window?
+            .get("series")?
+            .as_array()?
+            .iter()
+            .find(|s| s.get("name").and_then(|n| n.as_str()) == Some(name))
+    };
+    let mode = window
+        .and_then(|w| w.get("uhdMode"))
+        .and_then(|m| m.as_str());
+    let mut out = Vec::new();
+    let mut checked: Vec<&str> = Vec::new();
+    for p in probes {
+        match p {
+            Probe::Nav {
+                series: name,
+                stat,
+                min_n,
+                threshold,
+                hardware,
+            } => {
+                let s = series(name)
+                    .filter(|s| s.get("n").and_then(serde_json::Value::as_u64) >= Some(min_n));
+                let value = s
+                    .and_then(|s| s.get(stat))
+                    .and_then(serde_json::Value::as_f64);
+                let label = format!("{name} {stat}");
+                if hardware && mode != Some("hardware") {
+                    if mode == Some("software") {
+                        out.push(result(
+                            format!("{label} (décodage logiciel)"),
+                            value,
+                            "ms",
+                            None,
+                        ));
+                    }
+                    out.push(MeasureResult {
+                        verdict: Verdict::Missing,
+                        ..result(
+                            format!("{label} (décodage matériel)"),
+                            None,
+                            "ms",
+                            Some(threshold),
+                        )
+                    });
+                } else {
+                    out.push(result(label, value, "ms", Some(threshold)));
+                }
+                if !checked.contains(&name) {
+                    checked.push(name);
+                    let bad = s
+                        .and_then(|s| s.get("badPixels"))
+                        .and_then(serde_json::Value::as_f64);
+                    out.push(result(
+                        format!("{name} images fausses"),
+                        bad,
+                        "images",
+                        Some(1.0),
+                    ));
+                }
+            }
+            Probe::Rss {
+                series: name,
+                threshold_mo,
+            } => {
+                let mo = series(name).and_then(peak_mo);
+                out.push(result(
+                    format!("{name} pic RSS"),
+                    mo,
+                    "Mo",
+                    Some(threshold_mo),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Pic de la somme des RSS d'un relevé de mémoire (`peak.totalMiB`), en Mo (10⁶ octets), au
+/// dixième.
+fn peak_mo(series: &serde_json::Value) -> Option<f64> {
+    let mib = series.get("peak")?.get("totalMiB")?.as_f64()?;
+    Some((mib * 1.048_576 * 10.0).round() / 10.0)
+}
+
+/// Réunit les résultats d'une exigence (`only`) à ceux du fichier précédent s'il porte sur le
+/// même commit, sans copie modifiée de part et d'autre, et sur la même machine ; sinon le nouveau
+/// fichier remplace l'ancien. Rend le fichier et vrai s'il y a eu fusion.
+fn merge(old: Option<MeasureFile>, new: MeasureFile, only: Option<&str>) -> (MeasureFile, bool) {
+    match (old, only) {
+        (Some(old), Some(only))
+            if old.commit == new.commit && !old.dirty && !new.dirty && old.host == new.host =>
+        {
+            let mut results: Vec<MeasureResult> =
+                old.results.into_iter().filter(|r| r.req != only).collect();
+            results.extend(new.results);
+            (MeasureFile { results, ..new }, true)
+        }
+        _ => (new, false),
+    }
+}
+
+// ── Machine ─────────────────────────────────────────────────────────────────────────────────
+
+/// Ce qui identifierait le porteur ou sa machine : nom d'utilisateur, nom de machine, dossier
+/// personnel. Retiré de tout ce qui décrit la machine.
+fn identity() -> Vec<String> {
+    let mut v: Vec<String> = ["USER", "LOGNAME", "HOME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
+    v.extend(
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .map(|h| h.trim().to_owned()),
+    );
+    v.retain(|s| s.len() >= 2);
+    // Le plus long d'abord : le dossier personnel avant le nom d'utilisateur qu'il contient.
+    v.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    v
+}
+
+/// `text` sans aucune des valeurs de `secrets`, remplacées par `…`.
+fn scrub(text: &str, secrets: &[String]) -> String {
+    secrets
+        .iter()
+        .fold(text.to_owned(), |t, s| t.replace(s.as_str(), "…"))
+}
+
+/// Processeur, GPU et écran de la mesure, sans identité (`secrets`).
+fn host(screen: Screen, window: Option<&serde_json::Value>, secrets: &[String]) -> Host {
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|t| cpu_model(&t))
+        .unwrap_or_else(|| "inconnu".into());
+    let gpu = Command::new("lspci")
+        .arg("-mm")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| gpu_model(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_else(|| "inconnu".into());
+    Host {
+        cpu: scrub(&cpu, secrets),
+        gpu: scrub(&gpu, secrets),
+        screen: scrub(&screen_label(screen, window), secrets),
+    }
+}
+
+/// Modèle du processeur (`model name` de `/proc/cpuinfo`).
+fn cpu_model(cpuinfo: &str) -> Option<String> {
+    cpuinfo
+        .lines()
+        .find_map(|l| l.strip_prefix("model name")?.split_once(':'))
+        .map(|(_, v)| v.trim().to_owned())
+}
+
+/// GPU (fabricant et modèle) des contrôleurs d'affichage de `lspci -mm`, séparés par « ; ».
+fn gpu_model(lspci: &str) -> Option<String> {
+    let names: Vec<String> = lspci
+        .lines()
+        .filter_map(|l| {
+            let q: Vec<&str> = l.split('"').collect();
+            // 0: emplacement, 1: classe, 3: fabricant, 5: modèle.
+            let class = q.get(1)?;
+            let (vendor, model) = (q.get(3)?, q.get(5)?);
+            (class.contains("VGA") || class.contains("Display") || class.contains("3D"))
+                .then(|| format!("{vendor} {model}"))
+        })
+        .collect();
+    (!names.is_empty()).then(|| names.join(" ; "))
+}
+
+/// Écran de la mesure : mode (`xvfb` ou `real`), taille intérieure et `devicePixelRatio` relevés
+/// par le banc.
+fn screen_label(screen: Screen, window: Option<&serde_json::Value>) -> String {
+    let mode = match screen {
+        Screen::Xvfb => "xvfb",
+        Screen::Real => "real",
+    };
+    let inner = window
+        .and_then(|w| w.get("inner"))
+        .and_then(|i| i.as_array())
+        .map(|i| {
+            i.iter()
+                .filter_map(serde_json::Value::as_f64)
+                .collect::<Vec<_>>()
+        });
+    match inner.as_deref() {
+        Some([w, h, dpr]) => format!("{mode} {w}x{h} dpr {dpr}"),
+        _ => mode.to_owned(),
+    }
+}
+
+/// Date ISO 8601 en UTC, à la seconde.
+fn iso_utc(at: std::time::SystemTime) -> String {
+    let secs = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Jours depuis 1970 vers date civile (H. Hinnant, `civil_from_days`).
+    let shifted = i64::try_from(days).unwrap_or(0) + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const REQ_OLD: &str =
+        "- id: A.01\n  acceptance:\n    - p95 < 500 ms\n  levels: [measure]\n  status: validated\n";
+
+    fn cargo_toml(v: &str) -> String {
+        format!("[workspace.package]\nedition = \"2024\"\nversion = \"{v}\"\n")
+    }
+
+    fn lock(v: &str, serde: &str) -> String {
+        format!(
+            "[[package]]\nname = \"ma-core\"\nversion = \"{v}\"\n\n[[package]]\nname = \"serde\"\nversion = \"{serde}\"\nchecksum = \"{serde}abc\"\n"
+        )
+    }
+
+    /// Lecteur de fichiers des deux côtés, d'après deux tables.
+    fn files(
+        result: &[(&str, String)],
+        head: &[(&str, String)],
+    ) -> impl Fn(Side, &str) -> Option<String> + use<> {
+        let own = |t: &[(&str, String)]| -> HashMap<String, String> {
+            t.iter()
+                .map(|(p, c)| ((*p).to_owned(), c.clone()))
+                .collect()
+        };
+        let (r, h) = (own(result), own(head));
+        move |side, path| match side {
+            Side::Result => r.get(path).cloned(),
+            Side::Head => h.get(path).cloned(),
+        }
+    }
+
+    fn changed(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    fn valid(changed: &[String], read: &dyn Fn(Side, &str) -> Option<String>) -> bool {
+        stale_files("aaa", "bbb", changed, read).is_empty()
+    }
+
+    #[test]
+    fn same_commit_is_valid() {
+        let read = files(&[], &[]);
+        assert_eq!(stale_files("aaa", "aaa", &[], &read), Vec::<String>::new());
+    }
+
+    #[test]
+    fn docs_only_changes_keep_the_measure() {
+        let read = files(&[], &[]);
+        assert!(valid(
+            &changed(&["docs/14-mesures-m7.md", "docs/a/b.md"]),
+            &read
+        ));
+    }
+
+    #[test]
+    fn requirement_status_change_keeps_the_measure() {
+        let new = REQ_OLD.replace("validated", "implemented");
+        let p = "requirements/mvp/performance.yaml";
+        let read = files(&[(p, REQ_OLD.into())], &[(p, new)]);
+        assert!(valid(&changed(&[p]), &read));
+    }
+
+    #[test]
+    fn requirement_criterion_or_threshold_change_invalidates() {
+        let p = "requirements/mvp/performance.yaml";
+        let read = files(
+            &[(p, REQ_OLD.into())],
+            &[(p, REQ_OLD.replace("500", "600"))],
+        );
+        assert_eq!(stale_files("aaa", "bbb", &changed(&[p]), &read), [p]);
+        // Fichier retiré ou ajouté : pas un changement de statut.
+        let read = files(&[(p, REQ_OLD.into())], &[]);
+        assert!(!valid(&changed(&[p]), &read));
+    }
+
+    #[test]
+    fn any_other_file_invalidates() {
+        let read = files(&[], &[]);
+        let ch = changed(&["docs/x.md", "crates/ma-ts/src/lib.rs", "README.md"]);
+        assert_eq!(
+            stale_files("aaa", "bbb", &ch, &read),
+            ["crates/ma-ts/src/lib.rs", "README.md"]
+        );
+        // `docs` seul, pas un dossier qui commence pareil.
+        assert!(!valid(&changed(&["docsx/a.md"]), &read));
+    }
+
+    #[test]
+    fn version_bump_keeps_the_measure() {
+        let read = files(
+            &[
+                ("Cargo.toml", cargo_toml("0.7.0")),
+                ("Cargo.lock", lock("0.7.0", "1.0.0")),
+                (
+                    "app/package.json",
+                    "{\n  \"version\": \"0.7.0\",\n}\n".into(),
+                ),
+            ],
+            &[
+                ("Cargo.toml", cargo_toml("0.8.0")),
+                ("Cargo.lock", lock("0.8.0", "1.0.0")),
+                (
+                    "app/package.json",
+                    "{\n  \"version\": \"0.8.0\",\n}\n".into(),
+                ),
+            ],
+        );
+        assert!(valid(
+            &changed(&[
+                "Cargo.toml",
+                "Cargo.lock",
+                "app/package.json",
+                "docs/versions/0.8.0.md"
+            ]),
+            &read
+        ));
+    }
+
+    #[test]
+    fn version_file_with_another_change_invalidates() {
+        // Dépendance changée avec la version.
+        let read = files(
+            &[
+                ("Cargo.toml", cargo_toml("0.7.0")),
+                ("Cargo.lock", lock("0.7.0", "1.0.0")),
+            ],
+            &[
+                ("Cargo.toml", cargo_toml("0.8.0")),
+                ("Cargo.lock", lock("0.8.0", "1.0.1")),
+            ],
+        );
+        assert_eq!(
+            stale_files("aaa", "bbb", &changed(&["Cargo.toml", "Cargo.lock"]), &read),
+            ["Cargo.lock"]
+        );
+        // Fichier de version modifié sans changement de version.
+        let read = files(
+            &[("Cargo.toml", cargo_toml("0.7.0"))],
+            &[("Cargo.toml", cargo_toml("0.7.0").replace("2024", "2021"))],
+        );
+        assert!(!valid(&changed(&["Cargo.toml"]), &read));
+        // Une dépendance qui passe de l'ancienne à la nouvelle version, empreinte comprise.
+        let read = files(
+            &[
+                ("Cargo.toml", cargo_toml("0.7.0")),
+                ("Cargo.lock", lock("0.7.0", "0.7.0")),
+            ],
+            &[
+                ("Cargo.toml", cargo_toml("0.8.0")),
+                ("Cargo.lock", lock("0.8.0", "0.8.0")),
+            ],
+        );
+        assert!(!valid(&changed(&["Cargo.toml", "Cargo.lock"]), &read));
+        // Ligne ajoutée.
+        let read = files(
+            &[
+                ("Cargo.toml", cargo_toml("0.7.0")),
+                (
+                    "app/package.json",
+                    "{\n  \"version\": \"0.7.0\"\n}\n".into(),
+                ),
+            ],
+            &[
+                ("Cargo.toml", cargo_toml("0.8.0")),
+                (
+                    "app/package.json",
+                    "{\n  \"version\": \"0.8.0\",\n  \"private\": true\n}\n".into(),
+                ),
+            ],
+        );
+        assert!(!valid(&changed(&["Cargo.toml", "app/package.json"]), &read));
+    }
+
+    #[test]
+    fn dirty_result_is_never_valid() {
+        let file = MeasureFile {
+            commit: "aaa".into(),
+            dirty: true,
+            date: "2026-12-19T00:00:00Z".into(),
+            host: Host {
+                cpu: "c".into(),
+                gpu: "g".into(),
+                screen: "xvfb".into(),
+            },
+            results: Vec::new(),
+        };
+        let read = files(&[], &[]);
+        let c = checked_with(file.clone(), "aaa", &[], &read);
+        assert!(c.stale.is_some_and(|s| s.contains("modifiée")));
+        let c = checked_with(
+            MeasureFile {
+                dirty: false,
+                ..file
+            },
+            "aaa",
+            &[],
+            &read,
+        );
+        assert_eq!(c.stale, None);
+    }
+    fn window() -> serde_json::Value {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/measure/window.json");
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    fn verdicts(rs: &[MeasureResult]) -> Vec<(String, Option<f64>, Verdict)> {
+        rs.iter()
+            .map(|r| (r.name.clone(), r.value, r.verdict))
+            .collect()
+    }
+
+    #[test]
+    fn window_series_become_results_against_thresholds() {
+        let w = window();
+        let seek = window_results(Some(&w), "PERF.SEEK.01");
+        assert_eq!(
+            verdicts(&seek),
+            [
+                (
+                    "uhd_big:jump p95".into(),
+                    Some(340.000_000_000_014_55),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:jump images fausses".into(),
+                    Some(0.0),
+                    Verdict::Passed
+                ),
+            ]
+        );
+        assert!(seek.iter().all(|r| r.req == "PERF.SEEK.01"));
+        assert_eq!(
+            (seek[0].unit.as_str(), seek[0].threshold),
+            ("ms", Some(500.0))
+        );
+        let back = window_results(Some(&w), "PERF.STEP.02");
+        assert_eq!(
+            verdicts(&back),
+            [
+                (
+                    "uhd_big:prev p95".into(),
+                    Some(79.999_999_999_992_72),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:prev images fausses".into(),
+                    Some(0.0),
+                    Verdict::Passed
+                ),
+                ("uhd_big:prev max".into(), Some(216.0), Verdict::Passed),
+            ]
+        );
+        let mem = window_results(Some(&w), "PERF.MEM.01");
+        assert_eq!(
+            verdicts(&mem),
+            [(
+                "uhd_big:memory-course pic RSS".into(),
+                Some(1077.5),
+                Verdict::Passed
+            )]
+        );
+        assert_eq!(
+            (mem[0].unit.as_str(), mem[0].threshold),
+            ("Mo", Some(2000.0))
+        );
+        let fwd = window_results(Some(&w), "PERF.STEP.01");
+        assert_eq!(fwd.len(), 4, "{fwd:?}");
+        assert!(fwd.iter().all(|r| r.verdict == Verdict::Passed), "{fwd:?}");
+    }
+
+    #[test]
+    fn over_threshold_is_failed_and_wrong_images_fail() {
+        let mut w = window();
+        let jump = w["series"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["name"] == "uhd_big:jump")
+            .unwrap();
+        jump["p95"] = 500.0.into();
+        jump["badPixels"] = 3.into();
+        let v: Vec<Verdict> = window_results(Some(&w), "PERF.SEEK.01")
+            .iter()
+            .map(|r| r.verdict)
+            .collect();
+        assert_eq!(v, [Verdict::Failed, Verdict::Failed]);
+    }
+
+    #[test]
+    fn absent_or_short_series_and_requirements_without_bench_are_missing() {
+        assert!(
+            window_results(None, "PERF.STEP.01")
+                .iter()
+                .all(|r| r.verdict == Verdict::Missing && r.value.is_none())
+        );
+        let mut w = window();
+        let prev = w["series"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["name"] == "uhd_big:prev")
+            .unwrap();
+        prev["n"] = 150.into();
+        assert!(
+            window_results(Some(&w), "PERF.STEP.02")
+                .iter()
+                .all(|r| r.verdict == Verdict::Missing)
+        );
+        for req in [
+            "PERF.OPEN.01",
+            "PERF.XFER.01",
+            "PERF.NET.01",
+            "PERF.JOB.01",
+            "RPT.SCALE.01",
+        ] {
+            let r = window_results(Some(&window()), req);
+            assert_eq!(r.len(), 1, "{req}");
+            assert_eq!((r[0].req.as_str(), r[0].verdict), (req, Verdict::Missing));
+        }
+    }
+
+    #[test]
+    fn software_decoding_publishes_the_jump_and_misses_the_hardware_criterion() {
+        let mut w = window();
+        w["uhdMode"] = "software".into();
+        let r = window_results(Some(&w), "PERF.SEEK.01");
+        assert_eq!(
+            r.iter()
+                .map(|r| (r.name.as_str(), r.threshold, r.verdict))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "uhd_big:jump p95 (décodage logiciel)",
+                    None,
+                    Verdict::Published
+                ),
+                (
+                    "uhd_big:jump p95 (décodage matériel)",
+                    Some(500.0),
+                    Verdict::Missing
+                ),
+                ("uhd_big:jump images fausses", Some(1.0), Verdict::Passed),
+            ]
+        );
+    }
+
+    #[test]
+    fn real_screen_requires_explicit_consent() {
+        let mut args = MeasureArgs {
+            screen: Screen::Real,
+            ..MeasureArgs::default()
+        };
+        assert!(screen_refusal(&args).is_some_and(|w| w.contains("--real-screen-consent")));
+        args.real_screen_consent = true;
+        assert_eq!(screen_refusal(&args), None);
+        assert_eq!(screen_refusal(&MeasureArgs::default()), None);
+    }
+
+    #[test]
+    fn xvfb_bench_never_reaches_the_real_screen() {
+        let root = Path::new("/repo");
+        let x = bench_cmd(root, Screen::Xvfb, Path::new("/c"));
+        assert_eq!(x.args[2..], ["npm", "run", "e2e:tauri"]);
+        assert!(x.remove.contains(&"MA_MEASURE_SCREEN") && x.remove.contains(&"WAYLAND_DISPLAY"));
+        assert!(!x.env.iter().any(|(k, _)| k == "MA_MEASURE_SCREEN"));
+        assert!(x.env.contains(&("MA_MEASURE".into(), "1".into())));
+        assert!(
+            x.env
+                .contains(&("MA_MEASURE_OUT".into(), "/repo/target/measure/raw".into()))
+        );
+        let r = bench_cmd(root, Screen::Real, Path::new("/c"));
+        assert_eq!(r.args[2..], ["npm", "run", "measure:screen"]);
+        assert!(r.env.contains(&("MA_MEASURE_SCREEN".into(), "real".into())));
+        assert_eq!(r.remove, Vec::<&str>::new());
+        assert_eq!(x.args[..2], ["--kill-after=60", "10800"]);
+    }
+
+    fn file(commit: &str, dirty: bool, results: &[(&str, &str)]) -> MeasureFile {
+        MeasureFile {
+            commit: commit.into(),
+            dirty,
+            date: "d".into(),
+            host: Host {
+                cpu: "c".into(),
+                gpu: "g".into(),
+                screen: "xvfb".into(),
+            },
+            results: results
+                .iter()
+                .map(|(req, name)| MeasureResult {
+                    req: (*req).into(),
+                    name: (*name).into(),
+                    value: None,
+                    unit: String::new(),
+                    threshold: None,
+                    verdict: Verdict::Missing,
+                })
+                .collect(),
+        }
+    }
+
+    fn names(f: &MeasureFile) -> Vec<&str> {
+        f.results.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn only_merges_with_results_of_the_same_commit() {
+        let old = file("aaa", false, &[("A.01", "old a"), ("B.01", "old b")]);
+        let new = file("aaa", false, &[("A.01", "new a")]);
+        let (f, merged) = merge(Some(old.clone()), new.clone(), Some("A.01"));
+        assert!(merged);
+        assert_eq!(names(&f), ["old b", "new a"]);
+        // Autre commit, copie modifiée, autre machine, ou sans --only : remplacement.
+        let other = file("bbb", false, &[("A.01", "new a")]);
+        assert_eq!(
+            names(&merge(Some(old.clone()), other, Some("A.01")).0),
+            ["new a"]
+        );
+        let dirty = file("aaa", true, &[("A.01", "new a")]);
+        assert!(!merge(Some(old.clone()), dirty, Some("A.01")).1);
+        let mut moved = new.clone();
+        moved.host.screen = "real".into();
+        assert!(!merge(Some(old.clone()), moved, Some("A.01")).1);
+        assert_eq!(names(&merge(Some(old), new, None).0), ["new a"]);
+    }
+
+    #[test]
+    fn results_json_has_the_published_shape() {
+        let mut f = file("aaa", false, &[]);
+        f.results.push(MeasureResult {
+            req: "PERF.SEEK.01".into(),
+            name: "uhd_big:jump p95".into(),
+            value: Some(340.0),
+            unit: "ms".into(),
+            threshold: Some(500.0),
+            verdict: Verdict::Passed,
+        });
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "commit": "aaa", "dirty": false, "date": "d",
+                "host": { "cpu": "c", "gpu": "g", "screen": "xvfb" },
+                "results": [{ "req": "PERF.SEEK.01", "name": "uhd_big:jump p95", "value": 340.0,
+                    "unit": "ms", "threshold": 500.0, "verdict": "passed" }]
+            })
+        );
+        for (verdict, text) in [
+            (Verdict::Failed, "\"failed\""),
+            (Verdict::Published, "\"published\""),
+            (Verdict::Missing, "\"missing\""),
+        ] {
+            assert_eq!(serde_json::to_string(&verdict).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn host_description_has_no_identity() {
+        let secrets = vec![
+            "/home/porteur".to_owned(),
+            "poste-42".to_owned(),
+            "porteur".to_owned(),
+        ];
+        let mut w = window();
+        w["inner"] = serde_json::json!([2560, 1440, 1.25]);
+        assert_eq!(
+            screen_label(Screen::Real, Some(&w)),
+            "real 2560x1440 dpr 1.25"
+        );
+        assert_eq!(screen_label(Screen::Xvfb, None), "xvfb");
+        assert_eq!(
+            scrub("GPU de porteur sur poste-42 (/home/porteur/x)", &secrets),
+            "GPU de … sur … (…/x)"
+        );
+        // Sur cette machine : rien de l'identité réelle dans ce qui serait publié.
+        let me = identity();
+        let h = host(Screen::Xvfb, Some(&window()), &me);
+        for field in [&h.cpu, &h.gpu, &h.screen] {
+            for s in &me {
+                assert!(!field.contains(s.as_str()), "{field}");
+            }
+        }
+        assert_eq!(h.screen, "xvfb 1920x1080 dpr 1");
+    }
+
+    #[test]
+    fn cpu_and_gpu_models_are_read() {
+        assert_eq!(
+            cpu_model("processor\t: 0\nmodel name\t: Intel(R) Core(TM) i7-10710U CPU @ 1.10GHz\n"),
+            Some("Intel(R) Core(TM) i7-10710U CPU @ 1.10GHz".into())
+        );
+        let lspci = "00:00.0 \"Host bridge\" \"Intel Corporation\" \"Comet Lake\" -r0c \"x\" \"y\"\n\
+                     00:02.0 \"VGA compatible controller\" \"Intel Corporation\" \"Comet Lake UHD Graphics\" -r04 -p00 \"x\" \"y\"\n";
+        assert_eq!(
+            gpu_model(lspci),
+            Some("Intel Corporation Comet Lake UHD Graphics".into())
+        );
+        assert_eq!(gpu_model(""), None);
+    }
+
+    #[test]
+    fn dates_are_iso_utc() {
+        let at = |s| iso_utc(std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
+        assert_eq!(at(0), "1970-01-01T00:00:00Z");
+        assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(at(1_797_581_224), "2026-12-18T08:07:04Z");
+    }
+
+    #[test]
+    fn measured_requirements_are_the_nine() {
+        let reqs = measured_reqs(&crate::repo_root()).unwrap();
+        assert_eq!(
+            reqs.iter()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "PERF.OPEN.01",
+                "PERF.SEEK.01",
+                "PERF.STEP.01",
+                "PERF.STEP.02",
+                "PERF.XFER.01",
+                "PERF.MEM.01",
+                "PERF.NET.01",
+                "PERF.JOB.01",
+                "RPT.SCALE.01",
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
+}

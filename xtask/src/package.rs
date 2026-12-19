@@ -1032,4 +1032,16 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&pkg).unwrap();
         assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
     }
+
+    /// Cohérence des versions : chaque fichier de version (liste fermée
+    /// [`crate::measure::VERSION_FILES`], celle que la garde de livraison laisse changer après une
+    /// mesure) cite la version du workspace.
+    #[test]
+    fn version_files_carry_the_workspace_version() {
+        let quoted = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
+        for f in crate::measure::VERSION_FILES {
+            let text = std::fs::read_to_string(crate::repo_root().join(f)).unwrap();
+            assert!(text.contains(&quoted), "{f} ne cite pas {quoted}");
+        }
+    }
 }

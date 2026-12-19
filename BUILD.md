@@ -327,6 +327,61 @@ Miroir apt lent : `MA_UBUNTU_MIRROR=http://fr.archive.ubuntu.com/ubuntu packagin
 26.04` fait pointer apt (archive et sécurité) des conteneurs de l'essai vers ce miroir ; la CI
 n'en tient pas compte.
 
+### Mesures et livraison
+
+Les exigences de niveau `measure` (`requirements/`, aujourd'hui PERF.OPEN.01, PERF.SEEK.01,
+PERF.STEP.01, PERF.STEP.02, PERF.XFER.01, PERF.MEM.01, PERF.NET.01, PERF.JOB.01, RPT.SCALE.01) se
+prouvent par une mesure locale, liée au commit, que `cargo xtask ci` ne lance jamais (trop longue,
+sensible à la charge du poste) :
+
+```bash
+cargo xtask measure                         # toutes, fenêtre sous Xvfb
+cargo xtask measure --only PERF.SEEK.01     # une exigence, réunie aux résultats du même commit
+cargo xtask measure --screen real --real-screen-consent   # écran réel : accord du porteur exigé
+```
+
+La commande construit `app/dist` (`npm ci`, `npm run build`) et le binaire de mesure (release,
+crochets de test, `target/measure/`), puis lance le banc de la fenêtre
+(`app/tests/tauri/measure.e2e.ts`, partie `uhd_big`, garde de charge, jamais de reprise) sous Xvfb
+(`npm run e2e:tauri`, `MA_MEASURE_SCREEN` et `WAYLAND_DISPLAY` retirés) ou, avec `--screen real`,
+sur l'écran réel (`npm run measure:screen`). Sans `--real-screen-consent`, `--screen real` est
+refusé : une série sur l'écran du porteur ne se lance qu'avec son accord, donné pour cette série.
+Prérequis : `uhd_big` (`cargo xtask corpus gen --big`) et les outils des tests de la fenêtre (§4).
+Limite : 3 h (`timeout`).
+
+Résultats : `target/measure/results.json`, `{ commit, dirty, date, host: { cpu, gpu, screen },
+results: [{ req, name, value, unit, threshold, verdict }] }`, un résultat par critère ; `verdict`
+vaut `passed` (sous le seuil, strict), `failed`, `published` (critère sans seuil : valeur publiée)
+ou `missing` (pas de banc, série absente ou incomplète, décodage matériel non obtenu : jamais une
+réussite). `host` ne contient ni nom d'utilisateur, ni nom de machine, ni chemin personnel. La
+commande échoue si un critère n'est pas tenu.
+
+**Validité** : un résultat vaut pour son commit. Il reste valable si les changements suivants (commits,
+modifications non commitées, fichiers non suivis) ne touchent que `docs/`, les statuts et
+commentaires de `requirements/` (un critère, un seuil ou un niveau changé l'invalide), ou les
+fichiers de version (`Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`, `app/package.json`,
+`app/package-lock.json`, `crates/ma-app/tests/launcher.rs` : liste de
+`xtask/src/measure.rs`, `VERSION_FILES`), où seule la version du workspace change. Une mesure
+prise sur une copie de travail modifiée (`dirty`) ne vaut jamais preuve.
+
+**Garde de livraison** : `cargo xtask ci --release` (et `cargo xtask trace --release`) lit ce
+fichier sans lancer de mesure et refuse la version, en nommant l'exigence, si une exigence du lot
+courant n'est pas `implemented`, si un niveau de test manque, ou si une mesure manque, a échoué, est
+`missing`, est `published` alors que le critère a un seuil, ou ne vaut pas pour l'état du dépôt.
+Sans `--release`, les mesures ne font jamais échouer.
+
+**Procédure de version** :
+
+1. Copie de travail propre, `cargo xtask ci` vert ; `README.md` et les notes de version à jour
+   (`README.md` n'est pas un fichier de version : le changer après la mesure l'invaliderait).
+2. Accord du porteur, puis `cargo xtask measure --screen real --real-screen-consent` (ou sous Xvfb
+   si la version ne demande pas l'écran réel) ; aucun seuil changé sans décision du porteur.
+3. Exigences tenues passées à `implemented`, compte rendu dans `docs/`, numéro de version dans les
+   fichiers de version ; commit.
+4. `cargo xtask ci --release` vert.
+5. Fusion dans `main`, puis tag `v<version>` (égal à la version du workspace) sur ce commit et push
+   du tag, qui déclenche la construction des paquets (CI GitHub Actions, sans tests ni mesures).
+
 ## 4. Outils de test uniquement (non requis pour construire)
 
 - **TSDuck** (oracle TS ; version de référence 3.45) : paquet `.deb` / `.rpm` des releases https://github.com/tsduck/tsduck/releases. Outils et plugins utilisés : `tsanalyze --json` (débits par PID, débit du multiplex) ; `tsp` avec les plugins `continuity` (discontinuités de compteur), `pcrverify` (gigue des PCR), `pcrextract` (PCR et PTS), `filter` et `count` (paquets TEI par PID) ; chaque chaîne `tsp` commence par `count --total --tag lus` : un oracle échoue si TSDuck n'a pas lu tout le fichier (il s'arrête au premier octet de synchro faux et ne lit pas les paquets de 208 octets) ou si sa sortie n'a pas la ligne attendue ; la génération du corpus (`ts_cbr25`) appelle aussi `tsanalyze`. **Requis par `cargo xtask ci`** : les tests qui l'utilisent échouent s'il est absent (« TSDuck absent : voir BUILD.md §4 »).
