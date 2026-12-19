@@ -11,8 +11,9 @@ workspace = true
 
 [features]
 # Crochets des tests bout en bout (dépôt injecté par la commande `test_drop`, dialogue d'ouverture
-# rendu par `MA_TEST_DIALOG`, journal `MA_TEST_LOG`) : jamais dans le binaire livré.
-test-hooks = []
+# rendu par `MA_TEST_DIALOG`, journal `MA_TEST_LOG`, compteurs des images `test_frame_stats`) :
+# jamais dans le binaire livré.
+test-hooks = ["ma-engine/test-hooks"]
 
 [dependencies]
 ma-bridge = { path = "../ma-bridge" }

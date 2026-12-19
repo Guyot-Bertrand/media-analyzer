@@ -1642,7 +1642,8 @@ fn check_expectations(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
 /// 2.4 n'est vérifié que par l'oracle de `ma-tr101290` (`flood_counts_equal_the_manifest_and_tsduck`,
 /// tous indicateurs comptés).
 fn check_flood(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
-    if data.len() >= FLOOD_MAX_BYTES {
+    // `tr_flood_5m` (`big`) n'est ouvert que par le banc de mesure, jamais par les tests du pont.
+    if !e.big && data.len() >= FLOOD_MAX_BYTES {
         bail!(
             "{} : {} octets (au plus {FLOOD_MAX_BYTES})",
             e.name,
@@ -2370,7 +2371,7 @@ fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
         bail!("{} : taille {dims:?} au lieu de {want_dims:?}", e.name);
     }
     verify_color(e, path)?;
-    if e.big {
+    if recipe(e) == Recipe::Big {
         let size = std::fs::metadata(path)?.len();
         if size < BIG_TARGET_BYTES {
             bail!("{} : {size} octets < {BIG_TARGET_BYTES}", e.name);
@@ -2386,7 +2387,7 @@ fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let n: u32 = probe(path, "stream=nb_read_packets", &["-count_packets"])?.parse()?;
-    let ok = if e.derived_from.is_some() {
+    let ok = if e.derived_from.is_some() && !e.has("loop") {
         (1..=e.frames).contains(&n)
     } else {
         n == e.frames
@@ -2504,6 +2505,38 @@ fn make_big(e: &Entry, dest: &Path, dir: &Path) -> anyhow::Result<()> {
     result
 }
 
+/// `loop` : nombre de répétitions de la source (`frames` / images de la source), entier.
+fn loop_times(e: &Entry, src_e: &Entry) -> anyhow::Result<u64> {
+    if src_e.frames == 0 || !e.frames.is_multiple_of(src_e.frames) {
+        bail!(
+            "{} : {} images, pas un multiple des {} de {}",
+            e.name,
+            e.frames,
+            src_e.frames,
+            src_e.name
+        );
+    }
+    Ok(u64::from(e.frames / src_e.frames))
+}
+
+/// `loop` : la source répétée bout à bout ([`loop_times`] fois) par le démultiplexeur `concat`, en
+/// copie (raccords à horodatage continu, comme [`make_big`]), remultiplexée au débit constant
+/// `muxrate`.
+fn make_loop(e: &Entry, src_e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
+    let times = loop_times(e, src_e)?;
+    let muxrate = e.muxrate.context("loop : `muxrate` attendu")?;
+    let list = tmp_path(&dest.with_extension("concat.txt"));
+    std::fs::write(&list, concat_list(source, times))?;
+    let result = run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+        .arg(&list)
+        .args(["-map", "0", "-c", "copy", "-muxrate", &muxrate.to_string()])
+        .args(["-f", "mpegts"])
+        .arg(tmp_path(dest)));
+    let _ = std::fs::remove_file(&list);
+    result
+}
+
 /// Vrai si `n` images forment des boucles entières de `frames` images. Les fichiers générés avec
 /// l'ancien `-stream_loop` en copie (998 images par boucle, raccords indécodables) échouent ici.
 fn whole_loops(n: u64, frames: u32) -> bool {
@@ -2556,6 +2589,7 @@ enum Recipe {
     ExtraStreams,
     Pes,
     Cut,
+    Loop,
     Long,
     Big,
     RefMux,
@@ -2583,6 +2617,8 @@ fn recipe(e: &Entry) -> Recipe {
             Recipe::ExtraStreams
         } else if e.has("pes_split") || e.has("pes_grouped") {
             Recipe::Pes
+        } else if e.has("loop") {
+            Recipe::Loop
         } else {
             Recipe::Cut
         };
@@ -2621,6 +2657,10 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
     match (recipe(e), source, &source_path) {
         (Recipe::TrBase, ..) => verify_tr_base(e, path),
         (Recipe::Cbr, ..) => verify_cbr(e, path),
+        (Recipe::Loop, ..) => {
+            check_fingerprint(e, &std::fs::read(path)?)?;
+            verify_cbr(e, path)
+        }
         (Recipe::Inject, Some(src_e), Some(src)) => verify_injected(e, src_e, path, src),
         (Recipe::Pes, _, Some(src)) => verify_pes(e, path, src),
         (Recipe::SyntaxError, _, Some(src)) => verify_syntax_error(e, path, src),
@@ -2683,6 +2723,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::ExtraStreams => make_unsupported(&source, &dest)?,
             Recipe::Pes => make_pes(e, &source, &dest)?,
             Recipe::Cut => make_cut(e, &source, &dest)?,
+            Recipe::Loop => make_loop(e, src_e.context("répétition sans source")?, &source, &dest)?,
             Recipe::Long => make_long(e, &dest)?,
             Recipe::Big => make_big(e, &dest, &dir)?,
             Recipe::RefMux => make_ref(e, &dest)?,
@@ -2731,11 +2772,39 @@ mod tests {
     }
 
     #[test]
+    fn loop_entries_repeat_their_source_a_whole_number_of_times() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let find = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        let e = find("ts_cbr25_loop");
+        let src = source_of(e, &entries).unwrap().unwrap();
+        assert_eq!(
+            (recipe(e), src.name.as_str(), e.big),
+            (Recipe::Loop, "ts_cbr25", true)
+        );
+        assert_eq!(loop_times(e, src).unwrap(), 23);
+        let mut odd = e.clone();
+        odd.frames += 1;
+        assert!(loop_times(&odd, src).is_err());
+        // Rapport à 5 M : la recette de `tr_flood`, sur la source répétée.
+        let flood = find("tr_flood_5m");
+        assert_eq!((recipe(flood), flood.big), (Recipe::Inject, true));
+        assert_eq!(
+            source_of(flood, &entries).unwrap().unwrap().name,
+            "ts_cbr25_loop"
+        );
+        assert_eq!(
+            format!("{:?}", flood.inject),
+            format!("{:?}", find("tr_flood").inject)
+        );
+    }
+
+    #[test]
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 53);
-        assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
+        assert_eq!(entries.len(), 55);
+        assert_eq!(entries.iter().filter(|e| e.big).count(), 4);
         for e in &entries {
             let kinds = [
                 e.has("raw_es"),

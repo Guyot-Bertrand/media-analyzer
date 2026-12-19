@@ -16,6 +16,12 @@ export interface Call {
    * l'appel (fil de la page occupé) ; `null` sinon.
    */
   timerMs: number | null;
+  /**
+   * Octets du corps d'une réponse `frame://` d'état `ok`, relevés seulement quand la page a
+   * `__maBenchSizes` vrai (série des transferts, PERF.XFER.01 : la copie du corps coûte du temps
+   * à la page) ; `null` sinon, ou tant que le corps n'est pas lu.
+   */
+  size: number | null;
 }
 
 /**
@@ -36,7 +42,7 @@ export function pageInstrument(): boolean {
       // Octets (`frame_pixels`, `syntax_bytes`) : durée jusqu'aux en-têtes de la réponse.
       const t0 = performance.now();
       const res = await orig(input, init);
-      (w.__maBenchCalls ??= []).push({
+      const call: Call = {
         m: `bytes:${url.slice("frame://localhost/".length).split("?")[0]}`,
         t0,
         t1: performance.now(),
@@ -44,7 +50,16 @@ export function pageInstrument(): boolean {
         request: url,
         ticket: null,
         timerMs: null,
-      });
+        size: null,
+      };
+      (w.__maBenchCalls ??= []).push(call);
+      const sizes = (window as unknown as { __maBenchSizes?: boolean }).__maBenchSizes === true;
+      if (sizes && res.headers.get("x-ma-status") === "ok") {
+        void res
+          .clone()
+          .arrayBuffer()
+          .then((b) => (call.size = b.byteLength));
+      }
       return res;
     }
     if (!url.startsWith("ipc://localhost/engine_call") || typeof init?.body !== "string") return orig(input, init);
@@ -66,7 +81,7 @@ export function pageInstrument(): boolean {
         // Réponse non JSON : rien à relever.
       }
     }
-    const call: Call = { m: method, t0, t1, job, request: payload.request ?? null, ticket, timerMs: null };
+    const call: Call = { m: method, t0, t1, job, request: payload.request ?? null, ticket, timerMs: null, size: null };
     (w.__maBenchCalls ??= []).push(call);
     void timer?.then((ms) => (call.timerMs = ms));
     return res;
