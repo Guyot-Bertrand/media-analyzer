@@ -10,9 +10,10 @@ import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession } from "../../test
 import { currentPres, plain, renderBar } from "../../test/fixtures/thumbnailBar";
 
 /** Moteur dont l'index avance à la main : `known` images indexées, `complete` à la fin. */
-function growingIndex(total: number) {
+function growingIndex(total: number, gotoGate?: () => Promise<void>) {
   const idx = { known: SYNTHETIC_NAV_FRAMES, complete: false };
   const nav = syntheticNavEngine({
+    ...(gotoGate === undefined ? {} : { gotoGate }),
     gotoAnswer: (p): NavTarget =>
       p < idx.known ? { type: "frame", pres_idx: p } : idx.complete ? { type: "none" } : { type: "unknown" },
   });
@@ -126,6 +127,34 @@ describe("goto beyond the indexed part", () => {
     progress(100);
     await waitFor(() => expect(currentPres(store)).toBe(60));
     await waitFor(() => expect(pending()).toBeNull());
+  });
+
+  // Tâche 17c, C1 : Entrée répétée pendant l'attente, réponses lentes. La 2e demande remplace la
+  // 1re ; si l'index avance avant la réponse de la 2e, la 1re finit (`cancelled`) sans effacer la
+  // saisie : l'image courante n'a pas changé, et une Entrée de plus renverrait sinon à l'image
+  // courante.
+  test("a repeated enter with slow answers keeps the typed value", async () => {
+    covers("PERF.OPEN.01");
+    const held: (() => void)[] = [];
+    let hold = false;
+    const { store, progress } = growingIndex(100, () => (hold ? new Promise<void>((r) => held.push(r)) : Promise.resolve()));
+    const input = screen.getByTestId("goto-input");
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "80" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(pending()).toHaveAttribute("data-target", "80"));
+    hold = true;
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(held).toHaveLength(1));
+    // L'index avance (en deçà de l'image) pendant que la 2e réponse se fait attendre.
+    progress(30);
+    expect(input).toHaveValue("80");
+    hold = false;
+    await act(() => Promise.resolve(held[0]?.()));
+    await waitFor(() => expect(pending()).toHaveAttribute("data-target", "80"));
+    expect(input).toHaveValue("80");
+    progress(100);
+    await waitFor(() => expect(currentPres(store)).toBe(80));
   });
 
   test("closing the file removes the indicator without jumping", async () => {

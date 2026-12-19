@@ -68,12 +68,16 @@ export function GotoField({
     // récente du même champ, dont la saisie est la même).
     const asked = store.getState();
     const holds = beginNavigation(store);
-    const dropped = (): boolean => {
-      if (holds()) return false;
+    /** Saisie rendue à l'image courante si l'image courante ou la session a changé depuis la demande. */
+    const yieldDraft = (): void => {
       const now = store.getState();
       if (now.current !== asked.current || now.sessionId !== asked.sessionId) {
         setDraft((d) => (d === raw ? null : d));
       }
+    };
+    const dropped = (): boolean => {
+      if (holds()) return false;
+      yieldDraft();
       return true;
     };
     const n = formatInt(parsed.presIdx, locale === "en" ? "en" : "fr");
@@ -97,7 +101,8 @@ export function GotoField({
               releaseFocus(inputRef.current);
             },
             end: (e) => {
-              if (e.type === "cancelled") setDraft((d) => (d === raw ? null : d));
+              // Attente remplacée (Entrée répétée, autre geste) : même règle qu'une réponse dépassée.
+              if (e.type === "cancelled") yieldDraft();
               else if (e.type === "none") onNotice(t("goto-beyond-end", { n }));
               else if (e.type === "stopped") onNotice(t("goto-index-stopped", { n }));
               else onNotice(failureText(asFailure(e.error)).message);
