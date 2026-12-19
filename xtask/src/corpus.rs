@@ -538,10 +538,16 @@ if({p},if(mod(X+Y,2),{hi},{lo}),{bars}))",
     ))
 }
 
-/// Débit du multiplex de la mire (bit/s). Sans débit fixé, `FFmpeg` envoie l'image I sans perte
-/// (~54 Ko, une par seconde) sans PCR ni tables pendant plus de 0,5 s (1.3, 2.3a, 2.5 sur un TS
-/// propre) ; à débit constant, PCR et tables restent réguliers. Pas de `muxrate` au manifeste :
-/// la mire n'entre pas dans les contre-vérifications CBR (2.4).
+/// Débit du multiplex de la mire (bit/s). Sans débit fixé, le flux reste conforme en temps des PCR
+/// (aucun trou de PCR ni de table de plus de 0,5 s) mais compte une vraie 2.3a (PCR 3 et 301
+/// à 80 ms) et l'analyseur y lève aussi 1.3, 1.5 et 2.5 au paquet 422 : ce sont, très
+/// probablement, de fausses occurrences de l'arrivée extrapolée (`ma_ts::clock::ArrivalClock`).
+/// L'image I sans perte pèse 30 à 60 fois une P (297 paquets entre les PCR 422 et 719, à 40 ms
+/// l'un de l'autre), au-delà de l'hypothèse de l'horloge (image I de moins de 25 fois une P) ;
+/// la rafale dépasse 1 s au débit médian, le plafond de 100 ms est levé et l'arrivée extrapolée
+/// franchit 0,5 s. Le débit constant évite ce cas ; le cas à débit variable est consigné dans
+/// `docs/05-feuille-de-route-mvp.md` (reports de M7, vers M8 et M14). Pas de `muxrate` au
+/// manifeste : la mire n'entre pas dans les contre-vérifications CBR (2.4).
 const BARS_MUXRATE: &str = "3000000";
 
 /// Encode la mire `e` (sans perte, voir [`bars_filter`]), multiplex à débit constant.

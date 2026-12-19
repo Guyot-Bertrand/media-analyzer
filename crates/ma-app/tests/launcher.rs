@@ -1147,7 +1147,10 @@ fn window_stops_on_signals_without_leftovers() {
 /// SIGTERM reçu au démarrage, gestionnaires installés mais fenêtre pas encore créée (verrou de
 /// l'instance déjà posé par le moteur) : même arrêt propre qu'après l'ouverture (code 0 en moins
 /// de 20 s, rien ne reste). Le signal ne doit pas se perdre faute de fenêtre à fermer (M7,
-/// Tâche 12 : vu dans `workspace.e2e.ts`).
+/// Tâche 12 : vu dans `workspace.e2e.ts`). Dépend du temps : le signal part dès que le PID de
+/// l'instance est inscrit, et rien ne garantit qu'il arrive avant la fenêtre ; le test peut donc
+/// passer par le chemin ordinaire. La branche `Ready` (fermeture demandée avant la boucle) est
+/// tenue de façon déterministe par `a_close_requested_before_the_run_ends_it` (`ma-desktop`).
 #[test]
 fn window_stops_on_a_signal_received_before_it_opens() {
     let Some(desk) = Desk::new("window_stops_on_a_signal_received_before_it_opens") else {

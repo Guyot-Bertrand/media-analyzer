@@ -250,8 +250,12 @@ async function checkMasks(name: string, depth: 8 | 10): Promise<void> {
     }).catch((e: unknown) => {
       throw new Error(`${String(e)} ; lu : ${JSON.stringify([...last])}`);
     });
-    // Barre blanche et barre noire : même couleur une fois la luma remplacée (chroma neutre).
-    expect(want(zone(name, "blanc"))).toEqual(want(zone(name, "noir")));
+    // Barre blanche et barre noire : même couleur affichée une fois la luma remplacée (chroma neutre).
+    const white = last.get("blanc") ?? [];
+    const black = last.get("noir") ?? [];
+    expect(white.length).toBeGreaterThan(0);
+    expect(black.length).toBeGreaterThan(0);
+    for (const got of [...white, ...black]) expect(got).toEqual(white[0]);
   } finally {
     for (const c of ["Y", "U", "V"] as const) await showComp(c, true);
   }

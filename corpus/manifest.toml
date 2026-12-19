@@ -1763,7 +1763,10 @@ reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débi
 
 # Mire de barres (M7, Tâche 12 ; IMG.VIEW.01, IMG.ZOOM.01, IMG.YUV.01, IMG.PIX.01) : même mire en 8 et 10 bits, HEVC
 # sans perte (`lossless`, x265 `lossless=1`), BT.709 en plage limitée déclarée dans la VUI (`color_bt709`), multiplex à
-# débit constant (3 Mb/s, fixé par le générateur, hors des contre-vérifications CBR : pas de `muxrate`).
+# débit constant (3 Mb/s, fixé par le générateur, hors des contre-vérifications CBR : pas de `muxrate`). À débit
+# variable, le flux reste conforme en temps des PCR, mais l'image I sans perte (30 à 60 fois une P) sort l'arrivée
+# extrapolée de l'analyseur de son hypothèse (1.3, 1.5, 2.5 très probablement faux) : voir les reports de M7 dans
+# docs/05-feuille-de-route-mvp.md.
 # Image : bande du numéro incrusté (H/24 lignes, chroma neutre sur H/48 lignes de chroma) ; huit barres à 75 % de
 # W/8 colonnes (blanc, jaune, cyan, vert, magenta, rouge, bleu, noir, valeurs BT.709 à 75 % arrondies) ; au centre,
 # un damier d'un pixel de côté (H/6 de côté, luma 16 et 235, chroma neutre). Valeurs 10 bits = valeurs 8 bits × 4.
