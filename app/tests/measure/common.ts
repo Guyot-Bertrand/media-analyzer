@@ -83,9 +83,40 @@ export function navWith(exec: Nav): Nav {
 /** Enveloppe d'une série (relevé des appels du moteur dans la fenêtre) ; sans effet par défaut. */
 export type Wrap = (name: string, run: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
 
+/** Pas précédents de `navSeries` (200, depuis la moitié des longs fichiers). */
+function prevActionsOf(total: number): ReturnType<typeof stepActions> {
+  return stepActions("ArrowLeft", total > 1000 ? Math.floor(total / 2) : total - 1, 200, true);
+}
+
+/** Image d'où partent les sauts de `navSeries` : la dernière des pas précédents. */
+export function jumpStart(total: number): number {
+  return lastFrame(prevActionsOf(total));
+}
+
+/**
+ * Série `${file}:jump` : `jumps` sauts depuis `jumpStart(total)` (graine fixe : mêmes cibles dans
+ * les deux modes et dans les deux passes de décodage de la fenêtre).
+ */
+export async function jumpSeries(rec: Recorder, nav: Nav, file: string, total: number, modulo: number, jumps: number, wrap: Wrap = (_, run) => run()): Promise<void> {
+  await rec.record(`${file}:jump`, () =>
+    wrap(`${file}:jump`, async () => {
+      const targets = jumpTargets(total, jumps, jumpStart(total));
+      const r = await nav({
+        label: `${file}-jump`,
+        actions: targets.map((to) => ({ type: "jump", to, measure: true })),
+        paceMs: 0,
+        timeoutMs: 30_000,
+        modulo,
+        thumbsAfter: true,
+      });
+      return { ...summary(r), first50: stats(r.ms.slice(0, 50)) };
+    }),
+  );
+}
+
 /**
  * 200 pas suivants, 200 précédents (un toutes les 200 ms, le 1er après le saut exclu), `jumps` sauts
- * (graine fixe : mêmes cibles dans les deux modes). Départs au quart et à la moitié des longs fichiers.
+ * (`jumpSeries`). Départs au quart et à la moitié des longs fichiers.
  */
 export async function navSeries(
   rec: Recorder,
@@ -97,8 +128,7 @@ export async function navSeries(
   wrap: Wrap = (_, run) => run(),
 ): Promise<void> {
   const fwdFrom = total > 1000 ? Math.floor(total / 4) : 0;
-  const backFrom = total > 1000 ? Math.floor(total / 2) : total - 1;
-  const prevActions = stepActions("ArrowLeft", backFrom, 200, true);
+  const prevActions = prevActionsOf(total);
   await rec.record(`${file}:next`, () =>
     wrap(`${file}:next`, async () =>
       summary(
@@ -111,18 +141,5 @@ export async function navSeries(
       summary(await nav({ label: `${file}-prev`, actions: prevActions, paceMs: 200, timeoutMs: 30_000, modulo, thumbsAfter: true })),
     ),
   );
-  await rec.record(`${file}:jump`, () =>
-    wrap(`${file}:jump`, async () => {
-      const targets = jumpTargets(total, jumps, lastFrame(prevActions));
-      const r = await nav({
-        label: `${file}-jump`,
-        actions: targets.map((to) => ({ type: "jump", to, measure: true })),
-        paceMs: 0,
-        timeoutMs: 30_000,
-        modulo,
-        thumbsAfter: true,
-      });
-      return { ...summary(r), first50: stats(r.ms.slice(0, 50)) };
-    }),
-  );
+  await jumpSeries(rec, nav, file, total, modulo, jumps, wrap);
 }

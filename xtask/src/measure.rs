@@ -23,8 +23,11 @@ use std::time::Duration;
 
 /// Résultats, relatifs à la racine du dépôt.
 pub const RESULTS: &str = "target/measure/results.json";
-/// Sorties brutes du banc de la fenêtre (`window.json`), vidées avant chaque lancement.
+/// Sorties brutes du banc de la fenêtre (`window.json`, [`SOFTWARE_WINDOW`]), vidées avant chaque
+/// lancement.
 const RAW: &str = "target/measure/raw";
+/// Résultats de la passe en décodage logiciel du banc, à côté de `window.json` (Tâche 15a).
+const SOFTWARE_WINDOW: &str = "window-software.json";
 /// Dossier de construction du binaire de mesure (release, crochets de test).
 const TARGET: &str = "target/measure";
 /// Limites de durée des étapes (délai tenu par [`crate::proc`], groupe arrêté à l'expiration).
@@ -113,6 +116,14 @@ pub struct MeasureFile {
     pub dirty: bool,
     pub date: String,
     pub host: Host,
+    /// Décodage relevé sur `uhd_big` par chaque passe du banc (`uhdMode` de `window.json` et de
+    /// `window-software.json`) : `hardware_pass`, `software_pass`.
+    #[serde(
+        default,
+        rename = "uhdMode",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub uhd_mode: std::collections::BTreeMap<String, String>,
     pub results: Vec<MeasureResult>,
 }
 
@@ -285,13 +296,16 @@ struct NfsShare {
     server: std::path::PathBuf,
 }
 
-/// Étiquette des tests du banc à lancer (`MA_MEASURE_GREP`, titre des tests de `measure.e2e.ts`) :
-/// `@uhd` (parcours de `uhd_big` : ouverture à froid, sauts, pas, transferts, mémoire, tâches de
-/// fond), `@scale` (rapport à 5 M de messages), `@nfs` (partage NFS) ; `@measure` : les trois.
+/// Étiquette des tests du banc à lancer (`MA_MEASURE_GREP`, expression régulière de mocha sur le
+/// titre des tests de `measure.e2e.ts`) : `@uhd` (parcours de `uhd_big` : ouverture à froid, sauts,
+/// pas, transferts, mémoire, tâches de fond), `@software` (passe en décodage logiciel, instance
+/// relancée : sauts et tâches de fond), `@scale` (rapport à 5 M de messages), `@nfs` (partage
+/// NFS) ; `@measure` : tous. Une exigence qui a des critères en logiciel lance aussi `@software`.
 fn bench_grep(wanted: &[String]) -> &'static str {
     match wanted {
         [one] if one == "RPT.SCALE.01" => "@scale",
         [one] if one == "PERF.NET.01" => "@nfs",
+        [one] if !software_values(one).is_empty() => "@uhd|@software",
         [_] => "@uhd",
         _ => "@measure",
     }
@@ -481,10 +495,10 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     };
     crate::proc::install_stop_handler()?;
     let before = git_state(root)?;
-    let window = if wanted.iter().any(|r| !probes(r).is_empty()) {
+    let (window, software) = if wanted.iter().any(|r| !probes(r).is_empty()) {
         run_window(root, args.screen, &wanted)?
     } else {
-        None
+        (None, None)
     };
     let after = git_state(root)?;
     let (commit, dirty, why) = final_state(&before, &after);
@@ -493,13 +507,14 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     }
     let results: Vec<MeasureResult> = wanted
         .iter()
-        .flat_map(|r| window_results(window.as_ref(), r))
+        .flat_map(|r| window_results(window.as_ref(), software.as_ref(), r))
         .collect();
     let file = MeasureFile {
         commit,
         dirty,
         date: iso_utc(std::time::SystemTime::now()),
         host: host(args.screen, window.as_ref(), &identity()),
+        uhd_mode: uhd_modes(window.as_ref(), software.as_ref()),
         results,
     };
     let path = root.join(RESULTS);
@@ -562,12 +577,13 @@ fn final_state(before: &(String, bool), after: &(String, bool)) -> (String, bool
 }
 
 /// Construit le binaire de mesure et `app/dist`, lance le banc de la fenêtre et rend son
-/// `window.json` (`None` s'il n'en a écrit aucun).
+/// `window.json` et le [`SOFTWARE_WINDOW`] de la passe en décodage logiciel (`None` : fichier
+/// absent ou illisible).
 fn run_window(
     root: &Path,
     screen: Screen,
     wanted: &[String],
-) -> anyhow::Result<Option<serde_json::Value>> {
+) -> anyhow::Result<(Option<serde_json::Value>, Option<serde_json::Value>)> {
     let corpus = std::env::var_os("MA_CORPUS_DIR")
         .map_or_else(|| root.join("corpus/generated"), std::path::PathBuf::from);
     // `tr_flood_5m` absent : le banc le dit, et ses critères restent manquants.
@@ -658,9 +674,12 @@ fn run_window(
             "le banc de la fenêtre a échoué : séries absentes comptées manquantes (journal ci-dessus)"
         );
     }
-    Ok(std::fs::read_to_string(raw.join("window.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok()))
+    let read = |name: &str| {
+        std::fs::read_to_string(raw.join(name))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+    };
+    Ok((read("window.json"), read(SOFTWARE_WINDOW)))
 }
 
 /// Script du partage NFS (serveur en conteneur, latence de 5 ms, montage en lecture seule).
@@ -806,6 +825,9 @@ struct Value {
     gates: &'static [Gate],
     /// Critère du décodage matériel : manquant si le banc n'a pas décodé en matériel.
     hardware: bool,
+    /// Critère de la passe en décodage logiciel : lu dans `window-software.json`, manquant si
+    /// cette passe n'a pas décodé en logiciel.
+    software: bool,
 }
 
 impl Value {
@@ -826,6 +848,7 @@ impl Value {
             count: None,
             gates: &[],
             hardware: false,
+            software: false,
         }
     }
 
@@ -847,6 +870,13 @@ impl Value {
     const fn hardware(self) -> Self {
         Value {
             hardware: true,
+            ..self
+        }
+    }
+
+    const fn software(self) -> Self {
+        Value {
+            software: true,
             ..self
         }
     }
@@ -1022,17 +1052,59 @@ fn task14_values(req: &str) -> Vec<Value> {
     }
 }
 
+/// Critères de la passe en décodage logiciel (Tâche 15a), lus dans `window-software.json` : même
+/// fichier `uhd_big`, mêmes séries que la passe matérielle, instance relancée avec
+/// `video.hw_decode = off`. PERF.SEEK.01 (2e critère) : 100 sauts, même graine, p95 publié sans
+/// seuil ; PERF.JOB.01 : réponse à une navigation pendant l'indexation et l'analyse, aux seuils du
+/// matériel (le critère ne fixe pas le mode).
+fn software_values(req: &str) -> Vec<Value> {
+    match req {
+        "PERF.SEEK.01" => vec![
+            Value::new(
+                "uhd_big:jump",
+                "p95",
+                "uhd_big:jump p95 (décodage logiciel)",
+                "ms",
+                None,
+            )
+            .count("n", 100)
+            .software(),
+        ],
+        "PERF.JOB.01" => vec![
+            Value::new(
+                "uhd_big:job-respond",
+                "indexing.p95",
+                "uhd_big:job-respond p95 pendant l'indexation (décodage logiciel)",
+                "ms",
+                Some(100.0),
+            )
+            .count("indexing.n", 10)
+            .software(),
+            Value::new(
+                "uhd_big:job-respond",
+                "analysis.p95",
+                "uhd_big:job-respond p95 pendant l'analyse (décodage logiciel)",
+                "ms",
+                Some(100.0),
+            )
+            .count("analysis.n", 10)
+            .software(),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// Nombre au chemin pointé `path` de `v`.
 fn number_at(v: &serde_json::Value, path: &str) -> Option<f64> {
     path.split('.').try_fold(v, |v, k| v.get(k))?.as_f64()
 }
 
 /// Valeur d'un critère [`Value`] lu dans la série `s`, dans l'unité du critère (au millième) ;
-/// `None` si la série manque, est trop courte, ne remplit pas ses conditions, ou n'est pas en
-/// décodage matériel pour un critère qui l'exige.
+/// `None` si la série manque, est trop courte, ne remplit pas ses conditions, ou n'est pas dans le
+/// décodage (matériel ou logiciel) qu'exige le critère.
 fn value_of(v: &Value, s: Option<&serde_json::Value>, mode: Option<&str>) -> Option<f64> {
     let s = s?;
-    if v.hardware && mode != Some("hardware") {
+    if (v.hardware && mode != Some("hardware")) || (v.software && mode != Some("software")) {
         return None;
     }
     if let Some((field, min)) = v.count {
@@ -1052,7 +1124,8 @@ fn value_of(v: &Value, s: Option<&serde_json::Value>, mode: Option<&str>) -> Opt
     number_at(s, v.field).map(|x| round3(x * v.scale))
 }
 
-/// Critères de l'exigence `req` lus dans le banc de la fenêtre (vide : aucun banc).
+/// Critères de l'exigence `req` lus dans le banc de la fenêtre (vide : aucun banc) : passe
+/// matérielle, puis passe en décodage logiciel ([`software_values`]).
 fn probes(req: &str) -> Vec<Probe> {
     let nav = |series, stat, min_n, threshold, hardware| Probe::Nav {
         series,
@@ -1062,7 +1135,7 @@ fn probes(req: &str) -> Vec<Probe> {
         hardware,
         pixels: series != "uhd_big:next-100pct",
     };
-    match req {
+    let mut out = match req {
         "PERF.SEEK.01" => vec![nav("uhd_big:jump", "p95", 100, 500.0, true)],
         "PERF.STEP.01" => vec![
             nav("uhd_big:next", "p95", 200, 100.0, false),
@@ -1077,7 +1150,9 @@ fn probes(req: &str) -> Vec<Probe> {
             threshold_mo: 2000.0,
         }],
         _ => task14_values(req).into_iter().map(Probe::Value).collect(),
-    }
+    };
+    out.extend(software_values(req).into_iter().map(Probe::Value));
+    out
 }
 
 /// Nom du critère d'une série de navigation ; il dit quand le banc ne contrôle pas les images
@@ -1134,10 +1209,15 @@ pub fn judge(value: Option<f64>, threshold: Option<f64>) -> Verdict {
     }
 }
 
-/// Résultats de l'exigence `req` d'après `window.json` (`None` : banc non lancé ou sans fichier).
+/// Résultats de l'exigence `req` d'après `window.json` (`window`) et `window-software.json`
+/// (`software`, passe en décodage logiciel) ; `None` : banc ou passe non lancés, ou sans fichier.
 /// Une série absente ou incomplète compte manquante ; chaque série de navigation lue ajoute son
 /// contrôle d'images (`badPixels`, images affichées qui ne sont pas celles demandées : 0 attendu).
-fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureResult> {
+fn window_results(
+    window: Option<&serde_json::Value>,
+    software: Option<&serde_json::Value>,
+    req: &str,
+) -> Vec<MeasureResult> {
     let result =
         |name: String, value: Option<f64>, unit: &str, threshold: Option<f64>| MeasureResult {
             req: req.to_owned(),
@@ -1159,16 +1239,15 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
             )
         }];
     }
-    let series = |name: &str| {
-        window?
-            .get("series")?
+    let find = |w: Option<&'_ serde_json::Value>, name: &str| {
+        w?.get("series")?
             .as_array()?
             .iter()
             .find(|s| s.get("name").and_then(|n| n.as_str()) == Some(name))
+            .cloned()
     };
-    let mode = window
-        .and_then(|w| w.get("uhdMode"))
-        .and_then(|m| m.as_str());
+    let series = |name: &str| find(window, name);
+    let mode = uhd_mode_of(window);
     let mut out = Vec::new();
     let mut checked: Vec<&str> = Vec::new();
     for p in probes {
@@ -1183,17 +1262,11 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
             } => {
                 let s = series(name)
                     .filter(|s| s.get("n").and_then(serde_json::Value::as_u64) >= Some(min_n));
-                let value = s.and_then(|s| number_at(s, stat)).map(round3);
+                let value = s.as_ref().and_then(|s| number_at(s, stat)).map(round3);
                 let label = nav_label(name, stat, pixels);
+                // Passe matérielle tombée en logiciel : critère matériel manquant ; la valeur en
+                // logiciel publiée est celle de la passe logicielle ([`software_values`]).
                 if hardware && mode != Some("hardware") {
-                    if mode == Some("software") {
-                        out.push(result(
-                            format!("{label} (décodage logiciel)"),
-                            value,
-                            "ms",
-                            None,
-                        ));
-                    }
                     out.push(MeasureResult {
                         verdict: Verdict::Missing,
                         ..result(
@@ -1208,7 +1281,7 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
                 }
                 if pixels && !checked.contains(&name) {
                     checked.push(name);
-                    let bad = s.and_then(bad_images);
+                    let bad = s.as_ref().and_then(bad_images);
                     out.push(result(
                         format!("{name} images fausses"),
                         bad,
@@ -1221,7 +1294,7 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
                 series: name,
                 threshold_mo,
             } => {
-                let mo = series(name).and_then(peak_mo);
+                let mo = series(name).as_ref().and_then(peak_mo);
                 out.push(result(
                     format!("{name} pic RSS"),
                     mo,
@@ -1230,12 +1303,33 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
                 ));
             }
             Probe::Value(v) => {
-                let value = value_of(&v, series(v.series), mode);
+                let (w, m) = if v.software {
+                    (software, uhd_mode_of(software))
+                } else {
+                    (window, mode)
+                };
+                let value = value_of(&v, find(w, v.series).as_ref(), m);
                 out.push(result(v.name.to_owned(), value, v.unit, v.threshold));
             }
         }
     }
     out
+}
+
+/// Décodage relevé par une passe du banc sur `uhd_big` (`uhdMode` : `hardware`, `software`).
+fn uhd_mode_of(window: Option<&serde_json::Value>) -> Option<&str> {
+    window?.get("uhdMode")?.as_str()
+}
+
+/// Décodage de chaque passe lancée, pour `results.json` (`hardware_pass`, `software_pass`).
+fn uhd_modes(
+    window: Option<&serde_json::Value>,
+    software: Option<&serde_json::Value>,
+) -> std::collections::BTreeMap<String, String> {
+    [("hardware_pass", window), ("software_pass", software)]
+        .into_iter()
+        .filter_map(|(k, w)| Some((k.to_owned(), uhd_mode_of(w)?.to_owned())))
+        .collect()
 }
 
 /// Images fausses d'une série (`badPixels`), si le banc en a contrôlé au moins une (`unchecked`
@@ -1290,9 +1384,12 @@ fn merge(old: Option<MeasureFile>, new: MeasureFile, only: Option<&str>) -> (Mea
             let mut results: Vec<MeasureResult> =
                 old.results.into_iter().filter(|r| r.req != only).collect();
             results.extend(new.results);
+            let mut uhd_mode = old.uhd_mode;
+            uhd_mode.extend(new.uhd_mode);
             (
                 MeasureFile {
                     host,
+                    uhd_mode,
                     results,
                     ..new
                 },
@@ -1422,7 +1519,7 @@ fn iso_utc(at: std::time::SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     const REQ_OLD: &str =
         "- id: A.01\n  acceptance:\n    - p95 < 500 ms\n  levels: [measure]\n  status: validated\n";
@@ -1621,6 +1718,7 @@ mod tests {
                 gpu: "g".into(),
                 screen: "xvfb".into(),
             },
+            uhd_mode: BTreeMap::new(),
             results: Vec::new(),
         };
         let read = files(&[], &[]);
@@ -1656,7 +1754,7 @@ mod tests {
     #[test]
     fn window_series_become_results_against_thresholds() {
         let w = window();
-        let seek = window_results(Some(&w), "PERF.SEEK.01");
+        let seek = window_results(Some(&w), None, "PERF.SEEK.01");
         assert_eq!(
             verdicts(&seek),
             [
@@ -1666,6 +1764,12 @@ mod tests {
                     Some(0.0),
                     Verdict::Passed
                 ),
+                // Passe en décodage logiciel non lancée : manquante, jamais tenue.
+                (
+                    "uhd_big:jump p95 (décodage logiciel)".into(),
+                    None,
+                    Verdict::Missing
+                ),
             ]
         );
         assert!(seek.iter().all(|r| r.req == "PERF.SEEK.01"));
@@ -1673,7 +1777,7 @@ mod tests {
             (seek[0].unit.as_str(), seek[0].threshold),
             ("ms", Some(500.0))
         );
-        let back = window_results(Some(&w), "PERF.STEP.02");
+        let back = window_results(Some(&w), None, "PERF.STEP.02");
         assert_eq!(
             verdicts(&back),
             [
@@ -1686,7 +1790,7 @@ mod tests {
                 ("uhd_big:prev max".into(), Some(216.0), Verdict::Passed),
             ]
         );
-        let mem = window_results(Some(&w), "PERF.MEM.01");
+        let mem = window_results(Some(&w), None, "PERF.MEM.01");
         assert_eq!(
             verdicts(&mem),
             [("memory-run pic RSS".into(), Some(1226.1), Verdict::Passed)]
@@ -1696,7 +1800,7 @@ mod tests {
             ("Mo", Some(2000.0))
         );
         // À 100 %, le numéro n'est pas dans la région visible : pas de contrôle d'images.
-        let fwd = window_results(Some(&w), "PERF.STEP.01");
+        let fwd = window_results(Some(&w), None, "PERF.STEP.01");
         assert_eq!(
             fwd.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             [
@@ -1713,7 +1817,7 @@ mod tests {
             "PERF.STEP.02",
             "PERF.MEM.01",
         ] {
-            let got: Vec<(String, Option<f64>)> = window_results(Some(&w), req)
+            let got: Vec<(String, Option<f64>)> = window_results(Some(&w), None, req)
                 .into_iter()
                 .map(|r| (r.name, r.threshold))
                 .collect();
@@ -1732,7 +1836,7 @@ mod tests {
             .find(|s| s["name"] == "uhd_big:jump")
             .unwrap();
         jump["unchecked"] = jump["n"].clone();
-        let r = window_results(Some(&w), "PERF.SEEK.01");
+        let r = window_results(Some(&w), None, "PERF.SEEK.01");
         assert_eq!(
             (r[1].name.as_str(), r[1].value, r[1].verdict),
             ("uhd_big:jump images fausses", None, Verdict::Missing)
@@ -1750,17 +1854,17 @@ mod tests {
             .unwrap();
         jump["p95"] = 500.0.into();
         jump["badPixels"] = 3.into();
-        let v: Vec<Verdict> = window_results(Some(&w), "PERF.SEEK.01")
+        let v: Vec<Verdict> = window_results(Some(&w), None, "PERF.SEEK.01")
             .iter()
             .map(|r| r.verdict)
             .collect();
-        assert_eq!(v, [Verdict::Failed, Verdict::Failed]);
+        assert_eq!(v, [Verdict::Failed, Verdict::Failed, Verdict::Missing]);
     }
 
     #[test]
     fn absent_or_short_series_and_requirements_without_bench_are_missing() {
         assert!(
-            window_results(None, "PERF.STEP.01")
+            window_results(None, None, "PERF.STEP.01")
                 .iter()
                 .all(|r| r.verdict == Verdict::Missing && r.value.is_none())
         );
@@ -1773,7 +1877,7 @@ mod tests {
             .unwrap();
         prev["n"] = 150.into();
         assert!(
-            window_results(Some(&w), "PERF.STEP.02")
+            window_results(Some(&w), None, "PERF.STEP.02")
                 .iter()
                 .all(|r| r.verdict == Verdict::Missing)
         );
@@ -1785,7 +1889,7 @@ mod tests {
             "PERF.JOB.01",
             "RPT.SCALE.01",
         ] {
-            let r = window_results(Some(&window()), req);
+            let r = window_results(Some(&window()), None, req);
             assert_eq!(r.len(), expected_criteria(req).unwrap().len(), "{req}");
             assert!(
                 r.iter()
@@ -1794,33 +1898,177 @@ mod tests {
             );
         }
         // Une exigence inconnue n'a pas de banc.
-        let r = window_results(Some(&window()), "X.01");
+        let r = window_results(Some(&window()), None, "X.01");
         assert_eq!((r.len(), r[0].verdict), (1, Verdict::Missing));
     }
 
     #[test]
-    fn software_decoding_publishes_the_jump_and_misses_the_hardware_criterion() {
+    fn hardware_pass_in_software_decoding_misses_the_hardware_criterion() {
+        // Passe matérielle tombée en logiciel (pas de GPU) : le critère matériel manque ; le saut
+        // en logiciel ne vient que de la passe logicielle (aucun doublon de nom).
         let mut w = window();
         w["uhdMode"] = "software".into();
-        let r = window_results(Some(&w), "PERF.SEEK.01");
+        let r = window_results(Some(&w), Some(&window_sw()), "PERF.SEEK.01");
         assert_eq!(
             r.iter()
                 .map(|r| (r.name.as_str(), r.threshold, r.verdict))
                 .collect::<Vec<_>>(),
             [
                 (
-                    "uhd_big:jump p95 (décodage logiciel)",
-                    None,
-                    Verdict::Published
-                ),
-                (
                     "uhd_big:jump p95 (décodage matériel)",
                     Some(500.0),
                     Verdict::Missing
                 ),
                 ("uhd_big:jump images fausses", Some(1.0), Verdict::Passed),
+                (
+                    "uhd_big:jump p95 (décodage logiciel)",
+                    None,
+                    Verdict::Published
+                ),
             ]
         );
+    }
+
+    /// `window-software.json` de la passe en décodage logiciel (valeurs d'essai, forme écrite par
+    /// `app/tests/tauri/measure.e2e.ts`) : sauts de `uhd_big` et réponse pendant les tâches de fond.
+    fn window_sw() -> serde_json::Value {
+        let stats = |n: u64, p95: f64, max: f64| serde_json::json!({ "n": n, "p50": p95 / 2.0, "p95": p95, "p99": max, "max": max });
+        let mut jump = stats(100, 912.5, 1400.0);
+        jump["name"] = "uhd_big:jump".into();
+        jump["badPixels"] = 0.into();
+        jump["unchecked"] = 0.into();
+        serde_json::json!({
+            "uhdMode": "software",
+            "series": [
+                jump,
+                { "name": "uhd_big:job-respond", "indexing": stats(40, 55.0, 80.0), "analysis": stats(120, 62.0, 90.0) },
+            ]
+        })
+    }
+
+    #[test]
+    fn software_pass_criteria_are_judged() {
+        let (w, sw) = (window_t14(), window_sw());
+        let got = |sw: &serde_json::Value, req| {
+            window_results(Some(&w), Some(sw), req)
+                .into_iter()
+                .filter(|r| r.name.ends_with("(décodage logiciel)"))
+                .map(|r| (r.name, r.value, r.threshold, r.verdict))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            got(&sw, "PERF.SEEK.01"),
+            [(
+                "uhd_big:jump p95 (décodage logiciel)".to_owned(),
+                Some(912.5),
+                None,
+                Verdict::Published
+            )]
+        );
+        assert_eq!(
+            got(&sw, "PERF.JOB.01"),
+            [
+                (
+                    "uhd_big:job-respond p95 pendant l'indexation (décodage logiciel)".to_owned(),
+                    Some(55.0),
+                    Some(100.0),
+                    Verdict::Passed
+                ),
+                (
+                    "uhd_big:job-respond p95 pendant l'analyse (décodage logiciel)".to_owned(),
+                    Some(62.0),
+                    Some(100.0),
+                    Verdict::Passed
+                ),
+            ]
+        );
+        // Même seuil qu'en matériel : au seuil ou au-dessus, échec.
+        let mut slow = window_sw();
+        series_mut(&mut slow, "uhd_big:job-respond")["analysis"]["p95"] = 100.0.into();
+        assert_eq!(got(&slow, "PERF.JOB.01")[1].3, Verdict::Failed);
+        // Trop peu de sauts ou de réponses : manquant.
+        let mut short = window_sw();
+        series_mut(&mut short, "uhd_big:jump")["n"] = 99.into();
+        series_mut(&mut short, "uhd_big:job-respond")["indexing"]["n"] = 9.into();
+        assert_eq!(got(&short, "PERF.SEEK.01")[0].3, Verdict::Missing);
+        assert_eq!(got(&short, "PERF.JOB.01")[0].3, Verdict::Missing);
+        // Les critères matériels ne changent pas avec la passe logicielle.
+        for req in ["PERF.SEEK.01", "PERF.JOB.01"] {
+            let hw = |sw| {
+                window_results(Some(&w), sw, req)
+                    .into_iter()
+                    .filter(|r| !r.name.ends_with("(décodage logiciel)"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(hw(Some(&sw)), hw(None), "{req}");
+        }
+    }
+
+    #[test]
+    fn absent_software_pass_makes_its_criteria_missing() {
+        let w = window_t14();
+        // Fichier absent, ou passe restée en décodage matériel (réglage sans effet) : manquant.
+        let mut ignored = window_sw();
+        ignored["uhdMode"] = "hardware".into();
+        let mut unknown = window_sw();
+        unknown.as_object_mut().unwrap().remove("uhdMode");
+        for sw in [None, Some(&ignored), Some(&unknown)] {
+            for req in ["PERF.SEEK.01", "PERF.JOB.01"] {
+                let soft: Vec<MeasureResult> = window_results(Some(&w), sw, req)
+                    .into_iter()
+                    .filter(|r| r.name.ends_with("(décodage logiciel)"))
+                    .collect();
+                assert!(!soft.is_empty(), "{req}");
+                assert!(
+                    soft.iter()
+                        .all(|r| r.verdict == Verdict::Missing && r.value.is_none()),
+                    "{req} : {soft:?}"
+                );
+            }
+        }
+        // Et la garde les exige : ils font partie des critères attendus.
+        let names = |req| -> Vec<String> {
+            expected_criteria(req)
+                .unwrap()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        assert!(names("PERF.SEEK.01").contains(&"uhd_big:jump p95 (décodage logiciel)".to_owned()));
+        assert_eq!(
+            expected_criteria("PERF.JOB.01")
+                .unwrap()
+                .into_iter()
+                .filter(|(n, _)| n.ends_with("(décodage logiciel)"))
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>(),
+            [Some(100.0), Some(100.0)]
+        );
+    }
+
+    #[test]
+    fn decoding_of_each_pass_is_recorded() {
+        let mut hw = window();
+        hw["uhdMode"] = "hardware".into();
+        let m = uhd_modes(Some(&hw), Some(&window_sw()));
+        assert_eq!(
+            serde_json::to_value(&m).unwrap(),
+            serde_json::json!({ "hardware_pass": "hardware", "software_pass": "software" })
+        );
+        assert!(uhd_modes(None, None).is_empty());
+        // `--only` : modes de l'ancien fichier gardés, ceux de la nouvelle passe par-dessus.
+        let mut old = file("aaa", false, &[("A.01", "old a")]);
+        old.uhd_mode = uhd_modes(Some(&hw), Some(&window_sw()));
+        let mut new = file("aaa", false, &[("B.01", "new b")]);
+        new.uhd_mode = uhd_modes(Some(&hw), None);
+        let (f, merged) = merge(Some(old), new, Some("B.01"));
+        assert!(merged);
+        assert_eq!(
+            f.uhd_mode.get("software_pass").map(String::as_str),
+            Some("software")
+        );
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v["uhdMode"]["software_pass"], "software");
     }
 
     #[test]
@@ -1844,14 +2092,27 @@ mod tests {
         assert_eq!(one("PERF.NET.01"), "@nfs");
         for r in [
             "PERF.OPEN.01",
-            "PERF.SEEK.01",
             "PERF.STEP.01",
             "PERF.STEP.02",
             "PERF.XFER.01",
             "PERF.MEM.01",
-            "PERF.JOB.01",
         ] {
             assert_eq!(one(r), "@uhd", "{r}");
+        }
+        // Exigences qui ont des critères en décodage logiciel : passe logicielle lancée aussi
+        // (expression régulière de mocha).
+        for r in ["PERF.SEEK.01", "PERF.JOB.01"] {
+            assert_eq!(one(r), "@uhd|@software", "{r}");
+            assert!(software_values(r).iter().all(|v| v.software), "{r}");
+            assert!(!software_values(r).is_empty(), "{r}");
+        }
+        // Et seulement celles-là.
+        for r in &all {
+            assert_eq!(
+                one(r).contains("@software"),
+                !software_values(r).is_empty(),
+                "{r}"
+            );
         }
         let root = Path::new("/repo");
         let has = |c: &BenchCmd, k: &str, v: &str| c.env.contains(&(k.to_owned(), v.to_owned()));
@@ -1961,6 +2222,7 @@ mod tests {
                 gpu: "g".into(),
                 screen: "xvfb".into(),
             },
+            uhd_mode: BTreeMap::new(),
             results: results
                 .iter()
                 .map(|(req, name)| MeasureResult {
@@ -2134,7 +2396,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     fn task14_series_become_results_against_thresholds() {
         let w = window_t14();
-        let got = |req| verdicts(&window_results(Some(&w), req));
+        let got = |req| verdicts(&window_results(Some(&w), None, req));
         assert_eq!(
             got("PERF.OPEN.01"),
             [
@@ -2188,6 +2450,16 @@ mod tests {
                     Some(0.0),
                     Verdict::Passed
                 ),
+                (
+                    "uhd_big:job-respond p95 pendant l'indexation (décodage logiciel)".into(),
+                    None,
+                    Verdict::Missing
+                ),
+                (
+                    "uhd_big:job-respond p95 pendant l'analyse (décodage logiciel)".into(),
+                    None,
+                    Verdict::Missing
+                ),
             ]
         );
         assert_eq!(
@@ -2231,7 +2503,7 @@ mod tests {
             ]
         );
         // Unités et seuils : 2 s, 4 Mo, 100 ms, 500 ms, 1 s, 200 Mo ; NFS publié sans seuil.
-        let first = |req| window_results(Some(&w), req).remove(0);
+        let first = |req| window_results(Some(&w), None, req).remove(0);
         for (req, unit, threshold) in [
             ("PERF.OPEN.01", "ms", Some(2000.0)),
             ("PERF.XFER.01", "Mo", Some(4.0)),
@@ -2243,20 +2515,20 @@ mod tests {
             assert_eq!((r.unit.as_str(), r.threshold), (unit, threshold), "{req}");
         }
         assert_eq!(
-            window_results(Some(&w), "RPT.SCALE.01")[2].threshold,
+            window_results(Some(&w), None, "RPT.SCALE.01")[2].threshold,
             Some(200.0)
         );
         assert_eq!(
-            window_results(Some(&w), "PERF.JOB.01")[2].threshold,
+            window_results(Some(&w), None, "PERF.JOB.01")[2].threshold,
             Some(500.0)
         );
     }
 
     #[test]
     fn every_measured_requirement_has_a_bench_and_its_results_are_the_expected_criteria() {
-        let w = window_t14();
+        let (w, sw) = (window_t14(), window_sw());
         for req in measured_reqs(&crate::repo_root()).unwrap() {
-            let got: Vec<(String, Option<f64>)> = window_results(Some(&w), &req)
+            let got: Vec<(String, Option<f64>)> = window_results(Some(&w), Some(&sw), &req)
                 .into_iter()
                 .map(|r| (r.name, r.threshold))
                 .collect();
@@ -2281,14 +2553,14 @@ mod tests {
     fn navigation_values_are_rounded_like_the_others() {
         let mut w = window_t14();
         series_mut(&mut w, "uhd_big:prev")["p95"] = 80.999_999_999_970_9.into();
-        let r = window_results(Some(&w), "PERF.STEP.02");
+        let r = window_results(Some(&w), None, "PERF.STEP.02");
         assert_eq!(r[0].value, Some(81.0));
     }
 
     #[test]
     fn invalid_conditions_make_task14_criteria_missing() {
         let missing = |w: &serde_json::Value, req: &str, i: usize| {
-            let r = &window_results(Some(w), req)[i];
+            let r = &window_results(Some(w), None, req)[i];
             (r.value, r.verdict)
         };
         // Cache pas assez froid : plus de 1 % des pages encore résidentes.
