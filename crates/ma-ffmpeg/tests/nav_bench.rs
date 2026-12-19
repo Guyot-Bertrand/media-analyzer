@@ -51,7 +51,9 @@ fn uhd_backward_steps_across_gop_boundaries() {
         .unwrap();
     let vp = Viewport::fit(first.full, area);
     // Pas arrière depuis la 1re image d'un GOP (2 000 + 1 500·k) vers la dernière du GOP
-    // précédent, puis deux pas de plus dans ce GOP (déjà décodé).
+    // précédent, puis deux pas de plus dans ce GOP : ceux-là sont servis par le cache du navigateur
+    // (images déjà décodées), leur durée est donc nulle à la milliseconde ; relevés seulement pour
+    // le dire (`cache_hits`), pas pour mesurer le moteur.
     let mut cross = Vec::new();
     let mut inside = Vec::new();
     for k in 0..BOUNDARIES {
@@ -67,7 +69,7 @@ fn uhd_backward_steps_across_gop_boundaries() {
         }
     }
     println!(
-        "nav_bench mode={:?} frontière n={} p50={:.1} p95={:.1} max={:.1} ms ; dans le GOP n={} p50={:.2} p95={:.2} ms ; stats={:?}",
+        "nav_bench mode={:?} frontière n={} p50={:.1} p95={:.1} max={:.1} ms ; dans le GOP (cache) n={} p50={:.2} p95={:.2} ms ; stats={:?}",
         nav.mode(),
         cross.len(),
         pct(&cross, 0.5),

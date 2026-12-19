@@ -34,8 +34,15 @@ const BUILD: &str = "target/bisect/build";
 const NPM_CI_LIMIT: Duration = Duration::from_mins(20);
 const NPM_BUILD_LIMIT: Duration = Duration::from_mins(10);
 const CARGO_BUILD_LIMIT: Duration = Duration::from_hours(1);
-/// Banc d'un commit : ouverture, analyses et `runs` tours (≈ 2 min chacun), garde de charge.
-const BENCH_LIMIT: Duration = Duration::from_mins(90);
+/// Séries par tour du banc `@bisect` : suivant, précédent, sauts, suivant à 200 ms.
+const SERIES_PER_RUN: u64 = 4;
+
+/// Délai du banc d'un commit : lancement (15 min), ouverture et analyses (30 min), puis par série
+/// 30 min de garde de charge au plus et 2 min de pas. Le délai du test `@bisect` (mocha) est le
+/// même sans le lancement : le test échoue de lui-même avant d'être arrêté.
+pub fn bench_limit(runs: u32) -> Duration {
+    Duration::from_mins(15 + 30 + u64::from(runs) * SERIES_PER_RUN * 32)
+}
 /// Retrait de la copie temporaire.
 const GIT_LIMIT: Duration = Duration::from_mins(2);
 /// Critère « mauvais » de la consigne : médiane des p95 précédent > 95 ms, ou suivant > 70 ms.
@@ -91,6 +98,8 @@ pub struct Point {
     pub mode: Option<String>,
     pub next: Vec<StepSeries>,
     pub prev: Vec<StepSeries>,
+    pub jump: Vec<StepSeries>,
+    pub next200: Vec<StepSeries>,
     pub next_p95_median: f64,
     pub prev_p95_median: f64,
     pub bad: bool,
@@ -185,6 +194,12 @@ pub fn point_of(commit: &str, subject: &str, window: &serde_json::Value, runs: u
     let prev: Vec<StepSeries> = (0..runs)
         .map(|i| find(format!("uhd_big:bisect-prev-{i}")))
         .collect();
+    let jump: Vec<StepSeries> = (0..runs)
+        .map(|i| find(format!("uhd_big:bisect-jump-{i}")))
+        .collect();
+    let next200: Vec<StepSeries> = (0..runs)
+        .map(|i| find(format!("uhd_big:bisect-next200-{i}")))
+        .collect();
     let next_p95_median = median(&next.iter().map(|s| s.whole.p95).collect::<Vec<_>>());
     let prev_p95_median = median(&prev.iter().map(|s| s.whole.p95).collect::<Vec<_>>());
     Point {
@@ -195,6 +210,8 @@ pub fn point_of(commit: &str, subject: &str, window: &serde_json::Value, runs: u
         mode: window["uhdMode"].as_str().map(str::to_owned),
         next,
         prev,
+        jump,
+        next200,
         next_p95_median,
         prev_p95_median,
         bad: is_bad(prev_p95_median, next_p95_median),
@@ -231,15 +248,19 @@ pub fn bench_env(
     )
 }
 
-/// Copie de travail temporaire, retirée à la sortie (même en échec ou sur demande d'arrêt).
+/// Copie de travail temporaire, retirée à la sortie (même en échec ou sur demande d'arrêt : un
+/// SIGINT ou SIGTERM reçu entre deux étapes ne fait pas sortir xtask tant qu'elle existe, voir
+/// [`crate::proc::hold_exit`] ; la garde est lâchée après le retrait).
 struct Worktree {
     root: PathBuf,
     path: PathBuf,
+    _hold: crate::proc::ExitHold,
 }
 
 impl Worktree {
     /// Retire une copie restée d'une exécution interrompue, puis crée celle de `sha` (détachée).
     fn add(root: &Path, sha: &str) -> anyhow::Result<Worktree> {
+        let hold = crate::proc::hold_exit();
         let path = root.join(WORKTREE);
         remove_worktree(root, &path);
         let p = path.to_string_lossy().into_owned();
@@ -247,6 +268,7 @@ impl Worktree {
         Ok(Worktree {
             root: root.to_path_buf(),
             path,
+            _hold: hold,
         })
     }
 }
@@ -351,10 +373,11 @@ fn point(root: &Path, sha: &str, feature: &str, corpus: &Path, runs: u32) -> any
         build_point(root, sha, feature, &dir)?;
     }
     // Un dossier par passage : un commit mesuré plusieurs fois (A, B, A…) garde chaque passage.
-    let n = std::fs::read_dir(&dir)?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().starts_with("run-"))
-        .count();
+    let n = next_run(
+        std::fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned()),
+    );
     let out = dir.join(format!("run-{n}"));
     let (env, remove) = bench_env(
         &out,
@@ -370,7 +393,7 @@ fn point(root: &Path, sha: &str, feature: &str, corpus: &Path, runs: u32) -> any
     for v in remove {
         c.env_remove(v);
     }
-    let bench_ok = crate::proc::run_limited("banc de bisection", &mut c, BENCH_LIMIT)?;
+    let bench_ok = crate::proc::run_limited("banc de bisection", &mut c, bench_limit(runs))?;
     let window: serde_json::Value = std::fs::read_to_string(out.join("window.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -381,6 +404,15 @@ fn point(root: &Path, sha: &str, feature: &str, corpus: &Path, runs: u32) -> any
     let mut p = point_of(sha, &subject, &window, runs);
     p.run = format!("run-{n}");
     Ok(p)
+}
+
+/// Numéro du passage suivant : plus grand `run-<n>` existant + 1 (0 sans passage), jamais celui
+/// d'un dossier restant après un retrait.
+pub fn next_run(names: impl Iterator<Item = String>) -> usize {
+    names
+        .filter_map(|n| n.strip_prefix("run-").and_then(|i| i.parse::<usize>().ok()))
+        .max()
+        .map_or(0, |m| m + 1)
 }
 
 /// Marque d'un dossier de commit complet (binaire et interface copiés).
@@ -466,6 +498,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn next_run_follows_the_highest_index() {
+        let names = |v: &[&str]| {
+            v.iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        assert_eq!(next_run(names(&[])), 0);
+        assert_eq!(next_run(names(&["run-0", "run-2", "dist", "built"])), 3);
+        assert_eq!(next_run(names(&["run-x", "media-analyzer"])), 0);
+    }
+
+    #[test]
+    fn bench_limit_covers_the_load_guard_of_every_series() {
+        // 3 tours de 4 séries : 30 min de garde et 2 min de pas chacune, plus 45 min.
+        assert_eq!(bench_limit(3), Duration::from_mins(45 + 12 * 32));
+        assert!(bench_limit(1) < bench_limit(2));
+    }
+
+    #[test]
     fn median_of_odd_even_and_missing_values() {
         assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), 2.5);
@@ -503,6 +555,7 @@ mod tests {
                 series("uhd_big:bisect-next-0", 60.0), series("uhd_big:bisect-prev-0", 120.0),
                 series("uhd_big:bisect-next-1", 65.0), series("uhd_big:bisect-prev-1", 90.0),
                 series("uhd_big:bisect-next-2", 62.0), series("uhd_big:bisect-prev-2", 100.0),
+                series("uhd_big:bisect-jump-1", 300.0), series("uhd_big:bisect-next200-2", 70.0),
             ]
         });
         let p = point_of("abc", "sujet", &w, 3);
@@ -514,6 +567,9 @@ mod tests {
         assert_eq!(p.prev[1].page.p50, 15.0);
         assert_eq!(p.next[2].whole.max, 72.0);
         assert_eq!(p.next[0].launch_load, 0.5);
+        assert_eq!(p.jump[1].whole.p95, 300.0);
+        assert!(p.jump[0].whole.p95.is_nan());
+        assert_eq!(p.next200[2].engine.p95, 40.0);
     }
 
     #[test]

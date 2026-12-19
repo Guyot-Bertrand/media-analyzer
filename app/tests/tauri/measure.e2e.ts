@@ -23,7 +23,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { $, $$, browser } from "@wdio/globals";
 import {
+  JUMP_SEED,
   jumpTargets,
+  lastFrame,
   limited,
   type NavAction,
   type NavResult,
@@ -63,6 +65,8 @@ const COLD_OPENINGS = 3;
 const CANCELS = 5;
 /** Affichages et fins du rapport de `tr_flood_5m` (RPT.SCALE.01). */
 const SCALE_RUNS = 10;
+/** Séries de chaque tour du banc de bisection (`@bisect`) : suivant, précédent, sauts, suivant à 200 ms. */
+const BISECT_SERIES = 4;
 /** Pas de la série des transferts au zoom Ajusté (PERF.XFER.01). */
 const XFER_STEPS = 50;
 
@@ -671,16 +675,19 @@ describe("measure", function () {
 
   // Banc de bisection de la navigation (Tâche 17a, `cargo xtask nav-bisect`) : début du parcours
   // ci-dessus (ouverture, indexation, analyses, sur l'application tout juste lancée), puis
-  // `MA_MEASURE_BISECT_RUNS` tours de pas suivants (200, enchaînés) et précédents (200, un toutes
-  // les 200 ms), comme les deux premières séries de `t4b`. Le 1er tour part des images de `t4b`,
-  // les suivants 4 000 images plus loin chacun (même place dans le GOP, images jamais vues). Chaque
+  // `MA_MEASURE_BISECT_RUNS` tours de pas suivants (200, enchaînés), précédents (200, un toutes
+  // les 200 ms), sauts (100) et pas suivants à 200 ms (200), dans l'ordre des séries de `t4b`. Le
+  // 1er tour part des images de `t4b`, les suivants 4 000 images plus loin chacun (même place dans
+  // le GOP, images jamais vues ; sauts : autre graine). Chaque
   // pas est découpé : touche → `request_frame`, `request_frame` → octets reçus (moteur),
   // octets → image peinte (page). Charge (`/proc/loadavg`) relevée au début et à la fin de chaque
   // série. Étiquette `@bisect` seulement : jamais dans une campagne `@measure`.
   it("uhd_big step bisection @bisect", async function () {
-    this.timeout(3_600_000);
     const runs = Number(process.env["MA_MEASURE_BISECT_RUNS"] ?? 3);
     if (!Number.isInteger(runs) || runs < 1 || runs > 10) throw new Error(`MA_MEASURE_BISECT_RUNS invalide : ${runs} (1 à 10)`);
+    // 30 min d'ouverture et d'analyses, puis par série 30 min de garde de charge au plus et 2 min de
+    // pas ; même calcul que `bench_limit` de `xtask/src/bisect.rs` (qui ajoute 15 min de lancement).
+    this.timeout((30 + runs * BISECT_SERIES * 32) * 60_000);
     await waitCalm();
     await invoke("test_drop", { paths: [join(session().corpus, "uhd_big.ts")] });
     await waitOpened(join(session().corpus, "uhd_big.ts"), 120_000);
@@ -736,13 +743,29 @@ describe("measure", function () {
         modulo: 1000,
         thumbsAfter: true,
       });
+      const prevActions = stepActions("ArrowLeft", Math.floor(UHD_FRAMES / 2) + shift, 200, true);
       await bisectSeries(`uhd_big:bisect-prev-${i}`, {
         label: `uhd_big-bisect-prev-${i}`,
-        actions: stepActions("ArrowLeft", Math.floor(UHD_FRAMES / 2) + shift, 200, true),
+        actions: prevActions,
         paceMs: 200,
         timeoutMs: 30_000,
         modulo: 1000,
         thumbsAfter: true,
+      });
+      // Sauts et pas avant à 200 ms, comme `t4b` (`navSeries`, `pacedNextPlan`) ; tour 0 : mêmes
+      // cibles et même départ, tours suivants : autre graine et départ décalé (images jamais vues).
+      await bisectSeries(`uhd_big:bisect-jump-${i}`, {
+        label: `uhd_big-bisect-jump-${i}`,
+        actions: jumpTargets(UHD_FRAMES, 100, lastFrame(prevActions), JUMP_SEED + i).map((to) => ({ type: "jump", to, measure: true })),
+        paceMs: 0,
+        timeoutMs: 30_000,
+        modulo: 1000,
+        thumbsAfter: true,
+      });
+      await bisectSeries(`uhd_big:bisect-next200-${i}`, {
+        ...pacedNextPlan("uhd_big", UHD_FRAMES, 1000),
+        label: `uhd_big-bisect-next200-${i}`,
+        actions: stepActions("ArrowRight", Math.floor(UHD_FRAMES / 8) + shift, 200, true),
       });
     }
     results["finished"] = new Date().toISOString();
