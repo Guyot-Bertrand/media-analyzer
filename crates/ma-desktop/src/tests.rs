@@ -370,16 +370,62 @@ fn forwarded_path_before_ui_is_ready_is_taken_once() {
     );
 }
 
+/// Attend, depuis un autre fil, que la boucle du runtime simulé tourne : une tâche confiée au fil
+/// principal y est alors exécutée (avant, le runtime simulé l'exécute sur le fil appelant). Au plus
+/// `EVENT_WAIT` ; faux au-delà.
+fn wait_loop_running(handle: &tauri::AppHandle<MockRuntime>, main: std::thread::ThreadId) -> bool {
+    let deadline = std::time::Instant::now() + EVENT_WAIT;
+    while std::time::Instant::now() < deadline {
+        let (tx, rx) = mpsc::channel();
+        if handle
+            .run_on_main_thread(move || {
+                let _ = tx.send(std::thread::current().id());
+            })
+            .is_err()
+        {
+            return false;
+        }
+        // Une itération de la boucle simulée dure une seconde.
+        if rx.recv_timeout(Duration::from_secs(3)) == Ok(main) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 /// Revue de la tâche 2 : un signal d'arrêt ferme la fenêtre (même chemin que « Quitter
 /// l'application ») ; sans fenêtre (boucle déjà finie), sans effet.
+///
+/// Tâche 17c : le fil qui ferme attend que la boucle tourne. Avant, le runtime simulé retire la
+/// fenêtre sans rien dire à la boucle (`RuntimeContext::send_message` hors boucle), qui ne
+/// sortait alors jamais : le test restait figé quand le fil qui ferme passait avant le lancement
+/// de la boucle (machine chargée, couverture). Une fermeture avant le lancement est le cas de
+/// `a_close_requested_before_the_run_ends_it`. Garde : sans sortie en 20 s, la fenêtre est
+/// détruite et le test échoue au lieu de rester bloqué.
 #[test]
 fn closing_from_another_thread_ends_the_run() {
     let (app, _window, engine, _config) = mock_app(None);
     let handle = app.handle().clone();
     let h = handle.clone();
-    let closer = std::thread::spawn(move || crate::close_main(&h));
+    let main = std::thread::current().id();
+    let (ended, stop) = mpsc::channel::<()>();
+    let closer = std::thread::spawn(move || {
+        let running = wait_loop_running(&h, main);
+        if running {
+            crate::close_main(&h);
+        }
+        let fired = stop.recv_timeout(Duration::from_secs(20)).is_err();
+        if fired && let Some(w) = h.get_webview_window(MAIN_WINDOW) {
+            let _ = w.destroy();
+        }
+        (running, fired)
+    });
     crate::run_app(app, Arc::new(AtomicBool::new(false)));
-    closer.join().unwrap();
+    let _ = ended.send(());
+    let (running, fired) = closer.join().unwrap();
+    assert!(running, "boucle jamais vue en marche");
+    assert!(!fired, "fermeture sans effet : boucle fermée par la garde");
     assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
     // Fenêtre fermée : rien à faire.
     crate::close_main(&handle);
