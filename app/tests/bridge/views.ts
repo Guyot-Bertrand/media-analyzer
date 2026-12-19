@@ -20,12 +20,20 @@ export const codeOf = (pres: number): number => pres % 65_536;
  * canvas couvre l'image entière) ; `null` si le canvas n'est pas lisible ou s'il ne porte pas
  * d'image : une ligne du milieu, sous la bande, doit avoir plusieurs teintes (un canvas noir,
  * effacé ou uni lirait sinon le code 0, celui de l'image 0).
+ *
+ * `clearFirst` (garde de l'oracle) : le canvas est effacé en noir juste avant la lecture, dans le
+ * même script, sans laisser l'application redessiner entre les deux (Tâche 17c : effacé par un
+ * premier script, il était redessiné avant la lecture par le second, sous charge).
  */
-export function frameCode(selector: string): number | null {
+export function frameCode(selector: string, clearFirst = false): number | null {
   const c = document.querySelector(selector);
   if (!(c instanceof HTMLCanvasElement)) return null;
   const gl = c.getContext("webgl2");
   if (gl === null) return null;
+  if (clearFirst) {
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
   const w = gl.drawingBufferWidth;
   const h = gl.drawingBufferHeight;
   if (w === 0 || h === 0) return null;

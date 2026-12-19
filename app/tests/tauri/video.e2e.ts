@@ -5,7 +5,8 @@
 import { $, browser, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
 import { type Call, pageCalls, pageInFlight, pageInstrument } from "./calls";
-import { goTo, guardConsole, session, shownCode, shownPres, steps, until, waitFrame, waitOpened } from "./harness";
+import { VIDEO_CANVAS } from "../bridge/views";
+import { clearedCode, goTo, guardConsole, session, shownPres, steps, until, waitFrame, waitOpened } from "./harness";
 
 /** Image du saut : loin de l'image 0, 20 pas restent dans le fichier. */
 const JUMP = 137;
@@ -143,15 +144,15 @@ describe("video", () => {
 
   it("a cleared canvas is not read as a frame", async () => {
     // Garde de l'oracle : un canvas noir lirait le code 0 (celui de l'image 0) sans ce refus.
-    const cleared = await browser.execute(() => {
-      const c = document.querySelector('[data-testid="video-canvas"]');
-      const gl = c instanceof HTMLCanvasElement ? c.getContext("webgl2") : null;
-      if (gl === null) return false;
-      gl.clearColor(0, 0, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      return true;
-    });
-    expect(cleared).toBe(true);
-    expect(await shownCode()).toBeNull();
+    // Effacé et lu dans le même script (Tâche 17c) : effacé par un premier script, le canvas était
+    // redessiné avant la lecture par le second (fenêtre remise à sa taille par le test d'avant,
+    // redessin en retard sous charge : 60 lu au lieu de null).
+    // Canvas WebGL2 présent : sinon `frameCode` rendrait `null` sans rien prouver.
+    const webgl = await browser.execute((sel: string) => {
+      const c = document.querySelector(sel);
+      return c instanceof HTMLCanvasElement && c.getContext("webgl2") !== null;
+    }, VIDEO_CANVAS);
+    expect(webgl).toBe(true);
+    expect(await clearedCode()).toBeNull();
   });
 });
