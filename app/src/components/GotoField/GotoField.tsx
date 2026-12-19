@@ -1,15 +1,18 @@
 // Champ « Aller à » (Thumbnails.dc.html, NAV.GOTO.01) : index de présentation, validé par Entrée.
-// Le moteur dit si l'image existe (`goto_frame`) ; une valeur non numérique, au-delà de la dernière
-// image ou pas encore indexée est refusée avec un message, l'image courante ne change pas. Hors
-// saisie, le champ montre l'image courante ; Échap rend cette valeur. Après un saut réussi le focus
-// quitte le champ (vue vidéo) ; après un refus il y reste, avec son message.
+// Le moteur dit si l'image existe (`goto_frame`) ; une valeur non numérique ou au-delà de la
+// dernière image est refusée avec un message, l'image courante ne change pas. Une image pas encore
+// indexée n'est pas refusée (PERF.OPEN.01) : le saut attend l'indexation (`gotoWait.ts`), avec un
+// indicateur (`goto-pending`) jusqu'à l'image peinte. Hors saisie, le champ montre l'image
+// courante ; Échap rend cette valeur. Après un saut réussi le focus quitte le champ (vue vidéo) ;
+// après un refus il y reste, avec son message.
 import type { SessionId } from "@contract";
 import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { asFailure } from "../../api/errors";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
-import { useAppStore, useClient } from "../../store/context";
+import { useApp, useAppStore, useClient } from "../../store/context";
 import { beginNavigation } from "../../store/goto";
+import { waitForIndexedFrame } from "../../store/gotoWait";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { parseGoto } from "./goto";
@@ -48,6 +51,7 @@ export function GotoField({
   const store = useAppStore();
   const failureText = useFailureText();
   const [draft, setDraft] = useState<string | null>(null);
+  const pending = useApp((s) => s.gotoPending);
   const shown = draft ?? (presIdx === null ? "" : String(presIdx));
 
   const submit = (raw: string): void => {
@@ -81,8 +85,24 @@ export function GotoField({
           onNotice(null);
           onGo(g.target.pres_idx);
           releaseFocus(inputRef.current);
+        } else if (g.target.type === "none") {
+          onNotice(t("goto-beyond-end", { n }));
         } else {
-          onNotice(t(g.target.type === "none" ? "goto-beyond-end" : "goto-not-indexed", { n }));
+          // Pas encore indexée : le saut attend l'indexation au lieu d'être refusé.
+          onNotice(null);
+          waitForIndexedFrame(store, client, { session, video, presIdx: parsed.presIdx }, holds, {
+            go: (p) => {
+              setDraft(null);
+              onGo(p);
+              releaseFocus(inputRef.current);
+            },
+            end: (e) => {
+              if (e.type === "cancelled") setDraft((d) => (d === raw ? null : d));
+              else if (e.type === "none") onNotice(t("goto-beyond-end", { n }));
+              else if (e.type === "stopped") onNotice(t("goto-index-stopped", { n }));
+              else onNotice(failureText(asFailure(e.error)).message);
+            },
+          });
         }
       },
       (e: unknown) => {
@@ -104,25 +124,33 @@ export function GotoField({
     }
   };
 
+  const waiting = pending !== null && pending.session === session && pending.video === video ? pending : null;
   return (
-    <label className="goto">
-      <span>{t("goto")}</span>
-      <Tooltip content={t("goto-tip")} shortcut="Ctrl+G">
-        <input
-          ref={inputRef}
-          type="text"
-          inputMode="numeric"
-          className="goto-input mono"
-          data-testid="goto-input"
-          aria-label={t("goto-aria")}
-          value={shown}
-          aria-disabled={session === null || video === null || undefined}
-          readOnly={session === null || video === null}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          onBlur={() => setDraft(null)}
-        />
-      </Tooltip>
-    </label>
+    <>
+      <label className="goto">
+        <span>{t("goto")}</span>
+        <Tooltip content={t("goto-tip")} shortcut="Ctrl+G">
+          <input
+            ref={inputRef}
+            type="text"
+            inputMode="numeric"
+            className="goto-input mono"
+            data-testid="goto-input"
+            aria-label={t("goto-aria")}
+            value={shown}
+            aria-disabled={session === null || video === null || undefined}
+            readOnly={session === null || video === null}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            onBlur={() => setDraft(null)}
+          />
+        </Tooltip>
+      </label>
+      {waiting !== null && (
+        <div className="goto-pending" role="status" data-testid="goto-pending" data-target={waiting.presIdx}>
+          {t("goto-pending", { n: formatInt(waiting.presIdx, locale === "en" ? "en" : "fr") })}
+        </div>
+      )}
+    </>
   );
 }

@@ -87,6 +87,11 @@ export interface BridgeOptions {
    */
   holdIndexOfSize?: number;
   /**
+   * Fichier dont la création lève la retenue de `holdIndexOfSize` (`MA_TEST_HOLD_RELEASE`) :
+   * l'indexation reprend jusqu'au bout.
+   */
+  holdReleaseFile?: string;
+  /**
    * Construction servie par le pont : `dist` (défaut) ou `dist-mock`, la même application avec la
    * pseudo-langue (`?pseudo=1`, honorée seulement en développement et dans la construction `mock`) ;
    * sans `?mock=` dans l'URL, `dist-mock` parle au pont comme `dist`.
@@ -119,7 +124,10 @@ async function launch(o: BridgeOptions): Promise<Running> {
       mkdirSync(join(configDir, "media-analyzer"));
       writeFileSync(join(configDir, "media-analyzer", "settings.toml"), o.settings);
     }
-    const hold = o.holdIndexOfSize === undefined ? {} : { MA_TEST_HOLD_INDEX: String(o.holdIndexOfSize) };
+    const hold = {
+      ...(o.holdIndexOfSize === undefined ? {} : { MA_TEST_HOLD_INDEX: String(o.holdIndexOfSize) }),
+      ...(o.holdReleaseFile === undefined ? {} : { MA_TEST_HOLD_RELEASE: o.holdReleaseFile }),
+    };
     const proc = spawn(bin, ["--port", "0", "--static", dist], {
       env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir, ...hold },
       stdio: ["ignore", "pipe", "inherit"],

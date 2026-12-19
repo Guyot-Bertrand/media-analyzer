@@ -1,0 +1,144 @@
+// « Aller à » une image pas encore indexée (PERF.OPEN.01, 2e critère) : au lieu d'un refus, le saut
+// attend l'indexation. L'attente suit la progression publiée par le moteur (`index_progress`, tâche
+// `index`) et redemande `goto_frame` quand la piste a publié au-delà de l'image, ou quand
+// l'indexation s'arrête. L'attente est posée dans le store (`gotoPending`) : l'interface en montre
+// l'indicateur jusqu'à ce que l'image soit peinte.
+import type { NavTarget, SessionId } from "@contract";
+import type { StoreApi } from "zustand";
+import type { EngineClient } from "../api/client";
+import type { AppState } from "./app";
+import { publishedOf } from "./app";
+import { whenPainted } from "./painted";
+
+/** Saut en attente : de l'indexation (`waiting`), puis de l'image peinte (`landing`). */
+export interface GotoPending {
+  session: SessionId;
+  video: number;
+  presIdx: number;
+  phase: "waiting" | "landing";
+}
+
+/** Fin d'une attente sans saut. */
+export type GotoWaitEnd =
+  /** L'indexation est finie et l'image n'existe pas (`goto-beyond-end`). */
+  | { type: "none" }
+  /** L'indexation s'est arrêtée (échec, annulation) avant l'image. */
+  | { type: "stopped" }
+  /** `goto_frame` a échoué. */
+  | { type: "failed"; error: unknown }
+  /** Autre geste, autre session, fichier fermé : rien à dire. */
+  | { type: "cancelled" };
+
+/** Indexation de la session arrêtée sans être allée au bout (annulée ou en échec). */
+function indexStopped(s: AppState, session: SessionId): boolean {
+  if (s.index?.cancelled === true) return true;
+  let last: { job: number; state: string } | null = null;
+  for (const j of Object.values(s.jobs)) {
+    if (j.session !== session || j.kind !== "index") continue;
+    if (last === null || j.job > last.job) last = j;
+  }
+  return last !== null && (last.state === "failed" || last.state === "cancelled");
+}
+
+/** Indexation finie ou arrêtée : `goto_frame` dit désormais le dernier mot. */
+function indexEnded(s: AppState, session: SessionId): boolean {
+  return s.index?.complete === true || indexStopped(s, session);
+}
+
+/**
+ * Attend que l'image `presIdx` de `video` soit indexée, puis appelle `go` (qui la rend courante) et
+ * garde l'indicateur jusqu'à ce qu'elle soit peinte. `holds` dit si la navigation vaut encore
+ * (`beginNavigation` : le dernier geste gagne). `end` dit une fin sans saut.
+ */
+export function waitForIndexedFrame(
+  store: StoreApi<AppState>,
+  client: EngineClient,
+  req: { session: SessionId; video: number; presIdx: number },
+  holds: () => boolean,
+  on: { go: (presIdx: number) => void; end: (e: GotoWaitEnd) => void },
+): void {
+  let mine: GotoPending = { ...req, phase: "waiting" };
+  store.setState({ gotoPending: mine });
+  let inFlight = false;
+  // Images publiées de la piste à la dernière demande, et fin de l'indexation déjà demandée : une
+  // nouvelle demande seulement quand l'une ou l'autre a changé.
+  let askedPublished: number | null = null;
+  let askedEnd = false;
+  let stopPaint: (() => void) | null = null;
+  let unsubscribe = (): void => undefined;
+
+  const finish = (e: GotoWaitEnd | null): void => {
+    unsubscribe();
+    stopPaint?.();
+    stopPaint = null;
+    if (store.getState().gotoPending === mine) store.setState({ gotoPending: null });
+    if (e !== null) on.end(e);
+  };
+
+  /** L'attente vaut encore ; sinon elle est retirée (sans message). */
+  const alive = (): boolean => {
+    const s = store.getState();
+    if (s.gotoPending !== mine) {
+      finish(null);
+      return false;
+    }
+    const ok =
+      mine.phase === "waiting"
+        ? holds() && s.session?.state === "ready"
+        : s.sessionId === req.session && s.current?.video === req.video && s.current.presIdx === req.presIdx;
+    if (!ok) finish({ type: "cancelled" });
+    return ok;
+  };
+
+  // Image trouvée : elle devient courante, l'indicateur reste jusqu'à ce qu'elle soit peinte.
+  const land = (): void => {
+    // Le saut change l'image courante : l'abonnement est suspendu le temps de passer à l'attente de
+    // l'image peinte (sinon ce changement passerait pour un autre geste).
+    unsubscribe();
+    on.go(req.presIdx);
+    mine = { ...req, phase: "landing" };
+    store.setState({ gotoPending: mine });
+    if (!alive()) return;
+    unsubscribe = store.subscribe(check);
+    stopPaint = whenPainted(store, req, () => {
+      stopPaint = null;
+      finish(null);
+    });
+  };
+
+  const ask = (): void => {
+    inFlight = true;
+    const s = store.getState();
+    askedPublished = publishedOf(s.published, req.video) ?? 0;
+    const atEnd = indexEnded(s, req.session);
+    if (atEnd) askedEnd = true;
+    client.answer("goto_frame", { session: req.session, video: req.video, pres_idx: req.presIdx }).then(
+      (g) => {
+        inFlight = false;
+        if (!alive()) return;
+        const t: NavTarget = g.target;
+        if (t.type === "frame") land();
+        else if (t.type === "none") finish({ type: "none" });
+        // Indexation arrêtée et image toujours inconnue : elle ne viendra plus.
+        else if (atEnd) finish({ type: "stopped" });
+        else check();
+      },
+      (error: unknown) => {
+        inFlight = false;
+        if (!alive()) return;
+        finish({ type: "failed", error });
+      },
+    );
+  };
+
+  function check(): void {
+    if (!alive() || mine.phase !== "waiting" || inFlight) return;
+    const s = store.getState();
+    const published = publishedOf(s.published, req.video) ?? 0;
+    const grown = published > req.presIdx && published !== askedPublished;
+    if (grown || (indexEnded(s, req.session) && !askedEnd)) ask();
+  }
+
+  unsubscribe = store.subscribe(check);
+  check();
+}

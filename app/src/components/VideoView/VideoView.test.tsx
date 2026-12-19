@@ -1,6 +1,7 @@
 import type { ApiError, FrameData, FrameRequest, MsgRef, NavTargets } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { whenPainted } from "../../store/painted";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
@@ -165,6 +166,24 @@ describe("video view", () => {
     act(() => store.getState().setCurrent(1));
     await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(1));
     expect(engine.requests.slice(before).map((r) => r.pres_idx)).toEqual([1]);
+  });
+
+  test("a frame awaited by a pending goto is released once painted", async () => {
+    covers("PERF.OPEN.01");
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+    const done = vi.fn();
+    whenPainted(store, { session: 1, video: SYNTHETIC_VIDEO, presIdx: 1 }, done);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Vue montée : l'attente dure jusqu'à l'image peinte.
+    expect(done).not.toHaveBeenCalled();
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(1));
+    await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
   });
 
   test("a new stage size sends its own frame request", async () => {

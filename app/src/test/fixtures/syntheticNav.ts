@@ -99,6 +99,8 @@ export function syntheticNavEngine(
     reportTargetNone?: boolean;
     /** Retient la réponse de `goto_frame` (une promesse par demande). */
     gotoGate?: () => Promise<void>;
+    /** Réponse de `goto_frame` (par défaut : l'image si elle est dans la piste, sinon aucune). */
+    gotoAnswer?: (presIdx: number) => NavTarget;
   } = {},
 ): SyntheticNav {
   const transport = new FakeTransport();
@@ -148,7 +150,7 @@ export function syntheticNavEngine(
     await o.gotoGate?.();
     return {
       session: r.session,
-      value: { video: r.video, pres_idx: r.pres_idx, target: r.pres_idx < n ? frame(r.pres_idx) : none },
+      value: { video: r.video, pres_idx: r.pres_idx, target: o.gotoAnswer?.(r.pres_idx) ?? (r.pres_idx < n ? frame(r.pres_idx) : none) },
     };
   });
   transport.on("request_thumbnails", (r) => {

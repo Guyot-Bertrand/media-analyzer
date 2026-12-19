@@ -5,7 +5,8 @@
 //! Feature `test-hooks` (banc Playwright seulement) : `MA_TEST_HOLD_INDEX=<taille>` retient la
 //! première passe d'indexation d'un fichier de cette taille à mi-parcours, images publiées
 //! (`ma_ts::test_hooks::HoldPoint::Published`), jusqu'à son annulation : une indexation en cours
-//! que le test observe et annule sans dépendre du minutage.
+//! que le test observe et annule sans dépendre du minutage. Avec `MA_TEST_HOLD_RELEASE=<fichier>`,
+//! la retenue est aussi levée dès que ce fichier existe : l'indexation reprend jusqu'au bout.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -33,10 +34,23 @@ async fn main() -> ExitCode {
             Ok(len) => {
                 // Lu par le banc avant l'URL : un pont construit sans la feature est signalé.
                 println!("HOLD: {len}");
-                Some(ma_ts::test_hooks::hold(
+                let hold = Arc::new(ma_ts::test_hooks::hold(
                     len,
                     ma_ts::test_hooks::HoldPoint::Published,
-                ))
+                ));
+                // `MA_TEST_HOLD_RELEASE=<fichier>` : la retenue est levée dès que le test crée ce
+                // fichier (un seul fil, qui finit à la levée ou avec le pont).
+                if let Some(path) = std::env::var_os("MA_TEST_HOLD_RELEASE") {
+                    let hold = Arc::clone(&hold);
+                    std::thread::spawn(move || {
+                        let path = std::path::PathBuf::from(path);
+                        while !path.exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        hold.release();
+                    });
+                }
+                Some(hold)
             }
             Err(_) => {
                 eprintln!("MA_TEST_HOLD_INDEX : taille en octets attendue ({v})");
