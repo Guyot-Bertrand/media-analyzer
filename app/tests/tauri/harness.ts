@@ -215,7 +215,12 @@ export async function shownPres(): Promise<number | null> {
 
 /** Numéro incrusté de l'image dessinée, lu sur les pixels du canvas de la vue Vidéo (`views.ts`). */
 export function shownCode(): Promise<number | null> {
-  return browser.execute(frameCode, VIDEO_CANVAS);
+  return browser.execute(frameCode, VIDEO_CANVAS, false);
+}
+
+/** Canvas effacé en noir puis lu, dans le même script (garde de l'oracle, `frameCode`). */
+export function clearedCode(): Promise<number | null> {
+  return browser.execute(frameCode, VIDEO_CANVAS, true);
 }
 
 /** Appels de `console.error` de la page relevés par le crochet de test (`__maConsoleErrors`). */
