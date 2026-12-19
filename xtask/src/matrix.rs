@@ -537,7 +537,8 @@ mod tests {
         }
     }
 
-    /// Les deux critères attendus de PERF.SEEK.01, tenus.
+    /// Les critères attendus de PERF.SEEK.01 : les deux de la passe matérielle tenus, le saut en
+    /// décodage logiciel publié.
     fn seek_ok() -> Vec<MeasureResult> {
         vec![
             measured("PERF.SEEK.01", "uhd_big:jump p95", Some(340.0), Some(500.0)),
@@ -546,6 +547,12 @@ mod tests {
                 "uhd_big:jump images fausses",
                 Some(0.0),
                 Some(1.0),
+            ),
+            measured(
+                "PERF.SEEK.01",
+                "uhd_big:jump p95 (décodage logiciel)",
+                Some(900.0),
+                None,
             ),
         ]
     }
@@ -618,8 +625,10 @@ mod tests {
 
     #[test]
     fn release_refuses_a_missing_criterion_or_another_threshold() {
+        let mut no_images = seek_ok();
+        no_images.remove(1);
         refused(
-            Some(&checked(seek_ok()[..1].to_vec())),
+            Some(&checked(no_images)),
             "critère « uhd_big:jump images fausses » absent",
         );
         let mut lax = seek_ok();
@@ -656,14 +665,31 @@ mod tests {
 
     #[test]
     fn release_accepts_passed_or_published_measure() {
-        let mut m = seek_ok();
-        m.push(measured(
+        assert_eq!(
+            gate(true, Some(&checked(seek_ok()))),
+            Vec::<Diagnostic>::new()
+        );
+    }
+
+    #[test]
+    fn release_refuses_an_absent_or_missing_software_pass() {
+        // Passe logicielle non lancée : critère absent des résultats.
+        refused(
+            Some(&checked(seek_ok()[..2].to_vec())),
+            "critère « uhd_big:jump p95 (décodage logiciel) » absent",
+        );
+        // Passe lancée sans série valable (ou restée en matériel) : manquante, jamais tenue.
+        let mut missing = seek_ok();
+        missing[2] = measured(
             "PERF.SEEK.01",
             "uhd_big:jump p95 (décodage logiciel)",
-            Some(900.0),
             None,
-        ));
-        assert_eq!(gate(true, Some(&checked(m))), Vec::<Diagnostic>::new());
+            None,
+        );
+        refused(
+            Some(&checked(missing)),
+            "« uhd_big:jump p95 (décodage logiciel) » manquante",
+        );
     }
 
     #[test]
@@ -686,7 +712,7 @@ mod tests {
         );
         let md = render_markdown(&cov);
         assert!(
-            md.contains("| measure | ✓ uhd_big:jump p95 (measure)<br>✓ uhd_big:jump images fausses (measure)<br>≈ nfs (measure) | ✓ couverte |"),
+            md.contains("| measure | ✓ uhd_big:jump p95 (measure)<br>✓ uhd_big:jump images fausses (measure)<br>≈ uhd_big:jump p95 (décodage logiciel) (measure)<br>≈ nfs (measure) | ✓ couverte |"),
             "{md}"
         );
         // Sans mesure valable : « non couverte », même hors livraison.

@@ -350,7 +350,15 @@ Tests du banc lancés (`MA_MEASURE_GREP`) : `@uhd` (parcours de `uhd_big` dans l
 campagnes précédentes : pas, sauts, mémoire ; puis ouverture à cache froid du fichier, application
 déjà lancée, saut au-delà de l'index, réponse pendant les tâches de fond, annulation, transferts),
 `@scale` (rapport de `tr_flood_5m`, 5 M de messages, application relancée : moteur neuf), `@nfs`
-(partage NFS) ; tous sans `--only`. Prérequis : `uhd_big` et `tr_flood_5m` (`cargo xtask corpus gen --big` : environ 4 Go et
+(partage NFS), `@software` (passe en décodage logiciel, en dernier : réglage `video.hw_decode = off`
+ajouté aux réglages de la session, application relancée, puis réponse pendant l'indexation et les
+analyses de `uhd_big` et 100 sauts de même graine ; résultats à part, `window-software.json`) ; tous
+sans `--only`, `@uhd` et `@software` avec `--only PERF.SEEK.01` ou `--only PERF.JOB.01` (ces deux
+exigences ont des critères en décodage logiciel). Durée d'une campagne complète sous Xvfb sur le
+poste de développement (2026-12-19) : environ 20 min de banc, dont 16 min de passe matérielle
+(`@uhd` et `@scale`) et 3 à 4 min de passe logicielle, plus les attentes de la garde de charge (au
+plus 30 min par série) et la construction (quelques secondes en cache, une dizaine de minutes à
+froid) ; `@nfs`, jamais exécuté jusqu'ici, en ajoute (estimé 5 à 10 min). Prérequis : `uhd_big` et `tr_flood_5m` (`cargo xtask corpus gen --big` : environ 4 Go et
 0,8 Go, plus 0,8 Go pour `ts_cbr25_loop`, sa source) et les outils des tests de la fenêtre (§4).
 Limite : 4 h (`timeout`).
 
@@ -366,7 +374,10 @@ si le montage demande les droits de root, il imprime les commandes à lancer par
 PERF.NET.01 est `missing`.
 
 Résultats : `target/measure/results.json`, `{ commit, dirty, date, host: { cpu, gpu, screen },
-results: [{ req, name, value, unit, threshold, verdict }] }`, un résultat par critère ; `verdict`
+uhdMode: { hardware_pass, software_pass }, results: [{ req, name, value, unit, threshold, verdict }] }`
+(`uhdMode` : décodage relevé sur `uhd_big` par chaque passe lancée), un résultat par critère ; les
+critères de la passe logicielle finissent par « (décodage logiciel) » et sont `missing` si elle n'a
+pas tourné ou n'a pas décodé en logiciel ; `verdict`
 vaut `passed` (sous le seuil, strict), `failed`, `published` (critère sans seuil : valeur publiée)
 ou `missing` (pas de banc, série absente ou incomplète, décodage matériel non obtenu : jamais une
 réussite). `host` ne contient ni nom d'utilisateur, ni nom de machine, ni chemin personnel. La

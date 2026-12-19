@@ -14,7 +14,9 @@
 // conditions, sur l'application tout juste lancée ; puis ouverture à cache froid du fichier, saut
 // au-delà de l'index, réponse pendant les tâches de fond, annulation et transferts), `@scale`
 // (rapport à 5 M de messages, application relancée), `@nfs` (partage NFS de
-// `packaging/ci/nfs-latency.sh`, `MA_MEASURE_NFS_DIR`) ; `@measure` : les trois.
+// `packaging/ci/nfs-latency.sh`, `MA_MEASURE_NFS_DIR`), `@software` (passe en décodage logiciel,
+// application relancée avec `video.hw_decode = off`, résultats dans `window-software.json`) ;
+// `@measure` : tous.
 // `MA_MEASURE_CHAIN=1` : vérification de la chaîne, sans les longues séries de pas et de sauts ni le
 // repos (résultats incomplets, jamais une campagne).
 import { execFileSync } from "node:child_process";
@@ -39,7 +41,7 @@ import {
   stepActions,
   waitCalm,
 } from "../bridge/measure";
-import { navSeries, navWith, recorder, summary } from "../measure/common";
+import { jumpSeries, jumpStart, navSeries, navWith, recorder, summary } from "../measure/common";
 import { pageCalls, pageInstrument, type Call } from "./calls";
 import { catalogue, guardConsole, instancePids, invoke, relaunch as restartSession, session, until, waitFilesReady, waitOpened } from "./harness";
 import { GOTO_PENDING, jumpBeyondFailed, pageCancel, pageHasText, pageJumpBeyond, pageOpenFirst, pageRespond, pageSizes } from "./measure-page";
@@ -437,25 +439,36 @@ function fsType(path: string): string | null {
   return best?.type ?? null;
 }
 
-/** Fenêtre prête pour le banc : accueil, abonnements, taille, visibilité, relevé des appels. */
-async function prepareWindow(): Promise<void> {
+/**
+ * Fenêtre prête pour le banc : accueil, abonnements, taille, visibilité, relevé des appels ; écran
+ * et instrumentation relevés dans `into` (résultats de `window.json` par défaut).
+ */
+async function prepareWindow(into: Record<string, unknown> = results): Promise<void> {
   await browser.setTimeout({ script: 3_600_000 });
   await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
   await waitFilesReady();
   await browser.setWindowSize(1920, 1080);
   const screen = await pageScreen();
-  results["screen"] = screen["screen"];
-  results["inner"] = screen["inner"];
-  results["webglRenderer"] = screen["webglRenderer"];
+  into["screen"] = screen["screen"];
+  into["inner"] = screen["inner"];
+  into["webglRenderer"] = screen["webglRenderer"];
   await assertVisible();
-  results["instrumented"] = await limited("pageInstrument", EXEC_LIMIT_MS, browser.execute(pageInstrument));
+  into["instrumented"] = await limited("pageInstrument", EXEC_LIMIT_MS, browser.execute(pageInstrument));
 }
 
 /** Application relancée (instance neuve : moteur sans fichier ouvert avant), fenêtre prête. */
-async function restartApp(): Promise<void> {
+async function restartApp(into: Record<string, unknown> = results): Promise<void> {
   await restartSession({});
-  await prepareWindow();
+  await prepareWindow(into);
 }
+
+/** Réglages de la session (`settings.toml` écrit par `wdio.conf.ts`, lu au démarrage du moteur). */
+function settingsFile(): string {
+  return join(session().root, "config", "media-analyzer", "settings.toml");
+}
+
+/** Passe en décodage logiciel : ses séries, à part (`window-software.json`, lu par `cargo xtask measure`). */
+const soft = recorder(OUT, "window-software.json", assertVisible);
 
 describe("measure", function () {
   guardConsole();
@@ -1025,5 +1038,56 @@ describe("measure", function () {
       }
       return { fs: type, onNfs, tested: 1, failures: message !== null && usable ? 0 : 1, message, messageMs, usable, truncatedTo: Math.floor(size / 2) };
     });
+  });
+
+  // Passe en décodage logiciel (Tâche 15a : PERF.SEEK.01, 2e critère ; PERF.JOB.01 en logiciel),
+  // dernier test du fichier, après la passe matérielle. Réglage de l'application
+  // `video.hw_decode = off` ajouté à `settings.toml`, application relancée (instance neuve, qui le lit
+  // au démarrage) ; puis comme dans la passe matérielle : réponse aux pas pendant l'indexation et les
+  // analyses de `uhd_big` dès sa 1re image, et 100 sauts de même graine depuis la même image
+  // (`jumpSeries`). Décodage relevé (`uhdMode`) : autre que `software`, la passe échoue (critères
+  // manquants). Réglages d'origine remis à la fin, même en échec.
+  it("uhd_big software decoding, background tasks and jumps @measure @software", async function () {
+    this.timeout(3_600_000);
+    const uhd = join(session().corpus, "uhd_big.ts");
+    const file = settingsFile();
+    const saved = readFileSync(file, "utf8");
+    if (/^\s*\[video\]/m.test(saved)) throw new Error(`${file} a déjà une section [video] : décodage logiciel non posé`);
+    writeFileSync(file, `${saved}[video]\nhw_decode = "off"\n`);
+    try {
+      await restartApp(soft.results);
+      soft.results["settings"] = "video.hw_decode = off";
+      soft.results["load"] = readFileSync("/proc/loadavg", "utf8").trim();
+      soft.save();
+      await soft.record("uhd_big:job-respond", async () => {
+        const first = await openFirst(uhd);
+        soft.results["uhdMode"] = await decodeMode();
+        soft.results["uhdStatusDecode"] = await $('[data-testid="status-decode"]').getText();
+        soft.save();
+        if (soft.results["uhdMode"] !== "software") throw new Error(`décodage « ${String(soft.results["uhdMode"])} » avec video.hw_decode = off : passe logicielle non mesurée`);
+        const responses = await limited(
+          "pageRespond",
+          900_000,
+          browser.execute(pageRespond, { count: CHAIN ? 30 : 600, paceMs: 100, timeoutMs: 30_000, idleMs: 3_000 }),
+        );
+        const phase = (p: string): number[] => responses.filter((r) => r.phase === p).map((r) => r.ms);
+        return {
+          firstImageMs: first.ms,
+          indexing: stats(phase("indexing")),
+          analysis: stats(phase("analysis")),
+          gate: stats(responses.map((r) => r.gateMs)),
+          raw: responses.map((r) => ({ ms: Math.round(r.ms * 10) / 10, phase: r.phase })),
+        };
+      });
+      await indexed();
+      await analysesDone(true);
+      await moveTo(jumpStart(UHD_FRAMES), 1000);
+      await jumpSeries(soft, nav, "uhd_big", UHD_FRAMES, 1000, CHAIN ? 5 : 100);
+      soft.results["uhdModeEnd"] = await decodeMode();
+      soft.results["finished"] = new Date().toISOString();
+      soft.save();
+    } finally {
+      writeFileSync(file, saved);
+    }
   });
 });
