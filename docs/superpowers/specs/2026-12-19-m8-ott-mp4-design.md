@@ -139,6 +139,7 @@ Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2
 - WebVTT, IMSC/SMPTE-TT, sous-titres en général (M10, M12) ; décodage SCTE-35 (M10).
 - MKV/WebM, codecs AV1/VP9/VVC (M12).
 - Authentification HTTP, cookies, jetons signés dans l'URL au-delà de ce qu'une URL porte telle quelle ; proxy autre que celui du système.
+- Ouvrir un dossier ou une sélection de segments comme une pseudo-variante (sans manifeste). Décidé par le porteur le 2026-12-19 : l'absence de manifeste est rare, et le mode dégradé suffit, c'est-à-dire ouvrir les segments un par un (segment TS seul dès M8a, fragment fMP4 seul avec son segment d'initialisation en M8b).
 - Persistance entre sessions (décision M2b) : rouvrir une URL la relit sur le réseau.
 
 ## 7. Anti-objectifs (échec même si « ça marche »)
