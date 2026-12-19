@@ -531,6 +531,8 @@ L'écart peut donc venir du code comme de la machine partagée. La Tâche 17 bis
 
 **PERF.OPEN.01, 2e critère** : l'interface refuse le saut (`goto-not-indexed`) pendant que l'indexation continue. Elle ne pose aucun indicateur propre au saut en attente, et l'image ne vient jamais. Le défaut de l'application sera traité en Tâche 17.
 
+Corrigé en Tâche 17b, à mesurer à la campagne de livraison.
+
 **PERF.NET.01** : manquante. Le module noyau `nfsd` n'est pas chargé sur ce poste, et le montage NFS demande les droits de root. Le script n'a lancé ni `sudo` ni de demande de mot de passe. Commandes pour le porteur, puis relancer `cargo xtask measure --only PERF.NET.01` :
 
 ```bash
