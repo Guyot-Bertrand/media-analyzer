@@ -31,9 +31,10 @@ const SOFTWARE_WINDOW: &str = "window-software.json";
 /// Dossier de construction du binaire de mesure (release, crochets de test).
 const TARGET: &str = "target/measure";
 /// Limites de durée des étapes (délai tenu par [`crate::proc`], groupe arrêté à l'expiration).
-/// Banc de la fenêtre (le test `uhd_big` a sa propre limite de 90 min, celui du rapport à 5 M
-/// et celui du partage NFS 60 min chacun).
-const BENCH_LIMIT: Duration = Duration::from_hours(4);
+/// Banc de la fenêtre : somme des limites de ses tests `@measure` (parcours de `uhd_big` 90 min ;
+/// 2e test `@uhd`, rapport à 5 M, partage NFS et passe logicielle `@software` 60 min chacun :
+/// 5 h 30), plus 30 min de marge (lancement, `before`, relances).
+const BENCH_LIMIT: Duration = Duration::from_hours(6);
 /// `npm ci` (réseau).
 const NPM_CI_LIMIT: Duration = Duration::from_mins(20);
 /// `npm run build`.
@@ -1055,9 +1056,12 @@ fn task14_values(req: &str) -> Vec<Value> {
 /// Critères de la passe en décodage logiciel (Tâche 15a), lus dans `window-software.json` : même
 /// fichier `uhd_big`, mêmes séries que la passe matérielle, instance relancée avec
 /// `video.hw_decode = off`. PERF.SEEK.01 (2e critère) : 100 sauts, même graine, p95 publié sans
-/// seuil ; PERF.JOB.01 : réponse à une navigation pendant l'indexation et l'analyse, aux seuils du
-/// matériel (le critère ne fixe pas le mode).
+/// seuil ; PERF.JOB.01 : réponse à une navigation pendant l'indexation et l'analyse, à cache froid
+/// du fichier, aux seuils du matériel (le critère ne fixe pas le mode).
 fn software_values(req: &str) -> Vec<Value> {
+    // Réponse à cache froid du fichier, comme la passe matérielle (ouverture après éviction) : plus
+    // de 1 % de `uhd_big` encore résident, ou taux non relevé, et le critère manque.
+    const COLD: &[Gate] = &[Gate::AtMost("residentPct", 1.0)];
     match req {
         "PERF.SEEK.01" => vec![
             Value::new(
@@ -1079,6 +1083,7 @@ fn software_values(req: &str) -> Vec<Value> {
                 Some(100.0),
             )
             .count("indexing.n", 10)
+            .gates(COLD)
             .software(),
             Value::new(
                 "uhd_big:job-respond",
@@ -1088,6 +1093,7 @@ fn software_values(req: &str) -> Vec<Value> {
                 Some(100.0),
             )
             .count("analysis.n", 10)
+            .gates(COLD)
             .software(),
         ],
         _ => Vec::new(),
@@ -1384,7 +1390,12 @@ fn merge(old: Option<MeasureFile>, new: MeasureFile, only: Option<&str>) -> (Mea
             let mut results: Vec<MeasureResult> =
                 old.results.into_iter().filter(|r| r.req != only).collect();
             results.extend(new.results);
+            // Mode des passes : celui de la nouvelle exécution par-dessus l'ancien ; une exigence à
+            // critères logiciels relance la passe logicielle, dont l'ancien mode ne vaut plus.
             let mut uhd_mode = old.uhd_mode;
+            if !software_values(only).is_empty() {
+                uhd_mode.remove("software_pass");
+            }
             uhd_mode.extend(new.uhd_mode);
             (
                 MeasureFile {
@@ -1941,7 +1952,8 @@ mod tests {
             "uhdMode": "software",
             "series": [
                 jump,
-                { "name": "uhd_big:job-respond", "indexing": stats(40, 55.0, 80.0), "analysis": stats(120, 62.0, 90.0) },
+                { "name": "uhd_big:job-respond", "indexing": stats(40, 55.0, 80.0), "analysis": stats(120, 62.0, 90.0),
+                    "residentPct": 0.2 },
             ]
         })
     }
@@ -2043,6 +2055,66 @@ mod tests {
                 .map(|(_, t)| t)
                 .collect::<Vec<_>>(),
             [Some(100.0), Some(100.0)]
+        );
+    }
+
+    #[test]
+    fn software_job_response_needs_a_cold_cache() {
+        let w = window_t14();
+        let job = |sw: &serde_json::Value| {
+            window_results(Some(&w), Some(sw), "PERF.JOB.01")
+                .into_iter()
+                .filter(|r| r.name.ends_with("(décodage logiciel)"))
+                .map(|r| r.verdict)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(job(&window_sw()), [Verdict::Passed, Verdict::Passed]);
+        // Plus de 1 % du fichier encore en cache, ou taux non relevé : manquant, jamais tenu.
+        let mut warm = window_sw();
+        series_mut(&mut warm, "uhd_big:job-respond")["residentPct"] = 1.5.into();
+        assert_eq!(job(&warm), [Verdict::Missing, Verdict::Missing]);
+        let mut unknown = window_sw();
+        series_mut(&mut unknown, "uhd_big:job-respond")
+            .as_object_mut()
+            .unwrap()
+            .remove("residentPct");
+        assert_eq!(job(&unknown), [Verdict::Missing, Verdict::Missing]);
+        // Le saut en logiciel ne dépend pas du cache.
+        let seek = window_results(Some(&w), Some(&warm), "PERF.SEEK.01");
+        assert_eq!(seek[2].verdict, Verdict::Published);
+    }
+
+    #[test]
+    fn only_replaces_the_software_pass_mode_of_its_requirement() {
+        let mut hw = window();
+        hw["uhdMode"] = "hardware".into();
+        let mut sw_hw = window_sw();
+        sw_hw["uhdMode"] = "hardware".into();
+        let old = || {
+            let mut f = file("aaa", false, &[("A.01", "old a")]);
+            f.uhd_mode = uhd_modes(Some(&hw), Some(&window_sw()));
+            f
+        };
+        let run = |sw: Option<&serde_json::Value>, only: &str| {
+            let mut new = file("aaa", false, &[(only, "new")]);
+            new.uhd_mode = uhd_modes(Some(&hw), sw);
+            merge(Some(old()), new, Some(only)).0.uhd_mode
+        };
+        // Exigence à critères logiciels sans passe logicielle écrite : l'ancien mode est retiré.
+        assert_eq!(run(None, "PERF.SEEK.01").get("software_pass"), None);
+        // Passe relancée : son nouveau mode remplace l'ancien.
+        assert_eq!(
+            run(Some(&sw_hw), "PERF.JOB.01")
+                .get("software_pass")
+                .map(String::as_str),
+            Some("hardware")
+        );
+        // Exigence sans passe logicielle : l'ancien mode reste (ses résultats aussi).
+        assert_eq!(
+            run(None, "PERF.STEP.01")
+                .get("software_pass")
+                .map(String::as_str),
+            Some("software")
         );
     }
 

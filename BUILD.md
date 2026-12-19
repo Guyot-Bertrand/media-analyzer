@@ -352,7 +352,8 @@ déjà lancée, saut au-delà de l'index, réponse pendant les tâches de fond, 
 `@scale` (rapport de `tr_flood_5m`, 5 M de messages, application relancée : moteur neuf), `@nfs`
 (partage NFS), `@software` (passe en décodage logiciel, en dernier : réglage `video.hw_decode = off`
 ajouté aux réglages de la session, application relancée, puis réponse pendant l'indexation et les
-analyses de `uhd_big` et 100 sauts de même graine ; résultats à part, `window-software.json`) ; tous
+analyses de `uhd_big` ouvert à cache froid du fichier, comme la passe matérielle (plus de 1 % résident :
+critères manquants), et 100 sauts de même graine ; résultats à part, `window-software.json`) ; tous
 sans `--only`, `@uhd` et `@software` avec `--only PERF.SEEK.01` ou `--only PERF.JOB.01` (ces deux
 exigences ont des critères en décodage logiciel). Durée d'une campagne complète sous Xvfb sur le
 poste de développement (2026-12-19) : environ 20 min de banc, dont 16 min de passe matérielle

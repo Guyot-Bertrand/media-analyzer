@@ -1044,7 +1044,8 @@ describe("measure", function () {
   // dernier test du fichier, après la passe matérielle. Réglage de l'application
   // `video.hw_decode = off` ajouté à `settings.toml`, application relancée (instance neuve, qui le lit
   // au démarrage) ; puis comme dans la passe matérielle : réponse aux pas pendant l'indexation et les
-  // analyses de `uhd_big` dès sa 1re image, et 100 sauts de même graine depuis la même image
+  // analyses de `uhd_big` dès sa 1re image, ouvert à cache froid du fichier (`evict`, taux résident
+  // relevé), et 100 sauts de même graine depuis la même image
   // (`jumpSeries`). Décodage relevé (`uhdMode`) : autre que `software`, la passe échoue (critères
   // manquants). Réglages d'origine remis à la fin, même en échec.
   it("uhd_big software decoding, background tasks and jumps @measure @software", async function () {
@@ -1060,6 +1061,9 @@ describe("measure", function () {
       soft.results["load"] = readFileSync("/proc/loadavg", "utf8").trim();
       soft.save();
       await soft.record("uhd_big:job-respond", async () => {
+        // Cache froid du fichier, comme la 3e ouverture de la passe matérielle (au-delà de 1 %
+        // résident, critères manquants).
+        const residentPct = evict([uhd]);
         const first = await openFirst(uhd);
         soft.results["uhdMode"] = await decodeMode();
         soft.results["uhdStatusDecode"] = await $('[data-testid="status-decode"]').getText();
@@ -1072,6 +1076,7 @@ describe("measure", function () {
         );
         const phase = (p: string): number[] => responses.filter((r) => r.phase === p).map((r) => r.ms);
         return {
+          residentPct,
           firstImageMs: first.ms,
           indexing: stats(phase("indexing")),
           analysis: stats(phase("analysis")),
