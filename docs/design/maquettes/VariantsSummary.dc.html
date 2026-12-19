@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Synthèse des variantes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div style="flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 14px; border-bottom: 1px solid {{t.line}}">
+    <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 14px; line-height: 20px; font-weight: 600"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"></path></svg>master.m3u8</span>
+    <span title="{{s.liveTip}}" style="display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; border: 1px solid {{t.warn}}; border-radius: 3px; color: {{t.warn}}; font-size: 11px; font-weight: 600; line-height: 16px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"></path></svg>{{s.live}}</span>
+    <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}">https://packager-lab.local/live/ch1/master.m3u8</span>
+    <span style="color: {{t.tx3}}">EXT-X-VERSION 6 · EXT-X-INDEPENDENT-SEGMENTS · TARGETDURATION 6 s</span>
+    <div style="flex: 1"></div>
+    <span style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}"><dc-import name="Led" state="ok" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{s.checked}}</span>
+    <button title="{{s.recheckTip}}" style="height: 26px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer">{{s.recheck}}</button>
+  </div>
+  <div style="flex: 1; min-height: 0; overflow: auto; padding: 10px 14px">
+    <table aria-label="{{s.title}}" style="width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; border: 1px solid {{t.line}}; border-radius: 6px; font-size: 12px; line-height: 16px">
+      <thead>
+        <tr>
+          <th scope="col" style="width: 6%; padding: 6px 10px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cState}}</th>
+          <th scope="col" style="width: 12%; padding: 6px 10px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cName}}</th>
+          <th scope="col" style="width: 7%; padding: 6px 10px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cRate}}</th>
+          <th scope="col" style="width: 9%; padding: 6px 10px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cRes}}</th>
+          <th scope="col" style="width: 15%; padding: 6px 10px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cCodecs}}</th>
+          <th scope="col" title="{{s.cSegTip}}" style="width: 12%; padding: 6px 10px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cSeg}}</th>
+          <th scope="col" title="{{s.cAlignTip}}" style="width: 17%; padding: 6px 10px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cAlign}}</th>
+          <th scope="col" style="width: 8%; padding: 6px 10px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cEnc}}</th>
+          <th scope="col" style="width: 14%; padding: 6px 10px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}"><br></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><span style="display: inline-flex; align-items: center; gap: 5px"><dc-import name="Led" state="err" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import><span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}">1 ●</span></span></td>
+          <th scope="row" style="padding: 6px 10px; text-align: left; font-weight: 600; border-bottom: 1px solid {{t.line}}">1080p</th>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">6 Mb/s</td>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">1920 × 1080</td>
+          <td style="padding: 6px 10px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; border-bottom: 1px solid {{t.line}}">avc1.640028</td>
+          <td style="padding: 6px 10px; text-align: right; border-bottom: 1px solid {{t.line}}"><span style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: IBM Plex Mono, monospace">{{s.listed10}}</span><span style="font-size: 11px; color: {{t.orig}}">{{s.onServer}}</span></span></td>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><span title="{{s.refTip}}" style="display: flex; align-items: center; gap: 8px"><span style="display: flex; width: 120px; height: 12px"><sc-for list="{{strip}}" as="c" hint-placeholder-count="10"><span style="flex: 1; border-left: 2px solid {{t.tx2}}; background: {{t.bg3}}"></span></sc-for></span><span style="font-size: 11px; color: {{t.tx3}}">{{s.ref}}</span></span></td>
+          <td style="padding: 6px 10px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">{{s.none}}</td>
+          <td style="padding: 6px 10px; text-align: right; border-bottom: 1px solid {{t.line}}"><button title="{{s.analyzeTip}}" style="height: 26px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"></path></svg>{{s.analyze}}</button></td>
+        </tr>
+        <tr>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><span style="display: inline-flex; align-items: center; gap: 5px"><dc-import name="Led" state="err" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import><span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}">1 ●</span></span></td>
+          <th scope="row" style="padding: 6px 10px; text-align: left; font-weight: 600; border-bottom: 1px solid {{t.line}}">720p</th>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">3 Mb/s</td>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">1280 × 720</td>
+          <td style="padding: 6px 10px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; border-bottom: 1px solid {{t.line}}">avc1.64001F</td>
+          <td style="padding: 6px 10px; text-align: right; border-bottom: 1px solid {{t.line}}"><span style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: IBM Plex Mono, monospace">{{s.listed10}}</span><span style="font-size: 11px; color: {{t.orig}}">{{s.onServer}}</span></span></td>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><span title="{{s.offTip}}" style="display: flex; align-items: center; gap: 8px"><span style="position: relative; display: flex; width: 120px; height: 12px"><sc-for list="{{strip}}" as="c" hint-placeholder-count="10"><span style="flex: 1; border-left: 2px solid {{t.tx2}}; background: {{t.bg3}}"></span></sc-for><span style="position: absolute; left: 60%; top: -3px; bottom: -3px; width: 3px; margin-left: 2px; background: {{t.err}}"></span></span><span style="font-family: IBM Plex Mono, monospace; font-size: 11px; font-weight: 600; color: {{t.err}}">+40 ms · 418</span></span></td>
+          <td style="padding: 6px 10px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">{{s.none}}</td>
+          <td style="padding: 6px 10px; text-align: right; border-bottom: 1px solid {{t.line}}"><button title="{{s.analyzeTip}}" style="height: 26px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"></path></svg>{{s.analyze}}</button></td>
+        </tr>
+        <tr>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><dc-import name="Led" state="ok" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import></td>
+          <th scope="row" style="padding: 6px 10px; text-align: left; font-weight: 600; border-bottom: 1px solid {{t.line}}">540p</th>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{s.r540}}</td>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">960 × 540</td>
+          <td style="padding: 6px 10px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; border-bottom: 1px solid {{t.line}}">avc1.4D401F</td>
+          <td style="padding: 6px 10px; text-align: right; border-bottom: 1px solid {{t.line}}"><span style="display: flex; flex-direction: column; align-items: flex-end"><span style="font-family: IBM Plex Mono, monospace">{{s.listed10}}</span><span style="font-size: 11px; color: {{t.orig}}">{{s.onServer}}</span></span></td>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><span style="display: flex; align-items: center; gap: 8px"><span style="display: flex; width: 120px; height: 12px"><sc-for list="{{strip}}" as="c" hint-placeholder-count="10"><span style="flex: 1; border-left: 2px solid {{t.tx2}}; background: {{t.bg3}}"></span></sc-for></span><span style="font-size: 11px; color: {{t.tx2}}">{{s.aligned}}</span></span></td>
+          <td style="padding: 6px 10px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">{{s.none}}</td>
+          <td style="padding: 6px 10px; text-align: right; border-bottom: 1px solid {{t.line}}"><button title="{{s.analyzeTip}}" style="height: 26px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"></path></svg>{{s.analyze}}</button></td>
+        </tr>
+        <tr>
+          <td style="padding: 6px 10px; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}"><span style="display: inline-flex; align-items: center; gap: 5px"><dc-import name="Led" state="err" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import><span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}">1 ●</span></span></td>
+          <th scope="row" style="padding: 6px 10px; text-align: left; font-weight: 600; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}">360p</th>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}">{{s.r360}}</td>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}">640 × 360</td>
+          <td style="padding: 6px 10px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}">avc1.4D401E</td>
+          <td style="padding: 6px 10px; text-align: right; color: {{t.tx3}}; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}">—</td>
+          <td style="padding: 6px 10px; color: {{t.err}}; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}">{{s.unreach}}</td>
+          <td style="padding: 6px 10px; color: {{t.tx3}}; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}">—</td>
+          <td style="padding: 6px 10px; text-align: right; background: {{t.errBg}}; border-bottom: 1px solid {{t.line}}"><button title="{{s.retryTip}}" style="height: 26px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap">{{s.retry}}</button></td>
+        </tr>
+        <tr>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><dc-import name="Led" state="off" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import></td>
+          <th scope="row" style="padding: 6px 10px; text-align: left; font-weight: 600; border-bottom: 1px solid {{t.line}}">{{s.afra}}</th>
+          <td style="padding: 6px 10px; text-align: right; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">—</td>
+          <td style="padding: 6px 10px; text-align: right; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">—</td>
+          <td style="padding: 6px 10px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; border-bottom: 1px solid {{t.line}}">mp4a.40.2 · aud</td>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{s.listed10}}</td>
+          <td style="padding: 6px 10px; border-bottom: 1px solid {{t.line}}"><span style="display: flex; align-items: center; gap: 8px"><span style="display: flex; width: 120px; height: 12px"><sc-for list="{{strip}}" as="c" hint-placeholder-count="10"><span style="flex: 1; border-left: 2px solid {{t.tx2}}; background: {{t.bg3}}"></span></sc-for></span><span style="font-size: 11px; color: {{t.tx2}}">± 21 ms</span></span></td>
+          <td style="padding: 6px 10px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">{{s.none}}</td>
+          <td style="padding: 6px 10px; text-align: right; border-bottom: 1px solid {{t.line}}"><button disabled="{{ true }}" title="{{s.m9Tip}}" style="height: 26px; padding: 0 10px; border: 1px dashed {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.dis}}; font: inherit; cursor: not-allowed; white-space: nowrap">{{s.m9}}</button></td>
+        </tr>
+        <tr>
+          <td style="padding: 6px 10px"><dc-import name="Led" state="off" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import></td>
+          <th scope="row" style="padding: 6px 10px; text-align: left; font-weight: 600">{{s.aeng}}</th>
+          <td style="padding: 6px 10px; text-align: right; color: {{t.tx3}}">—</td>
+          <td style="padding: 6px 10px; text-align: right; color: {{t.tx3}}">—</td>
+          <td style="padding: 6px 10px; font-family: IBM Plex Mono, monospace; font-size: 11.5px">mp4a.40.2 · aud</td>
+          <td style="padding: 6px 10px; text-align: right; font-family: IBM Plex Mono, monospace">{{s.listed10}}</td>
+          <td style="padding: 6px 10px"><span style="display: flex; align-items: center; gap: 8px"><span style="display: flex; width: 120px; height: 12px"><sc-for list="{{strip}}" as="c" hint-placeholder-count="10"><span style="flex: 1; border-left: 2px solid {{t.tx2}}; background: {{t.bg3}}"></span></sc-for></span><span style="font-size: 11px; color: {{t.tx2}}">± 21 ms</span></span></td>
+          <td style="padding: 6px 10px; color: {{t.tx3}}">{{s.none}}</td>
+          <td style="padding: 6px 10px; text-align: right"><button disabled="{{ true }}" title="{{s.m9Tip}}" style="height: 26px; padding: 0 10px; border: 1px dashed {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.dis}}; font: inherit; cursor: not-allowed; white-space: nowrap">{{s.m9}}</button></td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="margin: 10px 2px 0; color: {{t.tx3}}; font-size: 11px; line-height: 16px">{{s.foot}}</p>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#2A3140',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',err:'#FF6B61',warn:'#F0883E',errBg:'rgba(255,107,97,0.08)',orig:'#8FA3B5'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#DDE3EC',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',err:'#C4232D',warn:'#B54708',errBg:'rgba(196,35,45,0.06)',orig:'#5E7487'}};
+const L={
+  fr:{title:'Synthèse des variantes et rendus',live:'DIRECT',liveTip:'Pas d’EXT-X-ENDLIST : liste non close (RFC 8216 §4.3.3.4)',checked:'Contrôle terminé · 6 playlists · 1 injoignable',recheck:'Relancer le contrôle',recheckTip:'Relire toutes les playlists et refaire les contrôles (annulable)',
+    cState:'État',cName:'Variante / rendu',cRate:'Débit',cRes:'Résolution',cCodecs:'Codecs',cSeg:'Segments',cSegTip:'Segments listés, et segments non listés trouvés sur le serveur (sondage)',cAlign:'Alignement · seg. 412–421',cAlignTip:'Limites de segments comparées à la 1080p ; le détail est dans Segments › Alignement',cEnc:'Chiffrement',
+    listed10:'10 · 1 min',onServer:'+ 48 sur le serveur',ref:'référence',refTip:'Variante de référence pour l’alignement',aligned:'aligné',offTip:'Segment 418 décalé de 40 ms (1 image)',none:'aucun',unreach:'injoignable (HTTP 404)',r540:'1,5 Mb/s',r360:'0,8 Mb/s',afra:'Audio fra',aeng:'Audio eng',
+    analyze:'Analyser',analyzeTip:'Analyser cette variante : vignettes, vues et rapport (double-clic ou Entrée)',retry:'Réessayer',retryTip:'Relire 360p/index.m3u8',m9:'Avec M9',m9Tip:'L’analyse audio arrive avec M9',
+    foot:'Double-clic ou Entrée sur une ligne : analyser la variante. Les segments du serveur ne sont reconstitués qu’à l’analyse (Réglages › OTT).'},
+  en:{title:'Variants and renditions summary',live:'LIVE',liveTip:'No EXT-X-ENDLIST: open list (RFC 8216 §4.3.3.4)',checked:'Check complete · 6 playlists · 1 unreachable',recheck:'Check again',recheckTip:'Re-read every playlist and redo the checks (cancellable)',
+    cState:'State',cName:'Variant / rendition',cRate:'Bitrate',cRes:'Resolution',cCodecs:'Codecs',cSeg:'Segments',cSegTip:'Listed segments, and unlisted segments found on the server (probe)',cAlign:'Alignment · seg. 412–421',cAlignTip:'Segment boundaries compared with 1080p; details in Segments › Alignment',cEnc:'Encryption',
+    listed10:'10 · 1 min',onServer:'+ 48 on the server',ref:'reference',refTip:'Reference variant for alignment',aligned:'aligned',offTip:'Segment 418 offset by 40 ms (1 picture)',none:'none',unreach:'unreachable (HTTP 404)',r540:'1.5 Mb/s',r360:'0.8 Mb/s',afra:'fra audio',aeng:'eng audio',
+    analyze:'Analyze',analyzeTip:'Analyze this variant: thumbnails, views and report (double-click or Enter)',retry:'Retry',retryTip:'Re-read 360p/index.m3u8',m9:'With M9',m9Tip:'Audio analysis comes with M9',
+    foot:'Double-click or Enter on a row: analyze the variant. Server segments are reconstructed only on analysis (Settings › OTT).'}
+};
+class Component extends DCLogic {
+  renderVals() {
+    const t = TH[this.props.theme ?? 'dark'] || TH.dark;
+    const s = L[this.props.lang ?? 'fr'] || L.fr;
+    return {t, s, theme: this.props.theme ?? 'dark', strip: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]};
+  }
+}
+</script>
+</body>
+</html>

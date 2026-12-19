@@ -15,42 +15,59 @@ body{margin:0}
 </helmet>
 <div role="status" style="position: absolute; inset: 0; display: flex; align-items: center; gap: 14px; padding: 0 10px; overflow: hidden; background: {{t.bg0}}; color: {{t.tx2}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11px; line-height: 14px; white-space: nowrap">
   <sc-if value="{{hasFile}}" hint-placeholder-val="{{ true }}">
-    <span title="/mnt/nas/ingest/2026-10/DEMO_UHD_20261014_2000.ts" style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">DEMO_UHD_20261014_2000.ts</span>
-    <span title="{{s.sizeTip}}" style="font-family: IBM Plex Mono, monospace">{{s.size}}</span>
-    <span title="{{s.fmtTip}}">{{s.fmt}}</span>
+    <span title="{{full}}" style="font-family: IBM Plex Mono, monospace; font-weight: 500; color: {{t.tx}}">{{name}}</span>
+    <sc-if value="{{isUrl}}" hint-placeholder-val="{{ false }}">
+      <span title="{{s.hostTip}}" style="display: inline-flex; align-items: center; gap: 5px; font-family: IBM Plex Mono, monospace"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" role="img" aria-label="URL"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></svg>{{host}}</span>
+    </sc-if>
+    <sc-if value="{{notUrl}}" hint-placeholder-val="{{ true }}">
+      <span title="{{s.sizeTip}}" style="font-family: IBM Plex Mono, monospace">{{size}}</span>
+    </sc-if>
+    <span title="{{s.fmtTip}}">{{fmt}}</span>
+    <sc-if value="{{live}}" hint-placeholder-val="{{ false }}">
+      <span title="{{s.liveTip}}" style="display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; border: 1px solid {{t.warn}}; border-radius: 3px; color: {{t.warn}}; font-weight: 600; line-height: 15px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"></path></svg>{{s.live}}</span>
+    </sc-if>
+    <sc-if value="{{certIgnored}}" hint-placeholder-val="{{ false }}">
+      <button title="{{s.certTip}}" style="height: 18px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid {{t.warn}}; border-radius: 3px; background: transparent; color: {{t.warn}}; font: inherit; font-weight: 600; cursor: pointer"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM4 4l16 16"></path></svg>{{s.cert}}</button>
+    </sc-if>
     <sc-if value="{{busy}}" hint-placeholder-val="{{ false }}">
       <span style="display: flex; align-items: center; gap: 8px; color: {{t.tx}}">
         <dc-import name="Led" state="run" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>
-        <span>{{s.idx}} {{idx}} %</span>
-        <span role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{idx}}" aria-label="{{s.idx}}" style="position: relative; width: 120px; height: 6px; border-radius: 3px; background: {{t.line2}}; overflow: hidden"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: {{idx}}%; background: {{t.acc}}"></span></span>
-        <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx2}}">{{s.idxDetail}}</span>
+        <span>{{busyLabel}}</span>
+        <span role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{pct}}" aria-label="{{busyLabel}}" style="position: relative; width: 120px; height: 6px; border-radius: 3px; background: {{t.line2}}; overflow: hidden"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: {{pct}}%; background: {{t.acc}}"></span></span>
+        <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx2}}">{{busyDetail}}</span>
         <button title="{{s.cancelTip}}" style="height: 18px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer">{{s.cancel}}</button>
       </span>
     </sc-if>
     <sc-if value="{{done}}" hint-placeholder-val="{{ true }}">
-      <span title="{{s.cacheTip}}" style="display: flex; align-items: center; gap: 6px"><dc-import name="Led" state="ok" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{s.cache}}</span>
-      <span title="{{s.trTip}}" style="display: flex; align-items: center; gap: 6px"><dc-import name="Led" state="err" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{s.tr}}</span>
+      <span title="{{doneTip}}" style="display: flex; align-items: center; gap: 6px"><dc-import name="Led" state="ok" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{doneLabel}}</span>
     </sc-if>
   </sc-if>
   <sc-if value="{{noFile}}" hint-placeholder-val="{{ false }}">
     <span>{{s.none}}</span>
   </sc-if>
   <div style="flex: 1"></div>
-  <sc-if value="{{hasFile}}" hint-placeholder-val="{{ true }}">
-    <span title="{{s.posTip}}" style="font-family: IBM Plex Mono, monospace">{{s.pos}}</span>
-  </sc-if>
-  <span title="{{s.memTip}}" style="font-family: IBM Plex Mono, monospace">{{s.mem}}</span>
+  <span title="{{s.decodeTip}}">{{s.decode}}</span>
+  <button title="{{s.logTip}}" style="height: 18px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer">{{logLabel}}</button>
   <div role="group" aria-label="{{s.lang}}" title="{{s.langTip}}" style="display: flex; gap: 0; border: 1px solid {{t.line2}}; border-radius: 4px; overflow: hidden">
     <button aria-pressed="{{isFr}}" style="height: 18px; padding: 0 7px; border: 0; background: {{frBg}}; color: {{frColor}}; font: inherit; font-weight: 600; cursor: pointer">FR</button>
     <button aria-pressed="{{isEn}}" style="height: 18px; padding: 0 7px; border: 0; background: {{enBg}}; color: {{enColor}}; font: inherit; font-weight: 600; cursor: pointer">EN</button>
   </div>
+  <span title="{{s.engineTip}}" style="display: flex; align-items: center; gap: 6px"><dc-import name="Led" state="ok" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{s.engine}}</span>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"nofile":{"editor":"boolean","default":false},"compact":{"editor":"boolean","default":false},"$preview":{"width":1920,"height":24}}'>
-const TH={dark:{bg0:'#0B0E13',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',acc:'#A994FF',accBg:'rgba(169,148,255,0.20)'},light:{bg0:'#E6E9EF',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',acc:'#6440D8',accBg:'rgba(100,64,216,0.14)'}};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"check":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"nofile":{"editor":"boolean","default":false},"compact":{"editor":"boolean","default":false},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"$preview":{"width":1920,"height":24}}'>
+const TH={dark:{bg0:'#0B0E13',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',acc:'#A994FF',accBg:'rgba(169,148,255,0.20)',warn:'#F0883E'},light:{bg0:'#E6E9EF',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',acc:'#6440D8',accBg:'rgba(100,64,216,0.14)',warn:'#B54708'}};
 const L={
-  fr:{size:'4,02 Go',sizeTip:'4 318 467 072 octets',fmt:'MPEG-2 TS · 188 o · 1 programme',fmtTip:'Conteneur détecté, taille des paquets et nombre de programmes (PAT)',idx:'Indexation',idxDetail:'2,57 / 4,02 Go · ~38 s',cancel:'Annuler',cancelTip:'Interrompre l’indexation — la partie déjà indexée reste utilisable (Échap)',cache:'Index en cache',cacheTip:'Index persistant : la réouverture de ce fichier sera instantanée',tr:'TR 101 290 : 3 erreurs, 1 avert.',trTip:'Analyse TR 101 290 terminée — voir l’onglet Transport',none:'Aucun fichier ouvert',pos:'Image 12 452 / 69 092 · 00:04:09.040',posTip:'Index de présentation courant / nombre d’images · temps de présentation',mem:'RAM 612 Mo',memTip:'Mémoire utilisée par l’application (cache d’images décodées compris)',lang:'Langue',langTip:'Langue de l’interface (Ctrl+Maj+L) — appliquée à chaud'},
-  en:{size:'4.02 GB',sizeTip:'4,318,467,072 bytes',fmt:'MPEG-2 TS · 188 B · 1 program',fmtTip:'Detected container, packet size and number of programs (PAT)',idx:'Indexing',idxDetail:'2.57 / 4.02 GB · ~38 s',cancel:'Cancel',cancelTip:'Stop indexing — the part already indexed stays usable (Esc)',cache:'Index cached',cacheTip:'Persistent index: reopening this file will be instant',tr:'TR 101 290: 3 errors, 1 warning',trTip:'TR 101 290 analysis complete — see the Transport tab',none:'No file open',pos:'Picture 12,452 / 69,092 · 00:04:09.040',posTip:'Current presentation index / number of pictures · presentation time',mem:'RAM 612 MB',memTip:'Memory used by the application (decoded picture cache included)',lang:'Language',langTip:'Interface language (Ctrl+Shift+L) — applied live'}
+  fr:{sizeTip:'Taille du fichier en octets',hostTip:'Hôte de la source réseau ; taille totale inconnue',fmtTip:'Conteneur détecté, taille des paquets et nombre de programmes ou de variantes',idx:'Indexation',cancel:'Annuler',cancelTip:'Interrompre — la partie déjà traitée reste utilisable (Échap)',idxDone:'Indexation terminée',idxDoneTip:'Index persistant : la réouverture sera instantanée',check:'Contrôle des manifestes',checkDone:'Manifestes contrôlés',checkDoneTip:'6 playlists lues · 1 injoignable · voir le Rapport',none:'Aucun fichier ouvert',decode:'Décodage : logiciel',decodeTip:'Décodeur utilisé pour les images (matériel VA-API ou logiciel) — Réglages › Vidéo',log:'Journal',logTip:'Ouvrir le journal de la session',lang:'Langue',langTip:'Langue de l’interface (Ctrl+Maj+L) — appliquée à chaud',engine:'Moteur connecté',engineTip:'Le moteur d’analyse répond',live:'DIRECT',liveTip:'Manifeste en direct : pas d’EXT-X-ENDLIST. La fenêtre listée glisse ; les segments plus anciens sont reconstitués.',cert:'Certificat ignoré',certTip:'packager-lab.local : certificat auto-signé accepté sans vérification (« Ignorer les erreurs de certificat »). Cliquer pour ouvrir Réglages › Réseau.'},
+  en:{sizeTip:'File size in bytes',hostTip:'Network source host; total size unknown',fmtTip:'Detected container, packet size and number of programs or variants',idx:'Indexing',cancel:'Cancel',cancelTip:'Stop — what is already processed stays usable (Esc)',idxDone:'Indexing complete',idxDoneTip:'Persistent index: reopening will be instant',check:'Checking manifests',checkDone:'Manifests checked',checkDoneTip:'6 playlists read · 1 unreachable · see the Report',none:'No file open',decode:'Decoding: software',decodeTip:'Picture decoder in use (VA-API hardware or software) — Settings › Video',log:'Log',logTip:'Open the session log',lang:'Language',langTip:'Interface language (Ctrl+Shift+L) — applied live',engine:'Engine connected',engineTip:'The analysis engine responds',live:'LIVE',liveTip:'Live manifest: no EXT-X-ENDLIST. The listed window slides; older segments are reconstructed.',cert:'Certificate ignored',certTip:'packager-lab.local: self-signed certificate accepted without verification (“Ignore certificate errors”). Click to open Settings › Network.'}
+};
+const SRC={
+  ts:{name:'DEMO_UHD_20261014_2000.ts',full:'/mnt/nas/ingest/2026-10/DEMO_UHD_20261014_2000.ts',size:['4,02 Go','4.02 GB'],fmt:['MPEG-2 TS · 188 o · 1 programme','MPEG-2 TS · 188 B · 1 program'],url:false,log:0},
+  hls:{name:'master.m3u8',full:'https://packager-lab.local/live/ch1/master.m3u8',host:'packager-lab.local',fmt:['HLS · segments TS · 4 variantes','HLS · TS segments · 4 variants'],url:true,live:true,cert:true,log:8},
+  cmaf:{name:'master.m3u8',full:'https://packager-lab.local/live/ch1_cmaf/master.m3u8',host:'packager-lab.local',fmt:['HLS · segments CMAF · 4 variantes','HLS · CMAF segments · 4 variants'],url:true,live:true,cert:true,log:6},
+  dash:{name:'manifest.mpd',full:'https://packager-lab.local/live/ch1_dash/manifest.mpd',host:'packager-lab.local',fmt:['DASH · dynamic · 2 Period','DASH · dynamic · 2 Periods'],url:true,live:true,cert:true,log:3},
+  mp4:{name:'interview_1080p.mp4',full:'/home/demo/Vidéos/interview_1080p.mp4',size:['1,84 Go','1.84 GB'],fmt:['MP4 · ISO BMFF · 2 pistes','MP4 · ISO BMFF · 2 tracks'],url:false,log:0},
+  fragment:{name:'seg_0415.m4s',full:'https://packager-lab.local/live/ch1_cmaf/1080p/seg_0415.m4s',host:'packager-lab.local',fmt:['fMP4 · fragment seul','fMP4 · standalone fragment'],url:true,cert:true,log:1}
 };
 class Component extends DCLogic {
   renderVals() {
@@ -58,11 +75,21 @@ class Component extends DCLogic {
     const theme = this.props.theme ?? 'dark';
     const t = TH[theme] || TH.dark;
     const s = L[lang] || L.fr;
+    const en = lang === 'en';
+    const src = SRC[this.props.source ?? 'ts'] || SRC.ts;
     const idx = Number(this.props.indexing ?? 100);
+    const check = Number(this.props.check ?? 100);
     const nofile = !!this.props.nofile;
     const fr = lang === 'fr';
+    const net = src.url && (this.props.source === 'hls' || this.props.source === 'cmaf' || this.props.source === 'dash');
+    const busy = !nofile && (net ? check < 100 : idx < 100);
     return {
-      t, s, theme, idx, hasFile: !nofile, noFile: nofile, busy: !nofile && idx < 100, done: !nofile && idx >= 100,
+      t, s, theme, hasFile: !nofile, noFile: nofile, busy, done: !nofile && !busy,
+      name: src.name, full: src.full, isUrl: !!src.url, notUrl: !src.url, host: src.host || '', size: src.size ? src.size[en ? 1 : 0] : '', fmt: src.fmt[en ? 1 : 0],
+      live: !nofile && !!src.live, certIgnored: !nofile && !!src.cert,
+      pct: net ? check : idx, busyLabel: net ? s.check : s.idx + ' ' + idx + ' %', busyDetail: net ? Math.round(check / 100 * 6) + ' / 6 playlists' : (en ? '2.57 / 4.02 GB · ~38 s' : '2,57 / 4,02 Go · ~38 s'),
+      doneLabel: net ? s.checkDone : s.idxDone, doneTip: net ? s.checkDoneTip : s.idxDoneTip,
+      logLabel: s.log + ' (' + (nofile ? 0 : src.log) + ')',
       isFr: fr, isEn: !fr, frBg: fr ? t.accBg : 'transparent', enBg: fr ? 'transparent' : t.accBg, frColor: fr ? t.tx : t.tx2, enColor: fr ? t.tx2 : t.tx
     };
   }

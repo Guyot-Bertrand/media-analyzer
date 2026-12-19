@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Ouvrir une URL</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div role="dialog" aria-labelledby="ou-title" style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid {{t.line2}}; background: {{t.bg2}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div style="height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 16px; border-bottom: 1px solid {{t.line}}">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></svg>
+    <h1 id="ou-title" style="margin: 0; font-size: 13px; font-weight: 600">{{s.title}}</h1>
+    <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">Ctrl+U</span>
+    <div style="flex: 1"></div>
+    <button title="{{s.closeTip}}" aria-label="{{s.close}}" style="width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 5px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+  </div>
+  <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 16px">
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <label for="ou-url" style="font-weight: 500">{{s.label}}</label>
+      <input id="ou-url" type="url" value="{{url}}" onChange="{{setUrl}}" spellcheck="false" aria-describedby="ou-msg" style="height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid {{fieldBorder}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 12px; outline: 2px solid {{t.focus}}; outline-offset: 1px">
+      <span id="ou-msg" role="status" style="display: flex; align-items: center; gap: 6px; min-height: 16px; color: {{msgColor}}; font-size: 11.5px"><dc-import name="Led" state="{{msgLed}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{msg}}</span>
+    </div>
+    <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px">
+      <span style="font-size: 11px; font-weight: 600; color: {{t.tx2}}">{{s.recent}}</span>
+      <div role="listbox" aria-label="{{s.recent}}" style="flex: 1; min-height: 0; overflow: auto; border: 1px solid {{t.line}}; border-radius: 6px; background: {{t.bg1}}">
+        <sc-for list="{{recents}}" as="r" hint-placeholder-count="4">
+          <button role="option" aria-selected="{{r.sel}}" title="{{r.url}}" onClick="{{r.pick}}" style="width: 100%; min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 4px 10px; border: 0; border-bottom: 1px solid {{t.line}}; background: {{r.bg}}; color: {{t.tx}}; font: inherit; text-align: left; cursor: pointer">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></svg>
+            <span style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+              <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.name}}</span>
+              <span style="font-size: 11px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.host}}</span>
+            </span>
+            <sc-if value="{{r.cert}}" hint-placeholder-val="{{ false }}"><span title="{{s.certTip}}" style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: {{t.warn}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM4 4l16 16"></path></svg>{{s.cert}}</span></sc-if>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+  <div style="height: 52px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; border-top: 1px solid {{t.line}}">
+    <span style="font-size: 11px; color: {{t.tx3}}">{{s.hint}}</span>
+    <div style="flex: 1"></div>
+    <button title="{{s.cancelTip}}" style="height: 30px; padding: 0 14px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer">{{s.cancel}}</button>
+    <button title="{{s.openTip}}" disabled="{{invalid}}" style="height: 30px; padding: 0 18px; border: 0; border-radius: 5px; background: {{openBg}}; color: {{openColor}}; font: inherit; font-weight: 600; cursor: pointer">{{s.open}}</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"value":{"editor":"text","default":"https://packager-lab.local/live/ch1/master.m3u8"},"$preview":{"width":600,"height":460}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accTx:'#0B0E13',field:'#0E1218',focus:'#7C5CFF',err:'#FF6B61',warn:'#F0883E',ok:'#3FB950',dis:'#6E7888'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accTx:'#FFFFFF',field:'#FFFFFF',focus:'#7C5CFF',err:'#C4232D',warn:'#B54708',ok:'#1A7F37',dis:'#8A94A3'}};
+const L={
+  fr:{title:'Ouvrir une URL',close:'Fermer',closeTip:'Fermer (Échap)',label:'URL d’une playlist HLS, d’un manifeste DASH, d’un segment ou d’un fichier',recent:'URL récentes',cert:'certificat ignoré',certTip:'Ouverte avec « Ignorer les erreurs de certificat »',hint:'Entrée : ouvrir · ↓ : URL récentes',cancel:'Annuler',cancelTip:'Échap',open:'Ouvrir',openTip:'Ouvrir l’URL (Entrée)',
+    ok:{m3u8:'URL valide · playlist HLS (.m3u8)',mpd:'URL valide · manifeste DASH (.mpd)',other:'URL valide · le type sera détecté à la lecture'},bad:{empty:'Saisissez une URL',scheme:'Seuls http:// et https:// sont acceptés (ici « {x} »)',host:'Hôte manquant après « // »',space:'Espace interdit dans une URL : encodez-le (%20)'}},
+  en:{title:'Open URL',close:'Close',closeTip:'Close (Esc)',label:'URL of an HLS playlist, a DASH manifest, a segment or a file',recent:'Recent URLs',cert:'certificate ignored',certTip:'Opened with “Ignore certificate errors”',hint:'Enter: open · ↓: recent URLs',cancel:'Cancel',cancelTip:'Esc',open:'Open',openTip:'Open the URL (Enter)',
+    ok:{m3u8:'Valid URL · HLS playlist (.m3u8)',mpd:'Valid URL · DASH manifest (.mpd)',other:'Valid URL · the type will be detected on read'},bad:{empty:'Type a URL',scheme:'Only http:// and https:// are accepted (here “{x}”)',host:'Host missing after “//”',space:'Spaces are not allowed in a URL: encode them (%20)'}}
+};
+const REC=[['master.m3u8','packager-lab.local','https://packager-lab.local/live/ch1/master.m3u8',true],['manifest.mpd','packager-lab.local','https://packager-lab.local/live/ch1_dash/manifest.mpd',true],['index.m3u8','vod-origin.lab:8443','https://vod-origin.lab:8443/vod/film42/index.m3u8',false],['seg_0415.m4s','packager-lab.local','https://packager-lab.local/live/ch1_cmaf/1080p/seg_0415.m4s',true]];
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[this.props.lang ?? 'fr'] || L.fr;
+    const url = this.state.url ?? this.props.value ?? REC[0][2];
+    let ok = false, msg;
+    const m = url.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^\/\s]*)/);
+    if (!url.trim()) msg = s.bad.empty;
+    else if (/\s/.test(url.trim())) msg = s.bad.space;
+    else if (!m) msg = s.bad.scheme.replace('{x}', url.split(':')[0]);
+    else if (!/^https?$/i.test(m[1])) msg = s.bad.scheme.replace('{x}', m[1] + '://');
+    else if (!m[2]) msg = s.bad.host;
+    else { ok = true; msg = /\.m3u8(\?|$)/.test(url) ? s.ok.m3u8 : (/\.mpd(\?|$)/.test(url) ? s.ok.mpd : s.ok.other); }
+    return {
+      t, s, theme, url, msg, invalid: !ok, msgLed: ok ? 'ok' : 'err', msgColor: ok ? t.tx2 : t.err, fieldBorder: ok ? t.line2 : t.err,
+      openBg: ok ? t.acc : t.bg3, openColor: ok ? t.accTx : t.dis,
+      setUrl: (e) => this.setState({url: e.target.value}),
+      recents: REC.map(r => ({name: r[0], host: r[1] + ' · ' + r[2].replace(/^https?:\/\/[^\/]+/, ''), url: r[2], cert: r[3], sel: r[2] === url, bg: r[2] === url ? t.sel : 'transparent', pick: () => this.setState({url: r[2]})}))
+    };
+  }
+}
+</script>
+</body>
+</html>

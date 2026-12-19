@@ -27,7 +27,20 @@ body{margin:0}
     </div>
     <sc-if value="{{open}}" hint-placeholder-val="{{ true }}">
       <div style="display: flex; align-items: center; gap: 6px">
-        <button title="{{s.famTip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx2}}; font: inherit; cursor: pointer; white-space: nowrap">{{s.fam}} <span style="color: {{t.tx}}">{{s.all}}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+        <div style="position: relative">
+          <button title="{{s.famTip}}" aria-haspopup="listbox" aria-expanded="{{famOpen}}" onClick="{{toggleFam}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx2}}; font: inherit; cursor: pointer; white-space: nowrap">{{s.fam}} <span style="color: {{t.tx}}">{{famValue}}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+          <sc-if value="{{famOpen}}" hint-placeholder-val="{{ false }}">
+            <div role="listbox" aria-multiselectable="true" aria-label="{{s.fam}}" style="position: absolute; left: 0; top: 28px; z-index: 5; width: 210px; padding: 4px; border: 1px solid {{t.line2}}; border-radius: 6px; background: {{t.bg2}}; box-shadow: 0 12px 32px rgba(0,0,0,0.45)">
+              <sc-for list="{{families}}" as="fm" hint-placeholder-count="8">
+                <label title="{{fm.tip}}" style="height: 24px; display: flex; align-items: center; gap: 8px; padding: 0 6px; border-radius: 4px; color: {{t.tx}}; cursor: pointer">
+                  <input type="checkbox" checked="{{fm.on}}" onChange="{{fm.toggle}}" style="margin: 0; accent-color: {{t.acc}}">
+                  <span style="flex: 1">{{fm.label}}</span>
+                  <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">{{fm.n}}</span>
+                </label>
+              </sc-for>
+            </div>
+          </sc-if>
+        </div>
         <button title="{{s.subTip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx2}}; font: inherit; cursor: pointer; white-space: nowrap">{{s.sub}} <span style="color: {{t.tx}}">{{s.all}}</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
         <label style="display: flex; align-items: center; gap: 6px; height: 24px; width: 240px; box-sizing: border-box; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx3}}">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
@@ -49,23 +62,30 @@ body{margin:0}
         <span role="columnheader" style="width: 70px; flex: none">{{s.cFam}}</span>
         <span role="columnheader" style="width: 130px; flex: none">{{s.cSub}}</span>
         <span role="columnheader" title="{{s.cImgTip}}" style="width: 76px; flex: none; text-align: right; padding-right: 16px">{{s.cImg}}</span>
-        <span role="columnheader" title="{{s.cPosTip}}" style="width: 120px; flex: none; text-align: right; padding-right: 16px">{{s.cPos}}</span>
+        <span role="columnheader" title="{{s.cPosTip}}" style="width: {{posW}}px; flex: none; padding-right: 16px">{{s.cPos}}</span>
         <span role="columnheader" style="flex: 1">{{s.cDesc}}</span>
       </div>
       <div style="flex: 1; min-height: 0; overflow: hidden">
         <sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
-          <button role="row" title="{{s.rowTip}}" onClick="{{r.click}}" style="width: 100%; height: 22px; display: flex; align-items: center; padding: 0 18px 0 12px; border: 0; border-left: 2px solid {{r.bar}}; background: {{r.bg}}; color: {{r.color}}; font: inherit; text-align: left; cursor: default">
-            <span role="cell" style="width: 104px; flex: none; display: flex; align-items: center; gap: 6px; padding-left: {{r.indent}}px">
+          <div role="row" title="{{s.rowTip}}" style="height: 22px; display: flex; align-items: center; padding: 0 18px 0 12px; background: {{r.bg}}; border-left: 2px solid {{r.bar}}; color: {{r.color}}">
+            <button onClick="{{r.click}}" aria-label="{{r.typeLabel}} — {{r.desc}}" style="width: 104px; flex: none; height: 22px; display: flex; align-items: center; gap: 6px; padding: 0 0 0 {{r.indent}}px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: default">
               <sc-if value="{{r.isGroup}}" hint-placeholder-val="{{ false }}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{r.caret}}"></path></svg></sc-if>
               <dc-import name="Led" state="{{r.k}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>
               <span style="color: {{r.typeColor}}">{{r.typeLabel}}</span>
-            </span>
+            </button>
             <span role="cell" style="width: 70px; flex: none; white-space: nowrap">{{r.fam}}</span>
             <span role="cell" style="width: 130px; flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: {{t.tx2}}">{{r.sub}}</span>
             <span role="cell" style="width: 76px; flex: none; box-sizing: border-box; padding-right: 16px; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; color: {{t.tx2}}">{{r.img}}</span>
-            <span role="cell" style="width: 120px; flex: none; box-sizing: border-box; padding-right: 16px; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; color: {{t.tx2}}">{{r.pos}}</span>
-            <span role="cell" style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: {{r.weight}}">{{r.desc}}<sc-if value="{{r.isGroup}}" hint-placeholder-val="{{ false }}"><span style="margin-left: 8px; padding: 0 6px; border-radius: 3px; background: {{t.bg3}}; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11px">× {{r.count}}</span></sc-if></span>
-          </button>
+            <span role="cell" style="width: {{posW}}px; flex: none; box-sizing: border-box; padding-right: 16px; display: flex; align-items: center; gap: 5px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; color: {{t.tx2}}; white-space: nowrap; overflow: hidden">
+              <sc-if value="{{r.posLink}}" hint-placeholder-val="{{ false }}"><button title="{{s.posLinkTip}}" style="padding: 0; border: 0; background: transparent; color: {{t.tx}}; font: inherit; text-decoration: underline; text-decoration-color: {{t.line2}}; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.pos}}</button></sc-if>
+              <sc-if value="{{r.posPlain}}" hint-placeholder-val="{{ true }}"><span style="overflow: hidden; text-overflow: ellipsis">{{r.pos}}</span></sc-if>
+            </span>
+            <span role="cell" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden">
+              <sc-if value="{{r.recon}}" hint-placeholder-val="{{ false }}"><span title="{{s.reconTip}}" style="flex: none; min-width: 14px; padding: 0 3px; border: 1px solid {{t.orig}}; border-radius: 3px; background: {{r.chipBg}}; color: {{r.chipColor}}; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center">R</span></sc-if>
+              <span style="overflow: hidden; text-overflow: ellipsis; font-weight: {{r.weight}}">{{r.desc}}</span>
+              <sc-if value="{{r.isGroup}}" hint-placeholder-val="{{ false }}"><span style="flex: none; padding: 0 6px; border-radius: 3px; background: {{t.bg3}}; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11px">× {{r.count}}</span></sc-if>
+            </span>
+          </div>
         </sc-for>
       </div>
       <div aria-hidden="true" style="position: absolute; right: 3px; top: 26px; bottom: 4px; width: 8px; border-radius: 4px; background: {{t.bg2}}">
@@ -75,22 +95,30 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"collapsed":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"$preview":{"width":1920,"height":212}}'>
-const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',field:'#0E1218',err:'#FF6B61',warn:'#F0883E',errBg:'rgba(255,107,97,0.10)',warnBg:'rgba(240,136,62,0.10)',accBg:'rgba(169,148,255,0.16)'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',field:'#FFFFFF',err:'#C4232D',warn:'#B54708',errBg:'rgba(196,35,45,0.07)',warnBg:'rgba(181,71,8,0.08)',accBg:'rgba(100,64,216,0.10)'}};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"collapsed":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"famOpen":{"editor":"boolean","default":false},"$preview":{"width":1920,"height":212}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',field:'#0E1218',err:'#FF6B61',warn:'#F0883E',errBg:'rgba(255,107,97,0.10)',warnBg:'rgba(240,136,62,0.10)',accBg:'rgba(169,148,255,0.16)',orig:'#8FA3B5'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',field:'#FFFFFF',err:'#C4232D',warn:'#B54708',errBg:'rgba(196,35,45,0.07)',warnBg:'rgba(181,71,8,0.08)',accBg:'rgba(100,64,216,0.10)',orig:'#5E7487'}};
 const L={
-  fr:{title:'Rapport',quick:'Filtres rapides',all:'Toutes',fam:'Famille',famTip:'Filtrer par famille : TS, HEVC, H.264, MPEG-2, Audio…',sub:'Sous-famille',subTip:'Filtrer par sous-famille : TR 101 290-1/-2, Syntax, Profiles, PSI/SI…',search:'Rechercher dans les descriptions',group:'Regrouper',groupTip:'Regrouper les messages identiques répétés',export:'Exporter',exportTip:'Exporter le rapport filtré en CSV ou texte (Ctrl+Maj+R)',collapse:'Replier',collapseTip:'Replier ou déplier le rapport (Ctrl+2)',
+  fr:{title:'Rapport',quick:'Filtres rapides',all:'Toutes',fam:'Famille',famTip:'Filtrer par famille : TS, H.264, HEVC, MPEG-2, HLS, DASH, MP4, Audio',sub:'Sous-famille',subTip:'Filtrer par sous-famille : TR 101 290-1/-2, Syntax, Playlist, Alignement, Reconstitution…',search:'Rechercher dans les descriptions',group:'Regrouper',groupTip:'Regrouper les messages identiques répétés',export:'Exporter',exportTip:'Exporter le rapport filtré en CSV ou texte (Ctrl+Maj+R)',collapse:'Replier',collapseTip:'Replier ou déplier le rapport (Ctrl+2)',
     types:{err:'Erreur',warn:'Avert.',info:'Info'},chipTip:{err:'Afficher / masquer les erreurs',warn:'Afficher / masquer les avertissements',info:'Afficher / masquer les informations'},chipLabel:{err:'erreurs',warn:'avert.',info:'infos'},
-    cType:'Type',cFam:'Famille',cSub:'Sous-famille',cImg:'Image',cImgTip:'Index de présentation de l’image concernée',cPos:'Position',cPosTip:'Offset en octets de l’octet de synchro du paquet',cDesc:'Description',rowTip:'Double-clic : aller à l’image et à l’élément concernés',
-    total:(n,l)=>n+' messages · 1 groupe',busy:'Indexation en cours — les messages arrivent progressivement',
-    d:{cc:'1.4 Continuity count error',cc1:'Continuity count : attendu 7, reçu 9 · PID 0x0101',cc2:'Continuity count : attendu 12, reçu 14 · PID 0x0101',cc3:'Continuity count : attendu 3, reçu 4 · PID 0x0101',pcr:'2.5 PCR accuracy : écart 612 ns (> ±500 ns) · PID 0x0100',sei:'SEI mastering_display_colour_volume absente alors que transfer_characteristics = 16 (PQ)',prog:'Programme 1 « Canal Démo UHD » (SDT) · PMT PID 0x1000',pcrpid:'PCR porté par le PID vidéo 0x0100',prof:'HEVC Main 10, niveau 5.1, Main tier · 3840 × 2160p50',sub:'PID 0x0103 DVB Subtitles : analyse détaillée non prise en charge',scte:'PID 0x01F4 SCTE-35 : analyse détaillée non prise en charge',eac:'PID 0x0102 E-AC-3 5.1 · 48 kHz · 640 kbit/s',idx:'Indexation terminée : 69 092 images, 22 970 569 paquets · index mis en cache'}},
-  en:{title:'Report',quick:'Quick filters',all:'All',fam:'Family',famTip:'Filter by family: TS, HEVC, H.264, MPEG-2, Audio…',sub:'Subfamily',subTip:'Filter by subfamily: TR 101 290-1/-2, Syntax, Profiles, PSI/SI…',search:'Search descriptions',group:'Group repeats',groupTip:'Group identical repeated messages',export:'Export',exportTip:'Export the filtered report as CSV or text (Ctrl+Shift+R)',collapse:'Collapse',collapseTip:'Collapse or expand the report (Ctrl+2)',
+    cType:'Type',cFam:'Famille',cSub:'Sous-famille',cImg:'Image',cImgTip:'Index de présentation de l’image concernée',cPos:'Position',cPosTip:'Octet (fichier), segment + offset, ligne de manifeste ou chemin DASH',cDesc:'Description',rowTip:'Double-clic : aller à l’image et à l’élément concernés',posLinkTip:'Ouvrir la vue Manifeste sur cette ligne',reconTip:'Concerne un segment reconstitué (hors du manifeste)',
+    total:(n,g)=>n+' messages · '+g+' groupe'+(g>1?'s':''),busy:'Indexation en cours — les messages arrivent progressivement',
+    d:{cc:'1.4 Continuity count error',cc1:'Continuity count : attendu 7, reçu 9 · PID 0x0101',cc2:'Continuity count : attendu 12, reçu 14 · PID 0x0101',cc3:'Continuity count : attendu 3, reçu 4 · PID 0x0101',pcr:'2.5 PCR accuracy : écart 612 ns (> ±500 ns) · PID 0x0100',sei:'SEI mastering_display_colour_volume absente alors que transfer_characteristics = 16 (PQ)',prog:'Programme 1 « Canal Démo UHD » (SDT) · PMT PID 0x1000',pcrpid:'PCR porté par le PID vidéo 0x0100',prof:'HEVC Main 10, niveau 5.1, Main tier · 3840 × 2160p50',sub:'PID 0x0103 DVB Subtitles : analyse détaillée non prise en charge',scte:'PID 0x01F4 SCTE-35 : analyse détaillée non prise en charge',eac:'PID 0x0102 E-AC-3 5.1 · 48 kHz · 640 kbit/s',idx:'Indexation terminée : 69 092 images, 22 970 569 paquets · index mis en cache',
+      o1:'EXTINF 6,6 s > EXT-X-TARGETDURATION 6 (playlist 1080p, segment 421)',o2:'Segment 418 de 720p décalé de 40 ms par rapport à 1080p',o3:'Variante 360p injoignable (HTTP 404) : 360p/index.m3u8',o4:'Segment 389 absent du serveur (HTTP 404)',o5:'Manifeste en direct : pas d’EXT-X-ENDLIST (fenêtre de 10 segments)',o6:'1.4 CC à la limite des segments 390/391 · PID 0x0100 — rétrogradé : discontinuité éventuellement non déclarée',o7:'48 segments reconstitués par listage du dossier (367–411, 422–424)',o8:'H.264 High 4.0 · 1920 × 1080p25 · avc1.640028',
+      d1:'SegmentTimeline : @t discontinu, écart de 3 600 (40 ms) avant $Number$ 1848',d2:'MPD en direct (type="dynamic") : @minimumUpdatePeriod 2 s, @timeShiftBufferDepth 60 s',d3:'EventStream SCTE-35 : 2 Event, @presentationTime cohérent avec la Period',
+      m1:'moov en fin de fichier : lecture progressive impossible sans tout télécharger',m2:'H.264 High 4.0 · 1920 × 1080p25 · 63 451 échantillons',
+      f1:'Segment d’initialisation absent : codec inconnu, images non décodées',f2:'2 boîtes emsg : urn:scte:scte35:2013:bin, https://aomedia.org/emsg/ID3'}},
+  en:{title:'Report',quick:'Quick filters',all:'All',fam:'Family',famTip:'Filter by family: TS, H.264, HEVC, MPEG-2, HLS, DASH, MP4, Audio',sub:'Subfamily',subTip:'Filter by subfamily: TR 101 290-1/-2, Syntax, Playlist, Alignment, Reconstruction…',search:'Search descriptions',group:'Group repeats',groupTip:'Group identical repeated messages',export:'Export',exportTip:'Export the filtered report as CSV or text (Ctrl+Shift+R)',collapse:'Collapse',collapseTip:'Collapse or expand the report (Ctrl+2)',
     types:{err:'Error',warn:'Warning',info:'Info'},chipTip:{err:'Show / hide errors',warn:'Show / hide warnings',info:'Show / hide information'},chipLabel:{err:'errors',warn:'warnings',info:'info'},
-    cType:'Type',cFam:'Family',cSub:'Subfamily',cImg:'Picture',cImgTip:'Presentation index of the picture concerned',cPos:'Position',cPosTip:'Byte offset of the packet sync byte',cDesc:'Description',rowTip:'Double-click: go to the picture and element concerned',
-    total:(n,l)=>n+' messages · 1 group',busy:'Indexing in progress — messages arrive progressively',
-    d:{cc:'1.4 Continuity count error',cc1:'Continuity count: expected 7, received 9 · PID 0x0101',cc2:'Continuity count: expected 12, received 14 · PID 0x0101',cc3:'Continuity count: expected 3, received 4 · PID 0x0101',pcr:'2.5 PCR accuracy: deviation 612 ns (> ±500 ns) · PID 0x0100',sei:'mastering_display_colour_volume SEI missing while transfer_characteristics = 16 (PQ)',prog:'Program 1 “Canal Démo UHD” (SDT) · PMT PID 0x1000',pcrpid:'PCR carried by video PID 0x0100',prof:'HEVC Main 10, level 5.1, Main tier · 3840 × 2160p50',sub:'PID 0x0103 DVB Subtitles: detailed analysis not supported',scte:'PID 0x01F4 SCTE-35: detailed analysis not supported',eac:'PID 0x0102 E-AC-3 5.1 · 48 kHz · 640 kbit/s',idx:'Indexing complete: 69,092 pictures, 22,970,569 packets · index cached'}}
+    cType:'Type',cFam:'Family',cSub:'Subfamily',cImg:'Picture',cImgTip:'Presentation index of the picture concerned',cPos:'Position',cPosTip:'Byte (file), segment + offset, manifest line or DASH path',cDesc:'Description',rowTip:'Double-click: go to the picture and element concerned',posLinkTip:'Open the Manifest view at this line',reconTip:'Concerns a reconstructed segment (outside the manifest)',
+    total:(n,g)=>n+' messages · '+g+' group'+(g>1?'s':''),busy:'Indexing in progress — messages arrive progressively',
+    d:{cc:'1.4 Continuity count error',cc1:'Continuity count: expected 7, received 9 · PID 0x0101',cc2:'Continuity count: expected 12, received 14 · PID 0x0101',cc3:'Continuity count: expected 3, received 4 · PID 0x0101',pcr:'2.5 PCR accuracy: deviation 612 ns (> ±500 ns) · PID 0x0100',sei:'mastering_display_colour_volume SEI missing while transfer_characteristics = 16 (PQ)',prog:'Program 1 “Canal Démo UHD” (SDT) · PMT PID 0x1000',pcrpid:'PCR carried by video PID 0x0100',prof:'HEVC Main 10, level 5.1, Main tier · 3840 × 2160p50',sub:'PID 0x0103 DVB Subtitles: detailed analysis not supported',scte:'PID 0x01F4 SCTE-35: detailed analysis not supported',eac:'PID 0x0102 E-AC-3 5.1 · 48 kHz · 640 kbit/s',idx:'Indexing complete: 69,092 pictures, 22,970,569 packets · index cached',
+      o1:'EXTINF 6.6 s > EXT-X-TARGETDURATION 6 (1080p playlist, segment 421)',o2:'720p segment 418 offset by 40 ms from 1080p',o3:'360p variant unreachable (HTTP 404): 360p/index.m3u8',o4:'Segment 389 missing from the server (HTTP 404)',o5:'Live manifest: no EXT-X-ENDLIST (10-segment window)',o6:'1.4 CC at the 390/391 segment boundary · PID 0x0100 — downgraded: possibly undeclared discontinuity',o7:'48 segments reconstructed by listing the folder (367–411, 422–424)',o8:'H.264 High 4.0 · 1920 × 1080p25 · avc1.640028',
+      d1:'SegmentTimeline: @t discontinuity, 3,600 gap (40 ms) before $Number$ 1848',d2:'Live MPD (type="dynamic"): @minimumUpdatePeriod 2 s, @timeShiftBufferDepth 60 s',d3:'SCTE-35 EventStream: 2 Events, @presentationTime consistent with the Period',
+      m1:'moov at end of file: progressive playback impossible without a full download',m2:'H.264 High 4.0 · 1920 × 1080p25 · 63,451 samples',
+      f1:'Initialization segment missing: codec unknown, pictures not decoded',f2:'2 emsg boxes: urn:scte:scte35:2013:bin, https://aomedia.org/emsg/ID3'}}
 };
-const MSG=[
-  {id:'cc',k:'err',fam:'TS',sub:'TR 101 290-1',img:null,pos:null,at:9.65,group:true,count:3,children:[
+const TSMSG=[
+  {id:'cc',k:'err',fam:'TS',sub:'TR 101 290-1',img:null,pos:null,at:9.65,group:true,children:[
     {id:'cc1',k:'err',fam:'TS',sub:'TR 101 290-1',img:6670,pos:416874960,at:9.65},
     {id:'cc2',k:'err',fam:'TS',sub:'TR 101 290-1',img:29561,pos:1847562480,at:42.8},
     {id:'cc3',k:'err',fam:'TS',sub:'TR 101 290-1',img:51253,pos:3203312448,at:74.2}]},
@@ -104,19 +132,50 @@ const MSG=[
   {id:'scte',k:'info',fam:'TS',sub:'Parsing',img:null,pos:9212,at:0},
   {id:'idx',k:'info',fam:'TS',sub:'Indexing',img:null,pos:null,at:100}
 ];
-const nf=(n,l)=>n===null||n===undefined?'—':String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':' ');
+const OTTMSG=[
+  {id:'o1',k:'err',fam:'HLS',sub:'Playlist',img:8100,posTxt:['1080p · ligne 37','1080p · line 37'],link:true,at:0},
+  {id:'o2',k:'err',fam:'HLS',sub:'Alignement',subEn:'Alignment',img:7650,posTxt:['720p · ligne 29','720p · line 29'],link:true,at:0},
+  {id:'o3',k:'err',fam:'HLS',sub:'Accès',subEn:'Access',img:null,posTxt:['master · ligne 13','master · line 13'],link:true,at:0},
+  {id:'o4',k:'err',fam:'HLS',sub:'Reconstitution',subEn:'Reconstruction',img:3300,posTxt:['seg. 389','seg. 389'],recon:true,at:0},
+  {id:'o5',k:'warn',fam:'HLS',sub:'Playlist',img:null,posTxt:['1080p · ligne 38','1080p · line 38'],link:true,at:0},
+  {id:'o6',k:'warn',fam:'TS',sub:'TR 101 290-1',img:3600,posTxt:['seg. 391 + 0x0','seg. 391 + 0x0'],recon:true,at:0},
+  {id:'o7',k:'info',fam:'HLS',sub:'Reconstitution',subEn:'Reconstruction',img:null,posTxt:['—','—'],at:0},
+  {id:'o8',k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['seg. 367 + 0x178','seg. 367 + 0x178'],at:0}
+];
+const DASHMSG=[
+  {id:'d1',k:'warn',fam:'DASH',sub:'SegmentTimeline',img:7200,posTxt:['Period[0]/AdaptationSet[0]/Representation[v720]','Period[0]/AdaptationSet[0]/Representation[v720]'],link:true,at:0},
+  {id:'d2',k:'warn',fam:'DASH',sub:'MPD',img:null,posTxt:['MPD@type','MPD@type'],link:true,at:0},
+  {id:'d3',k:'info',fam:'DASH',sub:'EventStream',img:null,posTxt:['Period[0]/EventStream[0]','Period[0]/EventStream[0]'],link:true,at:0}
+];
+const MP4MSG=[
+  {id:'m1',k:'warn',fam:'MP4',sub:'Structure',img:null,posTxt:['0x6D9A0B20 (moov)','0x6D9A0B20 (moov)'],at:0},
+  {id:'m2',k:'info',fam:'H.264',sub:'Profiles',img:0,posTxt:['0x00000028','0x00000028'],at:0}
+];
+const FRAGMSG=[
+  {id:'f1',k:'warn',fam:'MP4',sub:'Init',img:null,posTxt:['seg_0415.m4s + 0x0','seg_0415.m4s + 0x0'],at:0},
+  {id:'f2',k:'info',fam:'MP4',sub:'emsg',img:null,posTxt:['seg_0415.m4s + 0x18','seg_0415.m4s + 0x18'],at:0}
+];
+const FAMS=['TS','H.264','HEVC','MPEG-2','HLS','DASH','MP4','Audio'];
+const nf=(n,l)=>n===null||n===undefined?'—':String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':'\u202F');
 class Component extends DCLogic {
   renderVals() {
     const lang = this.props.lang ?? 'fr';
+    const en = lang === 'en';
     const theme = this.props.theme ?? 'dark';
     const t = TH[theme] || TH.dark;
     const s = L[lang] || L.fr;
+    const source = this.props.source ?? 'ts';
+    const ott = source === 'hls' || source === 'cmaf';
+    const MSG = ott ? OTTMSG : (source === 'dash' ? DASHMSG : (source === 'mp4' ? MP4MSG : (source === 'fragment' ? FRAGMSG : TSMSG)));
     const idx = Number(this.props.indexing ?? 100);
     const hide = this.state.hide ?? {};
+    const famHide = this.state.famHide ?? {};
     const expanded = this.state.expanded ?? true;
     const grouped = this.state.grouped ?? true;
-    const sel = this.state.sel ?? 'sei';
-    const visible = (m) => m.at <= idx;
+    const sel = this.state.sel ?? (ott ? 'o1' : (source === 'ts' ? 'sei' : MSG[0].id));
+    const famOpen = this.state.famOpen ?? !!this.props.famOpen;
+    const origin = this.props.origin ?? 'a';
+    const visible = (m) => m.at <= idx && !famHide[m.fam];
     const flat = [];
     MSG.forEach(m => { if (m.group) m.children.forEach(c => flat.push(c)); else flat.push(m); });
     const counts = {err: 0, warn: 0, info: 0};
@@ -124,9 +183,11 @@ class Component extends DCLogic {
     const mk = (m, child) => {
       const isSel = m.id === sel;
       const tint = m.k === 'err' ? t.errBg : (m.k === 'warn' ? t.warnBg : 'transparent');
+      const pos = m.posTxt ? m.posTxt[en ? 1 : 0] : nf(m.pos, lang);
       return {
         k: m.k, typeLabel: s.types[m.k], typeColor: m.k === 'err' ? t.err : (m.k === 'warn' ? t.warn : t.tx2),
-        fam: m.fam, sub: m.sub, img: nf(m.img, lang), pos: nf(m.pos, lang), desc: s.d[m.id],
+        fam: m.fam, sub: en && m.subEn ? m.subEn : m.sub, img: nf(m.img, lang), pos, posLink: !!m.link, posPlain: !m.link, desc: s.d[m.id] || '',
+        recon: !!m.recon, chipBg: origin === 'b' ? t.orig : 'transparent', chipColor: origin === 'b' ? t.bg1 : t.orig,
         isGroup: !!m.group, count: m.group ? m.children.filter(visible).length : 0, caret: expanded ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6',
         indent: child ? 18 : 0, weight: m.group ? 500 : 400,
         bg: isSel ? t.sel : tint, bar: isSel ? t.acc : 'transparent', color: t.tx,
@@ -149,13 +210,20 @@ class Component extends DCLogic {
         border: on ? t.line2 : t.line, bg: on ? t.bg3 : 'transparent', color: on ? t.tx : t.tx3,
         toggle: () => this.setState({hide: Object.assign({}, hide, {[k]: on})})};
     });
+    const famCount = {};
+    flat.forEach(m => { famCount[m.fam] = (famCount[m.fam] || 0) + 1; });
+    const families = FAMS.map(f => ({label: f, n: String(famCount[f] || 0), on: !famHide[f], tip: f, toggle: () => this.setState({famHide: Object.assign({}, famHide, {[f]: !famHide[f]})})}));
+    const nHidden = FAMS.filter(f => famHide[f]).length;
     const collapsed = !!this.props.collapsed;
     const n = counts.err + counts.warn + counts.info;
     return {
-      t, s, theme, rows, chips, grouped, open: !collapsed,
+      t, s, theme, rows, chips, grouped, open: !collapsed, famOpen, families,
+      famValue: nHidden ? (FAMS.length - nHidden) + ' / ' + FAMS.length : s.all,
+      toggleFam: () => this.setState({famOpen: !famOpen}),
       toggleGroup: () => this.setState({grouped: !grouped}),
       collapseIcon: collapsed ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6',
-      totalTxt: idx < 100 ? s.busy : s.total(n, lang)
+      posW: source === 'dash' ? 330 : (source === 'ts' ? 120 : 170),
+      totalTxt: idx < 100 ? s.busy : s.total(n, source === 'ts' ? 1 : 0)
     };
   }
 }

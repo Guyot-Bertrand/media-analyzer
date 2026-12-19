@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Arbre des boîtes MP4</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: {{dir}}; gap: 1px; overflow: hidden; background: {{t.line}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <section aria-label="{{s.tree}}" style="flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
+    <div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx2}}">
+      <span style="font-weight: 600">{{s.tree}}</span>
+      <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx3}}">{{fileName}}</span>
+      <div style="flex: 1"></div>
+      <span title="{{s.ref}}" style="color: {{t.tx3}}">ISO/IEC 14496-12</span>
+    </div>
+    <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
+      <span role="columnheader" style="flex: 1">{{s.cBox}}</span>
+      <span role="columnheader" title="{{s.cOffTip}}" style="width: 70px; text-align: right">Offset</span>
+      <span role="columnheader" title="{{s.cSizeTip}}" style="width: 86px; text-align: right">{{s.cSize}}</span>
+    </div>
+    <div role="tree" aria-label="{{s.tree}}" style="flex: 1; min-height: 0; overflow: auto">
+      <sc-for list="{{boxes}}" as="b" hint-placeholder-count="10">
+        <button role="treeitem" aria-selected="{{b.sel}}" title="{{b.tip}}" onClick="{{b.pick}}" style="width: 100%; height: 22px; display: flex; align-items: center; padding: 0 10px; border: 0; border-left: 2px solid {{b.bar}}; background: {{b.bg}}; color: {{t.tx}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-align: left; cursor: default">
+          <span style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; padding-left: {{b.indent}}px; white-space: nowrap; overflow: hidden">
+            <span aria-hidden="true" style="width: 10px; flex: none; color: {{t.tx3}}"><sc-if value="{{b.node}}" hint-placeholder-val="{{ false }}"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></sc-if></span>
+            <span style="font-weight: 600">{{b.type}}</span>
+            <span style="font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11px; color: {{t.tx3}}; overflow: hidden; text-overflow: ellipsis">{{b.note}}</span>
+            <sc-if value="{{b.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{b.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+            <sc-if value="{{b.evt}}" hint-placeholder-val="{{ false }}"><svg width="9" height="9" viewBox="0 0 12 12" role="img" aria-label="{{s.evt}}"><path d="M6 0.8L11.2 6 6 11.2 0.8 6z" fill="{{t.evt}}"></path></svg></sc-if>
+          </span>
+          <span style="width: 70px; text-align: right; color: {{t.tx2}}">{{b.off}}</span>
+          <span style="width: 86px; text-align: right; color: {{t.tx2}}">{{b.size}}</span>
+        </button>
+      </sc-for>
+    </div>
+  </section>
+  <section aria-label="{{s.fields}}" style="flex: 1.3 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
+    <div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx2}}">
+      <span style="font-weight: 600">{{s.fields}}</span>
+      <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">{{selType}}</span>
+      <span style="color: {{t.tx3}}">{{selNote}}</span>
+    </div>
+    <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
+      <span role="columnheader" style="width: 40%; flex: none">{{s.cField}}</span>
+      <span role="columnheader" style="width: 96px; flex: none; text-align: right; padding-right: 12px">{{s.cVal}}</span>
+      <span role="columnheader" style="flex: 1; min-width: 0">{{s.cInt}}</span>
+    </div>
+    <div style="flex: 1; min-height: 0; overflow: auto">
+      <sc-for list="{{fields}}" as="f" hint-placeholder-count="8">
+        <div role="row" title="{{f.tip}}" style="min-height: 21px; display: flex; align-items: center; padding: 0 10px; border-left: 2px solid {{f.bar}}; background: {{f.bg}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
+          <span role="gridcell" style="width: 40%; flex: none; color: {{f.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.k}}</span>
+          <span role="gridcell" style="width: 96px; flex: none; box-sizing: border-box; text-align: right; padding-right: 12px; color: {{f.vColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.v}}</span>
+          <span role="gridcell" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; color: {{f.iColor}}; overflow: hidden">
+            <sc-if value="{{f.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{f.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{f.i}}</span>
+          </span>
+        </div>
+      </sc-for>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"layout":{"editor":"enum","options":["row","stack"],"default":"row"},"file":{"editor":"enum","options":["segment","init"],"default":"segment"},"$preview":{"width":640,"height":560}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',err:'#FF6B61',errBg:'rgba(255,107,97,0.12)',evt:'#C3CAD6'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',err:'#C4232D',errBg:'rgba(196,35,45,0.08)',evt:'#4A5568'}};
+const L={
+  fr:{tree:'Boîtes',fields:'Champs',ref:'ISO Base Media File Format',cBox:'Boîte',cOffTip:'Offset de la boîte dans le fichier, en octets',cSize:'Taille',cSizeTip:'Taille de la boîte (en-tête compris), en octets',cField:'Champ',cVal:'Valeur',cInt:'Interprétation',evt:'Événement',
+    notes:{styp:'type de segment · msdh, cmfs',emsg1:'SCTE-35 · id 1',emsg2:'ID3 · id 415',moof:'fragment',mfhd:'sequence_number 415',traf:'piste 1',tfhd:'track_ID 1',tfdt:'discontinu',trun:'150 échantillons',mdat:'données',ftyp:'cmfc, iso6',moov:'',mvhd:'timescale 1 000',trak:'vidéo',tkhd:'1920 × 1080',mdia:'',mdhd:'timescale 90 000',hdlr:'vide',minf:'',stbl:'',stsd:'1 entrée',avc1:'1920 × 1080',avcC:'High 4.0',mvex:'fragmenté',trex:'track_ID 1'},
+    tfdt:[['size','20','',''],['type','tfdt','',''],['version','1','64 bits',''],['flags','0x000000','',''],['baseMediaDecodeTime','26 816 400','Attendu 26 820 000 (fin du fragment 414) : écart −3 600 (−40 ms)','err']],
+    emsg1:[['size','72','',''],['version','1','presentation_time absolu',''],['scheme_id_uri','urn:scte:scte35:2013:bin','SCTE 214-3',''],['value','""','',''],['timescale','90 000','',''],['presentation_time','26 820 000','00:04:48.000 · image 7 200',''],['event_duration','1 620 000','18,000 s',''],['id','1','',''],['message_data','35 octets','FC 30 25 00 … splice_insert out','']],
+    emsg2:[['size','64','',''],['version','1','',''],['scheme_id_uri','https://aomedia.org/emsg/ID3','AOM ID3 in emsg',''],['timescale','90 000','',''],['presentation_time','26 820 000','',''],['event_duration','0xFFFFFFFF','durée inconnue',''],['id','415','',''],['message_data','28 octets','ID3v2.4 TXXX seg=415','']],
+    trun:[['size','1 160','',''],['version','0','',''],['flags','0x000F01','data_offset, durée, taille, flags, cts',''],['sample_count','150','6,000 s à 25 i/s',''],['data_offset','1 248','→ mdat + 8',''],['sample[0].flags','0x02000000','sync (IDR)','']],
+    mfhd:[['size','16','',''],['sequence_number','415','= séquence média HLS','']],
+    tfhd:[['size','28','',''],['flags','0x020038','default-base-is-moof',''],['track_ID','1','',''],['default_sample_duration','3 600','40 ms','']],
+    avcC:[['configurationVersion','1','',''],['AVCProfileIndication','100','High',''],['profile_compatibility','0x00','',''],['AVCLevelIndication','40','Level 4.0',''],['lengthSizeMinusOne','3','longueur NAL sur 4 octets',''],['numOfSequenceParameterSets','1','SPS 25 octets',''],['numOfPictureParameterSets','1','PPS 4 octets','']],
+    generic:[['size','—','Sélectionnez une boîte détaillée',''],['type','—','','']]},
+  en:{tree:'Boxes',fields:'Fields',ref:'ISO Base Media File Format',cBox:'Box',cOffTip:'Box offset in the file, in bytes',cSize:'Size',cSizeTip:'Box size (header included), in bytes',cField:'Field',cVal:'Value',cInt:'Interpretation',evt:'Event',
+    notes:{styp:'segment type · msdh, cmfs',emsg1:'SCTE-35 · id 1',emsg2:'ID3 · id 415',moof:'fragment',mfhd:'sequence_number 415',traf:'track 1',tfhd:'track_ID 1',tfdt:'discontinuous',trun:'150 samples',mdat:'data',ftyp:'cmfc, iso6',moov:'',mvhd:'timescale 1,000',trak:'video',tkhd:'1920 × 1080',mdia:'',mdhd:'timescale 90,000',hdlr:'vide',minf:'',stbl:'',stsd:'1 entry',avc1:'1920 × 1080',avcC:'High 4.0',mvex:'fragmented',trex:'track_ID 1'},
+    tfdt:[['size','20','',''],['type','tfdt','',''],['version','1','64-bit',''],['flags','0x000000','',''],['baseMediaDecodeTime','26,816,400','Expected 26,820,000 (end of fragment 414): gap −3,600 (−40 ms)','err']],
+    emsg1:[['size','72','',''],['version','1','absolute presentation_time',''],['scheme_id_uri','urn:scte:scte35:2013:bin','SCTE 214-3',''],['value','""','',''],['timescale','90,000','',''],['presentation_time','26,820,000','00:04:48.000 · picture 7,200',''],['event_duration','1,620,000','18.000 s',''],['id','1','',''],['message_data','35 bytes','FC 30 25 00 … splice_insert out','']],
+    emsg2:[['size','64','',''],['version','1','',''],['scheme_id_uri','https://aomedia.org/emsg/ID3','AOM ID3 in emsg',''],['timescale','90,000','',''],['presentation_time','26,820,000','',''],['event_duration','0xFFFFFFFF','unknown duration',''],['id','415','',''],['message_data','28 bytes','ID3v2.4 TXXX seg=415','']],
+    trun:[['size','1,160','',''],['version','0','',''],['flags','0x000F01','data_offset, duration, size, flags, cts',''],['sample_count','150','6.000 s at 25 fps',''],['data_offset','1,248','→ mdat + 8',''],['sample[0].flags','0x02000000','sync (IDR)','']],
+    mfhd:[['size','16','',''],['sequence_number','415','= HLS media sequence','']],
+    tfhd:[['size','28','',''],['flags','0x020038','default-base-is-moof',''],['track_ID','1','',''],['default_sample_duration','3,600','40 ms','']],
+    avcC:[['configurationVersion','1','',''],['AVCProfileIndication','100','High',''],['profile_compatibility','0x00','',''],['AVCLevelIndication','40','Level 4.0',''],['lengthSizeMinusOne','3','4-byte NAL length',''],['numOfSequenceParameterSets','1','SPS 25 bytes',''],['numOfPictureParameterSets','1','PPS 4 bytes','']],
+    generic:[['size','—','Select a detailed box',''],['type','—','','']]}
+};
+const SEG=[['styp',0,'styp',0,24],['emsg1',0,'emsg',24,72,1],['emsg2',0,'emsg',96,64,1],['moof',0,'moof',160,1240,0,1],['mfhd',1,'mfhd',168,16],['traf',1,'traf',184,1216,0,1],['tfhd',2,'tfhd',192,28],['tfdt',2,'tfdt',220,20,0,0,'err'],['trun',2,'trun',240,1160],['mdat',0,'mdat',1400,4512880]];
+const INIT=[['ftyp',0,'ftyp',0,28],['moov',0,'moov',28,812,0,1],['mvhd',1,'mvhd',36,108],['trak',1,'trak',144,620,0,1],['tkhd',2,'tkhd',152,92],['mdia',2,'mdia',244,520,0,1],['mdhd',3,'mdhd',252,32],['hdlr',3,'hdlr',284,45],['minf',3,'minf',329,435,0,1],['stbl',4,'stbl',353,411,0,1],['stsd',5,'stsd',361,171,0,1],['avc1',6,'avc1',377,155,0,1],['avcC',7,'avcC',463,47],['mvex',1,'mvex',764,40,0,1],['trex',2,'trex',772,32]];
+const nf=(n,l)=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':'\u202F');
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const init = (this.props.file ?? 'segment') === 'init';
+    const list = init ? INIT : SEG;
+    const sel = this.state.sel ?? (init ? 'avcC' : 'tfdt');
+    const boxes = list.map(b => {
+      const isSel = b[0] === sel;
+      return {type: b[2], note: s.notes[b[0]] || '', indent: b[1] * 14, off: nf(b[3], lang), size: nf(b[4], lang), evt: !!b[5], node: !!b[6], hasLed: !!b[7], led: b[7] || 'ok',
+        sel: isSel, bg: isSel ? t.sel : 'transparent', bar: isSel ? t.acc : 'transparent', tip: b[2] + ' @ ' + b[3] + ' · ' + b[4] + (lang === 'en' ? ' bytes' : ' octets'),
+        pick: () => this.setState({sel: b[0]})};
+    });
+    const raw = s[sel] || s.generic;
+    const fields = raw.map(f => ({k: f[0], v: f[1], i: f[2], hasLed: !!f[3], led: f[3] || 'ok', tip: f[0] + ' = ' + f[1] + (f[2] ? ' — ' + f[2] : ''),
+      bg: f[3] === 'err' ? t.errBg : 'transparent', bar: f[3] === 'err' ? t.err : 'transparent', color: f[3] === 'err' ? t.err : t.tx2, vColor: f[3] === 'err' ? t.err : t.tx, iColor: f[3] === 'err' ? t.err : t.tx2}));
+    const cur = list.find(b => b[0] === sel) || list[0];
+    const stack = (this.props.layout ?? 'row') === 'stack';
+    return {t, s, theme, boxes, fields, dir: stack ? 'column' : 'row', interpW: stack ? 150 : 240,
+      fileName: init ? 'init.mp4' : 'seg_0415.m4s', selType: cur[2], selNote: s.notes[cur[0]] || ''};
+  }
+}
+</script>
+</body>
+</html>

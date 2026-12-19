@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Fragment sans segment d’initialisation</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; overflow: auto; background: {{t.video}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div role="region" aria-labelledby="fi-title" style="width: 100%; max-width: 620px; display: flex; flex-direction: column; gap: 14px; padding: 22px 24px; border: 1px solid {{t.line2}}; border-radius: 10px; background: {{t.bg2}}">
+    <div style="display: flex; align-items: flex-start; gap: 12px">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"></path></svg>
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <h2 id="fi-title" style="margin: 0; font-size: 15px; line-height: 20px; font-weight: 600">{{s.title}}</h2>
+        <span style="color: {{t.tx2}}; line-height: 18px">{{s.body}}</span>
+      </div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 6px; background: {{t.bg1}}">
+      <span style="font-size: 11px; font-weight: 600; color: {{t.tx2}}">{{s.still}}</span>
+      <sc-for list="{{still}}" as="x" hint-placeholder-count="3">
+        <span style="display: flex; align-items: center; gap: 8px"><dc-import name="Led" state="ok" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{x}}</span>
+      </sc-for>
+      <span style="display: flex; align-items: center; gap: 8px; color: {{t.tx3}}"><dc-import name="Led" state="off" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{s.notYet}}</span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid {{t.line2}}; border-radius: 6px">
+      <span style="font-size: 11px; font-weight: 600; color: {{t.tx2}}">{{s.found}}</span>
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="1.8" stroke-linecap="round" role="img" aria-label="URL"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></svg>
+        <span style="flex: 1; min-width: 0; font-family: IBM Plex Mono, monospace; font-size: 11.5px; overflow-wrap: anywhere">https://packager-lab.local/live/ch1_cmaf/1080p/init.mp4</span>
+        <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">840 o · avc1 · track_ID 1</span>
+      </div>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button title="{{s.useTip}}" style="height: 30px; padding: 0 14px; border: 0; border-radius: 5px; background: {{t.acc}}; color: {{t.accTx}}; font: inherit; font-weight: 600; cursor: pointer">{{s.use}}</button>
+        <button title="{{s.pickTip}}" style="height: 30px; padding: 0 12px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer">{{s.pick}}</button>
+      </div>
+    </div>
+    <span style="font-size: 11px; color: {{t.tx3}}">{{s.hint}}</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accTx:'#0B0E13',video:'#000000'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accTx:'#FFFFFF',video:'#15181D'}};
+const L={
+  fr:{title:'Pas d’image : segment d’initialisation manquant',body:'seg_0415.m4s est un fragment fMP4 (styp, emsg, moof, mdat) sans moov. Le codec et ses paramètres (stsd, avcC) sont dans le segment d’initialisation de la variante : sans lui, les images ne peuvent pas être décodées.',still:'Déjà disponible',stillList:['Arbre des boîtes et champs (onglet Boîtes)','2 événements emsg : SCTE-35 et ID3','Horodatage tfdt et 150 échantillons (trun)'],notYet:'Images, syntaxe H.264 et débits : après désignation',found:'Segment d’initialisation trouvé dans le même dossier',use:'Utiliser init.mp4',useTip:'Associer ce segment d’initialisation et décoder le fragment (Entrée)',pick:'Choisir un fichier ou une URL…',pickTip:'Désigner un autre segment d’initialisation (Ctrl+I)',hint:'Désigner le segment d’initialisation : Ctrl+I · le choix est mémorisé pour les fragments de ce dossier'},
+  en:{title:'No picture: initialization segment missing',body:'seg_0415.m4s is an fMP4 fragment (styp, emsg, moof, mdat) without moov. The codec and its parameters (stsd, avcC) live in the variant’s initialization segment: without it, pictures cannot be decoded.',still:'Already available',stillList:['Box tree and fields (Boxes tab)','2 emsg events: SCTE-35 and ID3','tfdt timestamp and 150 samples (trun)'],notYet:'Pictures, H.264 syntax and bitrates: once it is set',found:'Initialization segment found in the same folder',use:'Use init.mp4',useTip:'Associate this initialization segment and decode the fragment (Enter)',pick:'Choose a file or a URL…',pickTip:'Set another initialization segment (Ctrl+I)',hint:'Set initialization segment: Ctrl+I · the choice is remembered for fragments in this folder'}
+};
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[this.props.lang ?? 'fr'] || L.fr;
+    return {t, s, theme, still: s.stillList};
+  }
+}
+</script>
+</body>
+</html>

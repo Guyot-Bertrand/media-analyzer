@@ -27,6 +27,13 @@
   --led-glyph: #0B0E13;
   --led-run-track: #384152; /* piste de la LED « en cours » (Led.dc.html) */
   --video-bg: #000000;
+  /* M8 — origine des segments (jamais une couleur d'état ni l'accent) */
+  --origin-reconstructed: #8FA3B5;                 /* texte, lettre « R », filet B — 6,9:1 sur --bg-1 */
+  --origin-reconstructed-hatch: rgba(143, 163, 181, 0.20); /* variante A : hachures 135°, 1 px tous les 6 px */
+  --origin-computed: #A9B4C2;                      /* DASH SegmentTemplate, lettre « C » */
+  --origin-computed-dot: rgba(169, 180, 194, 0.28);       /* variante A : trame de points 6 px */
+  --event: #C3CAD6;                                /* losange d'événement, couleur neutre */
+  --code-tag: #86B6E8;                             /* balises #EXT-X-… et éléments XML de la vue Manifeste */
 }
 
 :root[data-theme="light"] {
@@ -56,6 +63,13 @@
   --led-glyph: #FFFFFF;
   --led-run-track: #D8DDE5;
   --video-bg: #15181D;
+  /* M8 — origine des segments */
+  --origin-reconstructed: #5E7487;                 /* 4,9:1 sur blanc */
+  --origin-reconstructed-hatch: rgba(94, 116, 135, 0.16);
+  --origin-computed: #66707E;
+  --origin-computed-dot: rgba(102, 112, 126, 0.25);
+  --event: #4A5568;
+  --code-tag: #1F5FA8;
   /* Séries du graphe de débits, thème clair (BitrateView.dc.html) */
   --series-1: #4A5FD6; --series-2: #A8771A; --series-3: #14897C;
   --series-4: #9A48B8; --series-5: #5C6878; --series-6: #B4BCC8;
@@ -95,6 +109,18 @@
   --shadow-tooltip: 0 8px 20px rgba(0, 0, 0, 0.4);
   --shadow-dialog: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+
+:root {
+  /* M8 — marques : « direct » et « certificat ignoré » utilisent --warn (avertissement) avec un picto ;
+     le cadenas (chiffré) utilise --text-2 : ce n'est pas un état. */
+  --mark-live: var(--warn);
+  --mark-cert-ignored: var(--warn);
+  --mark-encrypted: var(--text-2);
+}
+
+/* Styles d'origine (décision Q4 : hachures + italique + « R » ; calculé : trame de points + « C ») */
+.origin-reconstructed { background: repeating-linear-gradient(135deg, var(--origin-reconstructed-hatch) 0 1px, transparent 1px 6px); font-style: italic; }
+.origin-computed { background: radial-gradient(var(--origin-computed-dot) 1px, transparent 1.3px) 0 0 / 6px 6px; }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }

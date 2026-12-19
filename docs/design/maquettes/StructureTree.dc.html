@@ -27,31 +27,46 @@ body{margin:0}
     </div>
     <div style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px 0 12px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
       <span title="{{s.colHierTip}}" style="flex: 1">{{s.colHier}}</span>
-      <span title="{{s.colPidTip}}" style="width: 58px; text-align: right">PID</span>
+      <span title="{{colIdTip}}" style="width: 58px; text-align: right">{{colId}}</span>
     </div>
     <div role="tree" aria-label="{{s.title}}" style="flex: 1; min-height: 0; overflow: auto; padding: 4px 0">
       <sc-for list="{{rows}}" as="r" hint-placeholder-count="10">
-        <button role="treeitem" aria-selected="{{r.sel}}" title="{{r.tip}}" onClick="{{r.pick}}" style="width: 100%; min-height: 36px; display: flex; align-items: flex-start; gap: 6px; padding: 3px 10px 3px {{r.indent}}px; border: 0; border-left: 2px solid {{r.selBar}}; background: {{r.bg}}; color: {{r.color}}; font: inherit; text-align: left; cursor: pointer">
-          <span aria-hidden="true" style="width: 12px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: {{t.tx3}}">
-            <sc-if value="{{r.caret}}" hint-placeholder-val="{{ true }}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></sc-if>
-          </span>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{r.iconColor}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 1px"><path d="{{r.icon}}"></path></svg>
-          <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px">
-            <span style="display: flex; align-items: center; gap: 6px; min-width: 0">
-              <span style="font-weight: {{r.weight}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: {{r.italic}}">{{r.label}}</span>
-              <sc-if value="{{r.pcr}}" hint-placeholder-val="{{ false }}"><span title="{{s.pcrTip}}" style="flex: none; padding: 0 4px; border: 1px solid {{t.line2}}; border-radius: 3px; font-size: 10px; line-height: 14px; color: {{t.tx2}}">PCR</span></sc-if>
-              <dc-import name="Led" state="{{r.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>
+        <sc-if value="{{r.isAction}}" hint-placeholder-val="{{ false }}">
+          <div style="display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 6px {{r.indent}}px">
+            <sc-for list="{{r.actions}}" as="a" hint-placeholder-count="1">
+              <button title="{{a.tip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg2}}; color: {{t.tx}}; font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{a.icon}}"></path></svg>{{a.label}}
+              </button>
+            </sc-for>
+          </div>
+        </sc-if>
+        <sc-if value="{{r.isNode}}" hint-placeholder-val="{{ true }}">
+          <button role="treeitem" aria-selected="{{r.sel}}" aria-expanded="{{r.expanded}}" title="{{r.tip}}" onClick="{{r.pick}}" style="width: 100%; min-height: 36px; display: flex; align-items: flex-start; gap: 6px; padding: 3px 10px 3px {{r.indent}}px; border: 0; border-left: 2px solid {{r.selBar}}; background: {{r.bg}}; color: {{r.color}}; font: inherit; text-align: left; cursor: pointer">
+            <span aria-hidden="true" style="width: 12px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; color: {{t.tx3}}">
+              <sc-if value="{{r.caret}}" hint-placeholder-val="{{ true }}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="{{r.caretPath}}"></path></svg></sc-if>
             </span>
-            <span style="font-size: 11px; line-height: 14px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.info}}</span>
-          </span>
-          <span style="width: 54px; flex: none; display: flex; flex-direction: column; align-items: flex-end; font-family: IBM Plex Mono, monospace; font-size: 11px; line-height: 15px; font-variant-numeric: tabular-nums">
-            <span style="color: {{r.pidColor}}">{{r.pid}}</span>
-            <span style="color: {{t.tx3}}">{{r.dec}}</span>
-          </span>
-        </button>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{r.iconColor}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 1px"><path d="{{r.icon}}"></path></svg>
+            <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px">
+              <span style="display: flex; align-items: center; gap: 5px; min-width: 0">
+                <span style="font-weight: {{r.weight}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: {{r.italic}}">{{r.label}}</span>
+                <sc-if value="{{r.pcr}}" hint-placeholder-val="{{ false }}"><span title="{{s.pcrTip}}" style="flex: none; padding: 0 4px; border: 1px solid {{t.line2}}; border-radius: 3px; font-size: 10px; line-height: 14px; color: {{t.tx2}}">PCR</span></sc-if>
+                <sc-if value="{{r.live}}" hint-placeholder-val="{{ false }}"><span title="{{s.liveTip}}" style="flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; border: 1px solid {{t.warn}}; border-radius: 3px; color: {{t.warn}}; font-size: 10px; line-height: 14px; font-weight: 600"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"></path></svg>{{s.live}}</span></sc-if>
+                <sc-if value="{{r.lock}}" hint-placeholder-val="{{ false }}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{s.lock}}" style="flex: none"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"></path></svg></sc-if>
+                <sc-if value="{{r.analyzedBadge}}" hint-placeholder-val="{{ false }}"><span title="{{s.analyzedTip}}" style="flex: none; padding: 0 4px; border-radius: 3px; background: {{t.bg3}}; color: {{t.tx}}; font-size: 10px; line-height: 14px; font-weight: 600">{{s.analyzed}}</span></sc-if>
+                <dc-import name="Led" state="{{r.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>
+                <sc-if value="{{r.hasCount}}" hint-placeholder-val="{{ false }}"><span title="{{r.countTip}}" style="flex: none; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">{{r.count}}</span></sc-if>
+              </span>
+              <span style="font-size: 11px; line-height: 14px; color: {{r.infoColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.info}}</span>
+            </span>
+            <span style="width: 54px; flex: none; display: flex; flex-direction: column; align-items: flex-end; font-family: IBM Plex Mono, monospace; font-size: 11px; line-height: 15px; font-variant-numeric: tabular-nums">
+              <span style="color: {{r.pidColor}}">{{r.pid}}</span>
+              <span style="color: {{t.tx3}}">{{r.dec}}</span>
+            </span>
+          </button>
+        </sc-if>
       </sc-for>
     </div>
-    <div style="flex: none; padding: 8px 12px; border-top: 1px solid {{t.line}}; font-size: 11px; line-height: 15px; color: {{t.tx3}}">{{s.footer}}</div>
+    <div style="flex: none; padding: 8px 12px; border-top: 1px solid {{t.line}}; font-size: 11px; line-height: 15px; color: {{t.tx3}}">{{footer}}</div>
   </sc-if>
 
   <sc-if value="{{rail}}" hint-placeholder-val="{{ false }}">
@@ -70,52 +85,120 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"collapsed":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"$preview":{"width":280,"height":648}}'>
-const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8'}};
-const IC={ts:'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',table:'M5 4h14v16H5zM9 8h6M9 12h6M9 16h4',prog:'M3 5h18v12H3zM8 21h8M12 17v4',video:'M3 6h13v12H3zM16 10l5-3v10l-5-3',audio:'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',sub:'M3 5h18v14H3zM7 13h4M13 13h4M7 16h10',data:'M4 6h16M4 12h16M4 18h10'};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"collapsed":{"editor":"boolean","default":false},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"$preview":{"width":280,"height":648}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',warn:'#F0883E',err:'#FF6B61'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',warn:'#B54708',err:'#C4232D'}};
+const IC={ts:'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',table:'M5 4h14v16H5zM9 8h6M9 12h6M9 16h4',prog:'M3 5h18v12H3zM8 21h8M12 17v4',video:'M3 6h13v12H3zM16 10l5-3v10l-5-3',audio:'M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',sub:'M3 5h18v14H3zM7 13h4M13 13h4M7 16h10',data:'M4 6h16M4 12h16M4 18h10',manifest:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',variant:'M4 5h16v4H4zM4 11h16v4H4zM4 17h10v3H4z',box:'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',period:'M4 6h16v12H4zM8 3v6M16 3v6M4 10h16',event:'M12 3l6 9-6 9-6-9z',play:'M7 5l12 7-12 7z',recon:'M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3M18 3v4h-4M6 21v-4h4'};
 const L={
-  fr:{title:'Structure',search:'Rechercher',searchTip:'Rechercher un PID, un codec ou un service (Ctrl+F)',hide:'Masquer',hideTip:'Replier le panneau Structure (Ctrl+1)',show:'Afficher la structure',showTip:'Déplier le panneau Structure (Ctrl+1)',colHier:'Hiérarchie',colHierTip:'Conteneur → tables PSI/SI → programmes → flux élémentaires',colPidTip:'Packet Identifier, en hexadécimal puis en décimal (ISO/IEC 13818-1 §2.4.3.2)',pcrTip:'Ce flux porte le PCR du programme (PCR_PID dans la PMT)',
-    ts:'Transport Stream',tsInfo:'TSID 1 · paquets 188 o · 25,0 Mbit/s',tsIdx:'Indexation… ',pat:'PAT',patInfo:'1 programme · version 0',cat:'CAT',catInfo:'Pas d’accès conditionnel',sdt:'SDT',sdtInfo:'DVB · ONID 0x20FA',prog:'Programme 1 « Canal Démo UHD »',progInfo:'PMT · PCR_PID 0x0100 · 5 flux',
-    v:'Vidéo HEVC',vInfo:'3840 × 2160p50 · Main 10 · L5.1',a1:'Audio AAC-LC',a1Info:'2.0 · 48 kHz · fra · 192 kbit/s',a2:'Audio E-AC-3',a2Info:'5.1 · 48 kHz · eng · 640 kbit/s',sub:'Sous-titres',subInfo:'DVB Subtitles · fra · non analysé',data:'Données',dataInfo:'SCTE-35 · non analysé',
-    tipV:'Flux vidéo sélectionné : 1 avertissement (PCR accuracy)',tipA1:'3 erreurs de continuity counter (TR 101 290 1.4)',tipOk:'Aucun message',tipNa:'Type de flux reconnu, analyse détaillée non prise en charge dans cette version',tipAgg:'État agrégé des nœuds enfants',footer:'1 programme · 5 flux élémentaires · 4 tables'},
-  en:{title:'Structure',search:'Search',searchTip:'Search a PID, codec or service (Ctrl+F)',hide:'Hide',hideTip:'Collapse the Structure panel (Ctrl+1)',show:'Show structure',showTip:'Expand the Structure panel (Ctrl+1)',colHier:'Hierarchy',colHierTip:'Container → PSI/SI tables → programs → elementary streams',colPidTip:'Packet Identifier, hexadecimal then decimal (ISO/IEC 13818-1 §2.4.3.2)',pcrTip:'This stream carries the program PCR (PCR_PID in the PMT)',
-    ts:'Transport Stream',tsInfo:'TSID 1 · 188-byte packets · 25.0 Mbit/s',tsIdx:'Indexing… ',pat:'PAT',patInfo:'1 program · version 0',cat:'CAT',catInfo:'No conditional access',sdt:'SDT',sdtInfo:'DVB · ONID 0x20FA',prog:'Program 1 “Canal Démo UHD”',progInfo:'PMT · PCR_PID 0x0100 · 5 streams',
-    v:'HEVC video',vInfo:'3840 × 2160p50 · Main 10 · L5.1',a1:'AAC-LC audio',a1Info:'2.0 · 48 kHz · fra · 192 kbit/s',a2:'E-AC-3 audio',a2Info:'5.1 · 48 kHz · eng · 640 kbit/s',sub:'Subtitles',subInfo:'DVB Subtitles · fra · not analyzed',data:'Data',dataInfo:'SCTE-35 · not analyzed',
-    tipV:'Selected video stream: 1 warning (PCR accuracy)',tipA1:'3 continuity counter errors (TR 101 290 1.4)',tipOk:'No messages',tipNa:'Stream type recognized; detailed analysis not supported in this version',tipAgg:'Aggregated state of child nodes',footer:'1 program · 5 elementary streams · 4 tables'}
+  fr:{title:'Structure',search:'Rechercher',searchTip:'Rechercher un PID, un codec, une variante ou un service (Ctrl+F)',hide:'Masquer',hideTip:'Replier le panneau Structure (Ctrl+1)',show:'Afficher la structure',showTip:'Déplier le panneau Structure (Ctrl+1)',colHier:'Hiérarchie',colHierTip:'Manifeste → variantes et rendus → conteneur → programmes → flux élémentaires',colPidTip:'Packet Identifier, en hexadécimal puis en décimal (ISO/IEC 13818-1 §2.4.3.2)',colIdTip:'Identifiant : PID, track_ID ou @id',pcrTip:'Ce flux porte le PCR du programme (PCR_PID dans la PMT)',live:'DIRECT',liveTip:'Liste non close : pas d’EXT-X-ENDLIST (RFC 8216 §4.3.3.4). La fenêtre listée glisse ; les segments plus anciens sont reconstitués.',lock:'Chiffré',analyzed:'analysée',analyzedTip:'Variante actuellement analysée : vignettes, vues et rapport portent sur elle',
+    analyze:'Analyser cette variante',analyzeTip:'Indexer cette variante et l’afficher dans les vues (remplace la variante analysée)',recon:'Reconstituer les segments non listés',reconTip:'VOD : chercher sur le serveur les segments absents du manifeste (réglage OTT)'},
+  en:{title:'Structure',search:'Search',searchTip:'Search a PID, codec, variant or service (Ctrl+F)',hide:'Hide',hideTip:'Collapse the Structure panel (Ctrl+1)',show:'Show structure',showTip:'Expand the Structure panel (Ctrl+1)',colHier:'Hierarchy',colHierTip:'Manifest → variants and renditions → container → programs → elementary streams',colPidTip:'Packet Identifier, hexadecimal then decimal (ISO/IEC 13818-1 §2.4.3.2)',colIdTip:'Identifier: PID, track_ID or @id',pcrTip:'This stream carries the program PCR (PCR_PID in the PMT)',live:'LIVE',liveTip:'Open list: no EXT-X-ENDLIST (RFC 8216 §4.3.3.4). The listed window slides; older segments are reconstructed.',lock:'Encrypted',analyzed:'analyzed',analyzedTip:'Variant currently analyzed: thumbnails, views and report refer to it',
+    analyze:'Analyze this variant',analyzeTip:'Index this variant and show it in the views (replaces the analyzed variant)',recon:'Reconstruct unlisted segments',reconTip:'VOD: look on the server for segments missing from the manifest (OTT setting)'}
 };
+/* [id, profondeur, icône, libellé FR, libellé EN, info FR, info EN, pid, déc, led, options] */
+function N(id,d,icon,lf,le,i_f,i_e,pid,dec,led,o){return Object.assign({id:id,d:d,icon:icon,lf:lf,le:le,i_f:i_f,i_e:i_e,pid:pid||'',dec:dec||'',led:led},o||{});}
+function A(d,acts){return {action:true,d:d,acts:acts};}
+function tsRows(busy,idx){return [
+  N('ts',0,'ts','Transport Stream','Transport Stream',busy?'Indexation… '+idx+' %':'TSID 1 · paquets de 188 o · 25,0 Mbit/s',busy?'Indexing… '+idx+' %':'TSID 1 · 188-byte packets · 25.0 Mbit/s','','',busy?'run':'err',{caret:true,bold:true}),
+  N('pat',1,'table','PAT','PAT','1 programme · version 0','1 program · version 0','0x0000','0','ok'),
+  N('cat',1,'table','CAT','CAT','Pas d’accès conditionnel','No conditional access','0x0001','1','ok'),
+  N('sdt',1,'table','SDT','SDT','DVB · ONID 0x20FA','DVB · ONID 0x20FA','0x0011','17','ok'),
+  N('prog',1,'prog','Programme 1 « Canal Démo UHD »','Program 1 “Canal Démo UHD”','PMT · PCR_PID 0x0100 · 5 flux','PMT · PCR_PID 0x0100 · 5 streams','0x1000','4096',busy?'run':'err',{caret:true,bold:true}),
+  N('v',2,'video','Vidéo HEVC','HEVC video','3840 × 2160p50 · Main 10 · L5.1','3840 × 2160p50 · Main 10 · L5.1','0x0100','256','warn',{pcr:true,sel:true}),
+  N('a1',2,'audio','Audio AAC-LC','AAC-LC audio','2.0 · 48 kHz · fra · 192 kbit/s','2.0 · 48 kHz · fra · 192 kbit/s','0x0101','257','err'),
+  N('a2',2,'audio','Audio E-AC-3','E-AC-3 audio','5.1 · 48 kHz · eng · 640 kbit/s','5.1 · 48 kHz · eng · 640 kbit/s','0x0102','258','ok'),
+  N('sub',2,'sub','Sous-titres','Subtitles','non analysé · DVB Subtitles · fra','not analyzed · DVB Subtitles · fra','0x0103','259','off',{na:true}),
+  N('scte',2,'data','SCTE-35','SCTE-35','non analysé · stream_type 0x86','not analyzed · stream_type 0x86','0x01F4','500','off',{na:true})
+];}
+function hlsRows(analyzed,cmaf){
+  const r=[N('m',0,'manifest','HLS · master.m3u8','HLS · master.m3u8','packager-lab.local · 4 variantes · 2 rendus','packager-lab.local · 4 variants · 2 renditions','','','err',{caret:true,bold:true,live:true,count:'4 ● 1 ▲'})];
+  r.push(N('v1080',1,'variant','1080p · 6 Mb/s · avc1.640028','1080p · 6 Mb/s · avc1.640028',analyzed?'1 min listée + 4 min 30 reconstituées':'1 min listée · 10 segments',analyzed?'1 min listed + 4 min 30 reconstructed':'1 min listed · 10 segments','','','err',{caret:true,open:analyzed,bold:true,analyzedBadge:analyzed,count:'2 ●',sel:!analyzed}));
+  if(analyzed){
+    if(cmaf){
+      r.push(N('init',2,'box','init.mp4','init.mp4','ftyp · moov · avc1 / avcC','ftyp · moov · avc1 / avcC','','','ok'));
+      r.push(N('trk1',2,'video','Vidéo H.264 · piste 1','H.264 video · track 1','1920 × 1080p25 · High 4.0 · emsg','1920 × 1080p25 · High 4.0 · emsg','1','','err',{sel:true}));
+    } else {
+      r.push(N('tsv',2,'ts','Transport Stream','Transport Stream','58 segments TS · 188 o','58 TS segments · 188 B','','','err',{caret:true,open:true}));
+      r.push(N('pmt',3,'prog','Programme 1 · PMT','Program 1 · PMT','PCR_PID 0x0100 · 4 flux','PCR_PID 0x0100 · 4 streams','0x1000','4096','err',{caret:true,open:true}));
+      r.push(N('vid',4,'video','Vidéo H.264','H.264 video','1920 × 1080p25 · High 4.0','1920 × 1080p25 · High 4.0','0x0100','256','warn',{pcr:true,sel:true}));
+      r.push(N('aud',4,'audio','Audio AAC','AAC audio','multiplexé · 2.0 · fra','muxed · 2.0 · fra','0x0101','257','ok'));
+      r.push(N('id3',4,'data','ID3','ID3','métadonnées · 1 par segment','timed metadata · 1 per segment','0x0102','258','ok'));
+      r.push(N('sc',4,'event','SCTE-35','SCTE-35','2 sections · seg. 415, 418','2 sections · seg. 415, 418','0x01F4','500','ok'));
+    }
+  }
+  r.push(N('v720',1,'variant','720p · 3 Mb/s · avc1.64001F','720p · 3 Mb/s · avc1.64001F','1 min listée · seg. 418 décalé de 40 ms','1 min listed · seg. 418 offset by 40 ms','','','err',{caret:true,count:'1 ●'}));
+  r.push(A(2,['analyze']));
+  r.push(N('v540',1,'variant','540p · 1,5 Mb/s · avc1.4D401F','540p · 1.5 Mb/s · avc1.4D401F','1 min listée · 10 segments','1 min listed · 10 segments','','','ok',{caret:true}));
+  r.push(N('v360',1,'variant','360p · 0,8 Mb/s · avc1.4D401E','360p · 0.8 Mb/s · avc1.4D401E','Injoignable : HTTP 404 sur 360p/index.m3u8','Unreachable: HTTP 404 on 360p/index.m3u8','','','err',{infoErr:true,count:'1 ●'}));
+  r.push(N('afra',1,'audio','Audio fra · AAC · aud','fra audio · AAC · aud','Rendu · analyse audio avec M9','Rendition · audio analysis with M9','','','off',{na:true}));
+  r.push(N('aeng',1,'audio','Audio eng · AAC · aud','eng audio · AAC · aud','Rendu · analyse audio avec M9','Rendition · audio analysis with M9','','','off',{na:true}));
+  return r;
+}
+function dashRows(){return [
+  N('mpd',0,'manifest','DASH · manifest.mpd','DASH · manifest.mpd','type="dynamic" · 2 Period','type="dynamic" · 2 Periods','','','warn',{caret:true,open:true,bold:true,live:true}),
+  N('p0',1,'period','Period[0] · p0','Period[0] · p0','start PT0S · durée PT5M48S','start PT0S · duration PT5M48S','p0','','ok',{caret:true,open:true}),
+  N('as0',2,'video','AdaptationSet[0] · vidéo','AdaptationSet[0] · video','avc1 · SegmentTemplate + SegmentTimeline','avc1 · SegmentTemplate + SegmentTimeline','0','','ok',{caret:true,open:true}),
+  N('r1080',3,'variant','v1080 · 6 Mb/s','v1080 · 6 Mb/s','1920 × 1080 · 58 segments calculés','1920 × 1080 · 58 computed segments','v1080','','ok',{analyzedBadge:true,sel:true}),
+  N('r720',3,'variant','v720 · 3 Mb/s','v720 · 3 Mb/s','1280 × 720 · 58 segments calculés','1280 × 720 · 58 computed segments','v720','','warn'),
+  N('r540',3,'variant','v540 · 1,5 Mb/s','v540 · 1.5 Mb/s','960 × 540 · 58 segments calculés','960 × 540 · 58 computed segments','v540','','ok'),
+  N('as1',2,'audio','AdaptationSet[1] · audio','AdaptationSet[1] · audio','mp4a.40.2 · fra','mp4a.40.2 · fra','1','','off',{caret:true,na:true}),
+  N('ev0',2,'event','EventStream · SCTE-35','EventStream · SCTE-35','urn:scte:scte35:2014:xml+bin · 2 Event','urn:scte:scte35:2014:xml+bin · 2 Events','','','ok'),
+  N('p1',1,'period','Period[1] · p1','Period[1] · p1','start PT5M48S · replié','start PT5M48S · folded','p1','','ok',{caret:true})
+];}
+function mp4Rows(){return [
+  N('mp4',0,'box','MP4 · interview_1080p.mp4','MP4 · interview_1080p.mp4','ISO BMFF · isom, avc1 · 1,84 Go','ISO BMFF · isom, avc1 · 1.84 GB','','','ok',{caret:true,open:true,bold:true}),
+  N('ftyp',1,'box','ftyp','ftyp','major_brand isom · 4 compatibles','major_brand isom · 4 compatible','','','ok'),
+  N('moov',1,'box','moov','moov','mvhd · 2 trak · durée 00:42:18.040','mvhd · 2 trak · duration 00:42:18.040','','','ok',{caret:true,open:true}),
+  N('trak1',2,'video','trak · vidéo','trak · video','avc1 · 1920 × 1080 · 25 i/s · 63 451 échantillons','avc1 · 1920 × 1080 · 25 fps · 63,451 samples','1','','ok',{sel:true}),
+  N('trak2',2,'audio','trak · audio','trak · audio','mp4a.40.2 · 2.0 · fra','mp4a.40.2 · 2.0 · fra','2','','off',{na:true}),
+  N('mdat',1,'box','mdat','mdat','1,84 Go · entrelacement 0,5 s','1.84 GB · 0.5 s interleave','','','ok')
+];}
+function fragRows(){return [
+  N('frag',0,'box','Fragment · seg_0415.m4s','Fragment · seg_0415.m4s','fMP4 / CMAF · sans segment d’initialisation','fMP4 / CMAF · no initialization segment','','','warn',{caret:true,open:true,bold:true}),
+  N('ft1',1,'video','Piste 1','Track 1','codec inconnu : moov absent · 150 échantillons','codec unknown: no moov · 150 samples','1','','off',{na:true,sel:true}),
+  N('fev',1,'event','emsg · 2 événements','emsg · 2 events','SCTE-35 · ID3','SCTE-35 · ID3','','','ok')
+];}
+const FOOT={fr:{ts:'1 programme · 5 flux élémentaires · 4 tables',hls:'4 variantes · 2 rendus · 1 injoignable',cmaf:'4 variantes CMAF · 2 rendus · 1 injoignable',dash:'2 Period · 3 AdaptationSet · 4 Representation',mp4:'2 pistes · non fragmenté',fragment:'1 fragment · 2 événements emsg'},en:{ts:'1 program · 5 elementary streams · 4 tables',hls:'4 variants · 2 renditions · 1 unreachable',cmaf:'4 CMAF variants · 2 renditions · 1 unreachable',dash:'2 Periods · 3 AdaptationSets · 4 Representations',mp4:'2 tracks · not fragmented',fragment:'1 fragment · 2 emsg events'}};
 class Component extends DCLogic {
   renderVals() {
     const theme = this.props.theme ?? 'dark';
+    const lang = this.props.lang ?? 'fr';
+    const en = lang === 'en';
     const t = TH[theme] || TH.dark;
-    const s = L[this.props.lang ?? 'fr'] || L.fr;
+    const s = L[lang] || L.fr;
     const idx = Number(this.props.indexing ?? 100);
-    const busy = idx < 100;
-    const selId = this.state.sel ?? 'v';
-    const base = [
-      {id:'ts',d:0,icon:'ts',label:s.ts,info:busy ? s.tsIdx + idx + ' %' : s.tsInfo,pid:'',dec:'',led:busy ? 'run' : 'err',caret:true,tip:s.tipAgg,bold:true},
-      {id:'pat',d:1,icon:'table',label:s.pat,info:s.patInfo,pid:'0x0000',dec:'0',led:'ok',tip:s.tipOk},
-      {id:'cat',d:1,icon:'table',label:s.cat,info:s.catInfo,pid:'0x0001',dec:'1',led:'ok',tip:s.tipOk},
-      {id:'sdt',d:1,icon:'table',label:s.sdt,info:s.sdtInfo,pid:'0x0011',dec:'17',led:'ok',tip:s.tipOk},
-      {id:'prog',d:1,icon:'prog',label:s.prog,info:s.progInfo,pid:'0x1000',dec:'4096',led:busy ? 'run' : 'err',caret:true,tip:s.tipAgg,bold:true},
-      {id:'v',d:2,icon:'video',label:s.v,info:s.vInfo,pid:'0x0100',dec:'256',led:'warn',pcr:true,tip:s.tipV},
-      {id:'a1',d:2,icon:'audio',label:s.a1,info:s.a1Info,pid:'0x0101',dec:'257',led:'err',tip:s.tipA1},
-      {id:'a2',d:2,icon:'audio',label:s.a2,info:s.a2Info,pid:'0x0102',dec:'258',led:'ok',tip:s.tipOk},
-      {id:'sub',d:2,icon:'sub',label:s.sub,info:s.subInfo,pid:'0x0103',dec:'259',led:'off',na:true,tip:s.tipNa},
-      {id:'data',d:2,icon:'data',label:s.data,info:s.dataInfo,pid:'0x01F4',dec:'500',led:'off',na:true,tip:s.tipNa}
-    ];
+    const source = this.props.source ?? 'ts';
+    const analyzed = this.props.analyzed ?? true;
+    let base;
+    if (source === 'hls') base = hlsRows(analyzed, false);
+    else if (source === 'cmaf') base = hlsRows(analyzed, true);
+    else if (source === 'dash') base = dashRows();
+    else if (source === 'mp4') base = mp4Rows();
+    else if (source === 'fragment') base = fragRows();
+    else base = tsRows(idx < 100, idx);
+    const defSel = (base.find(r => r.sel) || {}).id;
+    const selId = this.state.sel ?? defSel;
     const rows = base.map(r => {
+      const indent = 8 + r.d * 14;
+      if (r.action) {
+        return {isAction: true, isNode: false, indent: indent + 18, actions: r.acts.map(k => ({label: s[k], tip: s[k + 'Tip'], icon: k === 'analyze' ? IC.play : IC.recon}))};
+      }
       const sel = r.id === selId;
-      return Object.assign({}, r, {
-        sel, indent: 8 + r.d * 14, caret: !!r.caret, pcr: !!r.pcr,
+      return {
+        isAction: false, isNode: true, actions: [], sel, indent, caret: !!r.caret, caretPath: r.open || r.d === 0 ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6', expanded: r.caret ? (r.open || r.d === 0 ? 'true' : 'false') : 'false',
+        pcr: !!r.pcr, live: !!r.live, lock: !!r.lock, analyzedBadge: !!r.analyzedBadge, hasCount: !!r.count, count: r.count || '', countTip: en ? 'Messages: errors ●, warnings ▲' : 'Messages : erreurs ●, avertissements ▲',
+        label: en ? r.le : r.lf, info: en ? r.i_e : r.i_f, pid: r.pid, dec: r.dec, led: r.led, tip: (en ? r.le : r.lf) + ' — ' + (en ? r.i_e : r.i_f),
         icon: IC[r.icon], bg: sel ? t.sel : 'transparent', selBar: sel ? t.acc : 'transparent',
         color: r.na ? t.tx3 : t.tx, italic: r.na ? 'italic' : 'normal', weight: r.bold ? 600 : (sel ? 500 : 400),
-        iconColor: r.na ? t.tx3 : (sel ? t.acc : t.tx2), pidColor: r.na ? t.tx3 : t.tx2,
+        iconColor: r.na ? t.tx3 : (sel ? t.acc : t.tx2), pidColor: r.na ? t.tx3 : t.tx2, infoColor: r.infoErr ? t.err : t.tx3,
         pick: () => this.setState({sel: r.id})
-      });
+      };
     });
-    const railRows = rows.filter(r => r.d === 2 || r.id === 'ts').map(r => Object.assign({}, r, {tip: r.label + ' · ' + (r.pid || '') + ' — ' + r.tip}));
+    const railRows = rows.filter(r => r.isNode).slice(0, 8).map(r => Object.assign({}, r));
     const collapsed = !!this.props.collapsed;
-    return { t, s, theme, rows, railRows, open: !collapsed, rail: collapsed };
+    const isTs = source === 'ts' || (source === 'hls' && false);
+    return { t, s, theme, rows, railRows, open: !collapsed, rail: collapsed,
+      footer: (FOOT[lang] || FOOT.fr)[source] || '',
+      colId: source === 'ts' || source === 'hls' ? 'PID' : 'ID', colIdTip: source === 'ts' || source === 'hls' ? s.colPidTip : s.colIdTip };
   }
 }
 </script>
