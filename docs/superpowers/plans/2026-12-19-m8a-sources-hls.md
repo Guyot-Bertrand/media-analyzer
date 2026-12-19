@@ -724,6 +724,8 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 
 ### Tâche 15 : interface, « Ouvrir une URL » et récents
 
+> **Préalable aux Tâches 15 à 19 et 17b :** les maquettes de M8 issues de Claude Design (`docs/16-brief-design-m8.md`) sont **validées par le porteur** et versées dans `docs/design/` (fichiers `.dc.html` mis à jour et nouveaux, `tokens.css`, section M8 de `HANDOFF.md`). Les maquettes font foi pour la mise en page, les libellés et les jetons. Là où elles tranchent autrement que ce plan (questions Q1 à Q5 du brief), on suit les maquettes et on ajuste les tests de la tâche, en le notant dans le journal. Les noms d'API restent ceux de la Tâche 14.
+
 **Fichiers :**
 - Créer : `app/src/components/OpenUrlDialog/OpenUrlDialog.tsx`, `OpenUrlDialog.css`, `OpenUrlDialog.test.tsx`, `url.ts`
 - Modifier : `app/src/components/TitleBar/TitleBar.tsx` (entrée `open-url`, constante `OPEN_URL_SHORTCUT = "Ctrl+U"`), `app/src/components/OpenDialog/openFlow.tsx` (`openUrl`), `app/src/store/prefs.ts` (`RecentFile.kind?: "file" | "url"`), `app/src/components/WelcomeScreen/RecentList.tsx` et `WelcomeScreen.tsx` (bouton), `locales/{fr,en}/ui.ftl`
