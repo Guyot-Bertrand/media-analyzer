@@ -61,6 +61,16 @@ export async function pageOpenFirst(arg: { path: string; timeoutMs: number }): P
   return { ms: painted - t0, titleMs: (titleAt ?? painted) - t0 };
 }
 
+/**
+ * Indicateur propre à un saut en attente de l'index (PERF.OPEN.01, 2e critère) : élément que
+ * l'interface devra poser (`data-testid="goto-pending"`) tant qu'un saut « Aller à » vers une image
+ * pas encore indexée attend, avec l'image demandée dans `data-target`. Il n'existe pas aujourd'hui
+ * (l'interface refuse le saut, `goto-not-indexed`) : le critère reste en échec jusqu'à la Tâche 17.
+ * L'indication générale de l'indexation (`status-index` à `running`) ne compte pas : elle est
+ * toujours affichée pendant cet essai.
+ */
+export const GOTO_PENDING = "goto-pending";
+
 /** Saut au-delà de la partie indexée (PERF.OPEN.01, 2e critère). */
 export interface JumpBeyond {
   /** État de l'index (`status-index`) au moment du saut ; l'essai ne vaut que s'il est `running`. */
@@ -69,38 +79,48 @@ export interface JumpBeyond {
   notice: string | null;
   /** Du saut à l'image demandée peinte (ms), `null` si elle n'est pas venue. */
   shownMs: number | null;
-  /** Pendant l'attente, l'indexation en cours restait affichée (barre d'état, `status-index`). */
-  waitShown: boolean;
+  /**
+   * Indicateur du saut en attente (`goto-pending`, `data-target` égal à l'image demandée) vu avant
+   * l'image.
+   */
+  pendingShown: boolean;
 }
 
 /**
  * « Aller à » `to` pendant l'indexation, puis attente, au plus `timeoutMs`, d'un refus (`nav-notice`)
- * ou de l'image `to` peinte. Le critère demande d'attendre la fin de l'indexation avec un
- * indicateur, puis l'image : un refus est un échec.
+ * ou de l'image `to` peinte. Le critère demande une attente signalée jusqu'à la fin de
+ * l'indexation, puis l'image : un refus, une image absente ou une attente sans son indicateur
+ * (`GOTO_PENDING`) sont des échecs (voir `jumpBeyondFailed`).
  */
-export async function pageJumpBeyond(arg: { to: number; timeoutMs: number }): Promise<JumpBeyond> {
+export async function pageJumpBeyond(arg: { to: number; timeoutMs: number; pending: string }): Promise<JumpBeyond> {
   const indexState = (): string | null => document.querySelector('[data-testid="status-index"]')?.getAttribute("data-state") ?? null;
   const notice = (): string | null => document.querySelector('[data-testid="nav-notice"]')?.textContent ?? null;
   const pres = (): string | null | undefined => document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
+  const pending = (): boolean => document.querySelector(`[data-testid="${arg.pending}"]`)?.getAttribute("data-target") === String(arg.to);
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   const input = document.querySelector<HTMLInputElement>('[data-testid="goto-input"]');
   if (input === null) throw new Error("champ « Aller à » absent");
   const atJump = indexState();
-  let waitShown = false;
+  let pendingShown = false;
   const t0 = performance.now();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(arg.to));
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
   for (;;) {
     const refused = notice();
-    if (refused !== null) return { indexState: atJump, notice: refused, shownMs: null, waitShown };
+    if (refused !== null) return { indexState: atJump, notice: refused, shownMs: null, pendingShown };
     if (pres() === String(arg.to)) {
       const painted = await new Promise<number>((r) => requestAnimationFrame(() => r(performance.now())));
-      return { indexState: atJump, notice: null, shownMs: painted - t0, waitShown };
+      return { indexState: atJump, notice: null, shownMs: painted - t0, pendingShown };
     }
-    if (indexState() === "running") waitShown = true;
-    if (performance.now() - t0 > arg.timeoutMs) return { indexState: atJump, notice: null, shownMs: null, waitShown };
+    if (pending()) pendingShown = true;
+    if (performance.now() - t0 > arg.timeoutMs) return { indexState: atJump, notice: null, shownMs: null, pendingShown };
     await sleep(5);
   }
+}
+
+/** Échec du saut au-delà de l'index : refus, image absente, ou attente sans son indicateur. */
+export function jumpBeyondFailed(j: JumpBeyond): boolean {
+  return j.notice !== null || j.shownMs === null || !j.pendingShown;
 }
 
 /** Une réponse à un pas pendant les tâches de fond (PERF.JOB.01, 1er critère). */

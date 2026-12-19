@@ -620,6 +620,12 @@ fn run_window(
     let state = root
         .join(TARGET)
         .join(format!("nfs-{}", std::process::id()));
+    // Un SIGINT ou SIGTERM reçu entre deux étapes ne fait pas sortir xtask tant que le partage peut
+    // être en place : le banc est alors refusé et `nfs_down` passe quand même.
+    let hold = wanted
+        .iter()
+        .any(|r| r == "PERF.NET.01")
+        .then(crate::proc::hold_exit);
     let nfs = if wanted.iter().any(|r| r == "PERF.NET.01") {
         Some(nfs_up(root, &state, &corpus))
     } else {
@@ -646,6 +652,7 @@ fn run_window(
     if nfs.is_some() {
         nfs_down(root, &state);
     }
+    drop(hold);
     if !bench? {
         eprintln!(
             "le banc de la fenêtre a échoué : séries absentes comptées manquantes (journal ci-dessus)"
@@ -680,12 +687,15 @@ fn nfs_up(root: &Path, state: &Path, corpus: &Path) -> anyhow::Result<Option<Nfs
         .arg(state)
         .arg(corpus)
         .current_dir(root);
-    if !crate::proc::run_limited("partage NFS", &mut c, NFS_UP_LIMIT)? {
-        eprintln!(
-            "partage NFS non monté (code {NFS_NEEDS_PRIVILEGE} : droits du porteur nécessaires, \
-             commandes ci-dessus) : critères de PERF.NET.01 manquants"
-        );
-        return Ok(None);
+    match crate::proc::status_limited("partage NFS", &mut c, NFS_UP_LIMIT)? {
+        Some(s) if s.success() => {}
+        end => {
+            eprintln!(
+                "partage NFS non monté ({}) : critères de PERF.NET.01 manquants",
+                nfs_up_failure(end)
+            );
+            return Ok(None);
+        }
     }
     let env = std::fs::read_to_string(state.join("share.env"))?;
     Ok(parse_share(&env))
@@ -702,6 +712,18 @@ fn parse_share(env: &str) -> Option<NfsShare> {
         mount: get("MOUNT")?,
         server: get("SERVER")?,
     })
+}
+
+/// Cause d'un échec de `nfs-latency.sh up`, d'après sa fin (`None` : délai dépassé).
+fn nfs_up_failure(end: Option<std::process::ExitStatus>) -> String {
+    match end.map(|s| s.code()) {
+        None => format!("délai de {} s dépassé", NFS_UP_LIMIT.as_secs()),
+        Some(None) => "script arrêté par un signal".to_owned(),
+        Some(Some(NFS_NEEDS_PRIVILEGE)) => format!(
+            "code {NFS_NEEDS_PRIVILEGE} : droits du porteur nécessaires, commandes ci-dessus"
+        ),
+        Some(Some(code)) => format!("code {code} : échec, message ci-dessus"),
+    }
 }
 
 /// Démonte le partage et arrête le conteneur (`nfs-latency.sh down`), même après une demande
@@ -830,6 +852,11 @@ impl Value {
     }
 }
 
+/// Valeur arrondie au millième (durées de la page : `performance.now` donne des restes binaires).
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
 /// Mio → Mo (10⁶ octets).
 const MIB_TO_MO: f64 = 1.048_576;
 
@@ -846,9 +873,16 @@ fn task14_values(req: &str) -> Vec<Value> {
     ];
     const NFS_TESTED: &[Gate] = &[Gate::AtLeast("onNfs", 1.0), Gate::AtLeast("tested", 1.0)];
     const FIVE_MILLION: &[Gate] = &[Gate::AtLeast("messages", 5_000_000.0)];
+    // Hausse de mémoire : seulement sur une instance neuve (un moteur qui a déjà ouvert un autre
+    // gros fichier réutilise la mémoire libérée et sous-estime la hausse).
+    const FRESH_FIVE_MILLION: &[Gate] = &[
+        Gate::AtLeast("messages", 5_000_000.0),
+        Gate::AtLeast("freshInstance", 1.0),
+    ];
     match req {
-        // 1re image < 2 s à cache froid (chaque ouverture : le maximum) ; saut au-delà de la
-        // partie indexée : attente affichée puis image, aucun refus.
+        // 1re image < 2 s à cache froid du fichier, application déjà lancée (chaque ouverture :
+        // le maximum) ; saut au-delà de la partie indexée : attente signalée par son propre
+        // indicateur (`goto-pending`, pas la seule barre d'état), puis image, aucun refus.
         "PERF.OPEN.01" => vec![
             Value::new(
                 "uhd_big:open-cold",
@@ -982,7 +1016,7 @@ fn task14_values(req: &str) -> Vec<Value> {
                 Some(200.0),
             )
             .scale(MIB_TO_MO)
-            .gates(FIVE_MILLION),
+            .gates(FRESH_FIVE_MILLION),
         ],
         _ => Vec::new(),
     }
@@ -1015,7 +1049,7 @@ fn value_of(v: &Value, s: Option<&serde_json::Value>, mode: Option<&str>) -> Opt
     if !gated {
         return None;
     }
-    number_at(s, v.field).map(|x| (x * v.scale * 1000.0).round() / 1000.0)
+    number_at(s, v.field).map(|x| round3(x * v.scale))
 }
 
 /// Critères de l'exigence `req` lus dans le banc de la fenêtre (vide : aucun banc).
@@ -1149,9 +1183,7 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
             } => {
                 let s = series(name)
                     .filter(|s| s.get("n").and_then(serde_json::Value::as_u64) >= Some(min_n));
-                let value = s
-                    .and_then(|s| s.get(stat))
-                    .and_then(serde_json::Value::as_f64);
+                let value = s.and_then(|s| number_at(s, stat)).map(round3);
                 let label = nav_label(name, stat, pixels);
                 if hardware && mode != Some("hardware") {
                     if mode == Some("software") {
@@ -1628,11 +1660,7 @@ mod tests {
         assert_eq!(
             verdicts(&seek),
             [
-                (
-                    "uhd_big:jump p95".into(),
-                    Some(340.000_000_000_014_55),
-                    Verdict::Passed
-                ),
+                ("uhd_big:jump p95".into(), Some(340.0), Verdict::Passed),
                 (
                     "uhd_big:jump images fausses".into(),
                     Some(0.0),
@@ -1649,11 +1677,7 @@ mod tests {
         assert_eq!(
             verdicts(&back),
             [
-                (
-                    "uhd_big:prev p95".into(),
-                    Some(79.999_999_999_992_72),
-                    Verdict::Passed
-                ),
+                ("uhd_big:prev p95".into(), Some(80.0), Verdict::Passed),
                 (
                     "uhd_big:prev images fausses".into(),
                     Some(0.0),
@@ -2092,7 +2116,7 @@ mod tests {
                 "jump": stats(100, 420.0, 600.0) }),
             serde_json::json!({ "name": "nfs:truncate", "onNfs": 1, "tested": 1, "failures": 0 }),
             serde_json::json!({ "name": "tr_flood_5m:report", "messages": 5_060_000, "show": stats(10, 300.0, 320.0),
-                "end": stats(10, 150.0, 160.0), "engineRiseMiB": 120.0 }),
+                "end": stats(10, 150.0, 160.0), "engineRiseMiB": 120.0, "freshInstance": 1 }),
         ]);
         w
     }
@@ -2241,6 +2265,27 @@ mod tests {
     }
 
     #[test]
+    fn nfs_setup_failures_name_their_cause() {
+        use std::os::unix::process::ExitStatusExt;
+        let code = |c: i32| Some(std::process::ExitStatus::from_raw(c << 8));
+        assert!(nfs_up_failure(code(3)).contains("droits du porteur"));
+        assert!(nfs_up_failure(code(1)).contains("code 1 : échec"));
+        assert!(!nfs_up_failure(code(1)).contains("droits"));
+        assert!(nfs_up_failure(None).contains("délai"));
+        // Tué par SIGTERM (statut brut 15).
+        let killed = Some(std::process::ExitStatus::from_raw(15));
+        assert!(nfs_up_failure(killed).contains("signal"));
+    }
+
+    #[test]
+    fn navigation_values_are_rounded_like_the_others() {
+        let mut w = window_t14();
+        series_mut(&mut w, "uhd_big:prev")["p95"] = 80.999_999_999_970_9.into();
+        let r = window_results(Some(&w), "PERF.STEP.02");
+        assert_eq!(r[0].value, Some(81.0));
+    }
+
+    #[test]
     fn invalid_conditions_make_task14_criteria_missing() {
         let missing = |w: &serde_json::Value, req: &str, i: usize| {
             let r = &window_results(Some(w), req)[i];
@@ -2268,6 +2313,14 @@ mod tests {
         for i in 0..3 {
             assert_eq!(missing(&w, "RPT.SCALE.01", i), (None, Verdict::Missing));
         }
+        // Hausse de mémoire prise sur un moteur qui a déjà ouvert un autre gros fichier : sous-estimée.
+        let mut w = window_t14();
+        series_mut(&mut w, "tr_flood_5m:report")
+            .as_object_mut()
+            .unwrap()
+            .remove("freshInstance");
+        assert_eq!(missing(&w, "RPT.SCALE.01", 2), (None, Verdict::Missing));
+        assert_eq!(missing(&w, "RPT.SCALE.01", 0).1, Verdict::Passed);
         // Compteur de transferts : critère du décodage matériel, manquant en logiciel.
         let mut w = window_t14();
         w["uhdMode"] = "software".into();
