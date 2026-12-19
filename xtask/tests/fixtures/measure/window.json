@@ -56,6 +56,13 @@
       "max": 118,
       "badPixels": 0,
       "unchecked": 200
+    },
+    {
+      "name": "memory-run",
+      "peak": {
+        "t": 1797581294193,
+        "totalMiB": 1169.33203125
+      }
     }
   ]
 }
