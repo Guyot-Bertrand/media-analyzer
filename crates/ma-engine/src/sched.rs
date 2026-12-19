@@ -1396,24 +1396,32 @@ mod tests {
     #[test]
     fn cancelled_job_that_panics_or_fails_otherwise_finishes_failed() {
         let (sched, rx) = setup();
-        let until_cancelled = |ctx: &JobCtx| {
+        // Annulée entre `Running` et le début de son corps, une tâche finit `Cancelled` sans être
+        // exécutée : on attend que chaque corps ait démarré (et non le seul état `Running`).
+        let started = [
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        ];
+        let until_cancelled = |ctx: &JobCtx, started: &AtomicBool| {
+            started.store(true, Ordering::SeqCst);
             while !ctx.cancel.is_cancelled() {
                 sleep(Duration::from_millis(2));
             }
         };
+        let flag = Arc::clone(&started[0]);
         let panics = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
-            until_cancelled(ctx);
+            until_cancelled(ctx, &flag);
             panic!("panique après l'annulation");
         });
+        let flag = Arc::clone(&started[1]);
         let fails = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
-            until_cancelled(ctx);
+            until_cancelled(ctx, &flag);
             Err(ApiError::Io {
                 kind: crate::api::IoKind::AccessDenied,
             })
         });
-        for id in [panics, fails] {
-            assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-                == Some(JobState::Running)));
+        for (id, flag) in [panics, fails].into_iter().zip(&started) {
+            assert!(wait_until(Duration::from_secs(1), || flag.load(Ordering::SeqCst)));
             sched.cancel(id).expect("annulation");
         }
         let got = finals(&rx, &[panics, fails], Duration::from_secs(2));
