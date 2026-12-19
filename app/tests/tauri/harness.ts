@@ -5,6 +5,7 @@
 // environnement (`relaunch`).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { $, browser } from "@wdio/globals";
+import { parseTestLog } from "../../src/test/testLog";
 import { VIDEO_CANVAS, codeOf, frameCode } from "../bridge/views";
 
 /** Variable d'environnement qui porte [`E2eEnv`] du `beforeSession` aux tests (même processus). */
@@ -135,14 +136,11 @@ export function session(): E2eEnv {
   return JSON.parse(raw) as E2eEnv;
 }
 
-/** Lignes du journal `MA_TEST_LOG` lues jusqu'ici. */
+/** Lignes terminées du journal `MA_TEST_LOG` lues jusqu'ici (`parseTestLog`). */
 export function testLog(): Record<string, unknown>[] {
   const { log } = session();
   if (!existsSync(log)) return [];
-  return readFileSync(log, "utf8")
-    .split("\n")
-    .filter((l) => l.trim() !== "")
-    .map((l) => JSON.parse(l) as Record<string, unknown>);
+  return parseTestLog(readFileSync(log, "utf8"));
 }
 
 /**

@@ -189,12 +189,15 @@ pub fn test_log(kind: &str, fields: &serde_json::Value) {
     if let (Some(line), Some(fields)) = (line.as_object_mut(), fields.as_object()) {
         line.extend(fields.clone());
     }
+    // Ligne entière en une écriture (`writeln!` sur un `File` en fait plusieurs, une par
+    // morceau formaté) : un lecteur voit au plus une ligne en cours, la dernière.
+    let text = format!("{line}\n");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(file)
     {
-        let _ = writeln!(f, "{line}");
+        let _ = f.write_all(text.as_bytes());
     }
 }
 
