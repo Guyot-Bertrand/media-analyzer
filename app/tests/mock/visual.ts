@@ -86,6 +86,30 @@ export function visualSettings(s: VisualState): string {
 
 /** Attente bornée de l'ouverture et des analyses du fichier (garde, pas un minutage). */
 const READY_TIMEOUT_MS = 120_000;
+/** Ouverture dite lente dans la sortie du test (diagnostic, sans échec). */
+const SLOW_OPEN_MS = 5_000;
+
+/**
+ * État de la page quand la session ne vient pas : session (état, `data-*`), dialogue d'ouverture
+ * (chemin saisi, liste, messages), alertes et notices affichées, connexion au moteur.
+ */
+async function openState(page: Page): Promise<string> {
+  try {
+    return await page.evaluate(() => {
+      const text = (el: Element | null): string | null => el?.textContent?.trim().slice(0, 300) ?? null;
+      const session = document.querySelector<HTMLElement>('[data-testid="session"]');
+      const path = document.querySelector<HTMLInputElement>('[data-testid="open-path"]');
+      return JSON.stringify({
+        session: session === null ? null : { ...session.dataset, text: text(session) },
+        connection: document.querySelector<HTMLElement>('[data-testid="connection"]')?.dataset["state"] ?? null,
+        dialog: path === null ? null : { path: path.value, text: text(path.closest('[role="dialog"]')) },
+        alerts: [...document.querySelectorAll('[role="alert"], [role="status"]')].map(text).filter((t) => t !== null && t !== ""),
+      });
+    });
+  } catch (e) {
+    return `page illisible (${String(e)})`;
+  }
+}
 
 /**
  * Écran principal à l'état `s` : page du pont `url` (réglages de `visualSettings(s)`), accueil,
@@ -99,9 +123,18 @@ export async function openVisual(page: Page, url: string, path: string, s: Visua
   await page.keyboard.press("Enter");
   await page.getByTestId("open-path").fill(path);
   await page.getByTestId("open-path").press("Enter");
-  await page
-    .locator('[data-testid="session"][data-state="ready"]')
-    .waitFor({ state: "attached", timeout: READY_TIMEOUT_MS });
+  const asked = Date.now();
+  try {
+    await page
+      .locator('[data-testid="session"][data-state="ready"]')
+      .waitFor({ state: "attached", timeout: READY_TIMEOUT_MS });
+  } catch (e) {
+    // Diagnostic (Tâche 17c, attente vue une fois sur 360 et non reproduite) : ce que la page
+    // montrait quand la session n'est pas venue.
+    throw new Error(`session pas prête ${Date.now() - asked} ms après l'ouverture : ${await openState(page)}`, { cause: e });
+  }
+  const took = Date.now() - asked;
+  if (took > SLOW_OPEN_MS) console.warn(`ouverture lente : session prête en ${took} ms (${path})`);
   await page.waitForFunction(
     ([lang, theme]) =>
       document.documentElement.lang === lang && document.documentElement.dataset["theme"] === theme,
