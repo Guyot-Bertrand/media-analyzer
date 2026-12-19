@@ -74,6 +74,7 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
 - **Analyseur ISO BMFF propre** (nouvelle crate, sans `unsafe`, comme `ma-ts`). Il lit l'arbre de boîtes et ses positions, `moov`/`trak`/`stbl` (tables d'échantillons, `edts`/`elst`), `moof`/`traf`/`trun`/`tfdt`, `sidx`, `styp`, `emsg` (v0 et v1), les jeux de paramètres (`avcC`, `hvcC`, `esds`, `dac3`/`dec3`), et les atomes QuickTime nécessaires aux MOV courants.
 - **Démultiplexage** : les échantillons deviennent des unités d'accès pour le décodage (`ma-decode`) et l'index, et les pistes audio sont découpées en trames comme en TS. Codecs : ceux du MVP (H.264, HEVC, MPEG-2 vidéo ; audio comme en TS).
 - **`Alignment` élargi** (report M2b) : `ma_core::Alignment::video_pid` (`u16`) ne peut pas désigner un `track_ID` MP4 (32 bits). On l'élargit, ou on donne au registre un `Alignment` propre.
+- **Fragment fMP4 seul** (`.m4s`, sans playlist ni segment d'initialisation ; demande du porteur du 2026-12-19) : il s'ouvre en local, sur un partage ou par URL. On voit ses boîtes (`styp`, `sidx`, `moof`, `mdat`, `emsg`…) et ses événements ; sans les jeux de paramètres, pas d'image, et un message explique pourquoi. L'utilisateur peut **désigner le segment d'initialisation** (fichier ou URL) du fragment ouvert : l'image et la syntaxe reviennent alors, comme pour une variante d'un seul segment. Un segment TS seul s'ouvre déjà comme un TS, et par URL dès M8a.
 - **Arbre de structure** : un MP4 a pour racine le fichier, puis `moov` et ses pistes. Une variante fMP4 a pour racine son segment d'initialisation et ses pistes. Un nœud de piste reprend l'état agrégé et les compteurs des nœuds existants (STRUCT.TREE.07).
 - **Événements** (objet du moteur, stockés dans l'espace de travail, relevés pendant l'indexation comme les greffons) :
   - `emsg` d'un segment ou d'un fichier fMP4 : `scheme_id_uri`, `value`, `timescale`, instant de présentation, durée, `id`, données en hexadécimal ;
@@ -120,7 +121,7 @@ Barre de position : ─┬────┬────◆─┬────┬─
 Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2a/M2b et M6a/M6b. Chacun se termine par un résultat utilisable.
 
 - **M8a — Sources et HLS sur TS** : regroupement de `TsFile` et `EsFile`, `Source` HTTP et `Source` segmentée, cache des segments, résolveur. Lecture et contrôle des playlists HLS (§3.3), dont l'avertissement de direct et l'alignement entre variantes sur TS. Variante TS analysée de bout en bout, événements ID3 et SCTE-35 repérés, table des segments, onglet Segments (sans arbre de boîtes), « Ouvrir une URL », reports du §3.6.
-- **M8b — MP4/MOV/fMP4** : analyseur ISO BMFF, démultiplexage, `Alignment` élargi, MP4/MOV/fMP4 seuls, puis variantes HLS en fMP4/CMAF (`EXT-X-MAP`). Événements `emsg`, `emib`/`emeb`, et arbre des boîtes dans l'onglet Segments.
+- **M8b — MP4/MOV/fMP4** : analyseur ISO BMFF, démultiplexage, `Alignment` élargi, MP4/MOV/fMP4 seuls, puis variantes HLS en fMP4/CMAF (`EXT-X-MAP`). Événements `emsg`, `emib`/`emeb`, et arbre des boîtes dans l'onglet Segments. Fragment fMP4 seul, avec désignation de son segment d'initialisation (§3.4).
 - **M8c — DASH** : MPD et modèles de segments, contrôles DASH, variantes TS ou fMP4 réutilisant M8a et M8b, périodes multiples.
 
 ## 5. Approches considérées
