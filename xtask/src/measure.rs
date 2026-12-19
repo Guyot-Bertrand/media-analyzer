@@ -19,6 +19,7 @@ use crate::requirements::{self, Level};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 /// Résultats, relatifs à la racine du dépôt.
 pub const RESULTS: &str = "target/measure/results.json";
@@ -26,8 +27,17 @@ pub const RESULTS: &str = "target/measure/results.json";
 const RAW: &str = "target/measure/raw";
 /// Dossier de construction du binaire de mesure (release, crochets de test).
 const TARGET: &str = "target/measure";
-/// Limite de durée du banc de la fenêtre (le test `uhd_big` a sa propre limite de 90 min).
-const BENCH_TIMEOUT_S: u64 = 3 * 3600;
+/// Limites de durée des étapes (délai tenu par [`crate::proc`], groupe arrêté à l'expiration).
+/// Banc de la fenêtre (le test `uhd_big` a sa propre limite de 90 min).
+const BENCH_LIMIT: Duration = Duration::from_hours(3);
+/// `npm ci` (réseau).
+const NPM_CI_LIMIT: Duration = Duration::from_mins(20);
+/// `npm run build`.
+const NPM_BUILD_LIMIT: Duration = Duration::from_mins(10);
+/// Construction release du binaire de mesure.
+const CARGO_BUILD_LIMIT: Duration = Duration::from_hours(1);
+/// Commandes courtes : `git`, `lspci`.
+const SHORT_LIMIT: Duration = Duration::from_secs(60);
 
 /// Fichiers de version : liste fermée, celle du test de cohérence des versions
 /// (`package::tests::version_files_carry_the_workspace_version`). Une version se change dans
@@ -126,7 +136,9 @@ pub enum Side {
 /// `changed` étant les fichiers modifiés depuis `result_commit` jusqu'à la copie de travail
 /// (commits postérieurs, modifications non commitées et fichiers non suivis). Le contenu « head »
 /// est lu dans la copie de travail, celui du résultat par `git show`. Un résultat pris sur une
-/// copie modifiée (`dirty`) n'est jamais valable : voir [`check`].
+/// copie modifiée (`dirty`) n'est jamais valable : voir [`check`], qui fait le même calcul une
+/// seule fois en gardant les fichiers en cause ([`stale_files`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn measure_valid(result_commit: &str, head: &str, changed: &[String]) -> bool {
     let root = crate::repo_root();
     let read = |side: Side, path: &str| match side {
@@ -230,11 +242,14 @@ fn checked_with(
 }
 
 fn git_show(root: &Path, rev: &str, path: &str) -> Option<String> {
-    let out = Command::new("git")
-        .args(["show", &format!("{rev}:{path}")])
-        .current_dir(root)
-        .output()
-        .ok()?;
+    let out = crate::proc::output_limited(
+        "git show",
+        Command::new("git")
+            .args(["show", &format!("{rev}:{path}")])
+            .current_dir(root),
+        SHORT_LIMIT,
+    )
+    .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -253,7 +268,7 @@ pub fn screen_refusal(args: &MeasureArgs) -> Option<String> {
     })
 }
 
-/// Lancement du banc de la fenêtre : arguments de `timeout`, variables posées et retirées.
+/// Lancement du banc de la fenêtre : arguments de `npm`, variables posées et retirées.
 #[derive(Debug, PartialEq, Eq)]
 struct BenchCmd {
     args: Vec<String>,
@@ -289,15 +304,7 @@ fn bench_cmd(root: &Path, screen: Screen, corpus: &Path) -> BenchCmd {
         remove.clear();
     }
     BenchCmd {
-        args: [
-            "--kill-after=60",
-            &BENCH_TIMEOUT_S.to_string(),
-            "npm",
-            "run",
-            script,
-        ]
-        .map(str::to_owned)
-        .to_vec(),
+        args: vec!["run".to_owned(), script.to_owned()],
         env,
         remove,
     }
@@ -317,7 +324,11 @@ fn measured_reqs(root: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git").args(args).current_dir(root).output()?;
+    let out = crate::proc::output_limited(
+        "git",
+        Command::new("git").args(args).current_dir(root),
+        SHORT_LIMIT,
+    )?;
     anyhow::ensure!(
         out.status.success(),
         "git {} : {}",
@@ -334,12 +345,38 @@ fn git_state(root: &Path) -> anyhow::Result<(String, bool)> {
     Ok((head, dirty))
 }
 
+/// Vrai si `commit` a la forme d'un identifiant complet (40 chiffres hexadécimaux) : jamais une
+/// option ni une expression de révision.
+fn commit_form(commit: &str) -> bool {
+    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Fichiers changés depuis `commit` jusqu'à la copie de travail : commits, modifications non
-/// commitées, fichiers non suivis.
+/// commitées, fichiers non suivis (chemins séparés par NUL : aucun nom n'est transformé).
 fn changed_since(root: &Path, commit: &str) -> anyhow::Result<Vec<String>> {
-    let mut v: Vec<String> = git(root, &["diff", "--name-only", "--no-renames", commit])?
-        .lines()
-        .chain(git(root, &["ls-files", "--others", "--exclude-standard"])?.lines())
+    anyhow::ensure!(
+        commit_form(commit),
+        "« {commit} » n'est pas un commit complet"
+    );
+    git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{commit}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| anyhow::anyhow!("commit {commit} inconnu du dépôt"))?;
+    let diff = git(
+        root,
+        &["diff", "--name-only", "-z", "--no-renames", commit, "--"],
+    )?;
+    let others = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    let mut v: Vec<String> = diff
+        .split('\0')
+        .chain(others.split('\0'))
+        .filter(|p| !p.is_empty())
         .map(str::to_owned)
         .collect();
     v.sort();
@@ -347,16 +384,29 @@ fn changed_since(root: &Path, commit: &str) -> anyhow::Result<Vec<String>> {
     Ok(v)
 }
 
-/// État des mesures pour la garde (`None` : pas de fichier de résultats). Un fichier illisible,
-/// ou un commit que git ne connaît pas, rend des mesures non valables, jamais une erreur muette.
+/// État des mesures pour la garde (`None` : pas de fichier de résultats). Un fichier illisible ou
+/// invalide, ou un commit que git ne connaît pas, rend des mesures non valables (`stale`), jamais
+/// une erreur muette ; seul un `git` inutilisable est une erreur.
 pub fn check(root: &Path, path: &Path) -> anyhow::Result<Option<Checked>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => anyhow::bail!("{} illisible : {e}", path.display()),
+        Err(e) => {
+            return Ok(Some(Checked {
+                results: Vec::new(),
+                stale: Some(format!("{} illisible : {e}", path.display())),
+            }));
+        }
     };
-    let file: MeasureFile = serde_json::from_str(&text)
-        .map_err(|e| anyhow::anyhow!("{} invalide : {e}", path.display()))?;
+    let file: MeasureFile = match serde_json::from_str(&text) {
+        Ok(f) => f,
+        Err(e) => {
+            return Ok(Some(Checked {
+                results: Vec::new(),
+                stale: Some(format!("{} invalide : {e}", path.display())),
+            }));
+        }
+    };
     let (head, _) = git_state(root)?;
     let changed = match changed_since(root, &file.commit) {
         Ok(c) => c,
@@ -367,13 +417,6 @@ pub fn check(root: &Path, path: &Path) -> anyhow::Result<Option<Checked>> {
             }));
         }
     };
-    if !file.dirty && measure_valid(&file.commit, &head, &changed) {
-        return Ok(Some(Checked {
-            results: file.results,
-            stale: None,
-        }));
-    }
-    // Non valables : raison détaillée (copie modifiée, fichiers changés depuis le commit).
     let commit = file.commit.clone();
     let read = |side: Side, p: &str| match side {
         Side::Result => git_show(root, &commit, p),
@@ -400,18 +443,18 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
         }
         None => all,
     };
-    let (commit, dirty) = git_state(root)?;
-    if dirty {
-        eprintln!(
-            "avertissement : copie de travail modifiée : résultats marqués dirty, qui ne valent \
-             pas preuve à la livraison"
-        );
-    }
+    crate::proc::install_stop_handler()?;
+    let before = git_state(root)?;
     let window = if wanted.iter().any(|r| !probes(r).is_empty()) {
         run_window(root, args.screen)?
     } else {
         None
     };
+    let after = git_state(root)?;
+    let (commit, dirty, why) = final_state(&before, &after);
+    if let Some(why) = why {
+        eprintln!("avertissement : {why} : résultats marqués dirty, qui ne valent pas preuve");
+    }
     let results: Vec<MeasureResult> = wanted
         .iter()
         .flat_map(|r| window_results(window.as_ref(), r))
@@ -458,6 +501,30 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     Ok(ok)
 }
 
+/// Commit et état de la mesure d'après l'état du dépôt avant la construction et après le banc :
+/// copie modifiée à l'un des deux relevés, ou commit changé pendant la mesure ⇒ `dirty`, avec la
+/// raison. Le commit retenu est celui d'avant (celui qui a été construit).
+fn final_state(before: &(String, bool), after: &(String, bool)) -> (String, bool, Option<String>) {
+    let why = if before.0 != after.0 {
+        Some(format!(
+            "commit changé pendant la mesure ({} puis {})",
+            before.0, after.0
+        ))
+    } else if before.1 || after.1 {
+        Some(
+            if before.1 {
+                "copie de travail modifiée avant la mesure"
+            } else {
+                "copie de travail modifiée pendant la mesure"
+            }
+            .to_owned(),
+        )
+    } else {
+        None
+    };
+    (before.0.clone(), why.is_some(), why)
+}
+
 /// Construit le binaire de mesure et `app/dist`, lance le banc de la fenêtre et rend son
 /// `window.json` (`None` s'il n'en a écrit aucun).
 fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::Value>> {
@@ -471,32 +538,35 @@ fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::
     let (version, feature) = crate::ci::libavcodec_feature()?;
     println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
     let app = root.join("app");
-    for (name, args) in [
-        ("npm ci", ["ci"].as_slice()),
-        ("npm run build", &["run", "build"]),
+    for (name, args, limit) in [
+        ("npm ci", ["ci"].as_slice(), NPM_CI_LIMIT),
+        ("npm run build", &["run", "build"], NPM_BUILD_LIMIT),
     ] {
-        println!("==> {name}");
+        println!("==> {name} (limite {} s)", limit.as_secs());
         anyhow::ensure!(
-            Command::new("npm")
-                .args(args)
-                .current_dir(&app)
-                .status()?
-                .success(),
+            crate::proc::run_limited(
+                name,
+                Command::new("npm").args(args).current_dir(&app),
+                limit
+            )?,
             "échec : {name}"
         );
     }
-    println!("==> binaire de mesure (release, crochets de test)");
+    println!(
+        "==> binaire de mesure (release, crochets de test, limite {} s)",
+        CARGO_BUILD_LIMIT.as_secs()
+    );
     let ffmpeg_env = crate::ci::ffmpeg_link_env(crate::ci::embedded_ffmpeg()?.as_deref());
-    let built = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+    let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    build
         .args(["build", "--release", "-p", "ma-app", "--features"])
         .arg(format!("ma-ffmpeg/{feature},test-hooks"))
         .arg("--target-dir")
         .arg(root.join(TARGET))
         .envs(ffmpeg_env)
-        .current_dir(root)
-        .status()?;
+        .current_dir(root);
     anyhow::ensure!(
-        built.success(),
+        crate::proc::run_limited("cargo build", &mut build, CARGO_BUILD_LIMIT)?,
         "échec de la construction du binaire de mesure"
     );
     let raw = root.join(RAW);
@@ -504,13 +574,16 @@ fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::
         std::fs::remove_dir_all(&raw)?;
     }
     let cmd = bench_cmd(root, screen, &corpus);
-    println!("==> banc de la fenêtre ({screen:?}), limite {BENCH_TIMEOUT_S} s");
-    let mut c = Command::new("timeout");
+    println!(
+        "==> banc de la fenêtre ({screen:?}), limite {} s",
+        BENCH_LIMIT.as_secs()
+    );
+    let mut c = Command::new("npm");
     c.args(&cmd.args).envs(cmd.env).current_dir(&app);
     for v in cmd.remove {
         c.env_remove(v);
     }
-    if !c.status()?.success() {
+    if !crate::proc::run_limited("banc de la fenêtre", &mut c, BENCH_LIMIT)? {
         eprintln!(
             "le banc de la fenêtre a échoué : séries absentes comptées manquantes (journal ci-dessus)"
         );
@@ -526,16 +599,20 @@ fn run_window(root: &Path, screen: Screen) -> anyhow::Result<Option<serde_json::
 #[derive(Clone, Copy, Debug)]
 enum Probe {
     /// Statistique `stat` (ms) d'une série de navigation d'au moins `min_n` mesures ; `hardware` :
-    /// critère du décodage matériel (en logiciel, valeur publiée et critère manquant).
+    /// critère du décodage matériel (en logiciel, valeur publiée et critère manquant) ; `pixels` :
+    /// le banc contrôle le numéro incrusté de chaque image (faux à 100 %, où il n'est pas dans la
+    /// région visible : `check: false` du banc).
     Nav {
         series: &'static str,
         stat: &'static str,
         min_n: u64,
         threshold: f64,
         hardware: bool,
+        pixels: bool,
     },
-    /// Pic de la somme des RSS de l'application pendant le parcours (`peak.totalMiB`), en Mo
-    /// (10⁶ octets : « 2 Go » lu au plus strict).
+    /// Pic de la somme des RSS de l'application (`peak.totalMiB`), en Mo (10⁶ octets : « 2 Go » lu
+    /// au plus strict). Relevé `memory-run` : de l'ouverture à la fin des séries, il contient le
+    /// parcours du critère (ouverture, sauts, pas avant et arrière) et le dépasse.
     Rss {
         series: &'static str,
         threshold_mo: f64,
@@ -550,6 +627,7 @@ fn probes(req: &str) -> Vec<Probe> {
         min_n,
         threshold,
         hardware,
+        pixels: series != "uhd_big:next-100pct",
     };
     match req {
         "PERF.SEEK.01" => vec![nav("uhd_big:jump", "p95", 100, 500.0, true)],
@@ -562,15 +640,47 @@ fn probes(req: &str) -> Vec<Probe> {
             nav("uhd_big:prev", "max", 200, 250.0, false),
         ],
         "PERF.MEM.01" => vec![Probe::Rss {
-            series: "uhd_big:memory-course",
+            series: "memory-run",
             threshold_mo: 2000.0,
         }],
         _ => Vec::new(),
     }
 }
 
+/// Critères attendus d'une exigence dans les résultats, nom et seuil (`None` : aucun banc, la
+/// mesure ne peut pas être tenue). La garde les exige tous, chacun à son seuil.
+pub fn expected_criteria(req: &str) -> Option<Vec<(String, Option<f64>)>> {
+    let probes = probes(req);
+    if probes.is_empty() {
+        return None;
+    }
+    let mut out: Vec<(String, Option<f64>)> = Vec::new();
+    for p in probes {
+        match p {
+            Probe::Nav {
+                series,
+                stat,
+                threshold,
+                pixels,
+                ..
+            } => {
+                out.push((format!("{series} {stat}"), Some(threshold)));
+                let images = format!("{series} images fausses");
+                if pixels && !out.iter().any(|(n, _)| *n == images) {
+                    out.push((images, Some(1.0)));
+                }
+            }
+            Probe::Rss {
+                series,
+                threshold_mo,
+            } => out.push((format!("{series} pic RSS"), Some(threshold_mo))),
+        }
+    }
+    Some(out)
+}
+
 /// Verdict d'une valeur : seuil strict, publiée sans seuil, manquante si elle n'est pas finie.
-fn judge(value: Option<f64>, threshold: Option<f64>) -> Verdict {
+pub fn judge(value: Option<f64>, threshold: Option<f64>) -> Verdict {
     match (value, threshold) {
         (Some(v), _) if !v.is_finite() => Verdict::Missing,
         (None, _) => Verdict::Missing,
@@ -625,6 +735,7 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
                 min_n,
                 threshold,
                 hardware,
+                pixels,
             } => {
                 let s = series(name)
                     .filter(|s| s.get("n").and_then(serde_json::Value::as_u64) >= Some(min_n));
@@ -653,11 +764,9 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
                 } else {
                     out.push(result(label, value, "ms", Some(threshold)));
                 }
-                if !checked.contains(&name) {
+                if pixels && !checked.contains(&name) {
                     checked.push(name);
-                    let bad = s
-                        .and_then(|s| s.get("badPixels"))
-                        .and_then(serde_json::Value::as_f64);
+                    let bad = s.and_then(bad_images);
                     out.push(result(
                         format!("{name} images fausses"),
                         bad,
@@ -683,6 +792,17 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
     out
 }
 
+/// Images fausses d'une série (`badPixels`), si le banc en a contrôlé au moins une (`unchecked`
+/// inférieur à `n`) ; sinon aucune valeur : le contrôle compte manquant.
+fn bad_images(series: &serde_json::Value) -> Option<f64> {
+    let n = series.get("n")?.as_u64()?;
+    let unchecked = series.get("unchecked")?.as_u64()?;
+    if unchecked >= n {
+        return None;
+    }
+    series.get("badPixels")?.as_f64()
+}
+
 /// Pic de la somme des RSS d'un relevé de mémoire (`peak.totalMiB`), en Mo (10⁶ octets), au
 /// dixième.
 fn peak_mo(series: &serde_json::Value) -> Option<f64> {
@@ -690,18 +810,48 @@ fn peak_mo(series: &serde_json::Value) -> Option<f64> {
     Some((mib * 1.048_576 * 10.0).round() / 10.0)
 }
 
+/// Mode d'écran d'une description (`xvfb` ou `real`), sans la taille relevée par le banc.
+fn screen_mode(screen: &str) -> &str {
+    screen.split_whitespace().next().unwrap_or("")
+}
+
+/// Même machine : processeur, GPU et mode d'écran (la taille n'est connue que si le banc de la
+/// fenêtre a tourné).
+fn same_machine(a: &Host, b: &Host) -> bool {
+    a.cpu == b.cpu && a.gpu == b.gpu && screen_mode(&a.screen) == screen_mode(&b.screen)
+}
+
 /// Réunit les résultats d'une exigence (`only`) à ceux du fichier précédent s'il porte sur le
 /// même commit, sans copie modifiée de part et d'autre, et sur la même machine ; sinon le nouveau
-/// fichier remplace l'ancien. Rend le fichier et vrai s'il y a eu fusion.
+/// fichier remplace l'ancien. Fusion sans fenêtre lancée (écran sans taille) : l'écran relevé
+/// par l'ancien fichier est gardé. Rend le fichier et vrai s'il y a eu fusion.
 fn merge(old: Option<MeasureFile>, new: MeasureFile, only: Option<&str>) -> (MeasureFile, bool) {
     match (old, only) {
         (Some(old), Some(only))
-            if old.commit == new.commit && !old.dirty && !new.dirty && old.host == new.host =>
+            if old.commit == new.commit
+                && !old.dirty
+                && !new.dirty
+                && same_machine(&old.host, &new.host) =>
         {
+            let host = if new.host.screen == screen_mode(&new.host.screen) {
+                Host {
+                    screen: old.host.screen.clone(),
+                    ..new.host
+                }
+            } else {
+                new.host
+            };
             let mut results: Vec<MeasureResult> =
                 old.results.into_iter().filter(|r| r.req != only).collect();
             results.extend(new.results);
-            (MeasureFile { results, ..new }, true)
+            (
+                MeasureFile {
+                    host,
+                    results,
+                    ..new
+                },
+                true,
+            )
         }
         _ => (new, false),
     }
@@ -740,9 +890,7 @@ fn host(screen: Screen, window: Option<&serde_json::Value>, secrets: &[String]) 
         .ok()
         .and_then(|t| cpu_model(&t))
         .unwrap_or_else(|| "inconnu".into());
-    let gpu = Command::new("lspci")
-        .arg("-mm")
-        .output()
+    let gpu = crate::proc::output_limited("lspci", Command::new("lspci").arg("-mm"), SHORT_LIMIT)
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| gpu_model(&String::from_utf8_lossy(&o.stdout)))
@@ -866,6 +1014,20 @@ mod tests {
 
     fn valid(changed: &[String], read: &dyn Fn(Side, &str) -> Option<String>) -> bool {
         stale_files("aaa", "bbb", changed, read).is_empty()
+    }
+
+    #[test]
+    fn measure_valid_reads_the_repository() {
+        let root = crate::repo_root();
+        let head = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        let head = head.trim();
+        assert!(measure_valid(head, head, &[]));
+        assert!(measure_valid(head, head, &changed(&["docs/n'importe.md"])));
+        assert!(!measure_valid(
+            head,
+            head,
+            &changed(&["xtask/src/measure.rs"])
+        ));
     }
 
     #[test]
@@ -1029,6 +1191,11 @@ mod tests {
         );
         assert_eq!(c.stale, None);
     }
+    /// `window.json` réduit de la campagne t4b (2026-12-18, `target/bench/m7/ui/t4b/`, code
+    /// b1a2821, `14-mesures-m7.md` §7) : séries `uhd_big` lues par les exigences, tirées telles
+    /// quelles. Mémoire : `uhd_big:memory-course` (pic 1 027,6 Mio, relevé pendant les seules séries
+    /// de navigation) et `memory-run` (pic 1 169,3 Mio, de l'ouverture à la fin : la valeur que
+    /// `14-mesures-m7.md` §7.2 cite « au pic du parcours (banc) »), lu par PERF.MEM.01.
     fn window() -> serde_json::Value {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/measure/window.json");
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
@@ -1084,19 +1251,54 @@ mod tests {
         let mem = window_results(Some(&w), "PERF.MEM.01");
         assert_eq!(
             verdicts(&mem),
-            [(
-                "uhd_big:memory-course pic RSS".into(),
-                Some(1077.5),
-                Verdict::Passed
-            )]
+            [("memory-run pic RSS".into(), Some(1226.1), Verdict::Passed)]
         );
         assert_eq!(
             (mem[0].unit.as_str(), mem[0].threshold),
             ("Mo", Some(2000.0))
         );
+        // À 100 %, le numéro n'est pas dans la région visible : pas de contrôle d'images.
         let fwd = window_results(Some(&w), "PERF.STEP.01");
-        assert_eq!(fwd.len(), 4, "{fwd:?}");
+        assert_eq!(
+            fwd.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            [
+                "uhd_big:next p95",
+                "uhd_big:next images fausses",
+                "uhd_big:next-100pct p95"
+            ]
+        );
         assert!(fwd.iter().all(|r| r.verdict == Verdict::Passed), "{fwd:?}");
+        // Les résultats rendus sont exactement les critères attendus par la garde.
+        for req in [
+            "PERF.SEEK.01",
+            "PERF.STEP.01",
+            "PERF.STEP.02",
+            "PERF.MEM.01",
+        ] {
+            let got: Vec<(String, Option<f64>)> = window_results(Some(&w), req)
+                .into_iter()
+                .map(|r| (r.name, r.threshold))
+                .collect();
+            assert_eq!(Some(got), expected_criteria(req), "{req}");
+        }
+        assert_eq!(expected_criteria("PERF.OPEN.01"), None);
+    }
+
+    #[test]
+    fn unchecked_images_are_missing_not_passed() {
+        let mut w = window();
+        let jump = w["series"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s["name"] == "uhd_big:jump")
+            .unwrap();
+        jump["unchecked"] = jump["n"].clone();
+        let r = window_results(Some(&w), "PERF.SEEK.01");
+        assert_eq!(
+            (r[1].name.as_str(), r[1].value, r[1].verdict),
+            ("uhd_big:jump images fausses", None, Verdict::Missing)
+        );
     }
 
     #[test]
@@ -1191,7 +1393,7 @@ mod tests {
     fn xvfb_bench_never_reaches_the_real_screen() {
         let root = Path::new("/repo");
         let x = bench_cmd(root, Screen::Xvfb, Path::new("/c"));
-        assert_eq!(x.args[2..], ["npm", "run", "e2e:tauri"]);
+        assert_eq!(x.args, ["run", "e2e:tauri"]);
         assert!(x.remove.contains(&"MA_MEASURE_SCREEN") && x.remove.contains(&"WAYLAND_DISPLAY"));
         assert!(!x.env.iter().any(|(k, _)| k == "MA_MEASURE_SCREEN"));
         assert!(x.env.contains(&("MA_MEASURE".into(), "1".into())));
@@ -1200,10 +1402,68 @@ mod tests {
                 .contains(&("MA_MEASURE_OUT".into(), "/repo/target/measure/raw".into()))
         );
         let r = bench_cmd(root, Screen::Real, Path::new("/c"));
-        assert_eq!(r.args[2..], ["npm", "run", "measure:screen"]);
+        assert_eq!(r.args, ["run", "measure:screen"]);
         assert!(r.env.contains(&("MA_MEASURE_SCREEN".into(), "real".into())));
         assert_eq!(r.remove, Vec::<&str>::new());
-        assert_eq!(x.args[..2], ["--kill-after=60", "10800"]);
+    }
+
+    #[test]
+    fn repository_state_is_read_before_and_after_the_bench() {
+        let clean = |c: &str| (c.to_owned(), false);
+        assert_eq!(
+            final_state(&clean("a"), &clean("a")),
+            ("a".into(), false, None)
+        );
+        let (commit, dirty, why) = final_state(&clean("a"), &clean("b"));
+        assert_eq!((commit.as_str(), dirty), ("a", true));
+        assert!(why.is_some_and(|w| w.contains("commit changé")));
+        let (_, dirty, why) = final_state(&clean("a"), &("a".into(), true));
+        assert!(dirty && why.is_some_and(|w| w.contains("pendant")));
+        let (_, dirty, why) = final_state(&("a".into(), true), &clean("a"));
+        assert!(dirty && why.is_some_and(|w| w.contains("avant")));
+    }
+
+    #[test]
+    fn changed_files_come_from_git_without_mangling() {
+        let dir = std::env::temp_dir().join(format!("ma-measure-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| {
+            let o = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "{args:?} : {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        g(&["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        g(&["add", "."]);
+        g(&[
+            "-c",
+            "user.name=essai",
+            "-c",
+            "user.email=essai@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "a",
+        ]);
+        let head = g(&["rev-parse", "HEAD"]);
+        assert_eq!(changed_since(&dir, &head).unwrap(), Vec::<String>::new());
+        std::fs::write(dir.join("a.txt"), "b").unwrap();
+        std::fs::write(dir.join("é t\"é.md"), "x").unwrap();
+        assert_eq!(changed_since(&dir, &head).unwrap(), ["a.txt", "é t\"é.md"]);
+        // Ni option, ni révision abrégée ou inconnue.
+        for bad in ["--output=/tmp/x", &head[..12], &"0".repeat(40)] {
+            assert!(changed_since(&dir, bad).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn file(commit: &str, dirty: bool, results: &[(&str, &str)]) -> MeasureFile {
@@ -1252,7 +1512,22 @@ mod tests {
         let mut moved = new.clone();
         moved.host.screen = "real".into();
         assert!(!merge(Some(old.clone()), moved, Some("A.01")).1);
+        let mut gpu = new.clone();
+        gpu.host.gpu = "autre".into();
+        assert!(!merge(Some(old.clone()), gpu, Some("A.01")).1);
         assert_eq!(names(&merge(Some(old), new, None).0), ["new a"]);
+    }
+
+    #[test]
+    fn only_without_window_keeps_the_measured_screen() {
+        // Mesure complète (écran relevé par le banc), puis `--only` d'une exigence sans banc.
+        let mut old = file("aaa", false, &[("A.01", "old a"), ("B.01", "old b")]);
+        old.host.screen = "xvfb 1920x1080 dpr 1".into();
+        let new = file("aaa", false, &[("B.01", "new b")]);
+        let (f, merged) = merge(Some(old), new, Some("B.01"));
+        assert!(merged);
+        assert_eq!(names(&f), ["old a", "new b"]);
+        assert_eq!(f.host.screen, "xvfb 1920x1080 dpr 1");
     }
 
     #[test]

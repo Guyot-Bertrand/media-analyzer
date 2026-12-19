@@ -10,6 +10,7 @@ mod matrix;
 mod measure;
 mod mock;
 mod package;
+mod proc;
 mod requirements;
 mod results;
 mod scan_rust;
@@ -220,6 +221,11 @@ fn trace(args: &TraceArgs) -> anyhow::Result<bool> {
         args.release,
         measures.as_ref(),
     );
+    if !args.release
+        && let Some(why) = measures.as_ref().and_then(|m| m.stale.as_ref())
+    {
+        eprintln!("avertissement : mesures sans valeur de preuve : {why}");
+    }
     if let Some(e) = measures_error {
         if args.release {
             errors.push(requirements::Diagnostic::new(&measures_path, None, e));

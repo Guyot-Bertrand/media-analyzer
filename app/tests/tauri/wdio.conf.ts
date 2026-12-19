@@ -42,6 +42,18 @@ const RESULTS = MEASURE ? join(MEASURE_OUT, "wdio.json") : join(REPO, "target/ui
 /** Mesure sur l'écran réel (`npm run measure:screen`) : l'affichage Wayland de l'utilisateur est gardé. */
 const REAL_SCREEN = MEASURE && process.env["MA_MEASURE_SCREEN"] === "real";
 
+// Arrêt par signal (Ctrl+C, SIGTERM de `cargo xtask measure` à tout le groupe) : sans
+// gestionnaire, Node sortirait sans ses écouteurs `exit`, et `tauri-driver` (lancé `detached`,
+// avec l'application), comme le bus D-Bus, survivraient. Lu par le lanceur et chaque processus de
+// travail : la sortie explicite les arrête (`cleanupSessionSync`, `stopBusSync`).
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+] as const) {
+  process.once(signal, () => process.exit(code));
+}
+
 /** Préparation d'une session, par fichier de test. */
 interface Setup {
   /** Fichier passé à la commande : nom du corpus généré, ou copie sous un chemin à espaces et accents. */
