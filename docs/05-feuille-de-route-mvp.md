@@ -463,6 +463,7 @@ Chaque point ouvert de `12-revue-m6a.md` et chaque report « M7 » de ce documen
 - Échap qui annule l'attente, si le porteur répond oui à la question 9.
 - Texte de la note Transport `not_reference_video` : dire sur quelle vidéo les autres pistes sont alignées.
 - `ui serve` et les étapes de `ci` sans délai interne : passer par `proc.rs`.
+- `BUILD.md`, § « Mesures et livraison » : « Limite : 4 h » à remplacer par « Limite : 6 h » (`BENCH_LIMIT`) ; `BUILD.md` est hors des fichiers qui gardent une mesure valable.
 
 **Critères réécrits en M6a** (question 14 ; texte complet et note datée dans `requirements/mvp/`) :
 
