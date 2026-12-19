@@ -130,6 +130,13 @@ function cpuTicks(pid: number): number {
   }
 }
 
+/** Tops d'horloge de toute la machine (`/proc/stat`, ligne `cpu`) : occupés, et au repos (idle + iowait). */
+function machineTicks(): { busy: number; idle: number } {
+  const f = (readFileSync("/proc/stat", "utf8").split("\n")[0] ?? "").trim().split(/\s+/).slice(1, 8).map(Number);
+  const idle = (f[3] ?? 0) + (f[4] ?? 0);
+  return { busy: f.reduce((a, b) => a + b, 0) - idle, idle };
+}
+
 interface Rss {
   t: number;
   totalMiB: number;
@@ -349,12 +356,57 @@ function mainSizes(calls: Call[]): { main: number[]; thumbs: number[] } {
   const main: number[] = [];
   const thumbs: number[] = [];
   for (const c of calls) {
-    if (c.m !== "bytes:frame_pixels" || c.size === null || typeof c.request !== "string") continue;
-    const q = new URL(c.request).searchParams.get("q");
-    const ticket = q === null ? null : (JSON.parse(q) as { ticket?: unknown }).ticket;
-    (typeof ticket === "number" && tickets.has(ticket) ? main : thumbs).push(c.size);
+    if (c.m !== "bytes:frame_pixels" || c.size === null) continue;
+    const ticket = ticketOf(c);
+    (ticket !== null && tickets.has(ticket) ? main : thumbs).push(c.size);
   }
   return { main, thumbs };
+}
+
+/** Ticket d'une lecture d'octets `frame://…?q={…"ticket":n…}`, `null` si l'adresse n'en porte pas. */
+function ticketOf(c: Call): number | null {
+  if (typeof c.request !== "string") return null;
+  try {
+    const q = new URL(c.request).searchParams.get("q");
+    const t = q === null ? null : (JSON.parse(q) as { ticket?: unknown }).ticket;
+    return typeof t === "number" ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Découpe de chaque pas mesuré de `r` (Tâche 17a) d'après les appels relevés pendant la série :
+ * touche → envoi de `request_frame` (`toRequest`), envoi → octets de son ticket reçus (`engine` :
+ * appel, décodage, événement `frame` et lecture des octets), octets → image peinte (`page`), et
+ * durée de l'appel `request_frame` seul (`requestCall`). Un pas sans `request_frame` ou sans
+ * octets de son ticket entre la touche et le rendu n'est pas découpé (`unsplit`).
+ */
+function stepSplit(r: NavResult, calls: Call[]): Record<string, unknown> {
+  const toRequest: number[] = [];
+  const engine: number[] = [];
+  const page: number[] = [];
+  const requestCall: number[] = [];
+  let unsplit = 0;
+  r.startMs.forEach((t0, i) => {
+    const end = t0 + (r.commitMs[i] ?? NaN);
+    const req = calls.filter((c) => c.m === "request_frame" && c.t0 >= t0 && c.t0 <= end).at(-1);
+    const bytes =
+      req === undefined
+        ? undefined
+        : calls.find((c) => c.m === "bytes:frame_pixels" && c.t1 >= req.t0 && c.t1 <= end && (req.ticket === null || ticketOf(c) === req.ticket));
+    const ms = r.ms[i];
+    if (req === undefined || bytes === undefined || ms === undefined) {
+      unsplit += 1;
+      return;
+    }
+    toRequest.push(req.t0 - t0);
+    engine.push(bytes.t1 - req.t0);
+    page.push(ms - (bytes.t1 - t0));
+    requestCall.push(req.t1 - req.t0);
+  });
+  const navTargets = calls.filter((c) => c.m === "nav_targets").map((c) => c.t1 - c.t0);
+  return { toRequest: stats(toRequest), engine: stats(engine), page: stats(page), requestCall: stats(requestCall), navTargets: stats(navTargets), unsplit };
 }
 
 /** Compteurs du service d'images de `session` (`test_frame_stats`), `null` sans image demandée. */
@@ -616,6 +668,86 @@ describe("measure", function () {
     save();
   });
 
+
+  // Banc de bisection de la navigation (Tâche 17a, `cargo xtask nav-bisect`) : début du parcours
+  // ci-dessus (ouverture, indexation, analyses, sur l'application tout juste lancée), puis
+  // `MA_MEASURE_BISECT_RUNS` tours de pas suivants (200, enchaînés) et précédents (200, un toutes
+  // les 200 ms), comme les deux premières séries de `t4b`. Le 1er tour part des images de `t4b`,
+  // les suivants 4 000 images plus loin chacun (même place dans le GOP, images jamais vues). Chaque
+  // pas est découpé : touche → `request_frame`, `request_frame` → octets reçus (moteur),
+  // octets → image peinte (page). Charge (`/proc/loadavg`) relevée au début et à la fin de chaque
+  // série. Étiquette `@bisect` seulement : jamais dans une campagne `@measure`.
+  it("uhd_big step bisection @bisect", async function () {
+    this.timeout(3_600_000);
+    const runs = Number(process.env["MA_MEASURE_BISECT_RUNS"] ?? 3);
+    if (!Number.isInteger(runs) || runs < 1 || runs > 10) throw new Error(`MA_MEASURE_BISECT_RUNS invalide : ${runs} (1 à 10)`);
+    await waitCalm();
+    await invoke("test_drop", { paths: [join(session().corpus, "uhd_big.ts")] });
+    await waitOpened(join(session().corpus, "uhd_big.ts"), 120_000);
+    await tab("transport");
+    await indexed();
+    await analysesDone(true);
+    await tab("video");
+    await until("image affichée", async () => (await decodeMode()) !== null, 60_000);
+    results["uhdMode"] = await decodeMode();
+    results["bisectRuns"] = runs;
+    const pid = appPid();
+    save();
+    const bisectSeries = async (name: string, plan: Parameters<typeof nav>[0]): Promise<void> => {
+      await record(name, async () => {
+        const loadStart = readFileSync("/proc/loadavg", "utf8").trim();
+        await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+        const ticks0 = tree(pid).map((p) => [p.pid, p.comm, cpuTicks(p.pid)] as const);
+        const machine0 = machineTicks();
+        const r = await nav(plan);
+        const machine1 = machineTicks();
+        const ticks1 = new Map(tree(pid).map((p) => [p.pid, cpuTicks(p.pid)]));
+        const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+        const loadEnd = readFileSync("/proc/loadavg", "utf8").trim();
+        // Temps processeur de l'application pendant la série (ms par processus, cumulés par nom) :
+        // le travail fait, peu sensible à la charge, à l'inverse des durées.
+        const cpuMs: Record<string, number> = {};
+        for (const [p, comm, t] of ticks0) cpuMs[comm] = (cpuMs[comm] ?? 0) + (((ticks1.get(p) ?? t) - t) * 1000) / CLK_TCK;
+        const busy = machine1.busy - machine0.busy;
+        const total = busy + machine1.idle - machine0.idle;
+        const appMs = Object.values(cpuMs).reduce((a, b) => a + b, 0);
+        const { raw, ...rest } = summary(r);
+        return {
+          ...rest,
+          split: stepSplit(r, calls),
+          cpuMs,
+          // Part occupée de toute la machine pendant la série, et part hors de l'application.
+          machineBusy: total > 0 ? busy / total : null,
+          othersBusy: total > 0 ? Math.max(0, busy - (appMs * CLK_TCK) / 1000) / total : null,
+          loadavgStart: loadStart,
+          loadavgEnd: loadEnd,
+          mode: await decodeMode(),
+          raw,
+        };
+      });
+    };
+    for (let i = 0; i < runs; i++) {
+      const shift = 4000 * i;
+      await bisectSeries(`uhd_big:bisect-next-${i}`, {
+        label: `uhd_big-bisect-next-${i}`,
+        actions: stepActions("ArrowRight", Math.floor(UHD_FRAMES / 4) + shift, 200, false),
+        paceMs: 0,
+        timeoutMs: 30_000,
+        modulo: 1000,
+        thumbsAfter: true,
+      });
+      await bisectSeries(`uhd_big:bisect-prev-${i}`, {
+        label: `uhd_big-bisect-prev-${i}`,
+        actions: stepActions("ArrowLeft", Math.floor(UHD_FRAMES / 2) + shift, 200, true),
+        paceMs: 200,
+        timeoutMs: 30_000,
+        modulo: 1000,
+        thumbsAfter: true,
+      });
+    }
+    results["finished"] = new Date().toISOString();
+    save();
+  });
 
   // Séries de la Tâche 14 sur `uhd_big` (PERF.OPEN.01, PERF.JOB.01, PERF.XFER.01), après le parcours
   // des campagnes précédentes, dans la même application (cache froid du fichier, application

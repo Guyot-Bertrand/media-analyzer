@@ -1,5 +1,6 @@
 //! Outillage du dépôt : traçabilité exigences ↔ tests, pipeline de vérification locale.
 
+mod bisect;
 mod ci;
 mod corpus;
 mod fetch;
@@ -68,6 +69,11 @@ enum Cmd {
     /// défaut), comparées aux seuils et liées au commit : `target/measure/results.json`. Jamais
     /// lancées par `ci` ; exigées par la garde de livraison (`ci --release`).
     Measure(measure::MeasureArgs),
+    /// Banc de bisection de la navigation (M7, Tâche 17a) : pour chaque commit, interface et
+    /// binaire de mesure construits dans une copie temporaire (`target/bisect/wt`, retirée
+    /// ensuite), puis pas suivants et précédents sur `uhd_big` sous Xvfb, temps du moteur et de la
+    /// page à part (`target/bisect/summary.jsonl`).
+    NavBisect(bisect::BisectArgs),
     /// Enchaîne toutes les vérifications de la CI.
     Ci {
         /// Applique aussi la garde de livraison de la traçabilité, mesures comprises (lit
@@ -298,6 +304,7 @@ fn main() -> anyhow::Result<ExitCode> {
         } => i18n::run(&repo_root())?,
         Cmd::Package(args) => package::run(&repo_root(), &args)?,
         Cmd::Measure(args) => measure::run(&repo_root(), &args)?,
+        Cmd::NavBisect(args) => bisect::run(&repo_root(), &args)?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
     Ok(if ok {
