@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Liste des événements</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div role="toolbar" aria-label="{{s.filters}}" style="min-height: 32px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 10px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
+    <span style="font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: {{t.tx2}}">{{s.title}}</span>
+    <div role="radiogroup" aria-label="{{s.filters}}" style="display: flex; gap: 4px; flex-wrap: wrap">
+      <sc-for list="{{chips}}" as="c" hint-placeholder-count="5">
+        <button role="radio" aria-checked="{{c.on}}" title="{{c.tip}}" onClick="{{c.pick}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid {{c.border}}; border-radius: 12px; background: {{c.bg}}; color: {{c.color}}; font: inherit; cursor: pointer; white-space: nowrap">{{c.label}}<span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{c.n}}</span></button>
+      </sc-for>
+    </div>
+    <div style="flex: 1"></div>
+    <span style="font-size: 11px; color: {{t.tx3}}">{{s.hint}}</span>
+    <button title="{{s.exportTip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx2}}; font: inherit; cursor: pointer; white-space: nowrap"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>{{s.export}}</button>
+  </div>
+  <div ref="{{scrollRef}}" style="flex: 1; min-height: 0; overflow: auto">
+    <table aria-label="{{s.title}}" style="width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; table-layout: fixed; font-size: 12px; line-height: 16px">
+      <thead>
+        <tr>
+          <th scope="col" style="width: 13%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cType}}</th>
+          <th scope="col" title="{{s.cSrcTip}}" style="width: 9%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cSrc}}</th>
+          <th scope="col" style="width: 10%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cWhen}}</th>
+          <th scope="col" style="width: 7%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cSeg}}</th>
+          <th scope="col" style="width: 6%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cImg}}</th>
+          <th scope="col" style="width: 17%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cScheme}}</th>
+          <th scope="col" style="width: 9%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">ID</th>
+          <th scope="col" style="width: 8%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cDur}}</th>
+          <th scope="col" style="width: 21%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cData}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <sc-for list="{{rows}}" as="r" hint-placeholder-count="14">
+          <tr aria-selected="{{r.sel}}" title="{{r.tip}}">
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}; box-shadow: {{r.selBar}}">
+              <button onClick="{{r.pick}}" style="display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: {{r.color}}; font: inherit; font-weight: {{r.weight}}; text-align: left; cursor: default; white-space: nowrap"><svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 0.8L11.2 6 6 11.2 0.8 6z" fill="{{r.dia}}"></path></svg>{{r.type}}</button>
+            </td>
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; color: {{t.tx2}}; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.src}}</td>
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.when}}</td>
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}"><span style="display: inline-flex; align-items: center; gap: 4px"><sc-if value="{{r.recon}}" hint-placeholder-val="{{ false }}"><span title="{{s.reconTip}}" style="min-width: 12px; padding: 0 2px; border: 1px solid {{t.orig}}; border-radius: 3px; background: {{r.chipBg}}; color: {{r.chipColor}}; font-size: 9.5px; font-weight: 600; line-height: 12px; text-align: center">R</span></sc-if>{{r.seg}}</span></td>
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.img}}</td>
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}; overflow-wrap: anywhere">{{r.scheme}}</td>
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; font-family: IBM Plex Mono, monospace; font-size: 11.5px; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.id}}</td>
+            <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.dur}}</td>
+            <td style="padding: 3px 8px; white-space: {{r.ws}}; overflow: hidden; vertical-align: top; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">
+              <button aria-expanded="{{r.open}}" title="{{s.hexTip}}" onClick="{{r.toggle}}" style="width: 100%; display: flex; align-items: flex-start; gap: 4px; padding: 0; border: 0; background: transparent; color: {{t.tx2}}; font-family: IBM Plex Mono, monospace; font-size: 11px; text-align: left; cursor: pointer">
+                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 4px"><path d="{{r.caret}}"></path></svg>
+                <span style="flex: 1; min-width: 0; white-space: {{r.ws}}; overflow: hidden; text-overflow: ellipsis; overflow-wrap: anywhere">{{r.hex}}</span>
+              </button>
+            </td>
+          </tr>
+        </sc-for>
+      </tbody>
+    </table>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',orig:'#8FA3B5',evt:'#C3CAD6'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',orig:'#5E7487',evt:'#4A5568'}};
+const L={
+  fr:{title:'Événements',filters:'Filtrer par type',hint:'Double-clic : aller à l’image',export:'Exporter',exportTip:'Exporter les événements en CSV (Ctrl+E)',hexTip:'Afficher ou replier les données en hexadécimal',reconTip:'Événement porté par un segment reconstitué',
+    chips:[['all','Tous','Tous les événements de la variante'],['ad','SCTE-35 et DATERANGE','Coupures publicitaires : sections SCTE-35 et balises EXT-X-DATERANGE'],['id3','ID3','Métadonnées ID3, une par segment'],['emsg','emsg','Boîtes emsg (segments fMP4)']],
+    cType:'Type',cSrc:'Origine',cSrcTip:'Manifeste : balise de la playlist · Segment : donnée dans le segment',cWhen:'Instant',cSeg:'Segment',cImg:'Image',cScheme:'Schéma',cDur:'Durée',cData:'Données',man:'manifeste',seg:'segment'},
+  en:{title:'Events',filters:'Filter by type',hint:'Double-click: go to picture',export:'Export',exportTip:'Export events as CSV (Ctrl+E)',hexTip:'Show or fold the hexadecimal data',reconTip:'Event carried by a reconstructed segment',
+    chips:[['all','All','All events of the variant'],['ad','SCTE-35 and DATERANGE','Ad breaks: SCTE-35 sections and EXT-X-DATERANGE tags'],['id3','ID3','ID3 metadata, one per segment'],['emsg','emsg','emsg boxes (fMP4 segments)']],
+    cType:'Type',cSrc:'Origin',cSrcTip:'Manifest: playlist tag · Segment: data inside the segment',cWhen:'Time',cSeg:'Segment',cImg:'Picture',cScheme:'Scheme',cDur:'Duration',cData:'Data',man:'manifest',seg:'segment'}
+};
+const HEXO='FC 30 25 00 00 00 00 00 00 00 FF F0 14 05 00 00 00 01 7F EF FE 00 8A 1B 40 FE 00 18 BA 80 00 01 00 00 00 00 7A 4F 1E 22';
+const HEXI='FC 30 20 00 00 00 00 00 00 00 FF F0 0F 05 00 00 00 01 7F 4F FE 00 99 5D 60 00 01 00 00 00 00 3C 11 A2 9B';
+const tc=(sec)=>{const z=(n,w)=>String(n).padStart(w||2,'0');return z(Math.floor(sec/3600))+':'+z(Math.floor(sec%3600/60))+':'+z(Math.floor(sec%60))+'.'+z(Math.round((sec%1)*1000),3);};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const origin = this.props.origin ?? 'a';
+    const filter = this.state.filter ?? 'all';
+    const sel = this.state.sel ?? 'dr415';
+    const open = this.state.open ?? {dr415: true};
+    const all = [];
+    const nf = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, en ? ',' : '\u202F');
+    for (let n = 367; n <= 424; n++) {
+      if (n === 389) continue;
+      const i = n - 367;
+      const recon = n < 412 || n > 421;
+      if (n === 415 || n === 418) {
+        const out = n === 415;
+        all.push({id: 'dr' + n, kind: 'ad', type: 'EXT-X-DATERANGE', src: s.man, when: tc(i * 6), seg: n, img: i * 150, scheme: out ? 'SCTE35-OUT' : 'SCTE35-IN', eid: 'ad-1', dur: out ? '18,000 s' : '—', hex: out ? HEXO : HEXI, recon: false});
+        all.push({id: 'sc' + n, kind: 'ad', type: 'SCTE-35', src: s.seg + ' · 0x01F4', when: tc(i * 6), seg: n, img: i * 150, scheme: 'splice_insert · ' + (out ? 'out' : 'in'), eid: 'event 1', dur: out ? '18,000 s' : '—', hex: out ? HEXO : HEXI, recon: false});
+      }
+      all.push({id: 'id' + n, kind: 'id3', type: 'ID3', src: s.seg + ' · 0x0102', when: tc(i * 6), seg: n, img: i * 150, scheme: 'ID3v2.4 TXXX', eid: 'seg=' + n, dur: '—', hex: '49 44 33 04 00 00 00 00 00 1A 54 58 58 58 00 00 00 10 00 00 03 73 65 67 00 ' + String(n).split('').map(c => (c.charCodeAt(0)).toString(16).toUpperCase()).join(' '), recon});
+    }
+    const counts = {all: all.length, ad: all.filter(e => e.kind === 'ad').length, id3: all.filter(e => e.kind === 'id3').length, emsg: 0};
+    const rows = all.filter(e => filter === 'all' || e.kind === filter).map(e => {
+      const isSel = e.id === sel;
+      const o = !!open[e.id];
+      return {
+        type: e.type, src: e.src, when: e.when, seg: String(e.seg), img: nf(e.img), scheme: e.scheme, id: e.eid, dur: en ? e.dur.replace(',', '.') : e.dur,
+        hex: e.hex, open: o, ws: o ? 'normal' : 'nowrap', caret: o ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6', recon: e.recon,
+        chipBg: origin === 'b' ? t.orig : 'transparent', chipColor: origin === 'b' ? t.bg1 : t.orig,
+        dia: e.kind === 'ad' ? t.evt : t.tx3, color: e.kind === 'ad' ? t.tx : t.tx2, weight: e.kind === 'ad' ? 600 : 400,
+        sel: isSel, bg: isSel ? t.sel : 'transparent', selBar: isSel ? 'inset 2px 0 0 ' + t.acc : 'none', tip: e.type + ' · ' + e.scheme + ' · ' + e.when,
+        pick: () => this.setState({sel: e.id}), toggle: () => this.setState({open: Object.assign({}, open, {[e.id]: !o})})
+      };
+    });
+    const chips = s.chips.map(c => ({label: c[1], tip: c[2], n: String(counts[c[0]]), on: filter === c[0], border: filter === c[0] ? t.acc : t.line2, bg: filter === c[0] ? t.accBg : 'transparent', color: filter === c[0] ? t.tx : t.tx2, pick: () => this.setState({filter: c[0]})}));
+    return {t, s, theme, rows, chips,
+      scrollRef: (el) => { if (el && !this._sc && filter === 'all') { this._sc = true; el.scrollTop = 23 * 44; } }};
+  }
+}
+</script>
+</body>
+</html>

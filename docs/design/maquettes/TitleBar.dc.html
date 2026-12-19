@@ -19,16 +19,44 @@ body{margin:0}
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="0.5" y="0.5" width="15" height="15" rx="3.5" fill="{{t.acc}}"></rect><path d="M3.5 11V5M6.5 11V7M9.5 11V4M12.5 11V8" stroke="{{t.accTx}}" stroke-width="1.6" stroke-linecap="round"></path></svg>
       <span style="font-weight: 600; white-space: nowrap">Media Analyzer</span>
     </div>
-    <nav aria-label="{{s.menu}}" style="display: flex; align-items: center; gap: 0">
-      <sc-for list="{{menus}}" as="m" hint-placeholder-count="5">
-        <button title="{{m.tip}}" style="height: 24px; padding: 0 9px; border: 0; border-radius: 4px; background: transparent; color: {{t.tx2}}; font: inherit; cursor: pointer; white-space: nowrap">{{m.label}}</button>
+    <nav aria-label="{{s.menu}}" style="position: relative; display: flex; align-items: center; gap: 0">
+      <sc-for list="{{menus}}" as="m" hint-placeholder-count="4">
+        <button title="{{m.tip}}" aria-haspopup="menu" aria-expanded="{{m.open}}" style="height: 24px; padding: 0 9px; border: 0; border-radius: 4px; background: {{m.bg}}; color: {{m.color}}; font: inherit; cursor: pointer; white-space: nowrap">{{m.label}}</button>
       </sc-for>
+      <sc-if value="{{fileOpen}}" hint-placeholder-val="{{ false }}">
+        <div role="menu" aria-label="{{s.fileMenu}}" style="position: absolute; left: 0; top: 26px; z-index: 10; width: 280px; padding: 4px; border: 1px solid {{t.line2}}; border-radius: 6px; background: {{t.bg2}}; box-shadow: 0 12px 32px rgba(0,0,0,0.45)">
+          <sc-for list="{{fileItems}}" as="it" hint-placeholder-count="6">
+            <sc-if value="{{it.sep}}" hint-placeholder-val="{{ false }}"><div role="separator" style="height: 1px; margin: 4px 6px; background: {{t.line}}"></div></sc-if>
+            <sc-if value="{{it.item}}" hint-placeholder-val="{{ true }}">
+              <button role="menuitem" title="{{it.tip}}" style="width: 100%; height: 28px; display: flex; align-items: center; gap: 10px; padding: 0 8px; border: 0; border-radius: 4px; background: {{it.bg}}; color: {{t.tx}}; font: inherit; text-align: left; cursor: pointer">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: {{t.tx2}}"><path d="{{it.icon}}"></path></svg>
+                <span style="flex: 1">{{it.label}}</span>
+                <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">{{it.key}}</span>
+              </button>
+            </sc-if>
+          </sc-for>
+          <div role="menu" aria-label="{{s.recents}}" style="position: absolute; left: 284px; top: 60px; width: 340px; padding: 4px; border: 1px solid {{t.line2}}; border-radius: 6px; background: {{t.bg2}}; box-shadow: 0 12px 32px rgba(0,0,0,0.45)">
+            <sc-for list="{{recents}}" as="r" hint-placeholder-count="5">
+              <button role="menuitem" title="{{r.tip}}" style="width: 100%; min-height: 36px; display: flex; align-items: center; gap: 10px; padding: 2px 8px; border: 0; border-radius: 4px; background: transparent; color: {{t.tx}}; font: inherit; text-align: left; cursor: pointer">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-label="{{r.kind}}" role="img" style="flex: none; color: {{r.iconColor}}"><path d="{{r.icon}}"></path></svg>
+                <span style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+                  <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.name}}</span>
+                  <span style="font-size: 11px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.where}}</span>
+                </span>
+              </button>
+            </sc-for>
+            <div role="separator" style="height: 1px; margin: 4px 6px; background: {{t.line}}"></div>
+            <button role="menuitem" style="width: 100%; height: 26px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: {{t.tx2}}; font: inherit; text-align: left; cursor: pointer">{{s.clear}}</button>
+          </div>
+        </div>
+      </sc-if>
     </nav>
     <div style="flex: 1"></div>
     <sc-if value="{{hasFile}}" hint-placeholder-val="{{ true }}">
-      <div title="/mnt/nas/ingest/2026-10/DEMO_UHD_20261014_2000.ts" style="display: flex; align-items: center; gap: 8px; min-width: 0; color: {{t.tx2}}; white-space: nowrap; overflow: hidden">
-        <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">DEMO_UHD_20261014_2000.ts</span>
-        <span style="color: {{t.tx3}}">— /mnt/nas/ingest/2026-10/</span>
+      <div title="{{full}}" style="display: flex; align-items: center; gap: 6px; min-width: 0; color: {{t.tx3}}; white-space: nowrap; overflow: hidden">
+        <sc-if value="{{isUrl}}" hint-placeholder-val="{{ false }}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-label="URL" role="img"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></svg></sc-if>
+        <span style="font-family: IBM Plex Mono, monospace; font-weight: 500; color: {{t.tx}}">{{name}}</span>
+        <span>— {{where}}</span>
       </div>
     </sc-if>
   </div>
@@ -62,16 +90,26 @@ body{margin:0}
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"nofile":{"editor":"boolean","default":false},"$preview":{"width":1920,"height":64}}'>
-const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#5F6A7A',acc:'#A994FF',accTx:'#0B0E13',accBg:'rgba(169,148,255,0.16)'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accTx:'#FFFFFF',accBg:'rgba(100,64,216,0.10)'}};
-const I={open:'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',recent:'M12 4a8 8 0 1 0 8 8M12 8v4l3 2M20 4v4h-4',exp:'M12 4v11M7 10l5 5 5-5M5 20h14',goto:'M4 12h12M12 7l5 5-5 5M20 5v14',ePrev:'M14 6l-6 6 6 6M19 6v8M19 18v0.5',eNext:'M10 6l6 6-6 6M5 6v8M5 18v0.5',pl:'M4 4h16v16H4zM9 4v16',pb:'M4 4h16v16H4zM4 15h16',pr:'M4 4h16v16H4zM15 4v16'};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"nofile":{"editor":"boolean","default":false},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"menu":{"editor":"enum","options":["none","file"],"default":"none"},"$preview":{"width":1920,"height":64}}'>
+const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',accTx:'#0B0E13',accBg:'rgba(169,148,255,0.16)'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accTx:'#FFFFFF',accBg:'rgba(100,64,216,0.10)'}};
+const I={open:'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',url:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18',file:'M6 3h8l4 4v14H6zM14 3v4h4',recent:'M12 4a8 8 0 1 0 8 8M12 8v4l3 2M20 4v4h-4',exp:'M12 4v11M7 10l5 5 5-5M5 20h14',goto:'M4 12h12M12 7l5 5-5 5M20 5v14',ePrev:'M14 6l-6 6 6 6M19 6v8M19 18v0.5',eNext:'M10 6l6 6-6 6M5 6v8M5 18v0.5',pl:'M4 4h16v16H4zM9 4v16',pb:'M4 4h16v16H4zM4 15h16',pr:'M4 4h16v16H4zM15 4v16',quit:'M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10',chev:'M9 6l6 6-6 6'};
 const L={
-  fr:{menu:'Menu principal',toolbar:'Barre d’outils',panels:'Panneaux',settings:'Réglages',settingsTip:'Réglages de l’application (Ctrl+,)',menus:[['Fichier','Ouvrir, fichiers récents, export (Alt+F)'],['Affichage','Panneaux, thème, langue, décimal/hexadécimal (Alt+A)'],['Analyse','Lancer, interrompre ou relancer les analyses (Alt+N)'],['Outils','Découpe, extraction (versions suivantes) (Alt+O)'],['Aide','Raccourcis clavier, références normatives (F1)']],
-    open:['Ouvrir…','Ouvrir un fichier TS ou ES brut (Ctrl+O)'],recent:['Récents','Fichiers récents, réouverture instantanée si l’index est en cache (Ctrl+Maj+O)'],exp:['Exporter la vue','Exporter le contenu de la vue courante en CSV ou texte (Ctrl+E)'],goto:['Aller à l’image…','Aller à l’image n° (index de présentation) (Ctrl+G)'],ePrev:['Erreur préc.','Aller au message d’erreur précédent (Maj+F8)'],eNext:['Erreur suiv.','Aller au message d’erreur suivant (F8)'],
-    pl:['Panneau Structure','Afficher ou masquer l’arbre de structure (Ctrl+1)'],pb:['Panneau Rapport','Afficher ou masquer le rapport (Ctrl+2)'],pr:['Panneau Données','Afficher ou masquer le panneau Données (Ctrl+3)']},
-  en:{menu:'Main menu',toolbar:'Toolbar',panels:'Panels',settings:'Settings',settingsTip:'Application settings (Ctrl+,)',menus:[['File','Open, recent files, export (Alt+F)'],['View','Panels, theme, language, decimal/hexadecimal (Alt+V)'],['Analysis','Start, interrupt or restart analyses (Alt+N)'],['Tools','Trimming, extraction (upcoming versions) (Alt+T)'],['Help','Keyboard shortcuts, standards references (F1)']],
-    open:['Open…','Open a TS or raw ES file (Ctrl+O)'],recent:['Recent files','Recent files, instant reopening when the index is cached (Ctrl+Shift+O)'],exp:['Export current view','Export the current view as CSV or text (Ctrl+E)'],goto:['Go to picture…','Go to picture number (presentation index) (Ctrl+G)'],ePrev:['Previous error','Go to previous error message (Shift+F8)'],eNext:['Next error','Go to next error message (F8)'],
-    pl:['Structure panel','Show or hide the structure tree (Ctrl+1)'],pb:['Report panel','Show or hide the report (Ctrl+2)'],pr:['Data panel','Show or hide the Data panel (Ctrl+3)']}
+  fr:{menu:'Menu principal',fileMenu:'Menu Fichier',recents:'Fichiers et URL récents',clear:'Effacer la liste',toolbar:'Barre d’outils',panels:'Panneaux',settings:'Réglages',settingsTip:'Réglages de l’application (Ctrl+,)',
+    menus:[['Fichier','Ouvrir un fichier ou une URL, récents, export (Alt+F)'],['Affichage','Panneaux, thème, langue, décimal/hexadécimal (Alt+A)'],['Analyse','Lancer, interrompre ou relancer les analyses (Alt+N)'],['Aide','Raccourcis clavier, références normatives (F1)']],
+    open:['Ouvrir…','Ouvrir un fichier TS, MP4 ou ES brut, ou une playlist locale (Ctrl+O)'],openUrl:['Ouvrir une URL…','Ouvrir une playlist HLS, un manifeste DASH ou un fichier par HTTP/HTTPS (Ctrl+U)'],recent:['Récents','Fichiers et URL récents, réouverture instantanée si l’index est en cache (Ctrl+Maj+O)'],exp:['Exporter la vue','Exporter le contenu de la vue courante en CSV ou texte (Ctrl+E)'],goto:['Aller à l’image…','Aller à l’image n° (index de présentation) (Ctrl+G)'],ePrev:['Erreur préc.','Aller au message d’erreur précédent (Maj+F8)'],eNext:['Erreur suiv.','Aller au message d’erreur suivant (F8)'],quit:['Quitter','Fermer l’application (Ctrl+Q)'],
+    pl:['Panneau Structure','Afficher ou masquer l’arbre de structure (Ctrl+1)'],pb:['Panneau Rapport','Afficher ou masquer le rapport (Ctrl+2)'],pr:['Panneau Données','Afficher ou masquer le panneau Données (Ctrl+3)'],kUrl:'URL',kFile:'Fichier'},
+  en:{menu:'Main menu',fileMenu:'File menu',recents:'Recent files and URLs',clear:'Clear list',toolbar:'Toolbar',panels:'Panels',settings:'Settings',settingsTip:'Application settings (Ctrl+,)',
+    menus:[['File','Open a file or a URL, recent items, export (Alt+F)'],['View','Panels, theme, language, decimal/hexadecimal (Alt+V)'],['Analysis','Start, interrupt or restart analyses (Alt+N)'],['Help','Keyboard shortcuts, standards references (F1)']],
+    open:['Open…','Open a TS, MP4 or raw ES file, or a local playlist (Ctrl+O)'],openUrl:['Open URL…','Open an HLS playlist, a DASH manifest or a file over HTTP/HTTPS (Ctrl+U)'],recent:['Recent','Recent files and URLs, instant reopening when the index is cached (Ctrl+Shift+O)'],exp:['Export view','Export the current view as CSV or text (Ctrl+E)'],goto:['Go to picture…','Go to picture number (presentation index) (Ctrl+G)'],ePrev:['Previous error','Go to previous error message (Shift+F8)'],eNext:['Next error','Go to next error message (F8)'],quit:['Quit','Close the application (Ctrl+Q)'],
+    pl:['Structure panel','Show or hide the structure tree (Ctrl+1)'],pb:['Report panel','Show or hide the report (Ctrl+2)'],pr:['Data panel','Show or hide the Data panel (Ctrl+3)'],kUrl:'URL',kFile:'File'}
+};
+const SRC={
+  ts:['DEMO_UHD_20261014_2000.ts','/mnt/nas/ingest/2026-10/','/mnt/nas/ingest/2026-10/DEMO_UHD_20261014_2000.ts',false],
+  hls:['master.m3u8','packager-lab.local/…/ch1/','https://packager-lab.local/live/ch1/master.m3u8',true],
+  cmaf:['master.m3u8','packager-lab.local/…/ch1_cmaf/','https://packager-lab.local/live/ch1_cmaf/master.m3u8',true],
+  dash:['manifest.mpd','packager-lab.local/…/ch1_dash/','https://packager-lab.local/live/ch1_dash/manifest.mpd',true],
+  mp4:['interview_1080p.mp4','~/Vidéos/','/home/demo/Vidéos/interview_1080p.mp4',false],
+  fragment:['seg_0415.m4s','packager-lab.local/…/1080p/','https://packager-lab.local/live/ch1_cmaf/1080p/seg_0415.m4s',true]
 };
 class Component extends DCLogic {
   renderVals() {
@@ -79,18 +117,32 @@ class Component extends DCLogic {
     const s = L[this.props.lang ?? 'fr'] || L.fr;
     const compact = !!this.props.compact;
     const nofile = !!this.props.nofile;
+    const src = SRC[this.props.source ?? 'ts'] || SRC.ts;
+    const fileOpen = (this.props.menu ?? 'none') === 'file';
     const btn = (k, primary, needsFile) => {
       const off = needsFile && nofile;
       return { label: s[k][0], tip: s[k][1], icon: I[k], showLabel: !compact, pad: compact ? 6 : 10, disabled: off,
         color: off ? t.dis : (primary ? t.tx : t.tx2), border: primary ? t.line2 : 'transparent', bg: primary ? t.bg3 : 'transparent' };
     };
     const panels = ['pl', 'pb', 'pr'].map(k => {
-      const on = !compact || k === 'none';
+      const on = !compact;
       return { label: s[k][0], tip: s[k][1], icon: I[k], on, bg: on ? t.accBg : 'transparent', color: on ? t.acc : t.tx3 };
     });
+    const mi = (k, key, hl) => ({item: true, sep: false, label: s[k][0], tip: s[k][1], icon: I[k] || I.recent, key, bg: hl ? t.accBg : 'transparent'});
+    const sep = {item: false, sep: true, label: '', tip: '', icon: '', key: '', bg: 'transparent'};
+    const rec = [
+      ['master.m3u8', 'packager-lab.local', 'https://packager-lab.local/live/ch1/master.m3u8', true],
+      ['DEMO_UHD_20261014_2000.ts', '/mnt/nas/ingest/2026-10/', '/mnt/nas/ingest/2026-10/DEMO_UHD_20261014_2000.ts', false],
+      ['manifest.mpd', 'packager-lab.local', 'https://packager-lab.local/live/ch1_dash/manifest.mpd', true],
+      ['interview_1080p.mp4', '~/Vidéos/', '/home/demo/Vidéos/interview_1080p.mp4', false],
+      ['index.m3u8', 'vod-origin.lab:8443', 'https://vod-origin.lab:8443/vod/film42/index.m3u8', true]
+    ].map(r => ({name: r[0], where: r[1], tip: r[2], kind: r[3] ? s.kUrl : s.kFile, icon: r[3] ? I.url : I.file, iconColor: t.tx2}));
     return {
-      t, s, hasFile: !nofile, showLabels: !compact,
-      menus: s.menus.map(m => ({ label: m[0], tip: m[1] })),
+      t, s, hasFile: !nofile, showLabels: !compact, fileOpen,
+      name: src[0], where: src[1], full: src[2], isUrl: src[3],
+      menus: s.menus.map((m, i) => ({ label: m[0], tip: m[1], open: fileOpen && i === 0, bg: fileOpen && i === 0 ? t.bg3 : 'transparent', color: fileOpen && i === 0 ? t.tx : t.tx2 })),
+      fileItems: [mi('open', 'Ctrl+O'), mi('openUrl', 'Ctrl+U'), Object.assign(mi('recent', '▸', true), {icon: I.recent}), sep, mi('exp', 'Ctrl+E'), sep, mi('quit', 'Ctrl+Q')],
+      recents: rec,
       groupA: [btn('open', true, false), btn('recent', false, false)],
       groupB: [btn('exp', false, true), btn('goto', false, true), btn('ePrev', false, true), btn('eNext', false, true)],
       panels
