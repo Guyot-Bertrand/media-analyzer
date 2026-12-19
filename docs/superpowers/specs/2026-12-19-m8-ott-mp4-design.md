@@ -1,6 +1,6 @@
 # M8 — OTT (HLS, MPEG-DASH) et MP4 (fMP4, MP4/MOV)
 
-> Document de conception issu de l'échange avec le porteur du projet du 2026-12-19 (décisions 1 à 5), complété après la relecture du même jour (décisions 6 à 9). Il détaille la ligne M8 de `05-feuille-de-route-mvp.md` (« Après le MVP »).
+> Document de conception issu de l'échange avec le porteur du projet du 2026-12-19 (décisions 1 à 5), complété après la relecture du même jour (décisions 6 à 11). Il détaille la ligne M8 de `05-feuille-de-route-mvp.md` (« Après le MVP »).
 > Entrées : `01-analyse-fonctionnelle.md` (F14, tableaux des conteneurs, vue Transport, famille HLS du rapport), `02-stack-technique.md`, `05-feuille-de-route-mvp.md` (sections « Reports de M2b vers M8 » et toutes les lignes « M8 »), `08-mesures-m2b.md` §7, spec M2b §3.3 (registre de formats), spec M5 (moteur, API), code de `main` au tag v0.7.0 (`ma-io`, `ma-open`, `ma-ts`, `ma-engine`, `ma-store`, `app/`).
 > Préparé pendant M7 : rien de M8 ne démarre avant la fin de M7 (publication du MVP). Ce document ne suppose rien de M7 au-delà de `main` ; le planificateur reprend l'état de `main` après M7.
 
@@ -25,7 +25,9 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
 6. **Rendus audio séparés** (rendu `EXT-X-MEDIA` audio, `AdaptationSet` audio DASH) : en M8, ils ont le contrôle du manifeste, la table des segments et les événements, mais **pas l'analyse de leurs trames**. Celle-ci arrive en **M9** avec les fichiers sans vidéo (radio). L'audio multiplexé avec la vidéo (HLS sur TS, MP4 classique) reste analysé comme aujourd'hui.
 7. **Événements déclarés dans le manifeste** inclus : `EXT-X-DATERANGE` (dont `SCTE35-OUT`/`SCTE35-IN`/`SCTE35-CMD`), `EXT-X-CUE-OUT`/`EXT-X-CUE-IN` et `EXT-X-CUE-OUT-CONT` en HLS ; `EventStream` en DASH, ainsi que la déclaration `InbandEventStream`. Ce sont des événements dont la source est une ligne du manifeste. Ils partagent la liste, l'onglet Segments et les marques de la barre de position avec les événements portés par les segments, et un contrôle vérifie la cohérence entre les deux.
 8. **Continuité chaînée entre segments** : sans `EXT-X-DISCONTINUITY` (ni changement de période ou de segment d'initialisation), les contrôles passent d'un segment au suivant comme dans un fichier continu. Un saut de CC, de PCR ou de PTS entre les segments k et k+1 est un vrai défaut, et le message cite le segment.
-9. **HTTPS pris en charge**, avec un certificat ou une autorité (CA) configurable. Le cas attendu est un serveur en HTTP simple, mais ce n'est pas certain.
+9. **HTTPS pris en charge**, avec un certificat ou une autorité (CA) configurable, et une **option pour ignorer les erreurs de certificat**. Le cas attendu est un serveur en HTTP simple, mais ce n'est pas certain.
+10. **Chiffrement** : aucun déchiffrement en M8. Les contenus chiffrés ou protégés sont **signalés**. La conception reste ouverte à l'ajout futur d'une **clé fournie** (AES-128 et SAMPLE-AES, voire CENC à clé connue). Les **DRM** (Widevine, PlayReady, FairPlay : licences, CDM) ne seront jamais gérés : trop de complexité.
+11. **Espace de travail et cache configurables** : l'emplacement (réglage déjà présent, `work_dir`) et une **taille maximale**, avec une commande **« Vider l'espace de travail »** disponible quand aucun contenu n'est ouvert. Il n'y a pas d'étape dédiée à ce type de réglages : il entre dans M8a, où le cache apparaît.
 
 ## 3. Objectifs
 
@@ -33,7 +35,7 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
 
 - `ma_open::Location` reçoit une variante **URL** (`http`, `https`). `ma_io::Source` reçoit une variante **HTTP** (lectures positionnelles par requêtes `Range`) et une variante **segmentée** (§3.2). Les deux types sont déjà `#[non_exhaustive]` (report M2b).
 - Un **résolveur** ouvre une `Location` fichier ou URL. Les URI relatives d'un manifeste sont résolues par rapport à l'emplacement du manifeste, qu'il soit fichier ou URL (RFC 3986). Un manifeste local qui désigne des segments HTTP, ou l'inverse, est accepté.
-- **Client HTTP** synchrone, cohérent avec le moteur qui fonctionne par fils sans async. Il reprend proprement après une coupure, applique un **délai d'attente borné** à chaque requête, et ses reprises sont annulables en moins de 500 ms, comme toute tâche (PERF.JOB.01). Il suit les redirections et accepte HTTPS (décision 9) : certificats du système, plus un **réglage** qui ajoute un fichier d'autorité (CA, PEM) ou un certificat de serveur à accepter. Les certificats auto-signés et les autorités internes du réseau local sont ainsi utilisables sans désactiver la vérification. Aucun réglage « ignorer les erreurs de certificat ». Une réponse sans `Accept-Ranges` est lue d'un bloc et mise en cache.
+- **Client HTTP** synchrone, cohérent avec le moteur qui fonctionne par fils sans async. Il reprend proprement après une coupure, applique un **délai d'attente borné** à chaque requête, et ses reprises sont annulables en moins de 500 ms, comme toute tâche (PERF.JOB.01). Il suit les redirections et accepte HTTPS (décision 9) : certificats du système, plus un **réglage** qui ajoute un fichier d'autorité (CA, PEM) ou un certificat de serveur à accepter. Les certificats auto-signés et les autorités internes du réseau local sont ainsi utilisables sans désactiver la vérification. Une option **« Ignorer les erreurs de certificat »** (décision 9), désactivée par défaut, permet malgré tout d'ouvrir un serveur dont le certificat ne passe pas. Quand elle a servi à une ouverture, un message d'avertissement du rapport le signale (hôte, erreur ignorée), ainsi qu'une marque dans la barre d'état. Une réponse sans `Accept-Ranges` est lue d'un bloc et mise en cache.
 - **Erreurs typées et traduisibles** : hôte injoignable, délai dépassé, statut HTTP (404, 403, 5xx…), certificat refusé, réponse tronquée. Elles passent par la même chaîne de messages que les erreurs d'ouverture (clés Fluent, STRUCT.OPEN.04).
 - **Partage monté** : la localité `Remote` existe déjà (`ma_io::locality`). Un manifeste sur un partage lit ses segments comme des fichiers, avec la configuration de cache distante.
 - **Regroupement de ce que `TsFile` et `EsFile` font en double** (report M2b, revue finale) : boucles d'attente, `revalidate` et `gate`, traduction de `Cancelled`, `wait_first_frame`, `AuInfo` et `EsAuInfo`, santé partagée entre les sources d'un même fichier (`EsFile::source()`). C'est un préalable : les lecteurs doivent lire toute `Source`, pas seulement `FileSource`.
@@ -45,7 +47,10 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
 - **Continuité chaînée** (décision 8) : la ressource virtuelle n'introduit aucune discontinuité aux limites de segment. Seules les marques de la table (`EXT-X-DISCONTINUITY`, période, segment d'initialisation, segment absent) en introduisent. Un défaut à une limite de segment est rapporté avec le numéro du segment qui commence.
 - Une **image se rattache à son segment** par l'octet où elle commence, en cherchant dans la table.
 - **Segment absent ou injoignable** : il garde sa ligne dans la table, avec l'état « absent » et un message d'erreur. Il n'occupe aucun octet dans la ressource virtuelle, et la suite est marquée discontinue pour que les lecteurs ne lèvent pas de faux défauts de continuité. Une `EXT-X-DISCONTINUITY` ou un changement de segment d'initialisation passent par le même mécanisme (les segments de PTS de l'index, `ma_ts::index::Segment`, existent déjà côté TS).
-- **Cache des segments** : sur disque, dans le dossier de l'espace de travail, supprimé avec la base (mêmes règles que la base : fermeture, démarrage suivant, changement de fichier). Les segments sont lus à la demande (indexation, navigation) et anticipés pendant l'indexation séquentielle. Le cache a une **taille bornée** (réglage) et libère les segments les moins récemment utilisés : un segment retiré est relu sur le réseau si on y revient.
+- **Cache des segments** : sur disque, dans le dossier de l'espace de travail, supprimé avec la base (mêmes règles que la base : fermeture, démarrage suivant, changement de fichier). Les segments sont lus à la demande (indexation, navigation) et anticipés pendant l'indexation séquentielle. Il libère les segments les moins récemment utilisés : un segment retiré est relu sur le réseau si on y revient.
+- **Taille maximale de l'espace de travail** (décision 11) : un réglage borne l'ensemble base + cache. Le cache cède la place en premier. Si la base seule atteint la borne, l'indexation s'arrête comme une indexation annulée (résultats partiels gardés) avec un message qui nomme le réglage. Une ouverture qui trouve moins de place libre sur le disque que la borne le signale sans échouer.
+- **« Vider l'espace de travail »** (décision 11) : supprime tout ce que l'instance a laissé dans le dossier de travail (bases, cache, restes d'autres instances arrêtées, selon les règles de SET.WORK.01) quand aucun contenu n'est ouvert ; grisé sinon. Le réglage affiche la place occupée.
+- **Ouvert à une clé future** (décision 10) : la `Source` segmentée lit chaque segment à travers une **étape de transformation par segment**, l'identité en M8. Un déchiffrement par clé s'y branchera plus tard sans toucher aux lecteurs. La table des segments garde pour chaque segment sa méthode et l'URI de sa clé, son IV ou sa séquence, et son `KEYFORMAT`.
 - **Fichier qui grossit** (report M2b, D5) : hors M8, il va en M14 avec le direct.
 
 ### 3.3 Manifestes : lecture et contrôle
@@ -61,7 +66,7 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
   - **alignement entre variantes** : lecture légère de la tête de chaque segment (premier PTS d'un TS, `tfdt` d'un fMP4) pour vérifier que le segment k commence au même instant dans chaque variante vidéo. Le point d'accès aléatoire en tête de segment est vérifié quand `EXT-X-INDEPENDENT-SEGMENTS` ou `@segmentAlignment`/`@startWithSAP` l'annoncent ;
   - cohérence déclarée ou mesurée : CODECS et RESOLUTION déclarés comparés à ce que la tête du premier segment révèle ; BANDWIDTH comparé au débit crête mesuré sur les segments sondés (plage de tolérance à fixer au plan) ;
   - événements : `EXT-X-DATERANGE` mal formés (attributs obligatoires, `END-DATE` avant `START-DATE`, `SCTE35-OUT` sans `SCTE35-IN` correspondant), `CUE-OUT` sans `CUE-IN` ; **cohérence entre événements déclarés et événements des segments** (un `InbandEventStream` déclaré sans aucun `emsg` de ce schéma, un `emsg` d'un schéma non déclaré, une coupure du manifeste sans signal dans les segments quand la variante en porte). Ce contrôle a besoin de l'indexation de la variante : il n'est fait que pour la variante analysée ;
-  - chiffrement : signalé en information (méthode, URI de clé), jamais déchiffré.
+  - **chiffrement et protection** (décision 10), signalés en avertissement : `EXT-X-KEY`/`EXT-X-SESSION-KEY` (méthode, URI de clé, `KEYFORMAT` ; `KEYFORMAT` d'un DRM nommé quand il est reconnu), `ContentProtection` DASH (schéma, `default_KID`), et en MP4 `encv`/`enca`, `sinf`/`schm`/`tenc`, `pssh` (système DRM reconnu par son identifiant). Jamais déchiffré. Une variante en AES-128 (segments entiers chiffrés) a sa table des segments et son contrôle de manifeste, mais pas d'indexation : un message explique pourquoi. En SAMPLE-AES ou CENC, le conteneur reste lisible (structure, segments, boîtes, événements), mais pas le décodage ni la syntaxe vidéo.
 - Le contrôle des manifestes est une **analyse** au sens de M5 : une tâche de fond annulable, des résultats partiels consultables, relancée à la demande, avec une progression.
 
 ### 3.4 MP4 / MOV / fMP4 et événements
@@ -93,7 +98,10 @@ Barre de position : ─┬────┬────◆─┬────┬─
 ```
 
 - **Ouvrir une URL** : entrée du menu Fichier, avec raccourci, dans une boîte de saisie qui valide la forme de l'URL. Les URL entrent dans les fichiers récents. Le glisser-déposer d'une URL est un plus, pas une exigence.
-- **Réglages** : section Réseau, avec la taille du cache des segments, les délais d'attente, et le fichier de CA ou de certificat (décision 9).
+- **Réglages** :
+  - section Réseau : délais d'attente, fichier de CA ou de certificat, « Ignorer les erreurs de certificat » (décision 9) ;
+  - section de l'espace de travail : emplacement (déjà là), taille maximale, place occupée, « Vider l'espace de travail » (décision 11).
+- Un contenu chiffré ou protégé est marqué dans l'arbre de structure (nœud de la variante) et dans l'en-tête.
 - **Arbre de structure** : le manifeste, ses variantes et ses médias (LED et compteurs par nœud), puis la variante analysée (segment d'initialisation, pistes). **Les segments n'y figurent pas.** « Analyser cette variante » se lance depuis le nœud d'une variante ; la variante analysée est marquée. Pour un rendu audio séparé (décision 6), cela ouvre sa table des segments et ses événements, sans vue image ni trames ; l'interface indique que l'analyse audio arrive avec M9.
 - **Onglet Segments** : tableau paginé de la table des segments (n°, URI, début, durée, taille, état et LED, événements). Sélectionner un segment montre **l'arbre de ses boîtes**, lu à la demande, puis le détail d'une boîte (champs) sur le modèle de la vue Syntaxe. Un TS n'a pas de boîtes : son détail montre ses paquets marquants (PAT/PMT en tête, événements). Les événements déclarés dans le manifeste apparaissent sur la ligne du segment où ils tombent, avec un marqueur de source « manifeste ». Double-clic sur un segment : aller à sa première image.
 - **Barre de position** : marques de limites de segment et d'événements, cliquables (aller à l'image).
@@ -124,12 +132,11 @@ Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2
 ## 6. Non-objectifs
 
 - Le direct : relecture du manifeste, fenêtre glissante, fichier qui grossit (M14).
-- Déchiffrement (AES-128, SAMPLE-AES, CENC/CBCS, DRM) : le chiffrement est signalé, pas déchiffré.
+- Déchiffrement (AES-128, SAMPLE-AES, CENC/CBCS) : signalé, pas déchiffré, mais l'ajout futur d'une clé est prévu (§3.2). DRM : jamais.
 - Analyse **simultanée** de plusieurs variantes, ou d'une variante vidéo alignée avec un rendu audio ou sous-titres d'un autre groupe (`EXT-X-MEDIA`, AdaptationSet séparé). On analyse un média à la fois.
 - Analyse des trames d'un rendu audio séparé (décision 6, M9).
 - WebVTT, IMSC/SMPTE-TT, sous-titres en général (M10, M12) ; décodage SCTE-35 (M10).
 - MKV/WebM, codecs AV1/VP9/VVC (M12).
-- Désactivation de la vérification des certificats.
 - Authentification HTTP, cookies, jetons signés dans l'URL au-delà de ce qu'une URL porte telle quelle ; proxy autre que celui du système.
 - Persistance entre sessions (décision M2b) : rouvrir une URL la relit sur le réseau.
 
@@ -156,7 +163,8 @@ Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2
 
 - Nouveau lot d'exigences `M8` (fichiers `requirements/m8/*.yaml`, même forme que `requirements/mvp/`), écrit au début du plan de M8a pour les trois sous-plans, et validé par le porteur comme celui du MVP à la fin de M0. `current_lot` passe à `M8` à ce moment, pas avant la fin de M7.
 - Ajout à faire dans `05-feuille-de-route-mvp.md` au début de M8 (pas pendant M7, qui modifie ce fichier) : M9 reçoit l'analyse des trames des rendus audio séparés HLS et DASH (décision 6).
-- Domaines attendus : sources réseau (dont HTTPS et CA configurable), manifestes HLS et DASH, segments et événements, MP4/MOV, interface (onglet Segments, Ouvrir une URL), performances (§10).
+- Le réglage de taille maximale et « Vider l'espace de travail » complètent SET.WORK.01 par une exigence nouvelle du lot M8, sans réécrire celle du MVP.
+- Domaines attendus : sources réseau (dont HTTPS, CA configurable et option d'ignorer les erreurs de certificat), chiffrement signalé, espace de travail, manifestes HLS et DASH, segments et événements, MP4/MOV, interface (onglet Segments, Ouvrir une URL), performances (§10).
 
 ## 10. Performances (à confirmer par mesures, cibles de départ)
 
@@ -177,11 +185,12 @@ Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2
 ## 12. Choix du rédacteur (à vérifier par le porteur)
 
 - MP4/MOV seuls dans M8 (feuille de route), avec les mêmes lecteurs que les segments fMP4.
-- Pas de déchiffrement en M8, AES-128 compris.
 - Un seul média analysé à la fois.
 - Aucune variante analysée d'office : l'ouverture d'un manifeste lance seulement son contrôle, et le porteur choisit la variante. Exception : une playlist média ouverte directement, ou un MPD à une seule `Representation` vidéo, est analysée d'office.
 - SCTE-35 et ID3 en TS repérés mais pas décodés (décodage SCTE-35 en M10).
-- Cache des segments sur disque dans l'espace de travail, borné, supprimé comme la base.
+- Taille maximale : une seule borne pour base + cache, le cache cède en premier ; si la base seule l'atteint, l'indexation s'arrête avec résultats partiels.
+- Option d'ignorer les erreurs de certificat : globale (pas par hôte), désactivée par défaut, son usage laisse une trace dans le rapport et dans la barre d'état.
+- Variante AES-128 : pas d'indexation ; SAMPLE-AES/CENC : conteneur lisible, pas de décodage.
 - Segment absent : ligne gardée dans la table, aucun octet dans la ressource virtuelle, discontinuité forcée.
 - Contrôle de cohérence entre événements déclarés et événements des segments fait seulement pour la variante analysée (il faut l'avoir indexée).
 - Événement de manifeste qu'on ne peut pas placer dans le temps : gardé, marqué « non placé ».
