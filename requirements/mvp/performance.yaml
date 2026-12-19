@@ -16,7 +16,10 @@
   source: 02 §3.1, §8 ; 04 §3.2 (n° 7)
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non mesuré à cache froid (banc à cache chaud,
   # 13-mesures-m6b.md §6).
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : 1re image à cache froid 354 ms (max de 3) ; saut au-delà de
+  # l'index attendu avec indicateur puis affiché, 0 échec ; tous les critères tenus : implemented.
+  status: implemented
 
 - id: PERF.SEEK.01
   title: Saut arbitraire en moins de 500 ms (p95)
@@ -34,7 +37,10 @@
   # fenêtre, 709 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
   # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), saut p95
   # 340 ms ; verdict sur l'écran réel en attente du porteur ; reste validated (le banc n'est pas dans cargo xtask ci).
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : sauts p95 447 ms en matériel, 0 image fausse ; 746 ms en
+  # décodage logiciel (publié) ; tous les critères tenus ou publiés : implemented.
+  status: implemented
 
 - id: PERF.STEP.01
   title: Image suivante en moins de 100 ms (p95) côté interface
@@ -51,6 +57,9 @@
   # sur `uhd_big` dans la fenêtre, 532 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
   # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), pas avant
   # p95 62 ms (Ajusté), 68 ms (100 %) ; verdict sur l'écran réel en attente du porteur ; reste validated.
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
+  # poste chargé (3,5 à 4,75) : pas avant p95 100 ms (seuil strict < 100) au zoom Ajusté, 132 ms à 100 % ;
+  # reste validated (seuil inchangé, question 2 au porteur, 05 « Questions au porteur »).
   status: validated
 
 - id: PERF.STEP.02
@@ -69,6 +78,9 @@
   # `uhd_big` dans la fenêtre (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
   # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), pas arrière
   # p95 80 ms, max 216 ms ; verdict sur l'écran réel en attente du porteur ; reste validated.
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
+  # poste chargé (3,5 à 4,75) : pas arrière p95 144 ms, max 318 ms ; reste validated (seuil inchangé,
+  # question 2 au porteur, 05 « Questions au porteur »).
   status: validated
 
 - id: PERF.XFER.01
@@ -83,7 +95,10 @@
   # garde de livraison) ; avant : levels: [unit, e2e]
   levels: [unit, measure]
   source: 04 §1, §4.1
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : 0,67 Mo par image au zoom Ajusté, 0 transfert pleine
+  # résolution en matériel ; tous les critères tenus : implemented.
+  status: implemented
 
 - id: PERF.PREFETCH.01
   title: Préchargement des images voisines
@@ -113,7 +128,10 @@
   # aucun test e2e en CI (le banc en est exclu), 05 « Reports de M6b ».
   # 2026-12-18 (M7, 14-mesures-m7.md §7.2) : retrouvé sous Xvfb (campagne t4b), 1 169 Mio au pic du parcours (banc),
   # 1 192 Mio (ps toutes les 5 s) ; reste validated.
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : pic de la somme des RSS 1 267,5 Mo (1 209 Mio) pendant
+  # le parcours ; critère tenu : implemented.
+  status: implemented
 
 - id: PERF.INDEX.01
   title: Index persistant et réouverture instantanée
@@ -150,6 +168,8 @@
   # garde de livraison) ; avant : levels: [unit, e2e]
   levels: [unit, measure]
   source: 02 §3.1, §6.1 ; 04 §4.7
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10.5) : toujours manquante à la campagne de livraison (module
+  # nfsd non chargé, montage réservé à root) ; reste validated (question 4 au porteur).
   status: validated
 
 - id: PERF.JOB.01
@@ -164,6 +184,9 @@
   # garde de livraison) ; avant : levels: [unit, e2e]
   levels: [unit, measure]
   source: 02 §1 (anti-objectif 1), §3.5
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
+  # poste chargé (3,5 à 4,75) : réponse p95 80 ms pendant l'indexation, 105 ms pendant l'analyse ;
+  # en décodage logiciel 152 et 184 ms ; annulation 139 ms ; reste validated (seuil inchangé, question 2 au porteur).
   status: validated
 
 - id: PERF.HW.01

@@ -88,7 +88,10 @@
   # 2026-12-16 (M6b, Tâche 13) : reste validated — dans la fenêtre, `tr_flood` (220 194 messages) : rapport
   # affiché en 106 ms et fin du rapport en 76 ms (p95, 13-mesures-m6b.md §3.1) ; 5 M de messages mesurés
   # côté moteur seulement (08 §5, 11 §6), pas de corpus à 5 M pour l'interface (05, « Reports de M6b »).
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : `tr_flood_5m` (5 094 924 messages), affichage 116 ms et
+  # fin 67 ms (max de 10), hausse de la mémoire du moteur 74,8 Mo ; tous les critères tenus : implemented.
+  status: implemented
 
 - id: RPT.EXPORT.01
   title: Export CSV et texte
