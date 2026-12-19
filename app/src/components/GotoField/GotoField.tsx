@@ -7,25 +7,27 @@
 // après un refus il y reste, avec son message.
 import type { SessionId } from "@contract";
 import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
+import type { StoreApi } from "zustand";
 import { asFailure } from "../../api/errors";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { beginNavigation } from "../../store/goto";
+import type { AppState } from "../../store/app";
 import { waitForIndexedFrame } from "../../store/gotoWait";
+import { focusVideo } from "../../store/videoFocus";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { parseGoto } from "./goto";
 
 /**
- * Focus rendu à la vue vidéo (élément `data-video-focus`) après un saut réussi : les flèches font
- * aussitôt un pas. Sans vue, le champ est simplement quitté (le focus va au document).
+ * Focus rendu à la vue vidéo (inscrite auprès du store, `registerVideoFocus`) après un saut
+ * réussi : les flèches font aussitôt un pas. Sans vue, le champ est simplement quitté (le focus
+ * va au document).
  */
-function releaseFocus(input: HTMLInputElement | null): void {
+function releaseFocus(store: StoreApi<AppState>, input: HTMLInputElement | null): void {
   if (input === null || document.activeElement !== input) return;
-  const view = document.querySelector<HTMLElement>("[data-video-focus]");
-  if (view !== null) view.focus();
-  else input.blur();
+  if (!focusVideo(store)) input.blur();
 }
 
 export function GotoField({
@@ -88,7 +90,7 @@ export function GotoField({
           setDraft(null);
           onNotice(null);
           onGo(g.target.pres_idx);
-          releaseFocus(inputRef.current);
+          releaseFocus(store, inputRef.current);
         } else if (g.target.type === "none") {
           onNotice(t("goto-beyond-end", { n }));
         } else {
@@ -98,7 +100,7 @@ export function GotoField({
             go: (p) => {
               setDraft(null);
               onGo(p);
-              releaseFocus(inputRef.current);
+              releaseFocus(store, inputRef.current);
             },
             end: (e) => {
               // Attente remplacée (Entrée répétée, autre geste) : même règle qu'une réponse dépassée.

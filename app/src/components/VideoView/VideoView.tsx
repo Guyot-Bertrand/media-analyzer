@@ -26,6 +26,7 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { attachVideoView, notePainted } from "../../store/painted";
+import { registerVideoFocus } from "../../store/videoFocus";
 import { FrameFeed } from "../../video/feed";
 import { createGlRenderer, type ContextEvents, type FrameRenderer } from "../../video/gl";
 import { bitDepth, sampleAt, screenToSource, type Planes, type Sample, type Zoom } from "../../video/pixels";
@@ -328,6 +329,9 @@ export function VideoView({
   // tracée, elle est peinte à l'image d'écran suivante. Un échec ou un moteur de rendu absent : rien
   // ne sera peint, l'attente finit aussi.
   useEffect(() => attachVideoView(store), [store]);
+  // Cible du focus après « Aller à » (`focusVideo`).
+  const viewRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => (viewRef.current === null ? undefined : registerVideoFocus(store, viewRef.current)), [store]);
   useEffect(() => {
     if (image === null || sessionId === null || drawFailed) return;
     const d = image.planes.descriptor;
@@ -608,7 +612,7 @@ export function VideoView({
   };
 
   return (
-    <div className={compact ? "video-view compact" : "video-view"} data-testid="video-view" data-video-focus="" tabIndex={-1}>
+    <div className={compact ? "video-view compact" : "video-view"} data-testid="video-view" ref={viewRef} tabIndex={-1}>
       <div role="toolbar" aria-label={t("video-toolbar")} className="video-toolbar">
         <div role="group" aria-label={t("video-zoom")} className="video-group">
           <Tooltip content={t("video-zoom-out-tip")} shortcut="Ctrl+-">
