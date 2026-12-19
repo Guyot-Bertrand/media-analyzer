@@ -178,12 +178,15 @@ généré, ou y coller son chemin (`corpus/generated/` du dépôt : `ts_ref.ts`,
 - **Jetons ajoutés** à `tokens.css` (extraits de VideoView.dc.html, identiques dans les deux
   thèmes, sur l'image) : `--on-type`, `--grid-slice`, `--grid-tile`, `--overlay-label-bg`,
   `--overlay-bg`, `--overlay-text`, `--overlay-text-2`.
-- **Colorimétrie fixe** : la conversion est toujours BT.709 en plage limitée (16–235 / 16–240) ;
+- ~~**Colorimétrie fixe** : la conversion est toujours BT.709 en plage limitée (16–235 / 16–240) ;
   le contrat ne porte ni la matrice ni la plage du flux. Effets : un flux en plage pleine
   (`yuvj420p`, JPEG/MJPEG, certains HEVC `video_full_range_flag = 1`) apparaît délavé (noirs gris,
   blancs ternes), et un flux SD en BT.601 a des teintes légèrement décalées (rouges et verts
   surtout). Les valeurs Y/U/V sous le pointeur restent exactes. À reprendre si le contrat expose
-  `matrix_coefficients` / `video_full_range_flag` (ajout seulement).
+  `matrix_coefficients` / `video_full_range_flag` (ajout seulement).~~ Traité (M7, 2de partie,
+  Tâche 8, 0d97489 et d835363) : matrice et plage du flux ajoutées au contrat v1, lues dans les
+  jeux de paramètres de chaque image et appliquées au rendu (BT.601, BT.709, BT.2020 à luminance
+  non constante, plage limitée ou pleine ; repli BT.601 jusqu'à 576 lignes, BT.709 au-delà).
 - **Valeurs sous le pointeur sous 100 %** : quand le moteur réduit l'image (Ajusté sur une image
   plus grande que la vue, 50 %), les échantillons rendus sont des moyennes ; la barre affiche
   alors « Y – U – V – » avec l'infobulle « zoomer à 100 % ou plus pour lire les valeurs ». Position,
@@ -933,3 +936,64 @@ décision du contrôleur : maintien de la connexion WebSocket (Ping/Close), doub
 dur, établies sans le moteur (`ffprobe -show_packets` du corpus généré et manifeste), au lieu
 d'être relues dans les réponses du moteur. Les trois tests instables (écrivain de la base,
 SyntaxView, ExportDialog) sont corrigés à la cause et passés en boucle (100 et 20 répétitions).
+
+## Issues des points ouverts à la fin de M7 (Tâche 16, 2026-12-19)
+
+Passage demandé par la spec de M7, 2de partie (`docs/superpowers/specs/2026-12-16-m7-exigences-publication-design.md`
+§7). Le porteur a déjà décidé (même spec, §2) : dix travaux d'interface à faire, colonne « Mesure
+max / seuil » et « Valeurs par défaut » après le MVP, **tous les autres écarts de ce document
+acceptés**. Issues : **traité** (commit), **accepté** (écart accepté par cette décision),
+**reporté** (raison et jalon), **question** (posée au porteur, numéro de la liste de
+`05-feuille-de-route-mvp.md`, « Reports de M7 »).
+
+| Point (section de ce document) | Issue |
+|---|---|
+| Synthèse 1 : critères réécrits à la Tâche 10 de M6a, STRUCT.TREE.04, SYN.ERR.01 | SYN.ERR.01 **traité** (décision du porteur, 52ae779, 25d4192) ; les autres : **question 14** |
+| Synthèse 2 : SET.LOG.01 et section « Journaux » | **traité** (spec §2 n° 10 ; 946380a : réglages « bientôt » retirés, description alignée) |
+| Synthèse 3 : statuts des exigences | **traité** pour les exigences d'interface et de la fenêtre (Tâches 11 et 13 : 12394f2..fdfabf2, 3147c37) ; restent `validated` UI.LAYOUT.01 et I18N.LANG.01 (**question 5**) et les neuf mesures (campagne de livraison ; **questions 1 à 4**) |
+| Synthèse 4 et Vue Syntaxe : SYN.ERR.01 (rouge ou orange) | **traité** (52ae779, 25d4192) |
+| Synthèse 5 et Arbre : PID hors programme, « PID du PCR » | **accepté** |
+| Synthèse 6 : graphe des débits sans repère de l'image courante | **traité** en M6b (Tâche 8, 0fb656d, 6f2840b) |
+| Synthèse 7 et Coque : contraste `text-3` sur `bg-selected` | **accepté** (paire évitée, `tokens.css` inchangé) |
+| Synthèse 8 : licences des outils de développement npm | **question 13** (licences élargies en M6b) |
+| Synthèse 9 : unités de taille en base 1024 | **accepté** |
+| Synthèse 10 et Débits : une série par PID pour les tables | **accepté** |
+| Synthèse 11 : « Exporter la vue » de la barre d'outils, Exporter de Transport (Ctrl+E) | **traité** (3072df4, 5d38869) |
+| Synthèse 11 : « Récents » de la barre d'outils | **traité** (6942049) |
+| Synthèse 11 et Coque : menus Analyse, Outils, Aide | **traité** (6942049, 58f5272 : Analyse et Aide, Outils retiré) |
+| Synthèse 11 et Coque : LED des onglets, description du flux dans l'en-tête | **traité** (f1c0378, 92f3a16) |
+| Synthèse 11 et Transport : colonne « Mesure max / seuil » | **reporté après le MVP** (spec §2 ; ajout au contrat) |
+| Synthèse 11 et Réglages : « Valeurs par défaut » | **reporté après le MVP** (spec §2 ; ajout au contrat) |
+| Synthèse 11 et Réglages : « Rechercher un réglage » | **reporté après le MVP** (hors périmètre de la spec M7) |
+| Synthèse 11 et Accueil : « Ouvrir comme ES brut… », « Parcourir le serveur de fichiers… » | **accepté** |
+| Synthèse 11 et Arbre : bouton « Rechercher » de l'arbre | **accepté** |
+| Synthèse 12 et Accueil : état intermédiaire « Ouverture de <chemin>… » | **accepté** |
+| Synthèse 13 : noms de `nal_unit_type` H.264 non traduits | **accepté** |
+| Synthèse 14 et Balayages : « tier » HEVC en dur | **accepté** ; termes anglais voisins (« Slices », « Tiles », « Skip / merge ») : **question 7** |
+| Synthèse 14 et Balayages : balayages à 1920 px seulement | **traité** en M6b (Tâche 12, cfb57ea, d1deb06 : 1280, 1600 et 1920 px, et fenêtre Tauri) |
+| Balayages : fenêtres hors de l'écran principal (accueil, réglages, dialogues) | **reporté après le MVP** (UI.TOOLTIP.01 et UI.A11Y.01 visent l'écran principal ; tests propres à ces fenêtres) |
+| Coque : raccourcis pris par le navigateur | **accepté** (sans objet dans la fenêtre Tauri) |
+| Coque : dialogues d'erreur sans « Détails techniques », fond assombri | **accepté** |
+| Coque et barre d'état : format du conteneur, nombre de programmes | **traité** (f1c0378) ; position et RAM : **accepté** |
+| Vue Vidéo : liste native du zoom, pixels à 100 %, bandeau sans code temporel, grilles, valeurs sous 100 % | **accepté** |
+| Vue Vidéo : image non décodable sans « Voir dans le rapport » | **traité** (f1c0378, 92f3a16) |
+| Vue Vidéo : colorimétrie fixe | **traité** (0d97489, d835363 ; barré plus haut) |
+| Navigation : « Aller à » sans instant hh:mm:ss.ms | **accepté** |
+| Navigation : saut au-delà de la partie indexée refusé | **traité** (Tâche 17b, e7ef06c, 13335ae : attente signalée puis image, PERF.OPEN.01) ; Échap et barre de position : **question 9** |
+| Navigation : barre de position sans zone corrompue ni codes temporels | **accepté** |
+| Panneau Données : pas d'« Exporter » ni de raccourci de copie, rail générique, ligne « En-tête PES » absente | **accepté** (l'export des données de l'image passe par « Exporter la vue », 3072df4) |
+| Panneau Données : valeurs coupées en largeur réduite (relevé en M7) | **traité** (Tâche 9, fc28239) ; clé sur deux lignes : **question 6** |
+| Panneau Données : autres pistes de l'image (DATA.ALIGN.01) | sur la vidéo de référence : **traité** en M6a ; sur une 2e vidéo du programme : **question 11** (8fe9fac) |
+| Rapport : compteurs-filtres, familles du contrat, groupes, virtualisation propre | **accepté** |
+| Rapport : `frame_at` relu pour chaque ligne | **traité** : rapport à 5 M de messages affiché en 80 ms au plus dans la fenêtre (Tâche 14, f4707ac ; 782f2f7) |
+| Arbre : lignes d'information réduites, libellés des codecs, LED des flux non analysés | **accepté** |
+| Vue Syntaxe : offsets, libellés, « Faute suivante » sans F8 | **accepté** |
+| Vue Transport : 13 indicateurs, première / dernière, filtres, trois tuiles, histogrammes en octets | **accepté** |
+| Débits : fenêtre 100 ms ou 1 s, curseur, tableau sans part « 100 % » | **accepté** ; fenêtre non remise à 1 000 ms par session : **question 8** |
+| Barre d'état : « Indexation terminée », pas d'Échap pour « Annuler », pas de Ctrl+Maj+L | **accepté** |
+| Accueil : extensions du moteur, colonne « État » des récents, panneau des formats | **accepté** |
+| Réglages : lignes sans réglage retirées, indicateurs du moteur, réglages ajoutés | **accepté** |
+| Bandeau des analyses : place réservée de 36 px | **question 6** (point 1 de la comparaison) |
+
+Les captures de référence de l'écran principal (Tâche 10, 5d1e552) et la page de comparaison
+(Tâche 9) attendent l'acceptation du porteur (**question 5**).
