@@ -9,10 +9,12 @@
 // `MA_MEASURE_SCREEN=real` (script `measure:screen`) : fenêtre sur l'écran réel, sans Xvfb ; le
 // fichier enregistre alors `screen: "real"`.
 //
-// Étiquettes des tests lancés par `cargo xtask measure` (`MA_MEASURE_GREP`) : `@uhd` (parcours de
-// `uhd_big` : ouverture à cache froid, saut au-delà de l'index, réponse pendant les tâches de fond,
-// annulation, pas, sauts, transferts, mémoire), `@scale` (rapport à 5 M de messages), `@nfs`
-// (partage NFS de `packaging/ci/nfs-latency.sh`, `MA_MEASURE_NFS_DIR`) ; `@measure` : les trois.
+// Étiquettes des tests lancés par `cargo xtask measure` (`MA_MEASURE_GREP`) : `@uhd` (deux tests sur
+// `uhd_big` : d'abord le parcours des campagnes de la 1re partie, pas, sauts et mémoire, dans leurs
+// conditions, sur l'application tout juste lancée ; puis ouverture à cache froid du fichier, saut
+// au-delà de l'index, réponse pendant les tâches de fond, annulation et transferts), `@scale`
+// (rapport à 5 M de messages, application relancée), `@nfs` (partage NFS de
+// `packaging/ci/nfs-latency.sh`, `MA_MEASURE_NFS_DIR`) ; `@measure` : les trois.
 // `MA_MEASURE_CHAIN=1` : vérification de la chaîne, sans les longues séries de pas et de sauts ni le
 // repos (résultats incomplets, jamais une campagne).
 import { execFileSync } from "node:child_process";
@@ -37,8 +39,8 @@ import {
 } from "../bridge/measure";
 import { navSeries, navWith, recorder, summary } from "../measure/common";
 import { pageCalls, pageInstrument, type Call } from "./calls";
-import { catalogue, guardConsole, instancePids, invoke, session, until, waitFilesReady, waitOpened } from "./harness";
-import { pageCancel, pageHasText, pageJumpBeyond, pageOpenFirst, pageRespond, pageSizes } from "./measure-page";
+import { catalogue, guardConsole, instancePids, invoke, relaunch as restartSession, session, until, waitFilesReady, waitOpened } from "./harness";
+import { GOTO_PENDING, jumpBeyondFailed, pageCancel, pageHasText, pageJumpBeyond, pageOpenFirst, pageRespond, pageSizes } from "./measure-page";
 
 const ENABLED = process.env["MA_MEASURE"] === "1";
 const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
@@ -338,6 +340,23 @@ function sessionOf(calls: Call[]): number | null {
   return null;
 }
 
+/**
+ * Tailles des corps `frame://` relevés (`size`), séparées entre images principales (tickets rendus
+ * par `request_frame`) et autres (vignettes de `request_thumbnails`).
+ */
+function mainSizes(calls: Call[]): { main: number[]; thumbs: number[] } {
+  const tickets = new Set(calls.flatMap((c) => (c.m === "request_frame" && c.ticket !== null ? [c.ticket] : [])));
+  const main: number[] = [];
+  const thumbs: number[] = [];
+  for (const c of calls) {
+    if (c.m !== "bytes:frame_pixels" || c.size === null || typeof c.request !== "string") continue;
+    const q = new URL(c.request).searchParams.get("q");
+    const ticket = q === null ? null : (JSON.parse(q) as { ticket?: unknown }).ticket;
+    (typeof ticket === "number" && tickets.has(ticket) ? main : thumbs).push(c.size);
+  }
+  return { main, thumbs };
+}
+
 /** Compteurs du service d'images de `session` (`test_frame_stats`), `null` sans image demandée. */
 async function frameStats(sessionId: number): Promise<{ full_res_transfers: number } | null> {
   return invoke<{ full_res_transfers: number } | null>("test_frame_stats", { session: sessionId });
@@ -362,6 +381,26 @@ function fsType(path: string): string | null {
   return best?.type ?? null;
 }
 
+/** Fenêtre prête pour le banc : accueil, abonnements, taille, visibilité, relevé des appels. */
+async function prepareWindow(): Promise<void> {
+  await browser.setTimeout({ script: 3_600_000 });
+  await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
+  await waitFilesReady();
+  await browser.setWindowSize(1920, 1080);
+  const screen = await pageScreen();
+  results["screen"] = screen["screen"];
+  results["inner"] = screen["inner"];
+  results["webglRenderer"] = screen["webglRenderer"];
+  await assertVisible();
+  results["instrumented"] = await limited("pageInstrument", EXEC_LIMIT_MS, browser.execute(pageInstrument));
+}
+
+/** Application relancée (instance neuve : moteur sans fichier ouvert avant), fenêtre prête. */
+async function restartApp(): Promise<void> {
+  await restartSession({});
+  await prepareWindow();
+}
+
 describe("measure", function () {
   guardConsole();
 
@@ -369,16 +408,7 @@ describe("measure", function () {
 
   before(async function () {
     if (!ENABLED) this.skip();
-    await browser.setTimeout({ script: 3_600_000 });
-    await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
-    await waitFilesReady();
-    await browser.setWindowSize(1920, 1080);
-    const screen = await pageScreen();
-    results["screen"] = screen["screen"];
-    results["inner"] = screen["inner"];
-    results["webglRenderer"] = screen["webglRenderer"];
-    await assertVisible();
-    results["instrumented"] = await limited("pageInstrument", EXEC_LIMIT_MS, browser.execute(pageInstrument));
+    await prepareWindow();
     results["load"] = readFileSync("/proc/loadavg", "utf8").trim();
     save();
   });
@@ -468,184 +498,98 @@ describe("measure", function () {
     });
   });
 
+  // Parcours de `uhd_big` dans l'ordre et les conditions des campagnes de la 1re partie (`t4b`,
+  // `docs/14-mesures-m7.md` §7) : 1er test étiqueté d'une campagne, donc sur l'application tout
+  // juste lancée ; les séries de la Tâche 14 viennent après (test suivant).
   it("uhd_big course, cadence, memory and rest @measure @uhd", async function () {
     this.timeout(5_400_000);
-    const uhd = join(session().corpus, "uhd_big.ts");
-    const cbr = join(session().corpus, "ts_cbr25.ts");
-    // Ouvertures à cache froid (PERF.OPEN.01) : `uhd_big` retiré du cache de pages avant chacune ;
-    // entre deux, `ts_cbr25` est ouvert et déplacé (son image 0 ne passe pas pour celle de `uhd_big`).
-    // Après la 1re : saut au-delà de la partie indexée. Après la 2e : progression de la passe de
-    // transport (onglet Transport) et durées d'indexation et d'analyse. Après la dernière : réponse aux
-    // pas pendant l'indexation et les analyses (PERF.JOB.01, onglet Vidéo : l'image est attendue
-    // entre deux pas), puis la suite du parcours.
-    let jumpBeyond: Record<string, unknown> = { tested: 0 };
-    let responses: Awaited<ReturnType<typeof pageRespond>> = [];
-    let t0 = 0;
+    await waitCalm();
+    const t0 = Date.now();
+    await invoke("test_drop", { paths: [join(session().corpus, "uhd_big.ts")] });
+    await waitOpened(join(session().corpus, "uhd_big.ts"), 120_000);
+    results["uhdOpenToTitleMs"] = Date.now() - t0;
     const pid = appPid();
     const mem = sampler(pid);
     results["pid"] = pid;
-    await record("uhd_big:open-cold", async () => {
-      const first: number[] = [];
-      const title: number[] = [];
-      const resident: number[] = [];
-      for (let i = 0; i < COLD_OPENINGS; i++) {
-        if (i > 0) {
-          await waitCalm();
-          await openFirst(cbr);
-          await moveTo(100, 65_536);
-        }
-        resident.push(evict([uhd]));
-        t0 = Date.now();
-        const r = await openFirst(uhd);
-        first.push(r.ms);
-        title.push(r.titleMs);
-        if (i === 0) {
-          const j = await limited("pageJumpBeyond", 300_000, browser.execute(pageJumpBeyond, { to: UHD_FRAMES - 1000, timeoutMs: 180_000 }));
-          const tested = j.indexState === "running" ? 1 : 0;
-          const failures = j.notice !== null || j.shownMs === null ? 1 : 0;
-          jumpBeyond = { tested, failures, ...j };
-        }
-        if (i === 1) {
-          await tab("transport");
-          await limited("pageWatchProgress", EXEC_LIMIT_MS, browser.execute(pageWatchProgress));
-          await indexed();
-          results["uhdIndexedMs"] = Date.now() - t0;
-          await analysesDone(true);
-          results["uhdAnalysesDoneMs"] = Date.now() - t0;
-          const progress = await limited("pageProgress", EXEC_LIMIT_MS, browser.execute(pageProgress));
-          const gaps = progress.slice(1).map((p, k) => p.t - (progress[k]?.t ?? p.t));
-          series.push({
-            name: "uhd_big:tr-progress",
-            changes: progress.length,
-            gaps: stats(gaps),
-            first: progress[0],
-            last: progress.at(-1),
-            texts: progress.slice(0, 5).map((p) => p.text),
-          });
-          await tab("video");
-        }
-        if (i === COLD_OPENINGS - 1) {
-          responses = await limited("pageRespond", 900_000, browser.execute(pageRespond, { count: 600, paceMs: 100, timeoutMs: 30_000, idleMs: 3_000 }));
-        }
-      }
-      return { firstImageMs: stats(first), titleMs: stats(title), residentPct: stats(resident), raw: first, resident };
-    });
-    series.push({ name: "uhd_big:jump-beyond-index", ...jumpBeyond });
-    const phase = (p: string): number[] => responses.filter((r) => r.phase === p).map((r) => r.ms);
-    series.push({
-      name: "uhd_big:job-respond",
-      indexing: stats(phase("indexing")),
-      analysis: stats(phase("analysis")),
-      gate: stats(responses.map((r) => r.gateMs)),
-      raw: responses.map((r) => ({ ms: Math.round(r.ms * 10) / 10, phase: r.phase })),
-    });
-    save();
-    await indexed();
-    await analysesDone(true);
     await tab("transport");
-    // Annulations de l'analyse de transport (PERF.JOB.01) : chacune après 1 s de passe ; résultats
-    // partiels lus ensuite. Puis passe complète, pour la suite du parcours.
-    await record("uhd_big:job-cancel", async () => {
-      const ms: number[] = [];
-      const trials: Record<string, unknown>[] = [];
-      let partialFailures = 0;
-      for (let i = 0; i < CANCELS; i++) {
-        await relaunch();
-        await until("passe de transport en cours", () => $('[data-testid="tr-stop"]').isClickable(), 120_000);
-        await browser.pause(1_000);
-        const c = await limited("pageCancel", 120_000, browser.execute(pageCancel, { timeoutMs: 60_000 }));
-        ms.push(c.ms);
-        trials.push({ ...c });
-        if (c.rows === 0 || c.alert !== null) partialFailures += 1;
-      }
-      await relaunch();
-      await analysesDone(true);
-      return { ...stats(ms), partialFailures, trials, raw: ms };
+    await limited("pageWatchProgress", EXEC_LIMIT_MS, browser.execute(pageWatchProgress));
+    await indexed();
+    results["uhdIndexedMs"] = Date.now() - t0;
+    await analysesDone(true);
+    const progress = await limited("pageProgress", EXEC_LIMIT_MS, browser.execute(pageProgress));
+    const gaps = progress.slice(1).map((p, i) => p.t - (progress[i]?.t ?? p.t));
+    series.push({
+      name: "uhd_big:tr-progress",
+      changes: progress.length,
+      gaps: stats(gaps),
+      first: progress[0],
+      last: progress.at(-1),
+      texts: progress.slice(0, 5).map((p) => p.text),
     });
+    results["uhdAnalysesDoneMs"] = Date.now() - t0;
+    save();
     await tab("video");
     await until("image affichée", async () => (await decodeMode()) !== null, 60_000);
     results["uhdMode"] = await decodeMode();
     results["uhdStatusDecode"] = await $('[data-testid="status-decode"]').getText();
-    if (!CHAIN) {
-      const course = sampler(pid);
-      await navSeries(rec, nav, "uhd_big", UHD_FRAMES, 1000, 100, withCalls);
-      const courseSamples = course.stop();
-      series.push({ name: "uhd_big:memory-course", peak: peak(courseSamples), samples: courseSamples.length });
+    if (CHAIN) {
+      // Vérification de la chaîne : quelques pas seulement.
+      await record("uhd_big:chain", async () => summary(await nav({ label: "uhd_big-chain", actions: stepActions("ArrowRight", 0, 20, true), paceMs: 0, timeoutMs: 30_000, modulo: 1000 })));
+      series.push({ name: "memory-run", peak: peak(mem.stop()) });
       save();
-      // Après le relevé de mémoire du parcours, qui reste celui des campagnes précédentes.
-      await record("uhd_big:next-200ms", () =>
-        withCalls("uhd_big:next-200ms", async () => summary(await nav(pacedNextPlan("uhd_big", UHD_FRAMES, 1000)))),
-      );
-      // Zoom à 100 % (région visible seulement), puis Ajustée.
-      results["zoomLabel"] = await zoom(2);
-      // À 100 %, la bande du numéro incrusté n'est pas dans la région visible : pas de contrôle des pixels.
-      await record("uhd_big:next-100pct", async () =>
-        summary(
-          await nav({
-            label: "uhd_big-next-100",
-            actions: stepActions("ArrowRight", 40_000, 200, false),
-            paceMs: 0,
-            timeoutMs: 30_000,
-            modulo: 1000,
-            check: false,
-          }),
-        ),
-      );
+      return;
     }
-    await zoom(0);
-    if (!CHAIN) {
-      // Pas qui suivent un lot de vignettes lointaines (2 000 images plus loin), 10 lots de 10 pas.
-      await record("uhd_big:after-thumbs", async () => {
-        const lots: NavResult[] = [];
-        let at = 20_000;
+    const course = sampler(pid);
+    await navSeries(rec, nav, "uhd_big", UHD_FRAMES, 1000, 100, withCalls);
+    const courseSamples = course.stop();
+    series.push({ name: "uhd_big:memory-course", peak: peak(courseSamples), samples: courseSamples.length });
+    save();
+    // Après le relevé de mémoire du parcours, qui reste celui des campagnes précédentes.
+    await record("uhd_big:next-200ms", () =>
+      withCalls("uhd_big:next-200ms", async () => summary(await nav(pacedNextPlan("uhd_big", UHD_FRAMES, 1000)))),
+    );
+    // Zoom à 100 % (région visible seulement), puis Ajustée.
+    results["zoomLabel"] = await zoom(2);
+    // À 100 %, la bande du numéro incrusté n'est pas dans la région visible : pas de contrôle des pixels.
+    await record("uhd_big:next-100pct", async () =>
+      summary(
         await nav({
-          label: "uhd-lot-start",
-          actions: [{ type: "jump", to: at, measure: false }],
+          label: "uhd_big-next-100",
+          actions: stepActions("ArrowRight", 40_000, 200, false),
           paceMs: 0,
           timeoutMs: 30_000,
           modulo: 1000,
-        });
-        for (let lot = 0; lot < 10; lot++) {
-          await browser.pause(300);
-          const actions: NavAction[] = [{ type: "wheel", frames: 2000, from: at + 2000 - 100 }];
-          for (let i = 0; i < 10; i++) actions.push({ type: "step", key: "ArrowRight", expect: ++at, measure: true });
-          lots.push(await nav({ label: `uhd-lot-${lot}`, actions, paceMs: 0, timeoutMs: 30_000, modulo: 1000 }));
-        }
-        const all = lots.flatMap((l) => l.ms);
-        return {
-          ...stats(all),
-          firstAfterLot: stats(lots.map((l) => l.ms[0] ?? NaN)),
-          thumbsReadyMs: stats(lots.flatMap((l) => l.wheelMs)),
-          badPixels: lots.reduce((a, l) => a + l.badPixels, 0),
-          unchecked: lots.reduce((a, l) => a + l.unchecked, 0),
-          raw: lots.map((l) => l.ms.map((v) => Math.round(v * 10) / 10)),
-        };
+          check: false,
+        }),
+      ),
+    );
+    await zoom(0);
+    // Pas qui suivent un lot de vignettes lointaines (2 000 images plus loin), 10 lots de 10 pas.
+    await record("uhd_big:after-thumbs", async () => {
+      const lots: NavResult[] = [];
+      let at = 20_000;
+      await nav({
+        label: "uhd-lot-start",
+        actions: [{ type: "jump", to: at, measure: false }],
+        paceMs: 0,
+        timeoutMs: 30_000,
+        modulo: 1000,
       });
-    }
-    // Transferts au zoom Ajusté (PERF.XFER.01) : octets de chaque image reçue (`frame_pixels`) et
-    // compteur du moteur des transferts GPU → RAM d'images pleine résolution, avant et après.
-    await record("uhd_big:xfer-fit", async () => {
-      results["xferZoomLabel"] = await zoom(0);
-      await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
-      await moveTo(30_000, 1000);
-      const sessionId = sessionOf(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)));
-      if (sessionId === null) throw new Error("session ouverte introuvable dans les appels relevés");
-      const before = await frameStats(sessionId);
-      await limited("pageSizes", EXEC_LIMIT_MS, browser.execute(pageSizes, true));
-      let r: NavResult;
-      try {
-        r = await nav({ label: "uhd_big-xfer", actions: stepActions("ArrowRight", 30_000, XFER_STEPS, true), paceMs: 0, timeoutMs: 30_000, modulo: 1000 });
-        // Corps des dernières réponses lus avant le relevé.
-        await browser.pause(1_000);
-      } finally {
-        await limited("pageSizes", EXEC_LIMIT_MS, browser.execute(pageSizes, false));
+      for (let lot = 0; lot < 10; lot++) {
+        await browser.pause(300);
+        const actions: NavAction[] = [{ type: "wheel", frames: 2000, from: at + 2000 - 100 }];
+        for (let i = 0; i < 10; i++) actions.push({ type: "step", key: "ArrowRight", expect: ++at, measure: true });
+        lots.push(await nav({ label: `uhd-lot-${lot}`, actions, paceMs: 0, timeoutMs: 30_000, modulo: 1000 }));
       }
-      const after = await frameStats(sessionId);
-      const sizes = (await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls))).flatMap((c) =>
-        c.m === "bytes:frame_pixels" && c.size !== null ? [c.size] : [],
-      );
-      const transfers = before !== null && after !== null && after.full_res_transfers >= before.full_res_transfers ? after.full_res_transfers - before.full_res_transfers : null;
-      return { ...summary(r), bytes: stats(sizes), transfers, before, after, mode: await decodeMode() };
+      const all = lots.flatMap((l) => l.ms);
+      return {
+        ...stats(all),
+        firstAfterLot: stats(lots.map((l) => l.ms[0] ?? NaN)),
+        thumbsReadyMs: stats(lots.flatMap((l) => l.wheelMs)),
+        badPixels: lots.reduce((a, l) => a + l.badPixels, 0),
+        unchecked: lots.reduce((a, l) => a + l.unchecked, 0),
+        raw: lots.map((l) => l.ms.map((v) => Math.round(v * 10) / 10)),
+      };
     });
     results["uhdCalls"] = { cancel_job: callStats(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)), "cancel_job") };
     const all = mem.stop();
@@ -672,9 +616,121 @@ describe("measure", function () {
     save();
   });
 
+
+  // Séries de la Tâche 14 sur `uhd_big` (PERF.OPEN.01, PERF.JOB.01, PERF.XFER.01), après le parcours
+  // des campagnes précédentes, dans la même application (cache froid du fichier, application
+  // lancée).
+  it("uhd_big cold openings, background tasks and transfers @measure @uhd", async function () {
+    this.timeout(3_600_000);
+    const uhd = join(session().corpus, "uhd_big.ts");
+    const cbr = join(session().corpus, "ts_cbr25.ts");
+    // Ouvertures à cache froid du fichier (PERF.OPEN.01) : `uhd_big` retiré du cache de pages avant
+    // chacune ; avant chacune, `ts_cbr25` est ouvert et déplacé (son image 0 ne passe pas pour celle
+    // de `uhd_big`). Après la 1re : saut au-delà de la partie indexée. Après la dernière : réponse aux
+    // pas pendant l'indexation et les analyses (PERF.JOB.01, onglet Vidéo : l'image est attendue
+    // entre deux pas).
+    let jumpBeyond: Record<string, unknown> = { tested: 0 };
+    let responses: Awaited<ReturnType<typeof pageRespond>> = [];
+    await record("uhd_big:open-cold", async () => {
+      const first: number[] = [];
+      const title: number[] = [];
+      const resident: number[] = [];
+      for (let i = 0; i < COLD_OPENINGS; i++) {
+        if (i > 0) await waitCalm();
+        await openFirst(cbr);
+        await moveTo(100, 65_536);
+        resident.push(evict([uhd]));
+        const r = await openFirst(uhd);
+        first.push(r.ms);
+        title.push(r.titleMs);
+        if (i === 0) {
+          const j = await limited(
+            "pageJumpBeyond",
+            300_000,
+            browser.execute(pageJumpBeyond, { to: UHD_FRAMES - 1000, timeoutMs: 180_000, pending: GOTO_PENDING }),
+          );
+          jumpBeyond = { tested: j.indexState === "running" ? 1 : 0, failures: jumpBeyondFailed(j) ? 1 : 0, ...j };
+          await indexed();
+          await analysesDone(true);
+        }
+        if (i === COLD_OPENINGS - 1) {
+          responses = await limited("pageRespond", 900_000, browser.execute(pageRespond, { count: 600, paceMs: 100, timeoutMs: 30_000, idleMs: 3_000 }));
+        } else if (i > 0) {
+          await indexed();
+          await analysesDone(true);
+        }
+      }
+      return { firstImageMs: stats(first), titleMs: stats(title), residentPct: stats(resident), raw: first, resident };
+    });
+    series.push({ name: "uhd_big:jump-beyond-index", ...jumpBeyond });
+    const phase = (p: string): number[] => responses.filter((r) => r.phase === p).map((r) => r.ms);
+    series.push({
+      name: "uhd_big:job-respond",
+      indexing: stats(phase("indexing")),
+      analysis: stats(phase("analysis")),
+      gate: stats(responses.map((r) => r.gateMs)),
+      raw: responses.map((r) => ({ ms: Math.round(r.ms * 10) / 10, phase: r.phase })),
+    });
+    save();
+    await indexed();
+    await analysesDone(true);
+    await tab("transport");
+    // Annulations de l'analyse de transport (PERF.JOB.01) : chacune après 1 s de passe ; résultats
+    // partiels lus ensuite. Puis passe complète.
+    await record("uhd_big:job-cancel", async () => {
+      const ms: number[] = [];
+      const trials: Record<string, unknown>[] = [];
+      let partialFailures = 0;
+      for (let i = 0; i < CANCELS; i++) {
+        await relaunch();
+        await until("passe de transport en cours", () => $('[data-testid="tr-stop"]').isClickable(), 120_000);
+        await browser.pause(1_000);
+        const c = await limited("pageCancel", 120_000, browser.execute(pageCancel, { timeoutMs: 60_000 }));
+        ms.push(c.ms);
+        trials.push({ ...c });
+        if (c.rows === 0 || c.alert !== null) partialFailures += 1;
+      }
+      await relaunch();
+      await analysesDone(true);
+      return { ...stats(ms), partialFailures, trials, raw: ms };
+    });
+    await tab("video");
+    await until("image affichée", async () => (await decodeMode()) !== null, 60_000);
+    // Transferts au zoom Ajusté (PERF.XFER.01) : octets de chaque image principale reçue
+    // (`frame_pixels` des tickets de `request_frame`, vignettes exclues) et compteur du moteur des
+    // transferts GPU → RAM d'images pleine résolution, avant et après.
+    await record("uhd_big:xfer-fit", async () => {
+      results["xferZoomLabel"] = await zoom(0);
+      await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+      await moveTo(30_000, 1000);
+      const sessionId = sessionOf(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)));
+      if (sessionId === null) throw new Error("session ouverte introuvable dans les appels relevés");
+      const before = await frameStats(sessionId);
+      await limited("pageSizes", EXEC_LIMIT_MS, browser.execute(pageSizes, true));
+      let r: NavResult;
+      try {
+        r = await nav({ label: "uhd_big-xfer", actions: stepActions("ArrowRight", 30_000, XFER_STEPS, true), paceMs: 0, timeoutMs: 30_000, modulo: 1000 });
+        // Corps des dernières réponses lus avant le relevé.
+        await browser.pause(1_000);
+      } finally {
+        await limited("pageSizes", EXEC_LIMIT_MS, browser.execute(pageSizes, false));
+      }
+      const after = await frameStats(sessionId);
+      const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+      const { main, thumbs } = mainSizes(calls);
+      const transfers = before !== null && after !== null && after.full_res_transfers >= before.full_res_transfers ? after.full_res_transfers - before.full_res_transfers : null;
+      return { ...summary(r), bytes: stats(main), thumbBytes: stats(thumbs), transfers, before, after, mode: await decodeMode() };
+    });
+    results["finishedT14"] = new Date().toISOString();
+    save();
+  });
+
   // Rapport d'au moins 5 millions de messages (RPT.SCALE.01) : `tr_flood_5m` (`corpus gen --big`).
-  // Référence de la mémoire du moteur : `ts_cbr25` ouvert, analyses finies ; pic relevé du dépôt de
-  // `tr_flood_5m` à la dernière mesure. 10 affichages du rapport et 10 fins (touche Fin).
+  // Application relancée d'abord : la hausse de mémoire se mesure sur un moteur neuf (un moteur qui
+  // a déjà ouvert un gros fichier réutilise la mémoire libérée et la sous-estime ; `freshInstance`
+  // à 1, exigé par `cargo xtask measure`). Référence : `ts_cbr25` ouvert, analyses finies ; pic
+  // relevé du dépôt de `tr_flood_5m` à la dernière mesure. 10 affichages du rapport et 10 fins
+  // (touche Fin).
   it("tr_flood_5m report @measure @scale", async function () {
     this.timeout(3_600_000);
     const flood = join(session().corpus, "tr_flood_5m.ts");
@@ -684,6 +740,7 @@ describe("measure", function () {
       save();
       return;
     }
+    await restartApp();
     await record("tr_flood_5m:report", async () => {
       await openFirst(join(session().corpus, "ts_cbr25.ts"));
       await analysesDone(true);
@@ -735,6 +792,8 @@ describe("measure", function () {
         engineBaseMiB: baseMiB,
         enginePeakMiB: peakMiB,
         engineRiseMiB: peakMiB - baseMiB,
+        // Instance relancée au début du test : aucun autre fichier ouvert avant `ts_cbr25`.
+        freshInstance: 1,
         samples: samples.length,
       };
     });
@@ -787,14 +846,18 @@ describe("measure", function () {
       const t0 = Date.now();
       // Sauts au-delà de la moitié du fichier jusqu'au message (au plus 60 s).
       for (let i = 0; message === null && Date.now() - t0 < 60_000; i++) {
-        await browser.execute((to: number) => {
-          const input = document.querySelector<HTMLInputElement>('[data-testid="goto-input"]');
-          if (input === null) return;
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(to));
-          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
-        }, CBR_FRAMES - 1 - (i % 50));
+        await limited(
+          "saut après troncature",
+          EXEC_LIMIT_MS,
+          browser.execute((to: number) => {
+            const input = document.querySelector<HTMLInputElement>('[data-testid="goto-input"]');
+            if (input === null) return;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(to));
+            input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+          }, CBR_FRAMES - 1 - (i % 50)),
+        );
         await browser.pause(500);
-        message = await browser.execute(pageHasText, texts);
+        message = await limited("message après troncature", EXEC_LIMIT_MS, browser.execute(pageHasText, texts));
       }
       const messageMs = message === null ? null : Date.now() - t0;
       // Application utilisable : un autre fichier s'ouvre et montre son image.

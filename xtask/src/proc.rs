@@ -32,15 +32,17 @@ const READ_WAIT: Duration = Duration::from_secs(5);
 /// Intervalle de surveillance d'un enfant.
 const POLL: Duration = Duration::from_millis(100);
 
-/// Groupe en cours et demande d'arrêt reçue.
+/// Groupe en cours, demande d'arrêt reçue, et étapes à défaire en cours ([`hold_exit`]).
 struct State {
     group: Option<u32>,
     stopped: bool,
+    holds: usize,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     group: None,
     stopped: false,
+    holds: 0,
 });
 
 fn state() -> MutexGuard<'static, State> {
@@ -59,14 +61,64 @@ pub fn install_stop_handler() -> anyhow::Result<()> {
 pub fn request_stop() {
     let mut s = state();
     s.stopped = true;
-    match s.group {
-        Some(g) => {
+    match (stop_action(s.group.is_some(), s.holds), s.group) {
+        (StopAction::SignalGroup, Some(g)) => {
             signal_group(g, Some(Signal::SIGTERM), &killpg);
         }
+        // Une étape à défaire est en cours (partage NFS monté) : la demande est gardée, les
+        // lancements suivants sont refusés et l'appelant défait l'étape ([`cleanup_limited`]).
+        (StopAction::Defer, _) | (StopAction::SignalGroup, None) => {}
         // Sous test, plusieurs tests partagent parfois un processus : jamais de sortie.
-        None if cfg!(test) => {}
-        None => std::process::exit(130),
+        (StopAction::Exit, _) if cfg!(test) => {}
+        (StopAction::Exit, _) => std::process::exit(130),
     }
+}
+
+/// Suite d'une demande d'arrêt.
+#[derive(Debug, PartialEq, Eq)]
+enum StopAction {
+    /// SIGTERM au groupe en cours.
+    SignalGroup,
+    /// Aucun groupe, une étape à défaire en cours : demande gardée, pas de sortie.
+    Defer,
+    /// Aucun groupe, rien à défaire : sortie immédiate (130).
+    Exit,
+}
+
+fn stop_action(group: bool, holds: usize) -> StopAction {
+    match (group, holds) {
+        (true, _) => StopAction::SignalGroup,
+        (false, 0) => StopAction::Exit,
+        (false, _) => StopAction::Defer,
+    }
+}
+
+/// Tant que la garde vit, SIGINT ou SIGTERM reçu entre deux étapes ne fait pas sortir xtask :
+/// l'étape lancée ensuite est refusée (« arrêt demandé ») et l'appelant défait ce qu'il a mis en
+/// place (démontage, conteneur) avant de rendre l'erreur.
+#[must_use]
+pub struct ExitHold(());
+
+pub fn hold_exit() -> ExitHold {
+    state().holds += 1;
+    ExitHold(())
+}
+
+impl Drop for ExitHold {
+    fn drop(&mut self) {
+        let mut s = state();
+        s.holds = s.holds.saturating_sub(1);
+    }
+}
+
+/// Fin d'une étape lancée par [`status_limited`] : code de sortie, ou `None` si le délai est
+/// dépassé (groupe arrêté).
+pub fn status_limited(
+    name: &str,
+    cmd: &mut Command,
+    limit: Duration,
+) -> anyhow::Result<Option<std::process::ExitStatus>> {
+    run_group(name, cmd, limit, |_| {})
 }
 
 /// Envoi d'un signal à un groupe (`killpg`, ou un substitut sous test).
@@ -297,6 +349,19 @@ fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Rece
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_exit_defers_the_stop_without_a_group() {
+        // Sans groupe : sortie immédiate, sauf pendant une étape à défaire (partage NFS monté).
+        assert_eq!(stop_action(false, 0), StopAction::Exit);
+        assert_eq!(stop_action(false, 1), StopAction::Defer);
+        assert_eq!(stop_action(true, 0), StopAction::SignalGroup);
+        assert_eq!(stop_action(true, 2), StopAction::SignalGroup);
+        let hold = hold_exit();
+        assert_eq!(state().holds, 1);
+        drop(hold);
+        assert_eq!(state().holds, 0);
+    }
 
     /// Durée de vie maximale de tout ce que lancent ces tests : chaque `sleep` est borné.
     const LIFE_S: u32 = 60;
