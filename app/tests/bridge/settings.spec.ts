@@ -58,7 +58,22 @@ test("hardware decoding off shows software mode with correct frames", async ({ a
     await page.getByTestId("goto-input").fill(String(pres));
     await page.getByTestId("goto-input").press("Enter");
     await expect(page.getByTestId("video-info")).toContainText(`Prés. ${pres}`);
-    await expect.poll(() => page.evaluate(frameCode, VIDEO_CANVAS)).toBe(codeOf(pres));
+    // Diagnostic (Tâche 17c : une fois, image restée à 0 pendant 5 s après « Aller à » 137, non
+    // reproduit) : à l'échec, l'image que la vue dit montrer, les numéros lus et une capture.
+    const seen: (number | null)[] = [];
+    try {
+      await expect
+        .poll(async () => {
+          const code = await page.evaluate(frameCode, VIDEO_CANVAS);
+          seen.push(code);
+          return code;
+        })
+        .toBe(codeOf(pres));
+    } catch (e) {
+      const info = await page.getByTestId("video-info").evaluate((el: HTMLElement) => ({ ...el.dataset, text: el.textContent }));
+      await test.info().attach(`vue-${pres}.png`, { body: await page.getByTestId("video-view").screenshot(), contentType: "image/png" });
+      throw new Error(`image ${pres} : numéros lus ${JSON.stringify(seen)}, vue ${JSON.stringify(info)}`, { cause: e });
+    }
   }
 });
 
