@@ -5,8 +5,18 @@
 //! son délai, ou sur SIGINT/SIGTERM de xtask ([`install_stop_handler`]), le groupe entier reçoit
 //! SIGTERM, puis SIGKILL après [`GRACE`] ; les restes du groupe sont arrêtés aussi quand son chef
 //! a fini. Le délai est tenu ici, en Rust : GNU `timeout` se met dans son propre groupe et un
-//! signal à xtask ne l'atteindrait pas. Signaux envoyés par `kill` (pas de dépendance à libc).
+//! signal à xtask ne l'atteindrait pas.
+//!
+//! Signaux par `killpg(2)`, sans lancer de processus : ils partent même quand la limite de
+//! processus de l'utilisateur est atteinte. Le chef n'est récolté qu'une fois le groupe vide (fin
+//! vue par `waitid(WNOWAIT)`) : tant qu'il est zombie, l'identifiant du groupe ne peut pas être
+//! réutilisé par un autre, et aucun signal ne vise un groupe étranger. Un groupe est vide quand
+//! aucun processus vivant (hors zombie) de `/proc` n'en fait partie.
 
+use nix::errno::Errno;
+use nix::sys::signal::{Signal, killpg};
+use nix::sys::wait::{Id, WaitPidFlag, waitid};
+use nix::unistd::Pid;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -15,6 +25,10 @@ use std::time::{Duration, Instant};
 /// Délai entre SIGTERM et SIGKILL : de quoi laisser `wdio` arrêter `tauri-driver` et
 /// l'application (gestionnaires de sortie de `app/tests/tauri/wdio.conf.ts`).
 pub const GRACE: Duration = Duration::from_secs(15);
+/// Attente de la disparition du groupe après SIGKILL.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+/// Attente des fils de lecture des tubes, une fois le groupe arrêté.
+const READ_WAIT: Duration = Duration::from_secs(5);
 /// Intervalle de surveillance d'un enfant.
 const POLL: Duration = Duration::from_millis(100);
 
@@ -40,67 +54,132 @@ pub fn install_stop_handler() -> anyhow::Result<()> {
 }
 
 /// Demande d'arrêt : SIGTERM au groupe en cours, que [`run_limited`] achève (SIGKILL après
-/// [`GRACE`]) avant de rendre une erreur ; sans groupe en cours, xtask sort aussitôt (130).
+/// [`GRACE`]) avant de rendre une erreur ; sans groupe en cours, xtask sort aussitôt (130). Le
+/// signal part sous le verrou : le chef n'est récolté qu'après le retrait du groupe (même verrou).
 pub fn request_stop() {
     let mut s = state();
     s.stopped = true;
     match s.group {
         Some(g) => {
-            signal_group(g, "TERM");
+            signal_group(g, Some(Signal::SIGTERM), &killpg);
         }
+        // Sous test, plusieurs tests partagent parfois un processus : jamais de sortie.
+        None if cfg!(test) => {}
         None => std::process::exit(130),
     }
 }
 
-/// Envoie `sig` au groupe `group` ; vrai si le groupe existe.
-fn signal_group(group: u32, sig: &str) -> bool {
-    // `kill -- -0` viserait le groupe de xtask, `kill -- -1` tous les processus de l'utilisateur :
-    // jamais (un groupe lancé ici a toujours l'identifiant de son chef, supérieur à 1).
-    if group <= 1 {
+/// Envoi d'un signal à un groupe (`killpg`, ou un substitut sous test).
+type Sender = dyn Fn(Pid, Option<Signal>) -> nix::Result<()>;
+
+/// Envoie `sig` (`None` : sonde) au groupe `group` ; vrai si le groupe peut encore avoir des
+/// membres. `ESRCH` : groupe vide. Toute autre erreur (signal non parti) est dite et compte comme
+/// « groupe vivant » : jamais un arrêt supposé fait.
+fn signal_group(group: u32, sig: Option<Signal>, send: &Sender) -> bool {
+    // `killpg(0)` viserait le groupe de xtask, `killpg(1)` le groupe d'init : jamais (un groupe
+    // lancé ici a toujours l'identifiant de son chef, supérieur à 1).
+    let Some(pid) = i32::try_from(group).ok().filter(|g| *g > 1) else {
         return false;
+    };
+    match send(Pid::from_raw(pid), sig) {
+        Ok(()) => true,
+        Err(Errno::ESRCH) => false,
+        Err(e) => {
+            eprintln!(
+                "signal {} au groupe {group} non envoyé : {e}",
+                sig.map_or("0", Signal::as_str)
+            );
+            true
+        }
     }
-    Command::new("kill")
-        .args([format!("-{sig}"), "--".to_owned(), format!("-{group}")])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
 }
 
-/// Vrai tant qu'un processus du groupe `group` existe.
-pub fn group_alive(group: u32) -> bool {
-    signal_group(group, "0")
+/// Nombre de processus vivants (hors zombies) du groupe `group`, lus dans `/proc`.
+pub fn live_members(group: u32) -> usize {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    dir.filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+        })
+        .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+        .filter(|stat| {
+            // `pid (comm) état ppid pgrp …` : `comm` peut contenir des espaces et des parenthèses.
+            let Some(rest) = stat.rfind(')').map(|i| &stat[i + 1..]) else {
+                return false;
+            };
+            let mut f = rest.split_whitespace();
+            let state = f.next();
+            let pgrp = f.nth(1).and_then(|v| v.parse::<u32>().ok());
+            pgrp == Some(group) && state != Some("Z") && state != Some("X")
+        })
+        .count()
 }
 
-/// SIGTERM au groupe, SIGKILL s'il survit à `grace` ; le chef (`child`) est récolté au passage
-/// (un zombie compterait encore dans le groupe).
-fn stop_group(group: u32, child: &mut Child, grace: Duration) {
-    signal_group(group, "TERM");
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline {
-        let _ = child.try_wait();
-        if !group_alive(group) {
-            return;
+/// SIGTERM au groupe, SIGKILL s'il a encore des membres vivants après `grace` ; vrai si le groupe
+/// est vide à la fin. Le chef n'est pas récolté ici.
+fn stop_group(group: u32, grace: Duration, send: &Sender) -> bool {
+    signal_group(group, Some(Signal::SIGTERM), send);
+    if wait_empty(group, grace) {
+        return true;
+    }
+    signal_group(group, Some(Signal::SIGKILL), send);
+    wait_empty(group, KILL_WAIT)
+}
+
+/// Attend au plus `limit` que le groupe n'ait plus de membre vivant.
+fn wait_empty(group: u32, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if live_members(group) == 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
         }
         std::thread::sleep(POLL);
     }
-    signal_group(group, "KILL");
-    let _ = child.wait();
+}
+
+/// Vrai si le chef `child` a fini, sans le récolter (`waitid(WNOWAIT)`).
+fn chief_ended(child: &Child) -> anyhow::Result<bool> {
+    let pid = Pid::from_raw(i32::try_from(child.id())?);
+    let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+    match waitid(Id::Pid(pid), flags) {
+        Ok(nix::sys::wait::WaitStatus::StillAlive) | Err(Errno::EINTR) => Ok(false),
+        Ok(_) => Ok(true),
+        Err(e) => Err(anyhow::anyhow!("waitid({pid}) : {e}")),
+    }
 }
 
 /// Fin d'un enfant à durée limitée : son statut, ou `None` si son délai a expiré.
 type Ended = Option<ExitStatus>;
 
-/// Lance `cmd` dans son propre groupe et attend sa fin au plus `limit`. Expiration : groupe
-/// arrêté, `Ok(None)`. Demande d'arrêt : groupe arrêté, erreur. Dans tous les cas, plus aucun
-/// processus du groupe ne reste quand la fonction rend la main.
-/// `on_spawn` reçoit l'enfant juste après son lancement (prise des tubes).
+/// Lance `cmd` dans son propre groupe, entrée vide, et attend sa fin au plus `limit`.
+/// Expiration : groupe arrêté, `Ok(None)`. Demande d'arrêt : groupe arrêté, erreur. Groupe
+/// impossible à vider (signaux refusés) : erreur qui le dit. `on_spawn` reçoit l'enfant juste
+/// après son lancement (prise des tubes).
 fn run_group(
     name: &str,
     cmd: &mut Command,
     limit: Duration,
     on_spawn: impl FnOnce(&mut Child),
 ) -> anyhow::Result<Ended> {
-    cmd.process_group(0);
+    run_group_with(name, cmd, limit, on_spawn, &killpg)
+}
+
+fn run_group_with(
+    name: &str,
+    cmd: &mut Command,
+    limit: Duration,
+    on_spawn: impl FnOnce(&mut Child),
+    send: &Sender,
+) -> anyhow::Result<Ended> {
+    cmd.process_group(0).stdin(Stdio::null());
     let mut s = state();
     anyhow::ensure!(!s.stopped, "{name} : arrêt demandé, non lancé");
     let mut child = cmd
@@ -112,31 +191,42 @@ fn run_group(
     drop(s);
     on_spawn(&mut child);
     let deadline = Instant::now() + limit;
-    let ended = loop {
-        if let Some(st) = child.try_wait()? {
-            break Some(st);
+    let finished = loop {
+        if chief_ended(&child)? {
+            break true;
         }
         if state().stopped || Instant::now() >= deadline {
-            break None;
+            break false;
         }
         std::thread::sleep(POLL);
     };
-    if ended.is_none() || group_alive(group) {
-        stop_group(group, &mut child, GRACE);
-    }
+    // Groupe vidé avant la récolte du chef : son identifiant reste réservé jusque-là.
+    let emptied = (finished && live_members(group) == 0) || stop_group(group, GRACE, send);
     let stopped = {
         let mut s = state();
         s.group = None;
         s.stopped
     };
+    // Groupe resté plein : le chef n'est récolté que s'il a fini (jamais d'attente sans fin).
+    let status = if emptied || chief_ended(&child)? {
+        Some(child.wait()?)
+    } else {
+        None
+    };
+    anyhow::ensure!(
+        emptied,
+        "{name} : groupe de processus {group} impossible à arrêter (signaux refusés) : \
+         processus restants à arrêter à la main"
+    );
     anyhow::ensure!(
         !stopped,
         "{name} : arrêt demandé, groupe de processus arrêté"
     );
-    if ended.is_none() {
+    if !finished {
         eprintln!("{name} : délai de {} s dépassé, arrêté", limit.as_secs());
+        return Ok(None);
     }
-    Ok(ended)
+    Ok(status)
 }
 
 /// [`run_group`] avec sortie et erreurs héritées : vrai si l'étape a réussi dans son délai.
@@ -156,9 +246,11 @@ pub fn output_limited(name: &str, cmd: &mut Command, limit: Duration) -> anyhow:
         let err = child.stderr.take().map(drain);
         readers.extend([out, err]);
     })?;
-    let mut texts = readers
-        .into_iter()
-        .map(|h| h.and_then(|h| h.join().ok()).unwrap_or_default());
+    // Groupe vide : les tubes sont fermés ; attente bornée quand même.
+    let mut texts = readers.into_iter().map(|r| {
+        r.and_then(|rx| rx.recv_timeout(READ_WAIT).ok())
+            .unwrap_or_default()
+    });
     let (stdout, stderr) = (
         texts.next().unwrap_or_default(),
         texts.next().unwrap_or_default(),
@@ -173,33 +265,33 @@ pub fn output_limited(name: &str, cmd: &mut Command, limit: Duration) -> anyhow:
     })
 }
 
-/// Lit `pipe` jusqu'au bout dans un fil à part.
-fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+/// Lit `pipe` jusqu'au bout dans un fil à part ; le contenu arrive par le canal rendu.
+fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut v = Vec::new();
         let _ = pipe.read_to_end(&mut v);
-        v
-    })
+        let _ = tx.send(v);
+    });
+    rx
 }
 
+// État global au processus (`STATE`) : ces tests demandent nextest, un processus par test
+// (`cargo nextest`, comme `cargo xtask ci`). Sous `cargo test`, une demande d'arrêt d'un test
+// bloquerait les lancements des autres.
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Durée de vie maximale de tout ce que lancent ces tests : chaque `sleep` est borné.
     const LIFE_S: u32 = 60;
+    /// Variable posée sur les processus d'un essai : seuls eux sont tués au nettoyage.
+    const MARK: &str = "MA_PROC_TRIAL";
 
-    /// Processus d'un groupe encore vivants (`pgrep -g`).
-    fn members(group: u32) -> String {
-        let o = Command::new("pgrep")
-            .args(["-g", &group.to_string(), "-a"])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&o.stdout).into_owned()
-    }
-
-    /// Dossier d'un test et groupe qu'il a lancé : à la sortie, même sur un échec, le groupe reçoit
-    /// SIGKILL et le dossier est retiré.
+    /// Dossier d'un essai et groupe qu'il a lancé (trois processus au plus : chef, sous-shell,
+    /// `sleep`). À la sortie, même sur un
+    /// échec, ses processus encore vivants (reconnus par la marque) reçoivent SIGKILL un à un, et le
+    /// dossier est retiré : jamais un signal au groupe, dont l'identifiant a pu être réutilisé.
     struct Trial {
         dir: std::path::PathBuf,
     }
@@ -212,36 +304,57 @@ mod tests {
             Trial { dir }
         }
 
-        fn pid_file(&self) -> std::path::PathBuf {
-            self.dir.join("g")
+        fn mark(&self) -> String {
+            self.dir.to_string_lossy().into_owned()
         }
 
         /// Groupe écrit par le chef ; `None` s'il n'a rien écrit.
         fn group(&self) -> Option<u32> {
-            std::fs::read_to_string(self.pid_file())
+            std::fs::read_to_string(self.dir.join("g"))
                 .ok()?
                 .trim()
                 .parse()
                 .ok()
         }
 
-        /// Deux processus en tout : un chef (`sh`, qui dort `chief_s`) et un enfant qui ignore
-        /// SIGTERM et dort `LIFE_S` au plus (comme `npm` → `wdio` → Xvfb). Le chef écrit son
-        /// groupe dans le dossier du test.
+        /// Un chef (`sh`, qui dort `chief_s`) et un enfant qui ignore SIGTERM et dort `LIFE_S` au
+        /// plus (comme `npm` → `wdio` → Xvfb). Le chef écrit son groupe dans le dossier.
         fn tree(&self, chief_s: u32) -> Command {
             let mut c = Command::new("sh");
-            c.arg("-c").arg(format!(
-                "echo $$ > '{}'; (trap '' TERM; sleep {LIFE_S}) & sleep {chief_s}",
-                self.pid_file().display()
-            ));
+            c.arg("-c")
+                .arg(format!(
+                    "echo $$ > '{}/g'; (trap '' TERM; sleep {LIFE_S}) & sleep {chief_s}",
+                    self.dir.display()
+                ))
+                .env(MARK, self.mark());
             c
+        }
+
+        /// Processus vivants de l'essai (marque dans l'environnement).
+        fn alive(&self) -> Vec<i32> {
+            let needle = format!("{MARK}={}", self.mark());
+            std::fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+                .filter(|pid| {
+                    let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+                    let stat =
+                        std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                    let zombie = stat
+                        .rfind(')')
+                        .and_then(|i| stat[i + 1..].split_whitespace().next())
+                        == Some("Z");
+                    !zombie && env.split(|b| *b == 0).any(|v| v == needle.as_bytes())
+                })
+                .collect()
         }
     }
 
     impl Drop for Trial {
         fn drop(&mut self) {
-            if let Some(g) = self.group() {
-                signal_group(g, "KILL");
+            for pid in self.alive() {
+                let _ = nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGKILL);
             }
             let _ = std::fs::remove_dir_all(&self.dir);
         }
@@ -253,10 +366,10 @@ mod tests {
         let t0 = Instant::now();
         let ok = run_limited("essai", &mut t.tree(LIFE_S), Duration::from_secs(1)).unwrap();
         assert!(!ok);
-        let g = t.group().unwrap();
         // Enfant qui ignore SIGTERM : achevé par SIGKILL après le délai de grâce.
-        assert_eq!(members(g), "", "groupe {g} encore vivant");
-        assert!(t0.elapsed() < Duration::from_secs(1) + GRACE + Duration::from_secs(5));
+        assert_eq!(t.alive(), Vec::<i32>::new());
+        assert_eq!(live_members(t.group().unwrap()), 0);
+        assert!(t0.elapsed() < Duration::from_secs(1) + GRACE + KILL_WAIT + Duration::from_secs(2));
     }
 
     #[test]
@@ -264,7 +377,7 @@ mod tests {
         let t = Trial::new("left");
         let ok = run_limited("essai", &mut t.tree(0), Duration::from_secs(LIFE_S.into())).unwrap();
         assert!(ok);
-        assert_eq!(members(t.group().unwrap()), "");
+        assert_eq!(t.alive(), Vec::<i32>::new());
     }
 
     #[test]
@@ -289,15 +402,37 @@ mod tests {
         .unwrap_err();
         stopper.join().unwrap();
         assert!(err.to_string().contains("arrêt demandé"), "{err}");
-        assert_eq!(members(t.group().unwrap()), "");
+        assert_eq!(t.alive(), Vec::<i32>::new());
         // Après une demande d'arrêt, plus rien ne se lance.
         assert!(run_limited("après", &mut Command::new("true"), Duration::from_secs(5)).is_err());
     }
 
     #[test]
-    fn never_signals_its_own_group_or_every_process() {
-        assert!(!signal_group(0, "0"));
-        assert!(!signal_group(1, "0"));
+    fn refused_signals_are_reported_not_taken_for_an_empty_group() {
+        // Signaux qui ne partent pas (comme un `kill` externe sans processus disponible).
+        let refuse: &Sender = &|_, _| Err(Errno::EAGAIN);
+        assert!(signal_group(12_345, Some(Signal::SIGTERM), refuse));
+        assert!(!signal_group(12_345, None, &|_, _| Err(Errno::ESRCH)));
+        let t = Trial::new("refused");
+        let err = run_group_with(
+            "essai",
+            &mut t.tree(LIFE_S),
+            Duration::from_millis(500),
+            |_| {},
+            refuse,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("impossible à arrêter"), "{err}");
+        // Le groupe est bien resté vivant (chef, sous-shell, `sleep`) : le nettoyage de l'essai
+        // l'arrête.
+        assert_ne!(t.alive(), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn never_signals_its_own_group_or_init() {
+        let send: &Sender = &|_, _| panic!("aucun signal ne doit partir");
+        assert!(!signal_group(0, None, send));
+        assert!(!signal_group(1, None, send));
     }
 
     #[test]

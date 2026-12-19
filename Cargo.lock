@@ -5638,6 +5638,7 @@ dependencies = [
  "ma-testkit",
  "ma-trace",
  "ma-ts",
+ "nix",
  "proc-macro2",
  "quick-xml",
  "serde",
