@@ -359,7 +359,7 @@ fn measured_reqs(root: &Path) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
-fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = crate::proc::output_limited(
         "git",
         Command::new("git").args(args).current_dir(root),
