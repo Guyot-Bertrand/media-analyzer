@@ -698,8 +698,14 @@ fn in_own_process(name: &str, limit: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(status.success(), "{name} : processus enfant en échec ({status})");
-    assert!(done.exists(), "{name} : test non exécuté dans le processus enfant");
+    assert!(
+        status.success(),
+        "{name} : processus enfant en échec ({status})"
+    );
+    assert!(
+        done.exists(),
+        "{name} : test non exécuté dans le processus enfant"
+    );
     false
 }
 
