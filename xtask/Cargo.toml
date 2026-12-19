@@ -16,6 +16,9 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 # Arrêt des enfants de `ui serve` (pont, groupe de Vite) sur SIGINT et SIGTERM.
 ctrlc = { version = "3", features = ["termination"] }
+# Signaux aux groupes de processus de `measure` (`killpg`, `waitid`), sans lancer `kill` : déjà
+# compilée pour `ctrlc`.
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "2"
 walkdir = "2"

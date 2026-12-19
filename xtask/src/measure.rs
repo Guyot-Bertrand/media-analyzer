@@ -611,8 +611,10 @@ enum Probe {
         pixels: bool,
     },
     /// Pic de la somme des RSS de l'application (`peak.totalMiB`), en Mo (10⁶ octets : « 2 Go » lu
-    /// au plus strict). Relevé `memory-run` : de l'ouverture à la fin des séries, il contient le
-    /// parcours du critère (ouverture, sauts, pas avant et arrière) et le dépasse.
+    /// au plus strict). Relevé `memory-run` : il démarre juste après l'ouverture (`waitOpened` du
+    /// banc : titre de la fenêtre affiché), pendant l'indexation et les analyses, et court jusqu'à
+    /// la fin des séries ; il contient les sauts et les pas du critère et les dépasse. Le tout début
+    /// de l'ouverture, avant `waitOpened`, n'est pas relevé.
     Rss {
         series: &'static str,
         threshold_mo: f64,
@@ -647,6 +649,16 @@ fn probes(req: &str) -> Vec<Probe> {
     }
 }
 
+/// Nom du critère d'une série de navigation ; il dit quand le banc ne contrôle pas les images
+/// (à 100 %, le numéro incrusté n'est pas dans la région visible).
+fn nav_label(series: &str, stat: &str, pixels: bool) -> String {
+    if pixels {
+        format!("{series} {stat}")
+    } else {
+        format!("{series} {stat} (images non contrôlées à 100 %)")
+    }
+}
+
 /// Critères attendus d'une exigence dans les résultats, nom et seuil (`None` : aucun banc, la
 /// mesure ne peut pas être tenue). La garde les exige tous, chacun à son seuil.
 pub fn expected_criteria(req: &str) -> Option<Vec<(String, Option<f64>)>> {
@@ -664,7 +676,7 @@ pub fn expected_criteria(req: &str) -> Option<Vec<(String, Option<f64>)>> {
                 pixels,
                 ..
             } => {
-                out.push((format!("{series} {stat}"), Some(threshold)));
+                out.push((nav_label(series, stat, pixels), Some(threshold)));
                 let images = format!("{series} images fausses");
                 if pixels && !out.iter().any(|(n, _)| *n == images) {
                     out.push((images, Some(1.0)));
@@ -742,7 +754,7 @@ fn window_results(window: Option<&serde_json::Value>, req: &str) -> Vec<MeasureR
                 let value = s
                     .and_then(|s| s.get(stat))
                     .and_then(serde_json::Value::as_f64);
-                let label = format!("{name} {stat}");
+                let label = nav_label(name, stat, pixels);
                 if hardware && mode != Some("hardware") {
                     if mode == Some("software") {
                         out.push(result(
@@ -1194,7 +1206,7 @@ mod tests {
     /// `window.json` réduit de la campagne t4b (2026-12-18, `target/bench/m7/ui/t4b/`, code
     /// b1a2821, `14-mesures-m7.md` §7) : séries `uhd_big` lues par les exigences, tirées telles
     /// quelles. Mémoire : `uhd_big:memory-course` (pic 1 027,6 Mio, relevé pendant les seules séries
-    /// de navigation) et `memory-run` (pic 1 169,3 Mio, de l'ouverture à la fin : la valeur que
+    /// de navigation) et `memory-run` (pic 1 169,3 Mio, de la fin de l'ouverture à la fin : la valeur que
     /// `14-mesures-m7.md` §7.2 cite « au pic du parcours (banc) »), lu par PERF.MEM.01.
     fn window() -> serde_json::Value {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/measure/window.json");
@@ -1264,7 +1276,7 @@ mod tests {
             [
                 "uhd_big:next p95",
                 "uhd_big:next images fausses",
-                "uhd_big:next-100pct p95"
+                "uhd_big:next-100pct p95 (images non contrôlées à 100 %)"
             ]
         );
         assert!(fwd.iter().all(|r| r.verdict == Verdict::Passed), "{fwd:?}");
