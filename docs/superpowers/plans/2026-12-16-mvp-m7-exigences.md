@@ -270,6 +270,19 @@ Première partie de M7 (`2026-12-16-mvp-m7-fluidite.md`) terminée sur la même 
 - [ ] **Step 4:** seuil non tenu : mesure, cause et options au porteur. Aucun seuil changé sans lui.
 - [ ] **Step 5:** commit `docs(mesures): M7, campagne de livraison`.
 
+### Task 17: reports de la 1re partie, navigation et saut au-delà de l'index
+
+Ajoutée le 2026-12-19, avant la Tâche 16 : un analyseur fiable et une CI sûre font partie de « finir le MVP ». Elle reprend les reports de la 1re partie et les tests instables relevés pendant les tâches précédentes : onglet Transport sur une piste vidéo secondaire, tests figés ou instables, et mineurs différés.
+
+- **Contrat `goto-pending`** (PERF.OPEN.01, 2e critère) : un saut « Aller à » au-delà de la partie indexée n'est plus refusé ; `goto-not-indexed` disparaît pour ce cas. L'interface pose un élément `data-testid="goto-pending"` avec `data-target="<image>"` près du champ « Aller à ». Il est visible dès la saisie validée et jusqu'à ce que l'image cible soit peinte, puis il est retiré. Il doit rester au moins 5 ms, car le banc sonde toutes les 5 ms (`app/tests/tauri/measure-page.ts`, `pageJumpBeyond`). La partie non indexée de la barre de position reste non cliquable (NAV.BAR.02).
+- **Bisection de la navigation** (PERF.STEP.02 et séries plus lentes qu'en `t4b`, `docs/14-mesures-m7.md` §8.2) :
+  - série « précédent » seule sur `uhd_big`, avec le banc de `t4b`, 3 séries par point ;
+  - aux commits b1a2821, e7528b1, `0d97489^`, `0d97489` et `d835363`, puis aux commits de `VideoView` ;
+  - temps du moteur et temps de la page relevés à part, charge relevée à chaque pas ;
+  - micro-mesure du moteur pour un pas arrière qui traverse une frontière de GOP (e7528b1 contre d835363), pour isoler `ColorTracker`.
+
+  La machine partagée n'est mise en cause qu'après cette bisection.
+
 ### Task 16: clôture et publication
 
 **Files:**
