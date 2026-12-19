@@ -551,3 +551,50 @@ Le chemin du conteneur, du montage et de la troncature n'a donc pas été exécu
 - Une seule exécution, sous Xvfb : le dessin WebGL y diffère de l'écran réel (§4.6).
 - PERF.OPEN.01 : trois ouvertures seulement, à cache froid du fichier, application déjà lancée. Le démarrage de l'application n'est pas compté.
 - Les 428 s d'`index_guard` (`ma-open`) dans `cargo xtask ci` viennent de `uhd_big`. Les deux nouveaux fichiers `big` sont filtrés par la fixture.
+
+## 9. Bisection de la navigation (Tâche 17a, 2026-12-19)
+
+Question : pourquoi les séries de navigation de la campagne sur dfb577b (§8.2 : pas avant p95 73 ms, pas arrière 125 ms) sont-elles plus lentes qu'en `t4b` sur b1a2821 (§7 : 62 et 80 ms) ? Réponse : **aucun commit n'en est la cause ; l'écart suit la charge de la machine partagée.** Rien n'a été corrigé dans le code.
+
+### 9.1 Banc
+
+- `cargo xtask nav-bisect <commit>…` (`xtask/src/bisect.rs`) : pour chaque commit, copie de travail temporaire (`git worktree add --detach` sous `target/bisect/wt`, retirée ensuite, même en échec ou sur arrêt), `npm run build` et binaire de mesure (release, crochets de test) de ce commit, gardés dans `target/bisect/<commit>/` ; un commit déjà construit est remesuré sans construction (mesures alternées A, B, A, B). Le banc de la fenêtre est celui de la copie courante, test `@bisect` de `app/tests/tauri/measure.e2e.ts` : ouverture de `uhd_big`, indexation et analyses sur l'application tout juste lancée, puis 3 tours de 200 pas suivants (enchaînés) et 200 précédents (un toutes les 200 ms), comme `t4b` ; tour 0 aux images de `t4b`, tours suivants 4 000 images plus loin. Chaque pas est découpé : touche → `request_frame`, `request_frame` → octets de son ticket (moteur, IPC comprise), octets → image peinte (page). Chaque série relève la charge (`/proc/loadavg`), le temps processeur de l'application par processus et la part occupée de la machine **hors de l'application** (`/proc/stat`, « hors appli » ci-dessous). Sous Xvfb, garde de charge à chaque série.
+- `crates/ma-ffmpeg/tests/nav_bench.rs` (`#[ignore]`) : 40 pas arrière qui traversent une frontière de GOP sur `uhd_big` (VA-API, zoom Ajusté), au niveau du navigateur ; écrit avec la seule API commune aux commits comparés. `crates/ma-ffmpeg/tests/color_bench.rs` (`#[ignore]`) : coût de `ColorTracker::au` par AU de `uhd_big`.
+
+### 9.2 Points mesurés
+
+p95 (ms) des 3 tours, médiane entre parenthèses. « Hors appli » : part de la machine (12 cœurs logiques) occupée par d'autres processus pendant les séries (surtout un onglet Firefox, relevé par `top`). Garde de charge à 1,5 pour les points de la 1re passe, à 4,0 (§8, décision du porteur) pour la passe alternée.
+
+| Commit | Pas précédent p95 | Pas suivant p95 | Hors appli |
+|---|---|---|---|
+| b1a2821 | 246 / 105 / 100 (105) | 115 / 129 / 78 (115) | 0,07 à 0,25 |
+| e7528b1 | 95 / 112 / 98 (98) | 73 / 73 / 71 (73) | 0,05 à 0,09 |
+| 58f5272 | 100 / 102 / 93 (100) | 67 / 81 / 72 (72) | 0,06 à 0,09 |
+| f1c0378 | 89 / 97 / 98 (97) | 70 / 69 / 73 (70) | 0,06 à 0,09 |
+| 92f3a16 | 124 / 102 / 120 (120) | 69 / 73 / 82 (73) | 0,06 à 0,10 |
+| 946380a (= 0d97489^) | 94 / 126 / 314 (126) | 69 / 81 / 237 (81) | 0,07 à 0,25 |
+| 0d97489 | 103 / 89 / 82 (89) | 279 / 71 / 70 (71) | 0,05 à 0,26 |
+| d835363 | 89 / 83 / 87 (87) | 79 / 68 / 73 (73) | 0,04 à 0,05 |
+| dfb577b | 266 / 261 / 280 (266) | 205 / 114 / 228 (205) | 0,25 à 0,39 |
+
+Séries à moins de 0,10 hors appli, pas regroupés (p95 / max, ms) : précédent 104 / 215 (b1a2821), 103 / 143, 97 / 173, 96 / 210, 115 / 234, 115 / 248, 92 / 232, 88 / 247 (d835363) ; suivant 69 à 78 partout. Aucune marche entre deux commits ; le temps processeur de l'application par série reste le même à charge égale (pas suivants : page 17,2 à 18,9 s, moteur 4,3 à 4,5 s).
+
+**Passe alternée dfb577b / d835363** (même heure, même charge, hors appli 0,18 à 0,29), 1 200 pas de chaque sorte par commit :
+
+| Commit | Précédent p50 / p95 / max | Suivant p50 / p95 / max |
+|---|---|---|
+| dfb577b | 121 / 207 / 416 | 70 / 109 / 192 |
+| d835363 | 117 / 195 / 323 | 101 / 182 / 308 |
+
+Sur les 39 séries de chaque sorte, le p95 suit la part hors appli (corrélation de rang : 0,94 pour le pas précédent, 0,81 pour le suivant) : p95 médian du pas précédent 98 ms à moins de 0,10 hors appli, 218 ms au-delà de 0,18 ; pas suivant 72 et 122 ms. Sous charge, toutes les parts grandissent ensemble (touche → requête, moteur, page) et le temps processeur de l'application par pas aussi (×2 à ×4) : processeur partagé et fréquence plus basse sur ce NUC, pas plus de travail.
+
+### 9.3 Moteur : pas arrière à une frontière de GOP
+
+`nav_bench`, 3 passes alternées, frontière de GOP (p50 / p95, ms ; GOP entier redécodé, sans préchargement) : e7528b1 550 / 625, 569 / 677, 548 / 607 ; d835363 534 / 605, 558 / 625, 529 / 645. Mêmes AU envoyées (2 203) et mêmes conversions. `color_bench` : `ColorTracker::au` coûte 49 µs par AU (63 Kio en moyenne), soit 2,5 ms sur les 50 AU d'un GOP redécodé (0,4 %). Le suivi des couleurs de la Tâche 8 n'explique pas l'écart.
+
+### 9.4 Conclusion
+
+- Commit fautif : aucun. Entre b1a2821 et dfb577b, aucune marche n'apparaît à charge comparable, ni dans les durées ni dans le temps processeur. dfb577b et d835363 alternés sous la même charge donnent les mêmes durées.
+- Cause : la charge de la machine partagée pendant la campagne du §8.2 (`endLoad` jusqu'à 2,43 ; ce jour, un onglet Firefox occupe 1 à 2 cœurs presque en continu). Sous Xvfb, le rendu WebGL est logiciel (llvmpipe) : la page est sensible à la charge processeur. La garde ne regarde que la charge au lancement d'une série ; la charge montée pendant la série n'est pas bornée.
+- Même à faible charge, le pas précédent de ce banc donne 88 à 115 ms de p95 sur tous les commits, au-dessus des 80 ms de `t4b` : PERF.STEP.02 (< 100 ms) se joue dans le bruit de la machine.
+- Résultats bruts : `target/bisect/` (non versionné : `summary.jsonl`, `<commit>/run-<n>/window.json`, journaux `run-*.log`, `top-ab1.log`, `nav-bench.log`).
