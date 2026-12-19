@@ -475,7 +475,7 @@ Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,com
 - Sous Xvfb, le dessin WebGL n'est pas celui de l'écran réel (§4.6) ; le verdict de fin de M7 reste lié à la mesure sur l'écran réel.
 - Pas de campagne navigateur pour `t4b`.
 
-> Garde de charge changée le 2026-12-19 (décision du porteur, Tâche 17a) : la série attend que la charge sur 1 min passe sous **un tiers des cœurs, 4 au moins** (`LOAD_LIMIT` de `app/tests/bridge/measure.ts` ; 4,0 sur ce poste de 12 cœurs), au lieu de 1,5 dans toutes les campagnes ci-dessus. L'attente reste plafonnée à 30 min (puis échec, jamais une reprise) ; charges au lancement et à la fin de chaque série toujours relevées (`launchLoad`, `endLoad`). Les campagnes antérieures restent décrites avec la garde à 1,5.
+> Garde de charge changée le 2026-12-19 (décision du porteur, Tâche 17a) : la série attend que la charge sur 1 min passe sous **un tiers des cœurs, 4 au moins** (`LOAD_LIMIT` de `app/tests/bridge/measure.ts` ; 4,0 sur ce poste de 12 processeurs logiques (6 cœurs)), au lieu de 1,5 dans toutes les campagnes ci-dessus. L'attente reste plafonnée à 30 min (puis échec, jamais une reprise) ; charges au lancement et à la fin de chaque série toujours relevées (`launchLoad`, `endLoad`). Les campagnes antérieures restent décrites avec la garde à 1,5.
 
 ## 8. M7, 2e partie : exigences de mesure (Tâche 14, 2026-12-19)
 
@@ -554,16 +554,16 @@ Le chemin du conteneur, du montage et de la troncature n'a donc pas été exécu
 
 ## 9. Bisection de la navigation (Tâche 17a, 2026-12-19)
 
-Question : pourquoi les séries de navigation de la campagne sur dfb577b (§8.2 : pas avant p95 73 ms, pas arrière 125 ms) sont-elles plus lentes qu'en `t4b` sur b1a2821 (§7 : 62 et 80 ms) ? Réponse : **aucun commit n'en est la cause ; l'écart suit la charge de la machine partagée.** Rien n'a été corrigé dans le code.
+Question : pourquoi les séries de navigation de la campagne sur dfb577b (§8.2 : pas avant p95 73 ms, pas arrière 125 ms) sont-elles plus lentes qu'en `t4b` sur b1a2821 (§7 : 62 et 80 ms) ? Réponse : **aucun commit fautif n'apparaît, et l'écart suit la charge de la machine partagée ; mais le banc, sous la charge de ce jour, ne sépare pas des écarts de l'ordre de 10 %, et les sauts et pas avant à 200 ms n'ont aucune série au calme.** Rien n'a été corrigé dans le code. Ce qui reste non prouvé est listé au §9.4.
 
 ### 9.1 Banc
 
-- `cargo xtask nav-bisect <commit>…` (`xtask/src/bisect.rs`) : pour chaque commit, copie de travail temporaire (`git worktree add --detach` sous `target/bisect/wt`, retirée ensuite, même en échec ou sur arrêt), `npm run build` et binaire de mesure (release, crochets de test) de ce commit, gardés dans `target/bisect/<commit>/` ; un commit déjà construit est remesuré sans construction (mesures alternées A, B, A, B). Le banc de la fenêtre est celui de la copie courante, test `@bisect` de `app/tests/tauri/measure.e2e.ts` : ouverture de `uhd_big`, indexation et analyses sur l'application tout juste lancée, puis 3 tours de 200 pas suivants (enchaînés) et 200 précédents (un toutes les 200 ms), comme `t4b` ; tour 0 aux images de `t4b`, tours suivants 4 000 images plus loin. Chaque pas est découpé : touche → `request_frame`, `request_frame` → octets de son ticket (moteur, IPC comprise), octets → image peinte (page). Chaque série relève la charge (`/proc/loadavg`), le temps processeur de l'application par processus et la part occupée de la machine **hors de l'application** (`/proc/stat`, « hors appli » ci-dessous). Sous Xvfb, garde de charge à chaque série.
+- `cargo xtask nav-bisect <commit>…` (`xtask/src/bisect.rs`) : pour chaque commit, copie de travail temporaire (`git worktree add --detach` sous `target/bisect/wt`, retirée ensuite, même en échec ou sur arrêt), `npm run build` et binaire de mesure (release, crochets de test) de ce commit, gardés dans `target/bisect/<commit>/` ; un commit déjà construit est remesuré sans construction (mesures alternées A, B, A, B). Le banc de la fenêtre est celui de la copie courante, test `@bisect` de `app/tests/tauri/measure.e2e.ts` : ouverture de `uhd_big`, indexation et analyses sur l'application tout juste lancée, puis 3 tours de 200 pas suivants (enchaînés) et 200 précédents (un toutes les 200 ms), comme `t4b` ; tour 0 aux images de `t4b`, tours suivants 4 000 images plus loin. Depuis le tour de correction 1, chaque tour ajoute 100 sauts (cibles de `t4b` au tour 0, graine suivante ensuite) et 200 pas suivants à 200 ms (`pacedNextPlan`, comme `t4b`), environ 1 min chacun ; les points de la 1re passe et de la passe alternée dfb577b / d835363 ont été mesurés sans eux. Chaque pas est découpé : touche → `request_frame`, `request_frame` → octets de son ticket (moteur, IPC comprise), octets → image peinte (page). Chaque série relève la charge (`/proc/loadavg`), le temps processeur de l'application par processus et la part occupée de la machine **hors de l'application** (`/proc/stat`, « hors appli » ci-dessous). Sous Xvfb, garde de charge à chaque série.
 - `crates/ma-ffmpeg/tests/nav_bench.rs` (`#[ignore]`) : 40 pas arrière qui traversent une frontière de GOP sur `uhd_big` (VA-API, zoom Ajusté), au niveau du navigateur ; écrit avec la seule API commune aux commits comparés. `crates/ma-ffmpeg/tests/color_bench.rs` (`#[ignore]`) : coût de `ColorTracker::au` par AU de `uhd_big`.
 
 ### 9.2 Points mesurés
 
-p95 (ms) des 3 tours, médiane entre parenthèses. « Hors appli » : part de la machine (12 cœurs logiques) occupée par d'autres processus pendant les séries (surtout un onglet Firefox, relevé par `top`). Garde de charge à 1,5 pour les points de la 1re passe, à 4,0 (§8, décision du porteur) pour la passe alternée.
+p95 (ms) des 3 tours, médiane entre parenthèses. « Hors appli » : part de la machine (12 processeurs logiques, 6 cœurs) occupée par d'autres processus que l'application pendant les séries ; elle compte aussi Xvfb et le pilote wdio du banc, d'où un plancher vers 0,045 sur une machine sans autre travail. Le reste vient surtout d'un onglet Firefox, relevé par `top`. Garde de charge à 1,5 pour les points de la 1re passe, à 4,0 (§8, décision du porteur) pour la passe alternée.
 
 | Commit | Pas précédent p95 | Pas suivant p95 | Hors appli |
 |---|---|---|---|
@@ -577,16 +577,31 @@ p95 (ms) des 3 tours, médiane entre parenthèses. « Hors appli » : part de la
 | d835363 | 89 / 83 / 87 (87) | 79 / 68 / 73 (73) | 0,04 à 0,05 |
 | dfb577b | 266 / 261 / 280 (266) | 205 / 114 / 228 (205) | 0,25 à 0,39 |
 
-Séries à moins de 0,10 hors appli, pas regroupés (p95 / max, ms) : précédent 104 / 215 (b1a2821), 103 / 143, 97 / 173, 96 / 210, 115 / 234, 115 / 248, 92 / 232, 88 / 247 (d835363) ; suivant 69 à 78 partout. Aucune marche entre deux commits ; le temps processeur de l'application par série reste le même à charge égale (pas suivants : page 17,2 à 18,9 s, moteur 4,3 à 4,5 s).
+Séries à moins de 0,10 hors appli, pas regroupés (p95 / max, ms) : précédent 104 / 215 (b1a2821), 103 / 143, 97 / 173, 96 / 210, 115 / 234, 115 / 248, 92 / 232, 88 / 247 (d835363) ; suivant 69 à 78 partout. Aucune marche entre deux commits ; le temps processeur de l'application par série reste du même ordre à charge égale (pas suivants : page 17,05 à 18,9 s, moteur 4,25 à 4,5 s). Ce temps est un débit (processeur consommé pendant la série) : il ne dit pas à lui seul combien de travail chaque pas demande, puisqu'il dépend aussi de la fréquence du processeur.
 
-**Passe alternée dfb577b / d835363** (même heure, même charge, hors appli 0,18 à 0,29), 1 200 pas de chaque sorte par commit :
+**Passe alternée dfb577b / d835363** (même heure, hors appli 0,18 à 0,29), 1 200 pas de chaque sorte par commit :
 
 | Commit | Précédent p50 / p95 / max | Suivant p50 / p95 / max |
 |---|---|---|
 | dfb577b | 121 / 207 / 416 | 70 / 109 / 192 |
 | d835363 | 117 / 195 / 323 | 101 / 182 / 308 |
 
-Sur les 39 séries de chaque sorte, le p95 suit la part hors appli (corrélation de rang : 0,94 pour le pas précédent, 0,81 pour le suivant) : p95 médian du pas précédent 98 ms à moins de 0,10 hors appli, 218 ms au-delà de 0,18 ; pas suivant 72 et 122 ms. Sous charge, toutes les parts grandissent ensemble (touche → requête, moteur, page) et le temps processeur de l'application par pas aussi (×2 à ×4) : processeur partagé et fréquence plus basse sur ce NUC, pas plus de travail.
+Le pas précédent donne des durées voisines ; le pas suivant, non (p95 109 contre 182 ms, d835363 étant pourtant le plus rapide au calme) : sous cette charge, le banc a une résolution faible, et cette passe ne sépare pas les deux commits.
+
+Sur les 39 séries de chaque sorte, le p95 suit la part hors appli (corrélation de rang : 0,94 pour le pas précédent, 0,81 pour le suivant) : p95 médian du pas précédent 98 ms à moins de 0,10 hors appli, 218 ms au-delà de 0,18 ; pas suivant 72 et 122 ms. Sous charge, toutes les parts grandissent ensemble (touche → requête, moteur, page), et le temps processeur de l'application par série aussi (pas suivants : page jusqu'à ×4,3, moteur jusqu'à ×5,4). Processeur partagé et fréquence plus basse sur ce NUC en sont une explication compatible ; le temps processeur étant un débit, ces relevés ne prouvent pas que chaque pas ne demande pas plus de travail.
+
+**Passe alternée b1a2821 / dfb577b, quatre séries** (tour de correction 1, 2026-12-19 de 17 h 49 à 18 h 33, heure de Paris ; `nav-bisect b1a2821 dfb577b b1a2821 dfb577b`, garde à 4,0, une passe, aucune reprise). Aucune série au calme : hors appli 0,21 à 0,30 partout, charge au lancement des séries 3,6 à 3,99. Pas regroupés des deux passages de chaque commit, p50 / p95 / max (ms) :
+
+| Série | `t4b` (b1a2821, calme) p95 | b1a2821 | dfb577b | Hors appli b1a2821 / dfb577b |
+|---|---|---|---|---|
+| Pas suivant (1 200) | 62 | 77 / 154 / 264 | 103 / 179 / 270 | 0,21–0,27 / 0,23–0,29 |
+| Pas précédent (1 200) | 80 | 114 / 197 / 325 | 123 / 211 / 529 | 0,22–0,27 / 0,24–0,28 |
+| Sauts (600) | 340 | 355 / 525 / 632 | 367 / 557 / 653 | 0,21–0,26 / 0,22–0,26 |
+| Pas suivant à 200 ms (1 200) | 71 | 117 / 191 / 286 | 132 / 216 / 329 | 0,24–0,27 / 0,24–0,30 |
+
+Ce que la passe montre : à charge égale (0,21 à 0,30), dfb577b est 6 à 16 % au-dessus de b1a2821 au p95 regroupé, sur les quatre séries ; ramenés à la même part hors appli (pente commune des p95 de chaque série, 85 à 190 ms par 0,1 de hors appli), les deux commits s'écartent de −10 à +11 ms (6 % au plus). Les p95 d'une même série et d'un même commit s'étalent de 101 à 202 ms (pas suivant) : sous cette charge, le banc ne sépare pas un écart de l'ordre de 10 %. Le découpage grandit partout de la même façon (moteur surtout : sauts 412 à 524 ms de p95 sur les deux commits). Ce que la passe ne montre pas : le comportement au calme. Les écarts de la campagne du §8.2 avec `t4b` (sauts 440 contre 340 ms, pas suivant à 200 ms 150 contre 71 ms) n'y sont ni reproduits ni expliqués.
+
+La seule série au calme de dfb577b sur ce banc, `dfb577b/run-1` pas suivant tour 2 (hors appli 0,078) : p95 81 ms, moteur p95 61 ms, contre 68 à 79 ms de p95 (moteur 43 à 48) pour d835363 à 0,045 et 62 ms en `t4b`. Une série seule ne tranche pas.
 
 ### 9.3 Moteur : pas arrière à une frontière de GOP
 
@@ -594,7 +609,9 @@ Sur les 39 séries de chaque sorte, le p95 suit la part hors appli (corrélation
 
 ### 9.4 Conclusion
 
-- Commit fautif : aucun. Entre b1a2821 et dfb577b, aucune marche n'apparaît à charge comparable, ni dans les durées ni dans le temps processeur. dfb577b et d835363 alternés sous la même charge donnent les mêmes durées.
+- Commit fautif : aucun n'apparaît. Au calme (hors appli < 0,10), les points de b1a2821 à d835363 donnent les mêmes durées de pas suivant et précédent, sans marche. Sous la charge de ce jour (0,21 à 0,30), b1a2821 et dfb577b alternés restent à 6 % au plus l'un de l'autre sur les quatre séries, une fois ramenés à la même part hors appli ; la résolution du banc sous cette charge est de l'ordre de 10 %.
 - Cause : la charge de la machine partagée pendant la campagne du §8.2 (`endLoad` jusqu'à 2,43 ; ce jour, un onglet Firefox occupe 1 à 2 cœurs presque en continu). Sous Xvfb, le rendu WebGL est logiciel (llvmpipe) : la page est sensible à la charge processeur. La garde ne regarde que la charge au lancement d'une série ; la charge montée pendant la série n'est pas bornée.
-- Même à faible charge, le pas précédent de ce banc donne 88 à 115 ms de p95 sur tous les commits, au-dessus des 80 ms de `t4b` : PERF.STEP.02 (< 100 ms) se joue dans le bruit de la machine.
-- Résultats bruts : `target/bisect/` (non versionné : `summary.jsonl`, `<commit>/run-<n>/window.json`, journaux `run-*.log`, `top-ab1.log`, `nav-bench.log`).
+- PERF.STEP.02 (< 100 ms) au calme : au point le plus calme de la bisection (d835363, hors appli 0,044 à 0,045), le pas précédent donne 83, 87 et 89 ms de p95, et son découpage (touche → requête / moteur / page, p95 12–13 / 56–58 / 37–39 ms) reste à 1 à 6 ms de celui de `t4b` (11 / 52 / 38 ; `t4b` : charge 0,44 au lancement, Firefox à 1,3 %). Le seuil est tenu au calme, avec 11 à 17 % de marge, et tombe dès que la machine est partagée (98 ms de p95 médian à moins de 0,10 hors appli, 218 ms au-delà de 0,18).
+- Avec la garde à 4,0, une campagne peut échouer à PERF.STEP.02 par la seule charge : la passe alternée dfb577b / d835363 l'a montré (charge 3,6 à 3,98 au lancement des séries, p95 du pas précédent 158 à 230 ms sur les deux commits).
+- Non prouvé : (1) que dfb577b retrouve au calme les sauts (340 ms) et le pas suivant à 200 ms (71 ms) de `t4b` : ces deux séries n'ont été mesurées que sous charge ; (2) qu'aucun commit n'ajoute un écart de l'ordre de 10 % ou moins, sous la résolution du banc ; (3) que la charge seule explique le pas suivant de dfb577b au calme (81 ms sur une série, contre 68 à 79 pour les autres commits) ; (4) que le temps processeur par pas est inchangé (seul un débit est relevé). Il faudrait pour cela une passe alternée b1a2821 / dfb577b sur une machine non partagée (hors appli vers 0,045).
+- Résultats bruts : `target/bisect/` (non versionné : `summary.jsonl`, `<commit>/run-<n>/window.json`, journaux `run-*.log` dont `run-ab3.log` pour la passe b1a2821 / dfb577b, `top-ab1.log`, `nav-bench.log`).
