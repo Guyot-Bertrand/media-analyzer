@@ -979,7 +979,7 @@ acceptés** — acceptation définitive avec le oui du porteur sur la page de co
 | Vue Vidéo : image non décodable sans « Voir dans le rapport » | **traité** (f1c0378, 92f3a16) |
 | Vue Vidéo : colorimétrie fixe | **traité** (0d97489, d835363 ; barré plus haut) |
 | Navigation : « Aller à » sans instant hh:mm:ss.ms | **accepté** |
-| Navigation : saut au-delà de la partie indexée refusé | **traité** (Tâche 17b, e7ef06c, 13335ae : attente signalée puis image, PERF.OPEN.01) ; Échap et barre de position : **question 9** |
+| Navigation : saut au-delà de la partie indexée refusé | **traité** (Tâche 17b, e7ef06c, 13335ae : attente signalée puis image, PERF.OPEN.01) ; Échap (aujourd'hui sans effet sur l'attente) et barre de position : **question 9** |
 | Navigation : barre de position sans zone corrompue ni codes temporels | **accepté** |
 | Panneau Données : pas d'« Exporter » ni de raccourci de copie, rail générique, ligne « En-tête PES » absente | **accepté** (l'export des données de l'image passe par « Exporter la vue », 3072df4) |
 | Panneau Données : valeurs coupées en largeur réduite (relevé en M7) | **traité** (Tâche 9, fc28239) ; clé sur deux lignes : **question 6** |

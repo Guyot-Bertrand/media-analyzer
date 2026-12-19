@@ -20,6 +20,7 @@
   acceptance:
     - Un TTS du corpus s'ouvre ; l'arbre de structure est identique à celui du TS équivalent.
     - L'interface indique que les analyses de timing propres au TS (PCR, buffers) ne sont pas garanties sur un TTS.
+  # 2026-12-18 (M7, Tâche 3) : niveau ui ajouté ; avant : levels: [unit]
   levels: [unit, ui]
   source: 01 §2.3 (restriction TTS), §F1
   status: implemented
