@@ -25,6 +25,7 @@ import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
 import { useApp, useAppStore, useClient } from "../../store/context";
+import { attachVideoView, notePainted } from "../../store/painted";
 import { FrameFeed } from "../../video/feed";
 import { createGlRenderer, type ContextEvents, type FrameRenderer } from "../../video/gl";
 import { bitDepth, sampleAt, screenToSource, type Planes, type Sample, type Zoom } from "../../video/pixels";
@@ -322,6 +323,22 @@ export function VideoView({
     drawFailedRef.current = !ok;
     queueMicrotask(() => setDrawFailed(!ok));
   }, [renderer, image, zoom, show, drawn?.width, drawn?.height, restorations]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Vue montée : un saut en attente (« Aller à » au-delà de l'index) attend son image peinte ; image
+  // tracée, elle est peinte à l'image d'écran suivante. Un échec ou un moteur de rendu absent : rien
+  // ne sera peint, l'attente finit aussi.
+  useEffect(() => attachVideoView(store), [store]);
+  useEffect(() => {
+    if (image === null || sessionId === null || drawFailed) return;
+    const d = image.planes.descriptor;
+    const frame = { session: sessionId, video: d.video, presIdx: d.pres_idx };
+    const id = requestAnimationFrame(() => notePainted(store, frame));
+    return () => cancelAnimationFrame(id);
+  }, [image, sessionId, drawFailed, store]);
+  useEffect(() => {
+    if (sessionId === null || video === null || presIdx === null) return;
+    if (failure !== null || rendererFailed || drawFailed) notePainted(store, { session: sessionId, video, presIdx });
+  }, [failure, rendererFailed, drawFailed, sessionId, video, presIdx, store]);
 
   // Données de l'image affichée (grilles, type d'image, bloc sous le pointeur), lues une seule fois
   // avec le panneau Données.

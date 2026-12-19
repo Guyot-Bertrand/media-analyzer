@@ -24,6 +24,7 @@ import type { EngineClient, Snapshot } from "../api/client";
 import { EngineFailure, type TransportFailure } from "../api/errors";
 import type { HostInfo } from "../api/types";
 import { markAutomaticCurrent } from "./goto";
+import type { GotoPending } from "./gotoWait";
 import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
@@ -100,6 +101,11 @@ export interface AppState {
    * jusqu'à ce que le rapport l'ait sélectionné ou abandonné ; propre à la session.
    */
   reportReveal: ReportReveal | null;
+  /**
+   * « Aller à » une image pas encore indexée, en attente de l'indexation puis de l'image peinte
+   * (`gotoWait.ts`) ; propre à la session.
+   */
+  gotoPending: GotoPending | null;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
@@ -165,6 +171,7 @@ function sessionReset(): Pick<
   | "reportCounts"
   | "analysisAvailable"
   | "reportReveal"
+  | "gotoPending"
 > {
   return {
     index: null,
@@ -179,6 +186,7 @@ function sessionReset(): Pick<
     reportCounts: null,
     analysisAvailable: null,
     reportReveal: null,
+    gotoPending: null,
   };
 }
 
