@@ -654,6 +654,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
   - `segments_paged` : `from` 1 et `count` 1 donnent la bonne ligne, `total` juste, `first_frame` cohérent avec `frame_data`.
   - `frame_data_has_segment` : la 1re image du segment 2 donne `segment.index == 2`.
   - `events_and_marks` : `ott_marks` a autant de limites que de segments moins 1.
+  - `open_url_plain_ts_segment` : l'URL d'un segment `.ts` seul, sans playlist, s'ouvre comme un TS local (images, TR 101 290, syntaxe). Il n'y a ni nœud `manifest` ni onglet Segments. Un 2e test fait de même avec un segment sur un partage, ouvert par son chemin.
   - `close_during_stall_under_500ms` (point d'attention 3) : `Fault::Stall` sur les segments, analyse en cours ; `close` rend en moins de 500 ms.
   - `workspace_usage_and_empty` : `can_empty` faux avec une session ouverte, et `empty_workspace` rend un refus typé ; après fermeture, succès et `used_bytes` faible.
   - `settings_bounds_network` : `connect_timeout_ms: 5` est ramené à 100 avec `settings-clamped`.
