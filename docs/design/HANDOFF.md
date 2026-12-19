@@ -138,7 +138,8 @@ Transport ne sont plus en violet (règle de focus unique : le violet est réserv
 - **Q3** : la liste des événements est le sous-onglet **Événements** de Segments, pour la vue globale (`M8Evenements`). Les événements d'un segment donné sont dans le détail du segment. Le panneau du bas reste le seul Rapport.
 - **Q4** : style « reconstitué » = hachures 135° + italique + « R » cerclé, partout (tableaux, barre de position, texte du manifeste). Calculé (DASH) = trame de points + « C ».
 - **Q5** : **les deux** sont gardés : mini-frise d'alignement dans la synthèse des variantes pour repérer, sous-onglet **Alignement** de Segments pour mesurer (`M8Alignement`).
-- Vue Manifeste : l'onglet est la forme de base (`M8Manifeste`) ; la variante (b) partagée avec Segments (`ManifesteSplit`) reste à trancher.
+- Vue Manifeste : **onglet** (`M8Manifeste`). La variante partagée avec Segments (`ManifesteSplit`) est **écartée** par le porteur (2026-12-19) : l'onglet Segments et ses trois sous-onglets jouent déjà ce rôle. Elle n'est pas à implémenter.
+- **Maquettes M8 validées par le porteur le 2026-12-19.**
 
 Le code des maquettes garde quelques branches des variantes écartées (`q1="manifest"`, `detail="side"`, `bottom="tabs"`, `origin="b"`) : elles ne sont plus exposées en réglage et ne sont **pas** à implémenter.
 

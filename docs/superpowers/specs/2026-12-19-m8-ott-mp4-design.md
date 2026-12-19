@@ -105,6 +105,8 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
 
 ### 3.5 Interface
 
+> **Maquettes validées le 2026-12-19** : `docs/design/maquettes/` (section « M8 » de `docs/design/HANDOFF.md`, exports dans `docs/design/m8/export/`). Elles font foi pour la mise en page. Ajouts par rapport au croquis ci-dessous : un onglet **Variantes** (synthèse, ouvert par défaut quand aucune variante n'est analysée, avec une mini-frise d'alignement), des **sous-onglets Segments, Événements, Alignement** dans l'onglet Segments, la vue Manifeste en onglet (pas d'écran partagé), un réglage de **tolérance d'alignement** (section OTT).
+
 ```
 Structure                     │ Onglets : Vidéo | Transport | Syntaxe | Segments | Rapport
 ▾ master.m3u8      ⚠          │ ┌ Segments (variante 1080p) ───────────────────────────────┐
