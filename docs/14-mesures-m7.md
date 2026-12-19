@@ -470,6 +470,8 @@ Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,com
 
 **Verdict sur l'écran réel : en attente de l'accord du porteur.** Aucune série n'a été lancée sur son écran. Commande prête : `MA_MEASURE_GREP=uhd_big MA_MEASURE_REST_S=60 npm run measure:screen` (dans `app/`, avec les variables de `13-mesures-m6b.md` §7 : `MA_E2E_BIN`, `MA_E2E_STATIC`, `MA_CORPUS_DIR`, binaires de mesure et `app/dist` à jour). Points à vérifier dans `window.json` : `screen: "real"` ; rendu matériel prouvé autrement que par le nom WebGL, que WebKitGTK masque (« Apple GPU » ; par exemple processeur et GPU relevés pendant la série, ou comparaison des durées au profil de rendu) ; `uhdMode: "hardware"` ; `badPixels: 0` sur toutes les séries ; garde de visibilité franchie (`document.visibilityState` visible).
 
+> Mesuré sur l'écran réel le 2026-12-19, avec l'accord du porteur : §10.
+
 ### 7.4 Réserves
 
 - Une seule exécution (fenêtre seulement). Le maximum du pas arrière (216 ms) n'a pas été revu : il peut être du bruit de la machine partagée (charge 0,9 pendant la série) comme un effet de la Tâche 4b ; à surveiller à la prochaine campagne.
@@ -619,3 +621,124 @@ La seule série au calme de dfb577b sur ce banc, `dfb577b/run-1` pas suivant tou
 - Avec la garde à 4,0, une campagne peut échouer à PERF.STEP.02 par la seule charge : la passe alternée dfb577b / d835363 l'a montré (charge 3,6 à 3,98 au lancement des séries, p95 du pas précédent 158 à 230 ms sur les deux commits).
 - Non prouvé : (1) que dfb577b retrouve au calme les sauts (340 ms) et le pas suivant à 200 ms (71 ms) de `t4b` : ces deux séries n'ont été mesurées que sous charge ; (2) qu'aucun commit n'ajoute un écart de l'ordre de 10 % ou moins, sous la résolution du banc ; (3) que la charge seule explique le pas suivant de dfb577b au calme (81 ms sur une série, contre 68 à 79 pour les autres commits) ; (4) que le temps processeur par pas est inchangé (seul un débit est relevé). Il faudrait pour cela une passe alternée b1a2821 / dfb577b sur une machine non partagée (hors appli vers 0,045).
 - Résultats bruts : `target/bisect/` (non versionné : `summary.jsonl`, `<commit>/run-<n>/window.json`, journaux `run-*.log` dont `run-ab3.log` pour la passe b1a2821 / dfb577b, `top-ab1.log`, `nav-bench.log`).
+
+## 10. Campagne de livraison sur l'écran réel (Tâche 15, 2026-12-19)
+
+Avec l'accord du porteur : `cargo xtask measure --screen real --real-screen-consent`, code mesuré **137d8ad** (copie propre, `dirty: false`), fenêtre de l'application sur l'écran du porteur (`screen: "real"`, 1920×1080, dpr 1), le 2026-12-19 de 22 h 22 à 22 h 45 UTC (23 h 22 à 23 h 45, heure de Paris) ; séries de 22 h 22 à 22 h 36 UTC, le reste est la construction et le démontage. Une seule exécution, aucune reprise. Résultats : `target/measure/results.json`, `target/measure/raw/window.json` (passe matérielle), `window-software.json` (passe logicielle), `window-calls.json` (appels par pas), non versionnés. Machine : celle des sections précédentes (i7-10710U, Intel UHD Comet Lake, 12 processeurs logiques), **poste de bureau partagé et occupé** pendant toute la campagne. Garde de charge : charge sur 1 min sous max(4, cœurs/3) = 4,0 avant chaque série (décision du porteur, §7, encadré).
+
+Points de contrôle de l'écran réel (§7.3) : `screen: "real"` ; `uhdMode: "hardware"` sur la passe matérielle (« Décodage : matériel » affiché), `software` du début à la fin de la passe logicielle ; `badPixels` 0 sur toutes les séries contrôlées (`next-100pct` non contrôlée, 200 images au zoom 100 %, comme avant). Le nom WebGL reste masqué par WebKitGTK (« Apple GPU ») : le rendu matériel n'est pas prouvé par un autre relevé (réserve, §10.6).
+
+### 10.1 Résultats
+
+| Exigence | Critère | Mesure | Seuil | Verdict |
+|---|---|---|---|---|
+| PERF.OPEN.01 | 1re image à cache froid du fichier, max de 3 | 354 ms (p50 344 ; résident 0 %) | < 2 000 ms | tenu |
+| PERF.OPEN.01 | saut au-delà de l'index : attente signalée puis image | indicateur `goto-pending` vu, image affichée à 10,6 s (indexation en cours) ; 0 échec | 0 échec | tenu |
+| PERF.SEEK.01 | sauts p95 (100), matériel | 447 ms (p50 303, max 465) | < 500 ms | tenu |
+| PERF.SEEK.01 | images fausses des sauts | 0 | 0 | tenu |
+| PERF.SEEK.01 | sauts p95 (100), décodage logiciel | 746 ms (p50 539, max 798) | publié | publié |
+| PERF.STEP.01 | pas avant p95, zoom Ajusté | **100 ms** (p50 71, p99 113, max 124) | < 100 ms | **échoué** |
+| PERF.STEP.01 | images fausses des pas avant | 0 | 0 | tenu |
+| PERF.STEP.01 | pas avant p95, zoom 100 % | **132 ms** (p50 82, max 177) | < 100 ms | **échoué** |
+| PERF.STEP.02 | pas arrière p95 (200 ms) | **144 ms** (p50 107, p99 156) | < 100 ms | **échoué** |
+| PERF.STEP.02 | pas arrière max | **318 ms** | < 250 ms | **échoué** |
+| PERF.STEP.02 | images fausses des pas arrière | 0 | 0 | tenu |
+| PERF.XFER.01 | octets par image principale au zoom Ajusté, max | 0,67 Mo (670 283 octets ; vignettes 8 400) | < 4 Mo | tenu |
+| PERF.XFER.01 | transferts pleine résolution (matériel) | 0 | 0 | tenu |
+| PERF.MEM.01 | pic de la somme des RSS (parcours) | 1 267,5 Mo (1 209 Mio : moteur 586, WebKitWebProcess 574, WebKitNetworkProcess 48) | < 2 000 Mo | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'indexation (135 pas), matériel | 80 ms (max 134) | < 100 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'analyse (349 pas), matériel | **105 ms** (max 267 ; 18 pas ≥ 100 ms) | < 100 ms | **échoué** |
+| PERF.JOB.01 | réponse p95 pendant l'indexation (99 pas), logiciel | **152 ms** (max 169 ; 24 pas ≥ 100 ms) | < 100 ms | **échoué** |
+| PERF.JOB.01 | réponse p95 pendant l'analyse (334 pas), logiciel | **184 ms** (max 444 ; 65 pas ≥ 100 ms) | < 100 ms | **échoué** |
+| PERF.JOB.01 | annulation, max de 5 | 139 ms (p50 100) | < 500 ms | tenu |
+| PERF.JOB.01 | résultats partiels lisibles | aux 5 essais | 0 échec | tenu |
+| RPT.SCALE.01 | affichage du rapport, max de 10 | 116 ms | < 1 000 ms | tenu |
+| RPT.SCALE.01 | fin du rapport, max de 10 | 67 ms | < 1 000 ms | tenu |
+| RPT.SCALE.01 | hausse de la mémoire du moteur (instance neuve) | 74,8 Mo (268,5 → 339,9 Mio) | < 200 Mo | tenu |
+| PERF.NET.01 | 1re image et sauts sur NFS à 5 ms ; troncature | — (partage non monté : module `nfsd` non chargé, montage réservé à root) | publié ; 0 échec | **manquant** |
+
+Autres relevés : ouverture jusqu'au titre 1 523 ms, indexation de `uhd_big` 9,1 s, analyses finies à 25,9 s (Xvfb §8 : 912 ms, 6,9 s, 20,9 s) ; pas avant à 200 ms p95 132 ms (sans seuil propre) ; pas après un lot de vignettes p95 122 ms ; vignettes à la position finale en 0,48 à 0,70 s (passe matérielle), 1,25 s après les sauts logiciels, aucune en échec. Repos final : 1 072 Mio, 0,6 % d'un cœur. Suivi TR 101 290 : 46 changements d'affichage.
+
+**Exigences passées à `implemented`** (tous leurs critères `passed` ou `published`) : PERF.OPEN.01, PERF.SEEK.01, PERF.XFER.01, PERF.MEM.01, RPT.SCALE.01. Restent `validated` : PERF.STEP.01, PERF.STEP.02, PERF.JOB.01 (seuils non tenus, §10.4) et PERF.NET.01 (manquante, §10.5).
+
+### 10.2 Charge par série
+
+Charge sur 1 min (`/proc/loadavg`) au lancement (`launchLoad`), à la fin (`endLoad`), et attente de la garde (`waitedS`). La charge compte aussi les fils de l'application elle-même.
+
+| Série | Lancement | Fin | Attente |
+|---|---|---|---|
+| `uhd_big:next` | 3,98 | 4,75 | 20 s |
+| `uhd_big:prev` | 3,54 | 4,29 | 20 s |
+| `uhd_big:jump` | 3,94 | 4,43 | 10 s |
+| `uhd_big:next-200ms` | 3,98 | 4,36 | 10 s |
+| `uhd_big:next-100pct` | 3,84 | 4,69 | 10 s |
+| `uhd_big:after-thumbs` | 3,77 | 4,09 | 20 s |
+| `uhd_big:open-cold` (dont la réponse pendant l'indexation et l'analyse, sans relevé propre) | 2,16 | 4,59 | 0 |
+| `uhd_big:job-cancel` | 3,49 | 3,85 | 0 |
+| `uhd_big:xfer-fit` | 3,85 | 3,63 | 0 |
+| `tr_flood_5m:report` | 3,63 | 2,90 | 0 |
+| logiciel `uhd_big:job-respond` | 2,90 | **11,35** | 0 |
+| logiciel `uhd_big:jump` | 3,60 | **11,06** | 50 s |
+
+`uptime` au début de la passe matérielle : 3,85 / 4,88 / 6,45 ; de la passe logicielle : 2,90 / 3,54 / 5,00 ; au repos final : 2,16 / 3,83 / 5,55. Les séries de navigation ont toutes démarré entre 3,5 et 4,0, juste sous la garde, après 10 à 20 s d'attente, et fini entre 4,1 et 4,75. En logiciel, la charge monte à 11 : c'est surtout l'application (décodage HEVC 2160p10 sur les processeurs, 12 fils logiques), la garde ne la voit qu'au lancement.
+
+Comparaison au calme : en `t4b` (§7.1), charge 0,78 à 1,49 au lancement et 0,92 à 1,49 à la fin ; au point le plus calme de la bisection (§9.4, d835363), 0,044 de la machine occupée hors de l'application. Ce banc ne relève pas la part hors appli (seul le banc de bisection le fait) : la part de la charge due à d'autres programmes n'est pas séparée ici. Avec une charge 2,5 à 5 fois celle de `t4b` sur toutes les séries, la campagne est dans le cas que le §9.4 annonçait : sous charge partagée, le p95 du pas arrière était de 158 à 230 ms (garde à 4,0).
+
+### 10.3 Comparaison avec Xvfb (§8, dfb577b) et la 1re partie (`t4b`, §7)
+
+p95 en ms sauf mention. `t4b` : b1a2821, Xvfb, calme ; §8 : dfb577b, Xvfb, charge de fin jusqu'à 2,43 ; cette campagne : 137d8ad, écran réel, charge 3,5 à 4,75.
+
+| Mesure | `t4b` | §8 (Xvfb) | Écran réel | Seuil |
+|---|---|---|---|---|
+| pas avant | 62 | 73 | 100 | < 100 |
+| pas avant à 100 % | 68 | 80 | 132 | < 100 |
+| pas avant à 200 ms | 71 | 150 | 132 | — |
+| pas arrière p95 / max | 80 / 216 | 125 / 184 | 144 / 318 | < 100 / < 250 |
+| sauts (matériel) | 340 | 440 | 447 | < 500 |
+| sauts (logiciel) | — | — | 746 | publié |
+| 1re image à cache froid, max | — | 397 | 354 | < 2 000 |
+| saut au-delà de l'index | — | échoué | tenu | 0 échec |
+| pic RSS du parcours | 1 169 Mio | 1 144 Mio | 1 209 Mio | < 2 000 Mo |
+| octets par image (Ajusté) | — | 0,67 Mo | 0,67 Mo | < 4 Mo |
+| réponse pendant l'indexation / l'analyse | — | 33 / 70 | 80 / 105 | < 100 |
+| réponse en logiciel (indexation / analyse) | — | — | 152 / 184 | < 100 |
+| annulation, max | — | 99 | 139 | < 500 |
+| rapport : affichage / fin, max | — | 80 / 51 | 116 / 67 | < 1 000 |
+| hausse mémoire du rapport | — | 102,4 Mo | 74,8 Mo | < 200 Mo |
+
+Presque tout ce qui dépend du processeur est plus lent qu'au §8 (sauf le pas avant à 200 ms), sous une charge plus haute ; les durées sans rapport à la charge (octets par image, transferts, mémoire) sont retrouvées. Le saut au-delà de l'index, échoué au §8, est tenu (correctif de la Tâche 17b). L'écran réel ne rend pas la page plus lente : sa part (de l'arrivée des octets à l'image peinte) n'a pas grandi (§10.4).
+
+### 10.4 Seuils non tenus
+
+Aucun seuil n'est changé. Le banc découpe chaque pas : touche → octets de l'image principale reçus (`bytes` : traitement de la touche, demande, moteur, IPC), touche → image posée (`commit`), touche → image peinte (total). La part de la page est estimée par l'écart des p95 (total − `bytes`) : c'est un ordre de grandeur, les p95 de deux séries de durées ne se soustraient pas exactement.
+
+**PERF.STEP.01** (pas avant, p95 < 100 ms, strict). Mesure : **100 ms** au zoom Ajusté (11 pas sur 200 à 100 ms ou plus, p50 71, max 124) ; **132 ms** au zoom 100 % (79 pas sur 200 ≥ 100 ms). Découpage Ajusté p95 : octets 78, posé 92, peint 100, soit environ 22 ms de page ; à 100 % : octets 110, posé 125, peint 132. Appels côté page (p95) : `request_frame` 36, `frame_data` 61, `report_of_frame` 56. Cause probable : la charge (lancement 3,98 et 3,84, fin 4,75 et 4,69, les plus hautes de la campagne) ; la hausse par rapport à `t4b` (62 et 68 ms) est dans la partie touche → octets, pas dans la page. Le pas avant Ajusté manque le seuil d'une milliseconde, et le seuil est strict.
+
+**PERF.STEP.02** (pas arrière à 200 ms, p95 < 100 ms, max < 250 ms). Mesure : **p95 144 ms**, **max 318 ms** (p50 107, p99 156 ; un seul pas au-delà de 250 ms, le 69e, posé à 312 ms) ; 132 pas sur 200 à 100 ms ou plus. Découpage p95 : octets 112, posé 128, peint 144, soit environ 32 ms de page, comme au calme (page 37 à 39 ms au §9.4) ; au maximum, les octets arrivent à 301 ms sur 318 : le pic est avant la page (moteur, IPC ou traitement de la touche). Au calme (§9.4, d835363), touche → requête et moteur font 12–13 + 56–58 ms au p95, soit environ 70 ms ; ici 112 ms. Cause probable : la charge, qui grandit la partie moteur (comme au §9.2 : sous charge, toutes les parts grandissent, le moteur surtout) ; un pic isolé de 318 ms, comme les 216 ms de `t4b` (§7.4) et les 314 à 529 ms de la bisection sous charge. Le seuil a été tenu au calme sur d835363 (83 à 89 ms, §9.4), pas encore remesuré au calme sur 137d8ad ; rien dans ces données ne désigne un défaut du code.
+
+**PERF.JOB.01** (réponse à une navigation pendant l'indexation et l'analyse, p95 < 100 ms). Mesure : en matériel, indexation **80 ms** (tenu), analyse **105 ms** (18 pas sur 349 à 100 ms ou plus, max 267) ; en décodage logiciel, indexation **152 ms**, analyse **184 ms** (max 169 et 444). Cause probable : en matériel, la charge du poste (série lancée à 2,16 dans le test d'ouverture, 4,59 à la fin ; §8 sous Xvfb à charge plus basse : 70 ms) ajoutée au travail de l'analyse elle-même ; en logiciel, l'application occupe elle-même le processeur (charge montée de 2,9 à 11,35 pendant la série, sur 12 processeurs logiques) : le décodage HEVC 2160p10 en logiciel et l'analyse se disputent les cœurs avec la page. La passe logicielle n'existait pas au §8 : pas de point de comparaison au calme. `uhdCalls` ne relève que `cancel_job` (aucun appel dans cette campagne) : le découpage moteur / page de la réponse n'est pas disponible pour PERF.JOB.01.
+
+**Options à soumettre au porteur** (question 2 de `05-feuille-de-route-mvp.md`, « Questions au porteur ») :
+
+- (a) refaire la campagne quand le poste est calme (charge de lancement sous 1,5 comme en `t4b`), sans changer de code ni de seuil ; les trois exigences de navigation ont été tenues au calme (§7, §9.4) ; la passe logicielle n'a jamais été mesurée au calme ;
+- (b) remettre une garde de charge plus stricte (1,5) : attentes plus longues, campagne possiblement impossible quand le poste est occupé ;
+- (c) changer un seuil (p95 ≤ 100 au lieu de < 100 pour le pas avant, maximum du pas arrière, ou réponse pendant les tâches en décodage logiciel) : décision du porteur seule ;
+- (d) borner le décodage logiciel (moins de fils, priorité plus basse) pour laisser des cœurs à la page : changement du moteur, donc nouvelle campagne ; ou préciser si le 1er critère de PERF.JOB.01 vaut aussi en décodage logiciel (le critère ne nomme pas le mode ; la passe logicielle a été ajoutée par le coordinateur, §8.1) ;
+- (e) accepter un échec dû à la charge comme écart publié.
+
+### 10.5 PERF.NET.01
+
+| Exigence | Critère | Mesure | Seuil | Verdict |
+|---|---|---|---|---|
+| PERF.NET.01 | 1re image (cache froid, 5 ms), sauts p95 (5 ms), troncature | — | publié ; 0 échec | **manquant** |
+
+Toujours manquante : module noyau `nfsd` non chargé, montage NFS réservé à root ; le banc l'a dit (« partage NFS non monté ») et la commande n'a lancé ni `sudo` ni demande de mot de passe. Commandes pour le porteur : §8.2 ; question 4 de `05-feuille-de-route-mvp.md`.
+
+### 10.6 Garde de livraison et réserves
+
+`cargo xtask trace --release` sur ces résultats refuse la version : PERF.STEP.01, PERF.STEP.02 et PERF.JOB.01 en échec, PERF.NET.01 manquante, plus les exigences hors mesure encore non implémentées. Les résultats restent valables pour les commits qui ne changent que `docs/**` et les statuts ou commentaires de `requirements/**` (`measure_valid`).
+
+- Une seule exécution, sur un poste chargé (3,5 à 4,75 ; jusqu'à 11 en logiciel) : les verdicts de navigation et de réponse ne disent pas ce que donne le poste au calme.
+- La part de la charge due à d'autres programmes n'est pas relevée par ce banc (pas de « hors appli »).
+- Le rendu matériel de la page n'est pas prouvé par un relevé indépendant (WebKitGTK masque le nom WebGL).
+- PERF.MEM.01 et RPT.SCALE.01 sont tenus avec une large marge (37 % ; 63 % au plus juste, la mémoire du rapport) ; PERF.SEEK.01 avec 11 % (447 ms contre 500) sous cette charge.
