@@ -1,6 +1,7 @@
 // Frappes de navigation gardées (cibles pas encore connues), F8 enchaînés et focus après « Aller à ».
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { registerVideoFocus } from "../../store/videoFocus";
 import { syntheticIssueRow, syntheticNavEngine } from "../../test/fixtures/syntheticNav";
 import { card, cards, currentPres, mockBarWidth, renderBar } from "../../test/fixtures/thumbnailBar";
 
@@ -223,22 +224,28 @@ describe("keystrokes and failures", () => {
 
 describe("goto focus", () => {
   beforeEach(mockBarWidth);
+  const added: (() => void)[] = [];
   afterEach(() => {
     vi.restoreAllMocks();
-    document.querySelectorAll("[data-video-focus]").forEach((e) => e.remove());
+    added.splice(0).forEach((undo) => undo());
   });
 
-  const withVideo = (): HTMLElement => {
+  /** Vue vidéo inscrite auprès du store (Tâche 17c : plus de recherche dans le document). */
+  const withVideo = (store: Parameters<typeof registerVideoFocus>[0]): HTMLElement => {
     const el = document.createElement("div");
     el.tabIndex = -1;
-    el.setAttribute("data-video-focus", "");
     document.body.append(el);
+    const unregister = registerVideoFocus(store, el);
+    added.push(() => {
+      unregister();
+      el.remove();
+    });
     return el;
   };
 
   test("focus leaves the field for the video after a successful jump, arrows step at once", async () => {
-    const video = withVideo();
     const { store } = renderBar(syntheticNavEngine(), 5);
+    const video = withVideo(store);
     const input = screen.getByTestId("goto-input");
     act(() => input.focus());
     fireEvent.change(input, { target: { value: "20" } });
@@ -260,8 +267,8 @@ describe("goto focus", () => {
   });
 
   test("focus stays in the field after a refusal", async () => {
-    const video = withVideo();
-    renderBar(syntheticNavEngine(), 5);
+    const { store } = renderBar(syntheticNavEngine(), 5);
+    const video = withVideo(store);
     const input = screen.getByTestId("goto-input");
     act(() => input.focus());
     fireEvent.change(input, { target: { value: "abc" } });
