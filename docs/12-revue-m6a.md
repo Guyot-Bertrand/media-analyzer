@@ -942,19 +942,19 @@ SyntaxView, ExportDialog) sont corrigés à la cause et passés en boucle (100 e
 Passage demandé par la spec de M7, 2de partie (`docs/superpowers/specs/2026-12-16-m7-exigences-publication-design.md`
 §7). Le porteur a déjà décidé (même spec, §2) : dix travaux d'interface à faire, colonne « Mesure
 max / seuil » et « Valeurs par défaut » après le MVP, **tous les autres écarts de ce document
-acceptés**. Issues : **traité** (commit), **accepté** (écart accepté par cette décision),
+acceptés** — acceptation définitive avec le oui du porteur sur la page de comparaison (question 5). Issues : **traité** (commit), **accepté** (écart accepté par cette décision),
 **reporté** (raison et jalon), **question** (posée au porteur, numéro de la liste de
 `05-feuille-de-route-mvp.md`, « Reports de M7 »).
 
 | Point (section de ce document) | Issue |
 |---|---|
-| Synthèse 1 : critères réécrits à la Tâche 10 de M6a, STRUCT.TREE.04, SYN.ERR.01 | SYN.ERR.01 **traité** (décision du porteur, 52ae779, 25d4192) ; les autres : **question 14** |
+| Synthèse 1 : critères réécrits à la Tâche 10 de M6a, STRUCT.TREE.04, SYN.ERR.01 | SYN.ERR.01 **traité** (décision du porteur, 52ae779) ; les autres : **question 14** |
 | Synthèse 2 : SET.LOG.01 et section « Journaux » | **traité** (spec §2 n° 10 ; 946380a : réglages « bientôt » retirés, description alignée) |
 | Synthèse 3 : statuts des exigences | **traité** pour les exigences d'interface et de la fenêtre (Tâches 11 et 13 : 12394f2..fdfabf2, 3147c37) ; restent `validated` UI.LAYOUT.01 et I18N.LANG.01 (**question 5**) et les neuf mesures (campagne de livraison ; **questions 1 à 4**) |
-| Synthèse 4 et Vue Syntaxe : SYN.ERR.01 (rouge ou orange) | **traité** (52ae779, 25d4192) |
+| Synthèse 4 et Vue Syntaxe : SYN.ERR.01 (rouge ou orange) | **traité** (52ae779) |
 | Synthèse 5 et Arbre : PID hors programme, « PID du PCR » | **accepté** |
 | Synthèse 6 : graphe des débits sans repère de l'image courante | **traité** en M6b (Tâche 8, 0fb656d, 6f2840b) |
-| Synthèse 7 et Coque : contraste `text-3` sur `bg-selected` | **accepté** (paire évitée, `tokens.css` inchangé) |
+| Synthèse 7 et Coque : contraste `text-3` sur `bg-selected` | **accepté** par la formule générale de la spec (paire évitée, `tokens.css` inchangé), signalé dans la **question 5** |
 | Synthèse 8 : licences des outils de développement npm | **question 13** (licences élargies en M6b) |
 | Synthèse 9 : unités de taille en base 1024 | **accepté** |
 | Synthèse 10 et Débits : une série par PID pour les tables | **accepté** |
