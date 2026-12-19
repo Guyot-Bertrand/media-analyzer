@@ -663,6 +663,53 @@ fn spawned_index_completes_and_drop_cancels() {
     assert!(!out.progress().complete);
 }
 
+/// Nom du test de mémoire à exécuter dans ce processus (processus enfant de [`in_own_process`]).
+const MEMORY_CHILD: &str = "MA_TS_MEMORY_CHILD";
+/// Fichier que l'enfant crée une fois sa mesure finie (preuve qu'il a bien exécuté le test).
+const MEMORY_DONE: &str = "MA_TS_MEMORY_DONE";
+
+/// Mesure de mémoire dans un processus à elle (Tâche 17c). `VmHWM` vaut pour tout le processus :
+/// sous `cargo test`, qui exécute les tests en fils d'un même processus, la mémoire des tests
+/// voisins s'ajoutait à la mesure (`mpts_long` : +90 Mio relevés avec 4 fils, pour moins de 64
+/// attendus). Le test se relance seul dans un processus enfant (`--exact`), qui fait la mesure et
+/// ses vérifications ; le parent attend sa fin (au plus `limit`, enfant tué au-delà) et échoue si
+/// l'enfant échoue ou n'a pas exécuté le test. Rend vrai dans l'enfant, faux dans le parent.
+fn in_own_process(name: &str, limit: Duration) -> bool {
+    if std::env::var(MEMORY_CHILD).is_ok_and(|n| n == name) {
+        return true;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let done = dir.path().join("fait");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture", "--test-threads", "1"])
+        .env(MEMORY_CHILD, name)
+        .env(MEMORY_DONE, &done)
+        .spawn()
+        .expect("processus enfant");
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{name} : processus enfant arrêté après {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success(), "{name} : processus enfant en échec ({status})");
+    assert!(done.exists(), "{name} : test non exécuté dans le processus enfant");
+    false
+}
+
+/// Fin de la mesure dans l'enfant (voir [`in_own_process`]).
+fn measured() {
+    if let Some(done) = std::env::var_os(MEMORY_DONE) {
+        std::fs::write(done, b"").unwrap();
+    }
+}
+
 /// `VmHWM` du processus, en octets.
 fn vm_hwm() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -682,6 +729,12 @@ fn indexing_uhd_big_memory_under_200_mib() {
         eprintln!("uhd_big absent : test non exécuté (cargo xtask corpus gen --big)");
         return;
     };
+    if !in_own_process(
+        "indexing_uhd_big_memory_under_200_mib",
+        Duration::from_secs(600),
+    ) {
+        return;
+    }
     let before = vm_hwm();
     let (src, format, start) = probe(&path).unwrap();
     let out = TsIndex::for_test(format, src.len());
@@ -706,6 +759,7 @@ fn indexing_uhd_big_memory_under_200_mib() {
     );
     assert!(n >= 1000 && n.is_multiple_of(1000), "{n}");
     assert!(after - before < 200 << 20);
+    measured();
 }
 
 #[test]
@@ -885,6 +939,9 @@ fn mpts_long_memory_is_bounded() {
         eprintln!("mpts_long absent : test non exécuté (cargo xtask corpus gen --big)");
         return;
     };
+    if !in_own_process("mpts_long_memory_is_bounded", Duration::from_secs(600)) {
+        return;
+    }
     let before = vm_hwm();
     let (src, format, start) = probe(&path).unwrap();
     let out = TsIndex::for_test(format, src.len());
@@ -915,6 +972,7 @@ fn mpts_long_memory_is_bounded() {
         (after - before) >> 20
     );
     assert!(after - before < 64 << 20, "+{} Mio", (after - before) >> 20);
+    measured();
 }
 
 // ------------------------------------------------------------ syntaxe vidéo (M4)
