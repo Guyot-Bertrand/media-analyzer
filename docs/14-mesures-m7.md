@@ -474,3 +474,66 @@ Relevé indépendant, lancé en parallèle pour cette campagne : `ps -eo rss,com
 - Une seule exécution (fenêtre seulement). Le maximum du pas arrière (216 ms) n'a pas été revu : il peut être du bruit de la machine partagée (charge 0,9 pendant la série) comme un effet de la Tâche 4b ; à surveiller à la prochaine campagne.
 - Sous Xvfb, le dessin WebGL n'est pas celui de l'écran réel (§4.6) ; le verdict de fin de M7 reste lié à la mesure sur l'écran réel.
 - Pas de campagne navigateur pour `t4b`.
+
+## 8. M7, 2e partie : exigences de mesure (Tâche 14, 2026-12-19)
+
+Plan : `docs/superpowers/plans/2026-12-16-mvp-m7-exigences.md` (Tâche 14, mesures manquantes). Branche `feat/m7-exigences`, code mesuré : **f4707ac** (copie propre, `dirty: false`). Campagne unique : `cargo xtask measure --screen xvfb`, fenêtre sous Xvfb (1920×1080, dpr 1), le 2026-12-19 de 11 h 53 à 12 h 02 (heure de Paris) ; banc de 8 min 30 s (repos final de 60 s, `MA_MEASURE_REST_S` posé par la commande). `uptime` au début : charge 0,50 / 1,81 / 3,21 ; à la fin : 1,51 / 1,54 / 2,50. Garde de charge (1 min < 1,5 avant chaque série) : attentes de 10 à 50 s sur cinq séries, aucune reprise. Résultats : `target/measure/results.json` et `target/measure/raw/window.json` (non versionnés). Machine : celle des sections précédentes (i7-10710U, Intel UHD Comet Lake), **machine de bureau partagée**.
+
+### 8.1 Bancs ajoutés
+
+Le banc de la fenêtre (`app/tests/tauri/measure.e2e.ts`) a trois tests étiquetés, choisis par `cargo xtask measure` selon les exigences demandées : `@uhd`, `@scale`, `@nfs`. Pilotage commun avec le banc du navigateur dans `app/tests/measure/common.ts` (séries, garde de charge, résumé) ; série courte de `ts_cbr25` vérifiée dans les deux modes avant la campagne (fenêtre : pas avant p95 63 ms, sauts p95 111 ms ; navigateur : 59 et 109 ms ; aucun pixel faux).
+
+- **PERF.OPEN.01** : trois ouvertures de `uhd_big` à cache de pages froid. Avant chacune, `tools/nfs-bench/cache.py drop` (`posix_fadvise(POSIX_FADV_DONTNEED)`, sans droits), puis part résidente relevée par `mincore` ; au-delà de 1 %, le critère est `missing`. Durée prise dans la page, du dépôt (`test_drop`) à l'image 0 peinte. Entre deux ouvertures, `ts_cbr25` est ouvert. Après la 1re ouverture, pendant l'indexation : « Aller à » l'image 61 000.
+- **PERF.XFER.01** : au zoom Ajusté, 50 pas ; taille du corps de chaque réponse `frame://` (`calls.ts`) et compteur `full_res_transfers` du moteur, lu avant et après par la commande `test_frame_stats` (ajoutée, crochets de test seulement).
+- **PERF.JOB.01** : après la 3e ouverture, pas cadencés à 100 ms tant que l'indexation ou les analyses tournent ; réponse mesurée de la touche au champ « Aller à » mis à jour, peint. Puis cinq annulations de la passe de transport, chacune après 1 s : du clic sur « Interrompre » à l'état « interrompue » peint, puis lignes d'indicateurs lues (résultats partiels) et absence d'erreur.
+- **RPT.SCALE.01** : `tr_flood_5m` (nouveau, `corpus gen --big`) : `ts_cbr25` répété 23 fois (`ts_cbr25_loop`, recette `loop`, concaténation en copie), puis les erreurs de continuité de `tr_flood`, soit **5 094 924 messages**. Taille : 773 270 696 octets (0,77 Go) pour chacun des deux fichiers ; 138 Go libres avant la génération. Dix affichages du rapport, dix fins (touche Fin), mémoire du moteur relevée toutes les 200 ms du dépôt du fichier à la dernière mesure, par rapport à `ts_cbr25` ouvert et analysé.
+- **PERF.NET.01** : partage NFS monté par `packaging/ci/nfs-latency.sh` (serveur NFSv4 dans un conteneur Docker local, image publique `itsthenetwork/nfs-server-alpine:12`, latence de 5 ms posée dans le conteneur par `tc netem`, montage en lecture seule dans `target/measure/nfs-<pid>/mnt`, démontage et arrêt même en échec). Le test ouvre `uhd_big` à cache froid (client et serveur), fait 100 sauts, puis tronque de moitié une copie de `ts_cbr25` côté serveur pendant la navigation et attend le message d'erreur, puis ouvre un autre fichier.
+
+### 8.2 Résultats
+
+| Exigence | Critère | Mesure | Seuil | Verdict |
+|---|---|---|---|---|
+| PERF.OPEN.01 | 1re image à cache froid, max de 3 | 1 129 ms (389, 347 aux suivantes ; résident 0 %) | < 2 000 ms | tenu |
+| PERF.OPEN.01 | saut au-delà de l'index : attente puis image | refusé : « L'image 61 000 n'est pas encore indexée. » | 0 échec | **échoué** |
+| PERF.SEEK.01 | sauts p95 (100) | 370 ms | < 500 ms | tenu |
+| PERF.STEP.01 | pas avant p95 ; à 100 % | 81 ms ; 75 ms | < 100 ms | tenus |
+| PERF.STEP.02 | pas arrière p95 ; max | **102 ms ; 351 ms** | < 100 ms ; < 250 ms | **échoués** |
+| PERF.XFER.01 | octets par image au zoom Ajusté, max | 0,67 Mo (670 283 octets, 62 réponses) | < 4 Mo | tenu |
+| PERF.XFER.01 | transferts pleine résolution (matériel) | 0 | 0 | tenu |
+| PERF.MEM.01 | pic de la somme des RSS | 1 399,5 Mo (1 335 Mio : moteur 805, WebKit 481 + 49) | < 2 000 Mo | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'indexation (78 pas) | 36 ms | < 100 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'analyse (343 pas) | 58 ms (max 170) | < 100 ms | tenu |
+| PERF.JOB.01 | annulation, max de 5 | 102 ms (43 à 102) | < 500 ms | tenu |
+| PERF.JOB.01 | résultats partiels lisibles | 13 lignes, aucune erreur, aux 5 essais | 0 échec | tenu |
+| RPT.SCALE.01 | affichage du rapport, max de 10 | 75 ms | < 1 000 ms | tenu |
+| RPT.SCALE.01 | fin du rapport, max de 10 | 62 ms | < 1 000 ms | tenu |
+| RPT.SCALE.01 | hausse de la mémoire du moteur | 62,1 Mo (59,2 Mio) | < 200 Mo | tenu |
+| PERF.NET.01 | 1re image et sauts sur NFS à 5 ms ; troncature | — | publié ; 0 échec | **manquant** |
+
+Décodage matériel (`uhdMode: hardware`), `badPixels` 0 sur toutes les séries contrôlées. Indexation de `uhd_big` 8,2 s, analyses finies à 19,7 s (2e ouverture). Repos de 60 s : 1 289 Mio, 0,2 % d'un cœur.
+
+**PERF.STEP.02** (pas arrière, 200 pas à 200 ms) : **p95 102 ms, max 351 ms**, p50 68 ms, p99 128 ms ; charge 1,34 au lancement, 1,82 à la fin. Au-dessus des seuils (100 et 250 ms) ; pas de reprise pour cause de charge (règle des campagnes). En `t4b` (§7), sur un banc sans les séries de la Tâche 14 avant lui : p95 80 ms, max 216 ms. La Tâche 17 cherchera la cause.
+
+**PERF.OPEN.01, 2e critère** : le critère demande, pour un saut au-delà de la partie indexée, une attente signalée puis l'image. L'interface refuse le saut (`goto-not-indexed`) pendant que l'indexation continue (indicateur affiché) : l'image ne vient jamais. Le banc mesure le comportement tel qu'il est ; le changement est à décider (interface ou critère, avec le porteur).
+
+**PERF.NET.01** : manquante. Le module noyau `nfsd` n'est pas chargé sur ce poste et le montage NFS demande les droits de root ; le script n'a lancé ni `sudo` ni de demande de mot de passe. Commandes pour le porteur, puis relancer `cargo xtask measure --only PERF.NET.01` :
+
+```bash
+sudo modprobe nfsd sch_netem
+# puis, pendant que la mesure tourne (adresse et dossier imprimés par le script), soit :
+sudo mount -t nfs4 -o vers=4.2,proto=tcp,port=2049,ro <adresse du conteneur>:/ <dépôt>/target/measure/nfs-<pid>/mnt
+# soit, une fois pour toutes, une ligne `user,noauto` de /etc/fstab pour ce point de montage (imprimée par le script).
+```
+
+Le chemin du montage et de la troncature n'a donc pas été exécuté ; seule la sortie en code 3 (commandes imprimées, rien laissé : ni conteneur, ni montage, ni dossier) l'a été.
+
+### 8.3 Garde de livraison
+
+`cargo xtask ci --release` refusera la version sur ces résultats : PERF.OPEN.01 et PERF.STEP.02 échoués, PERF.NET.01 manquante, et la mesure sur l'écran réel (Tâche 15, accord du porteur attendu) n'est pas faite. Tenues sous Xvfb : PERF.SEEK.01, PERF.STEP.01, PERF.XFER.01, PERF.MEM.01, PERF.JOB.01, RPT.SCALE.01.
+
+### 8.4 Réserves
+
+- Une seule exécution, sous Xvfb (dessin WebGL différent de l'écran réel, §4.6).
+- PERF.OPEN.01 : trois ouvertures seulement ; la 1re (1 129 ms) est nettement plus lente que les suivantes (389 et 347 ms) bien que le fichier soit retiré du cache à chacune : effet probable du démarrage (bibliothèques, décodeur matériel), non isolé.
+- RPT.SCALE.01 : la référence mémoire est prise après le parcours de `uhd_big` (moteur à 582 Mio), pas sur un moteur neuf.
+- `index_guard` (`ma-open`) indexe aussi les deux nouveaux fichiers `big` quand ils sont générés : 428 s pour ce test dans `cargo xtask ci`.
