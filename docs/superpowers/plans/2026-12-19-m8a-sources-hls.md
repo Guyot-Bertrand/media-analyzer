@@ -2,13 +2,13 @@
 
 > **Pour les agents d'exécution :** SOUS-COMPÉTENCE REQUISE : superpowers:subagent-driven-development (recommandé) ou superpowers:executing-plans, tâche par tâche. Les étapes se cochent (`- [ ]`).
 
-**Objectif :** ouvrir une playlist HLS sur TS par URL HTTP(S), sur un partage monté ou en local ; contrôler ses manifestes ; analyser une variante choisie avec les vues du TS, plus sa table des segments, ses événements et l'onglet Segments.
+**Objectif :** ouvrir une playlist HLS sur TS par URL HTTP(S), sur un partage monté ou en local ; contrôler ses manifestes ; reconstituer les segments non listés d'une fenêtre de direct ; analyser une variante choisie avec les vues du TS, plus sa table des segments, ses événements, l'onglet Segments et la vue Manifeste.
 
 **Architecture :** approche A enrichie de la spec. Une variante est une `ma_io::Source` segmentée : ses segments sont mis bout à bout et passent par un cache disque de l'espace de travail. Les lecteurs TS existants la lisent comme un fichier. Ils reçoivent la liste des octets où commence une discontinuité déclarée, et la continuité reste chaînée ailleurs. Le manifeste est analysé par une nouvelle crate `ma-hls`, pure et sans réseau. Le client HTTP est une nouvelle crate `ma-net`, synchrone. L'ouverture et le contrôle se font dans `ma-open` (module `ott`). Le moteur expose la table des segments, les événements et l'espace de travail ; l'interface ajoute « Ouvrir une URL », l'arbre OTT, l'onglet Segments et les réglages.
 
 **Pile :** Rust 2024 (workspace existant), `ureq` 3 (HTTP synchrone, rustls), `url`, React + TS (app/), Fluent, Vitest, Playwright, wdio (Tauri).
 
-**Spec :** `docs/superpowers/specs/2026-12-19-m8-ott-mp4-design.md` (décisions 1 à 11). Le plan couvre le sous-plan **M8a** (§4 de la spec). M8b (MP4/fMP4) et M8c (DASH) auront leurs propres plans.
+**Spec :** `docs/superpowers/specs/2026-12-19-m8-ott-mp4-design.md` (décisions 1 à 12, dont §3.3 bis : reconstitution des segments non listés). Le plan couvre le sous-plan **M8a** (§4 de la spec). M8b (MP4/fMP4) et M8c (DASH) auront leurs propres plans.
 
 **Point de départ :** ce plan a été écrit sur `main` à v0.7.0 (da11c05), pendant M7. **Rien ne s'exécute avant la fusion de M7 dans `main`.** Les numéros de ligne cités ne sont que des repères : on cherche par nom.
 
@@ -62,9 +62,10 @@ Cinq cas que la spec implique sans les nommer et qu'un utilisateur rencontrera. 
   - `HLS.CHECK.*` : un par contrôle de la Tâche 12 ;
   - `HLS.LIVE.01` ;
   - `HLS.ENC.01` : chiffrement signalé, AES-128 non indexé ;
+  - `HLS.RECON.*` : motif de nommage, listage, sondage, bornes, défauts rétrogradés, distinction à l'affichage (décision 12) ;
   - `SEG.TABLE.*`, `SEG.MISSING.01`, `SEG.CONT.01` (continuité chaînée, décision 8), `SEG.EVENT.*` (ID3, SCTE-35 repérés, `EXT-X-DATERANGE`, `CUE`, cohérence) ;
   - `WORK.MAX.01`, `WORK.EMPTY.01` (décision 11, complètent SET.WORK.01 sans la réécrire) ;
-  - `UI.URL.01`, `UI.OTT.TREE.01`, `UI.SEG.TAB.01`, `UI.SEG.MARKS.01`, `DATA.SEG.01` ;
+  - `UI.URL.01`, `UI.MANIFEST.01` (vue Manifeste, lignes reconstituées), `UI.OTT.TREE.01`, `UI.SEG.TAB.01`, `UI.SEG.MARKS.01`, `DATA.SEG.01` ;
   - `PERF.OTT.SEEK.01` (moins de 1 s au p95 vers un segment pas en cache), `PERF.OTT.OPEN.01` (arbre des variantes en moins de 2 s).
 - [ ] **Étape 5 :** `cargo nextest run -p xtask` puis `cargo xtask trace`. Attendu : vert (des exigences `draft` n'exigent aucun test).
 - [ ] **Étape 6 :** commit `feat(exigences): lot M8 (M8a)`.
@@ -365,11 +366,12 @@ pub struct Cue { pub line: u32, pub kind: CueKind, pub segment: u32 }  // segmen
 pub enum Location { File(PathBuf), Url(Url), Variant { manifest: Box<Location>, variant: u32 } }
 pub struct NetResolver { pub client: Arc<HttpClient> }   // File ⇒ FileSource ; Url http(s) ⇒ HttpSource ; Url file:// ⇒ FileSource
 impl Resolver for NetResolver { … }
-pub struct SegmentPlan { pub seq: u64, pub uri: Url, pub declared_start: f64, pub declared_duration: f64, pub byterange: Option<ByteRange>, pub discontinuity: bool, pub key: Option<KeyInfo> }
+pub enum SegmentOrigin { Listed { line: u32 }, Reconstructed }
+pub struct SegmentPlan { pub seq: u64, pub uri: Url, pub origin: SegmentOrigin, pub declared_start: Option<f64>, pub declared_duration: Option<f64>, pub byterange: Option<ByteRange>, pub discontinuity: bool, pub key: Option<KeyInfo> }  // None : segment reconstitué
 pub struct KeyInfo { pub method: String, pub uri: Option<String>, pub iv: Option<[u8; 16]>, pub keyformat: Option<String> }
 pub enum SegmentState { Unread, Cached, Read, Missing { kind: NetErrorKind } }
 pub struct SegmentMarks { pub discontinuity: bool, pub init_change: bool, pub period_change: bool, pub after_missing: bool }
-pub struct SegmentRow { pub index: u32, pub seq: u64, pub uri: String, pub declared_start: f64, pub declared_duration: f64, pub virt: Range<u64>, pub origin: Option<Range<u64>>, pub init: Option<u32>, pub marks: SegmentMarks, pub key: Option<KeyInfo>, pub state: SegmentState }
+pub struct SegmentRow { pub index: u32, pub seq: u64, pub uri: String, pub origin: SegmentOrigin, pub declared_start: Option<f64>, pub declared_duration: Option<f64>, pub virt: Range<u64>, pub origin: Option<Range<u64>>, pub init: Option<u32>, pub marks: SegmentMarks, pub key: Option<KeyInfo>, pub state: SegmentState }
 pub struct SegmentTable;
 impl SegmentTable {
     pub fn len(&self) -> u32;
@@ -514,6 +516,50 @@ pub fn open_manifest(loc: &Location, resolver: &Arc<dyn Resolver>, cancel: &Atom
 - [ ] **Étape 4 :** `cargo nextest run -p ma-open`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(ma-open): lecteur HLS, ouverture d'un manifeste et d'une variante`.
 
+### Tâche 11b : reconstitution des segments non listés (décision 12, spec §3.3 bis)
+
+**Fichiers :**
+- Créer : `crates/ma-open/src/ott/reconstruct.rs`, `crates/ma-open/src/ott/listing.rs` (dossier et index HTML)
+- Modifier : `crates/ma-open/src/ott/hls.rs` (appel, plan de segments), `crates/ma-open/src/ott/manifest.rs` (`OttVariant`), `crates/ma-ts`/`ma-tr101290` (gravité aux limites reconstituées, par la liste d'offsets de la Tâche 8), `crates/ma-open/src/messages.rs`, `locales/{fr,en}/engine.ftl`
+- Test : `crates/ma-open/tests/hls_reconstruct.rs`
+
+**Interfaces :**
+- Consomme : Tâches 6, 7, 8 et 11.
+- Produit :
+```rust
+pub struct UriPattern { pub prefix: String, pub width: usize, pub suffix: String, pub offset: i64 }   // numéro = seq + offset ; width 0 = sans zéros
+pub fn infer_pattern(segments: &[MediaSegment]) -> Option<UriPattern>;   // vérifié sur tous les segments listés
+pub enum Discovery { Listing, Probe }
+pub struct Reconstructed { pub before: Vec<SegmentPlan>, pub after: Vec<SegmentPlan>, pub via: Discovery }
+pub fn reconstruct(listed: &[SegmentPlan], pattern: &UriPattern, resolver: &Arc<dyn Resolver>, cancel: &AtomicBool) -> Result<Reconstructed, IoError>;
+pub const RECONSTRUCT_STOP_AFTER: u32 = 3;      // absences de suite qui arrêtent le sondage
+pub const RECONSTRUCT_MAX: u32 = 10_000;        // par sens
+// OttVariant reçoit : pub listed: u32, pub reconstructed_before: u32, pub reconstructed_after: u32, pub listed_duration: f64
+// IndexOptions / TransportAnalysis reçoivent : pub soft_boundaries: Arc<[u64]>   // limites qui touchent un segment reconstitué
+```
+- Décidé :
+  - **Quand** : automatiquement si la playlist média est en direct et que le réglage `ott.reconstruct` (Tâche 14, vrai par défaut) est actif ; sinon à la demande (`ReconstructRequest`, Tâche 14). Une variante en `BYTERANGE` donne le message `hls-reconstruct-byterange` (info).
+  - **Listage** : `file://` ou chemin, par `read_dir` du dossier du 1er segment ; `http(s)`, par `GET` du dossier (URL du segment sans son dernier élément). Si la réponse est du HTML, on garde les `href` qui suivent le motif. Sinon, ou en cas d'échec : sondage par `HEAD` (repli `GET` d'1 octet), `PROBE_CONNECTIONS` en parallèle.
+  - **Plage** : on part du premier segment listé en descendant, du dernier en montant. Un numéro absent n'arrête pas tout de suite ; `RECONSTRUCT_STOP_AFTER` absences de suite arrêtent. Les absences isolées entre deux présents deviennent des lignes `Missing` reconstituées.
+  - **Clé** : celle du 1er segment listé si tous les segments listés ont la même, sinon `key: None` et le message `hls-reconstruct-key-unknown` (avertissement).
+  - **Messages** : `hls-reconstructed` (info : variante, nombre avant et après, mode), `hls-reconstruct-no-pattern` (info). Pour un défaut CC, PCR ou PTS au premier paquet d'une `soft_boundaries`, la gravité passe d'erreur à avertissement et le paramètre `reconstructed = true` est ajouté (texte « discontinuité éventuellement non déclarée : segment reconstitué »).
+
+- [ ] **Étape 1 :** écrire les tests de `hls_reconstruct.rs` sur `TestServer` :
+  - `pattern_zero_padded` : `seg_0412.ts`…`seg_0414.ts` avec les séquences 412 à 414 donnent `prefix "seg_"`, `width 4`, `offset 0`.
+  - `pattern_offset_and_query` : `chunk-12.ts?x=1` avec la séquence 2 donne `offset 10`, suffixe `.ts?x=1`.
+  - `pattern_absent_for_hashed_names` : noms en empreinte, `None` et message.
+  - `probe_finds_older_and_newer` : 10 segments sur le serveur, fenêtre 4 à 6 listée ; `before` contient 1 à 3 (et 0 s'il existe), `after` contient 7 à 9, `via == Probe`.
+  - `listing_used_when_index_html` : le serveur rend une page d'index ; `via == Listing`, et aucune requête `HEAD` pour les numéros listés.
+  - `stops_after_three_absences` : 5 est présent, 4 à 2 absents, 1 présent ; la plage s'arrête à 5.
+  - `isolated_gap_is_missing_row` : 3 absent entre 2 et 4 présents ; une ligne `Missing` reconstituée.
+  - `byterange_variant_not_reconstructed`.
+  - `boundary_defect_downgraded` : saut de CC à la limite entre un segment reconstitué et un segment listé ; message en avertissement avec `reconstructed = true`. Le même saut entre deux segments listés reste une erreur (décision 8).
+  - `cancel_during_probe_under_500ms`.
+- [ ] **Étape 2 :** `cargo nextest run -p ma-open hls_reconstruct`. Attendu : ÉCHEC.
+- [ ] **Étape 3 :** implémenter. `Location::Variant` (Tâche 11) construit son `SegmentPlan` avec `before`, puis les listés, puis `after`. `soft_boundaries` reçoit l'octet virtuel de début de chaque segment reconstitué et du segment qui suit le dernier reconstitué avant la fenêtre. Ajouter les tests unitaires du gestionnaire d'`href` (guillemets simples ou doubles, liens relatifs, `../` ignoré).
+- [ ] **Étape 4 :** `cargo nextest run -p ma-open -p ma-ts -p ma-tr101290`. Attendu : vert.
+- [ ] **Étape 5 :** commit `feat(ma-open): reconstitution des segments non listés d'une variante`.
+
 ### Tâche 12 : contrôle des manifestes (analyse de fond)
 
 **Fichiers :**
@@ -544,6 +590,8 @@ pub const PROBE_CONNECTIONS: usize = 4;
   - `hls-codecs-mismatch` (avertissement) : la famille de codec ou le profil et niveau déclarés dans `CODECS` (`avc1.PPCCLL`, `hvc1.…`) diffèrent de ceux de la tête du 1er segment ;
   - `hls-resolution-mismatch` (avertissement) ;
   - `hls-bandwidth-exceeded` (avertissement) : débit crête mesuré (taille d'un segment × 8 / durée déclarée) supérieur à `BANDWIDTH` × 1,10 ; `hls-average-bandwidth-off` (avertissement) : écart de plus de 10 % avec `AVERAGE-BANDWIDTH`.
+
+  Les segments reconstitués (Tâche 11b) entrent dans le sondage, l'alignement et le débit ; leurs messages portent `reconstructed = true`.
 
   Le contrôle est une `RunKind::Manifest` : il tourne une fois par ouverture de manifeste, en priorité de fond, sans passe de fichier (`file_pass: false`). Ses messages restent en mémoire dans `OttMedia` (Tâche 14) et sont réécrits dans la base de chaque variante ouverte ensuite. Le `TestServer` sert au plus `PROBE_CONNECTIONS` requêtes simultanées par contrôle.
 
@@ -617,19 +665,25 @@ pub struct SegmentsRequest { pub session: SessionId, pub from: u32, pub count: u
 pub struct SegmentDetailRequest { pub session: SessionId, pub segment: u32 }              // segment_detail -> Reply<SegmentDetail>
 pub struct EventsRequest { pub session: SessionId, pub from: u64, pub count: u32, pub segment: Option<u32> } // events -> Reply<EventPage>
 pub struct OttMarksRequest { pub session: SessionId, pub buckets: u32 }                   // ott_marks -> Reply<OttMarks>
+pub struct ReconstructRequest { pub session: SessionId, pub variant: u32 }               // reconstruct -> SessionId (variante rouverte avec ses segments reconstitués)
+pub struct ManifestTextRequest { pub session: SessionId, pub playlist: ManifestRef }      // manifest_text -> Reply<ManifestText>
 pub struct WorkspaceUsageRequest {}                                                       // workspace_usage -> WorkspaceUsageView
 pub struct EmptyWorkspaceRequest {}                                                       // empty_workspace -> CleanupSummary (refus typé si un contenu est ouvert)
 // vues (api/ott.rs)
-pub struct SegmentView { pub index: u32, pub seq: u64, pub uri: String, pub start_s: f64, pub duration_s: f64, pub size: Option<u64>, pub state: SegmentStateName, pub led: NodeState, pub errors: u64, pub warnings: u64, pub events: u32, pub first_frame: Option<u32>, pub marks: Vec<SegmentMarkName> }
+pub struct SegmentView { pub index: u32, pub seq: u64, pub uri: String, pub reconstructed: bool, pub start_s: f64, pub duration_s: f64, pub measured: bool /* durée mesurée (segment reconstitué) */, pub size: Option<u64>, pub state: SegmentStateName, pub led: NodeState, pub errors: u64, pub warnings: u64, pub events: u32, pub first_frame: Option<u32>, pub marks: Vec<SegmentMarkName> }
 pub struct SegmentPage { pub total: u32, pub rows: Vec<SegmentView> }
 pub struct SegmentDetail { pub index: u32, pub psi: Vec<PsiPacketView>, pub events: Vec<EventView> }   // M8b : boîtes
 pub struct EventView { pub seq: u64, pub kind: EventKindName, pub source: EventSourceView, pub segment: Option<u32>, pub frame: Option<u32>, pub time_s: Option<f64>, pub duration_s: Option<f64>, pub scheme: Option<String>, pub value: Option<String>, pub id: Option<String>, pub payload_hex: String, pub placed: bool }
 pub struct EventPage { pub total: u64, pub rows: Vec<EventView> }
 pub struct OttMarks { pub boundaries: Vec<f64>, pub events: Vec<OttEventBucket> }   // fractions de la ressource virtuelle, mêmes 2 000 cases que les marqueurs du rapport
+pub enum ManifestRef { Master, Variant(u32), Rendition(u32) }
+pub enum ManifestLineKind { Original { line: u32 }, Reconstructed { segment: u32 } }
+pub struct ManifestLine { pub kind: ManifestLineKind, pub text: String, pub errors: u32, pub warnings: u32, pub infos: u32 }
+pub struct ManifestText { pub uri: String, pub lines: Vec<ManifestLine> }   // texte d'origine intact ; lignes reconstituées (#EXTINF mesuré + URI) insérées à leur place
 pub struct WorkspaceUsageView { pub used_bytes: u64, pub max_bytes: Option<u64>, pub free_disk_bytes: Option<u64>, pub can_empty: bool }
 // ajouts optionnels à des types existants
 NodeKind::Manifest { format: OttFormatName, live: bool, encrypted: bool }
-NodeKind::Variant { variant: u32, bandwidth: Option<u64>, resolution: Option<(u32, u32)>, codecs: Option<String>, analyzed: bool, encrypted: bool, error: Option<String> }
+NodeKind::Variant { variant: u32, bandwidth: Option<u64>, resolution: Option<(u32, u32)>, codecs: Option<String>, analyzed: bool, encrypted: bool, error: Option<String>, listed_s: Option<f64>, reconstructed_s: Option<f64> }
 NodeKind::Rendition { rendition: u32, kind: RenditionKindName, language: Option<String>, name: String, analyzed: bool }
 FrameData.segment: Option<SegmentBrief>        // { index, seq, uri }
 FrameData.events: Option<Vec<EventView>>       // actifs à l'instant de l'image
@@ -638,7 +692,8 @@ Event::TlsInsecure { session: SessionId, host: String }
 // réglages
 pub struct NetworkSettings { pub connect_timeout_ms: u32 /*3000, 100..=60000*/, pub read_timeout_ms: u32 /*10000, 500..=120000*/, pub retries: u8 /*2, 0..=5*/, pub ca_file: Option<String>, pub insecure_tls: bool /*false*/ }
 pub struct WorkspaceSettings { pub max_size_mib: u32 /*20480, 1024..=1048576*/ }
-Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceSettings>   // #[ts(optional = nullable)]
+pub struct OttSettings { pub reconstruct: bool /*true*/ }
+Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceSettings>, Settings.ott: Option<OttSettings>   // #[ts(optional = nullable)]
 ```
 - Décidé :
   - Identifiants de nœud : `manifest`, `variant:<n>`, `rendition:<n>`. La variante analysée garde son sous-arbre TS sous son nœud (`ts`, programmes, PID), et les nœuds de segments n'existent pas. Les compteurs d'un nœud `variant:<n>` comptent les messages dont le paramètre `variant` vaut n.
@@ -654,6 +709,8 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
   - `segments_paged` : `from` 1 et `count` 1 donnent la bonne ligne, `total` juste, `first_frame` cohérent avec `frame_data`.
   - `frame_data_has_segment` : la 1re image du segment 2 donne `segment.index == 2`.
   - `events_and_marks` : `ott_marks` a autant de limites que de segments moins 1.
+  - `manifest_text_marks_reconstructed` : variante en direct avec fenêtre 4 à 6 et segments 1 à 9 sur le serveur ; `manifest_text` rend les lignes d'origine intactes et dans l'ordre, plus 6 paires de lignes `Reconstructed` à leur place ; `segments` rend `reconstructed: true` sur les lignes 1 à 3 et 7 à 9.
+  - `reconstruct_on_demand_for_vod` : `reconstruct` sur une variante VOD rouvre la variante avec les segments en plus.
   - `open_url_plain_ts_segment` : l'URL d'un segment `.ts` seul, sans playlist, s'ouvre comme un TS local (images, TR 101 290, syntaxe). Il n'y a ni nœud `manifest` ni onglet Segments. Un 2e test fait de même avec un segment sur un partage, ouvert par son chemin.
   - `close_during_stall_under_500ms` (point d'attention 3) : `Fault::Stall` sur les segments, analyse en cours ; `close` rend en moins de 500 ms.
   - `workspace_usage_and_empty` : `can_empty` faux avec une session ouverte, et `empty_workspace` rend un refus typé ; après fermeture, succès et `used_bytes` faible.
@@ -728,6 +785,34 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): onglet Segments`.
 
+### Tâche 17b : interface, vue Manifeste et distinction des éléments reconstitués
+
+**Fichiers :**
+- Créer : `app/src/components/ManifestView/ManifestView.tsx`, `ManifestView.css`, `ManifestView.test.tsx`
+- Modifier : `app/src/components/Tabs/tabs.ts` (onglet `manifest`), `AppShell.tsx`, `SegmentsView` (colonne « origine », style, légende), `StructureTree` (« 1 min listée + 4 min 30 reconstituées », action « Reconstituer les segments non listés » sur une variante VOD), `ReportTable` (marqueur « reconstitué » ; message qui porte une ligne : aller à la ligne), `locales/{fr,en}/ui.ftl`
+
+**Interfaces :**
+- Consomme : `manifest_text`, `reconstruct`, `SegmentView.reconstructed` et `measured`, `NodeKind::Variant.listed_s` et `reconstructed_s` (Tâche 14).
+- Décidé :
+  - Vue Manifeste en texte à chasse fixe. Numéros de ligne du fichier en gouttière ; pas de numéro pour une ligne reconstituée, mais un marqueur « R » et un style distinct (fond hachuré et italique, couleur de jeton « reconstitué » ajoutée aux thèmes sombre et clair, contraste AA).
+  - Case « Afficher les lignes reconstituées », cochée par défaut. Compteurs de messages en marge ; cliquer dessus filtre le rapport sur la ligne.
+  - Playlist affichée : celle du nœud choisi dans l'arbre (maître, variante, rendu).
+  - Le texte n'est jamais modifiable.
+
+- [ ] **Étape 1 :** écrire les tests Vitest :
+  - lignes d'origine numérotées et lignes reconstituées sans numéro avec le marqueur « R » ;
+  - masquer les lignes reconstituées laisse exactement le texte d'origine (comparaison de chaînes) ;
+  - un message du rapport avec une ligne ouvre la vue Manifeste sur cette ligne ;
+  - l'onglet Segments affiche la colonne « origine » et une durée mesurée précédée de « ≈ » ;
+  - le nœud de variante affiche les durées listée et reconstituée ;
+  - l'action « Reconstituer » appelle `reconstruct` ;
+  - le contraste du style reconstitué est vérifié dans les deux thèmes (test des jetons existant) ;
+  - chacun porte `covers("UI.MANIFEST.01", …)` ou `covers("HLS.RECON.xx", …)`.
+- [ ] **Étape 2 :** lancer. Attendu : ÉCHEC.
+- [ ] **Étape 3 :** implémenter. Libellés `tab-manifest`, `tab-manifest-tip`, `manifest-show-reconstructed`, `manifest-reconstructed-mark`, `seg-col-origin`, `seg-origin-listed`, `seg-origin-reconstructed`, `tree-variant-listed-reconstructed`, `tree-reconstruct`.
+- [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
+- [ ] **Étape 5 :** commit `feat(app): vue Manifeste et éléments reconstitués distingués`.
+
 ### Tâche 18 : interface, marques, Données, Transport, barre d'état
 
 **Fichiers :** `app/src/components/PositionBar/PositionBar.tsx`, `position.ts`, `app/src/components/ThumbnailBar/ThumbnailBar.tsx`, `app/src/components/DataPanel/DataPanel.tsx`, `app/src/components/TransportView/TransportView.tsx`, `app/src/components/StatusBar/StatusBar.tsx`, leurs tests, `locales/{fr,en}/ui.ftl`
@@ -737,6 +822,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - Produit : `PositionBar` reçoit une prop optionnelle `ottMarks?: { boundaries: readonly number[]; events: readonly OttEventBucket[] }` et `onEvent?(seq: number)`. Les limites sont des traits fins, les événements des losanges, sous les marqueurs du rapport.
 
 - [ ] **Étape 1 :** écrire les tests Vitest.
+  - `PositionBar` teinte la zone des segments reconstitués ;
   - `PositionBar` dessine N-1 limites et un losange par case d'événements ; cliquer sur un losange appelle `onEvent` (`covers("UI.SEG.MARKS.01", …)`).
   - `DataPanel` affiche le groupe « Segment » (n°, URI, copiable) et les événements actifs (`covers("DATA.SEG.01", …)`).
   - `TransportView` affiche pour une variante les champs segment (index, 1re image, début, durée, URI).
@@ -774,11 +860,12 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 1 : corpus.**
   - `hls_ts_ref` : 2 variantes (640×360 à 1 Mb/s, 320×180 à 400 kb/s), 6 segments de 2 s, `testsrc2` numéroté, `-f hls -hls_time 2 -hls_playlist_type vod -var_stream_map`, avec une piste audio AAC multiplexée.
   - `hls_ts_faults` : dérivé de `hls_ts_ref` par réécriture des playlists et des fichiers (segment supprimé, `EXTINF` trop long, sans `ENDLIST`, `DATERANGE` et `CUE`, variante décalée).
+  - `hls_ts_window` : 30 segments de 2 s sur le disque, playlist en direct qui n'en liste que 6 (au milieu). C'est le cas de reconstitution du porteur.
   - Recette et vérification par `check`.
 - [ ] **Étape 2 : e2e.**
-  - `hls.spec.ts` (pont, moteur réel) : `TestServer` lancé par le banc ; ouvrir l'URL, voir les variantes, analyser la 1re, ouvrir l'onglet Segments, aller à la 1re image du segment 3, voir le segment dans Données.
+  - `hls.spec.ts` (pont, moteur réel) : `TestServer` lancé par le banc ; ouvrir l'URL, voir les variantes, analyser la 1re, ouvrir l'onglet Segments, aller à la 1re image du segment 3, voir le segment dans Données. Un 2e parcours sur `hls_ts_window` : segments reconstitués visibles et distingués dans l'onglet Segments et dans la vue Manifeste.
   - `hls.e2e.ts` (Tauri) : même parcours abrégé.
-  - Couvrir `UI.URL.01`, `UI.OTT.TREE.01`, `UI.SEG.TAB.01` au niveau e2e.
+  - Couvrir `UI.URL.01`, `UI.OTT.TREE.01`, `UI.SEG.TAB.01`, `UI.MANIFEST.01` au niveau e2e.
 - [ ] **Étape 3 : mesures** (commande locale de M7, sous Xvfb pour les comparaisons ; l'écran réel seulement avec l'accord du porteur).
   - `PERF.OTT.OPEN.01` : manifeste de 5 × 1 800 segments servi en local avec `Fault::Latency(1 ms)`.
   - `PERF.OTT.SEEK.01` : saut vers un segment pas en cache, segments de 6 s à 6 Mb/s, débit du serveur de test bridé à 1 Gb/s (`Fault::Latency` et cadence d'écriture), p95 sur 50 sauts.

@@ -1,6 +1,6 @@
 # M8 — OTT (HLS, MPEG-DASH) et MP4 (fMP4, MP4/MOV)
 
-> Document de conception issu de l'échange avec le porteur du projet du 2026-12-19 (décisions 1 à 5), complété après la relecture du même jour (décisions 6 à 11). Il détaille la ligne M8 de `05-feuille-de-route-mvp.md` (« Après le MVP »).
+> Document de conception issu de l'échange avec le porteur du projet du 2026-12-19 (décisions 1 à 5), complété après la relecture du même jour (décisions 6 à 12). Il détaille la ligne M8 de `05-feuille-de-route-mvp.md` (« Après le MVP »).
 > Entrées : `01-analyse-fonctionnelle.md` (F14, tableaux des conteneurs, vue Transport, famille HLS du rapport), `02-stack-technique.md`, `05-feuille-de-route-mvp.md` (sections « Reports de M2b vers M8 » et toutes les lignes « M8 »), `08-mesures-m2b.md` §7, spec M2b §3.3 (registre de formats), spec M5 (moteur, API), code de `main` au tag v0.7.0 (`ma-io`, `ma-open`, `ma-ts`, `ma-engine`, `ma-store`, `app/`).
 > Préparé pendant M7 : rien de M8 ne démarre avant la fin de M7 (publication du MVP). Ce document ne suppose rien de M7 au-delà de `main` ; le planificateur reprend l'état de `main` après M7.
 
@@ -19,7 +19,7 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
 
 1. **Sources** : HTTP est le cas principal, le partage monté et le fichier local viennent ensuite. Le client HTTP fait partie du cœur de M8.
 2. **Usage** : contrôle des manifestes **puis** analyse d'une variante, les deux.
-3. **Manifestes figés seulement** : on suppose le flux arrêté et sa playlist plus mise à jour. Le direct relève de **M14**. M8 **détecte** un manifeste en direct quand c'est possible (HLS sans `#EXT-X-ENDLIST` ou avec `#EXT-X-PLAYLIST-TYPE:EVENT` ; DASH `type="dynamic"`) et lève un **avertissement**. L'analyse porte alors sur ce qui est listé au moment de la lecture, sans relecture du manifeste.
+3. **Manifestes figés seulement** : on suppose le flux arrêté et sa playlist plus mise à jour. Le direct relève de **M14**. M8 **détecte** un manifeste en direct quand c'est possible (HLS sans `#EXT-X-ENDLIST` ou avec `#EXT-X-PLAYLIST-TYPE:EVENT` ; DASH `type="dynamic"`) et lève un **avertissement**. L'analyse porte alors sur ce qui est listé au moment de la lecture, plus les segments reconstitués (décision 12), sans relecture du manifeste.
 4. **Approche A enrichie** (§5) : une variante est lue comme **une seule ressource virtuelle**, faite de ses segments mis bout à bout. La **table des segments** et les **événements** sont des objets du moteur, exposés par l'API.
 5. **Onglet Segments** dans l'interface (§3.5).
 6. **Rendus audio séparés** (rendu `EXT-X-MEDIA` audio, `AdaptationSet` audio DASH) : en M8, ils ont le contrôle du manifeste, la table des segments et les événements, mais **pas l'analyse de leurs trames**. Celle-ci arrive en **M9** avec les fichiers sans vidéo (radio). L'audio multiplexé avec la vidéo (HLS sur TS, MP4 classique) reste analysé comme aujourd'hui.
@@ -28,6 +28,7 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
 9. **HTTPS pris en charge**, avec un certificat ou une autorité (CA) configurable, et une **option pour ignorer les erreurs de certificat**. Le cas attendu est un serveur en HTTP simple, mais ce n'est pas certain.
 10. **Chiffrement** : aucun déchiffrement en M8. Les contenus chiffrés ou protégés sont **signalés**. La conception reste ouverte à l'ajout futur d'une **clé fournie** (AES-128 et SAMPLE-AES, voire CENC à clé connue). Les **DRM** (Widevine, PlayReady, FairPlay : licences, CDM) ne seront jamais gérés : trop de complexité.
 11. **Espace de travail et cache configurables** : l'emplacement (réglage déjà présent, `work_dir`) et une **taille maximale**, avec une commande **« Vider l'espace de travail »** disponible quand aucun contenu n'est ouvert. Il n'y a pas d'étape dédiée à ce type de réglages : il entre dans M8a, où le cache apparaît.
+12. **Segments non listés reconstitués** : un manifeste en direct ne liste souvent qu'une fenêtre (environ une minute), alors que le serveur garde des segments plus anciens, et parfois plus récents. M8 reconstitue la variante à partir des segments présents à côté du manifeste. Les éléments reconstitués sont **clairement distingués** partout où le manifeste et ses segments sont affichés (§3.3 bis).
 
 ## 3. Objectifs
 
@@ -69,6 +70,24 @@ M8 ouvre aussi les **fichiers MP4/MOV et fMP4 seuls**, en local. Ce sont les mê
   - **chiffrement et protection** (décision 10), signalés en avertissement : `EXT-X-KEY`/`EXT-X-SESSION-KEY` (méthode, URI de clé, `KEYFORMAT` ; `KEYFORMAT` d'un DRM nommé quand il est reconnu), `ContentProtection` DASH (schéma, `default_KID`), et en MP4 `encv`/`enca`, `sinf`/`schm`/`tenc`, `pssh` (système DRM reconnu par son identifiant). Jamais déchiffré. Une variante en AES-128 (segments entiers chiffrés) a sa table des segments et son contrôle de manifeste, mais pas d'indexation : un message explique pourquoi. En SAMPLE-AES ou CENC, le conteneur reste lisible (structure, segments, boîtes, événements), mais pas le décodage ni la syntaxe vidéo.
 - Le contrôle des manifestes est une **analyse** au sens de M5 : une tâche de fond annulable, des résultats partiels consultables, relancée à la demande, avec une progression.
 
+### 3.3 bis Reconstitution des segments non listés (décision 12)
+
+- **Quand** : automatiquement pour une playlist média en direct (§2, décision 3), sauf si le réglage `ott.reconstruct` est désactivé. Elle se fait aussi à la demande sur une variante VOD, depuis son nœud. Elle est impossible pour une variante en `EXT-X-BYTERANGE` (un seul fichier), ce qu'un message d'information signale.
+- **Motif de nommage** : on déduit des URI listées un motif `préfixe + numéro (largeur, zéros) + suffixe`, avec `numéro = séquence + décalage constant` vérifié sur **tous** les segments listés. Sans motif cohérent (noms horodatés, empreintes…), pas de reconstitution, et un message d'information le dit.
+- **Découverte** :
+  - par **listage** quand c'est possible : dossier local ou partage, ou page d'index HTML d'un serveur HTTP (liens qui suivent le motif) ;
+  - sinon par **sondage** : `HEAD` des numéros précédents puis suivants, arrêt après 3 absences de suite, au plus 10 000 par sens.
+
+  On remonte et on descend tant que les numéros se suivent. Un trou de 1 ou 2 numéros dans la plage donne des lignes « absent », elles aussi reconstituées.
+- **Ce qu'on ne sait pas d'un segment reconstitué** : sa durée déclarée (on prend la durée mesurée après indexation), ses discontinuités (`EXT-X-DISCONTINUITY` disparues avec la fenêtre), ses balises d'événements et sa clé (on reprend celle du premier segment listé si elle est la même tout le long, sinon on signale l'inconnue). Conséquence : un défaut de continuité (CC, PCR, PTS) à une limite qui touche un segment reconstitué est **rétrogradé en avertissement**, avec la mention « discontinuité éventuellement non déclarée : segment reconstitué ».
+- **Affichage, distinction claire** :
+  - nœud de variante : « 1 min listée + 4 min 30 reconstituées » ;
+  - onglet Segments : colonne « origine » (manifeste ou reconstitué), lignes reconstituées en style distinct, légende ;
+  - barre de position : zone reconstituée teintée ;
+  - **vue Manifeste** : le texte de la playlist, lignes numérotées, messages du rapport en marge. Les segments reconstitués y sont insérés à leur place comme des lignes **synthétiques**, d'un autre style, non numérotées comme le fichier et préfixées d'un marqueur « reconstitué ». Le texte d'origine n'est jamais modifié, et la vue permet de masquer les lignes reconstituées ;
+  - messages du rapport issus d'un segment reconstitué : marqueur « reconstitué ».
+- Le contrôle des manifestes (§3.3) inclut les segments reconstitués (joignabilité, alignement entre variantes, débit), avec le même marqueur.
+
 ### 3.4 MP4 / MOV / fMP4 et événements
 
 - **Analyseur ISO BMFF propre** (nouvelle crate, sans `unsafe`, comme `ma-ts`). Il lit l'arbre de boîtes et ses positions, `moov`/`trak`/`stbl` (tables d'échantillons, `edts`/`elst`), `moof`/`traf`/`trun`/`tfdt`, `sidx`, `styp`, `emsg` (v0 et v1), les jeux de paramètres (`avcC`, `hvcC`, `esds`, `dac3`/`dec3`), et les atomes QuickTime nécessaires aux MOV courants.
@@ -98,6 +117,7 @@ Structure                     │ Onglets : Vidéo | Transport | Syntaxe | Segme
 Barre de position : ─┬────┬────◆─┬────┬──  (┬ limites de segment, ◆ événement)
 ```
 
+- **Vue Manifeste** (onglet, disponible dès qu'un manifeste est ouvert) : texte de la playlist maître ou de la playlist média choisie dans l'arbre, avec numéros de ligne et messages en marge ; cliquer sur un message du rapport qui porte une ligne y mène. Les lignes reconstituées suivent le §3.3 bis.
 - **Ouvrir une URL** : entrée du menu Fichier, avec raccourci, dans une boîte de saisie qui valide la forme de l'URL. Les URL entrent dans les fichiers récents. Le glisser-déposer d'une URL est un plus, pas une exigence.
 - **Réglages** :
   - section Réseau : délais d'attente, fichier de CA ou de certificat, « Ignorer les erreurs de certificat » (décision 9) ;
@@ -196,3 +216,5 @@ Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2
 - Segment absent : ligne gardée dans la table, aucun octet dans la ressource virtuelle, discontinuité forcée.
 - Contrôle de cohérence entre événements déclarés et événements des segments fait seulement pour la variante analysée (il faut l'avoir indexée).
 - Événement de manifeste qu'on ne peut pas placer dans le temps : gardé, marqué « non placé ».
+- Reconstitution : automatique pour une playlist en direct (réglage pour la couper), à la demande pour une VOD ; arrêt du sondage après 3 absences de suite, au plus 10 000 segments par sens ; défauts de continuité aux limites touchant un segment reconstitué rétrogradés en avertissement.
+- La vue Manifeste (texte de la playlist) est mon interprétation de « dans le manifeste affiché » ; elle sert aussi aux messages qui portent une ligne de manifeste.
