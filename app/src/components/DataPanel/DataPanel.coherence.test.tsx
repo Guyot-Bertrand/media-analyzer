@@ -69,15 +69,19 @@ interface Setup {
   store: ReturnType<typeof renderWithApp>["store"];
 }
 
-/** Panneau sur l'image 12, onglet `tab` ; ensuite les lectures de `held` attendent `answer`. */
-async function setup(tab: Tab, held: readonly Reader[], failing: Partial<Record<Reader, number>> = {}): Promise<Setup> {
+/**
+ * Panneau sur l'image 12, onglet `tab` ; ensuite les lectures de `held` attendent `answer`.
+ * `refused` : réponse de `alignment` à chaque image (refus propre à la piste, comme
+ * `not_reference_video`).
+ */
+async function setup(tab: Tab, held: readonly Reader[], failing: Partial<Record<Reader, number>> = {}, refused: ApiError | null = null): Promise<Setup> {
   const nav = syntheticDataEngine();
   const waiting: { method: Reader; pres: number; go: () => void }[] = [];
   let holding = false;
   // Échec définitif : une lecture partagée remplacée dans le moteur (`cancelled`, `unknown_job`) est relue.
   const error: ApiError = { type: "not_ready", reason: "index_incomplete" };
   function reply<T>(method: Reader, pres: number, value: T): Promise<T | ApiError> {
-    const out = failing[method] === pres ? error : value;
+    const out = failing[method] === pres ? error : method === "alignment" && refused !== null ? refused : value;
     if (!holding || !held.includes(method)) return Promise.resolve(out);
     return new Promise((resolve) => waiting.push({ method, pres, go: () => resolve(out) }));
   }
@@ -106,7 +110,7 @@ async function setup(tab: Tab, held: readonly Reader[], failing: Partial<Record<
     },
   });
   if (tab === "ts") fireEvent.click(screen.getByRole("tab", { name: /Transport/ }));
-  const last = tab === "seq" ? "data-poc" : "data-track-audio";
+  const last = tab === "seq" ? "data-poc" : refused === null ? "data-track-audio" : "data-offset";
   await waitFor(() => expect(shown(last)).not.toBeNull());
   await waitFor(() => expect(shown(tab === "seq" ? "data-frames" : "data-pts-delta")).not.toBe("—"));
   expect(imagesShown()).toEqual([12]);
@@ -206,6 +210,30 @@ describe("data panel shows one picture at a time", () => {
       expect(s.faults).toEqual([]);
     });
   }
+
+  // Tâche 17c, A1 : vidéo qui n'est la vidéo de référence d'aucun programme (2e vidéo d'un
+  // programme). Le refus vaut pour la piste, à chaque image : il ne retire pas l'image gardée, il est
+  // une réponse complète (paquets de l'image, note à la place des autres pistes), jamais un
+  // « Chargement » à chaque pas.
+  test("ts tab on a video that is not the reference of its program keeps one picture per step", async () => {
+    const refused: ApiError = { type: "unsupported", reason: "not_reference_video" };
+    const s = await setup("ts", ["frames_window", "alignment"], {}, refused);
+    const note = (): string | null | undefined => screen.getByTestId("data-group-tracks").querySelector(".dp-note")?.textContent;
+    expect(note()).toMatch(/référence/);
+    expect(screen.queryAllByRole("alert")).toEqual([]);
+    for (const pres of [13, 14, 15]) {
+      s.step(pres);
+      expect(screen.queryByText(/Chargement/)).toBeNull();
+      expect([imagesShown(), busy()]).toEqual([[pres - 1], true]);
+      await s.answer("alignment", pres);
+      expect([imagesShown(), busy()]).toEqual([[pres - 1], true]);
+      await s.answer("frames_window", pres);
+      expect([imagesShown(), busy()]).toEqual([[pres], false]);
+      expect(note()).toMatch(/référence/);
+      expect(screen.queryAllByRole("alert")).toEqual([]);
+    }
+    expect(s.faults).toEqual([]);
+  });
 
   test("seq tab never shows values of another track, even after its window", async () => {
     const s = await setup("seq", ["frames_window", "frame_data", "seq_stats"]);
