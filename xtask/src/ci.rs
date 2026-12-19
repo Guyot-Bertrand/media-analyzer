@@ -658,7 +658,8 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
 }
 
 /// Arguments de `cargo xtask trace` : le `JUnit` des tests Rust, puis les résultats de l'interface
-/// réellement produits (`ui`).
+/// réellement produits (`ui`). Les mesures (`target/measure/results.json`) sont lues par `trace`
+/// lui-même, jamais lancées ici ; elles ne comptent qu'avec `--release`.
 fn trace_args(root: &Path, ui: &[(Level, PathBuf)], release: bool) -> Vec<String> {
     let mut args: Vec<String> = vec!["xtask".into(), "trace".into()];
     let junit = (Level::Unit, root.join(CI_JUNIT));
@@ -795,6 +796,31 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
                 ("MA_REQUIRE_XVFB", "1")
             ]
         );
+    }
+
+    #[test]
+    fn ci_launches_no_measure() {
+        // Mesures hors de `cargo xtask ci` (spec M7 §5) : ni `xtask measure`, ni le banc de la
+        // fenêtre (`MA_MEASURE`), ni `measure:screen`, même avec `--release` (qui les lit).
+        for (name, args) in steps("f", "f,b", "lcov") {
+            assert!(!args.contains(&"measure"), "{name} : {args:?}");
+        }
+        for step in crate::ui::ci_steps(Path::new("/repo"), Path::new("/c")) {
+            assert!(
+                !step.args.iter().any(|a| a.contains("measure")),
+                "{} : {:?}",
+                step.name,
+                step.args
+            );
+            assert!(
+                !step.env.iter().any(|(k, _)| k.starts_with("MA_MEASURE")),
+                "{}",
+                step.name
+            );
+        }
+        let args = trace_args(Path::new("/repo"), &[], true);
+        assert_eq!(args.last().map(String::as_str), Some("--release"));
+        assert!(!args.iter().any(|a| a == "measure"));
     }
 
     #[test]

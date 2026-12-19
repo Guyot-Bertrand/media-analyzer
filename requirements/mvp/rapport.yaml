@@ -80,7 +80,9 @@
   lot: MVP
   acceptance:
     - Avec 5 millions de messages, l'ouverture du rapport et un défilement jusqu'à la fin prennent moins de 1 s chacun, et la mémoire du processus moteur augmente de moins de 200 Mo.
-  levels: [unit, ui]
+  # 2026-12-19 (M7, Tâche 13) : niveau measure ajouté (`cargo xtask measure`, exigé par la garde de
+  # livraison) ; la couverture e2e de `report.e2e.ts` reste ; avant : levels: [unit, ui]
+  levels: [unit, ui, measure]
   source: 02 §3.6
   # 2026-12-15 (M6a, Tâche 23) : reste validated — critère de durée (< 1 s) et de mémoire, non mesuré à travers le pont (spec M6a §3.3) : M6b.
   # 2026-12-16 (M6b, Tâche 13) : reste validated — dans la fenêtre, `tr_flood` (220 194 messages) : rapport

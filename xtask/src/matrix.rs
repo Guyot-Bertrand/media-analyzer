@@ -1,5 +1,6 @@
 //! Croisement exigences × liens × résultats : matrice de traçabilité et garde de la CI.
 
+use crate::measure::{Checked, MeasureResult, Verdict};
 use crate::requirements::{Diagnostic, Level, Lot, Requirement, Status};
 use crate::results::{Outcome, Results};
 use crate::scan_rust::TestLink;
@@ -9,15 +10,19 @@ use std::fmt::Write as _;
 pub struct Coverage {
     pub req: Requirement,
     pub links: Vec<(TestLink, Outcome)>,
+    /// Résultats de `target/measure/results.json` pour cette exigence.
+    pub measures: Vec<MeasureResult>,
 }
 
 impl Coverage {
-    /// Niveaux attendus sans aucun test lié qui passe.
+    /// Niveaux de test attendus sans aucun test lié qui passe. Le niveau `measure` n'a pas de test
+    /// lié : il relève de [`measure_errors`], à la livraison seulement.
     pub fn missing_levels(&self) -> Vec<Level> {
         self.req
             .levels
             .iter()
             .copied()
+            .filter(|lvl| *lvl != Level::Measure)
             .filter(|lvl| {
                 !self
                     .links
@@ -35,6 +40,7 @@ pub fn evaluate(
     results: &Results,
     current: Lot,
     release: bool,
+    measures: Option<&Checked>,
 ) -> (Vec<Coverage>, Vec<Diagnostic>) {
     let mut errors = Vec::new();
     let known: HashMap<&str, &Requirement> = reqs.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -87,6 +93,15 @@ pub fn evaluate(
                     )
                 })
                 .collect(),
+            measures: measures
+                .map(|m| {
+                    m.results
+                        .iter()
+                        .filter(|x| x.req == r.id)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
         .collect();
     cov.sort_by(|a, b| (a.req.lot, &a.req.id).cmp(&(b.req.lot, &b.req.id)));
@@ -115,8 +130,50 @@ pub fn evaluate(
                 ));
             }
         }
+        if release && r.levels.contains(&Level::Measure) {
+            for m in measure_errors(&r.id, measures) {
+                errors.push(Diagnostic::new(&r.file, Some(r.line), m));
+            }
+        }
     }
     (cov, errors)
+}
+
+/// Garde de livraison des mesures d'une exigence de niveau `measure` : chaque critère mesuré
+/// `passed`, ou `published` s'il n'a pas de seuil ; toute absence, tout échec, tout manque et
+/// toute mesure d'un autre état du dépôt (`stale`) refusent la livraison en nommant l'exigence.
+fn measure_errors(id: &str, measures: Option<&Checked>) -> Vec<String> {
+    let Some(m) = measures else {
+        return vec![format!(
+            "{id} : mesure absente ({} introuvable : lancer cargo xtask measure)",
+            crate::measure::RESULTS
+        )];
+    };
+    if let Some(why) = &m.stale {
+        return vec![format!("{id} : mesure non valable pour ce commit ({why})")];
+    }
+    let mine: Vec<&MeasureResult> = m.results.iter().filter(|x| x.req == id).collect();
+    if mine.is_empty() {
+        return vec![format!("{id} : mesure absente des résultats")];
+    }
+    let shown = |v: Option<f64>| v.map_or_else(|| "?".to_owned(), |v| format!("{v}"));
+    mine.iter()
+        .filter_map(|x| match (x.verdict, x.threshold) {
+            (Verdict::Passed, _) | (Verdict::Published, None) => None,
+            (Verdict::Failed, t) => Some(format!(
+                "{id} : mesure « {} » en échec ({} {}, seuil {})",
+                x.name,
+                shown(x.value),
+                x.unit,
+                shown(t)
+            )),
+            (Verdict::Missing, _) => Some(format!("{id} : mesure « {} » manquante", x.name)),
+            (Verdict::Published, Some(t)) => Some(format!(
+                "{id} : mesure « {} » publiée sans verdict alors que le critère a un seuil ({t} {})",
+                x.name, x.unit
+            )),
+        })
+        .collect()
 }
 
 fn symbol(o: Outcome) -> &'static str {
@@ -163,6 +220,15 @@ fn row(c: &Coverage) -> [String; 8] {
         .links
         .iter()
         .map(|(l, o)| format!("{} {} ({})", symbol(*o), l.test_name, l.level))
+        .chain(c.measures.iter().map(|m| {
+            let mark = match m.verdict {
+                Verdict::Passed => "✓",
+                Verdict::Failed => "✗",
+                Verdict::Published => "≈",
+                Verdict::Missing => "∅",
+            };
+            format!("{mark} {} (measure)", m.name)
+        }))
         .collect();
     [
         c.req.id.clone(),
@@ -241,6 +307,7 @@ pub fn render_html(cov: &[Coverage]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::measure::{MeasureResult, Verdict};
     use std::path::PathBuf;
 
     fn req(id: &str, lot: Lot, status: Status, levels: &[Level]) -> Requirement {
@@ -287,6 +354,7 @@ mod tests {
             &Results::new(),
             Lot::Mvp,
             false,
+            None,
         );
         assert!(errs.iter().any(|e| e.message.contains("NOPE.01")));
     }
@@ -306,6 +374,7 @@ mod tests {
             &results(&[("u", Outcome::Passed), ("i", Outcome::NotRun)]),
             Lot::Mvp,
             false,
+            None,
         );
         assert_eq!(errs.len(), 1);
         assert!(
@@ -324,6 +393,7 @@ mod tests {
             &results(&[("u", Outcome::Failed)]),
             Lot::Mvp,
             false,
+            None,
         );
         assert_eq!(errs.len(), 1);
     }
@@ -337,6 +407,7 @@ mod tests {
             &Results::new(),
             Lot::Mvp,
             false,
+            None,
         );
         assert_eq!(errs.len(), 1);
     }
@@ -344,7 +415,7 @@ mod tests {
     #[test]
     fn draft_requirements_do_not_fail_outside_release() {
         let r = req("A.01", Lot::Mvp, Status::Draft, &[Level::Unit]);
-        let (_, errs) = evaluate(&[r], &[], &Results::new(), Lot::Mvp, false);
+        let (_, errs) = evaluate(&[r], &[], &Results::new(), Lot::Mvp, false, None);
         assert_eq!(errs, Vec::<Diagnostic>::new());
     }
 
@@ -359,7 +430,7 @@ mod tests {
             link("B.01", "b", Level::Unit),
         ];
         let outcomes = results(&[("a", Outcome::Passed), ("b", Outcome::Passed)]);
-        let (_, errs) = evaluate(&reqs, &l, &outcomes, Lot::Mvp, true);
+        let (_, errs) = evaluate(&reqs, &l, &outcomes, Lot::Mvp, true, None);
         assert_eq!(errs.len(), 1);
         assert!(errs[0].message.contains("A.01 : non implémentée"));
     }
@@ -367,7 +438,7 @@ mod tests {
     #[test]
     fn other_lots_are_ignored_by_gate() {
         let r = req("A.01", Lot::V2, Status::Implemented, &[Level::Unit]);
-        let (_, errs) = evaluate(&[r], &[], &Results::new(), Lot::Mvp, true);
+        let (_, errs) = evaluate(&[r], &[], &Results::new(), Lot::Mvp, true, None);
         assert_eq!(errs, Vec::<Diagnostic>::new());
     }
 
@@ -392,6 +463,7 @@ mod tests {
             &results(&[("a_unit", Outcome::Passed)]),
             Lot::Mvp,
             false,
+            None,
         );
         let md = render_markdown(&cov);
         assert!(md.contains("| A.01 | Titre A.01 | F6 | MVP | implemented | unit, e2e | ✓ a_unit (unit)<br>∅ a_e2e (e2e) | ✗ non couverte |"), "{md}");
@@ -410,12 +482,185 @@ mod tests {
             [((Level::Ui, "ouvre le fichier".to_owned()), Outcome::Passed)]
                 .into_iter()
                 .collect();
-        let (_, errs) = evaluate(&[r], &l, &res, Lot::Mvp, false);
+        let (_, errs) = evaluate(&[r], &l, &res, Lot::Mvp, false, None);
         assert_eq!(
             errs.len(),
             1,
             "un résultat ui ne doit pas couvrir un lien e2e"
         );
+    }
+
+    fn measured(id: &str, name: &str, threshold: Option<f64>, verdict: Verdict) -> MeasureResult {
+        MeasureResult {
+            req: id.into(),
+            name: name.into(),
+            value: Some(42.0),
+            unit: "ms".into(),
+            threshold,
+            verdict,
+        }
+    }
+
+    fn checked(results: Vec<MeasureResult>) -> Checked {
+        Checked {
+            results,
+            stale: None,
+        }
+    }
+
+    /// Garde sur une exigence implémentée de niveaux `unit` (couvert) et `measure`.
+    fn gate(release: bool, measures: Option<&Checked>) -> Vec<Diagnostic> {
+        let r = req(
+            "PERF.SEEK.01",
+            Lot::Mvp,
+            Status::Implemented,
+            &[Level::Unit, Level::Measure],
+        );
+        let (_, errs) = evaluate(
+            &[r],
+            &[link("PERF.SEEK.01", "u", Level::Unit)],
+            &results(&[("u", Outcome::Passed)]),
+            Lot::Mvp,
+            release,
+            measures,
+        );
+        errs
+    }
+
+    #[test]
+    fn release_refuses_absent_failed_or_missing_measure_naming_the_requirement() {
+        let cases = [
+            (None, "mesure absente"),
+            (Some(checked(Vec::new())), "mesure absente"),
+            (
+                Some(checked(vec![measured(
+                    "OTHER.01",
+                    "x",
+                    Some(1.0),
+                    Verdict::Passed,
+                )])),
+                "mesure absente",
+            ),
+            (
+                Some(checked(vec![
+                    measured("PERF.SEEK.01", "jump p95", Some(500.0), Verdict::Passed),
+                    measured("PERF.SEEK.01", "jump max", Some(500.0), Verdict::Failed),
+                ])),
+                "« jump max » en échec",
+            ),
+            (
+                Some(checked(vec![measured(
+                    "PERF.SEEK.01",
+                    "jump p95",
+                    None,
+                    Verdict::Missing,
+                )])),
+                "« jump p95 » manquante",
+            ),
+        ];
+        for (m, expected) in cases {
+            let errs = gate(true, m.as_ref());
+            assert_eq!(errs.len(), 1, "{m:?} : {errs:?}");
+            assert!(
+                errs[0].message.starts_with("PERF.SEEK.01 : ")
+                    && errs[0].message.contains(expected),
+                "{}",
+                errs[0]
+            );
+        }
+    }
+
+    #[test]
+    fn release_accepts_passed_or_published_measure() {
+        let m = checked(vec![
+            measured("PERF.SEEK.01", "jump p95", Some(500.0), Verdict::Passed),
+            measured(
+                "PERF.SEEK.01",
+                "jump p95 (logiciel)",
+                None,
+                Verdict::Published,
+            ),
+        ]);
+        assert_eq!(gate(true, Some(&m)), Vec::<Diagnostic>::new());
+    }
+
+    #[test]
+    fn matrix_lists_measures() {
+        let r = req(
+            "PERF.SEEK.01",
+            Lot::Mvp,
+            Status::Validated,
+            &[Level::Measure],
+        );
+        let m = checked(vec![
+            measured("PERF.SEEK.01", "jump p95", Some(1.0), Verdict::Passed),
+            measured("PERF.SEEK.01", "nfs", None, Verdict::Published),
+        ]);
+        let (cov, _) = evaluate(&[r], &[], &Results::new(), Lot::Mvp, false, Some(&m));
+        let md = render_markdown(&cov);
+        assert!(
+            md.contains("| measure | ✓ jump p95 (measure)<br>≈ nfs (measure) |"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn absent_measure_does_not_fail_outside_release() {
+        assert_eq!(gate(false, None), Vec::<Diagnostic>::new());
+        let m = checked(vec![measured(
+            "PERF.SEEK.01",
+            "jump p95",
+            None,
+            Verdict::Missing,
+        )]);
+        assert_eq!(gate(false, Some(&m)), Vec::<Diagnostic>::new());
+    }
+
+    #[test]
+    fn published_measure_is_refused_when_the_criterion_has_a_threshold() {
+        let m = checked(vec![measured(
+            "PERF.SEEK.01",
+            "jump p95",
+            Some(500.0),
+            Verdict::Published,
+        )]);
+        let errs = gate(true, Some(&m));
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].message.contains("seuil"), "{}", errs[0]);
+    }
+
+    #[test]
+    fn measure_of_another_state_is_refused_in_release() {
+        let m = Checked {
+            results: vec![measured(
+                "PERF.SEEK.01",
+                "jump p95",
+                Some(500.0),
+                Verdict::Passed,
+            )],
+            stale: Some("mesures du commit aaa, changé depuis : src/x.rs".into()),
+        };
+        let errs = gate(true, Some(&m));
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0].message.starts_with("PERF.SEEK.01 : ") && errs[0].message.contains("src/x.rs"),
+            "{}",
+            errs[0]
+        );
+    }
+
+    #[test]
+    fn measure_level_needs_no_linked_test() {
+        // Le niveau `measure` n'a jamais de test lié : il ne compte pas dans `missing_levels`.
+        let m = checked(vec![measured(
+            "PERF.SEEK.01",
+            "jump p95",
+            Some(1.0),
+            Verdict::Passed,
+        )]);
+        assert_eq!(gate(true, Some(&m)), Vec::<Diagnostic>::new());
+        let errs = gate(false, None);
+        assert!(errs.is_empty(), "{errs:?}");
     }
 
     #[test]
@@ -425,7 +670,7 @@ mod tests {
         a.file = PathBuf::from("app/src/A.test.tsx");
         let mut b = link("A.01", "affiche l'image", Level::Ui);
         b.file = PathBuf::from("app/src/B.test.tsx");
-        let (_, errs) = evaluate(&[r], &[a, b], &Results::new(), Lot::Mvp, false);
+        let (_, errs) = evaluate(&[r], &[a, b], &Results::new(), Lot::Mvp, false, None);
         assert!(
             errs.iter()
                 .any(|e| e.message.contains("titre de test en double")),
