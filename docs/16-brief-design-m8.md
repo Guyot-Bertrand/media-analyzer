@@ -1,7 +1,7 @@
 # Brief de design : Media Analyzer, M8 (HLS, MPEG-DASH, MP4)
 
 > Ce brief est autonome. Il sert à concevoir avec Claude Design les **ajouts et changements d'interface** de l'étape M8 d'une application desktop Linux d'analyse de fichiers vidéo broadcast, **à partir des maquettes existantes du MVP**.
-> Sources : `03-brief-design.md` (brief d'origine, toujours valable), `design/HANDOFF.md` (format `.dc.html`, tokens, comportements), `design/maquettes/*.dc.html` (maquettes du MVP), `design/m8/references/*.png` (captures de l'interface réelle), et la spec M8 (`superpowers/specs/2026-12-19-m8-ott-mp4-design.md`) pour le détail fonctionnel.
+> Sources : `03-brief-design.md` (brief d'origine, toujours valable), `design/HANDOFF.md` (format `.dc.html`, tokens, comportements), `design/maquettes/*.dc.html` (maquettes du MVP), `design/m8/references/*.png` (captures de l'interface réelle). Seules les maquettes utiles à M8 sont fournies : `Main`, `TitleBar`, `Accueil`, `StructureTree`, `Thumbnails`, `DataPanel`, `TransportView`, `Report`, `StatusBar`, `Reglages`, `Etats`, `Systeme`, `Led`, `SyntaxView` (modèle du détail d'une boîte) et `Portable` (modèle de la variante 1366 × 768), et la spec M8 (`superpowers/specs/2026-12-19-m8-ott-mp4-design.md`) pour le détail fonctionnel.
 
 ---
 
@@ -36,7 +36,7 @@ Découpage en sous-étapes (le niveau de détail attendu suit cet ordre) :
 ### 2.1 Maquettes existantes et interface réelle
 
 - Les maquettes du MVP (`design/maquettes/*.dc.html`, format décrit dans `design/HANDOFF.md` §1) sont la **base à modifier**. Il faut **mettre à jour les fichiers existants**, pas les redessiner.
-- L'interface réelle a évolué depuis ces maquettes. Les captures `design/m8/references/ecran-principal-{fr,en}-{dark,light}.png` (1920 × 1080) et `design/m8/references/zones-fr-dark/*.png` montrent l'**état réel** de l'écran principal à la fin du MVP. **Là où une capture et une maquette diffèrent, la capture fait foi.** Il faut alors aligner la maquette sur la capture **dans les fichiers que M8 touche** (§4), et seulement là.
+- L'interface réelle a évolué depuis ces maquettes. Les captures `design/m8/references/ecran-principal-fr-dark.png` et `ecran-principal-fr-light.png` (1920 × 1080) montrent l'**état réel** de l'écran principal à la fin du MVP. **Là où une capture et une maquette diffèrent, la capture fait foi.** Il faut alors aligner la maquette sur la capture **dans les fichiers que M8 touche** (§4), et seulement là.
 - Écarts connus entre les maquettes et l'interface réelle, à reprendre dans les maquettes touchées :
   - **barre de menus** : Fichier, Affichage, Analyse, Aide (le menu Outils a disparu) ;
   - **barre d'outils** : Ouvrir…, Récents, Exporter la vue, Aller à l'image…, Erreur préc., Erreur suiv., puis à droite les boutons de panneaux et Réglages ;
