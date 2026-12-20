@@ -1,4 +1,12 @@
-import type { ApiError, StartAnalysisRequest, TrDashboard, TrDashboardRequest, TrHistogramRequest } from "@contract";
+import type {
+  ApiError,
+  RootInfo,
+  Session,
+  StartAnalysisRequest,
+  TrDashboard,
+  TrDashboardRequest,
+  TrHistogramRequest,
+} from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
@@ -30,13 +38,13 @@ function engine(dash: () => TrDashboard): FakeTransport {
     .on("cancel_job", () => null);
 }
 
-function renderView(transport: FakeTransport, locale: RenderLocale = "fr") {
+function renderView(transport: FakeTransport, locale: RenderLocale = "fr", session = syntheticReadySession(1)) {
   return renderWithApp(<TransportView root={syntheticStructure().root} />, {
     transport,
     locale,
     state: {
       sessionId: 1,
-      session: syntheticReadySession(1),
+      session,
       selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
       current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
     },
@@ -136,6 +144,22 @@ describe("transport view", () => {
     if (!(first instanceof HTMLElement) || !(last instanceof HTMLElement)) throw new Error("cellule absente");
     expect(within(first).queryByTestId("tr-arrival-estimated")).not.toBeNull();
     expect(within(last).queryByTestId("tr-arrival-estimated")).toBeNull();
+  });
+
+  test("no estimated mark when the engine root info does not say the arrival is estimated", async () => {
+    covers("RPT.ARRIVAL.01");
+    // La marque vient de `RootInfo.arrival` (source donnée par le moteur), jamais de la seule présence
+    // d'une heure : un RootInfo sans `arrival` ne donne aucune marque, l'heure reste affichée.
+    const ready = syntheticReadySession(1);
+    if (ready.file === null) throw new Error("fichier absent");
+    const root = { type: "transport_stream", packet_size: 188 } as unknown as RootInfo;
+    const session: Session = { ...ready, file: { ...ready.file, root } };
+    renderView(engine(() => syntheticDashboard("complete")), "fr", session);
+    await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+    const at = within(row("1.4")).getByTestId("tr-first").closest("[role=gridcell]");
+    if (!(at instanceof HTMLElement)) throw new Error("cellule absente");
+    expect(within(at).getByTestId("tr-first").textContent).not.toBe("");
+    expect(screen.queryAllByTestId("tr-arrival-estimated")).toHaveLength(0);
   });
 
   test("dashboard shows engine states counts and jumps to the first occurrence", async () => {
