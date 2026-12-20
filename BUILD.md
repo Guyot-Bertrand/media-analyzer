@@ -366,13 +366,24 @@ Limite : 6 h (`timeout`).
 PERF.NET.01 se mesure sur un partage NFS à 5 ms de latence monté par
 `packaging/ci/nfs-latency.sh` (`up`, puis `down` même en échec : démontage, conteneur arrêté) :
 serveur NFSv4 dans un conteneur Docker local (image publique `itsthenetwork/nfs-server-alpine:12`,
-épinglée par empreinte, `--privileged`, aucun fichier du porteur hors du corpus), latence posée dans
-le conteneur (`tc … netem`), montage en lecture seule et `soft` dans `target/measure/nfs-<pid>/mnt` ;
-les états laissés par une mesure tuée sont démontés et retirés au lancement suivant. Le script ne lance
-jamais `sudo` ni ne demande de mot de passe : si le module noyau `nfsd` (ou `sch_netem`) manque, ou
-si le montage demande les droits de root, il imprime les commandes à lancer par le porteur
-(`sudo modprobe nfsd sch_netem`, `sudo mount …` ou une ligne `user,noauto` de `/etc/fstab`) et
-PERF.NET.01 est `missing`.
+épinglée par empreinte, `--privileged`, aucun fichier du porteur hors du corpus) sur un réseau Docker
+dédié d'adresse fixe (`10.250.250.0/29`, serveur `10.250.250.2`, hors des plages automatiques de
+Docker ; message clair, code 1, si un autre réseau l'occupe), latence posée dans le conteneur
+(`tc … netem`), montage en lecture seule et `soft` dans `target/measure-nfs/mnt`. Le montage se fait
+sans `sudo`, par `mount target/measure-nfs/mnt` : il lit source, type et options dans une ligne
+`user,noauto` de `/etc/fstab`, à ajouter une fois par le porteur (`cargo xtask measure
+--nfs-fstab-line` l'imprime, avec le chemin absolu du dépôt ; le script l'imprime aussi quand elle
+manque) :
+
+```
+10.250.250.2:/ <dépôt>/target/measure-nfs/mnt nfs4 vers=4.2,proto=tcp,port=2049,ro,soft,timeo=50,retrans=2,user,noauto 0 0
+```
+
+Un seul état à la fois : `up` refuse un état tenu par un processus vivant (`owner.pid`) ; celui d'une
+mesure tuée est démonté et retiré au lancement suivant. Le script ne lance jamais `sudo` ni ne
+demande de mot de passe : si le module noyau `nfsd` (ou `sch_netem`) manque (`sudo modprobe nfsd
+sch_netem`) ou si la ligne fstab manque, il imprime ce que le porteur doit faire et PERF.NET.01 est
+`missing`.
 
 Résultats : `target/measure/results.json`, `{ commit, dirty, date, host: { cpu, gpu, screen },
 uhdMode: { hardware_pass, software_pass }, results: [{ req, name, value, unit, threshold, verdict }] }`

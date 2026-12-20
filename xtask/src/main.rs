@@ -391,8 +391,10 @@ mod tests {
                 only: Some("PERF.SEEK.01".into()),
                 screen: measure::Screen::Real,
                 real_screen_consent: true,
+                nfs_fstab_line: false,
             }
         );
+        assert!(parse(&["xtask", "measure", "--nfs-fstab-line"]).nfs_fstab_line);
         assert!(Cli::try_parse_from(["xtask", "measure", "--screen", "wayland"]).is_err());
     }
 
