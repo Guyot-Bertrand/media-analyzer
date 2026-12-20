@@ -1922,12 +1922,18 @@ fn verify_intra_refresh(e: &Entry, path: &Path) -> anyhow::Result<()> {
         .map(|(i, _)| i)
         .collect();
     if intra != [0] || types.iter().any(|t| t != "I" && t != "P") {
-        bail!("{} : images I {intra:?} (une seule attendue, en 0), types {types:?}", e.name);
+        bail!(
+            "{} : images I {intra:?} (une seule attendue, en 0), types {types:?}",
+            e.name
+        );
     }
     let recovery = recovery_points(path)?;
     let want: Vec<u32> = (1..e.frames.div_ceil(e.gop)).map(|k| k * e.gop).collect();
     if recovery != want {
-        bail!("{} : points de reprise {recovery:?} au lieu de {want:?}", e.name);
+        bail!(
+            "{} : points de reprise {recovery:?} au lieu de {want:?}",
+            e.name
+        );
     }
     Ok(())
 }
@@ -1937,7 +1943,17 @@ fn recovery_points(path: &Path) -> anyhow::Result<Vec<u32>> {
     let out = Command::new("ffmpeg")
         .args(["-nostdin", "-loglevel", "repeat+debug", "-i"])
         .arg(path)
-        .args(["-map", "0:v:0", "-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-"])
+        .args([
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-bsf:v",
+            "trace_headers",
+            "-f",
+            "null",
+            "-",
+        ])
         .output()
         .context("lancement de ffmpeg (trace_headers)")?;
     if !out.status.success() {
@@ -1991,7 +2007,11 @@ fn insert_before_pictures(es: &[u8], sei: &[u8]) -> Vec<u8> {
         let vcl = matches!(h264_type(unit), Some(1 | 5));
         if vcl && !prev_vcl {
             // Code de début de la tranche : `00 00 01`, précédé d'un zéro s'il est sur 4 octets.
-            let start = if p >= 4 && es[p - 4] == 0 { p - 4 } else { p - 3 };
+            let start = if p >= 4 && es[p - 4] == 0 {
+                p - 4
+            } else {
+                p - 3
+            };
             out.extend_from_slice(&es[last..start]);
             out.extend_from_slice(&[0, 0, 0, 1]);
             out.extend_from_slice(sei);
@@ -2023,7 +2043,16 @@ fn make_afd(e: &Entry, dest: &Path) -> anyhow::Result<()> {
         let es = std::fs::read(&es_path)?;
         std::fs::write(&afd_path, insert_before_pictures(&es, &afd_sei(af)))?;
         run(Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-framerate", &e.fps.to_string(), "-f", "h264", "-i"])
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-framerate",
+                &e.fps.to_string(),
+                "-f",
+                "h264",
+                "-i",
+            ])
             .arg(&afd_path)
             .args(["-c", "copy", "-f", "mpegts"])
             .arg(tmp_path(dest)))
@@ -2043,11 +2072,20 @@ fn verify_afd(e: &Entry, path: &Path) -> anyhow::Result<()> {
     let got: Vec<Vec<&str>> = out
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(|l| l.split(',').map(str::trim).filter(|v| !v.is_empty()).collect())
+        .map(|l| {
+            l.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .collect()
+        })
         .collect();
     let want = af.to_string();
     if got.len() != e.frames as usize || got.iter().any(|v| *v != [want.as_str()]) {
-        bail!("{} : AFD {got:?} au lieu de {af} sur {} images", e.name, e.frames);
+        bail!(
+            "{} : AFD {got:?} au lieu de {af} sur {} images",
+            e.name,
+            e.frames
+        );
     }
     Ok(())
 }
@@ -3141,7 +3179,10 @@ mod tests {
         assert!(!args("h264_720p_closed").contains("intra-refresh"));
         assert_eq!(recipe(find("h264_360p_intra_refresh")), Recipe::Encode);
         let afd = find("h264_360p_afd");
-        assert_eq!((recipe(afd), afd.afd, afd.bframes), (Recipe::Afd, Some(10), 0));
+        assert_eq!(
+            (recipe(afd), afd.afd, afd.bframes),
+            (Recipe::Afd, Some(10), 0)
+        );
     }
 
     #[test]
@@ -3160,7 +3201,9 @@ mod tests {
         let sei = afd_sei(10);
         assert_eq!(
             sei,
-            [0x06, 0x04, 0x09, 0xB5, 0x00, 0x31, b'D', b'T', b'G', b'1', 0x41, 0xFA, 0x80]
+            [
+                0x06, 0x04, 0x09, 0xB5, 0x00, 0x31, b'D', b'T', b'G', b'1', 0x41, 0xFA, 0x80
+            ]
         );
         let out = insert_before_pictures(&es, &sei);
         let types: Vec<u8> = annexb_units(&out)

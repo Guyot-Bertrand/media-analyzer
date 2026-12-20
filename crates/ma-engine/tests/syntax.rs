@@ -777,8 +777,10 @@ fn tiles_and_slices_of_tiles_b_cisco_match_trace_headers() {
         + trace_value(sps, "log2_min_luma_coding_block_size_minus3").expect("taille de CU")
         + trace_value(sps, "log2_diff_max_min_luma_coding_block_size").expect("taille de CTB");
     let ctb = 1_u32 << ctb_log2;
-    let width = u32::try_from(trace_value(sps, "pic_width_in_luma_samples").expect("largeur")).unwrap();
-    let height = u32::try_from(trace_value(sps, "pic_height_in_luma_samples").expect("hauteur")).unwrap();
+    let width =
+        u32::try_from(trace_value(sps, "pic_width_in_luma_samples").expect("largeur")).unwrap();
+    let height =
+        u32::try_from(trace_value(sps, "pic_height_in_luma_samples").expect("hauteur")).unwrap();
     let bounds = |pps: &TraceUnit| {
         assert_eq!(trace_value(pps, "tiles_enabled_flag"), Some(1));
         assert_eq!(trace_value(pps, "uniform_spacing_flag"), Some(0));
@@ -797,7 +799,10 @@ fn tiles_and_slices_of_tiles_b_cisco_match_trace_headers() {
     let mut pictures: Vec<((Vec<u32>, Vec<u32>), u32)> = Vec::new();
     for u in &trace {
         if u.title == "Picture Parameter Set" {
-            ppss.insert(trace_value(u, "pps_pic_parameter_set_id").expect("id du PPS"), u);
+            ppss.insert(
+                trace_value(u, "pps_pic_parameter_set_id").expect("id du PPS"),
+                u,
+            );
         } else if u.title == "Slice Segment Header" {
             if trace_value(u, "first_slice_segment_in_pic_flag") == Some(1) {
                 let id = trace_value(u, "slice_pic_parameter_set_id").expect("PPS cité");
@@ -808,15 +813,30 @@ fn tiles_and_slices_of_tiles_b_cisco_match_trace_headers() {
             }
         }
     }
-    assert!(pictures.iter().all(|((c, r), _)| (c.len(), r.len()) == (6, 6)), "5 × 5 tiles");
-    assert!(pictures.iter().any(|(_, n)| *n > 1), "plusieurs tranches attendues");
+    assert!(
+        pictures
+            .iter()
+            .all(|((c, r), _)| (c.len(), r.len()) == (6, 6)),
+        "5 × 5 tiles"
+    );
+    assert!(
+        pictures.iter().any(|(_, n)| *n > 1),
+        "plusieurs tranches attendues"
+    );
     // Le découpage change dans le flux : la comparaison image par image a du sens.
-    assert!(pictures.iter().any(|(b, _)| *b != pictures[0].0), "découpage constant");
+    assert!(
+        pictures.iter().any(|(b, _)| *b != pictures[0].0),
+        "découpage constant"
+    );
 
     let t = engine_with_ffmpeg();
     let (s, video) = open_indexed(&t, &path);
     let frames = media(&t, s).source(video).unwrap().len();
-    assert_eq!(usize::try_from(frames).unwrap(), pictures.len(), "nombre d'images");
+    assert_eq!(
+        usize::try_from(frames).unwrap(),
+        pictures.len(),
+        "nombre d'images"
+    );
     for (n, ((col_bd, row_bd), want)) in pictures.iter().enumerate() {
         let d = frame_data(&t, s, video, u32::try_from(n).unwrap());
         let tiles = d.tiles.as_ref().expect("grille des tiles");
