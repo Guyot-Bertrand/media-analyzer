@@ -4814,7 +4814,7 @@
             "afd": null,
             "nal_unit_name": "IDR slice",
             "nal_unit_type": 5,
-            "param_sets": ["sps", "pps"],
+            "param_sets": ["sps", "pps", "sei"],
             "picture": "I",
             "scan": "progressive",
             "slices": 1,
