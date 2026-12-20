@@ -1,8 +1,9 @@
 //! Texte lisible du rapport, rendu par Fluent dans la langue demandée.
 //!
 //! En-tête de quatre lignes (`export-report-title`, `export-report-date` en ISO 8601 UTC,
-//! `export-report-filter` ou `export-report-filter-none`, `export-report-counts`), une ligne
-//! vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
+//! `export-report-filter` ou `export-report-filter-none`, `export-report-counts`), plus, pour un
+//! fichier qui a une heure d'arrivée (TS), `export-report-arrival` (« estimée d'après les PCR »,
+//! RPT.ARRIVAL.01), une ligne vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
 //! message : `Type⇥Famille⇥Sous-famille⇥Image⇥Position⇥Description`, `—` pour une image ou une
 //! position absente. L'image est son numéro dans l'ordre de présentation (celui de la
 //! navigation), `—` tant qu'elle n'est pas publiée. Un message dont le contrôle dépend de l'heure
@@ -149,13 +150,15 @@ impl TextExport {
         (!parts.is_empty()).then(|| parts.join(&self.plain(messages::EXPORT_FILTER_SEPARATOR)))
     }
 
-    /// En-tête : quatre lignes, une ligne vide, titres des colonnes.
+    /// En-tête : quatre lignes (cinq pour un fichier qui a une heure d'arrivée, `arrival` : son
+    /// origine, `export-report-arrival`), une ligne vide, titres des colonnes.
     pub fn header(
         &self,
         file: &str,
         date: &str,
         filter: &ReportFilter,
         c: &ReportCounts,
+        arrival: Option<ArrivalSource>,
     ) -> String {
         let filter = match self.filter(filter) {
             Some(f) => self.with(messages::EXPORT_REPORT_FILTER, vec![("filter", text(&f))]),
@@ -183,8 +186,17 @@ impl TextExport {
             messages::EXPORT_COL_DESCRIPTION,
         ]
         .map(|d| self.plain(d));
+        let arrival = arrival.map(|a| {
+            let name = match a {
+                ArrivalSource::Estimated => "estimated",
+            };
+            self.with(
+                messages::EXPORT_REPORT_ARRIVAL,
+                vec![("arrival", text(name))],
+            )
+        });
         let mut out = String::new();
-        for l in lines {
+        for l in lines.into_iter().chain(arrival) {
             out.push_str(&one_line(&l));
             out.push('\n');
         }
@@ -321,6 +333,47 @@ mod tests {
         assert!(!out.contains("estimated"), "{out}");
     }
 
+    /// RPT.ARRIVAL.01 : l'en-tête d'un TS dit, après les compteurs, que l'heure d'arrivée est
+    /// estimée ; sans heure d'arrivée (ES), aucune ligne.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
+    #[test]
+    fn header_says_the_arrival_source() {
+        let counts = ReportCounts {
+            errors: 0,
+            warnings: 0,
+            infos: 0,
+            muted: 0,
+            runs: vec![0],
+        };
+        let filter = ReportFilter::default();
+        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let h = fr.header(
+            "f.ts",
+            "d",
+            &filter,
+            &counts,
+            Some(ArrivalSource::Estimated),
+        );
+        let lines: Vec<&str> = h.lines().collect();
+        assert_eq!(lines.len(), 7, "{h}");
+        assert_eq!(lines[4], "Heure d'arrivée\u{a0}: estimée d'après les PCR");
+        assert_eq!(lines[5], "");
+        let en = TextExport::new(Renderer::new(Locale::En));
+        let h = en.header(
+            "f.ts",
+            "d",
+            &filter,
+            &counts,
+            Some(ArrivalSource::Estimated),
+        );
+        assert_eq!(
+            h.lines().nth(4),
+            Some("Arrival time: estimated from the PCRs")
+        );
+        let h = en.header("f.264", "d", &filter, &counts, None);
+        assert_eq!(h.lines().count(), 6, "{h}");
+    }
+
     #[test]
     fn header_names_the_filter_and_the_counts() {
         let counts = ReportCounts {
@@ -336,6 +389,7 @@ mod tests {
             "2026-12-11T10:00:00Z",
             &ReportFilter::default(),
             &counts,
+            None,
         );
         let lines: Vec<&str> = h.lines().collect();
         assert_eq!(lines.len(), 6, "{h}");
@@ -360,7 +414,7 @@ mod tests {
             text: Some("continuité".to_owned()),
         };
         let en = TextExport::new(Renderer::new(Locale::En));
-        let h = en.header("f.ts", "d", &filter, &counts);
+        let h = en.header("f.ts", "d", &filter, &counts, None);
         let line = h.lines().nth(2).unwrap();
         assert_eq!(
             line,
@@ -377,12 +431,12 @@ mod tests {
             infos: 1,
             ..counts.clone()
         };
-        let h = en.header("f.ts", "d", &ReportFilter::default(), &one);
+        let h = en.header("f.ts", "d", &ReportFilter::default(), &one, None);
         assert_eq!(
             h.lines().nth(3).unwrap(),
             "Messages: 1 error, 0 warnings, 1 info message"
         );
-        let fr_filter = fr.header("f.ts", "d", &filter, &counts);
+        let fr_filter = fr.header("f.ts", "d", &filter, &counts, None);
         assert!(
             fr_filter
                 .lines()

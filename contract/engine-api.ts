@@ -1581,12 +1581,16 @@ description: MsgRef, pid: number | null,
  */
 packet: number | null, program: number | null,
 /**
- * Instant d'arrivée, en ticks de 27 MHz.
+ * Instant d'arrivée, en ticks de 27 MHz. Toute heure d'arrivée est **estimée** d'après les
+ * PCR (l'outil n'en lit aucune dans le fichier) : voir `RootInfo::TransportStream.arrival`.
  */
 arrival: number | null, cause: CauseRef | null,
 /**
- * Le contrôle qui a levé ce message dépend de l'heure d'arrivée, d'origine `arrival_source`
- * (aujourd'hui toujours estimée d'après les PCR) ; absent si le contrôle n'en dépend pas
+ * Présent si le **contrôle** qui a levé ce message dépend de l'heure d'arrivée (1.3, 1.5,
+ * 1.6, 2.6, 2.3a, 2.5) : il dit l'origine de cette heure, aujourd'hui toujours estimée
+ * d'après les PCR (`RootInfo::TransportStream.arrival`). Absent si le contrôle n'en dépend
+ * pas, même quand `arrival` est renseigné (cette heure-là est estimée elle aussi, mais le
+ * verdict ne la lit pas) ; absent aussi d'un 2.6 confirmé sans aucune base de temps
  * (RPT.ARRIVAL.01, ajout v1).
  */
 arrival_source?: ArrivalSource, };
@@ -1657,9 +1661,11 @@ export type Locale = "fr" | "en";
  * `csv` : CSV machine, UTF-8 sans BOM, séparateur `,`, fin de ligne `\n`, point décimal, aucune
  * date ; octet pour octet le même en toute langue. En-tête : `seq`, `run`, `severity`,
  * `family`, `sub_family`, `video`, `decode_idx`, `offset`, `pid`, `packet`, `program`,
- * `arrival_s`, `id`, `params`, `arrival_source` (séparés par `,` ; `arrival_source`, ajoutée en
- * dernier : `estimated` si le contrôle du message dépend de l'heure d'arrivée, estimée d'après
- * les PCR, vide sinon). `severity` et `family` : noms du contrat ;
+ * `arrival_s`, `id`, `params`, `arrival_source` (séparés par `,`). `arrival_s` : toute heure
+ * d'arrivée est estimée d'après les PCR. `arrival_source`, ajoutée en dernier : `estimated` si
+ * le contrôle du message dépend de cette heure (estimée), vide sinon (voir
+ * `ReportRow::arrival_source`). Le texte d'un TS dit l'origine de l'heure d'arrivée dans son
+ * en-tête. `severity` et `family` : noms du contrat ;
  * `video` et `decode_idx` : image du message ; `arrival_s` : secondes, 9 décimales. `params` :
  * `nom=valeur` séparés par `;`, noms triés ; les noms sont ceux du catalogue (`[a-z0-9_-]`) ;
  * dans une valeur, `%`, `;` et `=` sont encodés en `%25`, `%3B` et `%3D` (découper sur `;`,

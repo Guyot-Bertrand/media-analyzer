@@ -398,7 +398,14 @@ fn text_export_follows_the_language() {
                 && b[19] == b'Z',
             "date : {date}"
         );
-        assert_eq!(text.lines().nth(4), Some(""), "ligne vide après l'en-tête");
+        // TS : 5e ligne de l'en-tête, l'origine de l'heure d'arrivée (RPT.ARRIVAL.01).
+        let arrival = text.lines().nth(4).expect("5e ligne");
+        assert!(
+            arrival == "Heure d'arrivée\u{a0}: estimée d'après les PCR"
+                || arrival == "Arrival time: estimated from the PCRs",
+            "{arrival}"
+        );
+        assert_eq!(text.lines().nth(5), Some(""), "ligne vide après l'en-tête");
     }
     // Sans langue : celle des réglages.
     let mut st = t.settings();

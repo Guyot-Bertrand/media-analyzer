@@ -328,10 +328,12 @@ test("csv export keeps decimal points and text export follows the language", asy
     const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
     checkCsv(csv);
     const text = plain(await exportTo(page, join(dir, "erreurs.txt"), "text")).trimEnd().split("\n");
-    // Quatre lignes d'en-tête, une ligne vide, les six colonnes, une ligne par message.
-    expect(text[5]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
-    expect(text).toHaveLength(6 + 6);
-    for (const line of text.slice(6)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
+    // Cinq lignes d'en-tête (la 5e : heure d'arrivée estimée, TS), une ligne vide, les six colonnes,
+    // une ligne par message.
+    expect(text[4]).toBe("Heure d'arrivée : estimée d'après les PCR");
+    expect(text[6]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
+    expect(text).toHaveLength(7 + 6);
+    for (const line of text.slice(7)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -352,8 +354,9 @@ test.describe("english interface", () => {
       // Octet pour octet le CSV relevé (le même qu'en français).
       checkCsv(csv);
       const text = plain(await exportTo(page, join(dir, "errors.txt"), "text")).trimEnd().split("\n");
-      expect(text[5]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
-      for (const line of text.slice(6)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
+      expect(text[4]).toBe("Arrival time: estimated from the PCRs");
+      expect(text[6]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
+      for (const line of text.slice(7)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

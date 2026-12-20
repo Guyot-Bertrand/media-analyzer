@@ -441,6 +441,19 @@ function Row({
     const label = o.arrival === null ? t("tr-at-packet", where) : formatArrival(o.arrival);
     return (
       <span role="gridcell" className="tr-c-at">
+        {o.arrival !== null && (
+          // Toute heure d'arrivée est estimée d'après les PCR (RPT.ARRIVAL.01, `RootInfo` du moteur).
+          <Tooltip content={t("report-arrival-estimated-tip")}>
+            <span
+              className="tr-estimated mono"
+              data-testid="tr-arrival-estimated"
+              role="img"
+              aria-label={t("report-arrival-estimated-tip")}
+            >
+              ≈
+            </span>
+          </Tooltip>
+        )}
         <Tooltip content={located ? t("tr-jump-tip", { ...where, frame: n(f.pres_idx ?? 0) }) : t("tr-jump-none-tip", where)}>
           <button
             type="button"

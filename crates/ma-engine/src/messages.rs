@@ -290,6 +290,11 @@ pub(crate) const EXPORT_REPORT_COUNTS: MsgDef = MsgDef {
     id: "export-report-counts",
     params: &["errors", "warnings", "infos"],
 };
+/// Export texte, 5e ligne d'un TS : origine de l'heure d'arrivée (`arrival` : `estimated`).
+pub(crate) const EXPORT_REPORT_ARRIVAL: MsgDef = MsgDef {
+    id: "export-report-arrival",
+    params: &["arrival"],
+};
 /// Critère du filtre : gravités.
 pub(crate) const EXPORT_FILTER_SEVERITIES: MsgDef = MsgDef {
     id: "export-filter-severities",
@@ -1020,6 +1025,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_REPORT_FILTER,
     EXPORT_REPORT_FILTER_NONE,
     EXPORT_REPORT_COUNTS,
+    EXPORT_REPORT_ARRIVAL,
     EXPORT_FILTER_SEVERITIES,
     EXPORT_FILTER_FAMILIES,
     EXPORT_FILTER_SUB_FAMILIES,

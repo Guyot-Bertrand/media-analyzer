@@ -457,8 +457,7 @@ impl Tables {
                 self.scrambled_seen[at] = true;
                 let m = place(
                     programs,
-                    // Confirmée faute de CAT dans la seconde d'arrivée qui suit : estimée.
-                    occurrence(&CAT_MISSING, Indicator::Cat).estimated(),
+                    occurrence(&CAT_MISSING, Indicator::Cat),
                     slot,
                     Some(pid),
                 );
@@ -584,8 +583,11 @@ impl Tables {
             {
                 break;
             }
-            if let Some((_, m)) = self.cat_pending.pop_front() {
+            if let Some((due, m)) = self.cat_pending.pop_front() {
                 self.cat.errors += 1;
+                // Confirmée faute de CAT dans la seconde d'arrivée qui suit : estimée. Sans aucune
+                // base de temps (`due` vide), confirmée à la fin sans heure lue : pas de marque.
+                let m = if due.is_some() { m.estimated() } else { m };
                 Self::emit(out, Indicator::Cat, m);
             }
         }
@@ -1664,6 +1666,7 @@ mod tests {
     }
 
     /// Flux embrouillé sans base de temps (aucun PCR) : la candidate 2.6 est donnée à la fin.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
     #[test]
     fn scrambled_without_cat_nor_timebase_is_reported_at_the_end() {
         let m = SynthMux::new(4_000_000, 1.0);
@@ -1680,6 +1683,8 @@ mod tests {
         let cat = occ(&out, Indicator::Cat);
         assert_eq!(cat.len(), 1, "{cat:?}");
         assert_eq!((cat[0].pid, cat[0].packet), (Some(0x101), Some(k as u64)));
+        // Aucune heure d'arrivée : le délai de grâce n'a rien lu, le message n'est pas « estimé ».
+        assert_eq!((cat[0].arrival, cat[0].arrival_source), (None, None));
     }
 
     #[ma_trace::covers("TS.TR2.CAT.01")]

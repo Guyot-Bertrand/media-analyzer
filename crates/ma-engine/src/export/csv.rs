@@ -4,11 +4,13 @@
 //! Colonnes ([`HEADER`]) : `seq`, `run`, `severity` (`error`, `warning`, `info`), `family`
 //! (`file`, `transport`, `video`, `decode`, `tr101290`, `syntax` : noms du contrat),
 //! `sub_family`, `video` et `decode_idx` (image du message, `ReportRow::frame`), `offset`
-//! (octet), `pid`, `packet`, `program`, `arrival_s` (ticks de 27 MHz en secondes, 9 décimales),
+//! (octet), `pid`, `packet`, `program`, `arrival_s` (ticks de 27 MHz en secondes, 9 décimales ;
+//! toute heure d'arrivée est estimée d'après les PCR),
 //! `id` (identifiant Fluent) et `params` (`nom=valeur` séparés par `;`, noms triés ; PID en
 //! décimal ; dans une valeur, `%`, `;` et `=` encodés en `%25`, `%3B`, `%3D`), puis
-//! `arrival_source` (ajoutée en dernier, RPT.ARRIVAL.01 : `estimated` si le contrôle qui a levé le
-//! message dépend de l'heure d'arrivée, estimée d'après les PCR ; vide sinon). Un champ absent
+//! `arrival_source` (ajoutée en dernier, RPT.ARRIVAL.01 : `estimated` si le **contrôle** qui a levé
+//! le message dépend de l'heure d'arrivée, estimée ; vide sinon, même avec `arrival_s`). Le CSV
+//! n'a pas d'en-tête de fichier : l'origine de l'heure n'y est dite que par cette colonne. Un champ absent
 //! est vide ; un champ qui contient `,`, `"`, `\n` ou `\r` est mis entre guillemets (guillemet
 //! doublé).
 

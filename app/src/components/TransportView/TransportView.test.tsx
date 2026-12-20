@@ -109,6 +109,35 @@ describe("transport view", () => {
     expect(dashboardCalls(transport)).toHaveLength(2);
   });
 
+  test("arrival times of occurrences are marked as estimated", async () => {
+    covers("RPT.ARRIVAL.01");
+    // 2.4 : dernière occurrence sans heure d'arrivée (avant la base de temps) : dite par son paquet, sans marque.
+    const dash = (): TrDashboard => {
+      const d = syntheticDashboard("complete");
+      return {
+        ...d,
+        indicators: d.indicators.map((v) =>
+          v.indicator === "2.4" && v.last !== null ? { ...v, last: { ...v.last, arrival: null } } : v,
+        ),
+      };
+    };
+    renderView(engine(dash));
+    await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+    for (const cell of ["tr-first", "tr-last"]) {
+      const at = within(row("1.4")).getByTestId(cell).closest("[role=gridcell]");
+      if (!(at instanceof HTMLElement)) throw new Error("cellule absente");
+      const mark = within(at).getByTestId("tr-arrival-estimated");
+      expect(mark).toHaveTextContent("≈");
+      expect(mark.getAttribute("data-tip")).toBe("Heure d’arrivée estimée d’après les PCR");
+      expect(mark).toHaveAccessibleName("Heure d’arrivée estimée d’après les PCR");
+    }
+    const first = within(row("2.4")).getByTestId("tr-first").closest("[role=gridcell]");
+    const last = within(row("2.4")).getByTestId("tr-last").closest("[role=gridcell]");
+    if (!(first instanceof HTMLElement) || !(last instanceof HTMLElement)) throw new Error("cellule absente");
+    expect(within(first).queryByTestId("tr-arrival-estimated")).not.toBeNull();
+    expect(within(last).queryByTestId("tr-arrival-estimated")).toBeNull();
+  });
+
   test("dashboard shows engine states counts and jumps to the first occurrence", async () => {
     const transport = engine(() => syntheticDashboard("complete"));
     const { store } = renderView(transport);
