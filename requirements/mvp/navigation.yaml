@@ -96,6 +96,7 @@
   # 2026-12-20 (M7, question 14) : critère validé par le porteur ; flux à rafraîchissement progressif ajouté. Défaut ouvert relevé par le nouveau test (laissé au coordinateur) :
   # le moteur ne retient un point de reprise (SEI recovery point) que sur une image I, pas sur une P ; le test pont du mode
   # RAP sur `h264_360p_intra_refresh` est marqué « échec attendu » (`navigation.spec.ts`) jusqu'à la correction.
+  # 2026-12-20 : correction reportée par le porteur à l'étape préparatoire de M8 (docs/05, « Reports après le MVP »).
   acceptance:
     - En mode RAP, toutes les vignettes sont des RAP et la navigation suivante/précédente saute de RAP en RAP.
     - En mode I, toutes les vignettes sont des images I.
