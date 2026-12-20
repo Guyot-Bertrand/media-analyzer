@@ -421,6 +421,12 @@ function Row({
   onJump: (o: OccurrenceRef | null) => void;
 }): JSX.Element {
   const t = useT();
+  // Source des heures d'arrivée dite par le moteur (`RootInfo.arrival`, RPT.ARRIVAL.01), comme la
+  // barre d'état : la marque « estimée » ne se déduit pas de la seule présence d'une heure.
+  const estimated = useApp((s) => {
+    const root = s.session?.file?.root;
+    return root?.type === "transport_stream" && root.arrival === "estimated";
+  });
   const name = INDICATOR_NAMES[v.indicator];
   const running = analysis.state === "running";
   const led = stateLed(v.state, running);
@@ -441,8 +447,8 @@ function Row({
     const label = o.arrival === null ? t("tr-at-packet", where) : formatArrival(o.arrival);
     return (
       <span role="gridcell" className="tr-c-at">
-        {o.arrival !== null && (
-          // Toute heure d'arrivée est estimée d'après les PCR (RPT.ARRIVAL.01, `RootInfo` du moteur).
+        {o.arrival !== null && estimated && (
+          // Heure estimée d'après les PCR (RPT.ARRIVAL.01), selon `RootInfo.arrival` du moteur.
           <Tooltip content={t("report-arrival-estimated-tip")}>
             <span
               className="tr-estimated mono"
