@@ -16,7 +16,6 @@ same_text = [
     "data-slices",
     "data-stat-inter",
     "data-stat-intra",
-    "data-stat-skip",
     "data-track-scte35",
     "data-tref",
     "fmt-h264",
@@ -43,6 +42,7 @@ same_text = [
     "welcome-mod-ts-tip",
     "export-view-col-pid",
     "export-view-col-stream-type",
+    "export-view-key-slices",
     "export-view-key-tier",
     "export-view-key-tiles",
 
