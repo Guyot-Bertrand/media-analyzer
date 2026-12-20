@@ -742,3 +742,107 @@ Toujours manquante : module noyau `nfsd` non chargé, montage NFS réservé à r
 - La part de la charge due à d'autres programmes n'est pas relevée par ce banc (pas de « hors appli »).
 - Le rendu matériel de la page n'est pas prouvé par un relevé indépendant (WebKitGTK masque le nom WebGL).
 - PERF.MEM.01 et RPT.SCALE.01 sont tenus avec une large marge (37 % ; 63 % au plus juste, la mémoire du rapport) ; PERF.SEEK.01 avec 11 % (447 ms contre 500) sous cette charge.
+
+## 11. M7, 3e partie : campagne au calme sous écran virtuel (Tâche 8, 2026-12-20)
+
+`cargo xtask measure --screen xvfb` (aucune série sur l'écran réel : l'accord du porteur n'est pas donné pour ce plan), code mesuré **88c71c1** (copie propre, `dirty: false`), fenêtre de l'application sous Xvfb (1920×1080, dpr 1), le 2026-12-20 de 17 h 04 à 17 h 17 UTC (18 h 04 à 18 h 17, heure de Paris) ; passe matérielle (VA-API, « Décodage : matériel ») puis passe logicielle. Poste de bureau partagé, **calme au lancement** (`loadavg` 0,13 avant la commande ; aucun relancement pour cause de charge). Nouveautés depuis §10 : partage NFS monté par la ligne de `/etc/fstab` posée par le porteur (PERF.NET.01 mesurée), alignement des vidéos secondaires, heure d'arrivée estimée, en-tête du flux et clé en ellipse. Résultats bruts : `target/measure/results.json` et `target/measure/raw/` (non versionnés).
+
+### 11.1 Résultats
+
+| Exigence | Critère | Mesure | Seuil | Verdict |
+|---|---|---|---|---|
+| PERF.OPEN.01 | 1re image à cache froid, max de 3 | 425 ms (p50 322 ; résident 0 %) | < 2 000 ms | tenu |
+| PERF.OPEN.01 | saut au-delà de l'index : attente signalée puis image | indicateur `goto-pending` vu, image à 8,4 s (indexation en cours) ; 0 échec | 0 échec | tenu |
+| PERF.SEEK.01 | sauts p95 (100), matériel | 373 ms (p50 256, max 419) | < 500 ms | tenu |
+| PERF.SEEK.01 | images fausses des sauts | 0 | 0 | tenu |
+| PERF.SEEK.01 | sauts p95 (100), décodage logiciel | 663 ms (p50 476, max 849) | publié | publié |
+| PERF.STEP.01 | pas avant p95, zoom Ajusté | 76 ms (p50 50, p99 109, max 125) | < 100 ms | tenu |
+| PERF.STEP.01 | images fausses des pas avant | 0 | 0 | tenu |
+| PERF.STEP.01 | pas avant p95, zoom 100 % | **150 ms** (p50 56, p99 162, max 202 ; 200 images non contrôlées) | < 100 ms | **échoué** |
+| PERF.STEP.02 | pas arrière p95 (200 ms) | **135 ms** (p50 68, p99 173) | < 100 ms | **échoué** |
+| PERF.STEP.02 | pas arrière max | 193 ms | < 250 ms | tenu |
+| PERF.STEP.02 | images fausses des pas arrière | 0 | 0 | tenu |
+| PERF.XFER.01 | octets par image principale au zoom Ajusté, max | 0,67 Mo (670 283 octets) | < 4 Mo | tenu |
+| PERF.XFER.01 | transferts pleine résolution (matériel) | 0 | 0 | tenu |
+| PERF.MEM.01 | pic de la somme des RSS (parcours) | 1 338,3 Mo (1 276 Mio : moteur 611, WebKitWebProcess 618, WebKitNetworkProcess 48) | < 2 000 Mo | tenu |
+| PERF.NET.01 | 1re image sur NFS à 5 ms (cache froid) | 497 ms (titre à 286 ms ; fichier non résident) | publié | publié |
+| PERF.NET.01 | sauts p95 (100) sur NFS à 5 ms | 593 ms (p50 297, p99 1 375, max 1 450) | publié | publié |
+| PERF.NET.01 | troncature pendant la lecture : message, application utilisable | message « Le fichier a été tronqué pendant la lecture. » en 13,0 s ; utilisable ; 0 échec | 0 échec | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'indexation (75 pas), matériel | 48 ms (max 79) | < 100 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'analyse (332 pas), matériel | 61 ms (max 169) | < 100 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'indexation (71 pas), logiciel | 66 ms (max 104) | < 100 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'analyse (275 pas), logiciel | **178 ms** (p99 358, max 598) | < 100 ms | **échoué** |
+| PERF.JOB.01 | annulation, max de 5 | 125 ms (p50 95) | < 500 ms | tenu |
+| PERF.JOB.01 | résultats partiels lisibles | aux 5 essais | 0 échec | tenu |
+| RPT.SCALE.01 | affichage du rapport, max de 10 | 78 ms | < 1 000 ms | tenu |
+| RPT.SCALE.01 | fin du rapport, max de 10 | 71 ms | < 1 000 ms | tenu |
+| RPT.SCALE.01 | hausse de la mémoire du moteur (instance neuve) | 105,4 Mo | < 200 Mo | tenu |
+
+Autres relevés : ouverture jusqu'au titre 951 ms, indexation de `uhd_big` 8,2 s, analyses finies à 22,6 s ; pas avant à 200 ms p95 87 ms (sans seuil propre) ; pas après un lot de vignettes p95 91 ms ; vignettes à la position finale en 0,34 à 0,57 s après les séries matérielles, 1,0 s après les sauts logiciels, aucune en échec ; repos de 10 min : 1 099 Mio, 0,8 % d'un processeur ; `badPixels` 0 sur toutes les séries contrôlées. Points de contrôle : `screen: "xvfb"` (1920×1080, dpr 1), `uhdMode: "hardware"` sur la passe matérielle puis `software` de bout en bout sur la passe logicielle.
+
+**Statuts** : PERF.NET.01 passe à `implemented` (tous ses critères `passed` ou `published`) ; PERF.OPEN.01, PERF.SEEK.01, PERF.XFER.01, PERF.MEM.01 et RPT.SCALE.01 restent `implemented`. Restent `validated`, seuils inchangés : PERF.STEP.01 (100 %), PERF.STEP.02 (p95) et PERF.JOB.01 (analyse en décodage logiciel). Commentaires datés ajoutés dans `requirements/mvp/performance.yaml`.
+
+### 11.2 Charge par série
+
+Charge sur 1 min (`/proc/loadavg`) au lancement et à la fin de chaque série ; la charge compte aussi les fils de l'application elle-même (décodage 4K, indexation, analyses).
+
+| Série | Lancement | Fin | Attente de la garde |
+|---|---|---|---|
+| `uhd_big:next` | 3,65 | 3,60 | 0 |
+| `uhd_big:prev` | 3,60 | 3,25 | 0 |
+| `uhd_big:jump` | 3,25 | 2,88 | 0 |
+| `uhd_big:next-200ms` | 2,88 | 3,31 | 0 |
+| `uhd_big:next-100pct` | 3,31 | 3,61 | 0 |
+| `uhd_big:after-thumbs` | 3,61 | 3,53 | 0 |
+| `uhd_big:open-cold` | 1,40 | 2,62 | 0 |
+| `uhd_big:job-cancel` | 1,71 | 2,24 | 0 |
+| `uhd_big:xfer-fit` | 2,24 | 2,30 | 0 |
+| `tr_flood_5m:report` | 2,30 | 2,04 | 0 |
+| `nfs:uhd_big` | 2,04 | 2,80 | 0 |
+| `nfs:truncate` | 2,80 | 2,39 | 0 |
+| logiciel `uhd_big:job-respond` | 2,39 | **10,21** | 0 |
+| logiciel `uhd_big:jump` | 3,92 | 8,85 | 30 s |
+
+Le poste était calme avant la commande (0,13), mais les séries de navigation démarrent à 2,9 à 3,65 : cette charge est en grande partie celle de l'application elle-même (ses processus et WebKit, juste après l'ouverture et les analyses du fichier de 4 Go), que le banc ne sépare pas de celle des autres programmes (§10.2). Aucune série n'a attendu la garde, sauf les sauts logiciels (30 s, la charge de la série précédente étant montée à 10).
+
+### 11.3 Comparaison avec les campagnes précédentes
+
+p95 en ms sauf mention. `t4b` : b1a2821, Xvfb, calme (§7) ; §8 : dfb577b, Xvfb, charge de fin jusqu'à 2,43 ; §10 : 137d8ad, écran réel, charge 3,5 à 4,75 ; §11 : 88c71c1, Xvfb, calme au lancement.
+
+| Mesure | `t4b` | §8 | §10 (écran réel) | §11 | Seuil |
+|---|---|---|---|---|---|
+| pas avant (Ajusté) | 62 | 73 | 100 | **76** | < 100 |
+| pas avant à 100 % | 68 | 80 | 132 | **150** | < 100 |
+| pas avant à 200 ms | 71 | 150 | 132 | 87 | — |
+| pas arrière p95 / max | 80 / 216 | 125 / 184 | 144 / 318 | **135** / 193 | < 100 / < 250 |
+| sauts (matériel) | 340 | 440 | 447 | 373 | < 500 |
+| sauts (logiciel) | — | — | 746 | 663 | publié |
+| 1re image à cache froid, max | — | 397 | 354 | 425 | < 2 000 |
+| pic RSS du parcours | 1 169 Mio | 1 144 Mio | 1 209 Mio | 1 276 Mio | < 2 000 Mo |
+| octets par image (Ajusté) | — | 0,67 Mo | 0,67 Mo | 0,67 Mo | < 4 Mo |
+| réponse pendant l'indexation / l'analyse | — | 33 / 70 | 80 / 105 | 48 / 61 | < 100 |
+| réponse en logiciel (indexation / analyse) | — | — | 152 / 184 | 66 / **178** | < 100 |
+| annulation, max | — | 99 | 139 | 125 | < 500 |
+| rapport : affichage / fin, max | — | 80 / 51 | 116 / 67 | 78 / 71 | < 1 000 |
+| hausse mémoire du rapport | — | 102,4 Mo | 74,8 Mo | 105,4 Mo | < 200 Mo |
+
+### 11.4 Lecture, seuils non tenus
+
+Aucun seuil n'est changé ; aucun défaut du code n'est désigné par cette seule exécution.
+
+- **PERF.STEP.01 à 100 %** (150 ms contre 80 ms au §8 et 68 ms à `t4b`) : seule la queue est atteinte (p50 56 ms, comme les autres séries ; p95 150, p99 162). Découpage p95 : octets 93, posé 112, peint 150, soit environ 57 ms de page, plus que les 22 ms de page du zoom Ajusté (§10.4). Le zoom 100 % affiche une région visible de l'image 2160p et la série n'est pas contrôlée (200 images non contrôlées). La série suit la série de pas à 200 ms ; elle est mesurée une seule fois : la dispersion d'une exécution à l'autre n'est pas connue. Le résultat du zoom Ajusté (76 ms) est tenu.
+- **PERF.STEP.02** (pas arrière 135 ms ; max 193 ms tenu) : proche du §8 (125 ms, même mode Xvfb), loin de `t4b` (80 ms). Le temps supplémentaire est avant l'arrivée de l'image (octets p95 114 ms sur 135), c'est-à-dire dans le moteur et le décodage arrière, pas dans la page. Le `t4b` (b1a2821) précède l'alignement des vidéos secondaires et l'heure d'arrivée estimée ; cette exécution ne permet pas de dire si l'écart vient d'eux, de l'état du poste ou de la dispersion.
+- **PERF.JOB.01 en décodage logiciel pendant l'analyse** (178 ms, max 598 ; la charge monte à 10,2) : le décodage 4K logiciel occupe les processeurs, comme au §10 (184 ms). En matériel, les deux réponses sont tenues avec de la marge (48 et 61 ms), ce que la campagne du §10 n'obtenait pas (80 et 105 ms) sous charge. La question reste celle de l'option (d) de la question 2 (préciser si ce critère vaut en décodage logiciel).
+
+### 11.5 PERF.NET.01
+
+Mesurée pour la première fois : partage NFS du conteneur local (10.250.250.2, `target/measure-nfs/mnt`, latence 5 ms par `tc netem`), monté sans sudo par la ligne `user,noauto` de `/etc/fstab`. 1re image à 497 ms, sauts p95 593 ms (p50 297 ; quelques sauts lents, max 1 450 ms), publiés sans seuil ; troncature en cours de lecture : message d'erreur et application utilisable, 0 échec. Le partage est démonté et son conteneur retiré par l'outil à la fin.
+
+### 11.6 Garde de livraison et réserves
+
+`cargo xtask trace --release` (avec les résultats de tests de `cargo xtask ci` : `--results unit=target/nextest/ci/junit.xml`, `ui=` vitest, Playwright mock et pont, `e2e=` Tauri) : **rouge**, 8 erreurs, et plus aucune sur PERF.NET.01 ni sur la validité des mesures (code mesuré = code courant, copie propre). Causes : PERF.STEP.01 (100 %, 150 ms), PERF.STEP.02 (p95 135 ms) et PERF.JOB.01 (analyse en décodage logiciel, 178 ms) en échec de mesure, et ces trois exigences, plus UI.LAYOUT.01 et I18N.LANG.01, non implémentées. Les deux dernières attendent l'accord du porteur (question 5 : comparaison aux maquettes et français par défaut / anglais complet). Contrairement à ce que le plan attendait, la garde ne signale pas de « mesure de l'écran réel manquante » : elle lit les résultats du commit sans distinguer l'écran ; l'exigence de l'écran réel est une règle de la commande de livraison (`--screen real --real-screen-consent`), pas une erreur de `trace`. Sans les résultats de tests passés en argument, `trace --release` ajoute une centaine d'erreurs « aucun test qui passe » : ce n'est pas un défaut des exigences.
+
+- Une seule exécution : la dispersion d'une campagne à l'autre n'est pas connue.
+- Le banc ne sépare pas la charge de l'application de celle des autres programmes.
+- Le rendu matériel de la page sous Xvfb n'est pas prouvé par un relevé indépendant (WebKitGTK masque le nom WebGL).
+- La campagne sur l'écran réel, au calme, reste à lancer avec l'accord du porteur, au moment qu'il choisit (`cargo xtask measure --screen real --real-screen-consent`).
