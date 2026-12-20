@@ -142,6 +142,7 @@ Barre de position : ─┬────┬────◆─┬────┬─
 
 Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2a/M2b et M6a/M6b. Chacun se termine par un résultat utilisable.
 
+- **Étape préparatoire (M8-0)** (décision du porteur, 2026-12-20) : alignement propre de chaque vidéo d'un programme (remplace le compromis de M7, corrige la réserve de la Tâche 9b de M7) et points de reprise H.264 sur images P (report de M7, NAV.MODE.01). Spec et plan propres ; fusionnée avant M8a. M8b en dépend : les pistes d'un MP4 ont chacune leur repère de temps.
 - **M8a — Sources et HLS sur TS** : regroupement de `TsFile` et `EsFile`, `Source` HTTP et `Source` segmentée, cache des segments, résolveur. Lecture et contrôle des playlists HLS (§3.3), dont l'avertissement de direct et l'alignement entre variantes sur TS. Variante TS analysée de bout en bout, événements ID3 et SCTE-35 repérés, table des segments, onglet Segments (sans arbre de boîtes), « Ouvrir une URL », reports du §3.6.
 - **M8b — MP4/MOV/fMP4** : analyseur ISO BMFF, démultiplexage, `Alignment` élargi, MP4/MOV/fMP4 seuls, puis variantes HLS en fMP4/CMAF (`EXT-X-MAP`). Événements `emsg`, `emib`/`emeb`, et arbre des boîtes dans l'onglet Segments. Fragment fMP4 seul, avec désignation de son segment d'initialisation (§3.4).
 - **M8c — DASH** : MPD et modèles de segments, contrôles DASH, variantes TS ou fMP4 réutilisant M8a et M8b, périodes multiples.

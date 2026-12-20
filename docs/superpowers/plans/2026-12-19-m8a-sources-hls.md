@@ -10,7 +10,7 @@
 
 **Spec :** `docs/superpowers/specs/2026-12-19-m8-ott-mp4-design.md` (décisions 1 à 12, dont §3.3 bis : reconstitution des segments non listés). Le plan couvre le sous-plan **M8a** (§4 de la spec). M8b (MP4/fMP4) et M8c (DASH) auront leurs propres plans.
 
-**Point de départ :** ce plan a été écrit sur `main` à v0.7.0 (da11c05), pendant M7. **Rien ne s'exécute avant la fusion de M7 dans `main`.** Les numéros de ligne cités ne sont que des repères : on cherche par nom.
+**Point de départ :** ce plan a été écrit sur `main` à v0.7.0 (da11c05), pendant M7, puis rebasé le 2026-12-20 sur `main` après la fusion de M7 (c413651). **Préalable : l'étape préparatoire de M8** (alignement de chaque vidéo d'un programme, points de reprise H.264 sur images P ; décision du porteur du 2026-12-20, spec et plan propres) est fusionnée avant la Tâche 0. Les numéros de ligne cités ne sont que des repères : on cherche par nom.
 
 ## Contraintes globales
 
@@ -36,12 +36,12 @@ Cinq cas que la spec implique sans les nommer et qu'un utilisateur rencontrera. 
 
 ---
 
-### Tâche 0 : recalage après M7
+### Tâche 0 : recalage après M7 et l'étape préparatoire
 
 **Fichiers :** aucun en propre (branche).
 
-- [ ] **Étape 1 :** créer la branche `feat/m8a` depuis `main` après la fusion de M7, puis y reprendre la spec et ce plan (`git cherry-pick` des commits de `feat/m8-preparation`).
-- [ ] **Étape 2 :** relever ce que M7 a changé dans les endroits que touche ce plan. Il faut regarder `requirements/config.yaml`, `xtask/src/requirements.rs`, `xtask/src/corpus.rs` (dont `BARS_MUXRATE`, `make_bars`), `TitleBar.tsx` (menus Analyse et Aide, récents), la commande de mesure locale (`xtask/src/measure.rs`), `app/src/store/prefs.ts` (`RecentFile`) et la vérification i18n. Noter les écarts dans le journal d'exécution, au début de `.superpowers/sdd/2026-12-19-m8a/progress.md`.
+- [ ] **Étape 1 :** créer la branche `feat/m8a` depuis `main` après la fusion de l'étape préparatoire ; y reprendre la spec et ce plan (`git rebase main` de `feat/m8-preparation`, ou `git cherry-pick` de ses commits).
+- [ ] **Étape 2 :** relever ce que l'étape préparatoire a changé dans les endroits que touche ce plan : `crates/ma-ts/src/index.rs` (segments de PTS, `IndexOptions`), `crates/ma-ts/src/tracks.rs` et `align.rs` (rattachement des unités, désormais par vidéo), la base temporaire (`ma-store`), le contrat (`contract/*`). La Tâche 8 s'appuie sur ce nouveau modèle : une discontinuité déclarée ouvre un segment **pour chaque vidéo** du programme et pour le rattachement des unités, sans passer par une vidéo de référence. Noter les écarts dans le journal d'exécution, au début de `.superpowers/sdd/2026-12-19-m8a/progress.md`. (Le relevé des changements de M7 a été fait au rebasage du 2026-12-20 : `BARS_MUXRATE` et `make_bars` sont dans `xtask/src/corpus.rs`, la mesure locale dans `xtask/src/measure.rs`, `RecentFile` dans `app/src/store/prefs.ts`, la vérification i18n par `cargo xtask i18n` ; `ArrivalSource` existe, la Tâche 9 n'ajoute qu'une valeur si besoin ; `report.mute_after` est toujours figé à la création de la base, la Tâche 10 reste due.)
 - [ ] **Étape 3 :** lancer `cargo xtask ci`. Attendu : vert. C'est la base de référence.
 
 ### Tâche 1 : exigences du lot M8 (à valider par le porteur)
@@ -435,11 +435,14 @@ TransportAnalysis::prepare(store, format, start, len, settings, discontinuities:
 
   Ailleurs, rien ne change : un saut de CC ou de PCR entre deux segments est un vrai défaut (décision 8).
 
+  Avec le modèle de l'étape préparatoire (segments par vidéo), le nouveau segment de PTS s'ouvre pour **chaque** vidéo du programme et les unités des autres pistes suivent la règle de rattachement par vidéo de cette étape ; un test vérifie le cas d'un programme à deux vidéos (`declared_offset_splits_every_video`).
+
 - [ ] **Étape 1 :** écrire les tests. On construit en mémoire deux TS courts avec `ma_ts::testutil`/`ma-bits` : le second a une autre base de PTS et de PCR et des CC qui ne suivent pas. On les met bout à bout.
   - `declared_offset_starts_new_pts_segment` : avec l'offset de jonction déclaré, `TsIndex::segments(pid)` a 2 segments et aucun message `ts-pts-discontinuity` n'est levé.
   - `undeclared_join_reports_cc_errors` : sans déclaration, des erreurs CC (1.4) sont levées au paquet de jonction.
   - `declared_join_no_cc_no_pcr_errors` : avec déclaration, aucun 1.4, 2.3 ni 2.3b au paquet de jonction.
   - `declared_offset_mid_packet_applies_next_packet` : un offset qui ne tombe pas sur un début de paquet s'applique au paquet suivant.
+  - `declared_offset_splits_every_video` : programme à deux vidéos, offset déclaré → chaque vidéo a 2 segments, et l'alignement de chaque vidéo de part et d'autre de la jonction ne mêle pas les unités des deux côtés.
 - [ ] **Étape 2 :** `cargo nextest run -p ma-ts -p ma-tr101290 declared_discontinuity`. Attendu : ÉCHEC.
 - [ ] **Étape 3 :** implémenter. Ajouter un curseur sur la liste triée dans la boucle de paquets de l'indexeur et dans celle de l'analyse, pour un coût de O(1) par paquet. La règle des 10 % de la passe d'indexation tient toujours (banc existant).
 - [ ] **Étape 4 :** `cargo nextest run -p ma-ts -p ma-tr101290`. Attendu : vert, tests existants compris.
