@@ -721,7 +721,7 @@ fn frame_data_carries_sequence_picture_and_grids() {
 }
 
 /// DATA.PIC.01, question 14 (2026-12-20) : les paramètres présents de l'image 0 de `ts_ref` disent
-/// la SEI préfixe de son AU (FFmpeg `trace_headers` : AUD, VPS, SPS, PPS, SEI préfixe, tranche),
+/// la SEI préfixe de son AU (`FFmpeg` `trace_headers` : AUD, VPS, SPS, PPS, SEI préfixe, tranche),
 /// comme les vignettes ; l'AUD n'en est pas.
 #[test]
 #[ma_trace::covers("DATA.PIC.01")]
@@ -744,6 +744,9 @@ fn frame_data_lists_the_sei_of_the_access_unit() {
 fn trace_value(u: &TraceUnit, name: &str) -> Option<i64> {
     u.fields.iter().find(|f| f.name == name).map(|f| f.value)
 }
+
+/// Bornes de tiles d'une image en CTB : colonnes, puis lignes.
+type TileBounds = (Vec<u32>, Vec<u32>);
 
 /// Bornes en CTB tirées des largeurs `<prefix>[i]` (moins 1) de `trace_headers`, la dernière
 /// colonne (ou ligne) prenant le reste jusqu'à `total` (§6.5.1, `uniform_spacing_flag = 0`).
@@ -796,7 +799,7 @@ fn tiles_and_slices_of_tiles_b_cisco_match_trace_headers() {
     // nombre de tranches (un segment indépendant ouvre une tranche,
     // `first_slice_segment_in_pic_flag` une image).
     let mut ppss: std::collections::HashMap<i64, &TraceUnit> = std::collections::HashMap::new();
-    let mut pictures: Vec<((Vec<u32>, Vec<u32>), u32)> = Vec::new();
+    let mut pictures: Vec<(TileBounds, u32)> = Vec::new();
     for u in &trace {
         if u.title == "Picture Parameter Set" {
             ppss.insert(
