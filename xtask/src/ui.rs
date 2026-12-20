@@ -619,6 +619,9 @@ fn dev_urls(bridge_url: &str) -> Option<(String, String)> {
 /// Port du serveur Vite de `--dev` (celui de [`VITE_ORIGIN`]).
 const VITE_PORT: u16 = 5173;
 
+/// Attente maximale de l'URL imprimée par le pont.
+const BRIDGE_URL_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Attente maximale du démarrage de Vite.
 const VITE_START: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -711,13 +714,16 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
             })
         })
     };
-    let Ok(url) = url_rx.recv() else {
+    let Ok(url) = url_rx.recv_timeout(BRIDGE_URL_WAIT) else {
         bridge_cancel.store(true, Ordering::SeqCst);
         let ended = bridge.join();
         if let Ok(Err(e)) = ended {
             return Err(e);
         }
-        anyhow::bail!("ma-bridge s'est arrêté sans imprimer son URL");
+        anyhow::bail!(
+            "ma-bridge n'a pas imprimé son URL (arrêté, ou plus de {} s)",
+            BRIDGE_URL_WAIT.as_secs()
+        );
     };
     let vite_cancel = Arc::new(AtomicBool::new(false));
     let mut vite = None;

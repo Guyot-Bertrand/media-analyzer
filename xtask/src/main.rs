@@ -261,6 +261,9 @@ fn trace(args: &TraceArgs) -> anyhow::Result<bool> {
 }
 
 fn main() -> anyhow::Result<ExitCode> {
+    // Pour toute commande : SIGINT/SIGTERM arrêtent les groupes de processus des étapes lancées par
+    // `proc` (sinon un Ctrl+C ne tuerait que xtask et laisserait les étapes orphelines).
+    proc::install_stop_handler()?;
     let ok = match Cli::parse().cmd {
         Cmd::Trace(args) => trace(&args)?,
         Cmd::Corpus {
