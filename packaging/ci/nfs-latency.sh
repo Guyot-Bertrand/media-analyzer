@@ -50,6 +50,8 @@ LABEL=org.media-analyzer.measure-nfs
 MOUNT_OPTS="vers=4.2,proto=tcp,port=2049,ro,soft,timeo=50,retrans=2"
 DELAY_MS=5
 PRIVILEGE=3
+# État tenu par une autre mesure vivante : rien n'est fait, rien n'est défait (xtask : NFS_STATE_HELD).
+HELD=4
 
 usage() {
     echo "usage : $0 up ÉTAT CORPUS | $0 down ÉTAT" >&2
@@ -98,7 +100,7 @@ sweep() {
         [[ ! -f $state/owner.pid ]] || pid="$(<"$state/owner.pid")"
         if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
             echo "$state est tenu par le processus $pid (une mesure en cours ?) : un seul état à la fois" >&2
-            exit 1
+            exit "$HELD"
         fi
         if mounted "$state/mnt" && ! bounded 60 umount -l "$state/mnt" 2>/dev/null; then
             echo "montage laissé par une mesure interrompue : à démonter par le porteur :" >&2
@@ -115,6 +117,15 @@ down() {
     local state mnt code=0
     state="$(realpath -m -- "$1")"
     mnt="$state/mnt"
+    # Un état tenu par un autre processus vivant que l'appelant n'est pas à défaire.
+    if [[ -f $state/owner.pid ]]; then
+        local owner
+        owner="$(<"$state/owner.pid")"
+        if [[ $owner =~ ^[0-9]+$ && $owner != "$PPID" ]] && kill -0 "$owner" 2>/dev/null; then
+            echo "$state est tenu par le processus $owner : rien n'est démonté ni retiré" >&2
+            return "$HELD"
+        fi
+    fi
     if mounted "$mnt"; then
         # Démontage simple, puis paresseux : le montage, partagé, peut être copié dans l'espace de
         # noms d'une session (snap) qui le tient « occupé » ; le paresseux le détache quand même.
@@ -176,7 +187,7 @@ up() {
     trap on_exit EXIT
     trap 'fail 1 "partage NFS : interrompu"' INT TERM
     mkdir -p "$export_dir" "$mnt"
-    echo "$PPID" >"$STATE/owner.pid"
+    echo "$PPID" >"$STATE/owner.pid.tmp" && mv -f "$STATE/owner.pid.tmp" "$STATE/owner.pid"
     ln "$corpus/uhd_big.ts" "$export_dir/uhd_big.ts" ||
         fail 1 "lien physique de uhd_big.ts impossible : ÉTAT ($STATE) doit être sur le système de fichiers du corpus"
     ln "$corpus/ts_ref.ts" "$export_dir/ts_ref.ts" || fail 1 "lien physique de ts_ref.ts impossible"

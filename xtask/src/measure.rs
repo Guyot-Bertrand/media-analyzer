@@ -672,7 +672,7 @@ fn run_window(
         Some(Err(e)) => Err(anyhow::anyhow!("partage NFS : {e}")),
         _ => crate::proc::run_limited("banc de la fenêtre", &mut c, BENCH_LIMIT),
     };
-    if nfs.is_some() {
+    if nfs_down_needed(nfs.as_ref()) {
         nfs_down(root, &state);
     }
     drop(hold);
@@ -711,6 +711,35 @@ fn nfs_fstab_line(root: &Path) -> String {
     )
 }
 
+/// Code de sortie de `nfs-latency.sh up` quand l'état est tenu par une autre mesure vivante.
+const NFS_STATE_HELD: i32 = 4;
+
+/// État du partage tenu par une autre mesure vivante : cette mesure n'a rien mis en place et ne doit
+/// rien démonter.
+#[derive(Debug)]
+struct NfsStateHeld;
+
+impl std::fmt::Display for NfsStateHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "partage tenu par une autre mesure en cours (un seul à la fois) : critères de \
+             PERF.NET.01 manquants, rien démonté",
+        )
+    }
+}
+
+impl std::error::Error for NfsStateHeld {}
+
+/// Faut-il lancer `nfs-latency.sh down` après le banc ? Non si le partage n'a pas été demandé, ou
+/// s'il est tenu par une autre mesure vivante (le démonter la casserait).
+fn nfs_down_needed(nfs: Option<&anyhow::Result<Option<NfsShare>>>) -> bool {
+    match nfs {
+        None => false,
+        Some(Err(e)) => e.downcast_ref::<NfsStateHeld>().is_none(),
+        Some(Ok(_)) => true,
+    }
+}
+
 /// Code de sortie de `nfs-latency.sh up` quand une commande privilégiée est nécessaire (commandes
 /// imprimées pour le porteur).
 const NFS_NEEDS_PRIVILEGE: i32 = 3;
@@ -735,6 +764,7 @@ fn nfs_up(root: &Path, state: &Path, corpus: &Path) -> anyhow::Result<Option<Nfs
         .current_dir(root);
     match crate::proc::status_limited("partage NFS", &mut c, NFS_UP_LIMIT)? {
         Some(s) if s.success() => {}
+        Some(s) if s.code() == Some(NFS_STATE_HELD) => return Err(NfsStateHeld.into()),
         end => {
             eprintln!(
                 "partage NFS non monté ({}) : critères de PERF.NET.01 manquants",
@@ -2632,6 +2662,50 @@ mod tests {
                 .collect();
             assert_eq!(Some(got), expected_criteria(&req), "{req}");
         }
+    }
+
+    #[test]
+    fn held_state_never_triggers_nfs_down() {
+        let held: anyhow::Result<Option<NfsShare>> = Err(NfsStateHeld.into());
+        let other: anyhow::Result<Option<NfsShare>> = Err(anyhow::anyhow!("autre"));
+        assert!(!nfs_down_needed(None));
+        assert!(!nfs_down_needed(Some(&held)));
+        assert!(nfs_down_needed(Some(&other)));
+        assert!(nfs_down_needed(Some(&Ok(None))));
+        assert!(NfsStateHeld.to_string().contains("rien démonté"));
+        // Le code du script est celui de xtask.
+        let script = include_str!("../../packaging/ci/nfs-latency.sh");
+        assert!(script.contains(&format!("HELD={NFS_STATE_HELD}\n")));
+    }
+
+    #[test]
+    fn script_down_refuses_a_state_held_by_a_live_process() {
+        // Sans docker ni montage : un état factice tenu par un `sleep` vivant, lancé et tué ici.
+        struct Kill(std::process::Child);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let holder = Kill(Command::new("sleep").arg("30").spawn().unwrap());
+        let dir = std::env::temp_dir().join(format!("ma-nfs-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("mnt")).unwrap();
+        std::fs::write(dir.join("owner.pid"), holder.0.id().to_string()).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/ci/nfs-latency.sh");
+        let out = Command::new("timeout")
+            .args(["20", "bash"])
+            .arg(script)
+            .arg("down")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let intact = dir.join("owner.pid").is_file() && dir.join("mnt").is_dir();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.status.code(), Some(NFS_STATE_HELD), "{out:?}");
+        assert!(intact, "l'état de la mesure vivante a été touché");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("rien n'est démonté"));
     }
 
     #[test]
