@@ -13,11 +13,14 @@
 //!   (spec M7 partie 3, § 4) : toutes les vidéos d'un programme sont supposées partager cadence,
 //!   PTS et images clés. Pour une vidéo V2 qui n'est pas la vidéo de référence R de son
 //!   programme (1er programme qui la déclare), l'alignement de l'image N de V2 est celui de
-//!   l'image de R de **même PTS du flux** dans le segment de **même numéro** que celui de
-//!   l'image de V2, rendu pour V2 (`video_pid`, `pres_idx` de V2) ; `captions` est lu dans
-//!   l'image de V2. Sans telle image : `AlignError::NoReferenceFrame` (jamais une image
-//!   voisine), sauf pendant l'indexation pour une image au-delà de ce que R a publié
-//!   (`NotPublished`). Jamais de partage entre deux programmes. `NotReferenceVideo` : vidéo
+//!   l'image de R de **même PTS du flux** (vérifié sur l'AU de R : un PTS d'index relevé par
+//!   R20 ne compte pas), cherchée dans le segment de R qui couvre la position de l'image de V2
+//!   dans le fichier et ses deux voisins (les numéros de segment sont propres à chaque PID) ;
+//!   parmi les images trouvées, la plus proche dans le fichier, si la suivante en est au moins
+//!   deux fois plus loin (sinon : ambigu). Rendu pour V2 (`video_pid`, `pres_idx` de V2) ;
+//!   `captions` est lu dans l'image de V2. Sans telle image ou si c'est ambigu :
+//!   `AlignError::NoReferenceFrame` (jamais une image voisine ni d'un autre moment), sauf
+//!   pendant l'indexation pour une image au-delà de ce que R a publié (`NotPublished`). Jamais de partage entre deux programmes. `NotReferenceVideo` : vidéo
 //!   indexée qu'aucun programme ne déclare. Solution propre, plus tard (même § 4) : un repère
 //!   par vidéo ;
 //! - pistes : celles du programme de V (`TrackRow::program`, 1er programme qui déclare le PID :
@@ -97,8 +100,8 @@ pub enum AlignError {
     /// La vidéo n'est la vidéo de référence d'aucun programme.
     #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
     NotReferenceVideo,
-    /// Vidéo secondaire d'un programme dont l'image n'a pas d'image de même PTS (et de même
-    /// segment) dans la vidéo de référence du programme.
+    /// Vidéo secondaire d'un programme dont l'image n'a pas d'image de même PTS du flux, sans
+    /// ambiguïté, dans la vidéo de référence du programme.
     #[error("pas d'image de même instant dans la vidéo de référence du programme")]
     NoReferenceFrame,
     #[error(transparent)]
@@ -191,7 +194,8 @@ impl TsIndex {
     /// Unités de chaque autre piste du programme de la vidéo `video_pid` rattachées à son image
     /// de rang de présentation `pres_idx`, avec leur statut (règle dans le module `align`).
     /// Une vidéo qui n'est pas la vidéo de référence de son programme reçoit l'alignement de
-    /// l'image de même PTS (et de même segment) de la vidéo de référence (compromis M7).
+    /// l'image de même PTS du flux de la vidéo de référence, la plus proche dans le fichier
+    /// (compromis M7, règle dans le module).
     ///
     /// # Errors
     /// `UnknownVideo` (PID qui n'est pas une vidéo indexée), `NotPublished`, `NotReferenceVideo`
@@ -205,17 +209,14 @@ impl TsIndex {
         if let Some(program) = self.reference_program(video_pid) {
             return self.aligned_in(program, video_pid, pres_idx, frame);
         }
-        // Vidéo secondaire : image de même PTS du flux, dans le segment de même numéro, de la
-        // vidéo de référence du programme ; `captions` est lu dans l'image de la vidéo choisie.
+        // Vidéo secondaire : image de même PTS du flux de la vidéo de référence du programme, la
+        // plus proche dans le fichier ; `captions` est lu dans l'image de la vidéo choisie.
         let program = self
             .program_of_video(video_pid)
             .ok_or(AlignError::NotReferenceVideo)?;
         let reference = self
             .reference_video(program)
             .ok_or(AlignError::NotReferenceVideo)?;
-        let segs = self.segments(video_pid);
-        let i = segment_index(&segs, frame.decode_idx).ok_or(AlignError::NotPublished)?;
-        let seg = segs[i].seg;
         let au = self
             .au(video_pid, frame.decode_idx)?
             .ok_or(AlignError::NotPublished)?;
@@ -224,24 +225,55 @@ impl TsIndex {
         let complete = self.progress().complete;
         let ref_segs = self.segments(reference);
         let raw33 = u64::try_from(au.pts_raw.rem_euclid(1 << 33)).unwrap_or(0);
-        let found = ref_segs.iter().find(|s| s.seg == seg).and_then(|s| {
+        // Segment de R qui couvre la position de l'image de V2 dans le fichier (les numéros de
+        // segment sont propres à chaque PID), et ses deux voisins : une image de V2 multiplexée
+        // juste après le début d'un segment de R peut encore appartenir au précédent.
+        let covering = ref_segs
+            .partition_point(|s| s.start_offset <= au.pes_packet)
+            .saturating_sub(1);
+        let mut found: Vec<(u64, u32, Frame)> = Vec::new();
+        for s in ref_segs
+            .iter()
+            .skip(covering.saturating_sub(1))
+            .take(if covering == 0 { 2 } else { 3 })
+        {
             let t = s.anchor.saturating_add(wrap_diff(raw33, s.anchor_raw33));
-            let pres = self
-                .with_video(reference, |v| v.pres_idx_of_pts(t, seg))
-                .flatten()?;
-            let f = self
-                .with_video(reference, |v| frame_of(v, pres))
-                .flatten()?;
-            Some((pres, f))
-        });
-        let Some((ref_pres, ref_frame)) = found else {
+            let hit = self
+                .with_video(reference, |v| {
+                    let pres = v.pres_idx_of_pts(t, s.seg)?;
+                    Some((pres, frame_of(v, pres)?))
+                })
+                .flatten();
+            let Some((pres, f)) = hit else { continue };
+            // PTS du flux de l'image trouvée : un PTS d'index relevé (R20, PTS répété ou
+            // estimé) n'est pas l'instant de l'image de V2.
+            let Some(ref_au) = self.au(reference, f.decode_idx)? else {
+                continue;
+            };
+            if ref_au.pts_raw.rem_euclid(1 << 33) != au.pts_raw.rem_euclid(1 << 33) {
+                continue;
+            }
+            found.push((ref_au.pes_packet.abs_diff(au.pes_packet), pres, f));
+        }
+        found.sort_by_key(|c| c.0);
+        // La plus proche dans le fichier, si aucune autre n'en est à moins du double de sa
+        // distance : sinon, ambigu.
+        let best = match found.as_slice() {
+            [] => None,
+            [one] => Some(one),
+            [first, second, ..] => (second.0 > first.0.saturating_mul(2)).then_some(first),
+        };
+        let Some(&(_, ref_pres, ref_frame)) = best else {
+            if !found.is_empty() {
+                return Err(AlignError::NoReferenceFrame);
+            }
             // Pendant l'indexation, une image au-delà de ce que la vidéo de référence a publié
             // peut encore trouver sa jumelle : pas encore publiée, pas refusée.
-            let ahead = ref_segs.last().is_none_or(|l| {
-                l.seg < seg
-                    || (l.seg == seg
-                        && l.anchor.saturating_add(wrap_diff(raw33, l.anchor_raw33)) > l.hi)
-            });
+            let ahead = ref_segs.len() <= covering + 1
+                && ref_segs.last().is_none_or(|l| {
+                    au.pes_packet >= l.start_offset
+                        && l.anchor.saturating_add(wrap_diff(raw33, l.anchor_raw33)) > l.hi
+                });
             return Err(if !complete && ahead {
                 AlignError::NotPublished
             } else {
