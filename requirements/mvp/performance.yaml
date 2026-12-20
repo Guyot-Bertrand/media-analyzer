@@ -60,6 +60,9 @@
   # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
   # poste chargé (3,5 à 4,75) : pas avant p95 100 ms (seuil strict < 100) au zoom Ajusté, 132 ms à 100 % ;
   # reste validated (seuil inchangé, question 2 au porteur, 05 « Questions au porteur »).
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne au calme sous Xvfb (88c71c1) : pas avant
+  # p95 76 ms au zoom Ajusté (tenu), 150 ms à 100 % (seuil strict < 100 : non tenu) ; reste validated (seuil
+  # inchangé) ; la campagne sur l'écran réel reste à faire, avec l'accord du porteur.
   status: validated
 
 - id: PERF.STEP.02
@@ -81,6 +84,8 @@
   # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
   # poste chargé (3,5 à 4,75) : pas arrière p95 144 ms, max 318 ms ; reste validated (seuil inchangé,
   # question 2 au porteur, 05 « Questions au porteur »).
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne au calme sous Xvfb (88c71c1) : pas arrière
+  # p95 135 ms (non tenu), max 193 ms (tenu) ; reste validated (seuil inchangé) ; écran réel à refaire.
   status: validated
 
 - id: PERF.XFER.01
@@ -170,7 +175,10 @@
   source: 02 §3.1, §6.1 ; 04 §4.7
   # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10.5) : toujours manquante à la campagne de livraison (module
   # nfsd non chargé, montage réservé à root) ; reste validated (question 4 au porteur).
-  status: validated
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : mesurée sous Xvfb (88c71c1), partage monté par la
+  # ligne de /etc/fstab du porteur : 1re image 497 ms, sauts p95 593 ms (publiés), troncature signalée, 0 échec ;
+  # tous les critères passed ou published : implemented. La campagne sur l'écran réel la mesurera de nouveau.
+  status: implemented
 
 - id: PERF.JOB.01
   title: Analyses longues annulables avec progression
@@ -187,6 +195,9 @@
   # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
   # poste chargé (3,5 à 4,75) : réponse p95 80 ms pendant l'indexation, 105 ms pendant l'analyse ;
   # en décodage logiciel 152 et 184 ms ; annulation 139 ms ; reste validated (seuil inchangé, question 2 au porteur).
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne au calme sous Xvfb (88c71c1) : réponse p95
+  # 48 ms (indexation) et 61 ms (analyse) en matériel (tenu), 66 ms (indexation) et 178 ms (analyse) en décodage
+  # logiciel (non tenu) ; annulation 125 ms ; reste validated (seuil inchangé) ; écran réel à refaire.
   status: validated
 
 - id: PERF.HW.01
