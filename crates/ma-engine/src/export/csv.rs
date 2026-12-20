@@ -4,20 +4,24 @@
 //! Colonnes ([`HEADER`]) : `seq`, `run`, `severity` (`error`, `warning`, `info`), `family`
 //! (`file`, `transport`, `video`, `decode`, `tr101290`, `syntax` : noms du contrat),
 //! `sub_family`, `video` et `decode_idx` (image du message, `ReportRow::frame`), `offset`
-//! (octet), `pid`, `packet`, `program`, `arrival_s` (ticks de 27 MHz en secondes, 9 décimales),
+//! (octet), `pid`, `packet`, `program`, `arrival_s` (ticks de 27 MHz en secondes, 9 décimales ;
+//! toute heure d'arrivée est estimée d'après les PCR),
 //! `id` (identifiant Fluent) et `params` (`nom=valeur` séparés par `;`, noms triés ; PID en
-//! décimal ; dans une valeur, `%`, `;` et `=` encodés en `%25`, `%3B`, `%3D`). Un champ absent
+//! décimal ; dans une valeur, `%`, `;` et `=` encodés en `%25`, `%3B`, `%3D`), puis
+//! `arrival_source` (ajoutée en dernier, RPT.ARRIVAL.01 : `estimated` si le **contrôle** qui a levé
+//! le message dépend de l'heure d'arrivée, estimée ; vide sinon, même avec `arrival_s`). Le CSV
+//! n'a pas d'en-tête de fichier : l'origine de l'heure n'y est dite que par cette colonne. Un champ absent
 //! est vide ; un champ qui contient `,`, `"`, `\n` ou `\r` est mis entre guillemets (guillemet
 //! doublé).
 
 use std::fmt::Write as _;
 
-use crate::api::{FamilyName, MsgRef, ParamValue, ReportRow, Severity};
+use crate::api::{ArrivalSource, FamilyName, MsgRef, ParamValue, ReportRow, Severity};
 
 /// Ligne d'en-tête (sans fin de ligne).
 pub(crate) const HEADER: &str = concat!(
     "seq,run,severity,family,sub_family,video,decode_idx,offset,",
-    "pid,packet,program,arrival_s,id,params"
+    "pid,packet,program,arrival_s,id,params,arrival_source"
 );
 
 /// Ticks par seconde de l'horloge de 27 MHz.
@@ -39,6 +43,12 @@ pub(crate) fn family_name(f: FamilyName) -> &'static str {
         FamilyName::Decode => "decode",
         FamilyName::Tr101290 => "tr101290",
         FamilyName::Syntax => "syntax",
+    }
+}
+
+pub(crate) fn arrival_source_name(a: ArrivalSource) -> &'static str {
+    match a {
+        ArrivalSource::Estimated => "estimated",
     }
 }
 
@@ -141,13 +151,15 @@ pub(crate) fn row(out: &mut String, r: &ReportRow) {
     field(out, &r.description.id);
     out.push(',');
     field(out, &params(&r.description));
+    out.push(',');
+    out.push_str(r.arrival_source.map_or("", arrival_source_name));
     out.push('\n');
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::FrameRef;
+    use crate::api::{ArrivalSource, FrameRef};
 
     fn sample() -> ReportRow {
         ReportRow {
@@ -177,6 +189,7 @@ mod tests {
             program: Some(1),
             arrival: Some(27_000_000 + 13_500_000),
             cause: None,
+            arrival_source: None,
         }
     }
 
@@ -188,7 +201,7 @@ mod tests {
             out,
             concat!(
                 "12,3,warning,tr101290,p1,256,7,1880,257,10,1,1.500000000,",
-                "ts-cc-gap,expected=3;got=-5;pid=257\n"
+                "ts-cc-gap,expected=3;got=-5;pid=257,\n"
             )
         );
         assert_eq!(HEADER.split(',').count(), out.trim_end().split(',').count());
@@ -207,7 +220,22 @@ mod tests {
         };
         let mut out = String::new();
         row(&mut out, &global);
-        assert_eq!(out, "12,3,warning,tr101290,p1,,,,,,,,file-short,\n");
+        assert_eq!(out, "12,3,warning,tr101290,p1,,,,,,,,file-short,,\n");
+    }
+
+    /// RPT.ARRIVAL.01 : colonne `arrival_source` ajoutée en dernier, `estimated` ou vide.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
+    #[test]
+    fn arrival_source_is_the_last_column() {
+        assert!(HEADER.ends_with(",params,arrival_source"), "{HEADER}");
+        let marked = ReportRow {
+            arrival_source: Some(ArrivalSource::Estimated),
+            ..sample()
+        };
+        let mut out = String::new();
+        row(&mut out, &marked);
+        assert!(out.ends_with(";pid=257,estimated\n"), "{out}");
+        assert_eq!(HEADER.split(',').count(), out.trim_end().split(',').count());
     }
 
     #[test]

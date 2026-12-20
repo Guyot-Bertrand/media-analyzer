@@ -8,18 +8,10 @@ use std::fmt::Write as _;
 use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorFormatter, ErrorKind};
 
-/// Lignes d'utilisation du binaire (aide et erreurs sans sous-commande), alignées sous la
-/// première après le titre « Utilisation : ».
+/// Lignes d'utilisation du binaire (aide et erreurs), alignées sous la première après le titre
+/// « Utilisation : ».
 pub const USAGE: &str = "media-analyzer [--static DIR] [FICHIER]
-              media-analyzer --browser [--port N] [--no-browser] [--static DIR]
-              media-analyzer serve [--port N] [--static DIR]
-              media-analyzer url [--port N] [--with-token]";
-
-/// Ligne d'utilisation de `serve`.
-pub const USAGE_SERVE: &str = "media-analyzer serve [--port N] [--static DIR]";
-
-/// Ligne d'utilisation de `url`.
-pub const USAGE_URL: &str = "media-analyzer url [--port N] [--with-token]";
+              media-analyzer --browser [--no-browser] [--static DIR]";
 
 /// Modèle de l'aide du binaire.
 pub const HELP: &str = "\
@@ -32,19 +24,6 @@ Arguments :
 
 Options :
 {options}
-
-Commandes :
-{subcommands}
-";
-
-/// Modèle de l'aide d'une sous-commande.
-pub const HELP_SUBCOMMAND: &str = "\
-{about}
-
-Utilisation : {usage}
-
-Options :
-{options}
 ";
 
 /// Titre de la ligne d'utilisation que clap place dans le contexte d'une erreur.
@@ -52,13 +31,20 @@ const CLAP_USAGE: &str = "Usage: ";
 /// Titre français, et retrait des lignes suivantes (aligné sous la première).
 const USAGE_TITLE: &str = "Utilisation : ";
 
-/// Port d'écoute : entier de 0 à 65535 (même plage que `u16`), message d'erreur en français.
+/// Fichier à ouvrir : `serve` et `url` seuls sont les sous-commandes retirées de la 0.7
+/// (service de session), jamais un fichier ; `./serve` désigne un fichier de ce nom.
 ///
 /// # Errors
-/// Texte qui n'est pas un entier de cette plage.
-pub fn port(s: &str) -> Result<u16, String> {
-    s.parse()
-        .map_err(|_| "nombre entier de 0 à 65535 attendu".to_owned())
+/// `serve` ou `url`, en français.
+pub fn file(s: &str) -> Result<std::path::PathBuf, String> {
+    if matches!(s, "serve" | "url") {
+        Err(format!(
+            "sous-commande retirée : {s} n'existe plus (media-analyzer --browser pour le \
+             navigateur) ; pour un fichier de ce nom, écrire ./{s}"
+        ))
+    } else {
+        Ok(s.into())
+    }
 }
 
 /// Rendu des erreurs de clap en français : message, suggestion éventuelle, ligne d'utilisation,
@@ -227,15 +213,12 @@ mod tests {
     }
 
     #[test]
-    fn port_parser_is_french() {
-        assert_eq!(port("27820"), Ok(27820));
-        assert_eq!(port("0"), Ok(0));
-        for bad in ["", "abc", "-1", "65536"] {
-            assert_eq!(
-                port(bad),
-                Err("nombre entier de 0 à 65535 attendu".to_owned())
-            );
+    fn removed_subcommands_are_not_files() {
+        for gone in ["serve", "url"] {
+            assert!(file(gone).unwrap_err().starts_with("sous-commande retirée"));
         }
+        assert_eq!(file("./serve"), Ok(std::path::PathBuf::from("./serve")));
+        assert_eq!(file("a.ts"), Ok(std::path::PathBuf::from("a.ts")));
     }
 
     #[test]
@@ -376,14 +359,8 @@ mod tests {
     /// Erreurs de l'analyse réelle : ligne d'utilisation française comprise.
     #[test]
     fn parse_errors_carry_the_french_usage() {
-        let e = Cli::try_parse_fr(["media-analyzer", "serve", "--x"]).unwrap_err();
-        assert_eq!(e.exit_code(), 2);
-        let text = e.render().to_string();
-        assert!(
-            text.contains(&format!("Utilisation : {USAGE_SERVE}")),
-            "{text}"
-        );
         let e = Cli::try_parse_fr(["media-analyzer", "--x"]).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
         let text = e.render().to_string();
         assert!(
             text.contains("Utilisation : media-analyzer [--static DIR] [FICHIER]\n              media-analyzer --browser"),
@@ -394,6 +371,5 @@ mod tests {
             let e = Cli::try_parse_fr(["media-analyzer", flag]).unwrap_err();
             assert_eq!(e.exit_code(), 0, "{flag}");
         }
-        assert!(Cli::try_parse_fr(["media-analyzer", "url"]).is_ok());
     }
 }

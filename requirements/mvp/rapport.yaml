@@ -5,15 +5,16 @@
   description: Le rapport liste les messages avec Type (icône et couleur), Famille, Sous-famille, Image, Position (octet) et Description traduite.
   domain: F17
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # 2026-12-13 (M6a, ronde 1) : message global pris sur `tts_h264` (aucune des 14 lignes de `tr_cc` n'est globale ;
   # moteur réel, `tts_h264` n'a qu'un message, `tr-format-unsupported`, sans image ni position)
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; nombre de messages (14) ajouté.
   # Critère précédent :
   #   - Les 12 messages du TS de référence apparaissent avec ces six colonnes renseignées (Image et Position « — » pour les messages globaux).
   # Critère de la Tâche 10 avant la ronde 1 :
   #   - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`) ; Image et Position valent « — » pour un message global (sans image ni position).
   acceptance:
-    - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`).
+    - Sur `tr_cc`, le rapport liste ses 14 messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`).
     - Sur `tts_h264`, le message global `tr-format-unsupported` (sans image ni position) a Image et Position à « — ».
   levels: [unit, ui]
   source: 01 §F17 ; 03 §4.9 ; maquette Report.dc.html
@@ -24,13 +25,16 @@
   description: Filtres par type, famille et sous-famille ; recherche dans les descriptions ; compteurs erreurs / avertissements / infos cliquables qui filtrent.
   domain: F17
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Cliquer le compteur « 3 erreurs » ne laisse que les 3 erreurs.
   #   - Rechercher « PCR » ne laisse que les messages dont la description contient PCR.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; compteurs Avertissements et Infos, filtres Famille et Sous-famille ajoutés.
   acceptance:
     - Sur `tr_cc`, cliquer le compteur des erreurs ne laisse que ses 6 erreurs (les 6 occurrences 1.4 des attendus du manifeste).
     - Sur `tr_pcr`, rechercher « PCR » ne laisse que les messages dont la description contient PCR.
+    - Sur `tr_cc`, cliquer le compteur des avertissements ne laisse que ses 8 avertissements (transport) ; sur `h264_720p_closed`, le compteur des infos ne laisse que ses infos.
+    - "Sur `tr_cc`, le filtre Famille ne laisse que la famille choisie (Transport : 8 messages ; TR 101 290 : les 6 erreurs) et le filtre Sous-famille que la sous-famille choisie (« tracks » : 2 ; « continuity » : 6)."
   levels: [ui]
   source: 03 §4.9
   status: implemented
@@ -40,10 +44,11 @@
   description: Les messages identiques (même règle, même PID) sont regroupés en une ligne dépliable avec leur nombre.
   domain: F17
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Les 3 erreurs de continuity counter sur 0x0101 forment un groupe « × 3 » qui se déplie en 3 lignes.
   #   - Le regroupement peut être désactivé.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; aucun changement.
   acceptance:
     - Sur `tr_cc`, les erreurs de continuité (1.4) de même règle sur 0x0101 forment un groupe « × 4 » qui se déplie en 4 lignes (des 5 occurrences 1.4 du manifeste sur 0x0101, le doublon du paquet 16 060 a sa propre règle, donc son propre groupe).
     - Le regroupement peut être désactivé.
@@ -71,7 +76,7 @@
     - Double-cliquer la première erreur 1.4 du fichier tr_cc (paquet inscrit au manifeste) rend courante l'image de ce paquet dans toutes les vues.
   levels: [ui, e2e]
   source: 03 §3 (synchronisation), §4.9 ; critère reformulé en M3 (spec M3 §7, §10)
-  status: validated
+  status: implemented
 
 - id: RPT.SCALE.01
   title: Rapport de plusieurs millions de messages
@@ -80,13 +85,18 @@
   lot: MVP
   acceptance:
     - Avec 5 millions de messages, l'ouverture du rapport et un défilement jusqu'à la fin prennent moins de 1 s chacun, et la mémoire du processus moteur augmente de moins de 200 Mo.
-  levels: [unit, ui]
+  # 2026-12-19 (M7, Tâche 13) : niveau measure ajouté (`cargo xtask measure`, exigé par la garde de
+  # livraison) ; la couverture e2e de `report.e2e.ts` reste ; avant : levels: [unit, ui]
+  levels: [unit, ui, measure]
   source: 02 §3.6
   # 2026-12-15 (M6a, Tâche 23) : reste validated — critère de durée (< 1 s) et de mémoire, non mesuré à travers le pont (spec M6a §3.3) : M6b.
   # 2026-12-16 (M6b, Tâche 13) : reste validated — dans la fenêtre, `tr_flood` (220 194 messages) : rapport
   # affiché en 106 ms et fin du rapport en 76 ms (p95, 13-mesures-m6b.md §3.1) ; 5 M de messages mesurés
   # côté moteur seulement (08 §5, 11 §6), pas de corpus à 5 M pour l'interface (05, « Reports de M6b »).
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : `tr_flood_5m` (5 094 924 messages), affichage 116 ms et
+  # fin 67 ms (max de 10), hausse de la mémoire du moteur 74,8 Mo ; tous les critères tenus : implemented.
+  status: implemented
 
 - id: RPT.EXPORT.01
   title: Export CSV et texte
@@ -98,6 +108,29 @@
     - L'export texte est lisible et suit la langue de l'interface.
   levels: [unit, ui]
   source: 01 §F17 ; 02 §4.3 (formats)
+  status: implemented
+
+- id: RPT.ARRIVAL.01
+  title: Heure d'arrivée estimée, dite
+  description: L'origine de l'heure d'arrivée est dite pour le fichier ; tout message dont le contrôle dépend de l'heure d'arrivée est marqué « estimée » dans le rapport et les exports.
+  domain: F17
+  lot: MVP
+  # 2026-12-20 (M7, 3e partie, Tâche 7) : décision du porteur (Q12). L'outil ne lit l'heure d'arrivée
+  # dans aucun fichier (l'horodatage d'un TS de 192 octets n'est pas lu) : il l'estime toujours d'après
+  # les PCR (débit médian, `ma_ts::ArrivalClock`). Contrôles relevés dans le code qui lisent l'heure
+  # d'arrivée, donc marqués : 1.3 et 1.5 (intervalles), 1.6, 2.6 (`tr-cat-missing`, délai de grâce
+  # d'une seconde d'arrivée), 2.3a (`tr-pcr-repetition`, `tr-pcr-absent`) et 2.5 (`tr-pts-repetition`,
+  # `tr-pts-absent`). Non marqués : 1.1, 1.2, 1.4, 2.1, 2.2, 2.3b et 2.4 (valeurs de PCR et offsets),
+  # contenus de tables (`table_id`, embrouillage), informations.
+  # 2026-12-20 (Tâche 7, correction 1, revue) : critère ajouté (tableau de bord TR, en-tête du texte,
+  # 2.6 sans base de temps) ; les trois critères précédents sont inchangés.
+  acceptance:
+    - "Un TS (188 ou 192 octets) dit dans les informations du fichier « Heure d'arrivée : estimée d'après les PCR » (contrat `RootInfo::TransportStream.arrival`)."
+    - Les messages de 1.3, 1.5, 1.6, 2.6 (`tr-cat-missing`), 2.3a et 2.5 portent `arrival_source = estimated` ; un message de continuité (1.4) ou de syntaxe ne porte rien.
+    - Le rapport montre « ≈ » devant la description d'un message marqué, avec l'infobulle « Heure d'arrivée estimée d'après les PCR » ; l'export CSV a une dernière colonne `arrival_source` (`estimated` ou vide) et l'export texte le dit après la description.
+    - "Le tableau de bord TR montre « ≈ » (même infobulle) devant toute heure d'arrivée d'occurrence ; l'en-tête de l'export texte d'un TS dit « Heure d'arrivée : estimée d'après les PCR » ; un 2.6 confirmé sans aucune base de temps ne porte pas la marque."
+  levels: [unit, ui]
+  source: spec M7 partie 3 §5 ; décision du porteur Q12 (2026-12-20)
   status: implemented
 
 - id: RPT.LOG.01

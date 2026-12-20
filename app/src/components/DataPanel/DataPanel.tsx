@@ -8,12 +8,13 @@
 // l'index (`entry.time`) : seul le PTS du flux est affiché.
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
-import type { AlignRuleName, Alignment, FrameData, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
-import { useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
+import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
+import { useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
+import { EngineFailure } from "../../api/errors";
 import { EmptyState, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -97,6 +98,39 @@ function Pending(): JSX.Element {
   return <p className="dp-note">{t("state-loading")}</p>;
 }
 
+/** Valeurs propres à une image, montrées ensemble : celles de l'onglet `tab`, `null` si pas encore lues. */
+interface Picture {
+  session: number;
+  video: number;
+  tab: TabId;
+  item: FrameItem;
+  /** Onglet « Séquence / Image ». */
+  frame: FrameData | null;
+  /**
+   * Onglet « Transport » : alignement, ou refus du moteur (`unsupported`, quelle qu'en soit la
+   * raison : vidéo qui n'est la vidéo de référence d'aucun programme, `not_reference_video` ;
+   * image d'une vidéo secondaire sans image de même instant dans la vidéo de référence de son
+   * programme, `no_reference_frame`), réponse aussi complète.
+   */
+  alignment: Alignment | AlignRefusal | null;
+}
+
+/** Refus de l'alignement de l'image (réponse du moteur, pas un échec). */
+interface AlignRefusal {
+  refused: Failure;
+}
+
+/** Vrai pour un refus du moteur (`unsupported`, toute raison) : l'alignement ne s'applique pas à cette image. */
+function isTrackRefusal(e: Failure | null): e is EngineFailure {
+  return e instanceof EngineFailure && e.error.type === "unsupported";
+}
+
+function samePicture(a: Picture, b: Picture): boolean {
+  return (
+    a.session === b.session && a.video === b.video && a.tab === b.tab && a.item === b.item && a.frame === b.frame && a.alignment === b.alignment
+  );
+}
+
 export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const t = useT();
   const msg = useMsg();
@@ -122,13 +156,15 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const base = session !== null && video !== null ? { session, video } : null;
   // Règle commune `useFrameItem` : l'image cherchée par son rang (jamais `items[0]`), absente
   // dite pas encore indexée (relue quand l'index avance) ou jamais (indexation arrêtée).
-  const { item, query: itemQ, missing } = useFrameItem(base, presIdx);
+  const { item: read, query: itemQ, missing } = useFrameItem(base, presIdx);
 
   // Rubrique « Séquence / Image ».
   const seqTab = tab === "seq";
   const frameQ = useEngineQuery(
     "frame_data",
-    seqTab && base !== null && item !== null ? { ...base, decode_idx: item.decode_idx } : null,
+    seqTab && base !== null && read !== null ? { ...base, decode_idx: read.decode_idx } : null,
+    // Même lecture que la vue Vidéo.
+    { shared: true },
   );
   // Nombre d'images, durée et débit grandissent pendant l'indexation : relus à la fin, et entre-temps
   // chaque fois que les images publiées de la piste ont doublé depuis la dernière lecture (un nombre
@@ -160,19 +196,61 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
     "frames_window",
     !seqTab && base !== null ? { ...base, mode: "all", pres_idx: 0, count: 1 } : null,
   );
-  const partialAlign = useRef(false);
+  const alignAgain = useRef(false);
   const alignQ = useEngineQuery(
     "alignment",
     !seqTab && base !== null && presIdx !== null ? { ...base, pres_idx: presIdx } : null,
-    // Liste peut-être incomplète pendant l'indexation : relue quand l'index avance.
-    { refreshOn: (e) => e.type === "index_progress" && partialAlign.current },
+    // Liste peut-être incomplète, ou image pas encore publiée (`not_ready`), pendant l'indexation :
+    // relue quand l'index avance (sans attendre le pas suivant).
+    { refreshOn: (e) => e.type === "index_progress" && alignAgain.current },
   );
-  const alignment: Alignment | null = valueOf(alignQ);
-  const partial = alignment?.tracks.some((tr) => tr.status.type === "partial") ?? false;
+  const lastAlignment = valueOf(alignQ);
+  // Refus propre à la piste : réponse de l'image courante (`errorOf` ne rend que l'échec de la
+  // requête en cours), jamais un échec qui retire l'image gardée.
+  const alignError = errorOf(alignQ);
+  // Objet stable d'un rendu à l'autre (`samePicture` compare par identité).
+  const refusal = useMemo<AlignRefusal | null>(() => (isTrackRefusal(alignError) ? { refused: alignError } : null), [alignError]);
+  const again =
+    (alignError instanceof EngineFailure && alignError.error.type === "not_ready") ||
+    (lastAlignment?.tracks.some((tr) => tr.status.type === "partial") ?? false);
   // Même règle que `statsSeen` : à jour dès la validation du rendu.
   useLayoutEffect(() => {
-    partialAlign.current = partial;
+    alignAgain.current = again;
   });
+
+  // Une seule image à la fois : les valeurs de l'image d'avant restent toutes en place (`aria-busy`)
+  // jusqu'à ce que celles de la nouvelle soient toutes lues, puis changent ensemble. L'appartenance se
+  // lit dans les données (session, piste, image), pas dans l'état des requêtes : `valueOf` peut rendre
+  // la réponse d'une autre image ou d'une autre piste. Un échec, une image absente de l'index, un autre
+  // onglet, une autre piste ou un autre fichier retirent l'image gardée.
+  const isCurrent = (v: { video: number; pres_idx: number }): boolean => v.video === video && v.pres_idx === presIdx;
+  const lastFrame = valueOf(frameQ);
+  const fresh: Picture | null =
+    session === null || video === null || read === null
+      ? null
+      : {
+          session,
+          video,
+          tab,
+          item: read,
+          frame: seqTab && lastFrame !== null && isCurrent({ video: lastFrame.video, pres_idx: lastFrame.entry.pres_idx }) ? lastFrame : null,
+          alignment: seqTab ? null : refusal ?? (lastAlignment !== null && isCurrent(lastAlignment) ? lastAlignment : null),
+        };
+  const complete = fresh !== null && (seqTab ? fresh.frame : fresh.alignment) !== null;
+  const failed = missing !== null || (errorOf(itemQ) ?? (seqTab ? errorOf(frameQ) : refusal === null ? alignError : null)) !== null;
+  const [kept, setKept] = useState<Picture | null>(null);
+  let next: Picture | null = null;
+  if (complete) next = kept !== null && samePicture(kept, fresh) ? kept : fresh;
+  else if (!failed && kept !== null && kept.session === session && kept.video === video && kept.tab === tab) next = kept;
+  if (next !== kept) setKept(next);
+  // Rien de gardé (première image, échec…) : ce qui est déjà lu de l'image courante.
+  const picture = next ?? fresh;
+  const stale = picture !== null && picture.item.pres_idx !== presIdx;
+  // Valeurs de la piste : jamais celles d'une autre, rendues par `valueOf` pendant la lecture.
+  const lastStats = valueOf(statsQ);
+  const stats = lastStats?.video === video ? lastStats : null;
+  const lastFirst = valueOf(firstQ);
+  const first = lastFirst?.video === video ? (lastFirst.items[0] ?? null) : null;
 
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
     const i = TABS.indexOf(tab);
@@ -186,7 +264,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   let body: ReactNode;
   if (session === null || current === null) {
     body = <EmptyState led="off" title={t("data-empty")} body={t("data-empty-body")} />;
-  } else if (item === null) {
+  } else if (picture === null) {
     const error = errorOf(itemQ);
     body =
       error !== null ? (
@@ -199,8 +277,8 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   } else if (seqTab) {
     body = (
       <>
-        <SequenceGroup frame={valueOf(frameQ)} stats={valueOf(statsQ)} error={errorOf(frameQ) ?? errorOf(statsQ)} interp={interp} n={n} />
-        <PictureGroup frame={valueOf(frameQ)} error={errorOf(frameQ)} n={n} />
+        <SequenceGroup frame={picture.frame} stats={stats} error={errorOf(frameQ) ?? errorOf(statsQ)} interp={interp} n={n} />
+        <PictureGroup frame={picture.frame} error={errorOf(frameQ)} n={n} />
         <Group id="stats" titleId="data-group-stats" soon>
           {(["intra", "inter", "skip"] as const).map((k) => (
             <KeyValue key={k} keyId={`data-stat-${k}`} tipId="data-stat-tip" value="—" copyable={false} dim />
@@ -209,7 +287,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
       </>
     );
   } else {
-    const first = valueOf(firstQ)?.items[0] ?? null;
+    const { item, alignment } = picture;
     const pts0 = first?.pts ?? null;
     const stamp = (v: number): string => `${n(v)} · ${seconds(v)}`;
     const pts =
@@ -235,7 +313,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
           <KeyValue keyId="data-offset" tipId="data-offset-tip" value={n(item.offset)} />
           <KeyValue keyId="data-offset-hex" tipId="data-offset-hex-tip" value={`0x${item.offset.toString(16).toUpperCase()}`} />
         </Group>
-        <TracksGroup alignment={alignment} error={errorOf(alignQ)} n={n} />
+        <TracksGroup alignment={alignment} error={refusal === null ? alignError : null} n={n} />
       </>
     );
   }
@@ -278,7 +356,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
           </Tooltip>
         ))}
       </div>
-      <div className="dp-body" role="tabpanel" id="data-tabpanel" aria-labelledby={`data-tab-${tab}`}>
+      <div className="dp-body" role="tabpanel" id="data-tabpanel" aria-labelledby={`data-tab-${tab}`} aria-busy={stale || undefined}>
         <CopyContext.Provider value={copyState}>{body}</CopyContext.Provider>
       </div>
       <p className={`dp-copy-status${copyStatus?.ok === false ? " dp-error" : ""}`} role="status" data-testid="data-copy-status">
@@ -430,13 +508,24 @@ function TracksGroup({
   error,
   n,
 }: {
-  alignment: Alignment | null;
+  alignment: Alignment | AlignRefusal | null;
   error: Failure | null;
   n: (v: number) => string;
 }): JSX.Element {
   const t = useT();
+  const failureText = useFailureText();
   if (alignment === null) {
     return <Group id="tracks" titleId="data-group-tracks" error={error}>{error === null && <Pending />}</Group>;
+  }
+  if ("refused" in alignment) {
+    // Ce que le moteur dit de la piste, en note : une réponse, pas une alerte répétée à chaque pas.
+    return (
+      <Group id="tracks" titleId="data-group-tracks">
+        <p className="dp-note" data-testid="data-tracks-refused">
+          {failureText(alignment.refused).message}
+        </p>
+      </Group>
+    );
   }
   const trackValue = (track: TrackUnitsView): string => {
     const codec = track.kind.type === "audio" && track.kind.codec !== null ? ` ${AUDIO_CODEC_NAMES[track.kind.codec]}` : "";

@@ -6,7 +6,8 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 export interface Shortcut {
   keys: string;
-  run(): void;
+  /** Exécution ; l'événement dit, par `repeat`, si la touche n'est qu'une répétition automatique. */
+  run(e: KeyboardEvent): void;
   /** Raccourci actif (vrai si absent). */
   enabled?: () => boolean;
 }
@@ -73,7 +74,7 @@ export function useShortcuts(list: Shortcut[]): void {
       const hit = current.current.find((s) => matchesKeys(s.keys, e) && (s.enabled?.() ?? true));
       if (hit === undefined) return;
       e.preventDefault();
-      hit.run();
+      hit.run(e);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

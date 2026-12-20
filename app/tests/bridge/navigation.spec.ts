@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
+import { manifestFile } from "./manifest";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "always"\n' });
 
@@ -132,6 +133,8 @@ test("next and previous i frame and first last buttons on ts_ref", async ({ app 
   await button("last").click();
   await at(99);
   await expect(button("next")).toHaveAttribute("aria-disabled", "true");
+  // Sur la dernière image : plus d'image I après elle (question 14, 2026-12-20).
+  await expect(button("next_intra")).toHaveAttribute("aria-disabled", "true");
   await button("first").click();
   await at(0);
 });
@@ -171,6 +174,51 @@ test("rap and i modes filter thumbnails and stepping", async ({ app }) => {
     await expect(t).toHaveAttribute("data-rap", "intra");
   }
   await expect(page.locator('[data-testid="thumb"][data-closed-gop="false"]').first()).toBeVisible();
+});
+
+/** Images de `h264_360p_intra_refresh` (manifeste) qui ouvrent un balayage : 0, puis toutes les `gop` images. */
+function intraRefreshStarts(): number[] {
+  const m = manifestFile("h264_360p_intra_refresh");
+  const gop = Number(m.keys["gop"]);
+  return Array.from({ length: Math.ceil(m.frames / gop) }, (_, k) => k * gop);
+}
+
+// Question 14 (2026-12-20) : `h264_360p_intra_refresh` (manifeste) n'a qu'une image I, la 1re ; ses
+// points de reprise sont des P à SEI recovery point, toutes les `gop` images (0, 25, 50, 75).
+test("i mode keeps only frame 0 of an intra refresh stream", async ({ app }) => {
+  covers("NAV.MODE.01");
+  expect(intraRefreshStarts()).toEqual([0, 25, 50, 75]);
+  await app.openFile("h264_360p_intra_refresh.ts");
+  const { page } = app;
+  await expect(thumbs(page)).toHaveCount(7);
+  await page.getByRole("radio", { name: "I seules" }).click();
+  await expect(page.getByRole("radio", { name: "I seules" })).toHaveAttribute("aria-checked", "true");
+  await expect.poll(() => shownPres(page)).toEqual([0]);
+  await expect(thumb(page, 0)).toHaveAttribute("data-picture", "I");
+});
+
+// DÉFAUT DU PRODUIT relevé par ce test (Tâche 9, 2026-12-20), laissé au coordinateur : le moteur ne
+// fait un point de reprise (`RapKind::Recovery`) que d'une image I portant le SEI recovery point
+// (`crates/ma-es/src/h264.rs`, `take`), pas d'une P de rafraîchissement progressif : en mode RAP, la
+// barre ne montre que l'image 0, comme le mode I. Correction non triviale (départ du décodage sur
+// une P, images pas encore correctes) : test marqué « échec attendu » ; retirer `test.fail` une fois
+// le moteur corrigé.
+test("rap mode keeps the recovery points of an intra refresh stream", async ({ app }) => {
+  test.fail(true, "défaut ouvert : point de reprise sur une P non retenu comme RAP par le moteur");
+  covers("NAV.MODE.01");
+  const starts = intraRefreshStarts();
+  await app.openFile("h264_360p_intra_refresh.ts");
+  const { page } = app;
+  await expect(thumbs(page)).toHaveCount(7);
+  // RAP : l'image 0 et chaque point de reprise ; hors de l'image 0, des P.
+  await page.getByRole("radio", { name: "RAP" }).click();
+  await expect(page.getByRole("radio", { name: "RAP" })).toHaveAttribute("aria-checked", "true");
+  await expect.poll(() => shownPres(page)).toEqual(starts);
+  await expect(thumb(page, 0)).toHaveAttribute("data-picture", "I");
+  for (const p of starts.slice(1)) {
+    await expect(thumb(page, p)).toHaveAttribute("data-picture", "P");
+    await expect(thumb(page, p)).not.toHaveAttribute("data-rap", "none");
+  }
 });
 
 test("mouse wheel scrolls the thumbnails of ts_ref without changing the current frame", async ({ app }) => {
@@ -276,6 +324,56 @@ test("error markers of tr_cc lead to their frames", async ({ app }) => {
   // Ailleurs dans la barre : l'image la plus proche (500 images, milieu ⇒ 250).
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(cursor(page)).toHaveAttribute("data-pres", "250");
+});
+
+test("neighbouring errors of tr_cc share one marker that carries their number", async ({ app }) => {
+  covers("NAV.BAR.01");
+  const size = statSync(corpusFile("tr_cc.ts")).size;
+  await app.openFile("tr_cc.ts");
+  const { page } = app;
+  // Paquets 21 361, 21 362 et 21 378 du manifeste (image 200) : trop proches pour trois repères,
+  // un seul les porte (3 erreurs), avec les avertissements du même endroit. Les 3 erreurs sont les
+  // `[[file.expect]]` 21361, 21362 et 21378 du manifeste (source indépendante). Les 4 avertissements
+  // (7 messages en tout, « +6 au même endroit ») ne se dérivent pas d'une source indépendante :
+  // le manifeste n'attend que des erreurs ; ce nombre est relevé au moteur (injection `swap` de 8 s,
+  // continuité et resynchronisations audio), sans contre-vérification ffprobe.
+  const shared = await markerAt(page, 21_361, size);
+  const last = await markerAt(page, 21_378, size);
+  expect(await last.getAttribute("data-fraction")).toBe(await shared.getAttribute("data-fraction"));
+  await expect(shared).toHaveAttribute("data-severity", "error");
+  await expect(shared).toHaveAttribute("data-errors", "3");
+  await expect(shared).toHaveAttribute("data-count", "7");
+  await expect(shared).toHaveAttribute("aria-label", /\(\+6 au même endroit\)$/);
+  await shared.click();
+  await expect(cursor(page)).toHaveAttribute("data-pres", "200");
+});
+
+test("warning markers of tr_pts are orange and lead to their frame", async ({ app }) => {
+  covers("NAV.BAR.01");
+  const size = statSync(corpusFile("tr_pts.ts")).size;
+  await app.openFile("tr_pts.ts");
+  const { page } = app;
+  // Occurrence 2.5 du manifeste (PTS trop espacés, avertissement) : paquet 23 222 sur 0x0101, sans
+  // erreur au même endroit.
+  const m = await markerAt(page, 23_222, size);
+  await expect(m).toHaveAttribute("data-severity", "warning");
+  await expect(m).toHaveAttribute("data-errors", "0");
+  expect(await m.locator("span").evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+    await token(page, "--warn"),
+  );
+  await expect(m).toHaveAttribute("aria-label", /\(2\.5\)/);
+  // Cliquable : le curseur quitte l'image 0 et rejoint le repère.
+  await expect(cursor(page)).toHaveAttribute("data-pres", "0");
+  await m.click();
+  await expect(cursor(page)).not.toHaveAttribute("data-pres", "0");
+  const pres = await cursor(page).getAttribute("data-pres");
+  await expect(page.getByTestId("video-info")).toContainText(`Prés. ${pres}`);
+  await expect
+    .poll(async () => {
+      const left = await cursor(page).evaluate((el) => parseFloat((el as HTMLElement).style.left) / 100);
+      return Math.abs(left - (23_222 * 188) / size);
+    })
+    .toBeLessThan(0.005);
 });
 
 test("f8 from frame 0 of tr_cc reaches the first 1.4 error", async ({ app }) => {

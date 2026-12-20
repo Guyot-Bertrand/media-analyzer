@@ -1,0 +1,11 @@
+.tts-notice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-small);
+  line-height: 15px;
+  color: var(--text-2);
+}

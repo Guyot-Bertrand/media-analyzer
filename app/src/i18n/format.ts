@@ -26,6 +26,17 @@ export function formatDecimal(n: number, digits: number, l: UiLocale): string {
   return numberFormat(l, digits).format(n);
 }
 
+/** Nombre à 2 décimales au plus, sans zéros inutiles : « 25 », « 29,97 » (fr), « 29.97 » (en). */
+export function formatTrimmed(n: number, l: UiLocale): string {
+  const key = `${l}:trim2`;
+  let f = cache.get(key);
+  if (f === undefined) {
+    f = new Intl.NumberFormat(l, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+    cache.set(key, f);
+  }
+  return f.format(n);
+}
+
 /** `v` arrondi à `digits` décimales (comme l'affichera `Intl.NumberFormat`). */
 function rounded(v: number, digits: number): number {
   const f = 10 ** digits;

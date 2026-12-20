@@ -290,8 +290,9 @@ Contenu (`crates/ma-app/Cargo.toml`, `[package.metadata.deb]` et `[package.metad
 fichiers de `packaging/`) : `/usr/bin/media-analyzer`, `/usr/share/media-analyzer/app/`,
 `/usr/share/applications/media-analyzer.desktop`,
 `/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg`,
-`/usr/lib/systemd/user/media-analyzer.service` (désactivée à l'installation),
-`/usr/share/doc/media-analyzer/{README,copyright}` ; le `.rpm` retire aussi ses dossiers à la
+`/usr/share/doc/media-analyzer/{README,copyright}` ; un script d'après installation (`packaging/postinst`
+pour le `.deb`, `post_install_script` pour le `.rpm`) retire l'activation globale du service de la
+0.7.0 ; le `.rpm` retire aussi ses dossiers à la
 désinstallation (`/usr/share/media-analyzer/`, `app/`, `app/assets/`,
 `/usr/share/doc/media-analyzer/` : `post_uninstall_script`, les entrées `dir = true` de
 cargo-generate-rpm 0.21.1 échouant).
@@ -314,8 +315,9 @@ rustup (stable), Node 24, `cargo-deb` 3.8.0, `cargo xtask package --format deb` 
 FFmpeg d'abord construit par `build-ffmpeg.sh /opt/ffmpeg` et `FFMPEG_PKG_CONFIG_PATH` posée) ;
 puis l'installe et le vérifie dans un second conteneur propre avec `packaging/ci/verify-deb.sh <paquet.deb>`
 (`ldd` complet, WebKitGTK 4.1 lié, FFmpeg du système lié ou, pour 22.04, aucune `libav*` et
-FFmpeg intégré dans le binaire, pas de crochets de test, `.desktop`, unité
-systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une copie de `HEAD`
+FFmpeg intégré dans le binaire, pas de crochets de test, `.desktop`, aucun fichier systemd et
+retrait par l'installation d'un lien d'activation laissé par une 0.7.0, `media-analyzer --browser
+--no-browser` sur un port libre avec son jeton de session). Le conteneur reçoit une copie de `HEAD`
 (`git archive` : **les modifications non commitées sont ignorées**) et rien n'est monté depuis
 l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand au moins
 deux paquets Ubuntu y sont, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <
@@ -326,6 +328,100 @@ conteneurs `ma-trial-<version>-<pid>-*` sont supprimés à la sortie. Compter un
 Miroir apt lent : `MA_UBUNTU_MIRROR=http://fr.archive.ubuntu.com/ubuntu packaging/ci/docker-trial.sh
 26.04` fait pointer apt (archive et sécurité) des conteneurs de l'essai vers ce miroir ; la CI
 n'en tient pas compte.
+
+### Mesures et livraison
+
+Les exigences de niveau `measure` (`requirements/`, aujourd'hui PERF.OPEN.01, PERF.SEEK.01,
+PERF.STEP.01, PERF.STEP.02, PERF.XFER.01, PERF.MEM.01, PERF.NET.01, PERF.JOB.01, RPT.SCALE.01) se
+prouvent par une mesure locale, liée au commit, que `cargo xtask ci` ne lance jamais (trop longue,
+sensible à la charge du poste) :
+
+```bash
+cargo xtask measure                         # toutes, fenêtre sous Xvfb
+cargo xtask measure --only PERF.SEEK.01     # une exigence, réunie aux résultats du même commit
+cargo xtask measure --screen real --real-screen-consent   # écran réel : accord du porteur exigé
+```
+
+La commande construit `app/dist` (`npm ci`, `npm run build`) et le binaire de mesure (release,
+crochets de test, `target/measure/`), puis lance le banc de la fenêtre
+(`app/tests/tauri/measure.e2e.ts`, garde de charge, jamais de reprise) sous Xvfb
+(`npm run e2e:tauri`, `MA_MEASURE_SCREEN` et `WAYLAND_DISPLAY` retirés) ou, avec `--screen real`,
+sur l'écran réel (`npm run measure:screen`). Sans `--real-screen-consent`, `--screen real` est
+refusé : une série sur l'écran du porteur ne se lance qu'avec son accord, donné pour cette série.
+Tests du banc lancés (`MA_MEASURE_GREP`) : `@uhd` (parcours de `uhd_big` dans les conditions des
+campagnes précédentes : pas, sauts, mémoire ; puis ouverture à cache froid du fichier, application
+déjà lancée, saut au-delà de l'index, réponse pendant les tâches de fond, annulation, transferts),
+`@scale` (rapport de `tr_flood_5m`, 5 M de messages, application relancée : moteur neuf), `@nfs`
+(partage NFS), `@software` (passe en décodage logiciel, en dernier : réglage `video.hw_decode = off`
+ajouté aux réglages de la session, application relancée, puis réponse pendant l'indexation et les
+analyses de `uhd_big` ouvert à cache froid du fichier, comme la passe matérielle (plus de 1 % résident :
+critères manquants), et 100 sauts de même graine ; résultats à part, `window-software.json`) ; tous
+sans `--only`, `@uhd` et `@software` avec `--only PERF.SEEK.01` ou `--only PERF.JOB.01` (ces deux
+exigences ont des critères en décodage logiciel). Durée d'une campagne complète sous Xvfb sur le
+poste de développement (2026-12-19) : environ 20 min de banc, dont 16 min de passe matérielle
+(`@uhd` et `@scale`) et 3 à 4 min de passe logicielle, plus les attentes de la garde de charge (au
+plus 30 min par série) et la construction (quelques secondes en cache, une dizaine de minutes à
+froid) ; `@nfs`, jamais exécuté jusqu'ici, en ajoute (estimé 5 à 10 min). Prérequis : `uhd_big` et `tr_flood_5m` (`cargo xtask corpus gen --big` : environ 4 Go et
+0,8 Go, plus 0,8 Go pour `ts_cbr25_loop`, sa source) et les outils des tests de la fenêtre (§4).
+Limite : 6 h (`timeout`).
+
+PERF.NET.01 se mesure sur un partage NFS à 5 ms de latence monté par
+`packaging/ci/nfs-latency.sh` (`up`, puis `down` même en échec : démontage, conteneur arrêté) :
+serveur NFSv4 dans un conteneur Docker local (image publique `itsthenetwork/nfs-server-alpine:12`,
+épinglée par empreinte, `--privileged`, aucun fichier du porteur hors du corpus) sur un réseau Docker
+dédié d'adresse fixe (`10.250.250.0/29`, serveur `10.250.250.2`, hors des plages automatiques de
+Docker ; message clair, code 1, si un autre réseau l'occupe), latence posée dans le conteneur
+(`tc … netem`), montage en lecture seule et `soft` dans `target/measure-nfs/mnt`. Le montage se fait
+sans `sudo`, par `mount target/measure-nfs/mnt` : il lit source, type et options dans une ligne
+`user,noauto` de `/etc/fstab`, à ajouter une fois par le porteur (`cargo xtask measure
+--nfs-fstab-line` l'imprime, avec le chemin absolu du dépôt ; le script l'imprime aussi quand elle
+manque) :
+
+```
+10.250.250.2:/ <dépôt>/target/measure-nfs/mnt nfs4 vers=4.2,proto=tcp,port=2049,ro,soft,timeo=50,retrans=2,user,noauto 0 0
+```
+
+Un seul état à la fois : `up` refuse un état tenu par un processus vivant (`owner.pid`) ; celui d'une
+mesure tuée est démonté et retiré au lancement suivant. Le script ne lance jamais `sudo` ni ne
+demande de mot de passe : si le module noyau `nfsd` (ou `sch_netem`) manque (`sudo modprobe nfsd
+sch_netem`) ou si la ligne fstab manque, il imprime ce que le porteur doit faire et PERF.NET.01 est
+`missing`.
+
+Résultats : `target/measure/results.json`, `{ commit, dirty, date, host: { cpu, gpu, screen },
+uhdMode: { hardware_pass, software_pass }, results: [{ req, name, value, unit, threshold, verdict }] }`
+(`uhdMode` : décodage relevé sur `uhd_big` par chaque passe lancée), un résultat par critère ; les
+critères de la passe logicielle finissent par « (décodage logiciel) » et sont `missing` si elle n'a
+pas tourné ou n'a pas décodé en logiciel ; `verdict`
+vaut `passed` (sous le seuil, strict), `failed`, `published` (critère sans seuil : valeur publiée)
+ou `missing` (pas de banc, série absente ou incomplète, décodage matériel non obtenu : jamais une
+réussite). `host` ne contient ni nom d'utilisateur, ni nom de machine, ni chemin personnel. La
+commande échoue si un critère n'est pas tenu.
+
+**Validité** : un résultat vaut pour son commit. Il reste valable si les changements suivants (commits,
+modifications non commitées, fichiers non suivis) ne touchent que `docs/`, les statuts et
+commentaires de `requirements/` (un critère, un seuil ou un niveau changé l'invalide), ou les
+fichiers de version (`Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`, `app/package.json`,
+`app/package-lock.json`, `crates/ma-app/tests/launcher.rs` : liste de
+`xtask/src/measure.rs`, `VERSION_FILES`), où seule la version du workspace change. Une mesure
+prise sur une copie de travail modifiée (`dirty`) ne vaut jamais preuve.
+
+**Garde de livraison** : `cargo xtask ci --release` (et `cargo xtask trace --release`) lit ce
+fichier sans lancer de mesure et refuse la version, en nommant l'exigence, si une exigence du lot
+courant n'est pas `implemented`, si un niveau de test manque, ou si une mesure manque, a échoué, est
+`missing`, est `published` alors que le critère a un seuil, ou ne vaut pas pour l'état du dépôt.
+Sans `--release`, les mesures ne font jamais échouer.
+
+**Procédure de version** :
+
+1. Copie de travail propre, `cargo xtask ci` vert ; `README.md` et les notes de version à jour
+   (`README.md` n'est pas un fichier de version : le changer après la mesure l'invaliderait).
+2. Accord du porteur, puis `cargo xtask measure --screen real --real-screen-consent` (ou sous Xvfb
+   si la version ne demande pas l'écran réel) ; aucun seuil changé sans décision du porteur.
+3. Exigences tenues passées à `implemented`, compte rendu dans `docs/`, numéro de version dans les
+   fichiers de version ; commit.
+4. `cargo xtask ci --release` vert.
+5. Fusion dans `main`, puis tag `v<version>` (égal à la version du workspace) sur ce commit et push
+   du tag, qui déclenche la construction des paquets (CI GitHub Actions, sans tests ni mesures).
 
 ## 4. Outils de test uniquement (non requis pour construire)
 

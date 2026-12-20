@@ -2330,13 +2330,10 @@ dependencies = [
  "ma-testkit",
  "ma-ts",
  "reqwest 0.12.28",
- "rustix",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
- "toml",
 ]
 
 [[package]]
@@ -2356,6 +2353,7 @@ version = "0.7.0"
 dependencies = [
  "axum",
  "futures-util",
+ "ma-bridge",
  "ma-core",
  "ma-decode",
  "ma-engine",
@@ -2385,6 +2383,7 @@ version = "0.7.0"
 dependencies = [
  "crossbeam-channel",
  "ma-core",
+ "ma-es",
  "ma-trace",
  "thiserror 2.0.21",
 ]
@@ -2459,6 +2458,7 @@ name = "ma-ffmpeg"
 version = "0.7.0"
 dependencies = [
  "ma-decode",
+ "ma-es",
  "ma-io",
  "ma-open",
  "ma-store",
@@ -5634,8 +5634,10 @@ dependencies = [
  "clap",
  "ctrlc",
  "ma-core",
+ "ma-testkit",
  "ma-trace",
  "ma-ts",
+ "nix",
  "proc-macro2",
  "quick-xml",
  "serde",

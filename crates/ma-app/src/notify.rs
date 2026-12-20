@@ -5,8 +5,7 @@
 //! d'erreur et, quand celle-ci n'est pas un terminal, montrée aussi en notification du bureau
 //! (`notify-send "Media Analyzer" "<message>"`, paquet `libnotify-bin` ou `libnotify`,
 //! facultatif). Les arguments de `notify-send` sont visibles des autres comptes
-//! (`/proc/<pid>/cmdline`) : une notification ne cite jamais le contenu d'un fichier (passage de
-//! `launcher.toml`, jeton). Au mieux : `notify-send` absent ou en échec ne change rien, et le lancement
+//! (`/proc/<pid>/cmdline`) : une notification ne cite jamais le jeton ni le contenu d'un fichier. Au mieux : `notify-send` absent ou en échec ne change rien, et le lancement
 //! n'attend jamais la notification.
 
 use std::ffi::OsString;
@@ -113,16 +112,6 @@ impl<'a> Report<'a> {
         Report::new(notifier, std::io::stderr().is_terminal())
     }
 
-    /// Sortie d'erreur seulement, jamais de notification : service de session (`serve`), dont la
-    /// sortie va au journal et que systemd peut relancer plusieurs fois de suite.
-    #[must_use]
-    pub fn stderr_only(&self) -> Report<'a> {
-        Report {
-            notifier: self.notifier,
-            terminal: true,
-        }
-    }
-
     /// Écrit `message` sur la sortie d'erreur et, hors terminal, le notifie. `message` ne doit
     /// citer aucun contenu de fichier (voir [`Report::error_with`]).
     pub fn error(&self, message: &str) {
@@ -225,9 +214,6 @@ pub(crate) mod tests {
         assert_eq!(rec.messages(), ["port 1 occupé"]);
         let rec = Recorder::default();
         Report::new(&rec, true).error("port 1 occupé");
-        Report::new(&rec, false)
-            .stderr_only()
-            .error("port 1 occupé");
         assert_eq!(rec.messages(), Vec::<String>::new());
     }
 }

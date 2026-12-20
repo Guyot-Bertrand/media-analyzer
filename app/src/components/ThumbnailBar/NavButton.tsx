@@ -17,6 +17,11 @@ export const BUTTON_KEYS: Record<ButtonId, { keys: string; label: string }> = {
   last: { keys: "End", label: "key-end" },
 };
 
+/** Raccourcis de « Aller à » et de l'erreur suivante / précédente (barre d'outils, vignettes, aide). */
+export const GOTO_SHORTCUT = "Ctrl+G";
+export const NEXT_ISSUE_SHORTCUT = "F8";
+export const PREV_ISSUE_SHORTCUT = "Shift+F8";
+
 export const ICONS: Record<ButtonId, string> = {
   first: "M6 5v14M18 6l-7 6 7 6",
   prev_intra: "M15 6l-6 6 6 6",

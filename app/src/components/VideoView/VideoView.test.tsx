@@ -1,6 +1,7 @@
 import type { ApiError, FrameData, FrameRequest, MsgRef, NavTargets } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { whenPainted } from "../../store/painted";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
@@ -10,6 +11,8 @@ import {
   syntheticNormalized,
   syntheticPlanes,
 } from "../../test/fixtures/syntheticFrames";
+import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
+import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
 import { renderWithApp } from "../../test/render";
 import type { ContextEvents, FrameRenderer } from "../../video/gl";
 import type { Planes, ViewOptions } from "../../video/pixels";
@@ -112,13 +115,14 @@ function frameFor(r: FrameRequest, full = { width: 1280, height: 720 }): Planes 
   });
 }
 
-function renderVideo(engine: ReturnType<typeof videoEngine>, renderer: FakeRenderer) {
+function renderVideo(engine: ReturnType<typeof videoEngine>, renderer: FakeRenderer, hidden?: { report: boolean }) {
   const create = (_c: HTMLCanvasElement, events: ContextEvents): FrameRenderer => {
     renderer.events = events;
     return renderer;
   };
   return renderWithApp(<VideoView createRenderer={create} />, {
     transport: engine.transport,
+    ...(hidden === undefined ? {} : { prefs: { hidden: { structure: false, data: false, report: hidden.report } } }),
     state: {
       sessionId: 1,
       session: syntheticReadySession(1),
@@ -151,6 +155,67 @@ describe("video view", () => {
     await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
     expect(screen.getByTestId("video-canvas")).toBeVisible();
     expect(screen.getByTestId("video-mode")).toHaveTextContent("Logiciel");
+  });
+
+  test("one step sends one frame request", async () => {
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+    const before = engine.requests.length;
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(1));
+    expect(engine.requests.slice(before).map((r) => r.pres_idx)).toEqual([1]);
+  });
+
+  test("a frame awaited by a pending goto is released once painted", async () => {
+    covers("PERF.OPEN.01");
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+    const done = vi.fn();
+    whenPainted(store, { session: 1, video: SYNTHETIC_VIDEO, presIdx: 1 }, done);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Vue montée : l'attente dure jusqu'à l'image peinte.
+    expect(done).not.toHaveBeenCalled();
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(1));
+    await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  });
+
+  test("a new stage size sends its own frame request", async () => {
+    // Ce qui triplait les demandes dans la fenêtre : la scène changeait de taille à chaque pas.
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          resized.push(cb);
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    try {
+      const engine = videoEngine((r) => frameFor(r));
+      const renderer = new FakeRenderer();
+      renderVideo(engine, renderer);
+      await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+      const before = engine.requests.length;
+      // Observateur rappelé sans changement de taille : aucune demande.
+      act(() => resized.forEach((f) => f()));
+      expect(engine.requests).toHaveLength(before);
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 800, height: 400 }));
+      act(() => resized.forEach((f) => f()));
+      await waitFor(() => expect(renderer.last?.target.height).toBe(400));
+      expect(engine.requests.slice(before)).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test("gpu fallback switches to software keeps the frame and adds a message", async () => {
@@ -257,7 +322,7 @@ describe("video view", () => {
     covers("IMG.OVL.01");
     const engine = videoEngine((r) => frameFor(r));
     renderVideo(engine, new FakeRenderer());
-    const group = screen.getByRole("group", { name: "Overlays" });
+    const group = screen.getByRole("group", { name: "Surimpressions" });
     const buttons = within(group).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(["Type de blocbientôt", "QPbientôt", "Vecteursbientôt"]);
     for (const b of buttons) {
@@ -313,6 +378,93 @@ describe("video view", () => {
     await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(8));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("video-canvas")).toBeVisible();
+  });
+
+  for (const withMessage of [true, false]) {
+    test(`an undecodable frame ${withMessage ? "links to its message in the report" : "without message has no report link"}`, async () => {
+      let hold = false;
+      const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));
+      engine.transport
+        .on("nav_targets", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }))
+        .on("frames_window", (r) => ({
+          type: "ready",
+          session: r.session,
+          value: { video: r.video, mode: "all", published: 25, items: [syntheticFrameItem(r.pres_idx ?? 0, { decode_idx: 7 })] },
+        }))
+        .on("report_of_frame", (r) => ({
+          type: "ready",
+          session: r.session,
+          value: {
+            video: r.video,
+            decode_idx: r.decode_idx,
+            more: false,
+            rows: withMessage
+              ? [
+                  syntheticReportRow(40, { severity: "info", family: "video" }),
+                  syntheticReportRow(42, { severity: "error", family: "decode", description: { id: "dec-corrupt", params: [] } }),
+                ]
+              : [],
+          },
+        }));
+      const renderer = new FakeRenderer();
+      const { store } = renderVideo(engine, renderer, { report: true });
+      await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+      // Image décodée : ni rang ni messages lus par la vue.
+      act(() => store.getState().setCurrent(2));
+      await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(2));
+      expect(engine.transport.calls.filter((c) => c.method === "report_of_frame" || c.method === "frames_window")).toEqual([]);
+      hold = true;
+      act(() => store.getState().setCurrent(1));
+      await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
+      act(() => engine.release({ type: "not_decodable", reason: "before_first_rap" }));
+      const alert = await screen.findByRole("alert");
+      await waitFor(() => expect(engine.transport.calls.some((c) => c.method === "report_of_frame")).toBe(true));
+      const ofFrame = engine.transport.calls.find((c) => c.method === "report_of_frame")?.request as { decode_idx: number };
+      expect(ofFrame.decode_idx).toBe(7);
+      if (!withMessage) {
+        await act(async () => Promise.resolve());
+        expect(within(alert).queryByRole("button", { name: "Voir dans le rapport" })).toBeNull();
+        return;
+      }
+      const link = await within(alert).findByRole("button", { name: "Voir dans le rapport" });
+      fireEvent.click(link);
+      // Message le plus grave de l'image, rapport replié rouvert.
+      expect(store.getState().reportReveal).toMatchObject({ session: 1, seq: 42, id: "dec-corrupt", pid: 0x0101 });
+      expect(store.getState().prefs.hidden?.report).toBe(false);
+    });
+  }
+
+  test("a failed read of the frame messages is said with retry, never shown as no message", async () => {
+    let hold = false;
+    let fail = true;
+    const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));
+    engine.transport
+      .on("nav_targets", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }))
+      .on("frames_window", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: { video: r.video, mode: "all", published: 25, items: [syntheticFrameItem(r.pres_idx ?? 0, { decode_idx: 7 })] },
+      }))
+      .on("report_of_frame", (r) =>
+        fail
+          ? { type: "internal", message: { id: "err-internal-x", params: [] } }
+          : { type: "ready", session: r.session, value: { video: r.video, decode_idx: r.decode_idx, more: false, rows: [syntheticReportRow(42)] } },
+      );
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+    hold = true;
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
+    act(() => engine.release({ type: "not_decodable", reason: "before_first_rap" }));
+    const alert = await screen.findByRole("alert");
+    const failed = await within(alert).findByTestId("video-bad-report-failed");
+    expect(failed).toHaveTextContent("Messages de l’image illisibles");
+    expect(within(alert).queryByRole("button", { name: "Voir dans le rapport" })).toBeNull();
+    fail = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Réessayer" }));
+    await within(alert).findByRole("button", { name: "Voir dans le rapport" });
+    expect(within(alert).queryByTestId("video-bad-report-failed")).toBeNull();
   });
 
   test("an engine refusal of the next i frame is shown as unknown and never logged", async () => {
@@ -395,6 +547,7 @@ describe("video view", () => {
   });
 
   test("hover shows the position, the yuv values and the block under the pointer", async () => {
+    covers("IMG.PIX.01");
     const full = { width: 512, height: 256 };
     const engine = videoEngine((r) => frameFor(r, full), { frameData: syntheticGridFrameData });
     renderVideo(engine, new FakeRenderer());
@@ -415,6 +568,7 @@ describe("video view", () => {
   });
 
   test("components y u v toggle the rendered planes", async () => {
+    covers("IMG.YUV.01");
     const engine = videoEngine((r) => frameFor(r));
     const renderer = new FakeRenderer();
     renderVideo(engine, renderer);

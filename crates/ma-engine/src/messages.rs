@@ -111,6 +111,11 @@ pub(crate) const API_UNSUPPORTED_NOT_REFERENCE_VIDEO: MsgDef = MsgDef {
     id: "api-unsupported-not-reference-video",
     params: &[],
 };
+/// Image d'une vidéo secondaire sans image de même PTS dans la vidéo de référence du programme.
+pub(crate) const API_UNSUPPORTED_NO_REFERENCE_FRAME: MsgDef = MsgDef {
+    id: "api-unsupported-no-reference-frame",
+    params: &[],
+};
 /// Codec ou profil non pris en charge par le décodeur.
 pub(crate) const API_UNSUPPORTED_CODEC: MsgDef = MsgDef {
     id: "api-unsupported-codec",
@@ -285,6 +290,11 @@ pub(crate) const EXPORT_REPORT_COUNTS: MsgDef = MsgDef {
     id: "export-report-counts",
     params: &["errors", "warnings", "infos"],
 };
+/// Export texte, 5e ligne d'un TS : origine de l'heure d'arrivée (`arrival` : `estimated`).
+pub(crate) const EXPORT_REPORT_ARRIVAL: MsgDef = MsgDef {
+    id: "export-report-arrival",
+    params: &["arrival"],
+};
 /// Critère du filtre : gravités.
 pub(crate) const EXPORT_FILTER_SEVERITIES: MsgDef = MsgDef {
     id: "export-filter-severities",
@@ -343,6 +353,12 @@ pub(crate) const EXPORT_COL_SUB_FAMILY: MsgDef = MsgDef {
 /// Titre de colonne : Image.
 pub(crate) const EXPORT_COL_FRAME: MsgDef = MsgDef {
     id: "export-col-frame",
+    params: &[],
+};
+/// Mention ajoutée à la description d'un message dont le contrôle dépend de l'heure d'arrivée,
+/// estimée d'après les PCR (RPT.ARRIVAL.01).
+pub(crate) const EXPORT_ARRIVAL_ESTIMATED: MsgDef = MsgDef {
+    id: "export-arrival-estimated",
     params: &[],
 };
 /// Titre de colonne : Position.
@@ -977,6 +993,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_NO_VIDEO,
     API_UNSUPPORTED_NO_TRANSPORT,
     API_UNSUPPORTED_NOT_REFERENCE_VIDEO,
+    API_UNSUPPORTED_NO_REFERENCE_FRAME,
     API_UNSUPPORTED_CODEC,
     API_UNSUPPORTED_NO_SYNTAX,
     API_UNSUPPORTED_PATH_NOT_UTF8,
@@ -1008,6 +1025,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_REPORT_FILTER,
     EXPORT_REPORT_FILTER_NONE,
     EXPORT_REPORT_COUNTS,
+    EXPORT_REPORT_ARRIVAL,
     EXPORT_FILTER_SEVERITIES,
     EXPORT_FILTER_FAMILIES,
     EXPORT_FILTER_SUB_FAMILIES,
@@ -1022,6 +1040,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_COL_FRAME,
     EXPORT_COL_OFFSET,
     EXPORT_COL_DESCRIPTION,
+    EXPORT_ARRIVAL_ESTIMATED,
     EXPORT_SEVERITY_ERROR,
     EXPORT_SEVERITY_WARNING,
     EXPORT_SEVERITY_INFO,

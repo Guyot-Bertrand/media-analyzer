@@ -1,16 +1,34 @@
 // Champ « Aller à » (Thumbnails.dc.html, NAV.GOTO.01) : index de présentation, validé par Entrée.
-// Le moteur dit si l'image existe (`goto_frame`) ; une valeur non numérique, au-delà de la dernière
-// image ou pas encore indexée est refusée avec un message, l'image courante ne change pas. Hors
-// saisie, le champ montre l'image courante ; Échap rend cette valeur.
+// Le moteur dit si l'image existe (`goto_frame`) ; une valeur non numérique ou au-delà de la
+// dernière image est refusée avec un message, l'image courante ne change pas. Une image pas encore
+// indexée n'est pas refusée (PERF.OPEN.01) : le saut attend l'indexation (`gotoWait.ts`), avec un
+// indicateur (`goto-pending`) jusqu'à l'image peinte. Hors saisie, le champ montre l'image
+// courante ; Échap rend cette valeur et annule l'attente d'un saut en cours. Après un saut réussi le focus quitte le champ (vue vidéo) ;
+// après un refus il y reste, avec son message.
 import type { SessionId } from "@contract";
-import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
+import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
+import type { StoreApi } from "zustand";
 import { asFailure } from "../../api/errors";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
-import { useClient } from "../../store/context";
+import { useApp, useAppStore, useClient } from "../../store/context";
+import { beginNavigation } from "../../store/goto";
+import type { AppState } from "../../store/app";
+import { waitForIndexedFrame } from "../../store/gotoWait";
+import { focusVideo } from "../../store/videoFocus";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { parseGoto } from "./goto";
+
+/**
+ * Focus rendu à la vue vidéo (inscrite auprès du store, `registerVideoFocus`) après un saut
+ * réussi : les flèches font aussitôt un pas. Sans vue, le champ est simplement quitté (le focus
+ * va au document).
+ */
+function releaseFocus(store: StoreApi<AppState>, input: HTMLInputElement | null): void {
+  if (input === null || document.activeElement !== input) return;
+  if (!focusVideo(store)) input.blur();
+}
 
 export function GotoField({
   inputRef,
@@ -32,40 +50,70 @@ export function GotoField({
   const t = useT();
   const locale = useLocale();
   const client = useClient();
+  const store = useAppStore();
   const failureText = useFailureText();
   const [draft, setDraft] = useState<string | null>(null);
+  const pending = useApp((s) => s.gotoPending);
   const shown = draft ?? (presIdx === null ? "" : String(presIdx));
-
-  // Session et flux courants, relus à l'arrivée de la réponse de `goto_frame`.
-  const live = useRef({ session, video });
-  useEffect(() => {
-    live.current = { session, video };
-  }, [session, video]);
 
   const submit = (raw: string): void => {
     if (session === null || video === null) return;
     const parsed = parseGoto(raw);
     if (!parsed.ok) {
       onNotice(t("goto-not-a-number", { value: raw.trim() }));
+      // Image inchangée : les navigations en cours (frappes, F8, rapport) ne sont pas annulées.
       return;
     }
+    // Réponse dépassée (navigation plus récente, autre session) : elle ne change ni l'image ni le
+    // message. Sa saisie, si elle est encore là, laisse la place à l'image courante seulement si
+    // l'image courante ou la session a changé depuis la demande (pas pour une simple demande plus
+    // récente du même champ, dont la saisie est la même).
+    const asked = store.getState();
+    const holds = beginNavigation(store);
+    /** Saisie rendue à l'image courante si l'image courante ou la session a changé depuis la demande. */
+    const yieldDraft = (): void => {
+      const now = store.getState();
+      if (now.current !== asked.current || now.sessionId !== asked.sessionId) {
+        setDraft((d) => (d === raw ? null : d));
+      }
+    };
+    const dropped = (): boolean => {
+      if (holds()) return false;
+      yieldDraft();
+      return true;
+    };
     const n = formatInt(parsed.presIdx, locale === "en" ? "en" : "fr");
-    const asked = { session, video };
-    // Réponse arrivée après un changement de session ou de flux : elle ne vaut plus rien.
-    const stale = (): boolean => live.current.session !== asked.session || live.current.video !== asked.video;
     client.answer("goto_frame", { session, video, pres_idx: parsed.presIdx }).then(
       (g) => {
-        if (stale()) return;
+        if (dropped()) return;
         if (g.target.type === "frame") {
           setDraft(null);
           onNotice(null);
           onGo(g.target.pres_idx);
+          releaseFocus(store, inputRef.current);
+        } else if (g.target.type === "none") {
+          onNotice(t("goto-beyond-end", { n }));
         } else {
-          onNotice(t(g.target.type === "none" ? "goto-beyond-end" : "goto-not-indexed", { n }));
+          // Pas encore indexée : le saut attend l'indexation au lieu d'être refusé.
+          onNotice(null);
+          waitForIndexedFrame(store, client, { session, video, presIdx: parsed.presIdx }, holds, {
+            go: (p) => {
+              setDraft(null);
+              onGo(p);
+              releaseFocus(store, inputRef.current);
+            },
+            end: (e) => {
+              // Attente remplacée (Entrée répétée, autre geste) : même règle qu'une réponse dépassée.
+              if (e.type === "cancelled") yieldDraft();
+              else if (e.type === "none") onNotice(t("goto-beyond-end", { n }));
+              else if (e.type === "stopped") onNotice(t("goto-index-stopped", { n }));
+              else onNotice(failureText(asFailure(e.error)).message);
+            },
+          });
         }
       },
       (e: unknown) => {
-        if (stale()) return;
+        if (dropped()) return;
         const f = asFailure(e);
         onNotice(failureText(f).message);
       },
@@ -78,30 +126,45 @@ export function GotoField({
       submit(e.currentTarget.value);
     } else if (e.key === "Escape") {
       e.preventDefault();
+      // Attente en cours : Échap l'annule aussi. La navigation vaut « dernière demande » (l'attente
+      // et une réponse en vol ne valent plus) et l'indicateur est retiré, y compris à l'arrivée
+      // (phase `landing`) : l'attente se retire elle-même, sans message ni autre saut.
+      if (store.getState().gotoPending !== null) {
+        beginNavigation(store);
+        store.setState({ gotoPending: null });
+      }
       setDraft(null);
       onNotice(null);
     }
   };
 
+  const waiting = pending !== null && pending.session === session && pending.video === video ? pending : null;
   return (
-    <label className="goto">
-      <span>{t("goto")}</span>
-      <Tooltip content={t("goto-tip")} shortcut="Ctrl+G">
-        <input
-          ref={inputRef}
-          type="text"
-          inputMode="numeric"
-          className="goto-input mono"
-          data-testid="goto-input"
-          aria-label={t("goto-aria")}
-          value={shown}
-          aria-disabled={session === null || video === null || undefined}
-          readOnly={session === null || video === null}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          onBlur={() => setDraft(null)}
-        />
-      </Tooltip>
-    </label>
+    <>
+      <label className="goto">
+        <span>{t("goto")}</span>
+        <Tooltip content={t("goto-tip")} shortcut="Ctrl+G">
+          <input
+            ref={inputRef}
+            type="text"
+            inputMode="numeric"
+            className="goto-input mono"
+            data-testid="goto-input"
+            aria-label={t("goto-aria")}
+            value={shown}
+            aria-disabled={session === null || video === null || undefined}
+            readOnly={session === null || video === null}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            onBlur={() => setDraft(null)}
+          />
+        </Tooltip>
+      </label>
+      {waiting !== null && (
+        <div className="goto-pending" role="status" data-testid="goto-pending" data-target={waiting.presIdx}>
+          {t("goto-pending", { n: formatInt(waiting.presIdx, locale === "en" ? "en" : "fr") })}
+        </div>
+      )}
+    </>
   );
 }

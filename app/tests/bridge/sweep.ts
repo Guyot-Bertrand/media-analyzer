@@ -4,7 +4,7 @@
 // panneaux), chacun attendu chargé avant d'être balayé.
 import type { Page } from "@playwright/test";
 import { expect, type AppPage } from "./fixtures";
-import { closeFile as closeFileWith, eachSection as eachSectionWith, eachState as eachStateWith, type SweepDriver } from "./probes";
+import { closeFile as closeFileWith, eachPopup as eachPopupWith, eachSection as eachSectionWith, eachState as eachStateWith, type PopupKind, type SweepDriver } from "./probes";
 
 export { CENTRAL_TABS, DATA_TABS, MAIN_AREAS, SETTINGS, SWEEP_VIEWPORTS, WELCOME } from "./probes";
 
@@ -39,6 +39,9 @@ export function driver(page: Page): SweepDriver {
     waitFor: async (what, probe, arg) => {
       await expect.poll(() => page.evaluate(probe, arg), { message: what, timeout: ANALYSIS_TIMEOUT_MS }).toBe(true);
     },
+    until: async (what, cond) => {
+      await expect.poll(cond, { message: what, timeout: ANALYSIS_TIMEOUT_MS }).toBe(true);
+    },
   };
 }
 
@@ -55,4 +58,9 @@ export function eachSection(page: Page, sweep: (state: string) => Promise<void>)
 /** Ferme le fichier : accueil, avec le fichier dans les récents (`probes.ts`, `closeFile`). */
 export function closeFile(page: Page): Promise<void> {
   return closeFileWith(driver(page));
+}
+
+/** Appelle `sweep` sur chaque panneau, menu et dialogue de l'Aide (`probes.ts`, `eachPopup`). */
+export function eachPopup(page: Page, sweep: (state: string, root: string, kind: PopupKind) => Promise<void>): Promise<void> {
+  return eachPopupWith(driver(page), sweep);
 }

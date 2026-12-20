@@ -30,7 +30,7 @@ pub mod test_hooks;
 pub mod testutil;
 mod tracks;
 
-pub use align::AlignError;
+pub use align::{AlignError, MUX_SKEW_LIMIT_S};
 pub use clock::ArrivalClock;
 pub use es_read::{EsMap, read_entry, read_es};
 pub use file::TsFile;

@@ -204,7 +204,7 @@ Ordre des étapes : formatage → clippy → `cargo deny` → tests Rust et couv
 - **Usage** : en local sur le poste. Les fichiers sont **locaux ou sur un serveur de fichiers** (NFS/SMB). Les lectures positionnelles (§3.1) utilisent une lecture anticipée plus large pour les fichiers distants. L'index n'est pas persistant (base de travail temporaire, §3.1) : un gros fichier distant est réindexé à chaque ouverture, sa navigation étant possible dès les premières images indexées.
 
 ### 6.2 Distribution et licences
-- Paquets **AppImage** (FFmpeg épinglé embarqué, utilisable aussi sur Fedora) et **.deb** via le bundler Tauri ; **.rpm** possible par le même bundler. Flatpak éventuellement plus tard.
+- (AppImage retirée le 2026-12-16, voir M7 dans 05.) Paquets **AppImage** (FFmpeg épinglé embarqué, utilisable aussi sur Fedora) et **.deb** via le bundler Tauri ; **.rpm** possible par le même bundler. Flatpak éventuellement plus tard.
 - Dépendance système : WebKitGTK 4.1.
 - Licence du projet : **GPL-3.0-or-later** (§1). `cargo deny` vérifie la compatibilité de chaque dépendance.
 - Points de vigilance reportés : licence du décodeur MPEG-H de Fraunhofer, potentiellement incompatible GPL (V5) ; AC-4 et Dolby Vision sont soumis à brevets (dernière version, cf. D8).

@@ -18,7 +18,8 @@ import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptySta
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
-import { NULL_PID, TREE_ICONS, isNotAnalysed, rowLed, streamRows, treeCounts, treeRows, type TreeIcon, type TreeRow } from "./tree";
+import { NULL_PID, TREE_ICONS, isNotAnalysed, isTts, rowLed, streamRows, treeCounts, treeRows, type TreeIcon, type TreeRow } from "./tree";
+import { TtsNotice } from "./TtsNotice";
 import type { StructureQuery } from "./useStructure";
 import "./StructureTree.css";
 
@@ -533,6 +534,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
         <div id={descId} className="st-active-desc" data-testid="tree-active-desc" hidden={!focused}>
           {activeRow === undefined ? "" : rowTip(activeRow, t, n)}
         </div>
+        {isTts(root) && <TtsNotice />}
         {searching && (
           <Tooltip content={t("tree-search-note-tip")}>
             <div className="st-note" data-testid="tree-search-note" tabIndex={0} role="note">

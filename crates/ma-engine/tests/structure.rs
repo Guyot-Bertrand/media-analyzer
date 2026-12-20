@@ -359,7 +359,11 @@ fn service_removed_from_the_sdt_leaves_the_tree() {
     );
 }
 
+/// Couvre aussi STRUCT.TREE.07 (question 14, 2026-12-20) : un avertissement seul fait passer le
+/// flux, son programme et la racine à l'avertissement ; l'erreur rattachée à une clé périmée ne
+/// compte pas.
 #[test]
+#[ma_trace::covers("STRUCT.TREE.07")]
 fn stale_state_keys_are_filtered() {
     let t = engine_with_ffmpeg();
     let s = open(&t, &corpus_file("mpts_3prog"));

@@ -74,7 +74,7 @@ tr-no-timebase = No time base (no usable PCR): interval checks cannot be evaluat
 tr-pcr-repetition = PCR repetition error (2.3a): no PCR for more than { $limit_ms } ms (since packet { $since_packet }).
 tr-pcr-absent = PCR repetition error (2.3a): no PCR for more than { $limit_ms } ms since the PMT that declares this PCR PID (packet { $since_packet }).
 tr-pcr-discontinuity = PCR discontinuity (2.3b): { $delta_ms } ms between two consecutive PCRs, without a discontinuity indicator.
-tr-pcr-accuracy = PCR accuracy error (2.4): { $error_ns } ns away from the line of the neighbouring PCRs.
+tr-pcr-accuracy = PCR accuracy error (2.4): { $error_ns } ns away from the line of the neighboring PCRs.
 tr-pcr-accuracy-vbr = PCR accuracy (2.4) cannot be evaluated: fewer than 90% of this PID's PCRs could be judged (variable local bitrate, or PCRs more than 100 ms apart).
 tr-pts-repetition = PTS error (2.5): no PTS for more than { $limit_ms } ms (since packet { $since_packet }, last PTS { $last_pts }).
 tr-pts-absent = PTS error (2.5): no PTS for more than { $limit_ms } ms since the PMT that declares the stream (packet { $since_packet }).
@@ -213,6 +213,7 @@ api-unsupported-unrecognized = Unrecognized or unsupported format.
 api-unsupported-no-video = No video stream in this file.
 api-unsupported-no-transport = Analysis not possible: this file is not a transport stream (raw elementary stream).
 api-unsupported-not-reference-video = Alignment not possible: this video track is not the reference video of any program.
+api-unsupported-no-reference-frame = No picture at the same instant in the reference video of the program: alignment not possible for this picture.
 api-unsupported-codec = Video codec or profile not supported by the decoder.
 api-unsupported-no-syntax = Syntax not available for this file format.
 api-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
@@ -264,6 +265,9 @@ export-report-title = Analysis report: { $file }
 export-report-date = Export date (UTC): { $date }
 export-report-filter = Filter: { $filter }
 export-report-filter-none = Filter: none (all messages)
+export-report-arrival = Arrival time: { $arrival ->
+   *[estimated] estimated from the PCRs
+}
 export-report-counts = Messages: { $errors ->
         [one] { $errors } error
        *[other] { $errors } errors
@@ -288,6 +292,7 @@ export-col-sub-family = Subfamily
 export-col-frame = Frame
 export-col-offset = Position
 export-col-description = Description
+export-arrival-estimated = (arrival time estimated from the PCRs)
 export-severity-error = Error
 export-severity-warning = Warning
 export-severity-info = Information

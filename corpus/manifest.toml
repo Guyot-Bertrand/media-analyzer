@@ -8,7 +8,9 @@
 # Champs : name, file, codec (nom ffprobe), profile (profil ffprobe), size (WxH), fps, frames,
 # gop, bframes, code_bits, code_modulo, features, big.
 # Champs optionnels : bitrate (débit cible), derived_from (fichier source d'un fichier dérivé), second_size (taille de
-# la 2e séquence d'un fichier `size_change`, à partir de l'image frames / 2).
+# la 2e séquence d'un fichier `size_change`, à partir de l'image frames / 2), code_offsets (MPTS : décalage du numéro
+# incrusté par vidéo, dans l'ordre des programmes ; la vidéo k porte (n + code_offsets[k]) mod code_modulo, ce qui rend
+# les vidéos distinctes ; absent = 0 partout).
 #
 # Corpus TR 101 290 (M3) :
 # - muxrate : débit du multiplex CBR (`-muxrate`, bit/s) ; fingerprint : empreinte FNV-1a 64 bits du fichier entier
@@ -467,7 +469,8 @@ ind = "2.5"
 pid = 0x105
 reason = "même cas que 0x104 (flux audio AC-4 déclaré sans aucun PES)"
 
-# MPTS : 3 programmes H.264 640x360 (`-program` × 3), services « P1 », « P2 », « P3 ».
+# MPTS : 3 programmes H.264 640x360 (`-program` × 3), services « P1 », « P2 », « P3 ». Vidéos distinctes (M7) :
+# numéro incrusté décalé de 0, 1000 et 2000 selon le programme.
 [[file]]
 name = "mpts_3prog"
 file = "mpts_3prog.ts"
@@ -482,6 +485,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts"]
 big = false
+code_offsets = [0, 1000, 2000]
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -698,6 +702,8 @@ derived_from = "h264_720p_closed"
 # Changement de taille (M5, Tâche 14) : ES H.264 brut de deux séquences encodées à part et mises bout à bout,
 # 10 images en 320x240 (`size`), puis 10 en 160x120 (`second_size`, nouvelle séquence : SPS, PPS, IDR) ; le
 # numéro incrusté continue (10 à 19 dans la 2e séquence). GOP fermé de 5 images, sans B.
+# Feature `second_bt709_full` (M7, Tâche 8) : la 2e séquence déclare BT.709 en plage pleine, la 1re aucune couleur
+# (repli BT.601, limitée) : les couleurs du rendu suivent chaque image. Vérifié par image avec ffprobe.
 
 [[file]]
 name = "h264_size_change"
@@ -712,7 +718,7 @@ gop = 5
 bframes = 0
 code_bits = 16
 code_modulo = 65536
-features = ["closed_gop", "raw_es", "size_change"]
+features = ["closed_gop", "raw_es", "size_change", "second_bt709_full"]
 big = false
 
 # Longue durée (1 h, `--big` ; la durée de 2 h visée aurait demandé ~66 min de génération : voir 08) : 6 programmes « L1 » à « L6 », chacun H.264 320x180 25 i/s 90 000 images (1 h), GOP 25, 2 B,
@@ -1551,6 +1557,31 @@ value = 3
 frame = 0
 offset = 12
 
+# Valeur interdite (SYN.ERR.01) : dans le 1er SPS de es_h264 seulement, `bit_depth_luma_minus8` porté de 0 à 7 (règle
+# `syn-h264-sps-bit-depth`, gravité erreur, H.264 §7.4.2.1.1) ; le SPS est réécrit en entier (code Exp-Golomb plus long).
+# La lecture de l'arbre continue : les images restent interprétables. Un seul message (D4 a), au 1er SPS.
+[[file]]
+name = "syn_sps_forbidden"
+file = "syn_sps_forbidden.h264"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["syntax_error"]
+big = false
+derived_from = "es_h264"
+
+[[file.syntax]]
+id = "syn-h264-sps-bit-depth"
+value = 7
+frame = 0
+offset = 14
+
 # NAL tronquée (SYN.ROBUST.01) : le PPS de la 1re image de es_hevc (octet 85) réduit à ses 3 premiers octets ; les
 # 24 bits lus vont jusqu'à `sign_data_hiding_enabled_flag`, la lecture de `cabac_init_present_flag` (1 bit, octet 88)
 # échoue. Rangé sans `core_ok` (F3) : les images qui le citent ne sont pas interprétables, un seul message (valeur =
@@ -1643,6 +1674,58 @@ at = 0.1
 every = 3
 cc_shift = 8
 
+# Mesure du rapport à 5 millions de messages (M7, Tâche 14 ; RPT.SCALE.01 dans la fenêtre). Générés avec `--big`
+# seulement (environ 0,8 Go chacun).
+# - ts_cbr25_loop : ts_cbr25 répété 23 fois bout à bout par le démultiplexeur `concat` de FFmpeg, en copie (raccords à
+#   horodatage continu, comme uhd_big), remultiplexé à 27 Mb/s (`-muxrate`) ; feature `loop` : nombre de répétitions =
+#   frames / images de la source. Source de tr_flood_5m : empreinte vérifiée à la génération de celui-ci.
+# - tr_flood_5m : la recette de tr_flood appliquée à ts_cbr25_loop (un paquet à charge utile sur 3 à partir de 0,1 s
+#   a son compteur avancé de 8) ; `expect_count` : prévision de `inject::forecast`. Avec les autres messages de
+#   l'analyse, plus de 5 millions de messages au rapport (compté par le banc, qui exige au moins 5 000 000).
+[[file]]
+name = "ts_cbr25_loop"
+file = "ts_cbr25_loop.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 5750
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "cbr", "loop"]
+big = true
+derived_from = "ts_cbr25"
+muxrate = 27000000
+fingerprint = "fnv1a64:bb0e5129221f4721"
+expected_bps = { 0x100 = 25001237 }
+
+[[file]]
+name = "tr_flood_5m"
+file = "tr_flood_5m.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 5750
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["tr_flood"]
+big = true
+derived_from = "ts_cbr25_loop"
+muxrate = 27000000
+expect_count = { "1.4" = 2547462 }
+
+[[file.inject]]
+op = "cc_every"
+pid = 0x100
+at = 0.1
+every = 3
+cc_shift = 8
+
 # MPEG-2 à GOP ouvert (NAV.MODE.01) : comme mpeg2_576i_closed, sans `+cgop` ; GOP de 12 images (I B B P…), B = 2.
 # `closed_gop = 0` sur chaque GOP sauf le premier (vérifié à la génération) : les deux B qui précèdent chaque I en
 # présentation la suivent en décodage et s'appuient sur le GOP précédent. Le mode RAP retient ces I (décision du
@@ -1661,6 +1744,280 @@ code_bits = 16
 code_modulo = 65536
 features = ["open_gop", "interlaced"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Couleurs (M7, Tâche 8) : matrice et plage déclarées dans la VUI du SPS (`colour_description`,
+# `video_full_range_flag`) par les options `-colorspace` et `-color_range` de l'encodeur.
+# - feature `color_bt601` : matrice BT.601 déclarée (`smpte170m`, primaires et transfert idem) ;
+# - feature `full_range` : plage pleine déclarée (`pc`) ;
+# - feature `color_unspecified` : ni matrice ni plage déclarées (repli : BT.709 au-delà de 576 lignes, limitée).
+# La génération vérifie `color_space` et `color_range` avec ffprobe.
+[[file]]
+name = "h264_576p_bt601"
+file = "h264_576p_bt601.ts"
+codec = "h264"
+profile = "High"
+size = "720x576"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "color_bt601"]
+big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Plage pleine à 720 lignes, matrice BT.601 déclarée : la matrice déclarée l'emporte sur le repli (BT.709 à 720 lignes).
+[[file]]
+name = "h264_720p_full_range"
+file = "h264_720p_full_range.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "color_bt601", "full_range"]
+big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file]]
+name = "h264_720p_unspecified"
+file = "h264_720p_unspecified.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "color_unspecified"]
+big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Mire de barres (M7, Tâche 12 ; IMG.VIEW.01, IMG.ZOOM.01, IMG.YUV.01, IMG.PIX.01) : même mire en 8 et 10 bits, HEVC
+# sans perte (`lossless`, x265 `lossless=1`), BT.709 en plage limitée déclarée dans la VUI (`color_bt709`), multiplex à
+# débit constant (3 Mb/s, fixé par le générateur, hors des contre-vérifications CBR : pas de `muxrate`). À débit
+# variable, le flux reste conforme en temps des PCR, mais l'image I sans perte (30 à 60 fois une P) sort l'arrivée
+# extrapolée de l'analyseur de son hypothèse (1.3, 1.5, 2.5 très probablement faux) : voir les reports de M7 dans
+# docs/05-feuille-de-route-mvp.md.
+# Image : bande du numéro incrusté (H/24 lignes, chroma neutre sur H/48 lignes de chroma) ; huit barres à 75 % de
+# W/8 colonnes (blanc, jaune, cyan, vert, magenta, rouge, bleu, noir, valeurs BT.709 à 75 % arrondies) ; au centre,
+# un damier d'un pixel de côté (H/6 de côté, luma 16 et 235, chroma neutre). Valeurs 10 bits = valeurs 8 bits × 4.
+# - [[file.zone]] : zone de référence, valeurs exactes de l'image 0 (sans perte) : rect = [x, y, largeur, hauteur]
+#   en pixels luma, yuv = [Y, U, V] à la profondeur du fichier ; yuv_odd : valeurs des pixels où x + y est impair
+#   (damier) ; rgb : couleur nominale de la barre (R'G'B' 8 bits). Vérifiées contre le générateur (`xtask`).
+[[file]]
+name = "bars_8bit"
+file = "bars_8bit.ts"
+codec = "hevc"
+profile = "Main"
+size = "640x384"
+fps = 25
+frames = 50
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "bars", "lossless", "color_bt709"]
+big = false
+
+[[file.zone]]
+name = "code"
+rect = [0, 0, 640, 16]
+yuv = [0, 128, 128]
+
+[[file.zone]]
+name = "blanc"
+rect = [8, 24, 64, 128]
+yuv = [180, 128, 128]
+rgb = [191, 191, 191]
+
+[[file.zone]]
+name = "jaune"
+rect = [88, 24, 64, 128]
+yuv = [168, 44, 136]
+rgb = [191, 191, 0]
+
+[[file.zone]]
+name = "cyan"
+rect = [168, 24, 64, 128]
+yuv = [145, 147, 44]
+rgb = [0, 191, 191]
+
+[[file.zone]]
+name = "vert"
+rect = [248, 24, 64, 128]
+yuv = [133, 63, 52]
+rgb = [0, 191, 0]
+
+[[file.zone]]
+name = "magenta"
+rect = [328, 24, 64, 128]
+yuv = [63, 193, 204]
+rgb = [191, 0, 191]
+
+[[file.zone]]
+name = "rouge"
+rect = [408, 24, 64, 128]
+yuv = [51, 109, 212]
+rgb = [191, 0, 0]
+
+[[file.zone]]
+name = "bleu"
+rect = [488, 24, 64, 128]
+yuv = [28, 212, 120]
+rgb = [0, 0, 191]
+
+[[file.zone]]
+name = "noir"
+rect = [568, 24, 64, 128]
+yuv = [16, 128, 128]
+rgb = [0, 0, 0]
+
+[[file.zone]]
+name = "damier"
+rect = [288, 160, 64, 64]
+yuv = [16, 128, 128]
+yuv_odd = [235, 128, 128]
+
+[[file]]
+name = "bars_10bit"
+file = "bars_10bit.ts"
+codec = "hevc"
+profile = "Main 10"
+size = "640x384"
+fps = 25
+frames = 50
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "bars", "lossless", "color_bt709"]
+big = false
+
+[[file.zone]]
+name = "code"
+rect = [0, 0, 640, 16]
+yuv = [0, 512, 512]
+
+[[file.zone]]
+name = "blanc"
+rect = [8, 24, 64, 128]
+yuv = [720, 512, 512]
+rgb = [191, 191, 191]
+
+[[file.zone]]
+name = "jaune"
+rect = [88, 24, 64, 128]
+yuv = [672, 176, 544]
+rgb = [191, 191, 0]
+
+[[file.zone]]
+name = "cyan"
+rect = [168, 24, 64, 128]
+yuv = [580, 588, 176]
+rgb = [0, 191, 191]
+
+[[file.zone]]
+name = "vert"
+rect = [248, 24, 64, 128]
+yuv = [532, 252, 208]
+rgb = [0, 191, 0]
+
+[[file.zone]]
+name = "magenta"
+rect = [328, 24, 64, 128]
+yuv = [252, 772, 816]
+rgb = [191, 0, 191]
+
+[[file.zone]]
+name = "rouge"
+rect = [408, 24, 64, 128]
+yuv = [204, 436, 848]
+rgb = [191, 0, 0]
+
+[[file.zone]]
+name = "bleu"
+rect = [488, 24, 64, 128]
+yuv = [112, 848, 480]
+rgb = [0, 0, 191]
+
+[[file.zone]]
+name = "noir"
+rect = [568, 24, 64, 128]
+yuv = [64, 512, 512]
+rgb = [0, 0, 0]
+
+[[file.zone]]
+name = "damier"
+rect = [288, 160, 64, 64]
+yuv = [64, 512, 512]
+yuv_odd = [940, 512, 512]
+
+# Question 14 du porteur (M7, 3e partie, Tâche 9 ; NAV.MODE.01) : H.264 à rafraîchissement progressif
+# (`intra_refresh`, x264 `intra-refresh=1`, sans B). Une seule image I (la 1re) ; ensuite des P, dont une colonne
+# de macroblocs intra balaie l'image en `gop` images, avec un SEI recovery point au début de chaque balayage
+# (images 25, 50 et 75, des P). Le mode RAP retient l'image 0 et ces points de reprise, le mode I la seule image 0.
+# La génération vérifie les types d'image (`ffprobe`) et les points de reprise (`trace_headers`).
+[[file]]
+name = "h264_360p_intra_refresh"
+file = "h264_360p_intra_refresh.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["intra_refresh", "recovery_point", "single_idr"]
+big = false
+bitrate = "1M"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Question 14 du porteur (M7, 3e partie, Tâche 9 ; DATA.PIC.01) : H.264 sans B dont chaque image porte un AFD
+# (`afd`) : SEI user_data_registered_itu_t_t35 ATSC A/53 « DTG1 », `active_format` = `afd`, inséré par le générateur
+# devant la 1re tranche de chaque image de l'ES encodé, puis remultiplexé (`-c copy`). La génération vérifie l'AFD
+# de chaque image avec `ffprobe` (donnée annexe « Active format description » du décodeur de FFmpeg).
+[[file]]
+name = "h264_360p_afd"
+file = "h264_360p_afd.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "afd"]
+big = false
+bitrate = "1M"
+afd = 10
 
 [[file.tr_gap]]
 ind = "2.3a"

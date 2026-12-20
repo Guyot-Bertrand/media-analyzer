@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { analysisProposed, bridgePerFile, expect, test } from "./fixtures";
+import { VIDEO_CANVAS, codeOf, frameCode } from "./views";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "on_demand"\n' });
 
@@ -33,29 +34,6 @@ async function openSettings(page: Page): Promise<Locator> {
 async function ok(dialog: Locator): Promise<void> {
   await dialog.getByRole("button", { name: "OK" }).click();
   await expect(dialog).toHaveCount(0);
-}
-
-/**
- * Numéro incrusté de l'image dessinée (bande du haut, lue sur les pixels du canvas WebGL2 de la
- * vue) ; `null` si le canvas n'est pas lisible. Image « Ajustée » : le canvas couvre l'image entière.
- */
-function shownCode(page: Page): Promise<number | null> {
-  return page.getByTestId("video-canvas").evaluate((c: HTMLCanvasElement) => {
-    const gl = c.getContext("webgl2");
-    if (gl === null) return null;
-    const w = gl.drawingBufferWidth;
-    const h = gl.drawingBufferHeight;
-    // Centre de la bande (H/24 de haut), lignes comptées depuis le bas par readPixels.
-    const y = h - 1 - Math.floor(h / 48);
-    const row = new Uint8Array(w * 4);
-    gl.readPixels(0, y, w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
-    let code = 0;
-    for (let i = 0; i < 16; i++) {
-      const x = Math.floor(((i + 0.5) * w) / 16);
-      if ((row[x * 4] ?? 0) >= 128) code |= 1 << i;
-    }
-    return code;
-  });
 }
 
 test("hardware decoding off shows software mode with correct frames", async ({ app, engine }) => {
@@ -80,7 +58,22 @@ test("hardware decoding off shows software mode with correct frames", async ({ a
     await page.getByTestId("goto-input").fill(String(pres));
     await page.getByTestId("goto-input").press("Enter");
     await expect(page.getByTestId("video-info")).toContainText(`Prés. ${pres}`);
-    await expect.poll(() => shownCode(page)).toBe(pres % 65_536);
+    // Diagnostic (Tâche 17c : une fois, image restée à 0 pendant 5 s après « Aller à » 137, non
+    // reproduit) : à l'échec, l'image que la vue dit montrer, les numéros lus et une capture.
+    const seen: (number | null)[] = [];
+    try {
+      await expect
+        .poll(async () => {
+          const code = await page.evaluate(frameCode, VIDEO_CANVAS);
+          seen.push(code);
+          return code;
+        })
+        .toBe(codeOf(pres));
+    } catch (e) {
+      const info = await page.getByTestId("video-info").evaluate((el: HTMLElement) => ({ ...el.dataset, text: el.textContent }));
+      await test.info().attach(`vue-${pres}.png`, { body: await page.getByTestId("video-view").screenshot(), contentType: "image/png" });
+      throw new Error(`image ${pres} : numéros lus ${JSON.stringify(seen)}, vue ${JSON.stringify(info)}`, { cause: e });
+    }
   }
 });
 

@@ -12,6 +12,7 @@ import type { RecentFile } from "../../store/prefs";
 import { dirOf } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import "./WelcomeScreen.css";
 
 /** État d'un fichier récent. */
 export type RecentState =
@@ -50,7 +51,8 @@ export function RecentList({
   onOpen,
 }: {
   recents: readonly RecentFile[];
-  onOpen: (path: string) => void;
+  /** Ouvre un fichier ; l'état lu du fichier est donné (l'appelant peut refuser un fichier introuvable). */
+  onOpen: (path: string, state: RecentState) => void;
 }): JSX.Element {
   const t = useT();
   const locale = useLocale();
@@ -108,7 +110,7 @@ export function RecentList({
     const r = recents[index];
     if (e.key === "Enter" && r !== undefined) {
       e.preventDefault();
-      onOpen(r.path);
+      onOpen(r.path, states.get(r.path) ?? { kind: "checking" });
     }
   };
 
@@ -153,7 +155,7 @@ export function RecentList({
                   data-state={state.kind}
                   onClick={() => {
                     setActive(i);
-                    onOpen(r.path);
+                    onOpen(r.path, state);
                   }}
                 >
                   <span className="recent-col-name">

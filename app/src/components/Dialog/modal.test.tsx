@@ -38,7 +38,7 @@ describe("modal convention", () => {
     expect(screen.getByTestId("behind")).not.toHaveAttribute("inert");
     rerender(
       <Shell>
-        <ExportDialog session={1} filter={{}} count={3} onClose={() => {}} />
+        <ExportDialog session={1} source={{ kind: "report", filter: {}, count: 3 }} onClose={() => {}} />
       </Shell>,
     );
     expect(screen.getByTestId("behind")).toHaveAttribute("inert");
@@ -70,7 +70,7 @@ describe("modal convention", () => {
     const opener = document.createElement("button");
     document.body.append(opener);
     opener.focus();
-    const { unmount } = renderWithApp(<ExportDialog session={1} filter={{}} count={3} onClose={() => {}} />, {
+    const { unmount } = renderWithApp(<ExportDialog session={1} source={{ kind: "report", filter: {}, count: 3 }} onClose={() => {}} />, {
       state: { sessionId: 1 },
     });
     expect(document.activeElement).not.toBe(opener);

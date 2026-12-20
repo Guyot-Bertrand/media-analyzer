@@ -1,8 +1,9 @@
 // Rapport sur le pont (vrai moteur, corpus généré) : colonnes de `tr_cc` et message global de
-// `tts_h264`, compteur des erreurs et recherche « PCR » sur `tr_pcr`, groupe « × 4 » des erreurs 1.4
-// de `tr_cc` sur 0x0101, navigation par double-clic, exports CSV et texte, défilement jusqu'au
-// dernier message de `tr_flood`. Analyses lancées dès la fin de l'indexation, sans sourdine
-// (`report.mute_after = 0` : les 110 097 erreurs 1.4 de `tr_flood` sont toutes enregistrées).
+// `tts_h264`, état vide de `ts_ref` sur tout le panneau, compteur des erreurs et recherche « PCR »
+// sur `tr_pcr`, groupe « × 4 » des erreurs 1.4 de `tr_cc` sur 0x0101, navigation par double-clic,
+// exports CSV et texte (rapport, vue Débits), défilement jusqu'au dernier message de `tr_flood`.
+// Analyses lancées dès la fin de l'indexation, sans sourdine (`report.mute_after = 0` : les
+// 110 097 erreurs 1.4 de `tr_flood` sont toutes enregistrées).
 // Les valeurs fixées par les critères (YAML, manifeste du corpus) sont écrites en dur.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -136,6 +137,21 @@ test("tr_cc messages fill the six columns", async ({ app }) => {
   expect(global[5]).toMatch(/hors du périmètre de la TR 101 290/);
 });
 
+test("empty report state spans the whole report panel", async ({ app }) => {
+  const { page } = app;
+  // `ts_ref` : aucun message (relevé du moteur).
+  await open(app, "ts_ref.ts", "0", "0", "0");
+  const empty = page.getByTestId("report-empty");
+  await expect(empty).toBeVisible();
+  const outer = await empty.boundingBox();
+  const inner = await empty.locator(".empty-state").boundingBox();
+  expect(outer).not.toBeNull();
+  expect(inner).not.toBeNull();
+  // État centré dans tout le panneau, pas réduit à la largeur de son texte.
+  expect(inner?.width).toBe(outer?.width);
+  expect(inner?.height).toBe(outer?.height);
+});
+
 test("error counter and pcr search filter the report", async ({ app }) => {
   covers("RPT.FILTER.01");
   const { page } = app;
@@ -168,6 +184,77 @@ test("error counter and pcr search filter the report", async ({ app }) => {
   const others = before.filter((r) => !kept.has(r.seq));
   expect(others).toHaveLength(3);
   for (const r of others) expect(r.cells[5]?.toUpperCase()).not.toContain("PCR");
+});
+
+// Question 14 (2026-12-20) : chaque filtre du rapport. Sur `tr_cc` : 14 messages (total validé par
+// le porteur) dont les 6 erreurs 1.4 de famille TR 101 290, une par `[[file.expect]]` du manifeste
+// (paquets 5 403, 16 060, 21 361, 21 362, 21 378, 31 922) ; d'où 14 - 6 = 8 avertissements de
+// famille Transport. Dérivation des 6 « continuity » : une rupture de continuité par injection du
+// manifeste (`[[file.inject]]` : drop 0x101, dup, dup x2, swap, discontinuity, drop 0x100 = 6) ;
+// d'où 8 - 6 = 2 messages de sous-famille « tracks » (resynchronisations audio). Ces 2 ne se
+// dérivent d'aucune source indépendante (le manifeste n'attend rien sur les pistes) : c'est le
+// reste de la soustraction, donc le moteur reste seul garant de leur nature. Puis les infos de
+// `h264_720p_closed`.
+test("warning and info counters, family and sub family filter the report", async ({ app }) => {
+  covers("RPT.FILTER.01");
+  const { page } = app;
+  await open(app, "tr_cc.ts", "6", "8", "0");
+  await page.getByTestId("report-group").uncheck();
+  // Compteur des avertissements : ses 8 avertissements seuls.
+  await page.getByTestId("report-chip-warning").click();
+  await expect(page.getByTestId("report-chip-warning")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("report-total")).toHaveText(/^8 messages/);
+  const warnings = await allRows(page);
+  expect(warnings).toHaveLength(8);
+  expect(warnings.every((r) => r.severity === "warning" && r.cells[0] === "Avert.")).toBe(true);
+  await page.getByTestId("report-chip-warning").click();
+  await expect(page.getByTestId("report-total")).toHaveText(/^14 messages/);
+
+  // Famille : Transport ne laisse que les 8 avertissements de cette famille ; TR 101 290 les 6 erreurs.
+  const family = page.getByTestId("report-family");
+  await family.selectOption("transport");
+  await expect(page.getByTestId("report-total")).toHaveText(/^8 messages/);
+  const transport = await allRows(page);
+  expect(transport).toHaveLength(8);
+  expect(transport.every((r) => r.cells[1] === "Transport")).toBe(true);
+  await family.selectOption("tr101290");
+  await expect(page.getByTestId("report-total")).toHaveText(/^6 messages/);
+  const tr = await allRows(page);
+  expect(tr).toHaveLength(6);
+  expect(tr.every((r) => r.cells[1] === "TR 101 290" && r.severity === "error")).toBe(true);
+  await family.selectOption("");
+  await expect(page.getByTestId("report-total")).toHaveText(/^14 messages/);
+
+  // Sous-famille : « tracks » ne laisse que les 2 messages de cette sous-famille, pas les 6
+  // « continuity » de la même famille.
+  const sub = page.getByTestId("report-subfamily");
+  await sub.fill("tracks");
+  await expect(page.getByTestId("report-total")).toHaveText(/^2 messages/);
+  const tracks = await allRows(page);
+  expect(tracks).toHaveLength(2);
+  expect(tracks.every((r) => r.cells[1] === "Transport" && r.cells[2] === "tracks")).toBe(true);
+  await sub.fill("continuity");
+  await expect(page.getByTestId("report-total")).toHaveText(/^6 messages/);
+  const continuity = await allRows(page);
+  expect(continuity).toHaveLength(6);
+  expect(continuity.every((r) => r.cells[2] === "continuity")).toBe(true);
+  await sub.fill("");
+  await expect(page.getByTestId("report-total")).toHaveText(/^14 messages/);
+
+  // Compteur des infos, sur un fichier qui en a parmi d'autres messages.
+  await app.openFile("h264_720p_closed.ts");
+  const chip = (s: string): Locator => page.getByTestId(`report-chip-${s}`).locator(".rp-chip-n");
+  await expect(page.getByTestId("report-view")).toHaveAttribute("data-running", "false", { timeout: 60_000 });
+  await expect.poll(async () => Number(plain(await chip("info").textContent()).replace(/\s/g, ""))).toBeGreaterThan(0);
+  const infos = Number(plain(await chip("info").textContent()).replace(/\s/g, ""));
+  const others = Number(plain(await chip("warning").textContent()).replace(/\s/g, ""));
+  expect(others).toBeGreaterThan(0);
+  await page.getByTestId("report-chip-info").click();
+  await expect(page.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("report-total")).toHaveText(new RegExp(`^${infos} messages?`));
+  const shown = await allRows(page);
+  expect(shown).toHaveLength(infos);
+  expect(shown.every((r) => r.severity === "info" && r.cells[0] === "Info")).toBe(true);
 });
 
 test("repeated continuity errors form an expandable group", async ({ app, engine }) => {
@@ -235,7 +322,7 @@ async function exportTo(page: Page, path: string, format: "csv" | "text"): Promi
   return readFileSync(path, "utf8");
 }
 
-const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,pid,packet,program,arrival_s,id,params";
+const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,pid,packet,program,arrival_s,id,params,arrival_source";
 
 /**
  * CSV des six erreurs de `tr_cc` relevé au moteur par le pont (les paquets sont ceux du manifeste) :
@@ -243,12 +330,12 @@ const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,p
  */
 const TR_CC_ERRORS_CSV = [
   CSV_HEADER,
-  "8,1,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5",
-  "9,1,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10",
-  "10,1,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3",
-  "11,1,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2",
-  "12,1,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4",
-  "13,1,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1",
+  "8,1,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5,",
+  "9,1,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10,",
+  "10,1,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3,",
+  "11,1,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2,",
+  "12,1,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4,",
+  "13,1,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1,",
   "",
 ].join("\n");
 
@@ -289,8 +376,10 @@ function checkCsv(csv: string): void {
   expect(lines[0]?.join(",")).toBe(CSV_HEADER);
   expect(lines).toHaveLength(1 + 6);
   for (const f of lines.slice(1)) {
-    // Quatorze colonnes : aucune virgule décimale n'a coupé un champ.
-    expect(f).toHaveLength(14);
+    // Quinze colonnes (`arrival_source` ajoutée en dernier, RPT.ARRIVAL.01) : aucune virgule
+    // décimale n'a coupé un champ ; 1.4 ne dépend pas de l'heure d'arrivée, la dernière est vide.
+    expect(f).toHaveLength(15);
+    expect(f[14]).toBe("");
     expect(f[2]).toBe("error");
     expect(f[3]).toBe("tr101290");
     expect(f[11]).toMatch(/^\d+\.\d{9}$/);
@@ -310,10 +399,12 @@ test("csv export keeps decimal points and text export follows the language", asy
     const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
     checkCsv(csv);
     const text = plain(await exportTo(page, join(dir, "erreurs.txt"), "text")).trimEnd().split("\n");
-    // Quatre lignes d'en-tête, une ligne vide, les six colonnes, une ligne par message.
-    expect(text[5]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
-    expect(text).toHaveLength(6 + 6);
-    for (const line of text.slice(6)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
+    // Cinq lignes d'en-tête (la 5e : heure d'arrivée estimée, TS), une ligne vide, les six colonnes,
+    // une ligne par message.
+    expect(text[4]).toBe("Heure d'arrivée : estimée d'après les PCR");
+    expect(text[6]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
+    expect(text).toHaveLength(7 + 6);
+    for (const line of text.slice(7)) expect(line).toMatch(/^Erreur\tTR 101 290\tp1\t\d+\t\d+\tErreur de continuité \(1\.4\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -334,12 +425,43 @@ test.describe("english interface", () => {
       // Octet pour octet le CSV relevé (le même qu'en français).
       checkCsv(csv);
       const text = plain(await exportTo(page, join(dir, "errors.txt"), "text")).trimEnd().split("\n");
-      expect(text[5]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
-      for (const line of text.slice(6)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
+      expect(text[4]).toBe("Arrival time: estimated from the PCRs");
+      expect(text[6]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
+      for (const line of text.slice(7)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("bitrate view csv export starts with its columns", async ({ app }) => {
+  covers("RPT.EXPORT.01");
+  const { page } = app;
+  const dir = mkdtempSync(join(tmpdir(), "ma-view-export-"));
+  try {
+    await open(app, "tr_cc.ts", "6", "8", "0");
+    // Vue Vidéo : rien à exporter, le bouton est inactif.
+    const button = page.getByTestId("toolbar-export");
+    await expect(page.getByTestId("view")).toHaveAttribute("data-tab", "video");
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await page.locator("#tab-bitrate").click();
+    await expect(button).not.toHaveAttribute("aria-disabled", "true");
+    await button.click();
+    await page.getByRole("menuitem", { name: "Vue Débits…" }).click();
+    const dialog = page.getByTestId("export-dialog");
+    await expect(page.getByTestId("export-scope")).toHaveText(/fenêtre de 1\s000 ms/);
+    await page.getByTestId("export-format-csv").check();
+    const path = join(dir, "debits.csv");
+    await page.getByTestId("export-path").fill(path);
+    await page.getByTestId("export-start").click();
+    await expect(dialog).toHaveAttribute("data-state", "done");
+    const lines = readFileSync(path, "utf8").split("\n");
+    expect(lines[0]).toBe("pid,packets,share,mean_bps,min_bps,max_bps");
+    // Le multiplex d'abord (PID vide, part 1), puis un PID par ligne.
+    expect(lines[1]).toMatch(/^,\d+,1\.000000,/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("tr_flood report scrolls to its last message", async ({ app, engine }) => {

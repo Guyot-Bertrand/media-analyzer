@@ -12,12 +12,14 @@
 //!   décodées. Chaque demande tient une garde de la barrière de navigation (`NavGate`, D5) de
 //!   `request_frame` à son issue.
 //! - **Vignettes.** Demandes « proches » (`FrameService::request_near`) : servies quand aucune
-//!   demande de la vue n'attend. Un nouvel ensemble remplace l'ancien : les demandes hors du
-//!   nouvel ensemble finissent `Cancelled`, `cancel_near` abandonne la file du service, et les
-//!   demandes encore attendues lui sont renvoyées. Une vignette déjà demandée (même piste, même
-//!   image, même taille) garde son ticket : en attente, elle continue ; finie et gardée, son
-//!   issue est rendue à nouveau par `Event::Frame`. Une image répétée dans `pres` rend le même
-//!   ticket et n'est demandée qu'une fois. Une vignette préemptée par la vue est redemandée.
+//!   demande de la vue n'attend, après le préchargement de la vue dans le sens de la navigation
+//!   (M7, Tâche 5b : décodée avant, une vignette défaisait la session du navigateur). Un nouvel
+//!   ensemble remplace l'ancien : les demandes hors du nouvel ensemble finissent `Cancelled`,
+//!   `cancel_near` abandonne la file du service, et les demandes encore attendues lui sont
+//!   renvoyées. Une vignette déjà demandée (même piste, même image, même taille) garde son ticket :
+//!   en attente, elle continue ; finie et gardée, son issue est rendue à nouveau par
+//!   `Event::Frame`. Une image répétée dans `pres` rend le même ticket et n'est demandée qu'une
+//!   fois. Une vignette préemptée par la vue est redemandée.
 //! - **Pixels.** Gardés par ticket : les 2 dernières images de la vue, et les vignettes les plus
 //!   récemment rendues ou demandées (LRU d'au plus [`THUMB_KEEP`] images et [`THUMB_BYTES`]
 //!   octets, la plus récente toujours gardée) ; jamais dans une tâche de l'ordonnanceur. Les
@@ -829,6 +831,8 @@ fn descriptor(
         planes,
         corrupt: frame.corrupt,
         mode,
+        matrix: convert::color_matrix(frame.color.matrix),
+        full_range: frame.color.full_range,
     }
 }
 
@@ -1268,7 +1272,8 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ma_decode::{PixelLayout, Planes};
+    use crate::api::ColorMatrixName;
+    use ma_decode::{ColorMatrix, ColorSpec, PixelLayout, Planes};
 
     /// Revue finale de M5 (B5) : une fois la session fermée (`Frames::close_events`, posé par
     /// `Session::close` avant `Closed`), `ma-frames` n'émet plus rien pour elle.
@@ -1326,6 +1331,10 @@ mod tests {
             },
             corrupt: false,
             full: Size { w: 10, h: 6 },
+            color: ColorSpec {
+                matrix: ColorMatrix::Bt2020Ncl,
+                full_range: true,
+            },
             blocks: None,
         };
         let d = descriptor(1, 0x100, 9, &frame, DecodeModeName::Software);
@@ -1349,6 +1358,8 @@ mod tests {
             ]
         );
         assert_eq!(d.byte_len, 30);
+        // Couleurs de l'image décodée, telles quelles.
+        assert_eq!((d.matrix, d.full_range), (ColorMatrixName::Bt2020Ncl, true));
         // Région demandée entière : bornée à l'image réelle.
         assert_eq!(
             d.region,
@@ -1380,6 +1391,7 @@ mod tests {
                 },
                 corrupt: false,
                 full: size,
+                color: ColorSpec::resolve(None, None, size.h),
                 blocks: None,
             }),
         })
@@ -1472,6 +1484,7 @@ mod tests {
                 },
                 corrupt: false,
                 full: size,
+                color: ColorSpec::resolve(None, None, size.h),
                 blocks: None,
             }),
         })

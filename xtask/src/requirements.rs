@@ -24,6 +24,9 @@ pub enum Level {
     Unit,
     Ui,
     E2e,
+    /// Mesure locale liée au commit (`cargo xtask measure`, `target/measure/results.json`) :
+    /// aucun test ne s'y rattache par `covers` ; seule la garde de livraison l'exige.
+    Measure,
 }
 
 impl fmt::Display for Level {
@@ -32,6 +35,7 @@ impl fmt::Display for Level {
             Level::Unit => "unit",
             Level::Ui => "ui",
             Level::E2e => "e2e",
+            Level::Measure => "measure",
         })
     }
 }
@@ -72,6 +76,24 @@ pub struct Requirement {
     pub status: Status,
     pub file: PathBuf,
     pub line: usize,
+}
+
+/// Vrai si deux versions d'un fichier YAML de `requirements/` ne diffèrent que par les statuts
+/// (`status` des exigences) et les commentaires : identifiants, critères, niveaux et lots égaux.
+/// Un fichier illisible d'un côté ou de l'autre n'est jamais « le même ».
+pub fn same_but_status(old: &str, new: &str) -> bool {
+    fn strip(text: &str) -> Option<serde_json::Value> {
+        let mut v: serde_json::Value = serde_saphyr::from_str(text).ok()?;
+        if let Some(items) = v.as_array_mut() {
+            for item in items {
+                if let Some(map) = item.as_object_mut() {
+                    map.remove("status");
+                }
+            }
+        }
+        Some(v)
+    }
+    matches!((strip(old), strip(new)), (Some(a), Some(b)) if a == b)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -327,6 +349,31 @@ mod tests {
                 .any(|d| d.file.ends_with("a.yaml") && d.message.contains("YAML invalide")),
             "{diags:?}"
         );
+    }
+
+    #[test]
+    fn measure_level_is_parsed() {
+        let l: Vec<Level> = serde_saphyr::from_str("[unit, measure]").unwrap();
+        assert_eq!(l, [Level::Unit, Level::Measure]);
+        assert_eq!(Level::Measure.to_string(), "measure");
+    }
+
+    const REQ: &str = "# note\n- id: A.01\n  acceptance:\n    - p95 < 500 ms\n  levels: [measure]\n  status: validated\n";
+
+    #[test]
+    fn status_or_comment_change_keeps_the_requirement() {
+        let new = REQ
+            .replace("validated", "implemented")
+            .replace("# note", "# 2026-12-19 : mesurée");
+        assert!(same_but_status(REQ, &new));
+    }
+
+    #[test]
+    fn criterion_or_level_change_is_not_a_status_change() {
+        assert!(!same_but_status(REQ, &REQ.replace("500", "600")));
+        assert!(!same_but_status(REQ, &REQ.replace("[measure]", "[unit]")));
+        assert!(!same_but_status(REQ, &REQ.replace("A.01", "A.02")));
+        assert!(!same_but_status(REQ, "- : ["));
     }
 
     #[test]

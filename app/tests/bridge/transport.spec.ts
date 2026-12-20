@@ -132,3 +132,21 @@ test("analysis_banner_does_not_shift_launch_button", async ({ app }) => {
   expect(shown).toEqual(before);
   expect(after).toEqual(shown);
 });
+
+test("tts file says timing analyses are not guaranteed in the transport view", async ({ app }) => {
+  covers("STRUCT.OPEN.02");
+  const { page } = app;
+  await app.openFile("tts_h264.ts");
+  await transportTab(page);
+  await expect(page.getByTestId("transport-view").getByTestId("tts-notice")).toHaveText(
+    "TTS\u00a0: analyses de temps (PCR, tampons) non garanties",
+  );
+});
+
+test("ts_ref transport view has no timing notice", async ({ app }) => {
+  covers("STRUCT.OPEN.02");
+  const { page } = app;
+  await app.openFile("ts_ref.ts");
+  await transportTab(page);
+  await expect(page.getByTestId("transport-view").getByTestId("tts-notice")).toHaveCount(0);
+});

@@ -8,10 +8,24 @@
 //! - **T** = PTS de l'index de l'image ; **D** = PTS de l'index de l'image N + 1 − T si elle est
 //!   publiée, sinon T − PTS de l'image N − 1, sinon 3600 ; **s** = segment de l'image (le
 //!   dernier dont la 1re image en décodage précède ou est l'image) ;
-//! - V doit être la **vidéo de référence** de son programme (1re vidéo analysée et indexée dans
-//!   l'ordre de la PMT) : les instants des unités sont ramenés dans son repère seulement
-//!   (`AlignError::NotReferenceVideo` sinon ; limite : dans un programme à plusieurs vidéos,
-//!   seule la première est alignée) ;
+//! - les instants des unités sont ramenés dans le repère de la **vidéo de référence** du
+//!   programme (1re vidéo analysée et indexée dans l'ordre de la PMT) seulement. Compromis M7
+//!   (spec M7 partie 3, § 4) : toutes les vidéos d'un programme sont supposées partager cadence,
+//!   PTS et images clés. Pour une vidéo V2 qui n'est pas la vidéo de référence R de son
+//!   programme (1er programme qui la déclare), l'alignement de l'image N de V2 est celui de
+//!   l'image de R de **même PTS du flux** (vérifié sur l'AU de R : un PTS d'index relevé par
+//!   R20 ne compte pas ; une image sans PTS, `pts_estimated`, d'un côté ou de l'autre, n'est
+//!   jamais jumelle) et à au plus [`MUX_SKEW_LIMIT_S`] secondes de paquets (au débit moyen de R)
+//!   de l'image de V2 dans le fichier (les numéros de segment sont propres à chaque PID : les
+//!   segments de R examinés sont ceux qui peuvent porter une image dans cette borne). Rendu
+//!   pour V2 (`video_pid`, `pres_idx` de V2) ; `captions` est lu dans l'image de V2. Deux
+//!   jumelles dans la borne (ambigu) ou un PTS estimé : `AlignError::NoReferenceFrame`. Aucune
+//!   jumelle dans la borne, débit de R pas encore connu, ou (pendant l'indexation) R pas encore
+//!   publiée au-delà de la borne après l'image de V2 : `NotPublished` tant que l'indexation
+//!   n'est pas complète (la jumelle peut encore venir), `NoReferenceFrame` ensuite ;
+//!   jamais une image voisine ni d'un autre moment. Jamais de partage entre deux programmes.
+//!   `NotReferenceVideo` : vidéo indexée qu'aucun programme ne déclare. Solution propre, plus
+//!   tard (même § 4) : un repère par vidéo ;
 //! - pistes : celles du programme de V (`TrackRow::program`, 1er programme qui déclare le PID :
 //!   un PID partagé par deux programmes n'est aligné que dans le premier), par PID croissant ;
 //! - unités, selon `TrackKind::rule` :
@@ -71,8 +85,17 @@ use std::ops::RangeInclusive;
 use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackUnits, Unit};
 use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow, Untimed};
 
-use crate::index::{Segment, TsIndex, VideoIndex};
+use crate::index::{Segment, TsIndex, VideoIndex, wrap_diff};
 use crate::tracks::MARGIN_TICKS;
+
+/// Borne de multiplexage entre deux vidéos d'un programme, en secondes de paquets au débit
+/// moyen : le T-STD MPEG-2 borne à 1 s le séjour d'une unité vidéo en tampon, × 2 de marge.
+/// Deux images de même instant plus éloignées dans le fichier ne sont pas jumelles.
+pub const MUX_SKEW_LIMIT_S: u64 = 2;
+
+/// Durée minimale d'une image prise pour le débit de la borne de multiplexage (120 images/s) :
+/// au-delà, une cadence est supposée fausse (PTS bloqués).
+const MIN_FRAME_TICKS: u64 = 750;
 
 /// Durée d'une image sans voisine publiée (25 images/s).
 const DEFAULT_DURATION: i64 = 3600;
@@ -89,6 +112,10 @@ pub enum AlignError {
     /// La vidéo n'est la vidéo de référence d'aucun programme.
     #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
     NotReferenceVideo,
+    /// Vidéo secondaire d'un programme dont l'image n'a pas d'image de même PTS du flux, sans
+    /// ambiguïté, dans la vidéo de référence du programme.
+    #[error("pas d'image de même instant dans la vidéo de référence du programme")]
+    NoReferenceFrame,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -178,20 +205,157 @@ fn neighbours(s: u32) -> RangeInclusive<u32> {
 impl TsIndex {
     /// Unités de chaque autre piste du programme de la vidéo `video_pid` rattachées à son image
     /// de rang de présentation `pres_idx`, avec leur statut (règle dans le module `align`).
+    /// Une vidéo qui n'est pas la vidéo de référence de son programme reçoit l'alignement de
+    /// l'image de même PTS du flux de la vidéo de référence, proche dans le fichier (compromis
+    /// M7, règle dans le module).
     ///
     /// # Errors
-    /// `UnknownVideo` (PID qui n'est pas une vidéo indexée), `NotPublished`, `NotReferenceVideo`,
-    /// `Store` (lecture en base).
+    /// `UnknownVideo` (PID qui n'est pas une vidéo indexée), `NotPublished`, `NotReferenceVideo`
+    /// (vidéo d'aucun programme), `NoReferenceFrame` (vidéo secondaire sans image de même PTS
+    /// dans la vidéo de référence), `Store` (lecture en base).
     pub fn aligned(&self, video_pid: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
-        // Avancement, puis horizon, puis unités (voir le module).
-        let complete = self.progress().complete;
         let frame = self
             .with_video(video_pid, |v| frame_of(v, pres_idx))
             .ok_or(AlignError::UnknownVideo)?
             .ok_or(AlignError::NotPublished)?;
+        if let Some(program) = self.reference_program(video_pid) {
+            return self.aligned_in(program, video_pid, pres_idx, frame);
+        }
+        // Vidéo secondaire : image de même PTS du flux de la vidéo de référence du programme, dans
+        // la borne de multiplexage ; `captions` est lu dans l'image de la vidéo choisie.
         let program = self
-            .reference_program(video_pid)
+            .program_of_video(video_pid)
             .ok_or(AlignError::NotReferenceVideo)?;
+        let reference = self
+            .reference_video(program)
+            .ok_or(AlignError::NotReferenceVideo)?;
+        let au = self
+            .au(video_pid, frame.decode_idx)?
+            .ok_or(AlignError::NotPublished)?;
+        // Avancement lu avant l'index de la vidéo de référence : complet, ce qui manque à
+        // celle-ci n'arrivera plus.
+        let complete = self.progress().complete;
+        // Une image sans PTS n'a pas d'instant à comparer : jamais de jumelle.
+        if au.pts_estimated {
+            return Err(AlignError::NoReferenceFrame);
+        }
+        let undecided = if complete {
+            AlignError::NoReferenceFrame
+        } else {
+            AlignError::NotPublished
+        };
+        let Some(limit) = self.mux_skew_bytes(reference)? else {
+            return Err(undecided);
+        };
+        let o = au.pes_packet;
+        // Pendant l'indexation, R doit être publiée au-delà de la borne : sinon la vraie jumelle
+        // peut encore venir, et une autre image déjà publiée dans la borne serait prise à tort.
+        if !complete {
+            let last = self
+                .with_video(reference, |v| v.published().checked_sub(1))
+                .flatten();
+            let reached = match last {
+                Some(d) => self
+                    .au(reference, d)?
+                    .is_some_and(|a| a.pes_packet >= o.saturating_add(limit)),
+                None => false,
+            };
+            if !reached {
+                return Err(AlignError::NotPublished);
+            }
+        }
+        let ref_segs = self.segments(reference);
+        let raw33 = u64::try_from(au.pts_raw.rem_euclid(1 << 33)).unwrap_or(0);
+        // Segments de R qui peuvent porter une image à moins de `limit` octets de l'image de V2
+        // (les numéros de segment sont propres à chaque PID).
+        let first = ref_segs
+            .partition_point(|s| s.start_offset <= o.saturating_sub(limit))
+            .saturating_sub(1);
+        let end = ref_segs.partition_point(|s| s.start_offset <= o.saturating_add(limit));
+        let mut found: Vec<(u32, Frame)> = Vec::new();
+        let mut estimated = false;
+        for s in ref_segs.get(first..end).unwrap_or_default() {
+            let t = s.anchor.saturating_add(wrap_diff(raw33, s.anchor_raw33));
+            let hit = self
+                .with_video(reference, |v| {
+                    let pres = v.pres_idx_of_pts(t, s.seg)?;
+                    Some((pres, frame_of(v, pres)?))
+                })
+                .flatten();
+            let Some((pres, f)) = hit else { continue };
+            let Some(ref_au) = self.au(reference, f.decode_idx)? else {
+                continue;
+            };
+            // PTS du flux de l'image trouvée : un PTS d'index relevé (R20) n'est pas l'instant
+            // de l'image de V2 ; hors de la borne de multiplexage, c'est un autre moment.
+            if ref_au.pts_raw.rem_euclid(1 << 33) != au.pts_raw.rem_euclid(1 << 33)
+                || ref_au.pes_packet.abs_diff(o) > limit
+            {
+                continue;
+            }
+            estimated |= ref_au.pts_estimated;
+            found.push((pres, f));
+        }
+        let (ref_pres, ref_frame) = match found.as_slice() {
+            // Aucune jumelle dans la borne : pendant l'indexation, elle peut encore venir.
+            [] => return Err(undecided),
+            [one] if !estimated => *one,
+            // Deux jumelles (ambigu) ou un PTS estimé : refus.
+            _ => return Err(AlignError::NoReferenceFrame),
+        };
+        let mut al = self.aligned_in(program, reference, ref_pres, ref_frame)?;
+        al.video_pid = video_pid;
+        al.pres_idx = pres_idx;
+        al.captions = au.captions;
+        Ok(al)
+    }
+
+    /// Borne de multiplexage ([`MUX_SKEW_LIMIT_S`]) en octets, au débit moyen de la vidéo
+    /// `video` publiée : écart d'offset entre sa 1re et sa dernière image en décodage, rapporté
+    /// à sa durée. La durée est l'écart de PTS d'index entre sa 1re et sa dernière image en
+    /// présentation, porté au moins à (images − 1) × [`MIN_FRAME_TICKS`] : des PTS bloqués,
+    /// relevés de 1 par R20, ne la réduisent pas, donc ne gonflent pas la borne (sens
+    /// dangereux). `None` tant que ce débit n'est pas connu : moins de deux images, octets nuls
+    /// ou moins d'1 s de PTS publiée (début d'indexation, débit encore incertain).
+    ///
+    /// Limite : le débit est celui de la partie du fichier couverte par R ; si R manque sur une
+    /// partie du fichier (vidéo qui s'arrête, qui démarre tard), le débit de cette partie n'est
+    /// pas mesuré et la borne peut s'en écarter.
+    fn mux_skew_bytes(&self, video: u16) -> Result<Option<u64>, AlignError> {
+        let span = self
+            .with_video(video, |v| {
+                let n = v.published();
+                let first = v.decode_idx_of(0).and_then(|d| v.entry(d))?.pts;
+                Some((n, v.last_pts()?.saturating_sub(first)))
+            })
+            .flatten();
+        let Some((n, span)) = span.filter(|&(n, t)| n >= 2 && t >= 90_000) else {
+            return Ok(None);
+        };
+        let (Some(a), Some(b)) = (self.au(video, 0)?, self.au(video, n - 1)?) else {
+            return Ok(None);
+        };
+        let bytes = a.pes_packet.abs_diff(b.pes_packet);
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let floor = u128::from(n - 1) * u128::from(MIN_FRAME_TICKS);
+        let ticks = u128::from(span.unsigned_abs()).max(floor);
+        let limit = u128::from(bytes) * u128::from(MUX_SKEW_LIMIT_S) * 90_000 / ticks;
+        Ok(Some(u64::try_from(limit).unwrap_or(u64::MAX)))
+    }
+
+    /// Alignement de l'image `frame` (rang de présentation `pres_idx`) de la vidéo de référence
+    /// `video_pid` du programme `program`.
+    fn aligned_in(
+        &self,
+        program: u16,
+        video_pid: u16,
+        pres_idx: u32,
+        frame: Frame,
+    ) -> Result<Alignment, AlignError> {
+        // Avancement, puis horizon, puis unités (voir le module).
+        let complete = self.progress().complete;
         let store = self.store();
         let horizon = store.unit_horizon(program);
         let segs = self.segments(video_pid);

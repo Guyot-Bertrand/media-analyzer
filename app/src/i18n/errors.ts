@@ -50,6 +50,7 @@ const UNSUPPORTED = {
   no_video: "err-unsupported-no-video",
   no_transport: "err-unsupported-no-transport",
   not_reference_video: "err-unsupported-not-reference-video",
+  no_reference_frame: "err-unsupported-no-reference-frame",
   codec: "err-unsupported-codec",
   no_syntax: "err-unsupported-no-syntax",
   path_not_utf8: "err-unsupported-path-not-utf8",

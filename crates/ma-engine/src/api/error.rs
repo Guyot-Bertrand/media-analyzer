@@ -68,6 +68,9 @@ pub enum UnsupportedReason {
     NoTransport,
     /// Alignement d'une vidéo qui n'est la vidéo de référence d'aucun programme.
     NotReferenceVideo,
+    /// Alignement d'une image d'une vidéo secondaire d'un programme : la vidéo de référence du
+    /// programme n'a pas d'image de même PTS du flux, ou pas sans ambiguïté. Ajout v1 (M7).
+    NoReferenceFrame,
     /// Codec ou profil que le décodeur ne prend pas en charge.
     Codec,
     /// Arbres syntaxiques ou contrôle de syntaxe demandés sur un format qui n'en a pas.
@@ -261,6 +264,7 @@ impl ApiError {
                 UnsupportedReason::NotReferenceVideo => {
                     messages::API_UNSUPPORTED_NOT_REFERENCE_VIDEO
                 }
+                UnsupportedReason::NoReferenceFrame => messages::API_UNSUPPORTED_NO_REFERENCE_FRAME,
                 UnsupportedReason::Codec => messages::API_UNSUPPORTED_CODEC,
                 UnsupportedReason::NoSyntax => messages::API_UNSUPPORTED_NO_SYNTAX,
                 UnsupportedReason::PathNotUtf8 => messages::API_UNSUPPORTED_PATH_NOT_UTF8,

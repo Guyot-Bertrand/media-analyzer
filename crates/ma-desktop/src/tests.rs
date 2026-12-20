@@ -2,6 +2,7 @@
 //! l'interface (`get_ipc_response`), événements écoutés côté Rust.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -369,19 +370,101 @@ fn forwarded_path_before_ui_is_ready_is_taken_once() {
     );
 }
 
+/// Attend, depuis un autre fil, que la boucle du runtime simulé tourne : une tâche confiée au fil
+/// principal y est alors exécutée (avant, le runtime simulé l'exécute sur le fil appelant). Au plus
+/// `EVENT_WAIT` ; faux au-delà.
+fn wait_loop_running(handle: &tauri::AppHandle<MockRuntime>, main: std::thread::ThreadId) -> bool {
+    let deadline = std::time::Instant::now() + EVENT_WAIT;
+    while std::time::Instant::now() < deadline {
+        let (tx, rx) = mpsc::channel();
+        if handle
+            .run_on_main_thread(move || {
+                let _ = tx.send(std::thread::current().id());
+            })
+            .is_err()
+        {
+            return false;
+        }
+        // Une itération de la boucle simulée dure une seconde.
+        if rx.recv_timeout(Duration::from_secs(3)) == Ok(main) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// Lance la boucle de `app` ; un autre fil attend qu'elle tourne ([`wait_loop_running`]), puis
+/// appelle `close` et rend son résultat. Le runtime simulé retire la fenêtre sans rien dire à la
+/// boucle quand la fermeture passe avant son lancement (`RuntimeContext::send_message` hors
+/// boucle) : la boucle ne sortirait jamais (machine chargée, couverture). Garde : sans sortie
+/// `CLOSE_GUARD` après `close`, la fenêtre est détruite et le test échoue au lieu de rester figé.
+fn run_closed_from_another_thread<T: Send + 'static>(
+    app: App<MockRuntime>,
+    close: impl FnOnce(&tauri::AppHandle<MockRuntime>) -> T + Send + 'static,
+) -> T {
+    let h = app.handle().clone();
+    let main = std::thread::current().id();
+    let (ended, stop) = mpsc::channel::<()>();
+    let closer = std::thread::spawn(move || {
+        let out = wait_loop_running(&h, main).then(|| close(&h));
+        let fired = stop.recv_timeout(CLOSE_GUARD).is_err();
+        if fired && let Some(w) = h.get_webview_window(MAIN_WINDOW) {
+            let _ = w.destroy();
+        }
+        (out, fired)
+    });
+    crate::run_app(app, Arc::new(AtomicBool::new(false)));
+    let _ = ended.send(());
+    let (out, fired) = closer.join().unwrap();
+    assert!(!fired, "fermeture sans effet : boucle fermée par la garde");
+    out.expect("boucle jamais vue en marche")
+}
+
+/// Délai de la garde de [`run_closed_from_another_thread`] (une itération de la boucle simulée
+/// dure une seconde).
+const CLOSE_GUARD: Duration = Duration::from_secs(20);
+
 /// Revue de la tâche 2 : un signal d'arrêt ferme la fenêtre (même chemin que « Quitter
 /// l'application ») ; sans fenêtre (boucle déjà finie), sans effet.
+///
+/// Tâche 17c : le fil qui ferme attend que la boucle tourne (voir
+/// [`run_closed_from_another_thread`]). Une fermeture avant le lancement est le cas de
+/// `a_close_requested_before_the_run_ends_it`.
 #[test]
 fn closing_from_another_thread_ends_the_run() {
     let (app, _window, engine, _config) = mock_app(None);
     let handle = app.handle().clone();
-    let h = handle.clone();
-    let closer = std::thread::spawn(move || crate::close_main(&h));
-    crate::run_app(app);
-    closer.join().unwrap();
+    run_closed_from_another_thread(app, crate::close_main);
     assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
     // Fenêtre fermée : rien à faire.
     crate::close_main(&handle);
+}
+
+/// M7, Tâche 12 : une fermeture demandée avant le lancement de la boucle (signal d'arrêt reçu
+/// au démarrage, avant la création de la fenêtre) n'est pas perdue : la boucle ferme la fenêtre
+/// dès son lancement et sort.
+#[test]
+fn a_close_requested_before_the_run_ends_it() {
+    let (app, _window, engine, _config) = mock_app(None);
+    // Garde : sans la demande, la boucle ne sortirait jamais ; la garde la ferme après 20 s et
+    // le test échoue au lieu de rester bloqué.
+    let handle = app.handle().clone();
+    let (ended, stop) = mpsc::channel::<()>();
+    let guard = std::thread::spawn(move || {
+        let fired = stop.recv_timeout(Duration::from_secs(20)).is_err();
+        if fired {
+            crate::close_main(&handle);
+        }
+        fired
+    });
+    crate::run_app(app, Arc::new(AtomicBool::new(true)));
+    let _ = ended.send(());
+    assert!(
+        !guard.join().unwrap(),
+        "fermeture demandée avant le lancement perdue : boucle fermée par la garde"
+    );
+    assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
 }
 
 /// Revue de la tâche 1 : la fenêtre ne navigue que dans l'interface (`tauri://localhost`).
@@ -427,15 +510,27 @@ fn test_drop_emits_ma_drop() {
 fn test_drop_exists_only_with_test_hooks() {
     let h = harness(None);
     assert!(invoke(&h.window, "test_drop", json!({ "paths": [] })).is_err());
+    assert!(invoke(&h.window, "test_frame_stats", json!({ "session": 1 })).is_err());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn test_frame_stats_is_null_without_a_frame_service() {
+    let h = harness(None);
+    // Session inconnue, ou aucune image demandée : rien à relever (jamais un compteur inventé).
+    assert_eq!(
+        invoke(&h.window, "test_frame_stats", json!({ "session": 99 })),
+        Ok(Value::Null)
+    );
 }
 
 #[test]
 fn quit_closes_the_window_and_ends_the_run() {
     let (app, window, _engine, _config) = mock_app(None);
     let handle = app.handle().clone();
-    let quitter = std::thread::spawn(move || invoke(&window, "host_quit", json!({})));
-    crate::run_app(app);
-    assert_eq!(quitter.join().unwrap(), Ok(Value::Null));
+    let quit =
+        run_closed_from_another_thread(app, move |_| invoke(&window, "host_quit", json!({})));
+    assert_eq!(quit, Ok(Value::Null));
     // Fil des événements arrêté par la sortie.
     let pump = handle.state::<events::Pump>();
     assert!(pump.is_stopped());
@@ -449,9 +544,7 @@ fn exit_releases_the_engine() {
     let (app, window, engine, _config) = mock_app(None);
     let handle = app.handle().clone();
     let w = window.clone();
-    let quitter = std::thread::spawn(move || invoke(&w, "host_quit", json!({})));
-    crate::run_app(app);
-    quitter.join().unwrap().unwrap();
+    run_closed_from_another_thread(app, move |_| invoke(&w, "host_quit", json!({}))).unwrap();
     assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
     let e = invoke(
         &window,

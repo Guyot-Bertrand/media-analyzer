@@ -14,7 +14,7 @@ mod track;
 pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
 };
-pub use message::{Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
+pub use message::{ArrivalSource, Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
 pub use syntax::{
     BlockRun, Chroma, Interp, Label, MAX_GRID_BLOCKS, ParamKind, PicInfo, PicStructure, PixelRect,
     Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape, TileGrid, Timecode,

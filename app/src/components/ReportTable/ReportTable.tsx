@@ -5,7 +5,9 @@
 // (même message, même PID) regroupés en lignes dépliables, regroupement désactivable (RPT.GROUP.01).
 // Double-clic ou Entrée : l'image du message devient l'image courante de toutes les vues (RPT.NAV.01).
 // Liste virtualisée et lue par pages (RPT.SCALE.01, voir `pages.ts` et `useReportRows.ts`). Export
-// du rapport filtré par `ExportDialog` (RPT.EXPORT.01).
+// du rapport filtré par `ExportDialog` (RPT.EXPORT.01). Un message demandé par une autre vue
+// (« Voir dans le rapport ») y est sélectionné (`useReveal`). Un message dont le contrôle lit l'heure
+// d'arrivée (estimée d'après les PCR) porte « ≈ » devant sa description (RPT.ARRIVAL.01).
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
@@ -29,7 +31,7 @@ import { formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { useRootData } from "../../theme";
-import { goToFrame } from "../../store/goto";
+import { beginNavigation, goToFrame } from "../../store/goto";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
@@ -37,6 +39,7 @@ import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
 import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
+import { useReveal } from "./useReveal";
 import "./ReportTable.css";
 
 const SEVERITIES: readonly Severity[] = ["error", "warning", "info"];
@@ -283,22 +286,59 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     setExpanded({ owner: listOwner, keys: next });
   };
 
-  /** L'image du message `seq` devient l'image courante (réponse ignorée si la session a changé). */
+  // Message demandé par une autre vue : sélectionné une fois la liste à jour (groupe déplié compris).
+  const [pendingRow, setPendingRow] = useState<{ owner: string; index: number } | null>(null);
+  useReveal({
+    session,
+    ready: countsQ.status === "ready" && (!grouped || groupsQ.status === "ready"),
+    grouped,
+    groups,
+    groupSegs,
+    all,
+    expandedKeys,
+    filtered: severities.length > 0 || Object.keys(base).length > 0,
+    clearFilters: () => {
+      setSeverities([]);
+      setFamily("");
+      setSubFamily("");
+      setText("");
+    },
+    expand: (key) => setExpanded({ owner: listOwner, keys: new Set(expandedKeys).add(key) }),
+    select: (index) => setPendingRow({ owner: listOwner, index }),
+    fail: (e) => {
+      if (session !== null) setNotice({ session, text: failureText(asFailure(e)).message });
+    },
+  });
+  // Autre liste (filtre, session) : la sélection attendue n'a plus de sens.
+  if (pendingRow !== null && pendingRow.owner !== listOwner) setPendingRow(null);
+  // Liste rendue avec la ligne attendue (groupe déplié) : sélection, défilement et focus sur la
+  // liste, après la mise en page (la hauteur défilable est celle de la nouvelle liste).
+  useLayoutEffect(() => {
+    if (pendingRow === null || pendingRow.owner !== listOwner || pendingRow.index >= count) return;
+    const index = pendingRow.index;
+    queueMicrotask(() => {
+      setPendingRow(null);
+      focusRow(index);
+      scrollerRef.current?.closest<HTMLElement>('[role="treegrid"]')?.focus();
+    });
+  }, [pendingRow, listOwner, count]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** L'image du message `seq` devient l'image courante (réponse ignorée après une navigation plus récente). */
   const navigate = (seq: number): void => {
     if (session === null) return;
+    const holds = beginNavigation(store);
     client.query("report_target", { session, seq }).then(
       (ref) => {
-        const s = store.getState();
-        if (s.sessionId !== session) return;
+        if (!holds()) return;
         if (ref !== null && ref.pres_idx !== null) {
           setNotice(null);
-          goToFrame(s, ref.pres_idx, ref.video);
+          goToFrame(store.getState(), ref.pres_idx, ref.video);
         } else {
           setNotice({ session, text: t("nav-message-no-frame") });
         }
       },
       (e: unknown) => {
-        if (store.getState().sessionId !== session) return;
+        if (!holds()) return;
         setNotice({ session, text: failureText(asFailure(e)).message });
       },
     );
@@ -453,6 +493,20 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
             {r === undefined ? "" : r.offset === null ? "—" : n(r.offset)}
           </span>
           <span role="gridcell" className="rp-c-desc">
+            {r?.arrival_source === "estimated" && (
+              // Le contrôle de ce message lit l'heure d'arrivée, estimée d'après les PCR (RPT.ARRIVAL.01) :
+              // marque rendue par le moteur, jamais déduite de l'indicateur.
+              <Tooltip content={t("report-arrival-estimated-tip")}>
+                <span
+                  className="rp-estimated mono"
+                  data-testid="report-arrival-estimated"
+                  role="img"
+                  aria-label={t("report-arrival-estimated-tip")}
+                >
+                  ≈
+                </span>
+              </Tooltip>
+            )}
             <span className="rp-desc-text" data-testid="report-description">
               {description}
             </span>
@@ -708,8 +762,11 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
       {exporting !== null && (
         <ExportDialog
           session={exporting.session}
-          filter={exporting.session === session ? filter : exporting.filter}
-          count={exporting.session === session ? total : exporting.count}
+          source={
+            exporting.session === session
+              ? { kind: "report", filter, count: total }
+              : { kind: "report", filter: exporting.filter, count: exporting.count }
+          }
           running={exporting.session === session ? running : exporting.running}
           onClose={() => setExporting(null)}
         />

@@ -52,8 +52,8 @@ pub use frames::{
 };
 pub use ids::{JobId, SessionId};
 pub use image::{
-    DecodeModeName, DecodeNotice, FrameDescriptor, FrameOutcome, FramePixels, FrameRequest,
-    FrameTicket, PixelLayoutName, PlaneDesc, Thumbnails, ViewRect,
+    ColorMatrixName, DecodeModeName, DecodeNotice, FrameDescriptor, FrameOutcome, FramePixels,
+    FrameRequest, FrameTicket, PixelLayoutName, PlaneDesc, Thumbnails, ViewRect,
 };
 pub use job::{
     AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Jobs, Priority, RunRef,
@@ -75,7 +75,8 @@ pub use report::{
     ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
 };
 pub use session::{
-    Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState, VideoInfo,
+    Answer, ArrivalSource, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState,
+    VideoInfo,
 };
 pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,

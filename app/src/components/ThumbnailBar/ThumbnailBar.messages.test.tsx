@@ -1,9 +1,25 @@
 
+import { FluentBundle } from "@fluent/bundle";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { syntheticReadySession } from "../../test/fixtures/syntheticEngine";
+import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { syntheticIssueRow, syntheticNavEngine } from "../../test/fixtures/syntheticNav";
-import { mockBarWidth, plain, renderBar } from "../../test/fixtures/thumbnailBar";
+import { card, currentPres, mockBarWidth, plain, renderBar } from "../../test/fixtures/thumbnailBar";
+import { ThumbnailBar } from "./ThumbnailBar";
+
+// Rendus des repères : l'infobulle de chaque repère est rendue avec lui.
+const markerRenders = vi.hoisted(() => ({ labels: [] as string[] }));
+vi.mock("../Tooltip/Tooltip", async (orig) => {
+  const actual = await orig<typeof import("../Tooltip/Tooltip")>();
+  return {
+    ...actual,
+    Tooltip: (props: Parameters<typeof actual.Tooltip>[0]) => {
+      const child = props.children as { props: { "data-testid"?: string } };
+      if (child.props["data-testid"] === "posbar-marker") markerRenders.labels.push(props.content);
+      return actual.Tooltip(props);
+    },
+  };
+});
 
 describe("thumbnail bar messages", () => {
   beforeEach(mockBarWidth);
@@ -68,6 +84,116 @@ describe("thumbnail bar messages", () => {
       await held;
     });
     expect(screen.queryByTestId("nav-notice")).toBeNull();
+  });
+
+  /** Réponses de `goto_frame` retenues, rendues une à une dans l'ordre choisi par le test. */
+  function heldGotos(nav: ReturnType<typeof syntheticNavEngine>): Map<number, () => Promise<void>> {
+    const replies = new Map<number, () => Promise<void>>();
+    nav.transport.on("goto_frame", async (r) => {
+      await new Promise<void>((resolve) =>
+        replies.set(r.pres_idx, () =>
+          act(async () => {
+            resolve();
+            await new Promise((done) => setTimeout(done, 0));
+          }),
+        ),
+      );
+      const target = r.pres_idx < 25 ? { type: "frame" as const, pres_idx: r.pres_idx } : { type: "none" as const };
+      return { session: r.session, value: { video: r.video, pres_idx: r.pres_idx, target } };
+    });
+    return replies;
+  }
+  const goTo = (text: string): void => {
+    const input = screen.getByTestId("goto-input");
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  };
+
+  test.each([
+    ["the next button", () => fireEvent.click(screen.getByTestId("nav-next")), 6],
+    ["an arrow key", () => fireEvent.keyDown(document.body, { key: "ArrowLeft" }), 4],
+    ["a thumbnail", () => fireEvent.click(card(8)), 8],
+  ])("a late goto reply never undoes %s", async (_name, act2, expected) => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    await waitFor(() => expect(card(8)).toBeInTheDocument());
+    goTo("20");
+    await waitFor(() => expect(replies.has(20)).toBe(true));
+    act2();
+    expect(currentPres(store)).toBe(expected);
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(expected);
+    // Le saut abandonné ne reste pas affiché comme une saisie en cours.
+    expect(screen.getByTestId("goto-input")).toHaveValue(String(expected));
+  });
+
+  test("a late refused goto says nothing after a newer navigation", async () => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    goTo("500");
+    await waitFor(() => expect(replies.has(500)).toBe(true));
+    fireEvent.click(screen.getByTestId("nav-next"));
+    await replies.get(500)?.();
+    expect(screen.queryByTestId("nav-notice")).toBeNull();
+  });
+
+  test("the last of two gotos wins whatever the order of the replies", async () => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("goto-input")).toHaveValue("5"));
+    goTo("20");
+    await waitFor(() => expect(replies.has(20)).toBe(true));
+    goTo("10");
+    await waitFor(() => expect(replies.has(10)).toBe(true));
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(5);
+    expect(screen.getByTestId("goto-input")).toHaveValue("10");
+    await replies.get(10)?.();
+    expect(currentPres(store)).toBe(10);
+    goTo("20");
+    goTo("12");
+    await waitFor(() => expect(replies.has(12)).toBe(true));
+    await replies.get(12)?.();
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(12);
+  });
+
+  test("an entry that is not a number leaves a pending goto alone", async () => {
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getByTestId("goto-input")).toHaveValue("5"));
+    goTo("20");
+    await waitFor(() => expect(replies.has(20)).toBe(true));
+    goTo("abc");
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(20);
+  });
+
+  test("a late issue target never undoes a newer navigation", async () => {
+    const nav = syntheticNavEngine({ rows: [syntheticIssueRow(4, 15)] });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    nav.transport.on("report_target", async (r) => {
+      await held;
+      return { type: "ready", session: r.session, value: { video: SYNTHETIC_VIDEO, decode_idx: 15, pres_idx: 15 } };
+    });
+    const { store } = renderBar(nav, 5);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("nav-next")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.keyDown(document.body, { key: "F8" });
+    await waitFor(() => expect(nav.transport.calls.some((c) => c.method === "report_target")).toBe(true));
+    fireEvent.click(screen.getByTestId("nav-next"));
+    await act(async () => {
+      release();
+      await new Promise((done) => setTimeout(done, 0));
+    });
+    expect(currentPres(store)).toBe(6);
   });
 
   test("a list filled exactly to the cap learns it is cut from the counts without a request", async () => {
@@ -141,5 +267,74 @@ describe("thumbnail bar messages", () => {
     await waitFor(() => expect(froms()[2]).toEqual({ type: "after", seq: 500 }));
     await waitFor(() => expect(froms().at(-1)).toEqual({ type: "after", seq: 1_000 }));
     expect(answered.size).toBe(1);
+  });
+
+  test("stepping does not translate marker texts again", async () => {
+    // Trois repères, dont un de deux messages au même endroit (texte « et N de plus »).
+    const rows = [syntheticIssueRow(1, 2), syntheticIssueRow(2, 2), syntheticIssueRow(3, 10), syntheticIssueRow(4, 20)];
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(3));
+    const spy = vi.spyOn(FluentBundle.prototype, "getMessage");
+    act(() => store.getState().setCurrent(13));
+    act(() => store.getState().setCurrent(14));
+    await waitFor(() => expect(screen.getByTestId("posbar-cursor").dataset["pres"]).toBe("14"));
+    const ids = spy.mock.calls.map((c) => c[0]);
+    expect(ids).not.toContain("tr-cc-duplicate");
+    expect(ids).not.toContain("bar-marker-more");
+  });
+
+  test("stepping renders again only the markers whose tab stop changes", async () => {
+    const rows = [syntheticIssueRow(1, 2), syntheticIssueRow(3, 10), syntheticIssueRow(4, 20)];
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(3));
+    const stops = (): string[] => screen.getAllByTestId("posbar-marker").map((m) => m.getAttribute("tabindex") ?? "");
+    const before = stops();
+    markerRenders.labels.length = 0;
+    act(() => store.getState().setCurrent(13));
+    await waitFor(() => expect(screen.getByTestId("posbar-cursor").dataset["pres"]).toBe("13"));
+    expect(stops()).toEqual(before);
+    expect(markerRenders.labels).toEqual([]);
+    // Le curseur change de repère le plus proche : seuls l'ancien et le nouvel arrêt sont rendus.
+    act(() => store.getState().setCurrent(24));
+    await waitFor(() => expect(screen.getByTestId("posbar-cursor").dataset["pres"]).toBe("24"));
+    expect(stops()).not.toEqual(before);
+    expect(markerRenders.labels).toHaveLength(2);
+  });
+
+  test("marker texts follow the language", async () => {
+    const rows = [syntheticIssueRow(1, 2), syntheticIssueRow(2, 2)];
+    const nav = syntheticNavEngine({ rows });
+    const { create, rerender } = renderBar(nav, 12);
+    const marker = async (): Promise<HTMLElement> => {
+      await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(1));
+      return screen.getByTestId("posbar-marker");
+    };
+    const fr = await marker();
+    expect(plain(fr.getAttribute("aria-label"))).toContain("Erreur de continuité");
+    expect(plain(fr.getAttribute("aria-label"))).toContain("au même endroit");
+    rerender(<ThumbnailBar createRenderer={create} />, "en");
+    const en = await marker();
+    for (const text of [en.getAttribute("aria-label"), en.getAttribute("data-tip")]) {
+      expect(plain(text)).toContain("Continuity count error");
+      expect(plain(text)).toContain("at the same place");
+    }
+  });
+
+  test("markers follow new messages", async () => {
+    const rows = [syntheticIssueRow(1, 2)];
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(1));
+    const marker = (): HTMLElement => screen.getByTestId("posbar-marker");
+    expect(marker().getAttribute("data-count")).toBe("1");
+    expect(plain(marker().getAttribute("aria-label"))).not.toContain("au même endroit");
+    // Un message de plus au même endroit : compteur et texte « et N de plus » mis à jour.
+    rows.push(syntheticIssueRow(2, 2));
+    act(() => store.setState({ reportCounts: { errors: 2, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    await waitFor(() => expect(marker().getAttribute("data-count")).toBe("2"));
+    expect(plain(marker().getAttribute("aria-label"))).toContain("+1 au même endroit");
+    expect(plain(marker().getAttribute("data-tip"))).toContain("+1 au même endroit");
   });
 });

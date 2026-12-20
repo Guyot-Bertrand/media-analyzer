@@ -59,6 +59,9 @@ pub struct Entry {
     pub muxrate: Option<u64>,
     /// `size_change` : taille (« `WxH` ») de la 2e séquence, à partir de l'image `frames / 2`.
     pub second_size: Option<String>,
+    /// MPTS : décalage du numéro incrusté par vidéo, dans l'ordre des programmes (absent = 0).
+    #[serde(default)]
+    pub code_offsets: Vec<u32>,
     /// Empreinte du fichier entier (« fnv1a64:<16 chiffres hexadécimaux> ») : une source
     /// d'injections dont `FFmpeg` changerait le contenu fait échouer la génération (« source
     /// modifiée : mettre à jour le manifeste »).
@@ -76,6 +79,27 @@ pub struct Entry {
     /// indicateurs, hors 2.4), trop nombreuses pour `[[file.expect]]`.
     #[serde(default)]
     pub expect_count: BTreeMap<String, u64>,
+    /// Mire (`bars`) : zones de référence de l'image 0, égales à [`bars_zones`].
+    #[serde(default)]
+    pub zone: Vec<Zone>,
+    /// `afd` : `active_format` (AFD, 4 bits) inséré dans chaque image, vérifié avec `ffprobe`.
+    pub afd: Option<u8>,
+}
+
+/// Zone de référence d'une mire (`[[file.zone]]`), lue aussi par `ma-testkit` et les tests de
+/// l'interface.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone {
+    pub name: String,
+    /// `[x, y, largeur, hauteur]`, en pixels luma.
+    pub rect: [u32; 4],
+    /// `[Y, U, V]` à la profondeur du fichier.
+    pub yuv: [u32; 3],
+    /// Damier : valeurs des pixels où `x + y` est impair (`yuv` ailleurs).
+    pub yuv_odd: Option<[u32; 3]>,
+    /// Barre : couleur nominale (R'G'B' 8 bits).
+    pub rgb: Option<[u8; 3]>,
 }
 
 /// Occurrence attendue (`[[file.expect]]`), lue aussi par `ma-testkit`.
@@ -177,8 +201,15 @@ fn pix_fmt(entry: &Entry) -> &'static str {
     }
 }
 
-/// Arguments d'encodage (codec, profil, structure de GOP) d'une entrée.
+/// Arguments d'encodage (codec, profil, structure de GOP, couleurs déclarées) d'une entrée.
 fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
+    let mut args = codec_args(entry)?;
+    args.extend(color_args(entry));
+    Ok(args)
+}
+
+/// Arguments du codec (codec, profil, structure de GOP) d'une entrée.
+fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     let open = u8::from(entry.has("open_gop"));
     let pix_fmt = pix_fmt(entry);
     let (gop, bframes) = (entry.gop, entry.bframes);
@@ -204,7 +235,7 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
             "-pix_fmt",
             pix_fmt,
         ]),
-        ("hevc", "Main 10") => strs(&[
+        ("hevc", "Main" | "Main 10") => strs(&[
             "-c:v",
             "libx265",
             "-preset",
@@ -267,16 +298,13 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     } else {
         ""
     };
-    // CBR (`ts_cbr25`) : x264 bourre le flux (NAL de remplissage) pour un débit constant.
-    let cbr = if entry.has("cbr") { ":nal-hrd=cbr" } else { "" };
+    let flags = x264_flags(entry);
     let params = if entry.codec == "h264" {
         format!(
-            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:{b_adapt}:open-gop={open}{interlaced}{cbr}"
+            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:{b_adapt}:open-gop={open}{interlaced}{flags}"
         )
     } else {
-        format!(
-            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:b-adapt=0:open-gop={open}:repeat-headers=1:log-level=error"
-        )
+        x265_params(entry, open)
     };
     args.push(
         if entry.codec == "h264" {
@@ -287,8 +315,325 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
         .to_owned(),
     );
     args.push(params);
-    args.extend(strs(&["-b:v", entry.bitrate.as_deref().unwrap_or("4M")]));
+    // Sans perte : aucun débit cible.
+    if !entry.has("lossless") {
+        args.extend(strs(&["-b:v", entry.bitrate.as_deref().unwrap_or("4M")]));
+    }
     Ok(args)
+}
+
+/// Paramètres x264 propres à certaines entrées, à la suite des autres.
+fn x264_flags(entry: &Entry) -> String {
+    let mut flags = String::new();
+    // CBR (`ts_cbr25`) : x264 bourre le flux (NAL de remplissage) pour un débit constant.
+    if entry.has("cbr") {
+        flags.push_str(":nal-hrd=cbr");
+    }
+    // Rafraîchissement progressif (`intra_refresh`) : une seule image I (la première), puis des P
+    // dont une colonne de macroblocs intra balaie l'image en `gop` images ; un SEI recovery point
+    // marque le début de chaque balayage (images gop, 2 × gop…).
+    if entry.has("intra_refresh") {
+        flags.push_str(":intra-refresh=1");
+    }
+    flags
+}
+
+/// Paramètres x265 d'une entrée HEVC (`open` : GOP ouvert). Sans perte (`lossless`, mire) : x265
+/// contourne la quantification.
+fn x265_params(entry: &Entry, open: u8) -> String {
+    let (gop, bframes) = (entry.gop, entry.bframes);
+    let lossless = if entry.has("lossless") {
+        "lossless=1:"
+    } else {
+        ""
+    };
+    format!(
+        "{lossless}keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:b-adapt=0:open-gop={open}:repeat-headers=1:log-level=error"
+    )
+}
+
+/// Couleurs déclarées dans la VUI (M7, Tâche 8) : matrice BT.601 (`color_bt601`) ou BT.709
+/// (`color_bt709`, mire de la Tâche 12), plage pleine (`full_range`).
+fn color_args(entry: &Entry) -> Vec<String> {
+    let mut args = Vec::new();
+    if entry.has("color_bt709") {
+        args.extend(
+            [
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    if entry.has("color_bt601") {
+        args.extend(
+            [
+                "-colorspace",
+                "smpte170m",
+                "-color_primaries",
+                "smpte170m",
+                "-color_trc",
+                "smpte170m",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    if entry.has("full_range") {
+        args.extend(["-color_range", "pc"].map(str::to_owned));
+    }
+    args
+}
+
+/// `color_space` et `color_range` attendus de ffprobe pour une entrée à feature de couleur
+/// (`color_bt601`, `color_bt709`, `full_range`, `color_unspecified`) ; `None` sans feature de
+/// couleur (non vérifié). Une matrice déclarée sans plage fait écrire à l'encodeur une plage
+/// limitée (`tv`).
+fn expected_color(e: &Entry) -> Option<(&'static str, &'static str)> {
+    if e.has("color_unspecified") {
+        return Some(("unknown", "unknown"));
+    }
+    if !e.has("color_bt601") && !e.has("color_bt709") && !e.has("full_range") {
+        return None;
+    }
+    let space = if e.has("color_bt601") {
+        "smpte170m"
+    } else if e.has("color_bt709") {
+        "bt709"
+    } else {
+        "unknown"
+    };
+    let range = if e.has("full_range") { "pc" } else { "tv" };
+    Some((space, range))
+}
+
+/// Vérifie la matrice et la plage déclarées d'une entrée à feature de couleur.
+fn verify_color(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let Some((space, range)) = expected_color(e) else {
+        return Ok(());
+    };
+    let got_space = probe(path, "stream=color_space", &[])?;
+    let got_range = probe(path, "stream=color_range", &[])?;
+    if got_space != space || got_range != range {
+        bail!(
+            "{} : couleurs {got_space}/{got_range} au lieu de {space}/{range}",
+            e.name
+        );
+    }
+    Ok(())
+}
+
+/// Barres de la mire (M7, Tâche 12), de gauche à droite : nom, `[Y, U, V]` 8 bits (BT.709, plage
+/// limitée, 75 %, arrondies), couleur nominale R'G'B' 8 bits.
+const BARS: [(&str, [u32; 3], [u8; 3]); 8] = [
+    ("blanc", [180, 128, 128], [191, 191, 191]),
+    ("jaune", [168, 44, 136], [191, 191, 0]),
+    ("cyan", [145, 147, 44], [0, 191, 191]),
+    ("vert", [133, 63, 52], [0, 191, 0]),
+    ("magenta", [63, 193, 204], [191, 0, 191]),
+    ("rouge", [51, 109, 212], [191, 0, 0]),
+    ("bleu", [28, 212, 120], [0, 0, 191]),
+    ("noir", [16, 128, 128], [0, 0, 0]),
+];
+/// Luma du damier (8 bits) : pixels où `x + y` est pair, puis impair.
+const CHECKER_LUMA: [u32; 2] = [16, 235];
+/// Marge des zones de référence des barres (pixels luma) : loin des bords de la barre.
+const BAR_MARGIN: u32 = 8;
+
+/// Géométrie de la mire d'une image `w` × `h` : (largeur d'une barre, hauteur de la bande du
+/// numéro, origine x et y du damier, côté du damier), toutes paires (chroma 4:2:0 alignée).
+fn bars_geometry(w: u32, h: u32) -> anyhow::Result<(u32, u32, u32, u32, u32)> {
+    let (bar, band, side) = (w / 8, h / 24, h / 6);
+    let (cx, cy) = (w / 2 - side / 2, h / 2 - side / 2);
+    if !w.is_multiple_of(16) || [bar, band, side, cx, cy].iter().any(|v| v % 2 != 0) {
+        bail!("mire : taille {w}x{h} sans géométrie paire");
+    }
+    Ok((bar, band, cx, cy, side))
+}
+
+/// Multiplicateur des valeurs 8 bits à la profondeur de l'entrée (× 4 en 10 bits).
+fn depth_mult(e: &Entry) -> u32 {
+    if pix_fmt(e) == "yuv420p" { 1 } else { 4 }
+}
+
+/// Zones de référence de l'image 0 de la mire `e` (celles que le manifeste doit porter).
+fn bars_zones(e: &Entry) -> anyhow::Result<Vec<Zone>> {
+    let (w, h) = e.dims()?;
+    let (bar, band, cx, cy, side) = bars_geometry(w, h)?;
+    let m = depth_mult(e);
+    let mid = 128 * m;
+    let mut zones = vec![Zone {
+        name: "code".to_owned(),
+        rect: [0, 0, w, band],
+        // Image 0 : numéro 0, tous les blocs noirs.
+        yuv: [0, mid, mid],
+        yuv_odd: None,
+        rgb: None,
+    }];
+    let top = band + BAR_MARGIN;
+    for (i, (name, yuv, rgb)) in (0u32..).zip(BARS) {
+        zones.push(Zone {
+            name: name.to_owned(),
+            rect: [
+                bar * i + BAR_MARGIN,
+                top,
+                bar - 2 * BAR_MARGIN,
+                cy - BAR_MARGIN - top,
+            ],
+            yuv: yuv.map(|c| c * m),
+            yuv_odd: None,
+            rgb: Some(rgb),
+        });
+    }
+    zones.push(Zone {
+        name: "damier".to_owned(),
+        rect: [cx, cy, side, side],
+        yuv: [CHECKER_LUMA[0] * m, mid, mid],
+        yuv_odd: Some([CHECKER_LUMA[1] * m, mid, mid]),
+        rgb: None,
+    });
+    Ok(zones)
+}
+
+/// Filtre `ffmpeg` de la mire `e` (source `color` noire à la taille de l'image) : `geq` évalué à la
+/// profondeur du fichier (valeurs exactes, sans conversion), bande du numéro comme [`code_filter`].
+fn bars_filter(entry: &Entry) -> anyhow::Result<String> {
+    let (width, height) = entry.dims()?;
+    let (bar, band, cx, cy, side) = bars_geometry(width, height)?;
+    let m = depth_mult(entry);
+    let fmt = pix_fmt(entry);
+    // Valeur de la barre `ld(0)` pour la composante `c`.
+    let pick = |c: usize| {
+        BARS.iter()
+            .enumerate()
+            .rev()
+            .fold(String::new(), |acc, (i, (_, yuv, _))| {
+                let v = yuv[c] * m;
+                if acc.is_empty() {
+                    v.to_string()
+                } else {
+                    format!("if(eq(ld(0),{i}),{v},{acc})")
+                }
+            })
+    };
+    let code_w = width / 16;
+    let modulo = entry.code_modulo;
+    let (lo, hi) = (CHECKER_LUMA[0] * m, CHECKER_LUMA[1] * m);
+    let patch = |d: u32| {
+        format!(
+            "between(X,{},{})*between(Y,{},{})",
+            cx / d,
+            (cx + side) / d - 1,
+            cy / d,
+            (cy + side) / d - 1
+        )
+    };
+    let lum = format!(
+        "st(0,floor(X/{bar}));if(lt(Y,{band}),{white}*mod(floor(mod(N,{modulo})/pow(2,floor(X/{code_w}))),2),\
+if({p},if(mod(X+Y,2),{hi},{lo}),{bars}))",
+        white = 255 * m,
+        p = patch(1),
+        bars = pick(0)
+    );
+    let chroma = |c: usize| {
+        format!(
+            "st(0,floor(X/{}));if(lt(Y,{})+{},{},{})",
+            bar / 2,
+            band / 2,
+            patch(2),
+            128 * m,
+            pick(c)
+        )
+    };
+    Ok(format!(
+        "format={fmt},geq=lum='{lum}':cb='{}':cr='{}',format={fmt}",
+        chroma(1),
+        chroma(2)
+    ))
+}
+
+/// Débit du multiplex de la mire (bit/s). Sans débit fixé, le flux reste conforme en temps des PCR
+/// (aucun trou de PCR ni de table de plus de 0,5 s) mais compte une vraie 2.3a (PCR 3 et 301
+/// à 80 ms) et l'analyseur y lève aussi 1.3, 1.5 et 2.5 au paquet 422 : ce sont, très
+/// probablement, de fausses occurrences de l'arrivée extrapolée (`ma_ts::clock::ArrivalClock`).
+/// L'image I sans perte pèse 30 à 60 fois une P (297 paquets entre les PCR 422 et 719, à 40 ms
+/// l'un de l'autre), au-delà de l'hypothèse de l'horloge (image I de moins de 25 fois une P) ;
+/// la rafale dépasse 1 s au débit médian, le plafond de 100 ms est levé et l'arrivée extrapolée
+/// franchit 0,5 s. Le débit constant évite ce cas ; le cas à débit variable est consigné dans
+/// `docs/05-feuille-de-route-mvp.md` (reports de M7, vers M8 et M14). Pas de `muxrate` au
+/// manifeste : la mire n'entre pas dans les contre-vérifications CBR (2.4).
+const BARS_MUXRATE: &str = "3000000";
+
+/// Encode la mire `e` (sans perte, voir [`bars_filter`]), multiplex à débit constant.
+fn make_bars(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let (w, h) = e.dims()?;
+    let src = format!("color=black:size={w}x{h}:rate={}", e.fps);
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
+        .args(["-frames:v", &e.frames.to_string(), "-vf", &bars_filter(e)?])
+        .args(encoder_args(e)?)
+        .args(["-muxrate", BARS_MUXRATE, "-f", "mpegts"])
+        .arg(tmp_path(dest)))
+}
+
+/// Mire : zones du manifeste égales à celles du générateur, et image 0 décodée par `ffmpeg` égale
+/// aux zones, pixel par pixel (sans perte).
+fn verify_bars(entry: &Entry, path: &Path) -> anyhow::Result<()> {
+    if entry.zone != bars_zones(entry)? {
+        bail!(
+            "{} : zones du manifeste différentes de celles du générateur",
+            entry.name
+        );
+    }
+    let (width, height) = entry.dims()?;
+    let fmt = pix_fmt(entry);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", fmt, "-"])
+        .output()
+        .context("lancement de ffmpeg")?;
+    if !out.status.success() {
+        bail!("{} : décodage de l'image 0 en échec", entry.name);
+    }
+    let bytes = if fmt == "yuv420p" { 1 } else { 2 };
+    let (cols, rows) = (width as usize, height as usize);
+    let plane_offsets = [0, cols * rows, cols * rows * 5 / 4];
+    let sample = |c: usize, x: usize, y: usize| -> Option<u32> {
+        let (pw, sub) = if c == 0 { (cols, 1) } else { (cols / 2, 2) };
+        let i = (plane_offsets[c] + (y / sub) * pw + x / sub) * bytes;
+        let b = out.stdout.get(i..i + bytes)?;
+        Some(if bytes == 1 {
+            u32::from(b[0])
+        } else {
+            u32::from(u16::from_le_bytes([b[0], b[1]]))
+        })
+    };
+    for z in &entry.zone {
+        let [zx, zy, zw, zh] = z.rect.map(|v| v as usize);
+        for y in zy..zy + zh {
+            for x in zx..zx + zw {
+                let want = match z.yuv_odd {
+                    Some(odd) if (x + y) % 2 == 1 => odd,
+                    _ => z.yuv,
+                };
+                for (c, &v) in want.iter().enumerate() {
+                    let got = sample(c, x, y).context("image 0 trop courte")?;
+                    if got != v {
+                        bail!(
+                            "{} : zone {} ({x}, {y}) composante {c} : {got} au lieu de {v}",
+                            entry.name,
+                            z.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run(cmd: &mut Command) -> anyhow::Result<()> {
@@ -532,19 +877,34 @@ fn make_ref(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Recette de `mpts_3prog` : trois vidéos H.264, un programme chacun.
+/// Filtres d'incrustation des trois vidéos de `mpts_3prog`, un par programme : la vidéo `k`
+/// commence au numéro `code_offsets[k]` (vidéos distinctes).
+fn mpts_filters(e: &Entry) -> anyhow::Result<Vec<String>> {
+    let (w, h) = e.dims()?;
+    Ok((0..3)
+        .map(|k| {
+            let first = e.code_offsets.get(k).copied().unwrap_or(0);
+            code_filter_from(w, h, e.code_modulo, "yuv420p", first)
+        })
+        .collect())
+}
+
+/// Recette de `mpts_3prog` : trois vidéos H.264, un programme chacun, numéros décalés par
+/// programme (`code_offsets`).
 fn make_mpts(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     let (w, h) = e.dims()?;
     let src = format!("testsrc2=size={w}x{h}:rate={}", e.fps);
-    let filter = code_filter(w, h, e.code_modulo, "yuv420p");
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error", "-y"]);
     for _ in 0..3 {
         cmd.args(["-f", "lavfi", "-i", &src]);
     }
     cmd.args(["-map", "0:v", "-map", "1:v", "-map", "2:v"])
-        .args(["-frames:v", &e.frames.to_string(), "-vf", &filter])
-        .args(encoder_args(e)?);
+        .args(["-frames:v", &e.frames.to_string()]);
+    for (k, filter) in mpts_filters(e)?.iter().enumerate() {
+        cmd.args([format!("-filter:v:{k}").as_str(), filter]);
+    }
+    cmd.args(encoder_args(e)?);
     for k in 0..3 {
         cmd.args([
             "-program",
@@ -1299,7 +1659,8 @@ fn check_expectations(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
 /// 2.4 n'est vérifié que par l'oracle de `ma-tr101290` (`flood_counts_equal_the_manifest_and_tsduck`,
 /// tous indicateurs comptés).
 fn check_flood(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
-    if data.len() >= FLOOD_MAX_BYTES {
+    // `tr_flood_5m` (`big`) n'est ouvert que par le banc de mesure, jamais par les tests du pont.
+    if !e.big && data.len() >= FLOOD_MAX_BYTES {
         bail!(
             "{} : {} octets (au plus {FLOOD_MAX_BYTES})",
             e.name,
@@ -1456,6 +1817,29 @@ fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Arguments d'encodage de la séquence `k` (0 ou 1) d'un `size_change` : ceux de l'entrée ; la 2e
+/// séquence déclare en plus BT.709 en plage pleine (`second_bt709_full`), pour que les couleurs du
+/// rendu suivent chaque image (M7, Tâche 8).
+fn sequence_args(e: &Entry, k: usize) -> anyhow::Result<Vec<String>> {
+    let mut args = encoder_args(e)?;
+    if k == 1 && e.has("second_bt709_full") {
+        args.extend(
+            [
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "pc",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    Ok(args)
+}
+
 /// ES bruts : `ffmpeg -map 0:v:0 -c copy -f <format>` de la source.
 /// `size_change` : ES H.264 brut de deux séquences encodées à part puis mises bout à bout,
 /// `frames / 2` images à `size`, puis autant à `second_size` (nouvelle séquence : SPS, PPS et
@@ -1474,7 +1858,7 @@ fn make_size_change(e: &Entry, dest: &Path) -> anyhow::Result<()> {
         run(Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
             .args(["-frames:v", &half.to_string(), "-vf", &filter])
-            .args(encoder_args(e)?)
+            .args(sequence_args(e, k)?)
             .args(["-f", "h264"])
             .arg(&part))?;
         data.extend(std::fs::read(&part)?);
@@ -1502,6 +1886,205 @@ fn verify_size_change(e: &Entry, path: &Path) -> anyhow::Result<()> {
         bail!(
             "{} : tailles des images {got:?} au lieu de {want:?}",
             e.name
+        );
+    }
+    if e.has("second_bt709_full") {
+        let text = probe_raw(path, "frame=color_range,color_space", &[])?;
+        let got: Vec<&str> = text
+            .lines()
+            .map(|l| l.trim().trim_end_matches(','))
+            .collect();
+        let want: Vec<&str> = std::iter::repeat_n("unknown,unknown", half)
+            .chain(std::iter::repeat_n("pc,bt709", half))
+            .collect();
+        if got != want {
+            bail!(
+                "{} : couleurs des images {got:?} au lieu de {want:?}",
+                e.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Rafraîchissement progressif (`intra_refresh`) : une seule image I (la 1re, `ffprobe`) et un SEI
+/// recovery point au début de chaque balayage, sur les images `gop`, `2 × gop`… (`trace_headers`).
+fn verify_intra_refresh(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let types: Vec<String> = probe_raw(path, "frame=pict_type", &[])?
+        .lines()
+        .map(|l| l.trim().trim_end_matches(',').to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let intra: Vec<usize> = types
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| *t == "I")
+        .map(|(i, _)| i)
+        .collect();
+    if intra != [0] || types.iter().any(|t| t != "I" && t != "P") {
+        bail!(
+            "{} : images I {intra:?} (une seule attendue, en 0), types {types:?}",
+            e.name
+        );
+    }
+    let recovery = recovery_points(path)?;
+    let want: Vec<u32> = (1..e.frames.div_ceil(e.gop)).map(|k| k * e.gop).collect();
+    if recovery != want {
+        bail!(
+            "{} : points de reprise {recovery:?} au lieu de {want:?}",
+            e.name
+        );
+    }
+    Ok(())
+}
+
+/// Images (ordre de décodage) précédées d'un SEI recovery point, d'après `trace_headers` de `FFmpeg`.
+fn recovery_points(path: &Path) -> anyhow::Result<Vec<u32>> {
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "repeat+debug", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-bsf:v",
+            "trace_headers",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .context("lancement de ffmpeg (trace_headers)")?;
+    if !out.status.success() {
+        bail!("trace_headers a échoué sur {}", path.display());
+    }
+    let mut slices = 0_u32;
+    let mut at = Vec::new();
+    for line in String::from_utf8_lossy(&out.stderr).lines() {
+        let Some((_, text)) = line.split_once("[trace_headers @ ") else {
+            continue;
+        };
+        let text = text.split_once("] ").map_or("", |(_, t)| t.trim());
+        if text == "Slice Header" {
+            slices += 1;
+        } else if text == "Recovery Point" {
+            at.push(slices);
+        }
+    }
+    Ok(at)
+}
+
+/// Charge utile du SEI `user_data_registered_itu_t_t35` (`payloadType` 4) qui porte l'AFD :
+/// ATSC A/53 (pays 0xB5, fournisseur 0x0031), identifiant « DTG1 », `afd_data()` (zéro,
+/// `active_format_flag` = 1, `000001`, puis `1111` et `active_format`).
+fn afd_sei(active_format: u8) -> Vec<u8> {
+    let payload = [
+        0xB5,
+        0x00,
+        0x31,
+        b'D',
+        b'T',
+        b'G',
+        b'1',
+        0x41,
+        0xF0 | (active_format & 0x0F),
+    ];
+    let mut nal = vec![0x06, 0x04, u8::try_from(payload.len()).unwrap_or(0)];
+    nal.extend(payload);
+    // rbsp_trailing_bits.
+    nal.push(0x80);
+    nal
+}
+
+/// ES H.264 Annex B `es` avec une NAL SEI (`sei`, sans code de début) devant la 1re tranche de
+/// chaque image (première NAL VCL après une NAL non VCL : après AUD, SPS, PPS et SEI de l'encodeur).
+fn insert_before_pictures(es: &[u8], sei: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(es.len() + es.len() / 16);
+    let mut last = 0;
+    let mut prev_vcl = false;
+    for (p, unit) in annexb_units(es) {
+        let vcl = matches!(h264_type(unit), Some(1 | 5));
+        if vcl && !prev_vcl {
+            // Code de début de la tranche : `00 00 01`, précédé d'un zéro s'il est sur 4 octets.
+            let start = if p >= 4 && es[p - 4] == 0 {
+                p - 4
+            } else {
+                p - 3
+            };
+            out.extend_from_slice(&es[last..start]);
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(sei);
+            last = start;
+        }
+        prev_vcl = vcl;
+    }
+    out.extend_from_slice(&es[last..]);
+    out
+}
+
+/// Fichier `afd` : encodage habituel (sans B : l'ES brut remultiplexé garde PTS = DTS), ES brut
+/// extrait, SEI AFD inséré devant chaque image, puis remultiplexé en TS.
+fn make_afd(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let af = e.afd.context("afd : `afd` attendu")?;
+    if e.codec != "h264" || e.bframes != 0 {
+        bail!("{} : afd demande un H.264 sans B", e.name);
+    }
+    let stage = dest.with_extension("stage.ts");
+    encode(e, &stage)?;
+    let es_path = dest.with_extension("stage.h264");
+    let afd_path = dest.with_extension("stage.afd.h264");
+    let result = (|| {
+        run(Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(tmp_path(&stage))
+            .args(["-map", "0:v:0", "-c", "copy", "-f", "h264"])
+            .arg(&es_path))?;
+        let es = std::fs::read(&es_path)?;
+        std::fs::write(&afd_path, insert_before_pictures(&es, &afd_sei(af)))?;
+        run(Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-framerate",
+                &e.fps.to_string(),
+                "-f",
+                "h264",
+                "-i",
+            ])
+            .arg(&afd_path)
+            .args(["-c", "copy", "-f", "mpegts"])
+            .arg(tmp_path(dest)))
+    })();
+    for f in [tmp_path(&stage), es_path, afd_path] {
+        let _ = std::fs::remove_file(f);
+    }
+    result
+}
+
+/// Fichier `afd` : chaque image porte l'AFD du manifeste, lu par le décodeur de `FFmpeg`
+/// (`ffprobe`, donnée annexe « Active format description »).
+fn verify_afd(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let af = e.afd.context("afd : `afd` attendu")?;
+    let out = probe_raw(path, "frame_side_data=active_format", &[])?;
+    // Une ligne par image : ses données annexes, champs vides compris (SEI de l'encodeur).
+    let got: Vec<Vec<&str>> = out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            l.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .collect()
+        })
+        .collect();
+    let want = af.to_string();
+    if got.len() != e.frames as usize || got.iter().any(|v| *v != [want.as_str()]) {
+        bail!(
+            "{} : AFD {got:?} au lieu de {af} sur {} images",
+            e.name,
+            e.frames
         );
     }
     Ok(())
@@ -1576,6 +2159,77 @@ fn sps_reserved_es(es: &mut [u8]) -> Vec<usize> {
     at
 }
 
+/// `bit_depth_luma_minus8` du 1er SPS H.264 de l'ES `es` (profil High, `chroma_format_idc` 1, sans plan
+/// de couleur séparé) porté à 7 : valeur interdite (profondeur de 15 bits, `syn-h264-sps-bit-depth`) que la
+/// lecture de l'arbre tolère. Le code Exp-Golomb passe de 1 à 7 bits : le SPS est réécrit en entier (octets
+/// d'émulation retirés, bits suivants décalés, bit d'arrêt et octets d'émulation refaits).
+fn sps_forbidden_es(es: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let (p, unit) = annexb_units(es)
+        .into_iter()
+        .find(|(_, u)| h264_type(u) == Some(7))
+        .context("aucun SPS")?;
+    anyhow::ensure!(unit.len() > 5, "SPS de {} octets", unit.len());
+    // Charge utile sans octets d'émulation (00 00 03 -> 00 00), en bits.
+    let mut rbsp = Vec::new();
+    let mut zeros = 0;
+    for &b in &unit[1..] {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        rbsp.push(b);
+    }
+    let bits: Vec<bool> = rbsp
+        .iter()
+        .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 == 1))
+        .collect();
+    // Début des champs : profile_idc, contraintes, level_idc (24 bits) ; puis seq_parameter_set_id et
+    // chroma_format_idc (ue) ; la profondeur de luma doit valoir 0 (un seul bit à 1).
+    let ue_len = |at: usize| -> anyhow::Result<usize> {
+        let z = bits[at..].iter().position(|&b| b).context("ue illisible")?;
+        Ok(2 * z + 1)
+    };
+    let mut at = 24;
+    anyhow::ensure!(rbsp[0] == 100, "profil {} : High (100) attendu", rbsp[0]);
+    at += ue_len(at)?;
+    let chroma = &bits[at..at + ue_len(at)?];
+    anyhow::ensure!(
+        chroma == [false, true, false],
+        "chroma_format_idc différent de 1"
+    );
+    at += 3;
+    anyhow::ensure!(bits[at], "bit_depth_luma_minus8 différent de 0");
+    // ue(7) = 0001000.
+    let mut out_bits = bits[..at].to_vec();
+    out_bits.extend([false, false, false, true, false, false, false]);
+    out_bits.extend_from_slice(&bits[at + 1..]);
+    // Bits d'arrêt de la charge utile : le dernier bit à 1 et les zéros qui le suivent restent en queue.
+    let last = out_bits
+        .iter()
+        .rposition(|&b| b)
+        .context("SPS sans bit d'arrêt")?;
+    out_bits.truncate(last + 1);
+    while !out_bits.len().is_multiple_of(8) {
+        out_bits.push(false);
+    }
+    let bytes: Vec<u8> = out_bits
+        .chunks(8)
+        .map(|c| c.iter().fold(0, |a, &b| a << 1 | u8::from(b)))
+        .collect();
+    let mut sps = vec![unit[0]];
+    let mut zeros = 0;
+    for b in bytes {
+        if zeros >= 2 && b <= 3 {
+            sps.push(3);
+            zeros = 0;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        sps.push(b);
+    }
+    Ok([&es[..p], &sps, &es[p + unit.len()..]].concat())
+}
+
 /// ES HEVC dont le 1er PPS est réduit à ses 3 premiers octets.
 fn truncate_first_pps(es: &[u8]) -> anyhow::Result<Vec<u8>> {
     let (p, unit) = annexb_units(es)
@@ -1634,6 +2288,7 @@ fn derive_syntax_error(e: &Entry, source: &[u8]) -> anyhow::Result<Vec<u8>> {
                 e.name
             );
         }
+        "syn_sps_forbidden" => out = sps_forbidden_es(source)?,
         "syn_ts_sps_reserved" => {
             sps_reserved_ts(&mut out)?;
         }
@@ -1915,7 +2570,8 @@ fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
     if dims != want_dims {
         bail!("{} : taille {dims:?} au lieu de {want_dims:?}", e.name);
     }
-    if e.big {
+    verify_color(e, path)?;
+    if recipe(e) == Recipe::Big {
         let size = std::fs::metadata(path)?.len();
         if size < BIG_TARGET_BYTES {
             bail!("{} : {size} octets < {BIG_TARGET_BYTES}", e.name);
@@ -1931,7 +2587,7 @@ fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let n: u32 = probe(path, "stream=nb_read_packets", &["-count_packets"])?.parse()?;
-    let ok = if e.derived_from.is_some() {
+    let ok = if e.derived_from.is_some() && !e.has("loop") {
         (1..=e.frames).contains(&n)
     } else {
         n == e.frames
@@ -2049,6 +2705,38 @@ fn make_big(e: &Entry, dest: &Path, dir: &Path) -> anyhow::Result<()> {
     result
 }
 
+/// `loop` : nombre de répétitions de la source (`frames` / images de la source), entier.
+fn loop_times(e: &Entry, src_e: &Entry) -> anyhow::Result<u64> {
+    if src_e.frames == 0 || !e.frames.is_multiple_of(src_e.frames) {
+        bail!(
+            "{} : {} images, pas un multiple des {} de {}",
+            e.name,
+            e.frames,
+            src_e.frames,
+            src_e.name
+        );
+    }
+    Ok(u64::from(e.frames / src_e.frames))
+}
+
+/// `loop` : la source répétée bout à bout ([`loop_times`] fois) par le démultiplexeur `concat`, en
+/// copie (raccords à horodatage continu, comme [`make_big`]), remultiplexée au débit constant
+/// `muxrate`.
+fn make_loop(e: &Entry, src_e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
+    let times = loop_times(e, src_e)?;
+    let muxrate = e.muxrate.context("loop : `muxrate` attendu")?;
+    let list = tmp_path(&dest.with_extension("concat.txt"));
+    std::fs::write(&list, concat_list(source, times))?;
+    let result = run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+        .arg(&list)
+        .args(["-map", "0", "-c", "copy", "-muxrate", &muxrate.to_string()])
+        .args(["-f", "mpegts"])
+        .arg(tmp_path(dest)));
+    let _ = std::fs::remove_file(&list);
+    result
+}
+
 /// Vrai si `n` images forment des boucles entières de `frames` images. Les fichiers générés avec
 /// l'ancien `-stream_loop` en copie (998 images par boucle, raccords indécodables) échouent ici.
 fn whole_loops(n: u64, frames: u32) -> bool {
@@ -2101,12 +2789,15 @@ enum Recipe {
     ExtraStreams,
     Pes,
     Cut,
+    Loop,
     Long,
     Big,
     RefMux,
     MptsTracks,
     Tracks,
     Mpts,
+    Bars,
+    Afd,
     Encode,
 }
 
@@ -2127,6 +2818,8 @@ fn recipe(e: &Entry) -> Recipe {
             Recipe::ExtraStreams
         } else if e.has("pes_split") || e.has("pes_grouped") {
             Recipe::Pes
+        } else if e.has("loop") {
+            Recipe::Loop
         } else {
             Recipe::Cut
         };
@@ -2149,6 +2842,10 @@ fn recipe(e: &Entry) -> Recipe {
         Recipe::Tracks
     } else if e.has("mpts") {
         Recipe::Mpts
+    } else if e.has("bars") {
+        Recipe::Bars
+    } else if e.has("afd") {
+        Recipe::Afd
     } else {
         Recipe::Encode
     }
@@ -2163,12 +2860,19 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
     match (recipe(e), source, &source_path) {
         (Recipe::TrBase, ..) => verify_tr_base(e, path),
         (Recipe::Cbr, ..) => verify_cbr(e, path),
+        (Recipe::Loop, ..) => {
+            check_fingerprint(e, &std::fs::read(path)?)?;
+            verify_cbr(e, path)
+        }
         (Recipe::Inject, Some(src_e), Some(src)) => verify_injected(e, src_e, path, src),
         (Recipe::Pes, _, Some(src)) => verify_pes(e, path, src),
         (Recipe::SyntaxError, _, Some(src)) => verify_syntax_error(e, path, src),
+        (Recipe::Bars, ..) => verify_bars(e, path),
         (Recipe::Encode, ..) if e.codec == "mpeg2video" && e.has("open_gop") => {
             verify_open_gop_mpeg2(e, path)
         }
+        (Recipe::Encode, ..) if e.has("intra_refresh") => verify_intra_refresh(e, path),
+        (Recipe::Afd, ..) => verify_afd(e, path),
         _ => Ok(()),
     }
 }
@@ -2179,7 +2883,12 @@ fn recheck_present(e: &Entry) -> bool {
     e.big
         || matches!(
             recipe(e),
-            Recipe::TrBase | Recipe::Cbr | Recipe::Inject | Recipe::SyntaxError
+            Recipe::TrBase
+                | Recipe::Cbr
+                | Recipe::Inject
+                | Recipe::SyntaxError
+                // Couleurs de la 2e séquence ajoutées en M7 : une ancienne génération est refaite.
+                | Recipe::SizeChange
         )
 }
 
@@ -2219,12 +2928,15 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::ExtraStreams => make_unsupported(&source, &dest)?,
             Recipe::Pes => make_pes(e, &source, &dest)?,
             Recipe::Cut => make_cut(e, &source, &dest)?,
+            Recipe::Loop => make_loop(e, src_e.context("répétition sans source")?, &source, &dest)?,
             Recipe::Long => make_long(e, &dest)?,
             Recipe::Big => make_big(e, &dest, &dir)?,
             Recipe::RefMux => make_ref(e, &dest)?,
             Recipe::MptsTracks => make_mpts_tracks(e, &dest)?,
             Recipe::Tracks => make_tracks(e, &dest)?,
             Recipe::Mpts => make_mpts(e, &dest)?,
+            Recipe::Bars => make_bars(e, &dest)?,
+            Recipe::Afd => make_afd(e, &dest)?,
         }
         let part = tmp_path(&dest);
         check(e, &part, &entries, &dir).with_context(|| format!("vérification de {}", e.name))?;
@@ -2266,11 +2978,39 @@ mod tests {
     }
 
     #[test]
+    fn loop_entries_repeat_their_source_a_whole_number_of_times() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let find = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        let e = find("ts_cbr25_loop");
+        let src = source_of(e, &entries).unwrap().unwrap();
+        assert_eq!(
+            (recipe(e), src.name.as_str(), e.big),
+            (Recipe::Loop, "ts_cbr25", true)
+        );
+        assert_eq!(loop_times(e, src).unwrap(), 23);
+        let mut odd = e.clone();
+        odd.frames += 1;
+        assert!(loop_times(&odd, src).is_err());
+        // Rapport à 5 M : la recette de `tr_flood`, sur la source répétée.
+        let flood = find("tr_flood_5m");
+        assert_eq!((recipe(flood), flood.big), (Recipe::Inject, true));
+        assert_eq!(
+            source_of(flood, &entries).unwrap().unwrap().name,
+            "ts_cbr25_loop"
+        );
+        assert_eq!(
+            format!("{:?}", flood.inject),
+            format!("{:?}", find("tr_flood").inject)
+        );
+    }
+
+    #[test]
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 47);
-        assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
+        assert_eq!(entries.len(), 57);
+        assert_eq!(entries.iter().filter(|e| e.big).count(), 4);
         for e in &entries {
             let kinds = [
                 e.has("raw_es"),
@@ -2332,6 +3072,77 @@ mod tests {
     }
 
     #[test]
+    fn color_features_declare_matrix_and_range() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let args = |name: &str| {
+            let e = entries.iter().find(|e| e.name == name).unwrap();
+            encoder_args(e).unwrap().join(" ")
+        };
+        let bt601 = args("h264_576p_bt601");
+        assert!(bt601.contains("-colorspace smpte170m"), "{bt601}");
+        assert!(!bt601.contains("-color_range"), "{bt601}");
+        let full = args("h264_720p_full_range");
+        assert!(full.contains("-colorspace smpte170m"), "{full}");
+        assert!(full.contains("-color_range pc"), "{full}");
+        for name in ["h264_720p_unspecified", "h264_720p_closed"] {
+            let plain = args(name);
+            assert!(
+                !plain.contains("-colorspace") && !plain.contains("-color_range"),
+                "{plain}"
+            );
+        }
+        // ffprobe : valeurs attendues de `color_space` et `color_range` (`unknown` : non déclarée).
+        let e = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
+        assert_eq!(
+            expected_color(e("h264_576p_bt601")),
+            Some(("smpte170m", "tv"))
+        );
+        assert_eq!(
+            expected_color(e("h264_720p_full_range")),
+            Some(("smpte170m", "pc"))
+        );
+        assert_eq!(
+            expected_color(e("h264_720p_unspecified")),
+            Some(("unknown", "unknown"))
+        );
+        assert_eq!(expected_color(e("h264_720p_closed")), None);
+        // `h264_size_change` : 2e séquence en BT.709, plage pleine ; 1re sans couleurs déclarées.
+        let sc = e("h264_size_change");
+        let first = sequence_args(sc, 0).unwrap().join(" ");
+        let second = sequence_args(sc, 1).unwrap().join(" ");
+        assert!(
+            !first.contains("-colorspace") && !first.contains("-color_range"),
+            "{first}"
+        );
+        assert!(second.contains("-colorspace bt709"), "{second}");
+        assert!(second.contains("-color_range pc"), "{second}");
+        assert!(recheck_present(sc));
+    }
+
+    #[test]
+    fn mpts_filters_start_each_program_at_its_offset() {
+        let mut e: Entry = toml::from_str(
+            "name = \"m\"\nfile = \"m.ts\"\ncodec = \"h264\"\nprofile = \"High\"\nsize = \"640x360\"\n\
+             fps = 25\nframes = 50\ngop = 25\nbframes = 2\ncode_bits = 16\ncode_modulo = 65536\n\
+             features = [\"mpts\"]\nbig = false\ncode_offsets = [0, 1000, 2000]\n",
+        )
+        .unwrap();
+        let f = mpts_filters(&e).unwrap();
+        assert!(f[0].contains("mod(N,65536)"), "{}", f[0]);
+        assert!(f[1].contains("mod((N+1000),65536)"), "{}", f[1]);
+        assert!(f[2].contains("mod((N+2000),65536)"), "{}", f[2]);
+        // Sans `code_offsets` : les trois vidéos numérotées depuis 0.
+        e.code_offsets.clear();
+        assert!(
+            mpts_filters(&e)
+                .unwrap()
+                .iter()
+                .all(|f| f.contains("mod(N,65536)"))
+        );
+    }
+
+    #[test]
     fn code_filter_uses_block_geometry() {
         let f = code_filter(1280, 720, 65536, "yuv420p10le");
         assert!(f.contains("lt(Y,30)"), "{f}");
@@ -2356,6 +3167,52 @@ mod tests {
         assert!(args("hevc_720p_open_gop").contains("open-gop=1"));
         assert!(args("hevc_720p_main10").contains("open-gop=0"));
         assert!(args("h264_720p_recovery").contains("open-gop=1"));
+    }
+
+    #[test]
+    fn intra_refresh_and_afd_follow_features() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let find = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        let args = |n: &str| encoder_args(find(n)).unwrap().join(" ");
+        assert!(args("h264_360p_intra_refresh").contains("intra-refresh=1"));
+        assert!(!args("h264_720p_closed").contains("intra-refresh"));
+        assert_eq!(recipe(find("h264_360p_intra_refresh")), Recipe::Encode);
+        let afd = find("h264_360p_afd");
+        assert_eq!(
+            (recipe(afd), afd.afd, afd.bframes),
+            (Recipe::Afd, Some(10), 0)
+        );
+    }
+
+    #[test]
+    fn afd_sei_goes_before_the_first_slice_of_each_picture() {
+        // AUD, SPS, PPS, IDR en deux tranches ; AUD, P.
+        let es = [
+            &[0, 0, 0, 1, 0x09, 0xF0][..],
+            &[0, 0, 0, 1, 0x67, 0x64],
+            &[0, 0, 0, 1, 0x68, 0xEE],
+            &[0, 0, 1, 0x65, 0x88],
+            &[0, 0, 1, 0x65, 0x99],
+            &[0, 0, 0, 1, 0x09, 0xF0],
+            &[0, 0, 1, 0x41, 0x9A],
+        ]
+        .concat();
+        let sei = afd_sei(10);
+        assert_eq!(
+            sei,
+            [
+                0x06, 0x04, 0x09, 0xB5, 0x00, 0x31, b'D', b'T', b'G', b'1', 0x41, 0xFA, 0x80
+            ]
+        );
+        let out = insert_before_pictures(&es, &sei);
+        let types: Vec<u8> = annexb_units(&out)
+            .into_iter()
+            .filter_map(|(_, u)| h264_type(u))
+            .collect();
+        assert_eq!(types, [9, 7, 8, 6, 5, 5, 9, 6, 1]);
+        // Le reste de l'ES est intact.
+        assert_eq!(out.len(), es.len() + 2 * (4 + sei.len()));
     }
 
     #[test]
@@ -2508,6 +3365,7 @@ mod tests {
         }
         for n in [
             "syn_sps_reserved",
+            "syn_sps_forbidden",
             "syn_nal_truncated",
             "syn_ts_sps_reserved",
         ] {
@@ -2810,6 +3668,49 @@ mod tests {
             &pes[cut..],
         ));
         assert_eq!(gop_closed_flags(&ts), [true, false]);
+    }
+
+    #[test]
+    fn bars_zones_in_the_manifest_match_the_generator() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let e = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("{name} absent du manifeste"))
+        };
+        let (b8, b10) = (e("bars_8bit"), e("bars_10bit"));
+        for b in [b8, b10] {
+            assert!(b.has("bars") && b.has("lossless") && b.has("color_bt709"));
+            assert_eq!(recipe(b), Recipe::Bars);
+            assert_eq!(b.zone, bars_zones(b).unwrap(), "{}", b.name);
+            let args = encoder_args(b).unwrap().join(" ");
+            assert!(args.contains("lossless=1"), "{args}");
+            assert!(!args.contains("-b:v"), "{args}");
+            assert!(args.contains("-colorspace bt709"), "{args}");
+            assert_eq!(expected_color(b), Some(("bt709", "tv")));
+        }
+        // Même mire : mêmes zones, valeurs 10 bits = valeurs 8 bits × 4 ; les huit barres à 75 %.
+        assert_eq!(b8.size, b10.size);
+        assert_eq!(b8.zone.len(), b10.zone.len());
+        for (z8, z10) in b8.zone.iter().zip(&b10.zone) {
+            assert_eq!((&z8.name, z8.rect, z8.rgb), (&z10.name, z10.rect, z10.rgb));
+            assert_eq!(z8.yuv.map(|c| c * 4), z10.yuv);
+            assert_eq!(z8.yuv_odd.map(|v| v.map(|c| c * 4)), z10.yuv_odd);
+        }
+        assert_eq!(b8.zone.iter().filter(|z| z.rgb.is_some()).count(), 8);
+        assert!(
+            b8.zone.iter().any(|z| z.name == "jaune"
+                && z.yuv == [168, 44, 136]
+                && z.rgb == Some([191, 191, 0]))
+        );
+        // Filtre : une expression par plan, aux valeurs de la profondeur.
+        let f10 = bars_filter(b10).unwrap();
+        assert!(
+            f10.contains("format=yuv420p10le") && f10.contains("672"),
+            "{f10}"
+        );
     }
 
     #[test]

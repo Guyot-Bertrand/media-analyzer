@@ -1206,6 +1206,38 @@ mod tests {
         cond()
     }
 
+    /// Drapeau que le corps d'une tâche pose à son début, et son attente (au plus 5 s). L'état
+    /// `Running` ne suffit pas : entre lui et le corps, le fil passe la barrière de navigation, et
+    /// une tâche annulée là n'exécute pas son corps (Tâche 17c : tests rouges avec 30 ms injectées
+    /// à cet endroit, comme sous charge).
+    fn body_flag() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
+    }
+
+    fn body_started(flag: &AtomicBool) -> bool {
+        wait_until(Duration::from_secs(5), || flag.load(Ordering::SeqCst))
+    }
+
+    /// Attend que toutes les tâches soient finies tant qu'elles avancent : faux seulement si
+    /// aucune ne finit pendant `stall`. Le temps total dépend de la machine (des centaines de
+    /// tâches), pas ce que le test vérifie.
+    fn wait_drained(sched: &Scheduler, stall: Duration) -> bool {
+        let mut left = sched.unfinished();
+        let mut since = Instant::now();
+        while left > 0 {
+            if since.elapsed() > stall {
+                return false;
+            }
+            sleep(Duration::from_millis(2));
+            let now = sched.unfinished();
+            if now < left {
+                left = now;
+                since = Instant::now();
+            }
+        }
+        true
+    }
+
     fn is_final(state: JobState) -> bool {
         matches!(
             state,
@@ -1346,15 +1378,17 @@ mod tests {
         let discarded = || ApiError::Io {
             kind: crate::api::IoKind::Discarded,
         };
+        let begun = body_flag();
+        let flag = Arc::clone(&begun);
         let id = sched.submit(bg(), move |ctx| {
+            flag.store(true, Ordering::SeqCst);
             while !ctx.cancel.is_cancelled() {
                 sleep(Duration::from_millis(2));
             }
             // La base a été supprimée sous la tâche : elle rend l'erreur de la lecture.
             Err::<(), _>(discarded())
         });
-        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-            == Some(JobState::Running)));
+        assert!(body_started(&begun));
         sched.cancel(id).expect("annulation");
         let got = finals(&rx, &[id], Duration::from_secs(2));
         assert_eq!(got[&id].state, JobState::Cancelled);
@@ -1396,24 +1430,32 @@ mod tests {
     #[test]
     fn cancelled_job_that_panics_or_fails_otherwise_finishes_failed() {
         let (sched, rx) = setup();
-        let until_cancelled = |ctx: &JobCtx| {
+        // Annulée entre `Running` et le début de son corps, une tâche finit `Cancelled` sans être
+        // exécutée : on attend que chaque corps ait démarré (et non le seul état `Running`).
+        let started = [
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        ];
+        let until_cancelled = |ctx: &JobCtx, started: &AtomicBool| {
+            started.store(true, Ordering::SeqCst);
             while !ctx.cancel.is_cancelled() {
                 sleep(Duration::from_millis(2));
             }
         };
+        let flag = Arc::clone(&started[0]);
         let panics = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
-            until_cancelled(ctx);
+            until_cancelled(ctx, &flag);
             panic!("panique après l'annulation");
         });
+        let flag = Arc::clone(&started[1]);
         let fails = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
-            until_cancelled(ctx);
+            until_cancelled(ctx, &flag);
             Err(ApiError::Io {
                 kind: crate::api::IoKind::AccessDenied,
             })
         });
-        for id in [panics, fails] {
-            assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-                == Some(JobState::Running)));
+        for (id, flag) in [panics, fails].into_iter().zip(&started) {
+            assert!(wait_until(Duration::from_secs(1), || flag.load(Ordering::SeqCst)));
             sched.cancel(id).expect("annulation");
         }
         let got = finals(&rx, &[panics, fails], Duration::from_secs(2));
@@ -1461,17 +1503,19 @@ mod tests {
             }
             Ok(())
         });
-        // Une tâche de fond qui ignore son jeton jusqu'à `release`.
+        // Une tâche de fond qui ignore son jeton jusqu'à `release`, son corps commencé.
         let release = Arc::new(AtomicBool::new(false));
         let r = Arc::clone(&release);
-        let id = sched.submit(bg(), move |_| {
+        let begun = body_flag();
+        let flag = Arc::clone(&begun);
+        let _ = sched.submit(bg(), move |_| {
+            flag.store(true, Ordering::SeqCst);
             while !r.load(Ordering::Acquire) {
                 sleep(Duration::from_millis(2));
             }
             Ok(())
         });
-        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-            == Some(JobState::Running)));
+        assert!(body_started(&begun));
         sched.close_session(S);
         assert!(!sched.wait_session(S, Duration::from_millis(50)));
         assert!(sched.wait_session(SessionId(9), Duration::ZERO));
@@ -1491,9 +1535,13 @@ mod tests {
     #[ma_trace::covers("PERF.JOB.01")]
     fn cancelled_job_stops_under_500ms() {
         let (sched, rx) = setup();
-        let id = sched.submit(bg(), |ctx| cancellable(ctx, Duration::from_secs(10)));
-        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-            == Some(JobState::Running)));
+        let begun = body_flag();
+        let flag = Arc::clone(&begun);
+        let id = sched.submit(bg(), move |ctx| {
+            flag.store(true, Ordering::SeqCst);
+            cancellable(ctx, Duration::from_secs(10))
+        });
+        assert!(body_started(&begun));
         let start = Instant::now();
         sched.cancel(id).expect("annulation");
         let returned = start.elapsed();
@@ -2053,7 +2101,7 @@ mod tests {
         let (sched, rx) = setup();
         let n = EVENT_QUEUE_CAP + 76;
         let ids: Vec<JobId> = (0..n).map(|_| sched.submit(bg(), |_| Ok(()))).collect();
-        assert!(wait_until(Duration::from_secs(10), || sched.unfinished() == 0));
+        assert!(wait_drained(&sched, Duration::from_secs(5)));
         // Personne n'a lu : un seul `Resync`, en tête, et aucune fin n'a été retirée.
         let events: Vec<Event> = std::iter::from_fn(|| rx.try_recv()).collect();
         assert_eq!(events.first(), Some(&Event::Resync));
@@ -2065,7 +2113,7 @@ mod tests {
         assert_eq!(listed.iter().map(|j| j.job).collect::<Vec<_>>(), ids);
         // Lues par `jobs()`, elles peuvent maintenant être retirées, les plus anciennes d'abord.
         let last = sched.submit(bg(), |_| Ok(()));
-        assert!(wait_until(Duration::from_secs(2), || sched.unfinished() == 0));
+        assert!(wait_drained(&sched, Duration::from_secs(5)));
         let listed = sched.jobs(S);
         assert_eq!(listed.len(), MAX_FINISHED_JOBS);
         assert_eq!(listed.last().map(|j| j.job), Some(last));
@@ -2196,12 +2244,14 @@ mod tests {
     #[test]
     fn shutdown_names_a_thread_that_does_not_stop() {
         let (sched, _rx) = setup();
-        let id = sched.submit(bg(), |_| {
+        let begun = body_flag();
+        let flag = Arc::clone(&begun);
+        sched.submit(bg(), move |_| {
+            flag.store(true, Ordering::SeqCst);
             sleep(Duration::from_millis(400));
             Ok(())
         });
-        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-            == Some(JobState::Running)));
+        assert!(body_started(&begun));
         let stuck = sched
             .shutdown(Duration::from_millis(50))
             .expect_err("un travail ignore son jeton");
@@ -2254,7 +2304,10 @@ mod tests {
         let sched = Scheduler::with_heartbeat(Arc::new(hub), Arc::new(NavGate::default()), beat)
             .expect("ordonnanceur");
         // Avant la fermeture, progression 0,1 ; après (jeton levé, ignoré six battements), 0,9.
+        let begun = body_flag();
+        let flag = Arc::clone(&begun);
         let id = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
+            flag.store(true, Ordering::SeqCst);
             while !ctx.cancel.is_cancelled() {
                 ctx.progress(0.1, None);
                 sleep(Duration::from_millis(10));
@@ -2266,8 +2319,7 @@ mod tests {
             }
             Err(ApiError::Cancelled)
         });
-        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-            == Some(JobState::Running)));
+        assert!(body_started(&begun));
         sched.close_session(S);
         let mut fin = None;
         while fin.is_none() {

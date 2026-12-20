@@ -6,10 +6,15 @@
 // présentation = ordre des PTS, rang de décodage = ordre des paquets ; paquet = position / 188) et
 // structure du GOP tirée du manifeste (`corpus/manifest.toml` : GOP fermé de 50, POC = rang depuis
 // l'IDR). Les réponses du moteur (`engine`) ne servent qu'à savoir quand l'affichage est à jour.
-import type { Alignment } from "@contract";
+import type { Alignment, FrameItem } from "@contract";
 import type { Locator, Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, test } from "./fixtures";
+import { bridgePerFile, corpusFile, expect, test, type EngineReplies } from "./fixtures";
+import { manifestFile } from "./manifest";
 
 bridgePerFile();
 
@@ -66,7 +71,36 @@ test("sequence data of ts_ref", async ({ app }) => {
   await expectValue(page, "data-frames", "100");
   await expectValue(page, "data-duration", "00:00:02.000");
   await expect.poll(() => value(page, "data-bitrate")).toMatch(/^\d+(,\d)? (k|M)bit\/s$/);
+  // Débit moyen (question 14, 2026-12-20) : Σ des tailles des paquets vidéo de ffprobe
+  // (`-show_packets`, une AU par paquet : 152 734 octets) sur la durée de ces paquets (2 s), à
+  // l'arrondi de l'affichage (610,9 kbit/s, une décimale).
+  const bps = ffprobeVideoRate(corpusFile("ts_ref.ts"));
+  const shown = /^(\d+(?:,\d)?) kbit\/s$/.exec(await value(page, "data-bitrate"));
+  expect(shown).not.toBeNull();
+  expect(Math.abs(Number(shown?.[1]?.replace(",", ".")) - bps / 1000)).toBeLessThanOrEqual(0.05);
 });
+
+/** Débit moyen de la 1re vidéo d'après ffprobe : Σ tailles × 8 / Σ durées des paquets, en bit/s. */
+function ffprobeVideoRate(path: string): number {
+  const out = execFileSync(
+    "ffprobe",
+    ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=size,duration", "-of", "compact=p=0", path],
+    { encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" },
+  );
+  // Une ligne par paquet, « clé=valeur » séparés par « | » (ffprobe range les champs à sa façon).
+  let bytes = 0;
+  let ticks = 0;
+  for (const line of out.split("\n")) {
+    const f: Record<string, string> = Object.fromEntries(
+      line.split("|").map((kv) => kv.split("=") as [string, string]),
+    );
+    if (f["size"] === undefined) continue;
+    bytes += Number(f["size"]);
+    ticks += Number(f["duration"]);
+  }
+  expect(ticks).toBeGreaterThan(0);
+  return (bytes * 8) / (ticks / 90_000);
+}
 
 test("sequence data of h264 and mpeg2 mark fields that do not apply", async ({ app }) => {
   covers("DATA.SEQ.01");
@@ -89,6 +123,8 @@ test("sequence data of h264 and mpeg2 mark fields that do not apply", async ({ a
   await expectValue(page, "data-level", "Main · —");
   await expectValue(page, "data-resolution", "720 × 576");
   await expectValue(page, "data-fps", "25 i/s · entrelacé");
+  // L'en-tête du flux garde l'écriture courte (question 14, 2026-12-20 : les deux gardées).
+  await expect(page.getByTestId("stream-head")).toContainText("720 × 576i50");
   await expectValue(page, "data-ctb", "—");
   await expectValue(page, "data-frames", "125");
   await expectValue(page, "data-aspect", "SAR 1:1 / DAR 5:4");
@@ -104,6 +140,10 @@ test("picture data changes with the current frame", async ({ app }) => {
   covers("DATA.PIC.01");
   await app.openFile("ts_ref.ts");
   const { page } = app;
+  // Image 0 (question 14, 2026-12-20) : l'IDR porte VPS, SPS, PPS et SEI (FFmpeg `trace_headers`,
+  // 1re AU : Video Parameter Set, Sequence Parameter Set, Picture Parameter Set, puis SEI préfixe).
+  await expectValue(page, "data-pres", "0");
+  await expectValue(page, "data-params", "VPS · SPS · PPS · SEI");
   // Image 25, dans le GOP de 50 images. ffprobe : PES de PTS 174 600 (= 129 600 + 25 × 1 800),
   // 28e en ordre des paquets (rang de décodage 27), 531 octets.
   await goto(page, 25);
@@ -126,6 +166,45 @@ test("picture data changes with the current frame", async ({ app }) => {
   await expectValue(page, "data-poc", "26");
   await expectValue(page, "data-decode", "26");
   await expectValue(page, "data-size", "410 octets");
+});
+
+test("gop timecode of mpeg2_576i_closed is shown on its i frames only", async ({ app }) => {
+  covers("DATA.PIC.01");
+  await app.openFile("mpeg2_576i_closed.ts");
+  const { page } = app;
+  // FFmpeg `trace_headers` : un en-tête de GOP devant chaque I (images 0, 13, 26 en présentation,
+  // ffprobe `pict_type`), time_code 4 096, 4 109 et 4 161, soit (drop_frame, heures, minutes,
+  // marqueur, secondes, images) 00:00:00:00, 00:00:00:13 et 00:00:01:01.
+  const timecode = panel(page).locator('[data-testid="kv"][data-key="data-timecode"]');
+  await expectValue(page, "data-timecode", "00:00:00:00");
+  await goto(page, 13);
+  await expectValue(page, "data-timecode", "00:00:00:13");
+  await expect(row(page, "data-type").locator(".dp-badge")).toHaveText("I");
+  // Image sans en-tête de GOP (une B du même GOP) : pas de timecode.
+  await goto(page, 14);
+  await expectValue(page, "data-pres", "14");
+  await expect(row(page, "data-type").locator(".dp-badge")).toHaveText("B");
+  await expect(timecode).toHaveCount(0);
+  await goto(page, 26);
+  await expectValue(page, "data-timecode", "00:00:01:01");
+});
+
+test("afd inserted in h264_360p_afd is shown and absent elsewhere", async ({ app }) => {
+  covers("DATA.PIC.01");
+  // AFD du manifeste, inséré dans chaque image par le générateur du corpus et vérifié avec ffprobe.
+  const afd = String(manifestFile("h264_360p_afd").keys["afd"]);
+  expect(afd).toBe("10");
+  await app.openFile("h264_360p_afd.ts");
+  const { page } = app;
+  await expectValue(page, "data-afd", afd);
+  await goto(page, 37);
+  await expectValue(page, "data-pres", "37");
+  await expectValue(page, "data-afd", afd);
+  // `ts_ref` n'en porte pas : pas de ligne AFD.
+  await app.openFile("ts_ref.ts");
+  await expectValue(page, "data-codec", "HEVC / H.265");
+  await expectValue(page, "data-pres", "0");
+  await expect(panel(page).locator('[data-testid="kv"][data-key="data-afd"]')).toHaveCount(0);
 });
 
 test("transport data of ten ts_ref frames", async ({ app }) => {
@@ -213,4 +292,102 @@ test("other tracks aligned on the frame in ts_tracks", async ({ app, engine }) =
   await expect
     .poll(async () => plain(await tracks.locator('[data-key="data-track-scte35"]').getByTestId("kv-text").textContent()))
     .toContain(`arrivée ${fr(section?.pts33 ?? -1)}`);
+});
+
+// Tâche 17c, A1, revue en M7 (3e partie, Tâche 6, compromis de la spec § 4) : deux vidéos de
+// `mpts_3prog` (images distinctes, mêmes PTS) réunies dans un seul programme avec la piste MPEG
+// audio de `ts_tracks` (FFmpeg, copie sans réencodage : 0x0100, 0x0101, 0x0102). La 2e vidéo
+// (0x0101) n'est pas la vidéo de référence du programme : le moteur lui rend l'alignement de
+// l'image de même PTS de 0x0100. Choisie dans l'arbre, l'onglet Transport montre à chaque pas les
+// paquets de son image et la piste audio alignée, sans note de refus, jamais « Chargement » ; les
+// autres vues (Séquence / Image, Syntaxe, Débits, Vidéo) lisent la vidéo choisie.
+function twoVideosOneProgram(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ma-two-videos-"));
+  const out = join(dir, "two_videos.ts");
+  const inputs = ["-i", corpusFile("mpts_3prog.ts"), "-i", corpusFile("ts_tracks.ts")];
+  const maps = ["-map", "0:v:0", "-map", "0:v:1", "-map", "1:a:0"];
+  execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", ...inputs, ...maps, "-c", "copy", "-f", "mpegts", out], {
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  });
+  return out;
+}
+
+/** Images de la piste 0x0101 rendues par `frames_window`. */
+function secondaryItems(engine: EngineReplies): FrameItem[] {
+  return engine
+    .of("frames_window")
+    .map((r) => r.value as { video: number; items: FrameItem[] })
+    .filter((v) => v.video === 0x101)
+    .flatMap((v) => v.items);
+}
+
+/** Vrai si `method` a été demandée pour l'image `decodeIdx` de la piste 0x0101. */
+function askedFor(engine: EngineReplies, method: string, decodeIdx: number): boolean {
+  return engine.of(method).some((r) => {
+    const q = r.request as { video: number; decode_idx: number };
+    return q.video === 0x101 && q.decode_idx === decodeIdx;
+  });
+}
+
+test("every view follows a secondary video of a program", async ({ app, engine }) => {
+  covers("DATA.TS.01", "DATA.ALIGN.01");
+  const file = twoVideosOneProgram();
+  try {
+    await app.openPath(file);
+    const { page } = app;
+    await openTab(page, "Transport");
+    await expectValue(page, "data-pid", "0x0100 (256)");
+    const pick = page.locator('[data-testid="tree-row"][data-node="pid:257"]');
+    await pick.click();
+    await expect(pick).toHaveAttribute("aria-selected", "true");
+    await expectValue(page, "data-pid", "0x0101 (257)");
+    // Chaque passage par « Chargement » est noté, entre deux lectures du test comprises.
+    await page.evaluate(() => {
+      const w = window as unknown as { loadingSeen: number };
+      w.loadingSeen = 0;
+      const p = document.querySelector('[data-testid="data-panel"] [role="tabpanel"]');
+      if (p === null) throw new Error("panneau absent");
+      new MutationObserver(() => {
+        if (p.textContent?.includes("Chargement") === true) w.loadingSeen += 1;
+      }).observe(p, { subtree: true, childList: true, characterData: true });
+    });
+    const audio = panel(page).getByTestId("data-group-tracks").locator('[data-key="data-track-audio"]');
+    await page.getByTestId("view").focus();
+    for (let pres = 1; pres <= 10; pres++) {
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", String(pres));
+      // Image de la piste choisie, lue par le moteur, puis montrée : son paquet de début de PES.
+      const item = (): FrameItem | undefined => secondaryItems(engine).find((i) => i.pres_idx === pres);
+      // Alignement rendu pour la vidéo choisie : une réponse, pas un refus.
+      const aligned = (): Alignment | undefined =>
+        engine
+          .of("alignment")
+          .map((r) => r.value as Alignment)
+          .find((a) => a.video === 0x101 && a.pres_idx === pres);
+      await expect.poll(() => item() !== undefined && aligned() !== undefined).toBe(true);
+      const packet = item()?.packet ?? null;
+      expect(packet).not.toBeNull();
+      expect(aligned()?.tracks.find((t) => t.pid === 0x102)?.units.length ?? 0).toBeGreaterThan(0);
+      await expect(panel(page).locator('[role="tabpanel"]')).not.toHaveAttribute("aria-busy", "true");
+      await expectValue(page, "data-pid", "0x0101 (257)");
+      await expectValue(page, "data-packet", fr(packet ?? -1));
+      await expect.poll(async () => plain(await audio.getByTestId("kv-text").textContent())).toContain("0x0102");
+      await expect(panel(page).getByTestId("data-tracks-refused")).toHaveCount(0);
+    }
+    expect(await page.evaluate(() => (window as unknown as { loadingSeen: number }).loadingSeen)).toBe(0);
+    await expect(panel(page).getByRole("alert")).toHaveCount(0);
+    // Les autres vues lisent la vidéo choisie, à l'image courante (10).
+    const decodeIdx = secondaryItems(engine).find((i) => i.pres_idx === 10)?.decode_idx ?? -1;
+    expect(decodeIdx).toBeGreaterThanOrEqual(0);
+    await openTab(page, "Séquence / Image");
+    await expect.poll(() => askedFor(engine, "frame_data", decodeIdx)).toBe(true);
+    const views = page.getByRole("tablist", { name: "Vues d’analyse" });
+    await views.getByRole("tab", { name: "Syntaxe" }).click();
+    await expect.poll(() => askedFor(engine, "syntax_frame", decodeIdx)).toBe(true);
+    await views.getByRole("tab", { name: "Débits" }).click();
+    await expect.poll(() => engine.of("bitrate_series").some((r) => (r.request as { video?: number | null }).video === 0x101)).toBe(true);
+  } finally {
+    rmSync(dirname(file), { recursive: true, force: true });
+  }
 });

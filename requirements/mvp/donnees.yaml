@@ -5,13 +5,16 @@
   description: Codec, profil, niveau (et tier HEVC), résolution, fréquence d'images et balayage, SAR/DAR, format chroma, profondeur de bits, taille de CTB (HEVC), nombre d'images, durée, débit moyen.
   domain: F4
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Sur le TS de référence, les valeurs affichées sont HEVC Main 10, niveau 5.1 Main tier, 3840×2160, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 64×64, et correspondent à ffprobe pour le nombre d'images et la durée.
   #   - Les mêmes champs sont renseignés pour un H.264 et un MPEG-2 du corpus (champs non applicables marqués « — »).
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; débit moyen comparé à ffprobe ; les deux écritures de cadence gardées.
   acceptance:
     - Sur `ts_ref`, les valeurs affichées sont HEVC Main 10, niveau 4.0 Main tier, 1280×720, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 32×32, et correspondent à ffprobe pour le nombre d'images (100) et la durée (2 s).
     - Les mêmes champs sont renseignés pour un H.264 (`h264_720p_closed`) et un MPEG-2 (`mpeg2_576i_closed`) du corpus (champs non applicables marqués « — »).
+    - Sur `ts_ref`, le débit moyen égale (Σ tailles des paquets vidéo de ffprobe) / durée (610,9 kbit/s).
+    - "Les deux écritures de la cadence sont gardées : panneau « 25 i/s · entrelacé », en-tête du flux « 576i50 » (`mpeg2_576i_closed`)."
   levels: [unit, ui]
   source: 01 §F4 (Seq/Picture) ; maquette DataPanel.dc.html
   status: implemented
@@ -21,13 +24,17 @@
   description: Type d'image (et type de NAL), index de décodage et de présentation, POC (ou référence temporelle MPEG-2), taille en octets, structure (frame/champ), balayage, nombre de slices et tiles, paramètres présents, timecode et AFD s'ils existent.
   domain: F4
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Pour l'image courante 12 450 / 12 452 du TS de référence, les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
   #   - Les données changent quand l'image courante change.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; timecode, AFD et paramètres présents ajoutés.
   acceptance:
     - Pour l'image 25 de `ts_ref` (dans le GOP de 50 images), les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
     - Les données changent quand l'image courante change.
+    - Le timecode de GOP de `mpeg2_576i_closed` est affiché sur les images I qui le portent (00:00:00:00 sur l'image 0), absent sur les autres.
+    - L'AFD de `h264_360p_afd` (corpus, AFD 10 injecté en données utilisateur par le générateur) est affiché ; absent sur `ts_ref`.
+    - Les paramètres présents de l'image 0 de `ts_ref` sont « VPS · SPS · PPS · SEI ».
   levels: [unit, ui]
   source: 01 §F4 ; maquette DataPanel.dc.html
   status: implemented
@@ -37,9 +44,10 @@
   description: PID, PTS, DTS, PTS − PTS0, numéro et position du premier paquet de l'image.
   domain: F4
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Pour 10 images du TS de référence, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; aucun changement.
   acceptance:
     - Pour 10 images de `ts_ref`, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
   levels: [unit, ui]
@@ -79,6 +87,9 @@
     - Le sous-titre DVB rendu pour une image est le dernier PES de sous-titres de son segment dont le PTS est inférieur ou égal à celui de l'image ; une section SCTE-35 est rendue pour l'image pendant laquelle elle arrive, marquée « arrivée ».
     - Sur un flux dont le PTS recule (épissure), chaque unité rendue a l'instant de son propre segment, et les unités dont le segment est ambigu sont comptées comme non alignées autour de la discontinuité.
     - Dans un MPTS, les unités de tous les programmes sont alignées dès la fin de l'indexation, sans nouvelle analyse au changement de programme.
+    # 2026-12-20 (M7, 3e partie, Tâche 6) : critère ajouté (réponse du porteur à la question 11,
+    # compromis de la spec M7 partie 3 § 4) ; aucun critère existant n'est réécrit.
+    - Une vidéo d'un programme qui n'est pas sa vidéo de référence reçoit l'alignement de l'image de même PTS de la vidéo de référence ; sans image de même PTS, l'alignement est refusé et le refus est dit.
   levels: [unit, ui]
-  source: spec M2b §3.2, §10.3, §10.5 ; 05 (fil rouge « une image et tout ce qui l'accompagne »)
+  source: spec M2b §3.2, §10.3, §10.5 ; spec M7 partie 3 § 4 ; 05 (fil rouge « une image et tout ce qui l'accompagne »)
   status: implemented

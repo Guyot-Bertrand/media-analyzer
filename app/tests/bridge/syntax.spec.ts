@@ -165,6 +165,41 @@ test("h264 sps columns and rbsp length sum", async ({ app }) => {
   ]);
 });
 
+test("forbidden sps value is shown in red with its rule", async ({ app }) => {
+  covers("SYN.ERR.01");
+  const { page } = app;
+  await app.openFile("syn_sps_forbidden.h264");
+  await analysisProposed(page);
+  await openSyntax(page);
+  await page.getByTestId("syntax-search").fill("bit_depth_luma_minus8");
+  const r = row(page, "params", "bit_depth_luma_minus8");
+  // Règle syn-h264-sps-bit-depth : erreur (gravité de la règle dans ma-h264, rules.rs), l'élément
+  // prend la couleur des erreurs des jetons.
+  await expect(r).toHaveAttribute("data-severity", "error");
+  expect(await cell(r, "val")).toBe("7");
+  const tip = plain(await r.getAttribute("data-tip"));
+  expect(tip).toContain("H.264 §7.4.2.1.1");
+  const token = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--err").trim());
+  const color = await r.getByTestId("syntax-val").evaluate((e) => getComputedStyle(e).color);
+  const probe = await page.evaluate((c) => {
+    const d = document.createElement("span");
+    d.style.color = c;
+    document.body.append(d);
+    const v = getComputedStyle(d).color;
+    d.remove();
+    return v;
+  }, token);
+  expect(color).toBe(probe);
+
+  // Contrôle de syntaxe lancé depuis la vue : le rapport reçoit un message de famille « Syntaxe ».
+  await page.getByTestId("syntax-check-run").click();
+  await expect(page.getByTestId("syntax-check")).toHaveAttribute("data-state", "done", { timeout: 60_000 });
+  await page.getByTestId("report-family").selectOption("syntax");
+  await expect
+    .poll(async () => (await page.getByTestId("report-description").allTextContents()).map(plain), { timeout: 30_000 })
+    .toContain("SPS : profondeur de bits (moins 8) 7 au-delà de 6 (H.264 §7.4.2.1.1).");
+});
+
 test("reserved sps value is highlighted in the color of its rule with the rule and a syntax message", async ({ app }) => {
   covers("SYN.ERR.01");
   const { page } = app;

@@ -5,11 +5,19 @@
   description: Barre de menus et d'outils, arbre de structure à gauche, onglets et vue principale au centre, panneau Données à droite, vignettes puis rapport en bas, barre d'état.
   domain: TRANS
   lot: MVP
+  # 2026-12-18 (M7, Tâche 10) : critère réécrit (spec M7 §3), la référence est la capture acceptée et non plus
+  # la maquette. Ancien texte : « La capture de l'écran principal sur les données d'exemple ne s'écarte pas de
+  # la maquette Main au-delà du seuil de comparaison visuelle fixé en M7. »
+  # 2026-12-18 (M7, Tâche 10) : références proposées commitées (`app/tests/bridge/visual.spec.ts-snapshots/`,
+  # fr et en, sombre et clair) ; acceptation du porteur en attente, demandée à la fin de M7. Statut laissé à
+  # validated jusque-là.
+  # 2026-12-20 (M7, 3e partie) : captures de référence (f2aaaf1) acceptées par le porteur (question 5 de
+  # docs/05 : « ça me semble bon ») ; statut implemented.
   acceptance:
-    - La capture de l'écran principal sur les données d'exemple ne s'écarte pas de la maquette Main au-delà du seuil de comparaison visuelle fixé en M7.
+    - La capture de l'écran principal (fichier ts_ref du corpus, 1920 × 1080, français et anglais, thèmes sombre et clair) ne s'écarte pas de la capture de référence au-delà du seuil fixé en M7 (0,1 % des pixels de l'écran entier et de chacune des huit zones de la disposition) ; la référence est la capture acceptée par le porteur le jour de son accord.
   levels: [ui, e2e]
   source: 03 §3 ; maquette Main.dc.html
-  status: validated
+  status: implemented
 
 - id: UI.LAYOUT.02
   title: Panneaux redimensionnables et masquables
@@ -76,24 +84,28 @@
     - Changer d'image depuis les vignettes, le rapport, le graphe des débits ou « Aller à » met à jour toutes les vues sur la même image.
   levels: [ui, e2e]
   source: 03 §3 ; design/HANDOFF.md §4
-  status: validated
+  status: implemented
 
 - id: UI.WELCOME.01
   title: Écran d'accueil et fichiers récents
   # 2026-12-13 (M6a) : « indicateur d'index en cache » sans objet depuis M2b (index en base temporaire, supprimée à
-  # la fermeture) ; remplacé par le signalement d'un récent disparu ou modifié, à valider à la revue. Description
+  # la fermeture) ; remplacé par le signalement d'un récent disparu ou modifié, validé par le porteur le 2026-12-20
+  # (question 14). Description
   # précédente :
   #   Sans fichier ouvert, l'écran d'accueil propose l'ouverture (bouton et glisser-déposer) et la liste des fichiers récents avec taille, chemin, date et indicateur d'index en cache.
   description: Sans fichier ouvert, l'écran d'accueil propose l'ouverture (bouton et glisser-déposer) et la liste des fichiers récents avec taille, chemin et date ; un récent disparu ou modifié est signalé.
   domain: TRANS
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Déposer un fichier TS sur l'écran d'accueil l'ouvre.
   #   - Un fichier récent dont l'index est en cache porte l'indicateur correspondant ; un fichier récent disparu est signalé.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; test dans la fenêtre Tauri ajouté ; vrai glisser-déposer vérifié à la main.
   acceptance:
     - Déposer un fichier TS sur l'écran d'accueil l'ouvre (en M6b, avec Tauri).
     - Un fichier récent disparu ou modifié (taille, date) est signalé.
+    - Dans la fenêtre Tauri, la copie d'un fichier du corpus (dossier temporaire) ouverte puis fermée est dite « Modifié » une fois modifiée, « Introuvable » une fois supprimée.
+    - Le vrai glisser-déposer depuis le bureau (WebDriver ne sait pas le faire ; dépôt injecté dans les tests) est vérifié à la main, en recette.
   # 2026-12-16 (M6b, Tâche 5) : niveau e2e ajouté — dépôt sur l'accueil vérifié dans la fenêtre Tauri
   # (`app/tests/tauri/drop.e2e.ts`).
   levels: [ui, e2e]

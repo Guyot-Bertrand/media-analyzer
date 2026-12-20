@@ -4,6 +4,9 @@
 // fichier de la commande) et un environnement propre : `MA_WORK_DIR`, dossiers XDG (réglages),
 // journal `MA_TEST_LOG`, dialogue injecté `MA_TEST_DIALOG` (voir `SETUPS`). Les variables passent
 // par `tauri-driver`, lancé par session avec elles ; WebKitWebDriver et l'application en héritent.
+// Variables de l'application seule (langue du système, par exemple) : un test les pose en
+// relançant l'application (`relaunch` de `harness.ts`, nouvelle session WebDriver sur le même
+// `tauri-driver`) ; l'enveloppe les reçoit en tête de ses arguments (`envArgs`).
 //
 // Binaire : `$MA_E2E_BIN` (défaut `target/e2e/debug/media-analyzer`, construit avec
 // `--features test-hooks,ma-ffmpeg/<ffmpegN>` par `cargo xtask ci`, jamais livré). Interface :
@@ -19,7 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SevereServiceError } from "webdriverio";
-import { E2E_ENV, type E2eEnv } from "./harness";
+import { E2E_ENV, ENV_ARG, type E2eEnv, WRAPPER } from "./harness";
 
 const APP = fileURLToPath(new URL("../..", import.meta.url));
 const REPO = join(APP, "..");
@@ -33,8 +36,23 @@ const CORPUS = process.env["MA_CORPUS_DIR"] || join(REPO, "corpus/generated");
  * seul ; ses rapports vont à côté de ses mesures, jamais dans `target/ui` (lu par la traçabilité).
  */
 const MEASURE = process.env["MA_MEASURE"] === "1";
-const RESULTS_DIR = join(REPO, MEASURE ? "target/bench/m6b/ui/wdio" : "target/ui/tauri-e2e");
-const RESULTS = join(REPO, MEASURE ? "target/bench/m6b/ui/wdio.json" : "target/ui/tauri-e2e.json");
+const MEASURE_OUT = process.env["MA_MEASURE_OUT"] || join(REPO, "target/bench/m7/ui");
+const RESULTS_DIR = MEASURE ? join(MEASURE_OUT, "wdio") : join(REPO, "target/ui/tauri-e2e");
+const RESULTS = MEASURE ? join(MEASURE_OUT, "wdio.json") : join(REPO, "target/ui/tauri-e2e.json");
+/** Mesure sur l'écran réel (`npm run measure:screen`) : l'affichage Wayland de l'utilisateur est gardé. */
+const REAL_SCREEN = MEASURE && process.env["MA_MEASURE_SCREEN"] === "real";
+
+// Arrêt par signal (Ctrl+C, SIGTERM de `cargo xtask measure` à tout le groupe) : sans
+// gestionnaire, Node sortirait sans ses écouteurs `exit`, et `tauri-driver` (lancé `detached`,
+// avec l'application), comme le bus D-Bus, survivraient. Lu par le lanceur et chaque processus de
+// travail : la sortie explicite les arrête (`cleanupSessionSync`, `stopBusSync`).
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+] as const) {
+  process.once(signal, () => process.exit(code));
+}
 
 /** Préparation d'une session, par fichier de test. */
 interface Setup {
@@ -56,12 +74,17 @@ const SETUPS: Record<string, Setup> = {
   "video.e2e.ts": { file: "ts_cbr25.ts" },
   "video-hevc.e2e.ts": { file: "hevc_720p_main10.ts" },
   "drop.e2e.ts": {},
+  "recent.e2e.ts": {},
   "report.e2e.ts": { file: "tr_flood.ts", settings: ANALYSE_ALL },
   "quit.e2e.ts": { file: "ts_cbr25.ts" },
   "csp.e2e.ts": {},
   "sweeps.e2e.ts": { settings: ANALYSE_ALL },
   "pseudo.e2e.ts": { settings: ANALYSE_ALL, build: "dist-mock" },
   "measure.e2e.ts": { settings: ANALYSE_ALL },
+  "sync.e2e.ts": { file: "tr_cc.ts", settings: ANALYSE_ALL },
+  "layout.e2e.ts": { file: "ts_ref.ts" },
+  "image.e2e.ts": { file: "bars_8bit.ts" },
+  "workspace.e2e.ts": { file: "ts_cbr25.ts" },
 };
 
 /** Fichiers lancés : le banc de mesure seul avec `MA_MEASURE=1`, sinon tous les autres. */
@@ -234,13 +257,17 @@ function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string }
     file,
     dialog: setup.dialog === undefined ? null : corpusFile(setup.dialog),
     corpus: CORPUS,
+    bin: BIN,
+    ui,
   };
-  // Enveloppe : relaie les signaux au binaire et écrit son code de sortie (« Quitter
+  // Enveloppe : pose les variables passées en tête des arguments (`--e2e-env NOM=valeur`, voir
+  // `envArgs` de `harness.ts`), relaie les signaux au binaire et écrit son code de sortie (« Quitter
   // l'application » ⇒ 0), que WebKitWebDriver, son parent, ne rend pas.
-  const wrapper = join(root, "media-analyzer.sh");
+  const wrapper = join(root, WRAPPER);
   writeFileSync(
     wrapper,
-    `#!/bin/sh\n"$MA_E2E_REAL_BIN" "$@" &\nchild=$!\ntrap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP\n` +
+    `#!/bin/sh\nwhile [ "$1" = "${ENV_ARG}" ]; do export "$2"; shift 2; done\n` +
+      `"$MA_E2E_REAL_BIN" "$@" &\nchild=$!\ntrap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP\n` +
       `while :; do wait "$child"; code=$?; kill -0 "$child" 2>/dev/null || break; done\n` +
       `echo "$code" > "$MA_E2E_EXIT_FILE"\nexit "$code"\n`,
   );
@@ -315,7 +342,7 @@ export const config: WebdriverIO.Config = {
   // (arrêt de l'exécution) : chaque vérification de `onPrepare` en lève une.
   onPrepare: async () => {
     const missing = [
-      ["xvfb-run (DISPLAY)", process.env["DISPLAY"] ? "ok" : null],
+      ["xvfb-run (DISPLAY)", process.env["DISPLAY"] || REAL_SCREEN ? "ok" : null],
       ["tauri-driver (cargo install tauri-driver --locked)", tauriDriver],
       ["WebKitWebDriver (paquet webkit2gtk-driver)", nativeDriver],
       ["dbus-daemon (paquet dbus)", which("dbus-daemon")],
@@ -376,7 +403,7 @@ export const config: WebdriverIO.Config = {
         MA_E2E_REAL_BIN: BIN,
         MA_E2E_EXIT_FILE: env.exitFile,
       };
-      delete childEnv["WAYLAND_DISPLAY"];
+      if (!REAL_SCREEN) delete childEnv["WAYLAND_DISPLAY"];
       delete childEnv["MA_TEST_DIALOG"];
       if (env.dialog !== null) childEnv["MA_TEST_DIALOG"] = env.dialog;
       driver = spawn(

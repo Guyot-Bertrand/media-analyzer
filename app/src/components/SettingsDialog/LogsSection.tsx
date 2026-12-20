@@ -2,12 +2,12 @@
 // prochain fichier ouvert), sourdine après N occurrences (`report.mute_after`, décochée ⇒ 0),
 // format d'export par défaut (`logs.export_format`). Les journaux persistants de la maquette
 // (fichier journal, dossier des journaux, réouverture, messages d'information) n'existent pas dans
-// le moteur depuis M2b (rapport en base de travail, supprimée à la fermeture) : montrés inactifs,
-// marqués « bientôt » (point tranché par le contrôleur, docs/12-revue-m6a.md).
+// le moteur depuis M2b (rapport en base de travail, supprimée à la fermeture) : leurs réglages ne
+// sont pas montrés (2026-12-18, avant : contrôles inactifs « bientôt »).
 import type { ExportFormat } from "@contract";
 import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
-import { Check, Choice, Group, NumberInput, SoonCheck, SoonChoice, SoonText } from "./controls";
+import { Check, Choice, Group, NumberInput } from "./controls";
 import { setNumber, type SectionProps } from "./model";
 import { WorkDirField } from "./WorkDirField";
 
@@ -15,17 +15,6 @@ export function LogsSection({ draft: d, edit, invalid }: SectionProps): JSX.Elem
   const t = useT();
   return (
     <>
-      <Group title={t("set-grp-journal")}>
-        <SoonCheck label={t("set-log-file")} tip={t("set-log-file-tip")} testId="set-soon-log-file" />
-        <SoonText label={t("set-log-dir")} tip={t("set-log-dir-tip")} testId="set-soon-log-dir" />
-        <SoonChoice
-          label={t("set-log-reopen")}
-          tip={t("set-log-reopen-tip")}
-          options={[t("set-log-reopen-overwrite"), t("set-log-reopen-version")]}
-          testId="set-soon-log-reopen"
-        />
-        <SoonCheck label={t("set-log-info")} tip={t("set-log-info-tip")} testId="set-soon-log-info" />
-      </Group>
       <Group title={t("set-grp-folders")}>
         <div className="set-row set-row-wide">
           <span className="set-row-label" aria-hidden="true">

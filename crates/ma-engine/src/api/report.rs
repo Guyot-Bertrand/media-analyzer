@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{MsgRef, Severity, TrIndicatorCode, TrPriority};
+use super::{ArrivalSource, MsgRef, Severity, TrIndicatorCode, TrPriority};
 
 /// Lignes au plus par page (`report_page`, `report_of_frame`) : une page différée est gardée par
 /// sa tâche jusqu'à `job_result`, elle reste donc petite.
@@ -149,10 +149,20 @@ pub struct ReportRow {
     #[ts(type = "number | null")]
     pub packet: Option<u64>,
     pub program: Option<u16>,
-    /// Instant d'arrivée, en ticks de 27 MHz.
+    /// Instant d'arrivée, en ticks de 27 MHz. Toute heure d'arrivée est **estimée** d'après les
+    /// PCR (l'outil n'en lit aucune dans le fichier) : voir `RootInfo::TransportStream.arrival`.
     #[ts(type = "number | null")]
     pub arrival: Option<i64>,
     pub cause: Option<CauseRef>,
+    /// Présent si le **contrôle** qui a levé ce message dépend de l'heure d'arrivée (1.3, 1.5,
+    /// 1.6, 2.6, 2.3a, 2.5) : il dit l'origine de cette heure, aujourd'hui toujours estimée
+    /// d'après les PCR (`RootInfo::TransportStream.arrival`). Absent si le contrôle n'en dépend
+    /// pas, même quand `arrival` est renseigné (cette heure-là est estimée elle aussi, mais le
+    /// verdict ne la lit pas) ; absent aussi d'un 2.6 confirmé sans aucune base de temps
+    /// (RPT.ARRIVAL.01, ajout v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub arrival_source: Option<ArrivalSource>,
 }
 
 /// Page du rapport.

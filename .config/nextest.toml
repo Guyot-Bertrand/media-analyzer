@@ -87,6 +87,10 @@ test-group = "serial-timing"
 
 [profile.ci]
 fail-fast = false
+# Un test figé (ma-desktop, vu une fois sous couverture) est tué au lieu de bloquer l'intégration :
+# 120 s × 10 = 20 min, bien au-delà du plus long test légitime du dernier passage sous couverture
+# (421 s, `index_is_identical_to_c988648`, machine chargée).
+slow-timeout = { period = "120s", terminate-after = 10 }
 
 [profile.ci.junit]
 path = "junit.xml"

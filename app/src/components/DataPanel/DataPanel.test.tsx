@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
-import { syntheticDataEngine, syntheticIndexTime } from "../../test/fixtures/syntheticData";
+import { syntheticAlignment, syntheticDataEngine, syntheticIndexTime } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticFrameItem, type SyntheticNav } from "../../test/fixtures/syntheticNav";
 import { renderWithApp } from "../../test/render";
@@ -10,6 +10,20 @@ import { formatInt } from "../../i18n/format";
 import type { AlignRuleName, TrackKindName, UnitKindName } from "@contract";
 import { makeBundles } from "../../i18n/bundles";
 import { DataPanel } from "./DataPanel";
+
+// Rendus des lignes : l'infobulle de la clé est rendue avec sa ligne.
+const rowRenders = vi.hoisted(() => ({ keys: [] as string[] }));
+vi.mock("../Tooltip/Tooltip", async (orig) => {
+  const actual = await orig<typeof import("../Tooltip/Tooltip")>();
+  return {
+    ...actual,
+    Tooltip: (props: Parameters<typeof actual.Tooltip>[0]) => {
+      const child = props.children as { props: { "data-testid"?: string; children?: unknown } };
+      if (child.props["data-testid"] === "kv-key") rowRenders.keys.push(String(child.props.children));
+      return actual.Tooltip(props);
+    },
+  };
+});
 
 /** Noms du contrat qui composent des identifiants Fluent (exhaustivité vérifiée à la compilation). */
 const TRACK_KINDS: Record<TrackKindName["type"], true> = { audio: true, subtitles: true, teletext: true, scte35: true, video_other: true, data: true };
@@ -197,6 +211,23 @@ describe("data panel", () => {
     expect(frameReqs).toContain(13);
   });
 
+  test("a step renders again only the rows whose value changes", async () => {
+    const nav = syntheticDataEngine();
+    const r = renderPanel(nav);
+    await waitFor(() => expect(value("data-poc")).toBe("12"));
+    const texts = (): Map<string, string> =>
+      new Map(screen.getAllByTestId("kv").map((el) => [el.querySelector('[data-testid="kv-key"]')?.textContent ?? "", plain(within(el).getByTestId("kv-text").textContent)]));
+    const before = texts();
+    rowRenders.keys.length = 0;
+    act(() => r.store.getState().setCurrent(13));
+    await waitFor(() => expect(value("data-poc")).toBe("13"));
+    const changed = [...texts()].filter(([k, v]) => before.get(k) !== v).map(([k]) => k);
+    expect(changed.length).toBeGreaterThan(0);
+    expect(changed.length).toBeLessThan(before.size / 2);
+    // La ligne du type d'image porte un badge (élément neuf à chaque rendu) : elle change aussi.
+    expect([...new Set(rowRenders.keys)].sort()).toEqual([...changed].sort());
+  });
+
   test("only normative names are marked untranslatable in the sequence data", async () => {
     renderPanel(syntheticDataEngine());
     await waitFor(() => expect(value("data-level")).toBe("4.0 · Main tier"));
@@ -206,6 +237,32 @@ describe("data panel", () => {
     expect(text("data-profile")).toHaveAttribute("translate", "no");
     expect(text("data-level")).not.toHaveAttribute("translate");
     expect(text("data-codec")).toHaveAttribute("translate", "no");
+  });
+
+  // Tâche 17c (relevé de la Tâche 3) : `alignment` en `not_published` pendant l'indexation est relu
+  // quand l'index avance, sans attendre le pas suivant.
+  test("alignment not yet published is read again when the index moves", async () => {
+    const nav = syntheticDataEngine();
+    let published = false;
+    nav.transport.on("alignment", (r) =>
+      published
+        ? { type: "ready", session: r.session, value: syntheticAlignment(r.video, r.pres_idx, { type: "complete" }) }
+        : { type: "not_ready", reason: "not_published" },
+    );
+    renderPanel(nav);
+    await openTab(/Transport/);
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    published = true;
+    act(() =>
+      nav.transport.emit({
+        type: "index_progress",
+        session: 1,
+        index: { bytes_done: 10, bytes_total: 1_000, complete: false, cancelled: false },
+        frames: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+      }),
+    );
+    await waitFor(() => expect(value("data-track-audio")).toContain("0x0101"));
+    expect(screen.queryAllByRole("alert")).toEqual([]);
   });
 
   test("near discontinuity of a track is shown in its row", async () => {

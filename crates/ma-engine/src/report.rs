@@ -459,6 +459,7 @@ impl<'a> Locator<'a> {
                 },
                 CauseKind::TransportLoss => CauseRef::TransportLoss { packet: c.packet },
             }),
+            arrival_source: m.arrival_source.map(convert::arrival_source),
         })
     }
 }

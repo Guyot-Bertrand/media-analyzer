@@ -83,6 +83,34 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "mpeg2_576i_open",
         "MPEG-2 à GOP ouvert pour le mode RAP de l'interface (M6a, Tâche 10)",
     ),
+    (
+        "h264_576p_bt601",
+        "matrice BT.601 déclarée, couleurs du rendu (M7, Tâche 8)",
+    ),
+    (
+        "h264_720p_full_range",
+        "plage pleine déclarée, couleurs du rendu (M7, Tâche 8)",
+    ),
+    (
+        "h264_720p_unspecified",
+        "couleurs non déclarées, repli du rendu (M7, Tâche 8)",
+    ),
+    (
+        "bars_8bit",
+        "mire de barres 8 bits, IMG.VIEW.01 (M7, Tâche 12)",
+    ),
+    (
+        "bars_10bit",
+        "mire de barres 10 bits, IMG.VIEW.01 (M7, Tâche 12)",
+    ),
+    (
+        "h264_360p_intra_refresh",
+        "rafraîchissement progressif, modes RAP et I de NAV.MODE.01 (M7, Tâche 9 de la 3e partie)",
+    ),
+    (
+        "h264_360p_afd",
+        "AFD inséré, affichage de DATA.PIC.01 (M7, Tâche 9 de la 3e partie)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].

@@ -23,6 +23,8 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { EngineClient, Snapshot } from "../api/client";
 import { EngineFailure, type TransportFailure } from "../api/errors";
 import type { HostInfo } from "../api/types";
+import { markAutomaticCurrent } from "./goto";
+import type { GotoPending } from "./gotoWait";
 import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
@@ -37,6 +39,18 @@ export interface Fallback {
   presIdx: number | null;
   reason: MsgRef;
 }
+
+/**
+ * Filtre de la vue Transport : par PID ou par programme (l'un ou l'autre), propre à la session.
+ * Gardé dans le store pour que « Exporter la vue » exporte ce que la vue montre.
+ */
+export interface TrFilter {
+  by: "pid" | "program" | null;
+  value: number;
+}
+
+/** Fenêtre des débits par défaut (ms). */
+export const DEFAULT_BITRATE_WINDOW_MS = 1000;
 
 /** Nombre de replis gardés par session. */
 const FALLBACK_CAP = 64;
@@ -63,6 +77,10 @@ export interface AppState {
   selection: { video: number | null; pid: number | null };
   /** Image courante globale (présentation), suivie par toutes les vues. */
   current: Current | null;
+  /** Filtre de la vue Transport (session courante). */
+  trFilter: TrFilter;
+  /** Fenêtre des statistiques de la vue Débits (ms). */
+  bitrateWindowMs: number;
   jobs: Record<JobId, JobInfo>;
   decodeMode: Record<number, DecodeModeName>;
   /** Replis du décodage matériel vers le logiciel (`decode`, `fell_back_to_software`), par arrivée. */
@@ -78,10 +96,22 @@ export interface AppState {
    * pas (le moteur compte les messages sans elle), l'arbre le dit.
    */
   reportSearch: boolean;
+  /**
+   * Message à sélectionner dans le rapport (« Voir dans le rapport » d'une image non décodable),
+   * jusqu'à ce que le rapport l'ait sélectionné ou abandonné ; propre à la session.
+   */
+  reportReveal: ReportReveal | null;
+  /**
+   * « Aller à » une image pas encore indexée, en attente de l'indexation puis de l'image peinte
+   * (`gotoWait.ts`) ; propre à la session.
+   */
+  gotoPending: GotoPending | null;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
   selectStream(pid: number | null, video: number | null): void;
+  setTrFilter(f: TrFilter): void;
+  setBitrateWindow(ms: number): void;
   applyEvent(e: Event): void;
   applySnapshot(s: Snapshot): void;
   /**
@@ -112,6 +142,17 @@ export interface AppState {
  */
 export const SETTINGS_ATTEMPTS = 3;
 
+/** Message du rapport à sélectionner (voir `ReportTable/reveal.ts`). */
+export interface ReportReveal {
+  session: SessionId;
+  seq: number;
+  /** Clé de son groupe : identifiant Fluent et PID. */
+  id: string;
+  pid: number | null;
+  /** Navigation encore valable (`beginNavigation` : la dernière gagne, image courante inchangée). */
+  holds: () => boolean;
+}
+
 /** Nombre de messages du journal gardés (`LIFECYCLE_CAP` du moteur). */
 const LIFECYCLE_CAP = 256;
 
@@ -123,11 +164,14 @@ function sessionReset(): Pick<
   | "generation"
   | "selection"
   | "current"
+  | "trFilter"
   | "jobs"
   | "decodeMode"
   | "fallbacks"
   | "reportCounts"
   | "analysisAvailable"
+  | "reportReveal"
+  | "gotoPending"
 > {
   return {
     index: null,
@@ -135,11 +179,14 @@ function sessionReset(): Pick<
     generation: null,
     selection: { video: null, pid: null },
     current: null,
+    trFilter: { by: null, value: 0 },
     jobs: {},
     decodeMode: {},
     fallbacks: [],
     reportCounts: null,
     analysisAvailable: null,
+    reportReveal: null,
+    gotoPending: null,
   };
 }
 
@@ -267,6 +314,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     settings: null,
     prefs: prefsStorage.load(),
     reportSearch: false,
+    bitrateWindowMs: DEFAULT_BITRATE_WINDOW_MS,
 
     setCurrent(presIdx, video) {
       const s = get();
@@ -287,6 +335,14 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           .answer("select_video", { session: s.sessionId, video })
           .catch(logFailure("select_video failed"));
       }
+    },
+
+    setTrFilter(f) {
+      set({ trFilter: f });
+    },
+
+    setBitrateWindow(ms) {
+      set({ bitrateWindowMs: ms });
     },
 
     applyEvent(e) {
@@ -480,7 +536,10 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         if (first !== null) {
           patch.selection = first;
           // L'image courante suit la piste choisie (gardée si elle y est déjà).
-          if (s.current?.video !== first.video) patch.current = { video: first.video, presIdx: 0 };
+          if (s.current?.video !== first.video) {
+            patch.current = { video: first.video, presIdx: 0 };
+            markAutomaticCurrent(patch.current, s.current);
+          }
           if (first.video !== s.session?.file?.video) {
             client
               .answer("select_video", { session: id, video: first.video })

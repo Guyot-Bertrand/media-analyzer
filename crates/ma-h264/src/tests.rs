@@ -499,6 +499,32 @@ fn sps_reference_fields() {
 }
 
 #[test]
+fn vui_colors_are_kept_only_when_declared() {
+    let vui = |signal| VuiB {
+        aspect: None,
+        overscan: None,
+        signal,
+        chroma_loc: None,
+        timing: None,
+        nal_hrd: None,
+        vcl_hrd: None,
+        pic_struct: false,
+        restriction: None,
+    };
+    for (signal, want) in [
+        (None, (None, None)),
+        (Some((5, true, None)), (Some(true), None)),
+        (Some((5, false, Some([6, 6, 6]))), (Some(false), Some(6))),
+    ] {
+        let mut b = high();
+        b.vui = Some(vui(signal));
+        let (_, _, ctx) = both(&Context::new(), &sps_bytes(&b), true);
+        let v = ctx.sps(0).unwrap().vui.clone().unwrap();
+        assert_eq!((v.full_range, v.matrix_coefficients), want, "{signal:?}");
+    }
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
     let mut b = high();
@@ -549,6 +575,11 @@ fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
         }
     );
     let v = s.vui.as_ref().unwrap();
+    // Couleurs (M7, Tâche 8) : plage limitée et matrice 1 (BT.709) déclarées.
+    assert_eq!(
+        (v.full_range, v.matrix_coefficients),
+        (Some(false), Some(1))
+    );
     assert_eq!(
         v.timing,
         Some(Timing {

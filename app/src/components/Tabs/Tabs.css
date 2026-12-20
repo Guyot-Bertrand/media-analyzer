@@ -30,3 +30,8 @@
   color: var(--text-disabled);
   cursor: default;
 }
+
+/* LED d'état de l'onglet (Main.dc.html : 10 px, à droite du libellé). */
+.tab-led {
+  display: inline-flex;
+}

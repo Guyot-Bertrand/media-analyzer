@@ -1,8 +1,8 @@
 [package]
 name = "ma-app"
 # Résumé du paquet (`cargo xtask package`) : binaire `media-analyzer`, fenêtre de bureau (Tauri,
-# WebKitGTK 4.1) par défaut ; avec `--browser` ou `serve`, moteur et pont sur un port fixe de
-# 127.0.0.1 (launcher.toml, jeton facultatif), sonde d'instance, premier plan, service.
+# WebKitGTK 4.1) par défaut ; avec `--browser`, moteur et pont sur un port libre de 127.0.0.1,
+# jeton aléatoire de la session.
 description = "Analyse de flux et de fichiers vidéo, application de bureau"
 edition.workspace = true
 license.workspace = true
@@ -35,12 +35,8 @@ ma-open = { path = "../ma-open" }
 ma-ts = { path = "../ma-ts", optional = true }
 # Espace de travail partagé : gardé jusqu'à la fin du nettoyage de la session, puis libéré.
 ma-store = { path = "../ma-store" }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
-toml = "1"
-# UID du programme qui écoute sur le port (sonde, jeton activé). Déjà dans l'espace de travail.
-rustix = { version = "1.1.6", features = ["process"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
@@ -61,12 +57,15 @@ tokio-tungstenite = "0.29"
 # `xdg-utils` reste exigé pour `--browser` (xdg-open).
 [package.metadata.deb]
 name = "media-analyzer"
+# `postinst` : retire l'activation du service de session des 0.7.0 (dossier `packaging/`, seul
+# `postinst` y est lu par cargo-deb).
+maintainer-scripts = "../../packaging/"
 maintainer = "Media Analyzer <media-analyzer@example.invalid>"
 copyright = "2026, Media Analyzer contributors"
 license-file = ["../../packaging/copyright", "0"]
 extended-description = """\
 Analyse de flux et de fichiers vidéo (MPEG-TS, H.264, HEVC, MPEG-2 Video) dans une fenêtre de \
-bureau (WebKitGTK). Avec --browser ou serve, le moteur est servi sur 127.0.0.1:27820 et \
+bureau (WebKitGTK). Avec --browser, le moteur est servi sur un port libre de 127.0.0.1 et \
 l'interface s'ouvre dans le navigateur."""
 section = "video"
 priority = "optional"
@@ -78,7 +77,6 @@ assets = [
     ["../../app/dist/**/*", "usr/share/media-analyzer/app/", "644"],
     ["../../packaging/media-analyzer.desktop", "usr/share/applications/", "644"],
     ["../../packaging/media-analyzer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
-    ["../../packaging/media-analyzer.service", "usr/lib/systemd/user/", "644"],
     ["../../packaging/README", "usr/share/doc/media-analyzer/", "644"],
 ]
 
@@ -91,10 +89,17 @@ assets = [
     { source = "../../app/dist/**/*", dest = "/usr/share/media-analyzer/app/", mode = "644" },
     { source = "../../packaging/media-analyzer.desktop", dest = "/usr/share/applications/media-analyzer.desktop", mode = "644" },
     { source = "../../packaging/media-analyzer.svg", dest = "/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg", mode = "644" },
-    { source = "../../packaging/media-analyzer.service", dest = "/usr/lib/systemd/user/media-analyzer.service", mode = "644" },
     { source = "../../packaging/README", dest = "/usr/share/doc/media-analyzer/README", mode = "644", doc = true },
     { source = "../../packaging/copyright", dest = "/usr/share/doc/media-analyzer/copyright", mode = "644", doc = true },
 ]
+# Après installation ou mise à jour : même retrait de l'activation du service de session des
+# 0.7.0 que `packaging/postinst` (deb).
+post_install_script = """
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --global disable media-analyzer.service >/dev/null 2>&1 || :
+fi
+rm -f /etc/systemd/user/default.target.wants/media-analyzer.service || :
+"""
 # Dossiers propres au paquet, retirés à la désinstallation (`$1` = 0 ; pas à une mise à jour) :
 # cargo-generate-rpm n'inscrit que des fichiers, et ses entrées de dossier (`dir = true`) échouent
 # en 0.21.1 (« No such file or directory » : il lit les métadonnées d'une source vide). Du plus

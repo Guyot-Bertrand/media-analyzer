@@ -370,6 +370,11 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
     assert_eq!(s.st_rps[1].used, 0b110);
     let v = s.vui.as_ref().unwrap();
     assert_eq!(v.sar, Some((4, 3)));
+    // Couleurs (M7, Tâche 8) : plage limitée et matrice 1 (BT.709) déclarées.
+    assert_eq!(
+        (v.full_range, v.matrix_coefficients),
+        (Some(false), Some(1))
+    );
     assert!(v.field_seq && v.frame_field_info_present);
     assert_eq!(
         v.timing,

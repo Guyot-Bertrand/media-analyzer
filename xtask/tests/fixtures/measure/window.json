@@ -1,0 +1,68 @@
+{
+  "started": "2026-12-18T08:05:50.856Z",
+  "screen": "xvfb",
+  "inner": [
+    1920,
+    1080,
+    1
+  ],
+  "webglRenderer": "Apple GPU",
+  "uhdMode": "hardware",
+  "series": [
+    {
+      "name": "uhd_big:next",
+      "n": 200,
+      "p50": 44.99999999999636,
+      "p95": 62,
+      "p99": 85,
+      "max": 109,
+      "badPixels": 0,
+      "unchecked": 0
+    },
+    {
+      "name": "uhd_big:prev",
+      "n": 200,
+      "p50": 61,
+      "p95": 79.99999999999272,
+      "p99": 109,
+      "max": 216,
+      "badPixels": 0,
+      "unchecked": 0
+    },
+    {
+      "name": "uhd_big:jump",
+      "n": 100,
+      "p50": 240,
+      "p95": 340.00000000001455,
+      "p99": 358,
+      "max": 416,
+      "badPixels": 0,
+      "unchecked": 0
+    },
+    {
+      "name": "uhd_big:memory-course",
+      "peak": {
+        "t": 1797581224926,
+        "totalMiB": 1027.59765625
+      },
+      "samples": 383
+    },
+    {
+      "name": "uhd_big:next-100pct",
+      "n": 200,
+      "p50": 47.999999999970896,
+      "p95": 67.9999999999709,
+      "p99": 107,
+      "max": 118,
+      "badPixels": 0,
+      "unchecked": 200
+    },
+    {
+      "name": "memory-run",
+      "peak": {
+        "t": 1797581294193,
+        "totalMiB": 1169.33203125
+      }
+    }
+  ]
+}

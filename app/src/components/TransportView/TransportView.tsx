@@ -15,13 +15,16 @@ import { formatPid } from "../../format/pid";
 import { useCoalescedQuery } from "../../hooks/useCoalescedQuery";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
+import type { TrFilter } from "../../store/app";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { goToFrame } from "../../store/goto";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { TtsNotice } from "../StructureTree/TtsNotice";
+import { isTts } from "../StructureTree/tree";
 import { Histogram } from "./Histogram";
-import { INDICATOR_NAMES, formatArrival, pidsOf, stateLabelId, stateLed } from "./indicators";
+import { INDICATOR_NAMES, formatArrival, pidsOf, stateLabelId, stateLed, trFilterPids } from "./indicators";
 import { PcrPanel } from "./PcrPanel";
 import "./TransportView.css";
 
@@ -86,18 +89,13 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
   }, [client, session]);
   const wanted = String(events.session === session ? events.n : 0);
 
-  // Filtre par PID ou par programme (l'un ou l'autre), propre à la session. Les PID d'un
-  // programme sont ceux que l'arbre du moteur range sous lui (PMT, flux, PCR).
-  const [filter, setFilter] = useState<{ session: number | null; by: "pid" | "program" | null; value: number }>({
-    session: null,
-    by: null,
-    value: 0,
-  });
-  const by = filter.session === session ? filter.by : null;
+  // Filtre par PID ou par programme (l'un ou l'autre), propre à la session (remis à zéro par une
+  // nouvelle session) ; gardé dans le store, que l'export de la vue relit. Les PID d'un programme
+  // sont ceux que l'arbre du moteur range sous lui (PMT, flux, PCR).
+  const filter = useApp((s) => s.trFilter);
+  const setFilter = (f: TrFilter): void => store.getState().setTrFilter(f);
   const { pids: allPids, pcrPids, programs } = useMemo(() => pidsOf(root), [root]);
-  const pid = by === "pid" ? filter.value : null;
-  const program = by === "program" ? (programs.find((p) => p.program === filter.value) ?? null) : null;
-  const filterPids = pid !== null ? [pid] : (program?.pids ?? []);
+  const { pid, program, pids: filterPids } = trFilterPids(session === null ? { by: null, value: 0 } : filter, programs);
   const filtered = filterPids.length > 0;
 
   const [attempt, setAttempt] = useState(0);
@@ -177,7 +175,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
             data-testid="tr-filter-program"
             disabled={session === null}
             onChange={(e) =>
-              setFilter({ session, by: e.target.value === "" ? null : "program", value: Number(e.target.value) })
+              setFilter({ by: e.target.value === "" ? null : "program", value: Number(e.target.value) })
             }
           >
             <option value="">{t("tr-all")}</option>
@@ -197,7 +195,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
             value={pid === null ? "" : String(pid)}
             data-testid="tr-filter-pid"
             disabled={session === null}
-            onChange={(e) => setFilter({ session, by: e.target.value === "" ? null : "pid", value: Number(e.target.value) })}
+            onChange={(e) => setFilter({ by: e.target.value === "" ? null : "pid", value: Number(e.target.value) })}
           >
             <option value="">{t("tr-all")}</option>
             {allPids.map((p) => (
@@ -326,6 +324,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
   return (
     <div className={compact ? "tr compact" : "tr"} data-testid="transport-view">
       {toolbar}
+      {isTts(root) && <TtsNotice />}
       <div className="tr-body">{body}</div>
     </div>
   );
@@ -422,6 +421,12 @@ function Row({
   onJump: (o: OccurrenceRef | null) => void;
 }): JSX.Element {
   const t = useT();
+  // Source des heures d'arrivée dite par le moteur (`RootInfo.arrival`, RPT.ARRIVAL.01), comme la
+  // barre d'état : la marque « estimée » ne se déduit pas de la seule présence d'une heure.
+  const estimated = useApp((s) => {
+    const root = s.session?.file?.root;
+    return root?.type === "transport_stream" && root.arrival === "estimated";
+  });
   const name = INDICATOR_NAMES[v.indicator];
   const running = analysis.state === "running";
   const led = stateLed(v.state, running);
@@ -442,6 +447,19 @@ function Row({
     const label = o.arrival === null ? t("tr-at-packet", where) : formatArrival(o.arrival);
     return (
       <span role="gridcell" className="tr-c-at">
+        {o.arrival !== null && estimated && (
+          // Heure estimée d'après les PCR (RPT.ARRIVAL.01), selon `RootInfo.arrival` du moteur.
+          <Tooltip content={t("report-arrival-estimated-tip")}>
+            <span
+              className="tr-estimated mono"
+              data-testid="tr-arrival-estimated"
+              role="img"
+              aria-label={t("report-arrival-estimated-tip")}
+            >
+              ≈
+            </span>
+          </Tooltip>
+        )}
         <Tooltip content={located ? t("tr-jump-tip", { ...where, frame: n(f.pres_idx ?? 0) }) : t("tr-jump-none-tip", where)}>
           <button
             type="button"

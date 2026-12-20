@@ -251,8 +251,16 @@ describe("bitrate view", () => {
   test("marker_clamped_to_left_edge_before_first_point", async () => {
     covers("TS.BR.02");
     // Image 3 : paquet 303, avant le premier point (paquet 2000, 2,0 s) : bord gauche.
+    // Tâche 17c : le repère (`data-marker`) est posé au rendu, le graphe créé plus tard (module
+    // `uplot` chargé à part, puis effet) ; le test lisait le graphe avant sa création (« aucun
+    // graphe », 8 fois sur 15 ici). Machine chargée simulée : l'horloge du planificateur de React
+    // avance de 50 ms à chaque lecture, il rend donc la main entre le rendu et les effets. Le
+    // graphe est attendu (`data-ready`) avant d'être lu. Espion retiré après le test.
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (clock += 50));
     renderView(engine(() => syntheticStats()));
     await waitFor(() => expect(screen.getByTestId("br-chart")).toHaveAttribute("data-marker", "2"));
+    await waitFor(() => expect(screen.getByTestId("br-plot")).toHaveAttribute("data-ready", "true"));
     const p = live();
     p.draw();
     expect(p.ctx.calls).toContain("stroke()");

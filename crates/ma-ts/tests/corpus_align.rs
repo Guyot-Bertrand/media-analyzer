@@ -22,7 +22,8 @@ use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_store::{MAX_UNIT_TICKS, StoreOptions, Workspace};
 use ma_testkit::{ProbeStreamPacket, corpus_file, ffprobe_stream_packets};
 use ma_ts::testutil::{
-    AfSpec, NewPes, packet, pat, pes_bytes, pes_packets, pmt, psi_packets, rewrite_video_pes,
+    AfSpec, NewPes, OrigPes, packet, pat, pes_bytes, pes_packets, pmt, psi_packets,
+    rewrite_video_pes, section, section_of,
 };
 use ma_ts::{
     AlignError, IndexOptions, MARGIN_TICKS, PacketFormat, Segment, TsFile, TsIndex, detect_format,
@@ -547,14 +548,660 @@ fn unknown_video_and_unpublished_frame_are_errors() {
         idx.aligned(0x100, u32::MAX),
         Err(AlignError::NotPublished)
     ));
-    // Deuxième vidéo d'un programme : pas la vidéo de référence.
+    // Deuxième vidéo d'un programme : alignée sur la vidéo de référence (compromis M7, § 4).
     let idx = index_bytes(two_videos());
     assert_eq!(idx.reference_video(1), Some(0x100));
+    assert_eq!(idx.program_of_video(0x110), Some(1));
     assert!(published(&idx, 0x110) > 0);
-    assert!(idx.aligned(0x100, 0).is_ok());
+    let al = idx.aligned(0x110, 0).unwrap();
+    let reference = idx.aligned(0x100, 0).unwrap();
+    assert_eq!((al.video_pid, al.pres_idx), (0x110, 0));
+    assert_eq!((al.time, al.duration), (reference.time, reference.duration));
+}
+
+// ------------------------------------------- vidéo secondaire d'un programme (M7, compromis)
+
+/// `ts_tracks` dont la PMT déclare en plus une 2e vidéo H.264 0x110 (après 0x100) de PES
+/// `f(PES de 0x100)` : le PES k de 0x110 précède le PES k de 0x100, ceux en plus vont à la fin.
+fn with_second_video(f: impl FnOnce(Vec<OrigPes>) -> Vec<NewPes>) -> Vec<u8> {
+    with_videos(|p| p, f)
+}
+
+/// Comme [`with_second_video`], les PES de 0x100 étant aussi réécrits (`f_ref`) ; `f` reçoit les
+/// PES **d'origine** de 0x100.
+fn with_videos(
+    f_ref: impl FnOnce(Vec<OrigPes>) -> Vec<NewPes>,
+    f: impl FnOnce(Vec<OrigPes>) -> Vec<NewPes>,
+) -> Vec<u8> {
+    let source = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let mut aus = Vec::new();
+    let original = rewrite_video_pes(&source, 0x100, |pes| {
+        aus.clone_from(&pes);
+        f_ref(pes)
+    });
+    let second = f(aus);
+    let mut queue = second.iter();
+    let mut cc = 0u8;
+    let mut emit = |p: &NewPes, out: &mut Vec<[u8; 188]>| {
+        let pkts = pes_packets(0x110, cc, &pes_bytes(p.pts, p.dts, &p.payload), 184);
+        cc = cc.wrapping_add(pkts.len() as u8) & 0x0F;
+        out.extend(pkts);
+    };
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let mut out: Vec<[u8; 188]> = Vec::new();
+    for p in original.as_chunks::<188>().0 {
+        match pid(p) {
+            PMT_PID => {
+                // PMT d'un seul paquet, `pointer_field` nul.
+                assert!(p[1] & 0x40 != 0 && p[4] == 0);
+                let len = 3 + (usize::from(p[6] & 0x0F) << 8 | usize::from(p[7]));
+                let old = section_of(&p[5..5 + len]);
+                let mut body = old.body.clone();
+                body.extend([0x1B, 0xE1, 0x10, 0xF0, 0x00]);
+                let new = section(0x02, old.table_id_ext, old.version, &body);
+                let pkts = psi_packets(PMT_PID, &new, p[3] & 0x0F);
+                assert_eq!(pkts.len(), 1);
+                out.extend(pkts);
+            }
+            0x100 if p[1] & 0x40 != 0 => {
+                if let Some(pes) = queue.next() {
+                    emit(pes, &mut out);
+                }
+                out.push(*p);
+            }
+            _ => out.push(*p),
+        }
+    }
+    for pes in queue {
+        emit(pes, &mut out);
+    }
+    out.iter().flatten().copied().collect()
+}
+
+/// (segment, PTS du flux) → rang de présentation, pour chaque image publiée de `video`.
+fn by_segment_and_pts(idx: &TsIndex, video: u16) -> BTreeMap<(u32, i64), u32> {
+    let segs = idx.segments(video);
+    (0..published(idx, video))
+        .map(|pres| {
+            let d = decode_idx(idx, video, pres);
+            let au = idx.au(video, d).unwrap().unwrap();
+            ((segment_of(&segs, d).seg, au.pts_raw), pres)
+        })
+        .collect()
+}
+
+/// Rang de présentation dans 0x100 de l'image de même numéro de segment (les deux vidéos de ces
+/// multiplex ont les mêmes ruptures) et de même PTS du flux que
+/// l'image `pres` de 0x110.
+fn twin(idx: &TsIndex, reference: &BTreeMap<(u32, i64), u32>, pres: u32) -> Option<u32> {
+    let d = decode_idx(idx, 0x110, pres);
+    let seg = segment_of(&idx.segments(0x110), d).seg;
+    let au = idx.au(0x110, d).unwrap().unwrap();
+    reference.get(&(seg, au.pts_raw)).copied()
+}
+
+/// Compare l'alignement de l'image `pres` de 0x110 à celui de son image jumelle `m` de 0x100.
+fn assert_shares(idx: &TsIndex, pres: u32, m: u32) -> Alignment {
+    let al = idx.aligned(0x110, pres).unwrap();
+    let reference = idx.aligned(0x100, m).unwrap();
+    assert_eq!((al.video_pid, al.pres_idx), (0x110, pres));
+    assert_eq!(al.order, reference.order);
+    assert_eq!(al.time, reference.time, "image {pres}");
+    assert_eq!(al.duration, reference.duration, "image {pres}");
+    assert_eq!(al.tracks, reference.tracks, "image {pres}");
+    al
+}
+
+/// Compromis M7 (spec partie 3, § 4) : chaque image publiée de la vidéo secondaire 0x110 reçoit
+/// l'alignement (instant, durée, pistes) de l'image de même PTS de la vidéo de référence 0x100,
+/// rendu pour 0x110.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_video_shares_the_reference_alignment() {
+    let idx = index_bytes(with_second_video(|p| p));
+    assert_eq!(idx.reference_video(1), Some(0x100));
+    assert_eq!(idx.program_of_video(0x110), Some(1));
+    let n = published(&idx, 0x110);
+    assert_eq!(n, 100);
+    let reference = by_segment_and_pts(&idx, 0x100);
+    let mut units = 0;
+    for pres in 0..n {
+        let m = twin(&idx, &reference, pres).unwrap();
+        let al = assert_shares(&idx, pres, m);
+        assert!(al.tracks.len() >= 3, "{al:?}");
+        units += al.tracks.iter().map(|t| t.units.len()).sum::<usize>();
+    }
+    assert!(units > 0);
+}
+
+/// Les sous-titres CEA-608/708 se lisent dans l'image de la vidéo choisie : seule 0x110 en porte
+/// (AU 3 en décodage).
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_video_captions_come_from_its_own_frame() {
+    let idx = index_bytes(with_second_video(|pes| {
+        pes.into_iter()
+            .enumerate()
+            .map(|(k, p)| NewPes {
+                payload: if k == 3 {
+                    insert_before_first_slice(&p.payload, &ga94_sei())
+                } else {
+                    p.payload
+                },
+                ..p
+            })
+            .collect()
+    }));
+    let n = published(&idx, 0x110);
+    assert_eq!(n, 100);
+    let mut with = Vec::new();
+    for pres in 0..n {
+        if idx.aligned(0x110, pres).unwrap().captions {
+            with.push(decode_idx(&idx, 0x110, pres));
+        }
+        assert!(!idx.aligned(0x100, pres).unwrap().captions, "image {pres}");
+    }
+    assert_eq!(with, [3]);
+}
+
+/// Une image de 0x110 dont le PTS manque à 0x100 (image en plus, après la dernière) : refus
+/// explicite, jamais une image voisine ; les autres images restent alignées.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_video_without_matching_pts_is_refused() {
+    let idx = index_bytes(with_second_video(|mut pes| {
+        let last = pes.iter().filter_map(|p| p.pts).max().unwrap();
+        let extra = NewPes {
+            pts: Some(last + 3600),
+            dts: None,
+            payload: pes[0].payload.clone(),
+        };
+        pes.push(extra);
+        pes
+    }));
+    assert_eq!(published(&idx, 0x100), 100);
+    let n = published(&idx, 0x110);
+    assert_eq!(n, 101);
+    let reference = by_segment_and_pts(&idx, 0x100);
+    for pres in 0..n - 1 {
+        assert_shares(&idx, pres, twin(&idx, &reference, pres).unwrap());
+    }
+    assert!(twin(&idx, &reference, n - 1).is_none());
     assert!(matches!(
-        idx.aligned(0x110, 0),
-        Err(AlignError::NotReferenceVideo)
+        idx.aligned(0x110, n - 1),
+        Err(AlignError::NoReferenceFrame)
+    ));
+}
+
+/// Épissure (le multiplex à deux vidéos mis deux fois bout à bout : chaque vidéo a deux
+/// segments qui couvrent les mêmes PTS du flux) : l'image jumelle est cherchée dans le segment
+/// de l'image de 0x110, jamais dans l'autre copie.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_video_match_stays_in_its_segment() {
+    let one = with_second_video(|p| p);
+    let idx = index_bytes([one.clone(), one].concat());
+    assert_eq!(idx.segments(0x100).len(), 2);
+    assert_eq!(idx.segments(0x110).len(), 2);
+    let reference = by_segment_and_pts(&idx, 0x100);
+    let n = published(&idx, 0x110);
+    assert_eq!(n, 200);
+    let segs = idx.segments(0x110);
+    let mut second = 0;
+    for pres in 0..n {
+        let m = twin(&idx, &reference, pres).unwrap();
+        let seg = segment_of(&segs, decode_idx(&idx, 0x110, pres)).seg;
+        // La même PTS du flux existe dans l'autre segment de 0x100.
+        let au = idx
+            .au(0x110, decode_idx(&idx, 0x110, pres))
+            .unwrap()
+            .unwrap();
+        assert!(
+            reference.contains_key(&(1 - seg, au.pts_raw)),
+            "image {pres}"
+        );
+        let al = assert_shares(&idx, pres, m);
+        if seg == 1 {
+            second += 1;
+            assert!(
+                al.time > idx.aligned(0x100, 99).unwrap().time,
+                "image {pres}"
+            );
+        }
+    }
+    assert_eq!(second, 100);
+}
+
+/// Jamais de partage entre programmes : dans un MPTS, chaque vidéo est la vidéo de référence de
+/// son propre programme et n'a que ses pistes.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn videos_of_another_program_are_never_shared() {
+    let idx = index_file("mpts_tracks");
+    let structure = idx.structure();
+    assert_eq!(structure.programs.len(), 3);
+    for prog in &structure.programs {
+        let video = idx.reference_video(prog.number).unwrap();
+        assert_eq!(idx.program_of_video(video), Some(prog.number));
+        let al = idx.aligned(video, 10).unwrap();
+        assert_eq!((al.video_pid, al.pres_idx), (video, 10));
+        let own: BTreeSet<u16> = prog.streams.iter().map(|e| e.pid).collect();
+        assert_ne!(al.tracks.len(), 0);
+        for tr in &al.tracks {
+            assert!(
+                own.contains(&tr.pid),
+                "{tr:?} hors du programme {}",
+                prog.number
+            );
+        }
+    }
+    assert_eq!(idx.program_of_video(0x999), None);
+}
+
+/// Rang de décodage k (> 10) d'un PES de `pes` qui suit, d'une image exactement, le PES
+/// précédent en PTS (deux images B consécutives en décodage).
+fn consecutive_b(pes: &[OrigPes]) -> usize {
+    (11..pes.len())
+        .find(|&k| match (pes[k - 1].pts, pes[k].pts) {
+            (Some(a), Some(b)) => b == a + 3600,
+            _ => false,
+        })
+        .unwrap()
+}
+
+/// Boucle (revue de la Tâche 6, I1) : 0x110 n'apparaît que dans la seconde copie ; son segment
+/// 0 couvre les mêmes PTS du flux que le segment 0 de 0x100 (première copie). La jumelle est
+/// cherchée d'après la position dans le fichier : celle de la seconde copie, jamais la première.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_video_joining_late_is_matched_by_file_position() {
+    let first = with_second_video(|_| Vec::new());
+    let second = with_second_video(|p| p);
+    let idx = index_bytes([first, second].concat());
+    assert_eq!(idx.segments(0x100).len(), 2);
+    assert_eq!(idx.segments(0x110).len(), 1);
+    assert_eq!(idx.segments(0x110)[0].seg, 0);
+    let reference = by_segment_and_pts(&idx, 0x100);
+    let n = published(&idx, 0x110);
+    assert_eq!(n, 100);
+    for pres in 0..n {
+        let au = idx
+            .au(0x110, decode_idx(&idx, 0x110, pres))
+            .unwrap()
+            .unwrap();
+        // Même PTS du flux dans les deux copies de 0x100 : la bonne est la seconde (segment 1).
+        assert!(reference.contains_key(&(0, au.pts_raw)), "image {pres}");
+        let m = reference[&(1, au.pts_raw)];
+        assert!(m >= 100, "image {pres}");
+        assert_shares(&idx, pres, m);
+    }
+}
+
+/// Image intérieure de 0x110 dont le PTS (décalé d'un tick) n'existe pas dans 0x100 : refus ;
+/// ses voisines restent appariées.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_inner_frame_without_twin_is_refused() {
+    let mut k = 0;
+    let idx = index_bytes(with_second_video(|mut pes| {
+        k = consecutive_b(&pes);
+        pes[k].pts = pes[k].pts.map(|p| p + 1);
+        pes[k].dts = None;
+        pes
+    }));
+    let reference = by_segment_and_pts(&idx, 0x100);
+    let n = published(&idx, 0x110);
+    assert_eq!(n, 100);
+    let mut refused = Vec::new();
+    for pres in 0..n {
+        if let Some(m) = twin(&idx, &reference, pres) {
+            assert_shares(&idx, pres, m);
+        } else {
+            assert!(matches!(
+                idx.aligned(0x110, pres),
+                Err(AlignError::NoReferenceFrame)
+            ));
+            refused.push(decode_idx(&idx, 0x110, pres));
+        }
+    }
+    assert_eq!(refused, [k as u32]);
+}
+
+/// PES d'origine de la vidéo 0x100 de `ts_tracks`.
+fn ts_tracks_pes() -> Vec<OrigPes> {
+    let mut original = Vec::new();
+    let _ = rewrite_video_pes(
+        &std::fs::read(corpus_file("ts_tracks")).unwrap(),
+        0x100,
+        |pes| {
+            original.clone_from(&pes);
+            pes
+        },
+    );
+    original
+}
+
+/// Rang de présentation de l'image de rang de décodage `d` de `video`.
+fn pres_of(idx: &TsIndex, video: u16, d: u32) -> u32 {
+    (0..published(idx, video))
+        .find(|&p| decode_idx(idx, video, p) == d)
+        .unwrap()
+}
+
+/// Revue de la Tâche 6, tour 2 : boucle de deux copies dont la 2e a perdu une image B de 0x100.
+/// La seule image de même PTS du flux est celle de la 1re copie, à une copie (4 s) de là, hors
+/// de la borne de multiplexage : refus, jamais l'image d'un autre moment.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_frame_whose_twin_is_lost_is_refused() {
+    let k = consecutive_b(&ts_tracks_pes());
+    let first = with_second_video(|p| p);
+    let second = with_videos(
+        |mut pes| {
+            pes.remove(k);
+            pes
+        },
+        |p| p,
+    );
+    let idx = index_bytes([first, second].concat());
+    assert_eq!(published(&idx, 0x110), 200);
+    let d = 100 + k as u32;
+    let pres = pres_of(&idx, 0x110, d);
+    assert!(matches!(
+        idx.aligned(0x110, pres),
+        Err(AlignError::NoReferenceFrame)
+    ));
+    // Les autres images de la 2e copie restent appariées.
+    assert!(idx.aligned(0x110, pres_of(&idx, 0x110, d + 2)).is_ok());
+}
+
+/// Même cas pendant l'indexation : la 2e copie de 0x100 n'est pas (encore) là, l'indexation
+/// s'arrête avant la fin. La jumelle de la 1re copie, hors de la borne, n'est jamais prise :
+/// `NotPublished` (l'index n'est pas complet), pas un alignement.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_frame_ahead_of_the_reference_is_not_published() {
+    let first = with_second_video(|p| p);
+    let second = with_videos(|_| Vec::new(), |p| p);
+    let third = with_second_video(|p| p);
+    let data = [first.clone(), second.clone(), third].concat();
+    // Coupe au début de la 3e copie : la 2e copie de 0x110 est lue en entier.
+    let cut = (first.len() + second.len() + 188 * 400) as u64;
+    let src = TruncatingSource::new(MemSource::new(data), cut);
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let mut sink = VecSink::default();
+    let r = index(
+        &src,
+        0,
+        &out,
+        &IndexOptions::default(),
+        &mut sink,
+        &AtomicBool::new(false),
+    );
+    assert!(r.is_err());
+    assert!(!out.progress().complete);
+    let n = published(&out, 0x110);
+    assert!(n > 150, "{n}");
+    let reference = by_segment_and_pts(&out, 0x100);
+    let (mut ahead, mut shared) = (0, 0);
+    for pres in 0..n {
+        let d = decode_idx(&out, 0x110, pres);
+        let r = out.aligned(0x110, pres);
+        if (100..200).contains(&d) {
+            assert!(
+                matches!(r, Err(AlignError::NotPublished)),
+                "image {pres} : {r:?}"
+            );
+            ahead += 1;
+        } else if d < 100 {
+            // 1re copie : alignée sur sa jumelle, ou pas encore publiée quand 0x100 ne l'est pas
+            // au-delà de la borne (fin de la copie, tour 3) ; jamais refusée.
+            if r.is_ok() {
+                assert_shares(&out, pres, twin(&out, &reference, pres).unwrap());
+                shared += 1;
+            } else {
+                assert!(
+                    matches!(r, Err(AlignError::NotPublished)),
+                    "image {pres} : {r:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(ahead, 100);
+    assert!(shared > 0);
+}
+
+/// Cause racine de l'instabilité du test précédent (Tâche 9b) : sur une erreur de lecture,
+/// `index` (puits sans base) rendait la main avant que l'écrivain ait validé le dernier lot
+/// d'unités ; deux requêtes successives lisaient deux états de la base. Au retour, tout ce
+/// que l'indexation a envoyé est validé : rien ne change ensuite (écrivain ralenti pour que
+/// l'écart soit certain).
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn truncated_index_returns_with_its_units_committed() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    // Coupe au milieu de la 2e copie : la 1re est publiée (images clés de la 2e).
+    let cut = (one.len() + one.len() / 2 / 188 * 188) as u64;
+    let src = TruncatingSource::new(MemSource::new([one.clone(), one].concat()), cut);
+    let workspace = Arc::new(Workspace::temporary().unwrap());
+    let store = workspace
+        .create_store(StoreOptions {
+            commit_delay: Duration::from_millis(300),
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let out = TsIndex::new(PacketFormat::Ts188, src.len(), Arc::clone(&store));
+    let r = index(
+        &src,
+        0,
+        &out,
+        &IndexOptions {
+            chunk_size: 64 << 10,
+            ..IndexOptions::default()
+        },
+        &mut VecSink::default(),
+        &AtomicBool::new(false),
+    );
+    assert!(r.is_err());
+    let read = || {
+        (
+            store.unit_horizon(1),
+            store
+                .units_overlapping(0x101, i64::MIN, i64::MAX)
+                .unwrap()
+                .len(),
+        )
+    };
+    let at_return = read();
+    store.flush().unwrap();
+    assert_eq!(at_return, read());
+    assert!(at_return.1 > 0, "{at_return:?}");
+}
+
+/// Deux jumelles dans la borne de multiplexage (boucle de 1,2 s, sans audio : la copie voisine
+/// est à moins de 2 s de paquets) : refus, ambigu.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn two_twins_within_the_mux_limit_are_refused() {
+    let one = two_videos();
+    let idx = index_bytes([one.clone(), one].concat());
+    assert_eq!(idx.segments(0x100).len(), 2);
+    let n = published(&idx, 0x110);
+    assert_eq!(n, 60);
+    for pres in 0..n {
+        let r = idx.aligned(0x110, pres);
+        assert!(
+            matches!(r, Err(AlignError::NoReferenceFrame)),
+            "image {pres} : {r:?}"
+        );
+    }
+}
+
+/// Boucle courte (30 images, 1,2 s) dont la vidéo de référence 0x100 est multiplexée en
+/// retard : copie 1 entrelacée, puis les copies 2 et 3 de 0x110, puis la copie 2 de 0x100. Rend
+/// le flux et l'offset du début de la copie 2 de 0x100.
+fn short_loop_late_reference() -> (Vec<u8>, usize) {
+    let aus: Vec<OrigPes> = ts_tracks_pes().into_iter().take(30).collect();
+    let mut packets: Vec<[u8; 188]> = Vec::new();
+    packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
+    packets.extend(psi_packets(
+        PMT_PID,
+        &pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[]), (0x1B, 0x110, &[])]),
+        0,
+    ));
+    let mut cc = [0u8; 2];
+    let mut put = |packets: &mut Vec<[u8; 188]>, k: usize, p: &OrigPes| {
+        let pid = [0x100, 0x110][k];
+        let pkts = pes_packets(pid, cc[k], &pes_bytes(p.pts, p.dts, &p.payload), 184);
+        cc[k] = cc[k].wrapping_add(pkts.len() as u8) & 0x0F;
+        packets.extend(pkts);
+    };
+    for p in &aus {
+        put(&mut packets, 0, p);
+        put(&mut packets, 1, p);
+    }
+    for _ in 0..2 {
+        for p in &aus {
+            put(&mut packets, 1, p);
+        }
+    }
+    let late = packets.len() * 188;
+    for p in &aus {
+        put(&mut packets, 0, p);
+    }
+    (packets.iter().flatten().copied().collect(), late)
+}
+
+/// Re-revue de la Tâche 6, tour 3 (I-A) : pendant l'indexation, la vraie jumelle (copie 2 de
+/// 0x100) n'est pas encore publiée alors que celle de la copie 1, dans la borne, l'est : la
+/// réponse est `NotPublished`, jamais l'image de la copie 1. Index complet : deux jumelles dans
+/// la borne, refus.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn reference_not_yet_published_past_the_mux_limit_is_not_published() {
+    let (data, late) = short_loop_late_reference();
+    // Coupe au milieu de la copie 2 de 0x100 : son IDR est vu (la copie 1 est publiée), pas
+    // l'image I suivante (rien de la copie 2 n'est publié).
+    let cut = (late + (data.len() - late) / 2) as u64;
+    let src = TruncatingSource::new(MemSource::new(data.clone()), cut);
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let mut sink = VecSink::default();
+    let r = index(
+        &src,
+        0,
+        &out,
+        &IndexOptions::default(),
+        &mut sink,
+        &AtomicBool::new(false),
+    );
+    assert!(r.is_err());
+    assert!(!out.progress().complete);
+    assert_eq!(published(&out, 0x100), 30);
+    assert!(published(&out, 0x110) >= 60);
+    let full = index_bytes(data);
+    for d in 30..60 {
+        let pres = pres_of(&out, 0x110, d);
+        let r = out.aligned(0x110, pres);
+        assert!(
+            matches!(r, Err(AlignError::NotPublished)),
+            "image {d} : {r:?}"
+        );
+        let r = full.aligned(0x110, pres_of(&full, 0x110, d));
+        assert!(
+            matches!(r, Err(AlignError::NoReferenceFrame)),
+            "image {d} : {r:?}"
+        );
+    }
+}
+
+/// Une image sans PTS (PTS estimé, `pts_estimated`) n'est jamais une jumelle, de quelque côté
+/// qu'elle soit, même si l'estimation tombe juste.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn estimated_pts_never_matches() {
+    let k = consecutive_b(&ts_tracks_pes());
+    let drop_pts = move |mut pes: Vec<OrigPes>| {
+        pes[k].pts = None;
+        pes[k].dts = None;
+        pes
+    };
+    for (on_reference, data) in [
+        (true, with_videos(drop_pts, |p| p)),
+        (false, with_videos(|p| p, drop_pts)),
+    ] {
+        let idx = index_bytes(data);
+        let (estimated, other) = if on_reference {
+            (0x100, 0x110)
+        } else {
+            (0x110, 0x100)
+        };
+        let e = idx.au(estimated, k as u32).unwrap().unwrap();
+        let o = idx.au(other, k as u32).unwrap().unwrap();
+        assert!(e.pts_estimated && !o.pts_estimated);
+        // L'estimation tombe juste : seul `pts_estimated` distingue les deux.
+        assert_eq!(e.pts_raw, o.pts_raw);
+        let pres = pres_of(&idx, 0x110, k as u32);
+        let r = idx.aligned(0x110, pres);
+        assert!(
+            matches!(r, Err(AlignError::NoReferenceFrame)),
+            "{on_reference} : {r:?}"
+        );
+    }
+}
+
+/// Revue de la Tâche 6, I2 : dans 0x100, l'image k reprend le PTS du flux X de l'image k − 1 ;
+/// l'index rend l'une des deux unique à X + 1 (R20). L'image k de 0x110, de PTS du flux X + 1,
+/// tombe sur ce PTS d'index relevé : elle est refusée, jamais appariée à cette image d'un autre
+/// instant.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn secondary_frame_never_matches_a_raised_index_pts() {
+    let mut original = Vec::new();
+    let _ = rewrite_video_pes(
+        &std::fs::read(corpus_file("ts_tracks")).unwrap(),
+        0x100,
+        |pes| {
+            original.clone_from(&pes);
+            pes
+        },
+    );
+    let k = consecutive_b(&original);
+    let x = original[k - 1].pts.unwrap();
+    let data = with_videos(
+        |mut pes| {
+            pes[k].pts = Some(x);
+            pes[k].dts = None;
+            pes
+        },
+        |mut pes| {
+            pes[k].pts = Some(x + 1);
+            pes[k].dts = None;
+            pes
+        },
+    );
+    let idx = index_bytes(data);
+    // L'index de 0x100 a bien relevé un PTS : X et X + 1 y sont tous deux, d'un PTS du flux X.
+    let n = published(&idx, 0x100);
+    let raised: Vec<u32> = (0..n)
+        .filter(|&p| {
+            let au = idx.au(0x100, decode_idx(&idx, 0x100, p)).unwrap().unwrap();
+            au.pts_raw == x as i64
+        })
+        .collect();
+    assert_eq!(raised.len(), 2, "{raised:?}");
+    let pts: Vec<i64> = raised
+        .iter()
+        .map(|&p| index_pts(&idx, 0x100, p).unwrap())
+        .collect();
+    assert_eq!(pts[1], pts[0] + 1, "{pts:?}");
+    let pres = (0..published(&idx, 0x110))
+        .find(|&p| decode_idx(&idx, 0x110, p) == k as u32)
+        .unwrap();
+    let au = idx.au(0x110, k as u32).unwrap().unwrap();
+    assert_eq!(au.pts_raw, x as i64 + 1);
+    assert!(matches!(
+        idx.aligned(0x110, pres),
+        Err(AlignError::NoReferenceFrame)
     ));
 }
 

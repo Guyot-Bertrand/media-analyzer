@@ -10,14 +10,14 @@
 // remplace l'ensemble précédent (jamais par `request_frame`, réservé à la vue), 150 ms après la
 // dernière navigation, et dessinées par un seul contexte WebGL2 partagé (`createSharedRenderer`),
 // recopié dans le canevas 2D de chaque vignette. Le focus dans la liste : `useThumbFocus`.
-import type { FrameItem, NavMode, NavTarget } from "@contract";
+import type { FrameItem, NavMode, NavTarget, ReportRow } from "@contract";
 import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { asFailure } from "../../api/errors";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
-import { goToFrame } from "../../store/goto";
+import { beginNavigation, goToFrame } from "../../store/goto";
 import { publishedOf } from "../../store/app";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { createSharedRenderer, type ContextEvents, type SharedRenderer } from "../../video/gl";
@@ -26,11 +26,11 @@ import { useFailureText } from "../EmptyState/EmptyState";
 import { GotoField } from "../GotoField/GotoField";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { PositionBar } from "../PositionBar/PositionBar";
-import { markerBuckets } from "../PositionBar/position";
+import { markerBuckets, markerLabels } from "../PositionBar/position";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
-import { BUTTON_KEYS, ICONS, NavButton, type ButtonId } from "./NavButton";
-import { useNavTargets, useWidth, useWindowStart } from "./navHooks";
+import { BUTTON_KEYS, GOTO_SHORTCUT, ICONS, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT, NavButton, type ButtonId } from "./NavButton";
+import { useHeldKeys, useNavTargets, useWidth, useWindowStart } from "./navHooks";
 import { ThumbCard } from "./ThumbCard";
 import { imageHeight, thumbnailCount } from "./thumbnails";
 import { useThumbFocus } from "./useThumbFocus";
@@ -97,7 +97,8 @@ export function ThumbnailBar({
   };
 
   // Cibles des boutons et fenêtre de vignettes.
-  const targets = useNavTargets(session, video, mode, presIdx);
+  const { targets, failed: targetsFailed } = useNavTargets(session, video, mode, presIdx);
+  const keys = useHeldKeys(store, session, mode, targets, targetsFailed, go);
   const centred = useWindowStart(session, video, mode, presIdx, count, published);
   const scroll = useWindowScroll({
     rootRef,
@@ -148,28 +149,47 @@ export function ThumbnailBar({
   // Messages d'erreur et d'avertissement : repères, LED des vignettes, F8 / Maj+F8.
   const issues = useIssues(session, counts);
   const onFrame = useMemo(() => (video === null ? new Map<number, "error" | "warning">() : issuesByFrame(issues.rows, video)), [issues.rows, video]);
-  const goToMessage = (seq: number): void => {
-    if (session === null) return;
+  // F8 en cours : message visé et validité de la navigation. Un second F8 distinct part de ce
+  // message (pas de l'image courante, pas encore changée) ; sa propre navigation remplace la
+  // première (dernière action gagne), qui est abandonnée à son arrivée.
+  const issueMove = useRef<{ row: ReportRow; holds: () => boolean } | null>(null);
+  const goToMessage = (seq: number): (() => boolean) | null => {
+    if (session === null) return null;
+    const holds = beginNavigation(store);
     client.query("report_target", { session, seq }).then(
       (ref) => {
+        if (!holds()) return;
         if (ref !== null && ref.pres_idx !== null) go(ref.pres_idx, ref.video);
-        else setNotice(t("nav-message-no-frame"));
+        else {
+          issueMove.current = null;
+          setNotice(t("nav-message-no-frame"));
+        }
       },
       (e: unknown) => {
+        if (!holds()) return;
+        issueMove.current = null;
         const f = asFailure(e);
         setNotice(failureText(f).message);
       },
     );
+    return holds;
   };
-  const stepIssue = (dir: 1 | -1): void => {
+  const stepIssue = (dir: 1 | -1, repeat = false): void => {
     if (video === null || presIdx === null) return;
-    const row = nextIssue(issues.rows, video, presIdx, dir);
+    const moving = issueMove.current !== null && issueMove.current.holds() ? issueMove.current.row : null;
+    // Répétition automatique pendant une navigation F8 en cours : ignorée.
+    if (repeat && moving !== null) return;
+    const from = moving?.frame ?? null;
+    const row = from === null || from.pres_idx === null ? nextIssue(issues.rows, video, presIdx, dir) : nextIssue(issues.rows, from.video, from.pres_idx, dir);
     // Rien trouvé : « aucune erreur » seulement si la liste est entière et à jour.
     if (row === null && issues.error !== null) setNotice(t("nav-issues-unavailable", { reason: failureText(issues.error).message }));
     else if (row === null && issues.pending) setNotice(t("nav-issues-reading"));
     else if (row === null && issues.truncated) setNotice(t("nav-issues-truncated", { n: n(MAX_ISSUES) }));
     else if (row === null) setNotice(t(dir === 1 ? "nav-no-next-issue" : "nav-no-prev-issue"));
-    else goToMessage(row.seq);
+    else {
+      const holds = goToMessage(row.seq);
+      issueMove.current = holds === null ? null : { row, holds };
+    }
   };
   const focusGoto = (): void => {
     gotoRef.current?.focus();
@@ -189,12 +209,12 @@ export function ThumbnailBar({
   const shortcuts: Shortcut[] = [
     ...(Object.keys(BUTTON_KEYS) as ButtonId[]).map((id) => ({
       keys: BUTTON_KEYS[id].keys,
-      run: () => goTarget(targets?.[id]),
+      run: (e: { repeat: boolean }) => keys.press(id, e.repeat),
       enabled: arrowsFree,
     })),
-    { keys: "Ctrl+G", run: focusGoto, enabled: () => navOn },
-    { keys: "F8", run: () => stepIssue(1), enabled: () => navOn },
-    { keys: "Shift+F8", run: () => stepIssue(-1), enabled: () => navOn },
+    { keys: GOTO_SHORTCUT, run: focusGoto, enabled: () => navOn },
+    { keys: NEXT_ISSUE_SHORTCUT, run: (e: { repeat: boolean }) => stepIssue(1, e.repeat), enabled: () => navOn },
+    { keys: PREV_ISSUE_SHORTCUT, run: (e: { repeat: boolean }) => stepIssue(-1, e.repeat), enabled: () => navOn },
   ];
   useShortcuts(shortcuts);
 
@@ -241,11 +261,15 @@ export function ThumbnailBar({
     index === null ? 0 : index.complete ? 1 : index.bytes_total > 0 ? index.bytes_done / index.bytes_total : 0;
   const size = index?.bytes_total ?? file?.size ?? 0;
   const markers = useMemo(() => markerBuckets(issues.rows, size), [issues.rows, size]);
-  const markerTip = (seq: number, count: number): string => {
-    const row = issues.rows.find((r) => r.seq === seq);
-    const text = row === undefined ? "" : msg(row.description);
-    return count > 1 ? t("bar-marker-more", { message: text, more: count - 1 }) : text;
-  };
+  // Textes des repères : traduits une fois par repère, pas à chaque image (rien n'en dépend).
+  const markerTexts = useMemo(
+    () =>
+      markerLabels(markers, issues.rows, (row, count) => {
+        const text = msg(row.description);
+        return count > 1 ? t("bar-marker-more", { message: text, more: count - 1 }) : text;
+      }),
+    [markers, issues.rows, msg, t],
+  );
   const markersNote =
     issues.error !== null
       ? t("bar-markers-failed", { reason: failureText(issues.error).message })
@@ -361,7 +385,7 @@ export function ThumbnailBar({
         total={published}
         presIdx={presIdx}
         markers={markers}
-        markerTip={markerTip}
+        markerLabels={markerTexts}
         markersNote={markersNote}
         cursorFraction={cursorFraction}
         onFrame={(p) => go(p)}

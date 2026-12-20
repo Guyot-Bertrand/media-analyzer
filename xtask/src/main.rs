@@ -1,13 +1,17 @@
 //! Outillage du dépôt : traçabilité exigences ↔ tests, pipeline de vérification locale.
 
+mod bisect;
 mod ci;
 mod corpus;
 mod fetch;
 mod fuzz;
+mod i18n;
 mod inject;
 mod matrix;
+mod measure;
 mod mock;
 mod package;
+mod proc;
 mod requirements;
 mod results;
 mod scan_rust;
@@ -53,15 +57,37 @@ enum Cmd {
         #[command(subcommand)]
         cmd: UiCmd,
     },
+    /// Catalogues de traduction (`locales/`) : clés, paramètres, textes identiques.
+    I18n {
+        #[command(subcommand)]
+        cmd: I18nCmd,
+    },
     /// Paquet `.deb` ou `.rpm` du binaire `media-analyzer` et de l'interface (cargo-deb,
     /// cargo-generate-rpm), écrit dans `target/package/` (ou `--out`).
     Package(package::PackageArgs),
+    /// Mesures locales des exigences de niveau `measure` (banc de la fenêtre, sous Xvfb par
+    /// défaut), comparées aux seuils et liées au commit : `target/measure/results.json`. Jamais
+    /// lancées par `ci` ; exigées par la garde de livraison (`ci --release`).
+    Measure(measure::MeasureArgs),
+    /// Banc de bisection de la navigation (M7, Tâche 17a) : pour chaque commit, interface et
+    /// binaire de mesure construits dans une copie temporaire (`target/bisect/wt`, retirée
+    /// ensuite), puis pas suivants et précédents sur `uhd_big` sous Xvfb, temps du moteur et de la
+    /// page à part (`target/bisect/summary.jsonl`).
+    NavBisect(bisect::BisectArgs),
     /// Enchaîne toutes les vérifications de la CI.
     Ci {
-        /// Applique aussi la garde de livraison de la traçabilité.
+        /// Applique aussi la garde de livraison de la traçabilité, mesures comprises (lit
+        /// `target/measure/results.json`, n'en lance aucune).
         #[arg(long)]
         release: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum I18nCmd {
+    /// Échoue si une clé manque dans une langue, n'est utilisée nulle part, a des paramètres
+    /// différents ou un texte identique non déclaré (`locales/i18n.toml`).
+    Check,
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -128,9 +154,13 @@ struct TraceArgs {
     /// (`JUnit` `.xml`, `Playwright` / `Vitest` `.json`). Sans préfixe : `.xml` = unit, `.json` = ui.
     #[arg(long = "results", value_parser = parse_results_arg)]
     results: Vec<(requirements::Level, PathBuf)>,
-    /// Garde de livraison : toutes les exigences du lot courant doivent être implémentées et couvertes.
+    /// Garde de livraison : toutes les exigences du lot courant doivent être implémentées et couvertes,
+    /// et leurs mesures tenues pour ce commit.
     #[arg(long)]
     release: bool,
+    /// Résultats de `cargo xtask measure` (lus seulement, jamais produits par `trace`).
+    #[arg(long, default_value = measure::RESULTS)]
+    measures: PathBuf,
     /// Dossier de sortie de la matrice.
     #[arg(long, default_value = "target/trace")]
     out: PathBuf,
@@ -180,7 +210,35 @@ fn trace(args: &TraceArgs) -> anyhow::Result<bool> {
         eprintln!("{w}");
     }
     let results = results::load_results(&args.results)?;
-    let (cov, errors) = matrix::evaluate(&reqs, &links, &results, config.current_lot, args.release);
+    let measures_path = if args.measures.is_absolute() {
+        args.measures.clone()
+    } else {
+        root.join(&args.measures)
+    };
+    let (measures, measures_error) = match measure::check(&root, &measures_path) {
+        Ok(m) => (m, None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    let (cov, mut errors) = matrix::evaluate(
+        &reqs,
+        &links,
+        &results,
+        config.current_lot,
+        args.release,
+        measures.as_ref(),
+    );
+    if !args.release
+        && let Some(why) = measures.as_ref().and_then(|m| m.stale.as_ref())
+    {
+        eprintln!("avertissement : mesures sans valeur de preuve : {why}");
+    }
+    if let Some(e) = measures_error {
+        if args.release {
+            errors.push(requirements::Diagnostic::new(&measures_path, None, e));
+        } else {
+            eprintln!("avertissement : mesures : {e}");
+        }
+    }
 
     let out = if args.out.is_absolute() {
         args.out.clone()
@@ -203,6 +261,9 @@ fn trace(args: &TraceArgs) -> anyhow::Result<bool> {
 }
 
 fn main() -> anyhow::Result<ExitCode> {
+    // Pour toute commande : SIGINT/SIGTERM arrêtent les groupes de processus des étapes lancées par
+    // `proc` (sinon un Ctrl+C ne tuerait que xtask et laisserait les étapes orphelines).
+    proc::install_stop_handler()?;
     let ok = match Cli::parse().cmd {
         Cmd::Trace(args) => trace(&args)?,
         Cmd::Corpus {
@@ -241,7 +302,12 @@ fn main() -> anyhow::Result<ExitCode> {
         Cmd::Ui {
             cmd: UiCmd::Serve(args),
         } => ui::serve(&repo_root(), &args)?,
+        Cmd::I18n {
+            cmd: I18nCmd::Check,
+        } => i18n::run(&repo_root())?,
         Cmd::Package(args) => package::run(&repo_root(), &args)?,
+        Cmd::Measure(args) => measure::run(&repo_root(), &args)?,
+        Cmd::NavBisect(args) => bisect::run(&repo_root(), &args)?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
     Ok(if ok {
@@ -299,6 +365,37 @@ mod tests {
         assert_eq!(parse(&["xtask", "ui", "serve"]), ui::ServeArgs::default());
         assert!(parse(&["xtask", "ui", "serve", "--release"]).release);
         assert!(Cli::try_parse_from(["xtask", "ui", "serve", "--port", "x"]).is_err());
+    }
+
+    #[test]
+    fn measure_command_is_parsed() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(Cmd::Measure(a)) => a,
+            _ => panic!("{args:?} non reconnue"),
+        };
+        assert_eq!(
+            parse(&["xtask", "measure"]),
+            measure::MeasureArgs::default()
+        );
+        assert_eq!(
+            parse(&[
+                "xtask",
+                "measure",
+                "--only",
+                "PERF.SEEK.01",
+                "--screen",
+                "real",
+                "--real-screen-consent"
+            ]),
+            measure::MeasureArgs {
+                only: Some("PERF.SEEK.01".into()),
+                screen: measure::Screen::Real,
+                real_screen_consent: true,
+                nfs_fstab_line: false,
+            }
+        );
+        assert!(parse(&["xtask", "measure", "--nfs-fstab-line"]).nfs_fstab_line);
+        assert!(Cli::try_parse_from(["xtask", "measure", "--screen", "wayland"]).is_err());
     }
 
     #[test]

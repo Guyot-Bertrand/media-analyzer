@@ -9,11 +9,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use ma_es::{ColorTracker, DeclaredColors};
+
 use crate::decoder::EventQueue;
 use crate::{
-    AuReadError, AuSource, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, DecodedFrame,
-    Decoder, DecoderFactory, DecoderStats, FrameEntry, ModePref, NotDecodable, PtsOrder, RapKind,
-    Received, Rect, Size, Viewport, ViewportError, start_for,
+    AuReadError, AuSource, ColorMatrix, ColorSpec, DecodeError, DecodeErrorKind, DecodeEvent,
+    DecodeMode, DecodedFrame, Decoder, DecoderFactory, DecoderStats, FrameEntry, ModePref,
+    NotDecodable, PtsOrder, RapKind, Received, Rect, Size, Viewport, ViewportError, start_for,
 };
 
 /// Côté minimal de la sortie du viewport de sondage : le traitement vidéo VA-API (VPP) refuse les
@@ -236,6 +238,9 @@ struct Session {
     /// `pts` dont l'image sortie n'est jamais attribuée (R20) : envoyés deux fois sans sortie
     /// entre-temps, ou au plus `last_out` (présentation) ou `max_sent` (décodage).
     ambiguous: BTreeSet<i64>,
+    /// Couleurs déclarées par la séquence active de chaque AU envoyée (`pts` → couleurs), lues
+    /// dans les jeux de paramètres du flux ([`ColorTracker`]) ; retirées à la sortie de l'image.
+    colors: HashMap<i64, DeclaredColors>,
 }
 
 impl Session {
@@ -253,7 +258,25 @@ impl Session {
             after_corrupt: false,
             in_flight: BTreeSet::new(),
             ambiguous: BTreeSet::new(),
+            colors: HashMap::new(),
         }
+    }
+
+    /// Image de `pts` jetée par le décodeur : ses couleurs sont oubliées ; rend `pts`.
+    fn discarded(&mut self, pts: i64) -> i64 {
+        self.colors.remove(&pts);
+        pts
+    }
+
+    /// Matrice et plage de l'image sortie de `pts`, de taille `full` : celles que déclare la
+    /// séquence active de son AU (repli de [`ColorSpec::resolve`] pour ce qui n'est pas déclaré).
+    fn color_of(&mut self, pts: i64, full: Size) -> ColorSpec {
+        let d = self.colors.remove(&pts).unwrap_or_default();
+        ColorSpec::resolve(
+            d.matrix_coefficients.and_then(ColorMatrix::from_code),
+            d.full_range,
+            full.h,
+        )
     }
 
     /// AU de `pts` envoyée : ambiguë si une image de même `pts` est attendue ou déjà sortie.
@@ -413,6 +436,8 @@ pub struct Navigator {
     aus_sent: u64,
     cache_hits: u64,
     buf: Vec<u8>,
+    /// Jeux de paramètres lus dans les AU envoyées, pour les couleurs déclarées de chaque image.
+    colors: ColorTracker,
 }
 
 impl Navigator {
@@ -424,6 +449,7 @@ impl Navigator {
         cfg: NavConfig,
     ) -> Result<Self, DecodeError> {
         let decoder = factory.open(src.codec(), pref)?;
+        let src_codec = src.codec();
         Ok(Navigator {
             src,
             factory,
@@ -445,6 +471,7 @@ impl Navigator {
             aus_sent: 0,
             cache_hits: 0,
             buf: Vec::new(),
+            colors: ColorTracker::new(src_codec),
         })
     }
 
@@ -862,6 +889,7 @@ impl Navigator {
             })
         })?;
         self.src.read_au(d, &mut self.buf).map_err(FrameError::Io)?;
+        s.colors.insert(entry.pts, self.colors.au(&self.buf));
         self.aus_sent += 1;
         s.next += 1;
         if entry.rap != RapKind::None {
@@ -954,13 +982,14 @@ impl Navigator {
                         s.drained = Some(DrainEnd::Flushed);
                         break;
                     }
-                    Received::Discarded { pts } => pts,
+                    Received::Discarded { pts } => s.discarded(pts),
                     Received::Frame {
                         pts,
                         image,
                         corrupt,
                         full,
                     } => {
+                        let color = s.color_of(pts, full);
                         self.size = Some(full);
                         if let Some(&pres_idx) =
                             wanted.frames.get(&pts).filter(|_| s.attributable(pts))
@@ -971,6 +1000,7 @@ impl Navigator {
                                 image,
                                 corrupt,
                                 full,
+                                color,
                                 blocks: None,
                             });
                             if wanted.cache {

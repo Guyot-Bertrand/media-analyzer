@@ -1,7 +1,7 @@
 // `EngineClient` : seule porte de l'interface vers le moteur, au-dessus d'un `Transport`. Elle gère,
 // pour tous les transports, ce qui est propre au contrat : réponses différées résolues par
 // `job_result`, `resync` et reconnexion (relire l'état), sessions fermées, annulation
-// (`cancel_job`).
+// (`cancel_job`), et lectures partagées entre plusieurs vues (`queryShared`).
 import type {
   Answer,
   ApiError,
@@ -62,6 +62,36 @@ interface InFlight {
   detach(): void;
 }
 
+/** Valeurs partagées gardées (`queryShared`) : l'image courante et la précédente. */
+const SHARED_VALUES_KEPT = 2;
+
+/** Lecteur d'une lecture partagée. */
+interface SharedReader {
+  resolve(v: unknown): void;
+  reject(e: unknown): void;
+  /**
+   * Relit après une lecture remplacée dans le moteur avant d'aboutir ; `null` une fois la relance
+   * faite (une seule par lecteur).
+   */
+  readonly reread: (() => void) | null;
+  detach(): void;
+}
+
+/** Lecture partagée en vol ; annulée quand son dernier lecteur l'abandonne. */
+interface SharedRead {
+  readonly session: SessionId;
+  readonly readers: Set<SharedReader>;
+  readonly ctrl: AbortController;
+}
+
+/**
+ * Lecture différée remplacée dans le moteur par une requête plus récente de la même méthode : tâche
+ * annulée, ou finie puis retirée avant la lecture de son résultat.
+ */
+function replacedByEngine(e: unknown): boolean {
+  return e instanceof EngineFailure && (e.error.type === "cancelled" || e.error.type === "unknown_job");
+}
+
 /** Toutes les requêtes à `Reply` ou à `Answer` citent leur session (vérifié à la compilation). */
 function sessionOf(request: { session: SessionId }): SessionId {
   return request.session;
@@ -91,6 +121,10 @@ export class EngineClient {
   private readonly byJob = new Map<JobId, InFlight>();
   /** Dernières fins de tâches reçues (ordre d'arrivée), clé : numéro de tâche. */
   private readonly finished = new Map<JobId, JobInfo>();
+  /** Lectures partagées en vol, clé : méthode et requête JSON (la session y est). */
+  private readonly sharedReads = new Map<string, SharedRead>();
+  /** Dernières valeurs partagées reçues (ordre d'arrivée), même clé. */
+  private readonly sharedValues = new Map<string, { session: SessionId; value: unknown }>();
   private readonly eventListeners = new Set<(e: Event) => void>();
   private readonly snapshotListeners = new Set<(s: Snapshot) => void>();
   private readonly connectionListeners = new Set<(up: boolean, reason?: DownReason) => void>();
@@ -163,9 +197,59 @@ export class EngineClient {
       this.inflight.add(q);
       signal?.addEventListener("abort", onAbort, { once: true });
       this.transport.call(method, request).then(
-        (reply) => this.onReply(q, reply as Reply<unknown>),
+        (reply) => this.onReply(q, reply),
         (e: unknown) => this.settle(q, { error: e }),
       );
+    });
+  }
+
+  /**
+   * Comme `query`, mais les lecteurs d'une même requête partagent un seul appel, en vol ou parmi les
+   * dernières valeurs reçues. Réservé aux réponses définitives (`frame_data` : une image publiée ne
+   * change plus) : une valeur appelée à changer resterait figée. Chaque lecteur a son `signal` ; la
+   * lecture n'est annulée que si tous l'abandonnent. Remplacée dans le moteur (`cancelled`,
+   * `unknown_job`), elle est relue une fois pour ses lecteurs restants. Un échec n'est pas gardé.
+   * Rien n'est gardé d'une session close ou remplacée, ni au-delà d'une perte de connexion.
+   */
+  queryShared<M extends ReplyMethod>(
+    method: M,
+    request: Req<M>,
+    opts: QueryOptions = {},
+  ): Promise<ReplyValue<M>> {
+    return this.readShared(method, request, opts, true);
+  }
+
+  /** `queryShared` ; `mayReread` : le lecteur n'a pas encore relu après une lecture remplacée. */
+  private readShared<M extends ReplyMethod>(
+    method: M,
+    request: Req<M>,
+    opts: QueryOptions,
+    mayReread: boolean,
+  ): Promise<ReplyValue<M>> {
+    const { signal } = opts;
+    if (this.disposed) return Promise.reject(disposed());
+    if (signal?.aborted === true) return Promise.reject(abortError());
+    const key = `${method} ${JSON.stringify(request)}`;
+    const kept = this.sharedValues.get(key);
+    if (kept !== undefined) return Promise.resolve(kept.value as ReplyValue<M>);
+    return new Promise<ReplyValue<M>>((resolve, reject) => {
+      const read = this.sharedReads.get(key) ?? this.startShared(key, method, request);
+      const onAbort = (): void => {
+        read.readers.delete(reader);
+        reject(abortError());
+        if (read.readers.size > 0) return;
+        // Oubliée avant d'être annulée : un lecteur qui arrive ensuite lance la sienne.
+        this.forgetShared(key, read);
+        read.ctrl.abort();
+      };
+      const reader: SharedReader = {
+        resolve,
+        reject,
+        reread: mayReread ? () => void this.readShared(method, request, opts, false).then(resolve, reject) : null,
+        detach: () => signal?.removeEventListener("abort", onAbort),
+      };
+      read.readers.add(reader);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -232,10 +316,64 @@ export class EngineClient {
     for (const q of [...this.inflight]) {
       this.settle(q, { error: disposed() });
     }
+    this.sharedReads.clear();
+    this.sharedValues.clear();
     this.eventListeners.clear();
     this.snapshotListeners.clear();
     this.connectionListeners.clear();
     this.transport.dispose();
+  }
+
+  /** Lance la lecture partagée `key` ; ses lecteurs sont ceux présents quand elle se règle. */
+  private startShared<M extends ReplyMethod>(key: string, method: M, request: Req<M>): SharedRead {
+    const read: SharedRead = { session: sessionOf(request), readers: new Set(), ctrl: new AbortController() };
+    this.sharedReads.set(key, read);
+    this.query(method, request, { signal: read.ctrl.signal }).then(
+      (value) => {
+        // Oubliée entre-temps (session close, connexion perdue) : rendue à ses lecteurs, jamais gardée.
+        if (this.forgetShared(key, read) && !this.sessionGone(read.session)) this.keepShared(key, read.session, value);
+        for (const reader of read.readers) {
+          reader.detach();
+          reader.resolve(value);
+        }
+      },
+      (e: unknown) => {
+        this.forgetShared(key, read);
+        // Lecture remplacée dans le moteur par une autre image (pas rapides : la vue et le panneau
+        // lisent tour à tour deux images) : ses lecteurs encore là (aucun n'a abandonné) relisent, le
+        // premier la relance, les autres la rejoignent. Une seule relance par lecteur : remplacée de
+        // nouveau, elle rend l'échec, sans aller-retour sans fin entre deux lectures.
+        const replaced = replacedByEngine(e);
+        for (const reader of read.readers) {
+          reader.detach();
+          if (replaced && reader.reread !== null) reader.reread();
+          else reader.reject(e);
+        }
+      },
+    );
+    return read;
+  }
+
+  /** Oublie la lecture en vol `read` ; faux si elle l'était déjà (ou remplacée par une autre). */
+  private forgetShared(key: string, read: SharedRead): boolean {
+    return this.sharedReads.get(key) === read && this.sharedReads.delete(key);
+  }
+
+  private keepShared(key: string, session: SessionId, value: unknown): void {
+    this.sharedValues.set(key, { session, value });
+    if (this.sharedValues.size > SHARED_VALUES_KEPT) {
+      const oldest = this.sharedValues.keys().next();
+      if (oldest.done !== true) this.sharedValues.delete(oldest.value);
+    }
+  }
+
+  /** Oublie les lectures et les valeurs partagées des sessions closes ou remplacées. */
+  private dropGoneShared(): void {
+    for (const shared of [this.sharedReads, this.sharedValues]) {
+      for (const [key, { session }] of [...shared]) {
+        if (this.sessionGone(session)) shared.delete(key);
+      }
+    }
   }
 
   private onReply(q: InFlight, reply: Reply<unknown>): void {
@@ -365,6 +503,7 @@ export class EngineClient {
             this.closedUpTo = Math.max(this.closedUpTo ?? e.session, e.session);
           }
         }
+        this.dropGoneShared();
         for (const q of [...this.inflight]) {
           if (this.sessionGone(q.session)) {
             this.settle(q, { error: sessionClosed(q.session) });
@@ -397,6 +536,12 @@ export class EngineClient {
   private handleConnection(up: boolean, reason?: DownReason): void {
     this.connected = up;
     this.downReason = up ? undefined : reason;
+    if (!up) {
+      // Le moteur a pu être relancé : ses numéros de session recommencent, la même requête peut alors
+      // viser un autre fichier. Les lecteurs déjà là gardent leur lecture, les suivants en lancent une.
+      this.sharedReads.clear();
+      this.sharedValues.clear();
+    }
     for (const l of [...this.connectionListeners]) {
       try {
         l(up, this.downReason);
@@ -436,6 +581,7 @@ export class EngineClient {
         this.closedUpTo = Math.max(this.closedUpTo ?? current.session, current.session);
       }
     }
+    this.dropGoneShared();
     for (const q of [...this.inflight]) {
       if (this.sessionGone(q.session)) this.settle(q, { error: sessionClosed(q.session) });
     }

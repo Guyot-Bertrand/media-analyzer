@@ -27,6 +27,7 @@ use ma_store::{PageFrom, ReadLane, RunScope, StoredMessage};
 
 use crate::api::{
     ApiError, EXPORT_PAGE, ExportFormat, JobResult, JobStep, Locale, ReportExport, ReportRow,
+    RootInfo,
 };
 use crate::convert;
 use crate::fluent::Renderer;
@@ -226,7 +227,18 @@ pub(crate) fn run(
         }
         ExportFormat::Text => {
             let t = text::TextExport::new(Renderer::new(job.locale));
-            let header = t.header(&job.file, &text::now_utc(), &job.export.filter, &counts);
+            // Origine de l'heure d'arrivée, dite par la racine du fichier (TS seulement).
+            let arrival = match convert::root(job.media.format()) {
+                RootInfo::TransportStream { arrival, .. } => Some(arrival),
+                _ => None,
+            };
+            let header = t.header(
+                &job.file,
+                &text::now_utc(),
+                &job.export.filter,
+                &counts,
+                arrival,
+            );
             file.writer()
                 .write_all(header.as_bytes())
                 .map_err(|e| atomic::io(&e))?;
@@ -299,6 +311,7 @@ mod tests {
             program: None,
             arrival: None,
             cause: None,
+            arrival_source: None,
         }
     }
 

@@ -87,11 +87,18 @@ export interface BridgeOptions {
    */
   holdIndexOfSize?: number;
   /**
+   * Fichier dont la création lève la retenue de `holdIndexOfSize` (`MA_TEST_HOLD_RELEASE`) :
+   * l'indexation reprend jusqu'au bout.
+   */
+  holdReleaseFile?: string;
+  /**
    * Construction servie par le pont : `dist` (défaut) ou `dist-mock`, la même application avec la
    * pseudo-langue (`?pseudo=1`, honorée seulement en développement et dans la construction `mock`) ;
    * sans `?mock=` dans l'URL, `dist-mock` parle au pont comme `dist`.
    */
   build?: keyof typeof BUILDS;
+  /** Dossier d'une autre construction, à la place de `build` (profil du rendu, `profile.spec.ts`). */
+  staticDir?: string;
 }
 
 /** Lance `$MA_BRIDGE_BIN --port 0 --static <construction>` et lit sa ligne `URL:`. */
@@ -101,8 +108,9 @@ async function launch(o: BridgeOptions): Promise<Running> {
     throw new Error("MA_BRIDGE_BIN non défini (cargo build -p ma-bridge, puis son chemin)");
   }
   const build = o.build ?? "dist";
-  const dist = BUILDS[build];
+  const dist = o.staticDir ?? BUILDS[build];
   if (!existsSync(join(dist, "index.html"))) {
+    if (o.staticDir !== undefined) throw new Error(`${dist}/index.html absent (construction donnée par staticDir)`);
     throw new Error(`${dist}/index.html absent : lancer ${build === "dist" ? "npm run build" : "npm run build:mock"}`);
   }
   const root = mkdtempSync(join(tmpdir(), "ma-bridge-e2e-"));
@@ -116,7 +124,10 @@ async function launch(o: BridgeOptions): Promise<Running> {
       mkdirSync(join(configDir, "media-analyzer"));
       writeFileSync(join(configDir, "media-analyzer", "settings.toml"), o.settings);
     }
-    const hold = o.holdIndexOfSize === undefined ? {} : { MA_TEST_HOLD_INDEX: String(o.holdIndexOfSize) };
+    const hold = {
+      ...(o.holdIndexOfSize === undefined ? {} : { MA_TEST_HOLD_INDEX: String(o.holdIndexOfSize) }),
+      ...(o.holdReleaseFile === undefined ? {} : { MA_TEST_HOLD_RELEASE: o.holdReleaseFile }),
+    };
     const proc = spawn(bin, ["--port", "0", "--static", dist], {
       env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir, ...hold },
       stdio: ["ignore", "pipe", "inherit"],
@@ -255,6 +266,15 @@ function listenReplies(page: Page): EngineReplies {
  */
 export async function analysisProposed(page: Page): Promise<void> {
   await expect(page.getByTestId("analysis-banner")).toBeVisible({ timeout: 60_000 });
+}
+
+/** Analyses finies, après les avoir vues lancées (au plus 30 s). */
+export async function analysesDone(page: Page): Promise<void> {
+  const view = page.getByTestId("report-view");
+  await expect(view)
+    .toHaveAttribute("data-running", "true", { timeout: 30_000 })
+    .catch(() => undefined);
+  await expect(view).toHaveAttribute("data-running", "false", { timeout: 900_000 });
 }
 
 /** Affiche le dialogue d'ouverture par le bouton « Ouvrir… » de la barre d'outils (toute langue). */

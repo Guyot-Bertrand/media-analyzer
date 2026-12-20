@@ -46,12 +46,26 @@ pub enum CodecName {
     Mpeg2,
 }
 
+/// Origine de l'heure d'arrivée des paquets (RPT.ARRIVAL.01). Une seule valeur aujourd'hui :
+/// l'outil ne lit l'heure d'arrivée dans aucun fichier (l'horodatage d'un TS de 192 octets
+/// n'est pas lu), il l'estime toujours d'après les PCR. Prête pour « lue dans le fichier ».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrivalSource {
+    /// Estimée d'après les PCR (débit médian des derniers intervalles).
+    Estimated,
+}
+
 /// Nature de la racine de l'arbre du fichier (le libellé est rendu par l'interface).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RootInfo {
-    /// Flux de transport, paquets de `packet_size` octets (188, 192, 204 ou 208).
-    TransportStream { packet_size: u16 },
+    /// Flux de transport, paquets de `packet_size` octets (188, 192, 204 ou 208) ; `arrival` :
+    /// origine de l'heure d'arrivée des paquets (ajout v1).
+    TransportStream {
+        packet_size: u16,
+        arrival: ArrivalSource,
+    },
     /// Flux élémentaire vidéo brut.
     RawEs { codec: CodecName },
     /// Format d'un autre lecteur, nommé par lui (identifiant, jamais affiché tel quel).

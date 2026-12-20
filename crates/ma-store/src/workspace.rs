@@ -199,7 +199,7 @@ enum Kind<'a> {
     Lock(&'a str),
     /// `ma-<pid>-<nonce>.lock.new` (verrou en cours de création, ou laissé par un arrêt brutal)
     LockNew(&'a str),
-    /// `ma-<pid>-<nonce>-<n>.sqlite[-wal|-shm]`
+    /// `ma-<pid>-<nonce>-<n>.sqlite[-wal|-shm|-journal]`
     Db(&'a str),
 }
 
@@ -220,10 +220,13 @@ fn parse_name(name: &str) -> Option<Kind<'_>> {
         let n = instance_of(inst)?;
         return Some(Kind::Lock(&name[..3 + n]));
     }
+    // `-journal` : journal d'annulation que SQLite laisse si l'instance meurt pendant le passage
+    // de la base en WAL (à sa création).
     let base = rest
         .strip_suffix(".sqlite")
         .or_else(|| rest.strip_suffix(".sqlite-wal"))
-        .or_else(|| rest.strip_suffix(".sqlite-shm"))?;
+        .or_else(|| rest.strip_suffix(".sqlite-shm"))
+        .or_else(|| rest.strip_suffix(".sqlite-journal"))?;
     let (inst, n) = base.rsplit_once('-')?;
     if !all(n, dec) {
         return None;
@@ -1223,6 +1226,10 @@ mod tests {
             Some(Kind::Db("ma-12-ab0f"))
         );
         assert_eq!(
+            parse_name("ma-12-ab0f-3.sqlite-journal"),
+            Some(Kind::Db("ma-12-ab0f"))
+        );
+        assert_eq!(
             parse_name("ma-12-ab0f.lock.new"),
             Some(Kind::LockNew("ma-12-ab0f"))
         );
@@ -1236,7 +1243,7 @@ mod tests {
             "ma--ab.lock",
             "ma-12-.lock",
             "x-12-ab.lock",
-            "ma-12-ab-3.sqlite-journal",
+            "ma-12-ab-3.sqlite-journals",
         ] {
             assert_eq!(parse_name(bad), None, "{bad}");
         }

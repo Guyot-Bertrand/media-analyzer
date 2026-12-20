@@ -74,3 +74,26 @@ export function markerBuckets(rows: readonly MarkerSource[], size: number): Mark
   }
   return [...byKey.values()].sort((a, b) => a.fraction - b.fraction);
 }
+
+/**
+ * Texte de chaque repère (clé : `MarkerBucket.seq`), construit une fois par repère : `label` est
+ * appelée avec le message du repère et le nombre de messages qu'il regroupe. Message absent de
+ * `rows` : texte vide.
+ */
+export function markerLabels<R extends { seq: number }>(
+  markers: readonly MarkerBucket[],
+  rows: readonly R[],
+  label: (row: R, count: number) => string,
+): ReadonlyMap<number, string> {
+  const wanted = new Set(markers.map((m) => m.seq));
+  const bySeq = new Map<number, R>();
+  for (const r of rows) {
+    if (wanted.has(r.seq) && !bySeq.has(r.seq)) bySeq.set(r.seq, r);
+  }
+  const out = new Map<number, string>();
+  for (const m of markers) {
+    const row = bySeq.get(m.seq);
+    out.set(m.seq, row === undefined ? "" : label(row, m.count));
+  }
+  return out;
+}
