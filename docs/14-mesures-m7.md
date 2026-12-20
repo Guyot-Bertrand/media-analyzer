@@ -896,3 +896,26 @@ Lecture du code, sans mesure séparée : rien qui soit lu à chaque pas sur `uhd
 - Non prouvé : (1) un écart de moins de 10 % entre les deux commits, sous la résolution du banc sous cette charge (p95 des séries de pas précédents d'un même commit de 114 à 226 ms pour 581ef3c, de 116 à 178 ms pour ce21d1a) ; (2) que 581ef3c ou ce21d1a retrouvent au calme (hors appli 0,045) les 83 à 89 ms du §9 : aucune série de ce jour n'est sous 0,085 hors appli. Il faudrait une passe alternée sur un poste sans autre travail ; PERF.STEP.02 au calme reste donc à mesurer.
 - Suggestion pour la campagne de livraison (non faite ici, hors du périmètre de la tâche) : relever la part hors appli dans `cargo xtask measure` comme le fait `nav-bisect`, pour qu'un échec de PERF.STEP.02 puisse être rapporté à la charge.
 - Résultats bruts : `target/bisect/` (non versionné : `summary.jsonl` lignes 18 à 21, `581ef3c…/run-0`, `run-1`, `ce21d1a…/run-0`, `run-1`, journal `run-p3a.log`, relevé `top-p3a.log`).
+
+## 13. Campagne de livraison de la 0.8.0 sous écran virtuel (2026-12-20)
+
+`cargo xtask measure --screen xvfb` sur fe1a856 (version 0.8.0, copie propre), de 23 h 39 à 23 h 53
+heure de Paris, 14 min de séries ; poste partagé chargé (un autre programme jusqu'à 1 à 8 cœurs,
+charge 8,7 relevée à la fin). Publication décidée par le porteur le 2026-12-20 malgré les écarts
+ci-dessous (option a), la campagne au calme sur l'écran réel étant reportée à un prochain jalon.
+
+| Exigence | Mesure | Seuil | Verdict |
+|---|---|---|---|
+| PERF.OPEN.01 | 1re image max 389 ms ; 0 échec au-delà de l'index | 2 000 ms | tenue |
+| PERF.SEEK.01 | sauts p95 418 ms (680 ms en décodage logiciel, publié) | 500 ms | tenue |
+| PERF.STEP.01 | pas suivant p95 75 ms ; à 100 % 88 ms | 100 ms | tenue |
+| PERF.STEP.02 | pas précédent p95 **157 ms** ; max 246 ms | 100 ms ; 250 ms | **non tenue** (p95) |
+| PERF.XFER.01 | 0,7 Mo par image ; 0 transfert pleine résolution | 4 Mo | tenue |
+| PERF.MEM.01 | pic 1 330 Mo | 2 000 Mo | tenue |
+| PERF.NET.01 | 1re image 515 ms, sauts p95 627 ms (publiés) ; troncature 0 échec | — | tenue |
+| PERF.JOB.01 | réponse p95 35 / 59 ms (matériel) ; **154 / 259 ms** (logiciel, indexation / analyse) ; annulation 140 ms | 100 ms ; 500 ms | **non tenue** (logiciel) |
+| RPT.SCALE.01 | affichage 82 ms, fin 64 ms, +110 Mo | 1 000 ms ; 200 Mo | tenue |
+
+Lecture : par rapport au §11, le pas à 100 % passe sous le seuil et la réponse en décodage logiciel
+pendant l'analyse se dégrade (178 → 259 ms), sous une charge plus forte ; la bisection du §12
+n'impute aucun écart au code de la 3e partie. Statuts inchangés (`validated` pour STEP.02 et JOB.01).
