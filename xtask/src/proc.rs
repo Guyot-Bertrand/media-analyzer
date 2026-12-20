@@ -51,8 +51,13 @@ fn state() -> MutexGuard<'static, State> {
 }
 
 /// SIGINT et SIGTERM de xtask : [`request_stop`].
+/// Idempotent : posé une fois par `main` pour toute commande, les autres appels sont sans effet
+/// (`ctrlc` refuse un second gestionnaire).
 pub fn install_stop_handler() -> anyhow::Result<()> {
-    ctrlc::set_handler(request_stop)?;
+    static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        ctrlc::set_handler(request_stop)?;
+    }
     Ok(())
 }
 
@@ -200,8 +205,17 @@ fn stop_group(
     members: &Members,
 ) -> anyhow::Result<bool> {
     signal_group(group, Some(Signal::SIGTERM), send);
-    if wait_empty(group, grace, members)? {
-        return Ok(true);
+    match wait_empty(group, grace, members) {
+        Ok(true) => return Ok(true),
+        Ok(false) => {}
+        // `/proc` illisible : l'arrêt ne peut pas être constaté ; SIGKILL part quand même, et
+        // l'erreur dit que des processus peuvent rester.
+        Err(e) => {
+            signal_group(group, Some(Signal::SIGKILL), send);
+            return Err(anyhow::anyhow!(
+                "{e} (processus du groupe {group} à vérifier)"
+            ));
+        }
     }
     signal_group(group, Some(Signal::SIGKILL), send);
     wait_empty(group, KILL_WAIT, members)
@@ -715,6 +729,32 @@ mod tests {
         assert!(ended.is_none());
         assert_eq!(t.alive(), Vec::<i32>::new());
         assert_eq!(state().groups, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn sigint_during_a_group_step_stops_the_group() {
+        // Gestionnaire posé comme le fait `main` ; vrai SIGINT à ce processus (un par test sous
+        // nextest). Tout ce que lance l'essai est borné (`LIFE_S`) et tué par `Trial` en sortie.
+        install_stop_handler().unwrap();
+        install_stop_handler().unwrap();
+        let t = Trial::new("sigint");
+        let sender = std::thread::spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while state().groups.is_empty() && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = nix::sys::signal::kill(Pid::this(), Signal::SIGINT);
+        });
+        let err = run_limited(
+            "essai",
+            &mut t.tree(LIFE_S),
+            Duration::from_secs(LIFE_S.into()),
+        )
+        .unwrap_err();
+        sender.join().unwrap();
+        assert!(err.to_string().contains("arrêt demandé"), "{err}");
+        assert_eq!(t.alive(), Vec::<i32>::new());
     }
 
     #[test]
