@@ -391,14 +391,17 @@ export function noticeOverlap(): number | null {
 }
 
 /**
- * Clés et valeurs du panneau Données (`root`) coupées : texte visible plus large que sa boîte
- * (points de suspension), avec le texte entier.
+ * Valeurs du panneau Données (`root`) coupées : texte visible plus large que sa boîte (points de
+ * suspension), avec le texte entier.
+ * 2026-12-20, décision du porteur (retour sur la page de comparaison) : une clé longue reste sur une
+ * ligne avec une ellipse (son infobulle reste) ; seules les valeurs doivent rester entières.
+ * Ancien texte : « Clés et valeurs du panneau Données coupées » (sélecteur `.kv-key, .kv-text`).
  */
 export function clippedData(root: string): string[] {
   const scope = document.querySelector(root);
   if (scope === null) return [`${root} absent`];
   const out: string[] = [];
-  for (const el of scope.querySelectorAll<HTMLElement>(".kv-key, .kv-text")) {
+  for (const el of scope.querySelectorAll<HTMLElement>(".kv-text")) {
     if (!el.checkVisibility({ visibilityProperty: true })) continue;
     if (el.scrollWidth > el.clientWidth + 1) {
       const key = el.closest('[data-testid="kv"]')?.getAttribute("data-key") ?? "?";
