@@ -1,4 +1,5 @@
-// Barre d'état (StatusBar.dc.html, UI.STATUS.01) : fichier ouvert et sa taille, indexation (pourcentage,
+// Barre d'état (StatusBar.dc.html, UI.STATUS.01) : fichier ouvert, sa taille et son format
+// (`fileFormat` : conteneur, taille des paquets, programmes de l'arbre ; format seul d'un ES), indexation (pourcentage,
 // barre et « Annuler » tant qu'elle court ; sa fin, son annulation ou son échec dits ensuite), tâches
 // de fond de la session (en cours avec « Annuler », annulée, en échec avec son message), mode de
 // décodage de la piste montrée (PERF.HW.01 : ce que le moteur rend, `decode_mode`), journal du moteur
@@ -7,7 +8,7 @@
 // nouvelle n'est ni « terminé » ni « en cours ». Annonce aux lecteurs d'écran par une région polie qui
 // ne change qu'aux changements utiles (fin de l'indexation, repli du décodage, liaison perdue), jamais
 // au fil du pourcentage.
-import type { JobInfo, JobKind, Language } from "@contract";
+import type { JobInfo, JobKind, Language, StructureNode } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { asFailure, EngineFailure } from "../../api/errors";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
@@ -17,6 +18,7 @@ import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LifecyclePanel } from "../LifecyclePanel/LifecyclePanel";
 import { Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
 
 
@@ -42,7 +44,12 @@ function percentOf(done: number, total: number): number {
 /** Demande d'annulation d'une tâche, suivie pour la session qui l'a faite. */
 type CancelState = { session: number; job: number; state: "sent" | Failure } | null;
 
-export function StatusBar(): JSX.Element {
+export function StatusBar({
+  root = null,
+}: {
+  /** Arbre de structure du fichier (nombre de programmes) ; `null` tant qu'il n'est pas lu. */
+  root?: StructureNode | null;
+}): JSX.Element {
   const t = useT();
   const msg = useMsg();
   const locale = useLocale();
@@ -211,6 +218,7 @@ export function StatusBar(): JSX.Element {
               {formatBytes(file.size, l)}
             </span>
           </Tooltip>
+          <FormatItem format={fileFormat(file.root, root)} />
         </>
       )}
       {indexView !== null && index !== null && (
@@ -376,6 +384,34 @@ export function StatusBar(): JSX.Element {
         {announce}
       </span>
     </footer>
+  );
+}
+
+/** Format du fichier : conteneur, taille des paquets et programmes, ou format d'un ES. */
+function FormatItem({ format }: { format: ReturnType<typeof fileFormat> }): JSX.Element | null {
+  const t = useT();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  if (format === null) return null;
+  // Noms normatifs (conteneur, codec) jamais traduits ; taille des paquets et programmes traduits.
+  const parts: JSX.Element[] =
+    format.type === "es"
+      ? [<span key="es" translate="no">{`ES ${format.codec}`}</span>]
+      : [
+          <span key="ts" translate="no">MPEG-2 TS</span>,
+          <span key="size">{t("status-format-packet", { size: formatInt(format.packetSize, l) })}</span>,
+          ...(format.programs === null
+            ? []
+            : [<span key="programs">{t("status-format-programs", { n: format.programs, count: formatInt(format.programs, l) })}</span>]),
+        ];
+  return (
+    <Tooltip
+      content={format.type === "es" ? t("status-format-es-tip") : t("status-format-ts-tip", { arrival: format.arrival })}
+    >
+      <span className="sb-item" tabIndex={0} data-testid="status-format">
+        {parts.flatMap((p, i) => (i === 0 ? [p] : [" · ", p]))}
+      </span>
+    </Tooltip>
   );
 }
 

@@ -1,10 +1,12 @@
 // Outils des tests bout en bout de la fenêtre Tauri : environnement de la session (préparé par
 // `beforeSession` de `wdio.conf.ts`), appels des commandes de l'adaptateur, lecture du numéro
-// d'image incrusté dans les pixels du canvas, attentes qui disent l'état de la page en cas d'échec.
-// Corpus généré (`corpus/manifest.toml`) : numéro de présentation sur 16 bits, 16 blocs de W/16 sur
-// une bande de H/24 en haut de l'image, bit 0 à gauche, blanc = 1, `code_modulo` 65 536.
+// d'image incrusté dans les pixels du canvas (lecture commune au pont, `tests/bridge/views.ts`),
+// attentes qui disent l'état de la page en cas d'échec, relance de l'application dans un autre
+// environnement (`relaunch`).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { $, browser } from "@wdio/globals";
+import { parseTestLog } from "../../src/test/testLog";
+import { VIDEO_CANVAS, codeOf, frameCode } from "../bridge/views";
 
 /** Variable d'environnement qui porte [`E2eEnv`] du `beforeSession` aux tests (même processus). */
 export const E2E_ENV = "MA_E2E_SESSION";
@@ -25,6 +27,107 @@ export interface E2eEnv {
   dialog: string | null;
   /** Dossier du corpus généré. */
   corpus: string;
+  /** Binaire de l'application (`$MA_E2E_BIN`), pour les instances lancées par un test. */
+  bin: string;
+  /** Interface servie à l'instance de la session (`--static`). */
+  ui: string;
+}
+
+/** Argument de l'enveloppe qui pose une variable d'environnement de l'application (`--e2e-env NOM=valeur`). */
+export const ENV_ARG = "--e2e-env";
+
+/** Nom de l'enveloppe de l'application, dans le dossier de la session (écrite par `wdio.conf.ts`). */
+export const WRAPPER = "media-analyzer.sh";
+
+/** Arguments de l'enveloppe qui posent `env` pour l'application, en tête de ses arguments. */
+export function envArgs(env: Record<string, string>): string[] {
+  return Object.entries(env).flatMap(([k, v]) => {
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(k)) throw new Error(`nom de variable refusé : ${k}`);
+    return [ENV_ARG, `${k}=${v}`];
+  });
+}
+
+/**
+ * Langue du système : `LANG` = `lang`, plus les variables de `extra` (`LC_MESSAGES`, `LANGUAGE`…) ;
+ * celles qui l'emporteraient sur `LANG` (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LC_CTYPE`),
+ * héritées de l'environnement du lanceur, sont vidées (vide = absente pour la glibc et GLib).
+ * Aucune locale n'est compilée : une locale absente de la machine reste absente, comme chez un
+ * utilisateur qui ne l'a pas générée.
+ */
+export function langEnv(lang: string, extra: Record<string, string> = {}): Record<string, string> {
+  return { LANGUAGE: "", LC_ALL: "", LC_MESSAGES: "", LC_CTYPE: "", LANG: lang, ...extra };
+}
+
+/**
+ * PID de l'application de la session : processus dont l'exécutable est `$MA_E2E_REAL_BIN` et dont
+ * l'environnement porte le dossier de travail de la session (lecture de `/proc`).
+ */
+function appPids(): number[] {
+  const marker = `MA_WORK_DIR=${session().workDir}`;
+  return readdirSync("/proc")
+    .filter((d) => /^\d+$/.test(d))
+    .filter((d) => {
+      try {
+        const bin = readFileSync(`/proc/${d}/environ`, "utf8").split("\0");
+        const real = bin.find((v) => v.startsWith("MA_E2E_REAL_BIN="))?.slice("MA_E2E_REAL_BIN=".length);
+        return real !== undefined && bin.includes(marker) && readFileSync(`/proc/${d}/cmdline`, "utf8").split("\0")[0] === real;
+      } catch {
+        return false; // Processus parti entre-temps, ou d'un autre utilisateur.
+      }
+    })
+    .map(Number);
+}
+
+/** Envoie `signal` à chaque processus de `pids` (déjà parti : sans effet). */
+function signal(pids: number[], sig: NodeJS.Signals): void {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, sig);
+    } catch {
+      // Déjà parti.
+    }
+  }
+}
+
+/**
+ * Arrête l'application de la session (SIGTERM, puis SIGKILL après 10 s) et attend sa fin. La fin
+ * de la session WebDriver tue l'enveloppe sans que l'arrêt soit relayé : l'application lui survit.
+ */
+async function stopApp(): Promise<void> {
+  const pids = appPids();
+  if (pids.length === 0) throw new Error(`application de la session introuvable (MA_WORK_DIR=${session().workDir}) : rien à arrêter avant la relance`);
+  signal(pids, "SIGTERM");
+  const deadline = Date.now() + 20_000;
+  let killed = false;
+  while (appPids().length > 0) {
+    if (!killed && Date.now() > deadline - 10_000) {
+      signal(appPids(), "SIGKILL");
+      killed = true;
+    }
+    if (Date.now() > deadline) throw new Error(`application de la session toujours en vie après SIGKILL : ${appPids().join(", ")}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/**
+ * Relance l'application dans une nouvelle session WebDriver (même `tauri-driver`, même dossier de
+ * session, mêmes réglages et même fichier passé à la commande), avec les variables `env` posées
+ * par l'enveloppe à la place de celles d'avant.
+ */
+export async function relaunch(env: Record<string, string>): Promise<void> {
+  const caps = browser.requestedCapabilities as WebdriverIO.Capabilities & { "tauri:options": { application: string; args: string[] } };
+  const { application, args } = caps["tauri:options"];
+  let rest = args;
+  while (rest[0] === ENV_ARG) rest = rest.slice(2);
+  // La fin de la session WebDriver laisse l'application ouverte ; une 2e instance passerait ses
+  // arguments à celle-ci (instance unique) au lieu de démarrer : elle est arrêtée avant la relance.
+  try {
+    await browser.deleteSession();
+  } catch {
+    // Session déjà fermée : l'application est arrêtée quand même.
+  }
+  await stopApp();
+  await browser.reloadSession({ ...caps, "tauri:options": { application, args: [...envArgs(env), ...rest] } } as WebdriverIO.Capabilities);
 }
 
 export function session(): E2eEnv {
@@ -33,14 +136,11 @@ export function session(): E2eEnv {
   return JSON.parse(raw) as E2eEnv;
 }
 
-/** Lignes du journal `MA_TEST_LOG` lues jusqu'ici. */
+/** Lignes terminées du journal `MA_TEST_LOG` lues jusqu'ici (`parseTestLog`). */
 export function testLog(): Record<string, unknown>[] {
   const { log } = session();
   if (!existsSync(log)) return [];
-  return readFileSync(log, "utf8")
-    .split("\n")
-    .filter((l) => l.trim() !== "")
-    .map((l) => JSON.parse(l) as Record<string, unknown>);
+  return parseTestLog(readFileSync(log, "utf8"));
 }
 
 /**
@@ -56,6 +156,15 @@ export async function waitFilesReady(timeout = 60_000): Promise<void> {
 export function instancePids(): string[] {
   const names = readdirSync(session().workDir);
   return [...new Set(names.map((n) => /^ma-(\d+)-/.exec(n)?.[1]).filter((p): p is string => p !== undefined))];
+}
+
+/** Valeur du message `id` du catalogue de l'interface `lang` (une ligne `id = valeur` de `locales/<lang>/ui.ftl`). */
+export function catalogue(lang: "fr" | "en", id: string): string {
+  const line = readFileSync(new URL(`../../../locales/${lang}/ui.ftl`, import.meta.url), "utf8")
+    .split("\n")
+    .find((l) => l.startsWith(`${id} =`));
+  if (line === undefined) throw new Error(`${id} absent de locales/${lang}/ui.ftl`);
+  return line.slice(id.length + 2).trim();
 }
 
 /** Texte de la page, pour les messages d'échec. */
@@ -104,36 +213,14 @@ export async function shownPres(): Promise<number | null> {
   return v === null ? null : Number(v);
 }
 
-/**
- * Numéro incrusté de l'image dessinée, lu sur les pixels du canvas WebGL2 de la vue (image
- * « Ajustée » : le canvas couvre l'image entière) ; `null` si le canvas n'est pas lisible ou s'il
- * ne porte pas d'image : une ligne du milieu, sous la bande, doit avoir plusieurs teintes (un
- * canvas noir, effacé ou uni lirait sinon le code 0, celui de l'image 0).
- */
+/** Numéro incrusté de l'image dessinée, lu sur les pixels du canvas de la vue Vidéo (`views.ts`). */
 export function shownCode(): Promise<number | null> {
-  return browser.execute(() => {
-    const c = document.querySelector('[data-testid="video-canvas"]');
-    if (!(c instanceof HTMLCanvasElement)) return null;
-    const gl = c.getContext("webgl2");
-    if (gl === null) return null;
-    const w = gl.drawingBufferWidth;
-    const h = gl.drawingBufferHeight;
-    if (w === 0 || h === 0) return null;
-    const row = new Uint8Array(w * 4);
-    // Contenu de l'image : ligne du milieu (lignes comptées depuis le bas par readPixels).
-    gl.readPixels(0, h >> 1, w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
-    const tints = new Set<string>();
-    for (let i = 0; i < row.length; i += 4) tints.add(`${row[i]},${row[i + 1]},${row[i + 2]}`);
-    if (tints.size < 2) return null;
-    // Centre de la bande (H/24 de haut).
-    gl.readPixels(0, h - 1 - Math.floor(h / 48), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
-    let code = 0;
-    for (let i = 0; i < 16; i++) {
-      const x = Math.floor(((i + 0.5) * w) / 16);
-      if ((row[x * 4] ?? 0) >= 128) code |= 1 << i;
-    }
-    return code;
-  });
+  return browser.execute(frameCode, VIDEO_CANVAS, false);
+}
+
+/** Canvas effacé en noir puis lu, dans le même script (garde de l'oracle, `frameCode`). */
+export function clearedCode(): Promise<number | null> {
+  return browser.execute(frameCode, VIDEO_CANVAS, true);
 }
 
 /** Appels de `console.error` de la page relevés par le crochet de test (`__maConsoleErrors`). */
@@ -157,14 +244,17 @@ export function guardConsole(): void {
   });
 }
 
-/** Attend que l'image `pres` soit annoncée par la vue et que ses pixels portent son numéro. */
-export async function waitFrame(pres: number, timeout = 30_000): Promise<void> {
+/**
+ * Attend que l'image `pres` soit annoncée par la vue et que ses pixels portent son numéro (décalé de
+ * `codeOffset` : `code_offsets` du manifeste, MPTS).
+ */
+export async function waitFrame(pres: number, timeout = 30_000, codeOffset = 0): Promise<void> {
   let last: [number | null, number | null] = [null, null];
   try {
     await browser.waitUntil(
       async () => {
         last = [await shownPres(), await shownCode()];
-        return last[0] === pres && last[1] === pres % 65_536;
+        return last[0] === pres && last[1] === codeOf(pres + codeOffset);
       },
       { timeout, interval: 50 },
     );
@@ -187,13 +277,16 @@ export async function waitOpened(path: string, timeout = 60_000): Promise<void> 
   await until(`fichier ouvert : ${path}`, async () => (await titlePath()) === path, timeout);
 }
 
-/** Saut par « Aller à » (clic dans le champ, texte remplacé au clavier, Entrée), puis image `pres` vérifiée sur les pixels. */
-export async function goTo(pres: number): Promise<void> {
+/**
+ * Saut par « Aller à » (clic dans le champ, texte remplacé au clavier, Entrée), puis image `pres`
+ * vérifiée sur les pixels (numéro décalé de `codeOffset`, voir `waitFrame`).
+ */
+export async function goTo(pres: number, codeOffset = 0): Promise<void> {
   await $('[data-testid="goto-input"]').click();
   await browser.keys(["Control", "a"]);
   // Une touche par action : WebKitWebDriver perd la 2e de deux touches identiques dans une même suite (« 88 » → « 8 »).
   for (const key of [...String(pres), "Enter"]) await browser.keys(key);
-  await waitFrame(pres);
+  await waitFrame(pres, 30_000, codeOffset);
 }
 
 /** `count` pas (flèche droite ou gauche) depuis l'image `from`, chaque image vérifiée sur les pixels. */

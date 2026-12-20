@@ -10,7 +10,8 @@
 //!   `time` (rares) : `(pid, seq, pts33, time)` (unités sans instant entre deux rangs, couvrant) et
 //!   `(pid, seg_hint, pts33, time)` des non alignées (`pts33` présent, couvrant) ;
 //! - `messages` : messages enregistrés, `seq` = rowid, `run` (analyse, 0 : indexation), position
-//!   TR 101 290 (`packet`, `program`, `arrival`, cause `cause_ind`/`cause_packet`), index
+//!   TR 101 290 (`packet`, `program`, `arrival`, cause `cause_ind`/`cause_packet`), origine de
+//!   l'heure d'arrivée dont dépend le contrôle (`arrival_source`, 1 : estimée, `NULL` : aucune), index
 //!   `(id, pid)` (dépliage d'un groupe), `(severity)` (filtre de gravité, position dans la barre de
 //!   défilement), `(pid)`, `(run, seq)` (suppression d'une analyse remplacée, rang par marques) et
 //!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` partiel sur les messages sans
@@ -29,7 +30,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "12";
+pub(crate) const SCHEMA_VERSION: &str = "13";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -78,7 +79,7 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              severity INTEGER NOT NULL, family INTEGER NOT NULL, sub_family TEXT NOT NULL,
              offset INTEGER, pid INTEGER, decode_idx INTEGER, params TEXT NOT NULL,
              packet INTEGER, program INTEGER, arrival INTEGER, cause_ind TEXT,
-             cause_packet INTEGER);
+             cause_packet INTEGER, arrival_source INTEGER);
          CREATE INDEX messages_key ON messages(id, pid);
          CREATE INDEX messages_severity ON messages(severity);
          CREATE INDEX messages_pid ON messages(pid);

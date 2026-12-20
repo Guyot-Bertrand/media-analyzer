@@ -16,7 +16,7 @@ import {
 } from "./errors";
 import { formatBytes, formatDate, formatDecimal, formatInt, formatRate } from "./format";
 import { I18nProvider, useMsg, useT } from "./I18nProvider";
-import { pseudoRequested, resolveLocale } from "./locale";
+import { pseudoRequested, resolveLocale, systemLanguages } from "./locale";
 import { pseudoize } from "./pseudo";
 import { Term } from "./Term";
 
@@ -167,6 +167,20 @@ describe("locale", () => {
     expect(resolveLocale("system", [])).toBe("fr");
     expect(resolveLocale("en", ["fr-FR"])).toBe("en");
     expect(resolveLocale("fr", ["en-GB"])).toBe("fr");
+  });
+
+  test("system locale of the window is read as a language tag, c and empty meaning none", () => {
+    covers("I18N.LANG.01");
+    expect(systemLanguages("de_DE.UTF-8")).toEqual(["de-DE"]);
+    expect(systemLanguages("en_US.UTF-8")).toEqual(["en-US"]);
+    expect(systemLanguages("en_GB.ISO-8859-1@euro")).toEqual(["en-GB"]);
+    expect(systemLanguages("fr")).toEqual(["fr"]);
+    expect(systemLanguages("sr_RS@latin")).toEqual(["sr-RS"]);
+    for (const none of ["", "C", "POSIX", "C.UTF-8", "C.utf8", "  "]) expect(systemLanguages(none)).toEqual([]);
+    // Langue du système de la fenêtre : C ou vide ⇒ français, anglais seulement s'il est dit.
+    expect(resolveLocale("system", systemLanguages("C"))).toBe("fr");
+    expect(resolveLocale("system", systemLanguages("de_DE.UTF-8"))).toBe("fr");
+    expect(resolveLocale("system", systemLanguages("en_US.UTF-8"))).toBe("en");
   });
 
   test("pseudo locale is requested by the url only in development and mock builds", () => {

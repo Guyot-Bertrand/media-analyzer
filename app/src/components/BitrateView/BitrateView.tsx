@@ -101,7 +101,9 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
   }, [client, session]);
   const wanted = String(events.session === session ? events.n : 0);
 
-  const [windowMs, setWindowMs] = useState<number>(1000);
+  // Fenêtre des statistiques gardée dans le store, que l'export de la vue relit.
+  const windowMs = useApp((s) => s.bitrateWindowMs);
+  const setWindowMs = (ms: number): void => store.getState().setBitrateWindow(ms);
   const [mode, setMode] = useState<"stacked" | "overlaid">("stacked");
   const [attempt, setAttempt] = useState(0);
   const statsQ = useCoalescedQuery("bitrate_stats", session === null ? null : { session, window_ms: windowMs }, wanted, attempt);

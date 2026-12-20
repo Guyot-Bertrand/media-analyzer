@@ -226,11 +226,12 @@ pub fn package_file_name(format: Format, version: &str, release: &str, arch: &st
 /// Chaînes que seuls les crochets de test (feature `test-hooks` de `ma-app`, `ma-desktop`,
 /// `ma-bridge` et `ma-ts`) mettent dans le binaire : variables lues à l'exécution et commande
 /// Tauri du dépôt simulé. Absentes d'un binaire livré (vérifié par [`test_hook_markers`]).
-pub const TEST_HOOK_MARKERS: [&str; 4] = [
+pub const TEST_HOOK_MARKERS: [&str; 5] = [
     "MA_TEST_DIALOG",
     "MA_TEST_LOG",
     "MA_TEST_HOLD_INDEX",
     "test_drop",
+    "test_frame_stats",
 ];
 
 /// Marqueurs des crochets de test ([`TEST_HOOK_MARKERS`]) présents dans `binary` (octets).
@@ -756,20 +757,37 @@ mod tests {
         }
     }
 
+    /// Plus de service de session : ni unité dans `packaging/`, ni unité dans les assets ; les
+    /// deux paquets retirent l'activation laissée par une 0.7.0 (même commande de part et
+    /// d'autre : `packaging/postinst` pour le deb, `post_install_script` pour le rpm).
     #[test]
-    fn unit_runs_serve() {
-        let text = std::fs::read_to_string(packaging().join("media-analyzer.service")).unwrap();
-        let lines: Vec<_> = text.lines().map(str::trim).collect();
-        for l in [
-            "Description=Media Analyzer",
-            "[Service]",
-            "ExecStart=/usr/bin/media-analyzer serve",
-            "Restart=on-failure",
-            "[Install]",
-            "WantedBy=default.target",
-        ] {
-            assert!(lines.contains(&l), "« {l} » absent :\n{text}");
+    fn package_has_no_unit_and_removes_the_old_activation() {
+        assert!(!packaging().join("media-analyzer.service").exists());
+        let postinst = std::fs::read_to_string(packaging().join("postinst")).unwrap();
+        let rpm = metadata("generate-rpm")["post_install_script"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let wants = "rm -f /etc/systemd/user/default.target.wants/media-analyzer.service";
+        for (what, script) in [("postinst", &postinst), ("%post", &rpm)] {
+            assert!(
+                script.contains("systemctl --global disable media-analyzer.service"),
+                "{what}"
+            );
+            assert!(script.contains(wants), "{what}");
+            // Jamais d'échec : chaque commande se termine par `|| true` / `|| :`.
+            for l in script
+                .lines()
+                .filter(|l| l.contains("systemctl --global") || l.contains("rm -f"))
+            {
+                assert!(l.contains("|| true") || l.contains("|| :"), "{what} : {l}");
+            }
         }
+        assert!(postinst.starts_with("#!/bin/sh\n"));
+        assert_eq!(
+            metadata("deb")["maintainer-scripts"].as_str(),
+            Some("../../packaging/")
+        );
     }
 
     /// Sources des fichiers du paquet (`assets`) dans la section `metadata.<tool>` de
@@ -827,7 +845,6 @@ mod tests {
             "usr/share/media-analyzer/app/",
             "usr/share/applications/media-analyzer.desktop",
             "usr/share/icons/hicolor/scalable/apps/media-analyzer.svg",
-            "usr/lib/systemd/user/media-analyzer.service",
             "usr/share/doc/media-analyzer/README",
             "usr/share/doc/media-analyzer/copyright",
         ]
@@ -1031,5 +1048,17 @@ mod tests {
         let pkg = std::fs::read_to_string(crate::repo_root().join("app/package.json")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&pkg).unwrap();
         assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    /// Cohérence des versions : chaque fichier de version (liste fermée
+    /// [`crate::measure::VERSION_FILES`], celle que la garde de livraison laisse changer après une
+    /// mesure) cite la version du workspace.
+    #[test]
+    fn version_files_carry_the_workspace_version() {
+        let quoted = format!("\"{}\"", env!("CARGO_PKG_VERSION"));
+        for f in crate::measure::VERSION_FILES {
+            let text = std::fs::read_to_string(crate::repo_root().join(f)).unwrap();
+            assert!(text.contains(&quoted), "{f} ne cite pas {quoted}");
+        }
     }
 }

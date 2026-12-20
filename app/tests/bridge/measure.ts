@@ -5,7 +5,7 @@
 // par `browser.execute` ou `page.evaluate`, elle ne lit rien du module) et prend un seul argument.
 // Les marques `performance` (`ma-bench:…`) sont posées par ces fonctions, jamais par l'interface
 // livrée. Le reste (graine, statistiques, garde de charge) tourne dans Node.
-import { loadavg } from "node:os";
+import { cpus, loadavg } from "node:os";
 
 /** Une action de navigation : pas (flèche), saut (« Aller à »), défilement des vignettes. */
 export type NavAction =
@@ -25,6 +25,11 @@ export interface NavPlan {
   modulo: number;
   /** Contrôle du numéro incrusté (faux quand la bande n'est pas dans la région visible). */
   check?: boolean;
+  /**
+   * Après la dernière action, attente des vignettes de la position finale toutes dessinées
+   * (`thumbsAfterMs`), au plus `timeoutMs` : au-delà, la série échoue.
+   */
+  thumbsAfter?: boolean;
 }
 
 /** Résultat d'une série : durées des actions mesurées (ms), dans l'ordre. */
@@ -38,8 +43,10 @@ export interface NavResult {
   badPixels: number;
   /** Images dont les pixels n'ont pas pu être lus (canvas effacé après présentation). */
   unchecked: number;
-  /** Actions sans image dans `timeoutMs`. */
-  timeouts: number;
+  /** Début de chaque action mesurée (`performance.now`), pour la rapprocher des appels relevés. */
+  startMs: number[];
+  /** Attente, avant chaque pas mesuré et hors de sa durée, des cibles du moteur (voir `targetsKnown`). */
+  gateMs: number[];
   /** Durées d'attente des vignettes lointaines (ms), une par défilement. */
   wheelMs: number[];
   /**
@@ -47,6 +54,13 @@ export interface NavResult {
    * fenêtre relève ses requêtes (`__maBenchCalls`) ; `NaN` sinon.
    */
   bytesMs: number[];
+  /**
+   * Du début de la dernière action à ses vignettes toutes dessinées (fenêtre de la position finale,
+   * aucune image « en cours ») ; `null` sans `thumbsAfter`.
+   */
+  thumbsAfterMs: number | null;
+  /** Vignettes de la position finale en échec (image refusée ou impossible) ; `null` sans `thumbsAfter`. */
+  thumbsFailed: number | null;
 }
 
 /**
@@ -55,7 +69,7 @@ export interface NavResult {
  * est contrôlé après la mesure, hors de sa durée.
  */
 export async function pageNav(plan: NavPlan): Promise<NavResult> {
-  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, timeouts: 0, wheelMs: [], bytesMs: [] };
+  const out: NavResult = { label: plan.label, ms: [], commitMs: [], badPixels: 0, unchecked: 0, startMs: [], gateMs: [], wheelMs: [], bytesMs: [], thumbsAfterMs: null, thumbsFailed: null };
   const pres = (): number | null => {
     const v = document.querySelector('[data-testid="video-info"]')?.getAttribute("data-pres");
     return v === null || v === undefined ? null : Number(v);
@@ -81,7 +95,18 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     }
     return n;
   };
-  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  /** Instant de l'image peinte suivante ; sans image après 10 s, la série échoue (jamais d'attente muette). */
+  const frame = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`aucune image peinte en 10 s (requestAnimationFrame muet ; visibilité : ${document.visibilityState})`)),
+        10_000,
+      );
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve(performance.now());
+      });
+    });
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   /** Instant du rendu qui affiche `target`, `null` après `timeout`. */
   const shown = (target: number, timeout: number): Promise<number | null> =>
@@ -102,6 +127,20 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
         resolve(null);
       }, timeout);
     });
+  /**
+   * Cible du pas connue : l'interface ignore une flèche tant que `nav_targets` n'a pas répondu pour
+   * l'image courante (bouton du même pas inactif) ; sans cette attente, la série perdrait un pas.
+   */
+  const targetsKnown = async (key: "ArrowRight" | "ArrowLeft"): Promise<number> => {
+    const id = key === "ArrowRight" ? "nav-next" : "nav-prev";
+    const t0 = performance.now();
+    for (;;) {
+      const button = document.querySelector(`[data-testid="${id}"]`);
+      if (button !== null && button.getAttribute("aria-disabled") !== "true") return performance.now() - t0;
+      if (performance.now() - t0 > plan.timeoutMs) throw new Error(`${plan.label} : cible du pas (${id}) inconnue après ${plan.timeoutMs} ms`);
+      await sleep(1);
+    }
+  };
   /** Vignettes de la barre toutes à partir de `from`, et leurs images dessinées (ou refusées). */
   const farThumbsReady = (from: number): boolean => {
     const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="thumb"]')];
@@ -111,6 +150,25 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
       const state = c.querySelector("canvas")?.getAttribute("data-state");
       return state === undefined || state === null || state !== "loading";
     });
+  };
+  /**
+   * Vignettes de la position finale `target` toutes dessinées : la fenêtre est celle de `target`
+   * (centrée, ou calée au début du fichier ; après un saut, calée à la fin), et aucune image n'est
+   * « en cours ». Rend le nombre de vignettes en échec, `null` tant que ce n'est pas le cas.
+   */
+  const finalThumbs = (target: number, afterJump: boolean): number | null => {
+    const cards = [...document.querySelectorAll<HTMLElement>('[data-testid="thumb"]')];
+    const half = Math.floor(cards.length / 2);
+    const idx = cards.findIndex((c) => Number(c.dataset["pres"]) === target);
+    if (idx < 0 || cards[idx]?.getAttribute("aria-selected") !== "true") return null;
+    const placed = idx === half || (Number(cards[0]?.dataset["pres"]) === 0 && idx < half) || (afterJump && idx > half);
+    if (!placed) return null;
+    const states = cards.flatMap((c) => {
+      const s = c.querySelector("canvas")?.getAttribute("data-state");
+      return s === undefined || s === null ? [] : [s];
+    });
+    if (states.some((s) => s === "loading")) return null;
+    return states.filter((s) => s === "failed").length;
   };
   let lastStart = -Infinity;
   for (const [i, a] of plan.actions.entries()) {
@@ -127,10 +185,14 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
       continue;
     }
     const target = a.type === "step" ? a.expect : a.to;
+    // Saut vers l'image déjà affichée : rien ne changerait à l'écran, et la série continuerait avant la
+    // réponse de `goto_frame` (qui annulait alors le pas suivant : 14 §4.2).
+    if (a.type === "jump" && !a.measure && pres() === target) continue;
     if (a.measure && plan.paceMs > 0) {
       const wait = plan.paceMs - (performance.now() - lastStart);
       if (wait > 0) await sleep(wait);
     }
+    const gate = a.type === "step" ? await targetsKnown(a.key) : 0;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const name = `ma-bench:${plan.label}:${i}`;
     const t0 = performance.now();
@@ -146,15 +208,16 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
     }
     const committed = await shown(target, plan.timeoutMs);
     if (committed === null) {
-      out.timeouts += 1;
-      if (!a.measure) throw new Error(`${plan.label} : image ${target} non affichée (vue : ${pres()})`);
-      continue;
+      // Un dépassement n'est jamais une mesure : la série échoue (une image manquée décale toutes les suivantes).
+      throw new Error(`${plan.label} : image ${target} non affichée en ${plan.timeoutMs} ms, action ${i} (vue : ${pres()})`);
     }
     const painted = await frame();
     performance.mark(`${name}:end`);
     performance.measure(name, `${name}:start`, `${name}:end`);
     if (a.measure) {
       out.ms.push(painted - t0);
+      out.startMs.push(t0);
+      if (a.type === "step") out.gateMs.push(gate);
       out.commitMs.push(committed - t0);
       const calls = (window as unknown as { __maBenchCalls?: { m: string; t0: number; t1: number }[] }).__maBenchCalls ?? [];
       const bytes = calls.filter((c) => c.m === "bytes:frame_pixels" && c.t1 >= t0 && c.t1 <= committed).at(-1);
@@ -162,6 +225,22 @@ export async function pageNav(plan: NavPlan): Promise<NavResult> {
       const c = plan.check === false ? null : code();
       if (c === null) out.unchecked += 1;
       else if (c !== target % plan.modulo) out.badPixels += 1;
+    }
+  }
+  const last = plan.actions.at(-1);
+  if (plan.thumbsAfter === true && last !== undefined && last.type !== "wheel") {
+    const target = last.type === "step" ? last.expect : last.to;
+    for (;;) {
+      const failed = finalThumbs(target, last.type === "jump");
+      if (failed !== null) {
+        out.thumbsAfterMs = performance.now() - lastStart;
+        out.thumbsFailed = failed;
+        break;
+      }
+      if (performance.now() - lastStart > plan.timeoutMs) {
+        throw new Error(`${plan.label} : vignettes de l'image ${target} non dessinées en ${plan.timeoutMs} ms`);
+      }
+      await sleep(5);
     }
   }
   return out;
@@ -172,7 +251,18 @@ export async function pageReportShow(total: string): Promise<number> {
   const key = (): boolean =>
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", code: "Digit2", ctrlKey: true, bubbles: true, cancelable: true }));
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  /** Instant de l'image peinte suivante ; sans image après 10 s, la série échoue (jamais d'attente muette). */
+  const frame = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`aucune image peinte en 10 s (requestAnimationFrame muet ; visibilité : ${document.visibilityState})`)),
+        10_000,
+      );
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve(performance.now());
+      });
+    });
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   key();
   const hideStart = performance.now();
@@ -214,7 +304,18 @@ export async function pageReportShow(total: string): Promise<number> {
  * début ; `lastRowIndex` : rang attendu de la dernière ligne (contrôle du nombre de lignes).
  */
 export async function pageReportEnd(lastRowIndex: number): Promise<number> {
-  const frame = (): Promise<number> => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+  /** Instant de l'image peinte suivante ; sans image après 10 s, la série échoue (jamais d'attente muette). */
+  const frame = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`aucune image peinte en 10 s (requestAnimationFrame muet ; visibilité : ${document.visibilityState})`)),
+        10_000,
+      );
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve(performance.now());
+      });
+    });
   const grid = document.querySelector<HTMLElement>('[data-testid="report-table"]');
   if (grid === null) throw new Error("grille du rapport absente");
   const rowCount = Number(grid.getAttribute("aria-rowcount"));
@@ -332,6 +433,23 @@ export function stepActions(key: "ArrowRight" | "ArrowLeft", from: number, count
   return out;
 }
 
+/**
+ * Pas avant cadencé, même forme que la série arrière : 200 pas, un toutes les 200 ms, le 1er après le
+ * saut exclu. Les vignettes, demandées 150 ms après le dernier pas, tombent alors sur le pas suivant
+ * (`docs/14-mesures-m7.md` §4.5), ce que la série avant sans pause ne montre pas. Départ au huitième de
+ * la piste, loin des images des autres séries de pas.
+ */
+export function pacedNextPlan(file: string, total: number, modulo: number): NavPlan {
+  return {
+    label: `${file}-next-200ms`,
+    actions: stepActions("ArrowRight", Math.floor(total / 8), 200, true),
+    paceMs: 200,
+    timeoutMs: 30_000,
+    modulo,
+    thumbsAfter: true,
+  };
+}
+
 /** p50, p95, p99 et maximum (ms), au rang le plus proche. */
 export function stats(values: number[]): { n: number; p50: number; p95: number; p99: number; max: number } {
   const v = [...values].sort((a, b) => a - b);
@@ -339,8 +457,15 @@ export function stats(values: number[]): { n: number; p50: number; p95: number; 
   return { n: v.length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: v.at(-1) ?? NaN };
 }
 
-/** Garde de charge de la machine partagée (plans précédents) : charge sur 1 min < 1,5 avant une série. */
-export const LOAD_LIMIT = 1.5;
+/**
+ * Garde de charge de la machine partagée : charge sur 1 min sous un tiers des cœurs, 4 au moins,
+ * avant une série (décision du porteur du 2026-12-19 : 1,5 était trop strict pour un poste de
+ * 12 cœurs dont la charge ambiante tourne autour de 2). Ancienne valeur : 1,5.
+ */
+export const LOAD_LIMIT = Math.max(4, cpus().length / 3);
+
+/** Attente maximale de la garde de charge (30 min) : au-delà, échec, jamais une reprise pour cause de charge. */
+export const CALM_TIMEOUT_MS = 30 * 60_000;
 
 /** Attend que la charge sur 1 min passe sous `LOAD_LIMIT` ; rend la charge au lancement et l'attente. */
 export async function waitCalm(): Promise<{ load: number; waitedS: number }> {
@@ -348,6 +473,26 @@ export async function waitCalm(): Promise<{ load: number; waitedS: number }> {
   for (;;) {
     const load = loadavg()[0] ?? 0;
     if (load < LOAD_LIMIT) return { load, waitedS: Math.round((Date.now() - t0) / 1000) };
+    if (Date.now() - t0 > CALM_TIMEOUT_MS) throw new Error(`charge 1 min toujours à ${load} (limite ${LOAD_LIMIT}) après ${CALM_TIMEOUT_MS / 60_000} min d'attente : série non lancée`);
     await new Promise((r) => setTimeout(r, 10_000));
+  }
+}
+
+/** Durée maximale d'une série de pas ou de sauts exécutée dans la page (la plus longue en prend 3 à 5). */
+export const SERIES_LIMIT_MS = 15 * 60_000;
+
+/**
+ * Borne côté Node d'un travail envoyé à la page (`evaluate`, `execute`) : si la page se fige, le
+ * travail n'a pas de fin ; au-delà de `ms`, échec avec `label` dans le message.
+ */
+export async function limited<T>(label: string, ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} : page sans réponse après ${Math.round(ms / 1000)} s (limite côté banc)`)), ms);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
   }
 }

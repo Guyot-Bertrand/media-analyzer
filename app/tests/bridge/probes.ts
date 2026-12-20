@@ -37,6 +37,8 @@ export interface SweepDriver {
   pointerAway(): Promise<void>;
   /** Attend que `probe(arg)` rende vrai ; échec avec `what`. */
   waitFor(what: string, probe: (arg: string) => boolean, arg: string): Promise<void>;
+  /** Attend que `cond` (côté test, sondes comprises) rende vrai ; échec avec `what`. */
+  until(what: string, cond: () => Promise<boolean>): Promise<void>;
 }
 
 /** Vrai si la vue centrale `tab` a affiché son contenu. */
@@ -142,6 +144,55 @@ export async function eachState(d: SweepDriver, sweep: (state: string) => Promis
   }
   await d.click("#tab-video");
   await d.click("#data-tab-seq");
+}
+
+/** Menu de la barre de menus (rang de 1) : Fichier, Affichage, Analyse, Aide. */
+const MENU = (n: number): string => `.titlebar-menus .menu:nth-child(${n}) .menu-button`;
+
+/** Ce que `eachPopup` ouvre : panneau des récents, menus Analyse et Aide, dialogues de l'Aide. */
+export type PopupKind = "panel" | "menu" | "dialog";
+
+/**
+ * Ouvre tour à tour les panneaux et dialogues de l'écran principal (fichier ouvert, au moins un
+ * fichier récent) et appelle `sweep(état, racine, genre)` : panneau des fichiers récents, menus
+ * Analyse et Aide ouverts, dialogues « Raccourcis clavier » et « À propos ». Chacun est refermé
+ * (Échap) avant le suivant.
+ */
+export async function eachPopup(
+  d: SweepDriver,
+  sweep: (state: string, root: string, kind: PopupKind) => Promise<void>,
+): Promise<void> {
+  const SHELL_ROOT = '[data-testid="shell"]';
+  await d.click('[data-testid="toolbar-recent"]');
+  await d.waitFor("récents lus", exists, '[data-testid="recent-panel"] [data-testid="recent-row"]:not([data-state="checking"])');
+  await d.pointerAway();
+  await sweep("récents", SHELL_ROOT, "panel");
+  await d.escape();
+  await d.waitFor("récents fermés", absent, '[data-testid="recent-panel"]');
+  await d.click(MENU(3));
+  await d.waitFor("menu Analyse", exists, ".titlebar-menus .menu-list");
+  await d.pointerAway();
+  await sweep("menu:analyse", SHELL_ROOT, "menu");
+  await d.escape();
+  await d.waitFor("menu fermé", absent, ".titlebar-menus .menu-list");
+  await d.click(MENU(4));
+  await d.waitFor("menu Aide", exists, ".titlebar-menus .menu-list");
+  await d.pointerAway();
+  await sweep("menu:aide", SHELL_ROOT, "menu");
+  await d.escape();
+  for (const [entry, dialog] of [
+    [1, "shortcuts-dialog"],
+    [2, "about-dialog"],
+  ] as const) {
+    await d.click(MENU(4));
+    await d.click(`.titlebar-menus .menu:nth-child(4) .menu-list > :nth-child(${entry})`);
+    const root = `[data-testid="${dialog}"]`;
+    await d.waitFor(`dialogue ${dialog}`, exists, root);
+    await d.pointerAway();
+    await sweep(`aide:${dialog}`, root, "dialog");
+    await d.escape();
+    await d.waitFor(`dialogue ${dialog} fermé`, absent, root);
+  }
 }
 
 /** Éléments interactifs et clés de données visibles de `root` (compris) sans infobulle non vide (`data-tip`). */
@@ -337,4 +388,25 @@ export function noticeOverlap(): number | null {
   const x = Math.min(notice.right, bar.right) - Math.max(notice.left, bar.left);
   const y = Math.min(notice.bottom, bar.bottom) - Math.max(notice.top, bar.top);
   return x > 0 && y > 0 ? Math.round(y) : 0;
+}
+
+/**
+ * Valeurs du panneau Données (`root`) coupées : texte visible plus large que sa boîte (points de
+ * suspension), avec le texte entier.
+ * 2026-12-20, décision du porteur (retour sur la page de comparaison) : une clé longue reste sur une
+ * ligne avec une ellipse (son infobulle reste) ; seules les valeurs doivent rester entières.
+ * Ancien texte : « Clés et valeurs du panneau Données coupées » (sélecteur `.kv-key, .kv-text`).
+ */
+export function clippedData(root: string): string[] {
+  const scope = document.querySelector(root);
+  if (scope === null) return [`${root} absent`];
+  const out: string[] = [];
+  for (const el of scope.querySelectorAll<HTMLElement>(".kv-text")) {
+    if (!el.checkVisibility({ visibilityProperty: true })) continue;
+    if (el.scrollWidth > el.clientWidth + 1) {
+      const key = el.closest('[data-testid="kv"]')?.getAttribute("data-key") ?? "?";
+      out.push(`${key} ${el.className} ${el.scrollWidth} > ${el.clientWidth} : ${(el.textContent ?? "").trim()}`);
+    }
+  }
+  return out;
 }

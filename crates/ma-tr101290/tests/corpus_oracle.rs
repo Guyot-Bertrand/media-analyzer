@@ -659,7 +659,11 @@ fn injected_defects_are_found_at_their_positions() {
 #[ma_trace::covers("TS.ORACLE.01")]
 #[test]
 fn flood_counts_equal_the_manifest_and_tsduck() {
-    let files: Vec<_> = all().iter().filter(|e| e.has("tr_flood")).collect();
+    // `tr_flood_5m` (`big`, banc de mesure du rapport à 5 M de messages) n'est pas généré ici.
+    let files: Vec<_> = all()
+        .iter()
+        .filter(|e| e.has("tr_flood") && !e.big)
+        .collect();
     assert_eq!(files.len(), 1);
     for e in files {
         let a = analyze_unmuted(&e.name);

@@ -187,6 +187,7 @@ fn sequence_header_and_extensions() {
             progressive_sequence: Some(false),
             chroma_format: Some(1),
             display_size: None,
+            matrix_coefficients: None,
             mpeg1: false,
         }
     );
@@ -215,6 +216,8 @@ fn sequence_header_and_extensions() {
     let q = ctx.sequence().unwrap();
     assert_eq!(q.display_size, Some((704, 576)));
     assert_eq!(q.sar(), Some((12, 11)));
+    // Couleurs (M7, Tâche 8) : matrice 5 déclarée par l'extension d'affichage.
+    assert_eq!(q.matrix_coefficients, Some(5));
 }
 
 #[test]

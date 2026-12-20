@@ -26,11 +26,7 @@ async fn info(b: &ma_bridge::Bridge, token: Option<&str>) -> Value {
 
 #[tokio::test]
 async fn host_info_gives_version_mode_and_whether_a_token_is_needed() {
-    for (mode, name) in [
-        (Mode::Foreground, "foreground"),
-        (Mode::Serve, "serve"),
-        (Mode::Dev, "dev"),
-    ] {
+    for (mode, name) in [(Mode::Foreground, "foreground"), (Mode::Dev, "dev")] {
         let h = start(BridgeConfig {
             mode,
             version: "0.6.0".into(),
@@ -91,7 +87,7 @@ async fn quit_is_accepted_in_the_foreground_and_resolves_quit_requested() {
 
 #[tokio::test]
 async fn quit_is_refused_outside_the_foreground() {
-    for mode in [Mode::Serve, Mode::Dev] {
+    for mode in [Mode::Dev] {
         let h = start(BridgeConfig { mode, ..cfg() }).await;
         let b = &h.bridge;
         let r = post(b, "/host/quit")

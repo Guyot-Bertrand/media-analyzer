@@ -32,6 +32,15 @@ pub enum Param {
     Text(String),
 }
 
+/// Origine de l'heure d'arrivée d'un paquet. Aujourd'hui toujours estimée d'après les PCR
+/// (`ma_ts::ArrivalClock`, débit médian) : l'horodatage d'un TS de 192 octets n'est pas lu.
+/// D'autres origines (« lue dans le fichier ») viendront plus tard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArrivalSource {
+    /// Extrapolée d'après les PCR.
+    Estimated,
+}
+
 /// Déclaration d'un message : identifiant Fluent (`[a-z][a-z0-9-]*`) et noms de variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MsgDef {
@@ -55,6 +64,9 @@ pub struct Message {
     pub program: Option<u16>,
     /// Instant d'arrivée du paquet, en ticks de 27 MHz ([`crate::TICKS_PER_SECOND`]).
     pub arrival: Option<i64>,
+    /// Origine de l'heure d'arrivée dont dépend le contrôle qui a levé ce message ; `None` si le
+    /// contrôle ne dépend pas de l'heure d'arrivée (posée par l'observateur qui lève le message).
+    pub arrival_source: Option<ArrivalSource>,
     /// Occurrence qui a provoqué celle-ci.
     pub cause: Option<Cause>,
     pub params: Vec<(&'static str, Param)>,
@@ -80,6 +92,7 @@ impl Message {
             packet: None,
             program: None,
             arrival: None,
+            arrival_source: None,
             cause: None,
             params: Vec::new(),
             declared: def.params,
@@ -136,6 +149,13 @@ impl Message {
     #[must_use]
     pub fn arrival(mut self, t: i64) -> Message {
         self.arrival = Some(t);
+        self
+    }
+
+    /// Le contrôle qui lève ce message dépend de l'heure d'arrivée, estimée d'après les PCR.
+    #[must_use]
+    pub fn estimated(mut self) -> Message {
+        self.arrival_source = Some(ArrivalSource::Estimated);
         self
     }
 
@@ -216,6 +236,16 @@ mod tests {
         assert_eq!(
             (m.packet, m.program, m.arrival, m.cause),
             (Some(1_010), Some(3), Some(-27_000_000), Some(cause))
+        );
+    }
+
+    #[test]
+    fn estimated_marks_the_arrival_source() {
+        let plain = Message::new(&DEF, Severity::Error, Family::Tr101290, "p1");
+        assert_eq!(plain.arrival_source, None);
+        assert_eq!(
+            plain.estimated().arrival_source,
+            Some(ArrivalSource::Estimated)
         );
     }
 }

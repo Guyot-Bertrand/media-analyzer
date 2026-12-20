@@ -373,7 +373,7 @@ pub(crate) fn build(inputs: &Inputs) -> Structure {
                 inputs.indexed,
             )
         }
-        RootInfo::TransportStream { packet_size } => node(
+        RootInfo::TransportStream { packet_size, .. } => node(
             "ts".into(),
             NodeKind::TransportStream {
                 ts_id: None,

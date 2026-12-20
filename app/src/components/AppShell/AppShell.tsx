@@ -7,8 +7,11 @@
 // thumbnails, panel-report, statusbar). N'existe qu'avec un fichier ouvert (sinon : accueil) ;
 // l'ouverture et ses dialogues sont communs aux deux écrans (`OpenFlowProvider`) ; un fichier qui
 // survole la fenêtre surligne l'écran (`data-dragging`) avant d'être déposé (remplace le fichier courant).
+// « Exporter la vue » (RPT.EXPORT.01) : contenu de la vue courante (`viewToExport`), structure ou
+// données de l'image, figés au choix de l'entrée du menu puis exportés par le dialogue d'export ;
+// inactif, avec sa raison, sur la vue Vidéo (une image décodée n'a pas de contenu exportable).
 import { useAnyModal } from "../Dialog/modal";
-import type { StructureNode } from "@contract";
+import type { ExportedView, SessionId, StructureNode } from "@contract";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   Group,
@@ -20,13 +23,19 @@ import {
 } from "react-resizable-panels";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
-import { useApp, useAppStore } from "../../store/context";
+import { useApp, useAppStore, useClient } from "../../store/context";
+import { asFailure } from "../../api/errors";
+import type { Failure } from "../EmptyState/EmptyState";
 import type { PanelHidden, UiPrefs } from "../../store/prefs";
 import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
 import { tabsFor, type SelectionKind } from "../Tabs/tabs";
+import { useTabLeds } from "../Tabs/useTabLeds";
 import { useOpenFlow } from "../OpenDialog/openFlow";
+import { ExportDialog, type ExportSource } from "../ExportDialog/ExportDialog";
+import type { MenuItem } from "../TitleBar/Menu";
+import { pidsOf, trFilterPids } from "../TransportView/indicators";
 import { SETTINGS_SHORTCUT, sectionOfTab, useSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
@@ -37,11 +46,12 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
-import { formatPid } from "../../format/pid";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
 import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
+import { StreamHead } from "./StreamHead";
+import { fedByTransport, transportRunning } from "./exportPartial";
 import "./AppShell.css";
 
 /** Genre d'un flux de l'arbre, cherché par PID. */
@@ -57,6 +67,37 @@ function streamKind(node: StructureNode, pid: number): SelectionKind {
   }
   return null;
 }
+
+/** État des vues que l'export d'une vue relit, figé au choix de l'export. */
+export interface ViewExportContext {
+  /** Image courante : piste et rang de décodage ; `null` sans image courante. */
+  frame: { video: number; decodeIdx: number } | null;
+  /** PID du filtre de la vue Transport (vide : aucun filtre). */
+  trPids: number[];
+  /** Fenêtre des statistiques de la vue Débits (ms). */
+  bitrateWindowMs: number;
+}
+
+/**
+ * Contenu exporté par « Exporter la vue » pour l'onglet `tab` : Syntaxe ⇒ arbres de l'image
+ * courante, Transport ⇒ résumé TR 101 290 sous le filtre de la vue, Débits ⇒ statistiques sur la
+ * fenêtre choisie. `null` : rien à exporter (Vidéo, Syntaxe sans image courante, onglet inconnu).
+ */
+export function viewToExport(tab: string | null, ctx: ViewExportContext): ExportedView | null {
+  switch (tab) {
+    case "syntax":
+      return ctx.frame === null ? null : { type: "syntax_tree", video: ctx.frame.video, decode_idx: ctx.frame.decodeIdx };
+    case "transport":
+      return { type: "tr_summary", pids: ctx.trPids };
+    case "bitrate":
+      return { type: "bitrates", window_ms: ctx.bitrateWindowMs };
+    default:
+      return null;
+  }
+}
+
+/** Ce que propose le menu d'export : la vue courante, la structure, les données de l'image. */
+type ExportChoice = "view" | "structure" | "frame";
 
 /** Fenêtre étroite (moins de `NARROW_WIDTH` px), suivie. */
 export function useNarrow(): boolean {
@@ -95,6 +136,9 @@ function Region({
     </Tooltip>
   );
 }
+
+/** Style de la rangée des panneaux (constante : même objet à chaque rendu). */
+const ROW_HEIGHT = { height: "auto" } as const;
 
 /** Rail d'un panneau masqué : bouton qui le réaffiche. */
 function Rail({ id, onShow }: { id: PanelId; onShow: () => void }): JSX.Element {
@@ -179,11 +223,95 @@ export function AppShell(): JSX.Element {
     else kind = "ts";
   }
   const tabs = tabsFor({ kind });
+  const leds = useTabLeds(ready ? sessionId : null);
   const [chosenTab, setChosenTab] = useState<string | null>(null);
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
     tabs.find((tab) => tab.available)?.id ??
     null;
+
+  // Export : l'état des vues (image courante, filtre, fenêtre) est lu au choix de l'entrée, jamais
+  // suivi au rendu (un pas d'image ne lit rien de plus).
+  const client = useClient();
+  const hasCurrent = useApp((s) => s.current !== null);
+  const transportBusy = useApp((s) => transportRunning(s.jobs));
+  const [exporting, setExporting] = useState<{ session: SessionId; source: ExportSource } | null>(null);
+  /** Dernier export choisi : la réponse d'un choix plus ancien est ignorée. */
+  const exportAsked = useRef(0);
+  const openExport = (choice: ExportChoice): void => {
+    const s = store.getState();
+    const session = s.sessionId;
+    if (session === null) return;
+    const asked = ++exportAsked.current;
+    // Image, filtre et fenêtre figés maintenant : l'export est celui que le dialogue annonce.
+    const cur = s.current;
+    const tab = activeTab;
+    const trPids = trFilterPids(s.trFilter, pidsOf(root).programs).pids;
+    const bitrateWindowMs = s.bitrateWindowMs;
+    const show = (frame: ViewExportContext["frame"]): void => {
+      if (asked !== exportAsked.current) return;
+      const view: ExportedView | null =
+        choice === "structure"
+          ? { type: "structure" }
+          : choice === "frame"
+            ? frame === null
+              ? null
+              : { type: "frame_data", video: frame.video, decode_idx: frame.decodeIdx }
+            : viewToExport(tab, { frame, trPids, bitrateWindowMs });
+      if (view === null) return;
+      const named = frame !== null && cur !== null && (view.type === "syntax_tree" || view.type === "frame_data");
+      setExporting({ session, source: { kind: "view", view, ...(named ? { presIdx: cur.presIdx } : {}) } });
+    };
+    const needsFrame = choice === "frame" || (choice === "view" && tab === "syntax");
+    if (!needsFrame || cur === null) {
+      show(null);
+      return;
+    }
+    // Dialogue ouvert tout de suite sur l'image choisie, en attente de son rang de décodage (une
+    // lecture, au choix de l'export seulement) ; un échec y est dit.
+    const type = choice === "frame" ? "frame_data" : "syntax_tree";
+    const waiting = (problem: Failure | "missing" | null): void => {
+      if (asked !== exportAsked.current) return;
+      setExporting({ session, source: { kind: "frame", type, presIdx: cur.presIdx, problem } });
+    };
+    waiting(null);
+    client.query("frames_window", { session, video: cur.video, mode: "all", pres_idx: cur.presIdx, count: 1 }).then(
+      (w) => {
+        const item = w.video === cur.video ? w.items.find((i) => i.pres_idx === cur.presIdx) : undefined;
+        if (item === undefined) waiting("missing");
+        else show({ video: cur.video, decodeIdx: item.decode_idx });
+      },
+      (e: unknown) => waiting(asFailure(e)),
+    );
+  };
+  /** Dialogue fermé : une lecture encore en vol ne le rouvre pas. */
+  const closeExport = (): void => {
+    exportAsked.current++;
+    setExporting(null);
+  };
+  const activeSpec = tabs.find((tab) => tab.id === activeTab);
+  const viewName = activeSpec === undefined ? "" : t(activeSpec.labelId);
+  const viewExportable = activeTab === "transport" || activeTab === "bitrate" || (activeTab === "syntax" && hasCurrent);
+  const exportTip = t(!ready ? "tb-export-none-tip" : activeTab === "video" ? "tb-export-video-tip" : "tb-export-tip");
+  const exportItems: MenuItem[] =
+    !ready || activeTab === "video"
+      ? []
+      : [
+          ...(viewExportable
+            ? [
+                {
+                  id: "view",
+                  label: t("export-menu-view", { view: viewName }),
+                  tip: t("export-menu-view-tip", { view: viewName }),
+                  run: () => openExport("view"),
+                },
+              ]
+            : []),
+          { id: "structure", label: t("export-menu-structure"), tip: t("export-menu-structure-tip"), run: () => openExport("structure") },
+          ...(hasCurrent
+            ? [{ id: "frame", label: t("export-menu-frame"), tip: t("export-menu-frame-tip"), run: () => openExport("frame") }]
+            : []),
+        ];
 
   const openSettings = (): void => settings.openSettings(sectionOfTab(activeTab));
   const shortcuts: Shortcut[] = [
@@ -209,8 +337,10 @@ export function AppShell(): JSX.Element {
         hidden={hidden}
         onTogglePanel={togglePanel}
         onOpen={() => flow.showOpenDialog()}
+        onOpenRecent={(path) => flow.open(path)}
         onCloseFile={() => flow.closeFile()}
         onSettings={openSettings}
+        exportMenu={{ items: exportItems, tip: exportTip }}
         file={file === null ? null : { name: file.name, path: file.path }}
         opening={flow.opening}
         navigation={
@@ -240,6 +370,10 @@ export function AppShell(): JSX.Element {
                 defaultLayout={horizontal}
                 onLayoutChanged={onUserLayout(["structure", "data"])}
                 className="shell-group"
+                // Hauteur de la rangée (étirement), jamais le 100 % de la bibliothèque : WebKitGTK le
+                // calculait sur le contenu le plus haut (panneau Données), si bien que la rangée passait
+                // sous les vignettes et que la vidéo changeait de taille avec ce contenu.
+                style={ROW_HEIGHT}
               >
                 <Panel id="structure" className="shell-panel">
                   {!hidden.structure && (
@@ -252,16 +386,9 @@ export function AppShell(): JSX.Element {
                 <Panel id="center" className="shell-panel">
                   <div className="center">
                     <div className="center-head">
-                      <TabBar tabs={tabs} active={activeTab} onSelect={setChosenTab} />
+                      <TabBar tabs={tabs} active={activeTab} onSelect={setChosenTab} leds={leds} />
                       <div className="center-spacer" />
-                      {selection.pid !== null && (
-                        <Tooltip content={t("stream-selected-tip")}>
-                          <div className="center-stream" tabIndex={0}>
-                            <span>{t("stream-selected")}</span>
-                            <span className="mono">{formatPid(selection.pid, hexUpper)}</span>
-                          </div>
-                        </Tooltip>
-                      )}
+                      {ready && <StreamHead root={root} hexUpper={hexUpper} />}
                     </div>
                     {ready && (
                       // Place réservée au bandeau : son arrivée ou son retrait ne décale pas la vue
@@ -315,7 +442,15 @@ export function AppShell(): JSX.Element {
         </Group>
         {hidden.report && <Rail id="report" onShow={() => togglePanel("report")} />}
       </div>
-      <StatusBar />
+      <StatusBar root={root} />
+      {exporting !== null && (
+        <ExportDialog
+          session={exporting.session}
+          source={exporting.source}
+          running={transportBusy && exporting.session === sessionId && fedByTransport(exporting.source)}
+          onClose={closeExport}
+        />
+      )}
     </div>
   );
 }

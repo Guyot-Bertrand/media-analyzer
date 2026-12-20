@@ -1,21 +1,37 @@
-// Mesures de l'interface réelle dans la fenêtre Tauri (M6b, Tâche 13 ; `docs/13-mesures-m6b.md`).
-// Lancé seulement avec `MA_MEASURE=1` (`wdio.conf.ts` ne prend alors que ce fichier), jamais par la
-// CI ; aucun `covers` : ce banc ne couvre aucune exigence. Fichiers déposés par `test_drop` (corpus
-// généré, `uhd_big` compris) ; durées prises dans la page (`../bridge/measure.ts`), appels du moteur
-// relevés autour de `__TAURI_INTERNALS__.invoke`, mémoire résidente lue dans `/proc` pour
-// `media-analyzer` et ses processus WebKit (ceux de cette exécution seulement). Résultats :
-// `$MA_MEASURE_OUT/window.json` (défaut `target/bench/m6b/ui`).
+// Mesures de l'interface réelle dans la fenêtre Tauri (M6b, Tâche 13 ; `docs/13-mesures-m6b.md` ;
+// M7, Tâches 13 et 14 : `cargo xtask measure`). Lancé seulement avec `MA_MEASURE=1` (`wdio.conf.ts`
+// ne prend alors que ce fichier), jamais par la CI ; aucun `covers` : les exigences mesurées sont
+// jugées par `cargo xtask measure` d'après `window.json`. Fichiers déposés par `test_drop` (corpus
+// généré, `uhd_big` et `tr_flood_5m` compris) ; durées prises dans la page (`../bridge/measure.ts`,
+// `./measure-page.ts`), appels du moteur relevés autour de `__TAURI_INTERNALS__.invoke`, mémoire
+// résidente lue dans `/proc` pour `media-analyzer` et ses processus WebKit (ceux de cette exécution
+// seulement). Résultats : `$MA_MEASURE_OUT/window.json` (défaut `target/bench/m7/ui`).
+// `MA_MEASURE_SCREEN=real` (script `measure:screen`) : fenêtre sur l'écran réel, sans Xvfb ; le
+// fichier enregistre alors `screen: "real"`.
+//
+// Étiquettes des tests lancés par `cargo xtask measure` (`MA_MEASURE_GREP`) : `@uhd` (deux tests sur
+// `uhd_big` : d'abord le parcours des campagnes de la 1re partie, pas, sauts et mémoire, dans leurs
+// conditions, sur l'application tout juste lancée ; puis ouverture à cache froid du fichier, saut
+// au-delà de l'index, réponse pendant les tâches de fond, annulation et transferts), `@scale`
+// (rapport à 5 M de messages, application relancée), `@nfs` (partage NFS de
+// `packaging/ci/nfs-latency.sh`, `MA_MEASURE_NFS_DIR`), `@software` (passe en décodage logiciel,
+// application relancée avec `video.hw_decode = off`, résultats dans `window-software.json`) ;
+// `@measure` : tous.
+// `MA_MEASURE_CHAIN=1` : vérification de la chaîne, sans les longues séries de pas et de sauts ni le
+// repos (résultats incomplets, jamais une campagne).
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { $, $$, browser } from "@wdio/globals";
 import {
+  JUMP_SEED,
   jumpTargets,
   lastFrame,
+  limited,
   type NavAction,
-  type NavPlan,
   type NavResult,
+  pacedNextPlan,
   pageNav,
   pageProgress,
   pageReportEnd,
@@ -25,10 +41,16 @@ import {
   stepActions,
   waitCalm,
 } from "../bridge/measure";
-import { guardConsole, instancePids, invoke, session, until, waitFilesReady, waitOpened } from "./harness";
+import { jumpSeries, jumpStart, navSeries, navWith, recorder, summary } from "../measure/common";
+import { pageCalls, pageInstrument, type Call } from "./calls";
+import { catalogue, guardConsole, instancePids, invoke, relaunch as restartSession, session, until, waitFilesReady, waitOpened } from "./harness";
+import { GOTO_PENDING, jumpBeyondFailed, pageCancel, pageHasText, pageJumpBeyond, pageOpenFirst, pageRespond, pageSizes } from "./measure-page";
 
 const ENABLED = process.env["MA_MEASURE"] === "1";
-const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m6b/ui", import.meta.url));
+const OUT = process.env["MA_MEASURE_OUT"] || fileURLToPath(new URL("../../../target/bench/m7/ui", import.meta.url));
+const REPO = fileURLToPath(new URL("../../..", import.meta.url));
+/** Vérification de la chaîne : séries longues et repos sautés. */
+const CHAIN = process.env["MA_MEASURE_CHAIN"] === "1";
 
 /** Images de `uhd_big` (segment de 1000 images bouclé, `11-mesures-m5.md`) et de `ts_cbr25`. */
 const UHD_FRAMES = 62_000;
@@ -39,6 +61,16 @@ const FLOOD_LAST = 220_193;
 const OPENINGS = 20;
 /** Repos de la fenêtre avant le relevé (10 min ; `MA_MEASURE_REST_S` pour un essai court). */
 const REST_MS = Number(process.env["MA_MEASURE_REST_S"] ?? 600) * 1000;
+/** Ouvertures de `uhd_big` à cache froid (PERF.OPEN.01). */
+const COLD_OPENINGS = 3;
+/** Essais d'annulation de l'analyse de `uhd_big` (PERF.JOB.01). */
+const CANCELS = 5;
+/** Affichages et fins du rapport de `tr_flood_5m` (RPT.SCALE.01). */
+const SCALE_RUNS = 10;
+/** Séries de chaque tour du banc de bisection (`@bisect`) : suivant, précédent, sauts, suivant à 200 ms. */
+const BISECT_SERIES = 4;
+/** Pas de la série des transferts au zoom Ajusté (PERF.XFER.01). */
+const XFER_STEPS = 50;
 
 // ── Relevés du processus ─────────────────────────────────────────────────────────────────────
 
@@ -104,6 +136,13 @@ function cpuTicks(pid: number): number {
   }
 }
 
+/** Tops d'horloge de toute la machine (`/proc/stat`, ligne `cpu`) : occupés, et au repos (idle + iowait). */
+function machineTicks(): { busy: number; idle: number } {
+  const f = (readFileSync("/proc/stat", "utf8").split("\n")[0] ?? "").trim().split(/\s+/).slice(1, 8).map(Number);
+  const idle = (f[3] ?? 0) + (f[4] ?? 0);
+  return { busy: f.reduce((a, b) => a + b, 0) - idle, idle };
+}
+
 interface Rss {
   t: number;
   totalMiB: number;
@@ -156,65 +195,6 @@ function peak(samples: Rss[]): Rss {
 
 // ── Relevé des appels du moteur ─────────────────────────────────────────────────────────────
 
-interface Call {
-  m: string;
-  t0: number;
-  t1: number;
-  job: number | null;
-}
-
-/**
- * Enveloppe `fetch` (banc seulement) : `invoke` de Tauri passe par `fetch("ipc://localhost/<commande>")`
- * (`__TAURI_INTERNALS__.invoke` n'est pas modifiable) ; relève méthode, durée et tâche différée de
- * chaque `engine_call`.
- */
-function pageInstrument(): boolean {
-  const w = window as unknown as { __maBenchCalls?: Call[] };
-  if (w.__maBenchCalls !== undefined) return true;
-  w.__maBenchCalls = [];
-  const orig = window.fetch.bind(window);
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url.startsWith("frame://localhost/")) {
-      // Octets (`frame_pixels`, `syntax_bytes`) : durée jusqu'aux en-têtes de la réponse.
-      const t0 = performance.now();
-      const res = await orig(input, init);
-      (w.__maBenchCalls ??= []).push({
-        m: `bytes:${url.slice("frame://localhost/".length).split("?")[0]}`,
-        t0,
-        t1: performance.now(),
-        job: null,
-      });
-      return res;
-    }
-    if (!url.startsWith("ipc://localhost/engine_call") || typeof init?.body !== "string") return orig(input, init);
-    const payload = JSON.parse(init.body) as { method?: string; request?: { job?: number } };
-    const method = String(payload.method);
-    const t0 = performance.now();
-    const res = await orig(input, init);
-    const t1 = performance.now();
-    let job: number | null = method === "job_result" ? Number(payload.request?.job) : null;
-    if (job === null) {
-      try {
-        const v = (await res.clone().json()) as { type?: string; job?: number } | null;
-        if (v !== null && v.type === "deferred" && typeof v.job === "number") job = v.job;
-      } catch {
-        // Réponse non JSON : rien à relever.
-      }
-    }
-    (w.__maBenchCalls ??= []).push({ m: method, t0, t1, job });
-    return res;
-  };
-  return true;
-}
-
-function pageCalls(): Call[] {
-  const w = window as unknown as { __maBenchCalls?: Call[] };
-  const out = w.__maBenchCalls ?? [];
-  w.__maBenchCalls = [];
-  return out;
-}
-
 /** Durées d'une méthode : appel seul, et appel + `job_result` de sa tâche différée. */
 function callStats(calls: Call[], method: string): Record<string, unknown> {
   const direct = calls.filter((c) => c.m === method);
@@ -225,50 +205,50 @@ function callStats(calls: Call[], method: string): Record<string, unknown> {
 
 // ── Pilotage ────────────────────────────────────────────────────────────────────────────────
 
-const results: Record<string, unknown> = { started: new Date().toISOString(), series: [] as unknown[] };
-const series = results["series"] as unknown[];
+const rec = recorder(OUT, "window.json", assertVisible);
+const { results, series, save, record } = rec;
 
-function save(): void {
-  mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(OUT, "window.json"), JSON.stringify(results, null, 2));
+/** Limite des petits `execute` de la page (relevés, sondes) : large, mais jamais une heure de silence. */
+const EXEC_LIMIT_MS = 120_000;
+/** Limite d'un affichage ou d'une fin de rapport (leurs attentes internes sont de 60 s). */
+const REPORT_LIMIT_MS = 300_000;
+
+/** Échoue si la page n'est pas visible : une page masquée n'est pas peinte, la mesure n'aurait aucun sens. */
+async function assertVisible(): Promise<void> {
+  const state = await limited("visibilityState", EXEC_LIMIT_MS, browser.execute(() => document.visibilityState));
+  if (state !== "visible") throw new Error(`document.visibilityState vaut « ${state} » avant une série : fenêtre non visible`);
 }
 
-async function record(name: string, run: () => Promise<Record<string, unknown>>): Promise<void> {
-  const guard = await waitCalm();
-  const t0 = new Date().toISOString();
-  const value = await run();
-  series.push({ name, started: t0, launchLoad: guard.load, waitedS: guard.waitedS, endLoad: loadNow(), ...value });
-  save();
+/** Écran, taille intérieure, `devicePixelRatio` et rendu WebGL de la page (relevé de `screen`). */
+async function pageScreen(): Promise<Record<string, unknown>> {
+  const page = await limited("pageScreen", EXEC_LIMIT_MS, browser.execute(() => {
+    const gl = document.createElement("canvas").getContext("webgl");
+    const ext = gl?.getExtension("WEBGL_debug_renderer_info");
+    return {
+      inner: [window.innerWidth, window.innerHeight, window.devicePixelRatio],
+      webglRenderer: gl !== null && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : null,
+    };
+  }));
+  return { screen: process.env["MA_MEASURE_SCREEN"] === "real" ? "real" : "xvfb", ...page };
 }
 
-/** Charge à la fin d'une série (relevé, pas une garde). */
-function loadNow(): number {
-  return Number(readFileSync("/proc/loadavg", "utf8").split(" ")[0]);
-}
+/** Série de navigation dans la page, bornée côté Node (`navWith`). */
+const nav = navWith(async (plan) => await browser.execute(pageNav, plan));
 
-async function nav(plan: NavPlan): Promise<NavResult> {
-  return browser.execute(pageNav, plan);
-}
+/** Appels bruts des séries, à part de `window.json` (`window-calls.json`) : détail d'un pas lent. */
+const rawCalls: Record<string, Call[]> = {};
 
 /** Durées de chaque méthode appelée pendant `run` (appels du moteur et octets de `frame://`). */
-async function withCalls(run: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
-  await browser.execute(pageCalls);
+async function withCalls(name: string, run: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
   const value = await run();
-  const calls = await browser.execute(pageCalls);
+  const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+  rawCalls[name] = calls;
+  mkdirSync(OUT, { recursive: true });
+  writeFileSync(join(OUT, "window-calls.json"), JSON.stringify(rawCalls));
+  const timers = calls.flatMap((c) => (c.m === "nav_targets" && c.timerMs !== null ? [c.timerMs] : []));
   const methods = [...new Set(calls.map((c) => c.m))].sort();
-  return { ...value, calls: Object.fromEntries(methods.map((m) => [m, stats(calls.filter((c) => c.m === m).map((c) => c.t1 - c.t0))])) };
-}
-
-function summary(r: NavResult): Record<string, unknown> {
-  return {
-    ...stats(r.ms),
-    commit: stats(r.commitMs),
-    bytes: stats(r.bytesMs.filter((v) => !Number.isNaN(v))),
-    badPixels: r.badPixels,
-    unchecked: r.unchecked,
-    timeouts: r.timeouts,
-    raw: r.ms.map((v) => Math.round(v * 10) / 10),
-  };
+  return { ...value, timerAtNavTargets: stats(timers), calls: Object.fromEntries(methods.map((m) => [m, stats(calls.filter((c) => c.m === m).map((c) => c.t1 - c.t0))])) };
 }
 
 /** Onglet de la vue centrale (`video`, `transport`…). */
@@ -325,45 +305,170 @@ async function decodeMode(): Promise<string | null> {
   return (await m.isExisting()) ? m.getAttribute("data-mode") : null;
 }
 
-/** 200 pas suivants, 200 précédents (un toutes les 200 ms, le 1er après le saut exclu), sauts. */
-async function navSeries(file: string, total: number, modulo: number, jumps: number): Promise<void> {
-  const fwdFrom = total > 1000 ? Math.floor(total / 4) : 0;
-  const backFrom = total > 1000 ? Math.floor(total / 2) : total - 1;
-  const prevActions = stepActions("ArrowLeft", backFrom, 200, true);
-  await record(`${file}:next`, () =>
-    withCalls(async () =>
-      summary(
-        await nav({ label: `${file}-next`, actions: stepActions("ArrowRight", fwdFrom, 200, false), paceMs: 0, timeoutMs: 30_000, modulo }),
-      ),
-    ),
-  );
-  await record(`${file}:prev`, () =>
-    withCalls(async () =>
-      summary(
-        await nav({
-          label: `${file}-prev`,
-          actions: prevActions,
-          paceMs: 200,
-          timeoutMs: 30_000,
-          modulo,
-        }),
-      ),
-    ),
-  );
-  await record(`${file}:jump`, () =>
-    withCalls(async () => {
-      const targets = jumpTargets(total, jumps, lastFrame(prevActions));
-      const r = await nav({
-        label: `${file}-jump`,
-        actions: targets.map((to) => ({ type: "jump", to, measure: true })),
-        paceMs: 0,
-        timeoutMs: 30_000,
-        modulo,
-      });
-      return { ...summary(r), first50: stats(r.ms.slice(0, 50)) };
-    }),
-  );
+// ── Cache de pages, mémoire du moteur, lectures de la page (bancs de la Tâche 14) ──────────────
+
+/** Outil du cache de pages du banc NFS de M2a : `POSIX_FADV_DONTNEED` et `mincore`, sans droits. */
+const CACHE_PY = join(REPO, "tools/nfs-bench/cache.py");
+
+/** Retire `files` du cache de pages, puis rend la plus grande part encore résidente (%). */
+function evict(files: string[]): number {
+  execFileSync("python3", ["-I", CACHE_PY, "drop", ...files], { timeout: 60_000 });
+  const out = execFileSync("python3", ["-I", CACHE_PY, "resident", ...files], { encoding: "utf8", timeout: 60_000 });
+  const parts = [...out.matchAll(/\(([\d.]+) %\)/g)].map((m) => Number(m[1]));
+  if (parts.length !== files.length) throw new Error(`cache.py resident : sortie inattendue : ${out}`);
+  return Math.max(...parts);
 }
+
+/** Mémoire résidente du seul processus `media-analyzer` (le moteur), toutes les 200 ms jusqu'à `stop()`. */
+function engineSampler(pid: number): { stop(): number[] } {
+  const seen = [statusKiB(pid, "VmRSS") / 1024];
+  const timer = setInterval(() => seen.push(statusKiB(pid, "VmRSS") / 1024), 200);
+  samplers.add(timer);
+  return {
+    stop: () => {
+      clearInterval(timer);
+      samplers.delete(timer);
+      seen.push(statusKiB(pid, "VmRSS") / 1024);
+      return seen;
+    },
+  };
+}
+
+/** Dépose `path` et attend sa 1re image peinte (mesure dans la page). */
+async function openFirst(path: string, timeoutMs = 120_000): Promise<{ ms: number; titleMs: number }> {
+  return await limited("pageOpenFirst", timeoutMs + EXEC_LIMIT_MS, browser.execute(pageOpenFirst, { path, timeoutMs }));
+}
+
+/** Saut (« Aller à ») vers `to`, non mesuré : l'image affichée n'est plus l'image 0. */
+async function moveTo(to: number, modulo: number): Promise<void> {
+  await nav({ label: `move-${to}`, actions: [{ type: "jump", to, measure: false }], paceMs: 0, timeoutMs: 60_000, modulo });
+}
+
+/** Session ouverte, lue dans les requêtes du moteur relevées (`request.session`). */
+function sessionOf(calls: Call[]): number | null {
+  for (const c of [...calls].reverse()) {
+    const s = (c.request as { session?: unknown } | null)?.session;
+    if (typeof s === "number") return s;
+  }
+  return null;
+}
+
+/**
+ * Tailles des corps `frame://` relevés (`size`), séparées entre images principales (tickets rendus
+ * par `request_frame`) et autres (vignettes de `request_thumbnails`).
+ */
+function mainSizes(calls: Call[]): { main: number[]; thumbs: number[] } {
+  const tickets = new Set(calls.flatMap((c) => (c.m === "request_frame" && c.ticket !== null ? [c.ticket] : [])));
+  const main: number[] = [];
+  const thumbs: number[] = [];
+  for (const c of calls) {
+    if (c.m !== "bytes:frame_pixels" || c.size === null) continue;
+    const ticket = ticketOf(c);
+    (ticket !== null && tickets.has(ticket) ? main : thumbs).push(c.size);
+  }
+  return { main, thumbs };
+}
+
+/** Ticket d'une lecture d'octets `frame://…?q={…"ticket":n…}`, `null` si l'adresse n'en porte pas. */
+function ticketOf(c: Call): number | null {
+  if (typeof c.request !== "string") return null;
+  try {
+    const q = new URL(c.request).searchParams.get("q");
+    const t = q === null ? null : (JSON.parse(q) as { ticket?: unknown }).ticket;
+    return typeof t === "number" ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Découpe de chaque pas mesuré de `r` (Tâche 17a) d'après les appels relevés pendant la série :
+ * touche → envoi de `request_frame` (`toRequest`), envoi → octets de son ticket reçus (`engine` :
+ * appel, décodage, événement `frame` et lecture des octets), octets → image peinte (`page`), et
+ * durée de l'appel `request_frame` seul (`requestCall`). Un pas sans `request_frame` ou sans
+ * octets de son ticket entre la touche et le rendu n'est pas découpé (`unsplit`).
+ */
+function stepSplit(r: NavResult, calls: Call[]): Record<string, unknown> {
+  const toRequest: number[] = [];
+  const engine: number[] = [];
+  const page: number[] = [];
+  const requestCall: number[] = [];
+  let unsplit = 0;
+  r.startMs.forEach((t0, i) => {
+    const end = t0 + (r.commitMs[i] ?? NaN);
+    const req = calls.filter((c) => c.m === "request_frame" && c.t0 >= t0 && c.t0 <= end).at(-1);
+    const bytes =
+      req === undefined
+        ? undefined
+        : calls.find((c) => c.m === "bytes:frame_pixels" && c.t1 >= req.t0 && c.t1 <= end && (req.ticket === null || ticketOf(c) === req.ticket));
+    const ms = r.ms[i];
+    if (req === undefined || bytes === undefined || ms === undefined) {
+      unsplit += 1;
+      return;
+    }
+    toRequest.push(req.t0 - t0);
+    engine.push(bytes.t1 - req.t0);
+    page.push(ms - (bytes.t1 - t0));
+    requestCall.push(req.t1 - req.t0);
+  });
+  const navTargets = calls.filter((c) => c.m === "nav_targets").map((c) => c.t1 - c.t0);
+  return { toRequest: stats(toRequest), engine: stats(engine), page: stats(page), requestCall: stats(requestCall), navTargets: stats(navTargets), unsplit };
+}
+
+/** Compteurs du service d'images de `session` (`test_frame_stats`), `null` sans image demandée. */
+async function frameStats(sessionId: number): Promise<{ full_res_transfers: number } | null> {
+  return invoke<{ full_res_transfers: number } | null>("test_frame_stats", { session: sessionId });
+}
+
+/** Messages d'erreur d'un fichier tronqué ou modifié pendant la lecture, en français et en anglais. */
+function readErrorTexts(): string[] {
+  return (["fr", "en"] as const).flatMap((l) => ["err-io-truncated", "err-io-modified"].map((id) => catalogue(l, id)));
+}
+
+/** Type du système de fichiers qui porte `path` (`/proc/mounts`, point de montage le plus long). */
+function fsType(path: string): string | null {
+  let best: { mnt: string; type: string } | null = null;
+  for (const line of readFileSync("/proc/mounts", "utf8").split("\n")) {
+    const [, mnt, type] = line.split(" ");
+    if (mnt === undefined || type === undefined) continue;
+    const dir = mnt.replace(/\\040/g, " ");
+    if ((path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`)) && (best === null || dir.length > best.mnt.length)) {
+      best = { mnt: dir, type };
+    }
+  }
+  return best?.type ?? null;
+}
+
+/**
+ * Fenêtre prête pour le banc : accueil, abonnements, taille, visibilité, relevé des appels ; écran
+ * et instrumentation relevés dans `into` (résultats de `window.json` par défaut).
+ */
+async function prepareWindow(into: Record<string, unknown> = results): Promise<void> {
+  await browser.setTimeout({ script: 3_600_000 });
+  await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
+  await waitFilesReady();
+  await browser.setWindowSize(1920, 1080);
+  const screen = await pageScreen();
+  into["screen"] = screen["screen"];
+  into["inner"] = screen["inner"];
+  into["webglRenderer"] = screen["webglRenderer"];
+  await assertVisible();
+  into["instrumented"] = await limited("pageInstrument", EXEC_LIMIT_MS, browser.execute(pageInstrument));
+}
+
+/** Application relancée (instance neuve : moteur sans fichier ouvert avant), fenêtre prête. */
+async function restartApp(into: Record<string, unknown> = results): Promise<void> {
+  await restartSession({});
+  await prepareWindow(into);
+}
+
+/** Réglages de la session (`settings.toml` écrit par `wdio.conf.ts`, lu au démarrage du moteur). */
+function settingsFile(): string {
+  return join(session().root, "config", "media-analyzer", "settings.toml");
+}
+
+/** Passe en décodage logiciel : ses séries, à part (`window-software.json`, lu par `cargo xtask measure`). */
+const soft = recorder(OUT, "window-software.json", assertVisible);
 
 describe("measure", function () {
   guardConsole();
@@ -372,12 +477,7 @@ describe("measure", function () {
 
   before(async function () {
     if (!ENABLED) this.skip();
-    await browser.setTimeout({ script: 3_600_000 });
-    await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed(), 60_000);
-    await waitFilesReady();
-    await browser.setWindowSize(1920, 1080);
-    results["inner"] = await browser.execute(() => [window.innerWidth, window.innerHeight, window.devicePixelRatio]);
-    results["instrumented"] = await browser.execute(pageInstrument);
+    await prepareWindow();
     results["load"] = readFileSync("/proc/loadavg", "utf8").trim();
     save();
   });
@@ -388,8 +488,8 @@ describe("measure", function () {
     await indexed();
     await analysesDone(true);
     results["cbrMode"] = await decodeMode();
-    await navSeries("ts_cbr25", CBR_FRAMES, 65_536, 100);
-    results["cbrCalls"] = { cancel_job: callStats(await browser.execute(pageCalls), "cancel_job") };
+    await navSeries(rec, nav, "ts_cbr25", CBR_FRAMES, 65_536, 100, withCalls);
+    results["cbrCalls"] = { cancel_job: callStats(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)), "cancel_job") };
   });
 
   it("tr_flood report, 20 openings", async function () {
@@ -413,7 +513,7 @@ describe("measure", function () {
           60_000,
         );
         whole.push(Date.now() - t0);
-        show.push(await browser.execute(pageReportShow, FLOOD_TOTAL));
+        show.push(await limited("pageReportShow", REPORT_LIMIT_MS, browser.execute(pageReportShow, FLOOD_TOTAL)));
         // Le panneau remonté reprend l'affichage par groupes : retiré avant la fin du rapport.
         if (await group.isSelected()) await group.click();
         await until(
@@ -421,8 +521,8 @@ describe("measure", function () {
           async () => Number(await $('[data-testid="report-table"]').getAttribute("aria-rowcount")) === FLOOD_LAST + 2,
           60_000,
         );
-        end.push(await browser.execute(pageReportEnd, FLOOD_LAST));
-        calls = calls.concat(await browser.execute(pageCalls));
+        end.push(await limited("pageReportEnd", REPORT_LIMIT_MS, browser.execute(pageReportEnd, FLOOD_LAST)));
+        calls = calls.concat(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)));
       }
       return {
         show: { ...stats(show), raw: show },
@@ -455,7 +555,7 @@ describe("measure", function () {
       }
       await relaunch();
       await analysesDone(true);
-      const calls = await browser.execute(pageCalls);
+      const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
       return {
         openMs,
         stopClickToIdleMs: stops,
@@ -467,7 +567,10 @@ describe("measure", function () {
     });
   });
 
-  it("uhd_big course, cadence, memory and rest", async function () {
+  // Parcours de `uhd_big` dans l'ordre et les conditions des campagnes de la 1re partie (`t4b`,
+  // `docs/14-mesures-m7.md` §7) : 1er test étiqueté d'une campagne, donc sur l'application tout
+  // juste lancée ; les séries de la Tâche 14 viennent après (test suivant).
+  it("uhd_big course, cadence, memory and rest @measure @uhd", async function () {
     this.timeout(5_400_000);
     await waitCalm();
     const t0 = Date.now();
@@ -478,11 +581,11 @@ describe("measure", function () {
     const mem = sampler(pid);
     results["pid"] = pid;
     await tab("transport");
-    await browser.execute(pageWatchProgress);
+    await limited("pageWatchProgress", EXEC_LIMIT_MS, browser.execute(pageWatchProgress));
     await indexed();
     results["uhdIndexedMs"] = Date.now() - t0;
     await analysesDone(true);
-    const progress = await browser.execute(pageProgress);
+    const progress = await limited("pageProgress", EXEC_LIMIT_MS, browser.execute(pageProgress));
     const gaps = progress.slice(1).map((p, i) => p.t - (progress[i]?.t ?? p.t));
     series.push({
       name: "uhd_big:tr-progress",
@@ -498,11 +601,22 @@ describe("measure", function () {
     await until("image affichée", async () => (await decodeMode()) !== null, 60_000);
     results["uhdMode"] = await decodeMode();
     results["uhdStatusDecode"] = await $('[data-testid="status-decode"]').getText();
+    if (CHAIN) {
+      // Vérification de la chaîne : quelques pas seulement.
+      await record("uhd_big:chain", async () => summary(await nav({ label: "uhd_big-chain", actions: stepActions("ArrowRight", 0, 20, true), paceMs: 0, timeoutMs: 30_000, modulo: 1000 })));
+      series.push({ name: "memory-run", peak: peak(mem.stop()) });
+      save();
+      return;
+    }
     const course = sampler(pid);
-    await navSeries("uhd_big", UHD_FRAMES, 1000, 100);
+    await navSeries(rec, nav, "uhd_big", UHD_FRAMES, 1000, 100, withCalls);
     const courseSamples = course.stop();
     series.push({ name: "uhd_big:memory-course", peak: peak(courseSamples), samples: courseSamples.length });
     save();
+    // Après le relevé de mémoire du parcours, qui reste celui des campagnes précédentes.
+    await record("uhd_big:next-200ms", () =>
+      withCalls("uhd_big:next-200ms", async () => summary(await nav(pacedNextPlan("uhd_big", UHD_FRAMES, 1000)))),
+    );
     // Zoom à 100 % (région visible seulement), puis Ajustée.
     results["zoomLabel"] = await zoom(2);
     // À 100 %, la bande du numéro incrusté n'est pas dans la région visible : pas de contrôle des pixels.
@@ -546,12 +660,13 @@ describe("measure", function () {
         raw: lots.map((l) => l.ms.map((v) => Math.round(v * 10) / 10)),
       };
     });
-    results["uhdCalls"] = { cancel_job: callStats(await browser.execute(pageCalls), "cancel_job") };
+    results["uhdCalls"] = { cancel_job: callStats(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)), "cancel_job") };
     const all = mem.stop();
     const hwm: Record<string, number> = {};
     for (const p of tree(pid)) hwm[`${p.comm}:${p.pid}`] = statusKiB(p.pid, "VmHWM") / 1024;
     series.push({ name: "memory-run", peak: peak(all), hwmMiB: hwm });
     save();
+    if (CHAIN) return;
     // Repos : fichier ouvert, aucune action pendant 10 min ; mémoire puis CPU sur la dernière minute.
     await browser.pause(REST_MS - 60_000);
     const ticks0 = tree(pid).map((p) => [p.pid, cpuTicks(p.pid)] as const);
@@ -568,5 +683,416 @@ describe("measure", function () {
     });
     results["finished"] = new Date().toISOString();
     save();
+  });
+
+
+  // Banc de bisection de la navigation (Tâche 17a, `cargo xtask nav-bisect`) : début du parcours
+  // ci-dessus (ouverture, indexation, analyses, sur l'application tout juste lancée), puis
+  // `MA_MEASURE_BISECT_RUNS` tours de pas suivants (200, enchaînés), précédents (200, un toutes
+  // les 200 ms), sauts (100) et pas suivants à 200 ms (200), dans l'ordre des séries de `t4b`. Le
+  // 1er tour part des images de `t4b`, les suivants 4 000 images plus loin chacun (même place dans
+  // le GOP, images jamais vues ; sauts : autre graine). Chaque
+  // pas est découpé : touche → `request_frame`, `request_frame` → octets reçus (moteur),
+  // octets → image peinte (page). Charge (`/proc/loadavg`) relevée au début et à la fin de chaque
+  // série. Étiquette `@bisect` seulement : jamais dans une campagne `@measure`.
+  it("uhd_big step bisection @bisect", async function () {
+    const runs = Number(process.env["MA_MEASURE_BISECT_RUNS"] ?? 3);
+    if (!Number.isInteger(runs) || runs < 1 || runs > 10) throw new Error(`MA_MEASURE_BISECT_RUNS invalide : ${runs} (1 à 10)`);
+    // 30 min d'ouverture et d'analyses, puis par série 30 min de garde de charge au plus et 2 min de
+    // pas ; même calcul que `bench_limit` de `xtask/src/bisect.rs` (qui ajoute 15 min de lancement).
+    this.timeout((30 + runs * BISECT_SERIES * 32) * 60_000);
+    await waitCalm();
+    await invoke("test_drop", { paths: [join(session().corpus, "uhd_big.ts")] });
+    await waitOpened(join(session().corpus, "uhd_big.ts"), 120_000);
+    await tab("transport");
+    await indexed();
+    await analysesDone(true);
+    await tab("video");
+    await until("image affichée", async () => (await decodeMode()) !== null, 60_000);
+    results["uhdMode"] = await decodeMode();
+    results["bisectRuns"] = runs;
+    const pid = appPid();
+    save();
+    const bisectSeries = async (name: string, plan: Parameters<typeof nav>[0]): Promise<void> => {
+      await record(name, async () => {
+        const loadStart = readFileSync("/proc/loadavg", "utf8").trim();
+        await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+        const ticks0 = tree(pid).map((p) => [p.pid, p.comm, cpuTicks(p.pid)] as const);
+        const machine0 = machineTicks();
+        const r = await nav(plan);
+        const machine1 = machineTicks();
+        const ticks1 = new Map(tree(pid).map((p) => [p.pid, cpuTicks(p.pid)]));
+        const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+        const loadEnd = readFileSync("/proc/loadavg", "utf8").trim();
+        // Temps processeur de l'application pendant la série (ms par processus, cumulés par nom) :
+        // le travail fait, peu sensible à la charge, à l'inverse des durées.
+        const cpuMs: Record<string, number> = {};
+        for (const [p, comm, t] of ticks0) cpuMs[comm] = (cpuMs[comm] ?? 0) + (((ticks1.get(p) ?? t) - t) * 1000) / CLK_TCK;
+        const busy = machine1.busy - machine0.busy;
+        const total = busy + machine1.idle - machine0.idle;
+        const appMs = Object.values(cpuMs).reduce((a, b) => a + b, 0);
+        const { raw, ...rest } = summary(r);
+        return {
+          ...rest,
+          split: stepSplit(r, calls),
+          cpuMs,
+          // Part occupée de toute la machine pendant la série, et part hors de l'application.
+          machineBusy: total > 0 ? busy / total : null,
+          othersBusy: total > 0 ? Math.max(0, busy - (appMs * CLK_TCK) / 1000) / total : null,
+          loadavgStart: loadStart,
+          loadavgEnd: loadEnd,
+          mode: await decodeMode(),
+          raw,
+        };
+      });
+    };
+    for (let i = 0; i < runs; i++) {
+      const shift = 4000 * i;
+      await bisectSeries(`uhd_big:bisect-next-${i}`, {
+        label: `uhd_big-bisect-next-${i}`,
+        actions: stepActions("ArrowRight", Math.floor(UHD_FRAMES / 4) + shift, 200, false),
+        paceMs: 0,
+        timeoutMs: 30_000,
+        modulo: 1000,
+        thumbsAfter: true,
+      });
+      const prevActions = stepActions("ArrowLeft", Math.floor(UHD_FRAMES / 2) + shift, 200, true);
+      await bisectSeries(`uhd_big:bisect-prev-${i}`, {
+        label: `uhd_big-bisect-prev-${i}`,
+        actions: prevActions,
+        paceMs: 200,
+        timeoutMs: 30_000,
+        modulo: 1000,
+        thumbsAfter: true,
+      });
+      // Sauts et pas avant à 200 ms, comme `t4b` (`navSeries`, `pacedNextPlan`) ; tour 0 : mêmes
+      // cibles et même départ, tours suivants : autre graine et départ décalé (images jamais vues).
+      await bisectSeries(`uhd_big:bisect-jump-${i}`, {
+        label: `uhd_big-bisect-jump-${i}`,
+        actions: jumpTargets(UHD_FRAMES, 100, lastFrame(prevActions), JUMP_SEED + i).map((to) => ({ type: "jump", to, measure: true })),
+        paceMs: 0,
+        timeoutMs: 30_000,
+        modulo: 1000,
+        thumbsAfter: true,
+      });
+      await bisectSeries(`uhd_big:bisect-next200-${i}`, {
+        ...pacedNextPlan("uhd_big", UHD_FRAMES, 1000),
+        label: `uhd_big-bisect-next200-${i}`,
+        actions: stepActions("ArrowRight", Math.floor(UHD_FRAMES / 8) + shift, 200, true),
+      });
+    }
+    results["finished"] = new Date().toISOString();
+    save();
+  });
+
+  // Séries de la Tâche 14 sur `uhd_big` (PERF.OPEN.01, PERF.JOB.01, PERF.XFER.01), après le parcours
+  // des campagnes précédentes, dans la même application (cache froid du fichier, application
+  // lancée).
+  it("uhd_big cold openings, background tasks and transfers @measure @uhd", async function () {
+    this.timeout(3_600_000);
+    const uhd = join(session().corpus, "uhd_big.ts");
+    const cbr = join(session().corpus, "ts_cbr25.ts");
+    // Ouvertures à cache froid du fichier (PERF.OPEN.01) : `uhd_big` retiré du cache de pages avant
+    // chacune ; avant chacune, `ts_cbr25` est ouvert et déplacé (son image 0 ne passe pas pour celle
+    // de `uhd_big`). Après la 1re : saut au-delà de la partie indexée. Après la dernière : réponse aux
+    // pas pendant l'indexation et les analyses (PERF.JOB.01, onglet Vidéo : l'image est attendue
+    // entre deux pas).
+    let jumpBeyond: Record<string, unknown> = { tested: 0 };
+    let responses: Awaited<ReturnType<typeof pageRespond>> = [];
+    await record("uhd_big:open-cold", async () => {
+      const first: number[] = [];
+      const title: number[] = [];
+      const resident: number[] = [];
+      for (let i = 0; i < COLD_OPENINGS; i++) {
+        if (i > 0) await waitCalm();
+        await openFirst(cbr);
+        await moveTo(100, 65_536);
+        resident.push(evict([uhd]));
+        const r = await openFirst(uhd);
+        first.push(r.ms);
+        title.push(r.titleMs);
+        if (i === 0) {
+          const j = await limited(
+            "pageJumpBeyond",
+            300_000,
+            browser.execute(pageJumpBeyond, { to: UHD_FRAMES - 1000, timeoutMs: 180_000, pending: GOTO_PENDING }),
+          );
+          jumpBeyond = { tested: j.indexState === "running" ? 1 : 0, failures: jumpBeyondFailed(j) ? 1 : 0, ...j };
+          await indexed();
+          await analysesDone(true);
+        }
+        if (i === COLD_OPENINGS - 1) {
+          responses = await limited("pageRespond", 900_000, browser.execute(pageRespond, { count: 600, paceMs: 100, timeoutMs: 30_000, idleMs: 3_000 }));
+        } else if (i > 0) {
+          await indexed();
+          await analysesDone(true);
+        }
+      }
+      return { firstImageMs: stats(first), titleMs: stats(title), residentPct: stats(resident), raw: first, resident };
+    });
+    series.push({ name: "uhd_big:jump-beyond-index", ...jumpBeyond });
+    const phase = (p: string): number[] => responses.filter((r) => r.phase === p).map((r) => r.ms);
+    series.push({
+      name: "uhd_big:job-respond",
+      indexing: stats(phase("indexing")),
+      analysis: stats(phase("analysis")),
+      gate: stats(responses.map((r) => r.gateMs)),
+      raw: responses.map((r) => ({ ms: Math.round(r.ms * 10) / 10, phase: r.phase })),
+    });
+    save();
+    await indexed();
+    await analysesDone(true);
+    await tab("transport");
+    // Annulations de l'analyse de transport (PERF.JOB.01) : chacune après 1 s de passe ; résultats
+    // partiels lus ensuite. Puis passe complète.
+    await record("uhd_big:job-cancel", async () => {
+      const ms: number[] = [];
+      const trials: Record<string, unknown>[] = [];
+      let partialFailures = 0;
+      for (let i = 0; i < CANCELS; i++) {
+        await relaunch();
+        await until("passe de transport en cours", () => $('[data-testid="tr-stop"]').isClickable(), 120_000);
+        await browser.pause(1_000);
+        const c = await limited("pageCancel", 120_000, browser.execute(pageCancel, { timeoutMs: 60_000 }));
+        ms.push(c.ms);
+        trials.push({ ...c });
+        if (c.rows === 0 || c.alert !== null) partialFailures += 1;
+      }
+      await relaunch();
+      await analysesDone(true);
+      return { ...stats(ms), partialFailures, trials, raw: ms };
+    });
+    await tab("video");
+    await until("image affichée", async () => (await decodeMode()) !== null, 60_000);
+    // Transferts au zoom Ajusté (PERF.XFER.01) : octets de chaque image principale reçue
+    // (`frame_pixels` des tickets de `request_frame`, vignettes exclues) et compteur du moteur des
+    // transferts GPU → RAM d'images pleine résolution, avant et après.
+    await record("uhd_big:xfer-fit", async () => {
+      results["xferZoomLabel"] = await zoom(0);
+      await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+      await moveTo(30_000, 1000);
+      const sessionId = sessionOf(await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls)));
+      if (sessionId === null) throw new Error("session ouverte introuvable dans les appels relevés");
+      const before = await frameStats(sessionId);
+      await limited("pageSizes", EXEC_LIMIT_MS, browser.execute(pageSizes, true));
+      let r: NavResult;
+      try {
+        r = await nav({ label: "uhd_big-xfer", actions: stepActions("ArrowRight", 30_000, XFER_STEPS, true), paceMs: 0, timeoutMs: 30_000, modulo: 1000 });
+        // Corps des dernières réponses lus avant le relevé.
+        await browser.pause(1_000);
+      } finally {
+        await limited("pageSizes", EXEC_LIMIT_MS, browser.execute(pageSizes, false));
+      }
+      const after = await frameStats(sessionId);
+      const calls = await limited("pageCalls", EXEC_LIMIT_MS, browser.execute(pageCalls));
+      const { main, thumbs } = mainSizes(calls);
+      const transfers = before !== null && after !== null && after.full_res_transfers >= before.full_res_transfers ? after.full_res_transfers - before.full_res_transfers : null;
+      return { ...summary(r), bytes: stats(main), thumbBytes: stats(thumbs), transfers, before, after, mode: await decodeMode() };
+    });
+    results["finishedT14"] = new Date().toISOString();
+    save();
+  });
+
+  // Rapport d'au moins 5 millions de messages (RPT.SCALE.01) : `tr_flood_5m` (`corpus gen --big`).
+  // Application relancée d'abord : la hausse de mémoire se mesure sur un moteur neuf (un moteur qui
+  // a déjà ouvert un gros fichier réutilise la mémoire libérée et la sous-estime ; `freshInstance`
+  // à 1, exigé par `cargo xtask measure`). Référence : `ts_cbr25` ouvert, analyses finies ; pic
+  // relevé du dépôt de `tr_flood_5m` à la dernière mesure. 10 affichages du rapport et 10 fins
+  // (touche Fin).
+  it("tr_flood_5m report @measure @scale", async function () {
+    this.timeout(3_600_000);
+    const flood = join(session().corpus, "tr_flood_5m.ts");
+    if (!existsSync(flood)) {
+      console.log(`[mesure] ${flood} absent (cargo xtask corpus gen --big) : RPT.SCALE.01 non mesurée`);
+      results["scaleMissing"] = `${flood} absent`;
+      save();
+      return;
+    }
+    await restartApp();
+    await record("tr_flood_5m:report", async () => {
+      await openFirst(join(session().corpus, "ts_cbr25.ts"));
+      await analysesDone(true);
+      const pid = appPid();
+      await browser.pause(5_000);
+      const base = engineSampler(pid);
+      await browser.pause(2_000);
+      const baseSamples = base.stop();
+      const baseMiB = baseSamples.reduce((a, b) => a + b, 0) / baseSamples.length;
+      const engine = engineSampler(pid);
+      const t0 = Date.now();
+      await invoke("test_drop", { paths: [flood] });
+      await waitOpened(flood, 120_000);
+      await analysesDone(true, 1_800_000);
+      const analysedMs = Date.now() - t0;
+      const group = $('[data-testid="report-group"]');
+      if (await group.isSelected()) await group.click();
+      let totalText = "";
+      await until(
+        "total du rapport sans groupes",
+        async () => {
+          totalText = (await $('[data-testid="report-total"]').getText()).replace(/[\u00a0\u202f]/g, " ");
+          return /^[\d ]+ messages/.test(totalText);
+        },
+        120_000,
+      );
+      const prefix = /^[\d ]+ messages/.exec(totalText)?.[0] ?? "";
+      const messages = Number(prefix.replace(/\D/g, ""));
+      const show: number[] = [];
+      const end: number[] = [];
+      for (let i = 0; i < SCALE_RUNS; i++) {
+        show.push(await limited("pageReportShow", REPORT_LIMIT_MS, browser.execute(pageReportShow, prefix)));
+        // Le panneau remonté reprend l'affichage par groupes : retiré avant la fin du rapport.
+        if (await group.isSelected()) await group.click();
+        await until(
+          "liste complète sans groupes (aria-rowcount)",
+          async () => Number(await $('[data-testid="report-table"]').getAttribute("aria-rowcount")) === messages + 1,
+          120_000,
+        );
+        end.push(await limited("pageReportEnd", REPORT_LIMIT_MS, browser.execute(pageReportEnd, messages - 1)));
+      }
+      const samples = engine.stop();
+      const peakMiB = Math.max(...samples);
+      return {
+        messages,
+        analysedMs,
+        show: { ...stats(show), raw: show },
+        end: { ...stats(end), raw: end },
+        engineBaseMiB: baseMiB,
+        enginePeakMiB: peakMiB,
+        engineRiseMiB: peakMiB - baseMiB,
+        // Instance relancée au début du test : aucun autre fichier ouvert avant `ts_cbr25`.
+        freshInstance: 1,
+        samples: samples.length,
+      };
+    });
+  });
+
+  // Partage NFS à 5 ms (PERF.NET.01), monté par `packaging/ci/nfs-latency.sh` (`MA_MEASURE_NFS_DIR` ;
+  // dossier exporté vu de l'hôte : `MA_MEASURE_NFS_SERVER_DIR`). `uhd_big` : 1re image à cache froid
+  // (client et serveur, même hôte) et 100 sauts, publiés. Puis copie de `ts_cbr25` (`trunc.ts`)
+  // tronquée de moitié côté serveur pendant la navigation : message d'erreur, puis un autre fichier
+  // s'ouvre (application utilisable).
+  it("nfs uhd_big and truncation @measure @nfs", async function () {
+    this.timeout(3_600_000);
+    const dir = process.env["MA_MEASURE_NFS_DIR"];
+    const server = process.env["MA_MEASURE_NFS_SERVER_DIR"];
+    if (dir === undefined || dir === "" || server === undefined || server === "") {
+      console.log("[mesure] partage NFS non monté (MA_MEASURE_NFS_DIR) : PERF.NET.01 non mesurée");
+      results["nfsMissing"] = "partage NFS non monté";
+      save();
+      return;
+    }
+    const type = fsType(dir);
+    const onNfs = type !== null && type.startsWith("nfs") ? 1 : 0;
+    const uhd = join(dir, "uhd_big.ts");
+    await record("nfs:uhd_big", async () => {
+      if (await $('[data-testid="video-info"]').isExisting()) await moveTo(1, 65_536);
+      const residentPct = evict([uhd, join(server, "uhd_big.ts")]);
+      const r = await openFirst(uhd, 300_000);
+      await indexed(1_800_000);
+      const j = await nav({
+        label: "nfs-uhd_big-jump",
+        actions: jumpTargets(UHD_FRAMES, 100, 0).map((to) => ({ type: "jump", to, measure: true })),
+        paceMs: 0,
+        timeoutMs: 60_000,
+        modulo: 1000,
+      });
+      return { fs: type, onNfs, residentPct, firstImageMs: r.ms, titleMs: r.titleMs, jump: { ...summary(j), raw: undefined } };
+    });
+    await record("nfs:truncate", async () => {
+      const trunc = join(dir, "trunc.ts");
+      const serverTrunc = join(server, "trunc.ts");
+      await moveTo(1000, 1000);
+      await openFirst(trunc, 300_000);
+      await indexed(600_000);
+      await nav({ label: "nfs-trunc-before", actions: stepActions("ArrowRight", 0, 20, false), paceMs: 0, timeoutMs: 60_000, modulo: 65_536 });
+      const size = Number(execFileSync("stat", ["-c", "%s", serverTrunc], { encoding: "utf8", timeout: 10_000 }).trim());
+      // truncate(2) par chemin (bail de délégation NFSv4 : `truncate` de coreutils échoue en EAGAIN).
+      execFileSync("python3", ["-I", "-c", "import os, sys; os.truncate(sys.argv[1], int(sys.argv[2]))", serverTrunc, String(Math.floor(size / 2))], { timeout: 60_000 });
+      const texts = readErrorTexts();
+      let message: string | null = null;
+      const t0 = Date.now();
+      // Sauts au-delà de la moitié du fichier jusqu'au message (au plus 60 s).
+      for (let i = 0; message === null && Date.now() - t0 < 60_000; i++) {
+        await limited(
+          "saut après troncature",
+          EXEC_LIMIT_MS,
+          browser.execute((to: number) => {
+            const input = document.querySelector<HTMLInputElement>('[data-testid="goto-input"]');
+            if (input === null) return;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(to));
+            input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+          }, CBR_FRAMES - 1 - (i % 50)),
+        );
+        await browser.pause(500);
+        message = await limited("message après troncature", EXEC_LIMIT_MS, browser.execute(pageHasText, texts));
+      }
+      const messageMs = message === null ? null : Date.now() - t0;
+      // Application utilisable : un autre fichier s'ouvre et montre son image.
+      let usable = false;
+      try {
+        await openFirst(join(session().corpus, "ts_ref.ts"), 60_000);
+        usable = true;
+      } catch (e) {
+        console.log(`[mesure] après la troncature : ${String(e)}`);
+      }
+      return { fs: type, onNfs, tested: 1, failures: message !== null && usable ? 0 : 1, message, messageMs, usable, truncatedTo: Math.floor(size / 2) };
+    });
+  });
+
+  // Passe en décodage logiciel (Tâche 15a : PERF.SEEK.01, 2e critère ; PERF.JOB.01 en logiciel),
+  // dernier test du fichier, après la passe matérielle. Réglage de l'application
+  // `video.hw_decode = off` ajouté à `settings.toml`, application relancée (instance neuve, qui le lit
+  // au démarrage) ; puis comme dans la passe matérielle : réponse aux pas pendant l'indexation et les
+  // analyses de `uhd_big` dès sa 1re image, ouvert à cache froid du fichier (`evict`, taux résident
+  // relevé), et 100 sauts de même graine depuis la même image
+  // (`jumpSeries`). Décodage relevé (`uhdMode`) : autre que `software`, la passe échoue (critères
+  // manquants). Réglages d'origine remis à la fin, même en échec.
+  it("uhd_big software decoding, background tasks and jumps @measure @software", async function () {
+    this.timeout(3_600_000);
+    const uhd = join(session().corpus, "uhd_big.ts");
+    const file = settingsFile();
+    const saved = readFileSync(file, "utf8");
+    if (/^\s*\[video\]/m.test(saved)) throw new Error(`${file} a déjà une section [video] : décodage logiciel non posé`);
+    writeFileSync(file, `${saved}[video]\nhw_decode = "off"\n`);
+    try {
+      await restartApp(soft.results);
+      soft.results["settings"] = "video.hw_decode = off";
+      soft.results["load"] = readFileSync("/proc/loadavg", "utf8").trim();
+      soft.save();
+      await soft.record("uhd_big:job-respond", async () => {
+        // Cache froid du fichier, comme la 3e ouverture de la passe matérielle (au-delà de 1 %
+        // résident, critères manquants).
+        const residentPct = evict([uhd]);
+        const first = await openFirst(uhd);
+        soft.results["uhdMode"] = await decodeMode();
+        soft.results["uhdStatusDecode"] = await $('[data-testid="status-decode"]').getText();
+        soft.save();
+        if (soft.results["uhdMode"] !== "software") throw new Error(`décodage « ${String(soft.results["uhdMode"])} » avec video.hw_decode = off : passe logicielle non mesurée`);
+        const responses = await limited(
+          "pageRespond",
+          900_000,
+          browser.execute(pageRespond, { count: CHAIN ? 30 : 600, paceMs: 100, timeoutMs: 30_000, idleMs: 3_000 }),
+        );
+        const phase = (p: string): number[] => responses.filter((r) => r.phase === p).map((r) => r.ms);
+        return {
+          residentPct,
+          firstImageMs: first.ms,
+          indexing: stats(phase("indexing")),
+          analysis: stats(phase("analysis")),
+          gate: stats(responses.map((r) => r.gateMs)),
+          raw: responses.map((r) => ({ ms: Math.round(r.ms * 10) / 10, phase: r.phase })),
+        };
+      });
+      await indexed();
+      await analysesDone(true);
+      await moveTo(jumpStart(UHD_FRAMES), 1000);
+      await jumpSeries(soft, nav, "uhd_big", UHD_FRAMES, 1000, CHAIN ? 5 : 100);
+      soft.results["uhdModeEnd"] = await decodeMode();
+      soft.results["finished"] = new Date().toISOString();
+      soft.save();
+    } finally {
+      writeFileSync(file, saved);
+    }
   });
 });

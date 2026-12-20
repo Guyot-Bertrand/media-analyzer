@@ -1,5 +1,6 @@
-//! Réduction et recadrage en logiciel : libswscale (`SWS_AREA`, sortie yuv420p 8 bits) pour une
-//! réduction, copie de la région au format natif en 1:1.
+//! Réduction et recadrage en logiciel : libswscale (`SWS_AREA`, sortie yuv420p 8 bits, ou yuvj420p
+//! pour une entrée yuvj420p : plage conservée) pour une réduction, copie de la région au format
+//! natif en 1:1.
 
 use ma_decode::{DecodeError, DecodeErrorKind, Planes, Rect, Viewport};
 use rsmpeg::avutil::AVFrame;
@@ -60,6 +61,14 @@ impl CpuScaler {
             src[i] = unsafe { frame.data[i].add(oy * stride + ox) };
             src_stride[i] = frame.linesize[i];
         }
+        // Sortie en plage pleine (`yuvj420p`) si l'entrée l'est : libswscale ramènerait sinon une
+        // entrée `yuvj420p` en plage limitée, alors que le rendu applique la plage lue sur l'image
+        // décodée (`color::of_frame`). Même disposition `Planar8`.
+        let out_format = if frame.format == ffi::AV_PIX_FMT_YUVJ420P {
+            ffi::AV_PIX_FMT_YUVJ420P
+        } else {
+            ffi::AV_PIX_FMT_YUV420P
+        };
         let sws = match self.sws.take() {
             Some(s) => s.get_cached_context(
                 to_i32(r.w),
@@ -67,7 +76,7 @@ impl CpuScaler {
                 frame.format,
                 to_i32(vp.out.w),
                 to_i32(vp.out.h),
-                ffi::AV_PIX_FMT_YUV420P,
+                out_format,
                 ffi::SWS_AREA,
                 None,
                 None,
@@ -79,7 +88,7 @@ impl CpuScaler {
                 frame.format,
                 to_i32(vp.out.w),
                 to_i32(vp.out.h),
-                ffi::AV_PIX_FMT_YUV420P,
+                out_format,
                 ffi::SWS_AREA,
                 None,
                 None,
@@ -90,7 +99,7 @@ impl CpuScaler {
             .sws
             .insert(sws.ok_or_else(|| internal("contexte libswscale refusé".into()))?);
         let mut out = AVFrame::new();
-        out.set_format(ffi::AV_PIX_FMT_YUV420P);
+        out.set_format(out_format);
         out.set_width(to_i32(vp.out.w));
         out.set_height(to_i32(vp.out.h));
         out.alloc_buffer()

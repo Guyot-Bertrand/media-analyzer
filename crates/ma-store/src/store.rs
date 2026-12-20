@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
-use ma_core::{Cause, Family, Indicator, Message, Param, Severity, Unit};
+use ma_core::{ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, Unit};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, InterruptHandle};
 
@@ -55,6 +55,9 @@ pub struct StoredMessage {
     /// Instant d'arrivée, en ticks de 27 MHz.
     pub arrival: Option<i64>,
     pub cause: Option<Cause>,
+    /// Origine de l'heure d'arrivée dont dépend le contrôle qui a levé le message ; `None` si
+    /// le contrôle n'en dépend pas.
+    pub arrival_source: Option<ArrivalSource>,
 }
 
 /// Rend un message en texte (Fluent, côté appelant) ; le moteur n'émet jamais de phrase.
@@ -238,10 +241,11 @@ impl std::fmt::Debug for Store {
     }
 }
 
-/// Supprime la base, `-wal` et `-shm` ; rend le nombre de suppressions en échec.
+/// Supprime la base, `-wal`, `-shm` et `-journal` (laissé par une création interrompue) ; rend
+/// le nombre de suppressions en échec.
 fn remove_files(path: &Path) -> usize {
     let mut failures = 0;
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = path.to_path_buf().into_os_string();
         name.push(suffix);
         match std::fs::remove_file(PathBuf::from(name)) {

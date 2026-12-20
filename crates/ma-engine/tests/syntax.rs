@@ -21,7 +21,7 @@ use ma_engine::api::{
 use ma_engine::{OffsetRead, TestHooks};
 use ma_open::{MediaFile, SyntaxAccess};
 use ma_store::ReadLane;
-use ma_testkit::corpus_file;
+use ma_testkit::{TraceUnit, corpus_file, public_file, trace_headers};
 
 /// Ouvre `path`, attend `Ready` puis la fin de l'indexation ; rend la session et la piste montrée.
 fn open_indexed(t: &TestEngine, path: &Path) -> (SessionId, u32) {
@@ -718,6 +718,139 @@ fn frame_data_carries_sequence_picture_and_grids() {
     assert_eq!(d.grids[0].slices.len(), 2);
     assert_eq!(d.grids[0].structure, PicStructureName::TopField);
     assert_eq!(d.grids[1].structure, PicStructureName::BottomField);
+}
+
+/// DATA.PIC.01, question 14 (2026-12-20) : les paramètres présents de l'image 0 de `ts_ref` disent
+/// la SEI préfixe de son AU (`FFmpeg` `trace_headers` : AUD, VPS, SPS, PPS, SEI préfixe, tranche),
+/// comme les vignettes ; l'AUD n'en est pas.
+#[test]
+#[ma_trace::covers("DATA.PIC.01")]
+fn frame_data_lists_the_sei_of_the_access_unit() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("ts_ref"));
+    let d = frame_data(&t, s, video, 0);
+    assert_eq!(
+        d.pic.param_sets,
+        [
+            ParamSetName::Vps,
+            ParamSetName::Sps,
+            ParamSetName::Pps,
+            ParamSetName::Sei
+        ]
+    );
+}
+
+/// Valeur du champ `name` d'une unité de `trace_headers`.
+fn trace_value(u: &TraceUnit, name: &str) -> Option<i64> {
+    u.fields.iter().find(|f| f.name == name).map(|f| f.value)
+}
+
+/// Bornes de tiles d'une image en CTB : colonnes, puis lignes.
+type TileBounds = (Vec<u32>, Vec<u32>);
+
+/// Bornes en CTB tirées des largeurs `<prefix>[i]` (moins 1) de `trace_headers`, la dernière
+/// colonne (ou ligne) prenant le reste jusqu'à `total` (§6.5.1, `uniform_spacing_flag = 0`).
+fn trace_bounds(pps: &TraceUnit, prefix: &str, count: i64, total: u32) -> Vec<u32> {
+    let mut bd = vec![0_u32];
+    for i in 0..count {
+        let w = trace_value(pps, &format!("{prefix}[{i}]")).expect("largeur de tile");
+        let last = *bd.last().expect("borne");
+        bd.push(last + u32::try_from(w + 1).expect("largeur"));
+    }
+    bd.push(total);
+    bd
+}
+
+/// IMG.GRID.01, ajout de la question 14 (2026-12-20) : sur `TILES_B_Cisco_1` (corpus public), les
+/// frontières des tiles et le nombre de tranches de chaque image égalent ceux que lit `FFmpeg`
+/// (`trace_headers`, source indépendante du moteur) : PPS (`column_width_minus1`,
+/// `row_height_minus1`), SPS (taille d'image et de CTB) et en-têtes de segment de tranche de
+/// chaque image (un nouveau segment indépendant = une tranche).
+#[test]
+#[ma_trace::covers("IMG.GRID.01")]
+fn tiles_and_slices_of_tiles_b_cisco_match_trace_headers() {
+    let path = public_file("TILES_B_Cisco_1");
+    let trace = trace_headers(&path);
+    // SPS : taille de l'image et du CTB.
+    let sps = trace
+        .iter()
+        .find(|u| u.title == "Sequence Parameter Set")
+        .expect("SPS");
+    let ctb_log2 = 3
+        + trace_value(sps, "log2_min_luma_coding_block_size_minus3").expect("taille de CU")
+        + trace_value(sps, "log2_diff_max_min_luma_coding_block_size").expect("taille de CTB");
+    let ctb = 1_u32 << ctb_log2;
+    let width =
+        u32::try_from(trace_value(sps, "pic_width_in_luma_samples").expect("largeur")).unwrap();
+    let height =
+        u32::try_from(trace_value(sps, "pic_height_in_luma_samples").expect("hauteur")).unwrap();
+    let bounds = |pps: &TraceUnit| {
+        assert_eq!(trace_value(pps, "tiles_enabled_flag"), Some(1));
+        assert_eq!(trace_value(pps, "uniform_spacing_flag"), Some(0));
+        let cols = trace_value(pps, "num_tile_columns_minus1").expect("colonnes");
+        let rows = trace_value(pps, "num_tile_rows_minus1").expect("lignes");
+        (
+            trace_bounds(pps, "column_width_minus1", cols, width.div_ceil(ctb)),
+            trace_bounds(pps, "row_height_minus1", rows, height.div_ceil(ctb)),
+        )
+    };
+    // Par image, en ordre de décodage : bornes des tiles du PPS en vigueur (le dernier lu de
+    // l'identifiant cité par sa 1re tranche ; le flux change de PPS d'une image à l'autre) et
+    // nombre de tranches (un segment indépendant ouvre une tranche,
+    // `first_slice_segment_in_pic_flag` une image).
+    let mut ppss: std::collections::HashMap<i64, &TraceUnit> = std::collections::HashMap::new();
+    let mut pictures: Vec<(TileBounds, u32)> = Vec::new();
+    for u in &trace {
+        if u.title == "Picture Parameter Set" {
+            ppss.insert(
+                trace_value(u, "pps_pic_parameter_set_id").expect("id du PPS"),
+                u,
+            );
+        } else if u.title == "Slice Segment Header" {
+            if trace_value(u, "first_slice_segment_in_pic_flag") == Some(1) {
+                let id = trace_value(u, "slice_pic_parameter_set_id").expect("PPS cité");
+                pictures.push((bounds(ppss[&id]), 0));
+            }
+            if trace_value(u, "dependent_slice_segment_flag") != Some(1) {
+                pictures.last_mut().expect("segment avant la 1re image").1 += 1;
+            }
+        }
+    }
+    assert!(
+        pictures
+            .iter()
+            .all(|((c, r), _)| (c.len(), r.len()) == (6, 6)),
+        "5 × 5 tiles"
+    );
+    assert!(
+        pictures.iter().any(|(_, n)| *n > 1),
+        "plusieurs tranches attendues"
+    );
+    // Le découpage change dans le flux : la comparaison image par image a du sens.
+    assert!(
+        pictures.iter().any(|(b, _)| *b != pictures[0].0),
+        "découpage constant"
+    );
+
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &path);
+    let frames = media(&t, s).source(video).unwrap().len();
+    assert_eq!(
+        usize::try_from(frames).unwrap(),
+        pictures.len(),
+        "nombre d'images"
+    );
+    for (n, ((col_bd, row_bd), want)) in pictures.iter().enumerate() {
+        let d = frame_data(&t, s, video, u32::try_from(n).unwrap());
+        let tiles = d.tiles.as_ref().expect("grille des tiles");
+        assert_eq!(u32::from(tiles.ctb_size), ctb, "image {n} : CTB");
+        assert_eq!(&tiles.col_bd, col_bd, "image {n} : colonnes");
+        assert_eq!(&tiles.row_bd, row_bd, "image {n} : lignes");
+        assert_eq!(d.pic.slices, *want, "image {n} : tranches");
+        assert_eq!(d.grids.len(), 1);
+        let got = u32::try_from(d.grids[0].slices.len()).unwrap();
+        assert_eq!(got, *want, "image {n} : tranches de la grille");
+    }
 }
 
 #[test]

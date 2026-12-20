@@ -1,0 +1,12 @@
+#!/bin/sh
+# Après installation ou mise à jour (deb) : les versions 0.7.0 posaient un service de session ;
+# s'il reste activé pour tous les comptes (/etc/systemd/user/default.target.wants), le retirer.
+# Aucun échec possible : un système sans systemd, ou sans trace du service, n'est pas une erreur.
+set -e
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --global disable media-analyzer.service >/dev/null 2>&1 || true
+fi
+# L'unité est déjà retirée par la mise à jour : selon la version de systemd, `disable` ne
+# supprime pas le lien resté pendant. Retrait direct du lien d'activation global.
+rm -f /etc/systemd/user/default.target.wants/media-analyzer.service || true
+exit 0

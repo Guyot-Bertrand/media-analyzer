@@ -2,11 +2,12 @@
 // (`video/gl.ts`), zoom au plus proche voisin (Ajusté, 50 à 400 %), composantes Y/U/V, grilles de
 // slices et de tiles avec leur transparence, overlays futurs inactifs, valeurs sous le pointeur,
 // mode de décodage, états (chargement discret qui garde l'image précédente, image non décodable avec
-// « aller à l'image I suivante », erreur de lecture affichée sur l'image gardée).
+// « aller à l'image I suivante » et « Voir dans le rapport » quand le moteur a un message pour elle,
+// erreur de lecture affichée sur l'image gardée).
 //
 // Règle (report `Viewport::normalized`) : le tracé et la conversion d'écran à source suivent la
 // région et la taille de sortie **rendues** (`FrameDescriptor`), jamais la demande.
-import type { FrameData, NavTarget } from "@contract";
+import { MAX_PAGE, type FrameData, type NavTarget } from "@contract";
 import {
   useCallback,
   useEffect,
@@ -19,11 +20,13 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { asFailure, EngineFailure, TransportFailure } from "../../api/errors";
-import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { errorOf, useEngineQuery, valueOf, type QueryState } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
 import { useApp, useAppStore, useClient } from "../../store/context";
+import { attachVideoView, notePainted } from "../../store/painted";
+import { registerVideoFocus } from "../../store/videoFocus";
 import { FrameFeed } from "../../video/feed";
 import { createGlRenderer, type ContextEvents, type FrameRenderer } from "../../video/gl";
 import { bitDepth, sampleAt, screenToSource, type Planes, type Sample, type Zoom } from "../../video/pixels";
@@ -39,6 +42,7 @@ import {
 } from "../../video/viewport";
 import { EmptyState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { messageToReveal, revealInReport } from "../ReportTable/reveal";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { locate, useGridLayouts } from "./grid";
 import "./VideoView.css";
@@ -61,6 +65,22 @@ interface Failed {
 const DEFAULT_ALPHA = 70;
 /** Pas du réglage de transparence au clavier (T / Maj+T). */
 const ALPHA_STEP = 10;
+
+/** Raccourcis de la vue (lus aussi par le dialogue « Raccourcis clavier »). */
+export const VIDEO_SHORTCUTS = {
+  zoomIn: "Ctrl++",
+  zoomInShift: "Ctrl+Shift++",
+  zoomInEquals: "Ctrl+=",
+  zoomOut: "Ctrl+-",
+  fit: "Ctrl+0",
+  planeY: "Shift+Y",
+  planeU: "Shift+U",
+  planeV: "Shift+V",
+  slices: "G",
+  tiles: "Shift+G",
+  alphaUp: "T",
+  alphaDown: "Shift+T",
+} as const;
 
 /** Taille d'un élément, suivie (boîte mesurée au montage, puis `ResizeObserver`). */
 function useSize(ref: React.RefObject<HTMLElement | null>): Size {
@@ -305,13 +325,33 @@ export function VideoView({
     queueMicrotask(() => setDrawFailed(!ok));
   }, [renderer, image, zoom, show, drawn?.width, drawn?.height, restorations]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Données de l'image affichée (grilles, type d'image, bloc sous le pointeur).
+  // Vue montée : un saut en attente (« Aller à » au-delà de l'index) attend son image peinte ; image
+  // tracée, elle est peinte à l'image d'écran suivante. Un échec ou un moteur de rendu absent : rien
+  // ne sera peint, l'attente finit aussi.
+  useEffect(() => attachVideoView(store), [store]);
+  // Cible du focus après « Aller à » (`focusVideo`).
+  const viewRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => (viewRef.current === null ? undefined : registerVideoFocus(store, viewRef.current)), [store]);
+  useEffect(() => {
+    if (image === null || sessionId === null || drawFailed) return;
+    const d = image.planes.descriptor;
+    const frame = { session: sessionId, video: d.video, presIdx: d.pres_idx };
+    const id = requestAnimationFrame(() => notePainted(store, frame));
+    return () => cancelAnimationFrame(id);
+  }, [image, sessionId, drawFailed, store]);
+  useEffect(() => {
+    if (sessionId === null || video === null || presIdx === null) return;
+    if (failure !== null || rendererFailed || drawFailed) notePainted(store, { session: sessionId, video, presIdx });
+  }, [failure, rendererFailed, drawFailed, sessionId, video, presIdx, store]);
+
+  // Données de l'image affichée (grilles, type d'image, bloc sous le pointeur), lues une seule fois
+  // avec le panneau Données.
   const shownDesc = image?.planes.descriptor ?? null;
   const dataReq =
     sessionId !== null && shownDesc !== null
       ? { session: sessionId, video: shownDesc.video, decode_idx: shownDesc.decode_idx }
       : null;
-  const frameData = dataOf(useEngineQuery("frame_data", dataReq), shownDesc?.decode_idx ?? null);
+  const frameData = dataOf(useEngineQuery("frame_data", dataReq, { shared: true }), shownDesc?.decode_idx ?? null);
   const { slices, tiles } = useGridLayouts(frameData);
   const tilesView = frameData?.tiles ?? null;
 
@@ -339,6 +379,32 @@ export function VideoView({
   const goNextI = (): void => {
     if (nextTarget?.type === "frame") store.getState().setCurrent(nextTarget.pres_idx);
   };
+
+  // Message de l'image non décodable (« Voir dans le rapport ») : son rang de décodage, puis les
+  // messages que le moteur rattache à l'image (`report_of_frame`, relus quand les compteurs du rapport
+  // changent). Lus pour une image non décodable seulement : un pas d'image ne lit rien de plus.
+  // Lecture en échec (rang ou messages) : dite avec « Réessayer », jamais présentée comme « aucun
+  // message ».
+  const [badAttempt, setBadAttempt] = useState(0);
+  const badBase = badKey !== null && sessionId !== null && video !== null ? { session: sessionId, video } : null;
+  const badWindowQ = useEngineQuery(
+    "frames_window",
+    badBase !== null && presIdx !== null ? { ...badBase, mode: "all", pres_idx: presIdx, count: 1 } : null,
+    { attempt: badAttempt },
+  );
+  const badWindow = valueOf(badWindowQ);
+  const badItem = badBase !== null && badWindow?.video === video ? (badWindow.items.find((i) => i.pres_idx === presIdx) ?? null) : null;
+  const ofFrameQ = useEngineQuery(
+    "report_of_frame",
+    badBase !== null && badItem !== null ? { ...badBase, decode_idx: badItem.decode_idx, limit: MAX_PAGE } : null,
+    { refreshOn: (e) => e.type === "report_counts" && e.session === sessionId, attempt: badAttempt },
+  );
+  const ofFrame = valueOf(ofFrameQ);
+  const badReadError = badBase === null ? null : (errorOf(badWindowQ) ?? (badItem === null ? null : errorOf(ofFrameQ)));
+  const badMessage =
+    badReadError === null && badItem !== null && ofFrame !== null && ofFrame.video === video && ofFrame.decode_idx === badItem.decode_idx
+      ? messageToReveal(ofFrame.rows)
+      : null;
 
   // Pointeur : valeurs sous le curseur, déplacement par glisser.
   const [hover, setHover] = useState<{ x: number; y: number; sample: Sample | null } | null>(null);
@@ -406,18 +472,18 @@ export function VideoView({
   const toggleShow = (k: "y" | "u" | "v"): void => setShow((s) => ({ ...s, [k]: !s[k] }));
   const toggleGrid = (k: "slices" | "tiles"): void => setGrids((g) => ({ ...g, [k]: !g[k] }));
   const shortcuts: Shortcut[] = [
-    { keys: "Ctrl++", run: () => zoomBy(1) },
-    { keys: "Ctrl+Shift++", run: () => zoomBy(1) },
-    { keys: "Ctrl+=", run: () => zoomBy(1) },
-    { keys: "Ctrl+-", run: () => zoomBy(-1) },
-    { keys: "Ctrl+0", run: fit },
-    { keys: "Shift+Y", run: () => toggleShow("y") },
-    { keys: "Shift+U", run: () => toggleShow("u") },
-    { keys: "Shift+V", run: () => toggleShow("v") },
-    { keys: "G", run: () => toggleGrid("slices") },
-    { keys: "Shift+G", run: () => toggleGrid("tiles") },
-    { keys: "T", run: () => setAlpha((a) => Math.min(100, a + ALPHA_STEP)) },
-    { keys: "Shift+T", run: () => setAlpha((a) => Math.max(0, a - ALPHA_STEP)) },
+    { keys: VIDEO_SHORTCUTS.zoomIn, run: () => zoomBy(1) },
+    { keys: VIDEO_SHORTCUTS.zoomInShift, run: () => zoomBy(1) },
+    { keys: VIDEO_SHORTCUTS.zoomInEquals, run: () => zoomBy(1) },
+    { keys: VIDEO_SHORTCUTS.zoomOut, run: () => zoomBy(-1) },
+    { keys: VIDEO_SHORTCUTS.fit, run: fit },
+    { keys: VIDEO_SHORTCUTS.planeY, run: () => toggleShow("y") },
+    { keys: VIDEO_SHORTCUTS.planeU, run: () => toggleShow("u") },
+    { keys: VIDEO_SHORTCUTS.planeV, run: () => toggleShow("v") },
+    { keys: VIDEO_SHORTCUTS.slices, run: () => toggleGrid("slices") },
+    { keys: VIDEO_SHORTCUTS.tiles, run: () => toggleGrid("tiles") },
+    { keys: VIDEO_SHORTCUTS.alphaUp, run: () => setAlpha((a) => Math.min(100, a + ALPHA_STEP)) },
+    { keys: VIDEO_SHORTCUTS.alphaDown, run: () => setAlpha((a) => Math.max(0, a - ALPHA_STEP)) },
   ];
   useShortcuts(shortcuts);
 
@@ -498,6 +564,25 @@ export function VideoView({
             {t("video-bad-next")}
           </button>
         </Tooltip>
+        {badReadError !== null && (
+          <span className="video-bad-report-failed" role="status" data-testid="video-bad-report-failed">
+            {t("video-bad-report-failed", { reason: failureText(badReadError).message })}
+          </span>
+        )}
+        {badReadError !== null && (
+          <Tooltip content={t("view-retry-tip")}>
+            <button type="button" className="button button-secondary" onClick={() => setBadAttempt((x) => x + 1)}>
+              {t("action-retry")}
+            </button>
+          </Tooltip>
+        )}
+        {badMessage !== null && (
+          <Tooltip content={t("video-bad-report-tip")}>
+            <button type="button" className="button button-secondary" onClick={() => revealInReport(store, badMessage)}>
+              {t("video-bad-report")}
+            </button>
+          </Tooltip>
+        )}
       </EmptyState>
     );
   } else if (image === null && failure !== null) {
@@ -527,7 +612,7 @@ export function VideoView({
   };
 
   return (
-    <div className={compact ? "video-view compact" : "video-view"} data-testid="video-view">
+    <div className={compact ? "video-view compact" : "video-view"} data-testid="video-view" ref={viewRef} tabIndex={-1}>
       <div role="toolbar" aria-label={t("video-toolbar")} className="video-toolbar">
         <div role="group" aria-label={t("video-zoom")} className="video-group">
           <Tooltip content={t("video-zoom-out-tip")} shortcut="Ctrl+-">

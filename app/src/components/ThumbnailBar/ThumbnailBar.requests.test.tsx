@@ -148,6 +148,128 @@ describe("thumbnail requests", () => {
     }
   });
 
+  test("thumbnails kept from one set to the next are not drawn again", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store, drawInto } = renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+    await waitFor(() => expect(drawInto).toHaveBeenCalledTimes(11));
+    vi.useFakeTimers();
+    try {
+      act(() => store.getState().setCurrent(13));
+      await flushTimers(150);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      await flushTimers(0);
+      // Les 10 images restées dans la fenêtre gardent leur dessin (M7, Tâche 5b) : ni effacées
+      // pendant la demande du nouvel ensemble, ni redessinées à sa réponse.
+      expect(drawInto).toHaveBeenCalledTimes(11);
+      for (const p of range(8, 17)) expect(card(Number(p)).querySelector("canvas")).toHaveAttribute("data-state", "ready");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("no thumbnail is read or drawn while stepping", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store, drawInto } = renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+    await waitFor(() => expect(drawInto).toHaveBeenCalledTimes(11));
+    vi.useFakeTimers();
+    try {
+      act(() => store.getState().setCurrent(13));
+      await flushTimers(150);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      const before = drawInto.mock.calls.length;
+      // Pas suivant, puis l'issue de la vignette entrée (image 18) arrive pendant le pas : ses
+      // octets ne sont lus, et elle n'est dessinée, qu'au repos de la navigation (M7, Tâche 5b).
+      act(() => store.getState().setCurrent(14));
+      emitThumbs(nav, [18]);
+      const reads = vi.spyOn(nav.transport, "bytes");
+      await flushTimers(149);
+      expect(reads).not.toHaveBeenCalled();
+      expect(drawInto).toHaveBeenCalledTimes(before);
+      expect(card(18).querySelector("canvas")).toHaveAttribute("data-state", "loading");
+      await flushTimers(1);
+      expect(reads.mock.calls.map((c) => c[1])).toEqual([{ session: 1, ticket: 1018 }]);
+      expect(card(18).querySelector("canvas")).toHaveAttribute("data-state", "ready");
+      expect(drawInto.mock.calls.slice(before)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a thumbnail that left the window during navigation is never read", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store, drawInto } = renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+    await waitFor(() => expect(drawInto).toHaveBeenCalledTimes(11));
+    vi.useFakeTimers();
+    try {
+      act(() => store.getState().setCurrent(13));
+      await flushTimers(150);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      // L'issue de l'image 18 arrive pendant une navigation qui l'emmène hors de la fenêtre :
+      // sa lecture, en attente du repos, est abandonnée, jamais faite avant celles du nouvel ensemble.
+      act(() => store.getState().setCurrent(14));
+      emitThumbs(nav, [18]);
+      const reads = vi.spyOn(nav.transport, "bytes");
+      act(() => store.getState().setCurrent(3));
+      await flushTimers(150);
+      await flushTimers(0);
+      expect(nav.thumbnailRequests).toHaveLength(3);
+      expect(shown()).toEqual(range(0, 10));
+      await flushTimers(200);
+      expect(reads.mock.calls.map((c) => (c[1] as { ticket: number }).ticket)).not.toContain(1018);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a resized bar never shows thumbnails of the former size as drawn", async () => {
+    covers("NAV.THUMB.04");
+    let resized: (() => void) | null = null;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          resized = cb;
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    try {
+      const nav = syntheticNavEngine();
+      const { drawInto } = renderBar(nav, 12);
+      await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+      emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+      await waitFor(() => expect(drawInto).toHaveBeenCalledTimes(11));
+      // Nouvelle taille (écran étroit) : la réponse du moteur se fait attendre.
+      const pending: (() => void)[] = [];
+      nav.transport.on(
+        "request_thumbnails",
+        (r) =>
+          new Promise((resolve) =>
+            pending.push(() => resolve({ session: r.session, value: { tickets: (r.pres_idx ?? []).map((p) => 2000 + p) } })),
+          ),
+      );
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 1500, height: 132 }));
+      act(() => resized?.());
+      await waitFor(() => expect(pending).toHaveLength(1));
+      // Images de l'ancienne taille : pas montrées comme dessinées à la nouvelle.
+      for (const c of cards()) expect(c.querySelector("canvas")).toHaveAttribute("data-state", "loading");
+      act(() => pending[0]?.());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("first_request_at_opening_waits_150_ms", async () => {
     covers("NAV.THUMB.04");
     const nav = syntheticNavEngine();

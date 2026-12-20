@@ -1,7 +1,8 @@
 // Balayages de l'écran principal sur le pont (vrai moteur, corpus généré) : sur `tr_cc`, aucun
 // texte français en anglais, infobulle sur chaque élément interactif et chaque clé de donnée,
-// tabulation sur tout l'écran avec un focus visible, synchronisation de toutes les vues sur
-// l'image courante quelle que soit la vue qui la change (vignettes, rapport, débits, « Aller à »). La pseudo-langue
+// clés et valeurs du panneau Données jamais coupées, tabulation sur tout l'écran avec un focus
+// visible, synchronisation de toutes les vues sur l'image courante quelle que soit la vue qui la
+// change (vignettes, rapport, débits, « Aller à »). La pseudo-langue
 // a son propre fichier (`pseudo.spec.ts`) : elle n'existe que dans la construction `dist-mock`.
 //
 // Les balayages parcourent les quatre onglets de la vue centrale et les deux rubriques du panneau
@@ -13,7 +14,7 @@
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, expect, test } from "./fixtures";
-import { focusRing, tabRound, untipped } from "./probes";
+import { clippedData, focusRing, tabRound, untipped } from "./probes";
 import {
   CENTRAL_TABS,
   DATA_TABS,
@@ -24,9 +25,11 @@ import {
   analysed,
   closeFile,
   driver,
+  eachPopup,
   eachSection,
   eachState,
 } from "./sweep";
+import { everyViewAt as everyViewAtWith } from "./views";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "always"\n' });
 
@@ -48,8 +51,8 @@ const FRENCH_WORDS =
  * Textes visibles de l'écran principal et textes portés par ses éléments (infobulles, noms
  * accessibles, indications de saisie), avec l'élément qui les porte.
  */
-function shownTexts(page: Page): Promise<{ where: string; text: string }[]> {
-  return page.getByTestId("shell").evaluate((shell) => {
+function shownTexts(page: Page, root = '[data-testid="shell"]'): Promise<{ where: string; text: string }[]> {
+  return page.locator(root).first().evaluate((shell) => {
     const out: { where: string; text: string }[] = [];
     const where = (el: Element): string =>
       `${el.closest("[data-testid]")?.getAttribute("data-testid") ?? "?"} <${el.tagName.toLowerCase()} class="${el.getAttribute("class") ?? ""}">`;
@@ -85,6 +88,12 @@ test.describe("english system language", () => {
         if (FRENCH_MARKS.test(text) || FRENCH_WORDS.test(text)) found.push(`${state} · ${where} : ${text}`);
       }
     });
+    // Panneau des récents, menus Analyse et Aide, dialogues de l'Aide.
+    await eachPopup(page, async (state, root) => {
+      for (const { where, text } of await shownTexts(page, root)) {
+        if (FRENCH_MARKS.test(text) || FRENCH_WORDS.test(text)) found.push(`${state} · ${where} : ${text}`);
+      }
+    });
     expect([...new Set(found)]).toEqual([]);
   });
 });
@@ -108,6 +117,7 @@ for (const viewport of SWEEP_VIEWPORTS) {
         await collect(SHELL)(state);
       });
       await eachSection(page, collect(SETTINGS));
+      await eachPopup(page, (state, root) => collect(root)(state));
       expect(states.size).toBe(CENTRAL_TABS.length * DATA_TABS.length);
       expect([...new Set(missing)]).toEqual([]);
       // L'infobulle portée s'affiche bien au focus : une clé de donnée et un bouton de la vue.
@@ -124,6 +134,19 @@ for (const viewport of SWEEP_VIEWPORTS) {
       await closeFile(page);
       await collect(WELCOME)("accueil:récent");
       expect([...new Set(missing)]).toEqual([]);
+    });
+
+    test("data panel shows every key and value whole", async ({ app }) => {
+      covers("DATA.UI.01");
+      const { page } = app;
+      const d = driver(page);
+      const clipped: string[] = [];
+      await analysed(app, "tr_cc.ts");
+      await eachState(page, async (state) => {
+        if (state.endsWith("/-")) return;
+        for (const c of await d.run(clippedData, '[data-testid="data-panel"]')) clipped.push(`${state} · ${c}`);
+      });
+      expect([...new Set(clipped)]).toEqual([]);
     });
 
     test("tab order covers the whole main screen with a visible focus", async ({ app }) => {
@@ -143,14 +166,67 @@ for (const viewport of SWEEP_VIEWPORTS) {
       await analysed(app, "tr_cc.ts");
       await eachState(page, round(SHELL));
       await eachSection(page, round(SETTINGS));
+      // Dialogues de l'Aide : tabulation gardée dans le dialogue, contour visible ; menus et panneau
+      // se ferment à la sortie du focus, ils n'ont pas de tour de tabulation.
+      await eachPopup(page, async (state, root, kind) => {
+        if (kind === "dialog") await round(root)(state);
+      });
       await closeFile(page);
       await round(WELCOME)("accueil:récent");
       expect([...new Set(unseen)]).toEqual([]);
       expect([...new Set(invisible)]).toEqual([]);
-      for (const area of [...MAIN_AREAS, "welcome", "recent-list", "settings-dialog"]) expect([...areas], area).toContain(area);
+      for (const area of [...MAIN_AREAS, "welcome", "recent-list", "settings-dialog", "shortcuts-dialog", "about-dialog"]) expect([...areas], area).toContain(area);
     });
   });
 }
+
+/** Contour calculé de l'élément de test `id`, tel que le dit le style (« style largeur couleur »). */
+async function outlineOf(page: Page, id: string): Promise<string> {
+  return page.getByTestId(id).evaluate((el) => {
+    const s = getComputedStyle(el);
+    return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`;
+  });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`common focus rule shows 2px solid focus on syntax search and tr grid in the ${theme} theme`, async ({ app }) => {
+    covers("UI.A11Y.01");
+    const { page } = app;
+    await page.emulateMedia({ colorScheme: theme });
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    await analysed(app, "tr_cc.ts");
+    const ring = await driver(page).run(focusRing, "");
+    await page.keyboard.press("Tab"); // le focus vient du clavier : `:focus-visible`
+    await page.getByRole("tab", { name: "Syntaxe" }).click();
+    await page.keyboard.press("Tab");
+    await page.getByTestId("syntax-search").focus();
+    expect(await outlineOf(page, "syntax-search")).toBe(ring);
+    await page.locator("#tab-transport").click();
+    await page.keyboard.press("Tab");
+    await page.getByTestId("tr-grid").focus();
+    expect(await outlineOf(page, "tr-grid")).toBe(ring);
+  });
+}
+
+test("video view shows the focus after a keyboard goto and none after a mouse click", async ({ app }) => {
+  covers("UI.A11Y.01");
+  const { page } = app;
+  await analysed(app, "tr_cc.ts");
+  const ring = await driver(page).run(focusRing, "");
+  const view = page.getByTestId("video-view");
+  // Clavier : « Aller à » validé par Entrée rend le focus à la vue, contour visible.
+  await page.keyboard.press("Tab");
+  await page.getByTestId("goto-input").focus();
+  await page.keyboard.type("5");
+  await page.keyboard.press("Enter");
+  await expect(view).toBeFocused();
+  expect(await outlineOf(page, "video-view")).toBe(ring);
+  // Souris : le clic donne le focus à la vue sans contour.
+  await page.getByTestId("goto-input").click();
+  await view.click({ position: { x: 5, y: 5 } });
+  await expect(view).toBeFocused();
+  expect(await outlineOf(page, "video-view")).toMatch(/^none /u);
+});
 
 /** Image médiane de `tr_cc`, sous un clic au milieu du graphe des débits (relevée sur le pont). */
 const BITRATE_MIDDLE = 250;
@@ -165,25 +241,11 @@ const BITRATE_MIDDLE = 250;
 const MESSAGES_AT: Readonly<Record<number, number>> = { 50: 1, 150: 2, 200: 4, 300: 1 };
 
 /**
- * Toutes les vues présentes sur l'image `pres` : vignettes, barre de position, panneau Données,
- * rapport (`data-current` sur les seuls messages de l'image, qui sont tous ceux dont la colonne
- * « Image » vaut `pres`), vue Vidéo, puis vue Syntaxe ; rend l'écran sur la vue Vidéo.
+ * Toutes les vues sur l'image `pres` (`views.ts`), rapport compris : les seuls messages de l'image
+ * (`MESSAGES_AT`) marqués courants ; rend l'écran sur la vue Vidéo.
  */
-async function everyViewAt(page: Page, pres: number): Promise<void> {
-  const n = String(pres);
-  await expect(page.locator('[data-testid="thumb"][aria-selected="true"]')).toHaveAttribute("data-pres", n);
-  await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", n);
-  await expect(page.getByTestId("data-panel").locator('[data-testid="kv"][data-key="data-pres"]').getByTestId("kv-text")).toHaveText(n);
-  const rows = page.getByTestId("report-row");
-  const count = MESSAGES_AT[pres] ?? 0;
-  await expect(rows.and(page.locator(`[data-pres="${n}"]`))).toHaveCount(count);
-  await expect(rows.and(page.locator('[data-current="true"]'))).toHaveCount(count);
-  await expect(rows.and(page.locator(`[data-current="true"]:not([data-pres="${n}"])`))).toHaveCount(0);
-  await page.locator("#tab-video").click();
-  await expect(page.getByTestId("video-info")).toHaveAttribute("data-pres", n);
-  await page.locator("#tab-syntax").click();
-  await expect(page.getByTestId("syntax-sub-au")).toHaveAttribute("data-pres", n);
-  await page.locator("#tab-video").click();
+function everyViewAt(page: Page, pres: number): Promise<void> {
+  return everyViewAtWith(driver(page), pres, { messages: MESSAGES_AT[pres] ?? 0 });
 }
 
 test("thumbnails report bitrate and goto move every view to the same frame", async ({ app }) => {

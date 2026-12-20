@@ -1739,7 +1739,9 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotPublished }`,
     /// `UnknownVideo`, `Unsupported { NotReferenceVideo }` (vidéo qui n'est la vidéo de
-    /// référence d'aucun programme), `Cancelled`, erreurs de la base.
+    /// référence d'aucun programme), `Unsupported { NoReferenceFrame }` (image d'une vidéo
+    /// secondaire sans image de même PTS dans la vidéo de référence de son programme : une
+    /// vidéo secondaire reçoit l'alignement de cette image), `Cancelled`, erreurs de la base.
     pub fn alignment(
         &self,
         session: SessionId,

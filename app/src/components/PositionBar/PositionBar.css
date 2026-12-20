@@ -46,12 +46,20 @@
   pointer-events: none;
 }
 
-.posbar-marker {
+/* Couche des repères, isolée : le curseur se déplace sans remise en page ni peinture des repères.
+   Transparente au pointeur (clic et curseur de la barre), sauf les repères eux-mêmes. */
+.posbar-markers {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  inset: 0;
+  contain: strict;
+  display: grid;
+  pointer-events: none;
+}
+
+.posbar-marker {
+  pointer-events: auto;
+  grid-area: 1 / 1;
   width: 7px;
-  margin-left: -3px;
   padding: 0;
   border: 0;
   background: transparent;

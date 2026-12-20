@@ -6,6 +6,7 @@
 //!   sont supprimés (`runs.rs`) ; `run` : analyse du message (0 : indexation) ; paramètres
 //!   sérialisés dans `params` (texte) ; position TR 101 290 (`packet`, `program`, `arrival`) et
 //!   cause (`cause_ind` : code de l'indicateur, `cause_packet`), toutes deux présentes ou absentes ;
+//!   `arrival_source` : origine de l'heure d'arrivée dont dépend le contrôle (1 : estimée) ;
 //! - `message_counts` : compteurs par `(run, id, pid, severity, family, sub_family)` (en pratique
 //!   une ligne par clé de sourdine), « aucun PID » valant `-1` : `stored` (enregistrés), `total`
 //!   (toutes les occurrences), `first_seq` (`seq` du premier message **enregistré** de la ligne,
@@ -41,7 +42,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use ma_core::{Cause, CauseKind, Family, Indicator, Message, MessageSink, Param, Severity};
+use ma_core::{
+    ArrivalSource, Cause, CauseKind, Family, Indicator, Message, MessageSink, Param, Severity,
+};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
@@ -251,6 +254,19 @@ fn severity_of(code: i64) -> Option<Severity> {
     })
 }
 
+fn arrival_source_code(a: ArrivalSource) -> i64 {
+    match a {
+        ArrivalSource::Estimated => 1,
+    }
+}
+
+fn arrival_source_of(code: i64) -> Option<ArrivalSource> {
+    match code {
+        1 => Some(ArrivalSource::Estimated),
+        _ => None,
+    }
+}
+
 fn family_code(f: Family) -> i64 {
     match f {
         Family::File => 0,
@@ -324,7 +340,7 @@ pub(crate) fn decode_params(mut s: &str) -> Option<Vec<(String, Param)>> {
 
 /// Colonnes lues par [`read_message`], dans l'ordre.
 pub(crate) const MESSAGE_COLUMNS: &str = "seq, id, severity, family, sub_family, offset, pid, \
-     decode_idx, params, run, packet, program, arrival, cause_ind, cause_packet";
+     decode_idx, params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source";
 
 fn bad_column(col: usize, what: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -372,6 +388,10 @@ pub(crate) fn read_message(r: &Row<'_>) -> rusqlite::Result<StoredMessage> {
         program: r.get(11)?,
         arrival: r.get(12)?,
         cause: read_cause(r)?,
+        arrival_source: r
+            .get::<_, Option<i64>>(15)?
+            .map(|c| arrival_source_of(c).ok_or_else(|| bad_column(15, "origine de l'arrivée")))
+            .transpose()?,
     })
 }
 
@@ -396,6 +416,7 @@ fn to_stored(seq: u64, run: RunId, m: &Message) -> StoredMessage {
         program: m.program,
         arrival: m.arrival,
         cause: m.cause,
+        arrival_source: m.arrival_source,
     }
 }
 
@@ -461,8 +482,8 @@ impl ReportWriter {
     ) -> rusqlite::Result<u64> {
         let mut st = tx.prepare_cached(
             "INSERT INTO messages(seq, id, severity, family, sub_family, offset, pid, decode_idx,
-             params, run, packet, program, arrival, cause_ind, cause_packet)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?;
         let mut mark =
             tx.prepare_cached("INSERT INTO message_marks(run, k, seq) VALUES (?1, ?2, ?3)")?;
@@ -523,6 +544,7 @@ impl ReportWriter {
                     CauseKind::TransportLoss => LOSS_CODE,
                 }),
                 m.cause.map(|c| c.packet),
+                m.arrival_source.map(arrival_source_code),
             ])?;
             if let Some(r) = &self.renderer {
                 search::index(tx, seq, &r.render(&to_stored(seq, run, m)))?;

@@ -21,38 +21,28 @@ Lancement
 Mode navigateur (0.6) : media-analyzer --browser
 ------------------------------------------------
 
-- Le navigateur s'ouvre sur http://127.0.0.1:27820/media-analyzer/
-  Un 2e lancement réutilise l'instance qui tourne déjà.
+- Chaque lancement démarre son propre moteur sur un port libre de 127.0.0.1, avec un jeton
+  aléatoire propre à la session ; le navigateur s'ouvre dessus. Deux lancements sont
+  indépendants.
+- La ligne « URL: » imprimée dans le terminal donne l'adresse complète, jeton compris : la
+  garder secrète (un navigateur en snap ou en flatpak qui n'arrive pas à ouvrir la page : copier
+  cette URL).
 - media-analyzer --browser --no-browser : démarre sans ouvrir le navigateur.
-- media-analyzer url : imprime l'URL de l'application.
 - Arrêt : menu Fichier, « Quitter l’application », ou Ctrl+C dans le terminal.
 - Utiliser 127.0.0.1, pas localhost (refusé).
-- Après une mise à jour du paquet : quitter l'application (ou
-  systemctl --user restart media-analyzer pour le service), puis la relancer.
+- Après une mise à jour du paquet : quitter l'application, puis la relancer.
 - Erreurs au lancement depuis le menu : aussi en notification du bureau si notify-send est
   installé (libnotify-bin, libnotify).
 
-Réglages de --browser et serve : ~/.config/media-analyzer/launcher.toml
-(ou $XDG_CONFIG_HOME/media-analyzer/)
+Depuis la 0.7.0 (service de session retiré)
+-------------------------------------------
 
-    port = 27820     # port d'écoute sur 127.0.0.1
-    token = false    # true : jeton exigé dans l'URL (media-analyzer url --with-token)
+La 0.7.0 installait un service de session (media-analyzer serve, port fixe 27820, launcher.toml,
+jeton facultatif). Il n'existe plus : l'installation de ce paquet retire son activation globale.
+Pour un service activé pour votre compte seul, une fois :
 
-Sans jeton (défaut), tout compte local de la machine peut utiliser l'application ; les pages
-d'autres sites ne le peuvent pas. Avec token = true, le jeton est lu dans
-~/.config/media-analyzer/token (créé en 0600 au premier démarrage).
-Navigateur en snap ou en flatpak (Firefox d'Ubuntu) avec token = true : ouvrir l'URL de
-« media-analyzer url --with-token » et la mettre en favori.
-
-Service de session (facultatif)
--------------------------------
-
-L'unité utilisateur est installée désactivée. Pour démarrer l'application à l'ouverture de
-session, sans navigateur :
-
-    systemctl --user enable --now media-analyzer
-    systemctl --user disable --now media-analyzer     # arrêt
-    journalctl --user -u media-analyzer               # journal
+    systemctl --user disable --now media-analyzer
+    rm -f ~/.config/media-analyzer/launcher.toml ~/.config/media-analyzer/token
 
 Fedora
 ------

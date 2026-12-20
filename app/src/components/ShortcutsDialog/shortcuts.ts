@@ -1,0 +1,107 @@
+// Liste des raccourcis du dialogue « Raccourcis clavier » : tirée des constantes du code qui
+// câblent les touches (`BUTTON_KEYS`, `PANEL_SHORTCUTS`, …), jamais recopiée ; une touche changée
+// là l'est ici (le test de la coque compare ces touches à toutes celles passées à `useShortcuts`).
+import { ALT_TABS } from "../Tabs/Tabs";
+import { SETTINGS_SHORTCUT } from "../SettingsDialog/settingsFlow";
+import { BUTTON_KEYS, GOTO_SHORTCUT, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT, type ButtonId } from "../ThumbnailBar/NavButton";
+import { OPEN_SHORTCUT, PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import type { PanelId } from "../AppShell/layout";
+import { EXPORT_SHORTCUT } from "../ReportTable/ReportTable";
+import { SYNTAX_SHORTCUTS } from "../SyntaxView/SyntaxView";
+import { VIDEO_SHORTCUTS } from "../VideoView/VideoView";
+
+/** Une ligne : identifiant du libellé et toutes les notations liées (`useShortcuts`, alias compris). */
+export interface ShortcutRow {
+  labelId: string;
+  /** Notations de `useShortcuts` ; la première est celle qui s'affiche, sauf `shown`. */
+  keys: string[];
+  /** Clé du libellé des touches quand la notation s'affiche autrement (« ← »). */
+  keysLabelId?: string;
+  /** Affichage groupé de plusieurs notations (« Alt+1…9 »). */
+  shown?: string;
+}
+
+export interface ShortcutGroup {
+  titleId: string;
+  rows: ShortcutRow[];
+}
+
+/** Libellé de chaque bouton de navigation (clés citées entières). */
+const NAV_LABELS: Record<ButtonId, string> = {
+  first: "nav-first",
+  prev_intra: "nav-prev-intra",
+  prev: "nav-prev",
+  next: "nav-next",
+  next_intra: "nav-next-intra",
+  last: "nav-last",
+};
+
+const PANEL_LABELS: Record<PanelId, string> = {
+  structure: "panel-structure",
+  report: "panel-report",
+  data: "panel-data",
+};
+
+export function shortcutGroups(): ShortcutGroup[] {
+  return [
+    {
+      titleId: "shortcuts-group-nav",
+      rows: [
+        ...(Object.keys(BUTTON_KEYS) as ButtonId[]).map((id) => ({
+          labelId: NAV_LABELS[id],
+          keys: [BUTTON_KEYS[id].keys],
+          keysLabelId: BUTTON_KEYS[id].label,
+        })),
+        { labelId: "tb-goto", keys: [GOTO_SHORTCUT] },
+        { labelId: "tb-prev-error", keys: [PREV_ISSUE_SHORTCUT] },
+        { labelId: "tb-next-error", keys: [NEXT_ISSUE_SHORTCUT] },
+      ],
+    },
+    {
+      titleId: "shortcuts-group-screen",
+      rows: [
+        { labelId: "tb-open", keys: [OPEN_SHORTCUT] },
+        { labelId: "settings", keys: [SETTINGS_SHORTCUT] },
+        ...(Object.keys(PANEL_SHORTCUTS) as PanelId[]).map((id) => ({
+          labelId: PANEL_LABELS[id],
+          keys: [PANEL_SHORTCUTS[id]],
+        })),
+        {
+          labelId: "shortcuts-tabs",
+          keys: Array.from({ length: ALT_TABS }, (_, i) => `Alt+${i + 1}`),
+          shown: `Alt+1…${ALT_TABS}`,
+        },
+      ],
+    },
+    {
+      titleId: "shortcuts-group-video",
+      rows: [
+        { labelId: "video-zoom-in", keys: [VIDEO_SHORTCUTS.zoomIn, VIDEO_SHORTCUTS.zoomInShift, VIDEO_SHORTCUTS.zoomInEquals] },
+        { labelId: "video-zoom-out", keys: [VIDEO_SHORTCUTS.zoomOut] },
+        { labelId: "video-zoom-fit", keys: [VIDEO_SHORTCUTS.fit] },
+        { labelId: "video-y-tip", keys: [VIDEO_SHORTCUTS.planeY] },
+        { labelId: "video-u-tip", keys: [VIDEO_SHORTCUTS.planeU] },
+        { labelId: "video-v-tip", keys: [VIDEO_SHORTCUTS.planeV] },
+        { labelId: "video-slices", keys: [VIDEO_SHORTCUTS.slices] },
+        { labelId: "video-tiles", keys: [VIDEO_SHORTCUTS.tiles] },
+        { labelId: "shortcuts-video-alpha-up", keys: [VIDEO_SHORTCUTS.alphaUp] },
+        { labelId: "shortcuts-video-alpha-down", keys: [VIDEO_SHORTCUTS.alphaDown] },
+      ],
+    },
+    {
+      titleId: "shortcuts-group-syntax",
+      rows: [
+        { labelId: "syntax-base", keys: [SYNTAX_SHORTCUTS.base] },
+        { labelId: "syntax-search", keys: [SYNTAX_SHORTCUTS.search] },
+        { labelId: "shortcuts-syntax-next", keys: [SYNTAX_SHORTCUTS.next] },
+        { labelId: "syntax-expand", keys: [SYNTAX_SHORTCUTS.expand] },
+        { labelId: "syntax-collapse", keys: [SYNTAX_SHORTCUTS.collapse, SYNTAX_SHORTCUTS.collapseAlt] },
+        { labelId: "syntax-hex", keys: [SYNTAX_SHORTCUTS.hex] },
+      ],
+    },
+    {
+      titleId: "shortcuts-group-report",
+      rows: [{ labelId: "report-export", keys: [EXPORT_SHORTCUT] }],
+    },
+  ];
+}

@@ -375,6 +375,39 @@ describe("report table", () => {
     await waitFor(() => expect(store.getState().current).toEqual({ video: 0x0100, presIdx: 7 }));
   });
 
+  test("a late message target never undoes a newer navigation", async () => {
+    const { transport } = syntheticReportEngine({ total: 30 });
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    const replies = new Map<number, () => void>();
+    transport.on("report_target", async (r) => {
+      await new Promise<void>((resolve) => replies.set(r.seq, resolve));
+      return { type: "ready", session: r.session, value: { video: SYNTHETIC_VIDEO, decode_idx: r.seq, pres_idx: r.seq } };
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: { ...ready, current: { video: SYNTHETIC_VIDEO, presIdx: 2 } } });
+    const open = async (seq: number): Promise<void> => {
+      fireEvent.doubleClick(rows().find((r) => r.dataset["seq"] === String(seq)) as HTMLElement);
+      await waitFor(() => expect(replies.has(seq)).toBe(true));
+    };
+    const reply = (seq: number): Promise<void> =>
+      act(async () => {
+        replies.get(seq)?.();
+        await new Promise((done) => setTimeout(done, 0));
+      });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(7));
+    // Pas fait avant la réponse.
+    await open(7);
+    act(() => store.getState().setCurrent(3));
+    await reply(7);
+    expect(store.getState().current?.presIdx).toBe(3);
+    // Deux messages ouverts : le dernier gagne, quel que soit l'ordre des réponses.
+    await open(8);
+    await open(9);
+    await reply(9);
+    await reply(8);
+    expect(store.getState().current?.presIdx).toBe(9);
+  });
+
   test("messages of the current frame are marked", async () => {
     const { transport } = syntheticReportEngine({ total: 30 });
     // Image courante : présentation 3, décodage 4 ; ses messages : rangs 3 et 28.
@@ -406,6 +439,44 @@ describe("report table", () => {
       decode_idx: 4,
       limit: MAX_PAGE,
     });
+  });
+
+  test("a message whose check reads the estimated arrival time is marked", async () => {
+    covers("RPT.ARRIVAL.01");
+    // Rang 0 : 1.3 (intervalle, heure d'arrivée estimée) ; rang 1 : 1.4, sans marque.
+    const pat = (r: number) =>
+      r === 0
+        ? syntheticReportRow(0, {
+            indicator: "1.3",
+            description: { id: "tr-pat-interval", params: [["limit_ms", { type: "uint", value: 500 }], ["since_packet", { type: "uint", value: 3 }]] },
+            arrival: 27_000_000,
+            arrival_source: "estimated",
+          })
+        : syntheticReportRow(r);
+    const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 2, row: pat }) });
+    renderWithApp(<Localized locale="fr" />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0, 1]));
+    const [marked, plainRow] = rows();
+    if (marked === undefined || plainRow === undefined) throw new Error("lignes absentes");
+    const mark = within(marked).getByTestId("report-arrival-estimated");
+    expect(mark).toHaveTextContent("≈");
+    expect(mark.getAttribute("data-tip")).toBe("Heure d’arrivée estimée d’après les PCR");
+    expect(mark).toHaveAccessibleName("Heure d’arrivée estimée d’après les PCR");
+    // Devant la description.
+    const desc = within(marked).getByTestId("report-description");
+    expect(mark.compareDocumentPosition(desc) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(plainRow).queryByTestId("report-arrival-estimated")).toBeNull();
+  });
+
+  test("the estimated arrival mark is said in english", async () => {
+    const { transport } = syntheticReportEngine({
+      rowsOf: () => ({ count: 1, row: (r) => syntheticReportRow(r, { arrival_source: "estimated" }) }),
+    });
+    renderWithApp(<Localized locale="en" />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0]));
+    expect(screen.getByTestId("report-arrival-estimated").getAttribute("data-tip")).toBe("Arrival time estimated from the PCRs");
   });
 
   test("an export running when another file opens ends on file closed", async () => {
@@ -477,5 +548,54 @@ describe("report table", () => {
     await waitFor(() => expect(store.getState().sessionId).toBe(2));
     await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent(/^0 /));
     expect(screen.getByTestId("export-scope")).toHaveTextContent("3");
+  });
+
+  test("a message asked by the video view is selected in its expanded group", async () => {
+    const groups: ReportGroup[] = [
+      { id: "tr-pat-error", pid: 0, severity: "error", family: "tr101290", stored: 1, total: 1, first_seq: 5000 },
+      { id: "tr-cc-error", pid: 0x0101, severity: "error", family: "tr101290", stored: 1200, total: 1200, first_seq: 0 },
+    ];
+    const { transport } = syntheticReportEngine({
+      groups,
+      rowsOf: (f) => {
+        if (f?.ids?.[0] === "tr-cc-error") return { count: 1200, row: (r) => syntheticReportRow(r) };
+        if (f?.ids?.[0] === "tr-pat-error") return { count: 1, row: () => syntheticReportRow(5000, { description: { id: "tr-pat-error", params: [] }, pid: 0 }) };
+        return { count: 1201, row: (r) => syntheticReportRow(r) };
+      },
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    await waitFor(() => expect(rows().map((r) => r.dataset["kind"])).toEqual(["head", "head"]));
+    act(() => store.setState({ reportReveal: { session: 1, seq: 700, id: "tr-cc-error", pid: 0x0101, holds: () => true } }));
+    await waitFor(() => expect(screen.getByRole("row", { selected: true })).toHaveAttribute("data-seq", "700"));
+    expect(screen.getByRole("row", { selected: true })).toHaveAttribute("data-kind", "member");
+    expect(screen.getByTestId("report-table")).toHaveFocus();
+    expect(store.getState().reportReveal).toBeNull();
+    // Rang cherché ligne à ligne : jamais la liste entière.
+    const probes = pageRequests(transport).filter((r) => r.filter?.ids?.[0] === "tr-cc-error" && r.limit === 1);
+    expect(probes.length).toBeLessThanOrEqual(12);
+  });
+
+  test("a message hidden by the filters clears them before being selected", async () => {
+    const { transport } = syntheticReportEngine({
+      rowsOf: (f) => (f?.severities?.includes("warning") === true ? { count: 0, row: (r) => syntheticReportRow(r) } : { count: 30, row: (r) => syntheticReportRow(r) }),
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    fireEvent.click(screen.getByTestId("report-chip-warning"));
+    await waitFor(() => expect(screen.getByTestId("report-empty")).toBeInTheDocument());
+    act(() => store.setState({ reportReveal: { session: 1, seq: 25, id: "tr-cc-error", pid: 0x0101, holds: () => true } }));
+    await waitFor(() => expect(screen.getByRole("row", { selected: true })).toHaveAttribute("data-seq", "25"));
+    expect(screen.getByTestId("report-chip-warning")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("a message request overtaken by another navigation selects nothing", async () => {
+    const { transport } = syntheticReportEngine({ total: 30 });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    act(() => store.setState({ reportReveal: { session: 1, seq: 3, id: "tr-cc-error", pid: 0x0101, holds: () => false } }));
+    await waitFor(() => expect(store.getState().reportReveal).toBeNull());
+    expect(screen.queryByRole("row", { selected: true })).toBeNull();
   });
 });

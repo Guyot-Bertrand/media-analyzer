@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use ma_core::Indicator;
 use ma_engine::api::{
-    AnalysisKind, Answer, ApiError, AudioCodecName, Event, FrameIndex, IoKind, JobId, JobInfo,
-    JobKind, JobState, JobStep, MsgRef, NotDecodableReason, NotReadyReason, ParamValue, Priority,
-    Reply, ReportFilter, RequestField, RunRef, SessionId, Severity, StreamKindName,
-    TrIndicatorCode, TrackKindName, UnsupportedReason, ts,
+    AnalysisKind, Answer, ApiError, ArrivalSource, AudioCodecName, Event, FamilyName, FrameIndex,
+    IoKind, JobId, JobInfo, JobKind, JobState, JobStep, MsgRef, NotDecodableReason, NotReadyReason,
+    ParamValue, Priority, Reply, ReportFilter, ReportRow, RequestField, RootInfo, RunRef,
+    SessionId, Severity, StreamKindName, TrIndicatorCode, TrackKindName, UnsupportedReason, ts,
 };
 use ma_engine::messages::MESSAGES;
 use serde::Serialize;
@@ -141,6 +141,59 @@ fn json_round_trip_of_each_base_type() {
             r#""error":{"type":"io","kind":"truncated"}}"#
         ),
     );
+}
+
+/// RPT.ARRIVAL.01 : ligne marquée (`"arrival_source":"estimated"`) ou sans le champ ; racine d'un
+/// TS (188 ou 192 octets) qui dit l'origine de l'heure d'arrivée.
+#[ma_trace::covers("RPT.ARRIVAL.01")]
+#[test]
+fn arrival_source_is_said_for_rows_and_ts_roots() {
+    let row = |arrival_source| ReportRow {
+        seq: 3,
+        run: 1,
+        severity: Severity::Error,
+        family: FamilyName::Tr101290,
+        sub_family: "p1".to_owned(),
+        indicator: Some(TrIndicatorCode::of(Indicator::Pat)),
+        tr_priority: Some(TrIndicatorCode::of(Indicator::Pat).priority()),
+        frame: None,
+        offset: Some(188),
+        description: msg("tr-pat-interval"),
+        pid: Some(0),
+        packet: Some(1),
+        program: None,
+        arrival: Some(27_000_000),
+        cause: None,
+        arrival_source,
+    };
+    let head = concat!(
+        r#"{"seq":3,"run":1,"severity":"error","family":"tr101290","sub_family":"p1","#,
+        r#""indicator":"1.3","tr_priority":"p1","frame":null,"offset":188,"#,
+        r#""description":{"id":"tr-pat-interval","params":[]},"pid":0,"packet":1,"#,
+        r#""program":null,"arrival":27000000,"cause":null"#
+    );
+    round_trip(
+        &row(Some(ArrivalSource::Estimated)),
+        &format!(r#"{head},"arrival_source":"estimated"}}"#),
+    );
+    round_trip(&row(None), &format!("{head}}}"));
+    for packet_size in [188, 192] {
+        round_trip(
+            &RootInfo::TransportStream {
+                packet_size,
+                arrival: ArrivalSource::Estimated,
+            },
+            &format!(
+                r#"{{"type":"transport_stream","packet_size":{packet_size},"arrival":"estimated"}}"#
+            ),
+        );
+    }
+    let decls = ts::declarations();
+    assert!(
+        decls.contains(r#"export type ArrivalSource = "estimated";"#),
+        "{decls}"
+    );
+    assert!(decls.contains("arrival_source?: ArrivalSource"), "{decls}");
 }
 
 #[test]
@@ -283,6 +336,7 @@ fn each_reason_has_its_own_catalogued_message() {
         UnsupportedReason::NoVideo,
         UnsupportedReason::NoTransport,
         UnsupportedReason::NotReferenceVideo,
+        UnsupportedReason::NoReferenceFrame,
         UnsupportedReason::Codec,
         UnsupportedReason::NoSyntax,
         UnsupportedReason::PathNotUtf8,

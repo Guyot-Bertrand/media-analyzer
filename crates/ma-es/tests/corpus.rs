@@ -400,3 +400,64 @@ fn clean_raw_es_files_give_no_fault_event() {
         );
     }
 }
+
+/// Couleurs déclarées de chaque AU de `name`, AU par AU dans l'ordre `order` (rangs de décodage).
+fn declared(name: &'static str, order: &[usize]) -> Vec<ma_es::DeclaredColors> {
+    let es: &[u8] = if manifest(name).has("raw_es") {
+        Vec::leak(std::fs::read(corpus_file(name)).unwrap())
+    } else {
+        es_of(name)
+    };
+    let aus = frame(codec_of(name), es, 1 << 16);
+    let mut t = ma_es::ColorTracker::new(codec_of(name));
+    order
+        .iter()
+        .map(|&i| t.au(&es[aus[i].start as usize..aus[i].end as usize]))
+        .collect()
+}
+
+#[test]
+fn color_tracker_reads_the_active_sequence_colors() {
+    let none = ma_es::DeclaredColors::default();
+    let colors = |m, f| ma_es::DeclaredColors {
+        matrix_coefficients: m,
+        full_range: f,
+    };
+    // `h264_720p_full_range` : BT.601 (6) en plage pleine ; `h264_576p_bt601` : 6, limitée.
+    assert!(
+        declared("h264_720p_full_range", &[0, 1, 2, 25])
+            .iter()
+            .all(|&c| c == colors(Some(6), Some(true)))
+    );
+    assert!(
+        declared("h264_576p_bt601", &[0, 1, 25])
+            .iter()
+            .all(|&c| c == colors(Some(6), Some(false)))
+    );
+    assert!(
+        declared("h264_720p_unspecified", &[0, 1, 25])
+            .iter()
+            .all(|&c| c == none)
+    );
+    // `h264_size_change` : 1re séquence (images 0 à 9, GOP de 5) sans couleurs, 2e (10 à 19) en
+    // BT.709 (1) pleine. Commencé par la 2e séquence puis revenu à la 1re (chaque saut part d'un
+    // point d'accès, comme le navigateur) : rien d'hérité.
+    let sc = declared("h264_size_change", &[15, 16, 5, 6, 10, 0, 15, 19]);
+    let second = colors(Some(1), Some(true));
+    assert_eq!(
+        sc,
+        [second, second, none, none, second, none, second, second]
+    );
+    // MPEG-2 sans `sequence_display_extension` colorée : rien de déclaré.
+    assert!(
+        declared("mpeg2_576i_open", &[0, 1])
+            .iter()
+            .all(|&c| c == none)
+    );
+    // HEVC (x265) : plage limitée déclarée, matrice non précisée.
+    assert!(
+        declared("hevc_720p_main10", &[0, 1])
+            .iter()
+            .all(|&c| c == colors(None, Some(false)))
+    );
+}

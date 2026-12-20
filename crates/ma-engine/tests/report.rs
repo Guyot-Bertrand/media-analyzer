@@ -14,7 +14,7 @@ use common::{
 };
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, FamilyName, FrameRef, JobKind, JobResult, JobState, Language,
-    MAX_PAGE, NotReadyReason, PidFilter, Reply, ReportCounts, ReportFilter, ReportFrom,
+    MAX_PAGE, NotReadyReason, ParamValue, PidFilter, Reply, ReportCounts, ReportFilter, ReportFrom,
     ReportGroup, ReportPage, ReportRow, RequestField, SessionId, SessionState, Severity,
     TrIndicatorCode,
 };
@@ -217,6 +217,78 @@ fn every_message_of_the_reference_ts_has_its_six_columns() {
     // `tr_sync` a des messages sans PID (perte de synchronisation).
     let n = check_six_columns("tr_sync");
     assert!(n > 0, "tr_sync sans message");
+}
+
+/// Un message du moteur n'est qu'un identifiant de catalogue et des paramètres : l'identifiant
+/// est une clé des deux catalogues, aucun paramètre n'est une phrase (`Text` : un nom normatif, une référence
+/// ou un chemin), sur tous les messages de fichiers qui en produisent de chaque famille.
+#[test]
+#[ma_trace::covers("I18N.KEYS.01")]
+fn engine_messages_carry_only_ids_and_params() {
+    let catalog = catalog_ids();
+    let mut total = 0;
+    for name in [
+        "ts_ref",
+        "tr_cc",
+        "tr_sync",
+        "tr_psi",
+        "tr_pid",
+        "tr_tei",
+        "tr_crc",
+        "tr_pcr",
+        "syn_ts_sps_reserved",
+        "syn_sps_reserved",
+        "syn_nal_truncated",
+    ] {
+        let t = engine_with_ffmpeg();
+        let s = open_indexed(&t, name);
+        // Un flux élémentaire n'a ni couche transport ni débit : seulement la syntaxe.
+        let kinds: &[AnalysisKind] = if name.starts_with("syn_") && !name.contains("_ts_") {
+            &[AnalysisKind::Syntax]
+        } else {
+            &[
+                AnalysisKind::Tr101290,
+                AnalysisKind::Bitrate,
+                AnalysisKind::Syntax,
+            ]
+        };
+        analyse(&t, s, kinds);
+        for row in all_rows(&t, s, &ReportFilter::default()) {
+            let d = &row.description;
+            assert!(
+                d.id.starts_with(|c: char| c.is_ascii_lowercase())
+                    && d.id
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{name} : « {} » n'est pas un identifiant de message",
+                d.id
+            );
+            assert!(catalog.contains(&d.id), "{name} : {} hors catalogue", d.id);
+            for (key, value) in &d.params {
+                assert!(
+                    key.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                    "{name} : {} : nom de paramètre « {key} »",
+                    d.id
+                );
+                if let ParamValue::Text(text) = value {
+                    // Une phrase a au moins deux mots de langue naturelle ; une référence
+                    // normative (« H.264 §7.4.2.1.1 ») ou un chemin n'en a pas.
+                    let words = text
+                        .split_whitespace()
+                        .filter(|w| w.len() >= 3 && w.chars().all(|c| c.is_ascii_lowercase()))
+                        .count();
+                    assert!(
+                        words < 2,
+                        "{name} : {} : le paramètre {key} ressemble à une phrase : « {text} »",
+                        d.id
+                    );
+                }
+            }
+            total += 1;
+        }
+    }
+    assert!(total > 20, "trop peu de messages vérifiés : {total}");
 }
 
 #[test]

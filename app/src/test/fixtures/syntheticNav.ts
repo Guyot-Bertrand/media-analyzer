@@ -91,6 +91,16 @@ export function syntheticNavEngine(
     items?: (item: FrameItem) => FrameItem;
     framesError?: ApiError;
     thumbnailsError?: ApiError;
+    /** Retient la réponse de `nav_targets` jusqu'à la résolution de la promesse rendue. */
+    targetsGate?: () => Promise<void>;
+    /** Refus de `nav_targets` quand elle rend une erreur (appelée à chaque demande). */
+    targetsError?: () => ApiError | null;
+    /** `report_target` répond « pas d'image » (`null`). */
+    reportTargetNone?: boolean;
+    /** Retient la réponse de `goto_frame` (une promesse par demande). */
+    gotoGate?: () => Promise<void>;
+    /** Réponse de `goto_frame` (par défaut : l'image si elle est dans la piste, sinon aucune). */
+    gotoAnswer?: (presIdx: number) => NavTarget;
   } = {},
 ): SyntheticNav {
   const transport = new FakeTransport();
@@ -106,7 +116,10 @@ export function syntheticNavEngine(
     }
     return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: n, items } };
   });
-  transport.on("nav_targets", (r) => {
+  transport.on("nav_targets", async (r) => {
+    await o.targetsGate?.();
+    const refused = o.targetsError?.() ?? null;
+    if (refused !== null) return refused;
     const p = r.pres_idx;
     const prevIn = (pred: (q: number) => boolean): NavTarget => {
       for (let q = p - 1; q >= 0; q--) if (pred(q)) return frame(q);
@@ -132,11 +145,12 @@ export function syntheticNavEngine(
       },
     };
   });
-  transport.on("goto_frame", (r) => {
+  transport.on("goto_frame", async (r) => {
     gotos.push(r.pres_idx);
+    await o.gotoGate?.();
     return {
       session: r.session,
-      value: { video: r.video, pres_idx: r.pres_idx, target: r.pres_idx < n ? frame(r.pres_idx) : none },
+      value: { video: r.video, pres_idx: r.pres_idx, target: o.gotoAnswer?.(r.pres_idx) ?? (r.pres_idx < n ? frame(r.pres_idx) : none) },
     };
   });
   transport.on("request_thumbnails", (r) => {
@@ -152,7 +166,7 @@ export function syntheticNavEngine(
   transport.on("report_target", (r) => ({
     type: "ready",
     session: r.session,
-    value: rows.find((row) => row.seq === r.seq)?.frame ?? null,
+    value: o.reportTargetNone === true ? null : (rows.find((row) => row.seq === r.seq)?.frame ?? null),
   }));
   return { transport, thumbnailRequests, gotos };
 }

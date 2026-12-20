@@ -9,6 +9,13 @@
   color: var(--text);
 }
 
+/* Reçoit le focus après un « Aller à » (flèches aussitôt actives) : le contour commun (global.css)
+   est visible quand le focus vient du clavier (`:focus-visible`), absent au clic de la souris ;
+   tracé à l'intérieur, la vue rognant son débordement. */
+.video-view:focus-visible {
+  outline-offset: -2px;
+}
+
 .video-toolbar {
   min-height: 36px;
   box-sizing: border-box;

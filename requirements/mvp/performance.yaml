@@ -10,11 +10,16 @@
   acceptance:
     - Sur le fichier de mesure, cache disque froid, la première image est affichée en moins de 2 s après l'ouverture.
     - Un saut au-delà de la partie indexée attend la fin de l'indexation au lieu d'échouer, avec un indicateur d'attente.
-  levels: [e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [e2e]
+  levels: [measure]
   source: 02 §3.1, §8 ; 04 §3.2 (n° 7)
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non mesuré à cache froid (banc à cache chaud,
   # 13-mesures-m6b.md §6).
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : 1re image à cache froid 354 ms (max de 3) ; saut au-delà de
+  # l'index attendu avec indicateur puis affiché, 0 échec ; tous les critères tenus : implemented.
+  status: implemented
 
 - id: PERF.SEEK.01
   title: Saut arbitraire en moins de 500 ms (p95)
@@ -24,11 +29,18 @@
   acceptance:
     - Sur 100 sauts aléatoires dans le fichier de mesure, en décodage matériel, le p95 mesuré côté interface est inférieur à 500 ms.
     - En décodage logiciel, le p95 est mesuré et publié dans le rapport de performance (pas de seuil, cf. 04 §2.1).
-  levels: [e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [e2e]
+  levels: [measure]
   source: 02 §8 ; 04 §2.1
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : saut p95 1 369 ms sur `uhd_big` dans la
   # fenêtre, 709 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
-  status: validated
+  # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), saut p95
+  # 340 ms ; verdict sur l'écran réel en attente du porteur ; reste validated (le banc n'est pas dans cargo xtask ci).
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : sauts p95 447 ms en matériel, 0 image fausse ; 746 ms en
+  # décodage logiciel (publié) ; tous les critères tenus ou publiés : implemented.
+  status: implemented
 
 - id: PERF.STEP.01
   title: Image suivante en moins de 100 ms (p95) côté interface
@@ -37,10 +49,23 @@
   lot: MVP
   acceptance:
     - Sur 200 pas consécutifs, le p95 est inférieur à 100 ms au zoom Ajusté et à 100 % (région visible seulement).
-  levels: [e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [e2e]
+  levels: [measure]
   source: 02 §8 ; 04 §1 (condition 1)
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : pas avant p95 968 ms (Ajusté) et 946 ms (100 %)
   # sur `uhd_big` dans la fenêtre, 532 ms dans le navigateur (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
+  # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), pas avant
+  # p95 62 ms (Ajusté), 68 ms (100 %) ; verdict sur l'écran réel en attente du porteur ; reste validated.
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
+  # poste chargé (3,5 à 4,75) : pas avant p95 100 ms (seuil strict < 100) au zoom Ajusté, 132 ms à 100 % ;
+  # reste validated (seuil inchangé, question 2 au porteur, 05 « Questions au porteur »).
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne sous Xvfb (88c71c1), poste calme au
+  # lancement, séries sous la charge de l'application et d'autres programmes (2,9 à 3,65) : pas avant
+  # p95 76 ms au zoom Ajusté (tenu), 150 ms à 100 % (seuil strict < 100 : non tenu) ; reste validated (seuil
+  # inchangé) ; la campagne sur l'écran réel reste à faire, avec l'accord du porteur.
+  # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
+  # aucun commit de la 3e partie en cause ; la mesure au calme reste à faire (statut et seuil inchangés).
   status: validated
 
 - id: PERF.STEP.02
@@ -51,10 +76,22 @@
   acceptance:
     - Sur 200 pas consécutifs vers l'arrière, à raison d'un pas toutes les 200 ms au plus vite, le p95 est inférieur à 100 ms et le maximum inférieur à 250 ms.
     - Le premier pas vers l'arrière qui suit un saut est exclu de cette série. Il relève du seuil du saut (PERF.SEEK.01) et affiche le même indicateur d'attente.
-  levels: [e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [e2e]
+  levels: [measure]
   source: 02 §8 ; 04 §1 (condition 2), §2.1 ; 06 §5 (décision du porteur du 2026-10-31, options 1 et 2)
   # 2026-12-16 (M6b, Tâche 13) : reste validated — non tenu : pas arrière p95 985 ms, max 1 413 ms sur
   # `uhd_big` dans la fenêtre (13-mesures-m6b.md §2) ; 05 « Reports de M6b ».
+  # 2026-12-18 (M7, 14-mesures-m7.md §7) : tenu sous Xvfb sur `uhd_big` dans la fenêtre (campagne t4b), pas arrière
+  # p95 80 ms, max 216 ms ; verdict sur l'écran réel en attente du porteur ; reste validated.
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
+  # poste chargé (3,5 à 4,75) : pas arrière p95 144 ms, max 318 ms ; reste validated (seuil inchangé,
+  # question 2 au porteur, 05 « Questions au porteur »).
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne sous Xvfb (88c71c1), poste calme au
+  # lancement, séries sous la charge de l'application et d'autres programmes (2,9 à 3,65) : pas arrière
+  # p95 135 ms (non tenu), max 193 ms (tenu) ; reste validated (seuil inchangé) ; écran réel à refaire.
+  # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
+  # aucun commit de la 3e partie en cause ; PERF.STEP.02 au calme reste à mesurer (statut et seuil inchangés).
   status: validated
 
 - id: PERF.XFER.01
@@ -65,9 +102,14 @@
   acceptance:
     - Au zoom Ajusté sur une fenêtre de 1920×1080, les données transmises par image font moins de 4 Mo.
     - En décodage matériel, aucun transfert GPU → RAM d'image pleine résolution n'a lieu au zoom Ajusté (compteur du moteur).
-  levels: [unit, e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [unit, e2e]
+  levels: [unit, measure]
   source: 04 §1, §4.1
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : 0,67 Mo par image au zoom Ajusté, 0 transfert pleine
+  # résolution en matériel ; tous les critères tenus : implemented.
+  status: implemented
 
 - id: PERF.PREFETCH.01
   title: Préchargement des images voisines
@@ -88,12 +130,19 @@
   lot: MVP
   acceptance:
     - Pendant le parcours de mesure (ouverture, 100 sauts, 200 pas avant, 200 pas arrière) sur le fichier de mesure, la somme des RSS des processus de l'application reste inférieure à 2 Go.
-  levels: [e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [e2e]
+  levels: [measure]
   source: 02 §8 ; 04 §4.7
   # 2026-12-16 (M6b, Tâche 13) : reste validated — critère tenu par la mesure : 1 171 à 1 188 Mio pendant le
   # parcours de mesure, 1 449 Mio au pic de l'exécution, 1 155 Mio au repos (13-mesures-m6b.md §4.2) ;
   # aucun test e2e en CI (le banc en est exclu), 05 « Reports de M6b ».
-  status: validated
+  # 2026-12-18 (M7, 14-mesures-m7.md §7.2) : retrouvé sous Xvfb (campagne t4b), 1 169 Mio au pic du parcours (banc),
+  # 1 192 Mio (ps toutes les 5 s) ; reste validated.
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad,
+  # `cargo xtask measure --screen real`) : pic de la somme des RSS 1 267,5 Mo (1 209 Mio) pendant
+  # le parcours ; critère tenu : implemented.
+  status: implemented
 
 - id: PERF.INDEX.01
   title: Index persistant et réouverture instantanée
@@ -126,9 +175,16 @@
   acceptance:
     - Sur le fichier de mesure servi par un serveur NFS en conteneur local avec 5 ms de latence simulée, les seuils de PERF.OPEN.01 et PERF.SEEK.01 sont mesurés et publiés.
     - Tronquer le fichier pendant la navigation produit un message d'erreur et l'application reste utilisable.
-  levels: [unit, e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [unit, e2e]
+  levels: [unit, measure]
   source: 02 §3.1, §6.1 ; 04 §4.7
-  status: validated
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10.5) : toujours manquante à la campagne de livraison (module
+  # nfsd non chargé, montage réservé à root) ; reste validated (question 4 au porteur).
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : mesurée sous Xvfb (88c71c1), partage monté par la
+  # ligne de /etc/fstab du porteur : 1re image 497 ms, sauts p95 593 ms (publiés), troncature signalée, 0 échec ;
+  # tous les critères passed ou published : implemented. La campagne sur l'écran réel la mesurera de nouveau.
+  status: implemented
 
 - id: PERF.JOB.01
   title: Analyses longues annulables avec progression
@@ -138,8 +194,19 @@
   acceptance:
     - Pendant l'indexation et l'analyse TR 101 290 du fichier de mesure, l'interface répond à une navigation en moins de 100 ms (hors attente d'image).
     - « Annuler » arrête la tâche en moins de 500 ms ; les résultats partiels restent consultables.
-  levels: [unit, e2e]
+  # 2026-12-19 (M7, Tâche 13) : niveau e2e remplacé par measure (`cargo xtask measure`, exigé par la
+  # garde de livraison) ; avant : levels: [unit, e2e]
+  levels: [unit, measure]
   source: 02 §1 (anti-objectif 1), §3.5
+  # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
+  # poste chargé (3,5 à 4,75) : réponse p95 80 ms pendant l'indexation, 105 ms pendant l'analyse ;
+  # en décodage logiciel 152 et 184 ms ; annulation 139 ms ; reste validated (seuil inchangé, question 2 au porteur).
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne sous Xvfb (88c71c1), poste calme au
+  # lancement, séries sous la charge de l'application et d'autres programmes (2,9 à 3,65) : réponse p95
+  # 48 ms (indexation) et 61 ms (analyse) en matériel (tenu), 66 ms (indexation) et 178 ms (analyse) en décodage
+  # logiciel (non tenu) ; annulation 125 ms ; reste validated (seuil inchangé) ; écran réel à refaire.
+  # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
+  # aucun commit de la 3e partie en cause ; la mesure au calme reste à faire (statut et seuil inchangés).
   status: validated
 
 - id: PERF.HW.01

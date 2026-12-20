@@ -161,11 +161,14 @@ pub fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
              <préfixe> (BUILD.md)"
         );
     }
-    let out = Command::new("pkg-config")
-        .args(["--modversion", "libavcodec"])
-        .envs(pkg_config_env(embedded.as_deref()))
-        .output()
-        .map_err(|e| anyhow::anyhow!("pkg-config introuvable ({e}) : voir BUILD.md"))?;
+    let out = crate::proc::output_limited(
+        "pkg-config",
+        Command::new("pkg-config")
+            .args(["--modversion", "libavcodec"])
+            .envs(pkg_config_env(embedded.as_deref())),
+        crate::ui::PROBE_LIMIT,
+    )
+    .map_err(|e| anyhow::anyhow!("pkg-config inutilisable ({e}) : voir BUILD.md"))?;
     if let Some(pc) = &embedded {
         anyhow::ensure!(
             out.status.success(),
@@ -186,9 +189,12 @@ pub fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
 
 /// VPP détectée par `vainfo` (absent ou en échec : non détectée).
 fn vpp_present() -> bool {
-    Command::new("vainfo")
-        .output()
-        .is_ok_and(|o| o.status.success() && vainfo_has_vpp(&String::from_utf8_lossy(&o.stdout)))
+    crate::proc::output_limited(
+        "vainfo",
+        &mut Command::new("vainfo"),
+        crate::ui::PROBE_LIMIT,
+    )
+    .is_ok_and(|o| o.status.success() && vainfo_has_vpp(&String::from_utf8_lossy(&o.stdout)))
 }
 
 fn render_node_present() -> bool {
@@ -222,15 +228,23 @@ fn step(
     env: &[(&str, &str)],
 ) -> anyhow::Result<bool> {
     println!("==> {name}");
-    let status = Command::new(program)
-        .args(args)
-        .envs(env.iter().copied())
-        .current_dir(root)
-        .status()?;
-    if !status.success() {
+    let limit = if name.starts_with("tests") {
+        crate::ui::TEST_LIMIT
+    } else {
+        crate::ui::BUILD_LIMIT
+    };
+    let ok = crate::proc::run_limited(
+        name,
+        Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .current_dir(root),
+        limit,
+    )?;
+    if !ok {
         eprintln!("échec de l'étape : {name}");
     }
-    Ok(status.success())
+    Ok(ok)
 }
 
 /// Configuration de nextest (groupes de tests), relative à la racine.
@@ -477,6 +491,8 @@ fn steps<'a>(
 ) -> Vec<(&'static str, Vec<&'a str>)> {
     let mut steps: Vec<(&'static str, Vec<&'a str>)> = vec![
         ("formatage", vec!["fmt", "--check"]),
+        // Catalogues de traduction (I18N.KEYS.01) : avant les étapes longues.
+        ("i18n", vec!["xtask", "i18n", "check"]),
         (
             "clippy",
             vec![
@@ -656,7 +672,8 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
 }
 
 /// Arguments de `cargo xtask trace` : le `JUnit` des tests Rust, puis les résultats de l'interface
-/// réellement produits (`ui`).
+/// réellement produits (`ui`). Les mesures (`target/measure/results.json`) sont lues par `trace`
+/// lui-même, jamais lancées ici ; elles ne comptent qu'avec `--release`.
 fn trace_args(root: &Path, ui: &[(Level, PathBuf)], release: bool) -> Vec<String> {
     let mut args: Vec<String> = vec!["xtask".into(), "trace".into()];
     let junit = (Level::Unit, root.join(CI_JUNIT));
@@ -796,6 +813,40 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
     }
 
     #[test]
+    fn ci_launches_no_measure() {
+        // Mesures hors de `cargo xtask ci` (spec M7 §5) : ni `xtask measure`, ni le banc de la
+        // fenêtre (`MA_MEASURE`), ni `measure:screen`, même avec `--release` (qui les lit).
+        for (name, args) in steps("f", "f,b", "lcov") {
+            assert!(!args.contains(&"measure"), "{name} : {args:?}");
+        }
+        for step in crate::ui::ci_steps(Path::new("/repo"), Path::new("/c")) {
+            assert!(
+                !step.args.iter().any(|a| a.contains("measure")),
+                "{} : {:?}",
+                step.name,
+                step.args
+            );
+            assert!(
+                !step.env.iter().any(|(k, _)| k.starts_with("MA_MEASURE")),
+                "{}",
+                step.name
+            );
+        }
+        let args = trace_args(Path::new("/repo"), &[], true);
+        assert_eq!(args.last().map(String::as_str), Some("--release"));
+        assert!(!args.iter().any(|a| a == "measure"));
+    }
+
+    #[test]
+    fn i18n_check_runs_before_the_long_steps() {
+        let steps = steps("f", "f,b", "lcov");
+        let pos = |n: &str| steps.iter().position(|(name, _)| *name == n).unwrap();
+        assert_eq!(steps[pos("i18n")].1, ["xtask", "i18n", "check"]);
+        assert!(pos("i18n") < pos("clippy"));
+        assert!(pos("i18n") < pos("tests + couverture"));
+    }
+
+    #[test]
     fn trace_receives_ui_results() {
         let root = Path::new("/repo");
         // Étapes du pont sans objet (Tâches 1 à 4) : pas de JSON du pont.
@@ -850,6 +901,7 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
             names,
             [
                 "formatage",
+                "i18n",
                 "clippy",
                 "clippy des bancs (feature bench de ma-engine)",
                 RUSTDOC_STEP,

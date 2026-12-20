@@ -146,6 +146,10 @@ pub struct Hrd {
 pub struct Vui {
     /// Rapport d'aspect d'échantillon (table E-1, ou `sar_width:sar_height`).
     pub sar: Option<(u32, u32)>,
+    /// `video_full_range_flag`, si `video_signal_type_present_flag`.
+    pub full_range: Option<bool>,
+    /// `matrix_coefficients` (table E-5), si `colour_description_present_flag`.
+    pub matrix_coefficients: Option<u8>,
     pub field_seq: bool,
     pub frame_field_info_present: bool,
     pub timing: Option<Timing>,
