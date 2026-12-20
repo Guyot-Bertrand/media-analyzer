@@ -942,7 +942,8 @@ fn secondary_frame_ahead_of_the_reference_is_not_published() {
     assert!(!out.progress().complete);
     let n = published(&out, 0x110);
     assert!(n > 150, "{n}");
-    let mut ahead = 0;
+    let reference = by_segment_and_pts(&out, 0x100);
+    let (mut ahead, mut shared) = (0, 0);
     for pres in 0..n {
         let d = decode_idx(&out, 0x110, pres);
         let r = out.aligned(0x110, pres);
@@ -953,10 +954,21 @@ fn secondary_frame_ahead_of_the_reference_is_not_published() {
             );
             ahead += 1;
         } else if d < 100 {
-            assert!(r.is_ok(), "image {pres} : {r:?}");
+            // 1re copie : alignée sur sa jumelle, ou pas encore publiée quand 0x100 ne l'est pas
+            // au-delà de la borne (fin de la copie, tour 3) ; jamais refusée.
+            if r.is_ok() {
+                assert_shares(&out, pres, twin(&out, &reference, pres).unwrap());
+                shared += 1;
+            } else {
+                assert!(
+                    matches!(r, Err(AlignError::NotPublished)),
+                    "image {pres} : {r:?}"
+                );
+            }
         }
     }
     assert_eq!(ahead, 100);
+    assert!(shared > 0);
 }
 
 /// Deux jumelles dans la borne de multiplexage (boucle de 1,2 s, sans audio : la copie voisine
@@ -974,6 +986,83 @@ fn two_twins_within_the_mux_limit_are_refused() {
         assert!(
             matches!(r, Err(AlignError::NoReferenceFrame)),
             "image {pres} : {r:?}"
+        );
+    }
+}
+
+/// Boucle courte (30 images, 1,2 s) dont la vidéo de référence 0x100 est multiplexée en
+/// retard : copie 1 entrelacée, puis les copies 2 et 3 de 0x110, puis la copie 2 de 0x100. Rend
+/// le flux et l'offset du début de la copie 2 de 0x100.
+fn short_loop_late_reference() -> (Vec<u8>, usize) {
+    let aus: Vec<OrigPes> = ts_tracks_pes().into_iter().take(30).collect();
+    let mut packets: Vec<[u8; 188]> = Vec::new();
+    packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
+    packets.extend(psi_packets(
+        PMT_PID,
+        &pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[]), (0x1B, 0x110, &[])]),
+        0,
+    ));
+    let mut cc = [0u8; 2];
+    let mut put = |packets: &mut Vec<[u8; 188]>, k: usize, p: &OrigPes| {
+        let pid = [0x100, 0x110][k];
+        let pkts = pes_packets(pid, cc[k], &pes_bytes(p.pts, p.dts, &p.payload), 184);
+        cc[k] = cc[k].wrapping_add(pkts.len() as u8) & 0x0F;
+        packets.extend(pkts);
+    };
+    for p in &aus {
+        put(&mut packets, 0, p);
+        put(&mut packets, 1, p);
+    }
+    for _ in 0..2 {
+        for p in &aus {
+            put(&mut packets, 1, p);
+        }
+    }
+    let late = packets.len() * 188;
+    for p in &aus {
+        put(&mut packets, 0, p);
+    }
+    (packets.iter().flatten().copied().collect(), late)
+}
+
+/// Re-revue de la Tâche 6, tour 3 (I-A) : pendant l'indexation, la vraie jumelle (copie 2 de
+/// 0x100) n'est pas encore publiée alors que celle de la copie 1, dans la borne, l'est : la
+/// réponse est `NotPublished`, jamais l'image de la copie 1. Index complet : deux jumelles dans
+/// la borne, refus.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn reference_not_yet_published_past_the_mux_limit_is_not_published() {
+    let (data, late) = short_loop_late_reference();
+    // Coupe au milieu de la copie 2 de 0x100 : son IDR est vu (la copie 1 est publiée), pas
+    // l'image I suivante (rien de la copie 2 n'est publié).
+    let cut = (late + (data.len() - late) / 2) as u64;
+    let src = TruncatingSource::new(MemSource::new(data.clone()), cut);
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let mut sink = VecSink::default();
+    let r = index(
+        &src,
+        0,
+        &out,
+        &IndexOptions::default(),
+        &mut sink,
+        &AtomicBool::new(false),
+    );
+    assert!(r.is_err());
+    assert!(!out.progress().complete);
+    assert_eq!(published(&out, 0x100), 30);
+    assert!(published(&out, 0x110) >= 60);
+    let full = index_bytes(data);
+    for d in 30..60 {
+        let pres = pres_of(&out, 0x110, d);
+        let r = out.aligned(0x110, pres);
+        assert!(
+            matches!(r, Err(AlignError::NotPublished)),
+            "image {d} : {r:?}"
+        );
+        let r = full.aligned(0x110, pres_of(&full, 0x110, d));
+        assert!(
+            matches!(r, Err(AlignError::NoReferenceFrame)),
+            "image {d} : {r:?}"
         );
     }
 }
