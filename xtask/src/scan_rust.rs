@@ -26,14 +26,28 @@ fn attr_path(a: &Attribute) -> String {
         .join("::")
 }
 
+/// Identifiants de tous les attributs `covers` d'un test (ordre d'apparition, sans doublon).
+/// `None` : aucun attribut `covers` ; une erreur d'analyse de l'un d'eux reste une erreur.
 fn covers_ids(attrs: &[Attribute]) -> Option<Result<Vec<String>, syn::Error>> {
-    let a = attrs
+    let mut found = false;
+    let mut ids: Vec<String> = Vec::new();
+    for a in attrs
         .iter()
-        .find(|a| attr_path(a).rsplit("::").next() == Some("covers"))?;
-    Some(
-        a.parse_args_with(Punctuated::<LitStr, Token![,]>::parse_terminated)
-            .map(|ids| ids.iter().map(LitStr::value).collect()),
-    )
+        .filter(|a| attr_path(a).rsplit("::").next() == Some("covers"))
+    {
+        found = true;
+        match a.parse_args_with(Punctuated::<LitStr, Token![,]>::parse_terminated) {
+            Ok(list) => {
+                for id in list.iter().map(LitStr::value) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    found.then_some(Ok(ids))
 }
 
 /// Nom du paquet Cargo (champ `name` du Cargo.toml du crate), sinon nom du dossier.
@@ -284,6 +298,31 @@ mod tests {
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scan/rust")
+    }
+
+    #[test]
+    fn covers_ids_reads_every_covers_attribute() {
+        let f: syn::ItemFn = syn::parse_quote! {
+            #[test]
+            #[covers("A")]
+            #[ma_trace::covers("B", "C")]
+            #[covers("A")]
+            fn t() {}
+        };
+        let ids = covers_ids(&f.attrs)
+            .expect("attribut covers")
+            .expect("analyse");
+        assert_eq!(ids, vec!["A", "B", "C"]);
+    }
+
+    #[test]
+    fn covers_ids_reports_a_bad_second_attribute() {
+        let f: syn::ItemFn = syn::parse_quote! {
+            #[covers("A")]
+            #[covers(42)]
+            fn t() {}
+        };
+        assert!(covers_ids(&f.attrs).expect("attribut covers").is_err());
     }
 
     #[test]
