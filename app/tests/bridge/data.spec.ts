@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test, type EngineReplies } from "./fixtures";
+import { manifestFile } from "./manifest";
 
 bridgePerFile();
 
@@ -70,7 +71,36 @@ test("sequence data of ts_ref", async ({ app }) => {
   await expectValue(page, "data-frames", "100");
   await expectValue(page, "data-duration", "00:00:02.000");
   await expect.poll(() => value(page, "data-bitrate")).toMatch(/^\d+(,\d)? (k|M)bit\/s$/);
+  // Débit moyen (question 14, 2026-12-20) : Σ des tailles des paquets vidéo de ffprobe
+  // (`-show_packets`, une AU par paquet : 152 734 octets) sur la durée de ces paquets (2 s), à
+  // l'arrondi de l'affichage (610,9 kbit/s, une décimale).
+  const bps = ffprobeVideoRate(corpusFile("ts_ref.ts"));
+  const shown = /^(\d+(?:,\d)?) kbit\/s$/.exec(await value(page, "data-bitrate"));
+  expect(shown).not.toBeNull();
+  expect(Math.abs(Number(shown?.[1]?.replace(",", ".")) - bps / 1000)).toBeLessThanOrEqual(0.05);
 });
+
+/** Débit moyen de la 1re vidéo d'après ffprobe : Σ tailles × 8 / Σ durées des paquets, en bit/s. */
+function ffprobeVideoRate(path: string): number {
+  const out = execFileSync(
+    "ffprobe",
+    ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=size,duration", "-of", "compact=p=0", path],
+    { encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" },
+  );
+  // Une ligne par paquet, « clé=valeur » séparés par « | » (ffprobe range les champs à sa façon).
+  let bytes = 0;
+  let ticks = 0;
+  for (const line of out.split("\n")) {
+    const f: Record<string, string> = Object.fromEntries(
+      line.split("|").map((kv) => kv.split("=") as [string, string]),
+    );
+    if (f["size"] === undefined) continue;
+    bytes += Number(f["size"]);
+    ticks += Number(f["duration"]);
+  }
+  expect(ticks).toBeGreaterThan(0);
+  return (bytes * 8) / (ticks / 90_000);
+}
 
 test("sequence data of h264 and mpeg2 mark fields that do not apply", async ({ app }) => {
   covers("DATA.SEQ.01");
@@ -93,6 +123,8 @@ test("sequence data of h264 and mpeg2 mark fields that do not apply", async ({ a
   await expectValue(page, "data-level", "Main · —");
   await expectValue(page, "data-resolution", "720 × 576");
   await expectValue(page, "data-fps", "25 i/s · entrelacé");
+  // L'en-tête du flux garde l'écriture courte (question 14, 2026-12-20 : les deux gardées).
+  await expect(page.getByTestId("stream-head")).toContainText("720 × 576i50");
   await expectValue(page, "data-ctb", "—");
   await expectValue(page, "data-frames", "125");
   await expectValue(page, "data-aspect", "SAR 1:1 / DAR 5:4");
@@ -108,6 +140,10 @@ test("picture data changes with the current frame", async ({ app }) => {
   covers("DATA.PIC.01");
   await app.openFile("ts_ref.ts");
   const { page } = app;
+  // Image 0 (question 14, 2026-12-20) : l'IDR porte VPS, SPS, PPS et SEI (FFmpeg `trace_headers`,
+  // 1re AU : Video Parameter Set, Sequence Parameter Set, Picture Parameter Set, puis SEI préfixe).
+  await expectValue(page, "data-pres", "0");
+  await expectValue(page, "data-params", "VPS · SPS · PPS · SEI");
   // Image 25, dans le GOP de 50 images. ffprobe : PES de PTS 174 600 (= 129 600 + 25 × 1 800),
   // 28e en ordre des paquets (rang de décodage 27), 531 octets.
   await goto(page, 25);
@@ -130,6 +166,45 @@ test("picture data changes with the current frame", async ({ app }) => {
   await expectValue(page, "data-poc", "26");
   await expectValue(page, "data-decode", "26");
   await expectValue(page, "data-size", "410 octets");
+});
+
+test("gop timecode of mpeg2_576i_closed is shown on its i frames only", async ({ app }) => {
+  covers("DATA.PIC.01");
+  await app.openFile("mpeg2_576i_closed.ts");
+  const { page } = app;
+  // FFmpeg `trace_headers` : un en-tête de GOP devant chaque I (images 0, 13, 26 en présentation,
+  // ffprobe `pict_type`), time_code 4 096, 4 109 et 4 161, soit (drop_frame, heures, minutes,
+  // marqueur, secondes, images) 00:00:00:00, 00:00:00:13 et 00:00:01:01.
+  const timecode = panel(page).locator('[data-testid="kv"][data-key="data-timecode"]');
+  await expectValue(page, "data-timecode", "00:00:00:00");
+  await goto(page, 13);
+  await expectValue(page, "data-timecode", "00:00:00:13");
+  await expect(row(page, "data-type").locator(".dp-badge")).toHaveText("I");
+  // Image sans en-tête de GOP (une B du même GOP) : pas de timecode.
+  await goto(page, 14);
+  await expectValue(page, "data-pres", "14");
+  await expect(row(page, "data-type").locator(".dp-badge")).toHaveText("B");
+  await expect(timecode).toHaveCount(0);
+  await goto(page, 26);
+  await expectValue(page, "data-timecode", "00:00:01:01");
+});
+
+test("afd inserted in h264_360p_afd is shown and absent elsewhere", async ({ app }) => {
+  covers("DATA.PIC.01");
+  // AFD du manifeste, inséré dans chaque image par le générateur du corpus et vérifié avec ffprobe.
+  const afd = String(manifestFile("h264_360p_afd").keys["afd"]);
+  expect(afd).toBe("10");
+  await app.openFile("h264_360p_afd.ts");
+  const { page } = app;
+  await expectValue(page, "data-afd", afd);
+  await goto(page, 37);
+  await expectValue(page, "data-pres", "37");
+  await expectValue(page, "data-afd", afd);
+  // `ts_ref` n'en porte pas : pas de ligne AFD.
+  await app.openFile("ts_ref.ts");
+  await expectValue(page, "data-codec", "HEVC / H.265");
+  await expectValue(page, "data-pres", "0");
+  await expect(panel(page).locator('[data-testid="kv"][data-key="data-afd"]')).toHaveCount(0);
 });
 
 test("transport data of ten ts_ref frames", async ({ app }) => {

@@ -61,6 +61,57 @@ test("ts_ref tree has exactly its nodes and pids", async ({ app }) => {
   await expect(row(page, "pid:256").getByTestId("tree-video-info")).toHaveText(/^1280\u00a0×\u00a0720 · 50\u00a0im\/s · /);
 });
 
+/** Couleurs calculées des jetons `--text-3` (grisé) et `--text` (ligne analysée). */
+function textColours(page: Page): Promise<{ grey: string; text: string }> {
+  return page.evaluate(() => {
+    const probe = document.createElement("span");
+    document.body.append(probe);
+    probe.style.color = "var(--text-3)";
+    const grey = getComputedStyle(probe).color;
+    probe.style.color = "var(--text)";
+    const text = getComputedStyle(probe).color;
+    probe.remove();
+    return { grey, text };
+  });
+}
+
+test("ts_tr tree has its cat node", async ({ app }) => {
+  covers("STRUCT.TREE.01");
+  // Question 14 (2026-12-20). TSDuck (`tstables`, source indépendante du moteur) : PAT de TS ID 1
+  // (programme 1 en PMT 0x1000, programme 2 en PMT 0x1001), CAT sur le PID 0x0001, PMT 1 : AVC
+  // 0x0100 et MPEG-1 Audio 0x0101 ; PMT 2 : MPEG-1 Audio 0x0201.
+  await app.openFile("ts_tr.ts");
+  const { page } = app;
+  await expect(page.getByTestId("tree-row")).toHaveCount(9);
+  expect(await nodes(page)).toEqual(["ts", "pat", "cat", "sdt", "prog:1", "pid:256", "pid:257", "prog:2", "pid:513"]);
+  await expect(label(page, "cat")).toHaveText(/^CAT/);
+  expect(await pidOf(page, "cat")).toEqual(["0x0001", "1"]);
+  expect(await pidOf(page, "prog:1")).toEqual(["0x1000", "4096"]);
+  expect(await pidOf(page, "prog:2")).toEqual(["0x1001", "4097"]);
+  await expect(row(page, "ts").getByTestId("tree-info")).toContainText("TSID 1");
+});
+
+test("unanalysed subtitles and scte-35 of ts_ref are greyed", async ({ app }) => {
+  covers("STRUCT.TREE.04");
+  // Question 14 (2026-12-20) : sous-titres 0x0103 et SCTE-35 0x01F4 de `ts_ref`, non analysés
+  // (mention de leur ligne d'information, STRUCT.TREE.01), en style grisé ; la vidéo et les deux
+  // audios ne le sont pas.
+  await app.openFile("ts_ref.ts");
+  const { page } = app;
+  await expect(page.getByTestId("tree-row")).toHaveCount(9);
+  const colours = await textColours(page);
+  for (const node of ["pid:259", "pid:500"]) {
+    await expect(row(page, node)).toHaveAttribute("data-analysed", "false");
+    await expect(row(page, node).getByTestId("tree-info")).toContainText("non analysé");
+    await expect(label(page, node)).toHaveCSS("font-style", "italic");
+    await expect(row(page, node)).toHaveCSS("color", colours.grey);
+  }
+  for (const node of ["pid:256", "pid:257", "pid:258"]) {
+    await expect(row(page, node)).toHaveAttribute("data-analysed", "true");
+    await expect(label(page, node)).toHaveCSS("font-style", "normal");
+  }
+});
+
 test("pcr carrier is badged on video and on a dedicated pid", async ({ app }) => {
   covers("STRUCT.TREE.02");
   const { page } = app;
@@ -95,16 +146,7 @@ test("unsupported streams are greyed as not analysed", async ({ app }) => {
   expect(await pidOf(page, "pid:260")).toEqual(["0x0104", "260"]);
   expect(await pidOf(page, "pid:261")).toEqual(["0x0105", "261"]);
   // Style grisé : italique, couleur `--text-3` (celle d'une ligne analysée est `--text`).
-  const colours = await page.evaluate(() => {
-    const probe = document.createElement("span");
-    document.body.append(probe);
-    probe.style.color = "var(--text-3)";
-    const grey = getComputedStyle(probe).color;
-    probe.style.color = "var(--text)";
-    const text = getComputedStyle(probe).color;
-    probe.remove();
-    return { grey, text };
-  });
+  const colours = await textColours(page);
   for (const r of [vc1, ac4]) {
     await expect(r).toHaveAttribute("data-analysed", "false");
     await expect(r.getByTestId("tree-label")).toHaveCSS("font-style", "italic");
@@ -146,6 +188,37 @@ test("continuity errors light the stream programme and ts leds", async ({ app })
     "data-tip",
     "Aucun message — Ce flux porte le PCR du programme (PCR_PID dans la PMT)",
   );
+});
+
+test("warnings alone light the stream programme and ts leds orange", async ({ app }) => {
+  covers("STRUCT.TREE.07");
+  // Question 14 (2026-12-20) : `tr_pts` n'a qu'un avertissement (2.5 sur 0x0101, attendu du
+  // manifeste) et aucune erreur : le flux 0x0101, le programme 1 et le Transport Stream passent à
+  // l'avertissement (orange) ; la vidéo 0x0100 et le programme 2 restent OK.
+  await app.openFile("tr_pts.ts");
+  const { page } = app;
+  await expect(row(page, "pid:257")).toHaveAttribute("data-led", "warn", { timeout: ANALYSIS_TIMEOUT_MS });
+  await expect(row(page, "prog:1")).toHaveAttribute("data-led", "warn");
+  await expect(row(page, "ts")).toHaveAttribute("data-led", "warn");
+  await expect(row(page, "pid:256")).toHaveAttribute("data-led", "ok");
+  await expect(row(page, "prog:2")).toHaveAttribute("data-led", "ok");
+  // Couleur orange (`--warn`) de la LED du Transport Stream (remplissage de sa forme).
+  const warn = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--warn)";
+    document.body.append(probe);
+    const c = getComputedStyle(probe).color;
+    probe.remove();
+    return c;
+  });
+  const led = row(page, "ts").locator('.led[data-state="warn"]');
+  await expect(led).toHaveCount(1);
+  expect(
+    await led
+      .locator("svg > [fill]")
+      .first()
+      .evaluate((el) => getComputedStyle(el).fill),
+  ).toBe(warn);
 });
 
 test("collapsed tree rail selects a stream on the real engine", async ({ app }) => {

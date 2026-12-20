@@ -121,6 +121,15 @@ test("grid of a tiles conformance stream", async ({ app }) => {
   const d = (await grid.locator(".video-grid-tiles").getAttribute("d")) ?? "";
   expect(d.match(/V/g)?.length).toBe(4);
   expect(d.match(/H/g)?.length).toBe(4);
+  // Positions exactes (question 14, 2026-12-20), d'après FFmpeg `trace_headers` (source
+  // indépendante du moteur) : SPS 1920 × 1080, CTB de 64 (log2_min_luma_coding_block_size_minus3
+  // = 0, log2_diff_max_min_luma_coding_block_size = 3) ; PPS 0 de l'image 0, column_width_minus1 =
+  // 3, 9, 4, 5 et row_height_minus1 = 7, 2, 1, 2 : colonnes aux CTB 4, 14, 19, 25, lignes aux CTB
+  // 8, 11, 13, 16.
+  expect(d).toBe("M256 0V1080M896 0V1080M1216 0V1080M1600 0V1080M0 512H1920M0 704H1920M0 832H1920M0 1024H1920");
+  // Nombre exact de tranches de l'image 0 (`trace_headers` : 19 en-têtes de segment, aucun
+  // dépendant, slice_segment_address 0, 4, 14, 19, 240…) : S0 à S18.
+  await expect(slices).toHaveText(Array.from({ length: 19 }, (_, i) => `S${i}`));
   // Transparence : 0 à 100 %.
   const slider = page.getByRole("slider", { name: "Transparence" });
   await slider.fill("0");
@@ -130,4 +139,28 @@ test("grid of a tiles conformance stream", async ({ app }) => {
   // Survol : bloc, tranche et tile sous le pointeur.
   await page.getByTestId("video-canvas").hover({ position: { x: 2, y: 2 } });
   await expect(page.getByTestId("video-where")).toHaveText("CTB 0,0 · slice 0 · tile 0");
+});
+
+test("slice grid of a multi slice h264 conformance stream", async ({ app }) => {
+  covers("IMG.GRID.01");
+  // SVA_FM1_E (corpus public, H.264 Baseline, trois tranches par image). FFmpeg `trace_headers`
+  // (source indépendante du moteur) : 11 × 9 macroblocs (pic_width_in_mbs_minus1 = 10,
+  // pic_height_in_map_units_minus1 = 8, frame_mbs_only_flag = 1) ; image 0 : first_mb_in_slice 0,
+  // 33 et 66, soit des tranches qui commencent aux lignes de macroblocs 0, 3 et 6.
+  await app.openPath(publicCorpusFile("SVA_FM1_E", "264"));
+  const { page } = app;
+  await expect(page.getByTestId("video-canvas")).toBeVisible();
+  await expect(page.getByTestId("video-info")).toContainText("Prés. 0");
+  const grid = page.getByTestId("video-grids");
+  await expect(grid.locator(".video-grid-label-slice")).toHaveText(["S0", "S1", "S2"]);
+  // Pas de tiles en H.264.
+  await expect(grid.locator(".video-grid-label-tile")).toHaveCount(0);
+  // Frontières : bord haut des lignes de macroblocs 3 et 6 (y = 48 et 96), sur les 11 colonnes.
+  const edge = (row: number): string => Array.from({ length: 11 }, (_, x) => `M${x * 16} ${row * 16}h16`).join("");
+  await expect(grid.locator(".video-grid-slices")).toHaveAttribute("d", edge(3) + edge(6));
+  // Étiquettes au premier macrobloc de chaque tranche, à gauche, lignes 0, 3 et 6.
+  const tops = await grid
+    .locator(".video-grid-label-slice")
+    .evaluateAll((els) => els.map((e) => (e as HTMLElement).style.top));
+  expect(new Set(tops).size).toBe(3);
 });
