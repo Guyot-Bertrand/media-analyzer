@@ -60,9 +60,12 @@
   # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
   # poste chargé (3,5 à 4,75) : pas avant p95 100 ms (seuil strict < 100) au zoom Ajusté, 132 ms à 100 % ;
   # reste validated (seuil inchangé, question 2 au porteur, 05 « Questions au porteur »).
-  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne au calme sous Xvfb (88c71c1) : pas avant
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne sous Xvfb (88c71c1), poste calme au
+  # lancement, séries sous la charge de l'application et d'autres programmes (2,9 à 3,65) : pas avant
   # p95 76 ms au zoom Ajusté (tenu), 150 ms à 100 % (seuil strict < 100 : non tenu) ; reste validated (seuil
   # inchangé) ; la campagne sur l'écran réel reste à faire, avec l'accord du porteur.
+  # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
+  # aucun commit de la 3e partie en cause ; la mesure au calme reste à faire (statut et seuil inchangés).
   status: validated
 
 - id: PERF.STEP.02
@@ -84,8 +87,11 @@
   # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
   # poste chargé (3,5 à 4,75) : pas arrière p95 144 ms, max 318 ms ; reste validated (seuil inchangé,
   # question 2 au porteur, 05 « Questions au porteur »).
-  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne au calme sous Xvfb (88c71c1) : pas arrière
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne sous Xvfb (88c71c1), poste calme au
+  # lancement, séries sous la charge de l'application et d'autres programmes (2,9 à 3,65) : pas arrière
   # p95 135 ms (non tenu), max 193 ms (tenu) ; reste validated (seuil inchangé) ; écran réel à refaire.
+  # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
+  # aucun commit de la 3e partie en cause ; PERF.STEP.02 au calme reste à mesurer (statut et seuil inchangés).
   status: validated
 
 - id: PERF.XFER.01
@@ -195,9 +201,12 @@
   # 2026-12-19 (M7, Tâche 15, 14-mesures-m7.md §10) : campagne de livraison sur l'écran réel (137d8ad),
   # poste chargé (3,5 à 4,75) : réponse p95 80 ms pendant l'indexation, 105 ms pendant l'analyse ;
   # en décodage logiciel 152 et 184 ms ; annulation 139 ms ; reste validated (seuil inchangé, question 2 au porteur).
-  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne au calme sous Xvfb (88c71c1) : réponse p95
+  # 2026-12-20 (M7, 3e partie, Tâche 8, 14-mesures-m7.md §11) : campagne sous Xvfb (88c71c1), poste calme au
+  # lancement, séries sous la charge de l'application et d'autres programmes (2,9 à 3,65) : réponse p95
   # 48 ms (indexation) et 61 ms (analyse) en matériel (tenu), 66 ms (indexation) et 178 ms (analyse) en décodage
   # logiciel (non tenu) ; annulation 125 ms ; reste validated (seuil inchangé) ; écran réel à refaire.
+  # 2026-12-20 (M7, 3e partie, Tâche 8b, 14-mesures-m7.md §12) : la campagne du §11 n'était pas au calme ;
+  # aucun commit de la 3e partie en cause ; la mesure au calme reste à faire (statut et seuil inchangés).
   status: validated
 
 - id: PERF.HW.01

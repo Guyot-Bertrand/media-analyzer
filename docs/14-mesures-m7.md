@@ -743,7 +743,7 @@ Toujours manquante : module noyau `nfsd` non chargé, montage NFS réservé à r
 - Le rendu matériel de la page n'est pas prouvé par un relevé indépendant (WebKitGTK masque le nom WebGL).
 - PERF.MEM.01 et RPT.SCALE.01 sont tenus avec une large marge (37 % ; 63 % au plus juste, la mémoire du rapport) ; PERF.SEEK.01 avec 11 % (447 ms contre 500) sous cette charge.
 
-## 11. M7, 3e partie : campagne au calme sous écran virtuel (Tâche 8, 2026-12-20)
+## 11. M7, 3e partie : campagne sous écran virtuel, poste calme au lancement (Tâche 8, 2026-12-20)
 
 `cargo xtask measure --screen xvfb` (aucune série sur l'écran réel : l'accord du porteur n'est pas donné pour ce plan), code mesuré **88c71c1** (copie propre, `dirty: false`), fenêtre de l'application sous Xvfb (1920×1080, dpr 1), le 2026-12-20 de 17 h 04 à 17 h 17 UTC (18 h 04 à 18 h 17, heure de Paris) ; passe matérielle (VA-API, « Décodage : matériel ») puis passe logicielle. Poste de bureau partagé, **calme au lancement** (`loadavg` 0,13 avant la commande ; aucun relancement pour cause de charge). Nouveautés depuis §10 : partage NFS monté par la ligne de `/etc/fstab` posée par le porteur (PERF.NET.01 mesurée), alignement des vidéos secondaires, heure d'arrivée estimée, en-tête du flux et clé en ellipse. Résultats bruts : `target/measure/results.json` et `target/measure/raw/` (non versionnés).
 
@@ -830,8 +830,10 @@ p95 en ms sauf mention. `t4b` : b1a2821, Xvfb, calme (§7) ; §8 : dfb577b, Xvfb
 
 Aucun seuil n'est changé ; aucun défaut du code n'est désigné par cette seule exécution.
 
+Le poste n'était calme qu'au lancement (0,13) : les séries ont tourné sous la charge de l'application et d'autres programmes (2,9 à 3,65, §11.2). Voir le §12 : aucun commit de la 3e partie n'est en cause dans le pas arrière, l'écart suit la charge ; PERF.STEP.02 au calme reste à mesurer.
+
 - **PERF.STEP.01 à 100 %** (150 ms contre 80 ms au §8 et 68 ms à `t4b`) : seule la queue est atteinte (p50 56 ms, comme les autres séries ; p95 150, p99 162). Découpage p95 : octets 93, posé 112, peint 150, soit environ 57 ms de page, plus que les 22 ms de page du zoom Ajusté (§10.4). Le zoom 100 % affiche une région visible de l'image 2160p et la série n'est pas contrôlée (200 images non contrôlées). La série suit la série de pas à 200 ms ; elle est mesurée une seule fois : la dispersion d'une exécution à l'autre n'est pas connue. Le résultat du zoom Ajusté (76 ms) est tenu.
-- **PERF.STEP.02** (pas arrière 135 ms ; max 193 ms tenu) : proche du §8 (125 ms, même mode Xvfb), loin de `t4b` (80 ms). Le temps supplémentaire est avant l'arrivée de l'image (octets p95 114 ms sur 135), c'est-à-dire dans le moteur et le décodage arrière, pas dans la page. Le `t4b` (b1a2821) précède l'alignement des vidéos secondaires et l'heure d'arrivée estimée ; cette exécution ne permet pas de dire si l'écart vient d'eux, de l'état du poste ou de la dispersion.
+- **PERF.STEP.02** (pas arrière 135 ms ; max 193 ms tenu) : proche du §8 (125 ms, même mode Xvfb), loin de `t4b` (80 ms). Le temps supplémentaire est avant l'arrivée de l'image (octets p95 114 ms sur 135), c'est-à-dire dans le moteur et le décodage arrière, pas dans la page. Le `t4b` (b1a2821) précède l'alignement des vidéos secondaires et l'heure d'arrivée estimée ; cette exécution ne permettait pas de dire si l'écart vient d'eux, de l'état du poste ou de la dispersion ; la bisection du §12 répond : aucun commit de la 3e partie en cause, l'écart suit la charge des séries.
 - **PERF.JOB.01 en décodage logiciel pendant l'analyse** (178 ms, max 598 ; la charge monte à 10,2) : le décodage 4K logiciel occupe les processeurs, comme au §10 (184 ms). En matériel, les deux réponses sont tenues avec de la marge (48 et 61 ms), ce que la campagne du §10 n'obtenait pas (80 et 105 ms) sous charge. La question reste celle de l'option (d) de la question 2 (préciser si ce critère vaut en décodage logiciel).
 
 ### 11.5 PERF.NET.01
