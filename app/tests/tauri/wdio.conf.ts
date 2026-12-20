@@ -74,6 +74,7 @@ const SETUPS: Record<string, Setup> = {
   "video.e2e.ts": { file: "ts_cbr25.ts" },
   "video-hevc.e2e.ts": { file: "hevc_720p_main10.ts" },
   "drop.e2e.ts": {},
+  "recent.e2e.ts": {},
   "report.e2e.ts": { file: "tr_flood.ts", settings: ANALYSE_ALL },
   "quit.e2e.ts": { file: "ts_cbr25.ts" },
   "csp.e2e.ts": {},
