@@ -6,7 +6,8 @@
 // Double-clic ou Entrée : l'image du message devient l'image courante de toutes les vues (RPT.NAV.01).
 // Liste virtualisée et lue par pages (RPT.SCALE.01, voir `pages.ts` et `useReportRows.ts`). Export
 // du rapport filtré par `ExportDialog` (RPT.EXPORT.01). Un message demandé par une autre vue
-// (« Voir dans le rapport ») y est sélectionné (`useReveal`).
+// (« Voir dans le rapport ») y est sélectionné (`useReveal`). Un message dont le contrôle lit l'heure
+// d'arrivée (estimée d'après les PCR) porte « ≈ » devant sa description (RPT.ARRIVAL.01).
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
@@ -492,6 +493,20 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
             {r === undefined ? "" : r.offset === null ? "—" : n(r.offset)}
           </span>
           <span role="gridcell" className="rp-c-desc">
+            {r?.arrival_source === "estimated" && (
+              // Le contrôle de ce message lit l'heure d'arrivée, estimée d'après les PCR (RPT.ARRIVAL.01) :
+              // marque rendue par le moteur, jamais déduite de l'indicateur.
+              <Tooltip content={t("report-arrival-estimated-tip")}>
+                <span
+                  className="rp-estimated mono"
+                  data-testid="report-arrival-estimated"
+                  role="img"
+                  aria-label={t("report-arrival-estimated-tip")}
+                >
+                  ≈
+                </span>
+              </Tooltip>
+            )}
             <span className="rp-desc-text" data-testid="report-description">
               {description}
             </span>

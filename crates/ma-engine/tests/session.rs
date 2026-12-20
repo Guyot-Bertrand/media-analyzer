@@ -17,9 +17,10 @@ use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::EngineRequest as _;
 use ma_engine::api::{
-    AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
-    JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, OpenRequest, Reply, ReportFilter,
-    ReportFrom, RootInfo, SessionId, SessionState, SetSettingsRequest, UnsupportedReason,
+    AnalysisKind, ApiError, ArrivalSource, CodecName, Event, FormatChoice, FrameRequest, IoKind,
+    JobId, JobKind, JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, OpenRequest, Reply,
+    ReportFilter, ReportFrom, RootInfo, SessionId, SessionState, SetSettingsRequest,
+    UnsupportedReason,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -105,7 +106,13 @@ fn open_goes_opening_then_ready_and_reports_the_file() {
     assert_eq!(info.state, SessionState::Ready);
     let file = info.file.expect("fichier décrit");
     assert_eq!(file.name, "ts_ref.ts");
-    assert_eq!(file.root, RootInfo::TransportStream { packet_size: 188 });
+    assert_eq!(
+        file.root,
+        RootInfo::TransportStream {
+            packet_size: 188,
+            arrival: ArrivalSource::Estimated,
+        }
+    );
     assert_eq!(file.videos.len(), 1, "{:?}", file.videos);
     assert_eq!(file.videos[0].codec, CodecName::Hevc);
     assert_eq!(file.video, Some(file.videos[0].video));

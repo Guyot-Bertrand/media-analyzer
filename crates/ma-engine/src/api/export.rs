@@ -16,7 +16,9 @@ pub const EXPORT_PAGE: u32 = 4_096;
 /// `csv` : CSV machine, UTF-8 sans BOM, séparateur `,`, fin de ligne `\n`, point décimal, aucune
 /// date ; octet pour octet le même en toute langue. En-tête : `seq`, `run`, `severity`,
 /// `family`, `sub_family`, `video`, `decode_idx`, `offset`, `pid`, `packet`, `program`,
-/// `arrival_s`, `id`, `params` (séparés par `,`). `severity` et `family` : noms du contrat ;
+/// `arrival_s`, `id`, `params`, `arrival_source` (séparés par `,` ; `arrival_source`, ajoutée en
+/// dernier : `estimated` si le contrôle du message dépend de l'heure d'arrivée, estimée d'après
+/// les PCR, vide sinon). `severity` et `family` : noms du contrat ;
 /// `video` et `decode_idx` : image du message ; `arrival_s` : secondes, 9 décimales. `params` :
 /// `nom=valeur` séparés par `;`, noms triés ; les noms sont ceux du catalogue (`[a-z0-9_-]`) ;
 /// dans une valeur, `%`, `;` et `=` sont encodés en `%25`, `%3B` et `%3D` (découper sur `;`,

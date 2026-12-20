@@ -24,15 +24,16 @@ use ma_store::{
 use ma_tr101290::{AnalyzeError, TransportFailure};
 
 use crate::api::{
-    AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, AudioCodecName,
-    BlockRunView, ChromaName, CodecName, ColorMatrixName, DecodeModeName, DecodeNotice,
-    FormatChoice, FrameEntryView, FrameIndex, FrameRef, IndicatorRow, IndicatorStateName,
-    InterpView, IoKind, LeadingName, MsgRef, NotDecodableReason, NotReadyReason, OccurrenceRef,
-    ParamSetName, ParamValue, PcrInfoRowView, PicInfoView, PicStructureName, PictureKind,
-    PidBpsView, PidRateView, PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField,
-    RootInfo, RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView,
-    SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName, TimecodeView,
-    TrIndicatorCode, TrackKindName, TrackUnitsView, UnitKindName, UnitView, UnsupportedReason,
+    AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, ArrivalSource,
+    AudioCodecName, BlockRunView, ChromaName, CodecName, ColorMatrixName, DecodeModeName,
+    DecodeNotice, FormatChoice, FrameEntryView, FrameIndex, FrameRef, IndicatorRow,
+    IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef, NotDecodableReason,
+    NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView, PicInfoView,
+    PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName, PtsOrderName, RapName,
+    RatioView, RequestField, RootInfo, RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView,
+    Severity, SliceAreaView, SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName,
+    TimecodeView, TrIndicatorCode, TrackKindName, TrackUnitsView, UnitKindName, UnitView,
+    UnsupportedReason,
 };
 use crate::messages;
 
@@ -70,8 +71,11 @@ pub(crate) fn codec(c: Codec) -> CodecName {
 /// Racine de l'arbre du fichier.
 pub(crate) fn root(kind: FormatKind) -> RootInfo {
     match kind.root() {
+        // L'heure d'arrivée n'est lue dans aucun format (pas même l'horodatage d'un TS de 192
+        // octets) : elle est estimée d'après les PCR (RPT.ARRIVAL.01).
         RootKind::TransportStream { format } => RootInfo::TransportStream {
             packet_size: u16::try_from(format.size()).unwrap_or(u16::MAX),
+            arrival: ArrivalSource::Estimated,
         },
         RootKind::RawEs { codec: c } => RootInfo::RawEs { codec: codec(c) },
         RootKind::Other(name) => RootInfo::Other {
@@ -89,6 +93,12 @@ pub(crate) fn severity(s: ma_core::Severity) -> Severity {
         ma_core::Severity::Error => Severity::Error,
         ma_core::Severity::Warning => Severity::Warning,
         ma_core::Severity::Info => Severity::Info,
+    }
+}
+
+pub(crate) fn arrival_source(a: ma_core::ArrivalSource) -> ArrivalSource {
+    match a {
+        ma_core::ArrivalSource::Estimated => ArrivalSource::Estimated,
     }
 }
 
@@ -1529,7 +1539,35 @@ mod tests {
             p[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
         }
         let kind = ma_open::TsReader::default().detect(&head).expect("tête TS");
-        assert_eq!(root(kind), RootInfo::TransportStream { packet_size: 188 });
+        assert_eq!(
+            root(kind),
+            RootInfo::TransportStream {
+                packet_size: 188,
+                arrival: ArrivalSource::Estimated,
+            }
+        );
         kind
+    }
+
+    /// RPT.ARRIVAL.01 : l'horodatage d'un TS de 192 octets n'est pas lu, l'arrivée y est
+    /// estimée comme pour 188.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
+    #[test]
+    fn ts_192_root_says_its_arrival_is_estimated() {
+        use ma_open::FormatReader as _;
+        let mut head = vec![0xFF_u8; 192 * 8];
+        for p in head.chunks_mut(192) {
+            p[4..8].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+        }
+        let kind = ma_open::TsReader::default()
+            .detect(&head)
+            .expect("tête TS 192");
+        assert_eq!(
+            root(kind),
+            RootInfo::TransportStream {
+                packet_size: 192,
+                arrival: ArrivalSource::Estimated,
+            }
+        );
     }
 }

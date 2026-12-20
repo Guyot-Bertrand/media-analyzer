@@ -74,7 +74,7 @@
           "index": {"bytes_done": 1491216, "bytes_total": 1491216, "cancelled": false, "complete": true},
           "name": "ts_ref.ts",
           "path": "ts_ref.ts",
-          "root": {"packet_size": 188, "type": "transport_stream"},
+          "root": {"arrival": "estimated", "packet_size": 188, "type": "transport_stream"},
           "size": 1491216,
           "video": 256,
           "videos": [

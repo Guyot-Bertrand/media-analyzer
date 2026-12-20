@@ -543,6 +543,7 @@ report-running = analysis running
 report-groups-truncated = First { $count } groups only
 report-groups-truncated-tip = Further groups are not listed: untick “Group repeats” to see every message.
 report-group-count = × { $count }
+report-arrival-estimated-tip = Arrival time estimated from the PCRs
 report-group-expand = Expand group
 report-group-collapse = Collapse group
 report-group-expand-tip = Show the messages of the group (→)
@@ -962,7 +963,9 @@ status-format-programs = { $n ->
     [one] { $count } program
    *[other] { $count } programs
 }
-status-format-ts-tip = Detected container, packet size and number of programs (PAT)
+status-format-ts-tip = Detected container, packet size and number of programs (PAT). Arrival time: { $arrival ->
+   *[estimated] estimated from the PCRs
+}
 status-format-es-tip = Raw elementary stream: detected format
 status-index = Indexing { $percent }%
 status-index-detail = { $done } / { $total }

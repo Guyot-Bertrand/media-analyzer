@@ -441,6 +441,44 @@ describe("report table", () => {
     });
   });
 
+  test("a message whose check reads the estimated arrival time is marked", async () => {
+    covers("RPT.ARRIVAL.01");
+    // Rang 0 : 1.3 (intervalle, heure d'arrivée estimée) ; rang 1 : 1.4, sans marque.
+    const pat = (r: number) =>
+      r === 0
+        ? syntheticReportRow(0, {
+            indicator: "1.3",
+            description: { id: "tr-pat-interval", params: [["limit_ms", { type: "uint", value: 500 }], ["since_packet", { type: "uint", value: 3 }]] },
+            arrival: 27_000_000,
+            arrival_source: "estimated",
+          })
+        : syntheticReportRow(r);
+    const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 2, row: pat }) });
+    renderWithApp(<Localized locale="fr" />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0, 1]));
+    const [marked, plainRow] = rows();
+    if (marked === undefined || plainRow === undefined) throw new Error("lignes absentes");
+    const mark = within(marked).getByTestId("report-arrival-estimated");
+    expect(mark).toHaveTextContent("≈");
+    expect(mark.getAttribute("data-tip")).toBe("Heure d’arrivée estimée d’après les PCR");
+    expect(mark).toHaveAccessibleName("Heure d’arrivée estimée d’après les PCR");
+    // Devant la description.
+    const desc = within(marked).getByTestId("report-description");
+    expect(mark.compareDocumentPosition(desc) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(plainRow).queryByTestId("report-arrival-estimated")).toBeNull();
+  });
+
+  test("the estimated arrival mark is said in english", async () => {
+    const { transport } = syntheticReportEngine({
+      rowsOf: () => ({ count: 1, row: (r) => syntheticReportRow(r, { arrival_source: "estimated" }) }),
+    });
+    renderWithApp(<Localized locale="en" />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0]));
+    expect(screen.getByTestId("report-arrival-estimated").getAttribute("data-tip")).toBe("Arrival time estimated from the PCRs");
+  });
+
   test("an export running when another file opens ends on file closed", async () => {
     const { transport } = syntheticReportEngine({ total: 3 });
     transport.on("export_report", (r) => ({ session: r.session, value: { job: 9 } }));

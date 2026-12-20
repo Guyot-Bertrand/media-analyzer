@@ -105,6 +105,26 @@
   source: 01 §F17 ; 02 §4.3 (formats)
   status: implemented
 
+- id: RPT.ARRIVAL.01
+  title: Heure d'arrivée estimée, dite
+  description: L'origine de l'heure d'arrivée est dite pour le fichier ; tout message dont le contrôle dépend de l'heure d'arrivée est marqué « estimée » dans le rapport et les exports.
+  domain: F17
+  lot: MVP
+  # 2026-12-20 (M7, 3e partie, Tâche 7) : décision du porteur (Q12). L'outil ne lit l'heure d'arrivée
+  # dans aucun fichier (l'horodatage d'un TS de 192 octets n'est pas lu) : il l'estime toujours d'après
+  # les PCR (débit médian, `ma_ts::ArrivalClock`). Contrôles relevés dans le code qui lisent l'heure
+  # d'arrivée, donc marqués : 1.3 et 1.5 (intervalles), 1.6, 2.6 (`tr-cat-missing`, délai de grâce
+  # d'une seconde d'arrivée), 2.3a (`tr-pcr-repetition`, `tr-pcr-absent`) et 2.5 (`tr-pts-repetition`,
+  # `tr-pts-absent`). Non marqués : 1.1, 1.2, 1.4, 2.1, 2.2, 2.3b et 2.4 (valeurs de PCR et offsets),
+  # contenus de tables (`table_id`, embrouillage), informations.
+  acceptance:
+    - "Un TS (188 ou 192 octets) dit dans les informations du fichier « Heure d'arrivée : estimée d'après les PCR » (contrat `RootInfo::TransportStream.arrival`)."
+    - Les messages de 1.3, 1.5, 1.6, 2.6 (`tr-cat-missing`), 2.3a et 2.5 portent `arrival_source = estimated` ; un message de continuité (1.4) ou de syntaxe ne porte rien.
+    - Le rapport montre « ≈ » devant la description d'un message marqué, avec l'infobulle « Heure d'arrivée estimée d'après les PCR » ; l'export CSV a une dernière colonne `arrival_source` (`estimated` ou vide) et l'export texte le dit après la description.
+  levels: [unit, ui]
+  source: spec M7 partie 3 §5 ; décision du porteur Q12 (2026-12-20)
+  status: implemented
+
 - id: RPT.LOG.01
   title: Journaux persistants
   description: Les messages d'une analyse sont conservés avec l'index du fichier ; à la réouverture, le rapport est disponible sans réanalyse.

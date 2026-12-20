@@ -405,7 +405,9 @@ function FormatItem({ format }: { format: ReturnType<typeof fileFormat> }): JSX.
             : [<span key="programs">{t("status-format-programs", { n: format.programs, count: formatInt(format.programs, l) })}</span>]),
         ];
   return (
-    <Tooltip content={t(format.type === "es" ? "status-format-es-tip" : "status-format-ts-tip")}>
+    <Tooltip
+      content={format.type === "es" ? t("status-format-es-tip") : t("status-format-ts-tip", { arrival: format.arrival })}
+    >
       <span className="sb-item" tabIndex={0} data-testid="status-format">
         {parts.flatMap((p, i) => (i === 0 ? [p] : [" · ", p]))}
       </span>

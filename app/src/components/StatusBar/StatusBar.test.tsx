@@ -350,6 +350,27 @@ describe("status bar", () => {
     expect(plain(screen.getByTestId("status-format").textContent)).toBe("MPEG-2 TS · 188 B · 3 programs");
   });
 
+  test("file format tooltip says the arrival time is estimated", () => {
+    covers("RPT.ARRIVAL.01");
+    const { unmount } = renderBar({ root: null });
+    expect(plain(screen.getByTestId("status-format").getAttribute("data-tip"))).toContain(
+      "Heure d’arrivée : estimée d’après les PCR",
+    );
+    unmount();
+    // TS de 192 octets : l'horodatage n'est pas lu, l'arrivée y est estimée aussi (ce que rend le moteur).
+    const session = syntheticReadySession(1);
+    if (session.file === null) throw new Error("fichier absent");
+    const tts: Session = {
+      ...session,
+      file: { ...session.file, root: { type: "transport_stream", packet_size: 192, arrival: "estimated" } },
+    };
+    renderBar({ session: tts, root: null, locale: "en" });
+    expect(plain(screen.getByTestId("status-format").textContent)).toBe("MPEG-2 TS · 192 B");
+    expect(plain(screen.getByTestId("status-format").getAttribute("data-tip"))).toContain(
+      "Arrival time: estimated from the PCRs",
+    );
+  });
+
   test("file format waits for the tree before counting programs", () => {
     renderBar({ root: null });
     expect(plain(screen.getByTestId("status-format").textContent)).toBe("MPEG-2 TS · 188 o");

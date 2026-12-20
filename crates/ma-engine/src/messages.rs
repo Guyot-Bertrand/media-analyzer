@@ -350,6 +350,12 @@ pub(crate) const EXPORT_COL_FRAME: MsgDef = MsgDef {
     id: "export-col-frame",
     params: &[],
 };
+/// Mention ajoutée à la description d'un message dont le contrôle dépend de l'heure d'arrivée,
+/// estimée d'après les PCR (RPT.ARRIVAL.01).
+pub(crate) const EXPORT_ARRIVAL_ESTIMATED: MsgDef = MsgDef {
+    id: "export-arrival-estimated",
+    params: &[],
+};
 /// Titre de colonne : Position.
 pub(crate) const EXPORT_COL_OFFSET: MsgDef = MsgDef {
     id: "export-col-offset",
@@ -1028,6 +1034,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_COL_FRAME,
     EXPORT_COL_OFFSET,
     EXPORT_COL_DESCRIPTION,
+    EXPORT_ARRIVAL_ESTIMATED,
     EXPORT_SEVERITY_ERROR,
     EXPORT_SEVERITY_WARNING,
     EXPORT_SEVERITY_INFO,

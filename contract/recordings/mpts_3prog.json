@@ -74,7 +74,7 @@
           "index": {"bytes_done": 1796716, "bytes_total": 1796716, "cancelled": false, "complete": true},
           "name": "mpts_3prog.ts",
           "path": "mpts_3prog.ts",
-          "root": {"packet_size": 188, "type": "transport_stream"},
+          "root": {"arrival": "estimated", "packet_size": 188, "type": "transport_stream"},
           "size": 1796716,
           "video": 256,
           "videos": [
@@ -19165,6 +19165,7 @@
           "rows": [
             {
               "arrival": 4320000,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19194,6 +19195,7 @@
             },
             {
               "arrival": 4677138,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19223,6 +19225,7 @@
             },
             {
               "arrival": 5034277,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19252,6 +19255,7 @@
             },
             {
               "arrival": 5405151,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19281,6 +19285,7 @@
             },
             {
               "arrival": 5762289,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19310,6 +19315,7 @@
             },
             {
               "arrival": 6119428,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19339,6 +19345,7 @@
             },
             {
               "arrival": 7563899,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19368,6 +19375,7 @@
             },
             {
               "arrival": 7844621,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19397,6 +19405,7 @@
             },
             {
               "arrival": 8125343,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19426,6 +19435,7 @@
             },
             {
               "arrival": 9723899,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19455,6 +19465,7 @@
             },
             {
               "arrival": 10035812,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19484,6 +19495,7 @@
             },
             {
               "arrival": 10347726,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19513,6 +19525,7 @@
             },
             {
               "arrival": 11883956,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19542,6 +19555,7 @@
             },
             {
               "arrival": 12295385,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19571,6 +19585,7 @@
             },
             {
               "arrival": 12706813,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19600,6 +19615,7 @@
             },
             {
               "arrival": 14075090,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19629,6 +19645,7 @@
             },
             {
               "arrival": 14348014,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19658,6 +19675,7 @@
             },
             {
               "arrival": 14652130,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19687,6 +19705,7 @@
             },
             {
               "arrival": 16547004,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19716,6 +19735,7 @@
             },
             {
               "arrival": 16547004,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19745,6 +19765,7 @@
             },
             {
               "arrival": 16874513,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19774,6 +19795,7 @@
             },
             {
               "arrival": 18363899,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19803,6 +19825,7 @@
             },
             {
               "arrival": 18940939,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19832,6 +19855,7 @@
             },
             {
               "arrival": 19510181,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19861,6 +19885,7 @@
             },
             {
               "arrival": 21061949,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19890,6 +19915,7 @@
             },
             {
               "arrival": 21061949,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19919,6 +19945,7 @@
             },
             {
               "arrival": 21350469,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19948,6 +19975,7 @@
             },
             {
               "arrival": 23223885,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -19977,6 +20005,7 @@
             },
             {
               "arrival": 23223885,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20006,6 +20035,7 @@
             },
             {
               "arrival": 23550216,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20035,6 +20065,7 @@
             },
             {
               "arrival": 25267338,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20064,6 +20095,7 @@
             },
             {
               "arrival": 25461583,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20093,6 +20125,7 @@
             },
             {
               "arrival": 26083165,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20122,6 +20155,7 @@
             },
             {
               "arrival": 30090811,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20151,6 +20185,7 @@
             },
             {
               "arrival": 30090811,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20180,6 +20215,7 @@
             },
             {
               "arrival": 30214054,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20209,6 +20245,7 @@
             },
             {
               "arrival": 31861622,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20238,6 +20275,7 @@
             },
             {
               "arrival": 31861622,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20267,6 +20305,7 @@
             },
             {
               "arrival": 32114595,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20296,6 +20335,7 @@
             },
             {
               "arrival": 34021622,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20325,6 +20365,7 @@
             },
             {
               "arrival": 34021622,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20354,6 +20395,7 @@
             },
             {
               "arrival": 34274595,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20383,6 +20425,7 @@
             },
             {
               "arrival": 35837486,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20412,6 +20455,7 @@
             },
             {
               "arrival": 36164571,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20441,6 +20485,7 @@
             },
             {
               "arrival": 36676800,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20470,6 +20515,7 @@
             },
             {
               "arrival": 38345934,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20499,6 +20545,7 @@
             },
             {
               "arrival": 38345934,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20528,6 +20575,7 @@
             },
             {
               "arrival": 38541758,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20557,6 +20605,7 @@
             },
             {
               "arrival": 40458240,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20586,6 +20635,7 @@
             },
             {
               "arrival": 40458240,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20615,6 +20665,7 @@
             },
             {
               "arrival": 40723200,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20644,6 +20695,7 @@
             },
             {
               "arrival": 42207874,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20673,6 +20725,7 @@
             },
             {
               "arrival": 42627402,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20702,6 +20755,7 @@
             },
             {
               "arrival": 43131969,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20731,6 +20785,7 @@
             },
             {
               "arrival": 44818619,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20760,6 +20815,7 @@
             },
             {
               "arrival": 44818619,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20789,6 +20845,7 @@
             },
             {
               "arrival": 45034066,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20818,6 +20875,7 @@
             },
             {
               "arrival": 46922005,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20847,6 +20905,7 @@
             },
             {
               "arrival": 46922005,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20876,6 +20935,7 @@
             },
             {
               "arrival": 47184916,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20905,6 +20965,7 @@
             },
             {
               "arrival": 48607696,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20934,6 +20995,7 @@
             },
             {
               "arrival": 49054062,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20963,6 +21025,7 @@
             },
             {
               "arrival": 49505558,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -20992,6 +21055,7 @@
             },
             {
               "arrival": 51066042,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21021,6 +21085,7 @@
             },
             {
               "arrival": 51121686,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21050,6 +21115,7 @@
             },
             {
               "arrival": 51475785,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21079,6 +21145,7 @@
             },
             {
               "arrival": 53171163,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21108,6 +21175,7 @@
             },
             {
               "arrival": 53296744,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21137,6 +21205,7 @@
             },
             {
               "arrival": 53663442,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21380,6 +21449,7 @@
           "rows": [
             {
               "arrival": 4320000,
+              "arrival_source": "estimated",
               "cause": null,
               "description": {
                 "id": "tr-pcr-repetition",
@@ -21537,6 +21607,7 @@
             "rows": [
               {
                 "arrival": 4320000,
+                "arrival_source": "estimated",
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21566,6 +21637,7 @@
               },
               {
                 "arrival": 4677138,
+                "arrival_source": "estimated",
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21595,6 +21667,7 @@
               },
               {
                 "arrival": 5034277,
+                "arrival_source": "estimated",
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21624,6 +21697,7 @@
               },
               {
                 "arrival": 5405151,
+                "arrival_source": "estimated",
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",
@@ -21653,6 +21727,7 @@
               },
               {
                 "arrival": 5762289,
+                "arrival_source": "estimated",
                 "cause": null,
                 "description": {
                   "id": "tr-pcr-repetition",

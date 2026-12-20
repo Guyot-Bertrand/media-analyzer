@@ -289,6 +289,7 @@ export-col-sub-family = Sous-famille
 export-col-frame = Image
 export-col-offset = Position
 export-col-description = Description
+export-arrival-estimated = (heure d'arrivée estimée d'après les PCR)
 export-severity-error = Erreur
 export-severity-warning = Avertissement
 export-severity-info = Information

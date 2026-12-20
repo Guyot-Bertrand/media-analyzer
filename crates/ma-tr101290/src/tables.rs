@@ -400,6 +400,7 @@ impl Tables {
                 Key::Pat => {
                     self.pat.errors += 1;
                     let m = occurrence(&PAT_INTERVAL, Indicator::Pat)
+                        .estimated()
                         .param("limit_ms", Param::UInt(self.limits_ms[0]))
                         .param("since_packet", since);
                     Self::emit(out, Indicator::Pat, place(programs, m, slot, Some(PAT_PID)));
@@ -410,6 +411,7 @@ impl Tables {
                     };
                     st.counts.errors += 1;
                     let m = occurrence(&PMT_INTERVAL, Indicator::Pmt)
+                        .estimated()
                         .param("program", Param::UInt(u64::from(n)))
                         .param("limit_ms", Param::UInt(self.limits_ms[1]))
                         .param("since_packet", since);
@@ -419,6 +421,7 @@ impl Tables {
                 Key::Pid(p) => {
                     self.pid[usize::from(p) % PIDS].errors += 1;
                     let m = occurrence(&PID_MISSING, Indicator::PidMissing)
+                        .estimated()
                         .param("limit_ms", Param::UInt(self.limits_ms[2]))
                         .param("since_packet", since);
                     Self::emit(
@@ -454,7 +457,8 @@ impl Tables {
                 self.scrambled_seen[at] = true;
                 let m = place(
                     programs,
-                    occurrence(&CAT_MISSING, Indicator::Cat),
+                    // Confirmée faute de CAT dans la seconde d'arrivée qui suit : estimée.
+                    occurrence(&CAT_MISSING, Indicator::Cat).estimated(),
                     slot,
                     Some(pid),
                 );
@@ -766,7 +770,7 @@ fn table_name(pid: u16, table_id: u8, programs: &Programs) -> Option<&'static st
 mod tests {
     use std::time::Duration;
 
-    use ma_core::{Indicator, IndicatorState, Message, Param, Severity, VecSink};
+    use ma_core::{ArrivalSource, Indicator, IndicatorState, Message, Param, Severity, VecSink};
     use ma_io::testing::MemSource;
     use ma_ts::{ArrivalClock, PacketFormat, PacketScanner, ScanEvent, crc32_mpeg2};
 
@@ -951,7 +955,7 @@ mod tests {
     // 1.3 PAT
     // ---------------------------------------------------------------------------------------
 
-    #[ma_trace::covers("TS.TR1.PAT.01")]
+    #[ma_trace::covers("TS.TR1.PAT.01", "RPT.ARRIVAL.01")]
     #[test]
     fn pat_missing_one_second_is_one_interval_error() {
         let m = SynthMux::new(4_000_000, 4.0);
@@ -969,6 +973,7 @@ mod tests {
         assert_eq!(uint(o, "limit_ms"), 500);
         assert_eq!((o.severity, o.sub_family), (Severity::Error, "p1"));
         assert!(o.arrival.is_some());
+        assert_eq!(o.arrival_source, Some(ArrivalSource::Estimated));
         assert_eq!(state(&a, Indicator::Pat, 0), Some(IndicatorState::Error));
     }
 
@@ -997,7 +1002,7 @@ mod tests {
         assert!(pat.iter().all(|o| o.id == "tr-pat-interval"));
     }
 
-    #[ma_trace::covers("TS.TR1.PAT.01")]
+    #[ma_trace::covers("TS.TR1.PAT.01", "RPT.ARRIVAL.01")]
     #[test]
     fn pat_table_id_02_is_an_error() {
         let m = SynthMux::new(4_000_000, 2.0);
@@ -1012,6 +1017,8 @@ mod tests {
         assert_eq!(pat[0].offset, Some(k as u64 * 188));
         assert_eq!(pat[0].pid, Some(0));
         assert_eq!(uint(pat[0], "table_id"), 2);
+        // Contenu de table : sans heure d'arrivée.
+        assert_eq!(pat[0].arrival_source, None);
         // CRC recalculé : pas de 2.2.
         assert_none(&out, Indicator::Crc);
     }
@@ -1052,7 +1059,7 @@ mod tests {
             .build()
     }
 
-    #[ma_trace::covers("TS.TR1.PMT.01")]
+    #[ma_trace::covers("TS.TR1.PMT.01", "RPT.ARRIVAL.01")]
     #[test]
     fn pmt_missing_affects_only_its_program() {
         let m = two_programs(3.0);
@@ -1064,6 +1071,7 @@ mod tests {
         assert_eq!(pmt.len(), 1, "{pmt:?}");
         let o = pmt[0];
         assert_eq!(o.id, "tr-pmt-interval");
+        assert_eq!(o.arrival_source, Some(ArrivalSource::Estimated));
         assert_eq!(o.pid, Some(0x1000));
         assert_eq!(o.program, Some(1));
         assert_eq!(uint(o, "program"), 1);
@@ -1122,7 +1130,7 @@ mod tests {
         (m, p, first, second)
     }
 
-    #[ma_trace::covers("TS.TR1.PID.01")]
+    #[ma_trace::covers("TS.TR1.PID.01", "RPT.ARRIVAL.01")]
     #[test]
     fn audio_missing_6s_is_an_error_4s_is_not() {
         let (m, p, _, second) = audio_cuts();
@@ -1131,6 +1139,7 @@ mod tests {
         assert_eq!(pid.len(), 1, "{pid:?}");
         let o = pid[0];
         assert_eq!(o.id, "tr-pid-missing");
+        assert_eq!(o.arrival_source, Some(ArrivalSource::Estimated));
         assert_eq!(o.pid, Some(AUDIO));
         assert_eq!(o.program, Some(1));
         assert_eq!(uint(o, "since_packet"), second);
@@ -1396,6 +1405,7 @@ mod tests {
             .iter()
             .map(|o| {
                 assert_eq!(o.id, "tr-crc");
+                assert_eq!(o.arrival_source, None);
                 assert_eq!((o.severity, o.sub_family), (Severity::Warning, "p2"));
                 (
                     o.pid.unwrap(),
@@ -1557,7 +1567,7 @@ mod tests {
     // 2.6 CAT
     // ---------------------------------------------------------------------------------------
 
-    #[ma_trace::covers("TS.TR2.CAT.01")]
+    #[ma_trace::covers("TS.TR2.CAT.01", "RPT.ARRIVAL.01")]
     #[test]
     fn scrambled_without_cat_is_an_error() {
         let m = SynthMux::new(4_000_000, 2.0);
@@ -1575,6 +1585,8 @@ mod tests {
             .map(|o| {
                 assert_eq!(o.id, "tr-cat-missing");
                 assert!(o.params.is_empty());
+                // Confirmé faute de CAT dans la seconde d'arrivée qui suit.
+                assert_eq!(o.arrival_source, Some(ArrivalSource::Estimated));
                 (o.pid.unwrap(), o.packet.unwrap())
             })
             .collect();

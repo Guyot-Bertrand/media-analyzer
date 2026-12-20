@@ -29,7 +29,7 @@ use ma_testkit::corpus_file;
 /// En-tête fixe du CSV.
 const CSV_HEADER: &str = concat!(
     "seq,run,severity,family,sub_family,video,decode_idx,offset,",
-    "pid,packet,program,arrival_s,id,params"
+    "pid,packet,program,arrival_s,id,params,arrival_source"
 );
 
 /// Message synthétique (identifiant hors catalogue : seul l'export le lit).
@@ -336,6 +336,8 @@ fn csv_has_one_line_per_filtered_message_in_any_language() {
     for r in data {
         assert_eq!(r.len(), header.len(), "{r:?}");
         assert_eq!(r[2], "error", "{r:?}");
+        // 1.4 ne dépend pas de l'heure d'arrivée : `arrival_source` (dernière colonne) vide.
+        assert_eq!(r.last().map(String::as_str), Some(""), "{r:?}");
         let a = &r[arrival];
         if !a.is_empty() {
             with_arrival += 1;
@@ -441,14 +443,16 @@ fn csv_escapes_special_characters() {
     assert_eq!(end.state, JobState::Done, "{end:?}");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(
-        text.contains(",\"v=a,\"\"b\"\"\nc;w=a%3Bb%3Dc%25\"\n"),
+        text.contains(",\"v=a,\"\"b\"\"\nc;w=a%3Bb%3Dc%25\",\n"),
         "{text}"
     );
     assert!(text.contains(",\"a,b\","), "{text}");
     let rows = parse_csv(&text);
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[1][4], "a,b");
-    let params = rows[1].last().unwrap();
+    // `params`, puis `arrival_source` (dernière colonne, vide : message sans heure d'arrivée).
+    let params = &rows[1][rows[1].len() - 2];
+    assert_eq!(rows[1].last().map(String::as_str), Some(""));
     assert_eq!(params, "v=a,\"b\"\nc;w=a%3Bb%3Dc%25");
     // Relu comme un lecteur : `;`, premier `=`, valeur décodée ⇒ deux paramètres.
     let decoded: Vec<(&str, String)> = params

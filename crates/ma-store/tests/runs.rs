@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use ma_core::{Cause, CauseKind, Family, Indicator, Message, MessageSink, MsgDef, Param, Severity};
+use ma_core::{
+    ArrivalSource, Cause, CauseKind, Family, Indicator, Message, MessageSink, MsgDef, Param,
+    Severity,
+};
 use ma_store::{
     DEFAULT_MUTE_AFTER, MessageFilter, PageFrom, RunInfo, RunKind, RunReporter, RunStatus, Store,
     StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
@@ -165,6 +168,7 @@ fn stored_message_keeps_positions_and_cause() {
         .packet(1_234)
         .program(65_535)
         .arrival(-5)
+        .estimated()
         .cause(cause);
     let bare =
         Message::new(&OCC, Severity::Error, Family::Tr101290, "p1").param("n", Param::UInt(2));
@@ -189,7 +193,9 @@ fn stored_message_keeps_positions_and_cause() {
             Some(cause)
         )
     );
+    assert_eq!(a.arrival_source, Some(ArrivalSource::Estimated));
     let b = &got[1];
+    assert_eq!(b.arrival_source, None);
     assert_eq!(
         (b.run, b.packet, b.program, b.arrival, b.cause),
         (tr, None, None, None, None)

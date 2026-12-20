@@ -299,6 +299,7 @@ mod tests {
             program: None,
             arrival: None,
             cause: None,
+            arrival_source: None,
         }
     }
 
