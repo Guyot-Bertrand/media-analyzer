@@ -15,7 +15,7 @@
 //!   n'est jamais un argument de `xdg-open`, voir [`browser`]) et tourne jusqu'à Ctrl+C, SIGTERM
 //!   ou « Quitter l'application ».
 //!
-//! Plus de sous-commande, de port fixe ni de `launcher.toml` (service de session retiré, 0.7.x).
+//! Plus de sous-commande, de port fixe ni de `launcher.toml` (service de session retiré en 0.8.0).
 //!
 //! Erreurs du lancement : sur la sortie d'erreur, et en notification du bureau quand elle n'est
 //! pas un terminal (lancement depuis le menu, voir [`notify`]).
