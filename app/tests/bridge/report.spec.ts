@@ -251,7 +251,7 @@ async function exportTo(page: Page, path: string, format: "csv" | "text"): Promi
   return readFileSync(path, "utf8");
 }
 
-const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,pid,packet,program,arrival_s,id,params";
+const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,pid,packet,program,arrival_s,id,params,arrival_source";
 
 /**
  * CSV des six erreurs de `tr_cc` relevé au moteur par le pont (les paquets sont ceux du manifeste) :
@@ -259,12 +259,12 @@ const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,p
  */
 const TR_CC_ERRORS_CSV = [
   CSV_HEADER,
-  "8,1,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5",
-  "9,1,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10",
-  "10,1,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3",
-  "11,1,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2",
-  "12,1,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4",
-  "13,1,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1",
+  "8,1,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5,",
+  "9,1,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10,",
+  "10,1,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3,",
+  "11,1,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2,",
+  "12,1,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4,",
+  "13,1,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1,",
   "",
 ].join("\n");
 
@@ -305,8 +305,10 @@ function checkCsv(csv: string): void {
   expect(lines[0]?.join(",")).toBe(CSV_HEADER);
   expect(lines).toHaveLength(1 + 6);
   for (const f of lines.slice(1)) {
-    // Quatorze colonnes : aucune virgule décimale n'a coupé un champ.
-    expect(f).toHaveLength(14);
+    // Quinze colonnes (`arrival_source` ajoutée en dernier, RPT.ARRIVAL.01) : aucune virgule
+    // décimale n'a coupé un champ ; 1.4 ne dépend pas de l'heure d'arrivée, la dernière est vide.
+    expect(f).toHaveLength(15);
+    expect(f[14]).toBe("");
     expect(f[2]).toBe("error");
     expect(f[3]).toBe("tr101290");
     expect(f[11]).toMatch(/^\d+\.\d{9}$/);

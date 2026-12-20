@@ -5,7 +5,9 @@
 //! vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
 //! message : `Type⇥Famille⇥Sous-famille⇥Image⇥Position⇥Description`, `—` pour une image ou une
 //! position absente. L'image est son numéro dans l'ordre de présentation (celui de la
-//! navigation), `—` tant qu'elle n'est pas publiée. Une ligne par message : les tabulations et
+//! navigation), `—` tant qu'elle n'est pas publiée. Un message dont le contrôle dépend de l'heure
+//! d'arrivée (estimée) le dit après sa description (`export-arrival-estimated`, RPT.ARRIVAL.01).
+//! Une ligne par message : les tabulations et
 //! sauts de ligne d'une description rendue (paramètre texte) deviennent des espaces.
 
 use std::fmt::Write as _;
@@ -14,7 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ma_core::MsgDef;
 
 use crate::api::{
-    FamilyName, MsgRef, ParamValue, PidFilter, ReportCounts, ReportFilter, ReportRow, Severity,
+    ArrivalSource, FamilyName, MsgRef, ParamValue, PidFilter, ReportCounts, ReportFilter,
+    ReportRow, Severity,
 };
 use crate::fluent::Renderer;
 use crate::messages;
@@ -200,13 +203,18 @@ impl TextExport {
         let offset = r
             .offset
             .map_or_else(|| ABSENT.to_owned(), |o| o.to_string());
+        let mut description = self.renderer.render(&r.description);
+        if r.arrival_source == Some(ArrivalSource::Estimated) {
+            description.push(' ');
+            description.push_str(&self.plain(messages::EXPORT_ARRIVAL_ESTIMATED));
+        }
         let _ = writeln!(
             out,
             "{}\t{}\t{}\t{frame}\t{offset}\t{}",
             self.plain(severity_def(r.severity)),
             self.plain(family_def(r.family)),
             one_line(&r.sub_family),
-            one_line(&self.renderer.render(&r.description)),
+            one_line(&description),
         );
     }
 }
@@ -214,7 +222,7 @@ impl TextExport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{FrameRef, Locale};
+    use crate::api::{ArrivalSource, FrameRef, Locale};
 
     #[test]
     fn dates_are_iso8601_utc() {
@@ -254,6 +262,7 @@ mod tests {
             program: None,
             arrival: None,
             cause: None,
+            arrival_source: None,
         }
     }
 
@@ -282,6 +291,34 @@ mod tests {
         let mut out = String::new();
         en.row(&mut out, &global);
         assert_eq!(out, "Information\tFile\tcc\t—\t—\tabsent-du-catalogue\n");
+    }
+
+    /// RPT.ARRIVAL.01 : un message marqué dit, après sa description, que son heure d'arrivée est
+    /// estimée ; un message sans marque n'a rien.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
+    #[test]
+    fn estimated_rows_say_so_after_the_description() {
+        let marked = ReportRow {
+            arrival_source: Some(ArrivalSource::Estimated),
+            ..row()
+        };
+        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let mut out = String::new();
+        fr.row(&mut out, &marked);
+        assert!(
+            out.ends_with("reçu\u{a0}5. (heure d'arrivée estimée d'après les PCR)\n"),
+            "{out}"
+        );
+        let en = TextExport::new(Renderer::new(Locale::En));
+        let mut out = String::new();
+        en.row(&mut out, &marked);
+        assert!(
+            out.ends_with(" (arrival time estimated from the PCRs)\n"),
+            "{out}"
+        );
+        let mut out = String::new();
+        en.row(&mut out, &row());
+        assert!(!out.contains("estimated"), "{out}");
     }
 
     #[test]

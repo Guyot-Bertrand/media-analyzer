@@ -75,7 +75,8 @@ pub use report::{
     ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
 };
 pub use session::{
-    Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState, VideoInfo,
+    Answer, ArrivalSource, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState,
+    VideoInfo,
 };
 pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,

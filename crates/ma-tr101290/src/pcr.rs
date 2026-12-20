@@ -702,6 +702,7 @@ impl PcrChecks {
             let at = usize::from(pid) % PIDS;
             let st = &mut self.pids[at];
             let m = occurrence(&PCR_REPETITION, Indicator::PcrRepetition)
+                .estimated()
                 .param("limit_ms", Param::UInt(self.rep_ms))
                 .param("since_packet", Param::UInt(since));
             let mut m = place(programs, m, slot, Some(pid));
@@ -748,6 +749,7 @@ impl PcrChecks {
                 // Aucun PCR depuis la PMT qui déclare le PID : rien à mesurer, l'occurrence sort.
                 st.rep.errors += 1;
                 let m = occurrence(&PCR_ABSENT, Indicator::PcrRepetition)
+                    .estimated()
                     .param("limit_ms", Param::UInt(self.rep_ms))
                     .param("since_packet", Param::UInt(since));
                 out.push(TrOutput::Occurrence {
@@ -812,6 +814,7 @@ impl PcrChecks {
                     return;
                 }
                 let m = occurrence(&PCR_REPETITION, Indicator::PcrRepetition)
+                    .estimated()
                     .param("limit_ms", Param::UInt(self.rep_ms))
                     .param("since_packet", Param::UInt(since));
                 let m = place(programs, m, slot, Some(pid));
@@ -1310,7 +1313,7 @@ fn accuracy(ring: &VecDeque<Entry>, k: usize) -> Option<f64> {
 pub(crate) mod tests {
     use std::time::Duration;
 
-    use ma_core::{Cause, Indicator, IndicatorState, Message, Param, VecSink};
+    use ma_core::{ArrivalSource, Cause, Indicator, IndicatorState, Message, Param, VecSink};
     use ma_io::testing::MemSource;
     use ma_ts::{ArrivalClock, PacketFormat, PacketScanner, ScanEvent};
 
@@ -1505,7 +1508,7 @@ pub(crate) mod tests {
         assert_eq!(width(Duration::ZERO), 1);
     }
 
-    #[ma_trace::covers("TS.TR2.PCRREP.01")]
+    #[ma_trace::covers("TS.TR2.PCRREP.01", "RPT.ARRIVAL.01")]
     #[test]
     fn removed_pcr_gives_one_repetition_error() {
         let (m, mut p) = mux(2.0);
@@ -1518,6 +1521,7 @@ pub(crate) mod tests {
         let r = rep[0];
         let since = list[29] as u64;
         assert_eq!(r.id, "tr-pcr-repetition");
+        assert_eq!(r.arrival_source, Some(ArrivalSource::Estimated));
         assert_eq!(r.pid, Some(VIDEO));
         assert_eq!(r.program, Some(1));
         assert_eq!(uint(r, "limit_ms"), 40);
@@ -1544,7 +1548,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[ma_trace::covers("TS.TR2.PCRDIS.01")]
+    #[ma_trace::covers("TS.TR2.PCRDIS.01", "RPT.ARRIVAL.01")]
     #[test]
     fn jump_of_500ms_is_an_error_unless_flagged() {
         let (_, mut p) = mux(4.0);
@@ -1553,6 +1557,8 @@ pub(crate) mod tests {
         let dis = occ(&out, Indicator::PcrDiscontinuity);
         assert_eq!(dis.len(), 1, "{dis:?}");
         assert_eq!(dis[0].id, "tr-pcr-discontinuity");
+        // 2.3b compare des valeurs de PCR : sans heure d'arrivée.
+        assert_eq!(dis[0].arrival_source, None);
         assert_eq!(dis[0].packet, Some(at as u64));
         assert_eq!(dis[0].pid, Some(VIDEO));
         let d = int(dis[0], "delta_ms");
@@ -1607,7 +1613,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[ma_trace::covers("TS.TR2.PCRACC.01")]
+    #[ma_trace::covers("TS.TR2.PCRACC.01", "RPT.ARRIVAL.01")]
     #[test]
     fn pcr_off_by_600ns_is_an_error_400ns_is_not() {
         let (_, mut p) = mux(2.0);
@@ -1618,6 +1624,8 @@ pub(crate) mod tests {
         assert_eq!(acc.len(), 1, "{acc:?}");
         let m = acc[0];
         assert_eq!(m.id, "tr-pcr-accuracy");
+        // 2.4 : PCR en fonction de l'offset, sans heure d'arrivée.
+        assert_eq!(m.arrival_source, None);
         assert_eq!(m.packet, Some(k as u64));
         assert_eq!(m.offset, Some(k as u64 * 188));
         assert_eq!(m.pid, Some(VIDEO));
@@ -2020,6 +2028,7 @@ pub(crate) mod tests {
     /// (base de temps), et dont le PID de PCR du programme 2 (0x200) est présent mais sans aucun
     /// PCR pendant 4 s : un 2.3a « aucun PCR depuis la PMT », un seul, cité depuis la première PMT
     /// qui le déclare ; 2.3b et 2.4 restent « non évaluables » sur 0x200.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
     #[test]
     fn declared_pcr_pid_without_any_pcr_is_a_repetition_error() {
         let m = SynthMux::builder()
@@ -2039,6 +2048,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(rep.len(), 1, "{rep:?}");
         assert_eq!(rep[0].id, "tr-pcr-absent");
+        assert_eq!(rep[0].arrival_source, Some(ArrivalSource::Estimated));
         let since = uint(rep[0], "since_packet");
         let pmt = (0..p.len())
             .find(|&i| u16::from(p[i][1] & 0x1F) << 8 | u16::from(p[i][2]) == 0x1001)
@@ -2392,6 +2402,7 @@ pub(crate) mod tests {
 
     /// Ruling T13 (constat 4) : PCR arrêté définitivement ⇒ le 2.3a sort pendant la passe (sans
     /// attendre `finish`), et l'état est « avertissement » (priorité 2) avant la fin.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
     #[test]
     fn stopped_pcr_gives_repetition_error_before_finish() {
         let (_, mut p) = mux(3.0);
@@ -2403,6 +2414,7 @@ pub(crate) mod tests {
         let rep = occ(&out, Indicator::PcrRepetition);
         assert_eq!(rep.len(), 1, "{rep:?}");
         assert_eq!(uint(rep[0], "since_packet"), list[29] as u64);
+        assert_eq!(rep[0].arrival_source, Some(ArrivalSource::Estimated));
         assert_eq!(
             state(&a, Indicator::PcrRepetition, VIDEO),
             Some(IndicatorState::Warning)
@@ -2692,6 +2704,7 @@ pub(crate) mod tests {
     /// au paquet suivant), puis tous les PCR sont perdus. Sous trois intervalles, le débit du PID
     /// est leur moyenne (une médiane basse rendrait l'aberrant, et les octets de la fin ne
     /// dureraient rien) : le 2.3a de 0x200 sort à la fin. Sonde `p2`.
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
     #[test]
     fn two_intervals_with_an_outlier_still_give_repetition_error_at_the_end() {
         for outlier in [false, true] {
@@ -2717,6 +2730,12 @@ pub(crate) mod tests {
                 "aberrant : {outlier}"
             );
             assert_eq!(occ(&out, Indicator::PcrRepetition)[0].id, "tr-pcr-absent");
+            // Candidate confirmée à la fin comme à l'échéance : marquée.
+            assert!(
+                occ(&out, Indicator::PcrRepetition)
+                    .iter()
+                    .all(|m| m.arrival_source == Some(ArrivalSource::Estimated))
+            );
             assert_none(&out, Indicator::Continuity);
         }
     }

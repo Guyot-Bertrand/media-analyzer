@@ -472,9 +472,16 @@ logs?: LogSettings | null, };
 export type CodecName = "h264" | "hevc" | "mpeg2";
 
 /**
+ * Origine de l'heure d'arrivée des paquets (RPT.ARRIVAL.01). Une seule valeur aujourd'hui :
+ * l'outil ne lit l'heure d'arrivée dans aucun fichier (l'horodatage d'un TS de 192 octets
+ * n'est pas lu), il l'estime toujours d'après les PCR. Prête pour « lue dans le fichier ».
+ */
+export type ArrivalSource = "estimated";
+
+/**
  * Nature de la racine de l'arbre du fichier (le libellé est rendu par l'interface).
  */
-export type RootInfo = { "type": "transport_stream", packet_size: number, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
+export type RootInfo = { "type": "transport_stream", packet_size: number, arrival: ArrivalSource, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
 
 /**
  * Avancement de l'indexation du fichier.
@@ -1576,7 +1583,13 @@ packet: number | null, program: number | null,
 /**
  * Instant d'arrivée, en ticks de 27 MHz.
  */
-arrival: number | null, cause: CauseRef | null, };
+arrival: number | null, cause: CauseRef | null,
+/**
+ * Le contrôle qui a levé ce message dépend de l'heure d'arrivée, d'origine `arrival_source`
+ * (aujourd'hui toujours estimée d'après les PCR) ; absent si le contrôle n'en dépend pas
+ * (RPT.ARRIVAL.01, ajout v1).
+ */
+arrival_source?: ArrivalSource, };
 
 /**
  * Page du rapport.
@@ -1644,7 +1657,9 @@ export type Locale = "fr" | "en";
  * `csv` : CSV machine, UTF-8 sans BOM, séparateur `,`, fin de ligne `\n`, point décimal, aucune
  * date ; octet pour octet le même en toute langue. En-tête : `seq`, `run`, `severity`,
  * `family`, `sub_family`, `video`, `decode_idx`, `offset`, `pid`, `packet`, `program`,
- * `arrival_s`, `id`, `params` (séparés par `,`). `severity` et `family` : noms du contrat ;
+ * `arrival_s`, `id`, `params`, `arrival_source` (séparés par `,` ; `arrival_source`, ajoutée en
+ * dernier : `estimated` si le contrôle du message dépend de l'heure d'arrivée, estimée d'après
+ * les PCR, vide sinon). `severity` et `family` : noms du contrat ;
  * `video` et `decode_idx` : image du message ; `arrival_s` : secondes, 9 décimales. `params` :
  * `nom=valeur` séparés par `;`, noms triés ; les noms sont ceux du catalogue (`[a-z0-9_-]`) ;
  * dans une valeur, `%`, `;` et `=` sont encodés en `%25`, `%3B` et `%3D` (découper sur `;`,

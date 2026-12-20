@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{MsgRef, Severity, TrIndicatorCode, TrPriority};
+use super::{ArrivalSource, MsgRef, Severity, TrIndicatorCode, TrPriority};
 
 /// Lignes au plus par page (`report_page`, `report_of_frame`) : une page différée est gardée par
 /// sa tâche jusqu'à `job_result`, elle reste donc petite.
@@ -153,6 +153,12 @@ pub struct ReportRow {
     #[ts(type = "number | null")]
     pub arrival: Option<i64>,
     pub cause: Option<CauseRef>,
+    /// Le contrôle qui a levé ce message dépend de l'heure d'arrivée, d'origine `arrival_source`
+    /// (aujourd'hui toujours estimée d'après les PCR) ; absent si le contrôle n'en dépend pas
+    /// (RPT.ARRIVAL.01, ajout v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub arrival_source: Option<ArrivalSource>,
 }
 
 /// Page du rapport.

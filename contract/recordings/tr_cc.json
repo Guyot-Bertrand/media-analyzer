@@ -74,7 +74,7 @@
           "index": {"bytes_done": 10020400, "bytes_total": 10020400, "cancelled": false, "complete": true},
           "name": "tr_cc.ts",
           "path": "tr_cc.ts",
-          "root": {"packet_size": 188, "type": "transport_stream"},
+          "root": {"arrival": "estimated", "packet_size": 188, "type": "transport_stream"},
           "size": 10020400,
           "video": 256,
           "videos": [

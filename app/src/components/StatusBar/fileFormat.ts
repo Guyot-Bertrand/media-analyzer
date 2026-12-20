@@ -1,12 +1,13 @@
 // Format du fichier ouvert, pour la barre d'état (StatusBar.dc.html) : conteneur, taille des paquets
 // et nombre de programmes d'un TS ; format seul d'un ES brut. Ce que le moteur rend : la racine du
 // fichier (`FileInfo::root`) et les programmes de son arbre de structure (nœuds `program`), jamais
-// déduits ; tant que l'arbre n'est pas lu, le nombre de programmes n'est pas dit.
-import type { RootInfo, StructureNode } from "@contract";
+// déduits ; tant que l'arbre n'est pas lu, le nombre de programmes n'est pas dit. L'origine de l'heure
+// d'arrivée d'un TS (`arrival`, RPT.ARRIVAL.01) est celle que dit le moteur.
+import type { ArrivalSource, RootInfo, StructureNode } from "@contract";
 import { CODEC_SHORT_NAMES } from "../DataPanel/labels";
 
 export type FileFormat =
-  | { type: "ts"; packetSize: number; programs: number | null }
+  | { type: "ts"; packetSize: number; programs: number | null; arrival: ArrivalSource }
   | { type: "es"; codec: string }
   | null;
 
@@ -18,7 +19,12 @@ function programsOf(node: StructureNode): number {
 export function fileFormat(root: RootInfo, tree: StructureNode | null): FileFormat {
   switch (root.type) {
     case "transport_stream":
-      return { type: "ts", packetSize: root.packet_size, programs: tree === null ? null : programsOf(tree) };
+      return {
+        type: "ts",
+        packetSize: root.packet_size,
+        programs: tree === null ? null : programsOf(tree),
+        arrival: root.arrival,
+      };
     case "raw_es":
       return { type: "es", codec: CODEC_SHORT_NAMES[root.codec] };
     default:

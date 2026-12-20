@@ -122,10 +122,12 @@ impl PtsChecks {
             let since = Param::UInt(since);
             let m = match st.last_pts {
                 Some(pts) => occurrence(&PTS_REPETITION, Indicator::Pts)
+                    .estimated()
                     .param("limit_ms", limit)
                     .param("since_packet", since)
                     .param("last_pts", Param::UInt(pts)),
                 None => occurrence(&PTS_ABSENT, Indicator::Pts)
+                    .estimated()
                     .param("limit_ms", limit)
                     .param("since_packet", since),
             };
@@ -247,7 +249,7 @@ impl PtsChecks {
 mod tests {
     use std::time::Duration;
 
-    use ma_core::{Indicator, IndicatorState};
+    use ma_core::{ArrivalSource, Indicator, IndicatorState};
     use ma_ts::testutil::{AfSpec, packet};
 
     use crate::pcr::tests::{
@@ -294,7 +296,7 @@ mod tests {
             .expect("PES avant la coupure")
     }
 
-    #[ma_trace::covers("TS.TR2.PTS.01")]
+    #[ma_trace::covers("TS.TR2.PTS.01", "RPT.ARRIVAL.01")]
     #[test]
     fn audio_pts_gap_800ms_is_an_error_600ms_is_not() {
         let m = SynthMux::new(4_000_000, 4.0);
@@ -307,6 +309,7 @@ mod tests {
         assert_eq!(pts.len(), 1, "{pts:?}");
         let e = pts[0];
         assert_eq!(e.id, "tr-pts-repetition");
+        assert_eq!(e.arrival_source, Some(ArrivalSource::Estimated));
         assert_eq!(e.pid, Some(AUDIO));
         assert_eq!(e.program, Some(1));
         assert_eq!(uint(e, "limit_ms"), 700);
@@ -333,6 +336,7 @@ mod tests {
         );
     }
 
+    #[ma_trace::covers("RPT.ARRIVAL.01")]
     #[test]
     fn audio_without_pts_counts_from_its_pmt() {
         // Aucun PES audio pendant la première seconde : le compteur part de la PMT.
@@ -344,6 +348,7 @@ mod tests {
         let pts = occ(&out, Indicator::Pts);
         assert_eq!(pts.len(), 1, "{pts:?}");
         assert_eq!(pts[0].id, "tr-pts-absent");
+        assert_eq!(pts[0].arrival_source, Some(ArrivalSource::Estimated));
         assert_eq!(uint(pts[0], "since_packet"), pmt);
         assert_eq!(uint(pts[0], "limit_ms"), 700);
     }

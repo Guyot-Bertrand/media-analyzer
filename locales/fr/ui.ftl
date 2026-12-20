@@ -543,6 +543,7 @@ report-running = analyse en cours
 report-groups-truncated = { $count } premiers groupes seulement
 report-groups-truncated-tip = Les groupes suivants ne sont pas listés : décocher « Regrouper » pour voir tous les messages.
 report-group-count = × { $count }
+report-arrival-estimated-tip = Heure d’arrivée estimée d’après les PCR
 report-group-expand = Déplier le groupe
 report-group-collapse = Replier le groupe
 report-group-expand-tip = Afficher les messages du groupe (→)
@@ -962,7 +963,9 @@ status-format-programs = { $n ->
     [one] { $count } programme
    *[other] { $count } programmes
 }
-status-format-ts-tip = Conteneur détecté, taille des paquets et nombre de programmes (PAT)
+status-format-ts-tip = Conteneur détecté, taille des paquets et nombre de programmes (PAT). Heure d’arrivée : { $arrival ->
+   *[estimated] estimée d’après les PCR
+}
 status-format-es-tip = Flux élémentaire brut : format détecté
 status-index = Indexation { $percent } %
 status-index-detail = { $done } / { $total }

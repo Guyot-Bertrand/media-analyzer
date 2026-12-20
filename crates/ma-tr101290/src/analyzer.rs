@@ -10,6 +10,13 @@
 //! créneau de la perte et les suivants ne le sont pas, jusqu'au 5e créneau correct, analysé.
 //! Un indicateur désactivé n'est jamais contrôlé. Les paquets de 192 octets (TTS) sont hors du
 //! périmètre de la norme : tout y est « non évaluable ».
+//!
+//! Heure d'arrivée estimée (RPT.ARRIVAL.01) : l'arrivée est toujours extrapolée des PCR
+//! (`ma_ts::ArrivalClock`). Les messages des contrôles qui en dépendent sont marqués
+//! `ArrivalSource::Estimated` par l'observateur qui les lève : 1.3 et 1.5 (intervalles), 1.6,
+//! 2.6 (`tr-cat-missing`, délai de grâce d'arrivée), 2.3a (`tr-pcr-repetition`,
+//! `tr-pcr-absent`) et 2.5. 1.1, 1.2, 1.4, 2.1, 2.2, 2.3b, 2.4 et les contenus de tables
+//! (`table_id`, embrouillage) ne lisent pas l'arrivée : non marqués.
 
 use std::collections::BTreeMap;
 
@@ -808,7 +815,7 @@ mod tests {
         assert_eq!(packets_of(&regained), [1304]);
     }
 
-    #[ma_trace::covers("TS.TR1.CC.01")]
+    #[ma_trace::covers("TS.TR1.CC.01", "RPT.ARRIVAL.01")]
     #[test]
     fn removed_packet_expected_n_got_n_plus_2() {
         let mut p = mux();
@@ -821,6 +828,8 @@ mod tests {
         assert_eq!(cc_err.len(), 1, "{cc_err:?}");
         let m = cc_err[0];
         assert_eq!(m.id, "tr-cc-error");
+        // 1.4 ne lit pas l'heure d'arrivée : le message n'est pas marqué.
+        assert_eq!(m.arrival_source, None);
         assert_eq!(m.pid, Some(AUDIO));
         assert_eq!(m.packet, Some(next as u64));
         assert_eq!(m.offset, Some(next as u64 * 188));

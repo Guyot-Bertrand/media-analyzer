@@ -14,7 +14,7 @@ export function syntheticReadySession(session = 1): Session {
       path: "/synthetic/one_program.ts",
       name: "one_program.ts",
       size: 1_880_000,
-      root: { type: "transport_stream", packet_size: 188 },
+      root: { type: "transport_stream", packet_size: 188, arrival: "estimated" },
       index: { bytes_done: 1_880_000, bytes_total: 1_880_000, complete: true, cancelled: false },
       videos: [{ video: SYNTHETIC_VIDEO, codec: "h264", program: 1, published: 25 }],
       video: SYNTHETIC_VIDEO,
