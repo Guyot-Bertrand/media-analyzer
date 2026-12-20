@@ -107,20 +107,22 @@ interface Picture {
   /** Onglet « Séquence / Image ». */
   frame: FrameData | null;
   /**
-   * Onglet « Transport » : alignement, ou refus propre à la piste (vidéo qui n'est la vidéo de
-   * référence d'aucun programme : `unsupported`, `not_reference_video`), réponse aussi complète.
+   * Onglet « Transport » : alignement, ou refus du moteur (`unsupported`, quelle qu'en soit la
+   * raison : vidéo qui n'est la vidéo de référence d'aucun programme, `not_reference_video` ;
+   * image d'une vidéo secondaire sans image de même instant dans la vidéo de référence de son
+   * programme, `no_reference_frame`), réponse aussi complète.
    */
   alignment: Alignment | AlignRefusal | null;
 }
 
-/** Refus de l'alignement qui vaut pour toute la piste, à chaque image (réponse, pas un échec). */
+/** Refus de l'alignement de l'image (réponse du moteur, pas un échec). */
 interface AlignRefusal {
   refused: Failure;
 }
 
-/** Vrai pour un refus qui vaut pour la piste entière : l'alignement ne s'y applique pas. */
+/** Vrai pour un refus du moteur (`unsupported`, toute raison) : l'alignement ne s'applique pas à cette image. */
 function isTrackRefusal(e: Failure | null): e is EngineFailure {
-  return e instanceof EngineFailure && e.error.type === "unsupported" && e.error.reason === "not_reference_video";
+  return e instanceof EngineFailure && e.error.type === "unsupported";
 }
 
 function samePicture(a: Picture, b: Picture): boolean {

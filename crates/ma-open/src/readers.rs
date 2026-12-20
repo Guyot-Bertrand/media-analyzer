@@ -649,6 +649,10 @@ mod tests {
             AlignError::NotReferenceVideo
         ));
         assert!(matches!(
+            AlignError::from(Ts::NoReferenceFrame),
+            AlignError::NoReferenceFrame
+        ));
+        assert!(matches!(
             AlignError::from(Ts::Store(StoreError::Discarded)),
             AlignError::Store(StoreError::Discarded)
         ));

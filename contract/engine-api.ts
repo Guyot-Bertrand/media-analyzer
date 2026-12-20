@@ -138,7 +138,7 @@ export type NotReadyReason = "opening" | "not_published" | "not_committed" | "in
 /**
  * Raison d'un `ApiError::Unsupported` : ce que le fichier n'a pas pour l'opération demandée.
  */
-export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "codec" | "no_syntax" | "path_not_utf8";
+export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8";
 
 /**
  * Raison d'un `ApiError::NotDecodable`.

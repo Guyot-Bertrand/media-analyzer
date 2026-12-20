@@ -71,8 +71,8 @@ interface Setup {
 
 /**
  * Panneau sur l'image 12, onglet `tab` ; ensuite les lectures de `held` attendent `answer`.
- * `refused` : réponse de `alignment` à chaque image (refus propre à la piste, comme
- * `not_reference_video`).
+ * `refused` : réponse de `alignment` à chaque image (refus du moteur, comme
+ * `no_reference_frame`).
  */
 async function setup(tab: Tab, held: readonly Reader[], failing: Partial<Record<Reader, number>> = {}, refused: ApiError | null = null): Promise<Setup> {
   const nav = syntheticDataEngine();
@@ -211,15 +211,16 @@ describe("data panel shows one picture at a time", () => {
     });
   }
 
-  // Tâche 17c, A1 : vidéo qui n'est la vidéo de référence d'aucun programme (2e vidéo d'un
-  // programme). Le refus vaut pour la piste, à chaque image : il ne retire pas l'image gardée, il est
-  // une réponse complète (paquets de l'image, note à la place des autres pistes), jamais un
-  // « Chargement » à chaque pas.
-  test("ts tab on a video that is not the reference of its program keeps one picture per step", async () => {
-    const refused: ApiError = { type: "unsupported", reason: "not_reference_video" };
+  // Tâche 17c, A1, revue en M7 (3e partie, Tâche 6) : une vidéo secondaire d'un programme reçoit
+  // l'alignement de l'image de même instant de la vidéo de référence ; sans telle image, le moteur
+  // refuse (`unsupported`, `no_reference_frame`). Un refus, quelle qu'en soit la raison, ne retire
+  // pas l'image gardée : réponse complète (paquets de l'image, note à la place des autres pistes),
+  // jamais un « Chargement » à chaque pas.
+  test("ts tab on pictures whose alignment is refused keeps one picture per step", async () => {
+    const refused: ApiError = { type: "unsupported", reason: "no_reference_frame" };
     const s = await setup("ts", ["frames_window", "alignment"], {}, refused);
     const note = (): string | null | undefined => screen.getByTestId("data-group-tracks").querySelector(".dp-note")?.textContent;
-    expect(note()).toMatch(/référence/);
+    expect(note()).toMatch(/même instant/);
     expect(screen.queryAllByRole("alert")).toEqual([]);
     for (const pres of [13, 14, 15]) {
       s.step(pres);
@@ -229,7 +230,7 @@ describe("data panel shows one picture at a time", () => {
       expect([imagesShown(), busy()]).toEqual([[pres - 1], true]);
       await s.answer("frames_window", pres);
       expect([imagesShown(), busy()]).toEqual([[pres], false]);
-      expect(note()).toMatch(/référence/);
+      expect(note()).toMatch(/même instant/);
       expect(screen.queryAllByRole("alert")).toEqual([]);
     }
     expect(s.faults).toEqual([]);

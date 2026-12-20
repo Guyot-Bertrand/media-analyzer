@@ -214,9 +214,9 @@ pub(crate) fn syntax_error(e: &SyntaxError, video: u32, decode_idx: u32) -> ApiE
 
 /// Échec de `MediaFile::alignment` sur l'image `pres_idx` de la piste `video` : piste inconnue,
 /// image pas encore publiée (`NotReady { NotPublished }`), vidéo qui n'est la référence d'aucun
-/// programme (`Unsupported { NotReferenceVideo }` : l'alignement ne s'y applique pas), base ;
-/// une variante à venir,
-/// `Internal`.
+/// programme (`Unsupported { NotReferenceVideo }` : l'alignement ne s'y applique pas), image
+/// d'une vidéo secondaire sans image de même PTS dans la vidéo de référence de son programme
+/// (`Unsupported { NoReferenceFrame }`), base ; une variante à venir, `Internal`.
 pub(crate) fn align_error(e: &AlignError, video: u32) -> ApiError {
     match e {
         AlignError::UnknownVideo => ApiError::UnknownVideo { video },
@@ -225,6 +225,9 @@ pub(crate) fn align_error(e: &AlignError, video: u32) -> ApiError {
         },
         AlignError::NotReferenceVideo => ApiError::Unsupported {
             reason: UnsupportedReason::NotReferenceVideo,
+        },
+        AlignError::NoReferenceFrame => ApiError::Unsupported {
+            reason: UnsupportedReason::NoReferenceFrame,
         },
         AlignError::Store(e) => store_error(e),
         // `AlignError` est `#[non_exhaustive]`.
@@ -1238,6 +1241,10 @@ mod tests {
         assert_eq!(
             align_error(&AlignError::NotReferenceVideo, 3),
             unsupported(UnsupportedReason::NotReferenceVideo)
+        );
+        assert_eq!(
+            align_error(&AlignError::NoReferenceFrame, 3),
+            unsupported(UnsupportedReason::NoReferenceFrame)
         );
         assert_eq!(
             align_error(&AlignError::Store(StoreError::Discarded), 3),

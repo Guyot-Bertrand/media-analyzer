@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
+import { bridgePerFile, corpusFile, expect, test, type EngineReplies } from "./fixtures";
 
 bridgePerFile();
 
@@ -219,23 +219,44 @@ test("other tracks aligned on the frame in ts_tracks", async ({ app, engine }) =
     .toContain(`arrivée ${fr(section?.pts33 ?? -1)}`);
 });
 
-// Tâche 17c, A1 : deux vidéos de `mpts_3prog` réunies dans un seul programme (FFmpeg, copie sans
-// réencodage) ; la 2e (0x0101) n'est la vidéo de référence d'aucun programme, le moteur refuse donc
-// son alignement à chaque image (`unsupported`, `not_reference_video`). Choisie dans l'arbre,
-// l'onglet Transport montre les paquets de son image à chaque pas, avec ce refus en note, jamais
-// « Chargement ».
+// Tâche 17c, A1, revue en M7 (3e partie, Tâche 6, compromis de la spec § 4) : deux vidéos de
+// `mpts_3prog` (images distinctes, mêmes PTS) réunies dans un seul programme avec la piste MPEG
+// audio de `ts_tracks` (FFmpeg, copie sans réencodage : 0x0100, 0x0101, 0x0102). La 2e vidéo
+// (0x0101) n'est pas la vidéo de référence du programme : le moteur lui rend l'alignement de
+// l'image de même PTS de 0x0100. Choisie dans l'arbre, l'onglet Transport montre à chaque pas les
+// paquets de son image et la piste audio alignée, sans note de refus, jamais « Chargement » ; les
+// autres vues (Séquence / Image, Syntaxe, Débits, Vidéo) lisent la vidéo choisie.
 function twoVideosOneProgram(): string {
   const dir = mkdtempSync(join(tmpdir(), "ma-two-videos-"));
   const out = join(dir, "two_videos.ts");
-  execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", "-i", corpusFile("mpts_3prog.ts"), "-map", "0:v:0", "-map", "0:v:1", "-c", "copy", "-f", "mpegts", out], {
+  const inputs = ["-i", corpusFile("mpts_3prog.ts"), "-i", corpusFile("ts_tracks.ts")];
+  const maps = ["-map", "0:v:0", "-map", "0:v:1", "-map", "1:a:0"];
+  execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", ...inputs, ...maps, "-c", "copy", "-f", "mpegts", out], {
     timeout: 60_000,
     killSignal: "SIGKILL",
   });
   return out;
 }
 
-test("transport tab follows a video that is not the reference of its program", async ({ app, engine }) => {
-  covers("DATA.TS.01");
+/** Images de la piste 0x0101 rendues par `frames_window`. */
+function secondaryItems(engine: EngineReplies): FrameItem[] {
+  return engine
+    .of("frames_window")
+    .map((r) => r.value as { video: number; items: FrameItem[] })
+    .filter((v) => v.video === 0x101)
+    .flatMap((v) => v.items);
+}
+
+/** Vrai si `method` a été demandée pour l'image `decodeIdx` de la piste 0x0101. */
+function askedFor(engine: EngineReplies, method: string, decodeIdx: number): boolean {
+  return engine.of(method).some((r) => {
+    const q = r.request as { video: number; decode_idx: number };
+    return q.video === 0x101 && q.decode_idx === decodeIdx;
+  });
+}
+
+test("every view follows a secondary video of a program", async ({ app, engine }) => {
+  covers("DATA.TS.01", "DATA.ALIGN.01");
   const file = twoVideosOneProgram();
   try {
     await app.openPath(file);
@@ -256,33 +277,41 @@ test("transport tab follows a video that is not the reference of its program", a
         if (p.textContent?.includes("Chargement") === true) w.loadingSeen += 1;
       }).observe(p, { subtree: true, childList: true, characterData: true });
     });
-    const tracks = panel(page).getByTestId("data-group-tracks");
-    const refusal = "n’est la vidéo de référence d’aucun programme";
-    await expect(tracks).toContainText(refusal);
+    const audio = panel(page).getByTestId("data-group-tracks").locator('[data-key="data-track-audio"]');
     await page.getByTestId("view").focus();
     for (let pres = 1; pres <= 10; pres++) {
       await page.keyboard.press("ArrowRight");
       await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", String(pres));
       // Image de la piste choisie, lue par le moteur, puis montrée : son paquet de début de PES.
-      const item = (): FrameItem | undefined =>
+      const item = (): FrameItem | undefined => secondaryItems(engine).find((i) => i.pres_idx === pres);
+      // Alignement rendu pour la vidéo choisie : une réponse, pas un refus.
+      const aligned = (): Alignment | undefined =>
         engine
-          .of("frames_window")
-          .map((r) => r.value as { video: number; items: FrameItem[] })
-          .filter((v) => v.video === 0x101)
-          .flatMap((v) => v.items)
-          .find((i) => i.pres_idx === pres);
-      await expect.poll(() => item() !== undefined).toBe(true);
+          .of("alignment")
+          .map((r) => r.value as Alignment)
+          .find((a) => a.video === 0x101 && a.pres_idx === pres);
+      await expect.poll(() => item() !== undefined && aligned() !== undefined).toBe(true);
       const packet = item()?.packet ?? null;
       expect(packet).not.toBeNull();
+      expect(aligned()?.tracks.find((t) => t.pid === 0x102)?.units.length ?? 0).toBeGreaterThan(0);
       await expect(panel(page).locator('[role="tabpanel"]')).not.toHaveAttribute("aria-busy", "true");
       await expectValue(page, "data-pid", "0x0101 (257)");
       await expectValue(page, "data-packet", fr(packet ?? -1));
-      await expect(tracks).toContainText(refusal);
+      await expect.poll(async () => plain(await audio.getByTestId("kv-text").textContent())).toContain("0x0102");
+      await expect(panel(page).getByTestId("data-tracks-refused")).toHaveCount(0);
     }
     expect(await page.evaluate(() => (window as unknown as { loadingSeen: number }).loadingSeen)).toBe(0);
-    // Le refus est une réponse : en note, jamais une alerte répétée à chaque pas.
-    await expect(panel(page).getByTestId("data-tracks-refused")).toContainText(refusal);
     await expect(panel(page).getByRole("alert")).toHaveCount(0);
+    // Les autres vues lisent la vidéo choisie, à l'image courante (10).
+    const decodeIdx = secondaryItems(engine).find((i) => i.pres_idx === 10)?.decode_idx ?? -1;
+    expect(decodeIdx).toBeGreaterThanOrEqual(0);
+    await openTab(page, "Séquence / Image");
+    await expect.poll(() => askedFor(engine, "frame_data", decodeIdx)).toBe(true);
+    const views = page.getByRole("tablist", { name: "Vues d’analyse" });
+    await views.getByRole("tab", { name: "Syntaxe" }).click();
+    await expect.poll(() => askedFor(engine, "syntax_frame", decodeIdx)).toBe(true);
+    await views.getByRole("tab", { name: "Débits" }).click();
+    await expect.poll(() => engine.of("bitrate_series").some((r) => (r.request as { video?: number | null }).video === 0x101)).toBe(true);
   } finally {
     rmSync(dirname(file), { recursive: true, force: true });
   }

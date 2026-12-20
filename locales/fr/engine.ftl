@@ -213,6 +213,7 @@ api-unsupported-unrecognized = Format non reconnu ou non pris en charge.
 api-unsupported-no-video = Aucun flux vidéo dans ce fichier.
 api-unsupported-no-transport = Analyse impossible : ce fichier n'est pas un flux de transport (flux élémentaire brut).
 api-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n'est la vidéo de référence d'aucun programme.
+api-unsupported-no-reference-frame = Pas d'image de même instant dans la vidéo de référence du programme : alignement impossible pour cette image.
 api-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 api-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
 api-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n'est pas du texte UTF-8.

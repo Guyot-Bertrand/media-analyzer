@@ -8,10 +8,18 @@
 //! - **T** = PTS de l'index de l'image ; **D** = PTS de l'index de l'image N + 1 − T si elle est
 //!   publiée, sinon T − PTS de l'image N − 1, sinon 3600 ; **s** = segment de l'image (le
 //!   dernier dont la 1re image en décodage précède ou est l'image) ;
-//! - V doit être la **vidéo de référence** de son programme (1re vidéo analysée et indexée dans
-//!   l'ordre de la PMT) : les instants des unités sont ramenés dans son repère seulement
-//!   (`AlignError::NotReferenceVideo` sinon ; limite : dans un programme à plusieurs vidéos,
-//!   seule la première est alignée) ;
+//! - les instants des unités sont ramenés dans le repère de la **vidéo de référence** du
+//!   programme (1re vidéo analysée et indexée dans l'ordre de la PMT) seulement. Compromis M7
+//!   (spec M7 partie 3, § 4) : toutes les vidéos d'un programme sont supposées partager cadence,
+//!   PTS et images clés. Pour une vidéo V2 qui n'est pas la vidéo de référence R de son
+//!   programme (1er programme qui la déclare), l'alignement de l'image N de V2 est celui de
+//!   l'image de R de **même PTS du flux** dans le segment de **même numéro** que celui de
+//!   l'image de V2, rendu pour V2 (`video_pid`, `pres_idx` de V2) ; `captions` est lu dans
+//!   l'image de V2. Sans telle image : `AlignError::NoReferenceFrame` (jamais une image
+//!   voisine), sauf pendant l'indexation pour une image au-delà de ce que R a publié
+//!   (`NotPublished`). Jamais de partage entre deux programmes. `NotReferenceVideo` : vidéo
+//!   indexée qu'aucun programme ne déclare. Solution propre, plus tard (même § 4) : un repère
+//!   par vidéo ;
 //! - pistes : celles du programme de V (`TrackRow::program`, 1er programme qui déclare le PID :
 //!   un PID partagé par deux programmes n'est aligné que dans le premier), par PID croissant ;
 //! - unités, selon `TrackKind::rule` :
@@ -71,7 +79,7 @@ use std::ops::RangeInclusive;
 use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackUnits, Unit};
 use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow, Untimed};
 
-use crate::index::{Segment, TsIndex, VideoIndex};
+use crate::index::{Segment, TsIndex, VideoIndex, wrap_diff};
 use crate::tracks::MARGIN_TICKS;
 
 /// Durée d'une image sans voisine publiée (25 images/s).
@@ -89,6 +97,10 @@ pub enum AlignError {
     /// La vidéo n'est la vidéo de référence d'aucun programme.
     #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
     NotReferenceVideo,
+    /// Vidéo secondaire d'un programme dont l'image n'a pas d'image de même PTS (et de même
+    /// segment) dans la vidéo de référence du programme.
+    #[error("pas d'image de même instant dans la vidéo de référence du programme")]
+    NoReferenceFrame,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -178,20 +190,82 @@ fn neighbours(s: u32) -> RangeInclusive<u32> {
 impl TsIndex {
     /// Unités de chaque autre piste du programme de la vidéo `video_pid` rattachées à son image
     /// de rang de présentation `pres_idx`, avec leur statut (règle dans le module `align`).
+    /// Une vidéo qui n'est pas la vidéo de référence de son programme reçoit l'alignement de
+    /// l'image de même PTS (et de même segment) de la vidéo de référence (compromis M7).
     ///
     /// # Errors
-    /// `UnknownVideo` (PID qui n'est pas une vidéo indexée), `NotPublished`, `NotReferenceVideo`,
-    /// `Store` (lecture en base).
+    /// `UnknownVideo` (PID qui n'est pas une vidéo indexée), `NotPublished`, `NotReferenceVideo`
+    /// (vidéo d'aucun programme), `NoReferenceFrame` (vidéo secondaire sans image de même PTS
+    /// dans la vidéo de référence), `Store` (lecture en base).
     pub fn aligned(&self, video_pid: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
-        // Avancement, puis horizon, puis unités (voir le module).
-        let complete = self.progress().complete;
         let frame = self
             .with_video(video_pid, |v| frame_of(v, pres_idx))
             .ok_or(AlignError::UnknownVideo)?
             .ok_or(AlignError::NotPublished)?;
+        if let Some(program) = self.reference_program(video_pid) {
+            return self.aligned_in(program, video_pid, pres_idx, frame);
+        }
+        // Vidéo secondaire : image de même PTS du flux, dans le segment de même numéro, de la
+        // vidéo de référence du programme ; `captions` est lu dans l'image de la vidéo choisie.
         let program = self
-            .reference_program(video_pid)
+            .program_of_video(video_pid)
             .ok_or(AlignError::NotReferenceVideo)?;
+        let reference = self
+            .reference_video(program)
+            .ok_or(AlignError::NotReferenceVideo)?;
+        let segs = self.segments(video_pid);
+        let i = segment_index(&segs, frame.decode_idx).ok_or(AlignError::NotPublished)?;
+        let seg = segs[i].seg;
+        let au = self
+            .au(video_pid, frame.decode_idx)?
+            .ok_or(AlignError::NotPublished)?;
+        // Avancement lu avant l'index de la vidéo de référence : complet, ce qui manque à
+        // celle-ci n'arrivera plus.
+        let complete = self.progress().complete;
+        let ref_segs = self.segments(reference);
+        let raw33 = u64::try_from(au.pts_raw.rem_euclid(1 << 33)).unwrap_or(0);
+        let found = ref_segs.iter().find(|s| s.seg == seg).and_then(|s| {
+            let t = s.anchor.saturating_add(wrap_diff(raw33, s.anchor_raw33));
+            let pres = self
+                .with_video(reference, |v| v.pres_idx_of_pts(t, seg))
+                .flatten()?;
+            let f = self
+                .with_video(reference, |v| frame_of(v, pres))
+                .flatten()?;
+            Some((pres, f))
+        });
+        let Some((ref_pres, ref_frame)) = found else {
+            // Pendant l'indexation, une image au-delà de ce que la vidéo de référence a publié
+            // peut encore trouver sa jumelle : pas encore publiée, pas refusée.
+            let ahead = ref_segs.last().is_none_or(|l| {
+                l.seg < seg
+                    || (l.seg == seg
+                        && l.anchor.saturating_add(wrap_diff(raw33, l.anchor_raw33)) > l.hi)
+            });
+            return Err(if !complete && ahead {
+                AlignError::NotPublished
+            } else {
+                AlignError::NoReferenceFrame
+            });
+        };
+        let mut al = self.aligned_in(program, reference, ref_pres, ref_frame)?;
+        al.video_pid = video_pid;
+        al.pres_idx = pres_idx;
+        al.captions = au.captions;
+        Ok(al)
+    }
+
+    /// Alignement de l'image `frame` (rang de présentation `pres_idx`) de la vidéo de référence
+    /// `video_pid` du programme `program`.
+    fn aligned_in(
+        &self,
+        program: u16,
+        video_pid: u16,
+        pres_idx: u32,
+        frame: Frame,
+    ) -> Result<Alignment, AlignError> {
+        // Avancement, puis horizon, puis unités (voir le module).
+        let complete = self.progress().complete;
         let store = self.store();
         let horizon = store.unit_horizon(program);
         let segs = self.segments(video_pid);

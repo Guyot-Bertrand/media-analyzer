@@ -283,6 +283,7 @@ fn each_reason_has_its_own_catalogued_message() {
         UnsupportedReason::NoVideo,
         UnsupportedReason::NoTransport,
         UnsupportedReason::NotReferenceVideo,
+        UnsupportedReason::NoReferenceFrame,
         UnsupportedReason::Codec,
         UnsupportedReason::NoSyntax,
         UnsupportedReason::PathNotUtf8,
