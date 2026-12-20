@@ -197,7 +197,7 @@ navigateur garde la fenêtre « Ouvrir un fichier » intégrée.
 - **Options** : `--no-browser` démarre sans ouvrir le navigateur (utiliser l'URL imprimée) ;
   `--static DIR` désigne un autre dossier d'interface.
 - **Navigateur** : il reçoit une page de lancement privée
-  (`$XDG_RUNTIME_DIR/media-analyzer/open.html`, droits 0600) qui redirige vers l'URL complète :
+  (`$XDG_RUNTIME_DIR/media-analyzer/open-<pid>.html`, droits 0600, retirée à l'arrêt) qui redirige vers l'URL complète :
   le jeton ne passe jamais sur une ligne de commande, lisible par les autres comptes.
   **Navigateur en snap ou en flatpak** (le Firefox d'Ubuntu est un snap) : il ne peut pas lire
   cette page ; copier l'URL imprimée dans le navigateur.

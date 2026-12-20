@@ -386,6 +386,75 @@ fn two_browser_launches_are_independent() {
     );
 }
 
+/// Deux `--browser` lancés à la suite (navigateur « ouvert » par un faux `xdg-open` qui note sa
+/// cible) : une page de lancement par processus, chacune vers sa propre instance ; retirées à
+/// l'arrêt.
+#[test]
+fn two_launch_pages_point_each_to_its_own_instance() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (env_a, env_b) = (Env::new(), Env::new());
+    let bin = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let log = bin.path().join("targets");
+    let fake = bin.path().join("xdg-open");
+    std::fs::write(
+        &fake,
+        format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let launch = |env: &Env| {
+        let mut c = env.cmd(&["--browser", "--static", env.static_dir()]);
+        c.env("PATH", &path).env("XDG_RUNTIME_DIR", runtime.path());
+        let mut child = c
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let url = line
+            .trim_end()
+            .strip_prefix("URL: ")
+            .expect(&line)
+            .to_owned();
+        (Running(Some(child)), url, out)
+    };
+    let (mut a, url_a, _out_a) = launch(&env_a);
+    let (mut b, url_b, _out_b) = launch(&env_b);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let targets = loop {
+        let t = std::fs::read_to_string(&log).unwrap_or_default();
+        if t.lines().count() >= 2 || Instant::now() > deadline {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let pages: Vec<&str> = targets.lines().collect();
+    assert_eq!(pages.len(), 2, "{targets}");
+    assert_ne!(pages[0], pages[1]);
+    let (url_a, url_b) = (url_a.as_str(), url_b.as_str());
+    let read = |name: &str| std::fs::read_to_string(name).unwrap();
+    let (p0, p1) = (read(pages[0]), read(pages[1]));
+    for url in [url_a, url_b] {
+        let hits = [&p0, &p1].iter().filter(|p| p.contains(url)).count();
+        assert_eq!(hits, 1, "{url}");
+    }
+    a.sigterm();
+    b.sigterm();
+    assert!(a.wait().success());
+    assert!(b.wait().success());
+    for page in pages {
+        assert!(!Path::new(page).exists(), "{page} restée");
+    }
+}
+
 /// Sous-commandes et option du service retirées (0.7 : service de session, port fixe) : erreurs
 /// d'usage en français, code 2 ; `serve` et `url` ne sont jamais pris pour un fichier à ouvrir.
 #[test]

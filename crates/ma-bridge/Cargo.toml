@@ -29,6 +29,7 @@ tower-http = { version = "0.6", features = ["fs"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+ma-bridge = { path = ".", features = ["test-hooks"] }
 ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
 ma-store = { path = "../ma-store" }

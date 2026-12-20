@@ -38,7 +38,9 @@ pub enum Auth {
     /// Jeton tiré au lancement (binaire `ma-bridge`, `cargo xtask ui serve`, tests).
     #[default]
     Random,
-    /// Jeton imposé (tests : jeton connu d'avance).
+    /// Jeton imposé (tests : jeton connu d'avance) ; absent du binaire livré (feature
+    /// `test-hooks`).
+    #[cfg(feature = "test-hooks")]
     Fixed(String),
     /// Aucun jeton : les gardes de jeton laissent passer ; `Host` et `Origin` restent contrôlés
     /// sur toutes les routes.
@@ -238,6 +240,7 @@ impl Bridge {
         let addr = listener.local_addr()?;
         let token = match cfg.auth {
             Auth::Random => Some(random_token()?),
+            #[cfg(feature = "test-hooks")]
             Auth::Fixed(t) => Some(t),
             Auth::Disabled => None,
         };

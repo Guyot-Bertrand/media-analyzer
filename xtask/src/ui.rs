@@ -449,13 +449,15 @@ fn run_with(
     Ok(Some(produced_results(root, bridge, tauri)))
 }
 
-/// Features du pont du banc Playwright : celles du moteur, plus `ma-bridge/test-hooks` (crochet
-/// `MA_TEST_HOLD_INDEX` du banc ; jamais dans le pont de `serve`).
+/// Features du pont du banc Playwright : celles du moteur, plus `test-hooks` de `ma-bridge`
+/// (crochet `MA_TEST_HOLD_INDEX` du banc ; jamais dans le pont de `serve`). Nom nu, pas
+/// `ma-bridge/test-hooks` : `ma-bridge` a une auto-dépendance de développement (tests
+/// d'intégration, `Auth::Fixed`) que cargo viserait à la place, ignorée par `cargo build`.
 fn e2e_bridge_features(features: &str) -> String {
     if features.is_empty() {
-        "ma-bridge/test-hooks".to_owned()
+        "test-hooks".to_owned()
     } else {
-        format!("{features},ma-bridge/test-hooks")
+        format!("{features},test-hooks")
     }
 }
 
@@ -1137,7 +1139,7 @@ mod tests {
         let extra = |n: &str| ran.iter().find(|(m, _)| *m == n).unwrap().1.clone();
         assert_eq!(
             extra("build ma-bridge"),
-            "--features ma-ffmpeg/ffmpeg7,ma-bridge/test-hooks"
+            "--features ma-ffmpeg/ffmpeg7,test-hooks"
         );
         assert_eq!(extra("playwright bridge"), "");
         assert_eq!(
@@ -1336,10 +1338,10 @@ mod tests {
 
     #[test]
     fn e2e_bridge_is_built_with_its_test_hooks() {
-        assert_eq!(e2e_bridge_features(""), "ma-bridge/test-hooks");
+        assert_eq!(e2e_bridge_features(""), "test-hooks");
         assert_eq!(
             e2e_bridge_features("ma-ffmpeg/ffmpeg7"),
-            "ma-ffmpeg/ffmpeg7,ma-bridge/test-hooks"
+            "ma-ffmpeg/ffmpeg7,test-hooks"
         );
     }
 

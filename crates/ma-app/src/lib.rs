@@ -400,13 +400,12 @@ pub async fn run_with(
 /// Imprime `URL: <url>` (jeton compris : la sortie standard est celle de l'utilisateur qui a
 /// lancé ; jamais sur la sortie d'erreur) ; puis ouvre le navigateur si `opener` (par la page de
 /// lancement, voir [`browser`] : l'URL qui porte le jeton ne passe jamais en argument).
-fn announce(bridge: &Bridge, opener: Option<&dyn Opener>, config_dir: &Path) {
+fn announce(bridge: &Bridge, opener: Option<&dyn Opener>, page_dir: &Path) {
     println!("URL: {}", bridge.url());
     let _ = std::io::stdout().flush();
     if let Some(o) = opener {
         let url = format!("http://{}{URL_PREFIX}/", bridge.addr());
-        let dir = browser::page_dir(std::env::var_os("XDG_RUNTIME_DIR"), config_dir);
-        browser::open_app(o, &url, bridge.token(), &dir, &mut std::io::stderr());
+        browser::open_app(o, &url, bridge.token(), page_dir, &mut std::io::stderr());
     }
 }
 
@@ -479,7 +478,8 @@ async fn start(
             return ExitCode::FAILURE;
         }
     };
-    announce(&bridge, opener, &config_dir);
+    let page_dir = browser::page_dir(std::env::var_os("XDG_RUNTIME_DIR"), &config_dir);
+    announce(&bridge, opener, &page_dir);
     let quit = bridge.quit_requested();
     tokio::select! {
         _ = int.recv() => {}
@@ -488,6 +488,7 @@ async fn start(
         () = quit => {}
     }
     bridge.shutdown().await;
+    browser::remove_launch_page(&page_dir);
     stop_engine(engine, workspace).await;
     ExitCode::SUCCESS
 }
