@@ -701,10 +701,10 @@ describe("view export", () => {
     });
     const head = screen.getByTestId("stream-head");
     // Définition pas encore lue : codec (de l'arbre) et PID seuls.
-    await waitFor(() => expect(plainText(head.textContent)).toBe("H.264 · 0x0100"));
+    await waitFor(() => expect(plainText(head.textContent)).toBe("0x0100 · H.264"));
     await waitFor(() => expect(held.length).toBeGreaterThan(0));
     act(() => held.splice(0).forEach((f) => f()));
-    await waitFor(() => expect(plainText(head.textContent)).toBe("H.264 · 1280 × 720 · 0x0100"));
+    await waitFor(() => expect(plainText(head.textContent)).toBe("0x0100 · H.264 Main 10 · 1280 × 720p50"));
     // Un pas d'image ne relit pas la définition.
     const reads = (): number => transport.calls.filter((c) => c.method === "frame_data" && (c.request as { decode_idx: number }).decode_idx === 0).length;
     const before = reads();
@@ -714,5 +714,33 @@ describe("view export", () => {
     // Flux audio de codec inconnu : son PID seul.
     act(() => store.setState({ selection: { video: null, pid: 0x0101 } }));
     await waitFor(() => expect(plainText(screen.getByTestId("stream-head").textContent)).toBe("0x0101"));
+  });
+
+  // Retour du porteur : « PID · codec profil · L × H » + balayage + cadence (EBU : « 1080i50 »).
+  test.each([
+    ["progressive 50 fps", { codec: "hevc", scan: "progressive", frame_rate: { num: 50, den: 1 }, width: 3840, height: 2160 }, "0x0100 · H.264 Main 10 · 3840 × 2160p50"],
+    ["interlaced 25 images/s h264 shows 50 fields", { codec: "h264", scan: "interlaced", frame_rate: { num: 25, den: 1 }, width: 1920, height: 1080 }, "0x0100 · H.264 Main 10 · 1920 × 1080i50"],
+    ["ntsc rate with a decimal comma", { codec: "h264", scan: "progressive", frame_rate: { num: 30000, den: 1001 }, width: 1280, height: 720 }, "0x0100 · H.264 Main 10 · 1280 × 720p29,97"],
+    ["no frame rate", { codec: "hevc", scan: "progressive", frame_rate: null, width: 1280, height: 720 }, "0x0100 · H.264 Main 10 · 1280 × 720p"],
+    ["no profile", { codec: "hevc", scan: "progressive", frame_rate: { num: 25, den: 1 }, width: 1280, height: 720, profile: { type: "name", name: "" } }, "0x0100 · H.264 · 1280 × 720p25"],
+  ] as const)("view header composes the stream line: %s", async (_name, seqOverride, expected) => {
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+      .on("frame_data", (r) => {
+        const d = syntheticFrameData(r.decode_idx, SYNTHETIC_VIDEO);
+        return { type: "ready", session: r.session, value: { ...d, sequence: d.sequence === null ? null : ({ ...d.sequence, ...seqOverride }) } };
+      });
+    renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(1),
+        published: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+        current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+      },
+    });
+    await waitFor(() => expect(plainText(screen.getByTestId("stream-head").textContent)).toBe(expected));
   });
 });

@@ -136,7 +136,7 @@ test("tab leds header and status bar show what the engine renders", async ({ app
   const { page } = app;
   await analysed(app, "ts_ref.ts");
   // En-tête : codec et définition à côté du PID ; barre d'état : format, paquets, programmes.
-  await expect(page.getByTestId("stream-head")).toHaveText("HEVC · 1280 × 720 · 0x0100");
+  await expect(page.getByTestId("stream-head")).toHaveText("0x0100 · HEVC Main 10 · 1280 × 720p50");
   await expect(page.getByTestId("status-format")).toHaveText("MPEG-2 TS · 188 o · 1 programme");
   // ts_ref après ses passes : transport sans faute ⇒ « information », jamais « conforme » (des
   // indicateurs peuvent être non évaluables) ; syntaxe contrôlée sans faute ⇒ « conforme ».
@@ -151,5 +151,5 @@ test("tab leds header and status bar show what the engine renders", async ({ app
 
   await app.openFile("es_h264.h264");
   await expect(page.getByTestId("status-format")).toHaveText("ES H.264");
-  await expect(page.getByTestId("stream-head")).toHaveText("H.264 · 1280 × 720");
+  await expect(page.getByTestId("stream-head")).toHaveText("H.264 High · 1280 × 720p25");
 });

@@ -18,7 +18,7 @@ term-Continuity_count_error = Compteur de continuité incorrect (TR 101 290, i
 term-profile_idc = Profil auquel le flux est conforme
 term-level_idc = Niveau auquel le flux est conforme
 term-nal_unit_type = Type de l’unité NAL
-term-slice_pic_order_cnt_lsb = Bits de poids faible du compteur d’ordre de présentation (POC) de l’image, en-tête de tranche HEVC
+term-slice_pic_order_cnt_lsb = Bits de poids faible du compteur d’ordre de présentation (POC) de l’image, en-tête de slice HEVC
 term-reserved_zero_2bits = Bits réservés, égaux à 0 dans un flux conforme
 term-TS_sync_loss = Perte de synchronisation : au moins deux octets de synchro 0x47 consécutifs faux (TR 101 290, indicateur 1.1)
 term-Sync_byte_error = Octet de synchro différent de 0x47 (TR 101 290, indicateur 1.2)
@@ -228,14 +228,14 @@ video-u-tip = Afficher la chrominance U / Cb
 video-v-tip = Afficher la chrominance V / Cr
 video-grids = Grilles
 video-slices = Slices
-video-slices-tip = Grille des slices issue du parsing des en-têtes de tranche
+video-slices-tip = Grille des slices issue du parsing des en-têtes de slice
 video-tiles = Tiles
 video-tiles-tip = Grille des tiles HEVC ({ $cols } colonnes × { $rows } lignes)
 video-tiles-none-tip = Grille des tiles HEVC : pas de tiles dans cette image
 video-overlays = Surimpressions
 video-soon = bientôt
 video-ovl-block = Type de bloc
-video-ovl-block-tip = Type de CU : intra, inter, skip, merge — avec les décodeurs instrumentés
+video-ovl-block-tip = Type de CU : intra, inter, saut, fusion — avec les décodeurs instrumentés
 video-ovl-qp = QP
 video-ovl-qp-tip = Carte des QP par bloc — avec les décodeurs instrumentés
 video-ovl-mv = Vecteurs
@@ -398,7 +398,7 @@ data-duration-tip = Durée de la piste vidéo d’après l’index (premier au d
 data-bitrate = Débit moyen
 data-bitrate-tip = Débit moyen de la piste vidéo d’après l’index
 data-type = Type
-data-type-tip = Type d’image et nal_unit_type de la première tranche
+data-type-tip = Type d’image et nal_unit_type de la première slice
 data-decode = Index de décodage
 data-decode-tip = Rang de l’image dans l’ordre de décodage (0 = première image du fichier)
 data-pres = Index de présentation
@@ -427,7 +427,7 @@ data-scan-value = { $scan ->
    *[other] Inconnu
 }
 data-slices = Slices · tiles
-data-slices-tip = Nombre de tranches de l’image et grille de tiles (colonnes × lignes, HEVC)
+data-slices-tip = Nombre de slices de l’image et grille de tiles (colonnes × lignes, HEVC)
 data-params = Paramètres présents
 data-params-tip = Unités de paramètres présentes dans cette access unit
 data-timecode = Code temporel
@@ -436,7 +436,7 @@ data-afd = AFD
 data-afd-tip = active_format des données utilisateur « DTG1 »
 data-stat-intra = Intra
 data-stat-inter = Inter
-data-stat-skip = Skip / merge
+data-stat-skip = Saut / fusion
 data-stat-tip = Avec les décodeurs instrumentés (versions suivantes)
 data-pid = PID
 data-pid-tip = PID du flux élémentaire de l’image
@@ -747,7 +747,7 @@ syntax-omitted = { $n ->
     [one] { $count } unité suivante non détaillée (au-delà des { $max } premières)
    *[other] { $count } unités suivantes non détaillées (au-delà des { $max } premières)
 }
-syntax-not-interpretable = Image non interprétable : jeu de paramètres de sa première tranche absent ou illisible
+syntax-not-interpretable = Image non interprétable : jeu de paramètres de sa première slice absent ou illisible
 syntax-damaged = Des octets de l’image ont été perdus : la syntaxe peut en être faussée
 syntax-units-unknown = Place des unités dans l’image qui porte le jeu inconnue : offsets non montrés.
 syntax-set-tip = Jeu porté par l’image { $frame } (ordre de décodage), access unit à l’octet { $offset } du fichier

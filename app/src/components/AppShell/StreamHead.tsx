@@ -1,14 +1,18 @@
-// En-tête de la vue centrale (Main.dc.html) : flux sélectionné, son codec et sa définition à côté de
-// son PID (« HEVC · 1280 × 720 · 0x0100 »). Codec lu dans l'arbre du moteur (nœud du flux, ou racine
-// d'un ES brut) ; définition lue dans la séquence de la première image de la piste (`frame_data`,
-// image 0), une lecture par piste, jamais à chaque image : tant qu'elle n'est pas lue (ou sans
-// séquence connue), codec et PID seuls. Rien n'est déduit d'une absence : un codec inconnu n'est pas
-// affiché.
-import type { StructureNode } from "@contract";
+// En-tête de la vue centrale (Main.dc.html) : flux sélectionné, son PID, son codec et profil, sa
+// définition, son balayage et sa cadence (« 0x0100 · HEVC Main 10 · 3840 × 2160p50 »). Codec lu dans
+// l'arbre du moteur (nœud du flux, ou racine d'un ES brut) ; profil, définition, balayage et cadence
+// lus dans la séquence de la première image de la piste (`frame_data`, image 0), une lecture par
+// piste, jamais à chaque image : tant qu'elle n'est pas lue (ou sans séquence connue), PID et codec
+// seuls. Rien n'est déduit d'une absence : une partie inconnue est omise. Cadence d'un balayage
+// entrelacé selon la convention EBU (« 1080i50 » : 50 trames/s) : `frame_rate` est en images/s
+// (H.264 : time_scale / (2 × num_units_in_tick) ; MPEG-2 : frame_rate_code), donc doublée ; en HEVC
+// elle est celle des images du VUI, qui sont des trames quand `field_seq_flag` vaut 1 : non doublée.
+import type { InterpView, SeqInfoView, StructureNode } from "@contract";
 import type { JSX } from "react";
 import { formatPid } from "../../format/pid";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
-import { useT } from "../../i18n/I18nProvider";
+import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
+import { formatTrimmed } from "../../i18n/format";
 import { publishedOf } from "../../store/app";
 import { useApp } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_SHORT_NAMES } from "../DataPanel/labels";
@@ -34,8 +38,22 @@ function codecOf(root: StructureNode | null, pid: number | null): string | null 
   return k.kind.type === "audio" && k.kind.codec !== null ? AUDIO_CODEC_NAMES[k.kind.codec] : null;
 }
 
+/** Définition, balayage et cadence : « 1920 × 1080i50 ». Sans balayage connu, la définition seule. */
+function sizeText(seq: SeqInfoView, t: ReturnType<typeof useT>, locale: "fr" | "en"): string {
+  const size = t("stream-head-size", { width: String(seq.width), height: String(seq.height) });
+  const letter = seq.scan === "progressive" ? "p" : seq.scan === "interlaced" ? "i" : null;
+  if (letter === null) return size;
+  const r = seq.frame_rate;
+  if (r === null || r.den === 0) return `${size}${letter}`;
+  const fps = r.num / r.den;
+  const rate = letter === "i" && seq.codec !== "hevc" ? 2 * fps : fps;
+  return `${size}${letter}${formatTrimmed(rate, locale)}`;
+}
+
 export function StreamHead({ root, hexUpper }: { root: StructureNode | null; hexUpper: boolean }): JSX.Element | null {
   const t = useT();
+  const msg = useMsg();
+  const locale = useLocale() === "en" ? "en" : "fr";
   const sessionId = useApp((s) => s.sessionId);
   const ready = useApp((s) => s.session?.state === "ready");
   const pid = useApp((s) => s.selection.pid);
@@ -49,12 +67,13 @@ export function StreamHead({ root, hexUpper }: { root: StructureNode | null; hex
   if (pid === null && video === null) return null;
   const codec = codecOf(root, pid);
   const parts: { text: string; mono: boolean; normative: boolean }[] = [];
-  if (codec !== null) parts.push({ text: codec, mono: false, normative: true });
-  if (video !== null && seq !== null) {
-    // Définition sans séparateur des milliers (« 1920 × 1080 »).
-    parts.push({ text: t("stream-head-size", { width: String(seq.width), height: String(seq.height) }), mono: false, normative: false });
-  }
   if (pid !== null) parts.push({ text: formatPid(pid, hexUpper), mono: true, normative: true });
+  const show = video !== null ? seq : null;
+  const profile = show?.profile ?? null;
+  const interp = (v: InterpView): string => (v.type === "name" ? v.name : msg(v.message));
+  const codecText = [codec, profile === null ? null : interp(profile)].filter((x) => x !== null && x !== "").join(" ");
+  if (codecText !== "") parts.push({ text: codecText, mono: false, normative: true });
+  if (show !== null) parts.push({ text: sizeText(show, t, locale), mono: false, normative: false });
   if (parts.length === 0) return null;
   return (
     <Tooltip content={t("stream-selected-tip")}>

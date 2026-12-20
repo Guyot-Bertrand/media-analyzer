@@ -1,6 +1,7 @@
-/* Ligne clé / valeur (DataPanel.dc.html : 22 px, clé de 112 px en text-3, valeur copiable). Clé et
-   valeur trop longues pour le panneau passent à la ligne (jamais coupées) : la ligne grandit, clé et
-   valeur alignées sur leur première ligne. */
+/* Ligne clé / valeur (DataPanel.dc.html : 22 px, clé de 112 px en text-3, valeur copiable). La clé
+   reste sur une ligne, coupée par une ellipse (son infobulle donne le texte complet) ; une valeur
+   trop longue pour le panneau passe à la ligne (jamais coupée) : la ligne grandit, clé et valeur
+   alignées sur leur première ligne. */
 .kv {
   display: flex;
   align-items: flex-start;
@@ -18,7 +19,9 @@
   flex: none;
   padding: 3px 0;
   color: var(--text-3);
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   cursor: help;
 }
 

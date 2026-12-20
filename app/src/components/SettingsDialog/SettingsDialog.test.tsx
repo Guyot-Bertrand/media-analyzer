@@ -554,4 +554,21 @@ describe("settings dialog", () => {
     // Rien du moteur n'a changé : aucune écriture.
     expect(writes(t)).toEqual([]);
   });
+
+  // Retour du porteur : l'infobulle d'un onglet ne recouvre pas le contenu de la section (à droite
+  // de la liste) ; elle s'ouvre sous l'onglet.
+  test("a section tab tooltip opens below the tab, not over the section body", async () => {
+    covers("SET.PANEL.01");
+    const { t } = settingsEngine();
+    renderWithApp(<Harness section="display" />, { transport: t });
+    const d = await dialog();
+    const tab = within(d).getAllByRole("tab")[1] as HTMLElement;
+    const rect = new DOMRect(8, 60, 204, 32);
+    tab.getBoundingClientRect = () => rect;
+    fireEvent.mouseEnter(tab);
+    const tip = await screen.findByRole("tooltip");
+    // `below` : bord gauche de l'onglet, sous lui ; `end` le poserait à droite de l'onglet.
+    expect(tip.style.left).toBe(`${rect.left}px`);
+    expect(tip.style.top).toBe(`${rect.bottom + 6}px`);
+  });
 });

@@ -289,7 +289,7 @@ export function SettingsDialog({
           <nav className="set-nav" aria-label={t("set-sections")}>
             <div role="tablist" aria-orientation="vertical" aria-label={t("set-sections")} className="set-tabs">
               {SETTINGS_SECTIONS.map((s, i) => (
-                <Tooltip key={s} content={t("set-sections-tip")} side="end">
+                <Tooltip key={s} content={t("set-sections-tip")}>
                   <button
                     ref={(el) => {
                       tabRefs.current[i] = el;
