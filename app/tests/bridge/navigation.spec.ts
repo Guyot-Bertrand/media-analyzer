@@ -332,8 +332,11 @@ test("neighbouring errors of tr_cc share one marker that carries their number", 
   await app.openFile("tr_cc.ts");
   const { page } = app;
   // Paquets 21 361, 21 362 et 21 378 du manifeste (image 200) : trop proches pour trois repères,
-  // un seul les porte (3 erreurs), avec les avertissements du même endroit (relevés au moteur : 4
-  // ruptures de continuité et resynchronisations audio, 7 messages en tout).
+  // un seul les porte (3 erreurs), avec les avertissements du même endroit. Les 3 erreurs sont les
+  // `[[file.expect]]` 21361, 21362 et 21378 du manifeste (source indépendante). Les 4 avertissements
+  // (7 messages en tout, « +6 au même endroit ») ne se dérivent pas d'une source indépendante :
+  // le manifeste n'attend que des erreurs ; ce nombre est relevé au moteur (injection `swap` de 8 s,
+  // continuité et resynchronisations audio), sans contre-vérification ffprobe.
   const shared = await markerAt(page, 21_361, size);
   const last = await markerAt(page, 21_378, size);
   expect(await last.getAttribute("data-fraction")).toBe(await shared.getAttribute("data-fraction"));

@@ -976,6 +976,7 @@ fn secondary_frame_ahead_of_the_reference_is_not_published() {
 /// d'unités ; deux requêtes successives lisaient deux états de la base. Au retour, tout ce
 /// que l'indexation a envoyé est validé : rien ne change ensuite (écrivain ralenti pour que
 /// l'écart soit certain).
+#[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn truncated_index_returns_with_its_units_committed() {
     let one = std::fs::read(corpus_file("ts_tracks")).unwrap();

@@ -186,10 +186,15 @@ test("error counter and pcr search filter the report", async ({ app }) => {
   for (const r of others) expect(r.cells[5]?.toUpperCase()).not.toContain("PCR");
 });
 
-// Question 14 (2026-12-20) : chaque filtre du rapport. Sur `tr_cc` (14 messages, relevés au moteur :
-// les 6 erreurs 1.4 du manifeste, de famille TR 101 290, et 8 avertissements de famille Transport,
-// 6 ruptures de continuité de sous-famille « continuity » et 2 resynchronisations audio de
-// sous-famille « tracks »), puis les infos de `h264_720p_closed`.
+// Question 14 (2026-12-20) : chaque filtre du rapport. Sur `tr_cc` : 14 messages (total validé par
+// le porteur) dont les 6 erreurs 1.4 de famille TR 101 290, une par `[[file.expect]]` du manifeste
+// (paquets 5 403, 16 060, 21 361, 21 362, 21 378, 31 922) ; d'où 14 - 6 = 8 avertissements de
+// famille Transport. Dérivation des 6 « continuity » : une rupture de continuité par injection du
+// manifeste (`[[file.inject]]` : drop 0x101, dup, dup x2, swap, discontinuity, drop 0x100 = 6) ;
+// d'où 8 - 6 = 2 messages de sous-famille « tracks » (resynchronisations audio). Ces 2 ne se
+// dérivent d'aucune source indépendante (le manifeste n'attend rien sur les pistes) : c'est le
+// reste de la soustraction, donc le moteur reste seul garant de leur nature. Puis les infos de
+// `h264_720p_closed`.
 test("warning and info counters, family and sub family filter the report", async ({ app }) => {
   covers("RPT.FILTER.01");
   const { page } = app;

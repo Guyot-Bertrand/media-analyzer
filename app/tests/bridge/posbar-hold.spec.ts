@@ -64,8 +64,15 @@ test("unindexed part is hatched as announced and not clickable until indexing en
   const indexed = a.done / a.total;
   expect(indexed).toBeGreaterThan(0.05);
   expect(indexed).toBeLessThan(0.95);
-  const left = await hatched.evaluate((el) => parseFloat((el as HTMLElement).style.left) / 100);
-  expect(Math.abs(left - indexed)).toBeLessThan(0.001);
+  // Lecture appariée : la dernière annonce est relue à chaque essai, pour qu'un `index_progress`
+  // arrivé entre les deux lectures ne rende pas la comparaison instable.
+  await expect
+    .poll(async () => {
+      const cur = index.last() as Announced;
+      const left = await hatched.evaluate((el) => parseFloat((el as HTMLElement).style.left) / 100);
+      return Math.abs(left - cur.done / cur.total);
+    })
+    .toBeLessThan(0.001);
   // Hachures jusqu'au bout de la barre (largeur 1 − part indexée, à un pixel près).
   const bar = await page.getByTestId("posbar").boundingBox();
   const box = await hatched.boundingBox();
