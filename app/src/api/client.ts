@@ -197,7 +197,7 @@ export class EngineClient {
       this.inflight.add(q);
       signal?.addEventListener("abort", onAbort, { once: true });
       this.transport.call(method, request).then(
-        (reply) => this.onReply(q, reply as Reply<unknown>),
+        (reply) => this.onReply(q, reply),
         (e: unknown) => this.settle(q, { error: e }),
       );
     });

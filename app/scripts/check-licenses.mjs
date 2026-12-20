@@ -9,7 +9,7 @@
 //
 // Outils de développement seulement (paquets hors de l'arbre de production, jamais livrés) :
 // CC-BY-4.0 et MIT-0 admis en plus (décision du porteur pour M6a : données et outillage de
-// construction courants, par exemple `caniuse-lite` et `@csstools/*`). M6b (WebdriverIO 9, tests
+// construction courants, par exemple `caniuse-lite` et `@csstools/*`). M6b (WebdriverIO, tests
 // bout en bout de la fenêtre) : Zlib (`pako`, via `jszip`) et CC-BY-3.0 (`spdx-exceptions`, données)
 // admis de même ; `css-value@0.0.1` ne déclare pas sa licence dans son `package.json`, son `Readme.md`
 // porte la licence MIT (relevée à la main, version exacte seulement).
