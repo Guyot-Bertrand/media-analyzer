@@ -394,38 +394,48 @@ fn wait_loop_running(handle: &tauri::AppHandle<MockRuntime>, main: std::thread::
     false
 }
 
+/// Lance la boucle de `app` ; un autre fil attend qu'elle tourne ([`wait_loop_running`]), puis
+/// appelle `close` et rend son résultat. Le runtime simulé retire la fenêtre sans rien dire à la
+/// boucle quand la fermeture passe avant son lancement (`RuntimeContext::send_message` hors
+/// boucle) : la boucle ne sortirait jamais (machine chargée, couverture). Garde : sans sortie
+/// `CLOSE_GUARD` après `close`, la fenêtre est détruite et le test échoue au lieu de rester figé.
+fn run_closed_from_another_thread<T: Send + 'static>(
+    app: App<MockRuntime>,
+    close: impl FnOnce(&tauri::AppHandle<MockRuntime>) -> T + Send + 'static,
+) -> T {
+    let h = app.handle().clone();
+    let main = std::thread::current().id();
+    let (ended, stop) = mpsc::channel::<()>();
+    let closer = std::thread::spawn(move || {
+        let out = wait_loop_running(&h, main).then(|| close(&h));
+        let fired = stop.recv_timeout(CLOSE_GUARD).is_err();
+        if fired && let Some(w) = h.get_webview_window(MAIN_WINDOW) {
+            let _ = w.destroy();
+        }
+        (out, fired)
+    });
+    crate::run_app(app, Arc::new(AtomicBool::new(false)));
+    let _ = ended.send(());
+    let (out, fired) = closer.join().unwrap();
+    assert!(!fired, "fermeture sans effet : boucle fermée par la garde");
+    out.expect("boucle jamais vue en marche")
+}
+
+/// Délai de la garde de [`run_closed_from_another_thread`] (une itération de la boucle simulée
+/// dure une seconde).
+const CLOSE_GUARD: Duration = Duration::from_secs(20);
+
 /// Revue de la tâche 2 : un signal d'arrêt ferme la fenêtre (même chemin que « Quitter
 /// l'application ») ; sans fenêtre (boucle déjà finie), sans effet.
 ///
-/// Tâche 17c : le fil qui ferme attend que la boucle tourne. Avant, le runtime simulé retire la
-/// fenêtre sans rien dire à la boucle (`RuntimeContext::send_message` hors boucle), qui ne
-/// sortait alors jamais : le test restait figé quand le fil qui ferme passait avant le lancement
-/// de la boucle (machine chargée, couverture). Une fermeture avant le lancement est le cas de
-/// `a_close_requested_before_the_run_ends_it`. Garde : sans sortie en 20 s, la fenêtre est
-/// détruite et le test échoue au lieu de rester bloqué.
+/// Tâche 17c : le fil qui ferme attend que la boucle tourne (voir
+/// [`run_closed_from_another_thread`]). Une fermeture avant le lancement est le cas de
+/// `a_close_requested_before_the_run_ends_it`.
 #[test]
 fn closing_from_another_thread_ends_the_run() {
     let (app, _window, engine, _config) = mock_app(None);
     let handle = app.handle().clone();
-    let h = handle.clone();
-    let main = std::thread::current().id();
-    let (ended, stop) = mpsc::channel::<()>();
-    let closer = std::thread::spawn(move || {
-        let running = wait_loop_running(&h, main);
-        if running {
-            crate::close_main(&h);
-        }
-        let fired = stop.recv_timeout(Duration::from_secs(20)).is_err();
-        if fired && let Some(w) = h.get_webview_window(MAIN_WINDOW) {
-            let _ = w.destroy();
-        }
-        (running, fired)
-    });
-    crate::run_app(app, Arc::new(AtomicBool::new(false)));
-    let _ = ended.send(());
-    let (running, fired) = closer.join().unwrap();
-    assert!(running, "boucle jamais vue en marche");
-    assert!(!fired, "fermeture sans effet : boucle fermée par la garde");
+    run_closed_from_another_thread(app, crate::close_main);
     assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
     // Fenêtre fermée : rien à faire.
     crate::close_main(&handle);
@@ -518,9 +528,9 @@ fn test_frame_stats_is_null_without_a_frame_service() {
 fn quit_closes_the_window_and_ends_the_run() {
     let (app, window, _engine, _config) = mock_app(None);
     let handle = app.handle().clone();
-    let quitter = std::thread::spawn(move || invoke(&window, "host_quit", json!({})));
-    crate::run_app(app, Arc::new(AtomicBool::new(false)));
-    assert_eq!(quitter.join().unwrap(), Ok(Value::Null));
+    let quit =
+        run_closed_from_another_thread(app, move |_| invoke(&window, "host_quit", json!({})));
+    assert_eq!(quit, Ok(Value::Null));
     // Fil des événements arrêté par la sortie.
     let pump = handle.state::<events::Pump>();
     assert!(pump.is_stopped());
@@ -534,9 +544,7 @@ fn exit_releases_the_engine() {
     let (app, window, engine, _config) = mock_app(None);
     let handle = app.handle().clone();
     let w = window.clone();
-    let quitter = std::thread::spawn(move || invoke(&w, "host_quit", json!({})));
-    crate::run_app(app, Arc::new(AtomicBool::new(false)));
-    quitter.join().unwrap().unwrap();
+    run_closed_from_another_thread(app, move |_| invoke(&w, "host_quit", json!({}))).unwrap();
     assert_eq!(Arc::strong_count(&engine), 1, "moteur encore tenu");
     let e = invoke(
         &window,
