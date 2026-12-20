@@ -186,6 +186,72 @@ test("error counter and pcr search filter the report", async ({ app }) => {
   for (const r of others) expect(r.cells[5]?.toUpperCase()).not.toContain("PCR");
 });
 
+// Question 14 (2026-12-20) : chaque filtre du rapport. Sur `tr_cc` (14 messages, relevés au moteur :
+// les 6 erreurs 1.4 du manifeste, de famille TR 101 290, et 8 avertissements de famille Transport,
+// 6 ruptures de continuité de sous-famille « continuity » et 2 resynchronisations audio de
+// sous-famille « tracks »), puis les infos de `h264_720p_closed`.
+test("warning and info counters, family and sub family filter the report", async ({ app }) => {
+  covers("RPT.FILTER.01");
+  const { page } = app;
+  await open(app, "tr_cc.ts", "6", "8", "0");
+  await page.getByTestId("report-group").uncheck();
+  // Compteur des avertissements : ses 8 avertissements seuls.
+  await page.getByTestId("report-chip-warning").click();
+  await expect(page.getByTestId("report-chip-warning")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("report-total")).toHaveText(/^8 messages/);
+  const warnings = await allRows(page);
+  expect(warnings).toHaveLength(8);
+  expect(warnings.every((r) => r.severity === "warning" && r.cells[0] === "Avert.")).toBe(true);
+  await page.getByTestId("report-chip-warning").click();
+  await expect(page.getByTestId("report-total")).toHaveText(/^14 messages/);
+
+  // Famille : Transport ne laisse que les 8 avertissements de cette famille ; TR 101 290 les 6 erreurs.
+  const family = page.getByTestId("report-family");
+  await family.selectOption("transport");
+  await expect(page.getByTestId("report-total")).toHaveText(/^8 messages/);
+  const transport = await allRows(page);
+  expect(transport).toHaveLength(8);
+  expect(transport.every((r) => r.cells[1] === "Transport")).toBe(true);
+  await family.selectOption("tr101290");
+  await expect(page.getByTestId("report-total")).toHaveText(/^6 messages/);
+  const tr = await allRows(page);
+  expect(tr).toHaveLength(6);
+  expect(tr.every((r) => r.cells[1] === "TR 101 290" && r.severity === "error")).toBe(true);
+  await family.selectOption("");
+  await expect(page.getByTestId("report-total")).toHaveText(/^14 messages/);
+
+  // Sous-famille : « tracks » ne laisse que les 2 messages de cette sous-famille, pas les 6
+  // « continuity » de la même famille.
+  const sub = page.getByTestId("report-subfamily");
+  await sub.fill("tracks");
+  await expect(page.getByTestId("report-total")).toHaveText(/^2 messages/);
+  const tracks = await allRows(page);
+  expect(tracks).toHaveLength(2);
+  expect(tracks.every((r) => r.cells[1] === "Transport" && r.cells[2] === "tracks")).toBe(true);
+  await sub.fill("continuity");
+  await expect(page.getByTestId("report-total")).toHaveText(/^6 messages/);
+  const continuity = await allRows(page);
+  expect(continuity).toHaveLength(6);
+  expect(continuity.every((r) => r.cells[2] === "continuity")).toBe(true);
+  await sub.fill("");
+  await expect(page.getByTestId("report-total")).toHaveText(/^14 messages/);
+
+  // Compteur des infos, sur un fichier qui en a parmi d'autres messages.
+  await app.openFile("h264_720p_closed.ts");
+  const chip = (s: string): Locator => page.getByTestId(`report-chip-${s}`).locator(".rp-chip-n");
+  await expect(page.getByTestId("report-view")).toHaveAttribute("data-running", "false", { timeout: 60_000 });
+  await expect.poll(async () => Number(plain(await chip("info").textContent()).replace(/\s/g, ""))).toBeGreaterThan(0);
+  const infos = Number(plain(await chip("info").textContent()).replace(/\s/g, ""));
+  const others = Number(plain(await chip("warning").textContent()).replace(/\s/g, ""));
+  expect(others).toBeGreaterThan(0);
+  await page.getByTestId("report-chip-info").click();
+  await expect(page.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("report-total")).toHaveText(new RegExp(`^${infos} messages?`));
+  const shown = await allRows(page);
+  expect(shown).toHaveLength(infos);
+  expect(shown.every((r) => r.severity === "info" && r.cells[0] === "Info")).toBe(true);
+});
+
 test("repeated continuity errors form an expandable group", async ({ app, engine }) => {
   covers("RPT.GROUP.01");
   const { page } = app;
