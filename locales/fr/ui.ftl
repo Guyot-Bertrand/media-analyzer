@@ -69,6 +69,7 @@ err-unsupported-unrecognized = Format non reconnu ou non pris en charge.
 err-unsupported-no-video = Aucun flux vidéo dans ce fichier.
 err-unsupported-no-transport = Analyse impossible : ce fichier n’est pas un flux de transport (flux élémentaire brut).
 err-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n’est la vidéo de référence d’aucun programme.
+err-unsupported-no-reference-frame = Pas d’image de même instant dans la vidéo de référence du programme : alignement impossible pour cette image.
 err-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 err-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
 err-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n’est pas du texte UTF-8.

@@ -111,6 +111,11 @@ pub(crate) const API_UNSUPPORTED_NOT_REFERENCE_VIDEO: MsgDef = MsgDef {
     id: "api-unsupported-not-reference-video",
     params: &[],
 };
+/// Image d'une vidéo secondaire sans image de même PTS dans la vidéo de référence du programme.
+pub(crate) const API_UNSUPPORTED_NO_REFERENCE_FRAME: MsgDef = MsgDef {
+    id: "api-unsupported-no-reference-frame",
+    params: &[],
+};
 /// Codec ou profil non pris en charge par le décodeur.
 pub(crate) const API_UNSUPPORTED_CODEC: MsgDef = MsgDef {
     id: "api-unsupported-codec",
@@ -977,6 +982,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_NO_VIDEO,
     API_UNSUPPORTED_NO_TRANSPORT,
     API_UNSUPPORTED_NOT_REFERENCE_VIDEO,
+    API_UNSUPPORTED_NO_REFERENCE_FRAME,
     API_UNSUPPORTED_CODEC,
     API_UNSUPPORTED_NO_SYNTAX,
     API_UNSUPPORTED_PATH_NOT_UTF8,

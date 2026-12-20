@@ -330,6 +330,10 @@ pub enum AlignError {
     /// La vidéo n'est la vidéo de référence d'aucun programme.
     #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
     NotReferenceVideo,
+    /// Vidéo secondaire d'un programme : pas d'image de même PTS (et de même segment) dans la
+    /// vidéo de référence du programme.
+    #[error("pas d'image de même instant dans la vidéo de référence du programme")]
+    NoReferenceFrame,
     #[error(transparent)]
     Store(StoreError),
 }
@@ -340,6 +344,7 @@ impl From<ma_ts::AlignError> for AlignError {
             ma_ts::AlignError::UnknownVideo => AlignError::UnknownVideo,
             ma_ts::AlignError::NotPublished => AlignError::NotPublished,
             ma_ts::AlignError::NotReferenceVideo => AlignError::NotReferenceVideo,
+            ma_ts::AlignError::NoReferenceFrame => AlignError::NoReferenceFrame,
             ma_ts::AlignError::Store(e) => AlignError::Store(e),
         }
     }
@@ -406,7 +411,7 @@ pub trait MediaFile: Send + Sync {
     /// piste ; `Alignment::order` dit si `time` est un instant ou une clé interne).
     ///
     /// # Errors
-    /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `Store`.
+    /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `NoReferenceFrame`, `Store`.
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
     fn store(&self) -> &Arc<Store>;
     /// Arrête les analyses (contrôle de syntaxe, puis analyse de transport s'il y en a une), puis

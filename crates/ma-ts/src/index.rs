@@ -547,6 +547,36 @@ impl VideoIndex {
         self.frames.decode_idx_of(pres_idx)
     }
 
+    /// Rang de présentation de l'image publiée dont le PTS de l'index vaut `pts` et qui est dans
+    /// le segment `seg` ; `None` sinon. Recherche dichotomique : le PTS de l'index est unique et
+    /// strictement croissant avec `pres_idx` (R20).
+    #[must_use]
+    pub fn pres_idx_of_pts(&self, pts: i64, seg: u32) -> Option<u32> {
+        let pts_of = |p: u32| {
+            self.decode_idx_of(p)
+                .and_then(|d| self.entry(d))
+                .map(|e| e.pts)
+        };
+        let (mut lo, mut hi) = (0, self.published());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if pts_of(mid)? < pts {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if pts_of(lo)? != pts {
+            return None;
+        }
+        let d = self.decode_idx_of(lo)?;
+        let i = self
+            .segments
+            .partition_point(|s| s.first_decode_idx <= d)
+            .checked_sub(1)?;
+        (self.segments[i].seg == seg).then_some(lo)
+    }
+
     /// Plus grand PTS de l'index publié (celui de la dernière image en présentation).
     #[must_use]
     pub fn last_pts(&self) -> Option<i64> {
@@ -857,6 +887,21 @@ impl TsIndex {
             .iter()
             .find(|r| r.0 == program)
             .map(|r| r.1)
+    }
+
+    /// Programme de la vidéo `video` : le 1er programme de la structure dont la PMT la déclare
+    /// et qui l'analyse ; `None` pour un PID qui n'est pas une vidéo indexée.
+    #[must_use]
+    pub fn program_of_video(&self, video: u16) -> Option<u16> {
+        let sh = self.read();
+        if sh.videos.iter().all(|v| v.pid != video) {
+            return None;
+        }
+        sh.structure
+            .programs
+            .iter()
+            .find(|p| p.streams.iter().any(|e| e.pid == video && e.analysed))
+            .map(|p| p.number)
     }
 
     /// Dernière structure vue et sa génération (`IndexGenerations::structure`), lues sous le
@@ -1275,7 +1320,7 @@ impl RecentPts {
 }
 
 /// Signé de `a - b` modulo 2^33, ramené dans [-2^32, 2^32).
-fn wrap_diff(a: u64, b: u64) -> i64 {
+pub(crate) fn wrap_diff(a: u64, b: u64) -> i64 {
     let d = i64::try_from(a.wrapping_sub(b) & MASK_33).unwrap_or(0);
     if d >= 1 << 32 { d - (1 << 33) } else { d }
 }
