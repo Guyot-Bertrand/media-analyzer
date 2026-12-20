@@ -101,7 +101,7 @@
     - En mode RAP, toutes les vignettes sont des RAP et la navigation suivante/précédente saute de RAP en RAP.
     - En mode I, toutes les vignettes sont des images I.
     - Sur `mpeg2_576i_open` (MPEG-2 à GOP ouvert, `closed_gop = 0` hors du premier GOP), le mode RAP retient chaque image I, celles des GOP ouverts comprises.
-    - "Sur `h264_360p_intra_refresh` (H.264 à rafraîchissement progressif du corpus : une seule image I, la 1re ; points de reprise SEI sur des P, toutes les 25 images), les modes RAP et I donnent des vignettes différentes : RAP retient les points de reprise (0, 25, 50, 75), I l'image 0 seule."
+    - "Sur `h264_360p_intra_refresh` (H.264 à rafraîchissement progressif du corpus : une seule image I, la 1re ; points de reprise SEI sur des P, toutes les 25 images), les modes RAP et I donnent des vignettes différentes : RAP retient les points de reprise (0, 25, 50, 75), I l'image 0 seule (défaut ouvert, reporté à l'étape préparatoire de M8)."
   levels: [unit, ui]
   source: 01 §F2 ; maquette Thumbnails.dc.html
   status: implemented

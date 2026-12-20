@@ -998,7 +998,8 @@ slices: number,
  */
 tiles: number | null,
 /**
- * Jeux de paramètres présents dans l'entrée (`SeqHeader`, `GopHeader` en MPEG-2).
+ * Jeux de paramètres présents dans l'entrée (`SeqHeader`, `GopHeader` en MPEG-2) ; le SEI y figure
+ * quand l'image en porte (H.264 type 6, HEVC 39 et 40).
  */
 param_sets: Array<ParamSetName>, timecode: TimecodeView | null,
 /**
