@@ -846,3 +846,51 @@ Mesurée pour la première fois : partage NFS du conteneur local (10.250.250.2, 
 - Le banc ne sépare pas la charge de l'application de celle des autres programmes.
 - Le rendu matériel de la page sous Xvfb n'est pas prouvé par un relevé indépendant (WebKitGTK masque le nom WebGL).
 - La campagne sur l'écran réel, au calme, reste à lancer avec l'accord du porteur, au moment qu'il choisit (`cargo xtask measure --screen real --real-screen-consent`).
+
+## 12. Bisection du pas arrière, 3e partie (Tâche 8b, 2026-12-20)
+
+Question : le pas arrière de la campagne du §11 (88c71c1, PERF.STEP.02 p95 135 ms) contre 83 à 89 ms au point le plus calme du §9 (d835363) vient-il d'un commit de la 3e partie (T1 à T7b, de 581ef3c, fin de la 2e partie, à ce21d1a) ? Réponse : **aucun commit en cause**. À charge comparable, 581ef3c et ce21d1a donnent le même pas arrière (écart de +3 à +4 % au p95, sous la résolution du banc), avec le même découpage moteur / page. L'écart avec le §9 suit la charge de la machine pendant les séries, pas le code. Rien n'a été corrigé ; aucun raffinement (2271c30, a8a793c, ae661a0) n'a été lancé, l'écart restant loin du seuil de 15 % fixé pour cela.
+
+### 12.1 Banc
+
+`ulimit -u 10000; timeout 5h cargo xtask nav-bisect 581ef3c ce21d1a 581ef3c ce21d1a` (banc du §9.1, tours de correction compris : 3 tours de 200 pas suivants, 200 précédents à 200 ms, 100 sauts et 200 pas suivants à 200 ms par passage), sous Xvfb, le 2026-12-20 de 17 h 24 à 17 h 56 UTC (séries ; construction des deux commits avant), une passe, aucune reprise. Le banc de la fenêtre (`measure.e2e.ts`) n'a pas changé dans la branche. Charge avant la commande 0,41 ; au lancement des séries 2,73 à 3,93 (comme au §11 : 2,9 à 3,65). Hors appli 0,085 à 0,29 : **pas de série au calme** (plancher 0,045 au §9). Un IDE (PyCharm) travaillait pendant la passe, en plus des processus de l'application, de Xvfb et du pilote du banc : relevé `top` chaque minute (`target/bisect/top-p3a.log`, instantané, donc bruité), il est parmi les 6 premiers processus dans 18 relevés sur 24, à 1 à 1,4 processeur le plus souvent, avec des pointes à 2,2–2,4 et 7,6–8,1 processeurs (17 h 32 et 17 h 45).
+
+### 12.2 Points mesurés
+
+Pas regroupés de chaque passage (600 pas de chaque sorte), p50 / p95 / max (ms) :
+
+| Passage | Heure (UTC) | Pas précédent | Hors appli | Charge au lancement | Pas suivant | Hors appli |
+|---|---|---|---|---|---|---|
+| 581ef3c (1) | 17 h 24–17 h 32 | 84 / 167 / 346 | 0,11–0,29 | 2,93–3,38 | 53 / 80 / 134 | 0,08–0,15 |
+| ce21d1a (1) | 17 h 33–17 h 41 | 78 / 119 / 223 | 0,11–0,14 | 3,32–3,81 | 54 / 85 / 160 | 0,10–0,20 |
+| 581ef3c (2) | 17 h 41–17 h 49 | 86 / 141 / 230 | 0,13–0,23 | 3,32–3,70 | 48 / 80 / 144 | 0,09–0,12 |
+| ce21d1a (2) | 17 h 49–17 h 56 | 92 / 170 / 380 | 0,18–0,23 | 3,23–3,88 | 56 / 93 / 156 | 0,15–0,22 |
+
+Médiane des p95 des 3 tours, pas précédent : 118, 118, 141 et 170 ms ; pas suivant : 79, 76, 80 et 92 ms.
+
+Pas regroupés des deux passages de chaque commit, p50 / p95 / max (ms), et découpage (médiane des p95 des 6 séries : touche → requête / moteur / page) :
+
+| Série | 581ef3c | ce21d1a | Hors appli 581ef3c / ce21d1a | Découpage 581ef3c | Découpage ce21d1a |
+|---|---|---|---|---|---|
+| Pas précédent (1 200) | 85 / 152 / 346 | 83 / 150 / 380 | 0,11–0,29 / 0,11–0,23 | 19 / 96 / 45 | 20 / 93 / 45 |
+| Pas précédent, séries à moins de 0,15 hors appli (600) | p95 115 | p95 119 | 0,11–0,13 / 0,11–0,14 | — | — |
+| Pas suivant (1 200) | 51 / 80 / 144 | 55 / 92 / 160 | 0,09–0,15 / 0,10–0,22 | 9 / 52 / 28 | 10 / 58 / 30 |
+| Sauts (600) | 302 / 433 / 540 | 290 / 415 / 484 | 0,12–0,23 / 0,11–0,22 | 59 / 372 / 34 | 61 / 344 / 28 |
+| Pas suivant à 200 ms (1 200) | 89 / 158 / 347 | 92 / 159 / 264 | 0,16–0,25 / 0,16–0,26 | 22 / 112 / 48 | 21 / 112 / 50 |
+
+Ramenés à la même part hors appli (0,15 ; pente commune des p95 de chaque série, 56 ms par 0,1 de hors appli pour le pas précédent) : pas précédent 129 ms (581ef3c) contre 134 ms (ce21d1a), +3,8 % ; pas suivant 89 contre 86 (−3,2 %) ; sauts 409 contre 407 (−0,5 %) ; pas suivant à 200 ms 129 contre 120 (−6,7 %). Temps processeur de l'application par série de pas précédents, du même ordre sur les deux commits (moteur 12,9 à 15,9 s contre 12,8 à 14,9 s ; page 41,4 à 50,9 s contre 41,8 à 53,2 s).
+
+### 12.3 Ce que la 3e partie ajoute sur le chemin d'un pas
+
+Lecture du code, sans mesure séparée : rien qui soit lu à chaque pas sur `uhd_big` (une seule vidéo).
+- T6 (alignement des vidéos secondaires, `crates/ma-ts/src/align.rs`) : pour la vidéo de référence d'un programme, `TsIndex::aligned` suit le même chemin qu'avant (`frame_of`, `reference_program`, puis `aligned_in`) ; la recherche de jumelle (`pres_idx_of_pts`, borne de multiplexage) ne sert qu'aux vidéos secondaires.
+- T7 (heure d'arrivée estimée, schéma 13) : une valeur de plus dans la racine de l'arbre (`RootInfo::TransportStream { arrival }`), lue à l'ouverture, et dans le rapport ; rien dans `request_frame` ni `frame_data`.
+- T5 (interface) : l'en-tête du flux lit `frame_data` de l'image 0 une fois par piste, jamais à chaque image ; la clé en ellipse et l'infobulle de la barre d'état ne changent pas le rendu d'un pas.
+
+### 12.4 Conclusion
+
+- Commit fautif : aucun. À charge comparable, ce21d1a reste à +3 à +4 % de 581ef3c au p95 du pas arrière (séries à moins de 0,15 hors appli : 119 contre 115 ms ; ramenés à 0,15 : 134 contre 129 ms), avec le même découpage (moteur 93 contre 96 ms, page 45 contre 45 ms) ; les autres séries ne montrent pas d'écart dans un sens constant.
+- Cause du 135 ms du §11 : la charge de la machine pendant les séries. Sous la même charge au lancement (2,7 à 3,9, contre 2,9 à 3,65 au §11), le commit de départ 581ef3c donne lui-même 118 à 141 ms de p95 médian, c'est-à-dire le chiffre du §11. Le temps supplémentaire par rapport au §9 (d835363, hors appli 0,045 : moteur 56 à 58 ms de p95, page 37 à 39) est surtout dans le moteur (93 à 96 ms), et grandit avec la part hors appli (pente de 56 ms par 0,1). La campagne du §11 ne relève pas la part hors appli (`othersBusy` absent de `target/measure/raw/window.json`) : la charge des autres programmes pendant ses séries n'est pas connue.
+- Non prouvé : (1) un écart de moins de 10 % entre les deux commits, sous la résolution du banc sous cette charge (p95 des séries de pas précédents d'un même commit de 114 à 226 ms pour 581ef3c, de 116 à 178 ms pour ce21d1a) ; (2) que 581ef3c ou ce21d1a retrouvent au calme (hors appli 0,045) les 83 à 89 ms du §9 : aucune série de ce jour n'est sous 0,085 hors appli. Il faudrait une passe alternée sur un poste sans autre travail ; PERF.STEP.02 au calme reste donc à mesurer.
+- Suggestion pour la campagne de livraison (non faite ici, hors du périmètre de la tâche) : relever la part hors appli dans `cargo xtask measure` comme le fait `nav-bisect`, pour qu'un échec de PERF.STEP.02 puisse être rapporté à la charge.
+- Résultats bruts : `target/bisect/` (non versionné : `summary.jsonl` lignes 18 à 21, `581ef3c…/run-0`, `run-1`, `ce21d1a…/run-0`, `run-1`, journal `run-p3a.log`, relevé `top-p3a.log`).
