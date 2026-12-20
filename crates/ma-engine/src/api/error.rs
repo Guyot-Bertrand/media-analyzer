@@ -69,7 +69,7 @@ pub enum UnsupportedReason {
     /// Alignement d'une vidéo qui n'est la vidéo de référence d'aucun programme.
     NotReferenceVideo,
     /// Alignement d'une image d'une vidéo secondaire d'un programme : la vidéo de référence du
-    /// programme n'a pas d'image de même PTS (et de même segment). Ajout v1 (M7).
+    /// programme n'a pas d'image de même PTS du flux, ou pas sans ambiguïté. Ajout v1 (M7).
     NoReferenceFrame,
     /// Codec ou profil que le décodeur ne prend pas en charge.
     Codec,

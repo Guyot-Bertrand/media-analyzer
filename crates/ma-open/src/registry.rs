@@ -330,8 +330,8 @@ pub enum AlignError {
     /// La vidéo n'est la vidéo de référence d'aucun programme.
     #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
     NotReferenceVideo,
-    /// Vidéo secondaire d'un programme : pas d'image de même PTS (et de même segment) dans la
-    /// vidéo de référence du programme.
+    /// Vidéo secondaire d'un programme : pas d'image de même PTS du flux, sans ambiguïté, dans
+    /// la vidéo de référence du programme.
     #[error("pas d'image de même instant dans la vidéo de référence du programme")]
     NoReferenceFrame,
     #[error(transparent)]
