@@ -265,6 +265,9 @@ export-report-title = Rapport d'analyse : { $file }
 export-report-date = Date de l'export (UTC) : { $date }
 export-report-filter = Filtre : { $filter }
 export-report-filter-none = Filtre : aucun (tous les messages)
+export-report-arrival = Heure d'arrivée : { $arrival ->
+   *[estimated] estimée d'après les PCR
+}
 export-report-counts = Messages : { $errors ->
         [one] { $errors } erreur
        *[other] { $errors } erreurs

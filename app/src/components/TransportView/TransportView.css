@@ -274,9 +274,15 @@
 }
 
 .tr-c-at {
-  width: 100px;
+  /* « ≈ » (heure d'arrivée estimée) devant une heure de 12 caractères. */
+  width: 112px;
   flex: none;
   text-align: right;
+}
+
+.tr-estimated {
+  margin-right: 2px;
+  color: var(--text-2);
 }
 
 .tr-dim {
