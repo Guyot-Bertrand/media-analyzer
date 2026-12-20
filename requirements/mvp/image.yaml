@@ -41,12 +41,15 @@
   description: Les frontières de slices (et de tiles en HEVC), issues du parsing, peuvent être superposées à l'image avec leur numéro ; transparence réglable.
   domain: F3
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Sur un HEVC 4 slices × 2 tiles du corpus, la grille montre 4 slices (S0–S3) et 8 tiles (T0–T7) aux positions déduites des en-têtes.
   #   - Le curseur de transparence modifie l'opacité de la grille de 0 à 100 %.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; positions exactes et nombre de tranches comparés à trace_headers ; flux H.264 multi-tranches ajouté.
   acceptance:
     - Sur le flux de conformité `TILES_B_Cisco_1` (corpus public, 5×5 tiles d'espacement explicite, plusieurs tranches), la grille montre les tranches (S0, S1…) et les 25 tiles (T0–T24) aux positions déduites des en-têtes.
+    - Les frontières de tiles et le nombre de tranches de chaque image de `TILES_B_Cisco_1` égalent ceux du filtre `trace_headers` de FFmpeg (source indépendante) ; l'image 0 a 19 tranches.
+    - Sur le flux de conformité H.264 `SVA_FM1_E` (corpus public, 3 tranches), la grille montre S0, S1, S2 à leurs frontières (lignes de macroblocs 3 et 6).
     - Le curseur de transparence modifie l'opacité de la grille de 0 à 100 %.
   levels: [unit, ui]
   source: 01 §F3 ; 03 §4.4 ; maquette VideoView.dc.html

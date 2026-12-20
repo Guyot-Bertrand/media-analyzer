@@ -5,15 +5,16 @@
   description: Le rapport liste les messages avec Type (icône et couleur), Famille, Sous-famille, Image, Position (octet) et Description traduite.
   domain: F17
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # 2026-12-13 (M6a, ronde 1) : message global pris sur `tts_h264` (aucune des 14 lignes de `tr_cc` n'est globale ;
   # moteur réel, `tts_h264` n'a qu'un message, `tr-format-unsupported`, sans image ni position)
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; nombre de messages (14) ajouté.
   # Critère précédent :
   #   - Les 12 messages du TS de référence apparaissent avec ces six colonnes renseignées (Image et Position « — » pour les messages globaux).
   # Critère de la Tâche 10 avant la ronde 1 :
   #   - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`) ; Image et Position valent « — » pour un message global (sans image ni position).
   acceptance:
-    - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`).
+    - Sur `tr_cc`, le rapport liste ses 14 messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`).
     - Sur `tts_h264`, le message global `tr-format-unsupported` (sans image ni position) a Image et Position à « — ».
   levels: [unit, ui]
   source: 01 §F17 ; 03 §4.9 ; maquette Report.dc.html
@@ -24,13 +25,16 @@
   description: Filtres par type, famille et sous-famille ; recherche dans les descriptions ; compteurs erreurs / avertissements / infos cliquables qui filtrent.
   domain: F17
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Cliquer le compteur « 3 erreurs » ne laisse que les 3 erreurs.
   #   - Rechercher « PCR » ne laisse que les messages dont la description contient PCR.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; compteurs Avertissements et Infos, filtres Famille et Sous-famille ajoutés.
   acceptance:
     - Sur `tr_cc`, cliquer le compteur des erreurs ne laisse que ses 6 erreurs (les 6 occurrences 1.4 des attendus du manifeste).
     - Sur `tr_pcr`, rechercher « PCR » ne laisse que les messages dont la description contient PCR.
+    - Sur `tr_cc`, cliquer le compteur des avertissements ne laisse que ses 8 avertissements (transport) ; sur `h264_720p_closed`, le compteur des infos ne laisse que ses infos.
+    - "Sur `tr_cc`, le filtre Famille ne laisse que la famille choisie (Transport : 8 messages ; TR 101 290 : les 6 erreurs) et le filtre Sous-famille que la sous-famille choisie (pistes : 2 ; continuité : 6)."
   levels: [ui]
   source: 03 §4.9
   status: implemented
@@ -40,10 +44,11 @@
   description: Les messages identiques (même règle, même PID) sont regroupés en une ligne dépliable avec leur nombre.
   domain: F17
   lot: MVP
-  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a) : critère rapporté au corpus, validé par le porteur le 2026-12-20 (question 14)
   # Critère précédent :
   #   - Les 3 erreurs de continuity counter sur 0x0101 forment un groupe « × 3 » qui se déplie en 3 lignes.
   #   - Le regroupement peut être désactivé.
+  # 2026-12-20 (M7, question 14) : critère validé par le porteur ; aucun changement.
   acceptance:
     - Sur `tr_cc`, les erreurs de continuité (1.4) de même règle sur 0x0101 forment un groupe « × 4 » qui se déplie en 4 lignes (des 5 occurrences 1.4 du manifeste sur 0x0101, le doublon du paquet 16 060 a sa propre règle, donc son propre groupe).
     - Le regroupement peut être désactivé.
