@@ -82,6 +82,8 @@ pub struct Entry {
     /// Mire (`bars`) : zones de référence de l'image 0, égales à [`bars_zones`].
     #[serde(default)]
     pub zone: Vec<Zone>,
+    /// `afd` : `active_format` (AFD, 4 bits) inséré dans chaque image, vérifié avec `ffprobe`.
+    pub afd: Option<u8>,
 }
 
 /// Zone de référence d'une mire (`[[file.zone]]`), lue aussi par `ma-testkit` et les tests de
@@ -296,11 +298,10 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     } else {
         ""
     };
-    // CBR (`ts_cbr25`) : x264 bourre le flux (NAL de remplissage) pour un débit constant.
-    let cbr = if entry.has("cbr") { ":nal-hrd=cbr" } else { "" };
+    let flags = x264_flags(entry);
     let params = if entry.codec == "h264" {
         format!(
-            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:{b_adapt}:open-gop={open}{interlaced}{cbr}"
+            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:{b_adapt}:open-gop={open}{interlaced}{flags}"
         )
     } else {
         x265_params(entry, open)
@@ -319,6 +320,22 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
         args.extend(strs(&["-b:v", entry.bitrate.as_deref().unwrap_or("4M")]));
     }
     Ok(args)
+}
+
+/// Paramètres x264 propres à certaines entrées, à la suite des autres.
+fn x264_flags(entry: &Entry) -> String {
+    let mut flags = String::new();
+    // CBR (`ts_cbr25`) : x264 bourre le flux (NAL de remplissage) pour un débit constant.
+    if entry.has("cbr") {
+        flags.push_str(":nal-hrd=cbr");
+    }
+    // Rafraîchissement progressif (`intra_refresh`) : une seule image I (la première), puis des P
+    // dont une colonne de macroblocs intra balaie l'image en `gop` images ; un SEI recovery point
+    // marque le début de chaque balayage (images gop, 2 × gop…).
+    if entry.has("intra_refresh") {
+        flags.push_str(":intra-refresh=1");
+    }
+    flags
 }
 
 /// Paramètres x265 d'une entrée HEVC (`open` : GOP ouvert). Sans perte (`lossless`, mire) : x265
@@ -1890,6 +1907,151 @@ fn verify_size_change(e: &Entry, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Rafraîchissement progressif (`intra_refresh`) : une seule image I (la 1re, `ffprobe`) et un SEI
+/// recovery point au début de chaque balayage, sur les images `gop`, `2 × gop`… (`trace_headers`).
+fn verify_intra_refresh(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let types: Vec<String> = probe_raw(path, "frame=pict_type", &[])?
+        .lines()
+        .map(|l| l.trim().trim_end_matches(',').to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let intra: Vec<usize> = types
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| *t == "I")
+        .map(|(i, _)| i)
+        .collect();
+    if intra != [0] || types.iter().any(|t| t != "I" && t != "P") {
+        bail!("{} : images I {intra:?} (une seule attendue, en 0), types {types:?}", e.name);
+    }
+    let recovery = recovery_points(path)?;
+    let want: Vec<u32> = (1..e.frames.div_ceil(e.gop)).map(|k| k * e.gop).collect();
+    if recovery != want {
+        bail!("{} : points de reprise {recovery:?} au lieu de {want:?}", e.name);
+    }
+    Ok(())
+}
+
+/// Images (ordre de décodage) précédées d'un SEI recovery point, d'après `trace_headers` de `FFmpeg`.
+fn recovery_points(path: &Path) -> anyhow::Result<Vec<u32>> {
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-loglevel", "repeat+debug", "-i"])
+        .arg(path)
+        .args(["-map", "0:v:0", "-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-"])
+        .output()
+        .context("lancement de ffmpeg (trace_headers)")?;
+    if !out.status.success() {
+        bail!("trace_headers a échoué sur {}", path.display());
+    }
+    let mut slices = 0_u32;
+    let mut at = Vec::new();
+    for line in String::from_utf8_lossy(&out.stderr).lines() {
+        let Some((_, text)) = line.split_once("[trace_headers @ ") else {
+            continue;
+        };
+        let text = text.split_once("] ").map_or("", |(_, t)| t.trim());
+        if text == "Slice Header" {
+            slices += 1;
+        } else if text == "Recovery Point" {
+            at.push(slices);
+        }
+    }
+    Ok(at)
+}
+
+/// Charge utile du SEI `user_data_registered_itu_t_t35` (`payloadType` 4) qui porte l'AFD :
+/// ATSC A/53 (pays 0xB5, fournisseur 0x0031), identifiant « DTG1 », `afd_data()` (zéro,
+/// `active_format_flag` = 1, `000001`, puis `1111` et `active_format`).
+fn afd_sei(active_format: u8) -> Vec<u8> {
+    let payload = [
+        0xB5,
+        0x00,
+        0x31,
+        b'D',
+        b'T',
+        b'G',
+        b'1',
+        0x41,
+        0xF0 | (active_format & 0x0F),
+    ];
+    let mut nal = vec![0x06, 0x04, u8::try_from(payload.len()).unwrap_or(0)];
+    nal.extend(payload);
+    // rbsp_trailing_bits.
+    nal.push(0x80);
+    nal
+}
+
+/// ES H.264 Annex B `es` avec une NAL SEI (`sei`, sans code de début) devant la 1re tranche de
+/// chaque image (première NAL VCL après une NAL non VCL : après AUD, SPS, PPS et SEI de l'encodeur).
+fn insert_before_pictures(es: &[u8], sei: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(es.len() + es.len() / 16);
+    let mut last = 0;
+    let mut prev_vcl = false;
+    for (p, unit) in annexb_units(es) {
+        let vcl = matches!(h264_type(unit), Some(1 | 5));
+        if vcl && !prev_vcl {
+            // Code de début de la tranche : `00 00 01`, précédé d'un zéro s'il est sur 4 octets.
+            let start = if p >= 4 && es[p - 4] == 0 { p - 4 } else { p - 3 };
+            out.extend_from_slice(&es[last..start]);
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(sei);
+            last = start;
+        }
+        prev_vcl = vcl;
+    }
+    out.extend_from_slice(&es[last..]);
+    out
+}
+
+/// Fichier `afd` : encodage habituel (sans B : l'ES brut remultiplexé garde PTS = DTS), ES brut
+/// extrait, SEI AFD inséré devant chaque image, puis remultiplexé en TS.
+fn make_afd(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let af = e.afd.context("afd : `afd` attendu")?;
+    if e.codec != "h264" || e.bframes != 0 {
+        bail!("{} : afd demande un H.264 sans B", e.name);
+    }
+    let stage = dest.with_extension("stage.ts");
+    encode(e, &stage)?;
+    let es_path = dest.with_extension("stage.h264");
+    let afd_path = dest.with_extension("stage.afd.h264");
+    let result = (|| {
+        run(Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(tmp_path(&stage))
+            .args(["-map", "0:v:0", "-c", "copy", "-f", "h264"])
+            .arg(&es_path))?;
+        let es = std::fs::read(&es_path)?;
+        std::fs::write(&afd_path, insert_before_pictures(&es, &afd_sei(af)))?;
+        run(Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-framerate", &e.fps.to_string(), "-f", "h264", "-i"])
+            .arg(&afd_path)
+            .args(["-c", "copy", "-f", "mpegts"])
+            .arg(tmp_path(dest)))
+    })();
+    for f in [tmp_path(&stage), es_path, afd_path] {
+        let _ = std::fs::remove_file(f);
+    }
+    result
+}
+
+/// Fichier `afd` : chaque image porte l'AFD du manifeste, lu par le décodeur de `FFmpeg`
+/// (`ffprobe`, donnée annexe « Active format description »).
+fn verify_afd(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let af = e.afd.context("afd : `afd` attendu")?;
+    let out = probe_raw(path, "frame_side_data=active_format", &[])?;
+    // Une ligne par image : ses données annexes, champs vides compris (SEI de l'encodeur).
+    let got: Vec<Vec<&str>> = out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split(',').map(str::trim).filter(|v| !v.is_empty()).collect())
+        .collect();
+    let want = af.to_string();
+    if got.len() != e.frames as usize || got.iter().any(|v| *v != [want.as_str()]) {
+        bail!("{} : AFD {got:?} au lieu de {af} sur {} images", e.name, e.frames);
+    }
+    Ok(())
+}
+
 fn make_raw_es(e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
     let format = match e.codec.as_str() {
         "h264" => "h264",
@@ -2597,6 +2759,7 @@ enum Recipe {
     Tracks,
     Mpts,
     Bars,
+    Afd,
     Encode,
 }
 
@@ -2643,6 +2806,8 @@ fn recipe(e: &Entry) -> Recipe {
         Recipe::Mpts
     } else if e.has("bars") {
         Recipe::Bars
+    } else if e.has("afd") {
+        Recipe::Afd
     } else {
         Recipe::Encode
     }
@@ -2668,6 +2833,8 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
         (Recipe::Encode, ..) if e.codec == "mpeg2video" && e.has("open_gop") => {
             verify_open_gop_mpeg2(e, path)
         }
+        (Recipe::Encode, ..) if e.has("intra_refresh") => verify_intra_refresh(e, path),
+        (Recipe::Afd, ..) => verify_afd(e, path),
         _ => Ok(()),
     }
 }
@@ -2731,6 +2898,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::Tracks => make_tracks(e, &dest)?,
             Recipe::Mpts => make_mpts(e, &dest)?,
             Recipe::Bars => make_bars(e, &dest)?,
+            Recipe::Afd => make_afd(e, &dest)?,
         }
         let part = tmp_path(&dest);
         check(e, &part, &entries, &dir).with_context(|| format!("vérification de {}", e.name))?;
@@ -2803,7 +2971,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 55);
+        assert_eq!(entries.len(), 57);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 4);
         for e in &entries {
             let kinds = [
@@ -2961,6 +3129,47 @@ mod tests {
         assert!(args("hevc_720p_open_gop").contains("open-gop=1"));
         assert!(args("hevc_720p_main10").contains("open-gop=0"));
         assert!(args("h264_720p_recovery").contains("open-gop=1"));
+    }
+
+    #[test]
+    fn intra_refresh_and_afd_follow_features() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let find = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        let args = |n: &str| encoder_args(find(n)).unwrap().join(" ");
+        assert!(args("h264_360p_intra_refresh").contains("intra-refresh=1"));
+        assert!(!args("h264_720p_closed").contains("intra-refresh"));
+        assert_eq!(recipe(find("h264_360p_intra_refresh")), Recipe::Encode);
+        let afd = find("h264_360p_afd");
+        assert_eq!((recipe(afd), afd.afd, afd.bframes), (Recipe::Afd, Some(10), 0));
+    }
+
+    #[test]
+    fn afd_sei_goes_before_the_first_slice_of_each_picture() {
+        // AUD, SPS, PPS, IDR en deux tranches ; AUD, P.
+        let es = [
+            &[0, 0, 0, 1, 0x09, 0xF0][..],
+            &[0, 0, 0, 1, 0x67, 0x64],
+            &[0, 0, 0, 1, 0x68, 0xEE],
+            &[0, 0, 1, 0x65, 0x88],
+            &[0, 0, 1, 0x65, 0x99],
+            &[0, 0, 0, 1, 0x09, 0xF0],
+            &[0, 0, 1, 0x41, 0x9A],
+        ]
+        .concat();
+        let sei = afd_sei(10);
+        assert_eq!(
+            sei,
+            [0x06, 0x04, 0x09, 0xB5, 0x00, 0x31, b'D', b'T', b'G', b'1', 0x41, 0xFA, 0x80]
+        );
+        let out = insert_before_pictures(&es, &sei);
+        let types: Vec<u8> = annexb_units(&out)
+            .into_iter()
+            .filter_map(|(_, u)| h264_type(u))
+            .collect();
+        assert_eq!(types, [9, 7, 8, 6, 5, 5, 9, 6, 1]);
+        // Le reste de l'ES est intact.
+        assert_eq!(out.len(), es.len() + 2 * (4 + sei.len()));
     }
 
     #[test]
