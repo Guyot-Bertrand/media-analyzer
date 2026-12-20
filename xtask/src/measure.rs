@@ -78,6 +78,10 @@ pub struct MeasureArgs {
     /// Accord explicite du porteur pour une série sur son écran (exigé par `--screen real`).
     #[arg(long)]
     pub real_screen_consent: bool,
+    /// Imprime la ligne de `/etc/fstab` qui autorise le montage du partage NFS de PERF.NET.01 par
+    /// l'utilisateur (sans sudo), puis sort sans rien lancer.
+    #[arg(long)]
+    pub nfs_fstab_line: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,6 +482,10 @@ pub fn check(root: &Path, path: &Path) -> anyhow::Result<Option<Checked>> {
 
 /// `cargo xtask measure` : rend vrai si chaque critère mesuré est tenu (ou publié sans seuil).
 pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
+    if args.nfs_fstab_line {
+        println!("{}", nfs_fstab_line(root));
+        return Ok(true);
+    }
     if let Some(why) = screen_refusal(args) {
         eprintln!("{why}");
         return Ok(false);
@@ -634,9 +642,7 @@ fn run_window(
     let grep = bench_grep(wanted);
     // Partage NFS seulement pour PERF.NET.01 ; démonté et conteneur arrêté après le banc, même
     // en échec (le banc lui-même est lancé dans tous les cas : sans partage, critères manquants).
-    let state = root
-        .join(TARGET)
-        .join(format!("nfs-{}", std::process::id()));
+    let state = nfs_state_dir(root);
     // Un SIGINT ou SIGTERM reçu entre deux étapes ne fait pas sortir xtask tant que le partage peut
     // être en place : le banc est alors refusé et `nfs_down` passe quand même.
     let hold = wanted
@@ -685,6 +691,26 @@ fn run_window(
 
 /// Script du partage NFS (serveur en conteneur, latence de 5 ms, montage en lecture seule).
 const NFS_SCRIPT: &str = "packaging/ci/nfs-latency.sh";
+/// Adresse fixe du serveur NFS dans son réseau Docker dédié (`SERVER_IP` du script ; hors des
+/// plages automatiques de Docker et du réseau local).
+const NFS_SERVER_IP: &str = "10.250.250.2";
+/// Options de montage (`MOUNT_OPTS` du script), sans `user,noauto` ajoutés par la ligne fstab.
+const NFS_MOUNT_OPTS: &str = "vers=4.2,proto=tcp,port=2049,ro,soft,timeo=50,retrans=2";
+
+/// Dossier d'état du partage : fixe, un seul à la fois (le point de montage est écrit tel quel dans
+/// `/etc/fstab`).
+fn nfs_state_dir(root: &Path) -> std::path::PathBuf {
+    root.join("target/measure-nfs")
+}
+
+/// Ligne de `/etc/fstab` qui laisse l'utilisateur monter le partage (`mount <point>`, sans sudo).
+fn nfs_fstab_line(root: &Path) -> String {
+    format!(
+        "{NFS_SERVER_IP}:/ {} nfs4 {NFS_MOUNT_OPTS},user,noauto 0 0",
+        nfs_state_dir(root).join("mnt").display()
+    )
+}
+
 /// Code de sortie de `nfs-latency.sh up` quand une commande privilégiée est nécessaire (commandes
 /// imprimées pour le porteur).
 const NFS_NEEDS_PRIVILEGE: i32 = 3;
@@ -2606,6 +2632,27 @@ mod tests {
                 .collect();
             assert_eq!(Some(got), expected_criteria(&req), "{req}");
         }
+    }
+
+    #[test]
+    fn nfs_state_dir_is_fixed() {
+        let root = Path::new("/repo");
+        assert_eq!(nfs_state_dir(root), Path::new("/repo/target/measure-nfs"));
+        assert!(!nfs_state_dir(root).to_string_lossy().contains("nfs-"));
+    }
+
+    #[test]
+    fn fstab_line_matches_the_mount_options() {
+        let line = nfs_fstab_line(Path::new("/repo"));
+        assert_eq!(
+            line,
+            "10.250.250.2:/ /repo/target/measure-nfs/mnt nfs4 \
+             vers=4.2,proto=tcp,port=2049,ro,soft,timeo=50,retrans=2,user,noauto 0 0"
+        );
+        // Les constantes du script sont celles de la ligne.
+        let script = include_str!("../../packaging/ci/nfs-latency.sh");
+        assert!(script.contains(&format!("SERVER_IP={NFS_SERVER_IP}\n")));
+        assert!(script.contains(&format!("MOUNT_OPTS=\"{NFS_MOUNT_OPTS}\"\n")));
     }
 
     #[test]
