@@ -971,6 +971,52 @@ fn secondary_frame_ahead_of_the_reference_is_not_published() {
     assert!(shared > 0);
 }
 
+/// Cause racine de l'instabilité du test précédent (Tâche 9b) : sur une erreur de lecture,
+/// `index` (puits sans base) rendait la main avant que l'écrivain ait validé le dernier lot
+/// d'unités ; deux requêtes successives lisaient deux états de la base. Au retour, tout ce
+/// que l'indexation a envoyé est validé : rien ne change ensuite (écrivain ralenti pour que
+/// l'écart soit certain).
+#[test]
+fn truncated_index_returns_with_its_units_committed() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    // Coupe au milieu de la 2e copie : la 1re est publiée (images clés de la 2e).
+    let cut = (one.len() + one.len() / 2 / 188 * 188) as u64;
+    let src = TruncatingSource::new(MemSource::new([one.clone(), one].concat()), cut);
+    let workspace = Arc::new(Workspace::temporary().unwrap());
+    let store = workspace
+        .create_store(StoreOptions {
+            commit_delay: Duration::from_millis(300),
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let out = TsIndex::new(PacketFormat::Ts188, src.len(), Arc::clone(&store));
+    let r = index(
+        &src,
+        0,
+        &out,
+        &IndexOptions {
+            chunk_size: 64 << 10,
+            ..IndexOptions::default()
+        },
+        &mut VecSink::default(),
+        &AtomicBool::new(false),
+    );
+    assert!(r.is_err());
+    let read = || {
+        (
+            store.unit_horizon(1),
+            store
+                .units_overlapping(0x101, i64::MIN, i64::MAX)
+                .unwrap()
+                .len(),
+        )
+    };
+    let at_return = read();
+    store.flush().unwrap();
+    assert_eq!(at_return, read());
+    assert!(at_return.1 > 0, "{at_return:?}");
+}
+
 /// Deux jumelles dans la borne de multiplexage (boucle de 1,2 s, sans audio : la copie voisine
 /// est à moins de 2 s de paquets) : refus, ambigu.
 #[ma_trace::covers("DATA.ALIGN.01")]

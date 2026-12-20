@@ -3516,10 +3516,11 @@ impl ReadAt for Guarded<'_> {
 /// `Cancelled` si `cancel` passe à vrai, `Io` si la source échoue ou est tronquée (une lecture
 /// courte avant sa taille d'ouverture), `Store` si la base refuse une écriture (supprimée,
 /// écrivain arrêté). Sur `Cancelled` et `Io`, le préfixe stable déjà vu est publié (au mieux) et
-/// reste valable. Sur `Store`, l'indexation s'arrête net, sans autre publication : reste ce qui
-/// était publié en mémoire avant l'erreur (le lot dont l'envoi a échoué compris), lisible tant
-/// que la base existe (après `discard`, le détail déjà validé ne l'est plus). Si le contrôle de
-/// fin échoue (`Io(Modified)`), c'est lui qui est rendu, même si la base échoue ensuite.
+/// reste valable ; sur `Io`, il est aussi validé en base au retour. Sur `Store`, l'indexation
+/// s'arrête net, sans autre publication : reste ce qui était publié en mémoire avant l'erreur
+/// (le lot dont l'envoi a échoué compris), lisible tant que la base existe (après `discard`, le
+/// détail déjà validé ne l'est plus). Si le contrôle de fin échoue (`Io(Modified)`), c'est lui
+/// qui est rendu, même si la base échoue ensuite.
 pub fn index(
     src: &dyn ReadAt,
     start: u64,
@@ -3587,8 +3588,10 @@ fn index_then(
 /// Arrêt anticipé sur annulation ou lecture : préfixe stable publié au mieux (la base peut être
 /// déjà supprimée : son erreur passe après celle de l'arrêt), aux observateurs aussi, puis
 /// l'erreur. Sur une erreur de lecture, les messages déjà émis sont aussi validés (le rapport
-/// d'un fichier tronqué reste complet) ; sur une annulation, ils partent au `Drop` du puits,
-/// sans attente de leur validation.
+/// d'un fichier tronqué reste complet), et tout ce que la passe a envoyé à la base (unités,
+/// horizon, images), quel que soit le puits : au retour, la base ne change plus, deux requêtes
+/// successives lisent le même état (Tâche 9b) ; sur une annulation, ils partent au `Drop` du
+/// puits, sans attente de leur validation.
 fn halt(
     ix: &mut Indexer<'_>,
     obs: &mut Observers<'_>,
@@ -3602,6 +3605,9 @@ fn halt(
     ix.flush_syntax(sink);
     if !matches!(e, IndexError::Cancelled) {
         let _ = sink.flush();
+        // Puits sans base (`index`) : son `flush` ne valide rien. Erreur de la base : rendue
+        // par toute opération suivante sur elle.
+        let _ = ix.store().flush();
     }
     e
 }
