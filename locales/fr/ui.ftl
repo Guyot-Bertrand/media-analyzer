@@ -1137,7 +1137,8 @@ stopped-title = Application arrêtée
 stopped-body = Vous pouvez fermer cet onglet.
 update-banner = Mise à jour de l’application
 update-banner-text = L’application a été mise à jour : redémarrez-la pour utiliser la nouvelle version.
-update-banner-serve = Redémarrer le service :
+update-banner-serve = L’ancien service est retiré : arrêtez-le avec
+update-banner-serve-then = puis relancez media-analyzer.
 
 ## Choix du format (extension inconnue, état needs_format)
 fmt-dlg-title = Choisir le format du fichier

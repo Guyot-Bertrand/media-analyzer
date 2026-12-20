@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { HostInfo } from "../../api/types";
 import { fakeHost, renderWithApp } from "../../test/render";
-import { RESTART_COMMAND, UpdateBanner } from "./UpdateBanner";
+import { RETIRE_SERVICE_COMMAND, UpdateBanner } from "./UpdateBanner";
 
 /** Texte rendu, espaces insécables ramenées à l'espace simple. */
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
@@ -48,13 +48,26 @@ describe("update banner", () => {
     expect(quits).toEqual([1]);
   });
 
-  test("as a service, the restart command is given and nothing is quit", () => {
-    const { quits } = setup({ version: "0.5.9", mode: "serve", token: false }, "en");
+  test("an old service bridge is told to retire the service, never to restart it", () => {
+    const { quits } = setup({ version: "0.0.1", mode: "serve", token: false }, "en");
     const banner = screen.getByTestId("update-banner");
     expect(banner.textContent).toContain("The application has been updated: restart it to use the new version.");
-    expect(screen.getByTestId("update-serve-hint").textContent).toContain(RESTART_COMMAND);
+    const hint = screen.getByTestId("update-serve-hint").textContent ?? "";
+    expect(RETIRE_SERVICE_COMMAND).toBe("systemctl --user disable --now media-analyzer");
+    expect(hint).toContain(RETIRE_SERVICE_COMMAND);
+    expect(hint).toContain("The old service has been removed");
+    expect(hint).toContain("then start media-analyzer again");
+    expect(hint).not.toContain("restart media-analyzer");
     expect(screen.queryByTestId("update-quit")).toBeNull();
     expect(quits).toEqual([]);
+  });
+
+  test("the retire hint is translated in French", () => {
+    setup({ version: "0.0.1", mode: "serve", token: false });
+    const hint = plain(screen.getByTestId("update-serve-hint").textContent);
+    expect(hint).toContain("L’ancien service est retiré");
+    expect(hint).toContain("systemctl --user disable --now media-analyzer");
+    expect(hint).toContain("puis relancez media-analyzer");
   });
 
   test("the banner stays until the versions match", () => {
