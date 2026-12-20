@@ -361,7 +361,7 @@ poste de développement (2026-12-19) : environ 20 min de banc, dont 16 min de pa
 plus 30 min par série) et la construction (quelques secondes en cache, une dizaine de minutes à
 froid) ; `@nfs`, jamais exécuté jusqu'ici, en ajoute (estimé 5 à 10 min). Prérequis : `uhd_big` et `tr_flood_5m` (`cargo xtask corpus gen --big` : environ 4 Go et
 0,8 Go, plus 0,8 Go pour `ts_cbr25_loop`, sa source) et les outils des tests de la fenêtre (§4).
-Limite : 4 h (`timeout`).
+Limite : 6 h (`timeout`).
 
 PERF.NET.01 se mesure sur un partage NFS à 5 ms de latence monté par
 `packaging/ci/nfs-latency.sh` (`up`, puis `down` même en échec : démontage, conteneur arrêté) :

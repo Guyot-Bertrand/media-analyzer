@@ -270,22 +270,26 @@ fn tauri_missing_message(missing: &[String]) -> String {
 
 /// Le navigateur Chromium de Playwright est-il installé (chemin donné par `@playwright/test`) ?
 fn playwright_browsers(app: &Path) -> Browsers {
-    let status = Command::new("node")
-        .args([
-            "-e",
-            "const { chromium } = require('@playwright/test'); \
-             process.exit(require('node:fs').existsSync(chromium.executablePath()) ? 0 : 1);",
-        ])
-        .current_dir(app)
-        .status();
+    if !tool_present("node") {
+        return Browsers::NodeMissing;
+    }
+    let status = crate::proc::status_limited(
+        "sonde Playwright",
+        Command::new("node")
+            .args([
+                "-e",
+                "const { chromium } = require('@playwright/test'); \
+                 process.exit(require('node:fs').existsSync(chromium.executablePath()) ? 0 : 1);",
+            ])
+            .current_dir(app),
+        PROBE_LIMIT,
+    );
     match status {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Browsers::NodeMissing,
-        Ok(s) if s.success() => Browsers::Present,
+        Ok(Some(s)) if s.success() => Browsers::Present,
         _ => Browsers::Missing,
     }
 }
 
-/// Lance une étape ; affiche son nom en cas d'échec (programme introuvable compris).
 /// Variables du banc de mesure (`MA_MEASURE=1` le lance, environ 3 h) : retirées de chaque
 /// étape, même exportées dans le shell ou posées par l'étape, pour que la CI ne lance jamais le
 /// banc.
@@ -310,12 +314,36 @@ fn step_command(step: &UiStep, extra_args: &[&str]) -> Command {
     cmd
 }
 
-/// Lance l'étape `step` ([`step_command`]) ; rend `true` si elle réussit.
+/// Délai d'une étape de construction, d'installation ou de contrôle (un groupe qui le dépasse est
+/// arrêté, l'étape échoue).
+pub(crate) const BUILD_LIMIT: std::time::Duration = std::time::Duration::from_mins(60);
+/// Délai d'une étape de tests (Vitest, Playwright, bout en bout Tauri).
+pub(crate) const TEST_LIMIT: std::time::Duration = std::time::Duration::from_mins(90);
+/// Délai d'une sonde courte (`node -e`, `pkg-config`, `vainfo`).
+pub(crate) const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Délai de l'étape `name` : tests ([`TEST_LIMIT`]) ou le reste ([`BUILD_LIMIT`]).
+fn step_limit(name: &str) -> std::time::Duration {
+    if ["vitest", "playwright", "bout en bout"]
+        .iter()
+        .any(|t| name.starts_with(t))
+    {
+        TEST_LIMIT
+    } else {
+        BUILD_LIMIT
+    }
+}
+
+/// Lance l'étape `step` ([`step_command`]) sous son délai ([`step_limit`]) ; rend `true` si elle
+/// réussit.
 pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
     println!("==> {}", step.name);
-    let status = step_command(step, extra_args).status();
-    let ok = match status {
-        Ok(s) => s.success(),
+    let ok = match crate::proc::run_limited(
+        step.name,
+        &mut step_command(step, extra_args),
+        step_limit(step.name),
+    ) {
+        Ok(ok) => ok,
         Err(e) => {
             eprintln!("{} : {e}", step.program);
             false
@@ -594,50 +622,6 @@ const VITE_PORT: u16 = 5173;
 /// Attente maximale du démarrage de Vite.
 const VITE_START: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Processus lancés par `serve`, arrêtés sur SIGINT ou SIGTERM de xtask et en fin de `serve`.
-#[derive(Default)]
-struct Children {
-    bridge: Option<u32>,
-    /// Groupe de processus de Vite (npm et ses descendants).
-    vite_group: Option<u32>,
-}
-
-impl Children {
-    /// Arguments de `kill` pour chaque processus encore à arrêter : le groupe de Vite, puis le pont.
-    fn kill_args(&self) -> Vec<Vec<String>> {
-        let mut out = Vec::new();
-        if let Some(group) = self.vite_group {
-            out.push(vec![
-                "-TERM".to_owned(),
-                "--".to_owned(),
-                format!("-{group}"),
-            ]);
-        }
-        if let Some(pid) = self.bridge {
-            out.push(vec!["-TERM".to_owned(), pid.to_string()]);
-        }
-        out
-    }
-
-    /// Envoie SIGTERM au pont et au groupe de Vite (`kill`, sans dépendance à libc).
-    fn stop(&self) {
-        for args in self.kill_args() {
-            let _ = Command::new("kill")
-                .args(&args)
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-    }
-}
-
-/// Oublie le PID du pont une fois récolté (`wait`) : [`Children::stop`] ne le vise plus.
-fn forget_bridge(children: &std::sync::Mutex<Children>) {
-    children
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .bridge = None;
-}
-
 /// Attend qu'un serveur écoute sur `addr` tant que `alive()` est vrai, au plus `timeout`.
 fn wait_listening(
     addr: std::net::SocketAddr,
@@ -661,64 +645,31 @@ fn wait_listening(
     }
 }
 
-/// Lance Vite dans son propre groupe de processus (relais vers le pont `base`) et attend qu'il
-/// écoute sur `addr` ; rend l'enfant s'il a été lancé et le résultat de l'attente.
-fn start_vite(
+/// Fil qui fait tourner Vite dans son propre groupe de processus (relais vers le pont `base`),
+/// jusqu'à sa fin ou jusqu'à `cancel` ; il rend ce que rend [`crate::proc::serve_group`].
+fn spawn_vite(
     root: &Path,
     base: &str,
-    children: &std::sync::Mutex<Children>,
-    addr: std::net::SocketAddr,
-) -> (Option<std::process::Child>, Result<(), String>) {
-    use std::os::unix::process::CommandExt;
-    // Verrou tenu pendant le lancement : un SIGINT arrivé entre le lancement et l'inscription du
-    // groupe ne laisse pas Vite derrière lui (le gestionnaire attend l'inscription).
-    let mut guard = children
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let spawned = Command::new("npm")
-        .args(["run", "dev", "--", "--host", "127.0.0.1", "--port"])
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<anyhow::Result<crate::proc::Ended>> {
+    let mut cmd = Command::new("npm");
+    cmd.args(["run", "dev", "--", "--host", "127.0.0.1", "--port"])
         .arg(VITE_PORT.to_string())
         .arg("--strictPort")
         .env("MA_BRIDGE_URL", base)
-        .current_dir(root.join("app"))
-        .process_group(0)
-        .spawn();
-    let mut child = match spawned {
-        Ok(c) => c,
-        Err(e) => return (None, Err(format!("lancement de Vite : {e}"))),
-    };
-    guard.vite_group = Some(child.id());
-    drop(guard);
-    let ready = wait_listening(addr, || matches!(child.try_wait(), Ok(None)), VITE_START)
-        .map_err(|e| format!("Vite : {e}"));
-    (Some(child), ready)
+        .current_dir(root.join("app"));
+    std::thread::spawn(move || crate::proc::serve_group("Vite", &mut cmd, &cancel, |_| {}))
 }
 
 /// `cargo xtask ui serve` : construit le pont et l'application, lance le pont (et Vite avec
-/// `--dev`, dans son propre groupe de processus), imprime l'URL à ouvrir ; rend la main quand le
-/// pont s'arrête. SIGINT ou SIGTERM de xtask arrêtent le pont et le groupe de Vite. L'URL (qui
-/// porte le jeton) n'est imprimée que si tout a démarré.
+/// `--dev`), chacun dans son propre groupe de processus (module `proc`), imprime l'URL à ouvrir ;
+/// rend la main quand le pont s'arrête. SIGINT ou SIGTERM de xtask arrêtent les deux groupes
+/// (`proc::install_stop_handler`). L'URL (qui porte le jeton) n'est imprimée que si tout a démarré.
 pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
     use std::io::BufRead;
-    let children = std::sync::Arc::new(std::sync::Mutex::new(Children::default()));
-    let stop_all = |c: &std::sync::Mutex<Children>| {
-        c.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop();
-    };
-    {
-        let children = std::sync::Arc::clone(&children);
-        ctrlc::set_handler(move || {
-            let c = children
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if c.bridge.is_none() && c.vite_group.is_none() {
-                // Rien de lancé (construction en cours) ou tout est récolté : xtask s'arrête.
-                std::process::exit(130);
-            }
-            c.stop();
-        })?;
-    }
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    crate::proc::install_stop_handler()?;
     let (version, feature) = crate::ci::libavcodec_feature()?;
     println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
     let installed = root.join("app/node_modules").is_dir();
@@ -731,51 +682,64 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
     if args.dev && std::net::TcpStream::connect(vite_addr).is_ok() {
         anyhow::bail!("port {VITE_PORT} déjà pris : arrêter le serveur qui l'occupe");
     }
-    // Verrou tenu pendant le lancement (même raison que pour Vite, `start_vite`).
-    let mut guard = children
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut bridge = Command::new(bridge_bin(root, args.release))
-        .args(bridge_args(root, args))
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("lancement de ma-bridge : {e}"))?;
-    guard.bridge = Some(bridge.id());
-    drop(guard);
-    let mut lines = std::io::BufReader::new(bridge.stdout.take().expect("sortie du pont")).lines();
-    let url = lines
-        .by_ref()
-        .map_while(Result::ok)
-        .find_map(|l| l.strip_prefix("URL: ").map(str::to_owned));
-    let Some(url) = url else {
-        let _ = bridge.wait();
-        forget_bridge(&children);
+    let bridge_cancel = Arc::new(AtomicBool::new(false));
+    let (url_tx, url_rx) = std::sync::mpsc::channel::<String>();
+    let bridge = {
+        let mut cmd = Command::new(bridge_bin(root, args.release));
+        cmd.args(bridge_args(root, args))
+            .stdout(std::process::Stdio::piped());
+        let cancel = Arc::clone(&bridge_cancel);
+        std::thread::spawn(move || {
+            crate::proc::serve_group("ma-bridge", &mut cmd, &cancel, |child| {
+                let out = child.stdout.take().expect("sortie du pont");
+                // Première ligne `URL: …` rendue au fil principal ; le reste de la sortie est
+                // recopié (le tube ne doit jamais se remplir).
+                std::thread::spawn(move || {
+                    let mut url_tx = Some(url_tx);
+                    for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                        match (line.strip_prefix("URL: "), url_tx.take()) {
+                            (Some(u), Some(tx)) => {
+                                let _ = tx.send(u.to_owned());
+                            }
+                            (_, tx) => {
+                                url_tx = tx;
+                                println!("{line}");
+                            }
+                        }
+                    }
+                });
+            })
+        })
+    };
+    let Ok(url) = url_rx.recv() else {
+        bridge_cancel.store(true, Ordering::SeqCst);
+        let ended = bridge.join();
+        if let Ok(Err(e)) = ended {
+            return Err(e);
+        }
         anyhow::bail!("ma-bridge s'est arrêté sans imprimer son URL");
     };
-    // Le reste de la sortie du pont est recopié (le tube ne doit jamais se remplir).
-    std::thread::spawn(move || {
-        for line in lines.map_while(Result::ok) {
-            println!("{line}");
-        }
-    });
+    let vite_cancel = Arc::new(AtomicBool::new(false));
     let mut vite = None;
     let open = if args.dev {
         let started = dev_urls(&url)
             .ok_or_else(|| format!("URL du pont illisible : {url}"))
             .and_then(|(base, open)| {
-                let (child, ready) = start_vite(root, &base, &children, vite_addr);
-                vite = child;
+                let thread = spawn_vite(root, &base, Arc::clone(&vite_cancel));
+                let ready = wait_listening(vite_addr, || !thread.is_finished(), VITE_START)
+                    .map_err(|e| format!("Vite : {e}"));
+                vite = Some(thread);
                 ready.map(|()| open)
             });
         match started {
             Ok(open) => open,
             Err(e) => {
-                stop_all(&children);
-                let _ = bridge.wait();
-                forget_bridge(&children);
-                if let Some(mut v) = vite {
-                    let _ = v.wait();
+                vite_cancel.store(true, Ordering::SeqCst);
+                bridge_cancel.store(true, Ordering::SeqCst);
+                if let Some(v) = vite {
+                    let _ = v.join();
                 }
+                let _ = bridge.join();
                 anyhow::bail!("{e}");
             }
         }
@@ -783,14 +747,14 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
         url
     };
     println!("URL: {open}");
-    let status = bridge.wait()?;
-    // Pont récolté : son PID peut être repris par un autre processus, plus de SIGTERM pour lui.
-    forget_bridge(&children);
-    stop_all(&children);
-    if let Some(mut v) = vite {
-        let _ = v.wait();
+    let status = bridge
+        .join()
+        .map_err(|_| anyhow::anyhow!("fil du pont interrompu"))?;
+    vite_cancel.store(true, Ordering::SeqCst);
+    if let Some(v) = vite {
+        let _ = v.join();
     }
-    Ok(status.success())
+    Ok(status?.is_some_and(|s| s.success()))
 }
 
 // Contrôle des couleurs en dur : exécuté par le test `app_sources_have_no_hex_colors` (UI.THEME.01,
@@ -949,21 +913,6 @@ mod tests {
             PathBuf::from("/repo/target")
         );
         assert!(target_dir(root).is_absolute());
-    }
-
-    /// Revue finale M6a R-m1 : un pont récolté n'est plus visé par SIGTERM.
-    #[test]
-    fn reaped_bridge_is_never_signalled() {
-        let c = std::sync::Mutex::new(Children {
-            bridge: Some(4242),
-            vite_group: Some(77),
-        });
-        assert_eq!(c.lock().unwrap().kill_args().len(), 2);
-        forget_bridge(&c);
-        assert_eq!(
-            c.lock().unwrap().kill_args(),
-            vec![vec!["-TERM".to_owned(), "--".to_owned(), "-77".to_owned()]]
-        );
     }
 
     fn fixtures() -> PathBuf {
@@ -1476,5 +1425,32 @@ mod tests {
         let (out, ran) = run_fake(Browsers::Present);
         assert_eq!(ran.last(), Some(&"playwright mock"));
         assert_eq!(out.map(|v| v.len()), Some(2));
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn test_steps_get_the_test_limit_and_the_rest_the_build_limit() {
+        for t in [
+            "vitest",
+            "playwright mock",
+            "playwright bridge",
+            "bout en bout Tauri",
+        ] {
+            assert_eq!(step_limit(t), TEST_LIMIT, "{t}");
+        }
+        for b in [
+            "npm ci",
+            "build app",
+            "types",
+            "lint",
+            "cargo deb",
+            "build media-analyzer",
+        ] {
+            assert_eq!(step_limit(b), BUILD_LIMIT, "{b}");
+        }
     }
 }

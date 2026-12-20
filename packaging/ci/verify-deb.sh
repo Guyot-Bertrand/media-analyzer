@@ -80,7 +80,7 @@ fi
 media-analyzer --version
 # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
 # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
-hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop'
+hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop|test_frame_stats'
 if grep -a -q -E "$hooks" /usr/bin/media-analyzer; then
   grep -a -o -E "$hooks" /usr/bin/media-analyzer | sort -u
   echo "::error::crochets de test dans /usr/bin/media-analyzer (voir ci-dessus)"
