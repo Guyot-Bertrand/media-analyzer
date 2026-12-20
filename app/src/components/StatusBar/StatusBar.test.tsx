@@ -248,7 +248,7 @@ describe("status bar", () => {
     expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "token");
     expect(plain(screen.getByTestId("connection").textContent)).toBe("Jeton du pont requis");
     expect(plain(screen.getByTestId("status-live").textContent)).toBe(
-      "Jeton du pont absent ou refusé : ouvrir l’URL imprimée au lancement, ou celle que donne « media-analyzer url --with-token ».",
+      "Jeton du pont absent ou refusé : relancer « media-analyzer --browser » et ouvrir l’URL qu’il imprime.",
     );
     expect(screen.getByRole("button", { name: "Reconnecter" })).toBeInTheDocument();
   });

@@ -662,7 +662,7 @@ async function readInfo(host: Host): Promise<HostInfo> {
 }
 
 /** Détail technique d'un jeton absent ou refusé (le texte montré est `err-transport-token`). */
-const TOKEN_HINT = "jeton du pont absent ou refusé : URL imprimée au lancement, ou media-analyzer url --with-token";
+const TOKEN_HINT = "jeton du pont absent ou refusé : relancer media-analyzer --browser et ouvrir l'URL imprimée";
 
 /**
  * Connexion au pont : lit `host/info` (avec `token` s'il est connu ; retenté tant que le pont n'est

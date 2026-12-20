@@ -167,7 +167,7 @@ pub fn open_app(
                 let _ = writeln!(
                     err,
                     "navigateur non ouvert (page de lancement {} : {e}) : ouvrir à la main \
-                     l'URL de « media-analyzer url --with-token »",
+                     l'URL imprimée ci-dessus (ligne « URL: »)",
                     page_dir.join(LAUNCH_PAGE).display()
                 );
                 return;

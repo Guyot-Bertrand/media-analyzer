@@ -79,7 +79,7 @@ err-internal = Erreur interne du moteur.
 
 ## Échecs du transport (pont ou enregistrements) : le détail technique n'est pas affiché
 err-transport-disconnected = Connexion au moteur perdue.
-err-transport-token = Jeton du pont absent ou refusé : ouvrir l’URL imprimée au lancement, ou celle que donne « media-analyzer url --with-token ».
+err-transport-token = Jeton du pont absent ou refusé : relancer « media-analyzer --browser » et ouvrir l’URL qu’il imprime.
 err-transport-unknown-method = Requête refusée par le moteur : opération inconnue.
 err-transport-bad-request = Requête refusée par le moteur : requête mal formée.
 err-transport-bytes-method = Requête refusée par le moteur : opération appelée par la mauvaise voie.

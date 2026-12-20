@@ -87,59 +87,90 @@ if grep -a -q -E "$hooks" /usr/bin/media-analyzer; then
   exit 1
 fi
 desktop-file-validate /usr/share/applications/media-analyzer.desktop
-# Pas de session utilisateur systemd dans le conteneur : sans XDG_RUNTIME_DIR,
-# `systemd-analyze verify --user` échoue avant de lire l'unité (« Failed to lookup
-# RuntimeDirectory path »). Un dossier d'exécution vide lui suffit, et l'unité est bien
-# vérifiée (un ExecStart introuvable la fait échouer).
-XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
-# Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
-url=http://127.0.0.1:27820/media-analyzer/
+# Plus de service de session : aucun fichier systemd dans le paquet.
+if dpkg -L media-analyzer | grep -i systemd; then
+  echo "::error::fichier systemd dans le paquet (voir ci-dessus)"
+  exit 1
+fi
+# Installation par-dessus une 0.7.0 : le lien d'activation globale qu'elle a pu laisser
+# (dangereux : il pointe vers une unité retirée) est supprimé par le postinst.
+wants=/etc/systemd/user/default.target.wants
+$sudo mkdir -p "$wants"
+$sudo ln -sf /usr/lib/systemd/user/media-analyzer.service "$wants/media-analyzer.service"
+apt_install --reinstall "$deb"
+if [ -e "$wants/media-analyzer.service" ] || [ -L "$wants/media-analyzer.service" ]; then
+  echo "::error::$wants/media-analyzer.service resté après l'installation"
+  exit 1
+fi
+echo "ancienne activation du service retirée à l'installation"
+# Essai : `--browser --no-browser`, port libre et jeton de session lus sur la ligne « URL: » ;
+# arrêt par SIGTERM, code 0.
 # Dans un conteneur de job, GitHub fixe HOME=/github/home, monté depuis l'hôte et
 # appartenant à un autre compte que root : le moteur refuse à raison ce dossier de
 # travail (ancêtre non sûr). On lance donc avec le HOME réel du compte (/root en conteneur).
-HOME="$(getent passwd "$(id -u)" | cut -d: -f6)" media-analyzer serve &
+: >out.txt
+HOME="$(getent passwd "$(id -u)" | cut -d: -f6)" media-analyzer --browser --no-browser >out.txt &
 pid=$!
 # Arrêt sur un échec : SIGTERM seulement si le processus tourne encore, sinon son code.
-stop_serve() {
+stop_app() {
   if kill -0 "$pid" 2>/dev/null; then
     kill -TERM "$pid" 2>/dev/null || :
   else
     status=0
     wait "$pid" || status=$?
-    echo "media-analyzer serve déjà arrêté (code $status)"
+    echo "media-analyzer --browser déjà arrêté (code $status)"
   fi
 }
 up=
+url=
 for _ in $(seq 30); do
-  if curl -fs --max-time 2 -o /dev/null "$url"; then up=1; break; fi
+  url=$(sed -n 's/^URL: //p' out.txt | head -n 1)
+  if [ -n "$url" ]; then up=1; break; fi
   if ! kill -0 "$pid" 2>/dev/null; then
     status=0
     wait "$pid" || status=$?
-    echo "::error::media-analyzer serve s'est arrêté avant de répondre (code $status)"
+    echo "::error::media-analyzer --browser s'est arrêté avant d'imprimer son URL (code $status)"
     exit 1
   fi
   sleep 0.5
 done
 if [ -z "$up" ]; then
-  echo "::error::$url ne répond pas après 30 essais"
-  stop_serve
+  echo "::error::aucune ligne « URL: » après 30 essais"
+  stop_app
   exit 1
 fi
-code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
+# `url` : http://127.0.0.1:<port>/media-analyzer/?token=<jeton> ; base sans jeton.
+base=${url%%\?token=*}
+token=${url##*\?token=}
+if [ "$base" = "$url" ] || ! [[ $token =~ ^[0-9a-f]{64}$ ]] || [[ $base == *:27820/* ]]; then
+  echo "::error::URL inattendue (jeton de session de 64 hexadécimaux, port libre attendus)"
+  stop_app
+  exit 1
+fi
+code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$base") || :
 if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
-  echo "::error::$url : code $code, ou page d'accueil inattendue"
-  stop_serve
+  echo "::error::$base : code $code, ou page d'accueil inattendue"
+  stop_app
   exit 1
 fi
 # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
 asset=$(grep -o 'assets/index-[^"]*\.js' index.html | head -n 1)
 code=
 if [ -n "$asset" ]; then
-  code=$(curl -sS --max-time 2 -o /dev/null -D asset.headers -w '%{http_code}' "$url$asset") || :
+  code=$(curl -sS --max-time 2 -o /dev/null -D asset.headers -w '%{http_code}' "$base$asset") || :
 fi
 if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
-  echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
-  stop_serve
+  echo "::error::$base$asset : code $code, ou sans Cache-Control immutable"
+  stop_app
+  exit 1
+fi
+# Routes du pont : 401 sans le jeton, 200 avec.
+info="${base}host/info"
+without=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' -H 'x-ma-client: 1' "$info") || :
+with=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' -H 'x-ma-client: 1' -H "x-ma-token: $token" "$info") || :
+if [ "$without" != 401 ] || [ "$with" != 200 ]; then
+  echo "::error::$info : $without sans jeton (401 attendu), $with avec (200 attendu)"
+  stop_app
   exit 1
 fi
 # Le processus peut être sorti entre le dernier essai et ici : dit, pas un échec muet de
@@ -147,7 +178,7 @@ fi
 if ! kill -0 "$pid" 2>/dev/null; then
   status=0
   wait "$pid" || status=$?
-  echo "::error::media-analyzer serve s'est arrêté avant SIGTERM (code $status)"
+  echo "::error::media-analyzer --browser s'est arrêté avant SIGTERM (code $status)"
   exit 1
 fi
 kill -TERM "$pid" 2>/dev/null || :
@@ -157,14 +188,14 @@ for _ in $(seq 20); do
   sleep 0.5
 done
 if kill -0 "$pid" 2>/dev/null; then
-  echo "::error::media-analyzer serve tourne encore 10 s après SIGTERM"
+  echo "::error::media-analyzer --browser tourne encore 10 s après SIGTERM"
   kill -KILL "$pid" 2>/dev/null || :
   exit 1
 fi
 status=0
 wait "$pid" || status=$?
 if [ "$status" -ne 0 ]; then
-  echo "::error::media-analyzer serve est sorti en $status après SIGTERM (0 attendu)"
+  echo "::error::media-analyzer --browser est sorti en $status après SIGTERM (0 attendu)"
   exit 1
 fi
-echo "serve : $url → 200, sortie en 0 après SIGTERM"
+echo "--browser : $base → 200, routes du pont 401 sans jeton / 200 avec, sortie en 0 après SIGTERM"

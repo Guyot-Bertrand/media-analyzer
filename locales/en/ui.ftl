@@ -79,7 +79,7 @@ err-internal = Internal engine error.
 
 ## Échecs du transport (pont ou enregistrements) : le détail technique n'est pas affiché
 err-transport-disconnected = Connection to the engine lost.
-err-transport-token = Bridge token missing or refused: open the URL printed at launch, or the one given by “media-analyzer url --with-token”.
+err-transport-token = Bridge token missing or refused: relaunch “media-analyzer --browser” and open the URL it prints.
 err-transport-unknown-method = Request rejected by the engine: unknown operation.
 err-transport-bad-request = Request rejected by the engine: malformed request.
 err-transport-bytes-method = Request rejected by the engine: operation called through the wrong channel.

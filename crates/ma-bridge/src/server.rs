@@ -38,7 +38,7 @@ pub enum Auth {
     /// Jeton tiré au lancement (binaire `ma-bridge`, `cargo xtask ui serve`, tests).
     #[default]
     Random,
-    /// Jeton imposé (jeton persistant du binaire installé, tests).
+    /// Jeton imposé (tests : jeton connu d'avance).
     Fixed(String),
     /// Aucun jeton : les gardes de jeton laissent passer ; `Host` et `Origin` restent contrôlés
     /// sur toutes les routes.
@@ -52,8 +52,6 @@ pub enum Auth {
 pub enum Mode {
     /// Binaire installé lancé au premier plan (menu des applications, terminal).
     Foreground,
-    /// Binaire installé en service de session (`media-analyzer serve`).
-    Serve,
     /// Développement : binaire `ma-bridge`, `cargo xtask ui serve`, tests.
     #[default]
     Dev,
