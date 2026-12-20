@@ -32,15 +32,16 @@ const READ_WAIT: Duration = Duration::from_secs(5);
 /// Intervalle de surveillance d'un enfant.
 const POLL: Duration = Duration::from_millis(100);
 
-/// Groupe en cours, demande d'arrêt reçue, et étapes à défaire en cours ([`hold_exit`]).
+/// Groupes en cours (un seul, sauf pour `ui serve` : pont et Vite), demande d'arrêt reçue, et
+/// étapes à défaire en cours ([`hold_exit`]).
 struct State {
-    group: Option<u32>,
+    groups: Vec<u32>,
     stopped: bool,
     holds: usize,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    group: None,
+    groups: Vec::new(),
     stopped: false,
     holds: 0,
 });
@@ -61,16 +62,18 @@ pub fn install_stop_handler() -> anyhow::Result<()> {
 pub fn request_stop() {
     let mut s = state();
     s.stopped = true;
-    match (stop_action(s.group.is_some(), s.holds), s.group) {
-        (StopAction::SignalGroup, Some(g)) => {
-            signal_group(g, Some(Signal::SIGTERM), &killpg);
+    match stop_action(!s.groups.is_empty(), s.holds) {
+        StopAction::SignalGroup => {
+            for g in &s.groups {
+                signal_group(*g, Some(Signal::SIGTERM), &killpg);
+            }
         }
         // Une étape à défaire est en cours (partage NFS monté) : la demande est gardée, les
         // lancements suivants sont refusés et l'appelant défait l'étape ([`cleanup_limited`]).
-        (StopAction::Defer, _) | (StopAction::SignalGroup, None) => {}
+        StopAction::Defer => {}
         // Sous test, plusieurs tests partagent parfois un processus : jamais de sortie.
-        (StopAction::Exit, _) if cfg!(test) => {}
-        (StopAction::Exit, _) => std::process::exit(130),
+        StopAction::Exit if cfg!(test) => {}
+        StopAction::Exit => std::process::exit(130),
     }
 }
 
@@ -121,6 +124,11 @@ pub fn status_limited(
     run_group(name, cmd, limit, |_| {})
 }
 
+/// Retire `group` des groupes en cours.
+fn forget_group(group: u32) {
+    state().groups.retain(|g| *g != group);
+}
+
 /// Envoi d'un signal à un groupe (`killpg`, ou un substitut sous test).
 type Sender = dyn Fn(Pid, Option<Signal>) -> nix::Result<()>;
 
@@ -146,12 +154,17 @@ fn signal_group(group: u32, sig: Option<Signal>, send: &Sender) -> bool {
     }
 }
 
-/// Nombre de processus vivants (hors zombies) du groupe `group`, lus dans `/proc`.
-pub fn live_members(group: u32) -> usize {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return 0;
-    };
-    dir.filter_map(Result::ok)
+/// Nombre de processus vivants (hors zombies) du groupe `group`, lus dans `/proc`. `/proc`
+/// illisible : erreur, jamais « groupe vide ».
+pub fn live_members(group: u32) -> std::io::Result<usize> {
+    live_members_in(std::path::Path::new("/proc"), group)
+}
+
+/// [`live_members`] sur la racine `root` (un faux `/proc` sous test).
+fn live_members_in(root: &std::path::Path, group: u32) -> std::io::Result<usize> {
+    let dir = std::fs::read_dir(root)?;
+    Ok(dir
+        .filter_map(Result::ok)
         .filter(|e| {
             e.file_name()
                 .to_string_lossy()
@@ -169,29 +182,40 @@ pub fn live_members(group: u32) -> usize {
             let pgrp = f.nth(1).and_then(|v| v.parse::<u32>().ok());
             pgrp == Some(group) && state != Some("Z") && state != Some("X")
         })
-        .count()
+        .count())
 }
+
+/// Dénombrement des membres vivants d'un groupe ([`live_members`], ou un substitut sous test).
+type Members = dyn Fn(u32) -> std::io::Result<usize>;
+
+/// Fin du chef ([`chief_ended`], ou un substitut sous test).
+type ChiefEnd = dyn Fn(&Child) -> anyhow::Result<bool>;
 
 /// SIGTERM au groupe, SIGKILL s'il a encore des membres vivants après `grace` ; vrai si le groupe
-/// est vide à la fin. Le chef n'est pas récolté ici.
-fn stop_group(group: u32, grace: Duration, send: &Sender) -> bool {
+/// est vide à la fin. Le chef n'est pas récolté ici. `/proc` illisible : erreur.
+fn stop_group(
+    group: u32,
+    grace: Duration,
+    send: &Sender,
+    members: &Members,
+) -> anyhow::Result<bool> {
     signal_group(group, Some(Signal::SIGTERM), send);
-    if wait_empty(group, grace) {
-        return true;
+    if wait_empty(group, grace, members)? {
+        return Ok(true);
     }
     signal_group(group, Some(Signal::SIGKILL), send);
-    wait_empty(group, KILL_WAIT)
+    wait_empty(group, KILL_WAIT, members)
 }
 
-/// Attend au plus `limit` que le groupe n'ait plus de membre vivant.
-fn wait_empty(group: u32, limit: Duration) -> bool {
+/// Attend au plus `limit` que le groupe n'ait plus de membre vivant ; `/proc` illisible : erreur.
+fn wait_empty(group: u32, limit: Duration, members: &Members) -> anyhow::Result<bool> {
     let deadline = Instant::now() + limit;
     loop {
-        if live_members(group) == 0 {
-            return true;
+        if members(group).map_err(|e| anyhow::anyhow!("lecture de /proc impossible : {e}"))? == 0 {
+            return Ok(true);
         }
         if Instant::now() >= deadline {
-            return false;
+            return Ok(false);
         }
         std::thread::sleep(POLL);
     }
@@ -209,7 +233,7 @@ fn chief_ended(child: &Child) -> anyhow::Result<bool> {
 }
 
 /// Fin d'un enfant à durée limitée : son statut, ou `None` si son délai a expiré.
-type Ended = Option<ExitStatus>;
+pub type Ended = Option<ExitStatus>;
 
 /// Lance `cmd` dans son propre groupe, entrée vide, et attend sa fin au plus `limit`.
 /// Expiration : groupe arrêté, `Ok(None)`. Demande d'arrêt : groupe arrêté, erreur. Groupe
@@ -221,19 +245,61 @@ fn run_group(
     limit: Duration,
     on_spawn: impl FnOnce(&mut Child),
 ) -> anyhow::Result<Ended> {
-    run_group_with(name, cmd, limit, on_spawn, &killpg, false)
+    run_group_with(name, cmd, limit, on_spawn, false, &REAL)
 }
+
+/// Service de longue durée (`ui serve` : pont, Vite) : comme [`run_group`], sans durée utile
+/// (une semaine) ; `cancel` levé par l'appelant arrête le groupe sans erreur (`None`). Une demande
+/// d'arrêt de xtask l'arrête comme les autres (erreur).
+pub fn serve_group(
+    name: &str,
+    cmd: &mut Command,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_spawn: impl FnOnce(&mut Child),
+) -> anyhow::Result<Ended> {
+    const WEEK: Duration = Duration::from_hours(7 * 24);
+    let env = Env {
+        cancel: Some(cancel),
+        ..REAL
+    };
+    run_group_with(name, cmd, WEEK, on_spawn, false, &env)
+}
+
+/// Ce que `run_group_with` appelle hors de lui-même, remplaçable sous test : envoi des signaux,
+/// attente du chef, lecture de `/proc`. `cancel` : arrêt demandé par l'appelant seul (sans
+/// erreur : [`Ended`] vaut `None`).
+struct Env<'a> {
+    send: &'a Sender,
+    ended: &'a ChiefEnd,
+    members: &'a Members,
+    cancel: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+const REAL: Env<'static> = Env {
+    send: &killpg,
+    ended: &chief_ended,
+    members: &live_members,
+    cancel: None,
+};
 
 /// `cleanup` : étape de nettoyage, lancée et menée à son terme (dans son délai) même après une
 /// demande d'arrêt ; son groupe n'est pas inscrit, une demande d'arrêt ne l'interrompt pas.
+/// `ended` et `members` : attente du chef et lecture de `/proc` (substituts sous test). Une erreur
+/// de l'un ou de l'autre arrête quand même le groupe avant d'être rendue.
 fn run_group_with(
     name: &str,
     cmd: &mut Command,
     limit: Duration,
     on_spawn: impl FnOnce(&mut Child),
-    send: &Sender,
     cleanup: bool,
+    env: &Env,
 ) -> anyhow::Result<Ended> {
+    let Env {
+        send,
+        ended,
+        members,
+        cancel,
+    } = *env;
     cmd.process_group(0).stdin(Stdio::null());
     let mut s = state();
     anyhow::ensure!(cleanup || !s.stopped, "{name} : arrêt demandé, non lancé");
@@ -243,31 +309,68 @@ fn run_group_with(
     let group = child.id();
     // Inscription sous le verrou : un signal reçu entre le lancement et l'inscription attend.
     if !cleanup {
-        s.group = Some(group);
+        s.groups.push(group);
     }
     drop(s);
     on_spawn(&mut child);
     let deadline = Instant::now() + limit;
     let finished = loop {
-        if chief_ended(&child)? {
-            break true;
+        match ended(&child) {
+            Ok(true) => break true,
+            Ok(false) => {}
+            Err(e) => {
+                // Attente en échec : le groupe ne reste pas en vie, l'erreur est rendue.
+                let _ = stop_group(group, GRACE, send, members);
+                if !cleanup {
+                    forget_group(group);
+                }
+                if matches!(ended(&child), Ok(true)) {
+                    let _ = child.wait();
+                }
+                return Err(e);
+            }
         }
-        if (!cleanup && state().stopped) || Instant::now() >= deadline {
+        let cancelled = cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst));
+        if (!cleanup && state().stopped) || cancelled || Instant::now() >= deadline {
             break false;
         }
         std::thread::sleep(POLL);
     };
-    // Groupe vidé avant la récolte du chef : son identifiant reste réservé jusque-là.
-    let emptied = (finished && live_members(group) == 0) || stop_group(group, GRACE, send);
+    // Groupe vidé avant la récolte du chef : son identifiant reste réservé jusque-là. Lecture de
+    // `/proc` en échec : groupe arrêté par signaux au mieux, erreur rendue.
+    let emptied = match if finished {
+        members(group).map(|n| n == 0)
+    } else {
+        Ok(false)
+    } {
+        Ok(true) => Ok(true),
+        Ok(false) => stop_group(group, GRACE, send, members),
+        Err(e) => {
+            let _ = stop_group(group, GRACE, send, members);
+            Err(anyhow::anyhow!("lecture de /proc impossible : {e}"))
+        }
+    };
+    let emptied = match emptied {
+        Ok(v) => v,
+        Err(e) => {
+            if !cleanup {
+                forget_group(group);
+            }
+            if matches!(ended(&child), Ok(true)) {
+                let _ = child.wait();
+            }
+            return Err(anyhow::anyhow!("{name} : {e}"));
+        }
+    };
     let stopped = {
         let mut s = state();
         if !cleanup {
-            s.group = None;
+            s.groups.retain(|g| *g != group);
         }
         s.stopped && !cleanup
     };
     // Groupe resté plein : le chef n'est récolté que s'il a fini (jamais d'attente sans fin).
-    let status = if emptied || chief_ended(&child)? {
+    let status = if emptied || ended(&child)? {
         Some(child.wait()?)
     } else {
         None
@@ -281,6 +384,9 @@ fn run_group_with(
         !stopped,
         "{name} : arrêt demandé, groupe de processus arrêté"
     );
+    if !finished && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+        return Ok(None);
+    }
     if !finished {
         eprintln!("{name} : délai de {} s dépassé, arrêté", limit.as_secs());
         return Ok(None);
@@ -298,7 +404,7 @@ pub fn run_limited(name: &str, cmd: &mut Command, limit: Duration) -> anyhow::Re
 /// après une demande d'arrêt, groupe arrêté à l'expiration de `limit` ; vrai si elle a réussi
 /// dans son délai.
 pub fn cleanup_limited(name: &str, cmd: &mut Command, limit: Duration) -> anyhow::Result<bool> {
-    let ended = run_group_with(name, cmd, limit, |_| {}, &killpg, true)?;
+    let ended = run_group_with(name, cmd, limit, |_| {}, true, &REAL)?;
     Ok(ended.is_some_and(|s| s.success()))
 }
 
@@ -314,14 +420,14 @@ pub fn output_limited(name: &str, cmd: &mut Command, limit: Duration) -> anyhow:
         readers.extend([out, err]);
     })?;
     // Groupe vide : les tubes sont fermés ; attente bornée quand même.
-    let mut texts = readers.into_iter().map(|r| {
-        r.and_then(|rx| rx.recv_timeout(READ_WAIT).ok())
-            .unwrap_or_default()
+    let mut texts = readers.into_iter().map(|r| match r {
+        Some(rx) => rx
+            .recv_timeout(READ_WAIT)
+            .map_err(|_| anyhow::anyhow!("{name} : sortie non lue en {READ_WAIT:?}")),
+        None => Ok(Vec::new()),
     });
-    let (stdout, stderr) = (
-        texts.next().unwrap_or_default(),
-        texts.next().unwrap_or_default(),
-    );
+    let stdout = texts.next().unwrap_or_else(|| Ok(Vec::new()))?;
+    let stderr = texts.next().unwrap_or_else(|| Ok(Vec::new()))?;
     let Some(status) = ended else {
         anyhow::bail!("{name} : délai de {} s dépassé", limit.as_secs());
     };
@@ -448,7 +554,7 @@ mod tests {
         assert!(!ok);
         // Enfant qui ignore SIGTERM : achevé par SIGKILL après le délai de grâce.
         assert_eq!(t.alive(), Vec::<i32>::new());
-        assert_eq!(live_members(t.group().unwrap()), 0);
+        assert_eq!(live_members(t.group().unwrap()).unwrap(), 0);
         assert!(t0.elapsed() < Duration::from_secs(1) + GRACE + KILL_WAIT + Duration::from_secs(2));
     }
 
@@ -466,11 +572,11 @@ mod tests {
         // Demande d'arrêt dès que le groupe est inscrit, attente bornée à 30 s.
         let stopper = std::thread::spawn(|| {
             let deadline = Instant::now() + Duration::from_secs(30);
-            while state().group.is_none() && Instant::now() < deadline {
+            while state().groups.is_empty() && Instant::now() < deadline {
                 std::thread::sleep(POLL);
             }
             std::thread::sleep(Duration::from_millis(300));
-            if state().group.is_some() {
+            if !state().groups.is_empty() {
                 request_stop();
             }
         });
@@ -527,14 +633,88 @@ mod tests {
             &mut t.tree(LIFE_S),
             Duration::from_millis(500),
             |_| {},
-            refuse,
             false,
+            &Env {
+                send: refuse,
+                ..REAL
+            },
         )
         .unwrap_err();
         assert!(err.to_string().contains("impossible à arrêter"), "{err}");
         // Le groupe est bien resté vivant (chef, sous-shell, `sleep`) : le nettoyage de l'essai
         // l'arrête.
         assert_ne!(t.alive(), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn expired_pipe_read_is_an_error() {
+        let t = Trial::new("pipe");
+        // Le chef sort 0 ; un petit-enfant détaché (autre groupe) garde le tube de sortie ouvert.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("setsid sleep {LIFE_S} >&1 & exit 0")])
+            .env(MARK, t.mark());
+        let err = output_limited("détaché", &mut cmd, Duration::from_secs(10)).unwrap_err();
+        assert!(err.to_string().contains("détaché"), "{err}");
+        assert!(err.to_string().contains("non lue"), "{err}");
+    }
+
+    #[test]
+    fn chief_wait_error_still_stops_the_group() {
+        let t = Trial::new("chiefwait");
+        let broken: &ChiefEnd = &|_| Err(anyhow::anyhow!("attente cassée"));
+        let err = run_group_with(
+            "essai",
+            &mut t.tree(LIFE_S),
+            Duration::from_secs(LIFE_S.into()),
+            |_| {},
+            false,
+            &Env {
+                ended: broken,
+                ..REAL
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("attente cassée"), "{err}");
+        assert_eq!(t.alive(), Vec::<i32>::new());
+        assert_eq!(state().groups, Vec::<u32>::new());
+    }
+
+    #[test]
+    fn unreadable_proc_is_not_an_empty_group() {
+        assert!(live_members_in(std::path::Path::new("/nonexistent"), 12_345).is_err());
+        let unreadable: &Members = &|_| Err(std::io::Error::other("illisible"));
+        assert!(wait_empty(12_345, Duration::from_millis(200), unreadable).is_err());
+        let t = Trial::new("noproc");
+        let err = run_group_with(
+            "essai",
+            &mut t.tree(0),
+            Duration::from_secs(LIFE_S.into()),
+            |_| {},
+            false,
+            &Env {
+                members: unreadable,
+                ..REAL
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("illisible"), "{err}");
+    }
+
+    #[test]
+    fn cancelled_service_group_is_stopped_without_error() {
+        let t = Trial::new("serve");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let ended = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            serve_group("service", &mut t.tree(LIFE_S), &cancel, |_| {})
+        })
+        .unwrap();
+        assert!(ended.is_none());
+        assert_eq!(t.alive(), Vec::<i32>::new());
+        assert_eq!(state().groups, Vec::<u32>::new());
     }
 
     #[test]

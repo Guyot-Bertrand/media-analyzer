@@ -226,11 +226,12 @@ pub fn package_file_name(format: Format, version: &str, release: &str, arch: &st
 /// Chaînes que seuls les crochets de test (feature `test-hooks` de `ma-app`, `ma-desktop`,
 /// `ma-bridge` et `ma-ts`) mettent dans le binaire : variables lues à l'exécution et commande
 /// Tauri du dépôt simulé. Absentes d'un binaire livré (vérifié par [`test_hook_markers`]).
-pub const TEST_HOOK_MARKERS: [&str; 4] = [
+pub const TEST_HOOK_MARKERS: [&str; 5] = [
     "MA_TEST_DIALOG",
     "MA_TEST_LOG",
     "MA_TEST_HOLD_INDEX",
     "test_drop",
+    "test_frame_stats",
 ];
 
 /// Marqueurs des crochets de test ([`TEST_HOOK_MARKERS`]) présents dans `binary` (octets).

@@ -161,11 +161,14 @@ pub fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
              <préfixe> (BUILD.md)"
         );
     }
-    let out = Command::new("pkg-config")
-        .args(["--modversion", "libavcodec"])
-        .envs(pkg_config_env(embedded.as_deref()))
-        .output()
-        .map_err(|e| anyhow::anyhow!("pkg-config introuvable ({e}) : voir BUILD.md"))?;
+    let out = crate::proc::output_limited(
+        "pkg-config",
+        Command::new("pkg-config")
+            .args(["--modversion", "libavcodec"])
+            .envs(pkg_config_env(embedded.as_deref())),
+        crate::ui::PROBE_LIMIT,
+    )
+    .map_err(|e| anyhow::anyhow!("pkg-config inutilisable ({e}) : voir BUILD.md"))?;
     if let Some(pc) = &embedded {
         anyhow::ensure!(
             out.status.success(),
@@ -186,9 +189,12 @@ pub fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
 
 /// VPP détectée par `vainfo` (absent ou en échec : non détectée).
 fn vpp_present() -> bool {
-    Command::new("vainfo")
-        .output()
-        .is_ok_and(|o| o.status.success() && vainfo_has_vpp(&String::from_utf8_lossy(&o.stdout)))
+    crate::proc::output_limited(
+        "vainfo",
+        &mut Command::new("vainfo"),
+        crate::ui::PROBE_LIMIT,
+    )
+    .is_ok_and(|o| o.status.success() && vainfo_has_vpp(&String::from_utf8_lossy(&o.stdout)))
 }
 
 fn render_node_present() -> bool {
@@ -222,15 +228,23 @@ fn step(
     env: &[(&str, &str)],
 ) -> anyhow::Result<bool> {
     println!("==> {name}");
-    let status = Command::new(program)
-        .args(args)
-        .envs(env.iter().copied())
-        .current_dir(root)
-        .status()?;
-    if !status.success() {
+    let limit = if name.starts_with("tests") {
+        crate::ui::TEST_LIMIT
+    } else {
+        crate::ui::BUILD_LIMIT
+    };
+    let ok = crate::proc::run_limited(
+        name,
+        Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .current_dir(root),
+        limit,
+    )?;
+    if !ok {
         eprintln!("échec de l'étape : {name}");
     }
-    Ok(status.success())
+    Ok(ok)
 }
 
 /// Configuration de nextest (groupes de tests), relative à la racine.
