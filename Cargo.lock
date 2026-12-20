@@ -2330,13 +2330,10 @@ dependencies = [
  "ma-testkit",
  "ma-ts",
  "reqwest 0.12.28",
- "rustix",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
- "toml",
 ]
 
 [[package]]
@@ -2356,6 +2353,7 @@ version = "0.7.0"
 dependencies = [
  "axum",
  "futures-util",
+ "ma-bridge",
  "ma-core",
  "ma-decode",
  "ma-engine",

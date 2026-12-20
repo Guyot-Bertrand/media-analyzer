@@ -29,6 +29,7 @@ async fn main() -> ExitCode {
         }
     };
     #[cfg(feature = "test-hooks")]
+    #[allow(clippy::single_match_else)] // lint vu seulement avec la feature (dev-dépendance)
     let _hold = match std::env::var("MA_TEST_HOLD_INDEX") {
         Ok(v) => match v.parse::<u64>() {
             Ok(len) => {

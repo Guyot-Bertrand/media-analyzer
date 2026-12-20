@@ -13,8 +13,17 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-/// Nom de la page de lancement.
-pub const LAUNCH_PAGE: &str = "open.html";
+/// Chemin de la page de lancement de ce processus dans `dir` : `open-<pid>.html`. Un nom par
+/// processus : deux `--browser` lancés à la suite ne s'écrasent pas la page.
+#[must_use]
+pub fn launch_page(dir: &Path) -> PathBuf {
+    dir.join(format!("open-{}.html", std::process::id()))
+}
+
+/// Retire la page de lancement de ce processus (à l'arrêt) ; absente : sans effet.
+pub fn remove_launch_page(dir: &Path) {
+    let _ = std::fs::remove_file(launch_page(dir));
+}
 
 /// Ouvre une URL ou un fichier dans le navigateur (abstrait pour les tests : jamais `xdg-open`
 /// en test).
@@ -112,7 +121,7 @@ pub fn html_escape(s: &str) -> String {
 }
 
 /// Écrit (ou réécrit) la page de lancement qui redirige vers `url` dans `dir` (créé en 0700) ;
-/// fichier en 0600 dès sa création. Rend son chemin.
+/// fichier en 0600 dès sa création, nommé d'après le processus ([`launch_page`]). Rend son chemin.
 ///
 /// # Errors
 /// Dossier ou fichier impossible à créer.
@@ -121,7 +130,7 @@ pub fn write_launch_page(dir: &Path, url: &str) -> std::io::Result<PathBuf> {
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
-    let path = dir.join(LAUNCH_PAGE);
+    let path = launch_page(dir);
     // Supprimée puis recréée (`create_new`) : jamais d'écriture à travers un lien posé là, ni
     // d'ancien fichier aux droits plus larges.
     match std::fs::remove_file(&path) {
@@ -168,7 +177,7 @@ pub fn open_app(
                     err,
                     "navigateur non ouvert (page de lancement {} : {e}) : ouvrir à la main \
                      l'URL imprimée ci-dessus (ligne « URL: »)",
-                    page_dir.join(LAUNCH_PAGE).display()
+                    launch_page(page_dir).display()
                 );
                 return;
             }
@@ -270,7 +279,7 @@ mod tests {
         assert_eq!(*r.0.lock().unwrap(), [OsString::from(URL)]);
         assert_eq!(String::from_utf8(err).unwrap(), "");
         // Aucune page écrite.
-        assert!(!d.path().join(LAUNCH_PAGE).exists());
+        assert!(!launch_page(d.path()).exists());
     }
 
     #[test]
@@ -281,7 +290,7 @@ mod tests {
         let mut err = Vec::new();
         open_app(&r, URL, Some("abc"), &dir, &mut err);
         assert_eq!(String::from_utf8(err).unwrap(), "");
-        let page = dir.join(LAUNCH_PAGE);
+        let page = launch_page(&dir);
         assert_eq!(*r.0.lock().unwrap(), [page.clone().into_os_string()]);
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&page), 0o600);

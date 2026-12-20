@@ -35,12 +35,8 @@ ma-open = { path = "../ma-open" }
 ma-ts = { path = "../ma-ts", optional = true }
 # Espace de travail partagé : gardé jusqu'à la fin du nettoyage de la session, puis libéré.
 ma-store = { path = "../ma-store" }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "time"] }
-toml = "1"
-# UID du programme qui écoute sur le port (sonde, jeton activé). Déjà dans l'espace de travail.
-rustix = { version = "1.1.6", features = ["process"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
