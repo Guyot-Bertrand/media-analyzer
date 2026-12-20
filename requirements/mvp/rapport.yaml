@@ -34,7 +34,7 @@
     - Sur `tr_cc`, cliquer le compteur des erreurs ne laisse que ses 6 erreurs (les 6 occurrences 1.4 des attendus du manifeste).
     - Sur `tr_pcr`, rechercher « PCR » ne laisse que les messages dont la description contient PCR.
     - Sur `tr_cc`, cliquer le compteur des avertissements ne laisse que ses 8 avertissements (transport) ; sur `h264_720p_closed`, le compteur des infos ne laisse que ses infos.
-    - "Sur `tr_cc`, le filtre Famille ne laisse que la famille choisie (Transport : 8 messages ; TR 101 290 : les 6 erreurs) et le filtre Sous-famille que la sous-famille choisie (pistes : 2 ; continuité : 6)."
+    - "Sur `tr_cc`, le filtre Famille ne laisse que la famille choisie (Transport : 8 messages ; TR 101 290 : les 6 erreurs) et le filtre Sous-famille que la sous-famille choisie (« tracks » : 2 ; « continuity » : 6)."
   levels: [ui]
   source: 03 §4.9
   status: implemented
