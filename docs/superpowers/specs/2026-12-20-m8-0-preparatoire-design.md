@@ -39,6 +39,17 @@ Pour les sources du porteur (captures tcpdump, sorties de packagers), le second 
 - Décodage du texte des sous-titres codés CEA-608/708 (M10). Cette étape ne change que leur présence (`captions`, déjà lue dans l'image de la vidéo choisie).
 - Les usages de la vidéo de référence qui servent à **situer** un message, une occurrence TR 101 290 ou un point de débit sur une image (`ma-engine/src/report.rs`, `ma-ts` `frame_at` / `frame_span`, `ma-tr101290` `reference_program`). Ils restent sur la « vidéo par défaut du programme » (l'actuelle vidéo de référence), renommée dans la documentation seulement.
 
+### 3.1 Reports et jalon de chacun (jalons proposés le 2026-12-20, à confirmer par le porteur)
+
+Chaque report est inscrit dans `docs/05` (Tâche 10 du plan), avec son jalon :
+
+| Report | Jalon | Raison |
+|---|---|---|
+| Point de reprise HEVC (SEI `recovery_poc_cnt`), résolu par POC, fichier de corpus HEVC à rafraîchissement progressif | **M9** (timing et conformité) | Même famille que l'ordre de sortie et les POC ; M9 revoit le timing des deux codecs. |
+| Option « montrer les images avant la reprise » (sortie des images incomplètes, `OUTPUT_CORRUPT`) et marque « en reprise » sur les images de la fenêtre | **M11** (décodeurs instrumentés) | Montrer l'état d'un décodage incomplet relève de l'instrumentation des décodeurs. |
+| Messages, occurrences TR 101 290 et points de débit situés sur l'image de la vidéo **choisie** plutôt que sur celle de la vidéo par défaut du programme | **M9** (timing, synchro A/V) | M9 est la première étape qui lit le rapport par rapport à une vidéo précise (synchro A/V). |
+| Sous-titres codés CEA-608/708 : texte décodé et minuté par vidéo | **M10** (inchangé) | Le compromis disparaît ici : M10 n'a plus à revenir sur l'alignement. |
+
 ## 4. Anti-objectifs
 
 - Un alignement « complet » qui contient des unités d'une autre portion du fichier.
@@ -206,3 +217,5 @@ Ce sont des critères modifiés de l'exigence MVP. Chacun porte une note datée,
 - Les exigences sont modifiées sur place (lot MVP), sans nouveau lot.
 - La localisation des messages et des occurrences reste sur la vidéo par défaut du programme (§3).
 - Le champ `seg_hint` est gardé avec un sens nouveau, plutôt que retiré, à cause du contrat.
+
+**Validé par le porteur le 2026-12-20** : choix du §13 acceptés, spec approuvée ; il demande que chaque report soit noté avec son jalon (§3.1).
