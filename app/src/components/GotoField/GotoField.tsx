@@ -3,7 +3,7 @@
 // dernière image est refusée avec un message, l'image courante ne change pas. Une image pas encore
 // indexée n'est pas refusée (PERF.OPEN.01) : le saut attend l'indexation (`gotoWait.ts`), avec un
 // indicateur (`goto-pending`) jusqu'à l'image peinte. Hors saisie, le champ montre l'image
-// courante ; Échap rend cette valeur. Après un saut réussi le focus quitte le champ (vue vidéo) ;
+// courante ; Échap rend cette valeur et annule l'attente d'un saut en cours. Après un saut réussi le focus quitte le champ (vue vidéo) ;
 // après un refus il y reste, avec son message.
 import type { SessionId } from "@contract";
 import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
@@ -126,6 +126,13 @@ export function GotoField({
       submit(e.currentTarget.value);
     } else if (e.key === "Escape") {
       e.preventDefault();
+      // Attente en cours : Échap l'annule aussi. La navigation vaut « dernière demande » (l'attente
+      // et une réponse en vol ne valent plus) et l'indicateur est retiré, y compris à l'arrivée
+      // (phase `landing`) : l'attente se retire elle-même, sans message ni autre saut.
+      if (store.getState().gotoPending !== null) {
+        beginNavigation(store);
+        store.setState({ gotoPending: null });
+      }
       setDraft(null);
       onNotice(null);
     }

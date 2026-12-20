@@ -170,4 +170,45 @@ describe("goto beyond the indexed part", () => {
     expect(currentPres(store)).toBe(5);
     expect(screen.queryByTestId("nav-notice")).toBeNull();
   });
+
+  // Retour du porteur : Échap dans le champ annule aussi l'attente (indicateur retiré, saisie
+  // vidée), l'image qui arrive ensuite ne provoque aucun saut.
+  test("escape cancels the pending goto", async () => {
+    covers("PERF.OPEN.01", "NAV.GOTO.01");
+    const { store, progress } = growingIndex(100);
+    const input = screen.getByTestId("goto-input");
+    act(() => input.focus());
+    goto("80");
+    await waitFor(() => expect(pending()).not.toBeNull());
+    fireEvent.change(input, { target: { value: "8" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(pending()).toBeNull();
+    expect(input).toHaveValue("5");
+    progress(100);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(currentPres(store)).toBe(5);
+    expect(pending()).toBeNull();
+    expect(screen.queryByTestId("nav-notice")).toBeNull();
+  });
+
+  test("escape cancels the wait even while landing", async () => {
+    covers("PERF.OPEN.01", "NAV.GOTO.01");
+    const { store, progress } = growingIndex(100);
+    const detach = attachVideoView(store);
+    const input = screen.getByTestId("goto-input");
+    act(() => input.focus());
+    goto("40");
+    await waitFor(() => expect(pending()).not.toBeNull());
+    progress(41);
+    await waitFor(() => expect(currentPres(store)).toBe(40));
+    expect(pending()).not.toBeNull();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(pending()).toBeNull();
+    // L'image peinte ensuite ne ramène ni indicateur ni autre saut.
+    act(() => notePainted(store, { session: 1, video: SYNTHETIC_VIDEO, presIdx: 40 }));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(pending()).toBeNull();
+    expect(currentPres(store)).toBe(40);
+    detach();
+  });
 });
