@@ -20,8 +20,9 @@
 //!   segments de R examinés sont ceux qui peuvent porter une image dans cette borne). Rendu
 //!   pour V2 (`video_pid`, `pres_idx` de V2) ; `captions` est lu dans l'image de V2. Deux
 //!   jumelles dans la borne (ambigu) ou un PTS estimé : `AlignError::NoReferenceFrame`. Aucune
-//!   jumelle dans la borne, ou débit de R pas encore connu : `NotPublished` tant que
-//!   l'indexation n'est pas complète (elle peut encore venir), `NoReferenceFrame` ensuite ;
+//!   jumelle dans la borne, débit de R pas encore connu, ou (pendant l'indexation) R pas encore
+//!   publiée au-delà de la borne après l'image de V2 : `NotPublished` tant que l'indexation
+//!   n'est pas complète (la jumelle peut encore venir), `NoReferenceFrame` ensuite ;
 //!   jamais une image voisine ni d'un autre moment. Jamais de partage entre deux programmes.
 //!   `NotReferenceVideo` : vidéo indexée qu'aucun programme ne déclare. Solution propre, plus
 //!   tard (même § 4) : un repère par vidéo ;
@@ -91,6 +92,10 @@ use crate::tracks::MARGIN_TICKS;
 /// moyen : le T-STD MPEG-2 borne à 1 s le séjour d'une unité vidéo en tampon, × 2 de marge.
 /// Deux images de même instant plus éloignées dans le fichier ne sont pas jumelles.
 pub const MUX_SKEW_LIMIT_S: u64 = 2;
+
+/// Durée minimale d'une image prise pour le débit de la borne de multiplexage (120 images/s) :
+/// au-delà, une cadence est supposée fausse (PTS bloqués).
+const MIN_FRAME_TICKS: u64 = 750;
 
 /// Durée d'une image sans voisine publiée (25 images/s).
 const DEFAULT_DURATION: i64 = 3600;
@@ -242,9 +247,25 @@ impl TsIndex {
         let Some(limit) = self.mux_skew_bytes(reference)? else {
             return Err(undecided);
         };
+        let o = au.pes_packet;
+        // Pendant l'indexation, R doit être publiée au-delà de la borne : sinon la vraie jumelle
+        // peut encore venir, et une autre image déjà publiée dans la borne serait prise à tort.
+        if !complete {
+            let last = self
+                .with_video(reference, |v| v.published().checked_sub(1))
+                .flatten();
+            let reached = match last {
+                Some(d) => self
+                    .au(reference, d)?
+                    .is_some_and(|a| a.pes_packet >= o.saturating_add(limit)),
+                None => false,
+            };
+            if !reached {
+                return Err(AlignError::NotPublished);
+            }
+        }
         let ref_segs = self.segments(reference);
         let raw33 = u64::try_from(au.pts_raw.rem_euclid(1 << 33)).unwrap_or(0);
-        let o = au.pes_packet;
         // Segments de R qui peuvent porter une image à moins de `limit` octets de l'image de V2
         // (les numéros de segment sont propres à chaque PID).
         let first = ref_segs
@@ -291,8 +312,15 @@ impl TsIndex {
 
     /// Borne de multiplexage ([`MUX_SKEW_LIMIT_S`]) en octets, au débit moyen de la vidéo
     /// `video` publiée : écart d'offset entre sa 1re et sa dernière image en décodage, rapporté
-    /// à l'écart de PTS d'index entre sa 1re et sa dernière image en présentation. `None` tant
-    /// que ce débit n'est pas connu (moins de deux images, écarts nuls).
+    /// à sa durée. La durée est l'écart de PTS d'index entre sa 1re et sa dernière image en
+    /// présentation, porté au moins à (images − 1) × [`MIN_FRAME_TICKS`] : des PTS bloqués,
+    /// relevés de 1 par R20, ne la réduisent pas, donc ne gonflent pas la borne (sens
+    /// dangereux). `None` tant que ce débit n'est pas connu : moins de deux images, octets nuls
+    /// ou moins d'1 s de PTS publiée (début d'indexation, débit encore incertain).
+    ///
+    /// Limite : le débit est celui de la partie du fichier couverte par R ; si R manque sur une
+    /// partie du fichier (vidéo qui s'arrête, qui démarre tard), le débit de cette partie n'est
+    /// pas mesuré et la borne peut s'en écarter.
     fn mux_skew_bytes(&self, video: u16) -> Result<Option<u64>, AlignError> {
         let span = self
             .with_video(video, |v| {
@@ -301,7 +329,7 @@ impl TsIndex {
                 Some((n, v.last_pts()?.saturating_sub(first)))
             })
             .flatten();
-        let Some((n, ticks)) = span.filter(|&(n, t)| n >= 2 && t > 0) else {
+        let Some((n, span)) = span.filter(|&(n, t)| n >= 2 && t >= 90_000) else {
             return Ok(None);
         };
         let (Some(a), Some(b)) = (self.au(video, 0)?, self.au(video, n - 1)?) else {
@@ -311,7 +339,8 @@ impl TsIndex {
         if bytes == 0 {
             return Ok(None);
         }
-        let ticks = u128::from(ticks.unsigned_abs());
+        let floor = u128::from(n - 1) * u128::from(MIN_FRAME_TICKS);
+        let ticks = u128::from(span.unsigned_abs()).max(floor);
         let limit = u128::from(bytes) * u128::from(MUX_SKEW_LIMIT_S) * 90_000 / ticks;
         Ok(Some(u64::try_from(limit).unwrap_or(u64::MAX)))
     }
