@@ -1,6 +1,7 @@
 //! Binaire `media-analyzer` : réglages et espace de travail temporaires (`XDG_CONFIG_HOME`,
-//! `MA_WORK_DIR`). Mode de la 0.6 (`--browser`, `serve`) : port libre choisi par le test, jamais
-//! de navigateur (`--no-browser`, `serve`). Fenêtre : voir « Fenêtre » plus bas.
+//! `MA_WORK_DIR`). Mode de la 0.6 (`--browser`) : port libre choisi par le système, jeton aléatoire
+//! de session lu sur la ligne `URL:`, jamais de navigateur (`--no-browser`). Fenêtre : voir
+//! « Fenêtre » plus bas.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::DirBuilderExt as _;
@@ -13,13 +14,11 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-/// Port libre : lié puis relâché.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// Port et jeton d'une URL `http://127.0.0.1:<port>/media-analyzer/?token=<64 hex>`.
+fn url_parts(url: &str) -> (u16, String) {
+    let rest = url.strip_prefix("http://127.0.0.1:").expect(url);
+    let (port, rest) = rest.split_once("/media-analyzer/?token=").expect(url);
+    (port.parse().expect(url), rest.to_owned())
 }
 
 /// Environnement isolé d'un test.
@@ -100,6 +99,33 @@ impl Env {
             }
         }
     }
+}
+
+/// WebSocket du pont sur `port`, jeton en sous-protocole `ma-token.<jeton>` comme l'interface.
+async fn ws_connect(
+    port: u16,
+    token: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mut req = format!("ws://127.0.0.1:{port}/media-analyzer/ws")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "sec-websocket-protocol",
+        format!("ma-bridge, ma-token.{token}").parse().unwrap(),
+    );
+    tokio_tungstenite::connect_async(req).await.unwrap().0
+}
+
+/// Code HTTP de `GET /media-analyzer/host/info` sur `port`, avec `token` s'il est donné.
+async fn host_info_status(port: u16, token: Option<&str>) -> u16 {
+    let mut req = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/media-analyzer/host/info"))
+        .header("x-ma-client", "1");
+    if let Some(t) = token {
+        req = req.header("x-ma-token", t);
+    }
+    req.send().await.unwrap().status().as_u16()
 }
 
 /// Processus lancé par le test, tué s'il survit au test (échec en cours de route).
@@ -201,25 +227,11 @@ fn usage_errors_are_french() {
     };
     // Arguments, message attendu, ligne d'utilisation donnée (clap n'en joint pas aux erreurs de
     // valeur).
-    let cases: [(&[&str], &str, bool); 7] = [
+    let cases: [(&[&str], &str, bool); 6] = [
         (&["--inconnue"], "argument inattendu « --inconnue »", true),
+        (&["--port", "1234"], "argument inattendu « --port »", true),
         (
-            &["--browser", "--port"],
-            "une valeur est exigée pour « --port <N> »",
-            false,
-        ),
-        (
-            &["--browser", "--port", "abc"],
-            "valeur « abc » invalide pour « --port <N> » : nombre entier de 0 à 65535 attendu",
-            false,
-        ),
-        (
-            &["--browser", "--port", "70000"],
-            "valeur « 70000 » invalide pour « --port <N> »",
-            false,
-        ),
-        (
-            &["--port", "1"],
+            &["--no-browser"],
             "arguments obligatoires absents :\n  --browser",
             true,
         ),
@@ -229,9 +241,14 @@ fn usage_errors_are_french() {
             true,
         ),
         (
-            &["serve", "--with-token"],
-            "argument inattendu « --with-token »",
-            true,
+            &["serve"],
+            "valeur « serve » invalide pour « [FICHIER] » : sous-commande retirée",
+            false,
+        ),
+        (
+            &["url"],
+            "valeur « url » invalide pour « [FICHIER] » : sous-commande retirée",
+            false,
         ),
     ];
     for (args, want, usage) in cases {
@@ -258,24 +275,12 @@ fn usage_errors_are_french() {
     no_english(&err);
 }
 
-/// Reports de la 0.6 : aide en français (binaire et sous-commandes), code 0, sur la sortie
-/// standard.
+/// Reports de la 0.6 : aide en français, code 0, sur la sortie standard ; plus de sous-commande.
 #[test]
 fn help_is_french() {
     let env = Env::new();
     // Aide : français, code 0, sur la sortie standard ; celle des sous-commandes aussi.
-    for (args, want) in [
-        (&["--help"][..], "Commandes :"),
-        (&["-h"], "Arguments :"),
-        (
-            &["serve", "--help"],
-            "media-analyzer serve [--port N] [--static DIR]",
-        ),
-        (
-            &["url", "-h"],
-            "media-analyzer url [--port N] [--with-token]",
-        ),
-    ] {
+    for (args, want) in [(&["--help"][..], "Arguments :"), (&["-h"], "Options :")] {
         let o = env.output(args);
         assert!(o.status.success(), "{args:?} : {}", stderr(&o));
         let out = stdout(&o);
@@ -298,136 +303,8 @@ fn help_is_french() {
     let out = stdout(&env.output(&["--help"]));
     assert!(out.contains("Affiche la version"), "{out}");
     assert!(out.contains("media-analyzer --browser"), "{out}");
-}
-
-#[test]
-fn url_prints_the_fixed_url() {
-    let env = Env::new();
-    let o = env.output(&["url", "--port", "50123"]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert_eq!(stdout(&o), "http://127.0.0.1:50123/media-analyzer/\n");
-    // Défaut sans launcher.toml : 27820 ; aucun fichier créé (jeton désactivé).
-    let o = env.output(&["url"]);
-    assert_eq!(stdout(&o), "http://127.0.0.1:27820/media-analyzer/\n");
-    assert!(!env.config.path().join("media-analyzer").exists());
-}
-
-#[test]
-fn url_with_token_enabled_carries_the_persistent_token() {
-    let env = Env::new();
-    let dir = env.config.path().join("media-analyzer");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::write(dir.join("launcher.toml"), "port = 50124\ntoken = true\n").unwrap();
-    let o = env.output(&["url", "--with-token"]);
-    assert_eq!(stderr(&o), "cette URL porte le jeton : la garder secrète\n");
-    let first = stdout(&o);
-    let token = std::fs::read_to_string(dir.join("token")).unwrap();
-    assert_eq!(
-        first,
-        format!(
-            "http://127.0.0.1:50124/media-analyzer/?token={}\n",
-            token.trim()
-        )
-    );
-    // Stable d'un lancement à l'autre.
-    assert_eq!(stdout(&env.output(&["url", "--with-token"])), first);
-    // Sans `--with-token` : URL sans jeton.
-    assert_eq!(
-        stdout(&env.output(&["url"])),
-        "http://127.0.0.1:50124/media-analyzer/\n"
-    );
-}
-
-/// Revue de sécurité : le jeton n'est jamais imprimé au lancement (la sortie d'un service finit
-/// dans le journal) ; sans jeton, une ligne d'avertissement, une seule fois.
-#[test]
-fn token_is_never_printed_and_the_no_token_notice_is_printed_once() {
-    let notice = "jeton désactivé : tout compte local de cette machine peut utiliser \
-                  l'application (token = true dans launcher.toml pour l'exiger)";
-    for (token, args) in [
-        (true, vec!["--browser", "--no-browser"]),
-        (false, vec!["--browser", "--no-browser"]),
-        (false, vec!["serve"]),
-    ] {
-        let env = Env::new();
-        let dir = env.config.path().join("media-analyzer");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("launcher.toml"), format!("token = {token}\n")).unwrap();
-        let port = free_port().to_string();
-        let err_path = env.work.path().join("stderr.txt");
-        let err_file = std::fs::File::create(&err_path).unwrap();
-        let mut full: Vec<&str> = args.clone();
-        if full[0] == "serve" {
-            full.push("--port");
-        } else {
-            full.insert(0, "--port");
-        }
-        let at = full.iter().position(|a| *a == "--port").unwrap() + 1;
-        full.insert(at, &port);
-        full.extend(["--static", env.static_dir()]);
-        let (mut app, url, rest) = env.spawn_logged(&full, err_file);
-        assert_eq!(url, format!("http://127.0.0.1:{port}/media-analyzer/"));
-        app.sigterm();
-        assert!(app.wait().success());
-        let out = rest();
-        let err = std::fs::read_to_string(&err_path).unwrap();
-        if token {
-            let t = std::fs::read_to_string(dir.join("token")).unwrap();
-            assert!(!out.contains(t.trim()), "{out}");
-            assert!(!err.contains(t.trim()), "{err}");
-            assert!(out.contains("jeton exigé"), "{out}");
-            assert!(!err.contains("jeton désactivé"), "{err}");
-        } else {
-            assert_eq!(err.matches(notice).count(), 1, "{args:?} : {err}");
-            assert!(!out.contains("jeton exigé"), "{out}");
-        }
-    }
-}
-
-#[test]
-fn url_with_token_without_a_token_says_so() {
-    let o = Env::new().output(&["url", "--with-token", "--port", "50125"]);
-    assert!(o.status.success());
-    assert_eq!(stdout(&o), "http://127.0.0.1:50125/media-analyzer/\n");
-    assert_eq!(
-        stderr(&o),
-        "aucun jeton configuré (token = false dans launcher.toml)\n"
-    );
-}
-
-#[test]
-fn bad_launcher_toml_fails_naming_the_file() {
-    let env = Env::new();
-    let dir = env.config.path().join("media-analyzer");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::write(dir.join("launcher.toml"), "porte = 1\n").unwrap();
-    let o = env.output(&["url"]);
-    assert_eq!(o.status.code(), Some(1));
-    let err = stderr(&o);
-    assert!(
-        err.contains(&dir.join("launcher.toml").display().to_string()),
-        "{err}"
-    );
-}
-
-/// Revue de sécurité (vague finale) : un jeton invalide n'est jamais recopié sur la sortie
-/// d'erreur.
-#[test]
-fn an_invalid_token_is_never_echoed() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let env = Env::new();
-    let dir = env.config.path().join("media-analyzer");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::write(dir.join("launcher.toml"), "token = true\n").unwrap();
-    let token = dir.join("token");
-    std::fs::write(&token, "s3cr3t jeton&privé\n").unwrap();
-    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let o = env.output(&["url", "--with-token"]);
-    assert_eq!(o.status.code(), Some(1));
-    let (err, out) = (stderr(&o), stdout(&o));
-    assert!(err.contains(&token.display().to_string()), "{err}");
-    for part in ["s3cr3t", "jeton&", "privé"] {
-        assert!(!err.contains(part) && !out.contains(part), "{err}{out}");
+    for gone in ["--port", "Commandes", "serve", "url"] {
+        assert!(!out.contains(gone), "« {gone} » dans :\n{out}");
     }
 }
 
@@ -439,13 +316,7 @@ fn an_unusable_work_dir_fails_naming_the_engine() {
     let file = env.work.path().join("not-a-dir");
     std::fs::write(&file, "").unwrap();
     let o = env
-        .cmd(&[
-            "serve",
-            "--port",
-            &free_port().to_string(),
-            "--static",
-            env.static_dir(),
-        ])
+        .cmd(&["--browser", "--no-browser", "--static", env.static_dir()])
         .env("MA_WORK_DIR", &file)
         .output()
         .unwrap();
@@ -458,69 +329,107 @@ fn an_unusable_work_dir_fails_naming_the_engine() {
     assert!(!stdout(&o).contains("URL:"), "{}", stdout(&o));
 }
 
+/// `--browser --no-browser` : URL éphémère (port libre, jeton aléatoire de session de 64
+/// chiffres hexadécimaux) ; le jeton est exigé par les routes du pont, pas par les fichiers de
+/// l'interface.
 #[test]
-fn serve_refuses_a_busy_port() {
+fn browser_mode_prints_an_ephemeral_url_with_its_token() {
     let env = Env::new();
-    // Un autre programme : accepte les connexions (file du noyau) sans jamais répondre.
-    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = busy.local_addr().unwrap().port().to_string();
-    let o = env.output(&["serve", "--port", &port, "--static", env.static_dir()]);
-    assert_eq!(o.status.code(), Some(1));
+    let (mut app, url) =
+        env.spawn_until_url(&["--browser", "--no-browser", "--static", env.static_dir()]);
+    let (port, token) = url_parts(&url);
+    assert_ne!(port, 27820);
+    assert_eq!(token.len(), 64, "{token}");
+    assert!(token.chars().all(|c| c.is_ascii_hexdigit()), "{token}");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        assert_eq!(reqwest::get(&url).await.unwrap().status().as_u16(), 200);
+        assert_eq!(host_info_status(port, Some(&token)).await, 200);
+        assert_eq!(host_info_status(port, None).await, 401);
+        assert_eq!(host_info_status(port, Some("faux")).await, 401);
+    });
+    app.sigterm();
+    assert!(app.wait().success());
+}
+
+/// Deux lancements simultanés : ports et jetons différents, tous deux servis, plus de reste.
+#[test]
+fn two_browser_launches_are_independent() {
+    let env_a = Env::new();
+    let env_b = Env::new();
+    let (mut a, url_a) =
+        env_a.spawn_until_url(&["--browser", "--no-browser", "--static", env_a.static_dir()]);
+    let (mut b, url_b) =
+        env_b.spawn_until_url(&["--browser", "--no-browser", "--static", env_b.static_dir()]);
+    let ((port_a, token_a), (port_b, token_b)) = (url_parts(&url_a), url_parts(&url_b));
+    assert_ne!(port_a, port_b);
+    assert_ne!(token_a, token_b);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        assert_eq!(host_info_status(port_a, Some(&token_a)).await, 200);
+        assert_eq!(host_info_status(port_b, Some(&token_b)).await, 200);
+        // Le jeton d'une instance n'ouvre pas l'autre.
+        assert_eq!(host_info_status(port_a, Some(&token_b)).await, 401);
+    });
+    let (pid_a, pid_b) = (a.pid(), b.pid());
+    a.sigterm();
+    b.sigterm();
+    assert!(a.wait().success());
+    assert!(b.wait().success());
     assert_eq!(
-        stderr(&o),
-        format!(
-            "port {port} occupé par un autre programme : choisir un autre port avec --port ou \
-             launcher.toml\n"
-        )
+        instance_files(env_a.work.path(), pid_a),
+        Vec::<String>::new()
     );
-    // Jeton activé : le message évoque aussi une instance lancée avec un autre jeton.
-    let dir = env.config.path().join("media-analyzer");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::write(dir.join("launcher.toml"), "token = true\n").unwrap();
-    // Premier plan : même refus.
-    let o = env.output(&[
-        "--browser",
-        "--port",
-        &port,
-        "--no-browser",
-        "--static",
-        env.static_dir(),
-    ]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(
-        stderr(&o)
-            .contains("occupé par un autre programme ou une instance lancée avec un autre jeton"),
-        "{}",
-        stderr(&o)
+    assert_eq!(
+        instance_files(env_b.work.path(), pid_b),
+        Vec::<String>::new()
     );
 }
 
+/// Sous-commandes et option du service retirées (0.7 : service de session, port fixe) : erreurs
+/// d'usage en français, code 2 ; `serve` et `url` ne sont jamais pris pour un fichier à ouvrir.
 #[test]
-fn foreground_reuses_a_running_instance() {
+fn removed_subcommands_are_usage_errors() {
     let env = Env::new();
-    let port = free_port().to_string();
-    let (mut service, url) =
-        env.spawn_until_url(&["serve", "--port", &port, "--static", env.static_dir()]);
-    assert_eq!(url, format!("http://127.0.0.1:{port}/media-analyzer/"));
+    for args in [
+        &["serve"][..],
+        &["url"],
+        &["--port", "1234"],
+        &["serve", "--port", "1"],
+    ] {
+        let o = env.output(args);
+        let err = stderr(&o);
+        assert_eq!(o.status.code(), Some(2), "{args:?} : {err}");
+        assert!(err.starts_with("erreur : "), "{args:?} : {err}");
+        assert!(err.contains("Pour en savoir plus"), "{args:?} : {err}");
+        assert_eq!(stdout(&o), "", "{args:?}");
+    }
+    let err = stderr(&env.output(&["serve"]));
+    assert!(err.contains("sous-commande retirée"), "{err}");
+    // Un fichier nommé ainsi reste ouvrable par un chemin explicite.
+    assert!(ma_app::Cli::try_parse_fr(["media-analyzer", "./serve"]).is_ok());
+}
 
-    // Premier plan : l'instance est réutilisée, l'URL du service imprimée, code 0.
-    let o = env.output(&["--browser", "--port", &port, "--no-browser"]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert!(
-        stdout(&o).contains(&format!("URL: {url}\n")),
-        "{}",
-        stdout(&o)
-    );
-    assert!(stdout(&o).contains("mode serve"), "{}", stdout(&o));
-    assert_eq!(stderr(&o), "");
-
-    // Un 2e service sur le port : échec explicite.
-    let o = env.output(&["serve", "--port", &port, "--static", env.static_dir()]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(stderr(&o).contains("y tourne déjà"), "{}", stderr(&o));
-
-    service.sigterm();
-    assert!(service.wait().success());
+/// Un `launcher.toml` (réglages de la 0.7) laissé dans le dossier des réglages est ignoré, même
+/// invalide : ni erreur, ni port, ni jeton changés.
+#[test]
+fn launcher_toml_is_ignored() {
+    let env = Env::new();
+    let dir = env.config.path().join("media-analyzer");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("launcher.toml"),
+        "porte = 1\nport = 50123\ntoken = oui\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("token"), "s3cr3t\n").unwrap();
+    let (mut app, url) =
+        env.spawn_until_url(&["--browser", "--no-browser", "--static", env.static_dir()]);
+    let (port, token) = url_parts(&url);
+    assert_ne!(port, 50123);
+    assert_ne!(token, "s3cr3t");
+    app.sigterm();
+    assert!(app.wait().success());
 }
 
 #[test]
@@ -529,15 +438,13 @@ fn starting_without_an_interface_directory_is_a_usage_error() {
         return;
     }
     let env = Env::new();
-    let port = free_port().to_string();
-    let o = env.output(&["--browser", "--port", &port, "--no-browser"]);
+    let o = env.output(&["--browser", "--no-browser"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(stderr(&o).contains("--static DIR"), "{}", stderr(&o));
     let missing = env.app.path().join("absent");
     let o = env.output(&[
-        "serve",
-        "--port",
-        &port,
+        "--browser",
+        "--no-browser",
         "--static",
         missing.to_str().unwrap(),
     ]);
@@ -554,16 +461,9 @@ fn starting_without_an_interface_directory_is_a_usage_error() {
 #[test]
 fn foreground_serves_a_file_then_stops_on_sigterm_without_leftovers() {
     let env = Env::new();
-    let port = free_port().to_string();
-    let (mut app, url) = env.spawn_until_url(&[
-        "--browser",
-        "--port",
-        &port,
-        "--no-browser",
-        "--static",
-        env.static_dir(),
-    ]);
-    assert_eq!(url, format!("http://127.0.0.1:{port}/media-analyzer/"));
+    let (mut app, url) =
+        env.spawn_until_url(&["--browser", "--no-browser", "--static", env.static_dir()]);
+    let (port, token) = url_parts(&url);
     let pid = app.pid();
 
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -571,9 +471,11 @@ fn foreground_serves_a_file_then_stops_on_sigterm_without_leftovers() {
         // Interface servie sous le préfixe.
         let page = reqwest::get(&url).await.unwrap();
         assert_eq!(page.status().as_u16(), 200);
+        // Fichier de l'interface : aucun jeton exigé.
+        let bare = format!("http://127.0.0.1:{port}/media-analyzer/");
+        assert_eq!(reqwest::get(&bare).await.unwrap().status().as_u16(), 200);
         // Fichier du corpus généré ouvert par le WebSocket, jusqu'à `ready`.
-        let ws_url = format!("ws://127.0.0.1:{port}/media-analyzer/ws");
-        let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+        let mut ws = ws_connect(port, &token).await;
         let path = ma_testkit::corpus_file("ts_ref");
         let req = json!({ "id": 1, "method": "open", "request": { "path": path } });
         ws.send(Message::text(req.to_string())).await.unwrap();
@@ -624,20 +526,13 @@ fn foreground_with_a_custom_work_dir_leaves_nothing() {
         ),
     )
     .unwrap();
-    let port = free_port().to_string();
-    let (mut app, _url) = env.spawn_until_url(&[
-        "--browser",
-        "--port",
-        &port,
-        "--no-browser",
-        "--static",
-        env.static_dir(),
-    ]);
+    let (mut app, url) =
+        env.spawn_until_url(&["--browser", "--no-browser", "--static", env.static_dir()]);
+    let (port, token) = url_parts(&url);
     let pid = app.pid();
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        let ws_url = format!("ws://127.0.0.1:{port}/media-analyzer/ws");
-        let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+        let mut ws = ws_connect(port, &token).await;
         let path = ma_testkit::corpus_file("ts_ref");
         let req = json!({ "id": 1, "method": "open", "request": { "path": path } });
         ws.send(Message::text(req.to_string())).await.unwrap();
@@ -676,21 +571,16 @@ fn foreground_with_a_custom_work_dir_leaves_nothing() {
 #[test]
 fn foreground_stops_on_quit_request() {
     let env = Env::new();
-    let port = free_port().to_string();
-    let (mut app, url) = env.spawn_until_url(&[
-        "--browser",
-        "--port",
-        &port,
-        "--no-browser",
-        "--static",
-        env.static_dir(),
-    ]);
+    let (mut app, url) =
+        env.spawn_until_url(&["--browser", "--no-browser", "--static", env.static_dir()]);
+    let (port, token) = url_parts(&url);
     let pid = app.pid();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let status = rt.block_on(async {
         reqwest::Client::new()
-            .post(format!("{url}host/quit"))
+            .post(format!("http://127.0.0.1:{port}/media-analyzer/host/quit"))
             .header("x-ma-client", "1")
+            .header("x-ma-token", &token)
             .send()
             .await
             .unwrap()

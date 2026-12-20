@@ -10,7 +10,7 @@ use common::{
     ws_url,
 };
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::{Auth, BridgeConfig, MAX_MESSAGE, Mode};
+use ma_bridge::{Auth, BridgeConfig, MAX_MESSAGE};
 use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
@@ -358,12 +358,11 @@ async fn disabled_auth_needs_no_token_but_still_checks_origin_and_host() {
     h.bridge.shutdown().await;
 }
 
-/// Jeton imposé (binaire installé, `token = true`) : lui seul passe.
+/// Jeton imposé : lui seul passe.
 #[tokio::test]
 async fn a_fixed_token_is_the_only_one_accepted() {
     let h = start(BridgeConfig {
         auth: Auth::Fixed("abc".into()),
-        mode: Mode::Serve,
         ..BridgeConfig::default()
     })
     .await;

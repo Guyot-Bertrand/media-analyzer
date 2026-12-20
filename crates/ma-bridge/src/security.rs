@@ -19,8 +19,8 @@
 //!   `Sec-WebSocket-Protocol`, seul canal (le jeton n'apparaît jamais dans l'URL : un paramètre
 //!   `token` est refusé) ; en-tête `x-ma-token` pour `/media-analyzer/bytes/…` et
 //!   `/media-analyzer/host/…` ; comparé en temps constant ; refus 401 sinon. Les fichiers
-//!   statiques n'en demandent pas. Jeton désactivé (`Auth::Disabled`, binaire installé par
-//!   défaut) : ces gardes laissent tout passer, `Host` et `Origin` restent contrôlés.
+//!   statiques n'en demandent pas. Jeton désactivé (`Auth::Disabled`, tests) : ces gardes laissent
+//!   tout passer, `Host` et `Origin` restent contrôlés.
 //!
 //! Un `Host` refusé reçoit un court texte qui donne l'adresse à utiliser (`localhost:<port>`
 //! est refusé : seule `127.0.0.1:<port>` est acceptée).

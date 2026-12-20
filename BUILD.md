@@ -290,8 +290,9 @@ Contenu (`crates/ma-app/Cargo.toml`, `[package.metadata.deb]` et `[package.metad
 fichiers de `packaging/`) : `/usr/bin/media-analyzer`, `/usr/share/media-analyzer/app/`,
 `/usr/share/applications/media-analyzer.desktop`,
 `/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg`,
-`/usr/lib/systemd/user/media-analyzer.service` (désactivée à l'installation),
-`/usr/share/doc/media-analyzer/{README,copyright}` ; le `.rpm` retire aussi ses dossiers à la
+`/usr/share/doc/media-analyzer/{README,copyright}` ; un script d'après installation (`packaging/postinst`
+pour le `.deb`, `post_install_script` pour le `.rpm`) retire l'activation globale du service de la
+0.7.0 ; le `.rpm` retire aussi ses dossiers à la
 désinstallation (`/usr/share/media-analyzer/`, `app/`, `app/assets/`,
 `/usr/share/doc/media-analyzer/` : `post_uninstall_script`, les entrées `dir = true` de
 cargo-generate-rpm 0.21.1 échouant).
@@ -314,8 +315,9 @@ rustup (stable), Node 24, `cargo-deb` 3.8.0, `cargo xtask package --format deb` 
 FFmpeg d'abord construit par `build-ffmpeg.sh /opt/ffmpeg` et `FFMPEG_PKG_CONFIG_PATH` posée) ;
 puis l'installe et le vérifie dans un second conteneur propre avec `packaging/ci/verify-deb.sh <paquet.deb>`
 (`ldd` complet, WebKitGTK 4.1 lié, FFmpeg du système lié ou, pour 22.04, aucune `libav*` et
-FFmpeg intégré dans le binaire, pas de crochets de test, `.desktop`, unité
-systemd, `media-analyzer serve` sur le port 27820). Le conteneur reçoit une copie de `HEAD`
+FFmpeg intégré dans le binaire, pas de crochets de test, `.desktop`, aucun fichier systemd et
+retrait par l'installation d'un lien d'activation laissé par une 0.7.0, `media-analyzer --browser
+--no-browser` sur un port libre avec son jeton de session). Le conteneur reçoit une copie de `HEAD`
 (`git archive` : **les modifications non commitées sont ignorées**) et rien n'est monté depuis
 l'hôte ; le paquet sort par `docker cp` dans `target/package/docker/<version>/`. Quand au moins
 deux paquets Ubuntu y sont, l'essai vérifie aussi l'ordre des versions (`0.6.0-1` <

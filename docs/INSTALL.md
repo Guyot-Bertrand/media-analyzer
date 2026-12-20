@@ -136,8 +136,7 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   proprement sur SIGTERM, SIGINT (Ctrl+C) et SIGHUP.
 - **Pas d'affichage graphique** (session SSH sans X, serveur) : `media-analyzer` sort en erreur
   avec « aucun affichage (ni DISPLAY ni WAYLAND_DISPLAY) : la fenêtre ne peut pas s'ouvrir ;
-  relancer avec media-analyzer --browser ». Utiliser alors le mode navigateur (section 5) ou le
-  service (section 7).
+  relancer avec media-analyzer --browser ». Utiliser alors le mode navigateur (section 5).
 - **Fenêtre blanche ou vide** (Wayland, avec certains pilotes graphiques : rendu DMA-BUF de
   WebKitGTK) : relancer avec
 
@@ -158,17 +157,12 @@ Options et commandes :
 | `media-analyzer FICHIER` | Ouvre la fenêtre sur `FICHIER` (ou le passe à la fenêtre ouverte). |
 | `media-analyzer --browser` | Mode de la 0.6 : sert l'application sur 127.0.0.1 et ouvre le navigateur (section 5). |
 | `media-analyzer --browser --no-browser` | Mode de la 0.6, sans ouvrir le navigateur. |
-| `media-analyzer --browser --port 48000` | Mode de la 0.6 sur un autre port (l'emporte sur `launcher.toml`). |
-| `media-analyzer url` | Imprime l'URL du mode navigateur et sort. |
-| `media-analyzer url --with-token` | Jeton activé : imprime l'URL complète, jeton compris. |
-| `media-analyzer serve` | Mode service : ne lance jamais le navigateur (section 7). |
 | `media-analyzer --version` | Version et version de FFmpeg prise en charge. |
 
-**Erreurs au lancement depuis le menu** (pas d'affichage, port occupé, `launcher.toml` invalide,
-fichier du jeton refusé…) : sans terminal, le message s'affiche aussi en notification du bureau,
+**Erreurs au lancement depuis le menu** (pas d'affichage, dossier de travail inutilisable…) : sans terminal, le message s'affiche aussi en notification du bureau,
 si `notify-send` est installé (paquet `libnotify-bin` sous Ubuntu, `libnotify` sous Fedora ;
 recommandé par le paquet, souvent déjà présent sur un poste de bureau). La notification donne le
-fichier et la ligne en cause, jamais le contenu d'un fichier (le jeton n'y figure pas) ; le
+fichier en cause, jamais le contenu d'un fichier (le jeton n'y figure pas) ; le
 message complet s'obtient en lançant `media-analyzer` dans un terminal.
 
 **Dossier de travail** : bases temporaires d'analyse dans `~/.cache/media-analyzer/work` (ou
@@ -179,100 +173,63 @@ sur le dossier local `/var/tmp/media-analyzer-<uid>/work` (`<uid>` : numéro de 
 
 ## 5. Mode navigateur : `media-analyzer --browser`
 
-Le mode de la 0.6, inchangé : le moteur est servi sur `127.0.0.1` et l'interface s'affiche dans
-le navigateur par défaut, à l'adresse fixe, à mettre en favori :
+Le mode de la 0.6 : le moteur est servi sur `127.0.0.1` et l'interface s'affiche dans le
+navigateur par défaut. Chaque lancement est **indépendant** : il démarre son propre moteur sur un
+**port libre** choisi par le système, avec un **jeton aléatoire** propre à la session. Rien n'est
+partagé entre deux lancements, ni adresse à retenir, ni favori.
+
+Au démarrage, le programme imprime sur la sortie standard l'adresse complète, jeton compris :
 
 ```text
-http://127.0.0.1:27820/media-analyzer/
+URL: http://127.0.0.1:<port>/media-analyzer/?token=<64 caractères hexadécimaux>
 ```
 
-Utiliser `127.0.0.1`, pas `localhost` : `http://localhost:27820/…` est refusé (protection
-contre le rebinding DNS), avec le message « Utiliser http://127.0.0.1:27820/media-analyzer/
-(pas localhost) ». Le dialogue natif et le glisser-déposer n'existent qu'en fenêtre ; le
+Garder cette URL secrète : le jeton protège l'application des autres comptes locaux de la
+machine (il est exigé par le moteur, pas par les fichiers de l'interface). Les pages d'un autre
+site ne peuvent pas utiliser l'application : le serveur contrôle `Host` et `Origin`, refuse les
+requêtes d'un autre site (`Sec-Fetch-Site`), exige un en-tête propre à l'interface sur ses
+services et interdit l'affichage dans un cadre.
+
+Utiliser `127.0.0.1`, pas `localhost` : `http://localhost:<port>/…` est refusé (protection contre
+le rebinding DNS). Le dialogue natif et le glisser-déposer n'existent qu'en fenêtre ; le
 navigateur garde la fenêtre « Ouvrir un fichier » intégrée.
 
-- **Une seule instance par port** : un 2e `media-analyzer --browser` ouvre le navigateur sur
-  l'instance qui tourne déjà (ou sur le service de session, section 7) et rend la main.
+- **Options** : `--no-browser` démarre sans ouvrir le navigateur (utiliser l'URL imprimée) ;
+  `--static DIR` désigne un autre dossier d'interface.
+- **Navigateur** : il reçoit une page de lancement privée
+  (`$XDG_RUNTIME_DIR/media-analyzer/open.html`, droits 0600) qui redirige vers l'URL complète :
+  le jeton ne passe jamais sur une ligne de commande, lisible par les autres comptes.
+  **Navigateur en snap ou en flatpak** (le Firefox d'Ubuntu est un snap) : il ne peut pas lire
+  cette page ; copier l'URL imprimée dans le navigateur.
 - **Un 2e onglet prend la main** : l'ancien onglet affiche « Application ouverte dans un autre
   onglet » et un bouton « Reprendre ici ».
 - **Arrêter** : menu Fichier, « Quitter l'application » ; l'onglet affiche « Application
   arrêtée ». Depuis un terminal : Ctrl+C. Le programme s'arrête aussi proprement sur SIGTERM et
-  SIGHUP (terminal fermé). « Quitter l'application » n'existe pas pour le service de session.
+  SIGHUP (terminal fermé).
+- **Jeton absent ou refusé** (onglet resté ouvert sur une instance arrêtée) : relancer
+  `media-analyzer --browser` et ouvrir l'URL qu'il imprime.
 
-Port déjà pris par un autre programme : le démarrage échoue avec « port 27820 occupé par un autre
-programme : choisir un autre port avec --port ou launcher.toml ». Il n'y a pas de port de repli
-(l'adresse doit rester stable). Le port 27820 est hors de la plage des ports éphémères de Linux
-(32768–60999) : une connexion sortante d'un autre programme ne le prend pas.
+## 6. Pas de service, de port fixe ni de réglage du mode navigateur
 
-## 6. Réglages du mode navigateur : `launcher.toml` et jeton
+Le mode navigateur n'a aucun réglage : pas de port à choisir (`--port` n'existe pas), pas de
+jeton à configurer, pas de fichier `launcher.toml`. Il n'y a plus de service de session : la
+fenêtre démarre son propre moteur, sans port, et le mode navigateur se lance à la demande.
+`media-analyzer serve` et `media-analyzer url` n'existent plus (usage invalide, code 2).
 
-Fichier `~/.config/media-analyzer/launcher.toml` (ou `$XDG_CONFIG_HOME/media-analyzer/`),
-facultatif ; à créer à la main. Il ne vaut que pour `--browser`, `serve` et `url` : la fenêtre
-n'ouvre aucun port et n'a pas de jeton. Valeurs par défaut :
+## 7. Depuis la 0.7.0 : retirer l'ancien service
 
-```toml
-port = 27820     # port d'écoute sur 127.0.0.1
-token = false    # true : jeton exigé
-```
-
-Priorité du port : `--port`, puis `port`, puis 27820. Une clé inconnue ou une valeur invalide
-arrête le démarrage avec un message qui cite le fichier. Les réglages sont lus au démarrage :
-relancer l'application (ou le service) après une modification.
-
-### Sans jeton (défaut)
-
-Au démarrage, le programme le rappelle sur la sortie d'erreur : « jeton désactivé : tout compte
-local de cette machine peut utiliser l'application ».
-
-- **Ce qu'on perd** : tout compte local de la machine peut utiliser l'application, donc lire les
-  fichiers que votre compte peut lire. Sur un poste à un seul utilisateur, cela ne change rien.
-- **Ce qui reste protégé** : une page d'un autre site, ouverte dans le navigateur, ne peut pas
-  utiliser l'application. Le serveur contrôle `Host` et `Origin`, refuse les requêtes d'un autre
-  site (`Sec-Fetch-Site`), exige un en-tête propre à l'interface sur ses services et interdit
-  l'affichage dans un cadre.
-
-### Avec jeton (`token = true`)
-
-Le jeton protège en plus des autres comptes locaux.
-
-- Le jeton est lu dans `~/.config/media-analyzer/token`, créé au premier démarrage avec les droits
-  0600. Son contenu peut être remplacé (caractères permis : `A-Z`, `a-z`, `0-9`, `.`, `_`, `~`,
-  `-`) ; il n'est jamais régénéré. Si le fichier est lisible par le groupe ou les autres, le
-  démarrage échoue et donne la commande qui corrige (`chmod 600 …`).
-- L'URL devient `http://127.0.0.1:27820/media-analyzer/?token=<jeton>`. Le programme ne l'imprime
-  pas au démarrage ; `media-analyzer url --with-token` l'imprime (à garder secrète ; favori).
-- Au lancement, le navigateur reçoit une page de lancement privée
-  (`$XDG_RUNTIME_DIR/media-analyzer/open.html`, droits 0600) qui redirige vers l'URL complète :
-  le jeton ne passe jamais sur une ligne de commande, lisible par les autres comptes.
-- **Navigateur en snap ou en flatpak** (le Firefox d'Ubuntu est un snap) : le navigateur confiné
-  ne peut pas lire cette page de lancement. Contournement : imprimer l'URL avec
-  `media-analyzer url --with-token`, l'ouvrir une fois dans le navigateur et la mettre en favori.
-
-## 7. Service de session (facultatif)
-
-L'unité utilisateur `/usr/lib/systemd/user/media-analyzer.service`
-(`ExecStart=/usr/bin/media-analyzer serve`, `Restart=on-failure`) est installée **désactivée**.
-Activée, elle démarre l'application à l'ouverture de session, sans navigateur, à la même adresse ;
-`media-analyzer --browser` ouvre alors le navigateur sur elle (la fenêtre, elle, démarre son
-propre moteur, sans port).
+La 0.7.0 installait une unité utilisateur `media-analyzer.service` (service de session sur le port
+fixe 27820, réglé par `launcher.toml`). Les paquets suivants ne la fournissent plus, et leur
+installation retire l'activation **globale** qu'une 0.7.0 aurait pu laisser
+(`/etc/systemd/user/default.target.wants/`). Une activation faite pour votre compte seul
+n'est pas modifiée par un paquet : la retirer une fois, ainsi que les fichiers devenus inutiles.
 
 ```bash
-systemctl --user enable --now media-analyzer     # activer et démarrer
-systemctl --user status media-analyzer           # état
-systemctl --user restart media-analyzer          # relire launcher.toml
-systemctl --user disable --now media-analyzer    # arrêter et désactiver
-journalctl --user -u media-analyzer              # journal
+systemctl --user disable --now media-analyzer
+rm -f ~/.config/media-analyzer/launcher.toml ~/.config/media-analyzer/token
 ```
 
-Port déjà pris au démarrage du service : échec écrit dans le journal, sans port de repli. Le
-service n'a pas d'entrée « Quitter l'application » : il s'arrête par `systemctl`.
-
-**Consommation au repos** (mesurée le 2026-12-16) : mémoire résidente **50 Mo** (VmRSS 51 072 kio,
-inchangée sur 5 min) et processeur moyen **0,02 %** d'un cœur (0,07 s de temps processeur en
-300 s). Conditions : `media-analyzer serve` 0.6.0 (binaire release, FFmpeg 6), aucun onglet ni
-fichier ouvert, relevés de `/proc/<pid>/status` et `/proc/<pid>/stat` 30 s après le démarrage puis
-5 min plus tard ; Ubuntu 24.04, Intel Core i7-10710U, poste de bureau en usage ordinaire (charge
-sur 1 min de 0,51 au début et de 0,02 à la fin). Le service est peu coûteux au repos.
+Les réglages de l'application (`settings.toml`) restent.
 
 ## 8. Mettre à jour
 
@@ -282,14 +239,13 @@ tourner avec l'ancienne version : la fermer, puis relancer. En mode navigateur, 
 affiche « L'application a été mise à jour : redémarrez-la pour utiliser la nouvelle version. »
 Pour passer à la nouvelle version :
 
-- **mode navigateur au premier plan** (`media-analyzer --browser`) : « Quitter l'application »
-  (bouton du bandeau ou menu Fichier), ou Ctrl+C dans son terminal, puis relancer ;
-- **service de session** : `systemctl --user restart media-analyzer`, puis recharger l'onglet.
+- **mode navigateur** (`media-analyzer --browser`) : « Quitter l'application » (bouton du
+  bandeau ou menu Fichier), ou Ctrl+C dans son terminal, puis relancer et ouvrir la nouvelle
+  URL imprimée.
 
 ## 9. Désinstaller
 
-Désactiver d'abord le service s'il a été activé (`systemctl --user disable --now
-media-analyzer`), puis :
+Venant de la 0.7.0 : retirer d'abord son service (section 7). Puis :
 
 ```bash
 sudo apt remove media-analyzer      # Ubuntu
@@ -298,8 +254,8 @@ sudo dnf remove media-analyzer      # Fedora
 
 Les fichiers de votre compte restent ; les supprimer à la main au besoin :
 
-- `~/.config/media-analyzer/` : `launcher.toml`, `token`, réglages de l'application
-  (`settings.toml`) ;
+- `~/.config/media-analyzer/` : réglages de l'application (`settings.toml`) et, venant de la
+  0.7.0, `launcher.toml` et `token` ;
 - `~/.cache/media-analyzer/` : dossier de travail (bases temporaires, vidées à chaque
   démarrage) ; repli éventuel `/var/tmp/media-analyzer-<uid>/` (voir section 4).
 

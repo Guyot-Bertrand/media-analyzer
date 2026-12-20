@@ -254,7 +254,7 @@ struct Info<'a> {
     token: bool,
 }
 
-/// `GET /host/info` : `{ version, mode: "foreground" | "serve" | "dev", token }` (sonde
+/// `GET /host/info` : `{ version, mode: "foreground" | "dev", token }` (sonde
 /// d'instance du lancement, mode lu par l'interface).
 pub async fn info(State(shared): State<Arc<Shared>>) -> Response {
     Json(Info {

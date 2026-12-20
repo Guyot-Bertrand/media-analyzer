@@ -783,7 +783,7 @@ describe("bridge without a token (installed app, token disabled)", () => {
     const missing = connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl: infoFetch(true) });
     await expect(missing).rejects.toMatchObject({ kind: "token" });
     await expect(missing).rejects.toMatchObject({
-      detail: expect.stringContaining("media-analyzer url --with-token") as unknown,
+      detail: expect.stringContaining("media-analyzer --browser") as unknown,
     });
     expect(FakeSocket.all).toHaveLength(opened);
   });
