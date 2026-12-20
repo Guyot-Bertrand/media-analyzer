@@ -8194,7 +8194,7 @@
             "afd": null,
             "nal_unit_name": "IDR_N_LP",
             "nal_unit_type": 20,
-            "param_sets": ["vps", "sps", "pps"],
+            "param_sets": ["vps", "sps", "pps", "sei"],
             "picture": "I",
             "scan": "progressive",
             "slices": 1,

@@ -630,6 +630,8 @@ struct Collected {
     pictures: u32,
     slices: u32,
     params: Vec<ParamKind>,
+    /// Unité SEI vue (H.264 : NAL 6 ; HEVC : NAL 39 et 40).
+    sei: bool,
     timecode: Option<Timecode>,
     afd: Option<u8>,
     /// 1re tranche (H.264, HEVC) ou en-tête d'image (MPEG-2) de la 1re image.
@@ -645,6 +647,9 @@ impl Collected {
             && !self.params.contains(&k)
         {
             self.params.push(k);
+        }
+        if matches!((codec, t), (Codec::H264, 6) | (Codec::Hevc, 39 | 40)) {
+            self.sei = true;
         }
         if startcode::is_slice(codec, t) {
             self.slices += 1;
@@ -715,6 +720,7 @@ pub fn au_data(
         pictures: 0,
         slices: 0,
         params: Vec::new(),
+        sei: false,
         timecode: None,
         afd: None,
         first: None,
@@ -744,6 +750,7 @@ pub fn au_data(
         slices: c.slices,
         tiles: None,
         params: std::mem::take(&mut c.params),
+        sei: c.sei,
         timecode: c.timecode,
         afd: c.afd,
     };

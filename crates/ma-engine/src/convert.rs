@@ -376,7 +376,14 @@ pub(crate) fn pic_info(p: &PicInfo) -> PicInfoView {
         scan: scan(p.scan),
         slices: p.slices,
         tiles: p.tiles,
-        param_sets: p.params.iter().copied().map(param_kind).collect(),
+        // Jeux de l'entrée, puis SEI (ordre des vignettes : « VPS · SPS · PPS · SEI »).
+        param_sets: p
+            .params
+            .iter()
+            .copied()
+            .map(param_kind)
+            .chain(p.sei.then_some(ParamSetName::Sei))
+            .collect(),
         timecode: p.timecode.map(timecode),
         afd: p.afd,
     }
@@ -1472,6 +1479,7 @@ mod tests {
                 ParamKind::Mpeg2Sequence,
                 ParamKind::Mpeg2Gop,
             ],
+            sei: true,
             timecode: Some(Timecode {
                 hours: 1,
                 minutes: 2,
@@ -1490,7 +1498,8 @@ mod tests {
             [
                 ParamSetName::Vps,
                 ParamSetName::SeqHeader,
-                ParamSetName::GopHeader
+                ParamSetName::GopHeader,
+                ParamSetName::Sei
             ]
         );
         assert_eq!(

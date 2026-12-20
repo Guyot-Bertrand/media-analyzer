@@ -195,6 +195,9 @@ pub struct PicInfo {
     pub tiles: Option<u32>,
     /// Jeux de paramètres présents dans l'entrée, dans l'ordre de [`ParamKind::code`].
     pub params: Vec<ParamKind>,
+    /// Au moins une unité SEI dans l'entrée (H.264 : NAL 6 ; HEVC : NAL 39 et 40), comme le
+    /// `ParamSet::SEI` de l'index (vignettes).
+    pub sei: bool,
     pub timecode: Option<Timecode>,
     /// `active_format` (AFD) de la 1re donnée utilisateur « DTG1 » qui en porte un.
     pub afd: Option<u8>,
