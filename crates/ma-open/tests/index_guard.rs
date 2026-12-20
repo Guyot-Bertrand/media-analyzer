@@ -103,6 +103,14 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "bars_10bit",
         "mire de barres 10 bits, IMG.VIEW.01 (M7, Tâche 12)",
     ),
+    (
+        "h264_360p_intra_refresh",
+        "rafraîchissement progressif, modes RAP et I de NAV.MODE.01 (M7, Tâche 9 de la 3e partie)",
+    ),
+    (
+        "h264_360p_afd",
+        "AFD inséré, affichage de DATA.PIC.01 (M7, Tâche 9 de la 3e partie)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].

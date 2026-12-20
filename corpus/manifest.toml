@@ -1972,3 +1972,53 @@ name = "damier"
 rect = [288, 160, 64, 64]
 yuv = [64, 512, 512]
 yuv_odd = [940, 512, 512]
+
+# Question 14 du porteur (M7, 3e partie, Tâche 9 ; NAV.MODE.01) : H.264 à rafraîchissement progressif
+# (`intra_refresh`, x264 `intra-refresh=1`, sans B). Une seule image I (la 1re) ; ensuite des P, dont une colonne
+# de macroblocs intra balaie l'image en `gop` images, avec un SEI recovery point au début de chaque balayage
+# (images 25, 50 et 75, des P). Le mode RAP retient l'image 0 et ces points de reprise, le mode I la seule image 0.
+# La génération vérifie les types d'image (`ffprobe`) et les points de reprise (`trace_headers`).
+[[file]]
+name = "h264_360p_intra_refresh"
+file = "h264_360p_intra_refresh.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["intra_refresh", "recovery_point", "single_idr"]
+big = false
+bitrate = "1M"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Question 14 du porteur (M7, 3e partie, Tâche 9 ; DATA.PIC.01) : H.264 sans B dont chaque image porte un AFD
+# (`afd`) : SEI user_data_registered_itu_t_t35 ATSC A/53 « DTG1 », `active_format` = `afd`, inséré par le générateur
+# devant la 1re tranche de chaque image de l'ES encodé, puis remultiplexé (`-c copy`). La génération vérifie l'AFD
+# de chaque image avec `ffprobe` (donnée annexe « Active format description » du décodeur de FFmpeg).
+[[file]]
+name = "h264_360p_afd"
+file = "h264_360p_afd.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "afd"]
+big = false
+bitrate = "1M"
+afd = 10
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
