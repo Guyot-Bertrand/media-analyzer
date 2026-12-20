@@ -43,7 +43,7 @@ Cinq cas que la spec implique sans les nommer. Chacun a son test dans la tâche 
 
 ---
 
-### Tâche 0 : branche, base de référence, mesures de `main`
+### Task 0: branche, base de référence, mesures de `main`
 
 **Fichiers :** `.superpowers/sdd/2026-12-20-m8-0/progress.md` (créé, hors git).
 
@@ -55,7 +55,7 @@ Cinq cas que la spec implique sans les nommer. Chacun a son test dans la tâche 
   ```
   pour `<f>` ∈ {`mpts_long`, `uhd_big`}. Relever dans le journal les médianes de `index_ms`, `db_bytes`, `units` et `align.{far,near}.p95_us`. Ces valeurs servent de référence à la Tâche 10.
 
-### Tâche 1 : points de reprise H.264 sur images P et B (`ma-es`)
+### Task 1: points de reprise H.264 sur images P et B (`ma-es`)
 
 **Fichiers :**
 - Modifier : `crates/ma-es/src/h264.rs` (`take`, doc l.13), `crates/ma-es/src/lib.rs` (`RapClass::Recovery`), `crates/ma-es/src/detect.rs` (`rap_kind`)
@@ -83,7 +83,7 @@ Cinq cas que la spec implique sans les nommer. Chacun a son test dans la tâche 
 - [ ] **Étape 4 :** `timeout 1800 cargo nextest run -p ma-es -p ma-core`, puis `cargo build --workspace --all-targets`. Attendu : vert.
 - [ ] **Étape 5 : commit** `feat(ma-es): point de reprise H.264 sur toute image codée`.
 
-### Tâche 2 : liaison rompue, fenêtre plafonnée, coût de `Raps::new`
+### Task 2: liaison rompue, fenêtre plafonnée, coût de `Raps::new`
 
 **Fichiers :**
 - Modifier :
@@ -122,7 +122,7 @@ Cinq cas que la spec implique sans les nommer. Chacun a son test dans la tâche 
 - [ ] **Étape 4 :** `ulimit -u 10000; timeout 1800 cargo nextest run -p ma-decode -p ma-engine -p ma-ts -p ma-open`. Attendu : vert.
 - [ ] **Étape 5 : commit** `feat(navigation): liaison rompue, fenêtre de reprise plafonnée, marche arrière bornée`.
 
-### Tâche 3 : rafraîchissement progressif de bout en bout, docs, exigences
+### Task 3: rafraîchissement progressif de bout en bout, docs, exigences
 
 **Fichiers :**
 - Modifier :
@@ -159,7 +159,7 @@ Cinq cas que la spec implique sans les nommer. Chacun a son test dans la tâche 
   - `cargo xtask trace`. Attendu : NAV.MODE.01 et NAV.ORACLE.03 couvertes.
 - [ ] **Étape 5 : commit** `feat(navigation): rafraîchissement progressif navigable en mode RAP`.
 
-### Tâche 4 : fichier de corpus `ts_two_videos` et test du défaut 9b
+### Task 4: fichier de corpus `ts_two_videos` et test du défaut 9b
 
 **Fichiers :**
 - Modifier : `xtask/src/corpus.rs` (recette et `verify_two_videos`), `corpus/manifest.toml`
@@ -191,7 +191,7 @@ Durée : 20 s. Les valeurs attendues (PTS de chaque image, nombre d'images, posi
 - [ ] **Étape 4 :** vérifier que les trois tests **échouent** sans `#[ignore]` (`timeout 900 cargo nextest run -p ma-ts corpus_align --run-ignored only`). Consigner l'échec dans le journal, puis remettre l'`#[ignore]`.
 - [ ] **Étape 5 : commit** `test(alignement): corpus à deux vidéos, défaut 9b fixé par un test`.
 
-### Tâche 5 : bornes en position des segments vidéo, époques PCR
+### Task 5: bornes en position des segments vidéo, époques PCR
 
 **Fichiers :**
 - Modifier : `crates/ma-ts/src/index.rs` (`Segment`, `segments_of`, `extend_segments`), `crates/ma-ts/src/tracks.rs` (`PcrClock`)
@@ -235,7 +235,7 @@ Durée : 20 s. Les valeurs attendues (PTS de chaque image, nombre d'images, posi
 - [ ] **Étape 4 :** `ulimit -u 10000; timeout 1800 cargo nextest run -p ma-ts`. Attendu : vert.
 - [ ] **Étape 5 : commit** `feat(ma-ts): segments vidéo bornés en position, époques PCR des programmes`.
 
-### Tâche 6 : segments de piste et unités dans le repère de leur piste
+### Task 6: segments de piste et unités dans le repère de leur piste
 
 **Fichiers :**
 - Modifier :
@@ -296,7 +296,7 @@ Durée : 20 s. Les valeurs attendues (PTS de chaque image, nombre d'images, posi
   - Ces tests sont marqués `#[ignore = "M8-0 Tâche 8"]` et **listés dans le journal**. La Tâche 8 les rétablit tous.
 - [ ] **Étape 5 : commit** `feat(ma-ts, ma-store): segments de piste, unités dans le repère de leur piste`.
 
-### Tâche 7 : horizon par piste
+### Task 7: horizon par piste
 
 **Fichiers :**
 - Modifier : `crates/ma-ts/src/tracks.rs` (calcul de l'horizon, `floor_of` / `read_floor` actuels), `crates/ma-store/src/writer.rs`, `crates/ma-store/src/store.rs`
@@ -321,7 +321,7 @@ Durée : 20 s. Les valeurs attendues (PTS de chaque image, nombre d'images, posi
 - [ ] **Étape 4 :** `ulimit -u 10000; timeout 1800 cargo nextest run -p ma-ts -p ma-store`. Attendu : vert, avec les mêmes `#[ignore]` qu'en Tâche 6.
 - [ ] **Étape 5 : commit** `feat(ma-ts, ma-store): horizon des unités par piste`.
 
-### Tâche 8 : table de correspondance et nouvel alignement
+### Task 8: table de correspondance et nouvel alignement
 
 **Fichiers :**
 - Créer : `crates/ma-ts/src/segmap.rs`
@@ -374,7 +374,7 @@ Durée : 20 s. Les valeurs attendues (PTS de chaque image, nombre d'images, posi
   - Tests de la spec §8 gardés sans modification : `audio_overlap_matches_ffprobe`, `subtitles_last_at_or_before_and_scte35_starts_in`, `splice_never_aligns_a_unit_to_the_wrong_segment`, `mpts_all_programs_aligned`, `alignment_across_pts_wrap`. Vérifier avec `git diff --stat` qu'ils n'ont pas changé.
 - [ ] **Étape 5 : commit** `feat(alignement): chaque vidéo d'un programme alignée dans son propre repère`.
 
-### Tâche 9 : moteur, contrat, interface, exigence
+### Task 9: moteur, contrat, interface, exigence
 
 **Fichiers :**
 - Modifier :
@@ -407,7 +407,7 @@ Durée : 20 s. Les valeurs attendues (PTS de chaque image, nombre d'images, posi
   Attendu : vert, et DATA.ALIGN.01 couverte.
 - [ ] **Étape 5 : commit** `feat(moteur): alignement de toute vidéo d'un programme exposé, exigence DATA.ALIGN.01`.
 
-### Tâche 10 : mesures, `docs/05`, reports, vérification finale
+### Task 10: mesures, `docs/05`, reports, vérification finale
 
 **Fichiers :**
 - Créer : `docs/17-mesures-m8-0.md`. Les numéros 15 et 16 sont réservés à M8a et au brief de design.
