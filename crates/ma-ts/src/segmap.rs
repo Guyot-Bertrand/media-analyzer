@@ -93,7 +93,9 @@ pub fn candidates(
     skew_bytes: u64,
 ) -> Vec<Candidate> {
     // Segments par position croissante (début et fin) : ceux qui commencent au plus tard à
-    // o + écart, en remontant tant que leur fin (plus l'écart) atteint o.
+    // o + écart, en remontant tant que leur fin (plus l'écart) atteint o. Suppose les débuts et
+    // les fins croissants avec le numéro ([`in_position_order`], vérifié à la lecture en
+    // `SegCache`).
     let upto = track.partition_point(|k| k.first_offset.saturating_sub(skew_bytes) <= frame_offset);
     let mut out: Vec<Candidate> = track[..upto]
         .iter()
@@ -109,6 +111,18 @@ pub fn candidates(
         .collect();
     out.reverse();
     out
+}
+
+/// Débuts et fins des segments croissants avec leur numéro, seul le dernier sans fin : vrai par
+/// construction (fin = min(début du suivant, fin de l'époque), `tracks.rs`), supposé par
+/// [`candidates`].
+fn in_position_order(track: &[TrackSegment]) -> bool {
+    track.windows(2).all(|w| {
+        w[0].first_offset <= w[1].first_offset
+            && w[0]
+                .end_offset
+                .is_some_and(|a| w[1].end_offset.is_none_or(|b| a <= b))
+    })
 }
 
 /// Écart de multiplexage : [`MUX_SKEW_LIMIT_S`] secondes au débit TS médian `median_rate_bps`
@@ -158,6 +172,11 @@ impl SegCache {
             segs: Arc::new(store.track_segments(pid)?),
             untimed: store.untimed_total(pid)?,
         };
+        debug_assert!(
+            in_position_order(&v.segs),
+            "segments de la piste {pid:#x} non croissants en position : {:?}",
+            v.segs
+        );
         let mut c = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if g > c.0 {
             *c = (g, HashMap::new());
@@ -222,6 +241,19 @@ mod tests {
         // Même ancre brute et même ancre : décalage nul.
         let k0 = kseg(0, 0, None, WRAP - 90_000, 5_000_000);
         assert_eq!(delta(&v, &k0), 0);
+    }
+
+    #[test]
+    fn position_order_of_track_segments() {
+        let a = kseg(0, 0, Some(1_000), 0, 0);
+        let b = kseg(1, 1_000, Some(2_000), 0, 0);
+        let open = kseg(2, 2_000, None, 0, 0);
+        assert!(in_position_order(&[a, b, open]));
+        assert!(in_position_order(&[]));
+        // Fin qui recule, début qui recule, segment sans fin qui n'est pas le dernier.
+        assert!(!in_position_order(&[kseg(0, 0, Some(3_000), 0, 0), b]));
+        assert!(!in_position_order(&[b, kseg(2, 500, Some(2_500), 0, 0)]));
+        assert!(!in_position_order(&[kseg(0, 0, None, 0, 0), b]));
     }
 
     #[ma_trace::covers("DATA.ALIGN.01")]
