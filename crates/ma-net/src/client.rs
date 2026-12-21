@@ -1,7 +1,7 @@
 //! Client HTTP synchrone, annulable, avec reprises et plafonds. Voir la documentation de la
 //! crate.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ma_io::{IoError, NetErrorKind};
+use ureq::Agent;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, ResponseExt};
 use url::Url;
 
 /// Copie en mémoire d'une ressource servie sans lecture partielle : plafond.
@@ -128,7 +128,9 @@ pub struct HttpClient {
     strict: Agent,
     /// Agent sans vérification (`insecure`), pour les hôtes dont le certificat a été refusé.
     lax: Option<Agent>,
-    insecure_hosts: Mutex<BTreeSet<String>>,
+    /// Hôtes ouverts malgré une erreur de certificat (ou atteints en clair par une redirection
+    /// depuis HTTPS) → erreur ignorée.
+    insecure: Mutex<BTreeMap<String, String>>,
 }
 
 impl std::fmt::Debug for HttpClient {
@@ -160,7 +162,7 @@ impl HttpClient {
             cfg,
             strict,
             lax,
-            insecure_hosts: Mutex::new(BTreeSet::new()),
+            insecure: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -204,22 +206,43 @@ impl HttpClient {
     /// Si le verrou est empoisonné.
     #[must_use]
     pub fn insecure_hosts(&self) -> Vec<String> {
-        self.insecure_hosts
+        self.insecure.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Hôtes ouverts malgré une erreur de certificat, avec l'erreur ignorée (la 1re vue pour
+    /// cet hôte), triés par hôte. Une redirection de HTTPS vers HTTP suivie grâce à l'option y
+    /// figure aussi, au nom de l'hôte atteint en clair.
+    ///
+    /// # Panics
+    /// Si le verrou est empoisonné.
+    #[must_use]
+    pub fn insecure_events(&self) -> Vec<(String, String)> {
+        self.insecure
             .lock()
             .unwrap()
             .iter()
-            .cloned()
+            .map(|(h, d)| (h.clone(), d.clone()))
             .collect()
+    }
+
+    fn record_insecure(&self, host: &str, detail: String) {
+        self.insecure
+            .lock()
+            .unwrap()
+            .entry(host.to_string())
+            .or_insert(detail);
     }
 
     fn error(url: &Url, f: Failure) -> NetError {
         NetError {
             kind: f.kind,
-            url: url.to_string(),
+            url: redact(url),
             detail: f.detail,
         }
     }
 
+    /// Requête et redirections, suivies ici (et non par `ureq`) : chaque saut choisit son agent
+    /// (vérification ou non) d'après l'hôte qu'il atteint, et c'est cet hôte qui est retenu.
     fn call(
         &self,
         method: Method,
@@ -228,35 +251,77 @@ impl HttpClient {
         max_bytes: u64,
         cancel: &AtomicBool,
     ) -> Result<(HttpMeta, Vec<u8>), NetError> {
-        let host = url.host_str().unwrap_or_default().to_string();
+        let mut cur = url.clone();
+        let mut hops = 0u32;
         let mut retried = 0u8;
         loop {
             if cancel.load(Ordering::SeqCst) {
-                return Err(Self::error(url, cancelled()));
+                return Err(Self::error(&cur, cancelled()));
             }
-            let known_insecure = self.insecure_hosts.lock().unwrap().contains(&host);
+            let host = cur.host_str().unwrap_or_default().to_string();
+            let known_insecure = self.insecure.lock().unwrap().contains_key(&host);
             let agent = match &self.lax {
                 Some(lax) if known_insecure => lax,
                 _ => &self.strict,
             };
-            match self.attempt(agent, method, url, range.cloned(), max_bytes, cancel) {
-                Ok(v) => return Ok(v),
-                Err(f) if f.kind == NetErrorKind::Certificate && self.lax.is_some() => {
-                    if known_insecure {
+            match self.attempt(agent, method, &cur, range.cloned(), max_bytes, cancel) {
+                Ok(Outcome::Done(mut meta, body)) => {
+                    meta.final_url = cur;
+                    return Ok((meta, body));
+                }
+                Ok(Outcome::Redirect(location)) => {
+                    hops += 1;
+                    if hops > MAX_REDIRECTS {
+                        let f = Failure::new(
+                            NetErrorKind::Protocol,
+                            format!("plus de {MAX_REDIRECTS} redirections"),
+                            false,
+                        );
                         return Err(Self::error(url, f));
                     }
-                    // Certificat refusé, option `insecure` : l'hôte est retenu, l'essai rejoué
-                    // sans vérification (ce n'est pas une reprise).
-                    self.insecure_hosts.lock().unwrap().insert(host.clone());
+                    let next = cur.join(&location).map_err(|e| {
+                        Self::error(
+                            &cur,
+                            Failure::new(
+                                NetErrorKind::Protocol,
+                                format!("redirection illisible ({e})"),
+                                false,
+                            ),
+                        )
+                    })?;
+                    if cur.scheme() == "https" && next.scheme() != "https" {
+                        let detail = format!(
+                            "redirection de HTTPS vers {} ({} → {})",
+                            next.scheme().to_uppercase(),
+                            redact(&cur),
+                            redact(&next)
+                        );
+                        if self.lax.is_none() {
+                            return Err(Self::error(
+                                &cur,
+                                Failure::new(NetErrorKind::Protocol, detail, false),
+                            ));
+                        }
+                        self.record_insecure(next.host_str().unwrap_or_default(), detail);
+                    }
+                    cur = next;
+                }
+                Err(f) if f.kind == NetErrorKind::Certificate && self.lax.is_some() => {
+                    if known_insecure {
+                        return Err(Self::error(&cur, f));
+                    }
+                    // Certificat refusé, option `insecure` : l'hôte atteint est retenu avec
+                    // l'erreur, l'essai rejoué sans vérification (ce n'est pas une reprise).
+                    self.record_insecure(&host, f.detail);
                 }
                 Err(f) if f.retry && retried < self.cfg.retries => {
                     let pause = RETRY_BASE * (1u32 << retried.min(4));
                     retried += 1;
                     if !pause_unless_cancelled(pause, cancel) {
-                        return Err(Self::error(url, cancelled()));
+                        return Err(Self::error(&cur, cancelled()));
                     }
                 }
-                Err(f) => return Err(Self::error(url, f)),
+                Err(f) => return Err(Self::error(&cur, f)),
             }
         }
     }
@@ -270,7 +335,7 @@ impl HttpClient {
         range: Option<Range<u64>>,
         max_bytes: u64,
         cancel: &AtomicBool,
-    ) -> Result<(HttpMeta, Vec<u8>), Failure> {
+    ) -> Result<Outcome, Failure> {
         let job = Job {
             agent: agent.clone(),
             method,
@@ -372,22 +437,45 @@ fn read_ca_file(path: &std::path::Path) -> Result<Vec<Certificate<'static>>, Net
 }
 
 fn agent(cfg: &HttpConfig, roots: &Arc<Vec<Certificate<'static>>>, lax: bool) -> Agent {
+    // Fournisseur `ring` passé explicitement (décision du plan M8a) : rustls 0.23.48 le marque
+    // obsolète, faute d'algorithmes post-quantiques.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(provider)
         .root_certs(RootCerts::Specific(Arc::clone(roots)))
         .disable_verification(lax)
         .build();
     Agent::config_builder()
         .http_status_as_error(false)
-        .max_redirects(MAX_REDIRECTS)
-        .max_redirects_will_error(true)
+        // Redirections suivies par `HttpClient::call`, saut par saut.
+        .max_redirects(0)
         .user_agent(USER_AGENT)
         .timeout_connect(Some(cfg.connect_timeout))
         .timeout_send_request(Some(cfg.read_timeout))
         .timeout_recv_response(Some(cfg.read_timeout))
+        // Chaque lecture de socket : un fil bloqué se termine au plus `read_timeout` après le
+        // dernier octet reçu, même abandonné par l'appelant.
+        .timeout_per_read(Some(cfg.read_timeout))
         .tls_config(tls)
         .build()
         .into()
+}
+
+/// Issue d'un essai réussi.
+enum Outcome {
+    Done(HttpMeta, Vec<u8>),
+    /// Réponse 3xx : cible (`Location`, éventuellement relative).
+    Redirect(String),
+}
+
+/// URL sans identifiants (`user:pass@`), pour les erreurs et les messages.
+pub(crate) fn redact(url: &Url) -> String {
+    let mut u = url.clone();
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.to_string()
 }
 
 /// Un essai, exécuté sur le fil auxiliaire.
@@ -413,7 +501,7 @@ fn header(resp: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String>
 }
 
 impl Job {
-    fn run(self) -> Result<(HttpMeta, Vec<u8>), Failure> {
+    fn run(self) -> Result<Outcome, Failure> {
         let url = self.url.as_str();
         let builder = match self.method {
             Method::Head => self.agent.head(url),
@@ -434,6 +522,11 @@ impl Job {
             .map_err(|e| map_ureq(&e))?;
         self.progress.fetch_add(1, Ordering::SeqCst);
         let status = resp.status().as_u16();
+        if (300..400).contains(&status)
+            && let Some(location) = header(&resp, "location")
+        {
+            return Ok(Outcome::Redirect(location));
+        }
         if !(200..300).contains(&status) {
             return Err(Failure::new(
                 NetErrorKind::Status(status),
@@ -448,10 +541,11 @@ impl Job {
                 .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("bytes"))),
             etag: header(&resp, "etag"),
             last_modified: header(&resp, "last-modified"),
-            final_url: Url::parse(&resp.get_uri().to_string()).unwrap_or_else(|_| self.url.clone()),
+            // Posée par `HttpClient::call`, qui suit les redirections.
+            final_url: self.url.clone(),
         };
         if self.method == Method::Head {
-            return Ok((meta, Vec::new()));
+            return Ok(Outcome::Done(meta, Vec::new()));
         }
         if let Some(r) = &self.range {
             check_partial(&resp, status, r)?;
@@ -490,7 +584,7 @@ impl Job {
                 true,
             ));
         }
-        Ok((meta, out))
+        Ok(Outcome::Done(meta, out))
     }
 }
 
@@ -565,11 +659,9 @@ fn map_io(e: &std::io::Error) -> Failure {
     }
     let d = e.to_string();
     match e.kind() {
-        I::ConnectionRefused
-        | I::HostUnreachable
-        | I::NetworkUnreachable
-        | I::AddrNotAvailable
-        | I::NotFound => Failure::new(K::Unreachable, d, true),
+        I::ConnectionRefused | I::HostUnreachable | I::NetworkUnreachable | I::AddrNotAvailable => {
+            Failure::new(K::Unreachable, d, true)
+        }
         I::TimedOut | I::WouldBlock => Failure::new(K::Timeout, d, false),
         _ => Failure::new(K::Protocol, d, true),
     }

@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use ma_io::{IoError, Locality, NetErrorKind, ReadAt, SourceImpl};
 use url::Url;
 
-use crate::client::{HttpClient, HttpMeta, MAX_UNRANGED_BYTES, NetError};
+use crate::client::{HttpClient, HttpMeta, MAX_UNRANGED_BYTES, NetError, redact};
 
 /// Mode de lecture.
 enum Mode {
@@ -67,9 +67,10 @@ impl HttpSource {
     ) -> Result<HttpSource, IoError> {
         let meta = match client.head(&url, &cancel) {
             Ok(m) => Some(m),
-            // `HEAD` refusé (405, ou autre statut) : repli sur une lecture entière.
+            // `HEAD` refusé ou non pris en charge : repli sur une lecture entière. Les autres
+            // statuts (404, 5xx après reprises…) valent pour la ressource.
             Err(NetError {
-                kind: NetErrorKind::Status(_),
+                kind: NetErrorKind::Status(400 | 403 | 405 | 501),
                 ..
             }) => None,
             Err(e) => return Err(e.into()),
@@ -96,7 +97,7 @@ impl HttpSource {
                     Some(m) if m.len.is_some_and(|n| n > MAX_UNRANGED_BYTES) => {
                         return Err(IoError::Net {
                             kind: NetErrorKind::TooLarge,
-                            url: m.final_url.to_string(),
+                            url: redact(&m.final_url),
                         });
                     }
                     Some(m) => m.final_url,

@@ -493,3 +493,74 @@ fn modified_resource_detected() {
         })
     ));
 }
+
+#[ma_trace::covers("NET.HTTP.04")]
+#[test]
+fn stall_mid_body_times_out() {
+    let (_dir, server) = server_with("a.ts", &pattern(1 << 20));
+    server.fault("/a.ts", Fault::StallAfter(100_000));
+    let c = client_with(|c| c.read_timeout = Duration::from_millis(300));
+    let t = Instant::now();
+    let err = c
+        .get(&server.url("/a.ts"), None, 2 << 20, &no_cancel())
+        .unwrap_err();
+    assert_eq!(err.kind, NetErrorKind::Timeout, "{err:?}");
+    assert!(
+        t.elapsed() < Duration::from_millis(800),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(
+        gets(&server, "/a.ts"),
+        1,
+        "un délai dépassé n'est pas rejoué"
+    );
+}
+
+#[ma_trace::covers("NET.CANCEL.01")]
+#[test]
+fn cancel_during_download_under_500ms() {
+    let (_dir, server) = server_with("a.ts", &pattern(1 << 20));
+    server.fault("/a.ts", Fault::StallAfter(100_000));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let lifter = raise_after(Arc::clone(&cancel), Duration::from_millis(200));
+    let err = client()
+        .get(&server.url("/a.ts"), None, 2 << 20, &cancel)
+        .unwrap_err();
+    let done = Instant::now();
+    let raised = lifter.join().unwrap();
+    assert_eq!(err.kind, NetErrorKind::Cancelled);
+    assert!(done.duration_since(raised) < Duration::from_millis(500));
+}
+
+#[ma_trace::covers("NET.HTTP.02", "NET.HTTP.06")]
+#[test]
+fn head_404_is_not_a_fallback() {
+    let (_dir, server) = server_with("a.ts", &pattern(10));
+    let err = HttpSource::open(client(), server.url("/absent.ts"), Arc::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        IoError::Net {
+            kind: NetErrorKind::Status(404),
+            ..
+        }
+    ));
+    assert_eq!(gets(&server, "/absent.ts"), 0, "{:?}", server.requests());
+}
+
+#[ma_trace::covers("NET.HTTP.06")]
+#[test]
+fn credentials_are_redacted_from_errors() {
+    let (_dir, server) = server_with("a.ts", &pattern(10));
+    let mut url = server.url("/absent.ts");
+    url.set_username("alice").unwrap();
+    url.set_password(Some("secret")).unwrap();
+    let err = client().get(&url, None, 100, &no_cancel()).unwrap_err();
+    assert_eq!(err.kind, NetErrorKind::Status(404));
+    assert!(
+        !err.url.contains("alice") && !err.url.contains("secret"),
+        "{}",
+        err.url
+    );
+    assert!(!err.to_string().contains("secret"));
+}

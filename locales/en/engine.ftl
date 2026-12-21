@@ -423,4 +423,4 @@ net-certificate = Certificate rejected: the secure connection could not be verif
 net-protocol = Invalid or interrupted server response ({ $url }, { $detail }).
 net-too-large = Resource too large to read in one piece: more than { $limit } bytes (server without partial reads, or response over the limit) ({ $url }).
 net-cancelled = Request cancelled ({ $url }).
-net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option).
+net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).

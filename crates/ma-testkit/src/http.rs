@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -36,6 +36,9 @@ pub enum Fault {
     StatusOnce(u16),
     /// Aucune réponse : la connexion reste ouverte jusqu'à l'arrêt du serveur.
     Stall,
+    /// En-têtes et n octets de corps, puis plus rien jusqu'à l'arrêt du serveur (serveur figé
+    /// pendant un téléchargement).
+    StallAfter(usize),
     /// Chaque réponse annonce sa longueur entière mais la connexion est coupée après n octets
     /// de corps.
     CutAfter(usize),
@@ -73,8 +76,9 @@ pub struct TestServer {
     addr: SocketAddr,
     state: Arc<State>,
     accept: Option<JoinHandle<()>>,
-    /// Fichier PEM de l'autorité de test (HTTPS), supprimé à l'arrêt.
-    ca_file: Option<PathBuf>,
+    /// Dossier temporaire propre au serveur (PEM de l'autorité de test, HTTPS), supprimé à
+    /// l'arrêt.
+    ca_dir: Option<tempfile::TempDir>,
 }
 
 impl TestServer {
@@ -94,22 +98,22 @@ impl TestServer {
     /// Si la génération du certificat échoue ou si aucun port local n'est disponible.
     #[must_use]
     pub fn start_tls(root: PathBuf) -> (TestServer, PathBuf) {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let (config, ca_pem) = tls_config();
-        let ca_file = std::env::temp_dir().join(format!(
-            "ma-test-ca-{}-{}.pem",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        // Dossier au nom imprévisible, créé pour ce serveur seul.
+        let dir = tempfile::Builder::new()
+            .prefix("ma-test-http-")
+            .tempdir()
+            .expect("dossier temporaire du serveur de test");
+        let ca_file = dir.path().join("ca.pem");
         std::fs::write(&ca_file, ca_pem).expect("écriture du PEM de l'autorité de test");
-        let server = TestServer::spawn(root, Some(Arc::new(config)), Some(ca_file.clone()));
+        let server = TestServer::spawn(root, Some(Arc::new(config)), Some(dir));
         (server, ca_file)
     }
 
     fn spawn(
         root: PathBuf,
         tls: Option<Arc<rustls::ServerConfig>>,
-        ca_file: Option<PathBuf>,
+        ca_dir: Option<tempfile::TempDir>,
     ) -> TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("port local");
         listener
@@ -134,7 +138,7 @@ impl TestServer {
             addr,
             state,
             accept: Some(accept),
-            ca_file,
+            ca_dir,
         }
     }
 
@@ -210,8 +214,8 @@ impl Drop for TestServer {
         for h in conns {
             let _ = h.join();
         }
-        if let Some(f) = &self.ca_file {
-            let _ = std::fs::remove_file(f);
+        if let Some(d) = self.ca_dir.take() {
+            let _ = d.close();
         }
     }
 }
@@ -354,6 +358,7 @@ struct Active {
     status: Option<u16>,
     stall: bool,
     cut: Option<usize>,
+    stall_after: Option<usize>,
     no_range: bool,
     no_head: bool,
     no_length: bool,
@@ -378,6 +383,7 @@ fn active_faults(st: &State, req: &Request) -> Active {
                 consumed.push(i);
             }
             Fault::Stall => a.stall = true,
+            Fault::StallAfter(n) => a.stall_after = Some(*n),
             Fault::CutAfter(n) => a.cut = Some(*n),
             Fault::CutOnce(n) => {
                 if req.method == "GET" {
@@ -544,12 +550,16 @@ fn respond<S: Write>(s: &mut S, req: &Request, st: &State) -> io::Result<bool> {
         return Ok(!f.no_length);
     }
     file.seek(SeekFrom::Start(start))?;
-    let to_send = match f.cut {
+    let to_send = match f.cut.or(f.stall_after) {
         Some(n) => count.min(n as u64),
         None => count,
     };
     send_body(s, &mut file, to_send, f.rate, st)?;
     s.flush()?;
+    if f.stall_after.is_some() {
+        let _ = wait(st, STALL_MAX);
+        return Ok(false);
+    }
     Ok(to_send == count && !f.no_length)
 }
 
@@ -626,7 +636,7 @@ fn tls_config() -> (rustls::ServerConfig, String) {
 }
 
 /// Faute écrite en ligne de commande (`test-http-server --fault <chemin>=<faute>`) : `404`,
-/// `status:<n>`, `status-once:<n>`, `stall`, `cut:<n>`, `cut-once:<n>`, `no-range`,
+/// `status:<n>`, `status-once:<n>`, `stall`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`, `no-range`,
 /// `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`.
 ///
 /// # Errors
@@ -648,6 +658,7 @@ pub fn parse_fault(s: &str) -> Result<Fault, String> {
         "status" => Fault::Status(small(arg)?),
         "status-once" => Fault::StatusOnce(small(arg)?),
         "stall" => Fault::Stall,
+        "stall-after" => Fault::StallAfter(size(arg)?),
         "cut" => Fault::CutAfter(size(arg)?),
         "cut-once" => Fault::CutOnce(size(arg)?),
         "no-range" => Fault::NoRange,
@@ -669,6 +680,10 @@ mod tests {
         assert_eq!(parse_fault("404").unwrap(), Fault::NotFound);
         assert_eq!(parse_fault("status:503").unwrap(), Fault::Status(503));
         assert_eq!(parse_fault("cut-once:1000").unwrap(), Fault::CutOnce(1000));
+        assert_eq!(
+            parse_fault("stall-after:10").unwrap(),
+            Fault::StallAfter(10)
+        );
         assert_eq!(
             parse_fault("latency:20").unwrap(),
             Fault::Latency(Duration::from_millis(20))

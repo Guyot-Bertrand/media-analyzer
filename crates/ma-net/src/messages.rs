@@ -44,10 +44,10 @@ pub const NET_CANCELLED: MsgDef = MsgDef {
     params: &["url"],
 };
 /// Avertissement : hôte ouvert malgré une erreur de certificat (option « ignorer les erreurs
-/// de certificat »).
+/// de certificat ») : hôte et erreur ignorée ([`crate::HttpClient::insecure_events`]).
 pub const NET_TLS_INSECURE: MsgDef = MsgDef {
     id: "net-tls-insecure",
-    params: &["host"],
+    params: &["host", "detail"],
 };
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
