@@ -235,7 +235,7 @@ pub struct Store {
     /// Prochain identifiant d'analyse (à partir de 1).
     next_run: AtomicU32,
     /// Analyse courante de chaque genre (0 : aucune), par `RunKind::slot`.
-    current_runs: [AtomicU32; 3],
+    current_runs: [AtomicU32; 4],
 }
 
 impl std::fmt::Debug for Store {
@@ -452,7 +452,7 @@ impl Store {
             searchable,
             mute_after,
             next_run: AtomicU32::new(1),
-            current_runs: [const { AtomicU32::new(0) }; 3],
+            current_runs: [const { AtomicU32::new(0) }; 4],
         })
     }
 

@@ -113,9 +113,14 @@ pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCounts {
 pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
     let mut runs: Vec<u32> = std::iter::once(0)
         .chain(
-            [RunKind::Tr, RunKind::Bitrate, RunKind::Syntax]
-                .into_iter()
-                .filter_map(|k| store.current_run(k)),
+            [
+                RunKind::Tr,
+                RunKind::Bitrate,
+                RunKind::Syntax,
+                RunKind::Manifest,
+            ]
+            .into_iter()
+            .filter_map(|k| store.current_run(k)),
         )
         .collect();
     runs.sort_unstable();

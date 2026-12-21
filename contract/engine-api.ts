@@ -199,7 +199,7 @@ export type JobStep = "waiting_for_index" | "waiting_for_slot" | "reading" | "wr
 /**
  * Genre d'analyse enregistrée.
  */
-export type AnalysisKind = "tr101290" | "bitrate" | "syntax";
+export type AnalysisKind = "tr101290" | "bitrate" | "syntax" | "manifest";
 
 /**
  * Analyse enregistrée produite par une tâche.

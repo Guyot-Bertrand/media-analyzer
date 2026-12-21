@@ -141,6 +141,71 @@ pub const HLS_RECONSTRUCT_KEY_UNKNOWN: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Durée totale d'une variante vidéo (`duration`, s) différente de celle de la variante de base
+/// (`base`, `base_duration`) de plus d'une durée cible (`target`, s) (HLS.CHECK.04).
+pub const HLS_DURATION_MISMATCH: MsgDef = MsgDef {
+    id: "hls-duration-mismatch",
+    params: &["duration", "base", "base_duration", "target"],
+};
+
+/// Nombre de segments (`count`) d'une variante vidéo différent de celui de la variante de base
+/// (`base`, `base_count`) alors que les durées concordent (HLS.CHECK.05).
+pub const HLS_SEGMENT_COUNT_MISMATCH: MsgDef = MsgDef {
+    id: "hls-segment-count-mismatch",
+    params: &["count", "base", "base_count"],
+};
+
+/// Segment `number` (séquence) injoignable au sondage (`HEAD`, ou `GET` du début) :
+/// `error` et `status` comme `ott-segment-lost` (HLS.CHECK.06). Contexte : `variant`,
+/// `segment`, `uri`.
+pub const HLS_SEGMENT_UNREACHABLE: MsgDef = MsgDef {
+    id: "hls-segment-unreachable",
+    params: &["number", "error", "status"],
+};
+
+/// Alignement des segments : le 1er PTS du segment `number` est à `offset_ms` ms de celui de la
+/// variante de base `base`, au-delà de la tolérance `tolerance_ms` en vigueur au contrôle
+/// (HLS.CHECK.07).
+pub const HLS_SEGMENT_MISALIGNED: MsgDef = MsgDef {
+    id: "hls-segment-misaligned",
+    params: &["number", "offset_ms", "base", "tolerance_ms"],
+};
+
+/// `EXT-X-INDEPENDENT-SEGMENTS` : le segment `number` ne commence pas par un point d'accès
+/// aléatoire (HLS.CHECK.08).
+pub const HLS_SEGMENT_NOT_RAP: MsgDef = MsgDef {
+    id: "hls-segment-not-rap",
+    params: &["number"],
+};
+
+/// `CODECS` déclaré (`declared`) contre la tête du 1er segment : `codec` (`avc1`, `hvc1`,
+/// `mp2v`), `profile` et `level` (`profile_idc`, `level_idc` ; 0 inconnu) (HLS.CHECK.09).
+pub const HLS_CODECS_MISMATCH: MsgDef = MsgDef {
+    id: "hls-codecs-mismatch",
+    params: &["declared", "codec", "profile", "level"],
+};
+
+/// `RESOLUTION` déclarée (`declared`) contre la tête du 1er segment (`measured`), `LxH`
+/// (HLS.CHECK.10).
+pub const HLS_RESOLUTION_MISMATCH: MsgDef = MsgDef {
+    id: "hls-resolution-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Débit crête mesuré (`measured`, b/s, au segment `number`) au-delà de `BANDWIDTH`
+/// (`declared`) + 10 % (HLS.CHECK.11).
+pub const HLS_BANDWIDTH_EXCEEDED: MsgDef = MsgDef {
+    id: "hls-bandwidth-exceeded",
+    params: &["measured", "declared", "number"],
+};
+
+/// Débit moyen mesuré (`measured`, b/s) à plus de 10 % de `AVERAGE-BANDWIDTH` (`declared`)
+/// (HLS.CHECK.11).
+pub const HLS_AVERAGE_BANDWIDTH_OFF: MsgDef = MsgDef {
+    id: "hls-average-bandwidth-off",
+    params: &["measured", "declared"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -164,6 +229,15 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_RECONSTRUCT_NO_PATTERN,
     HLS_RECONSTRUCT_BYTERANGE,
     HLS_RECONSTRUCT_KEY_UNKNOWN,
+    HLS_DURATION_MISMATCH,
+    HLS_SEGMENT_COUNT_MISMATCH,
+    HLS_SEGMENT_UNREACHABLE,
+    HLS_SEGMENT_MISALIGNED,
+    HLS_SEGMENT_NOT_RAP,
+    HLS_CODECS_MISMATCH,
+    HLS_RESOLUTION_MISMATCH,
+    HLS_BANDWIDTH_EXCEEDED,
+    HLS_AVERAGE_BANDWIDTH_OFF,
 ];
 
 #[cfg(test)]

@@ -22,6 +22,8 @@
 //! - **Mémoire** : la table vit en mémoire, bornée par [`MAX_SEGMENTS`] (de l'ordre de 300 octets
 //!   par ligne, URI comprise : environ 60 Mo à la borne).
 
+mod control;
+mod head_probe;
 mod hls;
 mod listing;
 mod manifest;
@@ -38,13 +40,21 @@ use ma_net::{HttpClient, HttpSource, MAX_UNRANGED_BYTES};
 use url::Url;
 
 pub use crate::messages::{
+    HLS_AVERAGE_BANDWIDTH_OFF, HLS_BANDWIDTH_EXCEEDED, HLS_CODECS_MISMATCH, HLS_DURATION_MISMATCH,
     HLS_RECONSTRUCT_BYTERANGE, HLS_RECONSTRUCT_KEY_UNKNOWN, HLS_RECONSTRUCT_NO_PATTERN,
-    HLS_RECONSTRUCTED, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED,
-    OTT_MANIFEST_BUDGET, OTT_PLAN_OVERFLOW, OTT_SEGMENT_LOST, OTT_TOO_MANY_SEGMENTS,
+    HLS_RECONSTRUCTED, HLS_RESOLUTION_MISMATCH, HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED,
+    HLS_SEGMENT_NOT_RAP, HLS_SEGMENT_UNREACHABLE, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE,
+    OTT_ENCRYPTED_NOT_INDEXED, OTT_MANIFEST_BUDGET, OTT_PLAN_OVERFLOW, OTT_SEGMENT_LOST,
+    OTT_TOO_MANY_SEGMENTS,
 };
 pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
 use crate::registry::{Location, Resolver, file_url_path};
+pub use control::{
+    AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
+    DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
+};
+pub use head_probe::{HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, NeedMore, probe_head};
 pub use hls::{
     HLS_READER, HlsReader, MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS,
     SEGMENTS_SUB_FAMILY, VARIANT_SUB_FAMILY, open_manifest,
@@ -203,6 +213,54 @@ impl Resolver for NetResolver {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// HTTP : `HEAD` (taille de `Content-Length`) ; refusé (400, 403, 405, 501), `GET` du premier
+    /// octet, taille inconnue. Un serveur qui ignore `Range` et répond par un corps plus long
+    /// prouve aussi la présence (refus `TooLarge` sans lire la suite).
+    fn probe_size(&self, loc: &Location) -> Result<Option<u64>, IoError> {
+        let url = match self.target(loc)? {
+            Target::File(f) => return self.files.probe_size(&f),
+            Target::Http(url) => url,
+        };
+        match self.client.head(url, &self.cancel) {
+            Ok(meta) => Ok(meta.len),
+            Err(e) if matches!(e.kind, NetErrorKind::Status(400 | 403 | 405 | 501)) => {
+                match self.client.get_range_or_whole(url, 0..1, 1, &self.cancel) {
+                    Ok(_) => Ok(None),
+                    Err(e) if e.kind == NetErrorKind::TooLarge => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// HTTP : un seul `GET Range` ; serveur qui ignore `Range` : corps entier accepté jusqu'à
+    /// `range.end` octets, la plage en est extraite.
+    fn read_head(&self, loc: &Location, range: Range<u64>) -> Result<Vec<u8>, IoError> {
+        let url = match self.target(loc)? {
+            Target::File(f) => return self.files.read_head(&f, range),
+            Target::Http(url) => url,
+        };
+        if range.end.saturating_sub(range.start) > MAX_SEGMENT_BYTES {
+            return Err(IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                url: redact(url),
+            });
+        }
+        let (body, whole) =
+            self.client
+                .get_range_or_whole(url, range.clone(), range.end, &self.cancel)?;
+        if !whole {
+            return Ok(body);
+        }
+        let start = usize::try_from(range.start).unwrap_or(usize::MAX);
+        let end = usize::try_from(range.end).unwrap_or(usize::MAX);
+        Ok(body
+            .get(start.min(body.len())..end.min(body.len()))
+            .unwrap_or_default()
+            .to_vec())
     }
 
     /// HTTP : un seul `GET`, corps plafonné à `max` (au-delà, `TooLarge` sans lire la suite).

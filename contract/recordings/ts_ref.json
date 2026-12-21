@@ -187,7 +187,8 @@
               "available": true,
               "current": {"bytes_done": 1491216, "bytes_total": 1491216, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
               "kind": "syntax"
-            }
+            },
+            {"auto": true, "available": false, "current": null, "kind": "manifest"}
           ]
         }
       }

@@ -77,6 +77,24 @@ hls-reconstructed = Segments non listés reconstitués : { $before } avant la f
 hls-reconstruct-no-pattern = Aucun motif de nommage commun aux segments listés (noms horodatés ou à empreinte, numéros qui ne suivent pas la séquence) : les segments non listés ne sont pas reconstitués.
 hls-reconstruct-byterange = Variante en EXT-X-BYTERANGE (un seul fichier) : les segments non listés ne peuvent pas être reconstitués.
 hls-reconstruct-key-unknown = Les segments listés n'ont pas tous la même clé : la clé des segments reconstitués est inconnue.
+hls-duration-mismatch = Durée totale de { $duration } s, différente de celle de la variante de base { $base } ({ $base_duration } s) de plus d'une durée cible ({ $target } s).
+hls-segment-count-mismatch = { $count } segments, contre { $base_count } pour la variante de base { $base }, pour une même durée totale.
+hls-segment-unreachable = Segment { $number } injoignable : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide ou incomplète
+        [too-large] segment trop grand
+        [cancelled] sondage annulé
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }.
+hls-segment-misaligned = Défaut d'alignement des segments : le segment { $number } commence à { $offset_ms } ms de celui de la variante de base { $base } (tolérance : { $tolerance_ms } ms).
+hls-segment-not-rap = Le segment { $number } ne commence pas par un point d'accès aléatoire, alors que EXT-X-INDEPENDENT-SEGMENTS l'annonce.
+hls-codecs-mismatch = CODECS déclaré « { $declared } », mais la tête du 1er segment montre { $codec } (profil { $profile }, niveau { $level }).
+hls-resolution-mismatch = RESOLUTION déclarée { $declared }, mais la tête du 1er segment montre { $measured }.
+hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
+hls-average-bandwidth-off = Débit moyen mesuré de { $measured } b/s, à plus de 10 % de AVERAGE-BANDWIDTH ({ $declared } b/s).
 
 # Contrôles TR 101 290 (ma-tr101290)
 tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.

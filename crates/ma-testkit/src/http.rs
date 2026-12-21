@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -69,6 +69,9 @@ struct State {
     faults: Mutex<HashMap<String, Vec<Fault>>>,
     log: Mutex<Vec<Logged>>,
     agents: Mutex<Vec<Option<String>>>,
+    /// Requêtes en cours de réponse, et leur plus grand nombre simultané.
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
     shutdown: AtomicBool,
     conns: Mutex<Vec<JoinHandle<()>>>,
     tls: Option<Arc<rustls::ServerConfig>>,
@@ -128,6 +131,8 @@ impl TestServer {
             faults: Mutex::new(HashMap::new()),
             log: Mutex::new(Vec::new()),
             agents: Mutex::new(Vec::new()),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
             conns: Mutex::new(Vec::new()),
             tls,
@@ -204,6 +209,13 @@ impl TestServer {
     #[must_use]
     pub fn user_agents(&self) -> Vec<Option<String>> {
         self.state.agents.lock().unwrap().clone()
+    }
+
+    /// Plus grand nombre de requêtes servies en même temps (de la réception de l'en-tête à la
+    /// fin de la réponse, toutes connexions confondues) depuis le démarrage.
+    #[must_use]
+    pub fn max_in_flight(&self) -> usize {
+        self.state.max_in_flight.load(Ordering::SeqCst)
     }
 }
 
@@ -289,8 +301,12 @@ fn serve_requests<S: Read + Write>(mut s: S, st: &State) {
             .unwrap()
             .push((req.method.clone(), req.path.clone(), req.range.clone()));
         st.agents.lock().unwrap().push(req.agent.clone());
+        let now = st.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        st.max_in_flight.fetch_max(now, Ordering::SeqCst);
         // `Ok(true)` : la connexion reste ouverte.
-        match respond(&mut s, &req, st) {
+        let kept = respond(&mut s, &req, st);
+        st.in_flight.fetch_sub(1, Ordering::SeqCst);
+        match kept {
             Ok(true) if !req.close => {}
             _ => {
                 let _ = s.flush();
