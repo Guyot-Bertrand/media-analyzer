@@ -97,6 +97,10 @@ fn intra_refresh_rap_mode_lists_four_frames() {
             .iter()
             .all(|i| i.rap != RapName::None && i.decodable)
     );
+    assert_eq!(w.items[0].rap, RapName::Idr);
+    for i in &w.items[1..] {
+        assert_eq!(i.rap, RapName::Recovery, "image {}", i.pres_idx);
+    }
 }
 
 #[ma_trace::covers("NAV.ORACLE.03")]
@@ -172,6 +176,61 @@ fn capture_without_i_is_decodable_after_first_recovery() {
     assert_eq!(start_for(&src, 24), Ok(0));
     let vp = whole(manifest(NAME).dims());
     let mut nav = navigator(Arc::new(src));
+    let frame = nav.frame(24, vp, None, &never).unwrap();
+    assert_eq!(
+        read_frame_code(&frame.image, vp.region, frame.full),
+        Some(49)
+    );
+}
+
+/// Capture TS coupée au paquet du PES de l'image 25 (aucune I dans le fichier), PAT et PMT du
+/// fichier d'origine remis en tête : le chemin TS (`TsAuSource`) reprend à la reprise.
+#[ma_trace::covers("NAV.ORACLE.03")]
+#[test]
+fn ts_capture_without_i_is_decodable_after_first_recovery() {
+    const PKT: usize = 188;
+    let original = std::fs::read(corpus_file(NAME)).unwrap();
+    let ts = ts_source();
+    let at = ts.au_info(25).unwrap().unwrap().pes_packet as usize;
+    assert_eq!(at % PKT, 0);
+    let pid = |p: &[u8]| (usize::from(p[1] & 0x1f) << 8) | usize::from(p[2]);
+    // PAT (PID 0) puis PMT, relevé dans la PAT : les paquets de tête du fichier d'origine.
+    let pat = original[..at]
+        .chunks(PKT)
+        .find(|p| pid(p) == 0)
+        .expect("PAT");
+    let pmt_pid = (usize::from(pat[4 + 1 + 10] & 0x1f) << 8) | usize::from(pat[4 + 1 + 11]);
+    let mut cut: Vec<u8> = original[..at]
+        .chunks(PKT)
+        .filter(|p| pid(p) == 0 || pid(p) == pmt_pid)
+        .take(2)
+        .flatten()
+        .copied()
+        .collect();
+    assert_eq!(cut.len(), 2 * PKT);
+    cut.extend_from_slice(&original[at..]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut.ts");
+    std::fs::write(&path, &cut).unwrap();
+    let src = Arc::new(TsAuSource::open_in(&path, store()).unwrap());
+    assert_eq!(src.len(), 75);
+    assert_eq!(
+        src.entry(0).unwrap().rap,
+        RapKind::Recovery {
+            pres_span: 24,
+            broken_link: false
+        }
+    );
+    for d in 0..24 {
+        assert_eq!(
+            start_for(&*src, d),
+            Err(NotDecodable::LeadingOfFirstRap),
+            "AU {d}"
+        );
+    }
+    assert_eq!(start_for(&*src, 24), Ok(0));
+    let vp = whole(manifest(NAME).dims());
+    let mut nav = navigator(src);
     let frame = nav.frame(24, vp, None, &never).unwrap();
     assert_eq!(
         read_frame_code(&frame.image, vp.region, frame.full),

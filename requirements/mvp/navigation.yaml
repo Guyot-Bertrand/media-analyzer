@@ -209,7 +209,7 @@
   # SEI recovery point est navigable sans redécoder depuis le début du fichier. »
   acceptance:
     - Sur un fichier H.264 sans IDR après la première image mais avec recovery points, un saut au milieu du fichier décode au plus un intervalle de reprise et affiche le bon code.
-    - "Sur `h264_360p_intra_refresh` (une seule IDR ; points de reprise sur des P en 25, 50 et 75, fenêtre de 24 images), « Aller à » l'image 60 démarre le décodage en 25 et rend les mêmes pixels qu'un décodage depuis 0 ; une capture coupée à l'image 25 (sans I) a pour premier RAP la reprise, les images de sa fenêtre sont non décodables, et l'image 49 se décode."
+    - "Sur `h264_360p_intra_refresh` (une seule IDR ; points de reprise sur des P en 25, 50 et 75, fenêtre de 24 images), « Aller à » l'image 60 démarre le décodage en 25 et rend les mêmes pixels qu'un décodage depuis 0 ; une capture TS coupée au paquet de l'image 25 (sans I ; PAT et PMT conservées) a pour premier RAP la reprise, les images de sa fenêtre sont non décodables, et l'image 49 se décode."
   levels: [unit]
   source: 04 §4.5 (points de reprise)
   status: implemented
