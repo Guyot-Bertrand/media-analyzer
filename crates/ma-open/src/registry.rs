@@ -440,7 +440,7 @@ pub trait MediaFile: Send + Sync {
     fn ts_structure(&self) -> Option<(TsStructure, u32 /* génération */)> {
         None
     }
-    /// Vidéo de référence du programme `program` d'un TS (`TsIndex::reference_video` : celle
+    /// Vidéo par défaut du programme `program` d'un TS (`TsIndex::reference_video` : celle
     /// dont les images situent les messages du programme) ; `None` pour un programme sans vidéo
     /// ou inconnu, ou pour un autre format.
     fn reference_video(&self, program: u16) -> Option<u32> {
@@ -492,7 +492,7 @@ pub trait MediaFile: Send + Sync {
         Ok(FrameAt::None)
     }
     /// Positions que [`MediaFile::locate_frame_on`] situe dans l'image `decode_idx` de la vidéo
-    /// de référence du programme `program` d'un TS : `[début, fin)`, `fin` = `None` (sans borne)
+    /// par défaut du programme `program` d'un TS : `[début, fin)`, `fin` = `None` (sans borne)
     /// pour la dernière image d'un index complet. `None` : aucune position n'y est (encore)
     /// située (programme sans vidéo, image pas publiée, dernière image d'un index en cours ou
     /// arrêté avant la fin), ou autre format.
