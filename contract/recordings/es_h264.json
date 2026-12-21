@@ -163,7 +163,8 @@
               "available": true,
               "current": {"bytes_done": 5080306, "bytes_total": 5080306, "job": 2, "kind": "syntax", "run": 1, "state": "complete"},
               "kind": "syntax"
-            }
+            },
+            {"auto": true, "available": false, "current": null, "kind": "manifest"}
           ]
         }
       }
@@ -7166,7 +7167,8 @@
           "analyses": [
             {"auto": false, "available": false, "current": null, "kind": "tr101290"},
             {"auto": false, "available": false, "current": null, "kind": "bitrate"},
-            {"auto": false, "available": true, "current": null, "kind": "syntax"}
+            {"auto": false, "available": true, "current": null, "kind": "syntax"},
+            {"auto": false, "available": false, "current": null, "kind": "manifest"}
           ]
         }
       }
@@ -7198,7 +7200,8 @@
               "available": true,
               "current": {"bytes_done": 5080306, "bytes_total": 5080306, "job": 7, "kind": "syntax", "run": 1, "state": "complete"},
               "kind": "syntax"
-            }
+            },
+            {"auto": false, "available": false, "current": null, "kind": "manifest"}
           ]
         }
       }

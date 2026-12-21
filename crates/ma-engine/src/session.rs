@@ -56,7 +56,7 @@ pub(crate) struct Data {
     pub auto: Option<bool>,
     /// Dernière analyse lancée de chaque genre (`Tr101290`, `Bitrate`, `Syntax`), que les réponses
     /// reflètent (`transport.rs`).
-    pub analyses: [Option<Reflected>; 3],
+    pub analyses: [Option<Reflected>; 4],
     /// Index de recherche du rapport : langue voulue, langue en base, reconstruction en cours
     /// (`search.rs`).
     pub search: Search,
@@ -102,7 +102,7 @@ impl Session {
                 index_failed: false,
                 index_done: false,
                 auto: None,
-                analyses: [None; 3],
+                analyses: [None; 4],
                 search: Search::default(),
                 tr_config: None,
                 nav_ends: Vec::new(),

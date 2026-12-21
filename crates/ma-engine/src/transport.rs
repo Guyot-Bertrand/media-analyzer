@@ -63,10 +63,11 @@ pub const CANCEL_SLICE: Duration = Duration::from_millis(50);
 pub const STOP_BUDGET: Duration = Duration::from_millis(400);
 
 /// Genres d'analyse, dans l'ordre des tableaux de la session.
-pub(crate) const KINDS: [AnalysisKind; 3] = [
+pub(crate) const KINDS: [AnalysisKind; 4] = [
     AnalysisKind::Tr101290,
     AnalysisKind::Bitrate,
     AnalysisKind::Syntax,
+    AnalysisKind::Manifest,
 ];
 
 /// Rang du genre dans `Data::analyses`.
@@ -75,6 +76,7 @@ pub(crate) fn slot(kind: AnalysisKind) -> usize {
         AnalysisKind::Tr101290 => 0,
         AnalysisKind::Bitrate => 1,
         AnalysisKind::Syntax => 2,
+        AnalysisKind::Manifest => 3,
     }
 }
 

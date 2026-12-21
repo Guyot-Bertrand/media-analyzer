@@ -60,6 +60,9 @@ pub enum AnalysisKind {
     Tr101290,
     Bitrate,
     Syntax,
+    /// Ajout v1 (M8a) : contrôle du manifeste OTT ouvert (tâche de fond rattachée au manifeste ;
+    /// messages recopiés dans chaque session).
+    Manifest,
 }
 
 /// Analyse enregistrée produite par une tâche.

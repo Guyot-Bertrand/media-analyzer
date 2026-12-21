@@ -20,6 +20,7 @@ pub enum OttFormat {
 /// Manifeste ouvert : playlist maître (ou playlist média seule, vue comme une variante unique),
 /// et chaque playlist média déjà lue.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // drapeaux du manifeste lu, indépendants
 pub struct OttManifest {
     /// Emplacement du manifeste (maître, ou playlist média ouverte directement).
     pub location: Location,
@@ -47,6 +48,8 @@ pub struct OttManifest {
     /// cumulés) : leurs variantes valent `error: Some(TooLarge)` ; un message
     /// `ott-manifest-budget` au rapport.
     pub(crate) budget_skipped: u32,
+    /// `EXT-X-INDEPENDENT-SEGMENTS` dans le maître (vaut pour toutes ses variantes).
+    pub(crate) independent_segments: bool,
 }
 
 impl OttManifest {

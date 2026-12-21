@@ -732,6 +732,7 @@ pub(crate) fn analysis_kind(k: RunKind) -> AnalysisKind {
         RunKind::Tr => AnalysisKind::Tr101290,
         RunKind::Bitrate => AnalysisKind::Bitrate,
         RunKind::Syntax => AnalysisKind::Syntax,
+        RunKind::Manifest => AnalysisKind::Manifest,
     }
 }
 
@@ -741,6 +742,7 @@ pub(crate) fn run_kind(k: AnalysisKind) -> RunKind {
         AnalysisKind::Tr101290 => RunKind::Tr,
         AnalysisKind::Bitrate => RunKind::Bitrate,
         AnalysisKind::Syntax => RunKind::Syntax,
+        AnalysisKind::Manifest => RunKind::Manifest,
     }
 }
 

@@ -77,6 +77,24 @@ hls-reconstructed = Unlisted segments reconstructed: { $before } before the play
 hls-reconstruct-no-pattern = No naming pattern common to the listed segments (timestamped or hashed names, numbers that do not follow the sequence): unlisted segments are not reconstructed.
 hls-reconstruct-byterange = EXT-X-BYTERANGE variant (a single file): unlisted segments cannot be reconstructed.
 hls-reconstruct-key-unknown = The listed segments do not all share the same key: the key of the reconstructed segments is unknown.
+hls-duration-mismatch = Total duration of { $duration } s, differing from that of base variant { $base } ({ $base_duration } s) by more than one target duration ({ $target } s).
+hls-segment-count-mismatch = { $count } segments, against { $base_count } for base variant { $base }, for the same total duration.
+hls-segment-unreachable = Segment { $number } unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] segment too large
+        [cancelled] probe cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+hls-segment-misaligned = Segment alignment fault: segment { $number } starts { $offset_ms } ms away from that of base variant { $base } (tolerance: { $tolerance_ms } ms).
+hls-segment-not-rap = Segment { $number } does not start with a random access point, although EXT-X-INDEPENDENT-SEGMENTS announces it.
+hls-codecs-mismatch = Declared CODECS “{ $declared }”, but the head of the first segment shows { $codec } (profile { $profile }, level { $level }).
+hls-resolution-mismatch = Declared RESOLUTION { $declared }, but the head of the first segment shows { $measured }.
+hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
+hls-average-bandwidth-off = Measured average bitrate of { $measured } b/s, more than 10% away from AVERAGE-BANDWIDTH ({ $declared } b/s).
 
 # TR 101 290 checks (ma-tr101290)
 tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.

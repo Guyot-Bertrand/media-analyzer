@@ -211,6 +211,34 @@ pub trait Resolver: Send + Sync {
         }
         read_range(&src, 0..len)
     }
+
+    /// Sondage d'un segment par le contrôle des manifestes (`HLS.CHECK.06`) : la ressource
+    /// répond, et sa taille si elle est annoncée. HTTP : `HEAD` ; refusé (400, 403, 405, 501),
+    /// `GET` du premier octet (`Range: bytes=0-0`), taille inconnue
+    /// ([`crate::ott::NetResolver`]). Défaut : [`Resolver::open`] et sa longueur.
+    ///
+    /// # Errors
+    /// Celle de la requête ou de l'ouverture (statut, délai, annulation…).
+    fn probe_size(&self, loc: &Location) -> Result<Option<u64>, IoError> {
+        self.open(loc).map(|s| Some(s.len()))
+    }
+
+    /// Octets `range` du début d'une ressource, au plus `range.end - range.start` (moins si la
+    /// ressource est plus courte), lus pour la tête d'un segment (contrôle des manifestes). HTTP :
+    /// un seul `GET Range` ; un serveur qui ignore `Range` n'est lu entier que si la ressource
+    /// tient dans `range.end` octets, sinon `TooLarge` sans lire la suite. Défaut :
+    /// [`Resolver::open`], puis lecture positionnelle bornée à la longueur.
+    ///
+    /// # Errors
+    /// Celle de la requête, de l'ouverture ou de la lecture.
+    fn read_head(&self, loc: &Location, range: std::ops::Range<u64>) -> Result<Vec<u8>, IoError> {
+        let src = self.open(loc)?;
+        let end = range.end.min(src.len());
+        if range.start >= end {
+            return Ok(Vec::new());
+        }
+        read_range(&src, range.start..end)
+    }
 }
 
 /// Échec d'ouverture qui dit que la ressource n'existe pas : fichier absent, statut 404 ou 410.

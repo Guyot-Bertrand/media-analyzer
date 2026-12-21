@@ -135,7 +135,7 @@ fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
 }
 
 /// Variante vidéo : une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS`.
-fn is_video(v: &OttVariant) -> bool {
+pub(crate) fn is_video(v: &OttVariant) -> bool {
     const VIDEO: [&str; 9] = [
         "avc1", "avc3", "hvc1", "hev1", "mp4v", "vp09", "av01", "dvh1", "dvhe",
     ];
@@ -209,7 +209,7 @@ fn read_text(
 }
 
 /// Genre d'échec réseau d'une erreur de lecture de playlist.
-fn net_kind(e: &IoError) -> NetErrorKind {
+pub(crate) fn net_kind(e: &IoError) -> NetErrorKind {
     match e {
         IoError::Net { kind, .. } => kind.clone(),
         IoError::Os(os) if os.kind() == std::io::ErrorKind::NotFound => NetErrorKind::Status(404),
@@ -289,6 +289,7 @@ fn media_only(
         rendition_playlists: Vec::new(),
         media_only: true,
         budget_skipped: 0,
+        independent_segments: false,
     }
 }
 
@@ -356,6 +357,7 @@ fn summarize(v: &mut OttVariant, media: &MediaPlaylist) {
 
 /// Manifeste d'un maître : chaque playlist média (variantes, puis rendus qui en ont une) lue en
 /// parallèle. `None` : annulé.
+#[allow(clippy::too_many_lines)] // une ligne par champ du manifeste
 fn from_master(
     loc: &Location,
     master: &MasterPlaylist,
@@ -463,6 +465,7 @@ fn from_master(
         rendition_playlists,
         media_only: false,
         budget_skipped: skipped,
+        independent_segments: master.independent_segments,
     })
 }
 
@@ -704,7 +707,7 @@ fn variant_message(def: &'static ma_core::MsgDef, severity: Severity) -> Message
 }
 
 /// Code du genre d'échec dans `ott-segment-lost` (sélecteur du catalogue).
-fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
+pub(crate) fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
     match kind {
         NetErrorKind::Unreachable => ("unreachable", 0),
         NetErrorKind::Timeout => ("timeout", 0),
