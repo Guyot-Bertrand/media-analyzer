@@ -46,6 +46,7 @@ pub use index::{
 pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).
 pub use ma_es::SyntaxLevel;
+pub use ma_io::REVALIDATE_EVERY;
 pub use messages::MESSAGES;
 pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
@@ -56,8 +57,8 @@ pub use pes::{
     EsChunk, EsPos, MAX_AU_BYTES, PesAssembler, PesError, PesHeader, PesStart, parse_pes_header,
 };
 pub use psi::{Section, SectionAssembler, crc32_mpeg2};
-pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe};
-pub use source::{REVALIDATE_EVERY, TsAuSource, io_read_error, store_read_error};
+pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe, probe_source};
+pub use source::{TsAuSource, io_read_error, store_read_error};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
 pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{

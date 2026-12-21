@@ -821,7 +821,7 @@ mod tests {
     fn es_check() -> (EsFile, SyntaxAnalysis) {
         let path = ma_testkit::corpus_file("es_h264");
         let file = EsFile::start_with_syntax(
-            FileSource::open(&path).unwrap(),
+            ma_io::Source::File(FileSource::open(&path).unwrap()),
             Codec::H264,
             store(),
             SyntaxLevel::IndexOnly,

@@ -237,8 +237,12 @@ fn es_codec(e: &CorpusEntry) -> Codec {
 }
 
 fn index_es(e: &CorpusEntry, path: &Path, level: SyntaxLevel) -> FileIndex {
-    let mut f =
-        EsFile::start_with_syntax(FileSource::open(path).unwrap(), es_codec(e), store(), level);
+    let mut f = EsFile::start_with_syntax(
+        ma_io::Source::File(FileSource::open(path).unwrap()),
+        es_codec(e),
+        store(),
+        level,
+    );
     f.join().unwrap();
     let idx = f.index();
     let t = track(idx.published(), |i, h| {
