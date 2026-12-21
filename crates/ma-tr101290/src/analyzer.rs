@@ -19,8 +19,11 @@
 //! (`table_id`, embrouillage) ne lisent pas l'arrivée : non marqués.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use ma_core::{Indicator, IndicatorState, Message, MessageSink, Param};
+use ma_core::{
+    DiscCursor, Discontinuities, Indicator, IndicatorState, Message, MessageSink, Param,
+};
 use ma_store::{PcrInfoRow, TrStateRow};
 use ma_ts::{
     Packet, PacketFormat, PacketHeader, ScanEvent, ScannedPacket, Section, SectionAssembler,
@@ -144,6 +147,8 @@ pub struct TrAnalyzer {
     /// d'une section sur plusieurs paquets est placée là, avec cette arrivée (C15).
     section_starts: BTreeMap<u16, (u64, Option<i64>)>,
     sections: Vec<Section>,
+    /// Discontinuités déclarées hors bande (ressource segmentée), parcourues avec le flux.
+    disc: Option<DiscCursor>,
     /// Assembleurs ajoutés ou retirés (PID de PMT apparus ou disparus).
     #[cfg(test)]
     assembler_syncs: u64,
@@ -172,9 +177,19 @@ impl TrAnalyzer {
             assemblers,
             section_starts: BTreeMap::new(),
             sections: Vec::new(),
+            disc: None,
             #[cfg(test)]
             assembler_syncs: 0,
         }
+    }
+
+    /// Discontinuités déclarées hors bande (ressource segmentée : `EXT-X-DISCONTINUITY`,
+    /// segment perdu ; le même `Arc` que l'index) : au premier créneau d'offset ≥ chacune, la
+    /// continuité (1.4) de chaque PID repart sans erreur et le PCR suivant de chaque PID est lu
+    /// comme s'il portait `discontinuity_indicator`. Ailleurs, un saut de CC ou de PCR entre deux
+    /// segments reste un défaut (SEG.CONT.01). O(1) par paquet.
+    pub fn set_discontinuities(&mut self, d: &Arc<Discontinuities>) {
+        self.disc = Some(d.cursor());
     }
 
     /// Un événement du scanner, avec l'instant d'arrivée de son créneau (ticks de 27 MHz) ; les
@@ -183,6 +198,19 @@ impl TrAnalyzer {
         if self.unsupported {
             self.announce(out);
             return;
+        }
+        if let Some(c) = self.disc.as_mut() {
+            let at = match ev {
+                ScanEvent::Packet(p) => Some(p.offset),
+                ScanEvent::BadSync { offset, .. } | ScanEvent::BadAdaptation { offset, .. } => {
+                    Some(*offset)
+                }
+                ScanEvent::Resync { .. } => None,
+            };
+            if at.is_some_and(|o| c.hit(o)) {
+                self.cc.reanchor_all();
+                self.pcr.declare();
+            }
         }
         match ev {
             ScanEvent::Packet(p) => {

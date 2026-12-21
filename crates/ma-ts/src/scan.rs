@@ -119,6 +119,17 @@ impl<'s> PacketScanner<'s> {
         self
     }
 
+    /// Reprend la lecture à `at` après des octets sautés (segment perdu d'une ressource
+    /// segmentée) : 0x47 attendu à `at`, resynchronisation sinon, comme au départ. La
+    /// numérotation des créneaux continue (les octets sautés n'en consomment pas).
+    pub(crate) fn restart(&mut self, at: u64) {
+        self.pos = at;
+        self.bad_until = 0;
+        self.buf.clear();
+        self.buf_start = at;
+        self.exhausted = false;
+    }
+
     fn buf_end(&self) -> u64 {
         self.buf_start + self.buf.len() as u64
     }

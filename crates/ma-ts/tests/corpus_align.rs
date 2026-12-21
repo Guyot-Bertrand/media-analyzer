@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ma_bits::BitWriter;
 use ma_core::{
     AlignRule, AlignStatus, Alignment, Pcr, TimeKind, TrackHorizon, TrackUnits, Unit, VecSink,
 };
@@ -31,6 +30,10 @@ use ma_ts::{
     AlignError, IndexOptions, MARGIN_TICKS, PacketFormat, Segment, TsFile, TsIndex, detect_format,
     index, probe,
 };
+
+mod common;
+
+use common::{mpeg2_intra, pusi_offset, shift_pes_pts, two_videos_streams, with_pmt_update};
 
 const MASK_33: u64 = (1 << 33) - 1;
 const WRAP: i64 = 1 << 33;
@@ -1315,50 +1318,6 @@ fn sparse_tracks_are_never_complete_too_early() {
 
 // ------------------------------------------------------------------ flux synthétique à délai vidéo
 
-const SH: [u8; 9] = [0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
-const SEQ_EXT: [u8; 7] = [0xB5, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00];
-const SLICE: [u8; 4] = [0x01, 0x2B, 0x7E, 0x7F];
-
-fn start_code(bytes: &[u8]) -> Vec<u8> {
-    let mut v = vec![0, 0, 1];
-    v.extend_from_slice(bytes);
-    v
-}
-
-/// AU MPEG-2 intra avec en-tête de séquence et GOP fermé (chaque image est un RAP).
-fn mpeg2_intra(pad: usize) -> Vec<u8> {
-    let mut v = Vec::new();
-    let mut w = BitWriter::new();
-    w.u(25, 0x0800);
-    w.u(1, 1);
-    w.u(1, 0);
-    w.u(5, 0);
-    let mut gop = vec![0xB8];
-    gop.extend(w.finish());
-    v.extend(start_code(&SH));
-    v.extend(start_code(&SEQ_EXT));
-    v.extend(start_code(&gop));
-    let mut w = BitWriter::new();
-    w.u(10, 5);
-    w.u(3, 1);
-    w.u(16, 0xFFFF);
-    let mut pic = vec![0x00];
-    pic.extend(w.finish());
-    v.extend(start_code(&pic));
-    let mut w = BitWriter::new();
-    w.u(4, 8);
-    w.u(16, 0xFFFF);
-    w.u(2, 0);
-    w.u(2, 3);
-    w.u(8, 0x80);
-    let mut pce = vec![0xB5];
-    pce.extend(w.finish());
-    v.extend(start_code(&pce));
-    v.extend(start_code(&SLICE));
-    v.extend(std::iter::repeat_n(0x55, pad));
-    v
-}
-
 /// Vidéo MPEG-2 toute intra (0x100) dont le PTS a 2 s d'avance sur le PCR, et une section
 /// SCTE-35 (0x1F4) toutes les 4 s : une section encore à lire arrive 2 s avant le PTS de la
 /// vidéo lue au même moment, donc sous `hi` du préfixe publié, et la file est vide entre deux
@@ -1976,99 +1935,6 @@ fn copied_portion_without_reference_lends_nothing() {
 }
 
 // ------------------------------------- pistes et vidéos qui apparaissent, bouclage (M8-0, Tâche 8)
-
-fn pid_of(p: &[u8]) -> u16 {
-    u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])
-}
-
-/// Offset du `k`-ième paquet à PUSI (0 : le premier) du PID `pid`.
-fn pusi_offset(data: &[u8], pid: u16, k: usize) -> u64 {
-    let i = data
-        .chunks(188)
-        .enumerate()
-        .filter(|(_, p)| pid_of(p) == pid && p[1] & 0x40 != 0)
-        .nth(k)
-        .unwrap()
-        .0;
-    i as u64 * 188
-}
-
-/// Flux du programme 1 de `ts_two_videos` (PCR sur 0x100) : `(stream_type, PID)`.
-fn two_videos_streams(pids: &[u16]) -> Vec<(u8, u16, &'static [u8])> {
-    pids.iter()
-        .map(|&pid| (if pid == TWO_AUDIO { 0x03 } else { 0x1B }, pid, &[][..]))
-        .collect()
-}
-
-/// `data` (programme 1, PMT d'un paquet sur `PMT_PID`) dont les PMT sont remplacées : avant
-/// l'octet `at`, une PMT de version 0 qui déclare `before`, et aucun paquet du PID `late` ; à
-/// partir de `at`, une PMT de version 1 qui déclare `after`. Rend le flux et la position de `at`
-/// dans ce flux.
-fn with_pmt_update(
-    data: &[u8],
-    at: u64,
-    late: u16,
-    before: &[(u8, u16, &[u8])],
-    after: &[(u8, u16, &[u8])],
-) -> (Vec<u8>, u64) {
-    let mut out = Vec::with_capacity(data.len());
-    let mut at_out = 0;
-    for (i, p) in data.chunks(188).enumerate() {
-        let early = (i as u64 * 188) < at;
-        if i as u64 * 188 == at {
-            at_out = out.len() as u64;
-        }
-        match pid_of(p) {
-            PMT_PID => {
-                // PMT d'un seul paquet, `pointer_field` nul.
-                assert!(p[1] & 0x40 != 0 && p[4] == 0);
-                let (version, streams) = if early { (0, before) } else { (1, after) };
-                let pkts = psi_packets(PMT_PID, &pmt(1, version, 0x100, &[], streams), p[3] & 0x0F);
-                assert_eq!(pkts.len(), 1);
-                out.extend(pkts[0]);
-            }
-            pid if pid == late && early => {}
-            _ => out.extend_from_slice(p),
-        }
-    }
-    (out, at_out)
-}
-
-/// Décale de `shift` ticks (modulo 2^33) le PTS et le DTS de chaque PES du PID `pid`, en place
-/// (en-tête PES entier dans le paquet à PUSI).
-fn shift_pes_pts(data: &mut [u8], pid: u16, shift: u64) {
-    for p in data.chunks_mut(188) {
-        if pid_of(p) != pid || p[1] & 0x40 == 0 {
-            continue;
-        }
-        let start = match (p[3] >> 4) & 3 {
-            1 => 4,
-            3 => 5 + usize::from(p[4]),
-            _ => continue,
-        };
-        let h = &mut p[start..];
-        assert_eq!(h[..3], [0, 0, 1]);
-        let fields = match h[7] >> 6 {
-            2 => 1,
-            3 => 2,
-            _ => 0,
-        };
-        for f in 0..fields {
-            let b = &mut h[9 + 5 * f..14 + 5 * f];
-            let v = u64::from(b[0] >> 1 & 7) << 30
-                | u64::from(b[1]) << 22
-                | u64::from(b[2] >> 1) << 15
-                | u64::from(b[3]) << 7
-                | u64::from(b[4] >> 1);
-            let v = (v + shift) & MASK_33;
-            b[0] = (b[0] & 0xF1) | ((v >> 29) as u8 & 0x0E);
-            b[1] = (v >> 22) as u8;
-            b[2] = ((v >> 14) as u8 & 0xFE) | 1;
-            b[3] = (v >> 7) as u8;
-            b[4] = ((v << 1) as u8 & 0xFE) | 1;
-        }
-    }
-}
 
 /// PTS bruts des unités de `units` qui recouvrent `[raw, raw + d)` (PTS du flux sur 33 bits).
 fn units_overlapping_raw(units: &[Unit], raw: i64, d: i64) -> Vec<u64> {

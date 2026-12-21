@@ -85,6 +85,16 @@ impl Continuity {
         self.pid(pid).tei = Some((packet, 2));
     }
 
+    /// Discontinuité déclarée hors bande (ressource segmentée) atteinte : le paquet suivant de
+    /// chaque PID devient la référence, sans erreur (comme un `discontinuity_indicator` sur
+    /// chacun).
+    pub(crate) fn reanchor_all(&mut self) {
+        for st in &mut self.pids {
+            st.last = None;
+            st.dups = 0;
+        }
+    }
+
     /// Paquet ignoré (option TEI « ignorer ») : le paquet suivant du PID devient la référence.
     pub(crate) fn reanchor(&mut self, pid: u16) {
         let st = self.pid(pid);

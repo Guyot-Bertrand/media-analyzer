@@ -56,7 +56,10 @@
 //!     d'en ouvrir un autre (une rupture, un segment). Limite : un saut de PTS **en avant** n'ouvre
 //!     pas de segment ; les unités de la nouvelle base lues avant le 1er PCR de leur époque
 //!     restent alors dans le segment précédent (son `hi` monte, sa fin reste celle de l'époque),
-//!     et le segment suivant s'ouvre à la 1re unité de la nouvelle époque ;
+//!     et le segment suivant s'ouvre à la 1re unité de la nouvelle époque. Une discontinuité
+//!     **déclarée** hors bande (`IndexOptions::discontinuities`, M8a) lève cette limite : son
+//!     époque s'ouvre à l'offset déclaré, avant le 1er PCR, et ces unités y sont placées ; aucun
+//!     segment n'est reporté à travers une époque déclarée (la jonction est certaine) ;
 //!   - au plus [`MAX_SEGMENTS_PER_TRACK`] segments par piste (fichier hostile) : au-delà, le
 //!     dernier continue, sans borne de fin ;
 //! - **repère** : l'ancre d'un segment est sa 1re unité horodatée ; `anchor_raw33` = son PTS
@@ -244,6 +247,13 @@ impl PcrClock {
                 bytes: u128::from(o1 - o0),
             });
         }
+    }
+
+    /// Discontinuité déclarée : plus aucun instant d'arrivée avant le PCR suivant, qui repart
+    /// seul (comme après un `discontinuity_indicator`) ; le débit connu reste.
+    fn declare(&mut self) {
+        self.prev = None;
+        self.last = None;
     }
 
     /// Instant d'arrivée (33 bits, 90 kHz) de l'octet `offset`.
@@ -798,7 +808,10 @@ impl TrackSegs {
                 let last_pcr = epochs
                     .get(usize::try_from(cur.epoch).unwrap_or(usize::MAX))
                     .and_then(|e| e.last_pcr_offset);
-                if cur.by_backstep && last_pcr.is_some_and(|o| cur.first_offset > o) {
+                if cur.by_backstep
+                    && last_pcr.is_some_and(|o| cur.first_offset > o)
+                    && !declared_between(epochs, cur.epoch, epoch)
+                {
                     cur.epoch = epoch;
                     false
                 } else {
@@ -876,7 +889,8 @@ impl TrackSegs {
                 && s.by_backstep
                 && epoch
                     .and_then(|e| e.last_pcr_offset)
-                    .is_some_and(|o| s.first_offset > o);
+                    .is_some_and(|o| s.first_offset > o)
+                && !declared_between(epochs, s.epoch, s.epoch.saturating_add(1));
             let epoch_end = epoch
                 .and_then(|e| e.end_offset)
                 .filter(|_| !capped && !carried);
@@ -906,6 +920,19 @@ impl TrackSegs {
         }
         out
     }
+}
+
+/// Une époque de `(from, to]` a été ouverte par une discontinuité déclarée : un segment ouvert
+/// avant elle n'y est jamais reporté (la jonction sépare les bases, quel que soit le sens du
+/// saut de PTS).
+fn declared_between(epochs: &[Epoch], from: u32, to: u32) -> bool {
+    let first = usize::try_from(from)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    let last = usize::try_from(to).unwrap_or(usize::MAX);
+    epochs
+        .get(first..=last.min(epochs.len().saturating_sub(1)))
+        .is_some_and(|eps| eps.iter().any(|e| e.declared))
 }
 
 /// Rang de l'époque du programme qui contient `offset` (0 avant le 1er PCR).
@@ -1009,7 +1036,10 @@ impl TrackSegs {
         let last_pcr = epochs
             .get(usize::try_from(cur.epoch).unwrap_or(usize::MAX))
             .and_then(|e| e.last_pcr_offset);
-        if cur.by_backstep && last_pcr.is_some_and(|o| cur.first_offset > o) {
+        if cur.by_backstep
+            && last_pcr.is_some_and(|o| cur.first_offset > o)
+            && !declared_between(epochs, cur.epoch, epoch)
+        {
             // Reporté dans la nouvelle époque à sa prochaine unité : même base que le PCR.
             return self.at(pcr33);
         }
@@ -1067,6 +1097,15 @@ impl Units {
             .entry(pid)
             .or_default()
             .see(offset, pcr, discontinuity);
+    }
+
+    /// Discontinuité déclarée : la paire de PCR de chaque PID de PCR repart du PCR suivant
+    /// (aucune interpolation à travers la jonction). Chaque piste ouvre son segment à sa 1re
+    /// unité de la nouvelle époque (`Epochs::declare`).
+    pub(crate) fn declare(&mut self) {
+        for c in self.clocks.values_mut() {
+            c.declare();
+        }
     }
 
     /// Programmes connus.

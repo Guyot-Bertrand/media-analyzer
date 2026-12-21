@@ -666,4 +666,29 @@ impl SourceImpl for SegmentedSource {
         }
         None
     }
+
+    /// Début du premier segment, à partir de celui qui contient `offset` (même étendue que
+    /// [`SourceImpl::resume_after`]), dont une lecture a échoué ou qui est déjà absent ; rien
+    /// n'est marqué. L'indexeur relit ainsi les octets sains d'une lecture qui a échoué plus
+    /// loin, avant de sauter le segment perdu.
+    fn failed_segment_start(&self, offset: u64) -> Option<u64> {
+        let inner = &self.inner;
+        let first = inner.table.locate(offset)?;
+        let limit = offset.saturating_add(RESUME_SPAN);
+        for i in first..inner.table.len() {
+            let f = inner.table.fixed(i);
+            if i != first && f.virt.start >= limit {
+                break;
+            }
+            if f.virt.is_empty() {
+                continue;
+            }
+            if lock(&inner.failures).contains_key(&i)
+                || matches!(inner.table.state(i), SegmentState::Missing { .. })
+            {
+                return Some(f.virt.start);
+            }
+        }
+        None
+    }
 }

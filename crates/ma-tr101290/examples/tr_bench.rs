@@ -459,6 +459,7 @@ fn run(args: &Args) -> Result<String, String> {
             config: TrConfig::default(),
             tr: launch(args.tr),
             bitrate: launch(args.bitrate),
+            ..AnalysisOptions::default()
         };
         TransportAnalysis::prepare(Arc::clone(&store), format, start, bytes, opts)
             .map_err(|e| format!("analyse : {e}"))?
@@ -467,6 +468,7 @@ fn run(args: &Args) -> Result<String, String> {
             config: TrConfig::default(),
             tr: Launch::OnDemand,
             bitrate: Launch::OnDemand,
+            ..AnalysisOptions::default()
         };
         let (ta, none) = TransportAnalysis::prepare(Arc::clone(&store), format, start, bytes, opts)
             .map_err(|e| format!("analyse : {e}"))?;

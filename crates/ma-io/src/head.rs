@@ -27,6 +27,14 @@ pub trait SourceImpl: ReadAt + std::fmt::Debug {
         None
     }
 
+    /// Début du premier segment, à partir de celui qui contient `offset`, dont une lecture a
+    /// échoué ou qui est marqué absent : les octets de `[offset, début)` se lisent sans lui (une
+    /// lecture qui l'atteint échoue tout entière, contrat de [`ReadAt`]). Défaut `None`.
+    fn failed_segment_start(&self, offset: u64) -> Option<u64> {
+        let _ = offset;
+        None
+    }
+
     /// La ressource est déjà entière en mémoire (serveur sans lecture partielle, lue d'un bloc
     /// à l'ouverture) : la lire ne fait plus aucune requête. Défaut `false`. La source segmentée
     /// (Tâche 7) met alors le segment en cache dès son dimensionnement.
@@ -76,6 +84,15 @@ impl Source {
             Source::Http(s) | Source::Segmented(s) => s.resume_after(failed_offset),
         }
     }
+
+    /// Voir [`SourceImpl::failed_segment_start`]. Un fichier n'en a pas (`None`).
+    #[must_use]
+    pub fn failed_segment_start(&self, offset: u64) -> Option<u64> {
+        match self {
+            Source::File(_) => None,
+            Source::Http(s) | Source::Segmented(s) => s.failed_segment_start(offset),
+        }
+    }
 }
 
 impl std::fmt::Debug for Source {
@@ -101,6 +118,14 @@ impl ReadAt for Source {
             Source::File(f) => f.read_at(offset, buf),
             Source::Http(s) | Source::Segmented(s) => s.read_at(offset, buf),
         }
+    }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.resume_after(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.failed_segment_start(offset)
     }
 }
 

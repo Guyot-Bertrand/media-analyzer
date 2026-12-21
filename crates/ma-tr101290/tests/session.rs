@@ -910,6 +910,7 @@ fn prepare_refuses_an_invalid_config() {
                 config,
                 tr: launch,
                 bitrate: launch,
+                ..AnalysisOptions::default()
             },
         );
         assert!(
