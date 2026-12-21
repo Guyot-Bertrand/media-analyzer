@@ -22,10 +22,10 @@ Médianes de 3 exécutions entrelacées.
 | `mpts_long` | `db_bytes` brut | 192 147 440 | 193 454 424 | +0,7 % |
 | `uhd_big` | contenu après point de contrôle complet | 1715 pages | 1715 pages | identique |
 | `mpts_long` | contenu après point de contrôle complet | 44 950 à 45 023 pages | 44 667 pages | −283 à −356 pages |
-| `mpts_long` | `align.far.p95_us` | 137,6 (série 1) | 87,1 (série 1) | meilleur |
-| `uhd_big` | `align.far.p95_us` | 2,5 | 1,9 | meilleur |
-| deux fichiers | `align.near.p95_us` | `null` | `null` | sans objet |
-| `mpts_long` | `align.during_index.p95_us` | 194,8 | 0,4 | meilleur |
+| `mpts_long` | `align.far.p95_us` (série 6821e7e) | 137,6 (série 1) | 87,1 (série 1) | meilleur |
+| `uhd_big` | `align.far.p95_us` (série 6821e7e) | 2,5 | 1,9 | meilleur |
+| deux fichiers | `align.near.p95_us` (série 6821e7e) | `null` | `null` | sans objet |
+| `mpts_long` | `align.during_index.p95_us` (série 6821e7e) | 194,8 | 0,4 | meilleur |
 
 Les valeurs d'alignement viennent de la première série complète (tête 6821e7e) ; l'alignement n'a pas changé ensuite. Les mesures d'indexation sont celles de la série finale (`final2`), 3 paires entrelacées, charge à 1 min de 2,5 à 3,5.
 
@@ -43,7 +43,7 @@ Profils `callgrind` sur un préfixe de 376 Mo : même nombre d'instructions (+0,
 
 ### 3.2 `mpts_long` : lots d'unités trop nombreux et peu remplis (Ruling 12)
 
-L'indexation de `mpts_long` est limitée par l'écrivain SQLite. À chaque publication (100 ms), la branche envoyait un lot par programme, restes compris, soit une rafale de plus de lots que la file (`WRITE_QUEUE`, 16) : l'indexeur bloquait pendant toute une transaction, puis l'écrivain attendait. Sur `main`, un écrivain plus lent par ligne masquait ce creux ; le tri des unités par piste l'a rendu visible. Le Ruling 12 interdit d'agrandir la borne mémoire (file plus profonde rejetée). Correctif (e1abbe4, note de doc 30dee8d) : `publish_units` réunit unités, segments et horizons de tous les programmes dans un seul envoi, découpé en lots pleins ; `drain_units` réunit de même les lots pleins. Résultat : 212 à 216 lots de ~7 400 lignes (contre 348 de ~4 500 avant), blocage de l'indexeur divisé par trois ou plus. Le pic côté producteur croît avec le nombre de programmes (documenté sur `drain_units`). Option non retenue : file comptée en lignes.
+L'indexation de `mpts_long` est limitée par l'écrivain SQLite. À chaque publication (100 ms), la branche envoyait un lot par programme, restes compris, soit une rafale de plus de lots que la file (`WRITE_QUEUE`, 16) : l'indexeur bloquait pendant toute une transaction, puis l'écrivain attendait. Sur `main`, un écrivain plus lent par ligne masquait ce creux ; le tri des unités par piste l'a rendu visible. Le Ruling 12 interdit d'agrandir la borne mémoire (file plus profonde rejetée). Correctif (e1abbe4, note de doc 30dee8d) : `publish_units` réunit unités, segments et horizons de tous les programmes dans un seul envoi, découpé en lots pleins ; `drain_units` réunit de même les lots pleins. Résultat : 212 à 216 lots de ~7 400 lignes (contre 348 de ~4 500 avant), blocage de l'indexeur sur l'envoi des unités ramené de 1,5 s à 0,3–0,5 s. Le pic côté producteur croît avec le nombre de programmes (documenté sur `drain_units`). Option non retenue : file comptée en lignes.
 
 ## 4. Taille de la base (Ruling 13)
 
@@ -58,7 +58,7 @@ Critère tenu sur le contenu. Le `db_bytes` brut est plus haut de 1,9 % (`uhd_bi
 
 ## 5. Écarts consignés à l'exécution
 
-- Les lots d'unités sont triés par (PID, rang) avant écriture (Tâche 6) : ils gardent la taille de la base sous celle de `main` ; sans ce tri, `db_bytes` montait de 0,65 %.
+- Les lots d'unités sont triés par (PID, rang) avant écriture (Tâche 6) : ils gardent la taille de la base sous celle de `main` ; sans ce tri, `db_bytes` montait de 0,65 % (Tâche 6 avant le tri, tête dc17105, `index_bench` sur `mpts_long` : 194 697 168 octets contre 193 439 056 sur `main`).
 - Les unités sans instant (« untimed ») sont bornées en position, à [o − écart, o + écart] (Tâche 8, 2e fix) : sinon l'alignement d'une piste absente longtemps restait partiel à vie.
 - Ruling 12 (borne mémoire inchangée, lots moins nombreux et plus pleins) et Ruling 13 (critère de taille jugé sur le contenu) : voir §3.2 et §4.
 - Époques : le saut de PCR en avant n'ouvre une époque qu'au-delà d'1 s (Ruling 1 révisé), plafonnées à 4096 par programme.
