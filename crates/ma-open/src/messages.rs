@@ -65,6 +65,14 @@ pub const OTT_TOO_MANY_SEGMENTS: MsgDef = MsgDef {
     params: &["count", "max"],
 };
 
+/// Playlist dont une plage d'octets (`EXT-X-BYTERANGE`) ou la taille cumulée des segments
+/// dépasse les entiers sur 64 bits : variante refusée. Identifiant aussi porté par
+/// `IoError::InvalidData`.
+pub const OTT_PLAN_OVERFLOW: MsgDef = MsgDef {
+    id: "ott-plan-overflow",
+    params: &[],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -78,6 +86,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_ANALYSIS_SETTINGS,
     RECOVERY_UNRESOLVED,
     OTT_TOO_MANY_SEGMENTS,
+    OTT_PLAN_OVERFLOW,
 ];
 
 #[cfg(test)]

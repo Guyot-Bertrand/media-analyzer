@@ -12,8 +12,11 @@ use ma_store::{SegCache, StoreError};
 use url::Url;
 
 use super::table::{Fixed, SegmentPlan, SegmentRow, SegmentState, SegmentTable};
-use super::{MAX_SEGMENTS, NET_CONNECTIONS, OTT_TOO_MANY_SEGMENTS, redact};
-use crate::registry::{Location, Resolver, file_url_path};
+use super::{
+    MAX_SEGMENT_BYTES, MAX_SEGMENTS, NET_CONNECTIONS, OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS,
+    SEGMENT_BOUNDS, redact,
+};
+use crate::registry::{Location, Resolver, file_url_path, read_range};
 
 /// Tranche d'attente (observation du jeton d'annulation).
 const SLICE: Duration = Duration::from_millis(50);
@@ -25,6 +28,9 @@ const READ_AHEAD: u32 = 2;
 const PENDING_MAX: u64 = 256 << 20;
 /// Aucun segment lu.
 const NONE: u32 = u32::MAX;
+/// Reprise après un échec : segments examinés au-delà de l'octet de la lecture en échec (une
+/// lecture de l'index fait au plus 4 Mio ; marge large).
+const RESUME_SPAN: u64 = 64 << 20;
 /// Identifiant de `IoError::InvalidData` : la transformation a changé la taille d'un segment.
 const TRANSFORM_LENGTH: &str = "ott-segment-transform-length";
 
@@ -151,24 +157,6 @@ fn missing_kind(e: &IoError) -> NetErrorKind {
     }
 }
 
-/// Lit `len` octets de `src` à partir de `offset`.
-fn read_exact(src: &Source, offset: u64, len: u64) -> Result<Vec<u8>, IoError> {
-    let n = usize::try_from(len).map_err(|_| IoError::InvalidData(TRANSFORM_LENGTH))?;
-    let mut buf = vec![0u8; n];
-    let mut done = 0;
-    while done < n {
-        let got = src.read_at(offset + done as u64, &mut buf[done..])?;
-        if got == 0 {
-            return Err(IoError::Truncated {
-                expected_len: offset + len,
-                actual_len: offset + done as u64,
-            });
-        }
-        done += got;
-    }
-    Ok(buf)
-}
-
 /// Taille d'un segment, et ses octets s'il a fallu le lire entier.
 struct SizedSeg {
     len: u64,
@@ -178,12 +166,18 @@ struct SizedSeg {
 fn size_one(resolver: &dyn Resolver, url: &Url) -> Result<SizedSeg, IoError> {
     let src = resolver.open(&Location::Url(url.clone()))?;
     let len = src.len();
+    if len > MAX_SEGMENT_BYTES {
+        return Err(IoError::Net {
+            kind: NetErrorKind::TooLarge,
+            url: redact(url),
+        });
+    }
     let in_memory = match &src {
         Source::Http(s) | Source::Segmented(s) => s.is_in_memory(),
         _ => false,
     };
     let bytes = if in_memory {
-        Some(read_exact(&src, 0, len)?)
+        Some(read_range(&src, 0..len)?)
     } else {
         None
     };
@@ -223,6 +217,14 @@ impl SegmentedSource {
         if plan.len() > MAX_SEGMENTS as usize {
             return Err(IoError::InvalidData(OTT_TOO_MANY_SEGMENTS.id));
         }
+        // Plages hors des entiers sur 64 bits : refus avant toute requête.
+        if plan
+            .iter()
+            .filter_map(|p| p.byterange)
+            .any(|b| b.offset.checked_add(b.len).is_none())
+        {
+            return Err(IoError::InvalidData(OTT_PLAN_OVERFLOW.id));
+        }
         let locality = plan_locality(&plan);
         let sized = size_all(&plan, &resolver, &cancel)?;
         let mut fixed = Vec::with_capacity(plan.len());
@@ -232,6 +234,10 @@ impl SegmentedSource {
         let mut prev_key: Option<Arc<super::KeyInfo>> = None;
         for (i, (p, s)) in plan.into_iter().zip(sized).enumerate() {
             let (len, source_range, miss) = match (p.byterange, s) {
+                (Some(b), _) if b.len > MAX_SEGMENT_BYTES => {
+                    (0, None, Some(NetErrorKind::TooLarge))
+                }
+                // Somme contrôlée avant le dimensionnement.
                 (Some(b), _) => (b.len, Some(b.offset..b.offset + b.len), None),
                 (None, Ok(s)) => {
                     if let Some(bytes) = s.bytes {
@@ -247,19 +253,23 @@ impl SegmentedSource {
                 (None, _) => None,
             };
             prev_key.clone_from(&key);
+            let end = at
+                .checked_add(len)
+                .ok_or(IoError::InvalidData(OTT_PLAN_OVERFLOW.id))?;
             fixed.push(Fixed {
                 seq: p.seq,
                 url: p.uri,
                 origin: p.origin,
                 declared_start: p.declared_start,
                 declared_duration: p.declared_duration,
-                virt: at..at + len,
+                virt: at..end,
                 source_range,
+                whole: p.byterange.is_none(),
                 discontinuity: p.discontinuity,
                 key,
             });
             missing.push(miss);
-            at += len;
+            at = end;
         }
         let table = Arc::new(SegmentTable::new(fixed, &missing, Arc::clone(&cache)));
         let inner = Arc::new(Inner {
@@ -355,9 +365,12 @@ fn size_all(
                     let mut r = size_one(resolver.as_ref(), url);
                     if let Ok(s) = &mut r
                         && let Some(b) = &s.bytes
-                        && pending_bytes.fetch_add(b.len() as u64, Ordering::SeqCst)
-                            + b.len() as u64
-                            > PENDING_MAX
+                        && pending_bytes
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+                                used.checked_add(b.len() as u64)
+                                    .filter(|&n| n <= PENDING_MAX)
+                            })
+                            .is_err()
                     {
                         // Au-delà de la réserve : relu à la première lecture.
                         s.bytes = None;
@@ -425,15 +438,17 @@ impl Inner {
     /// [`Inner::finish`].
     fn load(&self, i: u32) -> Result<Vec<u8>, IoError> {
         let f = self.table.fixed(i);
-        let (offset, len) = match &f.source_range {
-            Some(r) => (r.start, r.end - r.start),
-            None => (0, f.virt.end - f.virt.start),
-        };
+        let range = f
+            .source_range
+            .clone()
+            .unwrap_or(0..f.virt.end - f.virt.start);
         if self.cancel.load(Ordering::SeqCst) {
             return Err(cancelled(&f.url));
         }
-        let src = self.resolver.open(&Location::Url(f.url.clone()))?;
-        let bytes = read_exact(&src, offset, len)?;
+        // Taille connue, manifeste figé : une seule requête, sans `HEAD`.
+        let bytes = self
+            .resolver
+            .read_known(&Location::Url(f.url.clone()), range, f.whole)?;
         self.finish(i, bytes)
     }
 
@@ -516,7 +531,7 @@ impl Inner {
                     out.copy_from_slice(src);
                     Ok(())
                 }
-                None => Err(IoError::InvalidData(TRANSFORM_LENGTH)),
+                None => Err(IoError::InvalidData(SEGMENT_BOUNDS)),
             }
         };
         if let Some((k, bytes)) = lock(&self.last).as_ref()
@@ -524,7 +539,8 @@ impl Inner {
         {
             return copy(bytes, out);
         }
-        if let Some(n) = self.cache.read_at(i, within, out)?
+        // Absent du cache, incomplet ou illisible : relu comme un absent.
+        if let Ok(Some(n)) = self.cache.read_at(i, within, out)
             && n == out.len()
         {
             return Ok(());
@@ -536,8 +552,15 @@ impl Inner {
                 copy(&bytes, out)
             }
             Err(e) => {
-                if let IoError::Net { kind, .. } = &e {
-                    lock(&self.failures).insert(i, kind.clone());
+                // Échec réseau ou réponse plus courte que la taille dimensionnée : segment à
+                // sauter par `resume_after`.
+                let kind = match &e {
+                    IoError::Net { kind, .. } => Some(kind.clone()),
+                    IoError::Truncated { .. } => Some(NetErrorKind::Protocol),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    lock(&self.failures).insert(i, kind);
                 }
                 Err(e)
             }
@@ -596,20 +619,37 @@ impl SourceImpl for SegmentedSource {
         self.locality
     }
 
-    /// Marque `Missing` le segment qui contient `failed_offset` (après une lecture en échec
-    /// sur le réseau), pose `after_missing` sur le suivant, ajoute son début aux
-    /// discontinuités et le rend. `None` : pas de segment suivant, lecture annulée, ou aucun
-    /// échec retenu pour ce segment.
+    /// Après une lecture en échec qui commençait à `failed_offset` : le premier segment, à
+    /// partir de celui qui contient cet octet, dont une lecture a échoué (la lecture peut avoir
+    /// commencé dans un segment lu sans faute) passe à `Missing` ; le suivant porte
+    /// `after_missing`, son début entre dans les discontinuités et il est rendu. Un segment déjà
+    /// marqué absent (un autre lecteur l'a constaté) donne aussi le début du suivant. `None` : pas
+    /// de segment suivant, lecture annulée, ou aucun échec retenu.
     fn resume_after(&self, failed_offset: u64) -> Option<u64> {
         let inner = &self.inner;
         if inner.cancel.load(Ordering::SeqCst) {
             return None;
         }
-        let i = inner.table.locate(failed_offset)?;
-        let kind = lock(&inner.failures).remove(&i)?;
-        if kind == NetErrorKind::Cancelled {
-            return None;
+        let first = inner.table.locate(failed_offset)?;
+        let limit = failed_offset.saturating_add(RESUME_SPAN);
+        for i in first..inner.table.len() {
+            let f = inner.table.fixed(i);
+            if i != first && f.virt.start >= limit {
+                break;
+            }
+            if f.virt.is_empty() {
+                continue;
+            }
+            if let Some(kind) = lock(&inner.failures).remove(&i) {
+                if kind == NetErrorKind::Cancelled {
+                    return None;
+                }
+                return inner.table.mark_missing(i, kind);
+            }
+            if let SegmentState::Missing { kind } = inner.table.state(i) {
+                return inner.table.mark_missing(i, kind);
+            }
         }
-        inner.table.mark_missing(i, kind)
+        None
     }
 }

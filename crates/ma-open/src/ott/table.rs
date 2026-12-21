@@ -112,6 +112,8 @@ pub(crate) struct Fixed {
     pub(crate) declared_duration: Option<f64>,
     pub(crate) virt: Range<u64>,
     pub(crate) source_range: Option<Range<u64>>,
+    /// Le segment est toute sa ressource (pas d'`EXT-X-BYTERANGE`).
+    pub(crate) whole: bool,
     pub(crate) discontinuity: bool,
     /// Clé partagée par les segments consécutifs qui ont la même.
     pub(crate) key: Option<Arc<KeyInfo>>,

@@ -56,6 +56,9 @@ pub enum NetErrorKind {
     TooLarge,
     /// Requête annulée.
     Cancelled,
+    /// URI refusée sans requête par la règle d'origine : un manifeste distant ne désigne que des
+    /// ressources HTTP(S), jamais un fichier local (`file://`).
+    Refused,
 }
 
 impl IoError {
