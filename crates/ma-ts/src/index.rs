@@ -107,15 +107,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{
-    Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
-};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ma_core::{
     Cause, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType, Progress,
-    RapKind, Severity, TsUnwrapper,
+    RapKind, Severity, Signal, TsUnwrapper,
 };
 use ma_es::{
     AuBoundary, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
@@ -670,9 +668,9 @@ pub struct TsIndex {
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
     cancelled: AtomicBool,
-    /// Fin de passe notifiée aux attentes ([`TsIndex::wait_pass_end`]) : `ended` est posé sous
-    /// ce verrou, puis la condition est notifiée.
-    pass_end: (Mutex<()>, Condvar),
+    /// Réveil des attentes ([`TsIndex::wait_pass_end`], `TsFile::wait_first_frame`), notifié
+    /// après chaque publication de l'index (verrou de l'index relâché) et à la fin de la passe.
+    changed: Signal,
 }
 
 /// Curseur de [`TsIndex::frame_at`] : l'image `k` de la vidéo `pid` est l'image courante de
@@ -708,7 +706,7 @@ impl TsIndex {
             seg_cache: SegCache::default(),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
-            pass_end: (Mutex::new(()), Condvar::new()),
+            changed: Signal::new(),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -872,20 +870,19 @@ impl TsIndex {
     /// `timeout`, sans sondage : l'indexeur notifie la fin de passe. Vrai si la passe est finie.
     #[must_use]
     pub fn wait_pass_end(&self, timeout: Duration) -> bool {
-        let (lock, cv) = &self.pass_end;
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let _guard = cv
-            .wait_timeout_while(guard, timeout, |()| !self.pass_ended())
-            .unwrap_or_else(PoisonError::into_inner);
-        self.pass_ended()
+        self.changed.wait_while(timeout, || !self.pass_ended())
+    }
+
+    /// Attend, au plus `timeout`, que `pending` devienne faux ; `pending` est réévalué à chaque
+    /// publication de l'index et à la fin de la passe (sans sondage). Vrai si `pending` est
+    /// faux au retour. `pending` ne doit pas attendre l'indexeur.
+    pub(crate) fn wait_change(&self, timeout: Duration, pending: impl FnMut() -> bool) -> bool {
+        self.changed.wait_while(timeout, pending)
     }
 
     fn end_pass(&self) {
-        let (lock, cv) = &self.pass_end;
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.ended.store(true, Ordering::SeqCst);
-        drop(guard);
-        cv.notify_all();
+        self.changed.notify();
     }
 
     /// Pistes du fichier autres que les vidéos analysées (une par PID, 1er programme qui le
@@ -3161,6 +3158,9 @@ impl<'o> Indexer<'o> {
             sh.generations.frames += 1;
         }
         also(&mut sh);
+        drop(sh);
+        // Après le verrou de l'index : une attente réveillée relit l'index sans s'y bloquer.
+        self.out.changed.notify();
         Ok(outgoing)
     }
 
@@ -6928,7 +6928,7 @@ mod tests {
         for level in [SyntaxLevel::Full, SyntaxLevel::IndexOnly] {
             let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
             let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
-            let file = ma_io::FileSource::open(&path).unwrap();
+            let file = ma_io::Source::File(ma_io::FileSource::open(&path).unwrap());
             let mut f = crate::TsFile::start_with_syntax(
                 file,
                 PacketFormat::Ts188,
@@ -7028,7 +7028,7 @@ mod tests {
             marks: Arc::clone(&marks),
         };
         let mut f = crate::TsFile::start_with_syntax(
-            ma_io::FileSource::open(&path).unwrap(),
+            ma_io::Source::File(ma_io::FileSource::open(&path).unwrap()),
             PacketFormat::Ts188,
             0,
             Arc::clone(&store),
@@ -7152,7 +7152,7 @@ mod tests {
         let path = dir.path().join("sps.ts");
         std::fs::write(&path, sps_in_third_packet(0).bytes()).unwrap();
         let mut f = crate::TsFile::start(
-            ma_io::FileSource::open(&path).unwrap(),
+            ma_io::Source::File(ma_io::FileSource::open(&path).unwrap()),
             PacketFormat::Ts188,
             0,
             Arc::clone(&store),

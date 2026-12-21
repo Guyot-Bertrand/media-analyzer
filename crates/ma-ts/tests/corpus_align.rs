@@ -351,7 +351,11 @@ fn alignment_is_partial_until_horizon() {
         .unwrap();
     let (file, format, start) = probe(&corpus_file("ts_tracks")).unwrap();
     let mut ts = TsFile::start(file, format, start, store);
-    let video = ts.wait_first_frame().unwrap();
+    let video = ts
+        .wait_first_frame(Duration::from_secs(60))
+        .unwrap()
+        .unwrap();
+    let video = u16::try_from(video).unwrap();
     let idx = Arc::clone(ts.index());
     let last = published(&idx, video) - 1;
     let early = idx.aligned(video, last).unwrap();

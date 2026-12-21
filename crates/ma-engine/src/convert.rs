@@ -199,6 +199,9 @@ pub(crate) fn io_error(e: &IoError) -> ApiError {
 /// n'est jamais repris).
 pub(crate) fn au_read_error(e: &AuReadError) -> ApiError {
     let kind = match e {
+        // Lecture annulée par la fermeture ou le changement de variante : comme une ouverture
+        // abandonnée (`OpenError::Abandoned`).
+        AuReadError::Cancelled => return ApiError::Cancelled,
         AuReadError::Truncated { .. } => IoKind::Truncated,
         AuReadError::Modified => IoKind::Modified,
         AuReadError::Discarded => IoKind::Discarded,
@@ -994,6 +997,7 @@ mod tests {
             ),
             (AuReadError::Modified, io(IoKind::Modified)),
             (AuReadError::Discarded, io(IoKind::Discarded)),
+            (AuReadError::Cancelled, ApiError::Cancelled),
             (other(std::io::ErrorKind::NotFound), io(IoKind::NotFound)),
             (
                 other(std::io::ErrorKind::PermissionDenied),

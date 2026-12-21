@@ -14,6 +14,9 @@ use ma_open::{ES_PTS_STEP, ES_TRACK, EsFile, IndexError};
 use ma_store::{MessageFilter, PageFrom, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::{corpus_file, ffprobe_packets};
 
+/// Délai de garde des attentes de la 1re image.
+const WAIT: Duration = Duration::from_secs(60);
+
 const ES: [(&str, Codec); 4] = [
     ("es_h264", Codec::H264),
     ("es_hevc", Codec::Hevc),
@@ -31,7 +34,7 @@ fn store() -> Arc<Store> {
 /// Indexation en `SyntaxLevel::Full` (analyse `Syntax` ouverte, fautes rendues).
 fn start(path: &Path, codec: Codec, store: Arc<Store>) -> EsFile {
     EsFile::start_with_syntax(
-        FileSource::open(path).unwrap(),
+        ma_io::Source::File(FileSource::open(path).unwrap()),
         codec,
         store,
         ma_es::SyntaxLevel::Full,
@@ -133,13 +136,12 @@ fn es_entries_are_in_decode_order() {
 #[test]
 fn first_frame_is_awaited_then_indexing_completes() {
     let mut f = start(&corpus_file("es_hevc"), Codec::Hevc, store());
-    let n = f.wait_first_frame().unwrap();
-    assert!(n > 0);
-    assert!(f.source().len() >= n);
+    assert_eq!(f.wait_first_frame(WAIT).unwrap(), Some(u32::from(ES_TRACK)));
+    assert!(f.source().len() > 0);
     f.join().unwrap();
     assert!(f.is_finished());
     assert!(f.progress().complete);
-    assert_eq!(f.wait_first_frame().unwrap(), f.source().len());
+    assert_eq!(f.wait_first_frame(WAIT).unwrap(), Some(u32::from(ES_TRACK)));
     // `join` répété : même issue.
     f.join().unwrap();
 }
@@ -149,7 +151,7 @@ fn es_file_store_is_kept_on_drop_and_deleted_on_abandon() {
     // `Drop` : jamais bloquant, la base (fournie par l'appelant) reste à lui, lisible.
     let s = store();
     let f = start(&corpus_file("es_h264"), Codec::H264, Arc::clone(&s));
-    f.wait_first_frame().unwrap();
+    f.wait_first_frame(WAIT).unwrap().unwrap();
     let t = Instant::now();
     drop(f);
     assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
@@ -157,8 +159,8 @@ fn es_file_store_is_kept_on_drop_and_deleted_on_abandon() {
     assert!(s.path().exists());
     s.discard();
 
-    // `abandon` : base supprimée tout de suite, même si une source vit encore ; la source ne
-    // garde pas la base (un `Arc` de l'index seul ne la garde pas).
+    // `abandon` : base supprimée tout de suite, même si une source vit encore (la source garde
+    // la base contre la fin du fichier, pas contre l'abandon explicite).
     let s = store();
     let mut f = start(&corpus_file("es_h264"), Codec::H264, Arc::clone(&s));
     f.join().unwrap();
@@ -178,7 +180,7 @@ fn discarded_store_fails_indexing() {
     s.discard();
     let mut f = start(&corpus_file("es_h264"), Codec::H264, s);
     assert!(matches!(
-        f.wait_first_frame(),
+        f.wait_first_frame(WAIT),
         Err(IndexError::Store(StoreError::Discarded))
     ));
     assert!(matches!(
@@ -205,7 +207,7 @@ fn truncated_file_is_an_error_and_keeps_published_frames() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cut.h264");
     std::fs::copy(corpus_file("es_h264"), &path).unwrap();
-    let file = FileSource::open(&path).unwrap();
+    let file = ma_io::Source::File(FileSource::open(&path).unwrap());
     let len = std::fs::metadata(&path).unwrap().len();
     std::fs::OpenOptions::new()
         .write(true)
@@ -223,7 +225,7 @@ fn truncated_file_is_an_error_and_keeps_published_frames() {
         "{err:?}"
     );
     assert!(!f.progress().complete);
-    assert!(f.wait_first_frame().is_err());
+    assert!(f.wait_first_frame(WAIT).is_err());
     let src = f.source();
     assert!(src.len() > 0 && src.len() < 250, "{}", src.len());
     // Une image publiée reste lisible si ses octets sont avant la coupure.
@@ -235,7 +237,7 @@ fn modified_file_is_detected_at_the_end() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("m.h264");
     std::fs::copy(corpus_file("es_h264"), &path).unwrap();
-    let file = FileSource::open(&path).unwrap();
+    let file = ma_io::Source::File(FileSource::open(&path).unwrap());
     // Même taille, autre fichier (inode) : remplacé avant l'indexation.
     let other = dir.path().join("other.h264");
     std::fs::copy(&path, &other).unwrap();
@@ -374,7 +376,7 @@ fn garbage_gives_an_empty_index_without_panic() {
             assert!(au.end <= data.len() as u64);
         }
         if src.len() == 0 {
-            assert_eq!(f.wait_first_frame().unwrap(), 0);
+            assert_eq!(f.wait_first_frame(WAIT).unwrap(), None);
         }
     }
     // Fichier vide.
@@ -383,7 +385,7 @@ fn garbage_gives_an_empty_index_without_panic() {
     let mut f = start(&path, Codec::H264, store());
     f.join().unwrap();
     assert_eq!(f.source().len(), 0);
-    assert_eq!(f.wait_first_frame().unwrap(), 0);
+    assert_eq!(f.wait_first_frame(WAIT).unwrap(), None);
 }
 
 #[test]
@@ -812,7 +814,7 @@ fn es_param_sets_are_stored() {
     let path = write_temp(&dir, "clean.h264", &data);
     for level in [ma_es::SyntaxLevel::Full, ma_es::SyntaxLevel::IndexOnly] {
         let s = store();
-        let file = FileSource::open(&path).unwrap();
+        let file = ma_io::Source::File(FileSource::open(&path).unwrap());
         let mut f = EsFile::start_with_syntax(file, Codec::H264, Arc::clone(&s), level);
         f.join().unwrap();
         assert_eq!(syntax_messages(&s), []);

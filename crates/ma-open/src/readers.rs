@@ -9,17 +9,20 @@
 //! Les passes de fond (réanalyse de transport, contrôle de syntaxe) lisent le fichier par le
 //! lecteur direct, enveloppé par `background_reader` s'il est donné (barrière de `ma-engine`).
 //!
-//! Les lecteurs du MVP ne lisent que [`Source::File`] (positions de l'index, cache de blocs) ;
-//! une autre variante de [`Source`] (M8) rend `Unrecognized`. Généraliser `TsFile` et `EsFile` à
-//! d'autres sources reste à faire en M8 (05, « Reports de M2b »).
+//! Les lecteurs prennent la [`Source`] de l'[`Input`] telle quelle : fichier, ressource HTTP,
+//! source segmentée (M8a). Le cache de blocs est réglé selon sa localité.
+//!
+//! Une seule traduction des erreurs d'indexation ([`index_error`]) sert aux deux lecteurs : une
+//! annulation (`IndexError::Cancelled`, requête réseau annulée) est un abandon, jamais un échec.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use ma_core::{Alignment, AuSource, Progress, PtsOrder};
 use ma_es::SyntaxLevel;
 use ma_es::detect_es;
-use ma_io::{FileSource, ReadAt, Source};
+use ma_io::{IoError, NetErrorKind, ReadAt};
 use ma_store::{ReadLane, Store, StoreError};
 use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
 use ma_ts::{FrameLookup, IndexError, TsFile, TsStructure, detect_format};
@@ -46,13 +49,29 @@ fn background(wrap: Option<&BackgroundReader>, direct: Arc<dyn ReadAt>) -> Arc<d
     }
 }
 
-/// Fichier local d'une entrée ; une autre variante de [`Source`] n'est pas lisible par les
-/// lecteurs du MVP.
-fn local_file(source: Source) -> Result<FileSource, OpenError> {
-    match source {
-        Source::File(f) => Ok(f),
-        // `Source` est `#[non_exhaustive]` : variantes de M8.
-        _ => Err(OpenError::Unrecognized),
+/// Tranche d'attente de la 1re image entre deux consultations de la fermeture du média
+/// ([`first_frame`]) : borne le délai de rendu de `wait_first_frame` après `close`.
+const CLOSE_CHECK: Duration = Duration::from_millis(100);
+
+/// Attente de la 1re image commune aux deux lecteurs, sur `wait` (`TsFile` ou `EsFile` :
+/// `Some(piste)`, ou `None` à l'échéance ou à la fin sans image) et `ended` (fin de la passe
+/// d'indexation, lue **avant** chaque attente : vue, aucune image ne viendra plus ⇒ `NoVideo`).
+/// Le média fermé pendant l'attente rend `Abandoned` au plus une tranche plus tard.
+fn first_frame(
+    closed: &AtomicBool,
+    ended: impl Fn() -> bool,
+    wait: impl Fn(Duration) -> Result<Option<u32>, IndexError>,
+) -> Result<u32, OpenError> {
+    loop {
+        if closed.load(Ordering::SeqCst) {
+            return Err(OpenError::Abandoned);
+        }
+        let over = ended();
+        match wait(CLOSE_CHECK).map_err(index_error)? {
+            Some(video) => return Ok(video),
+            None if over => return Err(OpenError::NoVideo),
+            None => {}
+        }
     }
 }
 
@@ -74,11 +93,17 @@ fn syntax_level(launch: Launch) -> SyntaxLevel {
     }
 }
 
-/// Erreur d'indexation vue par l'ouverture (`Cancelled` : seule `close` annule).
-fn index_error(e: IndexError) -> OpenError {
+/// Erreur d'indexation vue par l'ouverture, seule traduction des lecteurs TS et ES : une
+/// annulation (`Cancelled` : `close` ou `cancel_index` ; requête réseau annulée par la
+/// fermeture) ⇒ `Abandoned` ; base supprimée ⇒ `Abandoned` (`From<StoreError>`).
+pub(crate) fn index_error(e: IndexError) -> OpenError {
     match e {
+        IndexError::Cancelled
+        | IndexError::Io(IoError::Net {
+            kind: NetErrorKind::Cancelled,
+            ..
+        }) => OpenError::Abandoned,
         IndexError::Io(e) => OpenError::Io(e),
-        IndexError::Cancelled => OpenError::Abandoned,
         IndexError::Store(e) => e.into(),
     }
 }
@@ -141,7 +166,7 @@ impl FormatReader for TsReader {
         let FormatKind::Ts { format, start } = kind else {
             return Err(OpenError::Unrecognized);
         };
-        let file = local_file(input.source)?;
+        let file = input.source;
         // Greffons « avec l'indexation » sur la passe d'indexation (une seule lecture) ; les
         // réanalyses lisent par le lecteur direct du fichier, jamais par le cache de navigation.
         let (transport, observers) = TransportAnalysis::prepare(
@@ -199,19 +224,6 @@ struct TsMedia {
     closed: AtomicBool,
 }
 
-impl TsMedia {
-    fn error(e: ma_ts::OpenError) -> OpenError {
-        match e {
-            ma_ts::OpenError::Empty => OpenError::Empty,
-            ma_ts::OpenError::AccessDenied => OpenError::AccessDenied,
-            ma_ts::OpenError::NotTs => OpenError::Unrecognized,
-            ma_ts::OpenError::NoVideo => OpenError::NoVideo,
-            ma_ts::OpenError::Io(e) => OpenError::Io(e),
-            ma_ts::OpenError::Store(e) => e.into(),
-        }
-    }
-}
-
 impl MediaFile for TsMedia {
     fn format(&self) -> FormatKind {
         self.kind
@@ -246,9 +258,12 @@ impl MediaFile for TsMedia {
     }
 
     fn wait_first_frame(&self) -> Result<u32, OpenError> {
-        let r = after_wait(&self.closed, Ok(()))
-            .and_then(|()| self.file.wait_first_frame().map_err(Self::error));
-        after_wait(&self.closed, r.map(u32::from))
+        let r = first_frame(
+            &self.closed,
+            || self.file.index().pass_ended(),
+            |t| self.file.wait_first_frame(t),
+        );
+        after_wait(&self.closed, r)
     }
 
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
@@ -450,8 +465,7 @@ impl FormatReader for EsReader {
         let FormatKind::RawEs(codec) = kind else {
             return Err(OpenError::Unrecognized);
         };
-        let file = local_file(input.source)?;
-        let file = EsFile::start_with_syntax(file, codec, store, syntax_level(self.syntax));
+        let file = EsFile::start_with_syntax(input.source, codec, store, syntax_level(self.syntax));
         Ok(Box::new(EsMedia::new(
             file,
             self.syntax,
@@ -508,14 +522,13 @@ impl MediaFile for EsMedia {
         self.file.progress()
     }
 
-    /// `Ok(0)` d'[`EsFile::wait_first_frame`] (indexation complète sans image) ⇒ `NoVideo`.
+    /// Indexation complète sans image ⇒ `NoVideo`.
     fn wait_first_frame(&self) -> Result<u32, OpenError> {
-        let r =
-            after_wait(&self.closed, Ok(())).and_then(|()| match self.file.wait_first_frame() {
-                Ok(0) => Err(OpenError::NoVideo),
-                Ok(_) => Ok(u32::from(ES_TRACK)),
-                Err(e) => Err(index_error(e)),
-            });
+        let r = first_frame(
+            &self.closed,
+            || self.file.index().pass_ended(),
+            |t| self.file.wait_first_frame(t),
+        );
         after_wait(&self.closed, r)
     }
 
@@ -689,7 +702,7 @@ mod tests {
         std::fs::write(&path, [0xFFu8; 4096]).unwrap();
         let media = EsMedia::new(
             EsFile::start(
-                ma_io::FileSource::open(&path).unwrap(),
+                ma_io::Source::File(ma_io::FileSource::open(&path).unwrap()),
                 Codec::H264,
                 ws.create_store(ma_store::StoreOptions::default()).unwrap(),
             ),

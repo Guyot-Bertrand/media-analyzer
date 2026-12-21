@@ -150,7 +150,7 @@ fn capture_without_i_is_decodable_after_first_recovery() {
     }
     std::fs::write(&path, &es).unwrap();
     let mut f = EsFile::start(
-        FileSource::open(&path).unwrap(),
+        ma_io::Source::File(FileSource::open(&path).unwrap()),
         ma_core::Codec::H264,
         store(),
     );

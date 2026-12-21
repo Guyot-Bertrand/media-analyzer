@@ -44,7 +44,7 @@ fn store() -> Arc<Store> {
 /// ES brut `path` indexé entièrement ; le fichier garde l'index vivant.
 fn es_file(path: &Path, codec: Codec) -> (EsFile, SyntaxAccess) {
     let mut f = EsFile::start_with_syntax(
-        FileSource::open(path).unwrap(),
+        ma_io::Source::File(FileSource::open(path).unwrap()),
         codec,
         store(),
         ma_es::SyntaxLevel::Full,
@@ -824,7 +824,11 @@ fn es_file_held(path: &Path, codec: Codec) -> (EsFile, SyntaxAccess, WriterHold)
         .create_store(StoreOptions::default())
         .unwrap();
     let hold = store.hold_writer().unwrap();
-    let f = EsFile::start(FileSource::open(path).unwrap(), codec, store);
+    let f = EsFile::start(
+        ma_io::Source::File(FileSource::open(path).unwrap()),
+        codec,
+        store,
+    );
     let syn = f.syntax();
     (f, syn, hold)
 }
@@ -1165,7 +1169,11 @@ fn concurrent_stats_during_indexing_stay_consistent() {
         }
     });
     let path = write_temp(&dir, "stats.h264", &data);
-    let mut f = EsFile::start(FileSource::open(&path).unwrap(), Codec::H264, store());
+    let mut f = EsFile::start(
+        ma_io::Source::File(FileSource::open(&path).unwrap()),
+        Codec::H264,
+        store(),
+    );
     let syn = Arc::new(f.syntax());
     let seen: Vec<ma_open::SeqStats> = std::thread::scope(|s| {
         let calls: Vec<_> = (0..8)
@@ -2677,7 +2685,11 @@ fn low_level_defaults_index_only() {
     assert_eq!(syntax_messages(&s), []);
     let s = store();
     let es = corpus_file(ES[0].0);
-    let mut f = EsFile::start(FileSource::open(&es).unwrap(), ES[0].1, Arc::clone(&s));
+    let mut f = EsFile::start(
+        ma_io::Source::File(FileSource::open(&es).unwrap()),
+        ES[0].1,
+        Arc::clone(&s),
+    );
     f.join().unwrap();
     assert_eq!(s.run_info(RunKind::Syntax).unwrap(), None);
 }
