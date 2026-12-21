@@ -221,7 +221,7 @@ pub struct OccurrenceRef {
     /// Instant d'arrivée, en ticks de 27 MHz.
     #[ts(type = "number | null")]
     pub arrival: Option<i64>,
-    /// Image de la vidéo de référence du programme où l'analyse a situé l'occurrence (celui de
+    /// Image de la vidéo par défaut du programme où l'analyse a situé l'occurrence (celui de
     /// son PID, à défaut le premier de la PAT en vigueur à cet instant) qui contient sa position
     /// (comme `ReportRow::frame`) ; `None` sans image situable.
     pub frame: Option<FrameRef>,
@@ -376,9 +376,9 @@ pub struct SeriesPointView {
     pub bps: Vec<PidBpsView>,
     /// Débit du multiplex sur le groupe.
     pub total_bps: f64,
-    /// Image de la piste `video` de la requête qui contient `offset` (par la vidéo de référence
+    /// Image de la piste `video` de la requête qui contient `offset` (par la vidéo par défaut
     /// de son programme ; index fini, la dernière image contient tout ce qui la suit) ; `None`
-    /// sans `video` demandée, piste qui n'est la vidéo de référence d'aucun programme, position
+    /// sans `video` demandée, piste qui n'est la vidéo par défaut d'aucun programme, position
     /// avant sa première image, ou pas encore indexée (`frame_pending`).
     pub frame: Option<FrameRef>,
     /// `frame` est `None` parce que la position n'est pas encore indexée, l'indexation étant en

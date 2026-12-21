@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Alignement des variantes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div role="toolbar" aria-label="{{s.toolbar}}" style="min-height: 34px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 3px 10px; border-bottom: 1px solid {{t.line}}">
+    <span title="{{s.refTip}}" style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}">{{s.ref}} <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">1080p</span></span>
+    <span title="{{s.tolTip}}" style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}">{{s.tol}} <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">± 1 {{s.frame}} (40 ms)</span></span>
+    <span style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}">{{s.win}} <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">410 – 424</span></span>
+    <div style="flex: 1"></div>
+    <span style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}"><dc-import name="Led" state="err" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{s.sum}}</span>
+  </div>
+  <div style="flex: 1; min-height: 0; overflow: auto; padding: 8px 12px 10px">
+    <div style="display: flex; align-items: flex-end; gap: 10px; height: 28px">
+      <span style="width: {{labelW}}px; flex: none"></span>
+      <div aria-hidden="true" style="flex: 1; min-width: 0; display: flex">
+        <sc-for list="{{ruler}}" as="ru" hint-placeholder-count="15">
+          <span style="flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid {{t.line2}}; padding-left: 3px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; line-height: 13px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden"><span style="color: {{t.tx2}}">{{ru.n}}</span><span>{{ru.time}}</span></span>
+        </sc-for>
+      </div>
+      <span style="width: 120px; flex: none"></span>
+    </div>
+    <sc-for list="{{tracks}}" as="tr" hint-placeholder-count="6">
+      <div style="display: flex; align-items: center; gap: 10px; min-height: 40px; border-bottom: 1px solid {{t.line}}">
+        <span style="width: {{labelW}}px; flex: none; display: flex; flex-direction: column">
+          <span style="display: flex; align-items: center; gap: 6px; font-weight: 600">{{tr.label}}<dc-import name="Led" state="{{tr.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></span>
+          <span style="font-size: 11px; color: {{tr.subColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{tr.sub}}</span>
+        </span>
+        <div title="{{tr.tip}}" style="position: relative; flex: 1; min-width: 0; height: 22px; display: flex">
+          <sc-for list="{{tr.cells}}" as="c" hint-placeholder-count="15">
+            <span title="{{c.tip}}" style="position: relative; flex: 1 1 0; min-width: 0; box-sizing: border-box; border: 1px {{c.bs}} {{c.border}}; border-left: 2px solid {{c.edge}}; background: {{c.bg}}; font-family: IBM Plex Mono, monospace; font-size: 10px; line-height: 20px; text-align: center; color: {{c.color}}; font-style: {{c.italic}}">{{c.txt}}</span>
+          </sc-for>
+          <sc-for list="{{tr.offsets}}" as="o" hint-placeholder-count="0">
+            <span title="{{o.tip}}" style="position: absolute; left: {{o.left}}%; top: -6px; bottom: -6px; width: 3px; margin-left: 2px; background: {{t.err}}"></span>
+            <span style="position: absolute; left: {{o.left}}%; top: -16px; margin-left: 8px; padding: 0 4px; border-radius: 3px; background: {{t.errBg}}; color: {{t.err}}; font-family: IBM Plex Mono, monospace; font-size: 10.5px; line-height: 14px; font-weight: 600; white-space: nowrap">{{o.label}}</span>
+          </sc-for>
+          <sc-if value="{{tr.unreachable}}" hint-placeholder-val="{{ false }}">
+            <span style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border: 1px dashed {{t.err}}; border-radius: 3px; color: {{t.err}}; font-size: 11px">{{s.unreach}}</span>
+          </sc-if>
+        </div>
+        <span style="width: 120px; flex: none; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{tr.maxColor}}">{{tr.max}}</span>
+      </div>
+    </sc-for>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 10px; font-size: 11px; color: {{t.tx2}}">
+      <span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 2px; height: 14px; background: {{t.tx2}}"></span>{{s.lgBound}}</span>
+      <span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 3px; height: 14px; background: {{t.err}}"></span>{{s.lgOff}}</span>
+      <span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 24px; height: 12px; background: {{reconBg}}; border: 1px solid {{t.orig}}; box-sizing: border-box"></span>{{s.lgRecon}}</span>
+      <span style="display: inline-flex; align-items: center; gap: 6px"><span style="width: 24px; height: 12px; border: 1px dashed {{t.line2}}; box-sizing: border-box"></span>{{s.lgOut}}</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',err:'#FF6B61',errBg:'rgba(255,107,97,0.14)',orig:'#8FA3B5',origBg:'rgba(143,163,181,0.10)',origHatch:'rgba(143,163,181,0.24)'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',err:'#C4232D',errBg:'rgba(196,35,45,0.10)',orig:'#5E7487',origBg:'rgba(94,116,135,0.08)',origHatch:'rgba(94,116,135,0.20)'}};
+const L={
+  fr:{toolbar:'Réglages de la comparaison',ref:'Référence',refTip:'Variante dont les limites servent de référence (la variante analysée)',tol:'Tolérance',tolTip:'Écart toléré entre limites de segments (Réglages › OTT)',frame:'image',win:'Fenêtre',sum:'1 décalage hors tolérance · 1 variante injoignable',unreach:'Injoignable : HTTP 404 sur 360p/index.m3u8',
+    lgBound:'limite de segment',lgOff:'décalage hors tolérance',lgRecon:'segment reconstitué (variante analysée seulement)',lgOut:'hors de la fenêtre listée',
+    maxOk:'max 0 ms',ref1080:'référence',sub720:'1 décalage : seg. 418',sub540:'10 limites alignées',subAud:'rendu · limites à ± 21 ms (trames AAC)',sub360:'playlist injoignable',sub1080:'10 listés + 5 reconstitués',
+    offTip:'Segment 418 de 720p : début à 00:05:06.040 au lieu de 00:05:06.000 (+40 ms, 1 image) — EXT-X-DISCONTINUITY absente'},
+  en:{toolbar:'Comparison settings',ref:'Reference',refTip:'Variant whose boundaries are the reference (the analyzed variant)',tol:'Tolerance',tolTip:'Allowed gap between segment boundaries (Settings › OTT)',frame:'picture',win:'Window',sum:'1 offset out of tolerance · 1 unreachable variant',unreach:'Unreachable: HTTP 404 on 360p/index.m3u8',
+    lgBound:'segment boundary',lgOff:'offset out of tolerance',lgRecon:'reconstructed segment (analyzed variant only)',lgOut:'outside the listed window',
+    maxOk:'max 0 ms',ref1080:'reference',sub720:'1 offset: seg. 418',sub540:'10 boundaries aligned',subAud:'rendition · boundaries within ± 21 ms (AAC frames)',sub360:'playlist unreachable',sub1080:'10 listed + 5 reconstructed',
+    offTip:'720p segment 418: starts at 00:05:06.040 instead of 00:05:06.000 (+40 ms, 1 picture) — no EXT-X-DISCONTINUITY'}
+};
+const tc=(sec)=>{const z=(n)=>String(n).padStart(2,'0');return z(Math.floor(sec/60))+':'+z(Math.floor(sec%60));};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const origin = this.props.origin ?? 'a';
+    const reconBg = origin === 'a' ? 'repeating-linear-gradient(135deg, ' + t.origHatch + ' 0 1px, transparent 1px 5px)' : t.origBg;
+    const ns = []; for (let n = 410; n <= 424; n++) ns.push(n);
+    const ruler = ns.map(n => ({n: String(n), time: tc((n - 367) * 6)}));
+    const cell = (n, mode) => {
+      const listed = n >= 412 && n <= 421;
+      if (mode === 'ref' && !listed) return {txt: String(n), tip: n + ' · R', bg: reconBg, border: t.orig, bs: 'solid', edge: t.tx2, color: t.orig, italic: origin === 'a' ? 'italic' : 'normal'};
+      if (!listed || mode === 'none') return {txt: '', tip: String(n), bg: 'transparent', border: t.line2, bs: 'dashed', edge: 'transparent', color: t.tx3, italic: 'normal'};
+      return {txt: String(n), tip: String(n), bg: t.bg3, border: t.line, bs: 'solid', edge: t.tx2, color: t.tx2, italic: 'normal'};
+    };
+    const off418 = (418 - 410) / ns.length * 100;
+    const tracks = [
+      {label: '1080p', sub: s.ref1080 + ' · ' + s.sub1080, led: 'ok', cells: ns.map(n => cell(n, 'ref')), offsets: [], max: '—', maxColor: t.tx3},
+      {label: '720p', sub: s.sub720, led: 'err', cells: ns.map(n => cell(n, 'L')), offsets: [{left: off418.toFixed(2), label: '+40 ms', tip: s.offTip}], max: '+40 ms', maxColor: t.err},
+      {label: '540p', sub: s.sub540, led: 'ok', cells: ns.map(n => cell(n, 'L')), offsets: [], max: s.maxOk, maxColor: t.tx2},
+      {label: '360p', sub: s.sub360, led: 'err', cells: ns.map(n => cell(n, 'none')), offsets: [], max: '—', maxColor: t.tx3, unreachable: true},
+      {label: 'Audio fra', sub: s.subAud, led: 'ok', cells: ns.map(n => cell(n, 'L')), offsets: [], max: '± 21 ms', maxColor: t.tx2},
+      {label: 'Audio eng', sub: s.subAud, led: 'ok', cells: ns.map(n => cell(n, 'L')), offsets: [], max: '± 21 ms', maxColor: t.tx2}
+    ].map(tr => Object.assign({unreachable: false, tip: tr.label, subColor: tr.led === 'err' ? t.err : t.tx3}, tr));
+    return {t, s, theme, ruler, tracks, reconBg, labelW: this.props.compact ? 130 : 170};
+  }
+}
+</script>
+</body>
+</html>

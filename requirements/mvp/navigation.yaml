@@ -97,11 +97,14 @@
   # le moteur ne retient un point de reprise (SEI recovery point) que sur une image I, pas sur une P ; le test pont du mode
   # RAP sur `h264_360p_intra_refresh` est marqué « échec attendu » (`navigation.spec.ts`) jusqu'à la correction.
   # 2026-12-20 : correction reportée par le porteur à l'étape préparatoire de M8 (docs/05, « Reports après le MVP »).
+  # 2026-12-21 (M8-0, Tâche 3) : défaut fermé. Tout point de reprise (SEI recovery point sur une I, une P ou une B) est un RAP ;
+  # le test pont du mode RAP n'est plus « échec attendu ». Critère précédent de la dernière puce : « … RAP retient les points de
+  # reprise (0, 25, 50, 75), I l'image 0 seule (défaut ouvert, reporté à l'étape préparatoire de M8). »
   acceptance:
     - En mode RAP, toutes les vignettes sont des RAP et la navigation suivante/précédente saute de RAP en RAP.
     - En mode I, toutes les vignettes sont des images I.
     - Sur `mpeg2_576i_open` (MPEG-2 à GOP ouvert, `closed_gop = 0` hors du premier GOP), le mode RAP retient chaque image I, celles des GOP ouverts comprises.
-    - "Sur `h264_360p_intra_refresh` (H.264 à rafraîchissement progressif du corpus : une seule image I, la 1re ; points de reprise SEI sur des P, toutes les 25 images), les modes RAP et I donnent des vignettes différentes : RAP retient les points de reprise (0, 25, 50, 75), I l'image 0 seule (défaut ouvert, reporté à l'étape préparatoire de M8)."
+    - "Sur `h264_360p_intra_refresh` (H.264 à rafraîchissement progressif du corpus : une seule image I, la 1re ; points de reprise SEI sur des P, toutes les 25 images), les modes RAP et I donnent des vignettes différentes : RAP retient les points de reprise (0, 25, 50, 75), I l'image 0 seule."
   levels: [unit, ui]
   source: 01 §F2 ; maquette Thumbnails.dc.html
   status: implemented
@@ -198,11 +201,15 @@
 
 - id: NAV.ORACLE.03
   title: Points de reprise H.264 (recovery point)
-  description: Un flux H.264 dont les points d'accès sont des images I non IDR avec SEI recovery point est navigable sans redécoder depuis le début du fichier.
+  description: Un flux H.264 dont les points d'accès sont des images portant un SEI recovery point (I, P ou B) est navigable sans redécoder depuis le début du fichier.
   domain: F2
   lot: MVP
+  # 2026-12-21 (M8-0, Tâche 3) : description élargie aux P et B (rafraîchissement progressif) ; critère ajouté sur
+  # `h264_360p_intra_refresh`. Description précédente : « Un flux H.264 dont les points d'accès sont des images I non IDR avec
+  # SEI recovery point est navigable sans redécoder depuis le début du fichier. »
   acceptance:
     - Sur un fichier H.264 sans IDR après la première image mais avec recovery points, un saut au milieu du fichier décode au plus un intervalle de reprise et affiche le bon code.
+    - "Sur `h264_360p_intra_refresh` (une seule IDR ; points de reprise sur des P en 25, 50 et 75, fenêtre de 24 images), « Aller à » l'image 60 démarre le décodage en 25 et rend les mêmes pixels qu'un décodage depuis 0 ; une capture TS coupée au paquet de l'image 25 (sans I ; PAT et PMT conservées) a pour premier RAP la reprise, les images de sa fenêtre sont non décodables, et l'image 49 se décode."
   levels: [unit]
   source: 04 §4.5 (points de reprise)
   status: implemented

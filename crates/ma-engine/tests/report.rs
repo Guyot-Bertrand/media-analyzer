@@ -810,7 +810,7 @@ fn report_target_of_the_first_continuity_error() {
         .next()
         .expect("1re erreur 1.4");
     assert_eq!(row.packet, Some(first));
-    // Image attendue : la dernière image de la vidéo de référence qui commence au plus au
+    // Image attendue : la dernière image de la vidéo par défaut qui commence au plus au
     // paquet de l'erreur.
     let media = t.test_media(s).expect("média");
     let video = media.videos()[0].id;

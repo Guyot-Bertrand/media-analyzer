@@ -32,6 +32,25 @@ body{margin:0}
     <button title="{{s.exportTip}}" style="height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx2}}; font: inherit; cursor: pointer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>{{s.export}}</button>
   </div>
 
+  <sc-if value="{{hasSeg}}" hint-placeholder-val="{{ false }}">
+    <div role="group" aria-label="{{s.segBar}}" style="flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 10px 10px 0; padding: 6px 10px; border: 1px solid {{t.line}}; border-radius: 6px; background: {{t.bg2}}">
+      <div style="display: flex; align-items: center; gap: 2px">
+        <button title="{{s.segPrevTip}}" aria-label="{{s.segPrev}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.bg1}}; color: {{t.tx2}}; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></button>
+        <button title="{{s.segNextTip}}" aria-label="{{s.segNext}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.bg1}}; color: {{t.tx2}}; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></button>
+      </div>
+      <span style="font-weight: 600">{{s.segBar}}</span>
+      <sc-for list="{{segFields}}" as="sf" hint-placeholder-count="5">
+        <span title="{{sf.tip}}" style="display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap"><span style="color: {{t.tx3}}; font-size: 11px">{{sf.k}}</span><span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px">{{sf.v}}</span></span>
+      </sc-for>
+      <span title="{{s.origTip}}" style="display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: {{t.tx2}}"><span style="min-width: 14px; padding: 0 3px; border: 1px solid {{t.line2}}; border-radius: 3px; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center">L</span>{{s.listed}}</span>
+      <div style="flex: 1"></div>
+      <button title="{{s.copyUriTip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 11.5px; cursor: copy"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9zM5 15H4V4h11v1"></path></svg>{{segUri}}</button>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isTs}}" hint-placeholder-val="{{ true }}">
+  <div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+
   <div style="flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px 10px 4px">
     <sc-for list="{{kpis}}" as="k" hint-placeholder-count="4">
       <div title="{{k.tip}}" style="display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border: 1px solid {{k.border}}; border-radius: 6px; background: {{k.bg}}">
@@ -52,7 +71,7 @@ body{margin:0}
         <span role="columnheader" title="{{s.cMeasTip}}" style="width: {{colMeas}}px; flex: none; text-align: right">{{s.cMeas}}</span>
         <span role="columnheader" title="{{s.cFirstTip}}" style="width: 100px; flex: none; text-align: right">{{s.cFirst}}</span>
         <span role="columnheader" style="width: 100px; flex: none; text-align: right">{{s.cLast}}</span>
-        <span role="columnheader" style="flex: 1; min-width: 0; display: flex; justify-content: space-between; padding-left: 16px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}"><span>{{s.cDist}} 00:00</span><span>05:45</span><span>11:30</span><span>17:15</span><span>23:01</span></span>
+        <span role="columnheader" style="flex: 1; min-width: 0; display: flex; justify-content: space-between; padding-left: 16px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}"><span>{{s.cDist}} 00:00</span><span>{{ax.a}}</span><span>{{ax.b}}</span><span>{{ax.c}}</span><span>{{ax.d}}</span></span>
       </div>
       <sc-for list="{{sec.rows}}" as="r" hint-placeholder-count="6">
         <div role="row" title="{{r.tip}}" style="height: 30px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid {{t.line}}; background: {{r.bg}}">
@@ -64,11 +83,11 @@ body{margin:0}
           <span role="cell" style="width: 70px; flex: none; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 12px; font-weight: {{r.weight}}; color: {{r.occColor}}">{{r.occ}}</span>
           <span role="cell" style="width: {{colMeas}}px; flex: none; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}; white-space: nowrap">{{r.meas}}</span>
           <span role="cell" style="width: 100px; flex: none; text-align: right">
-            <sc-if value="{{r.hasOcc}}" hint-placeholder-val="{{ false }}"><button title="{{s.jumpTip}}" style="padding: 0 2px; border: 0; background: transparent; color: {{t.acc}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer">{{r.first}}</button></sc-if>
+            <sc-if value="{{r.hasOcc}}" hint-placeholder-val="{{ false }}"><button title="{{s.jumpTip}}" style="padding: 0 2px; border: 0; background: transparent; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-decoration: underline; text-decoration-color: {{t.line2}}; text-underline-offset: 2px; cursor: pointer">{{r.first}}</button></sc-if>
             <sc-if value="{{r.noOcc}}" hint-placeholder-val="{{ true }}"><span style="color: {{t.tx3}}">—</span></sc-if>
           </span>
           <span role="cell" style="width: 100px; flex: none; text-align: right">
-            <sc-if value="{{r.hasOcc}}" hint-placeholder-val="{{ false }}"><button title="{{s.jumpTip}}" style="padding: 0 2px; border: 0; background: transparent; color: {{t.acc}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer">{{r.last}}</button></sc-if>
+            <sc-if value="{{r.hasOcc}}" hint-placeholder-val="{{ false }}"><button title="{{s.jumpTip}}" style="padding: 0 2px; border: 0; background: transparent; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-decoration: underline; text-decoration-color: {{t.line2}}; text-underline-offset: 2px; cursor: pointer">{{r.last}}</button></sc-if>
             <sc-if value="{{r.noOcc}}" hint-placeholder-val="{{ true }}"><span style="color: {{t.tx3}}">—</span></sc-if>
           </span>
           <span role="cell" aria-label="{{s.cDist}}" style="flex: 1; min-width: 0; height: 18px; display: flex; align-items: flex-end; gap: 1px; padding-left: 16px">
@@ -80,17 +99,75 @@ body{margin:0}
       </sc-for>
     </sc-for>
   </div>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{isNa}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px">
+      <div role="status" style="display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px dashed {{t.line2}}; border-radius: 8px">
+        <dc-import name="Led" state="off" theme="{{theme}}" size="18" hint-size="18px,18px"></dc-import>
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <span style="font-size: 14px; line-height: 20px; font-weight: 600">{{s.naTitle}}</span>
+          <span style="color: {{t.tx2}}; line-height: 18px">{{naBody}}</span>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-weight: 600">{{s.tracks}}</span>
+        <table style="width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; border: 1px solid {{t.line}}; border-radius: 6px; font-size: 12px">
+          <thead><tr>
+            <th scope="col" style="width: 9%; padding: 5px 10px; text-align: left; font-weight: 500; color: {{t.tx3}}; font-size: 11px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">track_ID</th>
+            <th scope="col" style="width: 11%; padding: 5px 10px; text-align: left; font-weight: 500; color: {{t.tx3}}; font-size: 11px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cKind}}</th>
+            <th scope="col" style="width: 16%; padding: 5px 10px; text-align: left; font-weight: 500; color: {{t.tx3}}; font-size: 11px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cCodec}}</th>
+            <th scope="col" style="width: 14%; padding: 5px 10px; text-align: right; font-weight: 500; color: {{t.tx3}}; font-size: 11px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">timescale</th>
+            <th scope="col" style="width: 16%; padding: 5px 10px; text-align: right; font-weight: 500; color: {{t.tx3}}; font-size: 11px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cDur}}</th>
+            <th scope="col" style="width: 16%; padding: 5px 10px; text-align: right; font-weight: 500; color: {{t.tx3}}; font-size: 11px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cSamples}}</th>
+            <th scope="col" style="width: 18%; padding: 5px 10px; text-align: right; font-weight: 500; color: {{t.tx3}}; font-size: 11px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cRate}}</th>
+          </tr></thead>
+          <tbody>
+            <sc-for list="{{tracks}}" as="tr" hint-placeholder-count="2">
+              <tr>
+                <td style="padding: 5px 10px; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{tr.id}}</td>
+                <td style="padding: 5px 10px; border-bottom: 1px solid {{t.line}}">{{tr.kind}}</td>
+                <td style="padding: 5px 10px; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{tr.codec}}</td>
+                <td style="padding: 5px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{tr.ts}}</td>
+                <td style="padding: 5px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{tr.dur}}</td>
+                <td style="padding: 5px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{tr.n}}</td>
+                <td style="padding: 5px 10px; text-align: right; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{tr.rate}}</td>
+              </tr>
+            </sc-for>
+          </tbody>
+        </table>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-weight: 600">{{fragTitle}}</span>
+        <div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px">
+          <sc-for list="{{fragKpis}}" as="fk" hint-placeholder-count="5">
+            <div title="{{fk.tip}}" style="display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border: 1px solid {{t.line}}; border-radius: 6px; background: {{t.bg2}}">
+              <span style="color: {{t.tx3}}; font-size: 11px">{{fk.k}}</span>
+              <span style="display: flex; align-items: center; gap: 6px; font-family: IBM Plex Mono, monospace; font-size: 13px; font-weight: 600"><sc-if value="{{fk.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{fk.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>{{fk.v}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+  </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"compact":{"editor":"boolean","default":false},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"$preview":{"width":1330,"height":616}}'>
 const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',field:'#0E1218',ok:'#3FB950',warn:'#F0883E',err:'#FF6B61',okDim:'rgba(63,185,80,0.35)',pend:'#262D39',errBg:'rgba(255,107,97,0.08)',warnBg:'rgba(240,136,62,0.08)',errLine:'rgba(255,107,97,0.45)',warnLine:'rgba(240,136,62,0.45)'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',field:'#FFFFFF',ok:'#1A7F37',warn:'#B54708',err:'#C4232D',okDim:'rgba(26,127,55,0.35)',pend:'#E1E6ED',errBg:'rgba(196,35,45,0.06)',warnBg:'rgba(181,71,8,0.06)',errLine:'rgba(196,35,45,0.4)',warnLine:'rgba(181,71,8,0.4)'}};
 const L={
-  fr:{toolbar:'Outils de la vue Transport',prog:'Programme',progTip:'Limiter les indicateurs à un programme (PAT/PMT)',pid:'PID',pidTip:'Limiter les indicateurs à un PID',all:'Tous',done:'Analyse terminée · 22 970 569 paquets · 00:23:01.840',busy:'Analyse en cours · 14 701 164 / 22 970 569 paquets · résultats partiels',stop:'Interrompre',stopTip:'Interrompre l’analyse TR 101 290 — les résultats partiels restent affichés',rerun:'Relancer',rerunTip:'Relancer l’analyse avec les réglages actuels (seuils, tests actifs)',export:'Exporter',exportTip:'Exporter le tableau de bord en CSV ou texte (Ctrl+E)',
+  fr:{segBar:'Segment',segPrev:'Segment précédent',segPrevTip:'Segment précédent (Page préc.)',segNext:'Segment suivant',segNextTip:'Segment suivant (Page suiv.)',origTip:'Origine du segment : listé dans le manifeste',listed:'listé',copyUriTip:'Copier l’URL complète du segment',sf:[['Index','48 / 58','Index du segment dans la variante'],['1re image','7 200','Index de présentation de la première image'],['Début','00:04:48.000','Début dans la variante'],['Durée','6,000 s','EXTINF déclarée']],
+    oDone:'Analyse terminée · variante 1080p · 58 segments · 1 386 624 paquets',ok1v:'1 avertissement',ok1s:'Continuity count · rétrogradé (segment reconstitué)',ok2v:'aucun défaut',ok2s:'PCR, PTS et CRC conformes sur 58 segments',ok3s:'188 octets · segments concaténés dans l’ordre des séquences',ok4v:'6,1 Mbit/s',ok4s:'VBR · BANDWIDTH déclaré 6 Mb/s',
+    naTitle:'TR 101 290 sans objet pour ce conteneur',naState:'Pas d’analyse TR 101 290 : conteneur ISO BMFF',naMp4:'Les indicateurs TR 101 290 s’appliquent au MPEG-2 TS. Ce fichier est un conteneur MP4 (ISO/IEC 14496-12) : voici à la place le résumé de ses pistes.',naFrag:'Les segments de cette variante sont en MP4 fragmenté (CMAF) : TR 101 290 ne s’applique pas. Voici le résumé des pistes et des fragments.',tracks:'Pistes',cKind:'Type',cCodec:'Codec',cDur:'Durée',cSamples:'Échantillons',cRate:'Débit moyen',frags:'Fragments',noFrag:'Fragmentation',video:'vidéo',audio:'audio',
+toolbar:'Outils de la vue Transport',prog:'Programme',progTip:'Limiter les indicateurs à un programme (PAT/PMT)',pid:'PID',pidTip:'Limiter les indicateurs à un PID',all:'Tous',done:'Analyse terminée · 22 970 569 paquets · 00:23:01.840',busy:'Analyse en cours · 14 701 164 / 22 970 569 paquets · résultats partiels',stop:'Interrompre',stopTip:'Interrompre l’analyse TR 101 290 — les résultats partiels restent affichés',rerun:'Relancer',rerunTip:'Relancer l’analyse avec les réglages actuels (seuils, tests actifs)',export:'Exporter',exportTip:'Exporter le tableau de bord en CSV ou texte (Ctrl+E)',
     p1:'Priorité 1',p2:'Priorité 2',cOcc:'Occurrences',cMeas:'Mesure max / seuil',cMeasTip:'Pire valeur mesurée sur le fichier, comparée au seuil configuré',cFirst:'Première',cFirstTip:'Cliquer pour aller à l’image et au paquet concernés',cLast:'Dernière',cDist:'Répartition',jumpTip:'Aller à cette occurrence (image, paquet, message du rapport)',partial:' (partiel)',
     names:{'1.1':'TS sync loss','1.2':'Sync byte error','1.3':'PAT error','1.4':'Continuity count error','1.5':'PMT error','1.6':'PID error','2.1':'Transport error','2.2':'CRC error','2.3':'PCR repetition error','2.4':'PCR discontinuity indicator error','2.5':'PCR accuracy error','2.6':'PTS error'},
     tips:{'1.1':'Perte de synchronisation : 2 octets de synchro 0x47 consécutifs ou plus manquants (ETSI TR 101 290 §5.2.1)','1.2':'Octet de synchro différent de 0x47','1.3':'PAT absente pendant plus de 0,5 s, table_id ≠ 0x00 ou embrouillée','1.4':'Ordre incorrect des paquets, paquet perdu ou dupliqué plus d’une fois','1.5':'PMT absente pendant plus de 0,5 s ou embrouillée','1.6':'PID référencé absent pendant une durée configurable (5 s par défaut)','2.1':'transport_error_indicator = 1 dans l’en-tête TS','2.2':'CRC 32 incorrect dans CAT, PAT, PMT, NIT, EIT, BAT, SDT ou TOT','2.3':'Intervalle entre deux PCR supérieur à 40 ms','2.4':'Écart entre deux PCR > 100 ms sans discontinuity_indicator','2.5':'Gigue du PCR supérieure à ±500 ns','2.6':'Intervalle entre deux PTS supérieur à 700 ms'},
     k1:'Priorité 1',k1v:'1 indicateur en erreur',k1s:'Continuity count · 3 occurrences · PID 0x0101',k2:'Priorité 2',k2v:'1 avertissement',k2s:'PCR accuracy · 612 ns · PID 0x0100',k3:'Paquets analysés',k3s:'188 octets · 0 paquet avec transport_error_indicator',k4:'Débit du multiplex',k4v:'25,00 Mbit/s',k4s:'CBR · bourrage (PID 0x1FFF) 6,4 %',k1t:'Synthèse des indicateurs de priorité 1 (indispensables au décodage)',k2t:'Synthèse des indicateurs de priorité 2 (surveillance recommandée)'},
-  en:{toolbar:'Transport view tools',prog:'Program',progTip:'Limit indicators to one program (PAT/PMT)',pid:'PID',pidTip:'Limit indicators to one PID',all:'All',done:'Analysis complete · 22,970,569 packets · 00:23:01.840',busy:'Analysis in progress · 14,701,164 / 22,970,569 packets · partial results',stop:'Stop',stopTip:'Stop the TR 101 290 analysis — partial results stay visible',rerun:'Run again',rerunTip:'Run the analysis again with current settings (thresholds, enabled tests)',export:'Export',exportTip:'Export the dashboard as CSV or text (Ctrl+E)',
+  en:{segBar:'Segment',segPrev:'Previous segment',segPrevTip:'Previous segment (Page Up)',segNext:'Next segment',segNextTip:'Next segment (Page Down)',origTip:'Segment origin: listed in the manifest',listed:'listed',copyUriTip:'Copy the segment’s full URL',sf:[['Index','48 / 58','Segment index in the variant'],['First picture','7,200','Presentation index of the first picture'],['Start','00:04:48.000','Start within the variant'],['Duration','6.000 s','Declared EXTINF']],
+    oDone:'Analysis complete · 1080p variant · 58 segments · 1,386,624 packets',ok1v:'1 warning',ok1s:'Continuity count · downgraded (reconstructed segment)',ok2v:'no fault',ok2s:'PCR, PTS and CRC compliant over 58 segments',ok3s:'188 bytes · segments concatenated in sequence order',ok4v:'6.1 Mbit/s',ok4s:'VBR · declared BANDWIDTH 6 Mb/s',
+    naTitle:'TR 101 290 does not apply to this container',naState:'No TR 101 290 analysis: ISO BMFF container',naMp4:'TR 101 290 indicators apply to MPEG-2 TS. This file is an MP4 container (ISO/IEC 14496-12): here is a summary of its tracks instead.',naFrag:'This variant’s segments are fragmented MP4 (CMAF): TR 101 290 does not apply. Here is a summary of tracks and fragments.',tracks:'Tracks',cKind:'Type',cCodec:'Codec',cDur:'Duration',cSamples:'Samples',cRate:'Average bitrate',frags:'Fragments',noFrag:'Fragmentation',video:'video',audio:'audio',
+toolbar:'Transport view tools',prog:'Program',progTip:'Limit indicators to one program (PAT/PMT)',pid:'PID',pidTip:'Limit indicators to one PID',all:'All',done:'Analysis complete · 22,970,569 packets · 00:23:01.840',busy:'Analysis in progress · 14,701,164 / 22,970,569 packets · partial results',stop:'Stop',stopTip:'Stop the TR 101 290 analysis — partial results stay visible',rerun:'Run again',rerunTip:'Run the analysis again with current settings (thresholds, enabled tests)',export:'Export',exportTip:'Export the dashboard as CSV or text (Ctrl+E)',
     p1:'Priority 1',p2:'Priority 2',cOcc:'Occurrences',cMeas:'Worst value / threshold',cMeasTip:'Worst value measured in the file, compared with the configured threshold',cFirst:'First',cFirstTip:'Click to jump to the picture and packet concerned',cLast:'Last',cDist:'Distribution',jumpTip:'Jump to this occurrence (picture, packet, report message)',partial:' (partial)',
     names:{'1.1':'TS sync loss','1.2':'Sync byte error','1.3':'PAT error','1.4':'Continuity count error','1.5':'PMT error','1.6':'PID error','2.1':'Transport error','2.2':'CRC error','2.3':'PCR repetition error','2.4':'PCR discontinuity indicator error','2.5':'PCR accuracy error','2.6':'PTS error'},
     tips:{'1.1':'Loss of synchronisation: 2 or more consecutive corrupted 0x47 sync bytes (ETSI TR 101 290 §5.2.1)','1.2':'Sync byte not equal to 0x47','1.3':'PAT missing for more than 0.5 s, table_id ≠ 0x00 or scrambled','1.4':'Incorrect packet order, lost packet or packet duplicated more than once','1.5':'PMT missing for more than 0.5 s or scrambled','1.6':'Referenced PID missing for a configurable time (5 s by default)','2.1':'transport_error_indicator = 1 in the TS header','2.2':'Wrong CRC 32 in CAT, PAT, PMT, NIT, EIT, BAT, SDT or TOT','2.3':'Interval between two PCRs greater than 40 ms','2.4':'PCR gap > 100 ms without discontinuity_indicator','2.5':'PCR jitter greater than ±500 ns','2.6':'Interval between two PTSs greater than 700 ms'},
@@ -99,6 +176,8 @@ const L={
 const P1=[['1.1','—'],['1.2','—'],['1.3','98 ms / 500 ms'],['1.4','',[[9.65,'00:02:13.400'],[42.8,'00:09:51.220'],[74.2,'00:17:05.060']],'err'],['1.5','102 ms / 500 ms'],['1.6','1,8 s / 5 s']];
 const P2=[['2.1','—'],['2.2','—'],['2.3','36 ms / 40 ms'],['2.4','—'],['2.5','612 ns / ±500 ns',[[63.2,'00:14:32.680']],'warn'],['2.6','40 ms / 700 ms']];
 const NB=48;
+const OP1=[['1.1','—'],['1.2','—'],['1.3','312 ms / 500 ms'],['1.4','',[[41.4,'00:02:24.000']],'warn'],['1.5','312 ms / 500 ms'],['1.6','—']];
+const OP2=[['2.1','—'],['2.2','—'],['2.3','38 ms / 40 ms'],['2.4','—'],['2.5','214 ns / ±500 ns'],['2.6','40 ms / 700 ms']];
 class Component extends DCLogic {
   renderVals() {
     const lang = this.props.lang ?? 'fr';
@@ -130,19 +209,54 @@ class Component extends DCLogic {
         bg: n ? (kind === 'err' ? t.errBg : t.warnBg) : 'transparent', bins
       };
     };
+    const source = this.props.source ?? 'ts';
+    const otts = source === 'hls';
+    const isNa = source === 'mp4' || source === 'cmaf' || source === 'fragment' || source === 'dash';
+    const hasSeg = source === 'hls' || source === 'cmaf' || source === 'dash';
     const cc = P1[3][2].filter(o => o[0] <= idx).length;
-    const kpis = [
+    const okpis = [
+      {label: s.k1, value: s.ok1v, sub: s.ok1s, tip: s.k1t, led: 'warn', hasLed: true, border: t.warnLine, bg: t.warnBg},
+      {label: s.k2, value: s.ok2v, sub: s.ok2s, tip: s.k2t, led: 'ok', hasLed: true, border: t.line, bg: t.bg2},
+      {label: s.k3, value: lang === 'en' ? '1,386,624' : '1 386 624', sub: s.ok3s, tip: s.ok3s, led: 'ok', hasLed: true, border: t.line, bg: t.bg2},
+      {label: s.k4, value: s.ok4v, sub: s.ok4s, tip: s.ok4s, led: 'ok', hasLed: false, border: t.line, bg: t.bg2}
+    ];
+    const en = lang === 'en';
+    const mp4 = source === 'mp4';
+    const tracks = [
+      {id: '1', kind: s.video, codec: mp4 ? 'avc1.640028' : 'avc1.640028', ts: '90 000', dur: mp4 ? '00:42:18.040' : '00:05:48.000', n: mp4 ? (en ? '63,451' : '63 451') : (en ? '8,700' : '8 700'), rate: en ? '5.82 Mbit/s' : '5,82 Mbit/s'},
+      {id: '2', kind: s.audio, codec: 'mp4a.40.2', ts: '48 000', dur: mp4 ? '00:42:18.067' : '00:05:48.011', n: mp4 ? (en ? '118,960' : '118 960') : (en ? '16,313' : '16 313'), rate: '128 kbit/s'}
+    ];
+    const fragKpis = mp4 ? [
+      {k: s.noFrag, v: en ? 'none (moov + mdat)' : 'aucune (moov + mdat)', tip: 'mvex absent'},
+      {k: 'moov', v: en ? 'end of file' : 'fin de fichier', tip: 'Offset 0x6D9A0B20', hasLed: true, led: 'warn'},
+      {k: 'mdat', v: en ? '1.84 GB' : '1,84 Go', tip: 'mdat'},
+      {k: 'sidx', v: '—', tip: 'Segment index'},
+      {k: 'edts / elst', v: en ? '1 entry' : '1 entrée', tip: 'Edit list'}
+    ] : [
+      {k: s.frags, v: '58', tip: 'moof'},
+      {k: en ? 'Avg. duration' : 'Durée moy.', v: en ? '6.000 s' : '6,000 s', tip: 'trun'},
+      {k: 'tfdt', v: en ? '1 discontinuity' : '1 discontinuité', tip: 'baseMediaDecodeTime', hasLed: true, led: 'err'},
+      {k: 'emsg', v: '4', tip: 'urn:scte:scte35:2013:bin · https://aomedia.org/emsg/ID3'},
+      {k: 'sidx', v: en ? 'absent' : 'absent', tip: 'Segment index'}
+    ];
+    fragKpis.forEach(f => { f.hasLed = !!f.hasLed; f.led = f.led || 'ok'; });
+    const kpisTs = [
       {label: s.k1, value: s.k1v, sub: busy ? s.k1s.replace('3 occurrences', cc + ' occurrences') : s.k1s, tip: s.k1t, led: 'err', hasLed: true, border: t.errLine, bg: t.errBg},
       {label: s.k2, value: s.k2v, sub: s.k2s, tip: s.k2t, led: 'warn', hasLed: true, border: t.warnLine, bg: t.warnBg},
       {label: s.k3, value: busy ? (lang === 'en' ? '14,701,164' : '14 701 164') : (lang === 'en' ? '22,970,569' : '22 970 569'), sub: s.k3s, tip: s.k3s, led: busy ? 'run' : 'ok', hasLed: true, border: t.line, bg: t.bg2},
       {label: s.k4, value: s.k4v, sub: s.k4s, tip: s.k4s, led: 'ok', hasLed: false, border: t.line, bg: t.bg2}
     ];
+    const kpis = otts ? okpis : kpisTs;
     return {
+      hasSeg, isTs: !isNa, isNa, tracks, fragKpis, fragTitle: mp4 ? s.tracks + ' · ' + (en ? 'structure' : 'structure') : s.frags,
+      naBody: mp4 ? s.naMp4 : s.naFrag,
+      segFields: s.sf.map(x => ({k: x[0], v: source === 'dash' && x[0] === 'Index' ? '48 / 60' : x[1], tip: x[2]})), segUri: source === 'dash' ? 'v1080/seg_1848.m4s' : (source === 'cmaf' ? 'seg_0415.m4s' : 'seg_0415.ts'),
+      ax: otts ? {a: '01:27', b: '02:54', c: '04:21', d: '05:48'} : {a: '05:45', b: '11:30', c: '17:15', d: '23:01'},
       t, s, theme, busy, done: !busy, kpis, kSize: compact ? 13 : 15,
       colName: compact ? 220 : 270, colMeas: compact ? 120 : 140,
-      runLed: busy ? 'run' : 'err', stateTxt: busy ? s.busy : s.done,
-      filters: [{label: s.prog, value: s.all, tip: s.progTip}, {label: s.pid, value: s.all, tip: s.pidTip}],
-      sections: [{title: s.p1, rows: P1.map(mkRow)}, {title: s.p2, rows: P2.map(mkRow)}]
+      runLed: isNa ? 'off' : (busy ? 'run' : (otts ? 'warn' : 'err')), stateTxt: isNa ? s.naState : (busy ? s.busy : (otts ? s.oDone : s.done)),
+      filters: isNa ? [] : [{label: s.prog, value: s.all, tip: s.progTip}, {label: s.pid, value: s.all, tip: s.pidTip}],
+      sections: [{title: s.p1, rows: (otts ? OP1 : P1).map(mkRow)}, {title: s.p2, rows: (otts ? OP2 : P2).map(mkRow)}]
     };
   }
 }

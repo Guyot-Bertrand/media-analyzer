@@ -13,7 +13,7 @@
 body{margin:0}
 </style>
 </helmet>
-<div style="width: 1600px; height: 1500px; box-sizing: border-box; padding: 40px; display: flex; flex-direction: column; gap: 32px; background: #0B0E13; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+<div style="width: 1600px; height: 2500px; box-sizing: border-box; padding: 40px; display: flex; flex-direction: column; gap: 32px; background: #0B0E13; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
   <header style="display: flex; align-items: baseline; gap: 16px">
     <h1 style="margin: 0; font-size: 28px; line-height: 34px; font-weight: 600">Media Analyzer — système visuel</h1>
     <span style="color: #AEB7C4; font-size: 13px">Outil dense et sobre · sombre par défaut · IBM Plex Sans + IBM Plex Mono · accent violet réservé à la sélection et au focus</span>
@@ -182,15 +182,65 @@ body{margin:0}
       </div>
     </div>
   </section>
+
+  <section style="padding: 20px; border: 1px solid #262D39; border-radius: 10px; background: #12161D">
+    <div style="display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px">
+      <h2 style="margin: 0; font-size: 15px; font-weight: 600">M8 — origines, marqueurs et pictos</h2>
+      <span style="color: #AEB7C4">L’origine d’un segment n’est pas un état : ni vert, ni orange, ni rouge, ni violet.</span>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px">
+      <sc-for list="{{m8themes}}" as="th" hint-placeholder-count="2">
+        <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid {{th.line}}; border-radius: 8px; background: {{th.bg}}; color: {{th.tx}}">
+          <span style="font-weight: 600">{{th.title}}</span>
+          <sc-for list="{{th.origins}}" as="o" hint-placeholder-count="5">
+            <div style="display: flex; align-items: center; gap: 10px; min-height: 26px; padding: 0 8px; background: {{o.bg}}; border-left: {{o.gutter}}; border-radius: 3px">
+              <span style="min-width: 14px; padding: 0 3px; border: 1px solid {{o.chipBorder}}; border-radius: 3px; background: {{o.chipBg}}; color: {{o.chipColor}}; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center">{{o.chip}}</span>
+              <span style="width: 170px; color: {{o.color}}; font-style: {{o.italic}}">{{o.label}}</span>
+              <span style="flex: 1; font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{th.tx3}}">{{o.token}}</span>
+            </div>
+          </sc-for>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 4px; border-top: 1px solid {{th.line}}">
+            <sc-for list="{{th.pictos}}" as="p" hint-placeholder-count="6">
+              <span title="{{p.tip}}" style="display: inline-flex; align-items: center; gap: 6px; height: 24px">
+                <span style="display: inline-flex; align-items: center; gap: 4px; padding: 0 {{p.pad}}px; border: 1px solid {{p.border}}; border-radius: 3px; color: {{p.color}}; font-size: 10.5px; font-weight: 600; line-height: 15px"><svg width="13" height="13" viewBox="0 0 24 24" fill="{{p.fill}}" stroke="{{p.stroke}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{p.d}}"></path></svg>{{p.badge}}</span>
+                <span style="font-size: 11px; color: {{th.tx2}}">{{p.label}}</span>
+              </span>
+            </sc-for>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+    <p style="margin: 14px 0 0; color: #AEB7C4; line-height: 18px">Décision Q4 : hachures + italique + « R » cerclé partout (tableaux, barre de position, texte du manifeste) ; calculé : trame de points + « C ». Coloration des balises de manifeste : <code style="font-family: IBM Plex Mono, monospace">--code-tag</code>. Événement : losange plein <code style="font-family: IBM Plex Mono, monospace">--event</code>, couleur neutre.</p>
+  </section>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":1500}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1600,"height":2500}}'>
 const D=[['Fond app','#0B0E13'],['Panneau','#12161D'],['En-tête','#181D26'],['Relief','#222937'],['Sélection','#2B2550'],['Ligne','#262D39'],['Ligne forte','#384152'],['Texte','#E6EAF0'],['Texte 2','#AEB7C4'],['Texte 3','#8792A2'],['Accent','#A994FF'],['Focus','#7C5CFF'],['OK','#3FB950'],['Avertissement','#F0883E'],['Erreur','#FF6B61'],['Type I / IDR','#C8323A'],['Type P','#237A35'],['Type B','#2563D6']];
 const Lt=[['Fond app','#E6E9EF'],['Panneau','#FFFFFF'],['En-tête','#F4F6F9'],['Relief','#E9EDF3'],['Sélection','#ECE6FF'],['Ligne','#D8DDE5'],['Ligne forte','#BCC5D1'],['Texte','#121820'],['Texte 2','#3B4655'],['Texte 3','#576274'],['Accent','#6440D8'],['Focus','#7C5CFF'],['OK','#1A7F37'],['Avertissement','#B54708'],['Erreur','#C4232D'],['Type I / IDR','#C8323A'],['Type P','#237A35'],['Type B','#2563D6']];
 const sw=(a)=>a.map(x=>({name:x[0],hex:x[1]}));
 class Component extends DCLogic {
   renderVals() {
+    const P={lock:'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',live:'M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14',evt:'M12 3l7 9-7 9-7-9z',cert:'M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM4 4l16 16',url:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18',file:'M6 3h8l4 4v14H6zM14 3v4h4'};
+    const m8 = (dark) => {
+      const c = dark ? {bg:'#12161D',bg1:'#12161D',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',orig:'#8FA3B5',origBg:'rgba(143,163,181,0.08)',origHatch:'rgba(143,163,181,0.20)',comp:'#A9B4C2',compDot:'rgba(169,180,194,0.28)',warn:'#F0883E',evt:'#C3CAD6',tag:'#86B6E8'} : {bg:'#FFFFFF',bg1:'#FFFFFF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',orig:'#5E7487',origBg:'rgba(94,116,135,0.07)',origHatch:'rgba(94,116,135,0.16)',comp:'#66707E',compDot:'rgba(102,112,126,0.25)',warn:'#B54708',evt:'#4A5568',tag:'#1F5FA8'};
+      const o = (chip, label, token, st) => Object.assign({chip, label, token, bg: 'transparent', gutter: '0', italic: 'normal', chipBorder: c.line2, chipBg: 'transparent', chipColor: c.tx2, color: c.tx}, st || {});
+      return {bg: c.bg, line: c.line, tx: c.tx, tx2: c.tx2, tx3: c.tx3, title: dark ? 'Thème sombre' : 'Thème clair',
+        origins: [
+          o('L', 'listé', 'aucun style · « L » neutre'),
+          o('R', 'reconstitué', '--origin-reconstructed ' + c.orig + ' · -hatch', {bg: 'repeating-linear-gradient(135deg, ' + c.origHatch + ' 0 1px, transparent 1px 6px)', italic: 'italic', chipBorder: c.orig, chipColor: c.orig, color: c.orig}),
+          o('C', 'calculé (DASH)', '--origin-computed ' + c.comp + ' · points', {bg: 'radial-gradient(' + c.compDot + ' 1px, transparent 1.3px) 0 0 / 6px 6px', chipBorder: c.comp, chipColor: c.comp, color: c.comp})
+        ],
+        pictos: [
+          {d: P.lock, label: 'chiffré (pas une erreur)', tip: 'AES-128, SAMPLE-AES, CENC, DRM nommé', badge: '', pad: 3, border: 'transparent', color: c.tx2, stroke: c.tx2, fill: 'none'},
+          {d: P.live, label: 'direct (avertissement)', tip: 'Liste non close', badge: 'DIRECT', pad: 5, border: c.warn, color: c.warn, stroke: c.warn, fill: 'none'},
+          {d: P.evt, label: 'événement', tip: 'SCTE-35, ID3, DATERANGE, emsg', badge: '', pad: 3, border: 'transparent', color: c.evt, stroke: 'none', fill: c.evt},
+          {d: P.cert, label: 'certificat ignoré', tip: 'Hôte en infobulle', badge: 'Certificat ignoré', pad: 5, border: c.warn, color: c.warn, stroke: c.warn, fill: 'none'},
+          {d: P.url, label: 'URL', tip: 'Source réseau', badge: '', pad: 3, border: 'transparent', color: c.tx2, stroke: c.tx2, fill: 'none'},
+          {d: P.file, label: 'fichier', tip: 'Source locale', badge: '', pad: 3, border: 'transparent', color: c.tx2, stroke: c.tx2, fill: 'none'}
+        ]};
+    };
     return {
+      m8themes: [m8(true), m8(false)],
       palettes: [
         {title: 'Palette sombre (par défaut)', bg: '#12161D', fg: '#E6EAF0', muted: '#8792A2', edge: '#384152', sw: sw(D)},
         {title: 'Palette claire', bg: '#FFFFFF', fg: '#121820', muted: '#576274', edge: '#D8DDE5', sw: sw(Lt)}

@@ -327,11 +327,12 @@ pub enum AlignError {
     /// L'image n'est pas (encore) publiée.
     #[error("image non publiée")]
     NotPublished,
-    /// La vidéo n'est la vidéo de référence d'aucun programme.
-    #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
+    /// Vidéo qu'aucun programme ne déclare (plus). Depuis M8-0, jamais rendu pour une vidéo d'un
+    /// programme : chacune est alignée dans son propre repère.
+    #[error("vidéo qu'aucun programme ne déclare")]
     NotReferenceVideo,
-    /// Vidéo secondaire d'un programme : pas d'image de même PTS du flux, sans ambiguïté, dans
-    /// la vidéo de référence du programme.
+    /// Compromis de M7 (image jumelle dans la vidéo de référence du programme), retiré en M8-0 :
+    /// plus jamais rendu par l'alignement ; gardé pour le contrat.
     #[error("pas d'image de même instant dans la vidéo de référence du programme")]
     NoReferenceFrame,
     #[error(transparent)]
@@ -411,7 +412,8 @@ pub trait MediaFile: Send + Sync {
     /// piste ; `Alignment::order` dit si `time` est un instant ou une clé interne).
     ///
     /// # Errors
-    /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `NoReferenceFrame`, `Store`.
+    /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo` (vidéo d'aucun programme), `Store` ;
+    /// `NoReferenceFrame` n'est plus rendu (M8-0).
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
     fn store(&self) -> &Arc<Store>;
     /// Arrête les analyses (contrôle de syntaxe, puis analyse de transport s'il y en a une), puis
@@ -438,14 +440,14 @@ pub trait MediaFile: Send + Sync {
     fn ts_structure(&self) -> Option<(TsStructure, u32 /* génération */)> {
         None
     }
-    /// Vidéo de référence du programme `program` d'un TS (`TsIndex::reference_video` : celle
+    /// Vidéo par défaut du programme `program` d'un TS (`TsIndex::reference_video` : celle
     /// dont les images situent les messages du programme) ; `None` pour un programme sans vidéo
     /// ou inconnu, ou pour un autre format.
     fn reference_video(&self, program: u16) -> Option<u32> {
         let _ = program;
         None
     }
-    /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
+    /// Image de la vidéo par défaut du programme `program` d'un TS qui contient la position
     /// `offset` (`TsIndex::frame_at` sur la voie [`ma_store::ReadLane::Query`], index peut-être
     /// en cours) : son `decode_idx`, `None` si la position n'a pas (encore) d'image ou pour un
     /// autre format ; la règle de [`MediaFile::locate_frame_on`] (index complet, la dernière
@@ -471,7 +473,7 @@ pub trait MediaFile: Send + Sync {
         let _ = (lane, program, offset);
         Ok(None)
     }
-    /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
+    /// Image de la vidéo par défaut du programme `program` d'un TS qui contient la position
     /// `offset`, l'attente dite (`FrameAt::Pending`) : position après la dernière image publiée
     /// ou vidéo du programme pas encore connue, tant que l'indexation est en cours. Index
     /// complet, la dernière image contient tout ce qui la suit ; indexation arrêtée avant la fin
@@ -490,7 +492,7 @@ pub trait MediaFile: Send + Sync {
         Ok(FrameAt::None)
     }
     /// Positions que [`MediaFile::locate_frame_on`] situe dans l'image `decode_idx` de la vidéo
-    /// de référence du programme `program` d'un TS : `[début, fin)`, `fin` = `None` (sans borne)
+    /// par défaut du programme `program` d'un TS : `[début, fin)`, `fin` = `None` (sans borne)
     /// pour la dernière image d'un index complet. `None` : aucune position n'y est (encore)
     /// située (programme sans vidéo, image pas publiée, dernière image d'un index en cours ou
     /// arrêté avant la fin), ou autre format.

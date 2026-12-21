@@ -100,7 +100,12 @@ fn tag_of(e: &FrameEntry) -> u8 {
         RapKind::Idr => 1,
         RapKind::Cra => 2,
         RapKind::Bla => 3,
-        RapKind::Recovery { .. } => 4,
+        RapKind::Recovery {
+            broken_link: false, ..
+        } => 4,
+        RapKind::Recovery {
+            broken_link: true, ..
+        } => 7,
         RapKind::Intra { closed_gop: false } => 5,
         RapKind::Intra { closed_gop: true } => 6,
     };
@@ -194,7 +199,7 @@ impl FrameIndex {
             FAR
         }));
         blk.tag.push(tag_of(e));
-        if let RapKind::Recovery { pres_span } = e.rap
+        if let RapKind::Recovery { pres_span, .. } = e.rap
             && pres_span != 0
         {
             self.spans.insert(d, pres_span);
@@ -263,9 +268,15 @@ impl FrameIndex {
             3 => RapKind::Bla,
             4 => RapKind::Recovery {
                 pres_span: self.spans.get(&decode_idx).copied().unwrap_or(0),
+                broken_link: false,
             },
             5 => RapKind::Intra { closed_gop: false },
-            _ => RapKind::Intra { closed_gop: true },
+            6 => RapKind::Intra { closed_gop: true },
+            // 7 : reprise à `broken_link_flag` (même octet, trois bits de nature).
+            _ => RapKind::Recovery {
+                pres_span: self.spans.get(&decode_idx).copied().unwrap_or(0),
+                broken_link: true,
+            },
         };
         let leading = match (tag >> 5) & 3 {
             0 => Leading::None,

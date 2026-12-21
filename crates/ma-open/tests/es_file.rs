@@ -516,14 +516,11 @@ fn pending_entries_stay_bounded_at_the_real_read_cadence() {
     f.join().unwrap();
     let src = f.source();
     assert_eq!(src.len(), 300_001);
-    let RapKind::Recovery { pres_span } = src.entry(0).unwrap().rap else {
+    let RapKind::Recovery { pres_span, .. } = src.entry(0).unwrap().rap else {
         panic!("{:?}", src.entry(0));
     };
-    assert!(
-        pres_span <= 4096,
-        "pres_span {pres_span} : attente non bornée"
-    );
-    assert!(pres_span > 0);
+    // Fenêtre non résolue (plafond de l'attente) : jamais un départ suffisant.
+    assert_eq!(pres_span, u32::MAX);
     // Le plafond qui coupe le point de reprise non résolu est signalé (une fois, sur son image).
     let cut: Vec<_> = f
         .store()
@@ -536,7 +533,7 @@ fn pending_entries_stay_bounded_at_the_real_read_cadence() {
     assert_eq!(cut[0].decode_idx, Some(0));
     assert_eq!(
         cut[0].params,
-        vec![("frames".to_owned(), Param::UInt(u64::from(pres_span)))]
+        vec![("frames".to_owned(), Param::UInt(4096))]
     );
 }
 
@@ -567,6 +564,37 @@ fn recovery_resolved_or_cut_by_the_end_is_not_reported() {
     assert!(
         all.iter().all(|m| m.id != "es-recovery-unresolved"),
         "{all:?}"
+    );
+}
+
+/// Rafraîchissement progressif en ES brut (M8-0, Tâche 3) : les points de reprise sont des P.
+#[ma_trace::covers("NAV.ORACLE.03")]
+#[test]
+fn intra_refresh_es_has_recovery_points_on_p_pictures() {
+    let es = ma_testkit::ffmpeg_es(&corpus_file("h264_360p_intra_refresh"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("intra_refresh.h264");
+    std::fs::write(&path, es).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let src = f.source();
+    assert_eq!(src.len(), 100);
+    assert_eq!(src.entry(0).unwrap().rap, RapKind::Idr);
+    for d in [25, 50, 75] {
+        assert_eq!(
+            src.entry(d).unwrap().rap,
+            RapKind::Recovery {
+                pres_span: 24,
+                broken_link: false
+            },
+            "AU {d}"
+        );
+    }
+    assert_eq!(
+        (0..src.len())
+            .filter(|&d| src.entry(d).unwrap().rap != RapKind::None)
+            .count(),
+        4
     );
 }
 

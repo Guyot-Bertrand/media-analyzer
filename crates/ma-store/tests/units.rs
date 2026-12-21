@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ma_core::{AudioCodec, TimeKind, TrackKind, Unit, UnitKind};
+use ma_core::{AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment, Unit, UnitKind};
 use ma_store::{MAX_UNIT_TICKS, PcrRow, Store, StoreOptions, TrackRow, Workspace};
 
 fn store() -> (Arc<Workspace>, Arc<Store>) {
@@ -29,6 +29,14 @@ fn frame(pid: u16, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32)
     }
 }
 
+fn h(seg: u32, time: i64) -> TrackHorizon {
+    TrackHorizon {
+        seg,
+        time,
+        offset: 0,
+    }
+}
+
 fn times(v: &[Unit]) -> Vec<i64> {
     v.iter().map(|u| u.time.unwrap()).collect()
 }
@@ -50,7 +58,8 @@ fn unit_queries_follow_the_rules() {
     rows.push(none);
     // Autre PID : jamais rendu.
     rows.push(frame(0x102, 0, Some(4320), Some(0), 0));
-    s.put_units(rows.clone(), Some((1, 21_600))).unwrap();
+    s.put_units(rows.clone(), vec![(PID, h(0, 21_600))])
+        .unwrap();
     s.flush().unwrap();
 
     assert_eq!(
@@ -58,42 +67,53 @@ fn unit_queries_follow_the_rules() {
         [2160, 4320, 6480]
     );
     assert_eq!(
-        s.last_unit_at_or_before(PID, 0, 5000)
+        s.last_unit_at_or_before(PID, 0, 5000, u64::MAX)
             .unwrap()
             .unwrap()
             .time,
         Some(4320)
     );
     assert_eq!(
-        s.last_unit_at_or_before(PID, 0, 4320)
+        s.last_unit_at_or_before(PID, 0, 4320, u64::MAX)
             .unwrap()
             .unwrap()
             .time,
         Some(4320)
     );
-    assert_eq!(s.last_unit_at_or_before(PID, 0, -1).unwrap(), None);
-    assert_eq!(s.last_unit_at_or_before(PID, 1, 5000).unwrap(), None);
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 0, -1, u64::MAX).unwrap(),
+        None
+    );
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 1, 5000, u64::MAX).unwrap(),
+        None
+    );
+    // Offset borné (M8-0, Tâche 8) : l'unité d'instant 4320 (offset 376) est écartée, la
+    // précédente rendue.
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 0, 5000, 375)
+            .unwrap()
+            .unwrap()
+            .time,
+        Some(2160)
+    );
     assert_eq!(
         times(&s.units_starting_in(PID, 4320, 6480).unwrap()),
         [4320]
     );
-    assert_eq!(s.unaligned_count(PID, 1..=3).unwrap(), 3);
-    assert_eq!(s.unaligned_count(PID, 2..=2).unwrap(), 3);
-    assert_eq!(s.unaligned_count(PID, 4..=5).unwrap(), 0);
-    assert_eq!(s.unaligned_count(0x102, 0..=5).unwrap(), 0);
     // L'aller-retour garde tous les champs.
     assert_eq!(
         s.units_starting_in(PID, 0, 1).unwrap(),
         vec![rows[0].clone()]
     );
-    // Horizon validé par programme ; il ne recule jamais.
-    assert_eq!(s.unit_horizon(1), Some(21_600));
-    assert_eq!(s.unit_horizon(2), None);
-    s.put_units(Vec::new(), Some((1, 100))).unwrap();
-    s.put_units(Vec::new(), Some((2, 7))).unwrap();
+    // Horizon validé par piste ; il ne recule jamais.
+    assert_eq!(s.unit_horizon(PID), Some(h(0, 21_600)));
+    assert_eq!(s.unit_horizon(0x102), None);
+    s.put_units(Vec::new(), vec![(PID, h(0, 100))]).unwrap();
+    s.put_units(Vec::new(), vec![(0x102, h(0, 7))]).unwrap();
     s.flush().unwrap();
-    assert_eq!(s.unit_horizon(1), Some(21_600));
-    assert_eq!(s.unit_horizon(2), Some(7));
+    assert_eq!(s.unit_horizon(PID), Some(h(0, 21_600)));
+    assert_eq!(s.unit_horizon(0x102), Some(h(0, 7)));
 }
 
 #[test]
@@ -122,7 +142,7 @@ fn unit_fields_roundtrip() {
             damaged: i % 5 == 0,
         })
         .collect();
-    s.put_units(rows.clone(), None).unwrap();
+    s.put_units(rows.clone(), Vec::new()).unwrap();
     s.flush().unwrap();
     assert_eq!(
         s.units_starting_in(0x200, i64::MIN, i64::MAX).unwrap(),
@@ -137,7 +157,7 @@ fn overlap_counts_at_most_max_unit_ticks() {
     long.duration = Some(10 * 90_000);
     let mut point = frame(0x101, 1, Some(100_000), Some(0), 0);
     point.duration = None;
-    s.put_units(vec![long, point], None).unwrap();
+    s.put_units(vec![long, point], Vec::new()).unwrap();
     s.flush().unwrap();
     // Durée au-delà de MAX_UNIT_TICKS : seuls MAX_UNIT_TICKS sont pris en compte.
     assert_eq!(
@@ -248,7 +268,7 @@ fn large_unit_and_pcr_batches_are_split() {
     let units: Vec<Unit> = (0..n)
         .map(|i| frame(0x101, i, Some(i64::try_from(i).unwrap()), Some(0), 0))
         .collect();
-    s.put_units(units, Some((5, 99))).unwrap();
+    s.put_units(units, vec![(0x101, h(1, 99))]).unwrap();
     let pcrs: Vec<PcrRow> = (0..n)
         .map(|i| PcrRow {
             pid: 0x100,
@@ -260,7 +280,7 @@ fn large_unit_and_pcr_batches_are_split() {
         .collect();
     s.put_pcrs(pcrs).unwrap();
     s.flush().unwrap();
-    assert_eq!(s.unit_horizon(5), Some(99));
+    assert_eq!(s.unit_horizon(0x101), Some(h(1, 99)));
     assert_eq!(
         s.units_starting_in(0x101, 0, i64::MAX).unwrap().len() as u64,
         n
@@ -290,7 +310,7 @@ fn units_by_seq_include_unplaced_ones() {
     rows[5].pts33 = None;
     rows.swap(1, 4);
     rows.push(frame(0x102, 3, Some(0), Some(0), 0));
-    s.put_units(rows.clone(), None).unwrap();
+    s.put_units(rows.clone(), Vec::new()).unwrap();
     s.flush().unwrap();
     let all = s.units(PID, 0..u64::MAX).unwrap();
     assert_eq!(
@@ -335,10 +355,10 @@ fn untimed_units_between_two_instants() {
     let mut other = frame(0x102, 0, None, None, 0);
     other.pts33 = None;
     rows.push(other);
-    s.put_units(rows, None).unwrap();
+    s.put_units(rows, Vec::new()).unwrap();
     s.flush().unwrap();
     let u = |from, to| {
-        let c = s.untimed_between(PID, from, to).unwrap();
+        let c = s.untimed_between(PID, from, to, 0..=u64::MAX).unwrap();
         (c.unplaced, c.unaligned)
     };
     assert_eq!(u(25_000, 26_000), (2, 0));
@@ -349,11 +369,86 @@ fn untimed_units_between_two_instants() {
     assert_eq!(u(40_000, 50_000), (0, 1));
     assert_eq!(u(40_001, 50_000), (0, 0));
     assert_eq!(u(i64::MIN, i64::MAX), (2, 1));
+    // Bornées en position (paquet de début, rang × 188), bornes comprises : 11 → 2068,
+    // 12 → 2256, 14 → 2632.
+    let near = |from, to, offsets| {
+        let c = s.untimed_between(PID, from, to, offsets).unwrap();
+        (c.unplaced, c.unaligned)
+    };
+    assert_eq!(near(i64::MIN, i64::MAX, 2068..=2256), (2, 0));
+    assert_eq!(near(i64::MIN, i64::MAX, 2069..=2632), (1, 1));
+    assert_eq!(near(i64::MIN, i64::MAX, 2257..=2631), (0, 0));
+    assert_eq!(near(30_000, 35_000, 0..=2067), (0, 0));
+    assert_eq!(near(30_000, 35_000, 2256..=2632), (1, 1));
+    assert_eq!(s.untimed_total(PID).unwrap().unplaced, 2);
+    assert_eq!(s.untimed_total(PID).unwrap().unaligned, 1);
     assert_eq!(
-        s.untimed_between(0x102, 0, 1).unwrap(),
+        s.untimed_between(0x102, 0, 1, 0..=u64::MAX).unwrap(),
         ma_store::Untimed {
             unplaced: 1,
             unaligned: 0
         }
+    );
+}
+
+/// Segments de piste : écrits avec le dernier lot d'unités (validés avec lui), remplacés par
+/// (PID, segment), relus par numéro ; requêtes d'unités par segment de piste.
+#[test]
+fn track_segments_roundtrip_and_replace() {
+    let (_w, s) = store();
+    let seg = |n: u32, hi: i64, end: Option<u64>| TrackSegment {
+        pid: 0x101,
+        seg: n,
+        anchor_raw33: 126_000,
+        anchor: 126_000 + i64::from(n) * 1_000_000,
+        lo: 126_000 + i64::from(n) * 1_000_000,
+        hi,
+        first_offset: u64::from(n) * 1_000_000,
+        end_offset: end,
+    };
+    let rows: Vec<Unit> = (0..10)
+        .map(|i| {
+            frame(
+                0x101,
+                i,
+                Some(126_000 + i64::try_from(i).unwrap() * 2160),
+                Some(0),
+                0,
+            )
+        })
+        .collect();
+    s.put_units_with_segments(
+        rows,
+        vec![seg(0, 145_440, None)],
+        vec![(0x101, h(0, 145_440))],
+    )
+    .unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.track_segments(0x101).unwrap(), [seg(0, 145_440, None)]);
+    assert_eq!(s.track_segments(0x102).unwrap(), []);
+    // Segment 0 fermé, segment 1 ouvert, sans unité : remplacés, relus par numéro.
+    s.put_units_with_segments(
+        Vec::new(),
+        vec![seg(1, 1_200_000, None), seg(0, 147_600, Some(1_000_000))],
+        Vec::new(),
+    )
+    .unwrap();
+    s.flush().unwrap();
+    assert_eq!(
+        s.track_segments(0x101).unwrap(),
+        [seg(0, 147_600, Some(1_000_000)), seg(1, 1_200_000, None)]
+    );
+    let in0 = s
+        .units_overlapping_in_seg(0x101, 0, 126_000 + 2160, 126_000 + 4320)
+        .unwrap();
+    assert_eq!(times(&in0), [128_160]);
+    assert_eq!(
+        s.units_overlapping_in_seg(0x101, 1, 126_000, 200_000)
+            .unwrap(),
+        []
+    );
+    assert_eq!(
+        times(&s.units_starting_in_seg(0x101, 0, 126_000, 130_320).unwrap()),
+        [126_000, 128_160]
     );
 }

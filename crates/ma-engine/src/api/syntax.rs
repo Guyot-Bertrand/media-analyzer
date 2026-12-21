@@ -480,12 +480,13 @@ pub struct UnitView {
     pub pts33: Option<u64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
-    /// Instant dans le repère de l'index ; `None` : non alignée ou sans instant.
+    /// Instant dans le repère de la vidéo choisie (celle de l'alignement demandé) ; `None` :
+    /// non alignée ou sans instant.
     #[ts(type = "number | null")]
     pub time: Option<i64>,
-    /// Segment retenu de la vidéo de référence.
+    /// Segment retenu dans le repère de la vidéo choisie.
     pub seg: Option<u32>,
-    /// Segment courant de la vidéo de référence à l'extraction de l'unité.
+    /// Segment courant de la piste à l'extraction de l'unité.
     pub seg_hint: u32,
     pub damaged: bool,
 }

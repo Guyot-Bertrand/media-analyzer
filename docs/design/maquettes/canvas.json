@@ -1,43 +1,572 @@
 {
-  "v": 3,
-  "createdOnFiles": {"v": 1, "at": "2026-10-29T10:00:00Z"},
-  "title": "Media Analyzer — maquettes MVP",
-  "launch": {"view": "canvas"},
-  "pages": [],
-  "boards": {
-    "Main.dc.html": {"x": 0, "y": 0, "w": 1920, "h": 1080, "title": "Écran principal — onglet Vidéo", "expand": "fill", "is_interactive": true},
-    "Syntaxe.dc.html": {"x": 2000, "y": 0, "w": 1920, "h": 1080, "title": "Onglet Syntaxe", "expand": "fill", "is_interactive": true},
-    "Transport.dc.html": {"x": 4000, "y": 0, "w": 1920, "h": 1080, "title": "Onglet Transport (TR 101 290)", "expand": "fill", "is_interactive": true},
-    "Accueil.dc.html": {"x": 6000, "y": 0, "w": 1920, "h": 1080, "title": "Écran d’accueil", "expand": "fill"},
-    "Indexation.dc.html": {"x": 0, "y": 1480, "w": 1920, "h": 1080, "title": "État — indexation et analyse en cours", "expand": "fill", "is_interactive": true},
-    "MainEN.dc.html": {"x": 2000, "y": 1480, "w": 1920, "h": 1080, "title": "Écran principal — English", "expand": "fill", "is_interactive": true},
-    "Portable.dc.html": {"x": 4000, "y": 1480, "w": 1366, "h": 768, "title": "Portable 1366 × 768 — panneaux repliés", "expand": "fill", "is_interactive": true},
-    "Reglages.dc.html": {"x": 5446, "y": 1480, "w": 1100, "h": 720, "title": "Réglages", "is_interactive": true},
-    "Etats.dc.html": {"x": 6626, "y": 1480, "w": 1600, "h": 1100, "title": "États transverses"},
-    "Systeme.dc.html": {"x": 0, "y": 2980, "w": 1600, "h": 1500, "title": "Système visuel"},
-    "TitleBar.dc.html": {"x": 1680, "y": 2980, "w": 1920, "h": 64, "title": "Composant — TitleBar"},
-    "StatusBar.dc.html": {"x": 1680, "y": 3124, "w": 1920, "h": 24, "title": "Composant — StatusBar"},
-    "Thumbnails.dc.html": {"x": 1680, "y": 3228, "w": 1920, "h": 132, "title": "Composant — Thumbnails", "is_interactive": true},
-    "Report.dc.html": {"x": 1680, "y": 3440, "w": 1920, "h": 212, "title": "Composant — Report", "is_interactive": true},
-    "StructureTree.dc.html": {"x": 1680, "y": 3732, "w": 280, "h": 648, "title": "Composant — StructureTree", "is_interactive": true},
-    "DataPanel.dc.html": {"x": 2040, "y": 3732, "w": 308, "h": 648, "title": "Composant — DataPanel", "is_interactive": true},
-    "VideoView.dc.html": {"x": 2428, "y": 3732, "w": 1330, "h": 616, "title": "Composant — VideoView", "is_interactive": true},
-    "Led.dc.html": {"x": 3838, "y": 3732, "w": 64, "h": 40, "title": "Composant — Led"},
-    "SyntaxView.dc.html": {"x": 1680, "y": 4500, "w": 1330, "h": 616, "title": "Composant — SyntaxView", "is_interactive": true},
-    "TransportView.dc.html": {"x": 3090, "y": 4500, "w": 1330, "h": 616, "title": "Composant — TransportView"},
-    "BitrateView.dc.html": {"x": 4500, "y": 4500, "w": 1330, "h": 616, "title": "Composant — BitrateView"}
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-10-29T10:00:00Z"
+ },
+ "title": "Media Analyzer — maquettes MVP",
+ "launch": {
+  "view": "canvas",
+  "page": "ecrans-hls"
+ },
+ "pages": [
+  {
+   "id": "ecrans-mvp",
+   "name": "1 · Écrans MVP"
   },
-  "order": [
-    "Main.dc.html", "Syntaxe.dc.html", "Transport.dc.html", "Accueil.dc.html",
-    "Indexation.dc.html", "MainEN.dc.html", "Portable.dc.html", "Reglages.dc.html", "Etats.dc.html",
-    "Systeme.dc.html", "TitleBar.dc.html", "StatusBar.dc.html", "Thumbnails.dc.html", "Report.dc.html",
-    "StructureTree.dc.html", "DataPanel.dc.html", "VideoView.dc.html", "Led.dc.html",
-    "SyntaxView.dc.html", "TransportView.dc.html", "BitrateView.dc.html"
-  ],
-  "notes": {
-    "row1": {"x": 0, "y": -260, "text": "Écrans MVP — 1920 × 1080, thème sombre", "kind": "title1", "maxW": 7920},
-    "row2": {"x": 0, "y": 1220, "text": "États, variantes et réglages", "kind": "title1", "maxW": 8226},
-    "row3": {"x": 0, "y": 2720, "text": "Système visuel et composants React", "kind": "title1", "maxW": 5830}
+  {
+   "id": "ecrans-hls",
+   "name": "2 · M8 — HLS"
   },
-  "designSystems": []
+  {
+   "id": "ecrans-mp4",
+   "name": "3 · M8 — MP4, CMAF, DASH"
+  },
+  {
+   "id": "composants",
+   "name": "4 · Système visuel et composants"
+  }
+ ],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Écran principal — onglet Vidéo",
+   "expand": "fill",
+   "is_interactive": true,
+   "page": "ecrans-mvp"
+  },
+  "Syntaxe.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Onglet Syntaxe",
+   "expand": "fill",
+   "is_interactive": true,
+   "page": "ecrans-mvp"
+  },
+  "Transport.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Onglet Transport (TR 101 290)",
+   "expand": "fill",
+   "is_interactive": true,
+   "page": "ecrans-mvp"
+  },
+  "Accueil.dc.html": {
+   "x": 6000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Écran d’accueil",
+   "expand": "fill",
+   "page": "ecrans-mvp"
+  },
+  "Indexation.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "État — indexation et analyse en cours",
+   "expand": "fill",
+   "is_interactive": true,
+   "page": "ecrans-mvp"
+  },
+  "MainEN.dc.html": {
+   "x": 2000,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Écran principal — English",
+   "expand": "fill",
+   "is_interactive": true,
+   "page": "ecrans-mvp"
+  },
+  "Portable.dc.html": {
+   "x": 4000,
+   "y": 1480,
+   "w": 1366,
+   "h": 768,
+   "title": "Portable 1366 × 768 — panneaux repliés",
+   "expand": "fill",
+   "is_interactive": true,
+   "page": "ecrans-mvp"
+  },
+  "Reglages.dc.html": {
+   "x": 5446,
+   "y": 1480,
+   "w": 1100,
+   "h": 720,
+   "title": "Réglages",
+   "is_interactive": true,
+   "page": "ecrans-mvp"
+  },
+  "Etats.dc.html": {
+   "x": 0,
+   "y": 2960,
+   "w": 3280,
+   "h": 1100,
+   "title": "États transverses (MVP à gauche, M8 à droite)",
+   "page": "ecrans-mvp"
+  },
+  "Systeme.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1600,
+   "h": 2500,
+   "title": "Système visuel",
+   "page": "composants"
+  },
+  "TitleBar.dc.html": {
+   "x": 0,
+   "y": 2900,
+   "w": 1920,
+   "h": 64,
+   "title": "Composant — TitleBar",
+   "page": "composants"
+  },
+  "StatusBar.dc.html": {
+   "x": 4000,
+   "y": 2900,
+   "w": 1920,
+   "h": 24,
+   "title": "Composant — StatusBar",
+   "page": "composants"
+  },
+  "Thumbnails.dc.html": {
+   "x": 6000,
+   "y": 2900,
+   "w": 1920,
+   "h": 132,
+   "title": "Composant — Thumbnails",
+   "is_interactive": true,
+   "page": "composants"
+  },
+  "Report.dc.html": {
+   "x": 8000,
+   "y": 2900,
+   "w": 1920,
+   "h": 212,
+   "title": "Composant — Report",
+   "is_interactive": true,
+   "page": "composants"
+  },
+  "StructureTree.dc.html": {
+   "x": 0,
+   "y": 3640,
+   "w": 280,
+   "h": 648,
+   "title": "Composant — StructureTree",
+   "is_interactive": true,
+   "page": "composants"
+  },
+  "DataPanel.dc.html": {
+   "x": 360,
+   "y": 3640,
+   "w": 308,
+   "h": 648,
+   "title": "Composant — DataPanel",
+   "is_interactive": true,
+   "page": "composants"
+  },
+  "VideoView.dc.html": {
+   "x": 748,
+   "y": 3640,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — VideoView",
+   "is_interactive": true,
+   "page": "composants"
+  },
+  "Led.dc.html": {
+   "x": 2158,
+   "y": 3640,
+   "w": 64,
+   "h": 40,
+   "title": "Composant — Led",
+   "page": "composants"
+  },
+  "SyntaxView.dc.html": {
+   "x": 2302,
+   "y": 3640,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — SyntaxView",
+   "is_interactive": true,
+   "page": "composants"
+  },
+  "TransportView.dc.html": {
+   "x": 3712,
+   "y": 3640,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — TransportView",
+   "page": "composants"
+  },
+  "BitrateView.dc.html": {
+   "x": 5122,
+   "y": 3640,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — BitrateView",
+   "page": "composants"
+  },
+  "M8Segments.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8a — variante 1080p analysée, onglet Segments (FR sombre)",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8SegmentsClair.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8a — onglet Segments (FR clair)",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8SegmentsEN.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8a — Segments tab (EN dark)",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8Manifeste.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8a — vue Manifeste, lignes reconstituées (FR sombre)",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8Portable.dc.html": {
+   "x": 2000,
+   "y": 1480,
+   "w": 1366,
+   "h": 768,
+   "title": "M8a — onglet Segments, portable 1366 × 768",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "ManifesteSplit.dc.html": {
+   "x": 3446,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Vue Manifeste · variante (b) : partagée avec Segments",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "OpenUrlDialog.dc.html": {
+   "x": 6000,
+   "y": 2960,
+   "w": 600,
+   "h": 460,
+   "title": "Ouvrir une URL (Ctrl+U)",
+   "page": "ecrans-hls",
+   "is_interactive": true
+  },
+  "M8bFragment.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8b — fragment .m4s ouvert seul",
+   "page": "ecrans-mp4",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8bCMAF.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8b — variante CMAF : boîtes du segment",
+   "page": "ecrans-mp4",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8bMP4.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8b — fichier MP4 : Transport sans objet",
+   "page": "ecrans-mp4",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8cDASH.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "M8c — esquisse DASH : arbre et manifeste MPD",
+   "page": "ecrans-mp4",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "SegmentsView.dc.html": {
+   "x": 0,
+   "y": 4688,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — SegmentsView",
+   "page": "composants",
+   "is_interactive": true
+  },
+  "ManifestView.dc.html": {
+   "x": 1410,
+   "y": 4688,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — ManifestView",
+   "page": "composants",
+   "is_interactive": true
+  },
+  "VariantsSummary.dc.html": {
+   "x": 2820,
+   "y": 4688,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — VariantsSummary",
+   "page": "composants",
+   "is_interactive": true
+  },
+  "EventsList.dc.html": {
+   "x": 4230,
+   "y": 4688,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — EventsList",
+   "page": "composants",
+   "is_interactive": true
+  },
+  "AlignmentView.dc.html": {
+   "x": 5640,
+   "y": 4688,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — AlignmentView",
+   "page": "composants"
+  },
+  "BoxTree.dc.html": {
+   "x": 7050,
+   "y": 4688,
+   "w": 640,
+   "h": 560,
+   "title": "Composant — BoxTree (M8b)",
+   "page": "composants",
+   "is_interactive": true
+  },
+  "FragmentInit.dc.html": {
+   "x": 7770,
+   "y": 4688,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — FragmentInit (M8b)",
+   "page": "composants"
+  },
+  "M8Variantes.dc.html": {
+   "x": 0,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Aucune variante analysée : synthèse des variantes (Q1) + mini-frises d’alignement (Q5)",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8Evenements.dc.html": {
+   "x": 2000,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Segments › Événements : vue globale des 61 événements (Q3)",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8Alignement.dc.html": {
+   "x": 4000,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Segments › Alignement des variantes (Q5)",
+   "page": "ecrans-hls",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "TitleBarMenu.dc.html": {
+   "w": 1920,
+   "h": 340,
+   "title": "Composant — TitleBar, menu Fichier ouvert (Ouvrir une URL…, Récents)",
+   "page": "composants",
+   "x": 2000,
+   "y": 2900
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Syntaxe.dc.html",
+  "Transport.dc.html",
+  "Accueil.dc.html",
+  "Indexation.dc.html",
+  "MainEN.dc.html",
+  "Portable.dc.html",
+  "Reglages.dc.html",
+  "Etats.dc.html",
+  "M8Segments.dc.html",
+  "M8SegmentsClair.dc.html",
+  "M8SegmentsEN.dc.html",
+  "M8Manifeste.dc.html",
+  "M8Portable.dc.html",
+  "ManifesteSplit.dc.html",
+  "M8Variantes.dc.html",
+  "M8Evenements.dc.html",
+  "M8Alignement.dc.html",
+  "OpenUrlDialog.dc.html",
+  "M8bFragment.dc.html",
+  "M8bCMAF.dc.html",
+  "M8bMP4.dc.html",
+  "M8cDASH.dc.html",
+  "Systeme.dc.html",
+  "TitleBar.dc.html",
+  "TitleBarMenu.dc.html",
+  "StatusBar.dc.html",
+  "Thumbnails.dc.html",
+  "Report.dc.html",
+  "StructureTree.dc.html",
+  "DataPanel.dc.html",
+  "VideoView.dc.html",
+  "Led.dc.html",
+  "SyntaxView.dc.html",
+  "TransportView.dc.html",
+  "BitrateView.dc.html",
+  "SegmentsView.dc.html",
+  "ManifestView.dc.html",
+  "VariantsSummary.dc.html",
+  "EventsList.dc.html",
+  "AlignmentView.dc.html",
+  "BoxTree.dc.html",
+  "FragmentInit.dc.html"
+ ],
+ "notes": {
+  "ecrans-mvp0": {
+   "x": 0,
+   "y": -260,
+   "text": "Écrans MVP — 1920 × 1080",
+   "kind": "title1",
+   "maxW": 7920,
+   "page": "ecrans-mvp"
+  },
+  "ecrans-mvp1": {
+   "x": 0,
+   "y": 1220,
+   "text": "États, anglais, portable et réglages",
+   "kind": "title1",
+   "maxW": 6546,
+   "page": "ecrans-mvp"
+  },
+  "ecrans-mvp2": {
+   "x": 0,
+   "y": 2700,
+   "text": "États transverses (MVP à gauche, M8 à droite)",
+   "kind": "title1",
+   "maxW": 3280,
+   "page": "ecrans-mvp"
+  },
+  "ecrans-hls0": {
+   "x": 0,
+   "y": -260,
+   "text": "Variante 1080p analysée — contrôles FR sombre, FR clair, EN sombre",
+   "kind": "title1",
+   "maxW": 5920,
+   "page": "ecrans-hls"
+  },
+  "ecrans-hls1": {
+   "x": 0,
+   "y": 1220,
+   "text": "Manifeste, portable 1366 × 768, variante (b) partagée",
+   "kind": "title1",
+   "maxW": 5366,
+   "page": "ecrans-hls"
+  },
+  "ecrans-hls2": {
+   "x": 0,
+   "y": 2700,
+   "text": "Synthèse, événements, alignement, ouverture d’URL",
+   "kind": "title1",
+   "maxW": 6600,
+   "page": "ecrans-hls"
+  },
+  "ecrans-mp40": {
+   "x": 0,
+   "y": -260,
+   "text": "M8b — MP4 et CMAF",
+   "kind": "title1",
+   "maxW": 5920,
+   "page": "ecrans-mp4"
+  },
+  "ecrans-mp41": {
+   "x": 0,
+   "y": 1220,
+   "text": "M8c — esquisse DASH",
+   "kind": "title1",
+   "maxW": 1920,
+   "page": "ecrans-mp4"
+  },
+  "composants0": {
+   "x": 0,
+   "y": -260,
+   "text": "Système visuel",
+   "kind": "title1",
+   "maxW": 1600,
+   "page": "composants"
+  },
+  "composants1": {
+   "x": 0,
+   "y": 2640,
+   "text": "Composants communs",
+   "kind": "title1",
+   "maxW": 9920,
+   "page": "composants"
+  },
+  "composants2": {
+   "x": 0,
+   "y": 3380,
+   "text": "Panneaux",
+   "kind": "title1",
+   "maxW": 6452,
+   "page": "composants"
+  },
+  "composants3": {
+   "x": 0,
+   "y": 4428,
+   "text": "Nouveaux composants M8",
+   "kind": "title1",
+   "maxW": 9100,
+   "page": "composants"
+  }
+ },
+ "designSystems": []
 }

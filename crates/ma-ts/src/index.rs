@@ -128,16 +128,19 @@ use ma_store::{
 };
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, continues};
+use crate::clock::ArrivalClock;
+use crate::epochs::{Epoch, Epochs};
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
 use crate::packet::PacketFormat;
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
+use crate::segmap::SegCache;
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
-use crate::tracks::{RefView, Units};
+use crate::tracks::Units;
 
 const SUB_FAMILY: &str = "index";
 /// Écart de PTS par défaut entre deux AU (25 images/s).
@@ -157,10 +160,12 @@ const MAX_PENDING: usize = 4096;
 const MAX_PENDING_BYTES: u64 = 64 << 20;
 /// PCR en attente de publication au plus (au-delà : versés à l'index sans attendre).
 const MAX_PCR_PENDING: usize = 4096;
+/// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
+pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
 /// `recovery_frame_cnt` pris en compte au plus.
 const MAX_RECOVERY_FRAMES: u32 = 256;
 /// Recul du PTS d'un RAP sous le maximum du segment qui ouvre un nouveau segment (1 s).
-const SEGMENT_BACKSTEP: i64 = 90_000;
+pub(crate) const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
 const MASK_33: u64 = (1 << 33) - 1;
 const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
@@ -206,6 +211,8 @@ enum RapTag {
     Cra,
     Bla,
     Recovery,
+    /// Reprise dont le `broken_link_flag` vaut 1 (même octet que les autres, valeur 7).
+    RecoveryBroken,
     Intra,
     IntraClosed,
 }
@@ -217,7 +224,12 @@ impl RapTag {
             RapKind::Idr => RapTag::Idr,
             RapKind::Cra => RapTag::Cra,
             RapKind::Bla => RapTag::Bla,
-            RapKind::Recovery { .. } => RapTag::Recovery,
+            RapKind::Recovery {
+                broken_link: false, ..
+            } => RapTag::Recovery,
+            RapKind::Recovery {
+                broken_link: true, ..
+            } => RapTag::RecoveryBroken,
             RapKind::Intra { closed_gop: false } => RapTag::Intra,
             RapKind::Intra { closed_gop: true } => RapTag::IntraClosed,
         }
@@ -338,6 +350,7 @@ impl Record {
             RapTag::Recovery => 4,
             RapTag::Intra => 5,
             RapTag::IntraClosed => 6,
+            RapTag::RecoveryBroken => 7,
         };
         let leading = match self.leading {
             Leading::None => 0,
@@ -388,6 +401,7 @@ impl Record {
             4 => RapTag::Recovery,
             5 => RapTag::Intra,
             6 => RapTag::IntraClosed,
+            7 => RapTag::RecoveryBroken,
             _ => return None,
         };
         let leading = match r.u8()? {
@@ -452,6 +466,11 @@ impl Record {
             RapTag::Bla => RapKind::Bla,
             RapTag::Recovery => RapKind::Recovery {
                 pres_span: self.pres_span,
+                broken_link: false,
+            },
+            RapTag::RecoveryBroken => RapKind::Recovery {
+                pres_span: self.pres_span,
+                broken_link: true,
             },
             RapTag::Intra => RapKind::Intra { closed_gop: false },
             RapTag::IntraClosed => RapKind::Intra { closed_gop: true },
@@ -489,6 +508,8 @@ pub struct Segment {
     /// PTS de l'index de la 1re et de la dernière image publiées du segment (présentation).
     pub lo: i64,
     pub hi: i64,
+    /// Offset du dernier paquet des images publiées du segment.
+    pub last_offset: u64,
 }
 
 /// Index d'un PID vidéo : table compacte des entrées publiées (en ajout seul), détail en base.
@@ -547,36 +568,6 @@ impl VideoIndex {
         self.frames.decode_idx_of(pres_idx)
     }
 
-    /// Rang de présentation de l'image publiée dont le PTS de l'index vaut `pts` et qui est dans
-    /// le segment `seg` ; `None` sinon. Recherche dichotomique : le PTS de l'index est unique et
-    /// strictement croissant avec `pres_idx` (R20).
-    #[must_use]
-    pub fn pres_idx_of_pts(&self, pts: i64, seg: u32) -> Option<u32> {
-        let pts_of = |p: u32| {
-            self.decode_idx_of(p)
-                .and_then(|d| self.entry(d))
-                .map(|e| e.pts)
-        };
-        let (mut lo, mut hi) = (0, self.published());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if pts_of(mid)? < pts {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if pts_of(lo)? != pts {
-            return None;
-        }
-        let d = self.decode_idx_of(lo)?;
-        let i = self
-            .segments
-            .partition_point(|s| s.first_decode_idx <= d)
-            .checked_sub(1)?;
-        (self.segments[i].seg == seg).then_some(lo)
-    }
-
     /// Plus grand PTS de l'index publié (celui de la dernière image en présentation).
     #[must_use]
     pub fn last_pts(&self) -> Option<i64> {
@@ -611,6 +602,7 @@ impl VideoIndex {
                 Some(last) if last.seg == s.seg => {
                     last.lo = last.lo.min(s.lo);
                     last.hi = last.hi.max(s.hi);
+                    last.last_offset = last.last_offset.max(s.last_offset);
                 }
                 _ => self.segments.push(*s),
             }
@@ -626,20 +618,23 @@ struct Shared {
     progress: Progress,
     /// Pistes autres que les vidéos analysées, par PID (C18 : gardées en mémoire).
     tracks: Vec<TrackRow>,
-    /// Vidéo de référence de chaque programme : (programme, PID).
+    /// Vidéo par défaut de chaque programme : (programme, PID).
     references: Vec<(u16, u16)>,
-    /// Plus longue file d'unités en attente observée.
-    unit_peak: usize,
-    /// Générations publiées : structure (et vidéos de référence), images.
+    /// Générations publiées : structure (et vidéos par défaut), images.
     generations: IndexGenerations,
+    /// Époques PCR des programmes (copie publiée de celles de l'indexeur).
+    epochs: Epochs,
+    /// Débit TS médian d'après les PCR (bits par seconde, [`ArrivalClock::median_rate_bps`]) ;
+    /// `None` tant qu'il n'est pas connu.
+    ts_rate_bps: Option<u64>,
 }
 
 /// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
-/// Deux relevés égaux garantissent que ni la structure, ni les vidéos de référence, ni le nombre
+/// Deux relevés égaux garantissent que ni la structure, ni les vidéos par défaut, ni le nombre
 /// d'images publiées d'aucune vidéo n'ont changé entre eux.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IndexGenerations {
-    /// Structure (PAT, PMT) et vidéos de référence des programmes.
+    /// Structure (PAT, PMT) et vidéos par défaut des programmes.
     pub structure: u64,
     /// Images publiées, toutes vidéos confondues.
     pub frames: u64,
@@ -649,7 +644,7 @@ pub struct IndexGenerations {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexMarks {
     pub generations: IndexGenerations,
-    /// Vidéo de référence de chaque programme (programme, PID), si la génération de structure a
+    /// Vidéo par défaut de chaque programme (programme, PID), si la génération de structure a
     /// changé depuis le relevé connu ; sinon `None`.
     pub references: Option<Vec<(u16, u16)>>,
     /// Images publiées de chaque vidéo indexée (PID, nombre).
@@ -669,6 +664,8 @@ pub struct TsIndex {
     cursors: Mutex<Vec<FrameCursor>>,
     /// Lectures en base faites par [`TsIndex::frame_at`] (diagnostic du coût).
     frame_reads: AtomicU64,
+    /// Segments des pistes lus en base pour l'alignement, gardés par publication.
+    pub(crate) seg_cache: SegCache,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`TsIndex::pass_ended`]).
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
@@ -708,6 +705,7 @@ impl TsIndex {
             guard: Mutex::new(Weak::new()),
             cursors: Mutex::new(Vec::new()),
             frame_reads: AtomicU64::new(0),
+            seg_cache: SegCache::default(),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             pass_end: (Mutex::new(()), Condvar::new()),
@@ -726,8 +724,9 @@ impl TsIndex {
                 },
                 tracks: Vec::new(),
                 references: Vec::new(),
-                unit_peak: 0,
                 generations: IndexGenerations::default(),
+                epochs: Epochs::default(),
+                ts_rate_bps: None,
             }),
         }
     }
@@ -825,9 +824,31 @@ impl TsIndex {
             .unwrap_or_default()
     }
 
+    /// Époques PCR du programme `program` publiées, dans l'ordre du fichier (la dernière reste
+    /// ouverte pendant l'indexation).
+    #[must_use]
+    pub fn epochs(&self, program: u16) -> Vec<Epoch> {
+        self.read().epochs.of_program(program).to_vec()
+    }
+
+    /// Positions des ruptures de PCR du programme `program` : début de chaque époque publiée
+    /// après la 1re, dans l'ordre du fichier.
+    pub(crate) fn pcr_breaks(&self, program: u16) -> Vec<u64> {
+        let sh = self.read();
+        let epochs = sh.epochs.of_program(program);
+        epochs.iter().skip(1).map(|e| e.first_offset).collect()
+    }
+
     #[must_use]
     pub fn progress(&self) -> Progress {
         self.read().progress
+    }
+
+    /// Débit TS médian publié d'après les PCR (bits par seconde, [`ArrivalClock`]) ; `None`
+    /// tant que le PID de PCR suivi n'a pas deux intervalles valides.
+    #[must_use]
+    pub fn ts_rate_bps(&self) -> Option<u64> {
+        self.read().ts_rate_bps
     }
 
     /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue : allée au bout,
@@ -878,7 +899,7 @@ impl TsIndex {
         Ok(self.read().tracks.clone())
     }
 
-    /// Vidéo de référence du programme `program` : sa 1re vidéo analysée et indexée, dans
+    /// Vidéo par défaut du programme `program` : sa 1re vidéo analysée et indexée, dans
     /// l'ordre de la PMT ; `None` pour un programme sans vidéo (PTS brut seul) ou inconnu.
     #[must_use]
     pub fn reference_video(&self, program: u16) -> Option<u16> {
@@ -914,7 +935,7 @@ impl TsIndex {
 
     /// Marques de l'index sous un seul verrou de lecture, si elles ont changé depuis `known` :
     /// `None` si les générations sont celles de `known` (O(1)) ; sinon les images publiées de
-    /// chaque vidéo, et les vidéos de référence si la structure a changé.
+    /// chaque vidéo, et les vidéos par défaut si la structure a changé.
     #[must_use]
     pub fn marks_since(&self, known: Option<IndexGenerations>) -> Option<IndexMarks> {
         let sh = self.read();
@@ -936,13 +957,13 @@ impl TsIndex {
     }
 
     /// Image courante de la position `offset` (octet 0x47 d'un paquet) dans le programme
-    /// `program` : la dernière image de sa vidéo de référence dont `start.packet_offset` ≤
+    /// `program` : la dernière image de sa vidéo par défaut dont `start.packet_offset` ≤
     /// `offset` (deux AU qui commencent dans le même paquet : la dernière des deux).
     ///
     /// - `Pending` tant que ce n'est pas décidable : aucune image publiée ne commence après
     ///   `offset` et `all_published` est faux, ou vidéo du programme encore inconnue (C11 : PMT
     ///   pas encore vue) et `all_published` faux.
-    /// - `NoVideo` : programme sans vidéo de référence alors que sa PMT est connue (ou
+    /// - `NoVideo` : programme sans vidéo par défaut alors que sa PMT est connue (ou
     ///   `all_published`) ; `BeforeFirst` : `offset` précède la 1re image.
     ///
     /// Un curseur par vidéo (dernier résultat et début de l'image suivante) sert le cas croissant
@@ -1060,12 +1081,12 @@ impl TsIndex {
         Ok(FrameLookup::Frame(frame))
     }
 
-    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo de
-    /// référence du programme `program` : `[début, fin)`, `fin` étant le début de l'image
+    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo par
+    /// défaut du programme `program` : `[début, fin)`, `fin` étant le début de l'image
     /// suivante, `None` (sans borne) pour la dernière image quand `all_published` (elle contient
     /// tout ce qui la suit). Intervalle vide (`début == fin`) pour une image qui commence dans le
     /// même paquet que la suivante (la position va à la dernière des deux). `None` : programme
-    /// sans vidéo de référence, image pas publiée, ou dernière image publiée tant que
+    /// sans vidéo par défaut, image pas publiée, ou dernière image publiée tant que
     /// `all_published` est faux (sa fin n'est pas décidée : `frame_at` y répond `Pending`).
     ///
     /// # Errors
@@ -1123,22 +1144,6 @@ impl TsIndex {
         Record::from_bytes(&row)
             .map(|r| r.au().start.packet_offset)
             .ok_or_else(|| bad_row(row.len()))
-    }
-
-    /// Programme dont `video` est la vidéo de référence (le 1er, si plusieurs la partagent).
-    pub(crate) fn reference_program(&self, video: u16) -> Option<u16> {
-        self.read()
-            .references
-            .iter()
-            .find(|r| r.1 == video)
-            .map(|r| r.0)
-    }
-
-    /// Plus longue file d'unités en attente de résolution observée sur un programme (au plus
-    /// [`crate::MAX_PENDING_UNITS`]) ; diagnostic de la mémoire bornée.
-    #[must_use]
-    pub fn unit_queue_peak(&self) -> usize {
-        self.read().unit_peak
     }
 
     #[must_use]
@@ -1226,6 +1231,8 @@ struct ResolvedAu {
 struct Recovery {
     /// Borné à `MAX_RECOVERY_FRAMES`.
     frame_cnt: u32,
+    /// `recovery_frame_cnt` au-delà du plafond : fenêtre non résolue (`pres_span = u32::MAX`).
+    capped: bool,
     /// AU de référence vues dans [RAP, AU courante).
     refs: u32,
     /// Index de décodage de R.
@@ -1467,12 +1474,6 @@ struct EntryBuilder {
     last_pts: Option<i64>,
     /// Segment en cours de publication et son décalage (PTS de l'index − PTS du flux).
     offset: Option<(u32, i64)>,
-    /// Segments ouverts par une discontinuité et pas encore publiés : (segment, offset du paquet
-    /// de leur 1re entrée). Lus par la résolution des unités (C15).
-    opened: Vec<(u32, u64)>,
-    /// Offset du paquet de la dernière entrée ajoutée : jusque-là, les changements de segment
-    /// sont connus (C15).
-    added_at: u64,
     /// Événements de syntaxe en attente de leur entrée (voir [`SyntaxEvents`]).
     events: SyntaxEvents,
 }
@@ -1515,8 +1516,6 @@ impl EntryBuilder {
             check_cuts: false,
             last_pts,
             offset: None,
-            opened: Vec::new(),
-            added_at: 0,
             events: SyntaxEvents::new(codec, pid, Some(pid)),
         }
     }
@@ -1749,7 +1748,6 @@ impl EntryBuilder {
         }
         self.seg_steps.push_back((self.seg + 1, self.frame_step()));
         self.seg += 1;
-        self.opened.push((self.seg, offset));
         self.seg_max = None;
         // Repère du nouveau segment : une AU sans PTS avant son 1er instant réel est estimée à
         // partir de 0 (elle passe avant ses images réelles), jamais dans l'ancien repère. Les
@@ -1876,11 +1874,12 @@ impl EntryBuilder {
                 rc.see(decode_idx, reference);
             }
         }
-        let RapClass::Recovery { frame_cnt } = meta.rap else {
+        let RapClass::Recovery { frame_cnt, .. } = meta.rap else {
             return None;
         };
         let mut rc = Recovery {
             frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
+            capped: frame_cnt > MAX_RECOVERY_FRAMES,
             refs: 0,
             r: None,
             closed: false,
@@ -1893,7 +1892,6 @@ impl EntryBuilder {
     /// Ajoute une entrée (une AU, ou une paire de champs).
     fn add(&mut self, first: ResolvedAu, second: Option<ResolvedAu>, sink: &mut dyn MessageSink) {
         let decode_idx = self.base + u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
-        self.added_at = self.added_at.max(first.start.packet_offset);
         let last = second.unwrap_or(first);
         let (pts, dts) = self.timestamps(&first, second.as_ref(), decode_idx, sink);
         let meta = first.meta;
@@ -2270,6 +2268,7 @@ impl EntryBuilder {
                 Some(s) if s.seg == e.seg => {
                     s.lo = s.lo.min(e.rec.pts);
                     s.hi = s.hi.max(e.rec.pts);
+                    s.last_offset = s.last_offset.max(e.rec.end_packet);
                 }
                 _ => {
                     // 1re entrée du segment en ordre de décodage (segments contigus).
@@ -2282,6 +2281,7 @@ impl EntryBuilder {
                         anchor: e.rec.pts,
                         lo: e.rec.pts,
                         hi: e.rec.pts,
+                        last_offset: e.rec.end_packet,
                     });
                 }
             }
@@ -2311,15 +2311,22 @@ impl EntryBuilder {
             if let Some(rc) = batch[i].recovery {
                 let pres = batch[i].rec.pres_idx;
                 let until = match rc.r {
+                    // Plafond atteint : fenêtre non résolue, jamais un départ suffisant.
+                    _ if rc.capped => u32::MAX,
                     // Segments concaténés : les images des segments antérieurs occupent
                     // exactement les rangs [0, 1er index du segment suivant).
                     Some(r) if rc.closed => r,
                     Some(r) => batch
                         .get((r - base) as usize)
                         .map_or(end, |e| e.rec.pres_idx),
-                    None => end,
+                    // Fin de flux sans R : non résolue.
+                    None => u32::MAX,
                 };
-                batch[i].rec.pres_span = until.saturating_sub(pres);
+                batch[i].rec.pres_span = if until == u32::MAX {
+                    u32::MAX
+                } else {
+                    until.saturating_sub(pres)
+                };
             }
         }
         let bytes = batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
@@ -2698,6 +2705,8 @@ struct PcrTrack {
     buf: Vec<PcrRow>,
     /// PID vidéo des programmes dont c'est le PID de PCR.
     videos: Vec<u16>,
+    /// Programmes dont c'est le PID de PCR.
+    programs: Vec<u16>,
 }
 
 /// Lot publié en mémoire, à envoyer à l'écrivain hors du verrou : (PID, 1re entrée, lignes).
@@ -2713,6 +2722,10 @@ struct Indexer<'o> {
     tracks: Vec<Option<Track>>,
     pcr_slot: Vec<bool>,
     pcr: BTreeMap<u16, PcrTrack>,
+    /// Époques PCR des programmes (publiées par différence).
+    epochs: Epochs,
+    /// Horloge des PCR : son débit médian borne l'écart de multiplexage de l'alignement.
+    clock: ArrivalClock,
     /// Unités des autres pistes.
     units: Units,
     syntax: SyntaxLevel,
@@ -2733,7 +2746,7 @@ struct Indexer<'o> {
 /// `Indexer::last_cc` d'un PID jamais vu.
 const NO_CC: u8 = 0xFF;
 
-/// Vidéo de référence de chaque programme de `structure` : sa 1re vidéo analysée et indexée
+/// Vidéo par défaut de chaque programme de `structure` : sa 1re vidéo analysée et indexée
 /// (`slot` non nul) dans l'ordre de la PMT.
 fn reference_videos(structure: &TsStructure, slot: &[u16]) -> Vec<(u16, Option<u16>)> {
     structure
@@ -2750,15 +2763,6 @@ fn reference_videos(structure: &TsStructure, slot: &[u16]) -> Vec<(u16, Option<u
         .collect()
 }
 
-/// Segment courant (en ordre de décodage) de l'indexation de la vidéo `pid` ; 0 sans indexation.
-fn current_seg(slot: &[u16], tracks: &[Option<Track>], pid: u16) -> u32 {
-    usize::from(slot.get(usize::from(pid)).copied().unwrap_or(0))
-        .checked_sub(1)
-        .and_then(|i| tracks.get(i))
-        .and_then(Option::as_ref)
-        .map_or(0, |t| t.builder.seg)
-}
-
 impl<'o> Indexer<'o> {
     fn new(out: &'o TsIndex, syntax: SyntaxLevel) -> Self {
         Indexer {
@@ -2769,6 +2773,8 @@ impl<'o> Indexer<'o> {
             tracks: Vec::new(),
             pcr_slot: vec![false; PID_COUNT],
             pcr: BTreeMap::new(),
+            epochs: Epochs::default(),
+            clock: ArrivalClock::new(),
             units: Units::new(),
             syntax,
             serials: Vec::new(),
@@ -2812,95 +2818,46 @@ impl<'o> Indexer<'o> {
         }
     }
 
-    fn track_mut(&mut self, pid: u16) -> Option<&mut Track> {
-        let i = usize::from(*self.slot.get(usize::from(pid))?).checked_sub(1)?;
-        self.tracks.get_mut(i)?.as_mut()
-    }
-
-    /// Vue du repère de la vidéo de référence du programme : segments publiés, segments
-    /// ouverts non publiés, offset de la dernière AU traitée.
-    fn reference_view(
-        &mut self,
-        program: u16,
-        position: u64,
-    ) -> (Vec<Segment>, Vec<(u32, u64)>, u64) {
-        let Some(video) = self.units.reference(program) else {
-            return (Vec::new(), Vec::new(), position);
-        };
-        let segs = self.out.segments(video);
-        let (opened, at) = self.track_mut(video).map_or((Vec::new(), position), |t| {
-            (t.builder.opened.clone(), t.builder.added_at)
-        });
-        (segs, opened, at)
-    }
-
-    /// Oublie, pour chaque vidéo indexée, les segments ouverts déjà publiés.
-    fn forget_published_openings(&mut self) {
-        let lasts: Vec<(usize, Option<u32>)> = {
-            let sh = self.out.read();
-            self.tracks
-                .iter()
-                .enumerate()
-                .filter_map(|(i, t)| {
-                    let t = t.as_ref()?;
-                    let v = sh.videos.iter().find(|v| v.pid == t.pid)?;
-                    Some((i, v.segments.last().map(|s| s.seg)))
-                })
-                .collect()
-        };
-        for (i, last) in lasts {
-            if let Some(t) = self.tracks.get_mut(i).and_then(Option::as_mut) {
-                t.builder.opened.retain(|o| last.is_none_or(|l| o.0 > l));
-            }
+    /// Lots d'unités prêts pleins : envoyés tout de suite (hors de tout verrou), avec les
+    /// segments de leurs pistes. Pic côté producteur : jusqu'à un lot plein par programme
+    /// réunis avant l'envoi, il croît donc avec le nombre de programmes.
+    fn drain_units(&mut self) -> Result<(), StoreError> {
+        let (mut rows, mut segs) = (Vec::new(), Vec::new());
+        for (r, s) in self.units.take_full(&self.epochs) {
+            rows.extend(r);
+            segs.extend(s);
         }
+        if rows.is_empty() && segs.is_empty() {
+            return Ok(());
+        }
+        self.out
+            .store
+            .put_units_with_segments(rows, segs, Vec::new())
     }
 
-    /// Files qui débordent (résolues de force, les plus anciennes d'abord) et lots prêts pleins :
-    /// envoyés tout de suite (hors de tout verrou).
-    fn drain_units(&mut self, position: u64) -> Result<(), StoreError> {
-        for program in self.units.overflowing() {
-            let (segs, opened, video_at) = self.reference_view(program, position);
-            let view = RefView {
-                segs: &segs,
-                opened: &opened,
-                finished: false,
-                position,
-                video_at,
-            };
-            self.units.overflow(program, &view);
-        }
-        for (_, rows) in self.units.take_full() {
-            self.out.store.put_units(rows, None)?;
-        }
-        self.units.settle();
-        Ok(())
-    }
-
-    /// Résout les files de tous les programmes et envoie unités et horizons ; `finished` :
+    /// Envoie unités, segments de piste et horizons de tous les programmes ; `finished` :
     /// l'indexation est allée au bout (tout est publié).
     fn publish_units(&mut self, finished: bool, position: u64) -> Result<(), StoreError> {
         if self.units.dirty() {
-            self.drain_units(position)?;
+            self.drain_units()?;
         }
-        self.forget_published_openings();
+        // Tous les programmes dans un même envoi : lots pleins (MAX_BATCH_ROWS), pas un reste
+        // par programme ; segments et horizons sur le dernier lot, publiés une fois toutes ces
+        // unités validées.
+        let (mut rows, mut track_segs, mut horizons) = (Vec::new(), Vec::new(), Vec::new());
         for program in self.units.programs() {
-            let (segs, opened, video_at) = self.reference_view(program, position);
-            let view = RefView {
-                segs: &segs,
-                opened: &opened,
-                finished,
-                position,
-                video_at,
-            };
-            let (rows, horizon) = self.units.resolve(program, &view);
-            if !rows.is_empty() || horizon.is_some() {
-                self.out
-                    .store
-                    .put_units(rows, horizon.map(|h| (program, h)))?;
-            }
+            let (r, s, h) = self
+                .units
+                .publish(program, finished, position, &self.epochs);
+            rows.extend(r);
+            track_segs.extend(s);
+            horizons.extend(h);
         }
-        let peak = self.units.peak();
-        self.out.write().unit_peak = peak;
+        if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() {
+            self.out
+                .store
+                .put_units_with_segments(rows, track_segs, horizons)?;
+        }
         Ok(())
     }
 
@@ -2955,6 +2912,11 @@ impl<'o> Indexer<'o> {
             let ticks = base.saturating_mul(300) + i64::from(v.ext);
             self.units
                 .see_pcr(p.packet.header.pid, p.offset, ticks, af.discontinuity);
+            for &prog in &t.programs {
+                self.epochs.see_pcr(prog, p.offset, ticks, af.discontinuity);
+            }
+            self.clock
+                .see(p.packet.header.pid, p.offset, v, af.discontinuity);
             t.buf.push(PcrRow {
                 pid: p.packet.header.pid,
                 packet_index: p.index,
@@ -2985,16 +2947,12 @@ impl<'o> Indexer<'o> {
                 self.apply(vec![(i, b)])?;
             }
         }
-        if let Some((i, program)) = self.units.track_of(p.packet.header.pid) {
-            let hint = self
-                .units
-                .reference(program)
-                .map_or(0, |v| current_seg(&self.slot, &self.tracks, v));
-            if let Some(row) = self.units.push(i, p, hint, sink) {
+        if let Some((i, _)) = self.units.track_of(p.packet.header.pid) {
+            if let Some(row) = self.units.push(i, p, &self.epochs, sink) {
                 self.update_track(row)?;
             }
             if self.units.dirty() {
-                self.drain_units(p.offset)?;
+                self.drain_units()?;
             }
         }
         Ok(())
@@ -3052,6 +3010,7 @@ impl<'o> Indexer<'o> {
             self.pcr_slot.fill(false);
             for t in self.pcr.values_mut() {
                 t.videos.clear();
+                t.programs.clear();
             }
             for prog in &structure.programs {
                 let Some(pcr) = prog.pcr_pid else {
@@ -3064,11 +3023,13 @@ impl<'o> Indexer<'o> {
                     unwrap: TsUnwrapper::new(33),
                     buf: Vec::new(),
                     videos: Vec::new(),
+                    programs: Vec::new(),
                 });
+                t.programs.push(prog.number);
                 t.videos
                     .extend(prog.streams.iter().filter(|e| e.analysed).map(|e| e.pid));
             }
-            // Vidéo de référence de chaque programme, publiée sous le **même** verrou que la
+            // Vidéo par défaut de chaque programme, publiée sous le **même** verrou que la
             // structure : un lecteur ne voit jamais une PMT dont la vidéo n'est pas encore
             // référencée (C11).
             references = reference_videos(&structure, &self.slot);
@@ -3092,7 +3053,7 @@ impl<'o> Indexer<'o> {
                 .frame(base),
             );
         }
-        self.follow_tracks(&structure, &references, &video_pids, sink)
+        self.follow_tracks(&structure, &video_pids, sink)
     }
 
     /// Fige les pistes vidéo absentes de `wanted` (fin de flux) : tout est publié, jeux de
@@ -3126,20 +3087,17 @@ impl<'o> Indexer<'o> {
     }
 
     /// Pistes de la nouvelle structure (hors du verrou : la fin d'une piste retirée émet des
-    /// messages), selon la vidéo de référence de chaque programme (`references`).
+    /// messages).
     fn follow_tracks(
         &mut self,
         structure: &TsStructure,
-        references: &[(u16, Option<u16>)],
         video_pids: &[u16],
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
-        let (slot, tracks) = (&self.slot, &self.tracks);
         let new_rows = self.units.follow(
             structure,
-            references,
             &|pid| video_pids.contains(&pid),
-            &|v| current_seg(slot, tracks, v),
+            &self.epochs,
             sink,
         );
         if !new_rows.is_empty() {
@@ -3232,9 +3190,13 @@ impl<'o> Indexer<'o> {
             .iter()
             .map(|v| (v.pid, self.store().committed_frames(v.pid)))
             .collect();
+        let epochs = self.epochs.take_delta();
+        let rate = self.clock.median_rate_bps();
         let outgoing = self.publish_in_memory(batches, |sh| {
             release(sh, &committed);
             sh.progress.bytes_done = done;
+            sh.epochs.apply(epochs);
+            sh.ts_rate_bps = rate;
         })?;
         self.send(outgoing)?;
         for t in self.pcr.values_mut() {
@@ -3279,8 +3241,7 @@ impl<'o> Indexer<'o> {
             t.finish(sink);
             t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
         }
-        let (slot, tracks) = (&self.slot, &self.tracks);
-        self.units.finish(&|v| current_seg(slot, tracks, v), sink);
+        self.units.finish(&self.epochs, sink);
     }
 }
 
@@ -4311,7 +4272,10 @@ mod tests {
     #[test]
     fn recovery_waits_for_r_and_spans_presentation() {
         use PictureType::{B, I, P};
-        let rec = RapClass::Recovery { frame_cnt: 2 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 2,
+            broken_link: false,
+        };
         // (PTS, classe, référence, type) en ordre de décodage.
         let aus = [
             (0, RapClass::Idr, true, I),
@@ -4347,7 +4311,14 @@ mod tests {
         assert_eq!(
             kinds(&second),
             [
-                (3, RapKind::Recovery { pres_span: 1 }, Leading::None),
+                (
+                    3,
+                    RapKind::Recovery {
+                        pres_span: 1,
+                        broken_link: false
+                    },
+                    Leading::None
+                ),
                 (2, RapKind::None, Leading::Skippable),
                 (5, RapKind::None, Leading::None),
                 (4, RapKind::None, Leading::None),
@@ -4361,10 +4332,13 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_recovery_spans_to_the_end() {
+    fn unresolved_recovery_at_the_end_is_max() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
-        let rec = RapClass::Recovery { frame_cnt: 100 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 100,
+            broken_link: false,
+        };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
         for i in 1..4 {
             b.push(
@@ -4385,7 +4359,10 @@ mod tests {
         let all = b.publish(true).unwrap();
         assert_eq!(
             all.records[0].rap_kind(),
-            RapKind::Recovery { pres_span: 6 }
+            RapKind::Recovery {
+                pres_span: u32::MAX,
+                broken_link: false
+            }
         );
     }
 
@@ -4790,7 +4767,10 @@ mod tests {
     fn segment_closes_unresolved_recovery() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
-        let rec = RapClass::Recovery { frame_cnt: 50 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 50,
+            broken_link: false,
+        };
         b.push(
             rau(0, Some(10_000), meta(rec, true, PictureType::I)),
             &mut sink,
@@ -4820,7 +4800,14 @@ mod tests {
         let first = b.publish(false).unwrap();
         assert_eq!(
             kinds(&first)[0],
-            (0, RapKind::Recovery { pres_span: 3 }, Leading::None)
+            (
+                0,
+                RapKind::Recovery {
+                    pres_span: 3,
+                    broken_link: false
+                },
+                Leading::None
+            )
         );
         assert_eq!(first.by_pres, [0, 2, 1]);
         let rest = b.publish(true).unwrap();
@@ -4868,6 +4855,7 @@ mod tests {
                     anchor: 1_000_000,
                     lo: 1_000_000,
                     hi: 1_000_000 + 3600 * 7,
+                    last_offset: e[7].1.end.packet_offset,
                 },
                 Segment {
                     seg: 1,
@@ -4877,6 +4865,7 @@ mod tests {
                     anchor: 1_000_000 + 3600 * 8,
                     lo: 1_000_000 + 3600 * 8,
                     hi: 1_000_000 + 3600 * 15,
+                    last_offset: e[15].1.end.packet_offset,
                 },
             ]
         );
@@ -4922,6 +4911,7 @@ mod tests {
             RapTag::Cra,
             RapTag::Bla,
             RapTag::Recovery,
+            RapTag::RecoveryBroken,
             RapTag::Intra,
             RapTag::IntraClosed,
         ];
@@ -5530,7 +5520,13 @@ mod tests {
         // Revue finale de M4 (tests manquants) : tête ouverte par un point de reprise non IDR
         // (H.264, image I précédée d'un SEI « recovery point »), sans PTS.
         let head = [
-            (RapClass::Recovery { frame_cnt: 0 }, PictureType::I),
+            (
+                RapClass::Recovery {
+                    frame_cnt: 0,
+                    broken_link: false,
+                },
+                PictureType::I,
+            ),
             (RapClass::None, PictureType::P),
         ];
         let (r, segments) = head_then_real(&head);
@@ -6061,11 +6057,15 @@ mod tests {
         );
     }
 
+    #[ma_trace::covers("NAV.ORACLE.03")]
     #[test]
-    fn huge_recovery_frame_cnt_is_bounded() {
+    fn recovery_beyond_cap_is_unresolved() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
-        let rec = RapClass::Recovery { frame_cnt: 65_535 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 300,
+            broken_link: true,
+        };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
         let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
         for i in 1..=n {
@@ -6074,7 +6074,36 @@ mod tests {
                 &mut sink,
             );
         }
-        // Borné à 256 : R = AU 256, [0, 256) compte 256 AU de référence (RAP compris).
+        ipppp(&mut b, n + 1, 1_000_000, &mut sink);
+        ipppp(&mut b, n + 6, 1_100_000, &mut sink);
+        let out = b.publish(false).unwrap();
+        assert_eq!(
+            out.records[0].rap_kind(),
+            RapKind::Recovery {
+                pres_span: u32::MAX,
+                broken_link: true
+            }
+        );
+    }
+
+    #[test]
+    fn huge_recovery_frame_cnt_is_bounded() {
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        let rec = RapClass::Recovery {
+            frame_cnt: 65_535,
+            broken_link: false,
+        };
+        b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
+        let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
+        for i in 1..=n {
+            b.push(
+                rau(i, Some(i * 10), meta(RapClass::None, true, PictureType::P)),
+                &mut sink,
+            );
+        }
+        // Borné à 256 : R = AU 256, [0, 256) compte 256 AU de référence (RAP compris) ; mais la
+        // fenêtre plafonnée est non résolue (`u32::MAX`).
         assert_eq!(b.unresolved, Vec::<u32>::new());
         assert_eq!(b.pending[0].recovery.unwrap().r, Some(256));
         ipppp(&mut b, n + 1, 1_000_000, &mut sink);
@@ -6082,7 +6111,10 @@ mod tests {
         let out = b.publish(false).unwrap();
         assert_eq!(
             out.records[0].rap_kind(),
-            RapKind::Recovery { pres_span: 256 }
+            RapKind::Recovery {
+                pres_span: u32::MAX,
+                broken_link: false
+            }
         );
     }
 
@@ -6327,7 +6359,7 @@ mod tests {
             for (n, &(rap, reference, jump, disc)) in aus.iter().enumerate() {
                 let class = match rap {
                     0 | 1 => RapClass::Idr,
-                    2 => RapClass::Recovery { frame_cnt: u32::from(rap) + n as u32 % 4 },
+                    2 => RapClass::Recovery { frame_cnt: u32::from(rap) + n as u32 % 4, broken_link: false },
                     _ => RapClass::None,
                 };
                 if disc {

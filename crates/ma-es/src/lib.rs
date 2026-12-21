@@ -179,9 +179,11 @@ pub enum RapClass {
     Cra,
     /// HEVC : NAL 16 à 18.
     Bla,
-    /// H.264 : image I non IDR précédée d'un SEI « recovery point » (valeur brute de
-    /// `recovery_frame_cnt`).
-    Recovery { frame_cnt: u32 },
+    /// H.264 : image codée non IDR (I, P ou B) précédée d'un SEI « recovery point » (valeur brute
+    /// de `recovery_frame_cnt`, et `broken_link_flag`). Le décodage peut y démarrer, mais les
+    /// images de la fenêtre de reprise ne sont correctes qu'à sa fin ; avec `broken_link`, elles
+    /// sont non décodables.
+    Recovery { frame_cnt: u32, broken_link: bool },
     /// MPEG-2 : image I précédée, dans la même AU, d'un en-tête de séquence ou de GOP.
     Intra { closed_gop: bool, broken_link: bool },
 }

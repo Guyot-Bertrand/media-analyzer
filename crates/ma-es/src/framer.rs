@@ -162,7 +162,9 @@ impl<P: NalParser> AuFramer for Framer<P> {
     fn push(&mut self, data: &[u8], out: &mut Vec<AuBoundary>) {
         let mut rest = data;
         while !rest.is_empty() {
-            let Some(k) = rest.iter().position(|&b| b == 1) else {
+            // Recherche vectorisée : une boucle octet par octet, la plus chaude de l'indexation
+            // vidéo, voyait son débit dépendre de son placement dans le binaire (erratum JCC).
+            let Some(k) = memchr::memchr(1, rest) else {
                 self.consume(rest);
                 self.offset += rest.len() as u64;
                 return;

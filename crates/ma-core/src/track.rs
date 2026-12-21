@@ -1,4 +1,4 @@
-//! Pistes autres que la vidéo de référence et leurs unités horodatées (spec M2b §3.2, §10.3,
+//! Pistes autres que la vidéo par défaut et leurs unités horodatées (spec M2b §3.2, §10.3,
 //! §10.5) : nature de la piste, unités, repère temporel, règle et résultat de l'alignement.
 
 use crate::PtsOrder;
@@ -85,16 +85,24 @@ impl TrackKind {
 
 /// Unité horodatée d'une piste.
 ///
-/// Convention (lue par `ma_store::Store::unaligned_count` et les statuts d'alignement) :
-/// - **alignée** : `time` et `seg` présents ;
-/// - **non alignée** (segment ambigu près d'une discontinuité, spec §10.5) : `pts33` présent,
-///   `time` et `seg` absents ;
-/// - **sans instant** : `pts33` absent (et `time_kind == TimeKind::None`) ; `time` et `seg`
-///   absents ; elle n'est jamais comptée « non alignée ».
+/// Repère (spec M8-0 §6.1) : chaque piste a ses propres segments de PTS ([`TrackSegment`]) ;
+/// une unité est datée dans le repère de **sa** piste, à son extraction, sans attendre aucune
+/// vidéo.
 ///
-/// Une unité d'un programme sans vidéo de référence (PTS brut seul) a aussi `pts33` présent et
-/// `time` absent : `unaligned_count` n'a de sens que pour un programme qui a une vidéo de
-/// référence.
+/// - **horodatée** : `pts33`, `time` et `seg` présents ; `time` = instant dans le repère de sa
+///   piste (`anchor + wrap_diff(pts33, anchor_raw33)` du segment `seg`, à moins de 2^32 ticks
+///   de l'ancre) ;
+/// - **sans instant** : `pts33` absent (et `time_kind == TimeKind::None`) ; `time` et `seg`
+///   absents ;
+/// - `seg_hint` : segment de la piste qui contient le paquet de début de l'unité (égal à `seg`
+///   quand `seg` est présent), y compris pour une unité sans instant. Un segment ouvert par une
+///   unité sans instant (nouvelle époque) et qui n'a encore aucune unité horodatée n'a pas
+///   d'ancre : il n'est pas publié (`Store::track_segments` ne le rend pas), et le `seg_hint` de
+///   ses unités désigne un segment absent ; un lecteur doit le tolérer (aucun repère, rien à
+///   traduire).
+///
+/// Une unité « non alignée » (`pts33` présent, `time` absent) n'est plus produite par
+/// l'extraction : l'ambiguïté près d'une jonction se calcule à la requête d'alignement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unit {
     pub pid: u16,
@@ -105,17 +113,55 @@ pub struct Unit {
     pub size: u32,
     pub kind: UnitKind,
     pub time_kind: TimeKind,
-    /// Instant brut sur 33 bits (90 kHz), avant passage dans le repère de l'index.
+    /// Instant brut sur 33 bits (90 kHz), avant passage dans le repère de la piste.
     pub pts33: Option<u64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
-    /// Instant dans le repère de l'index ; `None` : non alignée ou sans instant.
+    /// Instant dans le repère de sa piste ; `None` : sans instant.
     pub time: Option<i64>,
-    /// Segment retenu de la vidéo de référence.
+    /// Segment de sa piste ; `None` : sans instant.
     pub seg: Option<u32>,
-    /// Segment courant de la vidéo de référence à l'extraction de l'unité.
+    /// Segment de sa piste qui contient son paquet de début.
     pub seg_hint: u32,
     pub damaged: bool,
+}
+
+/// Horizon des unités d'une piste (spec M8-0 §6.3), dans le repère de la piste : ses unités
+/// d'un segment antérieur à `seg`, et celles du segment `seg` d'instant inférieur à `time`, sont
+/// toutes définitives ; de même toutes celles dont le paquet de début précède `offset`.
+/// (`seg`, `time`) ne recule jamais dans l'ordre (segment, instant), `offset` ne recule jamais ;
+/// les deux avancent séparément (pas d'ordre entre horizons). Piste sans unité : `seg = 0`,
+/// `time = i64::MIN`, seul `offset` renseigne.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrackHorizon {
+    pub seg: u32,
+    pub time: i64,
+    /// Position dans le fichier : toute unité dont le 1er paquet la précède est envoyée.
+    pub offset: u64,
+}
+
+/// Segment de PTS d'une piste (spec M8-0 §6.1) : repère de ses unités et bornes, en temps et en
+/// position dans le fichier. Seuls les segments ancrés (au moins une unité horodatée) sont
+/// publiés : les numéros d'une piste peuvent donc avoir des trous (voir [`Unit::seg_hint`]).
+///
+/// Pour un PTS 33 bits `u` d'une unité du segment : son instant est `anchor + wrap_diff(u,
+/// anchor_raw33)` (à moins de 2^32 ticks de l'ancre ; au-delà, le déroulement continue d'unité
+/// en unité).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrackSegment {
+    pub pid: u16,
+    /// Numéro du segment dans la piste (0, 1, …).
+    pub seg: u32,
+    /// PTS brut (33 bits) de l'unité qui ancre le segment, et son instant dans le repère.
+    pub anchor_raw33: u64,
+    pub anchor: i64,
+    /// Instants min et max des unités du segment.
+    pub lo: i64,
+    pub hi: i64,
+    /// Offset du paquet de début de la 1re unité du segment.
+    pub first_offset: u64,
+    /// `min(1er paquet du segment suivant, fin de l'époque PCR du segment)` ; `None` : ouvert.
+    pub end_offset: Option<u64>,
 }
 
 /// État de l'alignement d'une piste sur une image.

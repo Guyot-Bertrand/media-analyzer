@@ -1169,15 +1169,16 @@ pts33: number | null,
  */
 duration: number | null,
 /**
- * Instant dans le repère de l'index ; `None` : non alignée ou sans instant.
+ * Instant dans le repère de la vidéo choisie (celle de l'alignement demandé) ; `None` :
+ * non alignée ou sans instant.
  */
 time: number | null,
 /**
- * Segment retenu de la vidéo de référence.
+ * Segment retenu dans le repère de la vidéo choisie.
  */
 seg: number | null,
 /**
- * Segment courant de la vidéo de référence à l'extraction de l'unité.
+ * Segment courant de la piste à l'extraction de l'unité.
  */
 seg_hint: number, damaged: boolean, };
 
@@ -1303,7 +1304,7 @@ offset: number,
  */
 arrival: number | null,
 /**
- * Image de la vidéo de référence du programme où l'analyse a situé l'occurrence (celui de
+ * Image de la vidéo par défaut du programme où l'analyse a situé l'occurrence (celui de
  * son PID, à défaut le premier de la PAT en vigueur à cet instant) qui contient sa position
  * (comme `ReportRow::frame`) ; `None` sans image situable.
  */
@@ -1468,9 +1469,9 @@ bps: Array<PidBpsView>,
  */
 total_bps: number,
 /**
- * Image de la piste `video` de la requête qui contient `offset` (par la vidéo de référence
+ * Image de la piste `video` de la requête qui contient `offset` (par la vidéo par défaut
  * de son programme ; index fini, la dernière image contient tout ce qui la suit) ; `None`
- * sans `video` demandée, piste qui n'est la vidéo de référence d'aucun programme, position
+ * sans `video` demandée, piste qui n'est la vidéo par défaut d'aucun programme, position
  * avant sa première image, ou pas encore indexée (`frame_pending`).
  */
 frame: FrameRef | null,
@@ -1643,7 +1644,7 @@ runs: Array<number>, };
  * Messages de l'image `decode_idx` de la piste `video` (`Engine::report_of_frame`, rappelées
  * comme dans les autres réponses par image), par `seq` : exactement ceux dont `ReportRow::frame`
  * est cette image (rattachés à l'image, ou situés par leur seule position dans un programme
- * dont `video` est la vidéo de référence).
+ * dont `video` est la vidéo par défaut).
  */
 export type ReportOfFrame = { video: number, decode_idx: number, rows: Array<ReportRow>,
 /**

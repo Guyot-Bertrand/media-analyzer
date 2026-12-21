@@ -273,12 +273,31 @@ pub(crate) fn goto(src: &dyn AuSource, complete: bool, pres_idx: u32) -> NavTarg
 const RAPS_BOUND_BYTES: usize = 16 << 20;
 const _: () = assert!(2 * MAX_NAV_SCAN as usize * size_of::<FrameEntry>() <= RAPS_BOUND_BYTES);
 
+/// Le RAP `oldest`, le plus ancien relevé, arrête la marche arrière de [`Raps::new`] : ce n'est
+/// pas un point de reprise, ou c'est une reprise résolue (`pres_span` fini) dont la fenêtre se
+/// termine avant le RAP suivant déjà relevé, `next` : aucune image après `next` n'a besoin de
+/// remonter plus loin.
+///
+/// Limite prudente (flux réordonné) : une image de tête de `next` (rang de présentation sous
+/// celui de `next`) qui tombe dans la fenêtre de reprise de `oldest` n'est pas couverte par ce
+/// test ; la marche s'arrête alors trop tôt et l'image peut être dite non décodable alors
+/// qu'elle l'est, jamais l'inverse.
+fn stops_walk(oldest: &FrameEntry, next: &FrameEntry) -> bool {
+    match oldest.rap {
+        RapKind::Recovery { pres_span, .. } => {
+            pres_span != u32::MAX && oldest.pres_idx.saturating_add(pres_span) <= next.pres_idx
+        }
+        _ => true,
+    }
+}
+
 /// RAP relevés autour d'une fenêtre, pour dire si une image est décodable comme `start_for`
 /// sans remonter à chaque image.
 ///
 /// Une marche arrière bornée part de l'entrée `d0` (celle de la 1re image de la fenêtre) et relève
 /// les RAP jusqu'au premier qui arrête à coup sûr la recherche de `start_for` (un RAP qui n'est
-/// pas un point de reprise, au-delà du plus proche), jusqu'à l'entrée 0, ou jusqu'à épuisement
+/// pas un point de reprise, ou une reprise résolue dont la fenêtre se termine avant le RAP suivant
+/// relevé, au-delà du plus proche), jusqu'à l'entrée 0, ou jusqu'à épuisement
 /// du budget. Les entrées suivantes sont relevées en avant à la demande. `known` couvre donc
 /// tous les RAP de `[low, frontier)`.
 struct Raps<'a> {
@@ -304,7 +323,7 @@ impl<'a> Raps<'a> {
             let Some(e) = src.entry(d) else { continue };
             if e.rap != RapKind::None {
                 known.push(e);
-                if known.len() >= 2 && !matches!(e.rap, RapKind::Recovery { .. }) {
+                if known.len() >= 2 && stops_walk(&e, &known[known.len() - 2]) {
                     break;
                 }
             }
@@ -351,8 +370,20 @@ impl<'a> Raps<'a> {
             }
             let recovering = matches!(
                 r.rap,
-                RapKind::Recovery { pres_span } if e.pres_idx < r.pres_idx.saturating_add(pres_span)
+                RapKind::Recovery { pres_span, .. } if e.pres_idx < r.pres_idx.saturating_add(pres_span)
             );
+            if nearest
+                && recovering
+                && matches!(
+                    r.rap,
+                    RapKind::Recovery {
+                        broken_link: true,
+                        ..
+                    }
+                )
+            {
+                return false;
+            }
             if !skipped && !recovering {
                 return true;
             }
@@ -528,6 +559,91 @@ mod tests {
                 NavTarget::None
             )
         );
+    }
+
+    /// Source qui compte les entrées lues (`entry`).
+    struct Counting<'a> {
+        inner: &'a FakeSource,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl AuSource for Counting<'_> {
+        fn codec(&self) -> Codec {
+            self.inner.codec()
+        }
+        fn len(&self) -> u32 {
+            self.inner.len()
+        }
+        fn entry(&self, decode_idx: u32) -> Option<FrameEntry> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.entry(decode_idx)
+        }
+        fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+            self.inner.decode_idx_of(pres_idx)
+        }
+        fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
+            self.inner.read_au(decode_idx, buf)
+        }
+    }
+
+    #[ma_trace::covers("NAV.ORACLE.03")]
+    #[test]
+    fn raps_walk_stops_after_resolved_recovery() {
+        let n = 1u32 << 18;
+        let raps: Vec<(u32, RapKind)> = (0..n)
+            .step_by(25)
+            .map(|d| {
+                let rap = if d == 0 {
+                    RapKind::Idr
+                } else {
+                    RapKind::Recovery {
+                        pres_span: 24,
+                        broken_link: false,
+                    }
+                };
+                (d, rap)
+            })
+            .collect();
+        let inner = FakeSource::with_raps(n, &raps);
+        let s = Counting {
+            inner: &inner,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let r = Raps::new(&s, n / 2);
+        let reads = s.reads.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(reads < 100, "{reads} entrées lues");
+        assert!(r.known.len() >= 2);
+    }
+
+    #[ma_trace::covers("NAV.ORACLE.03")]
+    #[test]
+    fn raps_decodable_matches_start_for_on_p_recovery() {
+        let rec = |pres_span, broken_link| RapKind::Recovery {
+            pres_span,
+            broken_link,
+        };
+        let s = FakeSource::with_raps(
+            100,
+            &[
+                (0, RapKind::Idr),
+                (20, rec(24, false)),
+                (45, rec(24, true)),
+                (70, rec(u32::MAX, false)),
+                (80, rec(5, true)),
+            ],
+        );
+        for from in 0..s.len() {
+            let mut raps = Raps::new(&s, s.decode_idx_of(from).unwrap());
+            for p in from..s.len() {
+                let e = entry_at(&s, p).unwrap();
+                assert_eq!(
+                    raps.decodable(&e),
+                    start_for(&s, e.decode_idx).is_ok(),
+                    "depuis {from}, image {p}"
+                );
+            }
+        }
     }
 
     #[test]

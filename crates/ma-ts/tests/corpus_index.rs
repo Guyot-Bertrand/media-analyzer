@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ma_core::{Codec, FrameEntry, Leading, RapKind, VecSink};
+use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, VecSink};
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
 use ma_testkit::{
@@ -394,7 +394,7 @@ fn recovery_span_from_reference_count() {
     let gop = manifest(name).gop;
     let mut seen = 0;
     for (j, m) in metas.iter().enumerate() {
-        let ma_es::RapClass::Recovery { frame_cnt } = m.rap else {
+        let ma_es::RapClass::Recovery { frame_cnt, .. } = m.rap else {
             continue;
         };
         // R : 1re AU à partir du RAP telle que [RAP, R) compte `frame_cnt` AU de référence.
@@ -409,13 +409,47 @@ fn recovery_span_from_reference_count() {
             })
             .expect("point de reprise non résolu");
         let span = e[r].0.pres_idx.saturating_sub(e[j].0.pres_idx);
-        assert_eq!(e[j].0.rap, RapKind::Recovery { pres_span: span }, "AU {j}");
+        assert_eq!(
+            e[j].0.rap,
+            RapKind::Recovery {
+                pres_span: span,
+                broken_link: false
+            },
+            "AU {j}"
+        );
         assert!(span <= gop);
         seen += 1;
     }
     assert!(seen >= 5, "{seen}");
     // Les B qui précèdent un point de reprise (GOP ouvert) dépendent du GOP précédent.
     assert!(e.iter().any(|(f, _)| f.leading == Leading::Skippable));
+}
+
+/// Rafraîchissement progressif (x264 `intra-refresh`) : une seule IDR, puis des P portant le SEI
+/// recovery point (M8-0, Tâche 3) ; chaque fenêtre de reprise dure `recovery_frame_cnt` = 24 images.
+#[ma_trace::covers("NAV.ORACLE.03")]
+#[test]
+fn intra_refresh_recovery_spans() {
+    let name = "h264_360p_intra_refresh";
+    let run = run_full(&load(name));
+    let pid = main_video(&run.index);
+    let e = entries(&run.index, pid);
+    assert_eq!(e[0].0.rap, RapKind::Idr);
+    for d in [25, 50, 75] {
+        assert_eq!(e[d].0.picture, PictureType::P, "AU {d}");
+        assert_eq!(
+            e[d].0.rap,
+            RapKind::Recovery {
+                pres_span: 24,
+                broken_link: false
+            },
+            "AU {d}"
+        );
+    }
+    let raps: Vec<usize> = (0..e.len())
+        .filter(|&d| e[d].0.rap != RapKind::None)
+        .collect();
+    assert_eq!(raps, [0, 25, 50, 75]);
 }
 
 #[test]
@@ -862,7 +896,12 @@ fn default_publication(src: &dyn ReadAt, format: PacketFormat, start: u64) -> Ve
 /// la publication périodique n'a jamais lieu ; l'index est celui de la publication par défaut.
 #[test]
 fn rare_publication_never_forces_on_sane_corpus() {
-    for name in corpus_names().iter().filter(|n| !manifest(n).big) {
+    // `ts_two_videos` porte, par construction, un recul de PTS (M8-0, Tâche 4) : la discontinuité
+    // est attendue, jugée par les tests d'alignement.
+    for name in corpus_names()
+        .iter()
+        .filter(|n| !manifest(n).big && !manifest(n).has("two_videos"))
+    {
         let l = load(name);
         let src = MemSource::new(l.data.clone());
         let rare = rare_publication(&src, l.format, l.start, name);
@@ -1081,4 +1120,117 @@ fn tr_sync_loses_no_picture() {
     let e = entries(&run.index, pid);
     assert_eq!(e.len() as u64, u64::from(manifest("tr_sync").frames));
     assert!(e.iter().all(|(_, a)| !a.damaged));
+}
+
+/// Index de `data` (corpus en mémoire), format et départ de `ts_tracks`.
+fn index_ts_tracks(copies: usize) -> (Arc<TsIndex>, u64) {
+    let l = load("ts_tracks");
+    let one = l.data.len() as u64;
+    let data = l.data.repeat(copies);
+    let r = run_on(
+        &MemSource::new(data),
+        l.format,
+        l.start,
+        &IndexOptions::default(),
+    );
+    r.result.unwrap();
+    (r.index, one)
+}
+
+/// Les segments vidéo portent leurs bornes en position : `start_offset ≤ last_offset`, et au
+/// raccord de deux copies bout à bout le segment 0 finit avant le début du segment 1, à l'écart de
+/// multiplexage près (2 s au débit moyen du fichier).
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn segments_have_byte_bounds() {
+    let (idx, one) = index_ts_tracks(1);
+    for s in idx.segments(0x100) {
+        assert!(s.start_offset <= s.last_offset, "{s:?}");
+        assert!(s.last_offset < one, "{s:?}");
+    }
+    let (idx, one) = index_ts_tracks(2);
+    let segs = idx.segments(0x100);
+    assert_eq!(segs.len(), 2, "{segs:?}");
+    // Durée d'une copie : étendue du segment 0 (90 kHz) ; débit moyen en octets par seconde.
+    let ticks = (segs[0].hi - segs[0].lo).cast_unsigned().max(90_000);
+    let skew = 2 * one * 90_000 / ticks;
+    assert!(
+        segs[0].last_offset <= segs[1].start_offset + skew,
+        "{segs:?} (écart toléré {skew})"
+    );
+    assert!(segs[0].last_offset < segs[1].last_offset);
+}
+
+/// Deux copies de `ts_tracks` bout à bout font deux époques du programme ; la seconde commence au
+/// premier PCR de la seconde copie.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn concatenated_copies_make_two_epochs() {
+    let (idx, one) = index_ts_tracks(1);
+    let prog = idx.structure().programs[0].number;
+    let single = idx.epochs(prog);
+    assert_eq!(single.len(), 1, "{single:?}");
+    assert_eq!(single[0].end_offset, None);
+    assert_eq!(single[0].first_offset, 0);
+    let first_pcr = first_pcr_offset("ts_tracks");
+    let (idx, _) = index_ts_tracks(2);
+    let eps = idx.epochs(prog);
+    assert_eq!(eps.len(), 2, "{eps:?}");
+    assert_eq!(eps[0].first_offset, 0);
+    assert_eq!(eps[1].first_offset, one + first_pcr);
+    assert_eq!(eps[0].end_offset, Some(eps[1].first_offset));
+    assert_eq!(eps[1].end_offset, None);
+}
+
+/// Offset du premier PCR du fichier du corpus `name` (PID de PCR du premier programme).
+fn first_pcr_offset(name: &str) -> u64 {
+    let l = load(name);
+    let r = run_on(
+        &MemSource::new(l.data.clone()),
+        l.format,
+        l.start,
+        &IndexOptions::default(),
+    );
+    r.result.unwrap();
+    let pcr = r.index.structure().programs[0].pcr_pid.unwrap();
+    let step = l.format.size() as u64;
+    let sync = l.format.sync_offset();
+    (l.start..l.data.len() as u64)
+        .step_by(step as usize)
+        .find(|&o| {
+            let p = &l.data[o as usize + sync..];
+            let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+            pid == pcr && p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x10 != 0
+        })
+        .unwrap()
+}
+
+/// Débit variable, paquetage par rafales, déroulement 33 bits : un PCR qui avance moins que prévu
+/// ou qui passe le 2^33 n'ouvre jamais d'époque (une fausse époque coupe les pistes en aval).
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn vbr_and_wrap_files_have_one_epoch_per_program() {
+    for name in [
+        "hevc_720p_main10",
+        "h264_720p_closed",
+        "hevc_720p_cut",
+        "mpts_tracks",
+        "mpts_3prog",
+        "ts_tracks_wrap",
+    ] {
+        let l = load(name);
+        let r = run_on(
+            &MemSource::new(l.data.clone()),
+            l.format,
+            l.start,
+            &IndexOptions::default(),
+        );
+        r.result.unwrap();
+        let st = r.index.structure();
+        assert!(!st.programs.is_empty(), "{name}");
+        for p in &st.programs {
+            let eps = r.index.epochs(p.number);
+            assert_eq!(eps.len(), 1, "{name} programme {} : {eps:?}", p.number);
+        }
+    }
 }

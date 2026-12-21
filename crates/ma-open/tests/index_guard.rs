@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use ma_core::{Codec, FrameEntry, VecSink};
+use ma_core::{Codec, FrameEntry, RapKind, VecSink};
 use ma_es::SyntaxLevel;
 use ma_io::FileSource;
 use ma_open::{ES_TRACK, EsAuInfo, EsFile};
@@ -111,6 +111,10 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "h264_360p_afd",
         "AFD inséré, affichage de DATA.PIC.01 (M7, Tâche 9 de la 3e partie)",
     ),
+    (
+        "ts_two_videos",
+        "deux vidéos dans un programme, alignement de DATA.ALIGN.01 (M8-0, Tâche 4)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].
@@ -154,12 +158,27 @@ impl Fnv {
     }
 }
 
+/// Empreinte de `rap` : texte `Debug` d'avant M8-0 pour `broken_link == false` (la fixture reste
+/// valable), texte distinct sinon.
+fn rap(h: &mut Fnv, r: RapKind) {
+    match r {
+        RapKind::Recovery {
+            pres_span,
+            broken_link,
+        } => h.debug(&format_args!(
+            "Recovery {{ pres_span: {pres_span} }}{}",
+            if broken_link { " broken_link" } else { "" }
+        )),
+        other => h.debug(&other),
+    }
+}
+
 fn frame(h: &mut Fnv, e: &FrameEntry) {
     h.u64(u64::from(e.decode_idx));
     h.u64(u64::from(e.pres_idx));
     h.i64(e.pts);
     h.debug(&e.picture);
-    h.debug(&e.rap);
+    rap(h, e.rap);
     h.debug(&e.leading);
 }
 

@@ -15,13 +15,13 @@ body{margin:0}
 </style>
 </helmet>
 <div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg0}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
-  <div style="height: 64px; flex: none; position: relative">
-    <dc-import name="TitleBar" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,64px"></dc-import>
+  <div style="height: 64px; flex: none; position: relative; z-index: 3">
+    <dc-import name="TitleBar" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" source="{{source}}" menu="{{menu}}" hint-size="100%,64px"></dc-import>
   </div>
 
   <div style="flex: 1; min-height: 0; display: flex; gap: 1px; background: {{t.line}}">
     <div style="width: {{treeW}}px; flex: none; position: relative; background: {{t.bg1}}">
-      <dc-import name="StructureTree" lang="{{lang}}" theme="{{theme}}" collapsed="{{compact}}" indexing="{{indexing}}" hint-size="100%,100%"></dc-import>
+      <dc-import name="StructureTree" lang="{{lang}}" theme="{{theme}}" collapsed="{{compact}}" indexing="{{indexing}}" source="{{source}}" analyzed="{{analyzed}}" hint-size="100%,100%"></dc-import>
     </div>
 
     <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
@@ -35,81 +35,161 @@ body{margin:0}
           </button>
         </sc-for>
         <div style="flex: 1"></div>
-        <div style="display: flex; align-items: center; gap: 8px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden">
-          <span>{{s.stream}}</span>
-          <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx2}}">0x0100</span>
-          <span>HEVC Main 10 · 3840 × 2160p50</span>
+        <div title="{{streamTip}}" style="display: flex; align-items: center; gap: 8px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden">
+          <span>{{streamLabel}}</span>
+          <span style="color: {{t.tx2}}">{{streamDesc}}</span>
+          <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx2}}">{{streamPid}}</span>
         </div>
       </div>
       <div style="flex: 1; min-height: 0; position: relative">
         <sc-if value="{{isVideo}}" hint-placeholder-val="{{ true }}">
           <dc-import name="VideoView" lang="{{lang}}" theme="{{theme}}" frame="{{cur}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
         </sc-if>
+        <sc-if value="{{isFragment}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="FragmentInit" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+        </sc-if>
         <sc-if value="{{isSyntax}}" hint-placeholder-val="{{ false }}">
           <dc-import name="SyntaxView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isTransport}}" hint-placeholder-val="{{ false }}">
-          <dc-import name="TransportView" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+          <dc-import name="TransportView" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isBitrate}}" hint-placeholder-val="{{ false }}">
           <dc-import name="BitrateView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+        </sc-if>
+        <sc-if value="{{isSegments}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="SegmentsView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" source="{{source}}" detail="{{detail}}" subtab="{{subtab}}" ev-tab="{{evTab}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+        </sc-if>
+        <sc-if value="{{isManifest}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="ManifestView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" source="{{source}}" playlist="{{playlist}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+        </sc-if>
+        <sc-if value="{{isSplit}}" hint-placeholder-val="{{ false }}">
+          <div style="position: absolute; inset: 0; display: flex; gap: 1px; background: {{t.line}}">
+            <div style="flex: 1 1 0; min-width: 0; position: relative; background: {{t.bg1}}">
+              <dc-import name="ManifestView" lang="{{lang}}" theme="{{theme}}" compact="{{ true }}" source="{{source}}" playlist="1080p" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+            </div>
+            <div style="flex: 1 1 0; min-width: 0; position: relative; background: {{t.bg1}}">
+              <dc-import name="SegmentsView" lang="{{lang}}" theme="{{theme}}" compact="{{ true }}" source="{{source}}" detail="none" subtab="segments" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+            </div>
+          </div>
+        </sc-if>
+        <sc-if value="{{isVariants}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="VariantsSummary" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
         </sc-if>
       </div>
     </div>
 
     <div style="width: {{dataW}}px; flex: none; position: relative; background: {{t.bg1}}">
-      <dc-import name="DataPanel" lang="{{lang}}" theme="{{theme}}" frame="{{cur}}" collapsed="{{compact}}" hint-size="100%,100%"></dc-import>
+      <dc-import name="DataPanel" lang="{{lang}}" theme="{{theme}}" frame="{{cur}}" collapsed="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
     </div>
   </div>
 
   <div style="height: {{thumbH}}px; flex: none; position: relative; border-top: 1px solid {{t.line}}">
-    <dc-import name="Thumbnails" lang="{{lang}}" theme="{{theme}}" frames="{{frames}}" current="{{fd}}" on-pick="{{pick}}" indexing="{{indexing}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+    <dc-import name="Thumbnails" lang="{{lang}}" theme="{{theme}}" frames="{{frames}}" current="{{fd}}" on-pick="{{pick}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
   </div>
 
-  <div style="height: {{reportH}}px; flex: none; position: relative; border-top: 1px solid {{t.line}}">
-    <dc-import name="Report" lang="{{lang}}" theme="{{theme}}" collapsed="{{compact}}" indexing="{{indexing}}" hint-size="100%,100%"></dc-import>
+  <div style="height: {{reportH}}px; flex: none; display: flex; flex-direction: column; border-top: 1px solid {{t.line}}">
+    <sc-if value="{{bottomTabs}}" hint-placeholder-val="{{ false }}">
+      <div role="tablist" aria-label="{{s.bottom}}" style="height: 28px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; background: {{t.bg0}}; border-bottom: 1px solid {{t.line}}">
+        <sc-for list="{{btabs}}" as="bt" hint-placeholder-count="2">
+          <button role="tab" aria-selected="{{bt.sel}}" title="{{bt.tip}}" onClick="{{bt.pick}}" style="display: flex; align-items: center; gap: 6px; padding: 0 12px; border: 0; border-bottom: 2px solid {{bt.bar}}; background: transparent; color: {{bt.color}}; font: inherit; font-weight: {{bt.weight}}; cursor: pointer; white-space: nowrap">{{bt.label}}<span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">{{bt.n}}</span></button>
+        </sc-for>
+      </div>
+    </sc-if>
+    <div style="flex: 1; min-height: 0; position: relative">
+      <sc-if value="{{showReport}}" hint-placeholder-val="{{ true }}">
+        <dc-import name="Report" lang="{{lang}}" theme="{{theme}}" collapsed="{{compact}}" indexing="{{indexing}}" source="{{source}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+      </sc-if>
+      <sc-if value="{{showEvents}}" hint-placeholder-val="{{ false }}">
+        <dc-import name="EventsList" lang="{{lang}}" theme="{{theme}}" compact="{{ true }}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+      </sc-if>
+    </div>
   </div>
 
   <div style="height: 24px; flex: none; position: relative; border-top: 1px solid {{t.line}}">
-    <dc-import name="StatusBar" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" hint-size="100%,24px"></dc-import>
+    <dc-import name="StatusBar" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" hint-size="100%,24px"></dc-import>
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"tab":{"editor":"enum","options":["video","syntax","transport","bitrate"],"default":"video"},"layout":{"editor":"enum","options":["desktop","laptop"],"default":"desktop"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"$preview":{"width":1920,"height":1080}}'>
-const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#5F6A7A',acc:'#A994FF',accTx:'#0B0E13'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accTx:'#FFFFFF'}};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"tab":{"editor":"enum","options":["video","syntax","transport","bitrate","segments","manifest","variants"],"default":"video"},"layout":{"editor":"enum","options":["desktop","laptop"],"default":"desktop"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"subtab":{"editor":"enum","options":["segments","events","alignment"],"default":"segments"},"split":{"editor":"boolean","default":false},"menu":{"editor":"enum","options":["none","file"],"default":"none"},"$preview":{"width":1920,"height":1080}}'>
+const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',accTx:'#0B0E13'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accTx:'#FFFFFF'}};
 const L={
-  fr:{views:'Vues d’analyse',stream:'Flux sélectionné',tabs:{video:'Vidéo',syntax:'Syntaxe',transport:'Transport',bitrate:'Débits'},tips:{video:'Image décodée, zoom, composantes Y/U/V et grilles (Alt+1)',syntax:'Syntaxe bit à bit des paramètres actifs et de l’access unit (Alt+2)',transport:'Indicateurs TR 101 290 priorités 1 et 2 (Alt+3)',bitrate:'Débit dans le temps par PID (Alt+4)'}},
-  en:{views:'Analysis views',stream:'Selected stream',tabs:{video:'Video',syntax:'Syntax',transport:'Transport',bitrate:'Bitrates'},tips:{video:'Decoded picture, zoom, Y/U/V components and grids (Alt+1)',syntax:'Bit-level syntax of active parameter sets and current access unit (Alt+2)',transport:'TR 101 290 priority 1 and 2 indicators (Alt+3)',bitrate:'Bitrate over time per PID (Alt+4)'}}
+  fr:{views:'Vues d’analyse',bottom:'Panneau bas',stream:'Flux sélectionné',variant:'Variante analysée',none:'Aucune variante analysée',master:'Manifeste maître',
+    tabs:{video:'Vidéo',syntax:'Syntaxe',transport:'Transport',bitrate:'Débits',segments:'Segments',manifest:'Manifeste',variants:'Variantes',fragments:'Boîtes'},
+    tips:{video:'Image décodée, zoom, composantes Y/U/V et grilles (Alt+1)',syntax:'Syntaxe bit à bit des paramètres actifs et de l’access unit (Alt+2)',transport:'Indicateurs TR 101 290 priorités 1 et 2 (Alt+3)',bitrate:'Débit dans le temps par PID (Alt+4)',segments:'Table des segments de la variante analysée : origine, durée, messages, événements (Alt+5)',manifest:'Texte du manifeste avec les messages en marge et les segments reconstitués (Alt+6)',variants:'Synthèse des variantes et rendus du manifeste maître, avec leur alignement (Alt+5)',fragments:'Arbre des boîtes du fragment (ISO/IEC 14496-12) (Alt+5)'},
+    report:'Rapport',reportTip:'Messages d’analyse (Ctrl+2)',events:'Événements',eventsTip:'Liste complète des événements de la variante : SCTE-35, ID3, EXT-X-DATERANGE, emsg (Ctrl+4)'},
+  en:{views:'Analysis views',bottom:'Bottom panel',stream:'Selected stream',variant:'Analyzed variant',none:'No variant analyzed',master:'Master manifest',
+    tabs:{video:'Video',syntax:'Syntax',transport:'Transport',bitrate:'Bitrates',segments:'Segments',manifest:'Manifest',variants:'Variants',fragments:'Boxes'},
+    tips:{video:'Decoded picture, zoom, Y/U/V components and grids (Alt+1)',syntax:'Bit-level syntax of active parameter sets and current access unit (Alt+2)',transport:'TR 101 290 priority 1 and 2 indicators (Alt+3)',bitrate:'Bitrate over time per PID (Alt+4)',segments:'Segment table of the analyzed variant: origin, duration, messages, events (Alt+5)',manifest:'Manifest text with messages in the margin and reconstructed segments (Alt+6)',variants:'Summary of the master manifest’s variants and renditions, with their alignment (Alt+5)',fragments:'Box tree of the fragment (ISO/IEC 14496-12) (Alt+5)'},
+    report:'Report',reportTip:'Analysis messages (Ctrl+2)',events:'Events',eventsTip:'Full list of the variant’s events: SCTE-35, ID3, EXT-X-DATERANGE, emsg (Ctrl+4)'}
 };
 const NUT={TRAIL_N:0,TRAIL_R:1,RASL_N:8,CRA_NUT:21};
 const RAW=[[12445,12444,'B',31204,'TRAIL_N'],[12446,12445,'B',29880,'TRAIL_N'],[12447,12449,'P',98412,'TRAIL_R'],[12448,12447,'B',30956,'TRAIL_N'],[12449,12448,'B',28734,'TRAIL_N'],[12450,12452,'I',421876,'CRA_NUT'],[12451,12450,'B',41208,'RASL_N'],[12452,12451,'B',39912,'RASL_N'],[12453,12455,'P',101230,'TRAIL_R'],[12454,12453,'B',30412,'TRAIL_N'],[12455,12454,'B',29170,'TRAIL_N']];
 const PTS0=3600000;
 const FRAMES=RAW.map(function(r,i){var d=r[0],p=r[1];var pkt=4140593+(d-12450)*332+((i*37)%23);return {d:d,p:p,type:r[2],size:r[3],nut:r[4],nutId:NUT[r[4]],poc:p-12000,pts:PTS0+p*1800,dts:PTS0+(d-2)*1800,pts0:PTS0,pkt:pkt,byte:pkt*188,tags:r[2]==='I'?['VPS','SPS','PPS','SEI']:(i===8?['SEI']:[]),msg:d===12450?'warn':''};});
+/* Jeu OTT : variante 1080p, H.264 25 i/s, segments TS de 6 s ; segment 415 = images 7200 à 7349 */
+const ORAW=[[7195,7194,'B',38110],[7196,7195,'B',36420],[7197,7199,'P',121880],[7198,7197,'B',37260],[7199,7198,'B',35040],[7200,7200,'I',412330],[7201,7203,'P',118470],[7202,7201,'B',39880],[7203,7202,'B',37720],[7204,7206,'P',116350],[7205,7204,'B',36910]];
+const OPTS0=900000;
+const OFRAMES=ORAW.map(function(r,i){var d=r[0],p=r[1];var seg=415+Math.floor((p-7200)/150);return {d:d,p:p,type:r[2],size:r[3],nut:r[2]==='I'?'IDR':(r[2]==='P'?'non-IDR':'non-IDR'),nutId:r[2]==='I'?5:1,poc:(p-7200)*2,pts:OPTS0+p*3600,dts:OPTS0+(d-2)*3600,pts0:OPTS0,pkt:Math.round((d-7200)*1250/50)+ (d>=7200?0:1),byte:0,seg:p>=7200?415:414,segStart:d===7200,evt:d===7200,tags:r[2]==='I'?['SPS','PPS','SEI']:[],msg:'',ott:true};});
 class Component extends DCLogic {
   renderVals() {
     const lang = this.props.lang ?? 'fr';
     const theme = this.props.theme ?? 'dark';
     const compact = (this.props.layout ?? 'desktop') === 'laptop';
     const indexing = Number(this.props.indexing ?? 100);
+    const source = this.props.source ?? 'ts';
+    const analyzed = source === 'hls' || source === 'dash' ? (this.props.analyzed ?? true) : true;
+    const q1 = this.props.q1 ?? 'summary';
     const t = TH[theme] || TH.dark;
     const s = L[lang] || L.fr;
-    const tab = this.state.tab ?? this.props.tab ?? 'video';
-    const fd = this.state.frame ?? 12450;
-    const cur = FRAMES.find(f => f.d === fd) || FRAMES[5];
-    const leds = {video: '', syntax: 'warn', transport: indexing < 100 ? 'run' : 'err', bitrate: ''};
-    const tabs = ['video', 'syntax', 'transport', 'bitrate'].map(k => ({
-      k, label: s.tabs[k], tip: s.tips[k], sel: k === tab,
-      color: k === tab ? t.tx : t.tx2, bar: k === tab ? t.acc : 'transparent', weight: k === tab ? 600 : 400,
-      hasLed: !!leds[k], led: leds[k],
-      pick: () => this.setState({tab: k})
-    }));
+    const ott = source === 'hls' || source === 'cmaf' || source === 'dash';
+    let keys;
+    if (source === 'ts') keys = ['video', 'syntax', 'transport', 'bitrate'];
+    else if (source === 'mp4') keys = ['video', 'syntax', 'transport', 'bitrate'];
+    else if (source === 'fragment') keys = ['video', 'syntax', 'segments'];
+    else if (!analyzed) keys = q1 === 'manifest' ? ['manifest'] : ['variants', 'manifest'];
+    else keys = ['video', 'syntax', 'transport', 'bitrate', 'segments', 'manifest'];
+    const defTab = !analyzed ? keys[0] : (source === 'mp4' ? 'transport' : (source === 'dash' ? 'manifest' : 'video'));
+    let tab = this.state.tab ?? this.props.tab ?? defTab;
+    if (keys.indexOf(tab) < 0) tab = defTab;
+    const leds = ott ? {syntax: 'ok', transport: 'warn', segments: 'err', manifest: 'err', variants: 'err'}
+      : (source === 'mp4' ? {syntax: 'ok', transport: 'info'} : (source === 'fragment' ? {syntax: 'ok', segments: 'err'} : {syntax: 'warn', transport: indexing < 100 ? 'run' : 'err'}));
+    const tabs = keys.map(k => {
+      const lab = source === 'fragment' && k === 'segments' ? s.tabs.fragments : s.tabs[k];
+      const tip = source === 'fragment' && k === 'segments' ? s.tips.fragments : s.tips[k];
+      return {
+        k, label: lab, tip, sel: k === tab,
+        color: k === tab ? t.tx : t.tx2, bar: k === tab ? t.acc : 'transparent', weight: k === tab ? 600 : 400,
+        hasLed: !!leds[k], led: leds[k] || 'ok',
+        pick: () => this.setState({tab: k})
+      };
+    });
+    const otty = ott || source === 'mp4';
+    const frSet = otty ? OFRAMES : FRAMES;
+    const fd = this.state.frame ?? (otty ? 7200 : 12450);
+    const cur = frSet.find(f => f.d === fd) || frSet[5];
+    const split = !!this.props.split && tab === 'manifest';
+    const bottomTabs = (this.props.bottom ?? 'report') === 'tabs' && !compact;
+    const btab = this.state.btab ?? 'events';
+    let streamLabel = s.stream, streamDesc = 'HEVC Main 10 · 3840 × 2160p50', streamPid = '0x0100', streamTip = '';
+    if (ott && analyzed) { streamLabel = s.variant; streamDesc = source === 'dash' ? 'v1080 · H.264 · 1920 × 1080' : '1080p · H.264 · 1920 × 1080'; streamPid = source === 'hls' ? '0x0100' : 'track 1'; streamTip = 'https://packager-lab.local/live/ch1/1080p/index.m3u8'; }
+    else if (ott) { streamLabel = s.none; streamDesc = s.master + ' · master.m3u8'; streamPid = ''; streamTip = 'https://packager-lab.local/live/ch1/master.m3u8'; }
+    else if (source === 'mp4') { streamDesc = 'H.264 · 1920 × 1080'; streamPid = 'track 1'; }
+    else if (source === 'fragment') { streamDesc = 'seg_0415.m4s · fMP4'; streamPid = 'track 1'; }
     return {
-      t, s, lang, theme, compact, indexing, tabs, cur, fd,
-      frames: compact ? FRAMES.slice(2, 9) : FRAMES,
+      t, s, lang, theme, compact, indexing, tabs, cur, fd, source, analyzed,
+      origin: this.props.origin ?? 'a', detail: this.props.detail ?? 'bottom', subtab: this.props.subtab ?? 'segments',
+      menu: this.props.menu ?? 'none', playlist: source === 'dash' ? 'mpd' : (analyzed ? '1080p' : 'master'),
+      frames: compact ? frSet.slice(2, 9) : frSet,
       pick: (d) => this.setState({frame: d}),
-      isVideo: tab === 'video', isSyntax: tab === 'syntax', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
+      isVideo: tab === 'video' && source !== 'fragment', isFragment: tab === 'video' && source === 'fragment',
+      isSyntax: tab === 'syntax', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
+      isSegments: tab === 'segments', isManifest: tab === 'manifest' && !split, isSplit: split, isVariants: tab === 'variants',
+      streamLabel, streamDesc, streamPid, streamTip,
+      evTab: !bottomTabs, bottomTabs, showReport: !bottomTabs || btab === 'report', showEvents: bottomTabs && btab === 'events',
+      btabs: [['report', s.report, s.reportTip, '8'], ['events', s.events, s.eventsTip, '61']].map(b => ({label: b[1], tip: b[2], n: b[3], sel: btab === b[0], bar: btab === b[0] ? t.acc : 'transparent', color: btab === b[0] ? t.tx : t.tx2, weight: btab === b[0] ? 600 : 400, pick: () => this.setState({btab: b[0]})})),
       treeW: compact ? 40 : 280, dataW: compact ? 40 : 308,
-      thumbH: compact ? 112 : 132, reportH: compact ? 30 : 212
+      thumbH: compact ? 112 : (ott ? 144 : 132), reportH: compact ? 30 : (bottomTabs ? 240 : 212)
     };
   }
 }

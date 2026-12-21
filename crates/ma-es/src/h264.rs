@@ -10,7 +10,8 @@
 //! - Type d'image : `slice_type` de la 1re tranche de l'AU (étape `Start`, qui n'exige aucun
 //!   jeu) ; `frame_num` et la structure (champ) exigent l'étape `Picture` (SPS `core_ok`, PPS
 //!   `picture_ok`). Sinon : P, `Field::Frame`, `frame_num: None`.
-//! - SEI « recovery point » (type 6) ⇒ `Recovery` sur une image I non IDR.
+//! - SEI « recovery point » (type 6) ⇒ `Recovery` sur toute image codée non IDR (I, P ou B),
+//!   avec le `broken_link_flag` du SEI.
 //! - SEI `user_data_registered_itu_t_t35` (type 4) « GA94 » de type 3 ⇒ `captions`.
 //! - Un SPS de contenu différent du précédent de même identifiant, dans une image qui n'est pas
 //!   IDR, donne `syn-h264-sps-redefined` à la position du SPS, quand la 1re tranche est lue, et
@@ -21,7 +22,7 @@
 //!   `ma_h264::slice_start`, le code de lecture de l'en-tête.
 
 use ma_bits::{Fast, Fault, Rbsp, rbsp_into};
-use ma_core::{Codec, ParamKind, PictureType};
+use ma_core::{Codec, ParamKind};
 use ma_h264::{Context, Parsed, Stage, Unit, rules};
 
 use crate::events::{
@@ -67,7 +68,7 @@ struct Last {
 struct Au {
     meta: AuMeta,
     has_slice: bool,
-    recovery: Option<u32>,
+    recovery: Option<(u32, bool)>,
     /// SPS redéfinis dans l'AU, jugés à la 1re tranche.
     redefined: Redefinitions,
 }
@@ -343,7 +344,9 @@ impl NalParser for H264 {
                 self.au.meta.params.insert(ParamSet::SEI);
                 if let Some(Unit::Sei(info)) = self.last.parsed.as_ref().map(|p| &p.unit) {
                     if self.au.recovery.is_none() {
-                        self.au.recovery = info.recovery_frame_cnt;
+                        self.au.recovery = info
+                            .recovery_frame_cnt
+                            .map(|cnt| (cnt, info.recovery_broken_link));
                     }
                     self.au.meta.captions |= info.captions;
                 }
@@ -370,12 +373,14 @@ impl NalParser for H264 {
         let au = std::mem::take(&mut self.au);
         self.ev.new_au(true);
         let mut meta = au.meta;
-        if let Some(frame_cnt) = au.recovery
+        if let Some((frame_cnt, broken_link)) = au.recovery
             && meta.rap == RapClass::None
             && au.has_slice
-            && meta.picture == PictureType::I
         {
-            meta.rap = RapClass::Recovery { frame_cnt };
+            meta.rap = RapClass::Recovery {
+                frame_cnt,
+                broken_link,
+            };
         }
         meta
     }
