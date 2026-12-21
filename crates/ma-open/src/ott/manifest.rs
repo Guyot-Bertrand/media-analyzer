@@ -50,6 +50,9 @@ pub struct OttManifest {
     pub(crate) budget_skipped: u32,
     /// `EXT-X-INDEPENDENT-SEGMENTS` dans le maître (vaut pour toutes ses variantes).
     pub(crate) independent_segments: bool,
+    /// Groupe `AUDIO` de chaque variante (contrôle de `AVERAGE-BANDWIDTH`, flux de variante
+    /// entier).
+    pub(crate) variant_audio: Vec<Option<String>>,
 }
 
 impl OttManifest {

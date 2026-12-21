@@ -95,6 +95,7 @@ hls-codecs-mismatch = Declared CODECS “{ $declared }”, but the head of the f
 hls-resolution-mismatch = Declared RESOLUTION { $declared }, but the head of the first segment shows { $measured }.
 hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
 hls-average-bandwidth-off = Measured average bitrate of { $measured } b/s, more than 10% away from AVERAGE-BANDWIDTH ({ $declared } b/s).
+hls-average-bandwidth-unchecked = Bitrate of audio rendition { $rendition } unknown: AVERAGE-BANDWIDTH, which covers video and audio, not checked.
 
 # TR 101 290 checks (ma-tr101290)
 tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.

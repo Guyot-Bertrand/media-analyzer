@@ -17,7 +17,8 @@
 //!   l'alignement des segments ([`ControlEvent::Alignment`], `hls-segment-misaligned`), le point
 //!   d'accès en tête, `CODECS` et `RESOLUTION` (tête du 1er segment qui les montre). Le débit
 //!   crête et moyen (taille × 8 / `EXTINF` ; durée moyenne des listés pour un reconstitué) est
-//!   comparé à `BANDWIDTH` et `AVERAGE-BANDWIDTH` à la fin de la variante.
+//!   comparé à `BANDWIDTH` et `AVERAGE-BANDWIDTH` à la fin de la variante et de son rendu audio
+//!   séparé, dont le débit moyen s'ajoute (flux de variante entier).
 //! - **Alignement des segments** : écart entre le 1er PTS du segment k d'une variante vidéo et
 //!   celui de la variante de base, tolérance [`ControlOptions::align_tolerance_ms`] en vigueur
 //!   au contrôle (0 : demi-durée d'image mesurée, 20 ms à défaut), notée dans le message. Rien à
@@ -27,7 +28,9 @@
 //! - **Bornes** : [`NET_CONNECTIONS`] requêtes en vol au plus (autant de fils de sondage, chacun
 //!   une requête à la fois) ; au plus `2 × NET_CONNECTIONS` sondages en file ; tête lue au plus
 //!   [`HEAD_PROBE_BYTES`] par segment ; une playlist partagée par plusieurs variantes n'est
-//!   sondée qu'une fois (le budget de lecture du manifeste borne donc le nombre de sondages).
+//!   sondée qu'une fois (le budget de lecture du manifeste borne donc le nombre de sondages),
+//!   ses mesures servent aux contrôles de chacune. Sans fil de sondage, le contrôle s'arrête
+//!   sans conclure (pas de progression 1).
 //!   Mémoire : le 1er PTS de chaque segment de la variante de base, et les écarts en attente de
 //!   la base.
 //! - **Annulation** (`NET.CANCEL.01`) : `cancel` est observé par tranches de 50 ms ; [`ManifestControl::run`]
@@ -41,7 +44,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ma_core::{Codec, Family, Message, MsgDef, Param, Severity};
-use ma_hls::{ByteRange, MediaPlaylist};
+use ma_hls::{ByteRange, MediaPlaylist, RenditionKind};
 use ma_io::{IoError, NetErrorKind};
 use url::Url;
 
@@ -52,9 +55,10 @@ use super::hls::{SEGMENTS_SUB_FAMILY, error_code, is_video, net_kind};
 use super::reconstruct::{Reconstructed, reconstruct_variant};
 use super::{NET_CONNECTIONS, OttManifest, VariantRef, redact};
 use crate::messages::{
-    HLS_AVERAGE_BANDWIDTH_OFF, HLS_BANDWIDTH_EXCEEDED, HLS_CODECS_MISMATCH, HLS_DURATION_MISMATCH,
-    HLS_RESOLUTION_MISMATCH, HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED,
-    HLS_SEGMENT_NOT_RAP, HLS_SEGMENT_UNREACHABLE,
+    HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
+    HLS_CODECS_MISMATCH, HLS_DURATION_MISMATCH, HLS_RESOLUTION_MISMATCH,
+    HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED, HLS_SEGMENT_NOT_RAP,
+    HLS_SEGMENT_UNREACHABLE,
 };
 use crate::registry::{Location, Resolver};
 
@@ -149,6 +153,7 @@ impl Default for ControlOptions {
 pub struct ManifestControl;
 
 /// Playlist média contrôlée : variante ou rendu.
+#[allow(clippy::struct_excessive_bools)] // états indépendants d'une cible
 struct Target {
     which: VariantRef,
     playlist: Arc<MediaPlaylist>,
@@ -167,6 +172,44 @@ struct Target {
     /// Tête du 1er segment (le plus petit rang) qui montre le SPS, et celle qui montre le codec.
     head_full: Option<(usize, HeadProbe)>,
     head_codec: Option<(usize, Codec)>,
+    /// Autres variantes de la même playlist média (sondée une fois) : contrôles propres à
+    /// chaque variante, alignement rendu sous chaque numéro.
+    also: Vec<u32>,
+    /// Sondages finis.
+    finished: bool,
+}
+
+/// Rendu audio séparé d'une variante (débit du flux de variante entier).
+enum Audio {
+    /// Pas de groupe `AUDIO`, ou audio porté par la playlist de la variante.
+    Muxed,
+    /// Rendu `rendition` dont le débit n'est pas mesuré (playlist injoignable, ou non sondée).
+    Unknown(u32),
+    /// Rendu `rendition`, sondé par la cible `t`.
+    Probed(u32, usize),
+}
+
+/// Message situé dans la playlist `which` (variante : son numéro aussi).
+fn place(m: Message, which: VariantRef) -> Message {
+    match which {
+        VariantRef::Variant(n) => m
+            .param("variant", Param::UInt(u64::from(n)))
+            .param("playlist", Param::Text(format!("variant:{n}"))),
+        VariantRef::Rendition(n) => m.param("playlist", Param::Text(format!("rendition:{n}"))),
+    }
+}
+
+/// Message de la variante `id`.
+fn variant_message(
+    id: u32,
+    def: &'static MsgDef,
+    severity: Severity,
+    sub: &'static str,
+) -> Message {
+    place(
+        Message::new(def, severity, Family::Hls, sub),
+        VariantRef::Variant(id),
+    )
 }
 
 /// Segment d'une cible, au rang `i` du plan `avant + listés + après`.
@@ -212,13 +255,7 @@ impl Target {
     }
 
     fn message(&self, def: &'static MsgDef, severity: Severity, sub: &'static str) -> Message {
-        let m = Message::new(def, severity, Family::Hls, sub);
-        match self.which {
-            VariantRef::Variant(n) => m
-                .param("variant", Param::UInt(u64::from(n)))
-                .param("playlist", Param::Text(format!("variant:{n}"))),
-            VariantRef::Rendition(n) => m.param("playlist", Param::Text(format!("rendition:{n}"))),
-        }
+        place(Message::new(def, severity, Family::Hls, sub), self.which)
     }
 
     fn seg_message(
@@ -247,6 +284,14 @@ impl Target {
             VariantRef::Variant(n) => Some(n),
             VariantRef::Rendition(_) => None,
         }
+    }
+
+    /// Variantes de la playlist : la sienne, puis celles qui la partagent.
+    fn variant_ids(&self) -> Vec<u32> {
+        self.variant_id()
+            .into_iter()
+            .chain(self.also.iter().copied())
+            .collect()
     }
 }
 
@@ -344,18 +389,19 @@ struct Pool {
 }
 
 impl Pool {
-    fn new(resolver: &Arc<dyn Resolver>) -> Pool {
+    /// `threads` fils de sondage ([`NET_CONNECTIONS`] ; autre nombre : tests).
+    fn new(resolver: &Arc<dyn Resolver>, threads: usize) -> Pool {
         let (job_tx, job_rx) = mpsc::channel::<Job>();
         let (res_tx, res_rx) = mpsc::channel();
         let job_rx = Arc::new(Mutex::new(job_rx));
         let stop = Arc::new(AtomicBool::new(false));
-        for _ in 0..NET_CONNECTIONS {
+        for _ in 0..threads {
             let job_rx = Arc::clone(&job_rx);
             let res_tx = res_tx.clone();
             let resolver = Arc::clone(resolver);
             let stop = Arc::clone(&stop);
-            // Fil refusé par le système : les autres prennent la file (aucun : la boucle voit
-            // la déconnexion et s'arrête).
+            // Fil refusé par le système : les autres prennent la file (aucun : l'envoi échoue,
+            // le contrôle s'arrête sans conclure).
             drop(
                 std::thread::Builder::new()
                     .name("ma-hls-control".into())
@@ -414,6 +460,10 @@ struct Control<'m, 's> {
     pending: HashMap<u64, Vec<Pending>>,
     sink: &'s mut dyn FnMut(ControlEvent),
     progress: f32,
+    /// Fils de sondage.
+    threads: usize,
+    /// Variantes dont les débits sont contrôlés.
+    bw_done: HashSet<u32>,
 }
 
 impl Control<'_, '_> {
@@ -443,10 +493,9 @@ impl Control<'_, '_> {
         let base_v = &self.manifest.variants[base_id as usize];
         let mut out = Vec::new();
         for (t, target) in self.targets.iter().enumerate() {
-            let Some(id) = target.variant_id().filter(|_| t != b && target.video) else {
+            if t == b || !target.video {
                 continue;
-            };
-            let v = &self.manifest.variants[id as usize];
+            }
             let td = |p: &MediaPlaylist| {
                 p.target_duration.map_or_else(
                     || {
@@ -460,10 +509,12 @@ impl Control<'_, '_> {
                 )
             };
             let target_d = td(&base_pl).max(td(&target.playlist));
-            if (v.listed_duration - base_v.listed_duration).abs() > target_d {
-                out.push(
-                    target
-                        .message(
+            for id in target.variant_ids() {
+                let v = &self.manifest.variants[id as usize];
+                if (v.listed_duration - base_v.listed_duration).abs() > target_d {
+                    out.push(
+                        variant_message(
+                            id,
                             &HLS_DURATION_MISMATCH,
                             Severity::Warning,
                             MANIFEST_SUB_FAMILY,
@@ -475,11 +526,11 @@ impl Control<'_, '_> {
                             Param::Text(format!("{:.3}", base_v.listed_duration)),
                         )
                         .param("target", Param::Text(format!("{target_d}"))),
-                );
-            } else if v.listed != base_v.listed {
-                out.push(
-                    target
-                        .message(
+                    );
+                } else if v.listed != base_v.listed {
+                    out.push(
+                        variant_message(
+                            id,
                             &HLS_SEGMENT_COUNT_MISMATCH,
                             Severity::Warning,
                             MANIFEST_SUB_FAMILY,
@@ -487,7 +538,8 @@ impl Control<'_, '_> {
                         .param("count", Param::UInt(u64::from(v.listed)))
                         .param("base", Param::UInt(u64::from(base_id)))
                         .param("base_count", Param::UInt(u64::from(base_v.listed))),
-                );
+                    );
+                }
             }
         }
         for m in out {
@@ -599,16 +651,19 @@ impl Control<'_, '_> {
         {
             target.head_codec = Some((index, c));
         }
-        let Some(variant) = target.variant_id() else {
+        let ids = target.variant_ids();
+        if ids.is_empty() {
             return;
-        };
+        }
         let not_rap = target.independent && h.first_is_rap == Some(false);
-        (self.sink)(ControlEvent::Alignment {
-            seq: seg.seq,
-            variant,
-            first_pts: h.first_pts,
-            frame_duration: h.frame_duration,
-        });
+        for variant in ids {
+            (self.sink)(ControlEvent::Alignment {
+                seq: seg.seq,
+                variant,
+                first_pts: h.first_pts,
+                frame_duration: h.frame_duration,
+            });
+        }
         if not_rap {
             let m = self.targets[t].seg_message(
                 &HLS_SEGMENT_NOT_RAP,
@@ -642,80 +697,175 @@ impl Control<'_, '_> {
         }
     }
 
-    /// Fin des sondages d'une cible : `CODECS`, `RESOLUTION`, débits (`HLS.CHECK.09` à 11).
+    /// Fin des sondages d'une cible : `CODECS`, `RESOLUTION` de chaque variante de sa playlist
+    /// (`HLS.CHECK.09`, `HLS.CHECK.10`), puis les débits prêts ([`Control::check_bandwidths`]).
     fn finish(&mut self, t: usize) {
         if Some(t) == self.base {
             // Les écarts en attente n'auront plus de base.
             self.pending.clear();
         }
+        self.targets[t].finished = true;
         let target = &self.targets[t];
-        let Some(id) = target.variant_id() else {
-            return;
-        };
-        let v = &self.manifest.variants[id as usize];
         let mut out = Vec::new();
-        if let (Some(declared), Some((_, codec))) = (&v.codecs, target.head_codec)
-            && let Some((family, pl)) = declared_video(declared)
-        {
-            let measured = target.head_full.and_then(|(_, h)| h.profile_level);
-            let differs = family != codec || matches!((pl, measured), (Some(a), Some(b)) if a != b);
-            if differs {
-                let (profile, level) = measured.unwrap_or((0, 0));
-                out.push(
-                    target
-                        .message(&HLS_CODECS_MISMATCH, Severity::Warning, SEGMENTS_SUB_FAMILY)
+        for id in target.variant_ids() {
+            let v = &self.manifest.variants[id as usize];
+            if let (Some(declared), Some((_, codec))) = (&v.codecs, target.head_codec)
+                && let Some((family, pl)) = declared_video(declared)
+            {
+                let measured = target.head_full.and_then(|(_, h)| h.profile_level);
+                let differs =
+                    family != codec || matches!((pl, measured), (Some(a), Some(b)) if a != b);
+                if differs {
+                    let (profile, level) = measured.unwrap_or((0, 0));
+                    out.push(
+                        variant_message(
+                            id,
+                            &HLS_CODECS_MISMATCH,
+                            Severity::Warning,
+                            SEGMENTS_SUB_FAMILY,
+                        )
                         .param("declared", Param::Text(declared.clone()))
                         .param("codec", Param::Text(fourcc(codec).to_string()))
                         .param("profile", Param::UInt(u64::from(profile)))
                         .param("level", Param::UInt(u64::from(level))),
-                );
+                    );
+                }
             }
-        }
-        if let (Some(d), Some(m)) = (
-            v.resolution,
-            target.head_full.and_then(|(_, h)| h.resolution),
-        ) && d != m
-        {
-            out.push(
-                target
-                    .message(
+            if let (Some(d), Some(m)) = (
+                v.resolution,
+                target.head_full.and_then(|(_, h)| h.resolution),
+            ) && d != m
+            {
+                out.push(
+                    variant_message(
+                        id,
                         &HLS_RESOLUTION_MISMATCH,
                         Severity::Warning,
                         SEGMENTS_SUB_FAMILY,
                     )
                     .param("declared", Param::Text(format!("{}x{}", d.0, d.1)))
                     .param("measured", Param::Text(format!("{}x{}", m.0, m.1))),
-            );
+                );
+            }
         }
-        if let (Some(bw), Some((peak, seq))) = (v.bandwidth, target.peak)
-            && peak > real(bw) * (1.0 + BANDWIDTH_MARGIN)
-        {
-            out.push(
-                target
-                    .message(
+        for m in out {
+            self.emit(m);
+        }
+        self.check_bandwidths();
+    }
+
+    /// Rendu audio séparé de la variante `id`, dont la vidéo est sondée par la cible `video` :
+    /// rendu `DEFAULT=YES` de son groupe `AUDIO`, à défaut le 1er du groupe.
+    fn audio(&self, id: u32, video: usize) -> Audio {
+        let Some(Some(group)) = self.manifest.variant_audio.get(id as usize) else {
+            return Audio::Muxed;
+        };
+        let in_group = |r: &&super::OttRendition| {
+            matches!(r.kind, RenditionKind::Audio) && r.group_id == *group
+        };
+        let renditions = &self.manifest.renditions;
+        let Some(r) = renditions
+            .iter()
+            .filter(in_group)
+            .find(|r| r.default)
+            .or_else(|| renditions.iter().find(in_group))
+        else {
+            return Audio::Muxed;
+        };
+        if r.uri.is_none() {
+            return Audio::Muxed;
+        }
+        let t = self
+            .manifest
+            .rendition_playlists
+            .get(r.id as usize)
+            .and_then(Option::as_ref)
+            .and_then(|pl| {
+                self.targets
+                    .iter()
+                    .position(|t| Arc::ptr_eq(&t.playlist, pl))
+            });
+        match t {
+            Some(t) if t == video => Audio::Muxed,
+            Some(t) => Audio::Probed(r.id, t),
+            None => Audio::Unknown(r.id),
+        }
+    }
+
+    /// `BANDWIDTH` et `AVERAGE-BANDWIDTH` (`HLS.CHECK.11`) de chaque variante dont la vidéo et
+    /// le rendu audio séparé sont sondés : ils couvrent le flux de variante entier (RFC 8216
+    /// §4.3.4.2), le débit moyen du rendu s'ajoute au débit crête et moyen de la vidéo. Débit
+    /// du rendu inconnu : `AVERAGE-BANDWIDTH` non contrôlé (message d'information), la crête
+    /// est contrôlée sur la vidéo seule (minorant : pas de faux avertissement).
+    fn check_bandwidths(&mut self) {
+        let mut ready = Vec::new();
+        for (t, target) in self.targets.iter().enumerate() {
+            if !target.finished {
+                continue;
+            }
+            for id in target.variant_ids() {
+                if self.bw_done.contains(&id) {
+                    continue;
+                }
+                let (rate, rendition) = match self.audio(id, t) {
+                    Audio::Muxed => (Some(0.0), None),
+                    Audio::Unknown(r) => (None, Some(r)),
+                    Audio::Probed(_, a) if !self.targets[a].finished => continue,
+                    Audio::Probed(r, a) => {
+                        let a = &self.targets[a];
+                        ((a.secs > 0.0).then(|| a.bits / a.secs), Some(r))
+                    }
+                };
+                ready.push((t, id, rate, rendition));
+            }
+        }
+        let mut out = Vec::new();
+        for (t, id, rate, rendition) in ready {
+            self.bw_done.insert(id);
+            let target = &self.targets[t];
+            let v = &self.manifest.variants[id as usize];
+            let audio = rate.unwrap_or(0.0);
+            if let (Some(bw), Some((peak, seq))) = (v.bandwidth, target.peak)
+                && peak + audio > real(bw) * (1.0 + BANDWIDTH_MARGIN)
+            {
+                out.push(
+                    variant_message(
+                        id,
                         &HLS_BANDWIDTH_EXCEEDED,
                         Severity::Warning,
                         SEGMENTS_SUB_FAMILY,
                     )
-                    .param("measured", Param::UInt(bps(peak)))
+                    .param("measured", Param::UInt(bps(peak + audio)))
                     .param("declared", Param::UInt(bw))
                     .param("number", Param::UInt(seq)),
-            );
-        }
-        if let Some(abw) = v.average_bandwidth
-            && target.secs > 0.0
-        {
-            let avg = target.bits / target.secs;
+                );
+            }
+            let Some(abw) = v.average_bandwidth.filter(|_| target.secs > 0.0) else {
+                continue;
+            };
+            if rate.is_none() {
+                out.push(
+                    variant_message(
+                        id,
+                        &HLS_AVERAGE_BANDWIDTH_UNCHECKED,
+                        Severity::Info,
+                        SEGMENTS_SUB_FAMILY,
+                    )
+                    .param("rendition", Param::UInt(u64::from(rendition.unwrap_or(0)))),
+                );
+                continue;
+            }
+            let avg = target.bits / target.secs + audio;
             if (avg - real(abw)).abs() > real(abw) * BANDWIDTH_MARGIN {
                 out.push(
-                    target
-                        .message(
-                            &HLS_AVERAGE_BANDWIDTH_OFF,
-                            Severity::Warning,
-                            SEGMENTS_SUB_FAMILY,
-                        )
-                        .param("measured", Param::UInt(bps(avg)))
-                        .param("declared", Param::UInt(abw)),
+                    variant_message(
+                        id,
+                        &HLS_AVERAGE_BANDWIDTH_OFF,
+                        Severity::Warning,
+                        SEGMENTS_SUB_FAMILY,
+                    )
+                    .param("measured", Param::UInt(bps(avg)))
+                    .param("declared", Param::UInt(abw)),
                 );
             }
         }
@@ -778,6 +928,18 @@ impl ManifestControl {
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(ControlEvent),
     ) {
+        Self::run_threads(manifest, opts, resolver, cancel, sink, NET_CONNECTIONS);
+    }
+
+    /// [`ManifestControl::run`] avec `threads` fils de sondage.
+    fn run_threads(
+        manifest: &OttManifest,
+        opts: &ControlOptions,
+        resolver: &Arc<dyn Resolver>,
+        cancel: &AtomicBool,
+        sink: &mut dyn FnMut(ControlEvent),
+        threads: usize,
+    ) {
         let mut c = Control {
             manifest,
             opts: *opts,
@@ -787,6 +949,8 @@ impl ManifestControl {
             pending: HashMap::new(),
             sink,
             progress: 0.0,
+            threads,
+            bw_done: HashSet::new(),
         };
         (c.sink)(ControlEvent::Progress(0.0));
         let recon: Vec<usize> = c
@@ -871,7 +1035,7 @@ impl Control<'_, '_> {
     }
 
     /// Phase 2 : sondages de tous les segments ; `false` si le contrôle est arrêté (`cancel`,
-    /// ou jeton du résolveur levé).
+    /// jeton du résolveur levé, ou plus aucun fil de sondage).
     fn probe(&mut self, resolver: &Arc<dyn Resolver>, cancel: &AtomicBool, share: f32) -> bool {
         for t in &mut self.targets {
             t.remaining = t.len();
@@ -888,7 +1052,7 @@ impl Control<'_, '_> {
                 self.finish(t);
             }
         }
-        let pool = Pool::new(resolver);
+        let pool = Pool::new(resolver, self.threads);
         let mut outstanding = 0usize;
         let mut done = 0usize;
         loop {
@@ -904,12 +1068,15 @@ impl Control<'_, '_> {
                         head: target.heads,
                     })
                 });
-                let sent =
-                    job.is_some_and(|job| pool.jobs.as_ref().is_some_and(|j| j.send(job).is_ok()));
-                if sent {
+                if let Some(job) = job {
+                    if pool.jobs.as_ref().is_none_or(|j| j.send(job).is_err()) {
+                        // Plus aucun fil (refusés par le système) : sondages perdus, contrôle
+                        // arrêté sans conclure (aucun faux « injoignable », pas de fin).
+                        return false;
+                    }
                     outstanding += 1;
                 } else {
-                    // URI qui ne se résout plus, ou plus aucun fil : injoignable sans requête.
+                    // URI qui ne se résout plus : injoignable sans requête.
                     done += 1;
                     self.handle(
                         t,
@@ -945,8 +1112,8 @@ impl Control<'_, '_> {
                     self.advance(share + (1.0 - share) * fraction(done, total) * 0.999);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                // Plus aucun fil (refusés par le système) : les sondages restants sont perdus.
-                Err(RecvTimeoutError::Disconnected) => return true,
+                // Plus aucun fil : les sondages restants sont perdus, contrôle arrêté.
+                Err(RecvTimeoutError::Disconnected) => return false,
             }
         }
     }
@@ -954,12 +1121,19 @@ impl Control<'_, '_> {
 
 /// Playlists médias distinctes à contrôler : variantes (dans l'ordre du maître), puis rendus.
 fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
-    let mut seen: HashSet<usize> = HashSet::new();
-    let mut out = Vec::new();
+    // Playlist (adresse) → cible.
+    let mut seen: HashMap<usize, usize> = HashMap::new();
+    let mut out: Vec<Target> = Vec::new();
     let mut add = |which: VariantRef, playlist: &Arc<MediaPlaylist>, video: bool, heads: bool| {
-        if !seen.insert(Arc::as_ptr(playlist) as usize) {
+        let key = Arc::as_ptr(playlist) as usize;
+        if let Some(&t) = seen.get(&key) {
+            // Playlist déjà sondée : une variante de plus sous la cible d'une variante.
+            if let (VariantRef::Variant(n), Some(_)) = (which, out[t].variant_id()) {
+                out[t].also.push(n);
+            }
             return;
         }
+        seen.insert(key, out.len());
         let listed = playlist.segments.len();
         let mean = if listed == 0 {
             0.0
@@ -980,6 +1154,8 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
             secs: 0.0,
             head_full: None,
             head_codec: None,
+            also: Vec::new(),
+            finished: false,
         });
     };
     for (v, pl) in m.variants.iter().zip(&m.variant_playlists) {
@@ -1061,10 +1237,9 @@ impl AlignmentTable {
             .filter(|t| t.video && t.variant_id().is_some())
             .collect();
         let base = video.iter().find(|t| t.heads)?;
-        let mut table = AlignmentTable::new(
-            video.iter().filter_map(|t| t.variant_id()).collect(),
-            base.variant_id()?,
-        );
+        let mut ids: Vec<u32> = video.iter().flat_map(|t| t.variant_ids()).collect();
+        ids.sort_unstable();
+        let mut table = AlignmentTable::new(ids, base.variant_id()?);
         table.listed = base
             .playlist
             .segments
@@ -1181,6 +1356,53 @@ mod tests {
     fn default_options() {
         let o = ControlOptions::default();
         assert!(o.reconstruct_live && o.only.is_none() && o.align_tolerance_ms == 0.0);
+    }
+
+    /// Aucun fil de sondage (refusés par le système) : contrôle arrêté sans conclure, ni
+    /// segment déclaré injoignable à tort, ni progression 1.
+    #[test]
+    fn no_probe_thread_stops_without_false_results() {
+        use crate::FsResolver;
+        let mut spec = ma_testkit::hls::HlsSpec::new("ts_ref", 2, 3);
+        for v in &mut spec.variants {
+            v.bandwidth = 50_000_000;
+        }
+        let fx = ma_testkit::hls::HlsFixture::build(&spec);
+        let resolver: Arc<dyn Resolver> = Arc::new(FsResolver);
+        let m = super::super::open_manifest(
+            &Location::File(fx.dir().join(fx.master())),
+            &resolver,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut events = Vec::new();
+        ManifestControl::run_threads(
+            &m,
+            &ControlOptions::default(),
+            &resolver,
+            &AtomicBool::new(false),
+            &mut |e| events.push(e),
+            0,
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, ControlEvent::Message(_))),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ControlEvent::Progress(p) if *p >= 1.0))
+        );
+        // Avec ses fils : le même contrôle conclut.
+        let mut done = false;
+        ManifestControl::run(
+            &m,
+            &ControlOptions::default(),
+            &resolver,
+            &AtomicBool::new(false),
+            &mut |e| done |= matches!(e, ControlEvent::Progress(p) if p >= 1.0),
+        );
+        assert!(done);
     }
 
     #[test]

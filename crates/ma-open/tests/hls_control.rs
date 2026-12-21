@@ -988,3 +988,135 @@ fn far_byterange_without_range_support_head_unknown() {
         }
     )));
 }
+
+/// Maître d'une variante vidéo (3 segments de 100 000 octets, 2 s : 400 kb/s) et de son rendu
+/// audio séparé (3 segments de 32 000 octets : 128 kb/s), `AVERAGE-BANDWIDTH` = `average`.
+fn split_audio_env(average: u64, audio_reachable: bool) -> (Env, Arc<OttManifest>) {
+    let e = env_spec(&clean_spec(1));
+    let dir = e.fx.dir();
+    let media = |name: &str, size: usize| {
+        let mut s = String::from(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n",
+        );
+        for k in 0..3 {
+            std::fs::write(dir.join(format!("{name}{k}.bin")), vec![0u8; size]).unwrap();
+            s.push_str(&format!("#EXTINF:2.000,\n{name}{k}.bin\n"));
+        }
+        s.push_str("#EXT-X-ENDLIST\n");
+        std::fs::write(dir.join(format!("{name}.m3u8")), s).unwrap();
+    };
+    media("vid", 100_000);
+    media("aud", 32_000);
+    let master = format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en\",URI=\"other.m3u8\"\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"fr\",DEFAULT=YES,URI=\"aud.m3u8\"\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=600000,AVERAGE-BANDWIDTH={average},AUDIO=\"a\"\nvid.m3u8\n"
+    );
+    std::fs::write(dir.join("split.m3u8"), master).unwrap();
+    if !audio_reachable {
+        for k in 0..3 {
+            e.server.fault(&format!("aud{k}.bin"), Fault::NotFound);
+        }
+    }
+    let m = open_manifest(
+        &Location::Url(e.server.url("split.m3u8")),
+        &e.resolver,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    (e, m)
+}
+
+fn run_manifest(e: &Env, m: &Arc<OttManifest>) -> Vec<ControlEvent> {
+    let mut events = Vec::new();
+    ManifestControl::run(
+        m,
+        &default_opts(),
+        &e.resolver,
+        &AtomicBool::new(false),
+        &mut |ev| events.push(ev),
+    );
+    events
+}
+
+/// `AVERAGE-BANDWIDTH` couvre le flux de variante entier (RFC 8216 §4.3.4.2) : le débit du
+/// rendu audio `DEFAULT=YES` du groupe `AUDIO` s'ajoute à celui de la vidéo.
+#[ma_trace::covers("HLS.CHECK.11")]
+#[test]
+fn average_bandwidth_counts_audio_rendition() {
+    let (e, m) = split_audio_env(528_000, true);
+    let msgs = messages(&run_manifest(&e, &m));
+    assert!(
+        with_id(&msgs, "hls-average-bandwidth-off").is_empty(),
+        "{:?}",
+        ids(&msgs)
+    );
+    assert!(with_id(&msgs, "hls-bandwidth-exceeded").is_empty());
+    let (e, m) = split_audio_env(900_000, true);
+    let msgs = messages(&run_manifest(&e, &m));
+    let off = with_id(&msgs, "hls-average-bandwidth-off");
+    assert_eq!(off.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(uint(off[0], "measured"), Some(528_000));
+}
+
+/// Débit du rendu audio inconnu (segments injoignables) : `AVERAGE-BANDWIDTH` n'est pas
+/// contrôlé (pas de faux avertissement), un message d'information le dit.
+#[test]
+fn average_bandwidth_skipped_when_audio_rate_unknown() {
+    let (e, m) = split_audio_env(528_000, false);
+    let msgs = messages(&run_manifest(&e, &m));
+    assert!(
+        with_id(&msgs, "hls-average-bandwidth-off").is_empty(),
+        "{:?}",
+        ids(&msgs)
+    );
+    let skipped = with_id(&msgs, "hls-average-bandwidth-unchecked");
+    assert_eq!(skipped.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(skipped[0].severity, Severity::Info);
+    assert_eq!(uint(skipped[0], "variant"), Some(0));
+    assert_eq!(uint(skipped[0], "rendition"), Some(1));
+}
+
+/// Deux variantes sur la même playlist média (même vidéo sous deux groupes `AUDIO`) : sondée
+/// une fois, contrôles propres à chaque variante, toutes deux dans la table d'alignement.
+#[ma_trace::covers("HLS.CHECK.09", "HLS.CHECK.10", "HLS.CHECK.11")]
+#[test]
+fn variants_sharing_a_playlist_each_checked() {
+    let e = env_spec(&clean_spec(1));
+    e.rewrite(e.fx.master(), |t| {
+        t + "#EXT-X-STREAM-INF:BANDWIDTH=1000,CODECS=\"avc1.640028\",RESOLUTION=320x240\nv0/index.m3u8\n"
+    });
+    let m = e.manifest();
+    let events = run_manifest(&e, &m);
+    let msgs = messages(&events);
+    for id in [
+        "hls-codecs-mismatch",
+        "hls-resolution-mismatch",
+        "hls-bandwidth-exceeded",
+    ] {
+        let found = with_id(&msgs, id);
+        assert_eq!(found.len(), 1, "{id} : {:?}", ids(&msgs));
+        assert_eq!(uint(found[0], "variant"), Some(1), "{id}");
+    }
+    for v in [0, 1] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, ControlEvent::Alignment { variant, .. } if *variant == v))
+                .count(),
+            3,
+            "variante {v}"
+        );
+    }
+    let table = AlignmentTable::from_manifest(&m).unwrap();
+    assert_eq!(table.variants, vec![0, 1]);
+    // Sondée une fois.
+    let heads = e
+        .server
+        .requests()
+        .iter()
+        .filter(|(m, p, _)| m == "HEAD" && p == "/v0/seg0.ts")
+        .count();
+    assert_eq!(heads, 1);
+}
