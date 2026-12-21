@@ -1785,7 +1785,7 @@ const TWO: u16 = 0x110;
 const TWO_AUDIO: u16 = 0x101;
 /// Rang de décodage de la 1re image de 0x110 après sa rupture de PTS (`corpus/manifest.toml`,
 /// `[file.two_videos]`).
-const TWO_BREAK_DECODE_IDX: u32 = 450;
+const TWO_BREAK_DECODE_IDX: u32 = 525;
 
 /// Trames audio de `ts_two_videos` vues par `ffprobe`.
 fn two_videos_audio() -> Vec<ProbeStreamPacket> {
@@ -1804,7 +1804,7 @@ fn audio_overlapping_raw(want: &[ProbeStreamPacket], raw: i64, d: i64) -> Vec<u6
 }
 
 /// `ts_two_videos` : pour chaque image publiée de 0x100 (25 i/s) et de 0x110 (50 i/s, décalée de
-/// 1,5 s, PTS reculant de 10 s à l'image 450 en décodage), l'alignement est dans le repère de
+/// 1,5 s, PTS reculant de 10 s à l'image 525 en décodage), l'alignement est dans le repère de
 /// l'image de la vidéo demandée : instant et durée de ses propres images, trames audio de `ffprobe`
 /// qui recouvrent le PTS du flux de l'image, jointives et couvrant toute sa durée. Le statut est
 /// `Complete`, sauf pour 0x110 à moins de 2 s de sa rupture (`Complete` ou `NearDiscontinuity`).
@@ -1815,7 +1815,7 @@ fn two_videos_each_aligned_in_its_own_frame() {
     let idx = index_file("ts_two_videos");
     let want = two_videos_audio();
     let mut near_checked = 0;
-    for (video, count) in [(0x100, 500), (TWO, 925)] {
+    for (video, count) in [(0x100, 500), (TWO, 1000)] {
         let segs = idx.segments(video);
         assert_eq!(segs.len(), if video == TWO { 2 } else { 1 }, "{segs:?}");
         assert_eq!(published(&idx, video), count);

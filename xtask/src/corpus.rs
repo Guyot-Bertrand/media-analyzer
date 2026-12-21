@@ -1129,8 +1129,10 @@ fn make_tracks(e: &Entry, dest: &Path) -> anyhow::Result<()> {
 const TWO_VIDEOS_SECOND: u16 = 0x110;
 /// Durée de `ts_two_videos`, en secondes.
 const TWO_VIDEOS_SECONDS: u32 = 20;
-/// Décalage de 0x110 sur 0x100 au départ (`-itsoffset`), en secondes et en ticks.
-const TWO_VIDEOS_OFFSET: &str = "1.5";
+/// Décalage des PTS et DTS de 0x110 sur ceux de 0x100 (1,5 s), en ticks : réécrit sur les PES, les
+/// deux vidéos étant multiplexées en même temps (un `-itsoffset` retarderait aussi l'arrivée des
+/// premiers PES de 0x110, d'où un 2.5 vrai au départ).
+const TWO_VIDEOS_OFFSET: u64 = 135_000;
 /// Rupture de PTS propre à 0x110 : à la première image IDR dont le DTS passe 10 s après le premier
 /// PTS de 0x100 ; le PTS recule de 10 s.
 const TWO_VIDEOS_BREAK_AFTER: i64 = 900_000;
@@ -1159,7 +1161,7 @@ fn first_pts(ts: &[u8], pid: u16) -> Option<u64> {
 }
 
 /// Recette de `ts_two_videos` : `FFmpeg` multiplexe une vidéo H.264 à 25 i/s (0x100), une à 50 i/s
-/// décalée de 1,5 s (0x110, `-itsoffset`) et de l'audio MPEG-1 Layer II (0x101), puis les PTS et DTS
+/// aux PTS décalés de 1,5 s (0x110) et de l'audio MPEG-1 Layer II (0x101), puis les PTS et DTS
 /// de 0x110 sont réécrits sur les PES : à partir de la première image IDR dont le DTS dépasse de
 /// 10 s le premier PTS de 0x100, ils reculent de 10 s, sans `discontinuity_indicator`.
 fn make_two_videos(e: &Entry, dest: &Path) -> anyhow::Result<()> {
@@ -1167,8 +1169,8 @@ fn make_two_videos(e: &Entry, dest: &Path) -> anyhow::Result<()> {
         .two_videos
         .as_ref()
         .context("`[file.two_videos]` attendu")?;
-    let (w, h) = e.dims()?;
-    let filter = code_filter(w, h, e.code_modulo, "yuv420p");
+    let (width, height) = e.dims()?;
+    let filter = code_filter(width, height, e.code_modulo, "yuv420p");
     let part = tmp_path(dest);
     let raw = part.with_extension("raw");
     let mut cmd = Command::new("ffmpeg");
@@ -1177,14 +1179,13 @@ fn make_two_videos(e: &Entry, dest: &Path) -> anyhow::Result<()> {
             "-f",
             "lavfi",
             "-i",
-            &format!("testsrc2=size={w}x{h}:rate={}", e.fps),
+            &format!("testsrc2=size={width}x{height}:rate={}", e.fps),
         ])
-        .args(["-itsoffset", TWO_VIDEOS_OFFSET])
         .args([
             "-f",
             "lavfi",
             "-i",
-            &format!("testsrc2=size={w}x{h}:rate={}", two.second_fps),
+            &format!("testsrc2=size={width}x{height}:rate={}", two.second_fps),
         ])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
         .args(["-map", "0:v", "-map", "1:v", "-map", "2:a"])
@@ -1200,11 +1201,9 @@ fn make_two_videos(e: &Entry, dest: &Path) -> anyhow::Result<()> {
             "-streamid",
             "2:257",
         ])
-        .args([
-            "-program",
-            "title=MA Deux videos:program_num=1:st=0:st=1:st=2",
-        ])
-        .args(["-muxrate", "4M"]);
+        // Sans `-program` : FFmpeg place le PCR sur la 1re vidéo (0x100). Débit au-dessus des deux
+        // vidéos (4M chacune) et de l'audio, sans quoi le multiplex étire la durée.
+        .args(["-muxrate", "12M"]);
     run(cmd.args(["-f", "mpegts"]).arg(&raw))?;
     let ts = std::fs::read(&raw)?;
     std::fs::remove_file(&raw)?;
@@ -1214,12 +1213,18 @@ fn make_two_videos(e: &Entry, dest: &Path) -> anyhow::Result<()> {
         let mut broken = false;
         pes.into_iter()
             .map(|mut p| {
-                let t = i64::try_from(p.dts.or(p.pts).unwrap_or(0)).unwrap_or(0);
-                broken = broken || (t >= threshold && is_idr_au(&p.payload));
-                if broken {
-                    p.pts = p.pts.map(|v| v - TWO_VIDEOS_BREAK_BACK);
-                    p.dts = p.dts.map(|v| v - TWO_VIDEOS_BREAK_BACK);
-                }
+                let at = i64::try_from(p.dts.or(p.pts).unwrap_or(0)).unwrap_or(0);
+                broken = broken || (at >= threshold && is_idr_au(&p.payload));
+                let shift = |ticks: u64| {
+                    let ticks = ticks + TWO_VIDEOS_OFFSET;
+                    if broken {
+                        ticks - TWO_VIDEOS_BREAK_BACK
+                    } else {
+                        ticks
+                    }
+                };
+                p.pts = p.pts.map(shift);
+                p.dts = p.dts.map(shift);
                 p
             })
             .collect()
