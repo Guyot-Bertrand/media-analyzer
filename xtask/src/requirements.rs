@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub enum Lot {
     #[serde(rename = "MVP")]
     Mvp,
+    /// Lot du jalon M8 (OTT et MP4) : entre le MVP et V1.
+    M8,
     V1,
     V2,
     V3,
@@ -314,6 +316,15 @@ mod tests {
             (color.lot, color.line, color.domain.as_str()),
             (Lot::V1, 11, "TRANS")
         );
+    }
+
+    #[test]
+    fn m8_lot_is_accepted() {
+        let (config, reqs) = load(&fixture("m8")).unwrap();
+        assert_eq!(config.current_lot, Lot::M8);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].lot, Lot::M8);
+        assert!(Lot::Mvp < Lot::M8 && Lot::M8 < Lot::V1);
     }
 
     #[test]

@@ -1,0 +1,31 @@
+# Espace de travail : taille maximale et vidage (lot M8, M8a)
+
+- id: WORK.MAX.01
+  title: Taille maximale de l'espace de travail
+  description: Un réglage borne l'ensemble des bases et du cache de segments. La taille d'une base compte son journal (-wal, -shm). Le cache cède la place en premier ; si la base seule atteint la borne, l'indexation s'arrête comme une annulation, résultats partiels gardés. Complète SET.WORK.01 sans le réécrire.
+  domain: F18
+  lot: M8
+  acceptance:
+    - La taille occupée additionne les fichiers .sqlite, -wal et -shm et le cache ; elle est affichée dans les réglages.
+    - "Le journal -wal est tronqué à la fin de l'indexation : la place retombe à la taille du contenu."
+    - Avec une borne de 3 Mio et trois segments de 1,5 Mio, le segment le moins récent est libéré en premier.
+    - Si la base seule dépasse la borne, l'indexation s'arrête avec les résultats partiels et un message qui nomme le réglage.
+    - Une ouverture qui trouve moins de place libre sur le disque que la borne le signale sans échouer.
+    - La borne par défaut est de 20 Gio (workspace.max_size_mib).
+  levels: [unit, ui]
+  source: spec M8 §2 (décision 11), §3.2 ; plan M8a, Tâches 5 et 19
+  status: draft
+
+- id: WORK.EMPTY.01
+  title: Commande « Vider l'espace de travail »
+  description: La commande supprime tout ce que l'instance a laissé dans le dossier de travail (bases, cache, restes d'instances arrêtées), quand aucun contenu n'est ouvert ; elle est grisée sinon. Complète SET.WORK.01 sans le réécrire.
+  domain: F18
+  lot: M8
+  acceptance:
+    - Elle est refusée tant qu'une base de l'instance est ouverte, et grisée dans l'interface.
+    - Sans contenu ouvert, les bases et caches des instances arrêtées sont supprimés ; la place occupée tombe à zéro, hors verrou.
+    - Le verrou d'une instance vivante n'est jamais supprimé.
+    - Un lien symbolique n'est jamais suivi.
+  levels: [unit, ui]
+  source: spec M8 §2 (décision 11), §3.2 ; plan M8a, Tâches 5 et 19
+  status: draft

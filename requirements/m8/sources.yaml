@@ -1,0 +1,134 @@
+# Sources réseau : client HTTP, HTTPS, annulation (lot M8, M8a)
+
+- id: NET.HTTP.01
+  title: Lecture positionnelle par requêtes Range
+  description: Une source HTTP lit une plage d'octets précise par une requête GET avec l'en-tête Range, sans télécharger le reste de la ressource.
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Une lecture de 188 octets à l'offset 1000 envoie un en-tête Range: bytes=1000-1187 et rend exactement ces octets."
+    - Le journal du serveur de test ne montre qu'une seule requête pour cette lecture.
+  levels: [unit]
+  source: spec M8 §3.1 ; plan M8a, Tâche 4
+  status: draft
+
+- id: NET.HTTP.02
+  title: Repli sans Range ni HEAD
+  description: "Un serveur qui n'annonce pas Accept-Ranges, ou qui refuse HEAD (refus ou 405), reste lisible : la ressource est lue d'un bloc une seule fois, puis servie depuis le cache."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Avec un serveur sans Range ni HEAD, la longueur et les octets lus sont corrects.
+    - Toutes les lectures de la ressource n'entraînent qu'une seule requête GET.
+    - La ressource lue d'un bloc est servie ensuite depuis le cache, sans nouvelle requête.
+  levels: [unit]
+  source: spec M8 §3.1 ; plan M8a, point d'attention 1, Tâches 4 et 7
+  status: draft
+
+- id: NET.HTTP.03
+  title: Redirections suivies
+  description: Le client suit les redirections HTTP jusqu'à 5 sauts et connaît l'URL finale, qui sert de base aux URI relatives.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une redirection vers un autre chemin est suivie et l'URL finale est celle de la cible.
+    - Au-delà de 5 redirections, la lecture échoue avec une erreur typée.
+    - Le User-Agent envoyé est media-analyzer/<version>.
+  levels: [unit]
+  source: spec M8 §3.1 ; plan M8a, Tâche 4
+  status: draft
+
+- id: NET.HTTP.04
+  title: Délais d'attente bornés
+  description: Chaque requête a un délai de connexion et un délai de lecture bornés, réglables ; un serveur qui se fige finit par une erreur « délai dépassé ».
+  domain: F14
+  lot: M8
+  acceptance:
+    - Les délais par défaut sont de 3 s pour la connexion et de 10 s par lecture de corps.
+    - Avec un délai de lecture de 300 ms et un serveur qui se fige, la lecture échoue avec l'erreur Timeout en moins de 1 s.
+    - Les deux délais sont modifiables dans les réglages (section Réseau).
+  levels: [unit]
+  source: spec M8 §3.1 ; plan M8a, Tâche 4
+  status: draft
+
+- id: NET.HTTP.05
+  title: Reprises après coupure ou erreur 5xx
+  description: Après une coupure réseau ou une réponse 5xx, le client reprend proprement. Une erreur 4xx n'est jamais rejouée.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le nombre de reprises par défaut est de 2, pour les erreurs réseau et les 5xx seulement.
+    - Un premier 503 suivi d'un 200 donne un succès.
+    - Un 404 donne l'erreur en une seule requête, sans nouvel essai.
+  levels: [unit]
+  source: spec M8 §3.1 ; plan M8a, Tâche 4
+  status: draft
+
+- id: NET.HTTP.06
+  title: Erreurs réseau typées et traduisibles
+  description: Les échecs réseau sont distingués par un type (hôte injoignable, délai dépassé, statut HTTP, certificat refusé, réponse tronquée) et passent par la chaîne de messages traduisibles des erreurs d'ouverture.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque type d'erreur (injoignable, délai, statut 404, 403 ou 5xx, certificat, protocole) produit un message distinct, avec l'URL et le détail.
+    - Chaque message existe en français et en anglais (clés Fluent) ; le moteur n'émet aucun texte.
+    - Une réponse coupée à 1000 octets donne une erreur de protocole, ou une reprise qui réussit au 2e essai.
+  levels: [unit]
+  source: spec M8 §3.1 ; plan M8a, Tâche 4 (lien STRUCT.OPEN.04)
+  status: draft
+
+- id: NET.HTTP.07
+  title: Résolution des URI relatives et sources mixtes
+  description: Les URI d'un manifeste sont résolues contre l'emplacement du manifeste (RFC 3986), fichier ou URL, chaîne de requête conservée ; un manifeste local qui désigne des segments HTTP, ou l'inverse, est accepté.
+  domain: F14
+  lot: M8
+  acceptance:
+    - ../a/seg%201.ts?tok=x contre http://h/p/q/master.m3u8 donne http://h/p/a/seg%201.ts?tok=x.
+    - Une URI absolue vers un autre hôte est gardée telle quelle.
+    - Contre une base file:///, le résultat est une URI file:///.
+    - Un manifeste local qui désigne des segments HTTP s'ouvre ; un manifeste HTTP qui désigne des segments en file:// aussi.
+  levels: [unit]
+  source: spec M8 §3.1 ; plan M8a, point d'attention 2, Tâches 6 et 11
+  status: draft
+
+- id: NET.TLS.01
+  title: CA ou certificat de serveur configurable
+  description: "HTTPS utilise les certificats du système, plus un fichier PEM réglable (autorité ou certificat de serveur) : les certificats auto-signés et les autorités internes sont utilisables sans désactiver la vérification."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Avec le fichier de CA du serveur de test, la lecture d'un serveur HTTPS à certificat auto-signé réussit.
+    - Un fichier de CA illisible fait échouer la création du client, avec une erreur.
+    - Le réglage existe dans la section Réseau.
+    - Les certificats du système restent acceptés.
+  levels: [unit, ui]
+  source: spec M8 §3.1 (décision 9) ; plan M8a, Tâches 4 et 19
+  status: draft
+
+- id: NET.TLS.02
+  title: Option « Ignorer les erreurs de certificat » avec trace
+  description: Une option globale, désactivée par défaut, permet d'ouvrir un serveur dont le certificat ne passe pas. Son usage laisse une trace dans le rapport et dans la barre d'état.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Par défaut, un certificat auto-signé est refusé avec l'erreur Certificat.
+    - Avec l'option activée, la lecture réussit et l'hôte figure dans la liste des hôtes ouverts malgré une erreur de certificat.
+    - Une ouverture qui a servi à l'option ajoute au rapport un message d'avertissement (hôte, erreur ignorée).
+    - La barre d'état affiche une marque « certificat ignoré », avec l'hôte en infobulle.
+    - L'option vaut pour tout le client, pas pour un hôte précis.
+  levels: [unit, ui]
+  source: spec M8 §3.1 (décision 9), §12 ; plan M8a, Tâches 4, 18 et 19
+  status: draft
+
+- id: NET.CANCEL.01
+  title: Annulation des requêtes réseau en moins de 500 ms
+  description: "Une requête bloquée (serveur figé) est annulable comme toute tâche : l'appelant reprend la main sans attendre la fin du téléchargement."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Avec un serveur qui se fige, un cancel levé après 100 ms fait rendre Cancelled en moins de 500 ms après la levée.
+    - Fermer ou changer de variante pendant un téléchargement rend la main en moins de 500 ms.
+    - Les reprises du client sont elles aussi interrompues dans ce délai.
+  levels: [unit, e2e]
+  source: spec M8 §3.1 (PERF.JOB.01) ; plan M8a, Tâche 4, point d'attention 3
+  status: draft
