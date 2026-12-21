@@ -1121,3 +1121,62 @@ fn tr_sync_loses_no_picture() {
     assert_eq!(e.len() as u64, u64::from(manifest("tr_sync").frames));
     assert!(e.iter().all(|(_, a)| !a.damaged));
 }
+
+/// Index de `data` (corpus en mémoire), format et départ de `ts_tracks`.
+fn index_ts_tracks(copies: usize) -> (Arc<TsIndex>, u64) {
+    let l = load("ts_tracks");
+    let one = l.data.len() as u64;
+    let data = l.data.repeat(copies);
+    let r = run_on(
+        &MemSource::new(data),
+        l.format,
+        l.start,
+        &IndexOptions::default(),
+    );
+    r.result.unwrap();
+    (r.index, one)
+}
+
+/// Les segments vidéo portent leurs bornes en position : `start_offset ≤ last_offset`, et au
+/// raccord de deux copies bout à bout le segment 0 finit avant le début du segment 1, à l'écart de
+/// multiplexage près (2 s au débit moyen du fichier).
+#[ma_trace::covers("NAV.ORACLE.03")]
+#[test]
+fn segments_have_byte_bounds() {
+    let (idx, one) = index_ts_tracks(1);
+    for s in idx.segments(0x100) {
+        assert!(s.start_offset <= s.last_offset, "{s:?}");
+        assert!(s.last_offset < one, "{s:?}");
+    }
+    let (idx, one) = index_ts_tracks(2);
+    let segs = idx.segments(0x100);
+    assert_eq!(segs.len(), 2, "{segs:?}");
+    // Durée d'une copie : étendue du segment 0 (90 kHz) ; débit moyen en octets par seconde.
+    let ticks = (segs[0].hi - segs[0].lo).cast_unsigned().max(90_000);
+    let skew = 2 * one * 90_000 / ticks;
+    assert!(
+        segs[0].last_offset <= segs[1].start_offset + skew,
+        "{segs:?} (écart toléré {skew})"
+    );
+    assert!(segs[0].last_offset < segs[1].last_offset);
+}
+
+/// Deux copies de `ts_tracks` bout à bout font deux époques du programme ; la seconde commence au
+/// premier PCR de la seconde copie.
+#[ma_trace::covers("NAV.ORACLE.03")]
+#[test]
+fn concatenated_copies_make_two_epochs() {
+    let (idx, one) = index_ts_tracks(1);
+    let prog = idx.structure().programs[0].number;
+    let single = idx.epochs(prog);
+    assert_eq!(single.len(), 1, "{single:?}");
+    assert_eq!(single[0].end_offset, None);
+    let first_pcr = single[0].first_offset;
+    let (idx, _) = index_ts_tracks(2);
+    let eps = idx.epochs(prog);
+    assert_eq!(eps.len(), 2, "{eps:?}");
+    assert_eq!(eps[0].first_offset, first_pcr);
+    assert_eq!(eps[1].first_offset, one + first_pcr);
+    assert_eq!(eps[0].end_offset, Some(eps[1].first_offset));
+    assert_eq!(eps[1].end_offset, None);
+}

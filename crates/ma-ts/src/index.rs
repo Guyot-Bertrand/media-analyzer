@@ -128,6 +128,7 @@ use ma_store::{
 };
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, continues};
+use crate::epochs::{Epoch, Epochs};
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
@@ -503,6 +504,8 @@ pub struct Segment {
     /// PTS de l'index de la 1re et de la dernière image publiées du segment (présentation).
     pub lo: i64,
     pub hi: i64,
+    /// Offset du dernier paquet des images publiées du segment.
+    pub last_offset: u64,
 }
 
 /// Index d'un PID vidéo : table compacte des entrées publiées (en ajout seul), détail en base.
@@ -625,6 +628,7 @@ impl VideoIndex {
                 Some(last) if last.seg == s.seg => {
                     last.lo = last.lo.min(s.lo);
                     last.hi = last.hi.max(s.hi);
+                    last.last_offset = last.last_offset.max(s.last_offset);
                 }
                 _ => self.segments.push(*s),
             }
@@ -646,6 +650,8 @@ struct Shared {
     unit_peak: usize,
     /// Générations publiées : structure (et vidéos de référence), images.
     generations: IndexGenerations,
+    /// Époques PCR des programmes (copie publiée de celles de l'indexeur).
+    epochs: Epochs,
 }
 
 /// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
@@ -742,6 +748,7 @@ impl TsIndex {
                 references: Vec::new(),
                 unit_peak: 0,
                 generations: IndexGenerations::default(),
+                epochs: Epochs::default(),
             }),
         }
     }
@@ -837,6 +844,13 @@ impl TsIndex {
     pub fn segments(&self, pid: u16) -> Vec<Segment> {
         self.with_video(pid, |v| v.segments.clone())
             .unwrap_or_default()
+    }
+
+    /// Époques PCR du programme `program` publiées, dans l'ordre du fichier (la dernière reste
+    /// ouverte pendant l'indexation).
+    #[must_use]
+    pub fn epochs(&self, program: u16) -> Vec<Epoch> {
+        self.read().epochs.of_program(program).to_vec()
     }
 
     #[must_use]
@@ -2287,6 +2301,7 @@ impl EntryBuilder {
                 Some(s) if s.seg == e.seg => {
                     s.lo = s.lo.min(e.rec.pts);
                     s.hi = s.hi.max(e.rec.pts);
+                    s.last_offset = s.last_offset.max(e.rec.end_packet);
                 }
                 _ => {
                     // 1re entrée du segment en ordre de décodage (segments contigus).
@@ -2299,6 +2314,7 @@ impl EntryBuilder {
                         anchor: e.rec.pts,
                         lo: e.rec.pts,
                         hi: e.rec.pts,
+                        last_offset: e.rec.end_packet,
                     });
                 }
             }
@@ -2722,6 +2738,8 @@ struct PcrTrack {
     buf: Vec<PcrRow>,
     /// PID vidéo des programmes dont c'est le PID de PCR.
     videos: Vec<u16>,
+    /// Programmes dont c'est le PID de PCR.
+    programs: Vec<u16>,
 }
 
 /// Lot publié en mémoire, à envoyer à l'écrivain hors du verrou : (PID, 1re entrée, lignes).
@@ -2737,6 +2755,9 @@ struct Indexer<'o> {
     tracks: Vec<Option<Track>>,
     pcr_slot: Vec<bool>,
     pcr: BTreeMap<u16, PcrTrack>,
+    /// Époques PCR des programmes ; `epochs_sent` : génération déjà publiée.
+    epochs: Epochs,
+    epochs_sent: u64,
     /// Unités des autres pistes.
     units: Units,
     syntax: SyntaxLevel,
@@ -2793,6 +2814,8 @@ impl<'o> Indexer<'o> {
             tracks: Vec::new(),
             pcr_slot: vec![false; PID_COUNT],
             pcr: BTreeMap::new(),
+            epochs: Epochs::default(),
+            epochs_sent: 0,
             units: Units::new(),
             syntax,
             serials: Vec::new(),
@@ -2979,6 +3002,9 @@ impl<'o> Indexer<'o> {
             let ticks = base.saturating_mul(300) + i64::from(v.ext);
             self.units
                 .see_pcr(p.packet.header.pid, p.offset, ticks, af.discontinuity);
+            for &prog in &t.programs {
+                self.epochs.see_pcr(prog, p.offset, ticks, af.discontinuity);
+            }
             t.buf.push(PcrRow {
                 pid: p.packet.header.pid,
                 packet_index: p.index,
@@ -3076,6 +3102,7 @@ impl<'o> Indexer<'o> {
             self.pcr_slot.fill(false);
             for t in self.pcr.values_mut() {
                 t.videos.clear();
+                t.programs.clear();
             }
             for prog in &structure.programs {
                 let Some(pcr) = prog.pcr_pid else {
@@ -3088,7 +3115,9 @@ impl<'o> Indexer<'o> {
                     unwrap: TsUnwrapper::new(33),
                     buf: Vec::new(),
                     videos: Vec::new(),
+                    programs: Vec::new(),
                 });
+                t.programs.push(prog.number);
                 t.videos
                     .extend(prog.streams.iter().filter(|e| e.analysed).map(|e| e.pid));
             }
@@ -3256,10 +3285,15 @@ impl<'o> Indexer<'o> {
             .iter()
             .map(|v| (v.pid, self.store().committed_frames(v.pid)))
             .collect();
+        let epochs = (self.epochs.generation() != self.epochs_sent).then(|| self.epochs.clone());
         let outgoing = self.publish_in_memory(batches, |sh| {
             release(sh, &committed);
             sh.progress.bytes_done = done;
+            if let Some(e) = epochs {
+                sh.epochs = e;
+            }
         })?;
+        self.epochs_sent = self.epochs.generation();
         self.send(outgoing)?;
         for t in self.pcr.values_mut() {
             if !t.buf.is_empty() {
@@ -3294,6 +3328,9 @@ impl<'o> Indexer<'o> {
             .collect();
         let mut sh = self.out.write();
         release(&mut sh, &committed);
+        if sh.epochs.generation() != self.epochs.generation() {
+            sh.epochs = self.epochs.clone();
+        }
         sh.progress.complete = checked;
         Ok(())
     }
@@ -4918,6 +4955,7 @@ mod tests {
                     anchor: 1_000_000,
                     lo: 1_000_000,
                     hi: 1_000_000 + 3600 * 7,
+                    last_offset: e[7].1.end.packet_offset,
                 },
                 Segment {
                     seg: 1,
@@ -4927,6 +4965,7 @@ mod tests {
                     anchor: 1_000_000 + 3600 * 8,
                     lo: 1_000_000 + 3600 * 8,
                     hi: 1_000_000 + 3600 * 15,
+                    last_offset: e[15].1.end.packet_offset,
                 },
             ]
         );
