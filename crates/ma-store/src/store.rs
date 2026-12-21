@@ -230,6 +230,8 @@ pub struct Store {
     remove_failures: AtomicUsize,
     /// Un rendu existe : la recherche plein texte est possible.
     searchable: AtomicBool,
+    /// Seuil de sourdine partagé avec l'écrivain (`report::NO_MUTE` : aucune), lu à chaque message.
+    mute_after: Arc<AtomicU32>,
     /// Prochain identifiant d'analyse (à partir de 1).
     next_run: AtomicU32,
     /// Analyse courante de chaque genre (0 : aucune), par `RunKind::slot`.
@@ -425,7 +427,8 @@ impl Store {
         let (tx, rx) = mpsc::sync_channel(WRITE_QUEUE);
         let delay = opts.commit_delay;
         let searchable = AtomicBool::new(opts.renderer.is_some());
-        let report = ReportWriter::new(opts.mute_after, opts.renderer);
+        let mute_after = Arc::new(AtomicU32::new(opts.mute_after.unwrap_or(report::NO_MUTE)));
+        let report = ReportWriter::new(Arc::clone(&mute_after), opts.renderer);
         let spawned = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new()
@@ -447,9 +450,27 @@ impl Store {
             discarded: AtomicBool::new(false),
             remove_failures: AtomicUsize::new(0),
             searchable,
+            mute_after,
             next_run: AtomicU32::new(1),
             current_runs: [const { AtomicU32::new(0) }; 3],
         })
+    }
+
+    /// Règle la sourdine (`None` : aucune) : vaut dès le message suivant, sans passer par la file
+    /// de l'écrivain, donc sans attente même quand elle est pleine (RPT.MUTE.02). `u32::MAX`
+    /// vaut `None`.
+    pub fn set_mute_after(&self, mute_after: Option<u32>) {
+        self.mute_after
+            .store(mute_after.unwrap_or(report::NO_MUTE), Ordering::Relaxed);
+    }
+
+    /// Sourdine en vigueur (`None` : aucune).
+    #[must_use]
+    pub fn mute_after(&self) -> Option<u32> {
+        match self.mute_after.load(Ordering::Relaxed) {
+            report::NO_MUTE => None,
+            n => Some(n),
+        }
     }
 
     fn lane(&self, lane: ReadLane) -> &Lane {

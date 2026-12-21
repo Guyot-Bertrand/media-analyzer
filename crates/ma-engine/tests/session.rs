@@ -1161,6 +1161,25 @@ fn mute_setting_is_applied_at_open() {
 }
 
 #[test]
+#[ma_trace::covers("RPT.MUTE.02")]
+fn mute_setting_change_reaches_the_open_session() {
+    let src = FakeSource::closed_gops(1, 5, 0);
+    let t = engine_with_fake(&src, true);
+    let path = fake_file(t.files.path(), &src);
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let media = t.test_media(s).expect("média");
+    let store = media.store();
+    assert_eq!(store.mute_after(), Some(1_000));
+    for (mute, expected) in [(5, Some(5)), (0, None)] {
+        let mut st = t.settings();
+        st.report.mute_after = mute;
+        t.set_settings(st).expect("réglages");
+        assert_eq!(store.mute_after(), expected, "mute_after = {mute}");
+    }
+}
+
+#[test]
 fn test_hooks_reach_the_session() {
     let src = FakeSource::closed_gops(2, 5, 0);
     let t = engine_with_fake_hooks(

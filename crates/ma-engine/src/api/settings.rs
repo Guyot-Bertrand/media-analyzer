@@ -177,7 +177,7 @@ pub struct AnalysisSettings {
 #[serde(default)]
 pub struct ReportSettings {
     /// Nombre de messages par code au-delà duquel les suivants sont mis en sourdine ; 0 : pas de
-    /// sourdine. Pris en compte à la prochaine ouverture.
+    /// sourdine. Appliqué aussitôt, y compris à la session ouverte.
     pub mute_after: u32,
 }
 
