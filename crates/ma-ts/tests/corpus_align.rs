@@ -771,10 +771,20 @@ fn secondary_video_match_stays_in_its_segment() {
     let n = published(&idx, 0x110);
     assert_eq!(n, 200);
     let segs = idx.segments(0x110);
-    let (mut second, mut units, mut same) = (0, 0, 0);
+    let skew = idx.ts_rate_bps().unwrap() / 4;
+    let (mut second, mut units, mut same, mut far) = (0, 0, 0, 0);
     for pres in 0..n {
-        let seg = segment_of(&segs, decode_idx(&idx, 0x110, pres)).seg;
+        let d = decode_idx(&idx, 0x110, pres);
+        let seg = segment_of(&segs, d).seg;
         let al = assert_own_frame(&idx, pres);
+        // Loin du raccord (à plus de l'écart, plus une marge de paquets) : tout est complet.
+        let o = idx.au(0x110, d).unwrap().unwrap().start.packet_offset;
+        if o.abs_diff(cut) > skew + 188 * 200 {
+            far += 1;
+            for t in &al.tracks {
+                assert_eq!(t.status, AlignStatus::Complete, "image {pres} {:#x}", t.pid);
+            }
+        }
         units += units_from_copy(&al, &[0, cut, 2 * cut], seg as usize);
         let other = idx
             .aligned(0x100, counterpart(&idx, &by_pts, pres).unwrap())
@@ -795,7 +805,7 @@ fn secondary_video_match_stays_in_its_segment() {
     assert_eq!(second, 100);
     // Loin des raccords (à plus de l'écart de multiplexage), les deux vidéos ont les mêmes
     // unités.
-    assert!(units > 0 && same > 0, "{units} {same}");
+    assert!(units > 0 && same > 0 && far > 0, "{units} {same} {far}");
 }
 
 /// Jamais de partage entre programmes : dans un MPTS, chaque vidéo n'a que les pistes de son
@@ -827,8 +837,8 @@ fn videos_of_another_program_are_never_shared() {
 /// Boucle (revue de la Tâche 6 de M7, I1) : 0x110 n'apparaît que dans la seconde copie ; son
 /// segment 0 couvre les mêmes PTS du flux que le segment 0 des pistes (première copie). Les
 /// unités de ses images sont choisies d'après la position dans le fichier : celles de la seconde
-/// copie, jamais de la première, index complet comme pendant l'indexation (arrêtée aux trois
-/// quarts de la seconde copie).
+/// copie, jamais de la première, index complet comme pendant l'indexation (arrêtée au milieu,
+/// puis aux trois quarts de la seconde copie).
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn secondary_video_joining_late_is_matched_by_file_position() {
@@ -857,14 +867,20 @@ fn secondary_video_joining_late_is_matched_by_file_position() {
         units += units_from_copy(&al, &[0, cut, end], 1);
     }
     assert!(units > 0);
-    // Pendant l'indexation : arrêtée aux trois quarts de la seconde copie.
-    let out = index_cut(data, cut + (end - cut) * 3 / 4);
-    let mut units = 0;
-    for pres in 0..published(&out, 0x110) {
-        let al = out.aligned(0x110, pres).unwrap();
-        units += units_from_copy(&al, &[0, cut, end], 1);
+    // Pendant l'indexation, arrêtée au milieu de la seconde copie : jamais d'unité de la
+    // première ; aux trois quarts : des unités rendues (pas de réussite à vide).
+    for (stop, need) in [
+        (cut + (end - cut) / 2, false),
+        (cut + (end - cut) * 3 / 4, true),
+    ] {
+        let out = index_cut(data.clone(), stop);
+        let mut units = 0;
+        for pres in 0..published(&out, 0x110) {
+            let al = out.aligned(0x110, pres).unwrap();
+            units += units_from_copy(&al, &[0, cut, end], 1);
+        }
+        assert!(!need || units > 0, "{stop} : {units}");
     }
-    assert!(units > 0);
 }
 
 /// Cause racine de l'instabilité d'un ancien test du compromis de M7 (Tâche 9b de M7) : sur
@@ -1802,27 +1818,53 @@ fn two_videos_unit_time_is_in_the_chosen_video_frame() {
 /// première : ses unités ne sont rattachées à aucune image de 0x100 et ne rendent aucune image
 /// `Complete` à tort.
 ///
-/// Écart assumé (M8-0, Tâche 8) : le PCR de `ts_tracks` est porté par 0x100, la seconde copie
-/// n'a donc aucun PCR, donc aucune rupture de PCR ni nouvelle époque (spec §6.1). Ses sections
-/// (SCTE-35, données), datées par leur arrivée d'après les derniers PCR de la première copie,
-/// continuent l'horloge sans reprendre aucun instant : près du raccord, une section de la seconde
-/// copie arrivée pendant l'image (instant dans `[T, T + D)`) l'accompagne réellement et est
-/// tolérée. Les unités qui reprennent les PTS (audio, sous-titres, Teletext) ne le sont jamais.
+/// Le PCR de `ts_tracks` est porté par 0x100 : la seconde copie garde ses PCR dans des paquets
+/// 0x100 réduits à leur champ d'adaptation (sans charge utile ; leur compteur de continuité
+/// n'avance pas, ISO 13818-1 §2.4.3.3), cas réel d'une vidéo retirée dont le PCR reste : la
+/// copie ouvre une nouvelle époque (spec M8-0 §6.1). Une copie sans aucun PCR ne se distingue
+/// pas d'une suite (limite documentée dans le module `align`).
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn copied_portion_without_reference_lends_nothing() {
     let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
     let cut = one.len() as u64;
+    let pid_of = |p: &[u8; 188]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    // Dernier compteur de continuité de 0x100 dans la première copie.
+    let cc = one
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .rfind(|p| pid_of(p) == 0x100)
+        .map(|p| p[3] & 0x0F)
+        .unwrap();
     let without_video: Vec<u8> = one
         .as_chunks::<188>()
         .0
         .iter()
-        .filter(|p| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]) != 0x100)
+        .filter_map(|p| {
+            if pid_of(p) != 0x100 {
+                return Some(*p);
+            }
+            // Champ d'adaptation avec PCR : gardé seul ; sinon le paquet disparaît.
+            let has_af = p[3] & 0x20 != 0 && p[4] >= 7 && p[5] & 0x10 != 0;
+            has_af.then(|| {
+                let mut q = [0xFFu8; 188];
+                q[..3].copy_from_slice(&[0x47, p[1] & 0x1F, p[2]]);
+                q[3] = 0x20 | cc;
+                q[4] = 183;
+                q[5] = 0x10;
+                q[6..12].copy_from_slice(&p[6..12]);
+                q
+            })
+        })
         .flatten()
-        .copied()
         .collect();
     let idx = index_bytes([one, without_video].concat());
     assert_eq!(published(&idx, 0x100), 100);
+    // La copie ouvre une nouvelle époque, à sa 1re position de PCR.
+    let epochs = idx.epochs(1);
+    assert_eq!(epochs.len(), 2, "{epochs:?}");
+    assert!(epochs[1].first_offset >= cut, "{epochs:?}");
     // 2 s au débit moyen du fichier (`ts_tracks` dure 4 s) : en deçà de cette distance du raccord,
     // une image peut être `NearDiscontinuity`.
     let near_bytes = cut / 4 * 2;
@@ -1837,12 +1879,7 @@ fn copied_portion_without_reference_lends_nothing() {
             .packet_offset;
         let is_far = cut - pos > near_bytes;
         for tr in &al.tracks {
-            let continued = |u: &Unit| {
-                !is_far
-                    && u.time_kind == TimeKind::Arrival
-                    && (al.time..al.time + al.duration).contains(&u.time.unwrap())
-            };
-            if let Some(u) = tr.units.iter().find(|u| u.offset >= cut && !continued(u)) {
+            if let Some(u) = tr.units.iter().find(|u| u.offset >= cut) {
                 panic!(
                     "image {pres} {:#x} : unité de la seconde copie {u:?}",
                     tr.pid
@@ -2156,4 +2193,63 @@ fn video_added_by_pmt_update_is_aligned() {
         assert!(!expected.is_empty(), "image {pres}");
         assert_eq!(pts_set(tr), expected, "image {pres}");
     }
+}
+
+/// Spec M8-0 §6.3, statut 1 : des unités sans instant qui peuvent tomber dans l'image rendent la
+/// piste `Partial`, même quand plusieurs candidats la rendent ambiguë (rien n'est rendu) :
+/// `ts_tracks` mis bout à bout avec lui-même, un paquet audio de la fin de la 1re copie retiré.
+/// Les dernières images de la 1re copie ont deux candidats audio (les deux copies, à moins de
+/// l'écart l'une de l'autre) ; celles qui recouvrent les trames non placées sont `Partial`.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn untimed_units_keep_an_ambiguous_image_partial() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let packets: Vec<&[u8]> = data.chunks(188).collect();
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let audio: Vec<usize> = (0..packets.len())
+        .filter(|&i| pid(packets[i]) == 0x101)
+        .collect();
+    let starts: Vec<usize> = audio
+        .iter()
+        .copied()
+        .filter(|&i| packets[i][1] & 0x40 != 0)
+        .collect();
+    let k = audio
+        .iter()
+        .position(|&i| i == starts[starts.len() - 4])
+        .unwrap();
+    let removed = audio[k + 1];
+    let first: Vec<u8> = packets
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != removed)
+        .flat_map(|(_, p)| p.iter().copied())
+        .collect();
+    let cut = first.len() as u64;
+    let idx = index_bytes([first, data.clone()].concat());
+    let got = units(&idx, 0x101);
+    let unplaced: Vec<&Unit> = got
+        .iter()
+        .filter(|u| u.pts33.is_none() && u.offset < cut)
+        .collect();
+    assert!(!unplaced.is_empty(), "aucune trame sans instant");
+    let lo = unplaced[0].seq as usize;
+    let hi = unplaced[unplaced.len() - 1].seq as usize;
+    let before = got[..lo].iter().rev().find_map(|u| u.time).unwrap();
+    let after = got[hi + 1..].iter().find_map(|u| u.time).unwrap();
+    let mut partial = 0;
+    for pres in 0..published(&idx, 0x100) {
+        let d = decode_idx(&idx, 0x100, pres);
+        if idx.au(0x100, d).unwrap().unwrap().start.packet_offset >= cut {
+            continue;
+        }
+        let al = idx.aligned(0x100, pres).unwrap();
+        let tr = track(&al, 0x101);
+        if al.time + al.duration > before && al.time < after {
+            assert_eq!(tr.status, AlignStatus::Partial, "image {pres}");
+            assert!(tr.unplaced > 0, "image {pres}");
+            partial += 1;
+        }
+    }
+    assert!(partial > 0, "aucune image sur les trames non placées");
 }

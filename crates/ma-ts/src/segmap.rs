@@ -85,18 +85,23 @@ pub fn candidates(
     track: &[TrackSegment],
     skew_bytes: u64,
 ) -> Vec<Candidate> {
-    track
+    // Segments par position croissante (début et fin) : ceux qui commencent au plus tard à
+    // o + écart, en remontant tant que leur fin (plus l'écart) atteint o.
+    let upto = track.partition_point(|k| k.first_offset.saturating_sub(skew_bytes) <= frame_offset);
+    let mut out: Vec<Candidate> = track[..upto]
         .iter()
-        .filter(|k| {
-            k.first_offset.saturating_sub(skew_bytes) <= frame_offset
-                && k.end_offset
-                    .is_none_or(|end| frame_offset <= end.saturating_add(skew_bytes))
+        .rev()
+        .take_while(|k| {
+            k.end_offset
+                .is_none_or(|end| frame_offset <= end.saturating_add(skew_bytes))
         })
         .map(|k| Candidate {
             track_seg: *k,
             delta: delta(video, k),
         })
-        .collect()
+        .collect();
+    out.reverse();
+    out
 }
 
 /// Écart de multiplexage : [`MUX_SKEW_LIMIT_S`] secondes au débit TS médian `median_rate_bps`
@@ -319,6 +324,32 @@ mod tests {
         assert!(!k.across_epoch(50_000, &[100_001]));
         // Segment ouvert : jamais du côté de la fin.
         assert!(!c(100_000, None).across_epoch(u64::MAX, &breaks));
+    }
+
+    /// Recherche dichotomique : seuls les segments voisins de la position sont rendus, dans
+    /// l'ordre, parmi beaucoup.
+    #[test]
+    fn candidates_among_many_segments() {
+        let v = vseg(0, 0);
+        let track: Vec<TrackSegment> = (0..100u32)
+            .map(|i| {
+                let first = u64::from(i) * 10_000;
+                let end = (i < 99).then_some(first + 10_000);
+                kseg(i, first, end, 0, i64::from(i) * 900_000)
+            })
+            .collect();
+        let segs = |o, skew| -> Vec<u32> {
+            candidates(&v, o, &track, skew)
+                .iter()
+                .map(|c| c.track_seg.seg)
+                .collect()
+        };
+        assert_eq!(segs(505_000, 0), [50]);
+        assert_eq!(segs(500_000, 0), [49, 50]);
+        assert_eq!(segs(505_000, 15_000), [48, 49, 50, 51, 52]);
+        assert_eq!(segs(505_000, 14_999), [49, 50, 51]);
+        assert_eq!(segs(5_000_000, 0), [99]);
+        assert_eq!(segs(0, 0), [0]);
     }
 
     #[test]

@@ -831,6 +831,14 @@ impl TsIndex {
         self.read().epochs.of_program(program).to_vec()
     }
 
+    /// Positions des ruptures de PCR du programme `program` : début de chaque époque publiée
+    /// après la 1re, dans l'ordre du fichier.
+    pub(crate) fn pcr_breaks(&self, program: u16) -> Vec<u64> {
+        let sh = self.read();
+        let epochs = sh.epochs.of_program(program);
+        epochs.iter().skip(1).map(|e| e.first_offset).collect()
+    }
+
     #[must_use]
     pub fn progress(&self) -> Progress {
         self.read().progress

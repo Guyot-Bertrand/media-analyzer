@@ -67,8 +67,10 @@
 //!      n'est jamais `complete` et son horizon reste figé : tout ce qui est au-delà reste
 //!      `Partial` ;
 //!   2. `Partial` si des unités **sans instant** (`pts33` absent, C20) peuvent tomber dans
-//!      l'image : `unplaced` > 0 (fenêtre ci-dessous, dans le repère de la piste, pour le
-//!      candidat rendu) ;
+//!      l'image : `unplaced` > 0 (fenêtre ci-dessous, dans le repère de la piste : celle du
+//!      candidat rendu ; rien de rendu, la plus grande de celles des candidats, ou sans
+//!      candidat celle qui va du segment de piste commencé au plus tard à o au suivant) ; avant
+//!      `NearDiscontinuity` : une image ambiguë avec des unités sans instant est `Partial` ;
 //!   3. `NearDiscontinuity { unaligned }` si des unités d'autres candidats sont comptées non
 //!      alignées (règle 5), ou si des unités non alignées (`pts33` présent, `time` absent)
 //!      peuvent tomber dans l'image (filet de sécurité : le modèle par piste n'en produit plus) ;
@@ -91,6 +93,17 @@
 //! Le débit médian peut évoluer pendant l'indexation : l'écart change, ce qui ne change le
 //! résultat que près d'une jonction.
 //!
+//! Une jonction **sans rupture de PCR** ne se voit que par un recul de PTS d'au moins 1 s des
+//! pistes à instants PTS (`tracks.rs`) : les pistes datées par leur arrivée (sections, PES sans
+//! PTS) n'y ouvrent aucun segment, leurs unités des deux côtés partagent un segment et un repère
+//! (l'horloge d'arrivée continue), et la règle 5 ne peut pas les signaler ; seules la borne de
+//! position de `LastAtOrBefore` et la fenêtre en temps de l'image les départagent. Même chose
+//! pour un saut de PTS en avant (limite de `tracks.rs` : les unités de la nouvelle base lues
+//! avant le 1er PCR de leur époque restent dans le segment précédent). En particulier, une
+//! portion copiée **sans aucun PCR** (vidéo retirée avec le PID qui portait le PCR) n'ouvre
+//! aucune époque : elle ne se distingue pas d'une suite du flux, et ses sections arrivées
+//! pendant une image de la portion précédente lui sont rendues.
+//!
 //! # Lectures
 //!
 //! L'avancement (`complete`) est lu avant le débit, le débit avant l'horizon de chaque piste,
@@ -99,7 +112,9 @@
 //! les requêtes la lisent, et ses segments aussi. Les pistes viennent de la mémoire (C18) : une
 //! piste annoncée avant toute validation est rendue, vide et `Partial`.
 
-use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackHorizon, TrackUnits, Unit};
+use ma_core::{
+    AlignRule, AlignStatus, Alignment, PtsOrder, TrackHorizon, TrackSegment, TrackUnits, Unit,
+};
 use ma_store::{MAX_UNIT_TICKS, Store, StoreError, TrackRow, Untimed};
 
 use crate::index::{Segment, TsIndex, VideoIndex};
@@ -124,7 +139,7 @@ pub enum AlignError {
     NotPublished,
     /// Vidéo indexée qu'aucun programme ne déclare (plus). Depuis M8-0, jamais rendu pour une
     /// vidéo d'un programme : chacune est alignée dans son propre repère.
-    #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
+    #[error("vidéo qu'aucun programme ne déclare")]
     NotReferenceVideo,
     /// Compromis de M7 (image jumelle dans la vidéo de référence), retiré en M8-0 : plus
     /// jamais rendu par [`TsIndex::aligned`] ; gardé pour le contrat.
@@ -261,22 +276,44 @@ fn query(
     })
 }
 
+/// Fenêtre des unités sans instant d'une piste sans candidat pour la position `o` (repère de la
+/// piste) : après le dernier segment commencé au plus tard à `o`, avant le premier commencé
+/// après (bornes ouvertes s'ils manquent : une piste sans segment compte toutes ses unités sans
+/// instant).
+fn between_segments(tsegs: &[TrackSegment], o: u64) -> (i64, i64) {
+    let i = tsegs.partition_point(|k| k.first_offset <= o);
+    let from = i
+        .checked_sub(1)
+        .map_or(i64::MIN, |p| tsegs[p].hi.saturating_add(1));
+    let to = tsegs.get(i).map_or(i64::MAX, |k| k.lo);
+    (from, to)
+}
+
+/// Unités sans instant de plusieurs fenêtres : le plus grand décompte de chaque sorte (une
+/// unité peut tomber dans plusieurs fenêtres, elle n'est pas comptée deux fois).
+fn merge(a: Untimed, b: Untimed) -> Untimed {
+    Untimed {
+        unplaced: a.unplaced.max(b.unplaced),
+        unaligned: a.unaligned.max(b.unaligned),
+    }
+}
+
 /// Unités d'un candidat et leur fenêtre des unités sans instant (repère de la piste).
 type Found = (Vec<Unit>, i64, i64);
 
-/// Candidat dont les unités sont rendues, et nombre d'unités comptées non alignées (règle 5 du
+/// Rang du candidat dont les unités sont rendues, et nombre d'unités comptées non alignées (règle 5 du
 /// module) : un seul candidat, du même côté de toute rupture de PCR que l'image, est rendu tel
 /// quel ; sinon aucun n'est rendu et toutes les unités des candidats (chacune dans sa fenêtre
 /// traduite) sont comptées non alignées.
-fn pick(
-    found: Vec<(Candidate, Found)>,
+fn pick<'a>(
+    found: &[(Candidate, Found)],
     o: u64,
-    breaks: &[u64],
-) -> (Option<(Candidate, Found)>, u32) {
-    if let [(c, _)] = found.as_slice()
-        && !c.across_epoch(o, breaks)
+    breaks: impl FnOnce() -> &'a [u64],
+) -> (Option<usize>, u32) {
+    if let [(c, _)] = found
+        && !c.across_epoch(o, breaks())
     {
-        return (found.into_iter().next(), 0);
+        return (Some(0), 0);
     }
     let n: usize = found.iter().map(|(_, f)| f.0.len()).sum();
     (None, u32::try_from(n).unwrap_or(u32::MAX))
@@ -312,13 +349,10 @@ impl TsIndex {
             .ok_or(AlignError::NotPublished)?;
         let o = au.start.packet_offset;
         let (t, end) = (frame.time, frame.time.saturating_add(frame.duration));
-        // Ruptures de PCR du programme : début de chaque époque après la 1re.
-        let breaks: Vec<u64> = self
-            .epochs(program)
-            .iter()
-            .skip(1)
-            .map(|e| e.first_offset)
-            .collect();
+        // Ruptures de PCR du programme (début de chaque époque après la 1re), lues seulement
+        // si un candidat unique doit être vérifié.
+        let breaks = std::cell::OnceCell::new();
+        let breaks = || breaks.get_or_init(|| self.pcr_breaks(program)).as_slice();
         let mut tracks = Vec::new();
         for row in self.tracks()?.into_iter().filter(|r| r.program == program) {
             let horizon = store.unit_horizon(row.pid);
@@ -332,18 +366,27 @@ impl TsIndex {
             for c in &chosen {
                 found.push((*c, query(store, row.pid, rule, c, (t, end), max_offset)?));
             }
-            let (shown, ambiguous) = pick(found, o, &breaks);
-            let (mut units, untimed, shown) = match shown {
-                Some((c, (v, from, to))) => (v, store.untimed_between(row.pid, from, to)?, Some(c)),
-                None => (Vec::new(), Untimed::default(), None),
-            };
-            if let Some(c) = shown {
+            let (shown, ambiguous) = pick(&found, o, breaks);
+            let (units, untimed) = if let Some(i) = shown {
+                let (c, (mut units, from, to)) = found.swap_remove(i);
                 // Repère de la vidéo (spec M8-0 §6.3, « Repère des valeurs rendues »).
                 for u in &mut units {
                     u.time = u.time.map(|x| x.saturating_sub(c.delta));
                     u.seg = Some(vseg.seg);
                 }
-            }
+                (units, store.untimed_between(row.pid, from, to)?)
+            } else if found.is_empty() {
+                // Sans candidat : entre les segments voisins de la position.
+                let (from, to) = between_segments(&tsegs, o);
+                (Vec::new(), store.untimed_between(row.pid, from, to)?)
+            } else {
+                // Rien de rendu : la fenêtre de chaque candidat.
+                let mut untimed = Untimed::default();
+                for (_, (_, from, to)) in &found {
+                    untimed = merge(untimed, store.untimed_between(row.pid, *from, *to)?);
+                }
+                (Vec::new(), untimed)
+            };
             let facts = Facts {
                 covered: complete || covered(horizon, skew, o, end, &chosen),
                 ambiguous,
@@ -490,6 +533,38 @@ mod tests {
     }
 
     #[ma_trace::covers("DATA.ALIGN.01")]
+    /// Sans candidat : du segment commencé au plus tard à o au suivant, bornes ouvertes s'ils
+    /// manquent.
+    #[test]
+    fn untimed_window_between_neighbour_segments() {
+        let k = |seg, first, lo, hi| TrackSegment {
+            pid: 0x1F4,
+            seg,
+            anchor_raw33: 0,
+            anchor: lo,
+            lo,
+            hi,
+            first_offset: first,
+            end_offset: None,
+        };
+        let tsegs = [k(0, 1_000, 10, 20), k(1, 50_000, 500, 900)];
+        assert_eq!(between_segments(&tsegs, 0), (i64::MIN, 10));
+        assert_eq!(between_segments(&tsegs, 1_000), (21, 500));
+        assert_eq!(between_segments(&tsegs, 60_000), (901, i64::MAX));
+        assert_eq!(between_segments(&[], 60_000), (i64::MIN, i64::MAX));
+    }
+
+    /// Fenêtres de plusieurs candidats : le plus grand décompte de chaque sorte.
+    #[test]
+    fn merged_untimed_keeps_the_largest_counts() {
+        let u = |unplaced, unaligned| Untimed {
+            unplaced,
+            unaligned,
+        };
+        assert_eq!(merge(u(2, 0), u(1, 3)), u(2, 3));
+        assert_eq!(merge(Untimed::default(), u(0, 0)), Untimed::default());
+    }
+
     #[test]
     fn unplaced_units_are_never_complete() {
         // C20 : une unité sans instant possible rend `Partial`, même couverte et ambiguë ; zéro :

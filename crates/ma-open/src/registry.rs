@@ -329,7 +329,7 @@ pub enum AlignError {
     NotPublished,
     /// Vidéo qu'aucun programme ne déclare (plus). Depuis M8-0, jamais rendu pour une vidéo d'un
     /// programme : chacune est alignée dans son propre repère.
-    #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
+    #[error("vidéo qu'aucun programme ne déclare")]
     NotReferenceVideo,
     /// Compromis de M7 (image jumelle dans la vidéo de référence du programme), retiré en M8-0 :
     /// plus jamais rendu par l'alignement ; gardé pour le contrat.
