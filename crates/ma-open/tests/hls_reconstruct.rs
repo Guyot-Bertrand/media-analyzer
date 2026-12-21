@@ -510,7 +510,13 @@ fn uniform_key_is_reused() {
     assert_eq!(seqs(&r.before), [0, 1, 2]);
     let key = r.before[0].key.as_ref().expect("clé reprise");
     assert_eq!(key.method, "AES-128");
-    assert!(r.after.iter().all(|p| p.key.as_ref() == Some(key)));
+    // Une seule allocation partagée par tous les segments reconstitués.
+    assert!(
+        r.before
+            .iter()
+            .chain(&r.after)
+            .all(|p| p.key.as_ref().is_some_and(|k| Arc::ptr_eq(k, key)))
+    );
     assert!(!has(&msgs, HLS_RECONSTRUCT_KEY_UNKNOWN.id));
 }
 
@@ -665,4 +671,39 @@ fn boundary_defect_downgraded() {
         "{msgs:?}"
     );
     media.close();
+}
+
+/// Page d'index figée : le jeton passé à la reconstitution (distinct de celui du résolveur)
+/// l'arrête en moins de 500 ms.
+#[ma_trace::covers("HLS.RECON.02", "NET.CANCEL.01")]
+#[test]
+fn cancel_during_listing_under_500ms() {
+    let e = env(10, (4, 6));
+    e.write("v0/index.html", index_html().as_bytes());
+    e.server.fault("/v0/", Fault::Stall);
+    let m = e.manifest();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let raiser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        flag.store(true, Ordering::SeqCst);
+        Instant::now()
+    });
+    let r = reconstruct_variant(&m, VariantRef::Variant(0), &e.resolver, &cancel, 0);
+    let done = Instant::now();
+    let cancelled_at = raiser.join().unwrap();
+    assert!(
+        matches!(
+            r,
+            Err(ma_io::IoError::Net {
+                kind: NetErrorKind::Cancelled,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    let late = done.saturating_duration_since(cancelled_at);
+    assert!(late < Duration::from_millis(500), "{late:?}");
+    // Le résolveur (jeton de session) arrête la requête figée avant l'arrêt du serveur.
+    e.cancel.store(true, Ordering::SeqCst);
 }

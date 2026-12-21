@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ma_core::{Family, Param, Pcr, Severity};
+use ma_core::{Family, Indicator, IndicatorState, Param, Pcr, Severity};
 use ma_io::ReadAt;
 use ma_io::testing::MemSource;
 use ma_store::{MessageFilter, PageFrom, RunKind, Store, StoreOptions, StoredMessage, Workspace};
@@ -177,6 +177,16 @@ fn analyse(data: Vec<u8>, soft: &[u64]) -> (Arc<TransportAnalysis>, Arc<Store>, 
     (ta, store, index)
 }
 
+/// État de 1.4 sur `pid` dans l'analyse courante.
+fn cc_state(ta: &TransportAnalysis, pid: u16) -> IndicatorState {
+    ta.states()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.indicator == Indicator::Continuity && r.pid == Some(pid))
+        .map(|r| r.state)
+        .unwrap()
+}
+
 fn reconstructed(m: &StoredMessage) -> bool {
     m.params
         .iter()
@@ -215,6 +225,8 @@ fn soft_boundary_downgrades_first_packet_of_each_pid() {
     };
     let (ta, store, index) = analyse(data, &[b]);
     check(&tr_messages(&store));
+    // Un défaut franc sur le PID en plus du défaut rétrogradé : 1.4 reste en erreur.
+    assert_eq!(cc_state(&ta, AUDIO), IndicatorState::Error);
     // La limite reconstituée n'ouvre aucune époque.
     assert_eq!(index.epochs(1).len(), 1, "{:?}", index.epochs(1));
     // Réanalyse : mêmes limites.
@@ -228,7 +240,8 @@ fn soft_boundary_downgrades_first_packet_of_each_pid() {
 fn soft_boundary_marks_cc_and_pcr_defects_at_the_join() {
     let (data, cut) = joined();
     // Sans limite reconstituée : erreurs de continuité, PCR sans marque (décision 8).
-    let (_ta, plain, _) = analyse(data.clone(), &[]);
+    let (plain_ta, plain, _) = analyse(data.clone(), &[]);
+    assert_eq!(cc_state(&plain_ta, VIDEO), IndicatorState::Error);
     let msgs = tr_messages(&plain);
     let cc: Vec<_> = msgs.iter().filter(|m| m.id == CC_ERROR).collect();
     assert_eq!(cc.len(), 3, "{msgs:?}");
@@ -238,7 +251,11 @@ fn soft_boundary_marks_cc_and_pcr_defects_at_the_join() {
     );
     // Limite reconstituée à la jonction : les 3 PID (PAT, PMT, vidéo) rétrogradés et marqués,
     // le saut de PCR marqué.
-    let (_ta, soft, index) = analyse(data, &[cut]);
+    let (soft_ta, soft, index) = analyse(data, &[cut]);
+    // L'indicateur 1.4 suit la rétrogradation : ses seuls défauts sont à la limite.
+    for pid in [0, PMT_PID, VIDEO] {
+        assert_eq!(cc_state(&soft_ta, pid), IndicatorState::Warning, "{pid:#x}");
+    }
     let msgs = tr_messages(&soft);
     let cc: Vec<_> = msgs.iter().filter(|m| m.id == CC_ERROR).collect();
     assert_eq!(cc.len(), 3, "{msgs:?}");

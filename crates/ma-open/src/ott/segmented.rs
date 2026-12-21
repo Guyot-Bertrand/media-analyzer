@@ -250,9 +250,8 @@ impl SegmentedSource {
                 (None, Err(e)) => (0, None, Some(missing_kind(&e))),
             };
             let key = match (p.key, &prev_key) {
-                (Some(k), Some(prev)) if **prev == k => Some(Arc::clone(prev)),
-                (Some(k), _) => Some(Arc::new(k)),
-                (None, _) => None,
+                (Some(k), Some(prev)) if **prev == *k => Some(Arc::clone(prev)),
+                (k, _) => k,
             };
             prev_key.clone_from(&key);
             let end = at

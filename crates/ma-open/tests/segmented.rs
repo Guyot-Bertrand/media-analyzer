@@ -302,12 +302,12 @@ fn discontinuity_marked() {
 fn key_info_kept_per_row() {
     let fx = Fixture::new();
     let mut plan = fx.plan();
-    plan[1].key = Some(ma_open::ott::KeyInfo {
+    plan[1].key = Some(Arc::new(ma_open::ott::KeyInfo {
         method: "AES-128".into(),
         uri: Some("k.bin".into()),
         iv: Some([7; 16]),
         keyformat: Some("identity".into()),
-    });
+    }));
     let (_src, table) = fx.build(plan).unwrap();
     let rows = table.rows(0, 3);
     let k = rows[1].key.as_ref().unwrap();

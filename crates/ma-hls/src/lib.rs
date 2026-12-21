@@ -43,6 +43,10 @@ pub const MAX_FINDINGS_PER_MESSAGE: usize = 1_000;
 /// élément ignoré).
 pub const MAX_URI_BYTES: usize = 8 << 10;
 
+/// Longueur maximale d'un `KEYFORMAT`, d'un `KEYFORMATVERSIONS` ou d'un `METHOD` inconnu
+/// (au-delà : `hls-malformed-attribute`, clé ignorée comme une clé illisible).
+pub const MAX_KEY_ATTRIBUTE_BYTES: usize = 1 << 10;
+
 /// Segments (et `EXT-X-DATERANGE`) gardés au plus par playlist média ; au-delà,
 /// `hls-too-many-entries`. Avec la place d'un segment dans le modèle (environ 130 octets plus son
 /// URI telle qu'écrite), le modèle d'une playlist reste sous la centaine de Mo.

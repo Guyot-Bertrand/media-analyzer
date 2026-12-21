@@ -648,10 +648,12 @@ fn fetch_all(
 
 // ------------------------------------------------------------------ variante
 
-/// Plan des segments d'une playlist média.
+/// Plan des segments d'une playlist média. Une clé de la playlist (déjà partagée par `ma_hls`)
+/// donne une seule [`KeyInfo`], partagée par tous ses segments.
 pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
     let mut start = 0.0;
     let mut out = Vec::with_capacity(media.segments.len());
+    let mut keys: HashMap<*const Key, Arc<KeyInfo>> = HashMap::new();
     for s in &media.segments {
         // Résolution vérifiée à la lecture ; une URI qui ne se résoudrait plus reste listée,
         // injoignable (schéma refusé par le résolveur).
@@ -668,9 +670,14 @@ pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
             discontinuity: s.discontinuity,
             key: s
                 .key
-                .as_deref()
+                .as_ref()
                 .filter(|k| k.method != KeyMethod::None)
-                .map(key_info),
+                .map(|k| {
+                    Arc::clone(
+                        keys.entry(Arc::as_ptr(k))
+                            .or_insert_with(|| Arc::new(key_info(k))),
+                    )
+                }),
         });
         start += s.duration;
     }
@@ -1126,6 +1133,23 @@ mod tests {
         v.codecs = Some("mp4a.40.2".into());
         v.resolution = Some((640, 360));
         assert!(is_video(&v));
+    }
+
+    #[test]
+    fn plan_shares_one_key_allocation() {
+        let base = Url::parse("http://h/a/index.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n\
+                    #EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",KEYFORMAT=\"identity\"\n\
+                    #EXTINF:2,\ns0.ts\n#EXTINF:2,\ns1.ts\n#EXTINF:2,\ns2.ts\n#EXT-X-ENDLIST\n";
+        let (Playlist::Media(media), _) = ma_hls::parse(text, &base).unwrap() else {
+            panic!("playlist média attendue");
+        };
+        let plan = plan_of(&media);
+        let first = plan[0].key.as_ref().unwrap();
+        assert!(
+            plan.iter()
+                .all(|p| Arc::ptr_eq(p.key.as_ref().unwrap(), first))
+        );
     }
 
     #[test]

@@ -1084,3 +1084,43 @@ fn variants_are_capped() {
     assert_eq!(param(over[0], "kind"), &text("variants"));
     assert_eq!(param(over[0], "omitted"), &Param::UInt(1));
 }
+
+/// `KEYFORMAT`, `KEYFORMATVERSIONS` et `METHOD` inconnu de plus de `MAX_KEY_ATTRIBUTE_BYTES`
+/// octets : `hls-malformed-attribute`, clé ignorée (la précédente reste en vigueur), comme une
+/// clé illisible. À la limite, la clé est gardée.
+#[covers("HLS.PARSE.02")]
+#[test]
+fn over_long_key_attributes_are_refused() {
+    let max = ma_hls::MAX_KEY_ATTRIBUTE_BYTES;
+    let head = "#EXTM3U\n#EXT-X-VERSION:5\n#EXT-X-TARGETDURATION:6\n";
+    for (attr, quoted) in [
+        ("KEYFORMAT", true),
+        ("KEYFORMATVERSIONS", true),
+        ("METHOD", false),
+    ] {
+        for (len, kept) in [(max, true), (max + 1, false)] {
+            let v = "x".repeat(len);
+            let v = if quoted { format!("\"{v}\"") } else { v };
+            let key = if attr == "METHOD" {
+                format!("#EXT-X-KEY:METHOD={v},URI=\"k.bin\"")
+            } else {
+                format!("#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",{attr}={v}")
+            };
+            let (m, f) = media(&format!(
+                "{head}#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"a.bin\"\n#EXTINF:6,\ns0.ts\n{key}\n\
+                 #EXTINF:6,\ns1.ts\n#EXT-X-ENDLIST\n"
+            ));
+            let k1 = m.segments[1].key.as_ref().unwrap();
+            assert_eq!(
+                k1.method == KeyMethod::SampleAes,
+                !kept,
+                "{attr} {len} : {k1:?}"
+            );
+            let bad = of(&f, "hls-malformed-attribute");
+            assert_eq!(bad.is_empty(), kept, "{attr} {len} : {f:?}");
+            if !kept {
+                assert_eq!(bad, [(7, Severity::Error)]);
+            }
+        }
+    }
+}

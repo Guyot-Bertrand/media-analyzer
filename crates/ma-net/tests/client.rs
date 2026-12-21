@@ -646,3 +646,69 @@ fn get_range_or_whole_takes_full_body_from_server_without_range() {
     let e = c.get(&url, Some(100..300), 200, &no_cancel()).unwrap_err();
     assert_eq!(e.kind, NetErrorKind::Protocol);
 }
+
+/// Ressource réécrite à la même taille : `ETag` (taille et date) changé, `Modified` ; la copie en
+/// mémoire d'un serveur sans lecture partielle, elle, ne change jamais.
+#[ma_trace::covers("NET.HTTP.06")]
+#[test]
+fn same_length_rewrite_detected_and_memory_copy_unchanged() {
+    let data = pattern(5000);
+    let (dir, server) = server_with("a.ts", &data);
+    std::fs::write(dir.path().join("b.ts"), &data).unwrap();
+    server.fault("/b.ts", Fault::NoRange);
+    let src = HttpSource::open(client(), server.url("/a.ts"), Arc::default()).unwrap();
+    let mem = HttpSource::open(client(), server.url("/b.ts"), Arc::default()).unwrap();
+    assert!(mem.is_in_memory());
+    src.check_unchanged().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let mut other = data.clone();
+    other[0] ^= 0xFF;
+    std::fs::write(dir.path().join("a.ts"), &other).unwrap();
+    std::fs::write(dir.path().join("b.ts"), &other).unwrap();
+    assert!(matches!(src.check_unchanged(), Err(IoError::Modified)));
+    mem.check_unchanged().unwrap();
+    let mut buf = [0u8; 1];
+    mem.read_at(0, &mut buf).unwrap();
+    assert_eq!(buf[0], data[0], "copie en mémoire, pas relue");
+}
+
+/// La source garde l'URL atteinte après redirection ; son `Debug` dit l'URL, la taille et le
+/// mode, jamais le contenu.
+#[ma_trace::covers("NET.HTTP.01", "NET.HTTP.02")]
+#[test]
+fn source_keeps_final_url_and_debug_shows_mode() {
+    let data = pattern(3000);
+    let (dir, server) = server_with("b.ts", &data);
+    std::fs::write(dir.path().join("c.ts"), &data).unwrap();
+    server.fault("/a.ts", Fault::Redirect("/b.ts".into()));
+    server.fault("/c.ts", Fault::NoRange);
+    let c = client_with(|cfg| cfg.read_timeout = Duration::from_secs(7));
+    assert_eq!(c.config().read_timeout, Duration::from_secs(7));
+    assert!(format!("{c:?}").contains("HttpClient"));
+    let ranged = HttpSource::open(Arc::clone(&c), server.url("/a.ts"), Arc::default()).unwrap();
+    assert_eq!(ranged.url(), &server.url("/b.ts"));
+    let shown = format!("{ranged:?}");
+    assert!(
+        shown.contains("/b.ts") && shown.contains("3000") && shown.contains("range"),
+        "{shown}"
+    );
+    let mem = HttpSource::open(c, server.url("/c.ts"), Arc::default()).unwrap();
+    assert!(format!("{mem:?}").contains("mémoire"));
+}
+
+/// Redirection vers un schéma autre que HTTP(S), ou illisible : erreur typée, sans la suivre.
+#[ma_trace::covers("NET.HTTP.03")]
+#[test]
+fn bad_redirects_are_typed_errors() {
+    let (_dir, server) = server_with("b.ts", &pattern(10));
+    server.fault("/ftp", Fault::Redirect("ftp://127.0.0.1/b.ts".into()));
+    server.fault("/file", Fault::Redirect("file:///etc/passwd".into()));
+    server.fault("/bad", Fault::Redirect("http://[::1".into()));
+    for path in ["/ftp", "/file", "/bad"] {
+        let err = client()
+            .get(&server.url(path), None, 1000, &no_cancel())
+            .unwrap_err();
+        assert_eq!(err.kind, NetErrorKind::Protocol, "{path} : {err:?}");
+        assert_eq!(gets(&server, path), 1, "{path}");
+    }
+}

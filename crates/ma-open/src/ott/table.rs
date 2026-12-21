@@ -49,7 +49,8 @@ pub struct SegmentPlan {
     pub byterange: Option<ByteRange>,
     /// `EXT-X-DISCONTINUITY` précède ce segment.
     pub discontinuity: bool,
-    pub key: Option<KeyInfo>,
+    /// Clé en vigueur, partagée par tous les segments qui l'ont (une allocation par clé).
+    pub key: Option<Arc<KeyInfo>>,
 }
 
 /// État d'un segment.

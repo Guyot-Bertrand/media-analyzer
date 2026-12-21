@@ -20,7 +20,10 @@
 //! - **Quand** : jamais à l'ouverture du manifeste. [`reconstruct_variant`] est la 1re phase du
 //!   contrôle de fond (moteur) ; son résultat va à [`crate::VariantInput::reconstructed`].
 //! - **Annulation** : le jeton est observé par tranches de 50 ms ; les sondages en cours ne
-//!   sont pas attendus (bornés par les délais du client et par le jeton du résolveur).
+//!   sont pas attendus. Borne des fils détachés : au plus 4 fils de sondage ([`NET_CONNECTIONS`])
+//!   et 1 fil de listage par appel, chacun se termine après sa requête en cours, dans les délais
+//!   de connexion et de lecture du client, en 50 ms au plus quand le jeton passé est celui de la
+//!   session (que le résolveur garde aussi).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,7 +81,8 @@ impl UriPattern {
         u64::try_from(i128::from(number) - i128::from(self.offset)).ok()
     }
 
-    /// Nom (dernier élément du chemin et requête) du segment de numéro `number`.
+    /// Nom (dernier élément du chemin et requête) du segment de numéro `number`. La largeur est
+    /// bornée à 19 chiffres (un motif construit par l'appelant n'alloue jamais plus).
     #[must_use]
     pub fn name(&self, number: u64) -> String {
         format!(
@@ -86,8 +90,13 @@ impl UriPattern {
             self.prefix,
             number,
             self.suffix,
-            w = self.width
+            w = self.width.min(MAX_DIGITS)
         )
+    }
+
+    /// Motif utilisable : largeur d'au plus 19 chiffres (celle d'un `u64` écrit).
+    fn is_valid(&self) -> bool {
+        self.width <= MAX_DIGITS
     }
 
     /// Numéro d'un nom qui suit le motif.
@@ -302,7 +311,7 @@ pub(crate) fn reconstruct_within(
     let (Some(first), Some(last)) = (listed.first(), listed.last()) else {
         return Ok(empty(Discovery::Probe));
     };
-    if listed.iter().any(|p| p.byterange.is_some()) {
+    if listed.iter().any(|p| p.byterange.is_some()) || !pattern.is_valid() {
         return Ok(empty(Discovery::Probe));
     }
     let (Some(first_n), Some(last_n)) = (pattern.number(first.seq), pattern.number(last.seq))
@@ -387,7 +396,7 @@ struct Maker {
     template: Url,
     dir: String,
     pattern: UriPattern,
-    key: Option<super::KeyInfo>,
+    key: Option<Arc<super::KeyInfo>>,
 }
 
 impl Maker {
@@ -398,7 +407,11 @@ impl Maker {
             .rsplit_once('/')
             .map_or_else(|| "/".to_string(), |(d, _)| format!("{d}/"));
         let key = listed[0].key.clone();
-        let key = listed.iter().all(|p| p.key == key).then_some(key).flatten();
+        let key = listed
+            .iter()
+            .all(|p| p.key.as_deref() == key.as_deref())
+            .then_some(key)
+            .flatten();
         Maker {
             template,
             dir,
@@ -473,7 +486,12 @@ impl<'c> Prober<'c> {
                             if stop.load(Ordering::SeqCst) {
                                 break;
                             }
-                            let r = resolver.exists(&Location::Url(url));
+                            // Un résolveur qui panique rend un échec (absence) : le lot n'attend
+                            // jamais un résultat qui ne viendra pas.
+                            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                resolver.exists(&Location::Url(url))
+                            }))
+                            .unwrap_or(Err(IoError::InvalidData("ott-probe-panic")));
                             if res_tx.send((i, r)).is_err() {
                                 break;
                             }
@@ -621,7 +639,11 @@ pub fn reconstruct_variant(
             ),
     ];
     let first_key = listed.first().and_then(|p| p.key.clone());
-    if !r.is_empty() && listed.iter().any(|p| p.key != first_key) {
+    if !r.is_empty()
+        && listed
+            .iter()
+            .any(|p| p.key.as_deref() != first_key.as_deref())
+    {
         msgs.push(variant_message(
             &HLS_RECONSTRUCT_KEY_UNKNOWN,
             Severity::Warning,
@@ -686,6 +708,51 @@ mod tests {
             ..p
         };
         assert_eq!(p.number(u64::MAX), None);
+    }
+
+    #[test]
+    fn caller_built_huge_width_is_bounded() {
+        let p = UriPattern {
+            prefix: "s".into(),
+            width: usize::MAX,
+            suffix: ".ts".into(),
+            offset: 0,
+        };
+        assert!(!p.is_valid());
+        assert_eq!(p.name(5), format!("s{:019}.ts", 5));
+    }
+
+    /// Résolveur qui panique au sondage d'un seul numéro (les autres fils restent vivants : sans
+    /// rattrapage, le lot attendrait ce résultat sans fin).
+    struct Panicky;
+    impl Resolver for Panicky {
+        fn open(&self, _: &Location) -> Result<ma_io::Source, IoError> {
+            Err(IoError::InvalidData("test"))
+        }
+        fn allows_local_files(&self) -> bool {
+            false
+        }
+        fn exists(&self, loc: &Location) -> Result<bool, IoError> {
+            assert!(
+                !matches!(loc, Location::Url(u) if u.path().ends_with("seg1.ts")),
+                "sondage"
+            );
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn panicking_resolver_does_not_hang_the_probe() {
+        let r: Arc<dyn Resolver> = Arc::new(Panicky);
+        let base = Url::parse("http://h/v/seg5.ts").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut prober = Prober::new(&r, &cancel, &base);
+        let urls: Vec<Option<Url>> = (0..4)
+            .map(|k| Some(base.join(&format!("seg{k}.ts")).unwrap()))
+            .collect();
+        let t0 = std::time::Instant::now();
+        assert_eq!(prober.probe(&urls).unwrap(), vec![true, false, true, true]);
+        assert!(t0.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

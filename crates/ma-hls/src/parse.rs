@@ -14,8 +14,8 @@ use crate::model::{
     MediaSegment, Playlist, PlaylistType, Rendition, RenditionKind, Uri, Variant,
 };
 use crate::{
-    Finding, HlsError, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, MAX_SEGMENTS_PER_PLAYLIST,
-    MAX_URI_BYTES, MAX_VARIANTS_PER_PLAYLIST,
+    Finding, HlsError, MAX_FINDINGS_PER_MESSAGE, MAX_KEY_ATTRIBUTE_BYTES, MAX_PARAM_CHARS,
+    MAX_SEGMENTS_PER_PLAYLIST, MAX_URI_BYTES, MAX_VARIANTS_PER_PLAYLIST,
 };
 
 /// Balises reconnues mais pas modélisées (RFC 8216 et sa révision) : ni constat ni effet.
@@ -694,6 +694,19 @@ impl<'a> Reader<'a> {
             }
             return None;
         };
+        // Valeurs libres bornées : une clé est partagée, mais copiée dans le modèle et dans les
+        // tables des variantes.
+        for attr in ["METHOD", "KEYFORMAT", "KEYFORMATVERSIONS"] {
+            let v = if attr == "METHOD" {
+                Some(method_text)
+            } else {
+                a.string(attr, &mut Sink::default())
+            };
+            if let Some(v) = v.filter(|v| v.len() > MAX_KEY_ATTRIBUTE_BYTES) {
+                self.sink.malformed(n, name, attr, v);
+                return None;
+            }
+        }
         let method = match method_text {
             "NONE" => KeyMethod::None,
             "AES-128" => KeyMethod::Aes128,
