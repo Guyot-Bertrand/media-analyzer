@@ -6,12 +6,18 @@
 //! bases : à chaque mise en cache, les segments les moins récemment lus (tous caches de
 //! l'instance confondus) sont libérés d'abord. Un segment qui ne tiendrait pas même caches vidés
 //! n'est pas gardé ([`StoreError::WorkspaceFull`]) et rien n'est libéré pour lui.
+//!
+//! Un segment s'écrit sous un nom temporaire unique (`<clé>.<n>.tmp`), hors du verrou de la
+//! borne (sa place est réservée), puis prend son nom `<clé>.seg` par `rename` : un lecteur ne
+//! voit jamais qu'un fichier complet, même si le segment est libéré puis remis en cache pendant
+//! sa lecture.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ma_io::IoError;
@@ -29,16 +35,38 @@ struct Entry {
 #[derive(Debug, Default)]
 struct State {
     entries: HashMap<u32, Entry>,
+    /// Octets des segments en cache.
     bytes: u64,
+    /// Octets réservés par les mises en cache en cours d'écriture (comptés dans la borne).
+    reserved: u64,
 }
+
+/// Crochet de test (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+type Hook = Box<dyn Fn() + Send + Sync>;
 
 /// Cache de segments d'une source segmentée, sur disque dans l'espace de travail. Créé par
 /// [`Workspace::create_seg_cache`] ; son dossier est supprimé au `Drop`, comme une base.
-#[derive(Debug)]
 pub struct SegCache {
     workspace: Arc<Workspace>,
     dir: PathBuf,
     state: Mutex<State>,
+    /// Suffixe des noms temporaires (unique dans le cache).
+    next_tmp: AtomicU64,
+    /// Appelé par `read_at` entre la recherche du segment et l'ouverture de son fichier.
+    #[cfg(feature = "test-hooks")]
+    read_hook: Mutex<Option<Arc<Hook>>>,
+    /// Appelé par `put` à mi-écriture du fichier temporaire.
+    #[cfg(feature = "test-hooks")]
+    write_hook: Mutex<Option<Arc<Hook>>>,
+}
+
+impl std::fmt::Debug for SegCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SegCache")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SegCache {
@@ -47,6 +75,11 @@ impl SegCache {
             workspace,
             dir,
             state: Mutex::new(State::default()),
+            next_tmp: AtomicU64::new(0),
+            #[cfg(feature = "test-hooks")]
+            read_hook: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            write_hook: Mutex::new(None),
         }
     }
 
@@ -64,9 +97,37 @@ impl SegCache {
         &self.dir
     }
 
+    /// Tests : crochet appelé par `read_at` entre la recherche du segment et l'ouverture de son
+    /// fichier (`None` : retiré).
+    #[cfg(feature = "test-hooks")]
+    pub fn set_read_hook(&self, hook: Option<Hook>) {
+        *self
+            .read_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = hook.map(Arc::new);
+    }
+
+    /// Tests : crochet appelé par `put` après la première moitié du fichier temporaire.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_write_hook(&self, hook: Option<Hook>) {
+        *self
+            .write_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = hook.map(Arc::new);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn run_hook(slot: &Mutex<Option<Arc<Hook>>>) {
+        let h = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(h) = h {
+            h();
+        }
+    }
+
     /// Lit le segment `key` à partir de `offset` dans `buf` : `Some(n)` octets lus (moins que
     /// `buf` à la fin du segment, 0 au-delà), `None` si le segment n'est pas (ou plus) en cache.
-    /// La lecture fait du segment le plus récemment lu.
+    /// La lecture fait du segment le plus récemment lu. Le fichier lu est toujours complet
+    /// (voir la documentation du module).
     ///
     /// # Errors
     /// Lecture du fichier en échec ([`IoError::Os`]).
@@ -78,6 +139,8 @@ impl SegCache {
             };
             e.last_use = self.workspace.seg_tick();
         }
+        #[cfg(feature = "test-hooks")]
+        Self::run_hook(&self.read_hook);
         // Libéré entre-temps (autre fil) : comme absent.
         let f = match File::open(self.file(key)) {
             Ok(f) => f,
@@ -100,24 +163,39 @@ impl SegCache {
     /// Libère d'abord les segments les moins récemment lus si la borne l'exige. Un segment plus
     /// gros que la place libérable n'est pas mis en cache : `Err(StoreError::WorkspaceFull)`,
     /// rien n'est écrit ni libéré, et l'appelant sert la lecture depuis ses octets sans les
-    /// garder.
+    /// garder. L'écriture se fait hors du verrou de la borne, sur une place réservée.
     ///
     /// # Errors
-    /// [`StoreError::WorkspaceFull`] ; `Io` si l'écriture échoue (le fichier partiel est
+    /// [`StoreError::WorkspaceFull`] ; `Io` si l'écriture échoue (le fichier temporaire est
     /// supprimé).
     pub fn put(&self, key: u32, bytes: &[u8]) -> Result<(), StoreError> {
+        let len = bytes.len() as u64;
+        {
+            let _g = self.workspace.budget_guard();
+            if self.touch(key) {
+                return Ok(());
+            }
+            if !self.workspace.make_room(len) {
+                return Err(StoreError::WorkspaceFull);
+            }
+            self.state().reserved += len;
+        }
+        let n = self.next_tmp.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.dir.join(format!("{key}.{n}.tmp"));
+        let written = self.write_tmp(&tmp, bytes);
         let _g = self.workspace.budget_guard();
-        if let Some(e) = self.state().entries.get_mut(&key) {
-            e.last_use = self.workspace.seg_tick();
+        self.state().reserved -= len;
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        // Mis en cache entre-temps par un autre fil : le sien est gardé.
+        if self.touch(key) {
+            let _ = fs::remove_file(&tmp);
             return Ok(());
         }
-        let len = bytes.len() as u64;
-        if !self.workspace.make_room(len) {
-            return Err(StoreError::WorkspaceFull);
-        }
-        let path = self.file(key);
-        if let Err(e) = write_new(&path, bytes) {
-            let _ = fs::remove_file(&path);
+        if let Err(e) = fs::rename(&tmp, self.file(key)) {
+            let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
         let mut st = self.state();
@@ -132,6 +210,41 @@ impl SegCache {
         Ok(())
     }
 
+    /// Rend le segment `key` le plus récent ; faux s'il n'est pas en cache.
+    fn touch(&self, key: u32) -> bool {
+        match self.state().entries.get_mut(&key) {
+            Some(e) => {
+                e.last_use = self.workspace.seg_tick();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Écrit `bytes` dans le fichier neuf `tmp` (0600, création exclusive : jamais à travers un
+    /// lien).
+    #[cfg_attr(
+        not(feature = "test-hooks"),
+        allow(clippy::unused_self, reason = "sert au crochet de test")
+    )]
+    fn write_tmp(&self, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let mut f = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(tmp)?;
+        #[cfg(feature = "test-hooks")]
+        {
+            let (a, b) = bytes.split_at(bytes.len() / 2);
+            f.write_all(a)?;
+            f.flush()?;
+            Self::run_hook(&self.write_hook);
+            f.write_all(b)
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        f.write_all(bytes)
+    }
+
     /// Vrai si le segment `key` est en cache.
     #[must_use]
     pub fn contains(&self, key: u32) -> bool {
@@ -144,6 +257,12 @@ impl SegCache {
         self.state().bytes
     }
 
+    /// Octets comptés dans la borne : en cache et réservés par les écritures en cours.
+    pub(crate) fn charged_bytes(&self) -> u64 {
+        let st = self.state();
+        st.bytes + st.reserved
+    }
+
     /// Segment le moins récemment lu : `(clé, instant)`.
     pub(crate) fn oldest(&self) -> Option<(u32, u64)> {
         self.state()
@@ -153,7 +272,7 @@ impl SegCache {
             .map(|(k, e)| (*k, e.last_use))
     }
 
-    /// Libère le segment `key` (son fichier d'abord retiré de la table : une lecture qui le
+    /// Libère le segment `key` (retiré de la table avant son fichier : une lecture qui le
     /// trouve absent rend `None`).
     pub(crate) fn evict(&self, key: u32) {
         let removed = {
@@ -168,26 +287,6 @@ impl SegCache {
             let _ = fs::remove_file(self.file(key));
         }
     }
-}
-
-/// Écrit `bytes` dans un fichier neuf `path` (0600, création exclusive : jamais à travers un
-/// lien). Un reste d'une écriture interrompue au même nom est d'abord retiré.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let open = || {
-        File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-    };
-    let mut f = match open() {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            fs::remove_file(path)?;
-            open()?
-        }
-        other => other?,
-    };
-    f.write_all(bytes)
 }
 
 impl Drop for SegCache {

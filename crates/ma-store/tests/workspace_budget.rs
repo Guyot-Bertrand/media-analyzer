@@ -404,3 +404,108 @@ fn low_disk_is_reported_without_failing() {
     assert!(ws.low_disk().is_none());
     assert_eq!(ws.usage().unwrap().max_bytes, None);
 }
+
+/// Revue de la Tâche 5 (I1) : un lecteur qui a trouvé le segment, puis le voit libéré et remis
+/// en cache pendant qu'il ouvre le fichier, ne lit jamais un fichier en cours d'écriture.
+#[ma_trace::covers("SEG.TABLE.04")]
+#[test]
+fn reader_never_sees_a_partial_segment() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    let d = private_tempdir();
+    let ws = open(d.path());
+    let cache = ws.create_seg_cache().unwrap();
+    let seg = pattern(mib(1.0), 5);
+    cache.put(1, &seg).unwrap();
+    let (half_tx, half_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = std::sync::Mutex::new(go_rx);
+    // Écriture retenue à mi-fichier jusqu'au signal.
+    cache.set_write_hook(Some(Box::new(move || {
+        let _ = half_tx.send(());
+        let _ = go_rx.lock().unwrap().recv_timeout(Duration::from_secs(10));
+    })));
+    let writer = std::sync::Mutex::new(None);
+    let fired = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let (ws2, c2) = (Arc::clone(&ws), Arc::clone(&cache));
+        let seg2 = seg.clone();
+        let (writer, fired) = (&writer, &fired);
+        let hook = move || {
+            if fired.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            // Le segment est libéré (borne minuscule), puis remis en cache par un autre fil,
+            // retenu à mi-écriture.
+            ws2.set_max_bytes(Some(1));
+            ws2.over_budget();
+            ws2.set_max_bytes(None);
+            assert!(!c2.contains(1));
+            let c3 = Arc::clone(&c2);
+            let seg3 = seg2.clone();
+            *writer.lock().unwrap() = Some(std::thread::spawn(move || c3.put(1, &seg3)));
+            half_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        };
+        // `Fn` 'static demandé : le crochet passe par un canal vers ce fil.
+        let (call_tx, call_rx) = mpsc::channel::<mpsc::Sender<()>>();
+        let call_tx = std::sync::Mutex::new(call_tx);
+        cache.set_read_hook(Some(Box::new(move || {
+            let (done_tx, done_rx) = mpsc::channel();
+            let _ = call_tx.lock().unwrap().send(done_tx);
+            let _ = done_rx.recv_timeout(Duration::from_secs(20));
+        })));
+        s.spawn(move || {
+            if let Ok(done) = call_rx.recv_timeout(Duration::from_secs(20)) {
+                hook();
+                let _ = done.send(());
+            }
+        });
+        let mut buf = vec![0u8; seg.len()];
+        let got = cache.read_at(1, 0, &mut buf).unwrap();
+        // Absent (le lecteur relira par le réseau) ou complet, jamais tronqué.
+        match got {
+            None => {}
+            Some(n) => {
+                assert_eq!(
+                    n,
+                    seg.len(),
+                    "lecture tronquée d'un fichier en cours d'écriture"
+                );
+                assert_eq!(buf, seg);
+            }
+        }
+        assert_eq!(
+            got, None,
+            "le nom définitif n'existe pas pendant l'écriture"
+        );
+        cache.set_read_hook(None);
+    });
+    go_tx.send(()).unwrap();
+    let h = writer.lock().unwrap().take().unwrap();
+    h.join().unwrap().unwrap();
+    cache.set_write_hook(None);
+    let mut buf = vec![0u8; seg.len()];
+    assert_eq!(cache.read_at(1, 0, &mut buf).unwrap(), Some(seg.len()));
+    assert_eq!(buf, seg);
+    // Aucun fichier temporaire laissé.
+    let left: Vec<String> = fs::read_dir(cache.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, vec!["1.seg".to_owned()]);
+}
+
+#[ma_trace::covers("WORK.MAX.01")]
+#[test]
+fn usage_separates_instance_bytes() {
+    let d = private_tempdir();
+    let ws = open(d.path());
+    let other = open(d.path());
+    let oc = other.create_seg_cache().unwrap();
+    oc.put(1, &pattern(3000, 1)).unwrap();
+    let cache = ws.create_seg_cache().unwrap();
+    cache.put(1, &pattern(1000, 1)).unwrap();
+    let u = ws.usage().unwrap();
+    assert_eq!(u.used_bytes, 4000);
+    assert_eq!(u.instance_bytes, 1000);
+}
