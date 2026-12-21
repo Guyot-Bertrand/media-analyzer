@@ -9,6 +9,8 @@
 //! - [`check_catalog`], [`check_syntax`], [`read_entries`] : cohérence des catalogues Fluent avec les messages déclarés,
 //!   et catalogues sans entrée illisible.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
+//! - [`http::TestServer`] (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
+//!   injectables ; binaire `test-http-server` pour les tests e2e.
 //! - [`vm_hwm`], [`reset_vm_hwm`] : pic de mémoire résidente (tests de mémoire bornée).
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
 //!   [`tsduck_pcrverify`], [`tsduck_pcrextract`], [`tsduck_pid_stats`]…).
@@ -24,6 +26,8 @@ mod conformance;
 mod corpus;
 mod corrupt;
 mod frame_code;
+#[cfg(feature = "http")]
+pub mod http;
 mod memory;
 mod oracle;
 mod trace;

@@ -414,3 +414,13 @@ export-view-scan-progressive = Progressif
 export-view-scan-interlaced = Entrelacé
 export-view-scan-unknown = Inconnu
 export-view-chroma-monochrome = Monochrome
+
+# Sources réseau (ma-net)
+net-unreachable = Serveur injoignable : { $url } ({ $detail }).
+net-timeout = Délai dépassé : le serveur ne répond plus ({ $url }, { $detail }).
+net-status = Le serveur a refusé la requête : statut HTTP { $status } ({ $url }, { $detail }).
+net-certificate = Certificat refusé : la connexion sécurisée n'a pas pu être vérifiée ({ $url }, { $detail }).
+net-protocol = Réponse du serveur invalide ou interrompue ({ $url }, { $detail }).
+net-too-large = Ressource trop grande pour être lue d'un bloc : plus de { $limit } octets (serveur sans lecture partielle, ou réponse au-delà du plafond) ({ $url }).
+net-cancelled = Requête annulée ({ $url }).
+net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat »).

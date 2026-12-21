@@ -1,0 +1,576 @@
+//! Client HTTP synchrone, annulable, avec reprises et plafonds. Voir la documentation de la
+//! crate.
+
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ma_io::{IoError, NetErrorKind};
+use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, ResponseExt};
+use url::Url;
+
+/// Copie en mémoire d'une ressource servie sans lecture partielle : plafond.
+pub const MAX_UNRANGED_BYTES: u64 = 64 << 20;
+/// Playlist ou page d'index HTML : plafond.
+pub const MAX_TEXT_BYTES: u64 = 16 << 20;
+/// Redirections suivies au plus.
+pub const MAX_REDIRECTS: u32 = 5;
+/// User-Agent de chaque requête : générique, sans identité.
+pub const USER_AGENT: &str = concat!("media-analyzer/", env!("CARGO_PKG_VERSION"));
+
+/// Tranche d'attente de l'appelant (observation du jeton d'annulation).
+const SLICE: Duration = Duration::from_millis(50);
+/// Débit plancher du corps entier (octets/s) : borne de la vie d'un fil auxiliaire abandonné.
+const MIN_BODY_RATE: u64 = 128 << 10;
+/// Bloc de lecture du corps.
+const CHUNK: usize = 64 << 10;
+/// Délai avant la 1re reprise ; doublé à chaque reprise.
+const RETRY_BASE: Duration = Duration::from_millis(100);
+/// Marge laissée aux délais de `ureq` avant que l'appelant ne constate lui-même le délai
+/// dépassé (le diagnostic de `ureq` est plus précis).
+const SLACK: Duration = Duration::from_millis(200);
+
+/// Réglages du client.
+#[derive(Debug, Clone)]
+pub struct HttpConfig {
+    /// Délai de connexion (TLS compris). Défaut 3 s.
+    pub connect_timeout: Duration,
+    /// Délai de chaque lecture : en-têtes de la réponse, puis chaque bloc du corps (pas la
+    /// réponse entière). Défaut 10 s.
+    pub read_timeout: Duration,
+    /// Reprises après une erreur réseau ou un 5xx, jamais un 4xx. Défaut 2.
+    pub retries: u8,
+    /// PEM : autorités ou certificat de serveur, ajoutés à ceux du système.
+    pub ca_file: Option<PathBuf>,
+    /// Ignorer les erreurs de certificat (pour tout le client) ; les hôtes ouverts malgré une
+    /// erreur sont retenus ([`HttpClient::insecure_hosts`]).
+    pub insecure: bool,
+}
+
+impl Default for HttpConfig {
+    fn default() -> HttpConfig {
+        HttpConfig {
+            connect_timeout: Duration::from_secs(3),
+            read_timeout: Duration::from_secs(10),
+            retries: 2,
+            ca_file: None,
+            insecure: false,
+        }
+    }
+}
+
+/// En-têtes utiles d'une ressource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpMeta {
+    /// `Content-Length` (de la réponse entière pour `HEAD`).
+    pub len: Option<u64>,
+    /// `Accept-Ranges: bytes`.
+    pub accept_ranges: bool,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    /// URL après les redirections.
+    pub final_url: Url,
+}
+
+/// Échec d'une requête : genre, URL demandée, diagnostic technique (non traduit ; pour
+/// `TooLarge`, le plafond en octets).
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("réseau : {kind:?} ({url}) : {detail}")]
+pub struct NetError {
+    pub kind: NetErrorKind,
+    pub url: String,
+    pub detail: String,
+}
+
+impl From<NetError> for IoError {
+    fn from(e: NetError) -> IoError {
+        IoError::Net {
+            kind: e.kind,
+            url: e.url,
+        }
+    }
+}
+
+/// Échec d'un essai : genre, diagnostic, et si l'essai peut être rejoué.
+#[derive(Debug)]
+struct Failure {
+    kind: NetErrorKind,
+    detail: String,
+    retry: bool,
+}
+
+impl Failure {
+    fn new(kind: NetErrorKind, detail: impl Into<String>, retry: bool) -> Failure {
+        Failure {
+            kind,
+            detail: detail.into(),
+            retry,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Head,
+    Get,
+}
+
+/// Client HTTP(S) synchrone. Partageable entre fils (`Arc<HttpClient>`).
+pub struct HttpClient {
+    cfg: HttpConfig,
+    /// Agent qui vérifie les certificats.
+    strict: Agent,
+    /// Agent sans vérification (`insecure`), pour les hôtes dont le certificat a été refusé.
+    lax: Option<Agent>,
+    insecure_hosts: Mutex<BTreeSet<String>>,
+}
+
+impl std::fmt::Debug for HttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpClient")
+            .field("cfg", &self.cfg)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpClient {
+    /// Client selon `cfg`. Les autorités du système sont chargées ici.
+    ///
+    /// # Errors
+    /// `ca_file` illisible ou sans certificat : `NetErrorKind::Certificate`.
+    pub fn new(cfg: HttpConfig) -> Result<HttpClient, NetError> {
+        let mut roots: Vec<Certificate<'static>> = rustls_native_certs::load_native_certs()
+            .certs
+            .iter()
+            .map(|c| Certificate::from_der(c.as_ref()).to_owned())
+            .collect();
+        if let Some(path) = &cfg.ca_file {
+            roots.extend(read_ca_file(path)?);
+        }
+        let roots = Arc::new(roots);
+        let strict = agent(&cfg, &roots, false);
+        let lax = cfg.insecure.then(|| agent(&cfg, &roots, true));
+        Ok(HttpClient {
+            cfg,
+            strict,
+            lax,
+            insecure_hosts: Mutex::new(BTreeSet::new()),
+        })
+    }
+
+    /// Réglages du client.
+    #[must_use]
+    pub fn config(&self) -> &HttpConfig {
+        &self.cfg
+    }
+
+    /// En-têtes de `url` (`HEAD`, redirections suivies).
+    ///
+    /// # Errors
+    /// Voir [`NetErrorKind`] ; `Cancelled` moins de 50 ms après la levée de `cancel`.
+    pub fn head(&self, url: &Url, cancel: &AtomicBool) -> Result<HttpMeta, NetError> {
+        self.call(Method::Head, url, None, 0, cancel)
+            .map(|(meta, _)| meta)
+    }
+
+    /// Corps de `url`, ou de la plage `range` (`Range: bytes=…`, réponse `206` attendue).
+    /// `max_bytes` : plafond du corps ; au-delà, `NetErrorKind::TooLarge` sans lire la suite.
+    ///
+    /// # Errors
+    /// Voir [`NetErrorKind`] ; `Cancelled` moins de 50 ms après la levée de `cancel`, reprises
+    /// comprises.
+    // Signature fixée par le plan M8a (Tâche 4) : la plage est passée par valeur.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn get(
+        &self,
+        url: &Url,
+        range: Option<Range<u64>>,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, NetError> {
+        self.call(Method::Get, url, range.as_ref(), max_bytes, cancel)
+            .map(|(_, body)| body)
+    }
+
+    /// Hôtes ouverts malgré une erreur de certificat (option `insecure`), triés.
+    ///
+    /// # Panics
+    /// Si le verrou est empoisonné.
+    #[must_use]
+    pub fn insecure_hosts(&self) -> Vec<String> {
+        self.insecure_hosts
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn error(url: &Url, f: Failure) -> NetError {
+        NetError {
+            kind: f.kind,
+            url: url.to_string(),
+            detail: f.detail,
+        }
+    }
+
+    fn call(
+        &self,
+        method: Method,
+        url: &Url,
+        range: Option<&Range<u64>>,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> Result<(HttpMeta, Vec<u8>), NetError> {
+        let host = url.host_str().unwrap_or_default().to_string();
+        let mut retried = 0u8;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(Self::error(url, cancelled()));
+            }
+            let known_insecure = self.insecure_hosts.lock().unwrap().contains(&host);
+            let agent = match &self.lax {
+                Some(lax) if known_insecure => lax,
+                _ => &self.strict,
+            };
+            match self.attempt(agent, method, url, range.cloned(), max_bytes, cancel) {
+                Ok(v) => return Ok(v),
+                Err(f) if f.kind == NetErrorKind::Certificate && self.lax.is_some() => {
+                    if known_insecure {
+                        return Err(Self::error(url, f));
+                    }
+                    // Certificat refusé, option `insecure` : l'hôte est retenu, l'essai rejoué
+                    // sans vérification (ce n'est pas une reprise).
+                    self.insecure_hosts.lock().unwrap().insert(host.clone());
+                }
+                Err(f) if f.retry && retried < self.cfg.retries => {
+                    let pause = RETRY_BASE * (1u32 << retried.min(4));
+                    retried += 1;
+                    if !pause_unless_cancelled(pause, cancel) {
+                        return Err(Self::error(url, cancelled()));
+                    }
+                }
+                Err(f) => return Err(Self::error(url, f)),
+            }
+        }
+    }
+
+    /// Un essai, sur un fil auxiliaire ; l'appelant observe `cancel` et la progression.
+    fn attempt(
+        &self,
+        agent: &Agent,
+        method: Method,
+        url: &Url,
+        range: Option<Range<u64>>,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> Result<(HttpMeta, Vec<u8>), Failure> {
+        let job = Job {
+            agent: agent.clone(),
+            method,
+            url: url.clone(),
+            range,
+            max_bytes,
+            body_limit: self.cfg.read_timeout + Duration::from_secs(max_bytes / MIN_BODY_RATE + 1),
+            progress: Arc::new(AtomicU64::new(0)),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let progress = Arc::clone(&job.progress);
+        let stop = Arc::clone(&job.stop);
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("ma-net-http".into())
+            .spawn(move || {
+                let _ = tx.send(job.run());
+            })
+            .map_err(|e| Failure::new(NetErrorKind::Protocol, e.to_string(), false))?;
+        let first_limit = self.cfg.connect_timeout + self.cfg.read_timeout + SLACK;
+        let mut seen = 0u64;
+        let mut since = Instant::now();
+        loop {
+            match rx.recv_timeout(SLICE) {
+                Ok(r) => return r,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Failure::new(
+                        NetErrorKind::Protocol,
+                        "fil de la requête interrompu",
+                        false,
+                    ));
+                }
+            }
+            if cancel.load(Ordering::SeqCst) {
+                stop.store(true, Ordering::SeqCst);
+                return Err(cancelled());
+            }
+            let p = progress.load(Ordering::SeqCst);
+            if p != seen {
+                seen = p;
+                since = Instant::now();
+            }
+            let limit = if p == 0 {
+                first_limit
+            } else {
+                self.cfg.read_timeout + SLACK
+            };
+            if since.elapsed() > limit {
+                stop.store(true, Ordering::SeqCst);
+                return Err(Failure::new(
+                    NetErrorKind::Timeout,
+                    format!("aucune donnée depuis {} ms", limit.as_millis()),
+                    false,
+                ));
+            }
+        }
+    }
+}
+
+fn cancelled() -> Failure {
+    Failure::new(NetErrorKind::Cancelled, String::new(), false)
+}
+
+/// Attend `d` par tranches ; `false` si `cancel` est levé entre-temps.
+fn pause_unless_cancelled(d: Duration, cancel: &AtomicBool) -> bool {
+    let end = Instant::now() + d;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= end {
+            return true;
+        }
+        std::thread::sleep(SLICE.min(end - now));
+    }
+}
+
+fn read_ca_file(path: &std::path::Path) -> Result<Vec<Certificate<'static>>, NetError> {
+    let err = |detail: String| NetError {
+        kind: NetErrorKind::Certificate,
+        url: path.display().to_string(),
+        detail,
+    };
+    let pem = std::fs::read(path).map_err(|e| err(e.to_string()))?;
+    let mut certs = Vec::new();
+    for item in ureq::tls::parse_pem(&pem) {
+        match item {
+            Ok(PemItem::Certificate(c)) => certs.push(c),
+            Ok(_) => {}
+            Err(e) => return Err(err(e.to_string())),
+        }
+    }
+    if certs.is_empty() {
+        return Err(err("aucun certificat PEM".into()));
+    }
+    Ok(certs)
+}
+
+fn agent(cfg: &HttpConfig, roots: &Arc<Vec<Certificate<'static>>>, lax: bool) -> Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::Specific(Arc::clone(roots)))
+        .disable_verification(lax)
+        .build();
+    Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(MAX_REDIRECTS)
+        .max_redirects_will_error(true)
+        .user_agent(USER_AGENT)
+        .timeout_connect(Some(cfg.connect_timeout))
+        .timeout_send_request(Some(cfg.read_timeout))
+        .timeout_recv_response(Some(cfg.read_timeout))
+        .tls_config(tls)
+        .build()
+        .into()
+}
+
+/// Un essai, exécuté sur le fil auxiliaire.
+struct Job {
+    agent: Agent,
+    method: Method,
+    url: Url,
+    range: Option<Range<u64>>,
+    max_bytes: u64,
+    /// Borne du corps entier (`ureq`).
+    body_limit: Duration,
+    /// Compteur de progression (en-têtes reçus, puis chaque bloc du corps).
+    progress: Arc<AtomicU64>,
+    /// Levé par l'appelant qui n'attend plus : le fil s'arrête au bloc suivant.
+    stop: Arc<AtomicBool>,
+}
+
+fn header(resp: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String> {
+    resp.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+impl Job {
+    fn run(self) -> Result<(HttpMeta, Vec<u8>), Failure> {
+        let url = self.url.as_str();
+        let builder = match self.method {
+            Method::Head => self.agent.head(url),
+            Method::Get => self.agent.get(url),
+        };
+        let builder = match &self.range {
+            Some(r) => builder.header(
+                "Range",
+                format!("bytes={}-{}", r.start, r.end.saturating_sub(1)),
+            ),
+            None => builder,
+        };
+        let resp = builder
+            .config()
+            .timeout_recv_body(Some(self.body_limit))
+            .build()
+            .call()
+            .map_err(|e| map_ureq(&e))?;
+        self.progress.fetch_add(1, Ordering::SeqCst);
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(Failure::new(
+                NetErrorKind::Status(status),
+                resp.status().canonical_reason().unwrap_or_default(),
+                status >= 500,
+            ));
+        }
+        let len = header(&resp, "content-length").and_then(|v| v.trim().parse::<u64>().ok());
+        let meta = HttpMeta {
+            len,
+            accept_ranges: header(&resp, "accept-ranges")
+                .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("bytes"))),
+            etag: header(&resp, "etag"),
+            last_modified: header(&resp, "last-modified"),
+            final_url: Url::parse(&resp.get_uri().to_string()).unwrap_or_else(|_| self.url.clone()),
+        };
+        if self.method == Method::Head {
+            return Ok((meta, Vec::new()));
+        }
+        if let Some(r) = &self.range {
+            check_partial(&resp, status, r)?;
+        }
+        if let Some(n) = len
+            && n > self.max_bytes
+        {
+            return Err(too_large(self.max_bytes));
+        }
+        let mut reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+        let cap = usize::try_from(len.unwrap_or(0).min(self.max_bytes)).unwrap_or(0);
+        let mut out = Vec::with_capacity(cap);
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(map_io(&e)),
+            };
+            if out.len() as u64 + n as u64 > self.max_bytes {
+                return Err(too_large(self.max_bytes));
+            }
+            out.extend_from_slice(&buf[..n]);
+            self.progress.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Some(n) = len
+            && (out.len() as u64) < n
+        {
+            return Err(Failure::new(
+                NetErrorKind::Protocol,
+                format!("corps tronqué : {} octets sur {n}", out.len()),
+                true,
+            ));
+        }
+        Ok((meta, out))
+    }
+}
+
+fn too_large(max: u64) -> Failure {
+    Failure::new(NetErrorKind::TooLarge, max.to_string(), false)
+}
+
+/// Une plage demandée attend `206` et un `Content-Range` qui commence au bon octet.
+fn check_partial(
+    resp: &ureq::http::Response<ureq::Body>,
+    status: u16,
+    r: &Range<u64>,
+) -> Result<(), Failure> {
+    if status != 206 {
+        return Err(Failure::new(
+            NetErrorKind::Protocol,
+            format!("statut {status} à une requête Range"),
+            false,
+        ));
+    }
+    let start = header(resp, "content-range").and_then(|v| {
+        let v = v.trim().strip_prefix("bytes")?.trim_start();
+        v.split('-').next()?.trim().parse::<u64>().ok()
+    });
+    if start != Some(r.start) {
+        return Err(Failure::new(
+            NetErrorKind::Protocol,
+            format!("Content-Range ne commence pas à l'octet {}", r.start),
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn map_ureq(e: &ureq::Error) -> Failure {
+    use NetErrorKind as K;
+    use ureq::Error as E;
+    let d = e.to_string();
+    match e {
+        E::StatusCode(c) => Failure::new(K::Status(*c), d, *c >= 500),
+        E::Timeout(_) => Failure::new(K::Timeout, d, false),
+        E::HostNotFound | E::ConnectionFailed => Failure::new(K::Unreachable, d, true),
+        E::Io(io) => map_io(io),
+        E::Rustls(r) => map_rustls(r, d),
+        E::BodyExceedsLimit(n) => too_large(*n),
+        E::Protocol(_) | E::BodyStalled => Failure::new(K::Protocol, d, true),
+        // Boucle de redirections (`TooManyRedirects`, `RedirectFailed`), URL ou en-tête
+        // invalides : rejouer n'y changerait rien.
+        _ => Failure::new(K::Protocol, d, false),
+    }
+}
+
+fn map_rustls(r: &rustls::Error, d: String) -> Failure {
+    match r {
+        rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+            Failure::new(NetErrorKind::Certificate, d, false)
+        }
+        _ => Failure::new(NetErrorKind::Protocol, d, false),
+    }
+}
+
+fn map_io(e: &std::io::Error) -> Failure {
+    use NetErrorKind as K;
+    use std::io::ErrorKind as I;
+    if let Some(inner) = e.get_ref() {
+        if let Some(u) = inner.downcast_ref::<ureq::Error>() {
+            return map_ureq(u);
+        }
+        if let Some(r) = inner.downcast_ref::<rustls::Error>() {
+            return map_rustls(r, e.to_string());
+        }
+    }
+    let d = e.to_string();
+    match e.kind() {
+        I::ConnectionRefused
+        | I::HostUnreachable
+        | I::NetworkUnreachable
+        | I::AddrNotAvailable
+        | I::NotFound => Failure::new(K::Unreachable, d, true),
+        I::TimedOut | I::WouldBlock => Failure::new(K::Timeout, d, false),
+        _ => Failure::new(K::Protocol, d, true),
+    }
+}
