@@ -190,6 +190,21 @@
   source: spec M8 §3.3 (chiffrement), décision 10
   status: validated
 
+# ── Ajout du porteur (2026-12-21) : toutes les boîtes, pas seulement celles de la lecture ──
+
+- id: MP4.PARSE.05
+  title: Registre et décodage général des boîtes
+  description: "Le registre des boîtes connaît les types enregistrés (ISO BMFF, QuickTime, CMAF, DASH, 3GPP, CENC, Dolby, AV1/VP9, Apple ; liste MP4RA figée dans le dépôt) : nom et norme pour chacun, y compris les boîtes uuid par UUID connu. Les champs sont décodés pour toutes les boîtes des normes prises en charge, pas seulement celles qu'utilise la lecture : notamment kind, elng, name, udta, meta, hdlr, ilst, tref et ses types, sgpd/sbgp (roll, rap, sync, seig…), saio/saiz, senc, subs, sdtp, prft, mfra/tfra/mfro, leva, ssix, trep, colr, pasp, clap, btrt, fiel, mdcv, clli, dvcC/dvvC, av1C, vpcC, emsg, emib, emeb, evte. Une boîte reconnue mais non décodée montre son nom, sa norme et ses octets ; une boîte inconnue, ses octets."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Chaque boîte de la liste décodée (fixée au plan) a un test de ses champs sur un fichier construit.
+    - Une boîte reconnue non décodée affiche nom et norme ; une boîte inconnue reste opaque ; leur vue hexadécimale est paginée et bornée.
+    - Le décodage d'une boîte est borné et ne fait jamais échouer la lecture du fichier (cible de fuzz).
+  levels: [unit]
+  source: remarque du porteur du 2026-12-21 (boîtes à traiter en général)
+  status: validated
+
 # ── M8b : conformité (niveau 2) ───────────────────────────────────────────────
 
 - id: MP4.CHECK.01
