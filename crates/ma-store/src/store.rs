@@ -8,7 +8,7 @@
 //! (navigation comprise) avant de prendre leurs verrous : une requête longue rend
 //! `Err(Discarded)` au lieu de retenir la fermeture.
 
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -16,7 +16,9 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
-use ma_core::{ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, Unit};
+use ma_core::{
+    ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, TrackSegment, Unit,
+};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, InterruptHandle};
 
@@ -694,18 +696,43 @@ impl Store {
         rows: Vec<Unit>,
         horizon: Option<(u16, i64)>,
     ) -> Result<(), StoreError> {
+        self.put_units_with_segments(rows, Vec::new(), horizon)
+    }
+
+    /// Comme [`Store::put_units`], avec les segments des pistes de ces unités
+    /// ([`Store::track_segments`] ; une ligne existante du même (PID, segment) est remplacée),
+    /// écrits avec le dernier lot, dans la même transaction que lui et que l'horizon.
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn put_units_with_segments(
+        &self,
+        rows: Vec<Unit>,
+        segments: Vec<TrackSegment>,
+        horizon: Option<(u16, i64)>,
+    ) -> Result<(), StoreError> {
         if rows.is_empty() {
-            // L'horizon seul est envoyé aussi.
-            return self.send(Cmd::Units { rows, horizon });
+            // Segments et horizon seuls sont envoyés aussi.
+            return self.send(Cmd::Units {
+                rows,
+                segments,
+                horizon,
+            });
         }
-        // L'horizon accompagne le dernier lot (publié une fois toutes les unités validées).
+        // Segments et horizon accompagnent le dernier lot (publiés une fois toutes les unités
+        // validées).
         self.send_split(
             rows,
             |rows| Cmd::Units {
                 rows,
+                segments: Vec::new(),
                 horizon: None,
             },
-            |rows| Cmd::Units { rows, horizon },
+            |rows| Cmd::Units {
+                rows,
+                segments,
+                horizon,
+            },
         )
     }
 
@@ -905,13 +932,46 @@ impl Store {
         })
     }
 
-    /// Nombre d'unités non alignées (PTS brut connu, segment ambigu : `time == None`) dont
-    /// `seg_hint` est dans `hints`.
+    /// Segments validés de la piste `pid` (repère de ses unités, bornes en temps et en
+    /// position), par numéro croissant.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn unaligned_count(&self, pid: u16, hints: RangeInclusive<u32>) -> Result<u32, StoreError> {
-        self.read(ReadLane::Query, |c| units::unaligned_count(c, pid, &hints))
+    pub fn track_segments(&self, pid: u16) -> Result<Vec<TrackSegment>, StoreError> {
+        self.read(ReadLane::Query, |c| units::track_segments(c, pid))
+    }
+
+    /// Comme [`Store::units_overlapping`], dans le segment `seg` de la piste seulement (instants
+    /// dans le repère de la piste).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units_overlapping_in_seg(
+        &self,
+        pid: u16,
+        seg: u32,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<Unit>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            units::units_overlapping_in_seg(c, pid, seg, from, to)
+        })
+    }
+
+    /// Comme [`Store::units_starting_in`], dans le segment `seg` de la piste seulement.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units_starting_in_seg(
+        &self,
+        pid: u16,
+        seg: u32,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<Unit>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            units::units_starting_in_seg(c, pid, seg, from, to)
+        })
     }
 
     /// Puits de messages du rapport pour l'indexation (`message_sink_in(0)`).
@@ -1528,6 +1588,7 @@ mod tests {
                 "tr_pcr_info",
                 "tr_states",
                 "tr_summary",
+                "track_segments",
                 "tracks",
                 "units"
             ]

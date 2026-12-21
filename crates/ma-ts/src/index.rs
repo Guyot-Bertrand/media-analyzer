@@ -163,7 +163,7 @@ pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
 /// `recovery_frame_cnt` pris en compte au plus.
 const MAX_RECOVERY_FRAMES: u32 = 256;
 /// Recul du PTS d'un RAP sous le maximum du segment qui ouvre un nouveau segment (1 s).
-const SEGMENT_BACKSTEP: i64 = 90_000;
+pub(crate) const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
 const MASK_33: u64 = (1 << 33) - 1;
 const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
@@ -648,8 +648,6 @@ struct Shared {
     tracks: Vec<TrackRow>,
     /// Vidéo de référence de chaque programme : (programme, PID).
     references: Vec<(u16, u16)>,
-    /// Plus longue file d'unités en attente observée.
-    unit_peak: usize,
     /// Générations publiées : structure (et vidéos de référence), images.
     generations: IndexGenerations,
     /// Époques PCR des programmes (copie publiée de celles de l'indexeur).
@@ -748,7 +746,6 @@ impl TsIndex {
                 },
                 tracks: Vec::new(),
                 references: Vec::new(),
-                unit_peak: 0,
                 generations: IndexGenerations::default(),
                 epochs: Epochs::default(),
             }),
@@ -1164,13 +1161,6 @@ impl TsIndex {
             .map(|r| r.0)
     }
 
-    /// Plus longue file d'unités en attente de résolution observée sur un programme (au plus
-    /// [`crate::MAX_PENDING_UNITS`]) ; diagnostic de la mémoire bornée.
-    #[must_use]
-    pub fn unit_queue_peak(&self) -> usize {
-        self.read().unit_peak
-    }
-
     #[must_use]
     pub fn format(&self) -> PacketFormat {
         self.format
@@ -1500,11 +1490,8 @@ struct EntryBuilder {
     /// Segment en cours de publication et son décalage (PTS de l'index − PTS du flux).
     offset: Option<(u32, i64)>,
     /// Segments ouverts par une discontinuité et pas encore publiés : (segment, offset du paquet
-    /// de leur 1re entrée). Lus par la résolution des unités (C15).
+    /// de leur 1re entrée). Lus par l'horizon des unités.
     opened: Vec<(u32, u64)>,
-    /// Offset du paquet de la dernière entrée ajoutée : jusque-là, les changements de segment
-    /// sont connus (C15).
-    added_at: u64,
     /// Événements de syntaxe en attente de leur entrée (voir [`SyntaxEvents`]).
     events: SyntaxEvents,
 }
@@ -1548,7 +1535,6 @@ impl EntryBuilder {
             last_pts,
             offset: None,
             opened: Vec::new(),
-            added_at: 0,
             events: SyntaxEvents::new(codec, pid, Some(pid)),
         }
     }
@@ -1926,7 +1912,6 @@ impl EntryBuilder {
     /// Ajoute une entrée (une AU, ou une paire de champs).
     fn add(&mut self, first: ResolvedAu, second: Option<ResolvedAu>, sink: &mut dyn MessageSink) {
         let decode_idx = self.base + u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
-        self.added_at = self.added_at.max(first.start.packet_offset);
         let last = second.unwrap_or(first);
         let (pts, dts) = self.timestamps(&first, second.as_ref(), decode_idx, sink);
         let meta = first.meta;
@@ -2796,15 +2781,6 @@ fn reference_videos(structure: &TsStructure, slot: &[u16]) -> Vec<(u16, Option<u
         .collect()
 }
 
-/// Segment courant (en ordre de décodage) de l'indexation de la vidéo `pid` ; 0 sans indexation.
-fn current_seg(slot: &[u16], tracks: &[Option<Track>], pid: u16) -> u32 {
-    usize::from(slot.get(usize::from(pid)).copied().unwrap_or(0))
-        .checked_sub(1)
-        .and_then(|i| tracks.get(i))
-        .and_then(Option::as_ref)
-        .map_or(0, |t| t.builder.seg)
-}
-
 impl<'o> Indexer<'o> {
     fn new(out: &'o TsIndex, syntax: SyntaxLevel) -> Self {
         Indexer {
@@ -2864,21 +2840,17 @@ impl<'o> Indexer<'o> {
         self.tracks.get_mut(i)?.as_mut()
     }
 
-    /// Vue du repère de la vidéo de référence du programme : segments publiés, segments
-    /// ouverts non publiés, offset de la dernière AU traitée.
-    fn reference_view(
-        &mut self,
-        program: u16,
-        position: u64,
-    ) -> (Vec<Segment>, Vec<(u32, u64)>, u64) {
+    /// Vue du repère de la vidéo de référence du programme (horizon) : segments publiés et
+    /// segments ouverts non publiés.
+    fn reference_view(&mut self, program: u16) -> (Vec<Segment>, Vec<(u32, u64)>) {
         let Some(video) = self.units.reference(program) else {
-            return (Vec::new(), Vec::new(), position);
+            return (Vec::new(), Vec::new());
         };
         let segs = self.out.segments(video);
-        let (opened, at) = self.track_mut(video).map_or((Vec::new(), position), |t| {
-            (t.builder.opened.clone(), t.builder.added_at)
-        });
-        (segs, opened, at)
+        let opened = self
+            .track_mut(video)
+            .map_or_else(Vec::new, |t| t.builder.opened.clone());
+        (segs, opened)
     }
 
     /// Oublie, pour chaque vidéo indexée, les segments ouverts déjà publiés.
@@ -2902,52 +2874,39 @@ impl<'o> Indexer<'o> {
         }
     }
 
-    /// Files qui débordent (résolues de force, les plus anciennes d'abord) et lots prêts pleins :
-    /// envoyés tout de suite (hors de tout verrou).
-    fn drain_units(&mut self, position: u64) -> Result<(), StoreError> {
-        for program in self.units.overflowing() {
-            let (segs, opened, video_at) = self.reference_view(program, position);
-            let view = RefView {
-                segs: &segs,
-                opened: &opened,
-                finished: false,
-                position,
-                video_at,
-            };
-            self.units.overflow(program, &view);
+    /// Lots d'unités prêts pleins : envoyés tout de suite (hors de tout verrou), avec les
+    /// segments de leurs pistes.
+    fn drain_units(&mut self) -> Result<(), StoreError> {
+        for (rows, segs) in self.units.take_full(&self.epochs) {
+            self.out.store.put_units_with_segments(rows, segs, None)?;
         }
-        for (_, rows) in self.units.take_full() {
-            self.out.store.put_units(rows, None)?;
-        }
-        self.units.settle();
         Ok(())
     }
 
-    /// Résout les files de tous les programmes et envoie unités et horizons ; `finished` :
+    /// Envoie unités, segments de piste et horizons de tous les programmes ; `finished` :
     /// l'indexation est allée au bout (tout est publié).
     fn publish_units(&mut self, finished: bool, position: u64) -> Result<(), StoreError> {
         if self.units.dirty() {
-            self.drain_units(position)?;
+            self.drain_units()?;
         }
         self.forget_published_openings();
         for program in self.units.programs() {
-            let (segs, opened, video_at) = self.reference_view(program, position);
+            let (segs, opened) = self.reference_view(program);
             let view = RefView {
                 segs: &segs,
                 opened: &opened,
                 finished,
                 position,
-                video_at,
             };
-            let (rows, horizon) = self.units.resolve(program, &view);
-            if !rows.is_empty() || horizon.is_some() {
-                self.out
-                    .store
-                    .put_units(rows, horizon.map(|h| (program, h)))?;
+            let (rows, track_segs, horizon) = self.units.publish(program, &view, &self.epochs);
+            if !rows.is_empty() || !track_segs.is_empty() || horizon.is_some() {
+                self.out.store.put_units_with_segments(
+                    rows,
+                    track_segs,
+                    horizon.map(|h| (program, h)),
+                )?;
             }
         }
-        let peak = self.units.peak();
-        self.out.write().unit_peak = peak;
         Ok(())
     }
 
@@ -3035,16 +2994,12 @@ impl<'o> Indexer<'o> {
                 self.apply(vec![(i, b)])?;
             }
         }
-        if let Some((i, program)) = self.units.track_of(p.packet.header.pid) {
-            let hint = self
-                .units
-                .reference(program)
-                .map_or(0, |v| current_seg(&self.slot, &self.tracks, v));
-            if let Some(row) = self.units.push(i, p, hint, sink) {
+        if let Some((i, _)) = self.units.track_of(p.packet.header.pid) {
+            if let Some(row) = self.units.push(i, p, &self.epochs, sink) {
                 self.update_track(row)?;
             }
             if self.units.dirty() {
-                self.drain_units(p.offset)?;
+                self.drain_units()?;
             }
         }
         Ok(())
@@ -3187,12 +3142,11 @@ impl<'o> Indexer<'o> {
         video_pids: &[u16],
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
-        let (slot, tracks) = (&self.slot, &self.tracks);
         let new_rows = self.units.follow(
             structure,
             references,
             &|pid| video_pids.contains(&pid),
-            &|v| current_seg(slot, tracks, v),
+            &self.epochs,
             sink,
         );
         if !new_rows.is_empty() {
@@ -3334,8 +3288,7 @@ impl<'o> Indexer<'o> {
             t.finish(sink);
             t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
         }
-        let (slot, tracks) = (&self.slot, &self.tracks);
-        self.units.finish(&|v| current_seg(slot, tracks, v), sink);
+        self.units.finish(&self.epochs, sink);
     }
 }
 

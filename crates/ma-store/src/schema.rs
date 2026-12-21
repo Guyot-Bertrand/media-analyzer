@@ -5,10 +5,12 @@
 //! - `frames` : détail des images, `(track, idx) → data` ;
 //! - `pcrs` : échantillons de PCR, clé `(pid, offset)` ;
 //! - `tracks` : pistes autres que les vidéos analysées ;
-//! - `units` : unités horodatées, clé `(pid, seq)`, index `(pid, time)` (recouvrement, début),
-//!   `(pid, seg, time)` (dernière unité d'un segment) et deux index partiels sur les unités sans
-//!   `time` (rares) : `(pid, seq, pts33, time)` (unités sans instant entre deux rangs, couvrant) et
-//!   `(pid, seg_hint, pts33, time)` des non alignées (`pts33` présent, couvrant) ;
+//! - `units` : unités horodatées dans le repère de leur piste, clé `(pid, seq)`, index `(pid,
+//!   time)` (recouvrement, début), `(pid, seg, time)` (requêtes dans un segment de piste) et un
+//!   index partiel sur les unités sans `time` (rares) : `(pid, seq, pts33, time)` (unités sans
+//!   instant entre deux rangs, couvrant) ;
+//! - `track_segments` : segments de PTS de chaque piste (repère, bornes en temps et en position),
+//!   clé `(pid, seg)`, une ligne par segment (voir `units.rs`) ;
 //! - `messages` : messages enregistrés, `seq` = rowid, `run` (analyse, 0 : indexation), position
 //!   TR 101 290 (`packet`, `program`, `arrival`, cause `cause_ind`/`cause_packet`), origine de
 //!   l'heure d'arrivée dont dépend le contrôle (`arrival_source`, 1 : estimée, `NULL` : aucune), index
@@ -30,7 +32,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "13";
+pub(crate) const SCHEMA_VERSION: &str = "14";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -49,31 +51,37 @@ fn set_cache(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
     conn.pragma_update(None, "cache_size", -i64::from(cache_mib) * 1024)
 }
 
+/// Tables des PCR, des pistes et de leurs unités.
+const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
+         pid INTEGER NOT NULL, offset INTEGER NOT NULL, packet_index INTEGER NOT NULL,
+         pcr INTEGER NOT NULL, discontinuity INTEGER NOT NULL,
+         PRIMARY KEY(pid, offset)) WITHOUT ROWID;
+     CREATE TABLE tracks(
+         pid INTEGER PRIMARY KEY, program INTEGER NOT NULL, stream_type INTEGER NOT NULL,
+         kind INTEGER NOT NULL, codec INTEGER, unit INTEGER NOT NULL);
+     CREATE TABLE units(
+         pid INTEGER NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL,
+         size INTEGER NOT NULL, kind INTEGER NOT NULL, time_kind INTEGER NOT NULL,
+         pts33 INTEGER, duration INTEGER, time INTEGER, seg INTEGER,
+         seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL,
+         PRIMARY KEY(pid, seq)) WITHOUT ROWID;
+     CREATE INDEX units_time ON units(pid, time);
+     CREATE INDEX units_seg ON units(pid, seg, time);
+     CREATE INDEX units_untimed ON units(pid, seq, pts33, time) WHERE time IS NULL;
+     CREATE TABLE track_segments(
+         pid INTEGER NOT NULL, seg INTEGER NOT NULL, anchor_raw33 INTEGER NOT NULL,
+         anchor INTEGER NOT NULL, lo INTEGER NOT NULL, hi INTEGER NOT NULL,
+         first_offset INTEGER NOT NULL, end_offset INTEGER,
+         PRIMARY KEY(pid, seg)) WITHOUT ROWID;";
+
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(TRACKS_SCHEMA)?;
     conn.execute_batch(
         "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
          CREATE TABLE frames(
              track INTEGER NOT NULL, idx INTEGER NOT NULL, data BLOB NOT NULL,
              PRIMARY KEY(track, idx)) WITHOUT ROWID;
-         CREATE TABLE pcrs(
-             pid INTEGER NOT NULL, offset INTEGER NOT NULL, packet_index INTEGER NOT NULL,
-             pcr INTEGER NOT NULL, discontinuity INTEGER NOT NULL,
-             PRIMARY KEY(pid, offset)) WITHOUT ROWID;
-         CREATE TABLE tracks(
-             pid INTEGER PRIMARY KEY, program INTEGER NOT NULL, stream_type INTEGER NOT NULL,
-             kind INTEGER NOT NULL, codec INTEGER, unit INTEGER NOT NULL);
-         CREATE TABLE units(
-             pid INTEGER NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL,
-             size INTEGER NOT NULL, kind INTEGER NOT NULL, time_kind INTEGER NOT NULL,
-             pts33 INTEGER, duration INTEGER, time INTEGER, seg INTEGER,
-             seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL,
-             PRIMARY KEY(pid, seq)) WITHOUT ROWID;
-         CREATE INDEX units_time ON units(pid, time);
-         CREATE INDEX units_seg ON units(pid, seg, time);
-         CREATE INDEX units_untimed ON units(pid, seq, pts33, time) WHERE time IS NULL;
-         CREATE INDEX units_unaligned ON units(pid, seg_hint, pts33, time)
-             WHERE time IS NULL AND pts33 IS NOT NULL;
          CREATE TABLE messages(
              seq INTEGER PRIMARY KEY, run INTEGER NOT NULL, id TEXT NOT NULL,
              severity INTEGER NOT NULL, family INTEGER NOT NULL, sub_family TEXT NOT NULL,

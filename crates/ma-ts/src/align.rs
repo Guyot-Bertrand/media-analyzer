@@ -46,8 +46,10 @@
 //!      l'image : `unplaced` > 0 (voir la fenêtre ci-dessous) ;
 //!   3. `NearDiscontinuity { unaligned }` si l'image est près d'un changement de segment
 //!      réellement présent (C19 : s a un précédent et T − lo(s) < `MARGIN_TICKS`, ou s a un
-//!      suivant et hi(s) − T < `MARGIN_TICKS`) et si `unaligned = unaligned_count(pid,
-//!      s−1..=s+1)` > 0 ;
+//!      suivant et hi(s) − T < `MARGIN_TICKS`) et si des unités voisines sont non alignées ;
+//!      **transitoire (M8-0, Tâches 6 à 8)** : les unités sont datées dans le repère de leur
+//!      piste (`tracks`) et ne sont plus jamais non alignées, ce cas ne se présente plus avant
+//!      la nouvelle règle de la Tâche 8 ;
 //!   4. `NearDiscontinuity { unaligned }` si des unités **non alignées** (segment ambigu)
 //!      peuvent tomber dans l'image (même fenêtre) : filet de sécurité, une image loin d'une
 //!      borne de segment n'est jamais dite `Complete` s'il lui manque une unité ;
@@ -79,8 +81,6 @@
 //! d'instant inférieur à l'horizon lu est déjà validée quand les requêtes la lisent. Les pistes
 //! viennent de la mémoire (C18) : une piste annoncée avant toute validation est rendue, vide et
 //! `Partial`.
-
-use std::ops::RangeInclusive;
 
 use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackUnits, Unit};
 use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow, Untimed};
@@ -195,11 +195,6 @@ fn status(f: &Facts) -> AlignStatus {
     } else {
         AlignStatus::Complete
     }
-}
-
-/// Segments voisins de `s` (bornes saturées).
-fn neighbours(s: u32) -> RangeInclusive<u32> {
-    s.saturating_sub(1)..=s.saturating_add(1)
 }
 
 impl TsIndex {
@@ -391,11 +386,10 @@ impl TsIndex {
                 }
             };
             let untimed = store.untimed_between(row.pid, from, to)?;
-            let unaligned_near = if near {
-                store.unaligned_count(row.pid, neighbours(seg))?
-            } else {
-                0
-            };
+            // Transitoire (M8-0, Tâches 6 à 8) : les unités sont datées dans le repère de leur
+            // piste et plus jamais « non alignées » ; l'ambiguïté près d'une jonction sera
+            // calculée à la requête (Tâche 8).
+            let unaligned_near = 0;
             let facts = Facts {
                 complete,
                 horizon,
@@ -584,8 +578,5 @@ mod tests {
         assert_eq!(segment_index(&segs, u32::MAX), Some(2));
         assert_eq!(segment_index(&segs[1..], 99), None);
         assert_eq!(segment_index(&[], 0), None);
-        assert_eq!(neighbours(0), 0..=1);
-        assert_eq!(neighbours(5), 4..=6);
-        assert_eq!(neighbours(u32::MAX), u32::MAX - 1..=u32::MAX);
     }
 }
