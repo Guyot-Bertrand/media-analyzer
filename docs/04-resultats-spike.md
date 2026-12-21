@@ -102,7 +102,7 @@ Autres résultats :
    - **hypothèse « 1 PES = 1 AU »** : le vrai démultiplexeur doit découper les AU dans l'ES ;
    - **choix des RAP** : le corpus est en GOP fermé (IDR seulement). Il faut concevoir et tester :
      - les **GOP ouverts HEVC** (CRA + images RASL, fréquents en broadcast) : une image RASL se décode à partir du RAP *précédent* ;
-     - les **points de reprise H.264** (images I non IDR avec SEI recovery point) ;
+     - les **points de reprise H.264** : toute image portant un SEI recovery point (I, P ou B, comme dans un flux à rafraîchissement progressif) est un point d'accès ; les images de sa fenêtre (`recovery_frame_cnt`) ne sont correctes qu'une fois la fenêtre franchie, donc elles se décodent depuis le point d'accès *précédent* ; avec `broken_link`, la fenêtre est non décodable (comme les RASL d'un BLA) ;
    - **repli logiciel** : il ne couvre que l'absence du périphérique VA-API. Si le profil n'est pas supporté, FFmpeg bascule en logiciel sans le dire, et l'état « VA-API » affiché est faux. Une erreur GPU en cours de décodage n'est pas rattrapée. Le MVP doit déduire le mode réel du format des images, et reconstruire le décodeur en logiciel en cas d'erreur ;
    - **tolérance aux flux corrompus** : une AU invalide fait échouer toutes les images de son GOP. Pour un analyseur, il faut continuer en signalant l'erreur ;
    - **lecture par AU** : chaque lecture de 770 Ko pour une AU de 65 Ko en moyenne crée une amplification de lecture à éliminer, surtout sur réseau.
