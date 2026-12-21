@@ -48,7 +48,7 @@ Cinq cas que la spec implique sans les nommer et qu'un utilisateur rencontrera. 
 
 ---
 
-### Tâche 0 : recalage après M7 et l'étape préparatoire
+### Task 0: recalage après M7 et l'étape préparatoire
 
 **Fichiers :** aucun en propre (branche).
 
@@ -56,7 +56,7 @@ Cinq cas que la spec implique sans les nommer et qu'un utilisateur rencontrera. 
 - [ ] **Étape 2 :** relever ce que l'étape préparatoire a changé dans les endroits que touche ce plan : `crates/ma-ts/src/index.rs` (segments de PTS, `IndexOptions`), `crates/ma-ts/src/tracks.rs` et `align.rs` (rattachement des unités, désormais par vidéo), la base temporaire (`ma-store`), le contrat (`contract/*`). La Tâche 8 s'appuie sur ce nouveau modèle : une discontinuité déclarée ouvre un segment **pour chaque vidéo** du programme et pour le rattachement des unités, sans passer par une vidéo de référence. Noter les écarts dans le journal d'exécution, au début de `.superpowers/sdd/2026-12-19-m8a/progress.md`. **État constaté après l'étape préparatoire (M8-0, `feat/m8-0`)** : les types réels sont `TrackSegment` et `TrackHorizon` (`crates/ma-core/src/track.rs`), `Epochs` (`crates/ma-ts/src/epochs.rs`, époques PCR par programme, plafonnées) et `segmap::candidates` (`crates/ma-ts/src/segmap.rs`, correspondance entre les segments d'une vidéo et ceux d'une piste) ; les unités sont stockées une seule fois, dans le repère de leur piste, et la table `track_segments` remplace `units_unaligned`. Rappel pour la Tâche 8 : une discontinuité déclarée ouvre un segment **pour chaque vidéo et chaque piste** du programme (nouvelle époque, ouverte à l'offset déclaré), pas seulement pour la vidéo par défaut du programme. Relevé fait le 2026-12-21 (voir la note en tête) : `SCHEMA_VERSION` = `"14"`, corpus de 58 entrées (`ts_two_videos`), `TsIndex::program_of_video` lit la dernière structure. (Le relevé des changements de M7 a été fait au rebasage du 2026-12-20 : `BARS_MUXRATE` et `make_bars` sont dans `xtask/src/corpus.rs`, la mesure locale dans `xtask/src/measure.rs`, `RecentFile` dans `app/src/store/prefs.ts`, la vérification i18n par `cargo xtask i18n` ; `ArrivalSource` existe, la Tâche 9 n'ajoute qu'une valeur si besoin ; `report.mute_after` est toujours figé à la création de la base, la Tâche 10 reste due.)
 - [ ] **Étape 3 :** lancer `cargo xtask ci`. Attendu : vert. C'est la base de référence.
 
-### Tâche 1 : exigences du lot M8 (à valider par le porteur)
+### Task 1: exigences du lot M8 (à valider par le porteur)
 
 **Fichiers :**
 - Créer : `requirements/m8/sources.yaml`, `requirements/m8/hls.yaml`, `requirements/m8/segments.yaml`, `requirements/m8/espace.yaml`, `requirements/m8/interface.yaml`, `requirements/m8/performance.yaml`
@@ -86,7 +86,7 @@ Cinq cas que la spec implique sans les nommer et qu'un utilisateur rencontrera. 
 - [ ] **Étape 6 :** commit `feat(exigences): lot M8 (M8a)`.
 - [ ] **Étape 7 : ARRÊT, point de passage avec le porteur.** Il valide la liste. Les exigences passent à `validated` avec ses corrections, puis nouveau commit. La Tâche 2 peut commencer en parallèle de cette relecture ; la Tâche 6 et les suivantes l'attendent.
 
-### Tâche 2 : `Source` générale, santé et signal communs
+### Task 2: `Source` générale, santé et signal communs
 
 **Fichiers :**
 - Modifier : `crates/ma-io/src/head.rs` (`Source`), `crates/ma-io/src/lib.rs` (`IoError`, réexports)
@@ -144,7 +144,7 @@ impl Signal {
 - [ ] **Étape 4 :** `cargo nextest run -p ma-io -p ma-core`, puis `cargo build --workspace`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(ma-io): Source générale, santé et signal communs`.
 
-### Tâche 3 : lecteurs TS et ES sur toute `Source`, doublons regroupés
+### Task 3: lecteurs TS et ES sur toute `Source`, doublons regroupés
 
 **Fichiers :**
 - Modifier : `crates/ma-ts/src/file.rs`, `crates/ma-ts/src/source.rs`, `crates/ma-ts/src/scan.rs` (`probe`), `crates/ma-open/src/es_file.rs`, `crates/ma-open/src/readers.rs`
@@ -191,7 +191,7 @@ pub(crate) fn index_error(e: IndexError) -> OpenError; // seule traduction ; Can
 - [ ] **Étape 5 :** barrer dans 05 (« Reports de M2b vers M8 ») les points traités, avec la référence du commit. Noter le choix `AuInfo`/`EsAuInfo`.
 - [ ] **Étape 6 :** commit `refactor(ma-ts, ma-open): lecteurs sur toute Source, doublons TsFile/EsFile regroupés`.
 
-### Tâche 4 : client HTTP `ma-net` et serveur de test
+### Task 4: client HTTP `ma-net` et serveur de test
 
 **Fichiers :**
 - Créer : `crates/ma-net/Cargo.toml`, `crates/ma-net/src/lib.rs`, `crates/ma-net/src/client.rs`, `crates/ma-net/src/source.rs`, `crates/ma-net/src/messages.rs`
@@ -260,7 +260,7 @@ pub enum Fault { NotFound, Status(u16), Stall, CutAfter(usize), NoRange, NoHead,
 - [ ] **Étape 6 :** `cargo nextest run -p ma-net -p ma-testkit`, puis `cargo deny check`. Attendu : vert.
 - [ ] **Étape 7 :** commit `feat(ma-net): client HTTP synchrone annulable, source HTTP, serveur de test`.
 
-### Tâche 5 : espace de travail borné, cache de segments, « vider »
+### Task 5: espace de travail borné, cache de segments, « vider »
 
 **Fichiers :**
 - Modifier : `crates/ma-store/src/workspace.rs` (noms, nettoyage, taille, vidage), `crates/ma-store/src/writer.rs` (troncature du WAL en fin d'indexation), `crates/ma-store/src/messages.rs`
@@ -309,7 +309,7 @@ impl SegCache {
 - [ ] **Étape 4 :** `cargo nextest run -p ma-store`. Attendu : vert, y compris les tests de SET.WORK.01.
 - [ ] **Étape 5 :** commit `feat(ma-store): cache de segments, espace de travail borné et vidable`.
 
-### Tâche 6 : crate `ma-hls`, lecture des playlists
+### Task 6: crate `ma-hls`, lecture des playlists
 
 **Fichiers :**
 - Créer : `crates/ma-hls/Cargo.toml`, `src/lib.rs`, `src/model.rs`, `src/parse.rs`, `src/attr.rs`, `src/messages.rs`
@@ -369,7 +369,7 @@ pub struct Cue { pub line: u32, pub kind: CueKind, pub segment: u32 }  // segmen
 - [ ] **Étape 4 :** `cargo nextest run -p ma-hls -p ma-store -p ma-engine`, puis la porte de fuzz courte (`cargo xtask fuzz` selon `xtask/src/fuzz.rs`). Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(ma-hls): lecture tolérante des playlists HLS et règles de syntaxe`.
 
-### Tâche 7 : ressource segmentée et table des segments
+### Task 7: ressource segmentée et table des segments
 
 **Fichiers :**
 - Créer : `crates/ma-open/src/ott/mod.rs`, `crates/ma-open/src/ott/segmented.rs`, `crates/ma-open/src/ott/table.rs`
@@ -431,7 +431,7 @@ pub const SIZING_CONNECTIONS: usize = 4;
 - [ ] **Étape 4 :** `cargo nextest run -p ma-open`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(ma-open): ressource segmentée, table des segments, résolveur réseau`.
 
-### Tâche 8 : discontinuités déclarées, continuité chaînée ailleurs
+### Task 8: discontinuités déclarées, continuité chaînée ailleurs
 
 **Fichiers :**
 - Modifier : `crates/ma-ts/src/index.rs` (`IndexOptions`, curseur et application à l'offset, historique des déclarations de PMT, `TsIndex::program_of_video_at`), `crates/ma-ts/src/epochs.rs` (rupture déclarée, `Epochs::declare`), `crates/ma-ts/src/tracks.rs` (`ProgramUnits::see_pcr` : paire de PCR des unités remise à zéro ; doc de la limite « saut de PTS en avant » en tête du module), `crates/ma-ts/src/align.rs` (`TsIndex::aligned` : programme et pistes selon la position de l'image), `crates/ma-ts/src/file.rs`, `crates/ma-ts/src/clock.rs`
@@ -483,7 +483,7 @@ pub struct AnalysisOptions { …, pub discontinuities: Arc<[u64]> }   // défaut
 - [ ] **Étape 4 :** `cargo nextest run -p ma-ts -p ma-tr101290`. Attendu : vert, tests existants compris (`corpus_align` entier).
 - [ ] **Étape 5 :** commit `feat(ma-ts, ma-tr101290): discontinuités déclarées hors bande`.
 
-### Tâche 9 : arrivée extrapolée sur un TS à débit variable (report §3.6)
+### Task 9: arrivée extrapolée sur un TS à débit variable (report §3.6)
 
 **Fichiers :**
 - Modifier : `crates/ma-ts/src/clock.rs`, `xtask/src/corpus.rs` et `corpus/manifest.toml` (entrée `bars_vbr`)
@@ -497,7 +497,7 @@ pub struct AnalysisOptions { …, pub discontinuities: Arc<[u64]> }   // défaut
 - [ ] **Étape 5 :** `cargo nextest run -p ma-ts -p ma-tr101290`, puis `cargo xtask corpus gen`. Attendu : vert.
 - [ ] **Étape 6 :** barrer l'entrée de 05 et commit `fix(ma-ts): arrivée extrapolée sur un TS à débit variable`.
 
-### Tâche 10 : `report.mute_after` appliqué tout de suite (report §3.6)
+### Task 10: `report.mute_after` appliqué tout de suite (report §3.6)
 
 **Fichiers :** `crates/ma-store/src/writer.rs` (`Cmd::SetMuteAfter`), `crates/ma-store/src/store.rs` (`Store::set_mute_after`), `crates/ma-store/src/report.rs`, `crates/ma-engine/src/engine.rs` (`set_settings_if`), `crates/ma-engine/src/api/settings.rs` (doc du champ)
 Test : `crates/ma-store/tests/mute_after.rs`, `crates/ma-engine/tests/settings_apply.rs`
@@ -512,7 +512,7 @@ Test : `crates/ma-store/tests/mute_after.rs`, `crates/ma-engine/tests/settings_a
 - [ ] **Étape 4 :** lancer. Attendu : vert. Barrer l'entrée de 05 (D15).
 - [ ] **Étape 5 :** commit `feat(ma-store): sourdine du rapport changée en cours de session`.
 
-### Tâche 11 : lecteur HLS, ouverture d'un manifeste et d'une variante
+### Task 11: lecteur HLS, ouverture d'un manifeste et d'une variante
 
 **Fichiers :**
 - Créer : `crates/ma-open/src/ott/hls.rs` (lecteur), `crates/ma-open/src/ott/manifest.rs` (modèle commun pour M8c)
@@ -555,7 +555,7 @@ pub fn open_manifest(loc: &Location, resolver: &Arc<dyn Resolver>, cancel: &Atom
 - [ ] **Étape 4 :** `cargo nextest run -p ma-open`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(ma-open): lecteur HLS, ouverture d'un manifeste et d'une variante`.
 
-### Tâche 11b : reconstitution des segments non listés (décision 12, spec §3.3 bis)
+### Task 11b: reconstitution des segments non listés (décision 12, spec §3.3 bis)
 
 **Fichiers :**
 - Créer : `crates/ma-open/src/ott/reconstruct.rs`, `crates/ma-open/src/ott/listing.rs` (dossier et index HTML)
@@ -600,7 +600,7 @@ pub const RECONSTRUCT_MAX: u32 = 10_000;        // par sens
 - [ ] **Étape 4 :** `cargo nextest run -p ma-open -p ma-ts -p ma-tr101290`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(ma-open): reconstitution des segments non listés d'une variante`.
 
-### Tâche 12 : contrôle des manifestes (analyse de fond)
+### Task 12: contrôle des manifestes (analyse de fond)
 
 **Fichiers :**
 - Créer : `crates/ma-open/src/ott/control.rs`, `crates/ma-open/src/ott/head_probe.rs`
@@ -648,7 +648,7 @@ pub const PROBE_CONNECTIONS: usize = 4;
 - [ ] **Étape 4 :** `cargo nextest run -p ma-open -p ma-store -p ma-engine`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(ma-open): contrôle des manifestes HLS`.
 
-### Tâche 13 : événements (ID3, SCTE-35, `EXT-X-DATERANGE`, `CUE`) et cohérence
+### Task 13: événements (ID3, SCTE-35, `EXT-X-DATERANGE`, `CUE`) et cohérence
 
 **Fichiers :**
 - Créer : `crates/ma-store/src/events.rs` (table et requêtes), `crates/ma-ts/src/events.rs` (relevé des événements sur les unités de piste)
@@ -696,7 +696,7 @@ pub(crate) struct EventTap;   // appelé par les unités de piste déjà découp
 - [ ] **Étape 4 :** `cargo nextest run -p ma-store -p ma-ts -p ma-open`, puis le banc de la passe d'indexation : `cargo run --release -p ma-ts --example index_bench -- --file <f> --align-steps 200 --json <out>` sur `mpts_long` et `uhd_big`, 3 exécutions entrelacées contre `main`, médiane, charge relevée (`docs/17-mesures-m8-0.md` §1) ; taille de base jugée sur le contenu après `wal_checkpoint(TRUNCATE)` (Ruling 13). Attendu : vert, surcoût ≤ 10 %.
 - [ ] **Étape 5 :** commit `feat: événements des segments et du manifeste, cohérence`.
 
-### Tâche 14 : API du moteur (URL, variante, segments, événements, espace de travail, réglages)
+### Task 14: API du moteur (URL, variante, segments, événements, espace de travail, réglages)
 
 **Fichiers :**
 - Modifier : `crates/ma-engine/src/api/methods.rs`, `api/mod.rs`, `api/ts.rs`, `api/settings.rs`, `api/structure.rs`, `api/frames.rs`, `api/report.rs`, `api/event.rs`, `api/job.rs`, `crates/ma-engine/src/engine.rs`, `session.rs`, `settings.rs` (`bounds`), `structure.rs`, `convert.rs`, `events.rs`
@@ -781,7 +781,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `MA_BLESS=1 cargo nextest run -p ma-engine contract`, `cargo xtask mock record`, puis `cargo nextest run -p ma-engine`. Attendu : vert, et `contract/v1-names.txt` seulement complété.
 - [ ] **Étape 5 :** commit `feat(ma-engine): API OTT (URL, variantes, segments, événements, espace de travail)`.
 
-### Tâche 15 : interface, « Ouvrir une URL » et récents
+### Task 15: interface, « Ouvrir une URL » et récents
 
 > **Préalable aux Tâches 15 à 19 et 17b, rempli :** les maquettes de M8 issues de Claude Design (`docs/16-brief-design-m8.md`) ont été **validées par le porteur le 2026-12-19** et versées dans `docs/design/` (fichiers `.dc.html` mis à jour et nouveaux, `tokens.css`, section M8 de `HANDOFF.md`). Les maquettes font foi pour la mise en page, les libellés et les jetons. Là où elles tranchent autrement que ce plan (questions Q1 à Q5 du brief), on suit les maquettes et on ajuste les tests de la tâche, en le notant dans le journal. Les noms d'API restent ceux de la Tâche 14.
 
@@ -805,7 +805,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`, puis le type, le lint et `i18n.test.tsx`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): ouvrir une URL, URL dans les récents`.
 
-### Tâche 16 : interface, arbre OTT
+### Task 16: interface, arbre OTT
 
 **Fichiers :** `app/src/components/StructureTree/StructureTree.tsx`, `tree.ts`, `StructureTree.test.tsx`, `StructureTree.css`, `app/src/components/TitleBar/` (marque de chiffrement dans l'en-tête si M7 l'y a mise ; sinon dans `StatusBar`), `locales/{fr,en}/ui.ftl`
 
@@ -823,7 +823,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): arbre des manifestes et variantes`.
 
-### Tâche 17 : interface, onglets Variantes et Segments (sous-onglets Segments, Événements, Alignement)
+### Task 17: interface, onglets Variantes et Segments (sous-onglets Segments, Événements, Alignement)
 
 **Fichiers :**
 - Créer : `app/src/components/SegmentsView/SegmentsView.tsx`, `SegmentTable.tsx`, `SegmentDetail.tsx`, `EventsList.tsx`, `AlignmentView.tsx`, `SegmentsView.css`, `SegmentsView.test.tsx`, `app/src/components/VariantsSummary/VariantsSummary.tsx`, `VariantsSummary.css`, `VariantsSummary.test.tsx`
@@ -854,7 +854,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): onglet Segments`.
 
-### Tâche 17b : interface, vue Manifeste et distinction des éléments reconstitués
+### Task 17b: interface, vue Manifeste et distinction des éléments reconstitués
 
 **Fichiers :**
 - Créer : `app/src/components/ManifestView/ManifestView.tsx`, `ManifestView.css`, `ManifestView.test.tsx`
@@ -883,7 +883,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): vue Manifeste et éléments reconstitués distingués`.
 
-### Tâche 18 : interface, marques, Données, Transport, barre d'état
+### Task 18: interface, marques, Données, Transport, barre d'état
 
 **Fichiers :** `app/src/components/PositionBar/PositionBar.tsx`, `position.ts`, `app/src/components/ThumbnailBar/ThumbnailBar.tsx`, `app/src/components/DataPanel/DataPanel.tsx`, `app/src/components/TransportView/TransportView.tsx`, `app/src/components/StatusBar/StatusBar.tsx`, leurs tests, `locales/{fr,en}/ui.ftl`
 
@@ -903,7 +903,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): segments et événements dans la barre, les données, le transport ; certificat ignoré`.
 
-### Tâche 19 : interface, réglages Réseau et Espace de travail
+### Task 19: interface, réglages Réseau et Espace de travail
 
 **Fichiers :**
 - Créer : `app/src/components/SettingsDialog/NetworkSection.tsx`, `WorkspaceSection.tsx`
@@ -922,7 +922,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): réglages réseau et espace de travail`.
 
-### Tâche 20 : corpus HLS, e2e, mesures, documentation, paquets
+### Task 20: corpus HLS, e2e, mesures, documentation, paquets
 
 **Fichiers :**
 - Modifier : `xtask/src/corpus.rs`, `corpus/manifest.toml` (entrées `hls_ts_ref`, `hls_ts_faults`, `hls_ts_window` : 59 → **62** entrées ; mettre à jour `assert_eq!(entries.len(), …)` de `xtask/src/corpus.rs` et `assert_eq!(entries().len(), …)` / `assert_eq!(all().len(), …)` de `crates/ma-testkit/src/corpus.rs`)
