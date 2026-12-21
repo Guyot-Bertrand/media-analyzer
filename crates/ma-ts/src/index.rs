@@ -2830,7 +2830,9 @@ impl<'o> Indexer<'o> {
         if rows.is_empty() && segs.is_empty() {
             return Ok(());
         }
-        self.out.store.put_units_with_segments(rows, segs, Vec::new())
+        self.out
+            .store
+            .put_units_with_segments(rows, segs, Vec::new())
     }
 
     /// Envoie unités, segments de piste et horizons de tous les programmes ; `finished` :
