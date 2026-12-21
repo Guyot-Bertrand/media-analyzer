@@ -67,21 +67,36 @@ fn unit_queries_follow_the_rules() {
         [2160, 4320, 6480]
     );
     assert_eq!(
-        s.last_unit_at_or_before(PID, 0, 5000)
+        s.last_unit_at_or_before(PID, 0, 5000, u64::MAX)
             .unwrap()
             .unwrap()
             .time,
         Some(4320)
     );
     assert_eq!(
-        s.last_unit_at_or_before(PID, 0, 4320)
+        s.last_unit_at_or_before(PID, 0, 4320, u64::MAX)
             .unwrap()
             .unwrap()
             .time,
         Some(4320)
     );
-    assert_eq!(s.last_unit_at_or_before(PID, 0, -1).unwrap(), None);
-    assert_eq!(s.last_unit_at_or_before(PID, 1, 5000).unwrap(), None);
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 0, -1, u64::MAX).unwrap(),
+        None
+    );
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 1, 5000, u64::MAX).unwrap(),
+        None
+    );
+    // Offset borné (M8-0, Tâche 8) : l'unité d'instant 4320 (offset 376) est écartée, la
+    // précédente rendue.
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 0, 5000, 375)
+            .unwrap()
+            .unwrap()
+            .time,
+        Some(2160)
+    );
     assert_eq!(
         times(&s.units_starting_in(PID, 4320, 6480).unwrap()),
         [4320]

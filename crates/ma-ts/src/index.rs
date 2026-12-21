@@ -128,6 +128,7 @@ use ma_store::{
 };
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, continues};
+use crate::clock::ArrivalClock;
 use crate::epochs::{Epoch, Epochs};
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
@@ -135,6 +136,7 @@ use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObse
 use crate::packet::PacketFormat;
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
+use crate::segmap::SegCache;
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
@@ -566,36 +568,6 @@ impl VideoIndex {
         self.frames.decode_idx_of(pres_idx)
     }
 
-    /// Rang de présentation de l'image publiée dont le PTS de l'index vaut `pts` et qui est dans
-    /// le segment `seg` ; `None` sinon. Recherche dichotomique : le PTS de l'index est unique et
-    /// strictement croissant avec `pres_idx` (R20).
-    #[must_use]
-    pub fn pres_idx_of_pts(&self, pts: i64, seg: u32) -> Option<u32> {
-        let pts_of = |p: u32| {
-            self.decode_idx_of(p)
-                .and_then(|d| self.entry(d))
-                .map(|e| e.pts)
-        };
-        let (mut lo, mut hi) = (0, self.published());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if pts_of(mid)? < pts {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if pts_of(lo)? != pts {
-            return None;
-        }
-        let d = self.decode_idx_of(lo)?;
-        let i = self
-            .segments
-            .partition_point(|s| s.first_decode_idx <= d)
-            .checked_sub(1)?;
-        (self.segments[i].seg == seg).then_some(lo)
-    }
-
     /// Plus grand PTS de l'index publié (celui de la dernière image en présentation).
     #[must_use]
     pub fn last_pts(&self) -> Option<i64> {
@@ -652,6 +624,9 @@ struct Shared {
     generations: IndexGenerations,
     /// Époques PCR des programmes (copie publiée de celles de l'indexeur).
     epochs: Epochs,
+    /// Débit TS médian d'après les PCR (bits par seconde, [`ArrivalClock::median_rate_bps`]) ;
+    /// `None` tant qu'il n'est pas connu.
+    ts_rate_bps: Option<u64>,
 }
 
 /// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
@@ -689,6 +664,8 @@ pub struct TsIndex {
     cursors: Mutex<Vec<FrameCursor>>,
     /// Lectures en base faites par [`TsIndex::frame_at`] (diagnostic du coût).
     frame_reads: AtomicU64,
+    /// Segments des pistes lus en base pour l'alignement, gardés par publication.
+    pub(crate) seg_cache: SegCache,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`TsIndex::pass_ended`]).
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
@@ -728,6 +705,7 @@ impl TsIndex {
             guard: Mutex::new(Weak::new()),
             cursors: Mutex::new(Vec::new()),
             frame_reads: AtomicU64::new(0),
+            seg_cache: SegCache::default(),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             pass_end: (Mutex::new(()), Condvar::new()),
@@ -748,6 +726,7 @@ impl TsIndex {
                 references: Vec::new(),
                 generations: IndexGenerations::default(),
                 epochs: Epochs::default(),
+                ts_rate_bps: None,
             }),
         }
     }
@@ -855,6 +834,13 @@ impl TsIndex {
     #[must_use]
     pub fn progress(&self) -> Progress {
         self.read().progress
+    }
+
+    /// Débit TS médian publié d'après les PCR (bits par seconde, [`ArrivalClock`]) ; `None`
+    /// tant que le PID de PCR suivi n'a pas deux intervalles valides.
+    #[must_use]
+    pub fn ts_rate_bps(&self) -> Option<u64> {
+        self.read().ts_rate_bps
     }
 
     /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue : allée au bout,
@@ -1150,15 +1136,6 @@ impl TsIndex {
         Record::from_bytes(&row)
             .map(|r| r.au().start.packet_offset)
             .ok_or_else(|| bad_row(row.len()))
-    }
-
-    /// Programme dont `video` est la vidéo de référence (le 1er, si plusieurs la partagent).
-    pub(crate) fn reference_program(&self, video: u16) -> Option<u16> {
-        self.read()
-            .references
-            .iter()
-            .find(|r| r.1 == video)
-            .map(|r| r.0)
     }
 
     #[must_use]
@@ -2739,6 +2716,8 @@ struct Indexer<'o> {
     pcr: BTreeMap<u16, PcrTrack>,
     /// Époques PCR des programmes (publiées par différence).
     epochs: Epochs,
+    /// Horloge des PCR : son débit médian borne l'écart de multiplexage de l'alignement.
+    clock: ArrivalClock,
     /// Unités des autres pistes.
     units: Units,
     syntax: SyntaxLevel,
@@ -2787,6 +2766,7 @@ impl<'o> Indexer<'o> {
             pcr_slot: vec![false; PID_COUNT],
             pcr: BTreeMap::new(),
             epochs: Epochs::default(),
+            clock: ArrivalClock::new(),
             units: Units::new(),
             syntax,
             serials: Vec::new(),
@@ -2914,6 +2894,8 @@ impl<'o> Indexer<'o> {
             for &prog in &t.programs {
                 self.epochs.see_pcr(prog, p.offset, ticks, af.discontinuity);
             }
+            self.clock
+                .see(p.packet.header.pid, p.offset, v, af.discontinuity);
             t.buf.push(PcrRow {
                 pid: p.packet.header.pid,
                 packet_index: p.index,
@@ -3188,10 +3170,12 @@ impl<'o> Indexer<'o> {
             .map(|v| (v.pid, self.store().committed_frames(v.pid)))
             .collect();
         let epochs = self.epochs.take_delta();
+        let rate = self.clock.median_rate_bps();
         let outgoing = self.publish_in_memory(batches, |sh| {
             release(sh, &committed);
             sh.progress.bytes_done = done;
             sh.epochs.apply(epochs);
+            sh.ts_rate_bps = rate;
         })?;
         self.send(outgoing)?;
         for t in self.pcr.values_mut() {

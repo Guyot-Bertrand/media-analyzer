@@ -354,11 +354,11 @@ pub(crate) fn units_starting_in_seg(
         .collect()
 }
 
-/// Dernière unité d'un segment (index `units_seg`).
+/// Dernière unité d'un segment d'offset `≤ ?4` (index `units_seg`).
 fn last_sql() -> String {
     format!(
         "SELECT {UNIT_COLUMNS} FROM units WHERE pid = ?1 AND seg = ?2 AND time <= ?3 \
-         ORDER BY time DESC, seq DESC LIMIT 1"
+         AND offset <= ?4 ORDER BY time DESC, seq DESC LIMIT 1"
     )
 }
 
@@ -367,9 +367,11 @@ pub(crate) fn last_unit_at_or_before(
     pid: u16,
     seg: u32,
     t: i64,
+    max_offset: u64,
 ) -> rusqlite::Result<Option<Unit>> {
     let mut st = c.prepare_cached(&last_sql())?;
-    st.query_row(params![pid, seg, t], unit_of).optional()
+    st.query_row(params![pid, seg, t, sql_offset(max_offset)], unit_of)
+        .optional()
 }
 
 /// Unités du PID de rang dans `[from, to)`, par rang (alignées ou non, avec ou sans instant).
@@ -544,7 +546,7 @@ mod tests {
         }
         let t_end = i64::try_from(N).unwrap() * 2160;
         // Segment 2 sans unité avant l'instant : `units_seg` le dit tout de suite.
-        let (last, d1) = timed(|| last_unit_at_or_before(&c, 0x101, 2, 1000).unwrap());
+        let (last, d1) = timed(|| last_unit_at_or_before(&c, 0x101, 2, 1000, u64::MAX).unwrap());
         assert_eq!(last, None);
         // Fenêtre au-delà de toute la piste : la borne basse est la dernière unité, aucune haute.
         let (u, d2) = timed(|| untimed_between(&c, 0x101, t_end + 10, t_end + 20).unwrap());

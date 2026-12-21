@@ -167,6 +167,9 @@ struct Committed {
     frames: HashMap<u16, TrackCommit>,
     /// Horizon validé des unités par piste (ne recule jamais).
     horizons: HashMap<u16, TrackHorizon>,
+    /// Transactions validées qui ont écrit des segments de piste
+    /// ([`crate::Store::track_segments_generation`]).
+    segments_gen: u64,
 }
 
 /// État partagé entre le [`crate::Store`] et son fil écrivain.
@@ -277,6 +280,13 @@ impl Shared {
         c.horizons.get(&pid).copied()
     }
 
+    pub(crate) fn segments_generation(&self) -> u64 {
+        self.committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .segments_gen
+    }
+
     pub(crate) fn stats(&self) -> WriterStats {
         WriterStats {
             rows: self.rows.load(Ordering::Relaxed),
@@ -300,6 +310,8 @@ struct Pending {
     /// `(piste, premier, nombre)` dans l'ordre d'envoi.
     frames: Vec<(u16, u32, u32)>,
     horizons: Vec<(u16, TrackHorizon)>,
+    /// La transaction écrit des segments de piste.
+    segments: bool,
     flushes: Vec<Sender<()>>,
     rows: u64,
 }
@@ -457,6 +469,7 @@ fn apply(
             rows.sort_unstable_by_key(|u| (u.pid, u.seq));
             insert_units(tx, &rows)?;
             insert_track_segments(tx, &segments)?;
+            p.segments |= !segments.is_empty();
             p.rows += (rows.len() + segments.len()) as u64;
             p.horizons.extend(horizons);
         }
@@ -534,6 +547,11 @@ fn publish(shared: &Shared, p: &Pending) {
             (cur.seg, cur.time) = (h.seg, h.time);
         }
         cur.offset = cur.offset.max(h.offset);
+    }
+    // Sous le même verrou que les horizons : un horizon lu garantit une génération au moins
+    // égale à celle de la transaction qui l'a validé.
+    if p.segments {
+        c.segments_gen += 1;
     }
 }
 
