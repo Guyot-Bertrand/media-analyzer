@@ -145,7 +145,7 @@ Le code des maquettes garde quelques branches des variantes écartées (`q1="man
 
 ### Pages du canevas
 
-1. Écrans MVP · 2. M8 — HLS · 3. M8 — MP4, CMAF, DASH · 4. Système visuel et composants (dont `TitleBarMenu`, menu Fichier ouvert).
+1. Écrans MVP · 2. M8 — HLS · 3. M8c — DASH (esquisse) · 4. Système visuel et composants (dont `TitleBarMenu`, menu Fichier ouvert) · 5. M8b — onglet Boîtes (voir ci-dessous).
 
 ### Comportements
 
@@ -162,3 +162,68 @@ Le code des maquettes garde quelques branches des variantes écartées (`q1="man
 `--origin-reconstructed`, `--origin-reconstructed-hatch`, `--origin-computed`, `--origin-computed-dot`, `--event`,
 `--code-tag` (deux thèmes, contraste AA vérifié sur `--bg-1`), et les alias `--mark-live`, `--mark-cert-ignored`, `--mark-encrypted`. Classes
 utilitaires `.origin-reconstructed`, `.origin-computed`.
+
+---
+
+## M8b — onglet Boîtes (MP4 / MOV / fMP4)
+
+Brief : `docs/19-brief-design-m8b-boites.md`. Toutes les planches sont sur la page **« 5 · M8b — onglet Boîtes »** du canevas.
+Données d'exemple : `film.mp4` (1,79 Go, `ftyp`, `free`, `mdat` 1,79 Go, **`moov` en fin** à `0x6AC1E171` ; 3 pistes : H.264 45 000 échantillons,
+AAC `fra` kind `main`, AC-3 `eng` kind `commentary` ; `stss` cite l'échantillon 45 012 inexistant → erreur) ; `seg_0415.m4s` (CMAF faible latence,
+3 fragments de 48 + 48 + 54 échantillons, `styp`, `sidx`, 2 `emsg`, `prft`, `traf` chiffré `cbcs` avec `sbgp`/`sgpd seig`, `saiz`/`saio`, `senc`,
+`tfdt` 37 350 000 : +40 ms par rapport à la fin du segment 414) ; `init.mp4` (`encv` › `sinf` › `frma avc1`, `schm cbcs`, `tenc`, 2 `pssh`, `uuid` PIFF) ;
+`enregistrement.mp4` (fMP4 de 50 Go, 40 000 fragments, pour Q4).
+
+### Où vit l'onglet
+
+| Source | Onglets | Contenu de l'onglet Boîtes |
+|---|---|---|
+| MP4/MOV non fragmenté | Vidéo · Syntaxe · Transport · Débits · **Boîtes** | Fichier entier : bandeau carte (G1 + G2) + arbre + détail |
+| Fragment `.m4s` ouvert seul | Vidéo (FragmentInit) · Syntaxe · **Boîtes** | Le segment : bandeau carte (G1) + arbre + détail. Sans segment précédent, la continuité `tfdt` n'est **pas** vérifiable (pas de LED) |
+| Variante fMP4 (HLS/DASH) | … · **Segments** · Manifeste | Pas d'onglet Boîtes : frise des fragments (G3) au-dessus de la table, arbre des boîtes du segment dans le détail |
+
+### Fichiers nouveaux
+
+| Fichier | Rôle | Cible React |
+|---|---|---|
+| `BoxesView.dc.html` | Contenu de l'onglet Boîtes : bandeau carte repliable (Q1 · A) ou sous-onglets Arbre / Carte (Q1 · B), sélection partagée carte ↔ arbre | `BoxesView.tsx` |
+| `BoxMap.dc.html` | **G1** carte des octets : bande des boîtes de 1er niveau (mdat à échelle compressée, largeur minimale des petites boîtes), étages « icicle » le long du chemin sélectionné, LED et losanges d'événement au-dessus. **G2** entrelacement des pistes dans le mdat (60 tranches + zoom sur les premiers morceaux). `mode="band"` (bandeau) ou `"full"` (Carte) | `BoxMap.tsx` (SVG ou divs absolus, pas de bibliothèque) |
+| `FragmentTimeline.dc.html` | **G3** frise des fragments d'une variante fMP4 : un bloc par `moof` placé par `tfdt` + durée, trous et recouvrements en rouge, points d'accès, `emsg`, références `sidx`, segments reconstitués hachurés | `FragmentTimeline.tsx` |
+| `M8bNotes.dc.html` | Décisions proposées G1–G5 et Q1–Q4, avec justification | référence |
+| `M8bMP4`, `BoxMP4Clair`, `BoxMP4EN`, `BoxPortable`, `BoxCarte`, `M8bFragment` | Variantes de `Main` (captures de contrôle) | — |
+| `BoxQ3A`, `BoxQ3B`, `BoxQ4A`, `BoxQ4B`, `BoxElst`, `BoxStsz`, `BoxInit`, `BoxMapFull`, `BoxMapSeg` | Variantes de `BoxTree` / `BoxMap` | — |
+
+### Fichiers modifiés
+
+| Fichier | Changement | Cible React |
+|---|---|---|
+| `BoxTree.dc.html` | Réécrit. Barre d'outils (recherche par type sur tout le fichier avec suivant / précédent et compteur, filtre « seulement les boîtes avec un message », « Aller à » offset ou `hh:mm:ss`), fil d'Ariane, arbre (pastille de famille, 4CC, nom du registre, note, état, cadenas, losange, LED, offset hexa, taille), détail : en-tête (offset, taille, en-tête 8/16 largesize, version, flags, norme § MP4RA, état, « Voir le message »), modes **Champs** / **Table** (pages de 200, fenêtre virtualisée, « Aller à l'entrée », lien vers l'image) / **Octets** (pages de 4 Kio, en-tête surligné). `elst` : schéma **G4** sous les champs. Props `file` (mp4, segment, init, frag), `states` (a, b), `group` (count, time), `alone`, `sel`/`onPick` | `BoxTree.tsx`, `BoxDetail.tsx`, `PagedTable.tsx`, `HexView.tsx` |
+| `Main.dc.html` | Onglet **Boîtes** (`tab="boxes"`, Alt+7) pour `source="mp4"` et `"fragment"` ; props `boxmap` (band, tab), `boxsub` (tree, map) | `AppShell.tsx` |
+| `SegmentsView.dc.html` | Variante fMP4 : `FragmentTimeline` au-dessus de la table ; détail = `BoxTree` du segment, sans barre d'outils | `SegmentsView.tsx` |
+| `StructureTree`, `StatusBar`, `TitleBar`, `Report`, `TransportView`, `DataPanel`, `Thumbnails` | Jeu d'exemple MP4 passé à `film.mp4` (3 pistes, 00:30:00, moov en fin, message `stss`) ; fragment seul : 3 fragments, `tfdt` 37 350 000 | — |
+
+### Décisions proposées (à valider)
+
+- **G1** retenue (fichier et segment seul). **G2** retenue pour un MP4 non fragmenté, dans la carte. **G3** retenue dans Segments d'une variante fMP4.
+  **G4** retenue en petit, dans le détail de `elst` seulement. **G5** écartée : `sgpd`/`sbgp` se lisent en table ; des bandes par groupe n'ont de sens que sous une frise d'échantillons, absente de l'application.
+- **Q1** : **A, bandeau repliable** au-dessus de l'arbre (carte et arbre visibles ensemble, clic carte = sélection dans l'arbre). B, sous-onglet Carte (`BoxCarte`), donne la carte complète mais coupe ce lien.
+- **Q3** : **A, états en mots** : décodée = sans marque ; reconnue non décodée = pastille « octets » ; inconnue = 4CC grisé + pastille pointillée « inconnue » ; tronquée / déborde = pastille rouge + LED d'erreur. Sur la carte : plein / contour de la famille / neutre / contour `--err`. B (pictos en colonne) demande une légende.
+- **Q4** : l'arbre ne montre jamais les entrées d'une table (détail, pages de 200). Fichier de 40 000 fragments : **B, groupes par heure puis par 10 min** quand les `tfdt` le permettent, A (groupes de 1 000) sinon. Toujours : fil d'Ariane, « Aller à » offset / instant, recherche par type sur tout le fichier.
+
+### Comportements
+
+- **Chargement à la demande** : filles d'un nœud lues à l'ouverture ; tables et octets demandés au moteur page par page (200 entrées, 4 Kio) ; le `mdat` ne montre que son en-tête et ses premiers octets ; la carte reçoit des agrégats (tranches), jamais toutes les entrées.
+- **États d'une boîte** : décodée / reconnue (registre MP4RA : nom et norme, octets) / inconnue (octets) / tronquée / débordante. Tronquée et débordante portent un message du rapport, donc une LED.
+- **LED agrégée** : une boîte parente prend la pire LED de ses filles (comme STRUCT.TREE.07) ; la carte pose la LED au-dessus de l'ancêtre visible quand la boîte fautive est trop petite ou repliée.
+- **Chiffré** : cadenas neutre sur `encv`, `traf`, `pssh`… jamais une erreur.
+- **Liens** : ligne d'une table d'échantillons (`stsz`, `stss`, `trun`) → image correspondante ; boîte fautive → « Voir le message » ; position `moov/trak[1]/…/stss @ 0x…` d'un message du Rapport → onglet Boîtes, boîte sélectionnée et dépliée.
+- **Familles de boîtes** : même couleur dans l'arbre (pastille) et sur la carte (remplissage), `--box-*` ; jamais vert, orange, rouge ni violet (réservés aux états et à la sélection).
+- **Clavier** : Alt+7 (onglet Boîtes), Ctrl+F (recherche de type), F3 / Maj+F3 (occurrence suivante / précédente), Ctrl+G (Aller à), ← → (replier / déplier), Page préc. / suiv. (page de table), Alt+M (replier la carte), Entrée sur une ligne de table (aller à l'image).
+- **Portable 1366 × 768** : nom du registre masqué dans l'arbre, carte réduite (sans G2), « Aller à » raccourci.
+
+### Tokens ajoutés (`tokens.css`)
+
+`--box-file`, `--box-meta`, `--box-track`, `--box-frag`, `--box-media`, `--box-media-text`, `--box-event`, `--box-protect`, `--box-on-fill`,
+`--track-1` à `--track-3`, dans les deux thèmes (contraste du libellé ≥ 4,5:1 sur chaque remplissage ; le `mdat` a un filet `--line-strong`).
+Classes `.box-state`, `.box-state--unknown`, `.box-state--truncated`, `.box-state--overflow`, `.box-cell--recognized`, `.box-cell--unknown`, `.box-cell--truncated`.
+

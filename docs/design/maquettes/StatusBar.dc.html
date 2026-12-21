@@ -66,7 +66,7 @@ const SRC={
   hls:{name:'master.m3u8',full:'https://packager-lab.local/live/ch1/master.m3u8',host:'packager-lab.local',fmt:['HLS · segments TS · 4 variantes','HLS · TS segments · 4 variants'],url:true,live:true,cert:true,log:8},
   cmaf:{name:'master.m3u8',full:'https://packager-lab.local/live/ch1_cmaf/master.m3u8',host:'packager-lab.local',fmt:['HLS · segments CMAF · 4 variantes','HLS · CMAF segments · 4 variants'],url:true,live:true,cert:true,log:6},
   dash:{name:'manifest.mpd',full:'https://packager-lab.local/live/ch1_dash/manifest.mpd',host:'packager-lab.local',fmt:['DASH · dynamic · 2 Period','DASH · dynamic · 2 Periods'],url:true,live:true,cert:true,log:3},
-  mp4:{name:'interview_1080p.mp4',full:'/home/demo/Vidéos/interview_1080p.mp4',size:['1,84 Go','1.84 GB'],fmt:['MP4 · ISO BMFF · 2 pistes','MP4 · ISO BMFF · 2 tracks'],url:false,log:0},
+  mp4:{name:'film.mp4',full:'/home/demo/Vidéos/film.mp4',size:['1,79 Go','1.79 GB'],fmt:['MP4 · ISO BMFF · 3 pistes','MP4 · ISO BMFF · 3 tracks'],url:false,log:0},
   fragment:{name:'seg_0415.m4s',full:'https://packager-lab.local/live/ch1_cmaf/1080p/seg_0415.m4s',host:'packager-lab.local',fmt:['fMP4 · fragment seul','fMP4 · standalone fragment'],url:true,cert:true,log:1}
 };
 class Component extends DCLogic {

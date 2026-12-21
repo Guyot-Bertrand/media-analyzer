@@ -223,7 +223,7 @@ class Component extends DCLogic {
       hasFrames: !emptyNoVariant && !emptyFragment, emptyNoVariant, emptyFragment,
       bounds, events: ott ? s.evts.map(e => ({left: e[0], tip: e[1]})) : [], recon: ott ? [zone(0, 77.59, s.recon[0]), zone(94.83, 5.17, s.recon[1])] : [],
       imgH: compact ? 40 : 56, sideW: compact ? 150 : 196, barRowH: ott ? 34 : 26,
-      endTime: otty ? (source === 'mp4' ? '00:42:18' : '00:05:48') : '00:23:01',
+      endTime: otty ? (source === 'mp4' ? '00:30:00' : '00:05:48') : '00:23:01',
       navL: [nb('first', ''), nb('prevI', 'I'), nb('prev', '')],
       navR: [nb('next', ''), nb('nextI', 'I'), nb('last', '')],
       gotoVal: String(curF.p), curPos: emptyNoVariant || emptyFragment ? 0 : (otty ? (curF.p / 8700 * 100) : (curF.p / 69092 * 100)).toFixed(2),
