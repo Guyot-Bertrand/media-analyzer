@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use ma_bits::BitWriter;
-use ma_core::{AudioCodec, Pcr, TimeKind, TrackKind, Unit, UnitKind, VecSink};
+use ma_core::{AudioCodec, Pcr, TimeKind, TrackHorizon, TrackKind, Unit, UnitKind, VecSink};
 use ma_io::ReadAt;
 use ma_io::testing::MemSource;
 use ma_testkit::{corpus_file, ffprobe_stream_packets};
@@ -654,9 +654,15 @@ fn units_are_resolved_while_indexing() {
     let got = units(&idx, AUDIO);
     assert_eq!(got.len(), 667 * 5);
     check_in_track_frame(&idx, AUDIO);
-    let horizon = idx.store().unit_horizon(1).unwrap();
-    let last = idx.segments(0x100).last().unwrap().hi;
-    assert_eq!(horizon, last);
+    // Indexation finie : tout le dernier segment de la piste est définitif.
+    let horizon = idx.store().unit_horizon(AUDIO).unwrap();
+    assert_eq!(
+        horizon,
+        TrackHorizon {
+            seg: 0,
+            time: i64::MAX
+        }
+    );
     assert_eq!(MARGIN_TICKS, 180_000);
 }
 

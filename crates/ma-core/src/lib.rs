@@ -22,8 +22,8 @@ pub use syntax::{
 pub use time::{PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
 pub use tr::{Cause, CauseKind, Indicator, IndicatorState, TICKS_PER_SECOND};
 pub use track::{
-    AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackKind, TrackSegment, TrackUnits,
-    Unit, UnitKind,
+    AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment,
+    TrackUnits, Unit, UnitKind,
 };
 
 /// Avancement de l'indexation.

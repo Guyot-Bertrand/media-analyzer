@@ -528,7 +528,7 @@ fn put_after_discard_is_an_error() {
         Err(StoreError::Discarded)
     ));
     assert!(matches!(
-        s.put_units(Vec::new(), None),
+        s.put_units(Vec::new(), Vec::new()),
         Err(StoreError::Discarded)
     ));
     assert!(matches!(s.flush(), Err(StoreError::Discarded)));
