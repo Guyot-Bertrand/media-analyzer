@@ -2652,10 +2652,18 @@ mod tests {
         );
     }
 
+    /// Exigences mesurées du lot validées avant leur banc : leurs bancs arrivent en M8b
+    /// (plan `2026-12-21-m8b-mp4.md`, Tâche 21, qui retire cette liste).
+    const BENCH_IN_M8B: [&str; 2] = ["PERF.MP4.NAV.01", "PERF.MP4.OPEN.01"];
+
     #[test]
     fn every_measured_requirement_has_a_bench_and_its_results_are_the_expected_criteria() {
         let (w, sw) = (window_t14(), window_sw());
-        for req in measured_reqs(&crate::repo_root()).unwrap() {
+        for req in measured_reqs(&crate::repo_root())
+            .unwrap()
+            .into_iter()
+            .filter(|r| !BENCH_IN_M8B.contains(&r.as_str()))
+        {
             let got: Vec<(String, Option<f64>)> = window_results(Some(&w), Some(&sw), &req)
                 .into_iter()
                 .map(|r| (r.name, r.threshold))
@@ -2807,6 +2815,7 @@ mod tests {
         assert_eq!(
             reqs.iter()
                 .map(String::as_str)
+                .filter(|r| !BENCH_IN_M8B.contains(r))
                 .collect::<std::collections::BTreeSet<_>>(),
             [
                 "PERF.OPEN.01",
