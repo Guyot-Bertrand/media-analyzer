@@ -887,3 +887,104 @@ fn remote_manifest_never_probes_files() {
         Some(&Param::Text("refused".into()))
     );
 }
+
+/// Serveur qui ignore `Range`, segment `BYTERANGE` à la fin d'une ressource de 100 Mo : la tête
+/// lue par `read_head` reste sous [`ma_net::MAX_UNRANGED_BYTES`] (refus `TooLarge`, tête
+/// inconnue), au lieu d'accepter le corps entier jusqu'à `range.end`.
+#[test]
+fn read_head_whole_body_capped_far_byterange() {
+    let fx = HlsFixture::build(&clean_spec(1));
+    let big = fx.dir().join("big.ts");
+    let len: u64 = 100 << 20;
+    // Fichier creux : aucun bloc écrit sur le disque.
+    std::fs::File::create(&big).unwrap().set_len(len).unwrap();
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let client = Arc::new(HttpClient::new(HttpConfig::default()).unwrap());
+    let resolver = NetResolver::remote(
+        client,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    );
+    let loc = Location::Url(server.url("big.ts"));
+    for no_length in [false, true] {
+        server.clear_faults("big.ts");
+        server.fault("big.ts", Fault::NoRange);
+        if no_length {
+            server.fault("big.ts", Fault::NoLength);
+        }
+        let t0 = Instant::now();
+        let err = resolver
+            .read_head(&loc, len - HEAD_PROBE_BYTES..len)
+            .map(|v| v.len())
+            .expect_err("corps entier de 100 Mo accepté");
+        assert!(
+            format!("{err:?}").contains("TooLarge"),
+            "no_length={no_length} : {err:?}"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        // Une sonde de présence (1 octet) loin dans la ressource : même plafond.
+        assert!(resolver.read_head(&loc, len - 1..len).is_err());
+    }
+}
+
+/// Segments `BYTERANGE` à la fin d'une ressource de 100 Mo, serveur qui ignore `Range` : aucun
+/// corps entier accepté au-delà du plafond, les segments restent présents (pas de faux
+/// « injoignable ») et leur tête inconnue.
+#[test]
+fn far_byterange_without_range_support_head_unknown() {
+    let e = env_spec(&clean_spec(1));
+    let mut all = Vec::new();
+    for k in 0..3 {
+        all.extend_from_slice(&std::fs::read(e.fx.dir().join(e.fx.segment(0, k))).unwrap());
+    }
+    let pad: u64 = (100 << 20) - all.len() as u64;
+    let mut lines = String::from(
+        "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n",
+    );
+    let mut at = pad;
+    for k in 0..3 {
+        let n = std::fs::metadata(e.fx.dir().join(e.fx.segment(0, k)))
+            .unwrap()
+            .len();
+        lines.push_str(&format!(
+            "#EXTINF:2.000,\n#EXT-X-BYTERANGE:{n}@{at}\nfar.ts\n"
+        ));
+        at += n;
+    }
+    lines.push_str("#EXT-X-ENDLIST\n");
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(e.fx.dir().join("far.ts")).unwrap();
+        f.seek(SeekFrom::Start(pad)).unwrap();
+        f.write_all(&all).unwrap();
+    }
+    std::fs::write(e.fx.dir().join("far.m3u8"), lines).unwrap();
+    e.server.fault("far.ts", Fault::NoRange);
+    let m = open_manifest(
+        &Location::Url(e.server.url("far.m3u8")),
+        &e.resolver,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let mut events = Vec::new();
+    ManifestControl::run(
+        &m,
+        &default_opts(),
+        &e.resolver,
+        &AtomicBool::new(false),
+        &mut |ev| events.push(ev),
+    );
+    let msgs = messages(&events);
+    assert!(
+        with_id(&msgs, "hls-segment-unreachable").is_empty(),
+        "{:?}",
+        ids(&msgs)
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        ControlEvent::Alignment {
+            first_pts: Some(_),
+            ..
+        }
+    )));
+}
