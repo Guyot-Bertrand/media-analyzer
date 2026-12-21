@@ -171,6 +171,7 @@ impl FormatReader for TsReader {
     ) -> Result<Box<dyn MediaFile>, OpenError> {
         let extras = TsExtras {
             discontinuities: Discontinuities::empty(),
+            soft_boundaries: Arc::from([]),
             workspace: input.workspace,
             ott: None,
             session: None,
@@ -185,6 +186,8 @@ impl FormatReader for TsReader {
 /// (levé par `close`), tranches vidéo chiffrées (SAMPLE-AES : syntaxe et décodage refusés).
 pub(crate) struct TsExtras {
     pub(crate) discontinuities: Arc<Discontinuities>,
+    /// Limites qui touchent un segment reconstitué (index et analyse de transport).
+    pub(crate) soft_boundaries: Arc<[u64]>,
     pub(crate) workspace: Option<Arc<Workspace>>,
     pub(crate) ott: Option<OttMedia>,
     pub(crate) session: Option<Arc<AtomicBool>>,
@@ -209,6 +212,7 @@ impl TsReader {
         let mut analysis = self.analysis.clone();
         if extras.ott.is_some() {
             analysis.discontinuities = Arc::clone(&extras.discontinuities);
+            analysis.soft_boundaries = Arc::clone(&extras.soft_boundaries);
         }
         // Greffons « avec l'indexation » sur la passe d'indexation (une seule lecture) ; les
         // réanalyses lisent par le lecteur direct du fichier, jamais par le cache de navigation.
@@ -244,6 +248,7 @@ impl TsReader {
             IndexOptions {
                 syntax,
                 discontinuities: extras.discontinuities,
+                soft_boundaries: extras.soft_boundaries,
                 cancel: Some(stop),
                 ..IndexOptions::default()
             },

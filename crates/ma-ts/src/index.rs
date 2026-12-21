@@ -129,7 +129,9 @@ use crate::bad_sync::{BadSyncRun, HeldSlot, continues};
 use crate::clock::ArrivalClock;
 use crate::epochs::{Epoch, Epochs};
 use crate::file::{BaseGuard, WeakGuard};
-use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
+use crate::messages::{
+    AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CC_GAP, FORCED_PUBLISH, PTS_DISCONTINUITY,
+};
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
 use crate::packet::{AdaptationField, PacketFormat};
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
@@ -1357,6 +1359,13 @@ pub struct IndexOptions {
     /// le premier paquet d'offset ≥ chacune est lu comme si chaque PID y portait un
     /// `discontinuity_indicator` (voir le module `epochs`). Défaut : liste vide.
     pub discontinuities: Arc<Discontinuities>,
+    /// Limites qui touchent un segment reconstitué (offsets triés ; HLS.RECON.06) : un
+    /// `ts-cc-gap` levé au 1er paquet de chaque PID qui suit l'une d'elles, ou un
+    /// `ts-pts-discontinuity` au 1er RAP daté de chaque piste qui la suit, porte
+    /// `reconstructed` (et une erreur y deviendrait un avertissement). Seuls les messages la
+    /// lisent : ni les époques ni les segments de piste (une limite reconstituée n'est pas une
+    /// discontinuité déclarée). Défaut : vide.
+    pub soft_boundaries: Arc<[u64]>,
     /// Jeton d'annulation fourni par l'appelant, pris par la passe lancée en fond
     /// ([`spawn_index_observed`], `TsFile`) à la place d'un jeton neuf : un observateur qui le
     /// tient peut arrêter la passe dès son premier point de contrôle (borne de l'espace de
@@ -1372,6 +1381,7 @@ impl Default for IndexOptions {
             publish_every: Duration::from_millis(100),
             syntax: SyntaxLevel::default(),
             discontinuities: Discontinuities::empty(),
+            soft_boundaries: Arc::from([]),
             cancel: None,
         }
     }
@@ -1637,6 +1647,10 @@ struct EntryBuilder {
     /// La discontinuité attendue est déclarée hors bande (segment HLS marqué, segment perdu) :
     /// le segment s'ouvre sans `ts-pts-discontinuity` (une jonction annoncée n'est pas un défaut).
     declared: bool,
+    /// Offset de la dernière limite reconstituée pas encore suivie d'un RAP daté
+    /// (`IndexOptions::soft_boundaries`) : un `ts-pts-discontinuity` levé à ce RAP est marqué
+    /// `reconstructed`.
+    soft: Option<u64>,
     /// Segment de la dernière entrée décidée (avant la dernière coupe de `cuts`, ou publiée) et
     /// PTS (du flux) maximal décidé dans ce segment.
     decided_seg: u32,
@@ -1691,6 +1705,7 @@ impl EntryBuilder {
             seg_max: None,
             discontinuity: None,
             declared: false,
+            soft: None,
             decided_seg: 0,
             decided_max: None,
             cuts: VecDeque::new(),
@@ -1912,29 +1927,35 @@ impl EntryBuilder {
         self.declared = true;
     }
 
+    /// Limite reconstituée atteinte par le paquet d'offset `offset` : le 1er RAP daté commencé à
+    /// partir de ce paquet marque son éventuel `ts-pts-discontinuity` (seule la gravité et la
+    /// marque changent : aucun segment n'est ouvert pour elle).
+    fn soft(&mut self, offset: u64) {
+        self.soft = Some(offset);
+    }
+
     /// Ouvre un segment de PTS à l'entrée `decode_idx` (`ts-pts-discontinuity`, sauf à une
-    /// discontinuité déclarée : `quiet`) : les points de reprise non résolus du segment qui se
-    /// termine sont fermés.
+    /// discontinuité déclarée : `quiet` ; marqué `reconstructed` après une limite reconstituée :
+    /// `soft`) : les points de reprise non résolus du segment qui se termine sont fermés.
     fn new_segment(
         &mut self,
         decode_idx: u32,
         offset: u64,
-        quiet: bool,
+        (quiet, soft): (bool, bool),
         sink: &mut dyn MessageSink,
     ) {
         if !quiet {
-            sink.push(
-                Message::new(
-                    &PTS_DISCONTINUITY,
-                    Severity::Warning,
-                    Family::Video,
-                    SUB_FAMILY,
-                )
-                .param("pid", Param::Pid(self.pid))
-                .at(offset)
-                .pid(self.pid)
-                .frame(decode_idx),
-            );
+            let m = Message::new(
+                &PTS_DISCONTINUITY,
+                Severity::Warning,
+                Family::Video,
+                SUB_FAMILY,
+            )
+            .param("pid", Param::Pid(self.pid))
+            .at(offset)
+            .pid(self.pid)
+            .frame(decode_idx);
+            sink.push(if soft { m.at_soft_boundary() } else { m });
         }
         for d in std::mem::take(&mut self.unresolved) {
             if let Some(rc) = self
@@ -1988,9 +2009,15 @@ impl EntryBuilder {
             let discontinuity = self
                 .discontinuity
                 .is_some_and(|at| first.start.packet_offset >= at);
+            // 1er RAP daté après une limite reconstituée : seul endroit où le saut de PTS de la
+            // limite peut être vu.
+            let soft = raw.is_some() && self.soft.is_some_and(|at| first.start.packet_offset >= at);
+            if soft {
+                self.soft = None;
+            }
             if self.seg_max.is_some() && (discontinuity || backwards) {
                 let quiet = discontinuity && self.declared;
-                self.new_segment(decode_idx, first.start.packet_offset, quiet, sink);
+                self.new_segment(decode_idx, first.start.packet_offset, (quiet, soft), sink);
                 unwrapped = raw.map(|(p, _)| self.pts_unwrap.unwrap(p));
             }
             if discontinuity {
@@ -2956,6 +2983,29 @@ struct Indexer<'o> {
     /// (assembleurs de PES et de sections : aucun trou de compteur signalé). O(1) par paquet.
     declared: u32,
     pid_declared: Vec<u32>,
+    /// Limites reconstituées (`IndexOptions::soft_boundaries`), prochaine à atteindre, nombre
+    /// atteint, et par PID le nombre vu par son dernier paquet.
+    soft: Arc<[u64]>,
+    soft_next: usize,
+    soft_reached: u32,
+    pid_soft: Vec<u32>,
+}
+
+/// Puits du 1er paquet d'un PID après une limite reconstituée : son `ts-cc-gap` est marqué
+/// `reconstructed` ([`Message::at_soft_boundary`]).
+struct SoftSink<'s> {
+    inner: &'s mut dyn MessageSink,
+    pid: u16,
+}
+
+impl MessageSink for SoftSink<'_> {
+    fn push(&mut self, m: Message) {
+        if m.id == CC_GAP.id && m.pid == Some(self.pid) {
+            self.inner.push(m.at_soft_boundary());
+        } else {
+            self.inner.push(m);
+        }
+    }
 }
 
 /// `Indexer::last_cc` d'un PID jamais vu.
@@ -3000,7 +3050,39 @@ impl<'o> Indexer<'o> {
             disc: disc.cursor(),
             declared: 0,
             pid_declared: vec![0; PID_COUNT],
+            soft: Arc::from([]),
+            soft_next: 0,
+            soft_reached: 0,
+            pid_soft: Vec::new(),
         }
+    }
+
+    /// Limites reconstituées (voir `IndexOptions::soft_boundaries`).
+    fn with_soft_boundaries(mut self, soft: &Arc<[u64]>) -> Self {
+        if !soft.is_empty() {
+            self.soft = Arc::clone(soft);
+            self.pid_soft = vec![0; PID_COUNT];
+        }
+        self
+    }
+
+    /// Limites reconstituées atteintes par le paquet d'offset `offset` (chaque piste marquera
+    /// son prochain RAP daté), puis `true` si c'est le 1er paquet de `pid` depuis la dernière.
+    fn soft_first(&mut self, offset: u64, pid: u16) -> bool {
+        if self.pid_soft.is_empty() {
+            return false;
+        }
+        while self.soft_next < self.soft.len() && self.soft[self.soft_next] <= offset {
+            self.soft_next += 1;
+            self.soft_reached = self.soft_reached.wrapping_add(1);
+            for track in self.tracks.iter_mut().flatten() {
+                track.builder.soft(offset);
+            }
+        }
+        let seen = &mut self.pid_soft[usize::from(pid)];
+        let first = *seen != self.soft_reached;
+        *seen = self.soft_reached;
+        first
     }
 
     /// Discontinuité déclarée atteinte par le paquet d'offset `offset` (voir le module
@@ -3129,6 +3211,24 @@ impl<'o> Indexer<'o> {
         if self.disc.hit(p.offset) {
             self.declare(p.offset);
         }
+        if self.soft_first(p.offset, p.packet.header.pid) {
+            // 1er paquet du PID après une limite reconstituée : son trou de compteur est marqué.
+            let mut soft = SoftSink {
+                inner: sink,
+                pid: p.packet.header.pid,
+            };
+            return self.declared_packet(p, &mut soft);
+        }
+        self.declared_packet(p, sink)
+    }
+
+    /// Paquet lu, avec `discontinuity_indicator` si c'est le 1er de son PID après une
+    /// discontinuité déclarée.
+    fn declared_packet(
+        &mut self,
+        p: &ScannedPacket<'_>,
+        sink: &mut dyn MessageSink,
+    ) -> Result<(), StoreError> {
         let seen = &mut self.pid_declared[usize::from(p.packet.header.pid)];
         if *seen != self.declared {
             // 1er paquet du PID après une jonction déclarée : lu avec `discontinuity_indicator`.
@@ -3930,7 +4030,8 @@ fn index_pass(
     let guarded = Guarded::new(src);
     let format = out.format();
     let mut scanner = PacketScanner::new(&guarded, format, start, None).with_block(opts.chunk_size);
-    let mut ix = Indexer::new(out, opts.syntax, &opts.discontinuities);
+    let mut ix = Indexer::new(out, opts.syntax, &opts.discontinuities)
+        .with_soft_boundaries(&opts.soft_boundaries);
     let mut checks = Checks::new(start, opts);
     let mut done = start;
     let observed = obs.wants_events();

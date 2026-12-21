@@ -70,6 +70,13 @@ ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des seg
 ott-encrypted-no-decode = Variante chiffrée ({ $method }) : le flux de transport est indexé, mais les images ne sont ni décodées ni contrôlées (leurs données sont chiffrées).
 ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la table des segments et les événements sont lus ; l'analyse audio viendra dans une version ultérieure.
 ott-manifest-budget = Manifeste trop volumineux : { $skipped } playlists médias ne sont pas lues (au plus { $max } playlists, 64 Mio de texte et 1 000 000 de segments par manifeste).
+hls-reconstructed = Segments non listés reconstitués : { $before } avant la fenêtre de la playlist et { $after } après, trouvés { $mode ->
+        [listing] par listage du dossier
+       *[probe] par sondage du serveur
+    }.
+hls-reconstruct-no-pattern = Aucun motif de nommage commun aux segments listés (noms horodatés ou à empreinte, numéros qui ne suivent pas la séquence) : les segments non listés ne sont pas reconstitués.
+hls-reconstruct-byterange = Variante en EXT-X-BYTERANGE (un seul fichier) : les segments non listés ne peuvent pas être reconstitués.
+hls-reconstruct-key-unknown = Les segments listés n'ont pas tous la même clé : la clé des segments reconstitués est inconnue.
 
 # Contrôles TR 101 290 (ma-tr101290)
 tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.

@@ -112,6 +112,35 @@ pub const OTT_MANIFEST_BUDGET: MsgDef = MsgDef {
     params: &["skipped", "max"],
 };
 
+/// Segments non listés reconstitués (HLS.RECON.02, HLS.RECON.03) : `before` avant la fenêtre
+/// listée, `after` après (lignes absentes comprises), trouvés par `mode` (`listing` : dossier ou
+/// page d'index ; `probe` : sondage). Contexte : `variant` (ou `rendition`, rang dans
+/// `playlist`).
+pub const HLS_RECONSTRUCTED: MsgDef = MsgDef {
+    id: "hls-reconstructed",
+    params: &["before", "after", "mode"],
+};
+
+/// Aucun motif de nommage commun aux segments listés (noms horodatés, empreintes, décalage non
+/// constant) : pas de reconstitution (HLS.RECON.01).
+pub const HLS_RECONSTRUCT_NO_PATTERN: MsgDef = MsgDef {
+    id: "hls-reconstruct-no-pattern",
+    params: &[],
+};
+
+/// Variante en `EXT-X-BYTERANGE` (un seul fichier) : pas de reconstitution (HLS.RECON.04).
+pub const HLS_RECONSTRUCT_BYTERANGE: MsgDef = MsgDef {
+    id: "hls-reconstruct-byterange",
+    params: &[],
+};
+
+/// Les segments listés n'ont pas tous la même clé : celle des segments reconstitués est
+/// inconnue (HLS.RECON.05).
+pub const HLS_RECONSTRUCT_KEY_UNKNOWN: MsgDef = MsgDef {
+    id: "hls-reconstruct-key-unknown",
+    params: &[],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -131,6 +160,10 @@ pub const MESSAGES: &[MsgDef] = &[
     OTT_ENCRYPTED_NO_DECODE,
     OTT_AUDIO_RENDITION_M9,
     OTT_MANIFEST_BUDGET,
+    HLS_RECONSTRUCTED,
+    HLS_RECONSTRUCT_NO_PATTERN,
+    HLS_RECONSTRUCT_BYTERANGE,
+    HLS_RECONSTRUCT_KEY_UNKNOWN,
 ];
 
 #[cfg(test)]

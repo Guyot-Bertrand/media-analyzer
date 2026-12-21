@@ -174,6 +174,55 @@ pub trait Resolver: Send + Sync {
         let src = self.open(loc)?;
         read_range(&src, range)
     }
+
+    /// La ressource `loc` existe (sondage de la reconstitution, `HLS.RECON.03`) : HTTP par
+    /// `HEAD`, repli sur un `GET` d'un octet ([`crate::ott::NetResolver`]). Défaut : ouverture
+    /// par [`Resolver::open`] ; une ressource absente (`NotFound`, statut 404 ou 410) vaut
+    /// `false`.
+    ///
+    /// # Errors
+    /// Tout autre échec de l'ouverture (annulation comprise).
+    fn exists(&self, loc: &Location) -> Result<bool, IoError> {
+        match self.open(loc) {
+            Ok(_) => Ok(true),
+            Err(e) if is_absent(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Ressource `loc` lue entière, au plus `max` octets (page d'index d'un dossier HTTP,
+    /// `HLS.RECON.02`) ; au-delà, `IoError::Net { kind: TooLarge }` sans lire la suite. Défaut :
+    /// [`Resolver::open`], taille comparée, puis lecture.
+    ///
+    /// # Errors
+    /// Celles de l'ouverture et de la lecture ; `TooLarge` au-delà de `max`.
+    fn read_capped(&self, loc: &Location, max: u64) -> Result<Vec<u8>, IoError> {
+        let src = self.open(loc)?;
+        let len = src.len();
+        if len > max || len > crate::ott::MAX_SEGMENT_BYTES {
+            return Err(IoError::Net {
+                kind: ma_io::NetErrorKind::TooLarge,
+                url: match loc {
+                    Location::File(p) => p.display().to_string(),
+                    Location::Url(u) => crate::ott::redact(u),
+                    Location::Variant { .. } => String::new(),
+                },
+            });
+        }
+        read_range(&src, 0..len)
+    }
+}
+
+/// Échec d'ouverture qui dit que la ressource n'existe pas : fichier absent, statut 404 ou 410.
+pub(crate) fn is_absent(e: &IoError) -> bool {
+    match e {
+        IoError::Os(os) => os.kind() == std::io::ErrorKind::NotFound,
+        IoError::Net {
+            kind: ma_io::NetErrorKind::Status(404 | 410),
+            ..
+        } => true,
+        _ => false,
+    }
 }
 
 /// Lit la plage `range` de `src` (au plus [`crate::ott::MAX_SEGMENT_BYTES`] octets).
@@ -251,6 +300,10 @@ pub struct VariantInput {
     pub cache: Arc<SegCache>,
     pub cancel: Arc<AtomicBool>,
     pub workspace: Arc<Workspace>,
+    /// Segments reconstitués de la variante ([`crate::ott::reconstruct_variant`], tenus par
+    /// l'état de manifeste du moteur) : la table devient `before`, les segments listés, puis
+    /// `after`. `None` : segments listés seuls.
+    pub reconstructed: Option<Arc<crate::ott::Reconstructed>>,
 }
 
 impl std::fmt::Debug for VariantInput {

@@ -90,6 +90,12 @@ pub struct AnalysisOptions {
     /// la continuité (1.4) de chaque PID repart sans erreur et le PCR suivant de chaque PID est
     /// lu comme s'il portait `discontinuity_indicator` (2.3a, 2.3b, 2.4). Défaut : liste vide.
     pub discontinuities: Arc<Discontinuities>,
+    /// Limites qui touchent un segment reconstitué (offsets triés ; `ma_open` : début de chaque
+    /// segment reconstitué et du 1er segment listé qui suit des segments reconstitués). Un
+    /// défaut de continuité (1.4) au 1er paquet de chaque PID qui suit l'une d'elles, ou de PCR
+    /// au 1er PCR de chaque PID, devient un avertissement marqué `reconstructed`
+    /// (HLS.RECON.06). Seule la gravité change. Défaut : vide.
+    pub soft_boundaries: Arc<[u64]>,
 }
 
 impl Default for AnalysisOptions {
@@ -100,6 +106,7 @@ impl Default for AnalysisOptions {
             tr: DEFAULT_TR_LAUNCH,
             bitrate: DEFAULT_BITRATE_LAUNCH,
             discontinuities: Discontinuities::empty(),
+            soft_boundaries: Arc::from([]),
         }
     }
 }
@@ -500,6 +507,8 @@ struct Shared {
     /// Discontinuités déclarées (`AnalysisOptions::discontinuities`) : analyses d'ouverture et
     /// réanalyses.
     discontinuities: Arc<Discontinuities>,
+    /// Limites reconstituées (`AnalysisOptions::soft_boundaries`).
+    soft_boundaries: Arc<[u64]>,
 }
 
 /// Analyse de transport d'un fichier ouvert (voir la documentation du module).
@@ -552,6 +561,7 @@ impl TransportAnalysis {
             tr,
             bitrate,
             discontinuities,
+            soft_boundaries,
         } = opts;
         config.validate().map_err(AnalyzeError::Config)?;
         let shared = Arc::new(Shared {
@@ -562,6 +572,7 @@ impl TransportAnalysis {
             busy: Arc::default(),
             wakeups: AtomicU64::new(0),
             discontinuities,
+            soft_boundaries,
         });
         let ta = TransportAnalysis {
             shared,
@@ -612,7 +623,8 @@ impl TransportAnalysis {
                         self.format,
                         self.span(),
                     )
-                    .with_discontinuities(&self.shared.discontinuities);
+                    .with_discontinuities(&self.shared.discontinuities)
+                    .with_soft_boundaries(&self.shared.soft_boundaries);
                     (run, Box::new(obs))
                 }
                 // La syntaxe vidéo n'est pas un greffon de transport (lancée par l'indexeur).

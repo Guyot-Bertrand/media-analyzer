@@ -288,6 +288,13 @@ impl TrObserver {
         self
     }
 
+    /// Limites reconstituées : voir [`TrAnalyzer::set_soft_boundaries`].
+    #[must_use]
+    pub fn with_soft_boundaries(mut self, b: &Arc<[u64]>) -> TrObserver {
+        self.analyzer.set_soft_boundaries(b);
+        self
+    }
+
     #[must_use]
     pub fn stats(&self) -> TrObserverStats {
         self.stats

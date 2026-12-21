@@ -23,7 +23,9 @@
 //!   par ligne, URI comprise : environ 60 Mo à la borne).
 
 mod hls;
+mod listing;
 mod manifest;
+mod reconstruct;
 mod segmented;
 mod table;
 
@@ -36,7 +38,8 @@ use ma_net::{HttpClient, HttpSource, MAX_UNRANGED_BYTES};
 use url::Url;
 
 pub use crate::messages::{
-    OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED,
+    HLS_RECONSTRUCT_BYTERANGE, HLS_RECONSTRUCT_KEY_UNKNOWN, HLS_RECONSTRUCT_NO_PATTERN,
+    HLS_RECONSTRUCTED, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED,
     OTT_MANIFEST_BUDGET, OTT_PLAN_OVERFLOW, OTT_SEGMENT_LOST, OTT_TOO_MANY_SEGMENTS,
 };
 pub use crate::registry::VariantInput;
@@ -49,6 +52,10 @@ pub use hls::{
 pub(crate) use hls::{LostSegments, open_variant, report};
 pub use ma_hls::{ByteRange, RenditionKind};
 pub use manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
+pub use reconstruct::{
+    Discovery, RECONSTRUCT_MAX, RECONSTRUCT_STOP_AFTER, Reconstructed, UriPattern, infer_pattern,
+    reconstruct, reconstruct_variant,
+};
 pub use segmented::{Identity, SegmentTransform, SegmentedSource};
 pub use table::{
     KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState, SegmentTable,
@@ -172,6 +179,38 @@ impl NetResolver {
 impl Resolver for NetResolver {
     fn allows_local_files(&self) -> bool {
         self.local_files
+    }
+
+    /// HTTP : `HEAD` ; refusé (400, 403, 405, 501), `GET` d'un octet (`Range: bytes=0-0`).
+    /// 404 et 410 : absente. Un serveur qui ignore `Range` et répond par un corps de plus d'un
+    /// octet prouve aussi la présence (refus `TooLarge` sans lire la suite).
+    fn exists(&self, loc: &Location) -> Result<bool, IoError> {
+        let url = match self.target(loc)? {
+            Target::File(f) => return self.files.exists(&f),
+            Target::Http(url) => url,
+        };
+        let absent = |k: &NetErrorKind| matches!(k, NetErrorKind::Status(404 | 410));
+        match self.client.head(url, &self.cancel) {
+            Ok(_) => Ok(true),
+            Err(e) if absent(&e.kind) => Ok(false),
+            Err(e) if matches!(e.kind, NetErrorKind::Status(400 | 403 | 405 | 501)) => {
+                match self.client.get_range_or_whole(url, 0..1, 1, &self.cancel) {
+                    Ok(_) => Ok(true),
+                    Err(e) if e.kind == NetErrorKind::TooLarge => Ok(true),
+                    Err(e) if absent(&e.kind) => Ok(false),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// HTTP : un seul `GET`, corps plafonné à `max` (au-delà, `TooLarge` sans lire la suite).
+    fn read_capped(&self, loc: &Location, max: u64) -> Result<Vec<u8>, IoError> {
+        match self.target(loc)? {
+            Target::File(f) => self.files.read_capped(&f, max),
+            Target::Http(url) => Ok(self.client.get(url, None, max, &self.cancel)?),
+        }
     }
 
     fn open(&self, loc: &Location) -> Result<Source, IoError> {

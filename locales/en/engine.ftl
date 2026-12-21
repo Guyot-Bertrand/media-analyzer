@@ -70,6 +70,13 @@ ott-encrypted-not-indexed = Encrypted variant ({ $method }): the segment table i
 ott-encrypted-no-decode = Encrypted variant ({ $method }): the transport stream is indexed, but pictures are neither decoded nor checked (their data is encrypted).
 ott-audio-rendition-m9 = Separate audio rendition “{ $name }”: only the segment table and events are read; audio analysis will come in a later version.
 ott-manifest-budget = Manifest too large: { $skipped } media playlists are not read (at most { $max } playlists, 64 MiB of text and 1,000,000 segments per manifest).
+hls-reconstructed = Unlisted segments reconstructed: { $before } before the playlist window and { $after } after, found { $mode ->
+        [listing] by listing the directory
+       *[probe] by probing the server
+    }.
+hls-reconstruct-no-pattern = No naming pattern common to the listed segments (timestamped or hashed names, numbers that do not follow the sequence): unlisted segments are not reconstructed.
+hls-reconstruct-byterange = EXT-X-BYTERANGE variant (a single file): unlisted segments cannot be reconstructed.
+hls-reconstruct-key-unknown = The listed segments do not all share the same key: the key of the reconstructed segments is unknown.
 
 # TR 101 290 checks (ma-tr101290)
 tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.

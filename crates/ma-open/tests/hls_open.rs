@@ -100,6 +100,7 @@ impl Env {
             cache: self.ws.create_seg_cache().unwrap(),
             cancel: Arc::clone(&self.cancel),
             workspace: Arc::clone(&self.ws),
+            reconstructed: None,
         }
     }
 
@@ -788,6 +789,7 @@ fn too_many_segments_reported() {
                 cache: ws.create_seg_cache().unwrap(),
                 cancel: Arc::new(AtomicBool::new(false)),
                 workspace: Arc::clone(&ws),
+                reconstructed: None,
             },
             ws.create_store(StoreOptions::default()).unwrap(),
         )
