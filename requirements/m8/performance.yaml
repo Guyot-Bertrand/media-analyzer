@@ -11,7 +11,7 @@
     - Dans un segment en cache, les seuils de navigation du MVP (PERF.STEP, PERF.SEEK) s'appliquent tels quels.
   levels: [e2e]
   source: spec M8 §10 ; plan M8a, Tâche 20
-  status: draft
+  status: validated
 
 - id: PERF.OTT.OPEN.01
   title: Arbre des variantes affiché en moins de 2 s
@@ -23,4 +23,4 @@
     - Le sondage de tous les segments se poursuit en tâche de fond, sans bloquer l'interface.
   levels: [e2e]
   source: spec M8 §10 ; plan M8a, Tâche 20
-  status: draft
+  status: validated

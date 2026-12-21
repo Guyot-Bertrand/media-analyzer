@@ -14,7 +14,7 @@
     - La borne par défaut est de 20 Gio (workspace.max_size_mib).
   levels: [unit, ui]
   source: spec M8 §2 (décision 11), §3.2 ; plan M8a, Tâches 5 et 19
-  status: draft
+  status: validated
 
 - id: WORK.EMPTY.01
   title: Commande « Vider l'espace de travail »
@@ -28,4 +28,4 @@
     - Un lien symbolique n'est jamais suivi.
   levels: [unit, ui]
   source: spec M8 §2 (décision 11), §3.2 ; plan M8a, Tâches 5 et 19
-  status: draft
+  status: validated
