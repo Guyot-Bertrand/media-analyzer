@@ -46,7 +46,7 @@ pub struct Epoch {
     /// Offset du dernier PCR de l'époque, connu quand elle se termine (`None` tant qu'elle est
     /// ouverte) : ce qui suit ce PCR et précède la fin peut déjà appartenir à la base suivante.
     pub last_pcr_offset: Option<u64>,
-    /// Ouverte par une discontinuité déclarée ([`Epochs::declare`]) : un segment de piste ouvert
+    /// Ouverte par une discontinuité déclarée (`Epochs::declare`) : un segment de piste ouvert
     /// avant elle n'y est jamais reporté (voir `tracks`).
     pub declared: bool,
 }
