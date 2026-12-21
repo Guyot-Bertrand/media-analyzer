@@ -22,7 +22,7 @@ const PICTURES: [PictureType; 3] = [PictureType::I, PictureType::P, PictureType:
 const LEADINGS: [Leading; 3] = [Leading::None, Leading::Skippable, Leading::Decodable];
 
 fn rap(k: u8, span: u32) -> RapKind {
-    match k % 7 {
+    match k % 8 {
         0 => RapKind::None,
         1 => RapKind::Idr,
         2 => RapKind::Cra,
@@ -32,7 +32,11 @@ fn rap(k: u8, span: u32) -> RapKind {
             broken_link: false,
         },
         5 => RapKind::Intra { closed_gop: false },
-        _ => RapKind::Intra { closed_gop: true },
+        6 => RapKind::Intra { closed_gop: true },
+        _ => RapKind::Recovery {
+            pres_span: span,
+            broken_link: true,
+        },
     }
 }
 
