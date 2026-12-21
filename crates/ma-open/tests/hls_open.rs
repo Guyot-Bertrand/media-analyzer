@@ -615,6 +615,50 @@ fn aes128_variant_not_indexed() {
     media.close();
 }
 
+/// Clé `NONE`, puis clé à attribut trop long (`KEYFORMAT` de 2 Kio, ou `METHOD` inconnu de 2 Kio) :
+/// clé gardée, attribut ignoré. Les segments suivants restent chiffrés (`AES-128`, ou méthode
+/// inconnue bornée `unknown`) : la variante n'est jamais décodée, aucun octet n'est lu.
+#[ma_trace::covers("HLS.ENC.01")]
+#[test]
+fn over_long_key_attribute_keeps_segments_encrypted() {
+    let long = "x".repeat(2 << 10);
+    for (key, method) in [
+        (
+            format!("#EXT-X-KEY:METHOD=AES-128,URI=\"../key.bin\",KEYFORMAT=\"{long}\""),
+            "AES-128",
+        ),
+        (
+            format!("#EXT-X-KEY:METHOD={long},URI=\"../key.bin\""),
+            "unknown",
+        ),
+    ] {
+        let mut spec = HlsSpec::new("ts_ref", 1, 3);
+        spec.tags = vec![(0, "#EXT-X-KEY:METHOD=NONE".into()), (1, key)];
+        let env = env(&spec);
+        let m = env.manifest();
+        let enc = m.variants[0].encryption.as_ref().expect("chiffrée");
+        assert_eq!(enc.method, method);
+        assert_eq!(enc.keyformat, None);
+        let media = env.variant(&m, 0);
+        assert!(media.videos().is_empty(), "{method}");
+        assert!(matches!(media.index_end(), Some(Ok(()))));
+        let msgs = messages(&*media);
+        assert!(
+            ids(&msgs).contains(&"ott-encrypted-not-indexed"),
+            "{method} : {:?}",
+            ids(&msgs)
+        );
+        let gets = env
+            .server
+            .requests()
+            .iter()
+            .filter(|(meth, p, _)| meth == "GET" && p.ends_with(".ts"))
+            .count();
+        assert_eq!(gets, 0, "{method}");
+        media.close();
+    }
+}
+
 #[ma_trace::covers("PERF.OTT.OPEN.01")]
 #[test]
 fn long_vod_opens_fast() {

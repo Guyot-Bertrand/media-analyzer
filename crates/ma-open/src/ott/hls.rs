@@ -653,6 +653,9 @@ fn fetch_all(
 pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
     let mut start = 0.0;
     let mut out = Vec::with_capacity(media.segments.len());
+    // Clé du cache : l'adresse de la `Key` partagée (`Arc::as_ptr`). Sûr : `media` emprunté
+    // survit à la table, aucune `Key` n'est libérée (ni son adresse réutilisée) pendant la boucle,
+    // et le pointeur n'est jamais déréférencé.
     let mut keys: HashMap<*const Key, Arc<KeyInfo>> = HashMap::new();
     for s in &media.segments {
         // Résolution vérifiée à la lecture ; une URI qui ne se résoudrait plus reste listée,

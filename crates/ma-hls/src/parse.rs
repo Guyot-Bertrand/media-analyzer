@@ -74,6 +74,9 @@ const MEDIA_TAGS: [&str; 21] = [
     "EXT-X-CUE-IN",
 ];
 
+/// Méthode gardée pour un `METHOD` inconnu de plus de [`MAX_KEY_ATTRIBUTE_BYTES`] octets.
+const UNKNOWN_METHOD: &str = "unknown";
+
 /// `KEYFORMAT` des DRM reconnus (comparés sans tenir compte de la casse).
 const DRMS: [(&str, &str); 3] = [
     ("com.apple.streamingkeydelivery", "FairPlay"),
@@ -694,9 +697,14 @@ impl<'a> Reader<'a> {
             }
             return None;
         };
-        // Valeurs libres bornées : une clé est partagée, mais copiée dans le modèle et dans les
-        // tables des variantes.
-        for attr in ["METHOD", "KEYFORMAT", "KEYFORMATVERSIONS"] {
+        // Valeurs libres bornées (une clé est copiée dans le modèle et dans les tables des
+        // variantes). Au-delà : constat, attribut ignoré, mais la clé reste en vigueur avec sa
+        // méthode (jamais `NONE`), comme une URI trop longue : les segments restent chiffrés.
+        let mut over = [false; 3];
+        for (k, attr) in ["METHOD", "KEYFORMAT", "KEYFORMATVERSIONS"]
+            .into_iter()
+            .enumerate()
+        {
             let v = if attr == "METHOD" {
                 Some(method_text)
             } else {
@@ -704,9 +712,11 @@ impl<'a> Reader<'a> {
             };
             if let Some(v) = v.filter(|v| v.len() > MAX_KEY_ATTRIBUTE_BYTES) {
                 self.sink.malformed(n, name, attr, v);
-                return None;
+                over[k] = true;
             }
         }
+        // `METHOD` inconnu trop long : méthode inconnue de valeur fixe (jamais déchiffrée).
+        let method_text = if over[0] { UNKNOWN_METHOD } else { method_text };
         let method = match method_text {
             "NONE" => KeyMethod::None,
             "AES-128" => KeyMethod::Aes128,
@@ -729,7 +739,10 @@ impl<'a> Reader<'a> {
                 self.need("KEYFORMAT", 5, n);
             }
         }
-        let keyformat = a.string("KEYFORMAT", &mut self.sink).map(str::to_owned);
+        let keyformat = a
+            .string("KEYFORMAT", &mut self.sink)
+            .filter(|_| !over[1])
+            .map(str::to_owned);
         let iv = a.typed("IV", false, &mut self.sink, attr::iv);
         if method != KeyMethod::None
             && self
