@@ -10,15 +10,16 @@
 //!   termine seul, dans la limite des délais de la requête.
 //! - **Délais** : connexion ([`HttpConfig::connect_timeout`]), puis chaque lecture (en-têtes
 //!   ou bloc du corps, [`HttpConfig::read_timeout`]) ; un corps qui avance lentement n'est pas
-//!   en faute. Le corps entier a en plus une borne large (débit plancher de 128 Kio/s), qui
-//!   limite la vie d'un fil auxiliaire abandonné.
+//!   en faute. `ureq` applique le même délai à chaque lecture de socket : un fil auxiliaire
+//!   abandonné se termine au plus `read_timeout` après le dernier octet reçu (borne de secours
+//!   sur le corps entier : débit plancher de 128 Kio/s).
 //! - **Reprises** ([`HttpConfig::retries`]) : erreurs réseau (hôte injoignable, connexion ou
 //!   corps coupés) et statuts 5xx. Jamais un 4xx, une erreur de certificat, un dépassement de
 //!   plafond, une boucle de redirections ni un délai dépassé (le serveur s'est figé : le délai
 //!   est déjà écoulé, le rejouer le multiplierait).
 //! - **Plafond des corps** : `get` reçoit toujours un plafond ([`MAX_TEXT_BYTES`] pour une
 //!   playlist ou une page d'index, la taille du segment ou [`MAX_UNRANGED_BYTES`] sinon).
-//! - User-Agent `media-analyzer/<version>`, jamais d'identité ; 5 redirections au plus.
+//! - User-Agent `media-analyzer/<version>`, jamais d'identité.
 //!
 //! # Messages
 //!
@@ -35,9 +36,18 @@
 //! | `TooLarge`       | `net-too-large`   | `url`, `limit` (octets)       |
 //! | `Cancelled`      | `net-cancelled`   | `url`                         |
 //!
-//! `net-tls-insecure` (`host`) est l'avertissement d'un hôte ouvert malgré une erreur de
-//! certificat ([`HttpClient::insecure_hosts`]). `detail` est le diagnostic technique du
-//! transport (texte de la bibliothèque, non traduit), comme un chemin.
+//! `net-tls-insecure` (`host`, `detail`) est l'avertissement d'un hôte ouvert malgré une erreur
+//! de certificat, ou atteint en clair par une redirection depuis HTTPS
+//! ([`HttpClient::insecure_events`] : hôte et erreur ignorée). `detail` est le diagnostic
+//! technique du transport (texte de la bibliothèque, non traduit), comme un chemin. `url` ne
+//! porte jamais d'identifiants (`user:pass@` retirés).
+//!
+//! # Redirections
+//!
+//! Suivies par le client lui-même, 5 au plus : chaque saut vérifie (ou non, option `insecure`)
+//! le certificat de l'hôte qu'il atteint, et c'est cet hôte qui est retenu. Une redirection de
+//! HTTPS vers HTTP est refusée (`Protocol`), sauf avec l'option `insecure`, où elle est suivie
+//! et retenue au même titre qu'un certificat ignoré.
 
 mod client;
 pub mod messages;

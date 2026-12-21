@@ -423,4 +423,4 @@ net-certificate = Certificat refusé : la connexion sécurisée n'a pas pu êtr
 net-protocol = Réponse du serveur invalide ou interrompue ({ $url }, { $detail }).
 net-too-large = Ressource trop grande pour être lue d'un bloc : plus de { $limit } octets (serveur sans lecture partielle, ou réponse au-delà du plafond) ({ $url }).
 net-cancelled = Requête annulée ({ $url }).
-net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat »).
+net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
