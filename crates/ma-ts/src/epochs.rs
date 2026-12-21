@@ -34,6 +34,9 @@ pub struct Epoch {
     pub first_offset: u64,
     /// `None` : époque ouverte (la dernière, pendant l'indexation).
     pub end_offset: Option<u64>,
+    /// Offset du dernier PCR de l'époque, connu quand elle se termine (`None` tant qu'elle est
+    /// ouverte) : ce qui suit ce PCR et précède la fin peut déjà appartenir à la base suivante.
+    pub last_pcr_offset: Option<u64>,
 }
 
 /// Dernier PCR vu et premier de l'époque ouverte d'un programme.
@@ -67,12 +70,14 @@ impl Epochs {
             }
             if let Some(last) = list.last_mut() {
                 last.end_offset = Some(offset);
+                last.last_pcr_offset = self.open.get(&program).map(|t| t.last.0);
             }
             list.push(Epoch {
                 program,
                 n: u32::try_from(list.len()).unwrap_or(u32::MAX),
                 first_offset: if list.is_empty() { 0 } else { offset },
                 end_offset: None,
+                last_pcr_offset: None,
             });
             self.open.insert(
                 program,
@@ -164,6 +169,11 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!((l[0].first_offset, l[1].n, l[1].first_offset), (0, 1, 5000));
         assert_eq!(l[0].end_offset, Some(5000));
+        // Dernier PCR de l'époque close ; aucun pour l'époque ouverte.
+        assert_eq!(
+            (l[0].last_pcr_offset, l[1].last_pcr_offset),
+            (Some(4000), None)
+        );
     }
 
     #[ma_trace::covers("DATA.ALIGN.01")]

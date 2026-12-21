@@ -95,7 +95,11 @@ impl TrackKind {
 /// - **sans instant** : `pts33` absent (et `time_kind == TimeKind::None`) ; `time` et `seg`
 ///   absents ;
 /// - `seg_hint` : segment de la piste qui contient le paquet de début de l'unité (égal à `seg`
-///   quand `seg` est présent), y compris pour une unité sans instant.
+///   quand `seg` est présent), y compris pour une unité sans instant. Un segment ouvert par une
+///   unité sans instant (nouvelle époque) et qui n'a encore aucune unité horodatée n'a pas
+///   d'ancre : il n'est pas publié (`Store::track_segments` ne le rend pas), et le `seg_hint` de
+///   ses unités désigne un segment absent ; un lecteur doit le tolérer (aucun repère, rien à
+///   traduire).
 ///
 /// Une unité « non alignée » (`pts33` présent, `time` absent) n'est plus produite par
 /// l'extraction : l'ambiguïté près d'une jonction se calcule à la requête d'alignement.
@@ -123,7 +127,8 @@ pub struct Unit {
 }
 
 /// Segment de PTS d'une piste (spec M8-0 §6.1) : repère de ses unités et bornes, en temps et en
-/// position dans le fichier.
+/// position dans le fichier. Seuls les segments ancrés (au moins une unité horodatée) sont
+/// publiés : les numéros d'une piste peuvent donc avoir des trous (voir [`Unit::seg_hint`]).
 ///
 /// Pour un PTS 33 bits `u` d'une unité du segment : son instant est `anchor + wrap_diff(u,
 /// anchor_raw33)` (à moins de 2^32 ticks de l'ancre ; au-delà, le déroulement continue d'unité

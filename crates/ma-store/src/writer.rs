@@ -448,10 +448,13 @@ fn apply(
             p.rows += rows.len() as u64;
         }
         Cmd::Units {
-            rows,
+            mut rows,
             segments,
             horizon,
         } => {
+            // Par (PID, rang) : chaque piste remplit ses pages d'affilée (unités de plusieurs
+            // pistes entrelacées dans l'ordre du fichier : pages moins pleines, base plus grosse).
+            rows.sort_unstable_by_key(|u| (u.pid, u.seq));
             insert_units(tx, &rows)?;
             insert_track_segments(tx, &segments)?;
             p.rows += (rows.len() + segments.len()) as u64;
