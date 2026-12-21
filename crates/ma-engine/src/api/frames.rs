@@ -12,7 +12,9 @@ pub enum NavMode {
     All,
     /// Points d'accès aléatoire seulement (NAV.MODE.01) : toute image où le décodeur peut
     /// démarrer, soit IDR, CRA, BLA (dont une I MPEG-2 à `broken_link`), point de reprise H.264
-    /// (SEI « recovery point ») et, en MPEG-2, toute image I, GOP ouvert ou fermé.
+    /// (toute image I, P ou B portant un SEI « recovery point », y compris le rafraîchissement
+    /// progressif) et, en MPEG-2, toute image I, GOP ouvert ou fermé. Les images de la fenêtre de
+    /// reprise d'un tel point se décodent depuis le RAP précédent ; liaison rompue : non décodables.
     Rap,
     /// Images I seulement.
     Intra,

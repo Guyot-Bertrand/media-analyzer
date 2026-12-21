@@ -567,6 +567,37 @@ fn recovery_resolved_or_cut_by_the_end_is_not_reported() {
     );
 }
 
+/// Rafraîchissement progressif en ES brut (M8-0, Tâche 3) : les points de reprise sont des P.
+#[ma_trace::covers("NAV.ORACLE.03")]
+#[test]
+fn intra_refresh_es_has_recovery_points_on_p_pictures() {
+    let es = ma_testkit::ffmpeg_es(&corpus_file("h264_360p_intra_refresh"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("intra_refresh.h264");
+    std::fs::write(&path, es).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let src = f.source();
+    assert_eq!(src.len(), 100);
+    assert_eq!(src.entry(0).unwrap().rap, RapKind::Idr);
+    for d in [25, 50, 75] {
+        assert_eq!(
+            src.entry(d).unwrap().rap,
+            RapKind::Recovery {
+                pres_span: 24,
+                broken_link: false
+            },
+            "AU {d}"
+        );
+    }
+    assert_eq!(
+        (0..src.len())
+            .filter(|&d| src.entry(d).unwrap().rap != RapKind::None)
+            .count(),
+        4
+    );
+}
+
 #[test]
 fn stream_starting_mid_access_unit_is_indexed() {
     // ES coupé au milieu d'une AU : les octets de tête (sans code de début) ne forment pas

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ma_core::{Codec, FrameEntry, Leading, RapKind, VecSink};
+use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, VecSink};
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
 use ma_testkit::{
@@ -423,6 +423,33 @@ fn recovery_span_from_reference_count() {
     assert!(seen >= 5, "{seen}");
     // Les B qui précèdent un point de reprise (GOP ouvert) dépendent du GOP précédent.
     assert!(e.iter().any(|(f, _)| f.leading == Leading::Skippable));
+}
+
+/// Rafraîchissement progressif (x264 `intra-refresh`) : une seule IDR, puis des P portant le SEI
+/// recovery point (M8-0, Tâche 3) ; chaque fenêtre de reprise dure `recovery_frame_cnt` = 24 images.
+#[ma_trace::covers("NAV.ORACLE.03")]
+#[test]
+fn intra_refresh_recovery_spans() {
+    let name = "h264_360p_intra_refresh";
+    let run = run_full(&load(name));
+    let pid = main_video(&run.index);
+    let e = entries(&run.index, pid);
+    assert_eq!(e[0].0.rap, RapKind::Idr);
+    for d in [25, 50, 75] {
+        assert_eq!(e[d].0.picture, PictureType::P, "AU {d}");
+        assert_eq!(
+            e[d].0.rap,
+            RapKind::Recovery {
+                pres_span: 24,
+                broken_link: false
+            },
+            "AU {d}"
+        );
+    }
+    let raps: Vec<usize> = (0..e.len())
+        .filter(|&d| e[d].0.rap != RapKind::None)
+        .collect();
+    assert_eq!(raps, [0, 25, 50, 75]);
 }
 
 #[test]
