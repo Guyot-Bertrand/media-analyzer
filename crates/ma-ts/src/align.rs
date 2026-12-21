@@ -20,7 +20,12 @@
 //!   croissant ; jamais de partage entre programmes. Sont écartées les pistes **retirées** à
 //!   o : absentes de la PMT en vigueur alors qu'une PMT antérieure les déclarait (jonction avec
 //!   changement de PID, SEG.DISC.02). Une piste déclarée seulement plus tard reste candidate :
-//!   la position la départage (une piste qui apparaît en cours de fichier n'a rien avant) ;
+//!   la position la départage (une piste qui apparaît en cours de fichier n'a rien avant).
+//!   Limite (sans déclaration comme avec) : une piste retirée par la PMT garde ses unités
+//!   multiplexées juste avant le changement, dans l'écart de multiplexage ; une image d'après le
+//!   changement ne les rend pas (piste écartée), une image d'avant les rend. Le changement de
+//!   PMT n'étant pas un instant de présentation, quelques unités de bord peuvent manquer d'un
+//!   côté ; jamais une unité d'une autre base de temps n'est rendue ;
 //! - **écart de multiplexage** : [`MUX_SKEW_LIMIT_S`] (2 s) au débit TS médian du fichier
 //!   d'après les PCR (`TsIndex::ts_rate_bps`, [`crate::ArrivalClock`]), le même pour toutes les
 //!   vidéos ; tant que ce débit n'est pas connu (avant le 2e intervalle de PCR valide), toute

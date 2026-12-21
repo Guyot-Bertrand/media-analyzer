@@ -201,6 +201,14 @@ impl ReadAt for GatedReader {
         w.bytes_left = w.bytes_left.saturating_sub(n as u64);
         Ok(n)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.inner.resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.inner.failure_start(offset)
+    }
 }
 
 /// Nommé `sched_gate` pour rester sous le filtre `sched` de nextest.
@@ -272,6 +280,40 @@ mod sched_gate {
             buf[..n].copy_from_slice(&self.0[start..start + n]);
             Ok(n)
         }
+    }
+
+    /// Source à segment perdu `[4, 6)` : reprise après lui, préfixe sain jusqu'à lui.
+    struct Lossy;
+
+    impl ReadAt for Lossy {
+        fn len(&self) -> u64 {
+            10
+        }
+
+        fn read_at(&self, _offset: u64, _buf: &mut [u8]) -> Result<usize, IoError> {
+            Ok(0)
+        }
+
+        fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+            (failed_offset < 6).then_some(6)
+        }
+
+        fn failure_start(&self, offset: u64) -> Option<u64> {
+            (offset < 6).then_some(4)
+        }
+    }
+
+    /// La barrière transmet les points de reprise : la réanalyse TR, qui lit par elle, saute un
+    /// segment perdu au lieu de s'arrêter (SEG.MISSING.01).
+    #[ma_trace::covers("SEG.MISSING.01")]
+    #[test]
+    fn wrapped_reader_forwards_resume_hooks() {
+        let gate = Arc::new(NavGate::default());
+        let reader = gate.wrap(Arc::new(Lossy));
+        assert_eq!(reader.resume_point(5), Some(6));
+        assert_eq!(reader.resume_point(7), None);
+        assert_eq!(reader.failure_start(2), Some(4));
+        assert_eq!(reader.failure_start(8), None);
     }
 
     #[test]

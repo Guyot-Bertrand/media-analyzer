@@ -105,7 +105,7 @@
 //!   qu'ensuite. Une erreur de la base arrête l'indexation (`IndexError::Store`).
 //! - **Messages** : jamais envoyés sous le verrou (l'envoi peut bloquer).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread::JoinHandle;
@@ -650,51 +650,81 @@ impl Declaration {
     }
 }
 
-/// Historique des déclarations de chaque programme, dans l'ordre de leur 1re apparition : une
-/// entrée à chaque changement des flux déclarés (programme retiré de la PAT : entrée vide), au
-/// plus [`MAX_EPOCHS_PER_PROGRAM`] par programme (au-delà, la dernière s'étend, comme les
-/// époques). Ne grandit qu'aux changements de PMT ou de PAT.
+/// Plafond de l'historique des déclarations ([`Declarations`]), tous programmes confondus :
+/// une unité par entrée et une par flux déclaré (environ 4 Mio à la borne).
+const MAX_DECLARED: usize = 1 << 20;
+
+/// Historique des déclarations de chaque programme : une entrée à chaque changement des flux
+/// déclarés (programme retiré de la PAT : entrée vide). Ne grandit qu'aux changements de PMT ou
+/// de PAT ; chaque suivi coûte O(P log P + flux) pour P programmes de la structure.
+///
+/// Plafonds (fichier hostile, PAT et PMT changeant sans cesse) : au plus
+/// [`MAX_EPOCHS_PER_PROGRAM`] entrées par programme et [`MAX_DECLARED`] unités en tout. Au-delà,
+/// plus rien n'est noté pour le programme (ou pour aucun) : sa dernière entrée s'étend jusqu'à la
+/// fin, comme les époques. Une piste que la PMT redéclare ensuite reste vue comme retirée (pas
+/// d'unité rendue, jamais une unité d'un autre côté).
 #[derive(Debug, Default)]
 struct Declarations {
-    programs: Vec<(u16, Vec<Declaration>)>,
+    programs: BTreeMap<u16, Vec<Declaration>>,
+    /// Programmes de la dernière structure suivie.
+    present: BTreeSet<u16>,
+    /// Unités notées (entrées et flux), bornées par [`MAX_DECLARED`].
+    stored: usize,
 }
 
 impl Declarations {
     /// Structure appliquée au paquet d'offset `offset`.
     fn follow(&mut self, structure: &TsStructure, offset: u64) {
-        for prog in &structure.programs {
-            let mut streams: Vec<(u16, bool)> =
-                prog.streams.iter().map(|e| (e.pid, e.analysed)).collect();
+        self.follow_programs(
+            structure.programs.iter().map(|p| {
+                (
+                    p.number,
+                    p.streams.iter().map(|e| (e.pid, e.analysed)).collect(),
+                )
+            }),
+            offset,
+        );
+    }
+
+    /// Programmes (numéro, flux (PID, analysé)) de la structure appliquée à `offset`.
+    fn follow_programs(
+        &mut self,
+        programs: impl Iterator<Item = (u16, Vec<(u16, bool)>)>,
+        offset: u64,
+    ) {
+        let mut now = BTreeSet::new();
+        for (number, mut streams) in programs {
             streams.sort_unstable();
             streams.dedup_by_key(|s| s.0);
-            self.push(prog.number, offset, streams);
+            now.insert(number);
+            self.push(number, offset, streams);
         }
-        let gone: Vec<u16> = self
-            .programs
-            .iter()
-            .map(|p| p.0)
-            .filter(|n| structure.programs.iter().all(|p| p.number != *n))
-            .collect();
+        let gone: Vec<u16> = self.present.difference(&now).copied().collect();
+        self.present = now;
         for n in gone {
             self.push(n, offset, Vec::new());
         }
     }
 
     fn push(&mut self, program: u16, offset: u64, streams: Vec<(u16, bool)>) {
-        let i = if let Some(i) = self.programs.iter().position(|p| p.0 == program) {
-            i
-        } else {
-            if streams.is_empty() {
-                return;
+        let cost = 1 + streams.len();
+        if self.stored + cost > MAX_DECLARED {
+            return;
+        }
+        let list = match self.programs.entry(program) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                if streams.is_empty() {
+                    return;
+                }
+                e.insert(Vec::new())
             }
-            self.programs.push((program, Vec::new()));
-            self.programs.len() - 1
         };
-        let list = &mut self.programs[i].1;
         if list.last().is_some_and(|d| d.streams == streams) || list.len() >= MAX_EPOCHS_PER_PROGRAM
         {
             return;
         }
+        self.stored += cost;
         list.push(Declaration { offset, streams });
     }
 
@@ -724,7 +754,7 @@ impl Declarations {
     /// vigueur l'a portée, celle en vigueur ne la porte plus. Une piste pas encore déclarée (à
     /// venir) ne l'est pas : elle n'a aucune unité avant sa déclaration.
     fn retired(&self, program: u16, pid: u16, offset: u64) -> bool {
-        let Some((_, list)) = self.programs.iter().find(|p| p.0 == program) else {
+        let Some(list) = self.programs.get(&program) else {
             return false;
         };
         let i = list.partition_point(|d| d.offset <= offset);
@@ -2971,7 +3001,9 @@ impl<'o> Indexer<'o> {
     /// segment de PTS à son prochain RAP commencé à partir de ce paquet, sans
     /// `ts-pts-discontinuity` ; le déroulement des PCR repart, la paire de PCR des unités aussi,
     /// et l'horloge prendra le PCR suivant de chaque PID comme une discontinuité ; l'historique
-    /// des compteurs de continuité est oublié.
+    /// des compteurs de continuité est oublié (`pid_declared` : un PID pas encore revu depuis la
+    /// déclaration n'a plus de dernier compteur). Coût indépendant du nombre de PID vus, hors
+    /// pistes et PID de PCR.
     fn declare(&mut self, offset: u64) {
         self.declared = self.declared.wrapping_add(1);
         for t in self.pcr.values_mut() {
@@ -2985,8 +3017,7 @@ impl<'o> Indexer<'o> {
             track.builder.declare(offset);
         }
         self.units.declare();
-        self.clock.declare();
-        self.last_cc.fill(NO_CC);
+        self.clock.declare(offset);
     }
 
     /// Créneau d'une suite `BadSync` lue (voir `BadSyncRun`) : lu comme un paquet si son
@@ -2998,7 +3029,10 @@ impl<'o> Indexer<'o> {
             return Ok(());
         };
         let h = &p.packet.header;
-        let last = Some(self.last_cc[usize::from(h.pid)]).filter(|&c| c != NO_CC);
+        let pid = usize::from(h.pid);
+        // PID pas encore revu depuis une discontinuité déclarée : pas de dernier compteur.
+        let last = Some(self.last_cc[pid])
+            .filter(|&c| c != NO_CC && self.pid_declared[pid] == self.declared);
         if !continues(last, *h) {
             return Ok(());
         }
@@ -4238,6 +4272,38 @@ mod tests {
     const SEQ_EXT: [u8; 7] = [0xB5, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00];
     const SLICE: [u8; 4] = [0x01, 0x2B, 0x7E, 0x7F];
     const PMT_PID: u16 = 0x1000;
+
+    /// Historique des déclarations sous une PAT hostile (10 000 programmes, deux jeux
+    /// disjoints alternés, flux changeant à chaque génération) : coût de chaque suivi en
+    /// O(P log P), mémoire bornée par `MAX_DECLARED`. Avant le correctif (recherche linéaire
+    /// par programme et différence quadratique), ce test durait des heures.
+    #[ma_trace::covers("SEG.DISC.02")]
+    #[test]
+    fn declarations_bounded_with_many_programs() {
+        const P: u16 = 10_000;
+        let t0 = std::time::Instant::now();
+        let mut d = Declarations::default();
+        for g in 0..300u16 {
+            let base = (g % 2) * P;
+            d.follow_programs(
+                (base..base + P).map(|n| (n, vec![(0x100 + g % 3, true), (0x200, false)])),
+                u64::from(g) * 188,
+            );
+        }
+        assert!(d.stored <= MAX_DECLARED, "{}", d.stored);
+        assert!(d.stored > MAX_DECLARED - 4, "{}", d.stored);
+        assert!(
+            d.programs
+                .values()
+                .all(|l| l.len() <= MAX_EPOCHS_PER_PROGRAM)
+        );
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        // Avant le plafond : programme 0 présent à la génération 0, retiré (entrée vide) à la 1.
+        assert_eq!(d.program_of_video_at(0x100, 0), Some(0));
+        assert!(d.retired(0, 0x100, 188));
+        assert!(!d.retired(0, 0x100, 0));
+        assert_eq!(d.program_of_video_at(0x101, 188), Some(P));
+    }
 
     fn unit(bytes: &[u8]) -> Vec<u8> {
         let mut v = vec![0, 0, 1];

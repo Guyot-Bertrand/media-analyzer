@@ -101,6 +101,10 @@ pub trait ReadAt: Send + Sync {
     }
 
     /// Lit à partir de `offset`. Une lecture courte signifie la fin du fichier.
+    ///
+    /// Un enveloppant (cache, barrière, compteur) doit aussi transmettre
+    /// [`ReadAt::resume_point`] et [`ReadAt::failure_start`] à la source qu'il enveloppe : sans
+    /// eux, une passe s'arrête au premier segment perdu au lieu de le sauter.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError>;
 
     /// Après une lecture en échec qui commençait à `failed_offset` : octet où reprendre la

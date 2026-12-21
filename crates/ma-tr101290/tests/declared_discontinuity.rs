@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ma_core::{Discontinuities, Family, Pcr};
-use ma_io::ReadAt;
 use ma_io::testing::MemSource;
+use ma_io::{IoError, Locality, NetErrorKind, ReadAt, Source, SourceImpl};
 use ma_store::{MessageFilter, PageFrom, RunKind, Store, StoreOptions, StoredMessage, Workspace};
 use ma_tr101290::{AnalysisOptions, Launch, TrConfig, TransportAnalysis};
 use ma_ts::testutil::{AfSpec, packet, pat, pmt, psi_packets};
@@ -25,6 +25,9 @@ const VIDEO: u16 = 0x100;
 const CC_ERROR: &str = "tr-cc-error";
 const PCR_REPETITION: &str = "tr-pcr-repetition";
 const PCR_DISCONTINUITY: &str = "tr-pcr-discontinuity";
+/// 2.4 et 2.5.
+const PCR_ACCURACY: &str = "tr-pcr-accuracy";
+const PTS_ABSENT: &str = "tr-pts-absent";
 
 /// TS de `n` paquets de 0x100 (un PCR par paquet, 10 ms d'écart, à partir de `pcr0`), PAT et
 /// PMT tous les 20 paquets ; tous les compteurs partent de `cc0`.
@@ -85,11 +88,20 @@ fn tr_messages(store: &Store) -> Vec<StoredMessage> {
 
 /// Indexation de `data` avec l'analyse TR 101 290 greffée ; `at` : discontinuités déclarées.
 fn analyse(data: Vec<u8>, at: &[u64]) -> (Arc<TransportAnalysis>, Arc<Store>) {
-    let disc = Discontinuities::new(at.to_vec());
+    analyse_source(
+        Arc::new(MemSource::new(data)),
+        Discontinuities::new(at.to_vec()),
+    )
+}
+
+/// Indexation de `src` avec l'analyse TR 101 290 greffée, discontinuités de `disc`.
+fn analyse_source(
+    src: Arc<dyn ReadAt>,
+    disc: Arc<Discontinuities>,
+) -> (Arc<TransportAnalysis>, Arc<Store>) {
     let store = Arc::new(Workspace::temporary().unwrap())
         .create_store(StoreOptions::default())
         .unwrap();
-    let src: Arc<dyn ReadAt> = Arc::new(MemSource::new(data));
     let len = src.len();
     let (ta, observers) = TransportAnalysis::prepare(
         Arc::clone(&store),
@@ -157,10 +169,115 @@ fn declared_join_no_cc_no_pcr_errors() {
         for id in [CC_ERROR, PCR_REPETITION, PCR_DISCONTINUITY] {
             assert_eq!(at(msgs, id, 0, u64::MAX), 0, "{id} : {msgs:?}");
         }
+        // Ni 2.4 ni 2.5 aux paquets de la jonction.
+        for id in [PCR_ACCURACY, PTS_ABSENT] {
+            assert_eq!(at(msgs, id, cut, cut + 3 * 188), 0, "{id} : {msgs:?}");
+        }
     };
     check(&tr_messages(&store));
     // Réanalyse : même lecture de la liste partagée.
     ta.analyze(&[RunKind::Tr], TrConfig::default()).unwrap();
     assert!(ta.wait_idle(IDLE), "réanalyse non terminée");
+    check(&tr_messages(&store));
+}
+
+/// Source HTTP de test : la plage `lost` est un segment perdu (toute lecture qui l'atteint
+/// échoue) ; la reprise rend sa fin et la déclare dans la liste partagée.
+#[derive(Debug)]
+struct Lossy {
+    inner: MemSource,
+    lost: std::ops::Range<u64>,
+    disc: Arc<Discontinuities>,
+}
+
+impl ReadAt for Lossy {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        let end = offset + buf.len() as u64;
+        if offset < self.lost.end && end > self.lost.start {
+            return Err(IoError::Net {
+                kind: NetErrorKind::Status(404),
+                url: "http://127.0.0.1/s1.ts".into(),
+            });
+        }
+        self.inner.read_at(offset, buf)
+    }
+}
+
+impl SourceImpl for Lossy {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        Ok(())
+    }
+
+    fn locality(&self) -> Locality {
+        Locality::Remote
+    }
+
+    fn resume_after(&self, failed_offset: u64) -> Option<u64> {
+        (failed_offset < self.lost.end).then(|| {
+            self.disc.push(self.lost.end);
+            self.lost.end
+        })
+    }
+
+    fn failed_segment_start(&self, offset: u64) -> Option<u64> {
+        (offset < self.lost.end).then_some(self.lost.start)
+    }
+}
+
+/// Segment perdu entre les deux TS : l'indexation et la réanalyse le sautent par
+/// `resume_after`, qui déclare la jonction ; ni 1.4 ni 2.3 n'y sont levés, ni 2.4 ni 2.5 de plus
+/// que sur la jonction sans perte déclarée.
+#[ma_trace::covers("SEG.MISSING.01", "SEG.CONT.01")]
+#[test]
+fn lost_segment_resumes_without_tr_errors() {
+    let (data, cut) = joined();
+    let (_ta, plain) = analyse(data.clone(), &[cut]);
+    let lost = cut..cut + 50 * 188;
+    let lossy = [
+        &data[..cut as usize],
+        &vec![0u8; 50 * 188],
+        &data[cut as usize..],
+    ]
+    .concat();
+    let disc = Discontinuities::empty();
+    let src: Arc<dyn ReadAt> = Arc::new(Source::Http(Arc::new(Lossy {
+        inner: MemSource::new(lossy),
+        lost: lost.clone(),
+        disc: Arc::clone(&disc),
+    })));
+    let (ta, store) = analyse_source(src, Arc::clone(&disc));
+    assert_eq!(disc.to_vec(), vec![lost.end]);
+    let reference = tr_messages(&plain);
+    let check = |msgs: &[StoredMessage]| {
+        for id in [CC_ERROR, PCR_REPETITION, PCR_DISCONTINUITY] {
+            assert_eq!(at(msgs, id, 0, u64::MAX), 0, "{id} : {msgs:?}");
+        }
+        // Mêmes occurrences (2.4, 2.5 et tous les autres indicateurs) que sur la jonction sans
+        // perte : le segment perdu n'en ajoute aucune (pas de 1.3 ni de 2.3a sur ses octets).
+        let ids = |m: &[StoredMessage]| {
+            let mut v: Vec<String> = m.iter().map(|m| m.id.clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(ids(msgs), ids(&reference), "{msgs:?}");
+        for id in [PCR_ACCURACY, PTS_ABSENT] {
+            assert_eq!(
+                at(msgs, id, 0, u64::MAX),
+                at(&reference, id, 0, u64::MAX),
+                "{id} : {msgs:?}"
+            );
+        }
+        // Des contrôles ont bien eu lieu des deux côtés du segment perdu.
+        assert!(at(msgs, PCR_ACCURACY, lost.end, u64::MAX) > 0, "{msgs:?}");
+    };
+    check(&tr_messages(&store));
+    // Réanalyse : même lecteur (crochets de reprise transmis), même résultat.
+    ta.analyze(&[RunKind::Tr], TrConfig::default()).unwrap();
+    assert!(ta.wait_idle(IDLE), "réanalyse non terminée");
+    assert_eq!(disc.to_vec(), vec![lost.end]);
     check(&tr_messages(&store));
 }

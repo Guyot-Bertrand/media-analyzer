@@ -621,6 +621,14 @@ impl ReadAt for SegmentedSource {
         }
         Ok(done)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        SourceImpl::resume_after(self, failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        SourceImpl::failed_segment_start(self, offset)
+    }
 }
 
 impl SourceImpl for SegmentedSource {
