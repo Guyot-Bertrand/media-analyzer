@@ -376,7 +376,7 @@ pub struct Cue { pub line: u32, pub kind: CueKind, pub segment: u32 }  // segmen
   - L'analyse est tolérante : CRLF, BOM, espaces de fin, lignes vides, balises inconnues (signalées en `info`, `hls-unknown-tag`). Les règles de syntaxe qui ne demandent que le texte produisent ici des `Finding` :
     - `hls-malformed-attribute` (erreur) ;
     - `hls-missing-attribute` (erreur : `BANDWIDTH`, `URI` de `EXT-X-MAP` ou d'une clé autre que `NONE`, `EXT-X-TARGETDURATION`) ;
-    - `hls-version-too-low` (erreur, d'après la table de compatibilité de la RFC 8216 §7 : `EXT-X-BYTERANGE` ≥ 4, `EXT-X-MAP` ≥ 5 hors I-frames, IV ≥ 2, `EXTINF` décimal ≥ 3) ;
+    - `hls-version-too-low` (erreur, d'après la table de compatibilité de la RFC 8216 §7 : `EXT-X-BYTERANGE` ≥ 4, `EXT-X-MAP` ≥ 6 (≥ 5 dans une playlist `EXT-X-I-FRAMES-ONLY`), IV ≥ 2, `EXTINF` décimal ≥ 3) ;
     - `hls-extinf-over-target` (erreur : `round(EXTINF) > EXT-X-TARGETDURATION`) ;
     - `hls-live-playlist` (avertissement, décision 3) ;
     - `hls-encrypted` (avertissement : méthode, URI, `KEYFORMAT`, plus le nom du DRM quand `KEYFORMAT` est connu : `com.apple.streamingkeydelivery` FairPlay, `urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed` Widevine, `com.microsoft.playready` PlayReady) ;
