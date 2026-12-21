@@ -74,7 +74,8 @@
 //!   sont ceux de son **premier** paquet, même si elle se termine après une rupture de PCR ;
 //! - **bornes en position** : `first_offset` = paquet de début de la 1re unité du segment ;
 //!   `end_offset` = `min(first_offset du segment suivant, fin de l'époque du segment)`, `None`
-//!   tant que les deux manquent. Les segments sont envoyés à l'écrivain avec les unités, dans le
+//!   tant que les deux manquent ; un segment courant qui sera reporté dans la nouvelle époque
+//!   (ci-dessus) n'est pas borné par la fin de l'ancienne. Les segments sont envoyés à l'écrivain avec les unités, dans le
 //!   même lot ; le dernier est renvoyé tant qu'il change.
 //!
 //! # Horizon (spec M8-0 §6.3)
@@ -863,10 +864,19 @@ impl TrackSegs {
             };
             let next = self.live.get(i + 1).map(|n| n.first_offset);
             let capped = s.seg + 1 >= MAX_SEGMENTS_PER_TRACK;
-            let epoch_end = epochs
-                .get(usize::try_from(s.epoch).unwrap_or(usize::MAX))
+            let epoch = epochs.get(usize::try_from(s.epoch).unwrap_or(usize::MAX));
+            // Segment courant ouvert par un recul après le dernier PCR de son époque : il sera
+            // reporté dans la nouvelle époque à sa prochaine unité (`place`), et l'horizon le
+            // traite déjà ainsi (`unread`) ; la fin de l'ancienne époque ne le borne pas.
+            let carried = i + 1 == self.live.len()
+                && !capped
+                && s.by_backstep
+                && epoch
+                    .and_then(|e| e.last_pcr_offset)
+                    .is_some_and(|o| s.first_offset > o);
+            let epoch_end = epoch
                 .and_then(|e| e.end_offset)
-                .filter(|_| !capped);
+                .filter(|_| !capped && !carried);
             let end_offset = match (next, epoch_end) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
@@ -1652,6 +1662,38 @@ mod tests {
                 // Recul dans l'ancienne base : borné par la fin de l'ancienne époque.
                 assert_eq!(segs[1].end_offset, Some(50_000));
             }
+        }
+    }
+
+    /// I2 (revue finale de M8-0) : entre la rupture de PCR et l'unité suivante de la piste, le
+    /// segment qui sera reporté dans la nouvelle époque (l'horizon le traite déjà ainsi) part
+    /// sans la fin de l'ancienne époque : publié avec `Some(fin)` puis `None`, il rendait un
+    /// moment `Complete` sans unité une image qu'il couvre ensuite. Un recul avant le dernier PCR
+    /// de l'ancienne époque, jamais reporté, garde cette fin.
+    #[ma_trace::covers("DATA.ALIGN.01")]
+    #[test]
+    fn segment_to_be_carried_over_is_sent_without_the_old_epoch_end() {
+        for (back_at, want) in [(45_000u64, None), (39_000, Some(50_000))] {
+            let mut units = audio_program(Some(0x100));
+            let mut epochs = Epochs::default();
+            epochs.see_pcr(1, 100, 90_000 * 300, false);
+            epochs.see_pcr(1, 40_000, 90_500 * 300, false);
+            let f = (0..10u64)
+                .map(|k| fresh(k * 1000, Some(90_000 + k * 2160)))
+                .collect();
+            emit(&mut units, 0x101, f, &epochs);
+            emit(&mut units, 0x101, vec![fresh(back_at, Some(100))], &epochs);
+            epochs.see_pcr(1, 50_000, 10 * 300, false);
+            let segs = units.take_segments(1, &epochs);
+            let last = segs.last().unwrap();
+            assert_eq!((last.seg, last.end_offset), (1, want), "recul à {back_at}");
+            // L'unité suivante ne change pas la fin du segment 1.
+            emit(&mut units, 0x101, vec![fresh(51_000, Some(2260))], &epochs);
+            let segs = units.take_segments(1, &epochs);
+            assert!(
+                segs.iter().all(|s| s.seg != 1 || s.end_offset == want),
+                "recul à {back_at} : {segs:?}"
+            );
         }
     }
 
