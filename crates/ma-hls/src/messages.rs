@@ -43,13 +43,14 @@ pub const HLS_LIVE_PLAYLIST: MsgDef = MsgDef {
     params: &[],
 };
 /// Avertissement : contenu chiffré ou protégé (`EXT-X-KEY`, `EXT-X-SESSION-KEY`) ; `drm` : nom
-/// du DRM reconnu d'après `KEYFORMAT`, ou `"none"`.
+/// du DRM reconnu d'après `KEYFORMAT`, ou `"none"`. `key_uri` (pas `uri`, paramètre de contexte
+/// réservé, `ma_core::CONTEXT_PARAMS`) : URI de la clé.
 pub const HLS_ENCRYPTED: MsgDef = MsgDef {
     id: "hls-encrypted",
-    params: &["method", "uri", "keyformat", "drm"],
+    params: &["method", "key_uri", "keyformat", "drm"],
 };
 /// Erreur : `EXT-X-DATERANGE` invalide ; `reason` : `missing-id`, `missing-start-date`,
-/// `end-before-start` ou `negative-duration`.
+/// `end-before-start`, `negative-duration` ou `negative-planned-duration`.
 pub const HLS_DATERANGE_INVALID: MsgDef = MsgDef {
     id: "hls-daterange-invalid",
     params: &["id", "reason"],
@@ -65,10 +66,11 @@ pub const HLS_GROUP_MISSING: MsgDef = MsgDef {
     id: "hls-group-missing",
     params: &["attribute", "group"],
 };
-/// Erreur : URI qui ne se résout pas contre l'emplacement de la playlist (élément ignoré).
+/// Erreur : URI qui ne se résout pas contre l'emplacement de la playlist, ou de plus de
+/// [`crate::MAX_URI_BYTES`] octets (élément ignoré ; `value` : l'URI telle qu'écrite, tronquée).
 pub const HLS_INVALID_URI: MsgDef = MsgDef {
     id: "hls-invalid-uri",
-    params: &["uri"],
+    params: &["value"],
 };
 /// Erreur : balises de playlist maître et de playlist média mêlées ; lue comme une maître.
 pub const HLS_MIXED_PLAYLIST: MsgDef = MsgDef {

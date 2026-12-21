@@ -4,4 +4,4 @@ media version=Some(6) target=None seq=0 disc_seq=0 type=None endlist=true indepe
 finding l1 Error hls-missing-attribute [("tag", Text("EXTM3U")), ("attribute", Text("EXT-X-TARGETDURATION"))]
 finding l3 Error hls-missing-attribute [("tag", Text("EXT-X-MAP")), ("attribute", Text("URI"))]
 finding l4 Error hls-missing-attribute [("tag", Text("EXT-X-KEY")), ("attribute", Text("URI"))]
-finding l4 Warning hls-encrypted [("method", Text("AES-128")), ("uri", Text("none")), ("keyformat", Text("none")), ("drm", Text("none"))]
+finding l4 Warning hls-encrypted [("method", Text("AES-128")), ("key_uri", Text("none")), ("keyformat", Text("none")), ("drm", Text("none"))]

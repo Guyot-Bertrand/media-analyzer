@@ -479,14 +479,14 @@ fn key_drm_named() {
     assert_eq!(enc.len(), 2, "{f:?}");
     assert_eq!((enc[0].line, enc[0].severity), (4, Severity::Warning));
     assert_eq!(param(enc[0], "method"), &text("SAMPLE-AES"));
-    assert_eq!(param(enc[0], "uri"), &text("skd://k1"));
+    assert_eq!(param(enc[0], "key_uri"), &text("skd://k1"));
     assert_eq!(
         param(enc[0], "keyformat"),
         &text("com.apple.streamingkeydelivery")
     );
     assert_eq!(param(enc[0], "drm"), &text("FairPlay"));
     assert_eq!(param(enc[1], "method"), &text("AES-128"));
-    assert_eq!(param(enc[1], "uri"), &text("http://h/p/q/key.bin"));
+    assert_eq!(param(enc[1], "key_uri"), &text("http://h/p/q/key.bin"));
     assert_eq!(param(enc[1], "keyformat"), &text("none"));
     assert_eq!(param(enc[1], "drm"), &text("none"));
     assert_eq!(f.len(), 2, "{f:?}");
@@ -820,5 +820,198 @@ fn golden_files() {
         stale.is_empty(),
         "lecture différente du fichier de référence (MA_BLESS=1 cargo nextest run -p ma-hls \
          golden_files) : {stale:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Revue de la Tâche 6 (ronde 1).
+
+#[covers("HLS.PARSE.04")]
+#[test]
+#[allow(clippy::many_single_char_names)]
+fn keys_and_maps_are_shared_and_long_uris_refused() {
+    use std::sync::Arc;
+    // Clé et section d'initialisation : une seule copie pour tous les segments qu'elles couvrent.
+    let mut t = String::from(
+        "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n\
+         #EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\"\n#EXT-X-MAP:URI=\"init.mp4\"\n",
+    );
+    for k in 0..10_000 {
+        let _ = writeln!(t, "#EXTINF:6,\ns{k}.mp4");
+    }
+    t.push_str("#EXT-X-ENDLIST\n");
+    let (m, _) = media(&t);
+    assert_eq!(m.segments.len(), 10_000);
+    let (k0, m0) = (
+        m.segments[0].key.as_ref().unwrap(),
+        m.segments[0].map.as_ref().unwrap(),
+    );
+    assert!(m.segments.iter().all(|s| {
+        Arc::ptr_eq(s.key.as_ref().unwrap(), k0) && Arc::ptr_eq(s.map.as_ref().unwrap(), m0)
+    }));
+    // Une clé à URI de 4 Mio sur 1 000 segments : refusée (hls-invalid-uri), jamais recopiée.
+    let long = "a".repeat(4 << 20);
+    let mut t =
+        format!("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=AES-128,URI=\"{long}\"\n");
+    for k in 0..1_000 {
+        let _ = writeln!(t, "#EXTINF:6,\ns{k}.ts");
+    }
+    let _ = write!(t, "#EXTINF:6,\n{long}\n#EXT-X-ENDLIST\n");
+    let (m, f) = media(&t);
+    assert_eq!(m.segments.len(), 1_000);
+    let k0 = m.segments[0].key.as_ref().unwrap();
+    assert_eq!(k0.uri, None);
+    assert!(
+        m.segments
+            .iter()
+            .all(|s| Arc::ptr_eq(s.key.as_ref().unwrap(), k0))
+    );
+    assert_eq!(
+        of(&f, "hls-invalid-uri"),
+        [(3, Severity::Error), (2005, Severity::Error)]
+    );
+    let Param::Text(v) = param(
+        f.iter().find(|f| f.def.id == "hls-invalid-uri").unwrap(),
+        "value",
+    ) else {
+        panic!()
+    };
+    assert!(v.len() <= 2 * ma_hls::MAX_PARAM_CHARS);
+    // Limite : une URI résolue de MAX_URI_BYTES octets passe, un octet de plus non.
+    let base = Url::parse("http://h/").unwrap();
+    for (extra, ok) in [(0, true), (1, false)] {
+        let seg = "s".repeat(ma_hls::MAX_URI_BYTES - "http://h/".len() + extra);
+        let (p, _) = parse(
+            &format!("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n{seg}\n#EXT-X-ENDLIST\n"),
+            &base,
+        )
+        .unwrap();
+        let Playlist::Media(m) = p else { panic!() };
+        assert_eq!(m.segments.len() == 1, ok, "{extra}");
+    }
+}
+
+#[covers("HLS.PARSE.02")]
+#[test]
+fn implicit_byterange_offset_needs_the_same_previous_resource() {
+    let head = "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:6\n";
+    // Segment précédent d'une autre ressource : offset illisible, 0, signalé.
+    let (m, f) = media(&format!(
+        "{head}#EXTINF:6,\n#EXT-X-BYTERANGE:100@0\na.ts\n#EXTINF:6,\n#EXT-X-BYTERANGE:50\nb.ts\n#EXT-X-ENDLIST\n"
+    ));
+    assert_eq!(
+        m.segments[1].byterange.map(|b| (b.len, b.offset)),
+        Some((50, 0))
+    );
+    assert_eq!(of(&f, "hls-malformed-attribute"), [(8, Severity::Error)]);
+    assert_eq!(param(&f[0], "tag"), &text("EXT-X-BYTERANGE"));
+    // Aucun segment précédent.
+    let (m, f) = media(&format!(
+        "{head}#EXTINF:6,\n#EXT-X-BYTERANGE:50\na.ts\n#EXT-X-ENDLIST\n"
+    ));
+    assert_eq!(
+        m.segments[0].byterange.map(|b| (b.len, b.offset)),
+        Some((50, 0))
+    );
+    assert_eq!(of(&f, "hls-malformed-attribute"), [(5, Severity::Error)]);
+    // Segment précédent sans plage : pas d'offset implicite non plus.
+    let (_, f) = media(&format!(
+        "{head}#EXTINF:6,\na.ts\n#EXTINF:6,\n#EXT-X-BYTERANGE:50\na.ts\n#EXT-X-ENDLIST\n"
+    ));
+    assert_eq!(of(&f, "hls-malformed-attribute"), [(7, Severity::Error)]);
+}
+
+#[covers("HLS.CHECK.01")]
+#[test]
+fn key_without_method_keeps_the_previous_key() {
+    let (m, f) = media(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:6,\na.ts\n\
+         #EXT-X-KEY:URI=\"k2\"\n#EXTINF:6,\nb.ts\n#EXT-X-ENDLIST\n",
+    );
+    assert_eq!(m.segments[1].key, m.segments[0].key);
+    assert_eq!(
+        m.segments[1]
+            .key
+            .as_ref()
+            .unwrap()
+            .uri
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "http://h/p/q/k"
+    );
+    let missing: Vec<(u32, &Param)> = f
+        .iter()
+        .filter(|f| f.def.id == "hls-missing-attribute")
+        .map(|f| (f.line, param(f, "attribute")))
+        .collect();
+    assert_eq!(missing, [(6, &text("METHOD"))]);
+}
+
+#[covers("HLS.CHECK.01")]
+#[test]
+fn duplicate_attributes_are_reported() {
+    let (m, f) = master("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,BANDWIDTH=2\nv.m3u8\n");
+    assert_eq!(m.variants[0].bandwidth, Some(1));
+    let got: Vec<(u32, &Param, &Param)> = f
+        .iter()
+        .filter(|f| f.def.id == "hls-malformed-attribute")
+        .map(|f| (f.line, param(f, "attribute"), param(f, "value")))
+        .collect();
+    assert_eq!(got, [(2, &text("BANDWIDTH"), &text("2"))]);
+}
+
+#[covers("HLS.CHECK.13")]
+#[test]
+fn negative_planned_duration_is_reported() {
+    let (m, f) = media(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n\
+         #EXT-X-DATERANGE:ID=\"p\",START-DATE=\"2026-12-19T10:00:00Z\",PLANNED-DURATION=-3\n\
+         #EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n",
+    );
+    assert_eq!(m.dateranges[0].planned_duration, Some(-3.0));
+    assert_eq!(of(&f, "hls-daterange-invalid"), [(3, Severity::Error)]);
+    assert_eq!(param(&f[0], "reason"), &text("negative-planned-duration"));
+}
+
+#[covers("HLS.CHECK.01")]
+#[test]
+fn stream_inf_only_attributes_on_iframe_variants_are_reported() {
+    let (m, f) = master(
+        "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\"\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nv.m3u8\n\
+         #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=1,URI=\"i.m3u8\",AUDIO=\"a\",SUBTITLES=\"s\",FRAME-RATE=25\n",
+    );
+    let i = &m.iframe_variants[0];
+    assert_eq!(
+        (i.audio.as_ref(), i.subtitles.as_ref(), i.frame_rate),
+        (None, None, None)
+    );
+    let got: Vec<(u32, &Param)> = f
+        .iter()
+        .filter(|f| f.def.id == "hls-malformed-attribute")
+        .map(|f| (f.line, param(f, "attribute")))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (5, &text("AUDIO")),
+            (5, &text("SUBTITLES")),
+            (5, &text("FRAME-RATE"))
+        ]
+    );
+    // Écartés : pas de groupe absent pour SUBTITLES="s".
+    assert!(of(&f, "hls-group-missing").is_empty());
+}
+
+#[test]
+fn findings_carry_their_manifest_line() {
+    let (_, f) = media(&fixture("media_extinf_over_target.m3u8"));
+    let m = f[0].to_message_at("variant:0");
+    assert_eq!(m.id, "hls-extinf-over-target");
+    assert_eq!(&m.params[..2], &f[0].params[..]);
+    assert_eq!(
+        &m.params[2..],
+        [("playlist", text("variant:0")), ("line", Param::UInt(6))]
     );
 }

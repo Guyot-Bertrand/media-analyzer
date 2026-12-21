@@ -12,7 +12,9 @@
 //!   de la famille [`ma_core::Family::Hls`] ([`Finding::to_message`]).
 //! - **Ressources bornées** : lecture linéaire en un passage ; au plus
 //!   [`MAX_FINDINGS_PER_MESSAGE`] constats par message (les suivants sont comptés dans
-//!   `hls-findings-capped`), valeurs citées tronquées à [`MAX_PARAM_CHARS`] caractères.
+//!   `hls-findings-capped`), valeurs citées tronquées à [`MAX_PARAM_CHARS`] caractères, URI de
+//!   [`MAX_URI_BYTES`] octets au plus, clé et section d'initialisation partagées (`Arc`) par les
+//!   segments qu'elles couvrent.
 
 mod attr;
 pub mod messages;
@@ -34,6 +36,10 @@ pub const SUB_FAMILY: &str = "Parsing";
 /// Constats gardés au plus par message (une playlist hostile peut porter des millions de
 /// balises fautives).
 pub const MAX_FINDINGS_PER_MESSAGE: usize = 1_000;
+
+/// Longueur maximale d'une URI, telle qu'écrite et une fois résolue (au-delà : `hls-invalid-uri`,
+/// élément ignoré).
+pub const MAX_URI_BYTES: usize = 8 << 10;
 
 /// Caractères gardés au plus d'une valeur du manifeste citée dans un constat.
 pub const MAX_PARAM_CHARS: usize = 120;
@@ -58,14 +64,21 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// Message du rapport : famille HLS, sous-famille [`SUB_FAMILY`], mêmes paramètres. La
-    /// playlist et la ligne (renvoi vers la vue Manifeste) sont ajoutées par l'appelant, qui
-    /// seul sait de quelle playlist il s'agit.
+    /// Message du rapport : famille HLS, sous-famille [`SUB_FAMILY`], mêmes paramètres, sans
+    /// position ; préférer [`Finding::to_message_at`], qui ajoute la ligne de manifeste.
     #[must_use]
     pub fn to_message(&self) -> Message {
         self.params.iter().fold(
             Message::new(self.def, self.severity, Family::Hls, SUB_FAMILY),
             |m, (name, value)| m.param(name, value.clone()),
         )
+    }
+
+    /// [`Finding::to_message`] situé dans le manifeste : paramètres de contexte `playlist` et
+    /// `line` (`Message::at_manifest`). `playlist` : `"master"`, `"variant:<n>"` ou
+    /// `"rendition:<n>"`.
+    #[must_use]
+    pub fn to_message_at(&self, playlist: &str) -> Message {
+        self.to_message().at_manifest(playlist, self.line)
     }
 }

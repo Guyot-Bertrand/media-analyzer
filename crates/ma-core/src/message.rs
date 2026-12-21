@@ -43,6 +43,26 @@ pub enum ArrivalSource {
     Estimated,
 }
 
+/// Paramètres de contexte réservés : ils situent un message (renvoi vers une ligne de manifeste,
+/// une variante, un segment) sans faire partie de sa phrase. Tout message les accepte sans les
+/// déclarer dans [`MsgDef::params`] ; les catalogues ne les citent pas (`check_catalog` les
+/// ignore) et Fluent ignore une variable non citée.
+///
+/// - `playlist` : playlist du manifeste, `"master"`, `"variant:<n>"` ou `"rendition:<n>"` ;
+/// - `line` : ligne de cette playlist (à partir de 1) ;
+/// - `variant` : rang de la variante ;
+/// - `segment` : rang du segment dans la variante ;
+/// - `uri` : URI de la ressource en cause ;
+/// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste.
+pub const CONTEXT_PARAMS: &[&str] = &[
+    "playlist",
+    "line",
+    "variant",
+    "segment",
+    "uri",
+    "reconstructed",
+];
+
 /// Déclaration d'un message : identifiant Fluent (`[a-z][a-z0-9-]*`) et noms de variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MsgDef {
@@ -101,16 +121,25 @@ impl Message {
         }
     }
 
-    /// Ajoute un paramètre ; le nom doit être déclaré dans `MsgDef::params` (vérifié en debug).
+    /// Ajoute un paramètre ; le nom doit être déclaré dans `MsgDef::params` ou être un paramètre
+    /// de contexte ([`CONTEXT_PARAMS`]) (vérifié en debug).
     #[must_use]
     pub fn param(mut self, name: &'static str, v: Param) -> Message {
         debug_assert!(
-            self.declared.contains(&name),
+            self.declared.contains(&name) || CONTEXT_PARAMS.contains(&name),
             "paramètre `{name}` non déclaré pour le message `{}`",
             self.id
         );
         self.params.push((name, v));
         self
+    }
+
+    /// Ligne de manifeste (paramètres de contexte `playlist` et `line`) : renvoi vers la vue
+    /// Manifeste. `playlist` : `"master"`, `"variant:<n>"` ou `"rendition:<n>"`.
+    #[must_use]
+    pub fn at_manifest(self, playlist: &str, line: u32) -> Message {
+        self.param("playlist", Param::Text(playlist.to_owned()))
+            .param("line", Param::UInt(u64::from(line)))
     }
 
     /// Position (octet) dans le fichier.
@@ -239,6 +268,31 @@ mod tests {
             (m.packet, m.program, m.arrival, m.cause),
             (Some(1_010), Some(3), Some(-27_000_000), Some(cause))
         );
+    }
+
+    #[test]
+    fn context_params_need_no_declaration() {
+        let m = Message::new(&DEF, Severity::Error, Family::Hls, "Parsing")
+            .param("expected", Param::UInt(1))
+            .at_manifest("variant:2", 14)
+            .param("segment", Param::UInt(3));
+        assert_eq!(
+            m.params,
+            vec![
+                ("expected", Param::UInt(1)),
+                ("playlist", Param::Text("variant:2".into())),
+                ("line", Param::UInt(14)),
+                ("segment", Param::UInt(3)),
+            ]
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "non déclaré")]
+    fn undeclared_params_still_panic_in_debug() {
+        let _ = Message::new(&DEF, Severity::Error, Family::Hls, "Parsing")
+            .param("bogus", Param::UInt(1));
     }
 
     #[test]

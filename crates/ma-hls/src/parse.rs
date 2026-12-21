@@ -2,6 +2,7 @@
 //! demandent toute la playlist (version, durée cible, groupes, coupures).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use ma_core::{MsgDef, Param, Severity};
 use url::Url;
@@ -12,7 +13,7 @@ use crate::model::{
     ByteRange, Cue, CueKind, DateRange, Key, KeyMethod, MapRef, MasterPlaylist, MediaPlaylist,
     MediaSegment, Playlist, PlaylistType, Rendition, RenditionKind, Variant,
 };
-use crate::{Finding, HlsError, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS};
+use crate::{Finding, HlsError, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, MAX_URI_BYTES};
 
 /// Balises reconnues mais pas modélisées (RFC 8216 et sa révision) : ni constat ni effet.
 const IGNORED_TAGS: [&str; 14] = [
@@ -31,6 +32,9 @@ const IGNORED_TAGS: [&str; 14] = [
     "EXT-X-RENDITION-REPORT",
     "EXT-X-SKIP",
 ];
+
+/// Attributs de `EXT-X-STREAM-INF` interdits dans `EXT-X-I-FRAME-STREAM-INF`.
+const IFRAME_EXCLUDED: [&str; 4] = ["FRAME-RATE", "AUDIO", "SUBTITLES", "CLOSED-CAPTIONS"];
 
 /// Balises propres à une playlist maître.
 const MASTER_TAGS: [&str; 6] = [
@@ -177,10 +181,19 @@ struct Attrs<'a> {
 
 impl<'a> Attrs<'a> {
     fn read(tag: &'a str, line: u32, value: Option<&'a str>, sink: &mut Sink) -> Attrs<'a> {
-        let (list, errors) = attr::parse_list(value.unwrap_or(""));
+        let (mut list, errors) = attr::parse_list(value.unwrap_or(""));
         for e in errors {
             sink.malformed(line, tag, e.name, e.value);
         }
+        // Nom répété (RFC 8216 §4.2 : au plus une fois) : signalé, la première valeur compte.
+        let mut seen = HashSet::new();
+        list.retain(|a| {
+            let first = seen.insert(a.name);
+            if !first {
+                sink.malformed(line, tag, a.name, a.value);
+            }
+            first
+        });
         Attrs { tag, line, list }
     }
 
@@ -292,8 +305,10 @@ struct Reader<'a> {
     pending_range: Option<(u64, Option<u64>, &'a str, u32)>,
     pending_discontinuity: bool,
     pending_pdt: Option<String>,
-    current_key: Option<Key>,
-    current_map: Option<MapRef>,
+    /// Clé et section d'initialisation en vigueur, partagées par les segments (une copie par
+    /// balise, pas par segment).
+    current_key: Option<Arc<Key>>,
+    current_map: Option<Arc<MapRef>>,
     last_range_end: Option<(Url, u64)>,
 }
 
@@ -345,15 +360,21 @@ pub fn parse(text: &str, base: &Url) -> Result<(Playlist, Vec<Finding>), HlsErro
 }
 
 impl<'a> Reader<'a> {
+    /// URI résolue contre `base` ; illisible ou de plus de [`MAX_URI_BYTES`] octets (avant ou
+    /// après résolution) : signalée, `None`.
     fn resolve(&mut self, line: u32, uri: &str, base: &Url) -> Option<Url> {
-        if let Ok(u) = base.join(uri) {
-            Some(u)
+        let resolved = (uri.len() <= MAX_URI_BYTES)
+            .then(|| base.join(uri).ok())
+            .flatten()
+            .filter(|u| u.as_str().len() <= MAX_URI_BYTES);
+        if resolved.is_some() {
+            resolved
         } else {
             self.sink.push(
                 line,
                 &msg::HLS_INVALID_URI,
                 Severity::Error,
-                vec![("uri", text(uri))],
+                vec![("value", text(uri))],
             );
             None
         }
@@ -441,7 +462,10 @@ impl<'a> Reader<'a> {
             }
             "EXT-X-KEY" => {
                 let k = self.key(n, name, value, base);
-                self.current_key = k.filter(|k| k.method != KeyMethod::None);
+                // Clé illisible (sans METHOD) : signalée, la clé précédente reste en vigueur.
+                if let Some(k) = k {
+                    self.current_key = (k.method != KeyMethod::None).then(|| Arc::new(k));
+                }
             }
             "EXT-X-MAP" => self.map(n, name, value, base),
             "EXT-X-DATERANGE" => self.daterange(n, name, value),
@@ -538,7 +562,16 @@ impl<'a> Reader<'a> {
     }
 
     fn iframe_stream_inf(&mut self, n: u32, name: &str, value: Option<&str>, base: &Url) {
-        let a = Attrs::read(name, n, value, &mut self.sink);
+        let mut a = Attrs::read(name, n, value, &mut self.sink);
+        // Attributs de EXT-X-STREAM-INF exclus ici (RFC 8216 §4.3.4.3) : signalés, écartés.
+        let sink = &mut self.sink;
+        a.list.retain(|x| {
+            let allowed = !IFRAME_EXCLUDED.contains(&x.name);
+            if !allowed {
+                sink.malformed(n, name, x.name, x.value);
+            }
+            allowed
+        });
         let Some(uri) = a.string("URI", &mut self.sink) else {
             if !a.has("URI") {
                 self.sink.missing(n, name, "URI");
@@ -637,7 +670,7 @@ impl<'a> Reader<'a> {
             let shown_uri = uri.as_ref().map_or(uri_text.unwrap_or(NONE), Url::as_str);
             let params = vec![
                 ("method", text(method_text)),
-                ("uri", text(shown_uri)),
+                ("key_uri", text(shown_uri)),
                 ("keyformat", text(keyformat.as_deref().unwrap_or(NONE))),
                 ("drm", text(drm.unwrap_or(NONE))),
             ];
@@ -671,7 +704,7 @@ impl<'a> Reader<'a> {
         };
         self.current_map = self
             .resolve(n, uri, base)
-            .map(|uri| MapRef { uri, byterange });
+            .map(|uri| Arc::new(MapRef { uri, byterange }));
     }
 
     fn daterange(&mut self, n: u32, name: &str, value: Option<&str>) {
@@ -706,6 +739,10 @@ impl<'a> Reader<'a> {
         if duration.is_some_and(|d| d < 0.0) {
             Self::daterange_invalid(s, n, id, "negative-duration");
         }
+        let planned_duration = a.float("PLANNED-DURATION", true, s);
+        if planned_duration.is_some_and(|d| d < 0.0) {
+            Self::daterange_invalid(s, n, id, "negative-planned-duration");
+        }
         let d = DateRange {
             line: n,
             id: id.unwrap_or("").to_owned(),
@@ -713,7 +750,7 @@ impl<'a> Reader<'a> {
             start_date: start.unwrap_or("").to_owned(),
             end_date: end.map(str::to_owned),
             duration,
-            planned_duration: a.float("PLANNED-DURATION", true, s),
+            planned_duration,
             scte35_out: a.hex("SCTE35-OUT", s),
             scte35_in: a.hex("SCTE35-IN", s),
             scte35_cmd: a.hex("SCTE35-CMD", s),
