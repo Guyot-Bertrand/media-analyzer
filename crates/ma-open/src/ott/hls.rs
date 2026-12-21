@@ -110,6 +110,7 @@ impl FormatReader for HlsReader {
                 cache,
                 cancel,
                 workspace,
+                reconstructed: None,
             };
             return open_variant(&self.ts, &manifest, which, vi, store);
         }
@@ -302,6 +303,8 @@ fn blank_variant(id: u32, uri: String) -> OttVariant {
         frame_rate: None,
         segments: 0,
         duration: 0.0,
+        listed: 0,
+        listed_duration: 0.0,
         min_duration: 0.0,
         max_duration: 0.0,
         encryption: None,
@@ -343,6 +346,8 @@ fn summarize(v: &mut OttVariant, media: &MediaPlaylist) {
     v.segments = u32::try_from(media.segments.len()).unwrap_or(u32::MAX);
     let durations = media.segments.iter().map(|s| s.duration);
     v.duration = durations.clone().sum();
+    v.listed = v.segments;
+    v.listed_duration = v.duration;
     v.min_duration = durations.clone().reduce(f64::min).unwrap_or(0.0);
     v.max_duration = durations.reduce(f64::max).unwrap_or(0.0);
     v.encryption = first_key(media);
@@ -644,7 +649,7 @@ fn fetch_all(
 // ------------------------------------------------------------------ variante
 
 /// Plan des segments d'une playlist média.
-fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
+pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
     let mut start = 0.0;
     let mut out = Vec::with_capacity(media.segments.len());
     for s in &media.segments {
@@ -777,7 +782,17 @@ pub(crate) fn open_variant(
         report(&store, msgs);
         Ok(Box::new(OttOnly::new(store, ott(table), cancel)) as Box<dyn MediaFile>)
     };
-    let count = playlist.segments.len();
+    // Segments reconstitués (1re phase du contrôle, décision 12) : avant, listés, après.
+    let mut plan = Vec::new();
+    if let Some(r) = &input.reconstructed {
+        plan.extend(r.before.iter().cloned());
+    }
+    let before = plan.len();
+    plan.extend(plan_of(&playlist));
+    if let Some(r) = &input.reconstructed {
+        plan.extend(r.after.iter().cloned());
+    }
+    let count = plan.len();
     let too_many = || {
         variant_message(&OTT_TOO_MANY_SEGMENTS, Severity::Error)
             .param("count", Param::UInt(count as u64))
@@ -787,7 +802,7 @@ pub(crate) fn open_variant(
         return only(store, None, vec![too_many()], input.cancel);
     }
     let built = SegmentedSource::build(
-        plan_of(&playlist),
+        plan,
         Arc::clone(&input.resolver),
         Arc::clone(&input.cache),
         Arc::new(Identity),
@@ -840,12 +855,29 @@ pub(crate) fn open_variant(
     }
     let extras = TsExtras {
         discontinuities: table.discontinuities(),
+        soft_boundaries: soft_boundaries(&table, before),
         workspace: Some(Arc::clone(&input.workspace)),
         ott: Some(ott(Some(Arc::clone(&table)))),
         session: Some(input.cancel),
         encrypted: sample_aes,
     };
     ts.open_media(Source::Segmented(Arc::new(src)), kind, store, extras)
+}
+
+/// Limites qui touchent un segment reconstitué (HLS.RECON.06) : octet virtuel de début de chaque
+/// segment reconstitué, et du 1er segment listé quand des segments reconstitués le précèdent
+/// (`before` lignes avant lui). Lues par les messages seulement (gravité et marque).
+fn soft_boundaries(table: &SegmentTable, before: usize) -> Arc<[u64]> {
+    let mut out: Vec<u64> = (0..table.len())
+        .filter(|&i| {
+            (before > 0 && i as usize == before)
+                || table.fixed(i).origin == SegmentOrigin::Reconstructed
+        })
+        .map(|i| table.fixed(i).virt.start)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    Arc::from(out)
 }
 
 /// Segments perdus au plus pendant la lecture de la tête d'une variante : au-delà, la variante
@@ -934,7 +966,7 @@ fn read_full(src: &SegmentedSource, offset: u64, buf: &mut [u8]) -> Result<usize
 
 /// Playlist média de la variante ou du rendu `which` (et le rendu), lue à l'ouverture du
 /// manifeste.
-fn playlist_of(
+pub(crate) fn playlist_of(
     manifest: &OttManifest,
     which: VariantRef,
 ) -> Result<(Arc<MediaPlaylist>, Option<&OttRendition>), OpenError> {

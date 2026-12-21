@@ -455,13 +455,18 @@ fn empty<S: Write>(s: &mut S, status: u16, extra: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Chemin du fichier servi, sans sortir de la racine.
+/// Chemin du fichier servi, sans sortir de la racine ; un dossier sert son `index.html` s'il en
+/// a un (page d'index d'un serveur web), sinon 404.
 fn resolve(root: &Path, path: &str) -> Option<PathBuf> {
     let rel = Path::new(path.trim_start_matches('/'));
     if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
         return None;
     }
     let p = root.join(rel);
+    if p.is_dir() {
+        let index = p.join("index.html");
+        return index.is_file().then_some(index);
+    }
     p.is_file().then_some(p)
 }
 

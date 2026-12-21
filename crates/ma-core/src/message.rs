@@ -142,6 +142,25 @@ impl Message {
             .param("line", Param::UInt(u64::from(line)))
     }
 
+    /// L'élément vient d'une reconstitution (paramètre de contexte `reconstructed`, valeur
+    /// `"true"`), pas du manifeste.
+    #[must_use]
+    pub fn reconstructed(self) -> Message {
+        self.param("reconstructed", Param::Text("true".to_owned()))
+    }
+
+    /// Défaut de continuité (CC, PCR, PTS) levé à une limite qui touche un segment reconstitué
+    /// (`soft_boundaries`) : une discontinuité a pu disparaître avec la fenêtre du manifeste.
+    /// Une erreur devient un avertissement, et le message porte `reconstructed` (« discontinuité
+    /// éventuellement non déclarée : segment reconstitué »).
+    #[must_use]
+    pub fn at_soft_boundary(mut self) -> Message {
+        if self.severity == Severity::Error {
+            self.severity = Severity::Warning;
+        }
+        self.reconstructed()
+    }
+
     /// Position (octet) dans le fichier.
     #[must_use]
     pub fn at(mut self, offset: u64) -> Message {
@@ -285,6 +304,20 @@ mod tests {
                 ("segment", Param::UInt(3)),
             ]
         );
+    }
+
+    #[test]
+    fn soft_boundary_downgrades_errors_only() {
+        let e = Message::new(&DEF, Severity::Error, Family::Tr101290, "p1").at_soft_boundary();
+        assert_eq!(e.severity, Severity::Warning);
+        assert_eq!(
+            e.params,
+            vec![("reconstructed", Param::Text("true".into()))]
+        );
+        let w = Message::new(&DEF, Severity::Warning, Family::Tr101290, "p2").at_soft_boundary();
+        assert_eq!(w.severity, Severity::Warning);
+        let i = Message::new(&DEF, Severity::Info, Family::Hls, "Variant").at_soft_boundary();
+        assert_eq!(i.severity, Severity::Info);
     }
 
     #[cfg(debug_assertions)]

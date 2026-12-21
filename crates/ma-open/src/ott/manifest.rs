@@ -103,6 +103,12 @@ pub struct OttVariant {
     pub segments: u32,
     /// Somme des `EXTINF`, en secondes.
     pub duration: f64,
+    /// Segments listés par la playlist (données de la playlist seulement : les segments
+    /// reconstitués vivent dans [`super::Reconstructed`], tenu par l'état de manifeste du
+    /// moteur).
+    pub listed: u32,
+    /// Durée déclarée des segments listés (somme des `EXTINF`), en secondes.
+    pub listed_duration: f64,
     /// Plus court et plus long `EXTINF` (0 sans segment).
     pub min_duration: f64,
     pub max_duration: f64,

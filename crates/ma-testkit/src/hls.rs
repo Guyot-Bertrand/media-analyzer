@@ -65,6 +65,10 @@ pub struct HlsSpec {
     /// Rendu audio séparé (`EXT-X-MEDIA:TYPE=AUDIO`, groupe `aud`) de ce `NAME`, référencé par
     /// chaque variante : playlist `a/index.m3u8` qui liste les segments de la variante 0.
     pub audio_rendition: Option<String>,
+    /// Fenêtre listée `(premier, dernier)` (segments inclus) : chaque playlist média ne liste
+    /// que ces segments, à partir de `EXT-X-MEDIA-SEQUENCE` = `premier` ; tous les segments
+    /// restent écrits dans le dossier (segments non listés à reconstituer). `None` : tous.
+    pub window: Option<(usize, usize)>,
 }
 
 impl HlsSpec {
@@ -91,6 +95,7 @@ impl HlsSpec {
             live: false,
             tags: Vec::new(),
             audio_rendition: None,
+            window: None,
         }
     }
 }
@@ -220,8 +225,9 @@ fn media_playlist(spec: &HlsSpec, var: &HlsVariantSpec) -> String {
 fn media_playlist_at(spec: &HlsSpec, key: Option<&HlsKeySpec>, prefix: &str) -> String {
     // Arrondi supérieur de la durée cible, en secondes entières (RFC 8216 §4.3.3.1).
     let target = spec.segment_duration.ceil().max(1.0);
+    let (first, last) = spec.window.unwrap_or((0, spec.segments - 1));
     let mut s = format!(
-        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     );
     if !spec.live {
         s.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
@@ -233,7 +239,7 @@ fn media_playlist_at(spec: &HlsSpec, key: Option<&HlsKeySpec>, prefix: &str) -> 
         }
         s.push('\n');
     }
-    for k in 0..spec.segments {
+    for k in first..=last.min(spec.segments - 1) {
         for (_, tag) in spec.tags.iter().filter(|(at, _)| *at == k) {
             s.push_str(tag);
             s.push('\n');
