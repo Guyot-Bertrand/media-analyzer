@@ -1230,6 +1230,11 @@ impl Engine {
         if let Some(session) = &current {
             self.core.tr_settings_changed(session);
             self.core.language_changed(session);
+            // Sourdine du rapport : vaut tout de suite pour la base de la session ouverte.
+            if let Some(media) = session.media() {
+                let mute = kept.report.mute_after;
+                media.store().set_mute_after((mute != 0).then_some(mute));
+            }
         }
         let frames = current.and_then(|s| s.lock().frames.clone());
         if let Some(f) = frames {

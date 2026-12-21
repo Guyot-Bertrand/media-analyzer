@@ -41,6 +41,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ma_core::{
     ArrivalSource, Cause, CauseKind, Family, Indicator, Message, MessageSink, Param, Severity,
@@ -447,9 +448,13 @@ struct KeyCount {
     dirty: bool,
 }
 
+/// Valeur du seuil partagé qui désigne l'absence de sourdine (`None`).
+pub(crate) const NO_MUTE: u32 = u32::MAX;
+
 /// Partie « rapport » de l'écrivain : sourdine, `seq`, compteurs, texte de la recherche.
 pub(crate) struct ReportWriter {
-    mute_after: Option<u32>,
+    /// Seuil de sourdine partagé avec le `Store` (`u32::MAX` : aucune), lu à chaque message.
+    mute_after: Arc<AtomicU32>,
     renderer: Option<Arc<dyn TextRenderer>>,
     next_seq: u64,
     /// Occurrences reçues (enregistrées ou non).
@@ -462,7 +467,7 @@ pub(crate) struct ReportWriter {
 }
 
 impl ReportWriter {
-    pub(crate) fn new(mute_after: Option<u32>, renderer: Option<Arc<dyn TextRenderer>>) -> Self {
+    pub(crate) fn new(mute_after: Arc<AtomicU32>, renderer: Option<Arc<dyn TextRenderer>>) -> Self {
         ReportWriter {
             mute_after,
             renderer,
@@ -514,7 +519,8 @@ impl ReportWriter {
             k.total += 1;
             k.dirty = true;
             let kept = self.muting.entry((run, m.id, m.pid)).or_insert(0);
-            if self.mute_after.is_some_and(|n| *kept >= u64::from(n)) {
+            let mute = self.mute_after.load(Ordering::Relaxed);
+            if mute != NO_MUTE && *kept >= u64::from(mute) {
                 continue;
             }
             *kept += 1;
@@ -1319,7 +1325,7 @@ mod tests {
     fn forgets_keys_of_replaced_run() {
         let mut c = Connection::open_in_memory().unwrap();
         crate::schema::create(&c).unwrap();
-        let mut w = ReportWriter::new(Some(1), None);
+        let mut w = ReportWriter::new(Arc::new(AtomicU32::new(1)), None);
         let def = ma_core::MsgDef {
             id: "tr-x",
             params: &[],

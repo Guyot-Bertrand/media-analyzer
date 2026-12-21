@@ -412,7 +412,7 @@ export type AnalysisSettings = { launch: LaunchPolicy, };
 export type ReportSettings = {
 /**
  * Nombre de messages par code au-delà duquel les suivants sont mis en sourdine ; 0 : pas de
- * sourdine. Pris en compte à la prochaine ouverture.
+ * sourdine. Appliqué aussitôt, y compris à la session ouverte.
  */
 mute_after: number, };
 
