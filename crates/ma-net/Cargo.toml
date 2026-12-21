@@ -1,0 +1,28 @@
+[package]
+name = "ma-net"
+description = "Client HTTP synchrone et annulable (lectures Range, reprises, TLS) et source HTTP pour le moteur"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+ma-io = { path = "../ma-io" }
+thiserror = "2"
+url = "2"
+# Client synchrone, sans runtime asynchrone. TLS par rustls avec le fournisseur `ring`
+# (`_ring`, sans `webpki-roots` : les autorités viennent du système, `rustls-native-certs`) ;
+# ni gzip (une lecture Range porte sur les octets bruts) ni cookies.
+ureq = { version = "3.1", default-features = false, features = ["rustls-no-provider", "_ring"] }
+# Même version que celle de ureq : reconnaissance des erreurs de certificat.
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-native-certs = "0.8"
+
+[dev-dependencies]
+ma-testkit = { path = "../ma-testkit", features = ["http"] }
+ma-trace = { path = "../ma-trace" }
+tempfile = "3"
