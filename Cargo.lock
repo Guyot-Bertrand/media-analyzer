@@ -2497,6 +2497,7 @@ dependencies = [
 name = "ma-io"
 version = "0.8.0"
 dependencies = [
+ "ma-io",
  "ma-trace",
  "tempfile",
  "thiserror 2.0.21",

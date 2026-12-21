@@ -3801,6 +3801,10 @@ fn reissue(e: &IndexError) -> IndexError {
             IoError::Modified => IoError::Modified,
             IoError::InvalidData(s) => IoError::InvalidData(s),
             IoError::Os(e) => IoError::Os(os(e)),
+            IoError::Net { kind, url } => IoError::Net {
+                kind: kind.clone(),
+                url: url.clone(),
+            },
         }),
         IndexError::Store(s) => IndexError::Store(match s {
             StoreError::Sqlite(e) => StoreError::Io(std::io::Error::other(e.to_string())),
