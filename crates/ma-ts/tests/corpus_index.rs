@@ -1140,7 +1140,7 @@ fn index_ts_tracks(copies: usize) -> (Arc<TsIndex>, u64) {
 /// Les segments vidéo portent leurs bornes en position : `start_offset ≤ last_offset`, et au
 /// raccord de deux copies bout à bout le segment 0 finit avant le début du segment 1, à l'écart de
 /// multiplexage près (2 s au débit moyen du fichier).
-#[ma_trace::covers("NAV.ORACLE.03")]
+#[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn segments_have_byte_bounds() {
     let (idx, one) = index_ts_tracks(1);
@@ -1163,7 +1163,7 @@ fn segments_have_byte_bounds() {
 
 /// Deux copies de `ts_tracks` bout à bout font deux époques du programme ; la seconde commence au
 /// premier PCR de la seconde copie.
-#[ma_trace::covers("NAV.ORACLE.03")]
+#[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn concatenated_copies_make_two_epochs() {
     let (idx, one) = index_ts_tracks(1);
@@ -1171,12 +1171,66 @@ fn concatenated_copies_make_two_epochs() {
     let single = idx.epochs(prog);
     assert_eq!(single.len(), 1, "{single:?}");
     assert_eq!(single[0].end_offset, None);
-    let first_pcr = single[0].first_offset;
+    assert_eq!(single[0].first_offset, 0);
+    let first_pcr = first_pcr_offset("ts_tracks");
     let (idx, _) = index_ts_tracks(2);
     let eps = idx.epochs(prog);
     assert_eq!(eps.len(), 2, "{eps:?}");
-    assert_eq!(eps[0].first_offset, first_pcr);
+    assert_eq!(eps[0].first_offset, 0);
     assert_eq!(eps[1].first_offset, one + first_pcr);
     assert_eq!(eps[0].end_offset, Some(eps[1].first_offset));
     assert_eq!(eps[1].end_offset, None);
+}
+
+/// Offset du premier PCR du fichier du corpus `name` (PID de PCR du premier programme).
+fn first_pcr_offset(name: &str) -> u64 {
+    let l = load(name);
+    let r = run_on(
+        &MemSource::new(l.data.clone()),
+        l.format,
+        l.start,
+        &IndexOptions::default(),
+    );
+    r.result.unwrap();
+    let pcr = r.index.structure().programs[0].pcr_pid.unwrap();
+    let step = l.format.size() as u64;
+    let sync = l.format.sync_offset();
+    (l.start..l.data.len() as u64)
+        .step_by(step as usize)
+        .find(|&o| {
+            let p = &l.data[o as usize + sync..];
+            let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+            pid == pcr && p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x10 != 0
+        })
+        .unwrap()
+}
+
+/// Débit variable, paquetage par rafales, déroulement 33 bits : un PCR qui avance moins que prévu
+/// ou qui passe le 2^33 n'ouvre jamais d'époque (une fausse époque coupe les pistes en aval).
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn vbr_and_wrap_files_have_one_epoch_per_program() {
+    for name in [
+        "hevc_720p_main10",
+        "h264_720p_closed",
+        "hevc_720p_cut",
+        "mpts_tracks",
+        "mpts_3prog",
+        "ts_tracks_wrap",
+    ] {
+        let l = load(name);
+        let r = run_on(
+            &MemSource::new(l.data.clone()),
+            l.format,
+            l.start,
+            &IndexOptions::default(),
+        );
+        r.result.unwrap();
+        let st = r.index.structure();
+        assert!(!st.programs.is_empty(), "{name}");
+        for p in &st.programs {
+            let eps = r.index.epochs(p.number);
+            assert_eq!(eps.len(), 1, "{name} programme {} : {eps:?}", p.number);
+        }
+    }
 }

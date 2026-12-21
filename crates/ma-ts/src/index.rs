@@ -158,6 +158,8 @@ const MAX_PENDING: usize = 4096;
 const MAX_PENDING_BYTES: u64 = 64 << 20;
 /// PCR en attente de publication au plus (au-delà : versés à l'index sans attendre).
 const MAX_PCR_PENDING: usize = 4096;
+/// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
+pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
 /// `recovery_frame_cnt` pris en compte au plus.
 const MAX_RECOVERY_FRAMES: u32 = 256;
 /// Recul du PTS d'un RAP sous le maximum du segment qui ouvre un nouveau segment (1 s).
@@ -2755,9 +2757,8 @@ struct Indexer<'o> {
     tracks: Vec<Option<Track>>,
     pcr_slot: Vec<bool>,
     pcr: BTreeMap<u16, PcrTrack>,
-    /// Époques PCR des programmes ; `epochs_sent` : génération déjà publiée.
+    /// Époques PCR des programmes (publiées par différence).
     epochs: Epochs,
-    epochs_sent: u64,
     /// Unités des autres pistes.
     units: Units,
     syntax: SyntaxLevel,
@@ -2815,7 +2816,6 @@ impl<'o> Indexer<'o> {
             pcr_slot: vec![false; PID_COUNT],
             pcr: BTreeMap::new(),
             epochs: Epochs::default(),
-            epochs_sent: 0,
             units: Units::new(),
             syntax,
             serials: Vec::new(),
@@ -3285,15 +3285,12 @@ impl<'o> Indexer<'o> {
             .iter()
             .map(|v| (v.pid, self.store().committed_frames(v.pid)))
             .collect();
-        let epochs = (self.epochs.generation() != self.epochs_sent).then(|| self.epochs.clone());
+        let epochs = self.epochs.take_delta();
         let outgoing = self.publish_in_memory(batches, |sh| {
             release(sh, &committed);
             sh.progress.bytes_done = done;
-            if let Some(e) = epochs {
-                sh.epochs = e;
-            }
+            sh.epochs.apply(epochs);
         })?;
-        self.epochs_sent = self.epochs.generation();
         self.send(outgoing)?;
         for t in self.pcr.values_mut() {
             if !t.buf.is_empty() {
@@ -3328,9 +3325,6 @@ impl<'o> Indexer<'o> {
             .collect();
         let mut sh = self.out.write();
         release(&mut sh, &committed);
-        if sh.epochs.generation() != self.epochs.generation() {
-            sh.epochs = self.epochs.clone();
-        }
         sh.progress.complete = checked;
         Ok(())
     }
