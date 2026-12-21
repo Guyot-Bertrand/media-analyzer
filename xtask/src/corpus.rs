@@ -588,20 +588,27 @@ if({p},if(mod(X+Y,2),{hi},{lo}),{bars}))",
 /// L'image I sans perte pèse 30 à 60 fois une P (297 paquets entre les PCR 422 et 719, à 40 ms
 /// l'un de l'autre), au-delà de l'hypothèse de l'horloge (image I de moins de 25 fois une P) ;
 /// la rafale dépasse 1 s au débit médian, le plafond de 100 ms est levé et l'arrivée extrapolée
-/// franchit 0,5 s. Le débit constant évite ce cas ; le cas à débit variable est consigné dans
-/// `docs/05-feuille-de-route-mvp.md` (reports de M7, vers M8 et M14). Pas de `muxrate` au
-/// manifeste : la mire n'entre pas dans les contre-vérifications CBR (2.4).
+/// franchit 0,5 s. Le débit constant évite ce cas ; le cas à débit variable est l'entrée
+/// `bars_vbr` (feature `vbr`, M8a, Tâche 9 : plafond corrigé, RPT.ARRIVAL.02). Pas de `muxrate`
+/// au manifeste : la mire n'entre pas dans les contre-vérifications CBR (2.4).
 const BARS_MUXRATE: &str = "3000000";
 
-/// Encode la mire `e` (sans perte, voir [`bars_filter`]), multiplex à débit constant.
+/// Encode la mire `e` (sans perte, voir [`bars_filter`]), multiplex à débit constant, ou à débit
+/// variable (sans `-muxrate`) pour la feature `vbr` (`bars_vbr`, M8a, Tâche 9 ; RPT.ARRIVAL.02).
 fn make_bars(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     let (w, h) = e.dims()?;
     let src = format!("color=black:size={w}x{h}:rate={}", e.fps);
+    let muxrate: &[&str] = if e.has("vbr") {
+        &[]
+    } else {
+        &["-muxrate", BARS_MUXRATE]
+    };
     run(Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
         .args(["-frames:v", &e.frames.to_string(), "-vf", &bars_filter(e)?])
         .args(encoder_args(e)?)
-        .args(["-muxrate", BARS_MUXRATE, "-f", "mpegts"])
+        .args(muxrate)
+        .args(["-f", "mpegts"])
         .arg(tmp_path(dest)))
 }
 
@@ -3299,7 +3306,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 58);
+        assert_eq!(entries.len(), 59);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 4);
         for e in &entries {
             let kinds = [
@@ -3970,8 +3977,11 @@ mod tests {
                 .find(|e| e.name == name)
                 .unwrap_or_else(|| panic!("{name} absent du manifeste"))
         };
-        let (b8, b10) = (e("bars_8bit"), e("bars_10bit"));
-        for b in [b8, b10] {
+        let (b8, b10, vbr) = (e("bars_8bit"), e("bars_10bit"), e("bars_vbr"));
+        // `bars_vbr` (M8a, Tâche 9) : la mire 8 bits, sans `-muxrate` (feature `vbr`).
+        assert!(vbr.has("vbr") && !b8.has("vbr") && !b10.has("vbr"));
+        assert_eq!((&vbr.size, &vbr.zone), (&b8.size, &b8.zone));
+        for b in [b8, b10, vbr] {
             assert!(b.has("bars") && b.has("lossless") && b.has("color_bt709"));
             assert_eq!(recipe(b), Recipe::Bars);
             assert_eq!(b.zone, bars_zones(b).unwrap(), "{}", b.name);

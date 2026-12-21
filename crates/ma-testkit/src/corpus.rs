@@ -508,8 +508,8 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 58);
-        assert_eq!(all().len(), 58);
+        assert_eq!(entries().len(), 59);
+        assert_eq!(all().len(), 59);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 4);
         let flood = manifest("tr_flood");
