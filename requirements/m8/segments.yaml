@@ -1,0 +1,151 @@
+# Segments : table, continuité, discontinuités, événements (lot M8, M8a)
+
+- id: SEG.TABLE.01
+  title: Table des segments d'une variante
+  description: "Chaque variante a une table des segments, objet du moteur, avec pour chaque segment : numéro, URI, plage d'octets dans la ressource virtuelle et dans l'origine, début et durée déclarés, segment d'initialisation, marques (discontinuité, clé de chiffrement), état (non lu, en cache, absent, lu)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une variante de 4 segments donne 4 lignes avec ces champs ; les plages virtuelles se suivent sans trou ni recouvrement.
+    - Chaque ligne garde la méthode de chiffrement, l'URI de clé, l'IV ou la séquence et le KEYFORMAT.
+    - La table est en base, pas en mémoire, au-delà d'une borne fixée au plan.
+  levels: [unit]
+  source: spec M8 §3.2 ; plan M8a, Tâche 7
+  status: draft
+
+- id: SEG.TABLE.02
+  title: Variante lue comme une seule ressource virtuelle
+  description: Les segments d'une variante sont présentés comme une suite d'octets ; les lecteurs existants la lisent comme un fichier. Aucune discontinuité n'est introduite aux limites de segment.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Les octets de la ressource virtuelle sont ceux des segments mis bout à bout, dans l'ordre de la table.
+    - Un TS mis bout à bout est lu comme un TS.
+    - Chaque segment passe par une étape de transformation par segment, qui est l'identité en M8.
+  levels: [unit]
+  source: spec M8 §3.2 (décisions 4 et 10) ; plan M8a, Tâche 7
+  status: draft
+
+- id: SEG.TABLE.03
+  title: Rattachement d'une image à son segment
+  description: Une image se rattache à son segment par l'octet où elle commence, en cherchant dans la table des segments.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une image qui commence dans le segment k donne le segment k, y compris à la première et à la dernière position du segment.
+    - Le numéro et l'URI du segment sont disponibles pour toute image.
+    - "Double-clic sur un segment : on va à sa première image."
+  levels: [unit, ui]
+  source: spec M8 §3.2, §3.5 ; plan M8a, Tâches 7 et 17
+  status: draft
+
+- id: SEG.TABLE.04
+  title: Cache des segments sur disque
+  description: Les segments sont lus à la demande et anticipés pendant l'indexation séquentielle ; le cache est sur disque, dans l'espace de travail, et libère les segments les moins récemment utilisés. Un segment ne se retélécharge pas à chaque pas d'image.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Avancer image par image dans un segment en cache ne fait aucune requête réseau.
+    - Un segment retiré du cache est relu sur le réseau si on y revient.
+    - "Le cache est supprimé avec la base : fermeture, démarrage suivant, changement de fichier."
+    - Le segment le moins récemment lu est libéré en premier.
+  levels: [unit]
+  source: spec M8 §3.2, §7 ; plan M8a, Tâches 5 et 7
+  status: draft
+
+- id: SEG.MISSING.01
+  title: "Segment absent : ligne gardée, ouverture non bloquée"
+  description: Un segment absent ou injoignable garde sa ligne dans la table avec l'état « absent » et un message d'erreur. Il n'occupe aucun octet et la suite est marquée discontinue, sans faux défaut de continuité ; l'ouverture de la variante n'échoue pas.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une variante dont le 3e segment répond 404 s'ouvre ; la ligne 3 est « absent », avec son erreur.
+    - Le segment absent n'occupe aucun octet de la ressource virtuelle.
+    - Aucune erreur de CC, de PCR ni de PTS n'est levée à la jonction.
+    - Le message d'erreur cite le segment.
+  levels: [unit, e2e]
+  source: spec M8 §3.2, §7 ; plan M8a, Tâches 7 et 8
+  status: draft
+
+- id: SEG.CONT.01
+  title: Continuité chaînée entre segments
+  description: "Sans EXT-X-DISCONTINUITY ni segment absent, les contrôles passent d'un segment au suivant comme dans un fichier continu : un saut de CC, de PCR ou de PTS entre les segments k et k+1 est un vrai défaut, et le message cite le segment qui commence."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un HLS conforme ne produit aucune erreur TR 101 290 ni de continuité aux limites de segment.
+    - Un CC qui saute entre les segments 4 et 5 produit une erreur qui cite le segment 5.
+    - Un saut de PCR ou de PTS entre deux segments consécutifs est signalé de la même façon.
+  levels: [unit, e2e]
+  source: spec M8 §2 (décision 8), §3.2 ; plan M8a, Tâche 8
+  status: draft
+
+- id: SEG.DISC.01
+  title: "Discontinuité déclarée : nouvelle époque à l'offset déclaré"
+  description: Une discontinuité déclarée (EXT-X-DISCONTINUITY, segment absent) ouvre, à l'octet où commence le segment marqué, une nouvelle époque dans chaque programme, un nouveau segment pour chaque vidéo et un nouveau segment pour chaque autre piste. Aucun défaut de CC, de PCR ni de PTS n'est levé à la jonction, et aucune unité n'est rendue de l'autre côté (complète DATA.ALIGN.01 sans la réécrire).
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Chaque programme ouvre une nouvelle époque à l'offset du segment marqué, pas au PCR suivant : l'audio et les sections multiplexés avant le 1er PCR appartiennent à la nouvelle époque."
+    - Chaque vidéo ouvre un nouveau segment de PTS à son point d'accès suivant ; chaque autre piste, à sa 1re unité de l'époque.
+    - Aucune erreur de CC, de PCR ni de PTS n'est levée à la jonction.
+    - Une image rend uniquement des unités de son côté de la jonction, même quand les PTS bruts des deux côtés se recouvrent.
+    - Une rupture donne une seule époque, même si le PCR suivant porte discontinuity_indicator.
+    - Au-delà de 4 096 discontinuités déclarées dans un programme, la dernière époque s'étend, sans jamais rendre une image complète avec des unités mêlées.
+  levels: [unit, e2e]
+  source: spec M8 §3.2 ; plan M8a, Tâche 8 ; complète DATA.ALIGN.01
+  status: draft
+
+- id: SEG.DISC.02
+  title: "Changement de PID ou de PMT à une discontinuité : alignement selon la position"
+  description: Quand les PID ou la PMT changent à une discontinuité déclarée (publicité insérée, RFC 8216), chaque vidéo est alignée d'après le programme qui la déclarait à sa position dans le fichier. Les images d'avant la jonction gardent leur alignement, même si la nouvelle PMT ne déclare plus leur vidéo ; celles d'après suivent le nouveau programme.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une vidéo que la nouvelle PMT ne déclare plus garde, pour ses images d'avant la jonction, un alignement Complete avec les pistes de l'ancien programme.
+    - Les images d'après la jonction suivent le nouveau programme.
+    - Une vidéo déclarée par les deux PMT reste alignée des deux côtés.
+    - La jonction ne produit aucune erreur à cause du changement de PMT.
+  levels: [unit, e2e]
+  source: spec M8 §3.2 (décision du porteur du 2026-12-21) ; plan M8a, Tâche 8 ; complète DATA.ALIGN.01
+  status: draft
+
+- id: SEG.EVENT.01
+  title: Événements ID3 et SCTE-35 d'un TS repérés et placés sur les images
+  description: Les PES ID3 (métadonnées temporisées HLS) et les sections SCTE-35 d'un segment TS sont repérés sans décodage de leur contenu, et rattachés aux images par l'alignement de M8-0, jamais en comparant des PTS bruts.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque événement donne son PID, son PTS, sa taille, son segment et l'unité de piste (octet, piste, segment de piste).
+    - "Un SCTE-35 et un ID3 de part et d'autre d'une discontinuité déclarée : chaque image ne rend que les événements de son côté, même quand les PTS bruts se recouvrent."
+    - Le contenu SCTE-35 n'est pas décodé (M10).
+  levels: [unit, e2e]
+  source: spec M8 §3.4 ; plan M8a, Tâche 13 ; complète DATA.ALIGN.01
+  status: draft
+
+- id: SEG.EVENT.02
+  title: Événements déclarés dans le manifeste
+  description: Les EXT-X-DATERANGE (dont SCTE35-OUT, SCTE35-IN, SCTE35-CMD) et les EXT-X-CUE-OUT, CUE-OUT-CONT et CUE-IN sont des événements dont la source est une ligne du manifeste. Ils partagent la liste, l'onglet Segments et les marques de la barre de position avec les événements portés par les segments.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque balise donne un événement qui a pour source la ligne du manifeste.
+    - Son instant vient de START-DATE rapporté à EXT-X-PROGRAM-DATE-TIME, ou de la position dans la playlist.
+    - Un événement dont l'instant ne peut pas être placé est gardé dans la liste, marqué « non placé ».
+    - L'événement apparaît sur la ligne du segment où il tombe, avec la source « manifeste ».
+  levels: [unit, ui]
+  source: spec M8 §2 (décision 7), §3.4 ; plan M8a, Tâche 13
+  status: draft
+
+- id: SEG.EVENT.03
+  title: Cohérence entre événements déclarés et événements des segments
+  description: Un contrôle compare les coupures déclarées dans le manifeste aux signaux portés par les segments. Il n'est fait que pour la variante analysée, car il demande son indexation.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une coupure du manifeste sans signal dans les segments, alors que la variante en porte, produit un message.
+    - Un signal de segment sans coupure déclarée produit un message.
+    - Pour une variante non analysée, le contrôle n'est pas exécuté, sans message d'erreur.
+  levels: [unit]
+  source: spec M8 §3.3, §12 ; plan M8a, Tâche 13
+  status: draft
