@@ -22,8 +22,36 @@ pub(crate) const WORKDIR_FALLBACK_REMOTE: MsgDef = MsgDef {
     params: &["dir"],
 };
 
+/// Borne de l'espace de travail atteinte par la base seule (réglage `workspace.max_size_mib`,
+/// `max` en Mio) : l'indexation s'arrête comme une annulation, résultats partiels gardés ; ou
+/// segment plus gros que la place libérable, servi sans être gardé en cache.
+pub const WORKSPACE_FULL: MsgDef = MsgDef {
+    id: "store-workspace-full",
+    params: &["max"],
+};
+
+/// Moins de place libre sur le disque du dossier `dir` (`free` Mio) que la borne de l'espace
+/// (`max` Mio) : signalé à l'ouverture, sans échec.
+pub const WORKSPACE_LOW_DISK: MsgDef = MsgDef {
+    id: "store-workspace-low-disk",
+    params: &["dir", "free", "max"],
+};
+
+/// Vidage de l'espace de travail refusé : un contenu est ouvert.
+pub const WORKSPACE_BUSY: MsgDef = MsgDef {
+    id: "store-workspace-busy",
+    params: &[],
+};
+
 /// Messages déclarés par la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
-pub const MESSAGES: &[MsgDef] = &[WORKDIR_REMOTE, WORKDIR_UNSAFE, WORKDIR_FALLBACK_REMOTE];
+pub const MESSAGES: &[MsgDef] = &[
+    WORKDIR_REMOTE,
+    WORKDIR_UNSAFE,
+    WORKDIR_FALLBACK_REMOTE,
+    WORKSPACE_FULL,
+    WORKSPACE_LOW_DISK,
+    WORKSPACE_BUSY,
+];
 
 #[cfg(test)]
 mod tests {

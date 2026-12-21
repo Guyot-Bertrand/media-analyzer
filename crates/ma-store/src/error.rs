@@ -37,4 +37,12 @@ pub enum StoreError {
     /// Recherche plein texte indisponible dans la SQLite embarquée.
     #[error("recherche plein texte indisponible")]
     SearchUnavailable,
+    /// Vidage de l'espace de travail refusé : une base ou un cache de l'instance est ouvert
+    /// (message `store-workspace-busy`).
+    #[error("espace de travail occupé : une base est ouverte")]
+    Busy,
+    /// Borne de l'espace de travail atteinte (réglage `workspace.max_size_mib`, message
+    /// `store-workspace-full`) : un segment plus gros que la place libérable n'est pas mis en cache.
+    #[error("espace de travail plein")]
+    WorkspaceFull,
 }

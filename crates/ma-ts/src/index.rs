@@ -3223,6 +3223,8 @@ impl<'o> Indexer<'o> {
         };
         sink.end_syntax(status, end)?;
         self.store().flush()?;
+        // Journal tronqué par l'écrivain, sans attendre (WORK.MAX.01).
+        self.store().index_done()?;
         let committed: Vec<(u16, u32)> = self
             .out
             .read()
@@ -3823,6 +3825,8 @@ fn reissue(e: &IndexError) -> IndexError {
                 track: *track,
                 idx: *idx,
             },
+            StoreError::Busy => StoreError::Busy,
+            StoreError::WorkspaceFull => StoreError::WorkspaceFull,
         }),
     }
 }

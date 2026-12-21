@@ -36,6 +36,9 @@ ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors tram
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
 store-workdir-unsafe = Dossier de travail refusé : { $dir } n'est pas sûr (motif : { $reason }).
 store-workdir-fallback-remote = Le dossier de travail est sur un système de fichiers réseau, et le dossier de repli { $dir } aussi : aucun dossier local où créer la base de travail.
+store-workspace-full = L'espace de travail a atteint sa taille maximale ({ $max } Mio, réglage « Taille maximale de l'espace de travail ») : l'indexation s'arrête, les résultats partiels sont gardés.
+store-workspace-low-disk = Le disque du dossier de travail { $dir } n'a que { $free } Mio de libre, moins que la taille maximale de l'espace de travail ({ $max } Mio).
+store-workspace-busy = L'espace de travail ne peut pas être vidé tant qu'un contenu est ouvert.
 
 # Ouverture d'un fichier (ma-open)
 open-empty = Le fichier est vide : aucun contenu à analyser.

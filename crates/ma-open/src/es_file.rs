@@ -662,6 +662,8 @@ impl EsIndex {
     /// `complete` publié.
     fn complete(&self) -> Result<(), StoreError> {
         self.store.flush()?;
+        // Journal tronqué par l'écrivain, sans attendre (WORK.MAX.01).
+        self.store.index_done()?;
         let committed = self.store.committed_frames(ES_TRACK);
         let mut sh = self.write();
         sh.frames.release_committed(committed);

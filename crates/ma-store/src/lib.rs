@@ -10,6 +10,9 @@
 //!   encore validé ;
 //! - [`PcrRow`], [`TrackRow`], unités ([`ma_core::Unit`]) : PCR, pistes et unités horodatées ;
 //! - [`work_dir_from`], [`default_work_dir`] : choix du dossier ;
+//! - borne de l'espace ([`Workspace::set_max_bytes`], [`Workspace::usage`],
+//!   [`Workspace::over_budget`]), vidage ([`Workspace::empty`]) et cache de segments sur disque
+//!   ([`SegCache`]) ;
 //! - rapport ([`Store::message_sink`], [`Store::messages`], [`MessageFilter`]…) : messages en base,
 //!   mise en sourdine par `(analyse, id, pid)` ([`DEFAULT_MUTE_AFTER`]), groupes, pagination par
 //!   curseur, recherche plein texte ;
@@ -25,7 +28,8 @@
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
-//! `ma-<pid>-<nonce hex>-<n>.sqlite` et ses `-wal`, `-shm`. Aucun autre fichier n'est supprimé.
+//! `ma-<pid>-<nonce hex>-<n>.sqlite` et ses `-wal`, `-shm`, et les dossiers de cache
+//! `ma-<pid>-<nonce hex>-<n>.segs/`. Aucun autre fichier n'est supprimé.
 
 mod bitrate;
 mod error;
@@ -37,6 +41,7 @@ mod reporter;
 mod runs;
 mod schema;
 mod search;
+mod seg_cache;
 mod store;
 mod tr;
 mod units;
@@ -49,7 +54,7 @@ pub use bitrate::{
 };
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
-pub use messages::MESSAGES;
+pub use messages::{MESSAGES, WORKSPACE_BUSY, WORKSPACE_FULL, WORKSPACE_LOW_DISK};
 pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};
 pub use report::{
     FrameScope, MARK_STEP, MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, NodeCounts,
@@ -57,6 +62,7 @@ pub use report::{
 };
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
+pub use seg_cache::SegCache;
 pub use store::{DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer};
 #[cfg(feature = "test-hooks")]
 pub use store::{HoldJoined, WriterHold};
@@ -66,8 +72,9 @@ pub use tr::{
 };
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
 pub use workspace::{
-    CleanupReport, WORK_DIR_ENV, Workspace, default_work_dir, is_remote_fs_type,
-    path_is_on_remote_fs, release_shared_workspace, shared_workspace, work_dir_from,
+    CleanupReport, DEFAULT_MAX_BYTES, WORK_DIR_ENV, Workspace, WorkspaceUsage, default_work_dir,
+    is_remote_fs_type, path_is_on_remote_fs, release_shared_workspace, shared_workspace,
+    work_dir_from,
 };
 pub use writer::{
     MAX_BATCH_ROWS, MAX_BATCHES_PER_COMMIT, MAX_UNCOMMITTED_BATCHES, WRITE_QUEUE, WriterStats,

@@ -167,6 +167,8 @@ pub(crate) fn copy_store(e: &StoreError) -> StoreError {
             row_len: *row_len,
         },
         StoreError::SearchUnavailable => StoreError::SearchUnavailable,
+        StoreError::Busy => StoreError::Busy,
+        StoreError::WorkspaceFull => StoreError::WorkspaceFull,
         StoreError::MissingFrameRow { track, idx } => StoreError::MissingFrameRow {
             track: *track,
             idx: *idx,
