@@ -1,5 +1,7 @@
 //! PCR, pistes et unités : lignes, écriture (fil écrivain) et requêtes (connexion « requêtes »).
 
+use std::ops::RangeInclusive;
+
 use ma_core::{AudioCodec, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -417,36 +419,47 @@ const BEFORE_SQL: &str =
 /// Rang de la première unité d'instant `≥ ?2` (index `units_time`).
 const FROM_SQL: &str =
     "SELECT seq FROM units WHERE pid = ?1 AND time >= ?2 ORDER BY time, seq LIMIT 1";
-/// Unités sans `time` de rang dans `(?2, ?3)` (index partiel couvrant `units_untimed`, imposé :
-/// seules les unités sans instant ou non alignées sont parcourues, sans lecture de la table ;
-/// plan vérifié par `unit_queries_use_their_indexes`).
+/// Unités sans `time` de rang dans `(?2, ?3)` et de position dans `[?4, ?5]` (index partiel
+/// couvrant `units_untimed`, imposé : seules les unités sans instant ou non alignées sont
+/// parcourues, sans lecture de la table ; plan vérifié par `unit_queries_use_their_indexes`).
 const UNTIMED_SQL: &str = "SELECT coalesce(sum(pts33 IS NULL), 0), \
      coalesce(sum(pts33 IS NOT NULL), 0) FROM units INDEXED BY units_untimed \
-     WHERE pid = ?1 AND time IS NULL AND seq > ?2 AND seq < ?3";
+     WHERE pid = ?1 AND time IS NULL AND seq > ?2 AND seq < ?3 AND offset >= ?4 AND offset <= ?5";
 
 /// Unités `time IS NULL` de rang strictement compris entre celui de la dernière unité d'instant
 /// `< from` et celui de la première d'instant `≥ to` (bornes ouvertes si elles manquent ; dans
-/// l'ordre des rangs, quel que soit celui des instants).
+/// l'ordre des rangs, quel que soit celui des instants), de position dans `offsets`.
+/// `(i64::MIN, i64::MAX)` : tous les rangs, sans les rechercher.
 pub(crate) fn untimed_between(
     c: &Connection,
     pid: u16,
     from: i64,
     to: i64,
+    offsets: RangeInclusive<u64>,
 ) -> rusqlite::Result<Untimed> {
     let seq_of = |sql: &str, t: i64| -> rusqlite::Result<Option<i64>> {
         c.prepare_cached(sql)?
             .query_row(params![pid, t], |r| r.get(0))
             .optional()
     };
-    let lo = seq_of(BEFORE_SQL, from)?.unwrap_or(-1);
-    let hi = seq_of(FROM_SQL, to)?.unwrap_or(i64::MAX);
-    c.prepare_cached(UNTIMED_SQL)?
-        .query_row(params![pid, lo.min(hi), lo.max(hi)], |r| {
+    let (lo, hi) = if (from, to) == (i64::MIN, i64::MAX) {
+        (-1, i64::MAX)
+    } else {
+        (
+            seq_of(BEFORE_SQL, from)?.unwrap_or(-1),
+            seq_of(FROM_SQL, to)?.unwrap_or(i64::MAX),
+        )
+    };
+    let (first, last) = (sql_offset(*offsets.start()), sql_offset(*offsets.end()));
+    c.prepare_cached(UNTIMED_SQL)?.query_row(
+        params![pid, lo.min(hi), lo.max(hi), first, last],
+        |r| {
             Ok(Untimed {
                 unplaced: r.get(0)?,
                 unaligned: r.get(1)?,
             })
-        })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -549,10 +562,11 @@ mod tests {
         let (last, d1) = timed(|| last_unit_at_or_before(&c, 0x101, 2, 1000, u64::MAX).unwrap());
         assert_eq!(last, None);
         // Fenêtre au-delà de toute la piste : la borne basse est la dernière unité, aucune haute.
-        let (u, d2) = timed(|| untimed_between(&c, 0x101, t_end + 10, t_end + 20).unwrap());
+        let (u, d2) =
+            timed(|| untimed_between(&c, 0x101, t_end + 10, t_end + 20, 0..=u64::MAX).unwrap());
         assert_eq!(u, Untimed::default());
         // Fenêtre avant toute la piste : borne basse absente, toute la piste avant la haute.
-        let (u, d3) = timed(|| untimed_between(&c, 0x101, -20, 4320).unwrap());
+        let (u, d3) = timed(|| untimed_between(&c, 0x101, -20, 4320, 0..=u64::MAX).unwrap());
         assert_eq!(
             u,
             Untimed {
@@ -561,7 +575,8 @@ mod tests {
             }
         );
         // Fenêtre sans borne : tout l'index partiel (500 unités).
-        let (u, d4) = timed(|| untimed_between(&c, 0x101, i64::MIN, i64::MAX).unwrap());
+        let (u, d4) =
+            timed(|| untimed_between(&c, 0x101, i64::MIN, i64::MAX, 0..=u64::MAX).unwrap());
         assert_eq!((u.unplaced, u.unaligned), (250, 250));
         // Requêtes par segment de piste (Tâches 7 et 8 de M8-0) : fenêtre du segment 1 au début
         // du segment 2 (aucune unité du segment 1 rendue), puis au cœur du segment 1.

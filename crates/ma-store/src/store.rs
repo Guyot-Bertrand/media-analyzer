@@ -8,7 +8,7 @@
 //! (navigation comprise) avant de prendre leurs verrous : une requête longue rend
 //! `Err(Discarded)` au lieu de retenir la fermeture.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -817,13 +817,14 @@ impl Store {
         self.shared.unit_horizon(pid)
     }
 
-    /// Génération des segments de piste validés : avance à chaque transaction validée qui en
-    /// écrit, publiée avec ses horizons. Lue **après** un horizon, elle est au moins celle de la
-    /// transaction qui l'a validé : des segments lus après l'avoir relevée sont au moins ceux de
-    /// cette transaction (cache de [`Store::track_segments`] par publication).
+    /// Génération des unités et segments de piste validés : avance à chaque transaction validée
+    /// qui en écrit, publiée avec ses horizons. Lue **après** un horizon, elle est au moins celle
+    /// de la transaction qui l'a validé : des segments ou décomptes lus après l'avoir relevée
+    /// sont au moins ceux de cette transaction (cache de [`Store::track_segments`] et de
+    /// [`Store::untimed_total`] par publication).
     #[must_use]
-    pub fn track_segments_generation(&self) -> u64 {
-        self.shared.segments_generation()
+    pub fn track_units_generation(&self) -> u64 {
+        self.shared.units_generation()
     }
 
     #[must_use]
@@ -935,13 +936,31 @@ impl Store {
     /// peuvent tomber dans `[from, to)` : de rang strictement compris entre celui de la dernière
     /// unité d'instant `< from` et celui de la première d'instant `≥ to` (début ou fin de la piste
     /// si l'une manque). Spec M2b §5 et C20 : une unité sans instant n'est rendue par aucune
-    /// requête temporelle, ce décompte dit qu'elle peut manquer.
+    /// requête temporelle, ce décompte dit qu'elle peut manquer. Seules comptent les unités dont
+    /// le paquet de début est dans `offsets` (écart de multiplexage autour de l'image, spec M8-0
+    /// §6.3) ; `(i64::MIN, i64::MAX)` : sans recherche des rangs.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn untimed_between(&self, pid: u16, from: i64, to: i64) -> Result<Untimed, StoreError> {
+    pub fn untimed_between(
+        &self,
+        pid: u16,
+        from: i64,
+        to: i64,
+        offsets: RangeInclusive<u64>,
+    ) -> Result<Untimed, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::untimed_between(c, pid, from, to)
+            units::untimed_between(c, pid, from, to, offsets)
+        })
+    }
+
+    /// Toutes les unités sans `time` de la piste `pid` (sans instant, non alignées).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn untimed_total(&self, pid: u16) -> Result<Untimed, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            units::untimed_between(c, pid, i64::MIN, i64::MAX, 0..=u64::MAX)
         })
     }
 
@@ -1968,14 +1987,14 @@ mod tests {
         assert_eq!(s.unit_horizon(0x101), Some(h(1, -5, 9_000)));
     }
 
-    /// Génération des segments de piste (M8-0, Tâche 8) : elle n'avance qu'avec un lot validé
-    /// qui écrit des segments.
+    /// Génération des unités de piste (M8-0, Tâche 8) : elle n'avance qu'avec un lot validé qui
+    /// écrit des unités ou des segments.
     #[test]
-    fn segments_generation_follows_committed_segments() {
+    fn units_generation_follows_committed_units() {
         use ma_core::{TrackHorizon, TrackSegment};
         let w = Arc::new(Workspace::temporary().unwrap());
         let s = w.create_store(StoreOptions::default()).unwrap();
-        assert_eq!(s.track_segments_generation(), 0);
+        assert_eq!(s.track_units_generation(), 0);
         let h = TrackHorizon {
             seg: 0,
             time: 0,
@@ -1983,7 +2002,26 @@ mod tests {
         };
         s.put_units(Vec::new(), vec![(0x101, h)]).unwrap();
         s.flush().unwrap();
-        assert_eq!(s.track_segments_generation(), 0);
+        assert_eq!(s.track_units_generation(), 0);
+        // Une unité sans instant, sans segment : la génération avance aussi.
+        let u = ma_core::Unit {
+            pid: 0x101,
+            seq: 0,
+            offset: 0,
+            size: 7,
+            kind: ma_core::UnitKind::Section,
+            time_kind: ma_core::TimeKind::Arrival,
+            pts33: None,
+            duration: None,
+            time: None,
+            seg: None,
+            seg_hint: 0,
+            damaged: false,
+        };
+        s.put_units(vec![u], vec![(0x101, h)]).unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.track_units_generation(), 1);
+        assert_eq!(s.untimed_total(0x101).unwrap().unplaced, 1);
         let seg = TrackSegment {
             pid: 0x101,
             seg: 0,
@@ -1997,7 +2035,7 @@ mod tests {
         s.put_units_with_segments(Vec::new(), vec![seg], vec![(0x101, h)])
             .unwrap();
         s.flush().unwrap();
-        assert_eq!(s.track_segments_generation(), 1);
+        assert_eq!(s.track_units_generation(), 2);
         assert_eq!(s.track_segments(0x101).unwrap(), vec![seg]);
     }
 
