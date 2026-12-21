@@ -264,6 +264,13 @@ impl SegCache {
         self.state().entries.contains_key(&key)
     }
 
+    /// Borne de l'espace de travail ([`Workspace::max_bytes`]) : paramètre `max` du message
+    /// [`crate::CACHE_FULL`].
+    #[must_use]
+    pub fn max_bytes(&self) -> Option<u64> {
+        self.workspace.max_bytes()
+    }
+
     /// Octets en cache.
     #[must_use]
     pub fn bytes(&self) -> u64 {

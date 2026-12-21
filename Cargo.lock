@@ -2627,7 +2627,9 @@ dependencies = [
  "ma-bits",
  "ma-core",
  "ma-es",
+ "ma-hls",
  "ma-io",
+ "ma-net",
  "ma-store",
  "ma-testkit",
  "ma-tr101290",
@@ -2635,6 +2637,7 @@ dependencies = [
  "ma-ts",
  "tempfile",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]

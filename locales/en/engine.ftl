@@ -37,6 +37,7 @@ store-workdir-remote = The work directory { $dir } is on a network file system: 
 store-workdir-unsafe = Work directory refused: { $dir } is not safe (reason: { $reason }).
 store-workdir-fallback-remote = The work directory is on a network file system, and so is the fallback directory { $dir }: no local directory to hold the working database.
 store-workspace-full = The workspace has reached its maximum size ({ $max } MiB, setting “Maximum workspace size”): indexing stops, partial results are kept.
+store-cache-full = The workspace has reached its maximum size ({ $max } MiB, setting “Maximum workspace size”): a segment is read without being kept in cache, indexing continues.
 store-workspace-low-disk = The disk of the work directory { $dir } has only { $free } MiB free, less than the maximum workspace size ({ $max } MiB).
 store-workspace-busy = The workspace cannot be emptied while content is open.
 
@@ -53,6 +54,7 @@ open-analysis-settings = Analysis settings refused: a duration is zero or the me
 
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
+ott-too-many-segments = The playlist has { $count } segments, beyond the limit of { $max } segments.
 
 # TR 101 290 checks (ma-tr101290)
 tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.

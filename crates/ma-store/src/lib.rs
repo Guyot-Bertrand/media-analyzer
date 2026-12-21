@@ -54,7 +54,7 @@ pub use bitrate::{
 };
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
-pub use messages::{MESSAGES, WORKSPACE_BUSY, WORKSPACE_FULL, WORKSPACE_LOW_DISK};
+pub use messages::{CACHE_FULL, MESSAGES, WORKSPACE_BUSY, WORKSPACE_FULL, WORKSPACE_LOW_DISK};
 pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};
 pub use report::{
     FrameScope, MARK_STEP, MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, NodeCounts,

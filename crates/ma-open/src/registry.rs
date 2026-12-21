@@ -106,25 +106,61 @@ pub enum ForcedFormat {
     RawEs(Codec),
 }
 
-/// Désignation d'une ressource à ouvrir. M8 : URL, segments de playlist.
+/// Désignation d'une ressource à ouvrir : fichier, URL (`http`, `https`, `file`), ou variante
+/// d'un manifeste.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Location {
     /// Fichier local (ou monté).
     File(PathBuf),
+    /// Ressource désignée par une URL : HTTP(S) ([`crate::ott::NetResolver`]) ou `file://`.
+    Url(url::Url),
+    /// Variante ou rendu d'un manifeste. Ce n'est qu'un identifiant (titre, journal) : une
+    /// variante ne s'ouvre jamais en relisant sa playlist, mais depuis le manifeste déjà lu
+    /// (Tâche 11) ; un résolveur la refuse ([`LOCATION_VARIANT`]).
+    Variant {
+        manifest: Box<Location>,
+        variant: VariantRef,
+    },
 }
 
-/// Ouvre une ressource désignée par une [`Location`] et rend une [`Source`] (MVP : un fichier ;
-/// M8 : d'autres variantes, `#[non_exhaustive]`). Le registre ne lit jamais le système de
-/// fichiers lui-même : un lecteur ouvre aussi par lui les ressources qu'un média désigne.
+/// Variante (`EXT-X-STREAM-INF`, rang) ou rendu (`EXT-X-MEDIA`, rang) d'un manifeste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VariantRef {
+    Variant(u32),
+    Rendition(u32),
+}
+
+/// Identifiant de `IoError::InvalidData` : un résolveur n'ouvre pas une variante
+/// ([`Location::Variant`]).
+pub const LOCATION_VARIANT: &str = "ma-location-variant";
+/// Identifiant de `IoError::InvalidData` : désignation que le résolveur ne sait pas ouvrir
+/// (schéma d'URL, ou HTTP pour [`FsResolver`]).
+pub const LOCATION_UNSUPPORTED: &str = "ma-location-unsupported";
+
+/// Ouvre une ressource désignée par une [`Location`] et rend une [`Source`] (un fichier, une
+/// ressource HTTP…, `#[non_exhaustive]`). Le registre ne lit jamais le système de fichiers
+/// lui-même : un lecteur ouvre aussi par lui les ressources qu'un média désigne.
 pub trait Resolver: Send + Sync {
     /// # Errors
     /// Celle de l'ouverture (`PermissionDenied` pour un refus d'accès, `NotFound` pour une
-    /// ressource absente).
+    /// ressource absente) ; `InvalidData` ([`LOCATION_VARIANT`], [`LOCATION_UNSUPPORTED`]) pour
+    /// une désignation refusée.
     fn open(&self, loc: &Location) -> Result<Source, IoError>;
 }
 
-/// [`Resolver`] du système de fichiers local ([`FileSource::open`]).
+/// Chemin local d'une URL `file://` (`None` : autre schéma, ou URL sans chemin local).
+pub(crate) fn file_url_path(url: &url::Url) -> Option<PathBuf> {
+    if url.scheme() == "file" {
+        url.to_file_path().ok()
+    } else {
+        None
+    }
+}
+
+/// [`Resolver`] du système de fichiers local ([`FileSource::open`]) : [`Location::File`] et URL
+/// `file://` ; le reste est refusé (`InvalidData`). Le résolveur général, réseau compris, est
+/// [`crate::ott::NetResolver`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FsResolver;
 
@@ -132,6 +168,11 @@ impl Resolver for FsResolver {
     fn open(&self, loc: &Location) -> Result<Source, IoError> {
         match loc {
             Location::File(path) => FileSource::open(path).map(Source::File),
+            Location::Url(url) => match file_url_path(url) {
+                Some(path) => FileSource::open(&path).map(Source::File),
+                None => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
+            },
+            Location::Variant { .. } => Err(IoError::InvalidData(LOCATION_VARIANT)),
         }
     }
 }

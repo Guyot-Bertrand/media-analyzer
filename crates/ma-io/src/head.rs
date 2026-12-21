@@ -26,6 +26,13 @@ pub trait SourceImpl: ReadAt + std::fmt::Debug {
         let _ = failed_offset;
         None
     }
+
+    /// La ressource est déjà entière en mémoire (serveur sans lecture partielle, lue d'un bloc
+    /// à l'ouverture) : la lire ne fait plus aucune requête. Défaut `false`. La source segmentée
+    /// (Tâche 7) met alors le segment en cache dès son dimensionnement.
+    fn is_in_memory(&self) -> bool {
+        false
+    }
 }
 
 /// Ressource ouverte par un résolveur (`ma_open::Resolver`) : un fichier lu par lectures
