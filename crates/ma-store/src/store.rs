@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
 use ma_core::{
-    ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, TrackSegment, Unit,
+    ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, TrackHorizon, TrackSegment,
+    Unit,
 };
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, InterruptHandle};
@@ -685,23 +686,23 @@ impl Store {
     }
 
     /// Unités, ajoutées à la table `units` et mises en file comme [`Store::put_pcrs`] ;
-    /// `horizon` : `(programme, instant)` jusqu'où les unités de ce programme sont complètes. Il
-    /// part avec le dernier lot (seul si `rows` est vide) et n'est publié par
-    /// [`Store::unit_horizon`] qu'une fois ce lot validé (il ne recule jamais).
+    /// `horizons` : `(PID, horizon)` des pistes dont l'horizon a avancé ([`TrackHorizon`]). Ils
+    /// partent avec le dernier lot (seuls si `rows` est vide) et ne sont publiés par
+    /// [`Store::unit_horizon`] qu'une fois ce lot validé (un horizon ne recule jamais).
     ///
     /// # Errors
     /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
     pub fn put_units(
         &self,
         rows: Vec<Unit>,
-        horizon: Option<(u16, i64)>,
+        horizons: Vec<(u16, TrackHorizon)>,
     ) -> Result<(), StoreError> {
-        self.put_units_with_segments(rows, Vec::new(), horizon)
+        self.put_units_with_segments(rows, Vec::new(), horizons)
     }
 
     /// Comme [`Store::put_units`], avec les segments des pistes de ces unités
     /// ([`Store::track_segments`] ; une ligne existante du même (PID, segment) est remplacée),
-    /// écrits avec le dernier lot, dans la même transaction que lui et que l'horizon.
+    /// écrits avec le dernier lot, dans la même transaction que lui et que les horizons.
     ///
     /// # Errors
     /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
@@ -709,29 +710,29 @@ impl Store {
         &self,
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
-        horizon: Option<(u16, i64)>,
+        horizons: Vec<(u16, TrackHorizon)>,
     ) -> Result<(), StoreError> {
         if rows.is_empty() {
-            // Segments et horizon seuls sont envoyés aussi.
+            // Segments et horizons seuls sont envoyés aussi.
             return self.send(Cmd::Units {
                 rows,
                 segments,
-                horizon,
+                horizons,
             });
         }
-        // Segments et horizon accompagnent le dernier lot (publiés une fois toutes les unités
+        // Segments et horizons accompagnent le dernier lot (publiés une fois toutes les unités
         // validées).
         self.send_split(
             rows,
             |rows| Cmd::Units {
                 rows,
                 segments: Vec::new(),
-                horizon: None,
+                horizons: Vec::new(),
             },
             |rows| Cmd::Units {
                 rows,
                 segments,
-                horizon,
+                horizons,
             },
         )
     }
@@ -809,10 +810,11 @@ impl Store {
         self.shared.frame_gaps(track)
     }
 
-    /// Horizon validé des unités du programme `program` (Tâche 8).
+    /// Horizon validé des unités de la piste `pid`, dans son repère ([`TrackHorizon`]) ; `None`
+    /// : aucun encore.
     #[must_use]
-    pub fn unit_horizon(&self, program: u16) -> Option<i64> {
-        self.shared.unit_horizon(program)
+    pub fn unit_horizon(&self, pid: u16) -> Option<TrackHorizon> {
+        self.shared.unit_horizon(pid)
     }
 
     #[must_use]
@@ -1897,6 +1899,55 @@ mod tests {
         assert_eq!(row, Some(vec![7; 4]));
         assert!(took < Duration::from_millis(100), "{took:?}");
         holder.join().unwrap();
+    }
+
+    /// Horizon d'une piste (M8-0, Tâche 7) : publié seulement une fois son lot validé (après le
+    /// délai de validation), par piste, et il ne recule jamais dans l'ordre (segment, instant).
+    #[test]
+    fn horizon_published_after_commit_only() {
+        use ma_core::{TimeKind, TrackHorizon, UnitKind};
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w
+            .create_store(StoreOptions {
+                commit_delay: Duration::from_millis(1500),
+                ..StoreOptions::default()
+            })
+            .unwrap();
+        let unit = Unit {
+            pid: 0x101,
+            seq: 0,
+            offset: 0,
+            size: 10,
+            kind: UnitKind::AudioFrame,
+            time_kind: TimeKind::Pts,
+            pts33: Some(1_000),
+            duration: Some(2_160),
+            time: Some(1_000),
+            seg: Some(0),
+            seg_hint: 0,
+            damaged: false,
+        };
+        let h = |seg, time| TrackHorizon { seg, time };
+        s.put_units(vec![unit], vec![(0x101, h(0, 500))]).unwrap();
+        // Lot validé (l'unité se lit) : l'horizon attend la fin du délai.
+        let t0 = std::time::Instant::now();
+        while s.units(0x101, 0..1).unwrap().is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(1), "lot jamais validé");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.unit_horizon(0x101), None);
+        s.flush().unwrap();
+        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500)));
+        assert_eq!(s.unit_horizon(0x102), None);
+        // Il ne recule pas ; un segment postérieur le fait avancer ; chaque piste a le sien.
+        s.put_units(Vec::new(), vec![(0x101, h(0, 100)), (0x102, h(2, 7))])
+            .unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500)));
+        assert_eq!(s.unit_horizon(0x102), Some(h(2, 7)));
+        s.put_units(Vec::new(), vec![(0x101, h(1, -5))]).unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.unit_horizon(0x101), Some(h(1, -5)));
     }
 
     #[test]

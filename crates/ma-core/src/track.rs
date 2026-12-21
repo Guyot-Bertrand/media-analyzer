@@ -126,6 +126,15 @@ pub struct Unit {
     pub damaged: bool,
 }
 
+/// Horizon des unités d'une piste (spec M8-0 §6.3), dans le repère de la piste : ses unités
+/// d'un segment antérieur à `seg`, et celles du segment `seg` d'instant inférieur à `time`, sont
+/// toutes définitives. Ordonné par (segment, instant) : il ne recule jamais dans cet ordre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TrackHorizon {
+    pub seg: u32,
+    pub time: i64,
+}
+
 /// Segment de PTS d'une piste (spec M8-0 §6.1) : repère de ses unités et bornes, en temps et en
 /// position dans le fichier. Seuls les segments ancrés (au moins une unité horodatée) sont
 /// publiés : les numéros d'une piste peuvent donc avoir des trous (voir [`Unit::seg_hint`]).

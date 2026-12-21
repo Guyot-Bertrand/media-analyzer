@@ -38,8 +38,10 @@
 //!   autre segment dont l'instant tombe dans `[T, T + D)` (audio du segment suivant qui précède
 //!   sa 1re image) n'accompagne pas cette image ;
 //! - **statut** de chaque piste, dans cet ordre :
-//!   1. `Partial` si l'indexation n'est pas `complete` et si l'horizon validé du programme
-//!      (`Store::unit_horizon`) manque ou est `< T + D + MAX_UNIT_TICKS` ; une indexation arrêtée
+//!   1. `Partial` si l'indexation n'est pas `complete` et si l'instant de l'horizon validé de la
+//!      piste (`Store::unit_horizon`, **transitoire (M8-0, Tâches 7 à 8)** : son instant seul,
+//!      dans le repère de la piste, comparé tel quel) manque ou est `< T + D + MAX_UNIT_TICKS` ;
+//!      une indexation arrêtée
 //!      (annulation, erreur de lecture ou de base) n'est jamais `complete` et son horizon reste
 //!      figé : tout ce qui est au-delà reste `Partial` ;
 //!   2. `Partial` si des unités **sans instant** (`pts33` absent, C20) peuvent tomber dans
@@ -352,7 +354,6 @@ impl TsIndex {
         // Avancement, puis horizon, puis unités (voir le module).
         let complete = self.progress().complete;
         let store = self.store();
-        let horizon = store.unit_horizon(program);
         let segs = self.segments(video_pid);
         let i = segment_index(&segs, frame.decode_idx).ok_or(AlignError::NotPublished)?;
         let seg = segs[i].seg;
@@ -363,6 +364,7 @@ impl TsIndex {
             .is_some_and(|a| a.captions);
         let mut tracks = Vec::new();
         for row in self.tracks()?.into_iter().filter(|r| r.program == program) {
+            let horizon = store.unit_horizon(row.pid).map(|h| h.time);
             let rule = row.kind.rule(row.unit);
             let in_seg = |u: &Unit| u.seg == Some(seg);
             let (units, from, to) = match rule {

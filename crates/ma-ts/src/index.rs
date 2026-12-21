@@ -138,7 +138,7 @@ use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
-use crate::tracks::{RefView, Units};
+use crate::tracks::Units;
 
 const SUB_FAMILY: &str = "index";
 /// Écart de PTS par défaut entre deux AU (25 images/s).
@@ -1489,9 +1489,6 @@ struct EntryBuilder {
     last_pts: Option<i64>,
     /// Segment en cours de publication et son décalage (PTS de l'index − PTS du flux).
     offset: Option<(u32, i64)>,
-    /// Segments ouverts par une discontinuité et pas encore publiés : (segment, offset du paquet
-    /// de leur 1re entrée). Lus par l'horizon des unités.
-    opened: Vec<(u32, u64)>,
     /// Événements de syntaxe en attente de leur entrée (voir [`SyntaxEvents`]).
     events: SyntaxEvents,
 }
@@ -1534,7 +1531,6 @@ impl EntryBuilder {
             check_cuts: false,
             last_pts,
             offset: None,
-            opened: Vec::new(),
             events: SyntaxEvents::new(codec, pid, Some(pid)),
         }
     }
@@ -1767,7 +1763,6 @@ impl EntryBuilder {
         }
         self.seg_steps.push_back((self.seg + 1, self.frame_step()));
         self.seg += 1;
-        self.opened.push((self.seg, offset));
         self.seg_max = None;
         // Repère du nouveau segment : une AU sans PTS avant son 1er instant réel est estimée à
         // partir de 0 (elle passe avant ses images réelles), jamais dans l'ancien repère. Les
@@ -2835,50 +2830,13 @@ impl<'o> Indexer<'o> {
         }
     }
 
-    fn track_mut(&mut self, pid: u16) -> Option<&mut Track> {
-        let i = usize::from(*self.slot.get(usize::from(pid))?).checked_sub(1)?;
-        self.tracks.get_mut(i)?.as_mut()
-    }
-
-    /// Vue du repère de la vidéo de référence du programme (horizon) : segments publiés et
-    /// segments ouverts non publiés.
-    fn reference_view(&mut self, program: u16) -> (Vec<Segment>, Vec<(u32, u64)>) {
-        let Some(video) = self.units.reference(program) else {
-            return (Vec::new(), Vec::new());
-        };
-        let segs = self.out.segments(video);
-        let opened = self
-            .track_mut(video)
-            .map_or_else(Vec::new, |t| t.builder.opened.clone());
-        (segs, opened)
-    }
-
-    /// Oublie, pour chaque vidéo indexée, les segments ouverts déjà publiés.
-    fn forget_published_openings(&mut self) {
-        let lasts: Vec<(usize, Option<u32>)> = {
-            let sh = self.out.read();
-            self.tracks
-                .iter()
-                .enumerate()
-                .filter_map(|(i, t)| {
-                    let t = t.as_ref()?;
-                    let v = sh.videos.iter().find(|v| v.pid == t.pid)?;
-                    Some((i, v.segments.last().map(|s| s.seg)))
-                })
-                .collect()
-        };
-        for (i, last) in lasts {
-            if let Some(t) = self.tracks.get_mut(i).and_then(Option::as_mut) {
-                t.builder.opened.retain(|o| last.is_none_or(|l| o.0 > l));
-            }
-        }
-    }
-
     /// Lots d'unités prêts pleins : envoyés tout de suite (hors de tout verrou), avec les
     /// segments de leurs pistes.
     fn drain_units(&mut self) -> Result<(), StoreError> {
         for (rows, segs) in self.units.take_full(&self.epochs) {
-            self.out.store.put_units_with_segments(rows, segs, None)?;
+            self.out
+                .store
+                .put_units_with_segments(rows, segs, Vec::new())?;
         }
         Ok(())
     }
@@ -2889,22 +2847,14 @@ impl<'o> Indexer<'o> {
         if self.units.dirty() {
             self.drain_units()?;
         }
-        self.forget_published_openings();
         for program in self.units.programs() {
-            let (segs, opened) = self.reference_view(program);
-            let view = RefView {
-                segs: &segs,
-                opened: &opened,
-                finished,
-                position,
-            };
-            let (rows, track_segs, horizon) = self.units.publish(program, &view, &self.epochs);
-            if !rows.is_empty() || !track_segs.is_empty() || horizon.is_some() {
-                self.out.store.put_units_with_segments(
-                    rows,
-                    track_segs,
-                    horizon.map(|h| (program, h)),
-                )?;
+            let (rows, track_segs, horizons) =
+                self.units
+                    .publish(program, finished, position, &self.epochs);
+            if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() {
+                self.out
+                    .store
+                    .put_units_with_segments(rows, track_segs, horizons)?;
             }
         }
         Ok(())
@@ -3100,7 +3050,7 @@ impl<'o> Indexer<'o> {
                 .frame(base),
             );
         }
-        self.follow_tracks(&structure, &references, &video_pids, sink)
+        self.follow_tracks(&structure, &video_pids, sink)
     }
 
     /// Fige les pistes vidéo absentes de `wanted` (fin de flux) : tout est publié, jeux de
@@ -3134,17 +3084,15 @@ impl<'o> Indexer<'o> {
     }
 
     /// Pistes de la nouvelle structure (hors du verrou : la fin d'une piste retirée émet des
-    /// messages), selon la vidéo de référence de chaque programme (`references`).
+    /// messages).
     fn follow_tracks(
         &mut self,
         structure: &TsStructure,
-        references: &[(u16, Option<u16>)],
         video_pids: &[u16],
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
         let new_rows = self.units.follow(
             structure,
-            references,
             &|pid| video_pids.contains(&pid),
             &self.epochs,
             sink,

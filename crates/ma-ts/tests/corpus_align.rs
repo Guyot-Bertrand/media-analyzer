@@ -340,14 +340,15 @@ fn alignment_is_partial_until_horizon() {
     let idx = Arc::clone(ts.index());
     let last = published(&idx, video) - 1;
     let early = idx.aligned(video, last).unwrap();
-    // Lus juste après la requête : l'horizon ne recule jamais et `complete` ne redevient jamais
-    // faux ; s'il est encore sous la fin de l'image, il l'était pendant la requête.
-    let horizon = idx.store().unit_horizon(1);
+    // Lus juste après la requête : l'horizon d'une piste ne recule jamais et `complete` ne
+    // redevient jamais faux ; s'il est encore sous la fin de l'image, il l'était pendant la
+    // requête (transitoire, Tâche 8 : instant de l'horizon de la piste comparé tel quel).
     let complete = idx.progress().complete;
     assert!(!early.tracks.is_empty(), "pistes en mémoire (C18)");
     let end = early.time + early.duration + MAX_UNIT_TICKS;
-    if !complete && horizon.is_none_or(|h| h < end) {
-        for t in &early.tracks {
+    for t in &early.tracks {
+        let horizon = idx.store().unit_horizon(t.pid);
+        if !complete && horizon.is_none_or(|h| h.time < end) {
             assert_eq!(t.status, AlignStatus::Partial, "{t:?}");
         }
     }
@@ -1006,7 +1007,7 @@ fn truncated_index_returns_with_its_units_committed() {
     assert!(r.is_err());
     let read = || {
         (
-            store.unit_horizon(1),
+            store.unit_horizon(0x101),
             store
                 .units_overlapping(0x101, i64::MIN, i64::MAX)
                 .unwrap()
@@ -1286,17 +1287,19 @@ fn stopped_indexing_stays_partial() {
     out.store().flush().unwrap();
     let n = published(&out, 0x100);
     assert!(n > 0);
-    let horizon = out.store().unit_horizon(1);
     let mut partial = 0;
     for pres in 0..n {
         let al = out.aligned(0x100, pres).unwrap();
         let end = al.time + al.duration + MAX_UNIT_TICKS;
-        if horizon.is_none_or(|h| h < end) {
-            for t in &al.tracks {
+        let mut beyond = false;
+        for t in &al.tracks {
+            let horizon = out.store().unit_horizon(t.pid);
+            if horizon.is_none_or(|h| h.time < end) {
                 assert_eq!(t.status, AlignStatus::Partial, "image {pres} {t:?}");
+                beyond = true;
             }
-            partial += 1;
         }
+        partial += usize::from(beyond);
     }
     // La dernière image publiée est au-delà de l'horizon figé.
     assert!(partial > 0);
@@ -1323,6 +1326,103 @@ fn stopped_indexing_stays_partial() {
         }
     }
     assert!(complete > 0, "aucune piste complète sous l'horizon figé");
+}
+
+/// Source qui demande l'annulation de l'indexation dès qu'une lecture atteint `at`.
+struct CancelAt {
+    inner: MemSource,
+    at: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ReadAt for CancelAt {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ma_io::IoError> {
+        if offset + buf.len() as u64 >= self.at {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        self.inner.read_at(offset, buf)
+    }
+}
+
+/// Indexation de `ts_tracks` annulée à mi-fichier (M8-0, Tâche 7) : l'horizon de chaque piste,
+/// dans son repère, est figé (rien ne le fait plus bouger, aucun n'est celui d'une indexation
+/// finie) ; au-delà de lui, une piste est `Partial`.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn stopped_index_freezes_track_horizons() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let src = CancelAt {
+        // 60 % : la 1re moitié ne publie encore aucune image.
+        at: data.len() as u64 * 6 / 10,
+        inner: MemSource::new(data),
+        cancel: Arc::clone(&cancel),
+    };
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let opts = IndexOptions {
+        chunk_size: 16 << 10,
+        publish_every: Duration::ZERO,
+        ..IndexOptions::default()
+    };
+    let mut sink = VecSink::default();
+    assert!(index(&src, 0, &out, &opts, &mut sink, &cancel).is_err());
+    assert!(!out.progress().complete);
+    let pids: Vec<u16> = out.tracks().unwrap().iter().map(|r| r.pid).collect();
+    assert_eq!(pids.len(), 7);
+    let read = || {
+        pids.iter()
+            .map(|&p| out.store().unit_horizon(p))
+            .collect::<Vec<_>>()
+    };
+    // Une annulation rend la main sans attendre l'écrivain : ce qui était envoyé est validé,
+    // puis plus rien ne bouge.
+    out.store().flush().unwrap();
+    let at_return = read();
+    std::thread::sleep(Duration::from_millis(100));
+    out.store().flush().unwrap();
+    assert_eq!(at_return, read(), "horizons qui bougent après l'arrêt");
+    assert!(at_return.iter().any(Option::is_some), "{at_return:?}");
+    assert!(
+        at_return.iter().flatten().all(|h| h.time < i64::MAX),
+        "{at_return:?}"
+    );
+    // Au-delà de l'horizon figé de sa piste, une piste est `Partial` ; en deçà, une piste
+    // `Complete` rend les unités de l'index complet (une image en retard sur le PCR peut l'être).
+    let full = index_file("ts_tracks");
+    let n = published(&out, 0x100);
+    assert!(n > 0, "{:?} {:?}", out.videos(), out.progress());
+    let (mut partial, mut beyond, mut complete) = (0, 0, 0);
+    for pres in 0..n {
+        let al = out.aligned(0x100, pres).unwrap();
+        let fin = full.aligned(0x100, pres).unwrap();
+        let end = al.time + al.duration + MAX_UNIT_TICKS;
+        assert_eq!(al.tracks.len(), 7);
+        for t in &al.tracks {
+            let horizon = pids
+                .iter()
+                .position(|&p| p == t.pid)
+                .and_then(|i| at_return[i]);
+            if horizon.is_none_or(|h| h.time < end) {
+                assert_eq!(t.status, AlignStatus::Partial, "image {pres} {t:?}");
+                partial += 1;
+                beyond += usize::from(horizon.is_some());
+            } else if t.status == AlignStatus::Complete {
+                assert_eq!(
+                    t.units,
+                    track(&fin, t.pid).units,
+                    "image {pres} {:#x}",
+                    t.pid
+                );
+                complete += 1;
+            }
+        }
+    }
+    // Des pistes au-delà de leur horizon (et pas seulement sans horizon) et des pistes complètes.
+    assert!(beyond > 0 && complete > 0, "{partial} {beyond} {complete}");
 }
 
 /// Source pas à pas : chaque lecture attend que la boucle d'observation ait fini un tour depuis
@@ -1517,8 +1617,8 @@ enum Scte {
     /// Comme `ShortThenLong`, avec un PCR à discontinuité (+100 s) au milieu de l'envoi de la 1re
     /// section longue.
     ShortThenLongWithJump,
-    /// Une seule section longue, cassée : son 6e paquet manque, les 4 suivants arrivent, puis
-    /// plus rien sur le PID.
+    /// Une section courte (image 2), puis une seule section longue, cassée : son 6e paquet
+    /// manque, les 4 suivants arrivent, puis plus rien sur le PID.
     Broken,
 }
 
@@ -1594,6 +1694,12 @@ fn delayed_video(frames: u64, scte: Scte) -> Vec<u8> {
                 packets.extend(pkts);
             }
             continue;
+        }
+        if scte == Scte::Broken && i == 2 {
+            // La piste a une unité, donc un segment et un horizon (M8-0, Tâche 7).
+            let pkts = psi_packets(SCTE, &SHORT_SECTION, cc_s);
+            cc_s = cc_s.wrapping_add(pkts.len() as u8) & 0x0F;
+            packets.extend(pkts);
         }
         let begins = if scte == Scte::Broken {
             i == 200
@@ -1768,14 +1874,16 @@ fn broken_section_never_freezes_the_horizon() {
     let mut sink = VecSink::default();
     assert!(index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).is_err());
     out.store().flush().unwrap();
-    assert!(units(&out, 0x1F4).is_empty(), "section cassée émise");
+    assert_eq!(units(&out, 0x1F4).len(), 1, "section cassée émise");
     assert!(sink.messages.iter().any(|m| m.id == "ts-psi-incomplete"));
-    // Arrivée de son début : image 200, PTS de l'index = PTS du flux = arrivée + 2 s.
+    // Arrivée de son début : image 200 (PCR 90 000 + 200 × 3 600) ; l'horizon de la piste
+    // (repère de la piste : arrivée de sa 1re section, son ancre) suit le PCR au-delà.
     let broken = 90_000 + 200 * 3600;
-    let horizon = out.store().unit_horizon(1).unwrap();
+    let horizon = out.store().unit_horizon(0x1F4).unwrap();
+    assert_eq!(horizon.seg, 0);
     assert!(
-        horizon > broken + 20 * 90_000,
-        "{horizon} figé près de {broken}"
+        horizon.time > broken + 20 * 90_000,
+        "{horizon:?} figé près de {broken}"
     );
 }
 

@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Message, TrackSegment, Unit};
+use ma_core::{Message, TrackHorizon, TrackSegment, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
@@ -76,11 +76,11 @@ pub(crate) enum Cmd {
     /// dépendent.
     ParamSets(Vec<ParamSetRow>),
     Tracks(Vec<TrackRow>),
-    /// Unités, segments de leurs pistes (remplacés) et horizon d'un programme.
+    /// Unités, segments de leurs pistes (remplacés) et horizons de pistes.
     Units {
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
-        horizon: Option<(u16, i64)>,
+        horizons: Vec<(u16, TrackHorizon)>,
     },
     /// Messages du rapport de l'analyse `run` (lot de `MESSAGE_BATCH` au plus).
     Messages {
@@ -165,8 +165,8 @@ impl TrackCommit {
 struct Committed {
     /// Lignes validées par piste.
     frames: HashMap<u16, TrackCommit>,
-    /// Horizon validé des unités par programme (ne recule jamais).
-    horizons: HashMap<u16, i64>,
+    /// Horizon validé des unités par piste (ne recule jamais).
+    horizons: HashMap<u16, TrackHorizon>,
 }
 
 /// État partagé entre le [`crate::Store`] et son fil écrivain.
@@ -269,12 +269,12 @@ impl Shared {
         c.frames.get(&track).map_or(0, |t| t.ahead.len())
     }
 
-    pub(crate) fn unit_horizon(&self, program: u16) -> Option<i64> {
+    pub(crate) fn unit_horizon(&self, pid: u16) -> Option<TrackHorizon> {
         let c = self
             .committed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        c.horizons.get(&program).copied()
+        c.horizons.get(&pid).copied()
     }
 
     pub(crate) fn stats(&self) -> WriterStats {
@@ -299,7 +299,7 @@ impl Shared {
 struct Pending {
     /// `(piste, premier, nombre)` dans l'ordre d'envoi.
     frames: Vec<(u16, u32, u32)>,
-    horizons: Vec<(u16, i64)>,
+    horizons: Vec<(u16, TrackHorizon)>,
     flushes: Vec<Sender<()>>,
     rows: u64,
 }
@@ -450,7 +450,7 @@ fn apply(
         Cmd::Units {
             mut rows,
             segments,
-            horizon,
+            horizons,
         } => {
             // Par (PID, rang) : chaque piste remplit ses pages d'affilée (unités de plusieurs
             // pistes entrelacées dans l'ordre du fichier : pages moins pleines, base plus grosse).
@@ -458,7 +458,7 @@ fn apply(
             insert_units(tx, &rows)?;
             insert_track_segments(tx, &segments)?;
             p.rows += (rows.len() + segments.len()) as u64;
-            p.horizons.extend(horizon);
+            p.horizons.extend(horizons);
         }
         Cmd::Messages { run, msgs } => {
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
@@ -515,7 +515,7 @@ fn apply(
 }
 
 /// Publie les effets validés : les lignes de chaque piste (préfixe contigu, plages au-delà d'un
-/// trou), l'horizon de chaque programme (il ne recule jamais).
+/// trou), l'horizon de chaque piste (il ne recule jamais).
 fn publish(shared: &Shared, p: &Pending) {
     let mut c = shared
         .committed
@@ -527,8 +527,8 @@ fn publish(shared: &Shared, p: &Pending) {
             .or_default()
             .add(first, first.saturating_add(n));
     }
-    for &(program, h) in &p.horizons {
-        let cur = c.horizons.entry(program).or_insert(h);
+    for &(pid, h) in &p.horizons {
+        let cur = c.horizons.entry(pid).or_insert(h);
         *cur = (*cur).max(h);
     }
 }
