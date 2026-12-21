@@ -586,7 +586,7 @@ Test : `crates/ma-store/tests/mute_after.rs`, `crates/ma-engine/tests/settings_a
 ### Task 11: lecteur HLS, ouverture d'un manifeste et d'une variante
 
 **Fichiers :**
-- Créer : `crates/ma-open/src/ott/hls.rs` (lecteur), `crates/ma-open/src/ott/manifest.rs` (modèle commun pour M8c)
+- Créer : `crates/ma-open/src/ott/hls.rs` (lecteur), `crates/ma-open/src/ott/manifest.rs` (modèle commun pour M8d)
 - Créer : `crates/ma-testkit/src/hls.rs` (feature `http` : générateur de fixtures HLS partagé par les Tâches 11, 11b, 12, 13 et 14, M9 du pré-vol)
 - Modifier : `crates/ma-open/src/registry.rs` (détection, `MediaFile::ott`, `Registry::open_variant`, `Input.workspace`), `crates/ma-open/src/readers.rs` (`TsReader` : discontinuités, reprise après un segment perdu, arrêt sur `over_budget`), `crates/ma-open/src/messages.rs`
 - Test : `crates/ma-open/tests/hls_open.rs`
@@ -597,7 +597,7 @@ Test : `crates/ma-store/tests/mute_after.rs`, `crates/ma-engine/tests/settings_a
 - Produit :
 ```rust
 pub struct OttManifest { pub location: Location, pub format: OttFormat, pub live: bool, pub encrypted: bool, pub variants: Vec<OttVariant>, pub renditions: Vec<OttRendition>, pub findings: Vec<Finding> }
-pub enum OttFormat { Hls }                                  // Dash en M8c
+pub enum OttFormat { Hls }                                  // Dash en M8d
 pub struct OttVariant { pub id: u32, pub uri: String, pub bandwidth: Option<u64>, pub average_bandwidth: Option<u64>, pub codecs: Option<String>, pub resolution: Option<(u32, u32)>, pub frame_rate: Option<f64>, pub segments: u32, pub duration: f64, pub min_duration: f64, pub max_duration: f64, pub encryption: Option<KeyInfo>, pub live: bool, pub error: Option<NetErrorKind> }
 pub struct OttRendition { pub id: u32, pub kind: RenditionKind, pub group_id: String, pub name: String, pub language: Option<String>, pub default: bool, pub autoselect: bool, pub uri: Option<String> }
 pub struct OttMedia { pub manifest: Arc<OttManifest>, pub variant: Option<VariantRef>, pub table: Option<Arc<SegmentTable>> }
@@ -888,7 +888,7 @@ pub struct ManifestText { pub uri: String, pub lines: Vec<ManifestLine> }   // t
 pub struct VariantSummaryRow { pub variant: u32, pub label: String, pub bandwidth: Option<u64>, pub resolution: Option<(u32, u32)>, pub codecs: Option<String>, pub segments: u32, pub listed_s: f64, pub reconstructed_s: f64, pub led: NodeState, pub errors: u64, pub warnings: u64, pub encrypted: bool, pub error: Option<String>, pub analyzed: bool, pub misaligned: u32 /* segments hors tolérance */ }
 pub struct VariantsSummary { pub variants: Vec<VariantSummaryRow>, pub renditions: Vec<RenditionSummaryRow>, pub tolerance_ms: f64 }
 pub enum RenditionKindName { Audio, Video, Subtitles, ClosedCaptions }
-pub enum OttFormatName { Hls }                                                    // Dash en M8c
+pub enum OttFormatName { Hls }                                                    // Dash en M8d
 pub struct RenditionSummaryRow { pub rendition: u32, pub kind: RenditionKindName, pub name: String, pub language: Option<String>, pub group_id: String, pub led: NodeState, pub analyzed: bool }
 pub struct AlignmentRow { pub seq: u64, pub reconstructed: bool, pub starts_s: Vec<Option<f64>> /* par variante, ordre de `variants` */, pub offsets_ms: Vec<Option<f64>> /* écart à la variante de base (Tâche 12) */, pub out_of_tolerance: Vec<bool> }
 pub struct AlignmentPage { pub variants: Vec<u32>, pub base: u32, pub total: u32, pub rows: Vec<AlignmentRow>, pub tolerance_ms: f64 }
