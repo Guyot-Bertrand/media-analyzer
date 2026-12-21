@@ -1146,6 +1146,57 @@ fn stopped_index_freezes_track_horizons() {
     assert!(beyond > 0 && complete > 0, "{partial} {beyond} {complete}");
 }
 
+/// I1 (revue finale de M8-0) : `ts_tracks` mis bout à bout, indexation arrêtée à plusieurs
+/// points de la 2e copie. Une piste `Complete` dans l'index arrêté l'est encore dans l'index
+/// complet, avec les mêmes unités (spec §4 : un `Complete` ne change jamais). Le segment de la
+/// 2e copie, encore ouvert, voit son `hi` monter : l'écarter par le temps « par le haut » n'est
+/// pas définitif.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn complete_during_indexing_stays_complete_across_a_splice() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let data = [one.clone(), one].concat();
+    let full = index_bytes(data.clone());
+    let len = data.len() as u64;
+    let mut complete = 0;
+    for step in 20..40u64 {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let src = CancelAt {
+            at: len * step / 40,
+            inner: MemSource::new(data.clone()),
+            cancel: Arc::clone(&cancel),
+        };
+        let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+        let opts = IndexOptions {
+            chunk_size: 16 << 10,
+            publish_every: Duration::ZERO,
+            ..IndexOptions::default()
+        };
+        let mut sink = VecSink::default();
+        assert!(index(&src, 0, &out, &opts, &mut sink, &cancel).is_err());
+        out.store().flush().unwrap();
+        for pres in 0..published(&out, 0x100) {
+            let al = out.aligned(0x100, pres).unwrap();
+            let fin = full.aligned(0x100, pres).unwrap();
+            for t in al
+                .tracks
+                .iter()
+                .filter(|t| t.status == AlignStatus::Complete)
+            {
+                let f = track(&fin, t.pid);
+                assert_eq!(
+                    (&f.status, &f.units),
+                    (&t.status, &t.units),
+                    "arrêt à {step}/40, image {pres}, piste {:#x}",
+                    t.pid
+                );
+                complete += 1;
+            }
+        }
+    }
+    assert!(complete > 0);
+}
+
 /// Source pas à pas : chaque lecture attend que la boucle d'observation ait fini un tour depuis
 /// la lecture précédente (délai de garde [`Lockstep::GUARD`], jamais d'interblocage). Chaque bloc
 /// lu est ainsi observé au moins une fois, quelle que soit la charge de la machine (une latence

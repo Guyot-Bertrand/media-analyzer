@@ -63,9 +63,13 @@
 //!      débit médian inconnu, ou position de l'horizon validé de la piste
 //!      (`Store::unit_horizon`) `< o + écart` (l'ensemble des candidats n'est pas encore
 //!      connu), ou, pour un candidat k, (segment, instant) de l'horizon avant
-//!      `(k, T + D + delta + MAX_UNIT_TICKS)` ; une indexation arrêtée (annulation, erreur de lecture ou de base)
-//!      n'est jamais `complete` et son horizon reste figé : tout ce qui est au-delà reste
-//!      `Partial` ;
+//!      `(k, T + D + delta + MAX_UNIT_TICKS)`, ou un candidat en position écarté par le temps
+//!      **par le haut** (fenêtre traduite au-delà de `hi + 2 s`) dont l'horizon n'a pas dépassé
+//!      le segment (encore ouvert, son `hi` peut monter et le faire entrer dans la fenêtre : une
+//!      image d'une copie, près de la jonction, deviendrait ambiguë quand la copie suivante
+//!      atteint ses PTS bruts ; revue finale de M8-0, I1) ; une indexation arrêtée
+//!      (annulation, erreur de lecture ou de base) n'est jamais `complete` et son horizon reste
+//!      figé : tout ce qui est au-delà reste `Partial` ;
 //!   2. `Partial` si des unités **sans instant** (`pts33` absent, C20) peuvent tomber dans
 //!      l'image : `unplaced` > 0 (fenêtre ci-dessous, dans le repère de la piste : celle du
 //!      candidat rendu ; rien de rendu, la plus grande de celles des candidats ; sans candidat,
@@ -187,29 +191,35 @@ fn segment_index(segs: &[Segment], d: u32) -> Option<usize> {
 }
 
 /// Candidats retenus pour une image : en position, puis départagés par le temps s'il y en a
-/// plusieurs (règles 1 et 2 du module).
-fn retained(pos: Vec<Candidate>, from: i64, to: i64) -> Vec<Candidate> {
+/// plusieurs (règles 1 et 2 du module) ; et les candidats écartés **par le haut** (fenêtre
+/// traduite au-delà de `hi + 2 s`) : tant que l'un d'eux est encore ouvert, son `hi` peut monter
+/// et le faire entrer dans la fenêtre, l'exclusion n'est pas définitive (voir [`covered`]). Une
+/// exclusion par le bas (fenêtre sous `lo − 2 s`) l'est : `lo` ne bouge plus qu'à la marge près.
+fn retained(pos: Vec<Candidate>, from: i64, to: i64) -> (Vec<Candidate>, Vec<Candidate>) {
     if pos.len() <= 1 {
-        return pos;
+        return (pos, Vec::new());
     }
-    let timed: Vec<Candidate> = pos
-        .iter()
-        .copied()
-        .filter(|c| c.in_time(from, to))
-        .collect();
-    if timed.is_empty() { pos } else { timed }
+    let (timed, out): (Vec<Candidate>, Vec<Candidate>) =
+        pos.iter().copied().partition(|c| c.in_time(from, to));
+    if timed.is_empty() {
+        // Tous gardés : aucun n'est écarté.
+        return (pos, Vec::new());
+    }
+    let above = out.into_iter().filter(|c| !c.below(to)).collect();
+    (timed, above)
 }
 
 /// La piste est couverte par son horizon `h` pour l'image de position `o` (règle de statut 1,
-/// hors index complet) : position atteinte, et chaque candidat couvert en (segment, instant)
-/// jusqu'à la fin de la fenêtre traduite plus `MAX_UNIT_TICKS`. `skew` : `None` si le débit
-/// médian n'est pas connu.
+/// hors index complet) : position atteinte, chaque candidat retenu couvert en (segment,
+/// instant) jusqu'à la fin de la fenêtre traduite plus `MAX_UNIT_TICKS`, et chaque candidat
+/// écarté par le haut (`above`, voir [`retained`]) refermé : horizon dans un segment suivant.
+/// `skew` : `None` si le débit médian n'est pas connu.
 fn covered(
     h: Option<TrackHorizon>,
     skew: Option<u64>,
     o: u64,
     end: i64,
-    chosen: &[Candidate],
+    (chosen, above): (&[Candidate], &[Candidate]),
 ) -> bool {
     let (Some(h), Some(skew)) = (h, skew) else {
         return false;
@@ -220,6 +230,7 @@ fn covered(
             let e = end.saturating_add(c.delta).saturating_add(MAX_UNIT_TICKS);
             h.seg > k || (h.seg == k && h.time >= e)
         })
+        && above.iter().all(|c| h.seg > c.track_seg.seg)
 }
 
 /// Ce que le statut d'une piste prend en compte.
@@ -349,13 +360,13 @@ impl TsIndex {
             let rule = row.kind.rule(row.unit);
             let skew_or_all = skew.unwrap_or(u64::MAX);
             let pos = candidates(&vseg, o, &track.segs, skew_or_all);
-            let chosen = retained(pos, t, end);
+            let (chosen, above) = retained(pos, t, end);
             let max_offset = o.saturating_add(skew_or_all);
             let mut found = Vec::with_capacity(chosen.len());
             for c in &chosen {
                 found.push((*c, query(store, row.pid, rule, c, (t, end), max_offset)?));
             }
-            let covered = complete || covered(horizon, skew, o, end, &chosen);
+            let covered = complete || covered(horizon, skew, o, end, (&chosen, &above));
             // Unités sans instant à moins de l'écart de l'image, dans une fenêtre en temps ;
             // aucune lecture si la piste n'en a aucune (cas courant).
             let offsets = o.saturating_sub(skew_or_all)..=max_offset;
@@ -474,13 +485,19 @@ mod tests {
         let c = [cand(2, 1_000)];
         let e = 501_000 + MAX_UNIT_TICKS;
         let skew = Some(5_000);
-        assert!(covered(Some(h(2, e, 15_000)), skew, 10_000, 500_000, &c));
+        assert!(covered(
+            Some(h(2, e, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            (&c, &[])
+        ));
         assert!(!covered(
             Some(h(2, e - 1, 15_000)),
             skew,
             10_000,
             500_000,
-            &c
+            (&c, &[])
         ));
         // Horizon dans un segment postérieur : couvert, quel que soit l'instant ; antérieur : non.
         assert!(covered(
@@ -488,44 +505,79 @@ mod tests {
             skew,
             10_000,
             500_000,
-            &c
+            (&c, &[])
         ));
         assert!(!covered(
             Some(h(1, i64::MAX, 15_000)),
             skew,
             10_000,
             500_000,
-            &c
+            (&c, &[])
         ));
         // Position : o + écart exactement atteinte, un octet dessous non.
-        assert!(!covered(Some(h(2, e, 14_999)), skew, 10_000, 500_000, &c));
+        assert!(!covered(
+            Some(h(2, e, 14_999)),
+            skew,
+            10_000,
+            500_000,
+            (&c, &[])
+        ));
         // Sans candidat : la position seule.
         assert!(covered(
             Some(h(0, i64::MIN, 15_000)),
             skew,
             10_000,
             500_000,
-            &[]
+            (&[], &[])
         ));
         assert!(!covered(
             Some(h(0, i64::MIN, 14_999)),
             skew,
             10_000,
             500_000,
-            &[]
+            (&[], &[])
         ));
         // Sans horizon ou sans débit : jamais.
-        assert!(!covered(None, skew, 10_000, 500_000, &[]));
-        assert!(!covered(Some(h(9, i64::MAX, u64::MAX)), None, 0, 0, &[]));
+        assert!(!covered(None, skew, 10_000, 500_000, (&[], &[])));
+        assert!(!covered(
+            Some(h(9, i64::MAX, u64::MAX)),
+            None,
+            0,
+            0,
+            (&[], &[])
+        ));
         // Deux candidats : les deux doivent être couverts.
         let two = [cand(2, 1_000), cand(3, -400_000)];
-        assert!(!covered(Some(h(3, 0, 15_000)), skew, 10_000, 500_000, &two));
+        assert!(!covered(
+            Some(h(3, 0, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            (&two, &[])
+        ));
         assert!(covered(
             Some(h(3, 100_000 + MAX_UNIT_TICKS, 15_000)),
             skew,
             10_000,
             500_000,
-            &two
+            (&two, &[])
+        ));
+        // Candidat écarté par le haut (I1, revue finale) : tant que l'horizon est dans son
+        // segment, encore ouvert (son `hi` peut monter), non couvert ; refermé, couvert.
+        let above = [cand(3, 0)];
+        assert!(!covered(
+            Some(h(3, i64::MAX, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            (&c, &above)
+        ));
+        assert!(covered(
+            Some(h(4, i64::MIN, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            (&c, &above)
         ));
         // Valeurs extrêmes : saturées.
         assert!(covered(
@@ -533,7 +585,7 @@ mod tests {
             Some(u64::MAX),
             u64::MAX,
             i64::MAX,
-            &c
+            (&c, &[])
         ));
     }
 
@@ -599,18 +651,32 @@ mod tests {
     #[ma_trace::covers("DATA.ALIGN.01")]
     #[test]
     fn time_decides_only_between_several_candidates() {
+        let none: Vec<Candidate> = Vec::new();
         // Un seul candidat : gardé même loin dans le temps (piste clairsemée).
         let far = cand(0, 10_000_000);
-        assert_eq!(retained(vec![far], 0, 3600), vec![far]);
-        // Deux : seul celui dont la fenêtre traduite tombe dans [lo − 2 s, hi + 2 s] reste.
+        assert_eq!(retained(vec![far], 0, 3600), (vec![far], none.clone()));
+        // Deux : seul celui dont la fenêtre traduite tombe dans [lo − 2 s, hi + 2 s] reste ;
+        // `far` est écarté par le haut (fenêtre au-delà de `hi + 2 s`) : rendu à part.
         let near = cand(1, 0);
-        assert_eq!(retained(vec![far, near], 0, 3600), vec![near]);
+        assert_eq!(retained(vec![far, near], 0, 3600), (vec![near], vec![far]));
+        // Écarté par le bas : définitif, pas rendu.
+        let low = cand(0, -10_000_000);
+        assert_eq!(
+            retained(vec![low, near], 0, 3600),
+            (vec![near], none.clone())
+        );
         // Aucun dans le temps : tous restent (ambiguïté comptée).
         let far2 = cand(1, -10_000_000);
-        assert_eq!(retained(vec![far, far2], 0, 3600), vec![far, far2]);
+        assert_eq!(
+            retained(vec![far, far2], 0, 3600),
+            (vec![far, far2], none.clone())
+        );
         // Deux dans le temps : les deux restent.
         let near2 = cand(2, 1_000);
-        assert_eq!(retained(vec![near, near2], 0, 3600), vec![near, near2]);
+        assert_eq!(
+            retained(vec![near, near2], 0, 3600),
+            (vec![near, near2], none)
+        );
     }
 
     #[test]
