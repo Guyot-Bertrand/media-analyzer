@@ -1508,7 +1508,7 @@ runs: Array<number>, };
 /**
  * Famille d'un message.
  */
-export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax";
+export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls";
 
 /**
  * PID retenu par un filtre.

@@ -54,6 +54,7 @@ pub(crate) fn family(f: Family) -> FamilyName {
         Family::Decode => FamilyName::Decode,
         Family::Tr101290 => FamilyName::Tr101290,
         Family::Syntax => FamilyName::Syntax,
+        Family::Hls => FamilyName::Hls,
     }
 }
 
@@ -65,6 +66,7 @@ fn store_family(f: FamilyName) -> Family {
         FamilyName::Decode => Family::Decode,
         FamilyName::Tr101290 => Family::Tr101290,
         FamilyName::Syntax => Family::Syntax,
+        FamilyName::Hls => Family::Hls,
     }
 }
 
@@ -478,6 +480,7 @@ mod tests {
             Family::Decode,
             Family::Tr101290,
             Family::Syntax,
+            Family::Hls,
         ] {
             assert_eq!(store_family(family(f)), f);
         }

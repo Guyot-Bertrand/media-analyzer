@@ -305,6 +305,7 @@ export-family-video = Video
 export-family-decode = Decoding
 export-family-tr101290 = TR 101 290
 export-family-syntax = Syntax
+export-family-hls = HLS
 
 # View content export (ma-engine)
 export-view-title-structure = Structure: { $file }
@@ -427,3 +428,39 @@ net-protocol = Invalid or interrupted server response ({ $url }, { $detail }).
 net-too-large = Resource too large to read in one piece: more than { $limit } bytes (server without partial reads, or response over the limit) ({ $url }).
 net-cancelled = Request cancelled ({ $url }).
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
+
+# HLS playlist reading (ma-hls)
+hls-not-a-playlist = This text is not an HLS playlist: the first line is not #EXTM3U.
+hls-unknown-tag = Unknown tag ignored: { $tag }.
+hls-malformed-attribute = Malformed value: { $attribute } = { $value } ({ $tag }).
+hls-missing-attribute = Required element missing: { $attribute } ({ $tag }).
+hls-version-too-low = { $feature } requires EXT-X-VERSION { $required } or later; the playlist declares version { $version }.
+hls-extinf-over-target = Segment duration { $duration } s exceeds the target duration ({ $target } s) once rounded.
+hls-live-playlist = Live playlist (no EXT-X-ENDLIST, or of type EVENT): only the segments listed when it was read are analyzed.
+hls-encrypted = Encrypted content ({ $method }): it is not decrypted. Key: { $uri ->
+    [none] not given
+   *[other] { $uri }
+}{ $keyformat ->
+    [none] {""}
+   *[other] , KEYFORMAT { $keyformat }
+}{ $drm ->
+    [none] {""}
+   *[other] {""} (DRM { $drm })
+}.
+hls-daterange-invalid = Invalid EXT-X-DATERANGE ({ $id ->
+    [none] without ID
+   *[other] ID { $id }
+}): { $reason ->
+    [missing-id] ID missing
+    [missing-start-date] START-DATE missing
+    [end-before-start] END-DATE before START-DATE
+   *[negative-duration] negative DURATION
+}.
+hls-cue-unmatched = { $kind ->
+    [scte35] SCTE35-OUT without SCTE35-IN of the same ID ({ $id })
+   *[cue] EXT-X-CUE-OUT without EXT-X-CUE-IN
+}: break never returns.
+hls-group-missing = Group { $attribute } "{ $group }" referenced by the variant but defined by no EXT-X-MEDIA of that type.
+hls-invalid-uri = URI that cannot be resolved against the playlist location: { $uri }.
+hls-mixed-playlist = Master playlist and media playlist tags mixed: read as a master playlist.
+hls-findings-capped = Message { $message } too frequent: { $omitted } further occurrence(s) not kept.

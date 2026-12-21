@@ -2573,6 +2573,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-hls"
+version = "0.8.0"
+dependencies = [
+ "ma-core",
+ "ma-testkit",
+ "ma-trace",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "ma-io"
 version = "0.8.0"
 dependencies = [

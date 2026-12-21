@@ -502,6 +502,7 @@ report-family-video = Video
 report-family-decode = Decoding
 report-family-tr101290 = TR 101 290
 report-family-syntax = Syntax
+report-family-hls = HLS
 report-subfamily = Subfamily
 report-subfamily-tip = Filter by subfamily, exact name (for example p1, continuity, h264)
 report-search = Search descriptions

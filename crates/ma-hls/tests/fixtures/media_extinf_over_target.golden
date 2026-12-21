@@ -1,0 +1,4 @@
+media version=Some(3) target=Some(6) seq=0 disc_seq=0 type=None endlist=true independent_segments=false live=false
+  segment l4 #0 http://h/p/q/a.ts dur=6.4 range=None disc=false pdt=None map=None
+  segment l6 #1 http://h/p/q/b.ts dur=6.6 range=None disc=false pdt=None map=None
+finding l6 Error hls-extinf-over-target [("duration", Text("6.6")), ("target", UInt(6))]
