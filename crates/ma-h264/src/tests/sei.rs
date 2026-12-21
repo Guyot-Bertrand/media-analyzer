@@ -26,10 +26,15 @@ pub(super) fn sei_nal(msgs: &[(usize, Vec<u8>)]) -> Vec<u8> {
 
 /// `recovery_point` ; `finish` ajoute `bit_equal_to_one` et les `bit_equal_to_zero`.
 pub(super) fn recovery(cnt: u32) -> Vec<u8> {
+    recovery_link(cnt, false)
+}
+
+/// Point de reprise avec `broken_link_flag`.
+pub(super) fn recovery_link(cnt: u32, broken_link: bool) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.ue(cnt);
     w.u(1, 1);
-    w.u(1, 0);
+    w.u(1, u64::from(broken_link));
     w.u(2, 0);
     w.finish()
 }
@@ -112,6 +117,16 @@ fn read(ctx: &Context, nal: &[u8]) -> (Parsed, Vec<SyntaxNode>) {
         assert_eq!(bits, 8 * nal.len() as u64);
     }
     (p, nodes)
+}
+
+#[test]
+fn sei_recovery_point_keeps_broken_link() {
+    for flag in [false, true] {
+        let nal = sei_nal(&[(6, recovery_link(2, flag))]);
+        let (p, _) = read(&Context::new(), &nal);
+        assert_eq!(info(&p).recovery_frame_cnt, Some(2));
+        assert_eq!(info(&p).recovery_broken_link, flag);
+    }
 }
 
 #[ma_trace::covers("SYN.TREE.02")]
