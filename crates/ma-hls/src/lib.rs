@@ -13,8 +13,10 @@
 //! - **Ressources bornées** : lecture linéaire en un passage ; au plus
 //!   [`MAX_FINDINGS_PER_MESSAGE`] constats par message (les suivants sont comptés dans
 //!   `hls-findings-capped`), valeurs citées tronquées à [`MAX_PARAM_CHARS`] caractères, URI de
-//!   [`MAX_URI_BYTES`] octets au plus, clé et section d'initialisation partagées (`Arc`) par les
-//!   segments qu'elles couvrent.
+//!   [`MAX_URI_BYTES`] octets au plus, gardées telles qu'écrites avec l'emplacement partagé
+//!   ([`Uri`] : modèle proportionnel au texte), clé et section d'initialisation partagées
+//!   (`Arc`) par les segments qu'elles couvrent, au plus [`MAX_SEGMENTS_PER_PLAYLIST`] segments
+//!   et [`MAX_VARIANTS_PER_PLAYLIST`] variantes par liste.
 
 mod attr;
 pub mod messages;
@@ -25,7 +27,7 @@ use ma_core::{Family, Message, MsgDef, Param, Severity};
 
 pub use model::{
     ByteRange, Cue, CueKind, DateRange, Key, KeyMethod, MapRef, MasterPlaylist, MediaPlaylist,
-    MediaSegment, Playlist, PlaylistType, Rendition, RenditionKind, Variant,
+    MediaSegment, Playlist, PlaylistType, Rendition, RenditionKind, Uri, Variant,
 };
 pub use parse::parse;
 pub use url::Url;
@@ -40,6 +42,15 @@ pub const MAX_FINDINGS_PER_MESSAGE: usize = 1_000;
 /// Longueur maximale d'une URI, telle qu'écrite et une fois résolue (au-delà : `hls-invalid-uri`,
 /// élément ignoré).
 pub const MAX_URI_BYTES: usize = 8 << 10;
+
+/// Segments (et `EXT-X-DATERANGE`) gardés au plus par playlist média ; au-delà,
+/// `hls-too-many-entries`. Avec la place d'un segment dans le modèle (environ 130 octets plus son
+/// URI telle qu'écrite), le modèle d'une playlist reste sous la centaine de Mo.
+pub const MAX_SEGMENTS_PER_PLAYLIST: usize = 500_000;
+
+/// Variantes, variantes I-frame, rendus et clés de session gardés au plus (chaque liste) par
+/// playlist maître ; au-delà, `hls-too-many-entries`.
+pub const MAX_VARIANTS_PER_PLAYLIST: usize = 10_000;
 
 /// Caractères gardés au plus d'une valeur du manifeste citée dans un constat.
 pub const MAX_PARAM_CHARS: usize = 120;

@@ -69,7 +69,7 @@ fn master_two_variants_one_audio() {
     assert_eq!(m.variants.len(), 2);
     let v = &m.variants[0];
     assert_eq!(v.line, 5);
-    assert_eq!(v.uri.as_str(), "http://h/p/q/low/index.m3u8");
+    assert_eq!(url(&v.uri), "http://h/p/q/low/index.m3u8");
     assert_eq!(v.bandwidth, Some(1_280_000));
     assert_eq!(v.average_bandwidth, Some(1_000_000));
     assert_eq!(v.resolution, Some((640, 360)));
@@ -91,7 +91,7 @@ fn master_two_variants_one_audio() {
     assert_eq!(r.language.as_deref(), Some("fr"));
     assert!(r.default && r.autoselect);
     assert_eq!(
-        r.uri.as_ref().map(Url::as_str),
+        r.uri.as_ref().map(url).as_deref(),
         Some("http://h/p/q/audio/fr.m3u8")
     );
     assert!(m.iframe_variants.is_empty() && m.session_keys.is_empty());
@@ -116,7 +116,7 @@ fn master_iframes_session_keys_and_every_rendition_kind() {
     assert_eq!(m.iframe_variants.len(), 1);
     let i = &m.iframe_variants[0];
     assert_eq!(i.line, 13);
-    assert_eq!(i.uri.as_str(), "http://h/p/q/iframe/low.m3u8");
+    assert_eq!(url(&i.uri), "http://h/p/q/iframe/low.m3u8");
     assert_eq!(i.bandwidth, Some(86_000));
     assert_eq!(m.session_keys.len(), 1);
     assert_eq!(m.session_keys[0].method, KeyMethod::SampleAes);
@@ -143,7 +143,7 @@ fn media_vod_with_byterange_and_discontinuity() {
     let lines: Vec<u32> = m.segments.iter().map(|s| s.line).collect();
     assert_eq!(lines, [7, 10, 15, 17]);
     let s = &m.segments;
-    assert_eq!(s[0].uri.as_str(), "http://h/p/q/main.ts");
+    assert_eq!(url(&s[0].uri), "http://h/p/q/main.ts");
     assert_eq!(s[0].byterange.map(|b| (b.len, b.offset)), Some((1000, 0)));
     // Offset implicite : à la suite de la plage du segment précédent.
     assert_eq!(
@@ -158,7 +158,7 @@ fn media_vod_with_byterange_and_discontinuity() {
         Some("2026-12-19T10:00:00.000Z")
     );
     assert_eq!(s[3].program_date_time, None);
-    assert_eq!(s[3].uri.as_str(), "http://h/p/q/pub/ad2.ts");
+    assert_eq!(url(&s[3].uri), "http://h/p/q/pub/ad2.ts");
 }
 
 #[covers("HLS.PARSE.02")]
@@ -171,7 +171,7 @@ fn media_playlist_without_master_and_key_and_map() {
     assert_eq!((k0.line, &k0.method), (4, &KeyMethod::SampleAes));
     let k1 = s[1].key.as_ref().unwrap();
     assert_eq!(k1.method, KeyMethod::Aes128);
-    assert_eq!(k1.uri.as_ref().unwrap().as_str(), "http://h/p/q/key.bin");
+    assert_eq!(url(k1.uri.as_ref().unwrap()), "http://h/p/q/key.bin");
     let mut iv = [0u8; 16];
     for (i, b) in iv.iter_mut().enumerate() {
         *b = u8::try_from(i).unwrap();
@@ -180,7 +180,7 @@ fn media_playlist_without_master_and_key_and_map() {
     // METHOD=NONE : plus de clé.
     assert_eq!(s[2].key, None);
     let map = s[2].map.as_ref().unwrap();
-    assert_eq!(map.uri.as_str(), "http://h/p/q/init.mp4");
+    assert_eq!(url(&map.uri), "http://h/p/q/init.mp4");
     assert_eq!(map.byterange.map(|b| (b.len, b.offset)), Some((720, 0)));
     assert_eq!(s[0].map, None);
 }
@@ -192,20 +192,20 @@ fn uri_resolution() {
                 #EXTINF:6,\nhttp://autre/x.ts\n#EXT-X-ENDLIST\n";
     let (p, _) = parse(text, &base()).unwrap();
     let Playlist::Media(m) = p else { panic!() };
-    assert_eq!(m.segments[0].uri.as_str(), "http://h/p/a/seg%201.ts?tok=x");
-    assert_eq!(m.segments[1].uri.as_str(), "http://autre/x.ts");
+    assert_eq!(url(&m.segments[0].uri), "http://h/p/a/seg%201.ts?tok=x");
+    assert_eq!(url(&m.segments[1].uri), "http://autre/x.ts");
     let file = Url::parse("file:///srv/hls/q/index.m3u8").unwrap();
     let (p, _) = parse(text, &file).unwrap();
     let Playlist::Media(m) = p else { panic!() };
     assert_eq!(
-        m.segments[0].uri.as_str(),
+        url(&m.segments[0].uri),
         "file:///srv/hls/a/seg%201.ts?tok=x"
     );
-    assert_eq!(m.segments[1].uri.as_str(), "http://autre/x.ts");
+    assert_eq!(url(&m.segments[1].uri), "http://autre/x.ts");
     // Maître : variante relative avec requête, variante absolue.
     let (m, _) = master(&fixture("master_full.m3u8"));
-    assert_eq!(m.variants[0].uri.as_str(), "http://autre/v/low.m3u8");
-    assert_eq!(m.variants[1].uri.as_str(), "http://h/p/mid.m3u8?tok=x");
+    assert_eq!(url(&m.variants[0].uri), "http://autre/v/low.m3u8");
+    assert_eq!(url(&m.variants[1].uri), "http://h/p/mid.m3u8?tok=x");
 }
 
 #[covers("HLS.PARSE.03")]
@@ -653,8 +653,9 @@ fn catalog_complete() {
 // `http://h/p/q/<nom>` ; sa lecture (playlist et constats, avec leurs lignes) est comparée à
 // `<nom>.golden`. `MA_BLESS=1` les réécrit.
 
-fn url(u: &Url) -> &str {
-    u.as_str()
+/// URI résolue (vérifiée à la lecture).
+fn url(u: &ma_hls::Uri) -> String {
+    u.url().unwrap().to_string()
 }
 
 fn dump_key(out: &mut String, k: &ma_hls::Key) {
@@ -936,8 +937,8 @@ fn key_without_method_keeps_the_previous_key() {
             .unwrap()
             .uri
             .as_ref()
-            .unwrap()
-            .as_str(),
+            .map(url)
+            .unwrap(),
         "http://h/p/q/k"
     );
     let missing: Vec<(u32, &Param)> = f
@@ -1014,4 +1015,72 @@ fn findings_carry_their_manifest_line() {
         &m.params[2..],
         [("playlist", text("variant:0")), ("line", Param::UInt(6))]
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Revue de la Tâche 6 (ronde 2, décision 10) : modèle proportionnel au texte lu.
+
+#[covers("HLS.PARSE.04")]
+#[test]
+fn model_stays_proportional_to_the_text() {
+    use std::sync::Arc;
+    // Base de 8 Kio, 16 Mio de segments minimaux (« a » relatif).
+    let base = Url::parse(&format!(
+        "http://h/{}.m3u8",
+        "p".repeat(ma_hls::MAX_URI_BYTES - "http://h/.m3u8".len() - 16)
+    ))
+    .unwrap();
+    assert!(base.as_str().len() > 8_000);
+    let mut body = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    let mut n = 0u64;
+    while body.len() < 16 << 20 {
+        body.push_str("#EXTINF:1,\na\n");
+        n += 1;
+    }
+    body.push_str("#EXT-X-ENDLIST\n");
+    let (p, f) = parse(&body, &base).unwrap();
+    let Playlist::Media(m) = p else { panic!() };
+    assert_eq!(m.segments.len(), ma_hls::MAX_SEGMENTS_PER_PLAYLIST);
+    let b0 = m.segments[0].uri.base();
+    let written: usize = m.segments.iter().map(|s| s.uri.as_written().len()).sum();
+    assert_eq!(written, ma_hls::MAX_SEGMENTS_PER_PLAYLIST);
+    assert!(m.segments.iter().all(|s| Arc::ptr_eq(s.uri.base(), b0)));
+    // La résolution se fait à la demande.
+    assert_eq!(
+        m.segments[0].uri.url().unwrap().as_str(),
+        base.join("a").unwrap().as_str()
+    );
+    let over: Vec<&Finding> = f
+        .iter()
+        .filter(|f| f.def.id == "hls-too-many-entries")
+        .collect();
+    assert_eq!(over.len(), 1, "{f:?}");
+    assert_eq!(param(over[0], "kind"), &text("segments"));
+    assert_eq!(
+        param(over[0], "omitted"),
+        &Param::UInt(n - ma_hls::MAX_SEGMENTS_PER_PLAYLIST as u64)
+    );
+    // 1er segment écarté : ligne de son EXTINF (en-tête 2 lignes, 2 lignes par segment).
+    assert_eq!(
+        over[0].line,
+        3 + 2 * u32::try_from(ma_hls::MAX_SEGMENTS_PER_PLAYLIST).unwrap()
+    );
+}
+
+#[covers("HLS.PARSE.04")]
+#[test]
+fn variants_are_capped() {
+    let mut t = String::from("#EXTM3U\n");
+    for k in 0..=ma_hls::MAX_VARIANTS_PER_PLAYLIST {
+        let _ = writeln!(t, "#EXT-X-STREAM-INF:BANDWIDTH={k}\nv{k}.m3u8");
+    }
+    let (m, f) = master(&t);
+    assert_eq!(m.variants.len(), ma_hls::MAX_VARIANTS_PER_PLAYLIST);
+    let over: Vec<&Finding> = f
+        .iter()
+        .filter(|f| f.def.id == "hls-too-many-entries")
+        .collect();
+    assert_eq!(over.len(), 1);
+    assert_eq!(param(over[0], "kind"), &text("variants"));
+    assert_eq!(param(over[0], "omitted"), &Param::UInt(1));
 }

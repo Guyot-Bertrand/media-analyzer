@@ -84,6 +84,16 @@ pub const HLS_FINDINGS_CAPPED: MsgDef = MsgDef {
     params: &["message", "omitted"],
 };
 
+/// Avertissement : plus d'éléments qu'une playlist n'en garde (segments et DATERANGE :
+/// [`crate::MAX_SEGMENTS_PER_PLAYLIST`] ; variantes, variantes I-frame, rendus et clés de session :
+/// [`crate::MAX_VARIANTS_PER_PLAYLIST`]). `kind` : `segments`, `dateranges`, `variants`,
+/// `iframe-variants`, `renditions` ou `session-keys` ; `omitted` : éléments écartés ; ligne du
+/// premier écarté. Les éléments gardés restent analysés.
+pub const HLS_TOO_MANY_ENTRIES: MsgDef = MsgDef {
+    id: "hls-too-many-entries",
+    params: &["kind", "limit", "omitted"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     HLS_NOT_A_PLAYLIST,
@@ -100,4 +110,5 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_INVALID_URI,
     HLS_MIXED_PLAYLIST,
     HLS_FINDINGS_CAPPED,
+    HLS_TOO_MANY_ENTRIES,
 ];
