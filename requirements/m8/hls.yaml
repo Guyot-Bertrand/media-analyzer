@@ -70,7 +70,7 @@
   lot: M8
   acceptance:
     - EXT-X-VERSION:3 avec un EXT-X-BYTERANGE produit une erreur hls-version-too-low.
-    - "Les seuils suivent la RFC : BYTERANGE 4, MAP 5 (hors I-frames), IV 2, EXTINF décimal 3."
+    - "Les seuils suivent la RFC : BYTERANGE 4, MAP 6 (5 dans une playlist EXT-X-I-FRAMES-ONLY), IV 2, EXTINF décimal 3."
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
   status: validated
