@@ -1777,3 +1777,191 @@ fn broken_section_never_freezes_the_horizon() {
         "{horizon} figé près de {broken}"
     );
 }
+
+// ------------------------------------- chaque vidéo dans son repère (M8-0, spec §1 et §8)
+
+const TWO: u16 = 0x110;
+const TWO_AUDIO: u16 = 0x101;
+/// Rang de décodage de la 1re image de 0x110 après sa rupture de PTS (`corpus/manifest.toml`,
+/// `[file.two_videos]`).
+const TWO_BREAK_DECODE_IDX: u32 = 450;
+
+/// Trames audio de `ts_two_videos` vues par `ffprobe`.
+fn two_videos_audio() -> Vec<ProbeStreamPacket> {
+    ffprobe_stream_packets(&corpus_file("ts_two_videos"), TWO_AUDIO)
+}
+
+/// Les trames audio de `ffprobe` qui recouvrent `[raw, raw + d)` (PTS du flux sur 33 bits).
+fn audio_overlapping_raw(want: &[ProbeStreamPacket], raw: i64, d: i64) -> Vec<u64> {
+    want.iter()
+        .filter_map(|p| {
+            let pts33 = p.pts? as u64 & MASK_33;
+            let off = wrap_diff(pts33, raw as u64 & MASK_33);
+            (off < d && off + p.duration? > 0).then_some(pts33)
+        })
+        .collect()
+}
+
+/// `ts_two_videos` : pour chaque image publiée de 0x100 (25 i/s) et de 0x110 (50 i/s, décalée de
+/// 1,5 s, PTS reculant de 10 s à l'image 450 en décodage), l'alignement est dans le repère de
+/// l'image de la vidéo demandée : instant et durée de ses propres images, trames audio de `ffprobe`
+/// qui recouvrent le PTS du flux de l'image, jointives et couvrant toute sa durée. Le statut est
+/// `Complete`, sauf pour 0x110 à moins de 2 s de sa rupture (`Complete` ou `NearDiscontinuity`).
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+#[ignore = "M8-0 Tâche 8"]
+fn two_videos_each_aligned_in_its_own_frame() {
+    let idx = index_file("ts_two_videos");
+    let want = two_videos_audio();
+    let mut near_checked = 0;
+    for (video, count) in [(0x100, 500), (TWO, 925)] {
+        let segs = idx.segments(video);
+        assert_eq!(segs.len(), if video == TWO { 2 } else { 1 }, "{segs:?}");
+        assert_eq!(published(&idx, video), count);
+        for pres in 0..count {
+            let al = idx.aligned(video, pres).unwrap();
+            let t = index_pts(&idx, video, pres).unwrap();
+            let d = index_pts(&idx, video, pres + 1).map_or_else(
+                || t - index_pts(&idx, video, pres - 1).unwrap(),
+                |next| next - t,
+            );
+            assert_eq!(
+                (al.video_pid, al.pres_idx, al.time, al.duration),
+                (video, pres, t, d),
+                "{video:#x} image {pres}"
+            );
+            let dec = decode_idx(&idx, video, pres);
+            let raw = idx.au(video, dec).unwrap().unwrap().pts_raw;
+            let tr = track(&al, TWO_AUDIO);
+            assert_eq!(tr.rule, AlignRule::Overlap);
+            let near = video == TWO
+                && segs.windows(2).any(|w| {
+                    (t - w[0].hi).abs() < MARGIN_TICKS || (t - w[1].lo).abs() < MARGIN_TICKS
+                });
+            if near {
+                near_checked += 1;
+                assert!(
+                    matches!(
+                        tr.status,
+                        AlignStatus::Complete | AlignStatus::NearDiscontinuity { .. }
+                    ),
+                    "{video:#x} image {pres} : {:?}",
+                    tr.status
+                );
+            } else {
+                assert_eq!(tr.status, AlignStatus::Complete, "{video:#x} image {pres}");
+                assert_eq!(tr.unplaced, 0, "{video:#x} image {pres}");
+            }
+            if tr.status != AlignStatus::Complete {
+                continue;
+            }
+            let expected = audio_overlapping_raw(&want, raw, d);
+            assert!(!expected.is_empty(), "{video:#x} image {pres}");
+            assert_eq!(pts_set(tr), expected, "{video:#x} image {pres}");
+            // Jointives, et la 1re commence au plus tard à l'image, la dernière finit au plus
+            // tôt à sa fin : toute la durée de l'image est couverte.
+            let span: Vec<(i64, i64)> = tr
+                .units
+                .iter()
+                .map(|u| {
+                    let s = wrap_diff(u.pts33.unwrap(), raw as u64 & MASK_33);
+                    (s, s + i64::from(u.duration.unwrap()))
+                })
+                .collect();
+            assert!(span[0].0 <= 0 && span[span.len() - 1].1 >= d, "{span:?}");
+            assert!(span.windows(2).all(|w| w[0].1 == w[1].0), "{span:?}");
+        }
+    }
+    assert!(near_checked > 0, "aucune image de 0x110 près de la rupture");
+}
+
+/// Après la rupture de 0x110, l'instant `time` de chaque trame audio rendue est dans le repère de
+/// l'image de 0x110 : dans `[T − durée de la trame, T + D)`.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+#[ignore = "M8-0 Tâche 8"]
+fn two_videos_unit_time_is_in_the_chosen_video_frame() {
+    let idx = index_file("ts_two_videos");
+    let mut checked = 0;
+    for pres in 0..published(&idx, TWO) {
+        if decode_idx(&idx, TWO, pres) < TWO_BREAK_DECODE_IDX {
+            continue;
+        }
+        let al = idx.aligned(TWO, pres).unwrap();
+        let tr = track(&al, TWO_AUDIO);
+        for u in &tr.units {
+            let time = u
+                .time
+                .unwrap_or_else(|| panic!("image {pres} : trame sans instant {u:?}"));
+            let frame = i64::from(u.duration.unwrap());
+            assert!(
+                (al.time - frame..al.time + al.duration).contains(&time),
+                "image {pres} : instant {time} hors de [{} − {frame}, {})",
+                al.time,
+                al.time + al.duration
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+/// Défaut 9b (réserve de la Tâche 9b de M7) : `ts_tracks` mis bout à bout avec `ts_tracks` privé de
+/// sa vidéo 0x100. La seconde copie, sans aucune image de la vidéo, reprend les PTS de la
+/// première : ses unités ne sont rattachées à aucune image de 0x100 et ne rendent aucune image
+/// `Complete` à tort.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+#[ignore = "M8-0 Tâche 8"]
+fn copied_portion_without_reference_lends_nothing() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let cut = one.len() as u64;
+    let without_video: Vec<u8> = one
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .filter(|p| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]) != 0x100)
+        .flatten()
+        .copied()
+        .collect();
+    let idx = index_bytes([one, without_video].concat());
+    assert_eq!(published(&idx, 0x100), 100);
+    // Unités de la seconde copie, par piste : leur instant dans le repère où l'index les place.
+    let second: BTreeMap<u16, Vec<Unit>> = [0x101, 0x102, 0x103, 0x104, 0x1F4]
+        .into_iter()
+        .map(|pid| {
+            let v: Vec<Unit> = units(&idx, pid)
+                .into_iter()
+                .filter(|u| u.offset >= cut)
+                .collect();
+            assert!(!v.is_empty(), "{pid:#x} : seconde copie vide");
+            (pid, v)
+        })
+        .collect();
+    for pres in 0..published(&idx, 0x100) {
+        let al = idx.aligned(0x100, pres).unwrap();
+        for tr in &al.tracks {
+            if let Some(u) = tr.units.iter().find(|u| u.offset >= cut) {
+                panic!(
+                    "image {pres} {:#x} : unité de la seconde copie {u:?}",
+                    tr.pid
+                );
+            }
+            let Some(lent) = second.get(&tr.pid) else {
+                continue;
+            };
+            let window = al.time..al.time + al.duration;
+            if lent
+                .iter()
+                .any(|u| u.time.is_some_and(|t| window.contains(&t)))
+            {
+                assert_ne!(
+                    tr.status,
+                    AlignStatus::Complete,
+                    "image {pres} {:#x} : `Complete` avec une unité de la seconde copie",
+                    tr.pid
+                );
+            }
+        }
+    }
+}

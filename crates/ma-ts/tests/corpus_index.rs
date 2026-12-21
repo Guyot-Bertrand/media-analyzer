@@ -896,7 +896,12 @@ fn default_publication(src: &dyn ReadAt, format: PacketFormat, start: u64) -> Ve
 /// la publication périodique n'a jamais lieu ; l'index est celui de la publication par défaut.
 #[test]
 fn rare_publication_never_forces_on_sane_corpus() {
-    for name in corpus_names().iter().filter(|n| !manifest(n).big) {
+    // `ts_two_videos` porte, par construction, un recul de PTS (M8-0, Tâche 4) : la discontinuité
+    // est attendue, jugée par les tests d'alignement.
+    for name in corpus_names()
+        .iter()
+        .filter(|n| !manifest(n).big && !manifest(n).has("two_videos"))
+    {
         let l = load(name);
         let src = MemSource::new(l.data.clone());
         let rare = rare_publication(&src, l.format, l.start, name);
