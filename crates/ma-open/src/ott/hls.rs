@@ -1,0 +1,936 @@
+//! Lecteur HLS ([`HlsReader`]) : détection d'une playlist (`#EXTM3U` en tête), lecture du maître
+//! et de **chaque** playlist média ([`open_manifest`], en parallèle sur [`NET_CONNECTIONS`]
+//! requêtes, corps plafonnés à [`MAX_TEXT_BYTES`], aucun sondage de segment), puis ouverture d'une
+//! variante ou d'un rendu depuis le manifeste déjà lu ([`open_variant`], décision 3).
+//!
+//! - **Manifeste** : le média rendu n'a pas de piste vidéo ; [`MediaFile::ott`] porte le
+//!   manifeste, sans variante. Une playlist média injoignable donne [`OttVariant::error`] sans
+//!   faire échouer l'ouverture.
+//! - **Analyse d'office** (choix §12) : une playlist média ouverte directement, ou un maître à une
+//!   seule variante vidéo, ouvre aussitôt sa variante (il faut l'espace de travail de
+//!   l'ouverture, [`crate::Input::workspace`], pour le cache des segments).
+//! - **Variante** : table des segments et ressource segmentée ([`SegmentedSource`], `Identity`),
+//!   lue par le lecteur TS avec les discontinuités de la table (indexation et TR 101 290, même
+//!   `Arc`). AES-128 : table seule, pas d'indexation (`ott-encrypted-not-indexed`, décision 10) ;
+//!   SAMPLE-AES : conteneur indexé, syntaxe et décodage refusés (`ott-encrypted-no-decode`).
+//! - **Rendu audio séparé** (décision 6) : table seule (`ott-audio-rendition-m9`).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use ma_core::{Alignment, Family, Message, MessageSink, Param, Progress, Severity};
+use ma_hls::{Finding, Key, KeyMethod, MasterPlaylist, MediaPlaylist, Playlist, RenditionKind};
+use ma_io::{HeadError, IoError, NetErrorKind, PROBE_BYTES, ReadAt, Source, read_head};
+use ma_net::MAX_TEXT_BYTES;
+use ma_store::{Store, StoreError};
+use ma_ts::detect_format;
+use url::Url;
+
+use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
+use super::table::{SegmentOrigin, SegmentPlan};
+use super::{
+    Identity, KeyInfo, MAX_SEGMENTS, NET_CONNECTIONS, OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS,
+    SegmentTable, SegmentedSource, VariantRef, redact,
+};
+use crate::messages::{
+    OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_SEGMENT_LOST,
+};
+use crate::readers::{TsExtras, TsReader};
+use crate::registry::{
+    AlignError, FormatKind, FormatReader, FrameInfo, Input, LOCATION_VARIANT, Location, MediaFile,
+    OpenError, Resolver, VariantInput, read_range,
+};
+
+/// Nom du lecteur HLS ([`FormatReader::name`]) et du format ([`FormatKind::Other`]).
+pub const HLS_READER: &str = "hls";
+/// Sous-famille (famille `Hls`) des messages d'une variante ouverte (chiffrement, rendu).
+pub const VARIANT_SUB_FAMILY: &str = "Variant";
+/// Sous-famille (famille `Hls`) des messages des segments (segment absent).
+pub const SEGMENTS_SUB_FAMILY: &str = "Segments";
+/// Tête lue au moins pour reconnaître le format d'une variante (bien plus que les paquets que
+/// demande `ma_ts::detect_format`).
+const MIN_PROBE: usize = 64 << 10;
+/// Tranche d'attente des playlists (observation du jeton d'annulation).
+const SLICE: Duration = Duration::from_millis(50);
+
+/// Lecteur HLS (voir le module). La variante ouverte d'office est lue par `ts` (réglages du
+/// registre : analyse de transport, syntaxe, lecteur des passes de fond).
+#[derive(Debug, Clone, Default)]
+pub struct HlsReader {
+    pub(crate) ts: TsReader,
+}
+
+impl HlsReader {
+    /// Lecteur HLS dont les variantes sont lues par `ts`.
+    #[must_use]
+    pub fn new(ts: TsReader) -> HlsReader {
+        HlsReader { ts }
+    }
+}
+
+/// La tête est celle d'une playlist HLS : `#EXTM3U` en tête, après un éventuel BOM UTF-8.
+fn is_hls(head: &[u8]) -> bool {
+    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    head.starts_with(b"#EXTM3U")
+}
+
+impl FormatReader for HlsReader {
+    fn name(&self) -> &'static str {
+        HLS_READER
+    }
+
+    fn detect(&self, head: &[u8]) -> Option<FormatKind> {
+        is_hls(head).then_some(FormatKind::Other(HLS_READER))
+    }
+
+    fn open(
+        &self,
+        input: Input,
+        kind: FormatKind,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        if kind != FormatKind::Other(HLS_READER) {
+            return Err(OpenError::Unrecognized);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let manifest = read_manifest(
+            &input.location,
+            Some((&input.source, &input.head)),
+            &input.resolver,
+            &cancel,
+        )?;
+        report(&store, manifest.finding_messages());
+        if let (Some(which), Some(workspace)) = (auto_variant(&manifest), input.workspace) {
+            let cache = workspace.create_seg_cache().map_err(OpenError::Workspace)?;
+            let vi = VariantInput {
+                resolver: input.resolver,
+                cache,
+                cancel,
+                workspace,
+            };
+            return open_variant(&self.ts, &manifest, which, vi, store);
+        }
+        Ok(Box::new(OttOnly::new(
+            store,
+            OttMedia {
+                manifest,
+                variant: None,
+                table: None,
+            },
+            cancel,
+        )))
+    }
+}
+
+/// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule
+/// variante vidéo lisible d'un maître.
+fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
+    let mut video = m.variants.iter().filter(|v| is_video(v));
+    let first = video.next()?;
+    (video.next().is_none() && first.error.is_none()).then_some(VariantRef::Variant(first.id))
+}
+
+/// Variante vidéo : une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS`.
+fn is_video(v: &OttVariant) -> bool {
+    const VIDEO: [&str; 9] = [
+        "avc1", "avc3", "hvc1", "hev1", "mp4v", "vp09", "av01", "dvh1", "dvhe",
+    ];
+    v.resolution.is_some()
+        || v.codecs.as_deref().is_none_or(|c| {
+            c.split(',')
+                .any(|c| VIDEO.iter().any(|p| c.trim().starts_with(p)))
+        })
+}
+
+/// Lit le maître et les playlists médias (corps plafonnés à [`MAX_TEXT_BYTES`]), sans aucun
+/// sondage de segment. Une playlist média ouverte directement donne une variante unique (0).
+///
+/// # Errors
+/// Celles de l'ouverture du manifeste (`NotFound`, `AccessDenied`, `Io`), `Unrecognized` si ce
+/// n'est pas une playlist HLS, `Abandoned` si `cancel` est levé pendant la lecture.
+pub fn open_manifest(
+    loc: &Location,
+    resolver: &Arc<dyn Resolver>,
+    cancel: &AtomicBool,
+) -> Result<Arc<OttManifest>, OpenError> {
+    read_manifest(loc, None, resolver, cancel)
+}
+
+/// Emplacement d'une playlist, contre lequel ses URI se résolvent.
+fn base_url(loc: &Location) -> Result<Url, OpenError> {
+    match loc {
+        Location::Url(u) => Ok(u.clone()),
+        Location::File(p) => {
+            let abs = if p.is_absolute() {
+                p.clone()
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| OpenError::Io(IoError::Os(e)))?
+                    .join(p)
+            };
+            Url::from_file_path(&abs)
+                .map_err(|()| OpenError::Io(IoError::InvalidData(super::LOCATION_UNSUPPORTED)))
+        }
+        Location::Variant { .. } => Err(OpenError::Io(IoError::InvalidData(LOCATION_VARIANT))),
+    }
+}
+
+/// Texte d'une ressource (au plus [`MAX_TEXT_BYTES`]) ; `opened` : source déjà ouverte et sa tête.
+fn read_text(
+    loc: &Location,
+    shown: &str,
+    opened: Option<(&Source, &[u8])>,
+    resolver: &Arc<dyn Resolver>,
+) -> Result<String, IoError> {
+    let fresh;
+    let (src, head) = if let Some((s, h)) = opened {
+        (s, h)
+    } else {
+        fresh = resolver.open(loc)?;
+        (&fresh, &[][..])
+    };
+    let len = src.len();
+    if len > MAX_TEXT_BYTES {
+        return Err(IoError::Net {
+            kind: NetErrorKind::TooLarge,
+            url: shown.to_string(),
+        });
+    }
+    let bytes = if head.len() as u64 == len {
+        head.to_vec()
+    } else {
+        read_range(src, 0..len)?
+    };
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Genre d'échec réseau d'une erreur de lecture de playlist.
+fn net_kind(e: &IoError) -> NetErrorKind {
+    match e {
+        IoError::Net { kind, .. } => kind.clone(),
+        IoError::Os(os) if os.kind() == std::io::ErrorKind::NotFound => NetErrorKind::Status(404),
+        IoError::Os(_) => NetErrorKind::Unreachable,
+        IoError::Truncated { .. } | IoError::Modified | IoError::InvalidData(_) => {
+            NetErrorKind::Protocol
+        }
+    }
+}
+
+/// Erreur d'ouverture du manifeste lui-même.
+fn open_error(e: IoError) -> OpenError {
+    match e {
+        IoError::Net {
+            kind: NetErrorKind::Cancelled,
+            ..
+        } => OpenError::Abandoned,
+        e => HeadError::from(e).into(),
+    }
+}
+
+/// Playlist média lue, avec ses constats, ou son échec.
+type Fetched = Result<(MediaPlaylist, Vec<Finding>), NetErrorKind>;
+
+fn read_manifest(
+    loc: &Location,
+    opened: Option<(&Source, &[u8])>,
+    resolver: &Arc<dyn Resolver>,
+    cancel: &AtomicBool,
+) -> Result<Arc<OttManifest>, OpenError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(OpenError::Abandoned);
+    }
+    let base = base_url(loc)?;
+    let text = read_text(loc, &redact(&base), opened, resolver).map_err(open_error)?;
+    let (playlist, findings) = ma_hls::parse(&text, &base).map_err(|_| OpenError::Unrecognized)?;
+    let manifest = match playlist {
+        Playlist::Media(media) => media_only(loc, &base, media, findings),
+        Playlist::Master(master) => {
+            from_master(loc, &master, findings, resolver, cancel).ok_or(OpenError::Abandoned)?
+        }
+    };
+    Ok(Arc::new(manifest))
+}
+
+/// Manifeste d'une playlist média ouverte directement : variante unique 0.
+fn media_only(
+    loc: &Location,
+    base: &Url,
+    media: MediaPlaylist,
+    findings: Vec<Finding>,
+) -> OttManifest {
+    let mut variant = blank_variant(0, redact(base));
+    summarize(&mut variant, &media);
+    let playlists = vec!["variant:0".to_string(); findings.len()];
+    OttManifest {
+        location: loc.clone(),
+        format: OttFormat::Hls,
+        live: variant.live,
+        encrypted: variant.encryption.is_some(),
+        variants: vec![variant],
+        renditions: Vec::new(),
+        findings,
+        finding_playlists: playlists,
+        variant_playlists: vec![Some(Arc::new(media))],
+        rendition_playlists: Vec::new(),
+        media_only: true,
+    }
+}
+
+fn blank_variant(id: u32, uri: String) -> OttVariant {
+    OttVariant {
+        id,
+        uri,
+        bandwidth: None,
+        average_bandwidth: None,
+        codecs: None,
+        resolution: None,
+        frame_rate: None,
+        segments: 0,
+        duration: 0.0,
+        min_duration: 0.0,
+        max_duration: 0.0,
+        encryption: None,
+        live: false,
+        error: None,
+    }
+}
+
+/// Copie à plat d'une clé (`METHOD` tel qu'écrit, URI résolue sans identifiants).
+pub(crate) fn key_info(k: &Key) -> KeyInfo {
+    KeyInfo {
+        method: match &k.method {
+            KeyMethod::None => "NONE".to_string(),
+            KeyMethod::Aes128 => "AES-128".to_string(),
+            KeyMethod::SampleAes => "SAMPLE-AES".to_string(),
+            KeyMethod::Other(s) => s.clone(),
+        },
+        uri: k.uri.as_ref().map(|u| {
+            u.url()
+                .map_or_else(|_| u.as_written().to_string(), |u| redact(&u))
+        }),
+        iv: k.iv,
+        keyformat: k.keyformat.clone(),
+    }
+}
+
+/// Première clé d'une méthode autre que `NONE` de la playlist.
+fn first_key(media: &MediaPlaylist) -> Option<KeyInfo> {
+    media
+        .segments
+        .iter()
+        .filter_map(|s| s.key.as_deref())
+        .find(|k| k.method != KeyMethod::None)
+        .map(key_info)
+}
+
+/// Résumé d'une playlist média dans sa variante.
+fn summarize(v: &mut OttVariant, media: &MediaPlaylist) {
+    v.segments = u32::try_from(media.segments.len()).unwrap_or(u32::MAX);
+    let durations = media.segments.iter().map(|s| s.duration);
+    v.duration = durations.clone().sum();
+    v.min_duration = durations.clone().reduce(f64::min).unwrap_or(0.0);
+    v.max_duration = durations.reduce(f64::max).unwrap_or(0.0);
+    v.encryption = first_key(media);
+    v.live = media.is_live();
+}
+
+/// Manifeste d'un maître : chaque playlist média (variantes, puis rendus qui en ont une) lue en
+/// parallèle. `None` : annulé.
+fn from_master(
+    loc: &Location,
+    master: &MasterPlaylist,
+    findings: Vec<Finding>,
+    resolver: &Arc<dyn Resolver>,
+    cancel: &AtomicBool,
+) -> Option<OttManifest> {
+    let mut jobs: Vec<(String, Option<Url>)> = Vec::new();
+    for (i, v) in master.variants.iter().enumerate() {
+        jobs.push((format!("variant:{i}"), v.uri.url().ok()));
+    }
+    for (i, r) in master.renditions.iter().enumerate() {
+        jobs.push((
+            format!("rendition:{i}"),
+            r.uri.as_ref().and_then(|u| u.url().ok()),
+        ));
+    }
+    let urls: Vec<Option<Url>> = jobs.iter().map(|(_, u)| u.clone()).collect();
+    let mut fetched = fetch_all(&urls, resolver, cancel)?;
+    let mut all_findings = findings;
+    let mut playlists = vec!["master".to_string(); all_findings.len()];
+    let mut variants = Vec::with_capacity(master.variants.len());
+    let mut variant_playlists = Vec::with_capacity(master.variants.len());
+    let mut live = false;
+    let mut encrypted = master
+        .session_keys
+        .iter()
+        .any(|k| k.method != KeyMethod::None);
+    let mut take =
+        |slot: usize, name: &str, out: &mut Vec<Option<Arc<MediaPlaylist>>>| match fetched[slot]
+            .take()
+        {
+            Some(Ok((media, f))) => {
+                playlists.extend(std::iter::repeat_n(name.to_string(), f.len()));
+                all_findings.extend(f);
+                out.push(Some(Arc::new(media)));
+                None
+            }
+            Some(Err(kind)) => {
+                out.push(None);
+                Some(kind)
+            }
+            None => {
+                out.push(None);
+                None
+            }
+        };
+    for (i, v) in master.variants.iter().enumerate() {
+        let id = u32::try_from(i).unwrap_or(u32::MAX);
+        let uri = v
+            .uri
+            .url()
+            .map_or_else(|_| v.uri.as_written().to_string(), |u| redact(&u));
+        let mut ov = blank_variant(id, uri);
+        ov.bandwidth = v.bandwidth;
+        ov.average_bandwidth = v.average_bandwidth;
+        ov.codecs.clone_from(&v.codecs);
+        ov.resolution = v.resolution;
+        ov.frame_rate = v.frame_rate;
+        ov.error = take(i, &jobs[i].0, &mut variant_playlists);
+        if let Some(Some(media)) = variant_playlists.last() {
+            summarize(&mut ov, media);
+        }
+        live |= ov.live;
+        encrypted |= ov.encryption.is_some();
+        variants.push(ov);
+    }
+    let mut renditions = Vec::with_capacity(master.renditions.len());
+    let mut rendition_playlists = Vec::with_capacity(master.renditions.len());
+    let n = master.variants.len();
+    for (i, r) in master.renditions.iter().enumerate() {
+        let _ = take(n + i, &jobs[n + i].0, &mut rendition_playlists);
+        if let Some(Some(media)) = rendition_playlists.last() {
+            live |= media.is_live();
+            encrypted |= first_key(media).is_some();
+        }
+        renditions.push(OttRendition {
+            id: u32::try_from(i).unwrap_or(u32::MAX),
+            kind: r.kind,
+            group_id: r.group_id.clone(),
+            name: r.name.clone(),
+            language: r.language.clone(),
+            default: r.default,
+            autoselect: r.autoselect,
+            uri: r.uri.as_ref().map(|u| {
+                u.url()
+                    .map_or_else(|_| u.as_written().to_string(), |u| redact(&u))
+            }),
+        });
+    }
+    Some(OttManifest {
+        location: loc.clone(),
+        format: OttFormat::Hls,
+        live,
+        encrypted,
+        variants,
+        renditions,
+        findings: all_findings,
+        finding_playlists: playlists,
+        variant_playlists,
+        rendition_playlists,
+        media_only: false,
+    })
+}
+
+/// Lit et analyse une playlist média.
+fn fetch_one(resolver: &Arc<dyn Resolver>, url: &Url) -> Fetched {
+    let loc = Location::Url(url.clone());
+    let text = read_text(&loc, &redact(url), None, resolver).map_err(|e| net_kind(&e))?;
+    match ma_hls::parse(&text, url) {
+        Ok((Playlist::Media(m), f)) => Ok((m, f)),
+        Ok((Playlist::Master(_), _)) | Err(_) => Err(NetErrorKind::Protocol),
+    }
+}
+
+/// Lit les playlists `urls` (`None` : rien à lire) sur [`NET_CONNECTIONS`] fils ; rend un
+/// résultat par entrée (`None` pour une entrée sans URL). Annulé : `None`, sans attendre les
+/// fils (ils finissent leur requête en cours, bornée par les délais du client, puis s'arrêtent).
+fn fetch_all(
+    urls: &[Option<Url>],
+    resolver: &Arc<dyn Resolver>,
+    cancel: &AtomicBool,
+) -> Option<Vec<Option<Fetched>>> {
+    let todo: Vec<(usize, Url)> = urls
+        .iter()
+        .enumerate()
+        .filter_map(|(i, u)| u.clone().map(|u| (i, u)))
+        .collect();
+    let mut out: Vec<Option<Fetched>> = (0..urls.len()).map(|_| None).collect();
+    if todo.is_empty() {
+        return Some(out);
+    }
+    let expected = todo.len();
+    let queue = Arc::new(Mutex::new(todo.into_iter()));
+    let (tx, rx) = mpsc::channel::<(usize, Fetched)>();
+    for _ in 0..NET_CONNECTIONS.min(expected) {
+        let queue = Arc::clone(&queue);
+        let tx = tx.clone();
+        let resolver = Arc::clone(resolver);
+        let spawned = std::thread::Builder::new()
+            .name("ma-hls-playlist".into())
+            .spawn(move || {
+                loop {
+                    let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                    let Some((i, url)) = next else { break };
+                    if tx.send((i, fetch_one(&resolver, &url))).is_err() {
+                        break;
+                    }
+                }
+            });
+        // Fil refusé par le système : les autres (ou le fil appelant, plus bas) prennent la
+        // file.
+        drop(spawned);
+    }
+    drop(tx);
+    let mut got = 0;
+    while got < expected {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        match rx.recv_timeout(SLICE) {
+            Ok((i, r)) => {
+                out[i] = Some(r);
+                got += 1;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                // Aucun fil n'a pu partir : lecture sur le fil appelant.
+                let rest: Vec<(usize, Url)> = queue
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .by_ref()
+                    .collect();
+                for (i, url) in rest {
+                    if cancel.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    out[i] = Some(fetch_one(resolver, &url));
+                }
+                break;
+            }
+        }
+    }
+    Some(out)
+}
+
+// ------------------------------------------------------------------ variante
+
+/// Plan des segments d'une playlist média.
+fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
+    let mut start = 0.0;
+    let mut out = Vec::with_capacity(media.segments.len());
+    for s in &media.segments {
+        // Résolution vérifiée à la lecture ; une URI qui ne se résoudrait plus reste listée,
+        // injoignable (schéma refusé par le résolveur).
+        let uri = s.uri.url().unwrap_or_else(|_| {
+            Url::parse("invalid:segment").unwrap_or_else(|_| (**s.uri.base()).clone())
+        });
+        out.push(SegmentPlan {
+            seq: s.seq,
+            uri,
+            origin: SegmentOrigin::Listed { line: s.line },
+            declared_start: Some(start),
+            declared_duration: Some(s.duration),
+            byterange: s.byterange,
+            discontinuity: s.discontinuity,
+            key: s
+                .key
+                .as_deref()
+                .filter(|k| k.method != KeyMethod::None)
+                .map(key_info),
+        });
+        start += s.duration;
+    }
+    out
+}
+
+/// Envoie `msgs` au rapport de l'indexation de `store` (sans attendre leur validation).
+pub(crate) fn report(store: &Arc<Store>, msgs: Vec<Message>) {
+    if msgs.is_empty() {
+        return;
+    }
+    let mut sink = store.message_sink();
+    for m in msgs {
+        sink.push(m);
+    }
+}
+
+/// Message d'un rendu, d'un chiffrement.
+fn variant_message(def: &'static ma_core::MsgDef, severity: Severity) -> Message {
+    Message::new(def, severity, Family::Hls, VARIANT_SUB_FAMILY)
+}
+
+/// Code du genre d'échec dans `ott-segment-lost` (sélecteur du catalogue).
+fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
+    match kind {
+        NetErrorKind::Unreachable => ("unreachable", 0),
+        NetErrorKind::Timeout => ("timeout", 0),
+        NetErrorKind::Status(n) => ("status", u64::from(*n)),
+        NetErrorKind::Certificate => ("certificate", 0),
+        NetErrorKind::Protocol => ("protocol", 0),
+        NetErrorKind::TooLarge => ("too-large", 0),
+        NetErrorKind::Cancelled => ("cancelled", 0),
+        NetErrorKind::Refused => ("refused", 0),
+    }
+}
+
+/// Segments absents d'une table déjà signalés (`ott-segment-lost`, une fois chacun).
+pub(crate) struct LostSegments {
+    table: Arc<SegmentTable>,
+    seen: Vec<bool>,
+}
+
+impl LostSegments {
+    pub(crate) fn new(table: Arc<SegmentTable>) -> LostSegments {
+        let n = table.len() as usize;
+        LostSegments {
+            table,
+            seen: vec![false; n],
+        }
+    }
+
+    /// Messages des segments passés à `Missing` depuis l'appel précédent, puis ceux de la table
+    /// (`store-cache-full`).
+    pub(crate) fn drain(&mut self) -> Vec<Message> {
+        let mut out = Vec::new();
+        for (i, seen) in self.seen.iter_mut().enumerate() {
+            if *seen {
+                continue;
+            }
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            let super::SegmentState::Missing { kind } = self.table.state(i) else {
+                continue;
+            };
+            *seen = true;
+            let fixed = self.table.fixed(i);
+            let (code, status) = error_code(&kind);
+            let mut m = Message::new(
+                &OTT_SEGMENT_LOST,
+                Severity::Error,
+                Family::Hls,
+                SEGMENTS_SUB_FAMILY,
+            )
+            .param("number", Param::UInt(u64::from(i)))
+            .param("error", Param::Text(code.to_string()))
+            .param("status", Param::UInt(status))
+            .param("segment", Param::UInt(u64::from(i)))
+            .param("uri", Param::Text(redact(&fixed.url)));
+            if !fixed.virt.is_empty() {
+                m = m.at(fixed.virt.start);
+            }
+            out.push(m);
+        }
+        out.extend(self.table.take_messages());
+        out
+    }
+
+    /// Messages de la table seuls (`store-cache-full`), sans attendre la fin de la passe.
+    pub(crate) fn table_messages(&self) -> Vec<Message> {
+        self.table.take_messages()
+    }
+}
+
+/// Ouvre la variante ou le rendu `which` de `manifest` depuis le modèle déjà lu (aucune
+/// relecture de playlist, décision 3). Voir le module.
+pub(crate) fn open_variant(
+    ts: &TsReader,
+    manifest: &Arc<OttManifest>,
+    which: VariantRef,
+    input: VariantInput,
+    store: Arc<Store>,
+) -> Result<Box<dyn MediaFile>, OpenError> {
+    let (playlist, rendition) = playlist_of(manifest, which)?;
+    let ott = |table: Option<Arc<SegmentTable>>| OttMedia {
+        manifest: Arc::clone(manifest),
+        variant: Some(which),
+        table,
+    };
+    let only = |store: Arc<Store>, table, msgs: Vec<Message>, cancel: Arc<AtomicBool>| {
+        report(&store, msgs);
+        Ok(Box::new(OttOnly::new(store, ott(table), cancel)) as Box<dyn MediaFile>)
+    };
+    let count = playlist.segments.len();
+    let too_many = || {
+        variant_message(&OTT_TOO_MANY_SEGMENTS, Severity::Error)
+            .param("count", Param::UInt(count as u64))
+            .param("max", Param::UInt(u64::from(MAX_SEGMENTS)))
+    };
+    if count > MAX_SEGMENTS as usize {
+        return only(store, None, vec![too_many()], input.cancel);
+    }
+    let built = SegmentedSource::build(
+        plan_of(&playlist),
+        Arc::clone(&input.resolver),
+        Arc::clone(&input.cache),
+        Arc::new(Identity),
+        Arc::clone(&input.cancel),
+    );
+    let (src, table) = match built {
+        Ok(b) => b,
+        Err(IoError::InvalidData(id)) if id == OTT_PLAN_OVERFLOW.id => {
+            let m = variant_message(&OTT_PLAN_OVERFLOW, Severity::Error);
+            return only(store, None, vec![m], input.cancel);
+        }
+        Err(IoError::InvalidData(id)) if id == OTT_TOO_MANY_SEGMENTS.id => {
+            return only(store, None, vec![too_many()], input.cancel);
+        }
+        Err(_) if input.cancel.load(Ordering::SeqCst) => return Err(OpenError::Abandoned),
+        Err(e) => return Err(open_error(e)),
+    };
+    if let Some(r) = rendition {
+        let mut msgs = LostSegments::new(Arc::clone(&table)).drain();
+        if r.kind == RenditionKind::Audio {
+            msgs.push(
+                variant_message(&OTT_AUDIO_RENDITION_M9, Severity::Info)
+                    .param("name", Param::Text(r.name.clone())),
+            );
+        }
+        return only(store, Some(table), msgs, input.cancel);
+    }
+    let key = first_key(&playlist);
+    let sample_aes = key
+        .as_ref()
+        .is_some_and(|k| k.method.starts_with("SAMPLE-AES"));
+    if let Some(k) = key.as_ref().filter(|_| !sample_aes) {
+        // AES-128 (ou méthode inconnue) : conteneur chiffré, rien n'est indexé (décision 10).
+        let mut msgs = LostSegments::new(Arc::clone(&table)).drain();
+        msgs.push(
+            variant_message(&OTT_ENCRYPTED_NOT_INDEXED, Severity::Warning)
+                .param("method", Param::Text(k.method.clone())),
+        );
+        return only(store, Some(table), msgs, input.cancel);
+    }
+    let kind = probe_variant(&src, &table)?;
+    if let Some(k) = &key {
+        report(
+            &store,
+            vec![
+                variant_message(&OTT_ENCRYPTED_NO_DECODE, Severity::Warning)
+                    .param("method", Param::Text(k.method.clone())),
+            ],
+        );
+    }
+    let extras = TsExtras {
+        discontinuities: table.discontinuities(),
+        workspace: Some(Arc::clone(&input.workspace)),
+        ott: Some(ott(Some(Arc::clone(&table)))),
+        session: Some(input.cancel),
+        refuse_syntax: sample_aes,
+    };
+    ts.open_media(Source::Segmented(Arc::new(src)), kind, store, extras)
+}
+
+/// Format TS d'une variante, lu dans la tête de son premier segment présent seulement (au moins
+/// `MIN_PROBE` octets) : un segment suivant n'est lu que par l'indexation, qui sait reprendre
+/// après sa perte.
+fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKind, OpenError> {
+    let first = (0..table.len())
+        .map(|i| table.fixed(i).virt.clone())
+        .find(|r| !r.is_empty())
+        .map_or(0, |r| r.end - r.start);
+    let probe = usize::try_from(first)
+        .unwrap_or(PROBE_BYTES)
+        .clamp(MIN_PROBE, PROBE_BYTES);
+    let head = read_head(src, probe).map_err(|e| match e {
+        HeadError::Io(IoError::Net {
+            kind: NetErrorKind::Cancelled,
+            ..
+        }) => OpenError::Abandoned,
+        e => OpenError::from(e),
+    })?;
+    let (format, start) = detect_format(&head).ok_or(OpenError::Unrecognized)?;
+    Ok(FormatKind::Ts {
+        format,
+        start: start as u64,
+    })
+}
+
+/// Playlist média de la variante ou du rendu `which` (et le rendu), lue à l'ouverture du
+/// manifeste.
+fn playlist_of(
+    manifest: &OttManifest,
+    which: VariantRef,
+) -> Result<(Arc<MediaPlaylist>, Option<&OttRendition>), OpenError> {
+    Ok(match which {
+        VariantRef::Variant(n) => {
+            let v = manifest
+                .variants
+                .get(n as usize)
+                .ok_or(OpenError::NotFound)?;
+            let p = manifest
+                .variant_playlists
+                .get(n as usize)
+                .cloned()
+                .flatten();
+            match (p, &v.error) {
+                (Some(p), _) => (p, None),
+                (None, Some(kind)) => {
+                    return Err(OpenError::Io(IoError::Net {
+                        kind: kind.clone(),
+                        url: v.uri.clone(),
+                    }));
+                }
+                (None, None) => return Err(OpenError::NotFound),
+            }
+        }
+        VariantRef::Rendition(n) => {
+            let r = manifest
+                .renditions
+                .get(n as usize)
+                .ok_or(OpenError::NotFound)?;
+            let p = manifest
+                .rendition_playlists
+                .get(n as usize)
+                .cloned()
+                .flatten()
+                .ok_or(OpenError::NotFound)?;
+            (p, Some(r))
+        }
+    })
+}
+
+// ------------------------------------------------------------------ média sans vidéo
+
+/// Média OTT sans piste vidéo : manifeste seul, variante chiffrée (AES-128), rendu séparé ou
+/// variante refusée. Aucune indexation : `index_end` vaut tout de suite `Ok`.
+pub(crate) struct OttOnly {
+    store: Arc<Store>,
+    ott: OttMedia,
+    /// Jeton de la session, levé par `close` (requêtes en cours de la session).
+    cancel: Arc<AtomicBool>,
+    closed: AtomicBool,
+}
+
+impl OttOnly {
+    pub(crate) fn new(store: Arc<Store>, ott: OttMedia, cancel: Arc<AtomicBool>) -> OttOnly {
+        OttOnly {
+            store,
+            ott,
+            cancel,
+            closed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl MediaFile for OttOnly {
+    fn format(&self) -> FormatKind {
+        FormatKind::Other(HLS_READER)
+    }
+
+    fn videos(&self) -> Vec<crate::VideoTrack> {
+        Vec::new()
+    }
+
+    fn source(&self, _video: u32) -> Option<Arc<dyn ma_core::AuSource>> {
+        None
+    }
+
+    fn progress(&self) -> Progress {
+        Progress {
+            bytes_done: 0,
+            bytes_total: 0,
+            complete: true,
+        }
+    }
+
+    fn wait_first_frame(&self) -> Result<u32, OpenError> {
+        if self.closed.load(Ordering::SeqCst) {
+            Err(OpenError::Abandoned)
+        } else {
+            Err(OpenError::NoVideo)
+        }
+    }
+
+    fn alignment(&self, _video: u32, _pres_idx: u32) -> Result<Alignment, AlignError> {
+        Err(AlignError::UnknownVideo)
+    }
+
+    fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.cancel.store(true, Ordering::SeqCst);
+        self.store.discard();
+    }
+
+    fn frame_info(&self, _video: u32, _decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
+        Ok(None)
+    }
+
+    fn cancel_index(&self) {}
+
+    fn index_end(&self) -> Option<Result<(), OpenError>> {
+        Some(if self.closed.load(Ordering::SeqCst) {
+            Err(OpenError::Abandoned)
+        } else {
+            Ok(())
+        })
+    }
+
+    fn ott(&self) -> Option<&OttMedia> {
+        Some(&self.ott)
+    }
+}
+
+/// Positions des messages de playlist, par playlist (tests).
+#[cfg(test)]
+fn playlists_of(m: &OttManifest) -> std::collections::HashMap<String, usize> {
+    let mut out = std::collections::HashMap::new();
+    for p in &m.finding_playlists {
+        *out.entry(p.clone()).or_insert(0) += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_playlists_with_or_without_bom() {
+        assert!(is_hls(b"#EXTM3U\n#EXT-X-VERSION:3\n"));
+        assert!(is_hls(b"\xEF\xBB\xBF#EXTM3U\r\n"));
+        assert!(!is_hls(b"\x47\x00\x00"));
+        assert!(!is_hls(b" #EXTM3U"));
+    }
+
+    #[test]
+    fn video_variants_are_told_from_audio_ones() {
+        let mut v = blank_variant(0, String::new());
+        assert!(is_video(&v));
+        v.codecs = Some("mp4a.40.2".into());
+        assert!(!is_video(&v));
+        v.codecs = Some("avc1.64001f,mp4a.40.2".into());
+        assert!(is_video(&v));
+        v.codecs = Some("mp4a.40.2".into());
+        v.resolution = Some((640, 360));
+        assert!(is_video(&v));
+    }
+
+    #[test]
+    fn media_only_findings_are_located_in_variant_zero() {
+        let base = Url::parse("http://h/a/index.m3u8").unwrap();
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.5,\nseg0.ts\n#EXT-X-ENDLIST\n";
+        let (Playlist::Media(media), findings) = ma_hls::parse(text, &base).unwrap() else {
+            panic!("playlist média attendue");
+        };
+        let m = media_only(&Location::Url(base.clone()), &base, media, findings);
+        assert!(m.is_media_playlist());
+        assert_eq!(m.variants.len(), 1);
+        assert_eq!(m.variants[0].segments, 1);
+        assert!(m.findings.is_empty() || playlists_of(&m).contains_key("variant:0"));
+    }
+}

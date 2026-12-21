@@ -17,9 +17,13 @@
 //!   `Missing` et rend le début du suivant, ajouté aux discontinuités.
 //! - **Annulation** (`NET.CANCEL.01`) : le jeton de la session est gardé par la source ; le
 //!   dimensionnement, les lectures différées et l'anticipation l'observent par tranches de 50 ms.
+//! - **Manifeste HLS** ([`open_manifest`], [`HlsReader`]) : maître et playlists médias lus une
+//!   fois ; une variante s'ouvre depuis ce modèle ([`crate::Registry::open_variant`]).
 //! - **Mémoire** : la table vit en mémoire, bornée par [`MAX_SEGMENTS`] (de l'ordre de 300 octets
 //!   par ligne, URI comprise : environ 60 Mo à la borne).
 
+mod hls;
+mod manifest;
 mod segmented;
 mod table;
 
@@ -31,10 +35,17 @@ use ma_io::{IoError, NetErrorKind, Source};
 use ma_net::{HttpClient, HttpSource, MAX_UNRANGED_BYTES};
 use url::Url;
 
-pub use crate::messages::{OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS};
+pub use crate::messages::{
+    OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_PLAN_OVERFLOW,
+    OTT_SEGMENT_LOST, OTT_TOO_MANY_SEGMENTS,
+};
+pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
 use crate::registry::{Location, Resolver, file_url_path};
-pub use ma_hls::ByteRange;
+pub use hls::{HLS_READER, HlsReader, SEGMENTS_SUB_FAMILY, VARIANT_SUB_FAMILY, open_manifest};
+pub(crate) use hls::{LostSegments, open_variant, report};
+pub use ma_hls::{ByteRange, RenditionKind};
+pub use manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 pub use segmented::{Identity, SegmentTransform, SegmentedSource};
 pub use table::{
     KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState, SegmentTable,

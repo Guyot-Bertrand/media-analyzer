@@ -73,6 +73,37 @@ pub const OTT_PLAN_OVERFLOW: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Segment d'une variante absent (`segment` : rang, `uri` : son URI, paramètres de contexte) :
+/// injoignable au dimensionnement ou perdu pendant la lecture ; l'indexation a repris après lui
+/// (SEG.MISSING.01). `number` : rang du segment ; `error` : genre d'échec (`unreachable`,
+/// `timeout`, `status`, `certificate`, `protocol`, `too-large`, `cancelled`, `refused`) ;
+/// `status` : statut HTTP (0 hors `status`).
+pub const OTT_SEGMENT_LOST: MsgDef = MsgDef {
+    id: "ott-segment-lost",
+    params: &["number", "error", "status"],
+};
+
+/// Variante chiffrée en AES-128 (ou par une méthode inconnue) : table des segments seule, pas
+/// d'indexation (décision 10, HLS.ENC.01). `method` : `METHOD` de la clé.
+pub const OTT_ENCRYPTED_NOT_INDEXED: MsgDef = MsgDef {
+    id: "ott-encrypted-not-indexed",
+    params: &["method"],
+};
+
+/// Variante en SAMPLE-AES : conteneur indexé, décodage et syntaxe vidéo refusés (les tranches
+/// sont chiffrées). `method` : `METHOD` de la clé.
+pub const OTT_ENCRYPTED_NO_DECODE: MsgDef = MsgDef {
+    id: "ott-encrypted-no-decode",
+    params: &["method"],
+};
+
+/// Rendu audio séparé (`EXT-X-MEDIA`) : table des segments et événements seulement, l'analyse
+/// audio vient avec M9 (décision 6). `name` : `NAME` du rendu.
+pub const OTT_AUDIO_RENDITION_M9: MsgDef = MsgDef {
+    id: "ott-audio-rendition-m9",
+    params: &["name"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -87,6 +118,10 @@ pub const MESSAGES: &[MsgDef] = &[
     RECOVERY_UNRESOLVED,
     OTT_TOO_MANY_SEGMENTS,
     OTT_PLAN_OVERFLOW,
+    OTT_SEGMENT_LOST,
+    OTT_ENCRYPTED_NOT_INDEXED,
+    OTT_ENCRYPTED_NO_DECODE,
+    OTT_AUDIO_RENDITION_M9,
 ];
 
 #[cfg(test)]

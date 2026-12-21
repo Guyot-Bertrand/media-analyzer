@@ -1075,3 +1075,64 @@ fn generations_and_marks_follow_publication() {
     ));
     assert!(index.frame_reads() > before);
 }
+
+/// Observateur des seuls points de contrôle et fins de passe (`wants_events` faux).
+struct Quiet(Recorder);
+
+impl PacketObserver for Quiet {
+    fn event(&mut self, ev: &ScanEvent<'_>, arrival: Option<i64>) {
+        self.0.event(ev, arrival);
+    }
+
+    fn wants_events(&self) -> bool {
+        false
+    }
+
+    fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.0.checkpoint(index, done)
+    }
+
+    fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.0.publish(index, done)
+    }
+
+    fn finish(&mut self, index: &TsIndex, end: u64) -> Result<(), StoreError> {
+        self.0.finish(index, end)
+    }
+
+    fn abort(&mut self, status: RunStatus) {
+        self.0.abort(status);
+    }
+}
+
+/// Un observateur qui ne veut pas les événements (garde de `ma-open`, M8a Tâche 11) n'en reçoit
+/// aucun, mais garde ses points de contrôle et sa fin de passe ; un observateur voisin qui les
+/// veut les reçoit tous.
+#[test]
+fn observer_without_events_keeps_checkpoints() {
+    let (data, format, start) = load("ts_ref");
+    let (quiet, quiet_log) = Recorder::new();
+    let (loud, loud_log) = Recorder::new();
+    let (_, r, _) = index_observed(
+        mem(data.clone()),
+        format,
+        start,
+        IndexOptions::default(),
+        vec![Box::new(Quiet(quiet))],
+    );
+    r.unwrap();
+    let q = lock(&quiet_log);
+    assert!(q.events.is_empty());
+    assert!(!q.checkpoints.is_empty());
+    assert!(q.finish.is_some());
+    drop(q);
+    let (_, r, _) = index_observed(
+        mem(data),
+        format,
+        start,
+        IndexOptions::default(),
+        vec![Box::new(Quiet(Recorder::new().0)), Box::new(loud)],
+    );
+    r.unwrap();
+    assert!(lock(&loud_log).events.len() > 7_000);
+}

@@ -12,11 +12,12 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ma_core::{Alignment, AuSource, Codec, FrameEntry, Progress};
 use ma_es::ParamSet;
 use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
-use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
 use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, TransportAnalysis};
 use ma_ts::{PacketFormat, TsStructure, detect_format};
 
@@ -25,6 +26,7 @@ use crate::messages::{
     OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO,
     OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
+use crate::ott::{HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
 
@@ -234,6 +236,29 @@ pub struct Input {
     pub source: Source,
     pub head: Vec<u8>,
     pub resolver: Arc<dyn Resolver>,
+    /// Espace de travail de l'ouverture, posé par [`Registry::open`] (et par l'ouverture hors
+    /// du fil appelant, [`crate::Opener`]) : lu par le lecteur TS (borne de l'espace,
+    /// `Workspace::over_budget`) et par le lecteur HLS (cache des segments d'une variante
+    /// ouverte d'office). `None` : ni borne surveillée, ni analyse d'office.
+    pub workspace: Option<Arc<Workspace>>,
+}
+
+/// Ce qu'il faut pour ouvrir une variante ([`Registry::open_variant`]) : résolveur, cache des
+/// segments et jeton d'annulation de la session (levé par la fermeture et par le changement de
+/// variante), espace de travail (borne surveillée pendant l'indexation).
+pub struct VariantInput {
+    pub resolver: Arc<dyn Resolver>,
+    pub cache: Arc<SegCache>,
+    pub cancel: Arc<AtomicBool>,
+    pub workspace: Arc<Workspace>,
+}
+
+impl std::fmt::Debug for VariantInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VariantInput")
+            .field("cancel", &self.cancel)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Input {
@@ -260,6 +285,7 @@ impl Input {
             source,
             head,
             resolver,
+            workspace: None,
         })
     }
 }
@@ -624,6 +650,14 @@ pub trait MediaFile: Send + Sync {
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         None
     }
+    /// Partie OTT du média (manifeste, variante ouverte, table des segments) ; `None` hors OTT.
+    fn ott(&self) -> Option<&OttMedia> {
+        None
+    }
+    /// Index d'un flux de transport (époques, segments de PTS) ; `None` pour un autre format.
+    fn ts_index(&self) -> Option<&Arc<ma_ts::TsIndex>> {
+        None
+    }
 }
 
 /// Lecteur d'un format.
@@ -645,9 +679,12 @@ pub trait FormatReader: Send + Sync {
     ) -> Result<Box<dyn MediaFile>, OpenError>;
 }
 
-/// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte.
+/// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte. Les variantes
+/// d'un manifeste ([`Registry::open_variant`]) sont lues par le lecteur TS du registre (réglages
+/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]).
 pub struct Registry {
     readers: Vec<Box<dyn FormatReader>>,
+    ts: TsReader,
 }
 
 impl std::fmt::Debug for Registry {
@@ -659,20 +696,25 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    /// Lecteurs du MVP, dans l'ordre : TS, puis ES bruts (à compléter par M8 sans refonte :
-    /// [`Registry::with`]).
+    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), TS, puis ES bruts (à compléter
+    /// sans refonte : [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
         Self::mvp_readers_with(OpenOptions::default())
     }
 
+    fn ts_reader(o: &OpenOptions) -> TsReader {
+        TsReader {
+            analysis: o.analysis.clone(),
+            syntax: o.syntax,
+            background_reader: o.background_reader.clone(),
+        }
+    }
+
     fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
         vec![
-            Box::new(TsReader {
-                analysis: o.analysis,
-                syntax: o.syntax,
-                background_reader: o.background_reader.clone(),
-            }),
+            Box::new(HlsReader::new(Self::ts_reader(&o))),
+            Box::new(Self::ts_reader(&o)),
             Box::new(EsReader {
                 syntax: o.syntax,
                 background_reader: o.background_reader,
@@ -699,12 +741,18 @@ impl Registry {
     /// Registre du MVP ouvert selon `o` (analyse de transport, lancement de la syntaxe).
     #[must_use]
     pub fn mvp_opts(o: OpenOptions) -> Registry {
-        Registry::with(Self::mvp_readers_with(o))
+        Registry {
+            ts: Self::ts_reader(&o),
+            readers: Self::mvp_readers_with(o),
+        }
     }
 
     #[must_use]
     pub fn with(readers: Vec<Box<dyn FormatReader>>) -> Registry {
-        Registry { readers }
+        Registry {
+            readers,
+            ts: TsReader::default(),
+        }
     }
 
     /// Noms des lecteurs, dans l'ordre.
@@ -807,8 +855,30 @@ impl Registry {
         ws: &Arc<Workspace>,
         opts: StoreOptions,
     ) -> Result<Box<dyn MediaFile>, OpenError> {
-        let (input, reader, kind) = self.probe(loc, resolver)?;
+        let (mut input, reader, kind) = self.probe(loc, resolver)?;
+        input.workspace = Some(Arc::clone(ws));
         let store = ws.create_store(opts).map_err(OpenError::Workspace)?;
         self.open_probed(input, reader, kind, store)
+    }
+
+    /// Ouvre une variante ou un rendu **depuis le manifeste déjà lu** (jamais de relecture de
+    /// playlist, décision 3) : table des segments, ressource segmentée (`Identity`, cache et jeton
+    /// de la session), lue par le lecteur TS avec les discontinuités de la table. Le média rendu a
+    /// [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
+    ///
+    /// # Errors
+    /// `NotFound` (variante ou rendu inconnu), `Io` (playlist injoignable à l'ouverture du
+    /// manifeste, segments illisibles), `Abandoned` (jeton levé), `Unrecognized` (variante qui
+    /// n'est pas un TS), celles du lecteur TS.
+    pub fn open_variant(
+        &self,
+        manifest: &Arc<OttManifest>,
+        which: VariantRef,
+        input: VariantInput,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let keep = Arc::clone(&store);
+        crate::ott::open_variant(&self.ts, manifest, which, input, store)
+            .inspect_err(|_| keep.discard())
     }
 }
