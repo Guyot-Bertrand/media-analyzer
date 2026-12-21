@@ -33,9 +33,20 @@
   acceptance:
     - Une redirection vers un autre chemin est suivie et l'URL finale est celle de la cible.
     - Au-delà de 5 redirections, la lecture échoue avec une erreur typée.
-    - Le User-Agent envoyé est media-analyzer/<version>.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, Tâche 4
+  status: draft
+
+- id: NET.HTTP.08
+  title: Identification du client HTTP
+  description: Chaque requête porte un User-Agent générique, sans identité du porteur.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le User-Agent de chaque requête est media-analyzer/<version du paquet>.
+    - Il ne contient ni nom, ni adresse, ni nom de machine.
+  levels: [unit]
+  source: plan M8a, Contraintes globales, Tâche 4
   status: draft
 
 - id: NET.HTTP.04
@@ -87,6 +98,7 @@
     - Une URI absolue vers un autre hôte est gardée telle quelle.
     - Contre une base file:///, le résultat est une URI file:///.
     - Un manifeste local qui désigne des segments HTTP s'ouvre ; un manifeste HTTP qui désigne des segments en file:// aussi.
+    - Un manifeste sur un partage monté lit ses segments comme des fichiers, avec la configuration de cache de la localité Remote.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, point d'attention 2, Tâches 6 et 11
   status: draft

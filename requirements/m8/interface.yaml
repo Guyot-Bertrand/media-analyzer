@@ -53,6 +53,7 @@
     - "Un TS n'a pas de boîtes : le détail d'un segment montre ses paquets marquants."
     - Le sous-onglet Alignement montre l'alignement des segments entre variantes, par rapport à la variante de base.
     - Sans variante analysée, l'onglet Variantes est celui qui s'ouvre.
+    - "Le détail d'un segment TS montre ses paquets marquants : PAT et PMT en tête, puis les événements (ID3, SCTE-35)."
   levels: [ui]
   source: spec M8 §3.5 ; plan M8a, Tâche 17
   status: draft
@@ -82,6 +83,20 @@
     - Après une discontinuité déclarée, les événements de l'autre côté ne sont pas listés.
   levels: [ui]
   source: spec M8 §3.5 ; plan M8a, Tâche 18 ; liens DATA.ALIGN.01
+  status: draft
+
+- id: UI.SEG.TRANSPORT.01
+  title: "Vue Transport : champs « segment » d'une variante"
+  description: "Pour une variante, la vue Transport montre les champs « segment » de la spécification fonctionnelle (01) : index, 1re image, début, durée, URI. Les vues TR 101 290 et débits restent celles du TS."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le bandeau segment de la vue Transport donne l'index, la 1re image, le début, la durée et l'URI du segment courant, avec son origine (manifeste ou reconstitué).
+    - Page précédente et page suivante changent de segment.
+    - Pour un fichier qui n'est pas une variante, le bandeau n'apparaît pas.
+    - Les vues TR 101 290 et débits sont inchangées pour une variante TS.
+  levels: [ui]
+  source: spec M8 §3.5 ; 01 (champs segment) ; plan M8a, Tâche 18
   status: draft
 
 - id: UI.SET.01

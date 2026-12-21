@@ -1,0 +1,40 @@
+# Rapport : position des messages OTT et reports de M7 (lot M8, M8a)
+
+- id: RPT.POS.01
+  title: Position d'un message OTT dans le rapport
+  description: Dans une variante, un message est localisé par « segment n° + octet » ; un message de manifeste, par la ligne du manifeste. Complète les exigences du rapport du MVP sans les réécrire.
+  domain: F17
+  lot: M8
+  acceptance:
+    - Un message HLS d'une variante porte le numéro de son segment, d'après son octet ou son paramètre segment (ReportRow.segment), et son octet.
+    - Un message de manifeste porte la playlist (maître, variante ou rendu) et la ligne (ReportRow.manifest).
+    - Un message sans position de segment ni de manifeste n'a ni l'un ni l'autre.
+    - Cliquer sur un message qui porte une ligne de manifeste ouvre la vue Manifeste à cette ligne.
+  levels: [unit, ui]
+  source: spec M8 §3.5 (Rapport) ; plan M8a, Tâches 14 et 17b
+  status: draft
+
+- id: RPT.MUTE.02
+  title: Sourdine du rapport appliquée tout de suite
+  description: Un changement de report.mute_after vaut aussitôt, sans attendre l'ouverture suivante. Complète RPT.MUTE.01 sans le réécrire.
+  domain: F17
+  lot: M8
+  acceptance:
+    - Avec mute_after à 1000, 5 messages identiques passent ; après un réglage à 2, parmi les 5 suivants aucun ne passe et le compteur de sourdine augmente.
+    - Le changement de réglage d'une session ouverte parvient au store sans nouvelle ouverture.
+  levels: [unit]
+  source: spec M8 §3.6 (05, D15) ; plan M8a, Tâche 10
+  status: draft
+
+- id: RPT.ARRIVAL.02
+  title: Pas de fausse erreur d'arrivée sur un TS à débit variable
+  description: Sur un TS à débit variable sans -muxrate, aucune erreur 1.3, 1.5 ni 2.5 n'est levée à tort quand une image I dépasse l'hypothèse de l'horloge d'arrivée. Complète RPT.ARRIVAL.01 sans le réécrire.
+  domain: F17
+  lot: M8
+  acceptance:
+    - Sur le cas de corpus bars_vbr (mire sans -muxrate), aucun message 1.3, 1.5 ni 2.5.
+    - Une image I de 60 fois une P à débit médian ne lève pas le plafond de l'horloge au-delà de ce que les PCR encadrants justifient.
+    - Les tests existants du plafond de l'horloge (rafale dense limitée à 100 ms) restent vrais.
+  levels: [unit]
+  source: spec M8 §3.6 (05, revue de la Tâche 12 de M7) ; plan M8a, Tâche 9
+  status: draft
