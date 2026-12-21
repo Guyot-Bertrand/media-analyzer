@@ -191,7 +191,7 @@ fn ts_capture_without_i_is_decodable_after_first_recovery() {
     const PKT: usize = 188;
     let original = std::fs::read(corpus_file(NAME)).unwrap();
     let ts = ts_source();
-    let at = ts.au_info(25).unwrap().unwrap().pes_packet as usize;
+    let at = usize::try_from(ts.au_info(25).unwrap().unwrap().pes_packet).unwrap();
     assert_eq!(at % PKT, 0);
     let pid = |p: &[u8]| (usize::from(p[1] & 0x1f) << 8) | usize::from(p[2]);
     // PAT (PID 0) puis PMT, relevé dans la PAT : les paquets de tête du fichier d'origine.
