@@ -27,7 +27,7 @@ Médianes de 3 exécutions entrelacées.
 | deux fichiers | `align.near.p95_us` (série 6821e7e) | `null` | `null` | sans objet |
 | `mpts_long` | `align.during_index.p95_us` (série 6821e7e) | 194,8 | 0,4 | meilleur |
 
-Les valeurs d'alignement viennent de la première série complète (tête 6821e7e) ; l'alignement n'a pas changé ensuite. Les mesures d'indexation sont celles de la série finale (`final2`), 3 paires entrelacées, charge à 1 min de 2,5 à 3,5.
+Les valeurs d'alignement viennent de la première série complète (tête 6821e7e). Les correctifs de la revue finale (une image `Complete` pendant l'indexation le reste) le touchent un peu ; une mesure après eux (une exécution, charge à 1 min de 0,1) donne sur `mpts_long` `align.far.p95_us` 89,4 et `align.during_index.p95_us` 0,4, soit le même ordre que la série 6821e7e. Les mesures d'indexation sont celles de la série finale (`final2`), 3 paires entrelacées, charge à 1 min de 2,5 à 3,5.
 
 ## 3. Historique de la mesure d'indexation
 
