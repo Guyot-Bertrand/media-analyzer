@@ -188,7 +188,8 @@ pub(crate) fn io_error(e: &IoError) -> ApiError {
     let kind = match e {
         IoError::Truncated { .. } => IoKind::Truncated,
         IoError::Modified => IoKind::Modified,
-        IoError::InvalidData(_) => IoKind::Other,
+        // Pas de genre réseau dans le contrat (M8a, Tâche 2) : `Other`.
+        IoError::InvalidData(_) | IoError::Net { .. } => IoKind::Other,
         IoError::Os(e) => io_kind(e.kind()),
     };
     ApiError::Io { kind }

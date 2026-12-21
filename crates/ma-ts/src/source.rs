@@ -90,6 +90,13 @@ pub fn io_read_error(e: IoError) -> AuReadError {
             kind: e.kind(),
             detail: e.to_string(),
         },
+        e @ IoError::Net { .. } => {
+            let detail = e.to_string();
+            AuReadError::Other {
+                kind: std::io::Error::from(e).kind(),
+                detail,
+            }
+        }
     }
 }
 

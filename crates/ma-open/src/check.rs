@@ -145,6 +145,10 @@ pub(crate) fn copy_io(e: &IoError) -> IoError {
         IoError::Modified => IoError::Modified,
         IoError::InvalidData(s) => IoError::InvalidData(s),
         IoError::Os(e) => IoError::Os(std::io::Error::new(e.kind(), e.to_string())),
+        IoError::Net { kind, url } => IoError::Net {
+            kind: kind.clone(),
+            url: url.clone(),
+        },
     }
 }
 

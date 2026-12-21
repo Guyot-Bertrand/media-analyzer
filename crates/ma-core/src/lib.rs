@@ -6,6 +6,7 @@
 
 mod media;
 mod message;
+mod signal;
 mod syntax;
 mod time;
 mod tr;
@@ -15,6 +16,7 @@ pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
 };
 pub use message::{ArrivalSource, Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
+pub use signal::Signal;
 pub use syntax::{
     BlockRun, Chroma, Interp, Label, MAX_GRID_BLOCKS, ParamKind, PicInfo, PicStructure, PixelRect,
     Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape, TileGrid, Timecode,
