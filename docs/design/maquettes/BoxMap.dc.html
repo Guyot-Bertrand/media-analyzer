@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Carte des boîtes ISO BMFF</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; gap: {{gap}}px; padding: {{pad}}; overflow: auto; box-sizing: border-box; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; flex: none">
+    <sc-if value="{{band}}" hint-placeholder-val="{{ true }}">
+      <button title="{{s.foldTip}}" aria-expanded="true" aria-label="{{s.fold}}" style="width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 4px; background: transparent; color: {{t.tx3}}; cursor: pointer"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></button>
+    </sc-if>
+    <span style="font-weight: 600; color: {{t.tx2}}">{{s.g1}}</span>
+    <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">{{fileTxt}}</span>
+    <span title="{{s.scaleTip}}" style="display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: {{t.tx3}}"><svg width="14" height="10" viewBox="0 0 14 10" aria-hidden="true"><path d="M1 9L4 1M7 9L10 1" stroke="{{t.tx3}}" stroke-width="1.3" fill="none"></path></svg>{{s.scale}}</span>
+    <div style="flex: 1"></div>
+    <sc-for list="{{famLegend}}" as="fl" hint-placeholder-count="6">
+      <span title="{{fl.tip}}" style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: {{t.tx3}}; white-space: nowrap"><span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 2px; background: {{fl.c}}"></span>{{fl.label}}</span>
+    </sc-for>
+  </div>
+
+  <div role="group" aria-label="{{s.g1}}" style="position: relative; flex: none; height: {{mapH}}px">
+    <sc-for list="{{pins}}" as="p" hint-placeholder-count="2">
+      <span title="{{p.tip}}" style="position: absolute; top: 0; left: {{p.x}}%; transform: translateX(-50%); display: inline-flex">
+        <sc-if value="{{p.isLed}}" hint-placeholder-val="{{ true }}"><dc-import name="Led" state="{{p.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+        <sc-if value="{{p.isEvt}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{s.evt}}" width="10" height="10" viewBox="0 0 12 12"><path d="M6 0.8L11.2 6 6 11.2 0.8 6z" fill="{{t.evt}}"></path></svg></sc-if>
+      </span>
+    </sc-for>
+    <sc-for list="{{cells}}" as="c" hint-placeholder-count="12">
+      <button title="{{c.tip}}" aria-label="{{c.tip}}" aria-pressed="{{c.sel}}" onClick="{{c.pick}}" style="position: absolute; top: {{c.y}}px; left: {{c.x}}%; width: {{c.w}}%; height: {{c.h}}px; box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 0 4px; overflow: hidden; border: 0; border-right: 1px solid {{t.bg1}}; border-radius: 2px; background: {{c.bg}}; box-shadow: {{c.ring}}; color: {{c.color}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 10.5px; font-weight: 600; text-align: left; white-space: nowrap; cursor: pointer">
+        <span style="overflow: hidden; text-overflow: clip">{{c.label}}</span>
+        <span style="font-weight: 400; opacity: 0.8; overflow: hidden">{{c.sub}}</span>
+        <sc-if value="{{c.brk}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="12" height="{{c.h}}" viewBox="0 0 12 20" preserveAspectRatio="none" style="position: absolute; left: 50%; top: 0"><path d="M2 0L6 7L2 13L6 20M7 0L11 7L7 13L11 20" stroke="{{t.bg1}}" stroke-width="2" fill="none"></path></svg></sc-if>
+      </button>
+    </sc-for>
+    <sc-for list="{{ticks}}" as="tk" hint-placeholder-count="4">
+      <span style="position: absolute; top: {{tickY}}px; left: {{tk.x}}%; transform: translateX({{tk.tx}}); font-family: IBM Plex Mono, monospace; font-size: 10px; color: {{t.tx3}}; white-space: nowrap">{{tk.label}}</span>
+    </sc-for>
+  </div>
+
+  <sc-if value="{{hasG2}}" hint-placeholder-val="{{ true }}">
+    <div role="group" aria-label="{{s.g2}}" style="flex: none; display: flex; flex-direction: column; gap: 4px">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px">
+        <span style="font-weight: 600; color: {{t.tx2}}">{{s.g2}}</span>
+        <span style="font-size: 11px; color: {{t.tx3}}">{{s.g2sub}}</span>
+        <span style="display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: {{t.tx2}}"><dc-import name="Led" state="ok" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import>{{s.g2verdict}}</span>
+        <div style="flex: 1"></div>
+        <sc-for list="{{trkLegend}}" as="tl" hint-placeholder-count="3">
+          <span style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: {{t.tx3}}; white-space: nowrap"><span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 2px; background: {{tl.c}}"></span>{{tl.label}}</span>
+        </sc-for>
+      </div>
+      <div title="{{s.g2overTip}}" style="display: flex; height: 12px; border-radius: 2px; overflow: hidden">
+        <sc-for list="{{slices}}" as="sl" hint-placeholder-count="60">
+          <span style="flex: 1 1 0; display: flex; border-right: 1px solid {{t.bg1}}"><span style="flex: {{sl.v}} 1 0; background: {{trk1}}"></span><span style="flex: {{sl.a}} 1 0; background: {{trk2}}"></span><span style="flex: {{sl.b}} 1 0; background: {{trk3}}"></span></span>
+        </sc-for>
+      </div>
+      <sc-if value="{{full}}" hint-placeholder-val="{{ false }}">
+        <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 11px; color: {{t.tx3}}"><span>{{s.g2zoom}}</span></div>
+        <div style="display: flex; height: 22px; gap: 1px">
+          <sc-for list="{{chunks}}" as="ch" hint-placeholder-count="12">
+            <span title="{{ch.tip}}" style="flex: {{ch.w}} 1 0; min-width: 18px; display: flex; align-items: center; padding: 0 4px; border-radius: 2px; overflow: hidden; background: {{ch.c}}; color: {{t.onFam}}; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; white-space: nowrap">{{ch.label}}</span>
+          </sc-for>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{full}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding-top: 6px; border-top: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
+      <sc-for list="{{notes}}" as="nt" hint-placeholder-count="4">
+        <span style="display: inline-flex; align-items: center; gap: 6px"><span aria-hidden="true" style="width: 18px; height: 10px; border-radius: 2px; background: {{nt.bg}}; border: 1px {{nt.line}} {{nt.border}}; box-sizing: border-box"></span>{{nt.label}}</span>
+      </sc-for>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"file":{"editor":"enum","options":["mp4","segment","init"],"default":"mp4"},"mode":{"editor":"enum","options":["band","full"],"default":"band"},"compact":{"editor":"boolean","default":false},"sel":{"editor":"string","default":""},"alone":{"editor":"boolean","default":false},"onPick":{"editor":null},"$preview":{"width":1330,"height":170}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',err:'#FF6B61',evt:'#C3CAD6',onFam:'#0B0E13',
+  fam:{file:'#A9B3C1',meta:'#6E9BD1',track:'#4DB6AC',frag:'#C8A15A',media:'#3A4354',event:'#E1E5EC',protect:'#9CC3D5',none:'#4A5262'},famTx:{media:'#E6EAF0'},trk:['#5AA9E6','#D9B44A','#E59AC6']},
+  light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',err:'#C4232D',evt:'#4A5568',onFam:'#FFFFFF',
+  fam:{file:'#6B7686',meta:'#2F63A6',track:'#0F7C73',frag:'#8A6A1F',media:'#C9D0DA',event:'#1F2733',protect:'#2D6F8A',none:'#A7B1BF'},famTx:{media:'#121820'},trk:['#1E6BB0','#8A6A00','#A0407A']}};
+const L={
+  fr:{g1:'Carte des octets',fold:'Replier la carte',foldTip:'Replier la carte (la préférence est retenue) · Alt+M',scale:'mdat à échelle compressée',scaleTip:'Le mdat occupe une largeur fixe, sinon il écraserait le reste ; les petites boîtes ont une largeur minimale. Les offsets restent exacts.',evt:'Événement',
+    fam:{file:'Fichier',meta:'Film, métadonnées',track:'Piste, tables',frag:'Fragment',media:'Données',event:'Événement',protect:'Protection'},famTip:'Famille de boîte : couleur commune à l’arbre et à la carte',
+    g2:'Entrelacement des pistes dans le mdat',g2sub:'stco + stsc · 1 800 morceaux par piste',g2verdict:'Entrelacé toutes les 1,0 s',g2overTip:'Vue d’ensemble : 60 tranches de 30 s, part de chaque piste en octets',g2zoom:'Début du mdat · 9 premiers morceaux (largeurs non proportionnelles)',
+    trk:['Vidéo · piste 1','Audio fra · piste 2','Audio eng · piste 3'],
+    notes:['Décodée','Reconnue, non décodée','Inconnue','Tronquée, octets hors boîte'],click:'Clic : sélectionner dans l’arbre',
+    segs:'seg_0415.m4s · 4,65 Mo · 3 fragments',mp4:'film.mp4 · 1,79 Go',init:'init.mp4 · 1,5 Kio'},
+  en:{g1:'Byte map',fold:'Fold the map',foldTip:'Fold the map (preference is kept) · Alt+M',scale:'mdat on a compressed scale',scaleTip:'The mdat gets a fixed width, otherwise it would crush everything else; small boxes get a minimum width. Offsets stay exact.',evt:'Event',
+    fam:{file:'File',meta:'Movie, metadata',track:'Track, tables',frag:'Fragment',media:'Data',event:'Event',protect:'Protection'},famTip:'Box family: same colour in the tree and on the map',
+    g2:'Track interleaving in mdat',g2sub:'stco + stsc · 1,800 chunks per track',g2verdict:'Interleaved every 1.0 s',g2overTip:'Overview: 60 slices of 30 s, each track’s share of bytes',g2zoom:'Start of mdat · first 9 chunks (widths not to scale)',
+    trk:['Video · track 1','Audio fra · track 2','Audio eng · track 3'],
+    notes:['Decoded','Recognized, not decoded','Unknown','Truncated, bytes outside any box'],click:'Click: select in the tree',
+    segs:'seg_0415.m4s · 4.65 MB · 3 fragments',mp4:'film.mp4 · 1.79 GB',init:'init.mp4 · 1.5 KiB'}
+};
+const FAM={ftyp:'file',styp:'file',free:'file',skip:'file',sidx:'file',prft:'file',mfra:'file',tfra:'file',mfro:'file',
+  moov:'meta',mvhd:'meta',udta:'meta',meta:'meta',ilst:'meta',kind:'meta',elng:'meta',lgcy:'meta',uuid:'meta',hdlr:'meta',
+  trak:'track',tkhd:'track',edts:'track',elst:'track',mdia:'track',mdhd:'track',minf:'track',vmhd:'track',smhd:'track',dinf:'track',stbl:'track',stsd:'track',stts:'track',ctts:'track',stss:'track',stsz:'track',stsc:'track',stco:'track',co64:'track',sgpd:'track',sbgp:'track',avc1:'track',avcC:'track',mp4a:'track','ac-3':'track',
+  mvex:'frag',trex:'frag',moof:'frag',mfhd:'frag',traf:'frag',tfhd:'frag',tfdt:'frag',trun:'frag',grp:'frag',
+  mdat:'media',emsg:'event',
+  sinf:'protect',frma:'protect',schm:'protect',schi:'protect',tenc:'protect',pssh:'protect',senc:'protect',saiz:'protect',saio:'protect',encv:'protect'};
+/* nœud : [id, type, nom du registre, note FR, note EN, taille (null = somme des filles + en-tête), options, filles] */
+function X(id,type,name,nf_,ne,size,o,kids){return {id,type,name,nf:nf_,ne,size,o:o||{},kids:kids||null};}
+const MP4T=[
+  X('ftyp','ftyp','File Type Box','isom · isom, iso2, avc1, mp41','isom · isom, iso2, avc1, mp41',32),
+  X('free','free','Free Space Box','8 octets libres','8 free bytes',8),
+  X('mdat','mdat','Media Data Box','1,79 Go · 3 pistes entrelacées','1.79 GB · 3 interleaved tracks',null,{big:true,hdr:16}),
+  X('moov','moov','Movie Box','en fin de fichier','at end of file',null,{open:true,led:'err'},[
+    X('mvhd','mvhd','Movie Header Box','timescale 1 000 · 00:30:00.000','timescale 1,000 · 00:30:00.000',108),
+    X('trak1','trak','Track Box','piste 1 · vidéo H.264','track 1 · H.264 video',null,{open:true,led:'err'},[
+      X('tkhd1','tkhd','Track Header Box','track_ID 1 · 1920 × 1080','track_ID 1 · 1920 × 1080',92),
+      X('edts1','edts','Edit Box','','',null,{open:true},[
+        X('elst1','elst','Edit List Box','1 entrée · décalage 2 images','1 entry · 2-picture offset',28,{tbl:1})]),
+      X('mdia1','mdia','Media Box','','',null,{open:true,led:'err'},[
+        X('mdhd1','mdhd','Media Header Box','timescale 12 800 · und','timescale 12,800 · und',32),
+        X('hdlr1','hdlr','Handler Reference Box','vide','vide',45),
+        X('minf1','minf','Media Information Box','','',null,{open:true,led:'err'},[
+          X('vmhd1','vmhd','Video Media Header Box','','',20),
+          X('dinf1','dinf','Data Information Box','dref · 1 entrée','dref · 1 entry',36,{closed:true}),
+          X('stbl1','stbl','Sample Table Box','','',null,{open:true,led:'err'},[
+            X('stsd1','stsd','Sample Description Box','avc1 · avcC, colr, pasp','avc1 · avcC, colr, pasp',171,{closed:true}),
+            X('stts1','stts','Decoding Time to Sample Box','1 entrée · 512 ticks','1 entry · 512 ticks',24,{tbl:1}),
+            X('ctts1','ctts','Composition Time to Sample Box','45 000 entrées','45,000 entries',360016,{tbl:45000}),
+            X('stss1','stss','Sync Sample Box','1 500 entrées','1,500 entries',6016,{tbl:1500,led:'err'}),
+            X('stsz1','stsz','Sample Size Box','45 000 entrées','45,000 entries',180020,{tbl:45000}),
+            X('stsc1','stsc','Sample To Chunk Box','1 entrée · 25 échantillons par morceau','1 entry · 25 samples per chunk',28,{tbl:1}),
+            X('stco1','stco','Chunk Offset Box','1 800 entrées','1,800 entries',7216,{tbl:1800}),
+            X('sgpd1','sgpd','Sample Group Description Box','roll · 1 entrée','roll · 1 entry',26,{tbl:1}),
+            X('sbgp1','sbgp','Sample To Group Box','roll · 1 entrée','roll · 1 entry',28,{tbl:1})])])])]),
+    X('trak2','trak','Track Box','piste 2 · AAC · fra · kind main','track 2 · AAC · fra · kind main',341884,{closed:true}),
+    X('trak3','trak','Track Box','piste 3 · AC-3 · eng · kind commentary','track 3 · AC-3 · eng · kind commentary',12436,{closed:true}),
+    X('udta','udta','User Data Box','','',null,{open:true},[
+      X('meta','meta','Meta Box','','',null,{open:true,hdr:12},[
+        X('hdlrm','hdlr','Handler Reference Box','mdir','mdir',33),
+        X('ilst','ilst','Item List Box','©nam « Le Grand Voyage »','©nam “Le Grand Voyage”',64)]),
+      X('uuidx','uuid','User Extension Box','XMP · BE7ACFCB-97A9-42E8','XMP · BE7ACFCB-97A9-42E8',512,{st:'rec'}),
+      X('lgcy','lgcy','—','absente du registre MP4RA','not in the MP4RA registry',40,{st:'unk'})])])
+];
+const SEGT=[
+  X('styp','styp','Segment Type Box','msdh · msdh, msix, cmfs','msdh · msdh, msix, cmfs',28),
+  X('sidx','sidx','Segment Index Box','1 référence · 6,000 s','1 reference · 6.000 s',44),
+  X('emsg1','emsg','Event Message Box','SCTE-35 · id 1','SCTE-35 · id 1',72,{evt:true}),
+  X('emsg2','emsg','Event Message Box','ID3 · id 415','ID3 · id 415',64,{evt:true}),
+  X('prft','prft','Producer Reference Time Box','NTP 2026-12-18T14:21:30.000Z','NTP 2026-12-18T14:21:30.000Z',32),
+  X('moof','moof','Movie Fragment Box','fragment 1 / 3 · 48 échantillons','fragment 1 / 3 · 48 samples',null,{open:true,led:'err'},[
+    X('mfhd','mfhd','Movie Fragment Header Box','sequence_number 1 243','sequence_number 1,243',16),
+    X('traf','traf','Track Fragment Box','piste 1 · chiffrée cbcs','track 1 · cbcs encrypted',null,{open:true,led:'err',lock:true},[
+      X('tfhd','tfhd','Track Fragment Header Box','track_ID 1','track_ID 1',28),
+      X('tfdt','tfdt','Track Fragment Decode Time Box','discontinu · +40 ms','discontinuous · +40 ms',20,{led:'err'}),
+      X('trun','trun','Track Fragment Run Box','48 échantillons','48 samples',788,{tbl:48}),
+      X('sbgp','sbgp','Sample To Group Box','seig · 1 entrée','seig · 1 entry',28,{tbl:1}),
+      X('sgpd','sgpd','Sample Group Description Box','seig · 1 entrée','seig · 1 entry',40,{tbl:1}),
+      X('saiz','saiz','Sample Auxiliary Information Sizes Box','48 échantillons · 8 octets','48 samples · 8 bytes',17),
+      X('saio','saio','Sample Auxiliary Information Offsets Box','1 offset','1 offset',20),
+      X('senc','senc','Sample Encryption Box','48 entrées · sous-échantillons','48 entries · subsamples',400,{tbl:48})])]),
+  X('mdat','mdat','Media Data Box','1,47 Mo','1.47 MB',1466880,{big:true}),
+  X('moof2','moof','Movie Fragment Box','fragment 2 / 3 · 48 échantillons','fragment 2 / 3 · 48 samples',1373,{closed:true,lock:true}),
+  X('mdat2','mdat','Media Data Box','1,53 Mo','1.53 MB',1528000,{big:true}),
+  X('moof3','moof','Movie Fragment Box','fragment 3 / 3 · 54 échantillons','fragment 3 / 3 · 54 samples',1379,{closed:true,lock:true}),
+  X('mdat3','mdat','Media Data Box','1,65 Mo','1.65 MB',1650000,{big:true})
+];
+const INITT=[
+  X('ftyp','ftyp','File Type Box','cmfc · cmfc, iso6, cmf2','cmfc · cmfc, iso6, cmf2',28),
+  X('moov','moov','Movie Box','','',null,{open:true,lock:true},[
+    X('mvhd','mvhd','Movie Header Box','timescale 1 000','timescale 1,000',108),
+    X('trak1','trak','Track Box','piste 1 · vidéo','track 1 · video',null,{open:true},[
+      X('tkhd1','tkhd','Track Header Box','1920 × 1080','1920 × 1080',92),
+      X('mdia1','mdia','Media Box','','',null,{open:true},[
+        X('mdhd1','mdhd','Media Header Box','timescale 90 000','timescale 90,000',32),
+        X('hdlr1','hdlr','Handler Reference Box','vide','vide',45),
+        X('minf1','minf','Media Information Box','','',null,{open:true},[
+          X('stbl1','stbl','Sample Table Box','vide (fragmenté)','empty (fragmented)',null,{open:true},[
+            X('stsd1','stsd','Sample Description Box','1 entrée','1 entry',null,{open:true,hdr:16},[
+              X('encv','encv','Encrypted Video Sample Entry','1920 × 1080','1920 × 1080',null,{open:true,hdr:86,lock:true},[
+                X('avcC','avcC','AVC Configuration Box','High 4.0','High 4.0',47),
+                X('sinf','sinf','Protection Scheme Info Box','','',null,{open:true},[
+                  X('frma','frma','Original Format Box','avc1','avc1',12),
+                  X('schm','schm','Scheme Type Box','cbcs · version 0x10000','cbcs · version 0x10000',20),
+                  X('schi','schi','Scheme Information Box','','',null,{open:true},[
+                    X('tenc','tenc','Track Encryption Box','KID 9EB4050D…, IV constant','KID 9EB4050D…, constant IV',48)])])])]),
+            X('sttsi','stts','Decoding Time to Sample Box','0 entrée','0 entries',16)])])])]),
+    X('mvex','mvex','Movie Extends Box','','',null,{open:true},[
+      X('trex','trex','Track Extends Box','track_ID 1','track_ID 1',32)]),
+    X('pssh1','pssh','Protection System Specific Header','Widevine · EDEF8BA9…','Widevine · EDEF8BA9…',86,{lock:true}),
+    X('pssh2','pssh','Protection System Specific Header','PlayReady · 9A04F079…','PlayReady · 9A04F079…',742,{lock:true})]),
+  X('uuidp','uuid','User Extension Box','PIFF · 8974DBCE-7BE7-4C51','PIFF · 8974DBCE-7BE7-4C51',40,{st:'rec'})
+];
+/* Fichier fragmenté de 40 000 fragments (Q4) : arbres construits par regroupement */
+/* Aplatit l'arbre : offsets calculés depuis les tailles, en-tête 8 octets sauf indication */
+function flat(tree){
+  const out=[];
+  const size=n=>{if(n.size!=null)return n.size; if(n.o.big)return null; return (n.o.hdr||8)+(n.kids||[]).reduce((a,k)=>a+size(k),0);};
+  let total=0;
+  const walk=(list,d,off,path)=>{let o=off;for(const n of list){
+    const s=n.o.grp?n.size:size(n); const at=n.o.abs!=null?n.o.abs:o;
+    const row={n,d,off:at,size:s,path:path.concat([n])}; out.push(row);
+    if(n.kids&&n.o.open&&!n.o.grp)walk(n.kids,d+1,at+(n.o.hdr||8),row.path);
+    else if(n.kids&&n.o.open)walk(n.kids,d+1,at,row.path);
+    o=at+(s||0);}
+    return o;};
+  walk(tree,0,0,[]);
+  return out;
+}
+function sizeOf(n){if(n.size!=null)return n.size; return (n.o.hdr||8)+(n.kids||[]).reduce((a,k)=>a+sizeOf(k),0);}
+(function(){const moov=MP4T[3], mdat=MP4T[2]; mdat.size=1792000000-40-sizeOf(moov);})();
+const nf=(n,l)=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':'\u202F');
+const hx=n=>'0x'+n.toString(16).toUpperCase();
+function human(n,l){const u=l==='en'?['B','KB','MB','GB']:['o','Ko','Mo','Go'];let i=0,v=n;while(v>=1000&&i<3){v/=1000;i++;}const s=i?v.toFixed(v<10?2:(v<100?1:0)):String(v);return (l==='en'?s:s.replace('.',','))+' '+u[i];}
+const DEFSEL={mp4:'stss1',segment:'tfdt',init:'tenc'};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr', en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const file = this.props.file ?? 'mp4';
+    const full = (this.props.mode ?? 'band') === 'full';
+    const compact = !!this.props.compact;
+    const alone = !!this.props.alone && file === 'segment';
+    const tree = file === 'segment' ? SEGT : (file === 'init' ? INITT : MP4T);
+    const all = flat(tree);
+    const selId = this.props.sel || this.state.sel || DEFSEL[file];
+    const pick = id => { if (this.props.onPick) this.props.onPick(id); else this.setState({sel: id}); };
+    const selRow = all.find(r => r.n.id === selId) || all[0];
+    const sz = n => sizeOf(n);
+    /* chaîne de conteneurs ouverts jusqu'à la sélection */
+    let chain = selRow.path.filter(p => p.kids);
+    if (!chain.length) chain = (all.find(r => r.n.id === DEFSEL[file]) || all[0]).path.filter(p => p.kids);
+    const maxRows = full ? chain.length : 1;
+    chain = chain.slice(0, maxRows);
+    const stripH = full ? 30 : 22, rowH = full ? 20 : 16, pinH = 13;
+    const cells = [], pins = [], drawn = new Map();
+    const famOf = n => FAM[n.type] || 'none';
+    const place = (list, x0, w0, y, h, top) => {
+      const big = list.map(n => !!(top && n.o.big)); const nb = big.filter(Boolean).length;
+      const cap = nb ? (file === 'mp4' ? 0.36 : 0.22) : 0, room = 1 - cap * nb, minS = (top ? 2.4 : 1.4) / w0;
+      const raw = list.map((n, i) => big[i] ? 0 : (top ? Math.sqrt(sz(n)) : sz(n)));
+      const rs = raw.reduce((a, b) => a + b, 0) || 1;
+      let ws = raw.map((r, i) => big[i] ? cap : Math.max(r / rs * room, minS));
+      const free = ws.reduce((a, w, i) => a + (big[i] ? 0 : w), 0);
+      ws = ws.map((w, i) => big[i] ? w : w / free * room);
+      let x = x0; const out = [];
+      list.forEach((n, i) => {
+        const w = ws[i] * w0, st = n.o.st || 'dec', fam = t.fam[famOf(n)], isSel = n.id === selRow.n.id, onPath = chain.indexOf(n) >= 0;
+        const bad = st === 'trunc' || st === 'over';
+        const r = all.find(rr => rr.n === n);
+        cells.push({x: x.toFixed(3), w: w.toFixed(3), y, h, label: n.type, sub: w >= 9 ? human(sz(n), lang) : '',
+          bg: st === 'unk' ? t.bg3 : (st === 'rec' ? t.bg2 : fam), color: st === 'dec' ? (t.famTx[famOf(n)] || t.onFam) : t.tx2,
+          ring: isSel ? 'inset 0 0 0 2px ' + t.acc : (st === 'rec' ? 'inset 0 0 0 1.5px ' + fam : (bad ? 'inset 0 0 0 1.5px ' + t.err : (onPath && full ? 'inset 0 -2px 0 ' + t.tx : (famOf(n) === 'media' ? 'inset 0 0 0 1px ' + t.line2 : 'none')))),
+          brk: !!(top && n.o.big), sel: String(isSel),
+          tip: n.type + ' · ' + n.name + ' · ' + hx(r ? r.off : 0) + ' · ' + nf(sz(n), lang) + (en ? ' bytes' : ' octets') + (n.o.big && top ? (en ? ' · compressed scale' : ' · échelle compressée') : '') + ' — ' + s.click,
+          pick: () => pick(n.id)});
+        drawn.set(n, x + w / 2);
+        if (n.o.led && !n.kids && !alone) pins.push({x: (x + w / 2).toFixed(3), isLed: true, isEvt: false, led: n.o.led, tip: n.type + (en ? ': report message' : ' : message du rapport')});
+        if (n.o.evt) pins.push({x: (x + w / 2).toFixed(3), isLed: false, isEvt: true, led: 'ok', tip: n.type + ' · ' + (en ? n.ne : n.nf)});
+        out.push({n, x, w}); x += w;
+      });
+      return out;
+    };
+    const top = place(tree, 0, 100, pinH, stripH, true);
+    let prev = top, y = pinH + stripH + 3;
+    chain.forEach(c => { const p = prev.find(o => o.n === c); if (!p) return; prev = place(c.kids, p.x, p.w, y, rowH, false); y += rowH + 2; });
+    all.forEach(r => { if (!alone && r.n.o.led && !r.n.kids && !drawn.has(r.n)) { const anc = r.path.slice(0, -1).reverse().find(p => drawn.has(p)); if (anc && !pins.some(p => p.anc === anc)) pins.push({anc, x: drawn.get(anc).toFixed(3), isLed: true, isEvt: false, led: r.n.o.led, tip: r.n.type + ' (' + anc.type + ')' + (en ? ': report message' : ' : message du rapport')}); } });
+    /* pins des boîtes repliées qui portent un message, au-dessus de leur ancêtre visible */
+    const ticks = [];
+    top.forEach((o, i) => { const r = all.find(rr => rr.n === o.n); if (o.w >= 7 || i === 0) ticks.push({x: o.x.toFixed(2), tx: '0', label: hx(r.off)}); });
+    const last = all.filter(r => r.d === 0).slice(-1)[0];
+    ticks.push({x: '100', tx: '-100%', label: human(last.off + last.size, lang)});
+    const famKeys = file === 'mp4' ? ['file', 'meta', 'track', 'media'] : (file === 'segment' ? ['file', 'event', 'frag', 'protect', 'media'] : ['file', 'meta', 'track', 'frag', 'protect']);
+    const hasG2 = file === 'mp4' && !compact;
+    const slices = Array.from({length: 60}, (_, i) => ({v: (93.5 + ((i * 37) % 7) * 0.3).toFixed(1), a: '3.4', b: '2.2'}));
+    const ch = []; for (let k = 1; k <= 3; k++) { ch.push({label: 'V ' + k, w: 6, c: t.trk[0], tip: (en ? 'Video chunk ' : 'Morceau vidéo ') + k + ' · 25 ' + (en ? 'samples' : 'échantillons') + ' · 1,0 s · ' + human(995050, lang)}); ch.push({label: 'fra ' + k, w: 1.4, c: t.trk[1], tip: 'AAC fra · 1,0 s · ' + human(24000, lang)}); ch.push({label: 'eng ' + k, w: 1.4, c: t.trk[2], tip: 'AC-3 eng · 1,0 s · ' + human(24000, lang)}); }
+    return {t, s, theme, cells, pins, ticks, tickY: y + 1, mapH: y + 14, band: !full, full, hasG2,
+      gap: full ? 10 : 4, pad: full ? '12px 14px' : '6px 10px 8px',
+      fileTxt: file === 'segment' ? s.segs : (file === 'init' ? s.init : s.mp4),
+      famLegend: famKeys.map(k => ({label: s.fam[k], c: t.fam[k], tip: s.famTip})),
+      trkLegend: s.trk.map((l, i) => ({label: l, c: t.trk[i]})), trk1: t.trk[0], trk2: t.trk[1], trk3: t.trk[2], slices, chunks: ch,
+      notes: [[t.fam.track, 'solid', 'transparent', s.notes[0]], [t.bg2, 'solid', t.fam.meta, s.notes[1]], [t.bg3, 'dashed', t.tx3, s.notes[2]], [t.bg2, 'solid', t.err, s.notes[3]]].map(a => ({bg: a[0], line: a[1], border: a[2], label: a[3]}))};
+  }
+}
+</script>
+</body>
+</html>

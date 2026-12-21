@@ -25,6 +25,11 @@ body{margin:0}
   <sc-if value="{{isSegments}}" hint-placeholder-val="{{ true }}">
   <div style="flex: 1; min-height: 0; display: flex; flex-direction: {{dir}}; gap: 1px; background: {{t.line}}">
     <div style="flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
+      <sc-if value="{{hasTimeline}}" hint-placeholder-val="{{ false }}">
+        <div style="height: {{tlH}}px; flex: none; position: relative; border-bottom: 1px solid {{t.line}}">
+          <dc-import name="FragmentTimeline" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+        </div>
+      </sc-if>
       <div role="toolbar" aria-label="{{s.filters}}" style="min-height: 34px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 10px; border-bottom: 1px solid {{t.line}}">
         <div role="radiogroup" aria-label="{{s.filters}}" style="display: flex; gap: 4px; flex-wrap: wrap">
           <sc-for list="{{chips}}" as="c" hint-placeholder-count="4">
@@ -154,7 +159,7 @@ body{margin:0}
         </sc-if>
         <sc-if value="{{isBoxDetail}}" hint-placeholder-val="{{ false }}">
           <div style="flex: 1; min-height: 0; position: relative">
-            <dc-import name="BoxTree" lang="{{lang}}" theme="{{theme}}" layout="{{boxLayout}}" hint-size="100%,100%"></dc-import>
+            <dc-import name="BoxTree" lang="{{lang}}" theme="{{theme}}" file="segment" tools="{{ false }}" compact="{{ true }}" layout="{{boxLayout}}" hint-size="100%,100%"></dc-import>
           </div>
         </sc-if>
       </section>
@@ -282,7 +287,7 @@ class Component extends DCLogic {
       dir: side ? 'row' : 'column', hasDetail: detail !== 'none',
       dW: side ? (compact ? '360px' : '460px') : 'auto', dH: side ? 'auto' : (compact ? '210px' : '240px'),
       detailDir: side ? 'column' : 'row',
-      isTsDetail: !cmaf && !dash, isBoxDetail: cmaf || dash, boxLayout: side ? 'stack' : 'row',
+      isTsDetail: !cmaf && !dash, isBoxDetail: cmaf || dash, hasTimeline: cmaf && !side, tlH: compact ? 70 : 84, boxLayout: side ? 'stack' : 'row',
       wide: !compact, searchW: compact ? 150 : 220,
       chips, rows, legend, sel: selR,
       summary: dash ? s.summaryDash(all.length) : s.summary(counts.all, counts.all - counts.recon, counts.recon),

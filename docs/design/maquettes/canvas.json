@@ -7,7 +7,7 @@
  "title": "Media Analyzer — maquettes MVP",
  "launch": {
   "view": "canvas",
-  "page": "ecrans-hls"
+  "page": "boites"
  },
  "pages": [
   {
@@ -20,11 +20,15 @@
   },
   {
    "id": "ecrans-mp4",
-   "name": "3 · M8 — MP4, CMAF, DASH"
+   "name": "3 · M8c — DASH (esquisse)"
   },
   {
    "id": "composants",
    "name": "4 · Système visuel et composants"
+  },
+  {
+   "id": "boites",
+   "name": "5 · M8b — onglet Boîtes"
   }
  ],
  "boards": {
@@ -266,16 +270,6 @@
    "expand": "fill",
    "is_interactive": true
   },
-  "ManifesteSplit.dc.html": {
-   "x": 3446,
-   "y": 1480,
-   "w": 1920,
-   "h": 1080,
-   "title": "Vue Manifeste · variante (b) : partagée avec Segments",
-   "page": "ecrans-hls",
-   "expand": "fill",
-   "is_interactive": true
-  },
   "OpenUrlDialog.dc.html": {
    "x": 6000,
    "y": 2960,
@@ -287,37 +281,37 @@
   },
   "M8bFragment.dc.html": {
    "x": 0,
-   "y": 0,
+   "y": 1480,
    "w": 1920,
    "h": 1080,
-   "title": "M8b — fragment .m4s ouvert seul",
-   "page": "ecrans-mp4",
+   "title": "Segment CMAF seg_0415.m4s ouvert seul — onglet Boîtes et sa carte (FR sombre)",
+   "page": "boites",
    "expand": "fill",
    "is_interactive": true
   },
   "M8bCMAF.dc.html": {
    "x": 2000,
-   "y": 0,
+   "y": 1480,
    "w": 1920,
    "h": 1080,
-   "title": "M8b — variante CMAF : boîtes du segment",
-   "page": "ecrans-mp4",
+   "title": "Variante CMAF — onglet Segments : frise des fragments (G3) et boîtes du segment",
+   "page": "boites",
    "expand": "fill",
    "is_interactive": true
   },
   "M8bMP4.dc.html": {
-   "x": 4000,
+   "x": 0,
    "y": 0,
    "w": 1920,
    "h": 1080,
-   "title": "M8b — fichier MP4 : Transport sans objet",
-   "page": "ecrans-mp4",
+   "title": "MP4 film.mp4 — onglet Boîtes, moov en fin (FR sombre) · Q1 · A bandeau",
+   "page": "boites",
    "expand": "fill",
    "is_interactive": true
   },
   "M8cDASH.dc.html": {
    "x": 0,
-   "y": 1480,
+   "y": 0,
    "w": 1920,
    "h": 1080,
    "title": "M8c — esquisse DASH : arbre et manifeste MPD",
@@ -370,12 +364,12 @@
    "page": "composants"
   },
   "BoxTree.dc.html": {
-   "x": 7050,
-   "y": 4688,
-   "w": 640,
-   "h": 560,
-   "title": "Composant — BoxTree (M8b)",
-   "page": "composants",
+   "x": 0,
+   "y": 5456,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — BoxTree (segment)",
+   "page": "boites",
    "is_interactive": true
   },
   "FragmentInit.dc.html": {
@@ -423,6 +417,160 @@
    "page": "composants",
    "x": 2000,
    "y": 2900
+  },
+  "BoxMP4Clair.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "MP4 — onglet Boîtes (FR clair)",
+   "page": "boites",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "BoxMP4EN.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "MP4 — Boxes tab (EN dark)",
+   "page": "boites",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "BoxPortable.dc.html": {
+   "x": 4000,
+   "y": 1480,
+   "w": 1366,
+   "h": 768,
+   "title": "MP4 — onglet Boîtes, portable 1366 × 768",
+   "page": "boites",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "BoxCarte.dc.html": {
+   "x": 0,
+   "y": 2960,
+   "w": 1920,
+   "h": 1080,
+   "title": "Q1 · B — sous-onglet Carte (carte complète, G1 + G2)",
+   "page": "boites",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "M8bNotes.dc.html": {
+   "x": 2000,
+   "y": 2960,
+   "w": 900,
+   "h": 760,
+   "title": "Décisions proposées (G1 à G5, Q1 à Q4)",
+   "page": "boites"
+  },
+  "BoxQ3A.dc.html": {
+   "x": 0,
+   "y": 4440,
+   "w": 1330,
+   "h": 616,
+   "title": "Q3 · A — états des boîtes en mots (recommandé)",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxQ3B.dc.html": {
+   "x": 1410,
+   "y": 4440,
+   "w": 1330,
+   "h": 616,
+   "title": "Q3 · B — états des boîtes en pictos",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxQ4A.dc.html": {
+   "x": 2820,
+   "y": 4440,
+   "w": 1330,
+   "h": 616,
+   "title": "Q4 · A — 40 000 fragments : groupes de 1 000",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxQ4B.dc.html": {
+   "x": 4230,
+   "y": 4440,
+   "w": 1330,
+   "h": 616,
+   "title": "Q4 · B — 40 000 fragments : par heure puis par 10 min (recommandé)",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxesView.dc.html": {
+   "x": 1410,
+   "y": 5456,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — BoxesView (onglet Boîtes)",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxElst.dc.html": {
+   "x": 2820,
+   "y": 5456,
+   "w": 1330,
+   "h": 616,
+   "title": "BoxTree — elst et liste d’édition (G4)",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxStsz.dc.html": {
+   "x": 4230,
+   "y": 5456,
+   "w": 1330,
+   "h": 616,
+   "title": "BoxTree — stsz paginée (45 000 entrées)",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxInit.dc.html": {
+   "x": 5640,
+   "y": 5456,
+   "w": 1330,
+   "h": 616,
+   "title": "BoxTree — init.mp4 chiffré cbcs",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxMap.dc.html": {
+   "x": 0,
+   "y": 6472,
+   "w": 1330,
+   "h": 170,
+   "title": "Composant — BoxMap, bandeau",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxMapFull.dc.html": {
+   "x": 0,
+   "y": 6722,
+   "w": 1330,
+   "h": 420,
+   "title": "BoxMap — carte complète",
+   "page": "boites",
+   "is_interactive": true
+  },
+  "BoxMapSeg.dc.html": {
+   "x": 0,
+   "y": 7222,
+   "w": 1330,
+   "h": 96,
+   "title": "BoxMap — bandeau d’un segment",
+   "page": "boites"
+  },
+  "FragmentTimeline.dc.html": {
+   "x": 0,
+   "y": 7398,
+   "w": 1330,
+   "h": 84,
+   "title": "Composant — FragmentTimeline (G3)",
+   "page": "boites"
   }
  },
  "order": [
@@ -440,7 +588,6 @@
   "M8SegmentsEN.dc.html",
   "M8Manifeste.dc.html",
   "M8Portable.dc.html",
-  "ManifesteSplit.dc.html",
   "M8Variantes.dc.html",
   "M8Evenements.dc.html",
   "M8Alignement.dc.html",
@@ -468,7 +615,24 @@
   "EventsList.dc.html",
   "AlignmentView.dc.html",
   "BoxTree.dc.html",
-  "FragmentInit.dc.html"
+  "FragmentInit.dc.html",
+  "BoxMP4Clair.dc.html",
+  "BoxMP4EN.dc.html",
+  "BoxPortable.dc.html",
+  "BoxCarte.dc.html",
+  "M8bNotes.dc.html",
+  "BoxQ3A.dc.html",
+  "BoxQ3B.dc.html",
+  "BoxQ4A.dc.html",
+  "BoxQ4B.dc.html",
+  "BoxesView.dc.html",
+  "BoxElst.dc.html",
+  "BoxStsz.dc.html",
+  "BoxInit.dc.html",
+  "BoxMap.dc.html",
+  "BoxMapFull.dc.html",
+  "BoxMapSeg.dc.html",
+  "FragmentTimeline.dc.html"
  ],
  "notes": {
   "ecrans-mvp0": {
@@ -506,9 +670,9 @@
   "ecrans-hls1": {
    "x": 0,
    "y": 1220,
-   "text": "Manifeste, portable 1366 × 768, variante (b) partagée",
+   "text": "Manifeste et portable 1366 × 768",
    "kind": "title1",
-   "maxW": 5366,
+   "maxW": 3366,
    "page": "ecrans-hls"
   },
   "ecrans-hls2": {
@@ -518,22 +682,6 @@
    "kind": "title1",
    "maxW": 6600,
    "page": "ecrans-hls"
-  },
-  "ecrans-mp40": {
-   "x": 0,
-   "y": -260,
-   "text": "M8b — MP4 et CMAF",
-   "kind": "title1",
-   "maxW": 5920,
-   "page": "ecrans-mp4"
-  },
-  "ecrans-mp41": {
-   "x": 0,
-   "y": 1220,
-   "text": "M8c — esquisse DASH",
-   "kind": "title1",
-   "maxW": 1920,
-   "page": "ecrans-mp4"
   },
   "composants0": {
    "x": 0,
@@ -566,6 +714,62 @@
    "kind": "title1",
    "maxW": 9100,
    "page": "composants"
+  },
+  "boites0": {
+   "x": 0,
+   "y": -260,
+   "text": "Contrôles — MP4 non fragmenté, moov en fin",
+   "kind": "title1",
+   "maxW": 5920,
+   "page": "boites"
+  },
+  "boites1": {
+   "x": 0,
+   "y": 1220,
+   "text": "Contrôles — segment CMAF, variante CMAF, portable",
+   "kind": "title1",
+   "maxW": 5366,
+   "page": "boites"
+  },
+  "boites2": {
+   "x": 0,
+   "y": 2700,
+   "text": "Q1 · B et décisions proposées",
+   "kind": "title1",
+   "maxW": 2900,
+   "page": "boites"
+  },
+  "boites3": {
+   "x": 0,
+   "y": 4180,
+   "text": "Q3 (états des boîtes) et Q4 (très gros fichiers)",
+   "kind": "title1",
+   "maxW": 5560,
+   "page": "boites"
+  },
+  "boites4": {
+   "x": 0,
+   "y": 5196,
+   "text": "Composants — arbre et détail",
+   "kind": "title1",
+   "maxW": 6970,
+   "page": "boites"
+  },
+  "boites5": {
+   "x": 0,
+   "y": 6212,
+   "text": "Composants — vues graphiques",
+   "kind": "title1",
+   "maxW": 1330,
+   "page": "boites"
+  },
+  "ecrans-mp40": {
+   "x": 0,
+   "y": -260,
+   "text": "M8c — esquisse DASH",
+   "kind": "title1",
+   "maxW": 1920,
+   "page": "ecrans-mp4"
   }
  },
  "designSystems": []

@@ -98,7 +98,7 @@ const L={
     mp4Tips:{track:'track_ID (tkhd)',sample:'Numéro d’échantillon dans la piste, à partir de 1',ts:'Temps de décodage, timescale 90 000 (mdhd)',cts:'composition_time_offset (ctts ou trun)',pos:'Offset de l’échantillon dans le fichier (stco / trun data_offset)',chunk:'Chunk contenant l’échantillon (stsc)'},
     man:[['URL','https://packager-lab.local/live/ch1/master.m3u8','URL du manifeste maître'],['Version','6','EXT-X-VERSION'],['Type','Direct (pas d’EXT-X-ENDLIST)','Liste non close'],['Variantes','4 · 1 injoignable','EXT-X-STREAM-INF'],['Rendus','2 audio · groupe aud','EXT-X-MEDIA'],['Segments indép.','oui','EXT-X-INDEPENDENT-SEGMENTS'],['Chiffrement','aucun','EXT-X-KEY absent'],['Contrôle','terminé · 6 playlists','Contrôle des manifestes']],
     var:[['Variante','1080p','Sélection dans l’arbre ou la synthèse'],['Débit','6 Mb/s · BANDWIDTH 6 000 000','EXT-X-STREAM-INF'],['Codecs','avc1.640028, mp4a.40.2','CODECS'],['Cible','6 s','EXT-X-TARGETDURATION'],['Fenêtre listée','10 segments · 1 min','412 à 421'],['Sur le serveur','48 non listés (sondage)','Reconstitution possible à l’analyse']],
-    frag:[['sequence_number','415','mfhd'],['baseMediaDecodeTime','26 820 000','tfdt v1'],['Échantillons','150','trun sample_count'],['Durée','6,000 s','Somme des sample_duration'],['emsg','2','Boîtes emsg avant moof']],
+    frag:[['Fragments','3','moof + mdat : 48 + 48 + 54 échantillons'],['sequence_number','1 243 – 1 245','mfhd'],['baseMediaDecodeTime','37 350 000','tfdt v1 du 1er fragment'],['Échantillons','150','trun sample_count'],['Durée','6,000 s','Somme des sample_duration'],['emsg','2','Boîtes emsg avant moof']],
     seqUnknown:[['Codec','inconnu : moov absent','Le segment d’initialisation porte stsd / avcC'],['Résolution','—','Inconnue sans avcC'],['Timescale','supposé 90 000','À confirmer avec mdhd']]},
   en:{title:'Data',export:'Export',exportTip:'Export displayed data as text (Ctrl+Shift+E)',hide:'Hide',hideTip:'Collapse the Data panel (Ctrl+3)',show:'Show data',showTip:'Expand the Data panel (Ctrl+3)',copyTip:'Click to copy the value (Ctrl+C)',soon:'coming soon',typeTip:'Current picture type',scheme:'Scheme',dur:'Duration',
     tabSeq:'Sequence / Picture',tabSeqTip:'Sequence, picture, segment and active events',tabTs:'Transport',tabTsTip:'Timestamps and position in the container',tabMan:'Manifest',tabManTip:'Master manifest properties',
@@ -117,7 +117,7 @@ const L={
     mp4Tips:{track:'track_ID (tkhd)',sample:'Sample number in the track, from 1',ts:'Decoding time, timescale 90,000 (mdhd)',cts:'composition_time_offset (ctts or trun)',pos:'Sample offset in the file (stco / trun data_offset)',chunk:'Chunk holding the sample (stsc)'},
     man:[['URL','https://packager-lab.local/live/ch1/master.m3u8','Master manifest URL'],['Version','6','EXT-X-VERSION'],['Type','Live (no EXT-X-ENDLIST)','Open list'],['Variants','4 · 1 unreachable','EXT-X-STREAM-INF'],['Renditions','2 audio · group aud','EXT-X-MEDIA'],['Indep. segments','yes','EXT-X-INDEPENDENT-SEGMENTS'],['Encryption','none','No EXT-X-KEY'],['Check','complete · 6 playlists','Manifest check']],
     var:[['Variant','1080p','Selected in the tree or summary'],['Bitrate','6 Mb/s · BANDWIDTH 6,000,000','EXT-X-STREAM-INF'],['Codecs','avc1.640028, mp4a.40.2','CODECS'],['Target','6 s','EXT-X-TARGETDURATION'],['Listed window','10 segments · 1 min','412 to 421'],['On the server','48 unlisted (probe)','Reconstruction possible on analysis']],
-    frag:[['sequence_number','415','mfhd'],['baseMediaDecodeTime','26,820,000','tfdt v1'],['Samples','150','trun sample_count'],['Duration','6.000 s','Sum of sample_duration'],['emsg','2','emsg boxes before moof']],
+    frag:[['Fragments','3','moof + mdat: 48 + 48 + 54 samples'],['sequence_number','1,243 – 1,245','mfhd'],['baseMediaDecodeTime','37,350,000','tfdt v1 of the 1st fragment'],['Samples','150','trun sample_count'],['Duration','6.000 s','Sum of sample_duration'],['emsg','2','emsg boxes before moof']],
     seqUnknown:[['Codec','unknown: no moov','The initialization segment carries stsd / avcC'],['Resolution','—','Unknown without avcC'],['Timescale','assumed 90,000','To confirm with mdhd']]}
 };
 const EVTS=[
@@ -164,7 +164,8 @@ class Component extends DCLogic {
         groups.push({title: s.gSeq, rows: s.seqUnknown.map(r => row(r[0], r[1], r[2], {dim: r[1] === '—'}))});
         groups.push({title: s.gFrag, rows: s.frag.map(r => row(r[0], r[1], r[2]))});
       } else {
-        const seq = ott || source === 'mp4' ? s.seqAvc : s.seqHevc;
+        const MP4OV = lang === 'en' ? {Frames: ['45,000', 'stsz.sample_count, track 1'], Duration: ['00:30:00.000', 'mdhd 23,040,000 / 12,800'], 'Average bitrate': ['7.46 Mbit/s', 'Sum of stsz / duration']} : {Images: ['45 000', 'stsz.sample_count, piste 1'], Durée: ['00:30:00.000', 'mdhd 23 040 000 / 12 800'], 'Débit moyen': ['7,46 Mbit/s', 'Somme de stsz / durée']};
+        const seq = ott || source === 'mp4' ? (source === 'mp4' ? s.seqAvc.map(r => MP4OV[r[0]] ? [r[0], MP4OV[r[0]][0], MP4OV[r[0]][1]] : r) : s.seqAvc) : s.seqHevc;
         groups.push({title: s.gSeq, rows: seq.map(r => row(r[0], r[1], r[2]))});
         groups.push({title: s.gPic, rows: [
           row(p.type, ott || source === 'mp4' ? 'IDR (5)' : f.nut + ' (' + f.nutId + ')', pt.type, {badge: f.type, badgeTxt: (ott || source === 'mp4') && f.type === 'I' ? 'IDR' : f.type}),

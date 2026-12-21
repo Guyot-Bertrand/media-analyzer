@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Onglet Boîtes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; gap: 1px; overflow: hidden; background: {{t.line}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <sc-if value="{{tabMode}}" hint-placeholder-val="{{ false }}">
+    <div role="tablist" aria-label="{{s.sub}}" style="height: 30px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; background: {{t.bg1}}">
+      <sc-for list="{{subtabs}}" as="st" hint-placeholder-count="2">
+        <button role="tab" aria-selected="{{st.sel}}" title="{{st.tip}}" onClick="{{st.pick}}" style="display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-bottom: 2px solid {{st.bar}}; background: transparent; color: {{st.color}}; font: inherit; font-weight: {{st.weight}}; cursor: pointer; white-space: nowrap">{{st.label}}</button>
+      </sc-for>
+      <div style="flex: 1"></div>
+      <span style="align-self: center; font-size: 11px; color: {{t.tx3}}">{{s.hint}}</span>
+    </div>
+  </sc-if>
+  <sc-if value="{{showBand}}" hint-placeholder-val="{{ true }}">
+    <div style="height: {{bandH}}px; flex: none; position: relative; background: {{t.bg1}}">
+      <dc-import name="BoxMap" lang="{{lang}}" theme="{{theme}}" file="{{mapFile}}" mode="band" compact="{{compact}}" alone="{{alone}}" sel="{{sel}}" on-pick="{{pick}}" hint-size="100%,100%"></dc-import>
+    </div>
+  </sc-if>
+  <sc-if value="{{showTree}}" hint-placeholder-val="{{ true }}">
+    <div style="flex: 1; min-height: 0; position: relative; background: {{t.bg1}}">
+      <dc-import name="BoxTree" lang="{{lang}}" theme="{{theme}}" file="{{file}}" sel="{{sel}}" on-pick="{{pick}}" states="{{states}}" group="{{group}}" layout="{{layout}}" compact="{{compact}}" search="{{search}}" alone="{{alone}}" hint-size="100%,100%"></dc-import>
+    </div>
+  </sc-if>
+  <sc-if value="{{showFull}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; position: relative; background: {{t.bg1}}">
+      <dc-import name="BoxMap" lang="{{lang}}" theme="{{theme}}" file="{{mapFile}}" mode="full" compact="{{compact}}" alone="{{alone}}" sel="{{sel}}" on-pick="{{pickMap}}" hint-size="100%,100%"></dc-import>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"file":{"editor":"enum","options":["mp4","segment","init","frag"],"default":"mp4"},"map":{"editor":"enum","options":["band","tab","none"],"default":"band"},"sub":{"editor":"enum","options":["tree","map"],"default":"tree"},"states":{"editor":"enum","options":["a","b"],"default":"a"},"group":{"editor":"enum","options":["count","time"],"default":"count"},"layout":{"editor":"enum","options":["row","stack"],"default":"row"},"search":{"editor":"string","default":""},"sel":{"editor":"string","default":""},"alone":{"editor":"boolean","default":false},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg1:'#12161D',line:'#262D39',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF'},light:{bg1:'#FFFFFF',line:'#D8DDE5',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8'}};
+const L={fr:{sub:'Présentation des boîtes',tree:'Arbre',treeTip:'Arbre des boîtes et détail de la boîte sélectionnée',map:'Carte',mapTip:'Carte des octets et entrelacement des pistes (Alt+M)',hint:'Un clic sur la carte sélectionne la boîte dans l’arbre'},
+  en:{sub:'Box presentation',tree:'Tree',treeTip:'Box tree and detail of the selected box',map:'Map',mapTip:'Byte map and track interleaving (Alt+M)',hint:'Clicking the map selects the box in the tree'}};
+const DEF={mp4:'stss1',segment:'tfdt',init:'tenc',frag:'moof15433'};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const file = this.props.file ?? 'mp4';
+    const map = this.props.map ?? 'band';
+    const compact = !!this.props.compact;
+    const sub = this.state.sub ?? this.props.sub ?? 'tree';
+    const sel = this.state.sel || this.props.sel || DEF[file];
+    const tabMode = map === 'tab', hasMap = file !== 'frag' && map !== 'none';
+    const subtabs = [['tree', s.tree, s.treeTip], ['map', s.map, s.mapTip]].map(k => ({label: k[1], tip: k[2], sel: sub === k[0], bar: sub === k[0] ? t.acc : 'transparent', color: sub === k[0] ? t.tx : t.tx2, weight: sub === k[0] ? 600 : 400, pick: () => this.setState({sub: k[0]})}));
+    return {t, s, lang, theme, file, compact, sel, subtabs, alone: !!this.props.alone, tabMode: tabMode && hasMap,
+      mapFile: file === 'frag' ? 'mp4' : file,
+      showBand: hasMap && map === 'band', showTree: !(tabMode && hasMap) || sub === 'tree', showFull: tabMode && hasMap && sub === 'map',
+      bandH: file === 'mp4' ? (compact ? 104 : 152) : (compact ? 88 : 96),
+      states: this.props.states ?? 'a', group: this.props.group ?? 'count', layout: this.props.layout ?? 'row', search: this.props.search || '',
+      pick: id => this.setState({sel: id}), pickMap: id => this.setState({sel: id})};
+  }
+}
+</script>
+</body>
+</html>
