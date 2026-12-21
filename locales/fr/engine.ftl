@@ -465,3 +465,11 @@ hls-group-missing = Groupe { $attribute } « { $group } » cité par la varian
 hls-invalid-uri = URI impossible à résoudre contre l'emplacement de la playlist : { $value }.
 hls-mixed-playlist = Balises de playlist maître et de playlist média mêlées : lue comme une playlist maître.
 hls-findings-capped = Message { $message } trop fréquent : { $omitted } occurrence(s) suivante(s) non gardée(s).
+hls-too-many-entries = Playlist trop longue : { $omitted } { $kind ->
+    [segments] segment(s)
+    [dateranges] EXT-X-DATERANGE
+    [variants] variante(s)
+    [iframe-variants] variante(s) I-frame
+    [renditions] rendu(s)
+   *[session-keys] clé(s) de session
+} écarté(s) au-delà de { $limit } ; les premiers restent analysés.

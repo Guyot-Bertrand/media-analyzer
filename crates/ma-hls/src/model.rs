@@ -5,6 +5,46 @@ use std::sync::Arc;
 
 use url::Url;
 
+/// URI d'un élément, gardée telle qu'écrite avec l'emplacement de la playlist (partagé par tous
+/// ses éléments) : la mémoire du modèle reste proportionnelle au texte lu, quelle que soit la
+/// longueur de l'emplacement. Sa résolution (RFC 3986) a été vérifiée à la lecture ([`Uri::url`]
+/// la refait à la demande).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uri {
+    written: Box<str>,
+    base: Arc<Url>,
+}
+
+impl Uri {
+    pub(crate) fn new(written: &str, base: &Arc<Url>) -> Uri {
+        Uri {
+            written: written.into(),
+            base: Arc::clone(base),
+        }
+    }
+
+    /// URI telle qu'écrite dans la playlist.
+    #[must_use]
+    pub fn as_written(&self) -> &str {
+        &self.written
+    }
+
+    /// Emplacement de la playlist (le même `Arc` pour tous ses éléments).
+    #[must_use]
+    pub fn base(&self) -> &Arc<Url> {
+        &self.base
+    }
+
+    /// URI résolue contre l'emplacement de la playlist. Vérifiée à la lecture : une URI qui
+    /// ne se résout pas n'entre pas dans le modèle (`hls-invalid-uri`).
+    ///
+    /// # Errors
+    /// Seulement si la résolution échoue, ce que la lecture a déjà exclu.
+    pub fn url(&self) -> Result<Url, url::ParseError> {
+        self.base.join(&self.written)
+    }
+}
+
 /// Playlist lue : maître ou média.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Playlist {
@@ -32,7 +72,7 @@ pub struct MasterPlaylist {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Variant {
     pub line: u32,
-    pub uri: Url,
+    pub uri: Uri,
     pub bandwidth: Option<u64>,
     pub average_bandwidth: Option<u64>,
     pub codecs: Option<String>,
@@ -64,7 +104,7 @@ pub struct Rendition {
     pub language: Option<String>,
     pub default: bool,
     pub autoselect: bool,
-    pub uri: Option<Url>,
+    pub uri: Option<Uri>,
 }
 
 /// `EXT-X-PLAYLIST-TYPE`.
@@ -107,7 +147,7 @@ pub struct MediaSegment {
     pub line: u32,
     /// Numéro de séquence : `EXT-X-MEDIA-SEQUENCE` + rang dans la playlist.
     pub seq: u64,
-    pub uri: Url,
+    pub uri: Uri,
     /// Durée déclarée (`EXTINF`), en secondes.
     pub duration: f64,
     pub byterange: Option<ByteRange>,
@@ -135,7 +175,7 @@ pub struct ByteRange {
 /// `EXT-X-MAP` : section d'initialisation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapRef {
-    pub uri: Url,
+    pub uri: Uri,
     pub byterange: Option<ByteRange>,
 }
 
@@ -154,7 +194,7 @@ pub enum KeyMethod {
 pub struct Key {
     pub line: u32,
     pub method: KeyMethod,
-    pub uri: Option<Url>,
+    pub uri: Option<Uri>,
     pub iv: Option<[u8; 16]>,
     pub keyformat: Option<String>,
 }

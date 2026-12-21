@@ -11,9 +11,12 @@ use crate::attr::{self, Attr};
 use crate::messages as msg;
 use crate::model::{
     ByteRange, Cue, CueKind, DateRange, Key, KeyMethod, MapRef, MasterPlaylist, MediaPlaylist,
-    MediaSegment, Playlist, PlaylistType, Rendition, RenditionKind, Variant,
+    MediaSegment, Playlist, PlaylistType, Rendition, RenditionKind, Uri, Variant,
 };
-use crate::{Finding, HlsError, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, MAX_URI_BYTES};
+use crate::{
+    Finding, HlsError, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, MAX_SEGMENTS_PER_PLAYLIST,
+    MAX_URI_BYTES, MAX_VARIANTS_PER_PLAYLIST,
+};
 
 /// Balises reconnues mais pas modélisées (RFC 8216 et sa révision) : ni constat ni effet.
 const IGNORED_TAGS: [&str; 14] = [
@@ -262,6 +265,15 @@ struct PendingVariant {
     v: Variant,
 }
 
+/// Liste pleine : éléments écartés au-delà de son plafond.
+struct Overflow {
+    kind: &'static str,
+    limit: usize,
+    /// Ligne du premier élément écarté.
+    line: u32,
+    omitted: u64,
+}
+
 /// Fonction soumise à une version minimale (RFC 8216 §7) : première ligne d'emploi.
 struct Need {
     feature: &'static str,
@@ -310,6 +322,7 @@ struct Reader<'a> {
     current_key: Option<Arc<Key>>,
     current_map: Option<Arc<MapRef>>,
     last_range_end: Option<(Url, u64)>,
+    overflow: Vec<Overflow>,
 }
 
 fn line_no(index: usize) -> u32 {
@@ -335,6 +348,7 @@ pub fn parse(text: &str, base: &Url) -> Result<(Playlist, Vec<Finding>), HlsErro
             None | Some(_) => return Err(HlsError::NotHls),
         }
     };
+    let base = &Arc::new(base.clone());
     let mut r = Reader {
         header,
         ..Reader::default()
@@ -360,9 +374,31 @@ pub fn parse(text: &str, base: &Url) -> Result<(Playlist, Vec<Finding>), HlsErro
 }
 
 impl<'a> Reader<'a> {
+    /// URI vérifiée et gardée telle qu'écrite ([`Reader::check`]).
+    fn resolve(&mut self, line: u32, uri: &str, base: &Arc<Url>) -> Option<Uri> {
+        self.check(line, uri, base).map(|_| Uri::new(uri, base))
+    }
+
+    /// Liste pleine (`len` ≥ `limit`) : l'élément de la ligne `line` est écarté et compté.
+    fn full(&mut self, kind: &'static str, len: usize, limit: usize, line: u32) -> bool {
+        if len < limit {
+            return false;
+        }
+        match self.overflow.iter_mut().find(|o| o.kind == kind) {
+            Some(o) => o.omitted += 1,
+            None => self.overflow.push(Overflow {
+                kind,
+                limit,
+                line,
+                omitted: 1,
+            }),
+        }
+        true
+    }
+
     /// URI résolue contre `base` ; illisible ou de plus de [`MAX_URI_BYTES`] octets (avant ou
-    /// après résolution) : signalée, `None`.
-    fn resolve(&mut self, line: u32, uri: &str, base: &Url) -> Option<Url> {
+    /// après résolution) : signalée, `None`. Le résultat n'est pas gardé dans le modèle.
+    fn check(&mut self, line: u32, uri: &str, base: &Url) -> Option<Url> {
         let resolved = (uri.len() <= MAX_URI_BYTES)
             .then(|| base.join(uri).ok())
             .flatten()
@@ -391,7 +427,7 @@ impl<'a> Reader<'a> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn tag(&mut self, n: u32, name: &'a str, value: Option<&'a str>, base: &Url) {
+    fn tag(&mut self, n: u32, name: &'a str, value: Option<&'a str>, base: &Arc<Url>) {
         if MASTER_TAGS.contains(&name) {
             self.first_master.get_or_insert(n);
         }
@@ -409,7 +445,14 @@ impl<'a> Reader<'a> {
             "EXT-X-I-FRAME-STREAM-INF" => self.iframe_stream_inf(n, name, value, base),
             "EXT-X-MEDIA" => self.media(n, name, value, base),
             "EXT-X-SESSION-KEY" => {
-                if let Some(k) = self.key(n, name, value, base) {
+                if let Some(k) = self.key(n, name, value, base)
+                    && !self.full(
+                        "session-keys",
+                        self.session_keys.len(),
+                        MAX_VARIANTS_PER_PLAYLIST,
+                        n,
+                    )
+                {
                     self.session_keys.push(k);
                 }
             }
@@ -523,7 +566,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Attributs communs aux deux balises de variante.
-    fn variant_attrs(a: &Attrs<'_>, sink: &mut Sink, uri: Url) -> Variant {
+    fn variant_attrs(a: &Attrs<'_>, sink: &mut Sink, uri: Uri) -> Variant {
         if !a.has("BANDWIDTH") {
             sink.missing(a.line, a.tag, "BANDWIDTH");
         }
@@ -553,15 +596,15 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn stream_inf(&mut self, n: u32, name: &str, value: Option<&str>, base: &Url) {
+    fn stream_inf(&mut self, n: u32, name: &str, value: Option<&str>, base: &Arc<Url>) {
         self.close_pending_variant();
         let a = Attrs::read(name, n, value, &mut self.sink);
         // URI provisoire, remplacée par la ligne qui suit.
-        let v = Self::variant_attrs(&a, &mut self.sink, base.clone());
+        let v = Self::variant_attrs(&a, &mut self.sink, Uri::new("", base));
         self.pending_variant = Some(PendingVariant { line: n, v });
     }
 
-    fn iframe_stream_inf(&mut self, n: u32, name: &str, value: Option<&str>, base: &Url) {
+    fn iframe_stream_inf(&mut self, n: u32, name: &str, value: Option<&str>, base: &Arc<Url>) {
         let mut a = Attrs::read(name, n, value, &mut self.sink);
         // Attributs de EXT-X-STREAM-INF exclus ici (RFC 8216 §4.3.4.3) : signalés, écartés.
         let sink = &mut self.sink;
@@ -582,10 +625,17 @@ impl<'a> Reader<'a> {
             return;
         };
         let v = Self::variant_attrs(&a, &mut self.sink, uri);
-        self.iframe_variants.push(v);
+        if !self.full(
+            "iframe-variants",
+            self.iframe_variants.len(),
+            MAX_VARIANTS_PER_PLAYLIST,
+            n,
+        ) {
+            self.iframe_variants.push(v);
+        }
     }
 
-    fn media(&mut self, n: u32, name: &str, value: Option<&str>, base: &Url) {
+    fn media(&mut self, n: u32, name: &str, value: Option<&str>, base: &Arc<Url>) {
         let a = Attrs::read(name, n, value, &mut self.sink);
         let kind = match a.enumerated("TYPE", &mut self.sink) {
             Some("AUDIO") => RenditionKind::Audio,
@@ -616,6 +666,14 @@ impl<'a> Reader<'a> {
             Some(u) => self.resolve(n, u, base),
             None => None,
         };
+        if self.full(
+            "renditions",
+            self.renditions.len(),
+            MAX_VARIANTS_PER_PLAYLIST,
+            n,
+        ) {
+            return;
+        }
         self.renditions.push(Rendition {
             line: n,
             kind,
@@ -628,7 +686,7 @@ impl<'a> Reader<'a> {
         });
     }
 
-    fn key(&mut self, n: u32, name: &str, value: Option<&str>, base: &Url) -> Option<Key> {
+    fn key(&mut self, n: u32, name: &str, value: Option<&str>, base: &Arc<Url>) -> Option<Key> {
         let a = Attrs::read(name, n, value, &mut self.sink);
         let Some(method_text) = a.enumerated("METHOD", &mut self.sink) else {
             if !a.has("METHOD") {
@@ -646,7 +704,10 @@ impl<'a> Reader<'a> {
         if method != KeyMethod::None && !a.has("URI") {
             self.sink.missing(n, name, "URI");
         }
-        let uri = uri_text.and_then(|u| self.resolve(n, u, base));
+        let resolved = uri_text.and_then(|u| self.check(n, u, base));
+        let uri = uri_text
+            .filter(|_| resolved.is_some())
+            .map(|u| Uri::new(u, base));
         if name == "EXT-X-KEY" {
             if a.has("IV") {
                 self.need("IV", 2, n);
@@ -667,7 +728,9 @@ impl<'a> Reader<'a> {
                     .find(|(k, _)| k.eq_ignore_ascii_case(kf))
                     .map(|(_, d)| *d)
             });
-            let shown_uri = uri.as_ref().map_or(uri_text.unwrap_or(NONE), Url::as_str);
+            let shown_uri = resolved
+                .as_ref()
+                .map_or(uri_text.unwrap_or(NONE), Url::as_str);
             let params = vec![
                 ("method", text(method_text)),
                 ("key_uri", text(shown_uri)),
@@ -686,7 +749,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn map(&mut self, n: u32, name: &str, value: Option<&str>, base: &Url) {
+    fn map(&mut self, n: u32, name: &str, value: Option<&str>, base: &Arc<Url>) {
         self.map_line.get_or_insert(n);
         let a = Attrs::read(name, n, value, &mut self.sink);
         let byterange = a
@@ -757,7 +820,14 @@ impl<'a> Reader<'a> {
             end_on_next: a.flag("END-ON-NEXT", s),
             segment: self.segment_index(),
         };
-        self.dateranges.push(d);
+        if !self.full(
+            "dateranges",
+            self.dateranges.len(),
+            MAX_SEGMENTS_PER_PLAYLIST,
+            n,
+        ) {
+            self.dateranges.push(d);
+        }
     }
 
     fn daterange_invalid(sink: &mut Sink, line: u32, id: Option<&str>, reason: &str) {
@@ -770,8 +840,12 @@ impl<'a> Reader<'a> {
     }
 
     /// Ligne d'URI : termine la variante en attente, sinon un segment.
-    fn uri_line(&mut self, n: u32, line: &'a str, base: &Url) {
+    fn uri_line(&mut self, n: u32, line: &'a str, base: &Arc<Url>) {
         if let Some(mut p) = self.pending_variant.take() {
+            let len = self.variants.len();
+            if self.full("variants", len, MAX_VARIANTS_PER_PLAYLIST, p.line) {
+                return;
+            }
             if let Some(uri) = self.resolve(n, line, base) {
                 p.v.uri = uri;
                 self.variants.push(p.v);
@@ -782,7 +856,12 @@ impl<'a> Reader<'a> {
         let range = self.pending_range.take();
         let discontinuity = std::mem::take(&mut self.pending_discontinuity);
         let pdt = self.pending_pdt.take();
-        let Some(uri) = self.resolve(n, line, base) else {
+        let seg_line = extinf.map_or(n, |e| e.0);
+        let len = self.segments.len();
+        if self.full("segments", len, MAX_SEGMENTS_PER_PLAYLIST, seg_line) {
+            return;
+        }
+        let Some(resolved) = self.check(n, line, base) else {
             return;
         };
         let (seg_line, duration, raw) = extinf.unwrap_or_else(|| {
@@ -792,7 +871,7 @@ impl<'a> Reader<'a> {
         let byterange = range.map(|(len, off, raw_range, range_line)| {
             // Offset implicite : à la suite de la plage du segment précédent, même ressource.
             let implicit = match &self.last_range_end {
-                Some((prev, end)) if *prev == uri => Some(*end),
+                Some((prev, end)) if *prev == resolved => Some(*end),
                 _ => None,
             };
             let offset = off.or(implicit).unwrap_or_else(|| {
@@ -802,11 +881,11 @@ impl<'a> Reader<'a> {
             });
             ByteRange { len, offset }
         });
-        self.last_range_end = byterange.map(|r| (uri.clone(), r.offset.saturating_add(r.len)));
+        self.last_range_end = byterange.map(|r| (resolved, r.offset.saturating_add(r.len)));
         self.segments.push(MediaSegment {
             line: seg_line,
             seq: 0,
-            uri,
+            uri: Uri::new(line, base),
             duration,
             byterange,
             discontinuity,
@@ -819,6 +898,21 @@ impl<'a> Reader<'a> {
 
     fn finish(mut self) -> (Playlist, Vec<Finding>) {
         self.close_pending_variant();
+        for o in std::mem::take(&mut self.overflow) {
+            self.sink.push(
+                o.line,
+                &msg::HLS_TOO_MANY_ENTRIES,
+                Severity::Warning,
+                vec![
+                    ("kind", text(o.kind)),
+                    (
+                        "limit",
+                        Param::UInt(u64::try_from(o.limit).unwrap_or(u64::MAX)),
+                    ),
+                    ("omitted", Param::UInt(o.omitted)),
+                ],
+            );
+        }
         let is_master = self.first_master.is_some();
         if let (Some(a), Some(b)) = (self.first_master, self.first_media) {
             self.sink
