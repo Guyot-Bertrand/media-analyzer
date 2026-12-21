@@ -52,12 +52,11 @@ impl Fixture {
         let server = TestServer::start(dir.path().to_path_buf());
         let cancel = Arc::new(AtomicBool::new(false));
         let client = Arc::new(HttpClient::new(HttpConfig::default()).unwrap());
-        let resolver: Arc<dyn Resolver> = Arc::new(NetResolver {
-            client: Arc::clone(&client),
-            cancel: Arc::clone(&cancel),
-            files: Arc::new(FsResolver),
-            local_files: true,
-        });
+        let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::local(
+            Arc::clone(&client),
+            Arc::clone(&cancel),
+            Arc::new(FsResolver),
+        ));
         Fixture {
             dir,
             server,
@@ -685,12 +684,11 @@ impl Resolver for CountingFiles {
 fn remote_manifest_refuses_file_uris() {
     let fx = Fixture::new();
     let files = Arc::new(CountingFiles(std::sync::atomic::AtomicUsize::new(0)));
-    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver {
-        client: Arc::clone(&fx.client),
-        cancel: Arc::clone(&fx.cancel),
-        files: Arc::clone(&files) as Arc<dyn Resolver>,
-        local_files: false,
-    });
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::remote(
+        Arc::clone(&fx.client),
+        Arc::clone(&fx.cancel),
+        Arc::clone(&files) as Arc<dyn Resolver>,
+    ));
     let path = fx.dir.path().join("s1.ts");
     let mut plan = fx.plan();
     plan[1].uri = Url::from_file_path(&path).unwrap();
@@ -722,4 +720,83 @@ fn remote_manifest_refuses_file_uris() {
         ));
     }
     assert_eq!(files.0.load(Ordering::SeqCst), 0);
+}
+
+#[ma_trace::covers("NET.HTTP.07")]
+#[test]
+fn remote_manifest_locality_without_probing_files() {
+    let fx = Fixture::new();
+    let files = Arc::new(CountingFiles(std::sync::atomic::AtomicUsize::new(0)));
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::remote(
+        Arc::clone(&fx.client),
+        Arc::clone(&fx.cancel),
+        Arc::clone(&files) as Arc<dyn Resolver>,
+    ));
+    // Uniquement des fichiers, sous un manifeste distant : tous refusés, ressource distante.
+    let plan: Vec<SegmentPlan> = (0..2)
+        .map(|i| {
+            plan_item(
+                i,
+                Url::from_file_path(fx.dir.path().join(format!("s{i}.ts"))).unwrap(),
+            )
+        })
+        .collect();
+    let (src, table) = SegmentedSource::build(
+        plan,
+        resolver,
+        fx.ws.create_seg_cache().unwrap(),
+        Arc::new(Identity),
+        Arc::clone(&fx.cancel),
+    )
+    .unwrap();
+    assert_eq!(src.locality(), ma_io::Locality::Remote);
+    assert_eq!(src.len(), 0);
+    assert_eq!(table.rows(0, 2).len(), 2);
+    assert_eq!(files.0.load(Ordering::SeqCst), 0);
+}
+
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn byterange_on_server_without_range_is_one_get_per_read() {
+    let fx = Fixture::new();
+    let all = pattern(9, 3000);
+    std::fs::write(fx.dir.path().join("all.ts"), &all).unwrap();
+    fx.server.fault("/all.ts", Fault::NoHead);
+    fx.server.fault("/all.ts", Fault::NoRange);
+    let uri = fx.server.url("/all.ts");
+    let mut a = plan_item(0, uri.clone());
+    a.byterange = Some(ma_hls::ByteRange {
+        len: 1000,
+        offset: 0,
+    });
+    let mut b = plan_item(1, uri);
+    b.byterange = Some(ma_hls::ByteRange {
+        len: 1200,
+        offset: 1000,
+    });
+    let (src, _table) = fx.build(vec![a, b]).unwrap();
+    assert_eq!(read_all(&src), all[..2200]);
+    // Une requête par segment : la réponse `200` entière sert la plage, sans second essai.
+    assert_eq!(fx.gets("/all.ts"), 2);
+}
+
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn stale_failure_cleared_when_segment_served() {
+    let fx = Fixture::new();
+    let (src, table) = fx.build(fx.plan()).unwrap();
+    fx.server.fault("/s1.ts", Fault::NotFound);
+    let mut buf = [0u8; 10];
+    assert!(src.read_at(1200, &mut buf).is_err());
+    // Le serveur répond de nouveau ; la lecture suivante réussit.
+    fx.server.clear_faults("/s1.ts");
+    assert_eq!(src.read_at(1200, &mut buf).unwrap(), 10);
+    assert_eq!(buf[..], fx.data[1][200..210]);
+    // L'échec ancien ne fait plus marquer le segment absent.
+    assert_eq!(src.resume_after(1200), None);
+    assert!(!matches!(
+        table.rows(1, 1)[0].state,
+        SegmentState::Missing { .. }
+    ));
+    assert_eq!(table.discontinuities().len(), 0);
 }

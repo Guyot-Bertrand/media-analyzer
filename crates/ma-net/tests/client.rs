@@ -617,3 +617,32 @@ fn abandoned_helper_ends_within_read_timeout() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn get_range_or_whole_takes_full_body_from_server_without_range() {
+    let data = pattern(5000);
+    let (_dir, server) = server_with("a.ts", &data);
+    let c = client();
+    let url = server.url("/a.ts");
+    let (body, whole) = c
+        .get_range_or_whole(&url, 100..300, MAX_UNRANGED_BYTES, &no_cancel())
+        .unwrap();
+    assert!(!whole);
+    assert_eq!(body, data[100..300]);
+    server.fault("/a.ts", Fault::NoRange);
+    let (body, whole) = c
+        .get_range_or_whole(&url, 100..300, MAX_UNRANGED_BYTES, &no_cancel())
+        .unwrap();
+    assert!(whole);
+    assert_eq!(body, data);
+    assert_eq!(gets(&server, "/a.ts"), 2);
+    // Ressource entière au-delà du plafond : refusée.
+    let e = c
+        .get_range_or_whole(&url, 100..300, 1000, &no_cancel())
+        .unwrap_err();
+    assert_eq!(e.kind, NetErrorKind::TooLarge);
+    // `get` garde son refus d'une réponse `200` à une plage.
+    let e = c.get(&url, Some(100..300), 200, &no_cancel()).unwrap_err();
+    assert_eq!(e.kind, NetErrorKind::Protocol);
+}
