@@ -1086,8 +1086,9 @@ fn variants_are_capped() {
 }
 
 /// `KEYFORMAT`, `KEYFORMATVERSIONS` et `METHOD` inconnu de plus de `MAX_KEY_ATTRIBUTE_BYTES`
-/// octets : `hls-malformed-attribute`, clé ignorée (la précédente reste en vigueur), comme une
-/// clé illisible. À la limite, la clé est gardée.
+/// octets : `hls-malformed-attribute`, clé gardée, attribut ignoré. Après une clé `NONE`, les
+/// segments suivants restent chiffrés (méthode jamais `NONE`) ; un `METHOD` trop long devient la
+/// méthode inconnue bornée `"unknown"`. À la limite, l'attribut est gardé tel quel.
 #[covers("HLS.PARSE.02")]
 #[test]
 fn over_long_key_attributes_are_refused() {
@@ -1098,27 +1099,40 @@ fn over_long_key_attributes_are_refused() {
         ("KEYFORMATVERSIONS", true),
         ("METHOD", false),
     ] {
-        for (len, kept) in [(max, true), (max + 1, false)] {
-            let v = "x".repeat(len);
-            let v = if quoted { format!("\"{v}\"") } else { v };
+        for (len, ok) in [(max, true), (max + 1, false), (2 << 10, false)] {
+            let raw = "x".repeat(len);
+            let v = if quoted {
+                format!("\"{raw}\"")
+            } else {
+                raw.clone()
+            };
             let key = if attr == "METHOD" {
                 format!("#EXT-X-KEY:METHOD={v},URI=\"k.bin\"")
             } else {
                 format!("#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",{attr}={v}")
             };
             let (m, f) = media(&format!(
-                "{head}#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"a.bin\"\n#EXTINF:6,\ns0.ts\n{key}\n\
-                 #EXTINF:6,\ns1.ts\n#EXT-X-ENDLIST\n"
+                "{head}#EXT-X-KEY:METHOD=NONE\n#EXTINF:6,\ns0.ts\n{key}\n\
+                 #EXTINF:6,\ns1.ts\n#EXTINF:6,\ns2.ts\n#EXT-X-ENDLIST\n"
             ));
-            let k1 = m.segments[1].key.as_ref().unwrap();
-            assert_eq!(
-                k1.method == KeyMethod::SampleAes,
-                !kept,
-                "{attr} {len} : {k1:?}"
-            );
+            for s in &m.segments[1..] {
+                let k = s.key.as_ref().expect("clé gardée");
+                assert_ne!(k.method, KeyMethod::None, "{attr} {len}");
+                match (attr, ok) {
+                    ("METHOD", true) => assert_eq!(k.method, KeyMethod::Other(raw.clone())),
+                    ("METHOD", false) => {
+                        assert_eq!(k.method, KeyMethod::Other("unknown".into()));
+                    }
+                    ("KEYFORMAT", _) => {
+                        assert_eq!(k.method, KeyMethod::Aes128);
+                        assert_eq!(k.keyformat.as_deref(), ok.then_some(raw.as_str()));
+                    }
+                    _ => assert_eq!(k.method, KeyMethod::Aes128),
+                }
+            }
             let bad = of(&f, "hls-malformed-attribute");
-            assert_eq!(bad.is_empty(), kept, "{attr} {len} : {f:?}");
-            if !kept {
+            assert_eq!(bad.is_empty(), ok, "{attr} {len} : {f:?}");
+            if !ok {
                 assert_eq!(bad, [(7, Severity::Error)]);
             }
         }

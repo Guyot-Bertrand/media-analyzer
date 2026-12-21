@@ -44,7 +44,9 @@ pub const MAX_FINDINGS_PER_MESSAGE: usize = 1_000;
 pub const MAX_URI_BYTES: usize = 8 << 10;
 
 /// Longueur maximale d'un `KEYFORMAT`, d'un `KEYFORMATVERSIONS` ou d'un `METHOD` inconnu
-/// (au-delà : `hls-malformed-attribute`, clé ignorée comme une clé illisible).
+/// (au-delà : `hls-malformed-attribute`, clé gardée, attribut ignoré : `KEYFORMAT` absent, ou
+/// méthode inconnue `"unknown"` ; la clé reste en vigueur et ses segments restent chiffrés,
+/// comme pour une URI trop longue).
 pub const MAX_KEY_ATTRIBUTE_BYTES: usize = 1 << 10;
 
 /// Segments (et `EXT-X-DATERANGE`) gardés au plus par playlist média ; au-delà,
