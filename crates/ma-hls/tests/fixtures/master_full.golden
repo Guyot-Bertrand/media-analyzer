@@ -7,4 +7,4 @@ master version=Some(6) independent_segments=false
   rendition l6 Video group="cam" name="Angle 2" lang=None default=false autoselect=false uri=Some("http://h/p/q/cam2/index.m3u8")
   rendition l7 Audio group="aud" name="Deutsch" lang=Some("de") default=false autoselect=false uri=Some("http://h/p/q/audio/de.m3u8")
     key l3 SampleAes uri=Some("skd://key1") iv=None keyformat=Some("com.apple.streamingkeydelivery")
-finding l3 Warning hls-encrypted [("method", Text("SAMPLE-AES")), ("uri", Text("skd://key1")), ("keyformat", Text("com.apple.streamingkeydelivery")), ("drm", Text("FairPlay"))]
+finding l3 Warning hls-encrypted [("method", Text("SAMPLE-AES")), ("key_uri", Text("skd://key1")), ("keyformat", Text("com.apple.streamingkeydelivery")), ("drm", Text("FairPlay"))]

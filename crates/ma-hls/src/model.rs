@@ -1,6 +1,8 @@
 //! Modèle typé d'une playlist HLS. Chaque élément garde le numéro (à partir de 1) de la ligne
 //! du texte d'où il vient : la vue Manifeste et les messages y renvoient.
 
+use std::sync::Arc;
+
 use url::Url;
 
 /// Playlist lue : maître ou média.
@@ -111,11 +113,12 @@ pub struct MediaSegment {
     pub byterange: Option<ByteRange>,
     /// `EXT-X-DISCONTINUITY` précède ce segment.
     pub discontinuity: bool,
-    /// `EXT-X-MAP` en vigueur.
-    pub map: Option<MapRef>,
-    /// Dernière `EXT-X-KEY` en vigueur (`None` sans clé ou après `METHOD=NONE`). Plusieurs clés
+    /// `EXT-X-MAP` en vigueur, partagée par les segments qu'elle couvre.
+    pub map: Option<Arc<MapRef>>,
+    /// Dernière `EXT-X-KEY` en vigueur, partagée par les segments qu'elle couvre (`None` sans clé
+    /// ou après `METHOD=NONE` ; une clé illisible laisse la précédente en vigueur). Plusieurs clés
     /// de suite (plusieurs `KEYFORMAT`) : la dernière ; toutes sont signalées.
-    pub key: Option<Key>,
+    pub key: Option<Arc<Key>>,
     /// `EXT-X-PROGRAM-DATE-TIME` posée sur ce segment, telle qu'écrite.
     pub program_date_time: Option<String>,
 }

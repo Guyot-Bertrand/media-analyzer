@@ -437,9 +437,9 @@ hls-missing-attribute = Élément obligatoire absent : { $attribute } ({ $tag }
 hls-version-too-low = { $feature } demande EXT-X-VERSION { $required } au moins ; la playlist déclare la version { $version }.
 hls-extinf-over-target = Durée de segment { $duration } s au-delà de la durée cible ({ $target } s) une fois arrondie.
 hls-live-playlist = Playlist en direct (sans EXT-X-ENDLIST, ou de type EVENT) : seuls les segments listés à la lecture sont analysés.
-hls-encrypted = Contenu chiffré ({ $method }) : il n'est pas déchiffré. Clé : { $uri ->
+hls-encrypted = Contenu chiffré ({ $method }) : il n'est pas déchiffré. Clé : { $key_uri ->
     [none] non indiquée
-   *[other] { $uri }
+   *[other] { $key_uri }
 }{ $keyformat ->
     [none] {""}
    *[other] , KEYFORMAT { $keyformat }
@@ -454,6 +454,7 @@ hls-daterange-invalid = EXT-X-DATERANGE invalide ({ $id ->
     [missing-id] ID absent
     [missing-start-date] START-DATE absent
     [end-before-start] END-DATE avant START-DATE
+    [negative-planned-duration] PLANNED-DURATION négative
    *[negative-duration] DURATION négative
 }.
 hls-cue-unmatched = { $kind ->
@@ -461,6 +462,6 @@ hls-cue-unmatched = { $kind ->
    *[cue] EXT-X-CUE-OUT sans EXT-X-CUE-IN
 } : coupure sans retour.
 hls-group-missing = Groupe { $attribute } « { $group } » cité par la variante mais défini par aucun EXT-X-MEDIA de ce type.
-hls-invalid-uri = URI impossible à résoudre contre l'emplacement de la playlist : { $uri }.
+hls-invalid-uri = URI impossible à résoudre contre l'emplacement de la playlist : { $value }.
 hls-mixed-playlist = Balises de playlist maître et de playlist média mêlées : lue comme une playlist maître.
 hls-findings-capped = Message { $message } trop fréquent : { $omitted } occurrence(s) suivante(s) non gardée(s).
