@@ -17,6 +17,10 @@ const MAX_INTERVAL_TICKS: u64 = 2_700_000;
 const MEDIAN_OF: usize = 15;
 /// Silence du PID de référence (en arrivée) au-delà duquel un autre PID de PCR le remplace : 1 s.
 const SWITCH_AFTER_TICKS: u128 = 27_000_000;
+/// Rafales sans PCR de référence au-delà desquelles le plafond se lève : 1 s au débit de pointe
+/// le plus bas que justifie la plus grosse rafale vue (ses octets en au plus 100 ms, un
+/// intervalle valide), soit 10 fois ses octets.
+const BURSTS_PER_RELEASE: u64 = 10;
 /// Bits de fraction de l'arrivée gardée en virgule fixe : l'arrondi ne s'accumule pas d'un PCR
 /// de référence à l'autre.
 const FRAC_BITS: u32 = 32;
@@ -63,6 +67,8 @@ struct PidPcr {
     /// Discontinuités déclarées déjà prises en compte par ce PID (voir
     /// [`ArrivalClock::declare`]).
     declared: u64,
+    /// Plus grand nombre d'octets d'un intervalle valide de ce PID (rafale vue la plus grosse).
+    burst: u64,
 }
 
 impl PidPcr {
@@ -75,6 +81,7 @@ impl PidPcr {
             .and_then(|(o0, t0)| Interval::between(o0, t0, offset, ticks, discontinuity));
         self.last = Some((offset, ticks));
         if let Some(iv) = interval {
+            self.burst = self.burst.max(iv.bytes);
             if self.intervals.len() < MEDIAN_OF {
                 self.intervals.push(iv);
             } else {
@@ -132,14 +139,15 @@ impl PidPcr {
 /// - **Plafond** : l'extrapolation ne dépasse pas `T_k + 100 ms` (au-delà, le PCR suivant est
 ///   forcément invalide ou absent). Il se lève par le temps des PCR d'un autre PID de PCR écoulé
 ///   depuis l'ancre (la référence se tait), ou, à défaut, quand les octets reçus depuis l'ancre
-///   dépassent 1 s au débit médian (PCR perdu sans autre PID de PCR : l'arrivée reste au plafond
-///   environ 1 s, puis avance). Voir `ArrivalClock::ceiling` (privé) et son hypothèse.
+///   dépassent 1 s au débit médian et 10 fois la plus grosse rafale vue sur la référence (PCR
+///   perdu sans autre PID de PCR : l'arrivée reste au plafond, environ 1 s à débit constant, puis
+///   avance). Voir `ArrivalClock::ceiling` (privé) et son hypothèse.
 /// - **Arrivée non décroissante** : si une arrivée déjà rendue dépasse `T_k` quand le PCR k
 ///   arrive, l'arrivée ne recule pas : elle reste au plancher (la plus grande arrivée rendue)
 ///   jusqu'à ce que la droite le rattrape. Le plancher ne sert qu'à la valeur rendue : le temps
-///   des PCR `T` n'en hérite jamais. **Bornes**, sous l'hypothèse qu'aucune rafale ne dure plus
-///   d'1 s au débit médian (image I de moins de 25 fois une P, PCR à 40 ms) et hors intervalle
-///   invalide : l'arrivée rendue dans le segment k vaut au plus `max(plancher, temps réel +
+///   des PCR `T` n'en hérite jamais. **Bornes**, sous l'hypothèse qu'aucune rafale ne dépasse à
+///   la fois 1 s au débit médian et 10 fois la plus grosse rafale déjà vue (une image I comme les
+///   précédentes passe, quel que soit son poids face aux P), et hors intervalle invalide : l'arrivée rendue dans le segment k vaut au plus `max(plancher, temps réel +
 ///   100 ms)`, le plancher au plus `T_k + 100 ms` ; l'avance sur le temps des PCR est donc d'au
 ///   plus 100 ms, sans cumul, et l'arrivée ne reste au plancher qu'au plus 100 ms de temps des
 ///   PCR. Au-delà de l'hypothèse, l'avance peut dépasser 100 ms de l'excès de la rafale. Une
@@ -179,8 +187,11 @@ pub struct ArrivalClock {
     /// valides ; jamais celui d'un seul intervalle.
     rate: Option<Interval>,
     /// Débit médian des 15 derniers intervalles valides du PID de référence : lève le plafond
-    /// quand les octets reçus depuis l'ancre dépassent 1 s à ce débit (PCR perdu).
+    /// quand les octets reçus depuis l'ancre dépassent 1 s à ce débit et 10 fois `burst` (PCR
+    /// perdu).
     median: Option<Interval>,
+    /// Plus grande rafale du PID de référence : octets de son plus gros intervalle valide.
+    burst: u64,
     /// Plus grand temps des PCR écoulé sur un autre PID de PCR depuis l'ancre (virgule fixe) :
     /// le plafond le suit (la référence se tait, le temps avance).
     evidence: i128,
@@ -253,6 +264,7 @@ impl ArrivalClock {
             self.evidence = self.evidence.max(i128::from(state.evidence.1) << FRAC_BITS);
         }
         let median = state.median();
+        let burst = state.burst;
         match self.reference {
             None => {
                 self.reference = Some(pid);
@@ -262,6 +274,7 @@ impl ArrivalClock {
                 self.floor = 0;
                 self.rate = median;
                 self.median = median;
+                self.burst = burst;
                 self.history = [
                     Some(RefPcr {
                         offset,
@@ -274,6 +287,7 @@ impl ArrivalClock {
             Some(r) if r == pid => {
                 self.reference_pcr(offset, ticks, discontinuity, median);
                 self.median = median.or(self.median);
+                self.burst = burst;
                 self.reference_last = offset;
             }
             Some(_) => {
@@ -307,6 +321,7 @@ impl ArrivalClock {
                     }
                     self.rate = median.or(self.rate);
                     self.median = median.or(self.median);
+                    self.burst = burst;
                     self.history = [
                         Some(RefPcr {
                             offset,
@@ -400,26 +415,42 @@ impl ArrivalClock {
     }
 
     /// Plafond de l'extrapolation en `offset` (≥ ancre) : `T_k + 100 ms + max(preuve, Δo × débit
-    /// médian − 1 s, 0)`. Un intervalle valide dure au plus 100 ms : l'extrapolation ne dépasse
-    /// pas `T_k + 100 ms`. Le plafond ne se lève que de deux façons : par le temps des PCR d'un
-    /// autre PID de PCR écoulé depuis l'ancre (la référence se tait, un autre programme
-    /// continue : borne basse du temps réel), et, à défaut, quand les octets reçus depuis l'ancre
-    /// dépassent 1 s au débit médian des 15 derniers intervalles valides de la référence (PCR
-    /// perdu sans autre PID de PCR : l'arrivée reste au plafond environ 1 s, puis avance à ce
-    /// débit).
+    /// médian − max(1 s, 10 × rafale × débit médian), 0)`. Un intervalle valide dure au plus
+    /// 100 ms : l'extrapolation ne dépasse pas `T_k + 100 ms`. Le plafond ne se lève que de deux
+    /// façons : par le temps des PCR d'un autre PID de PCR écoulé depuis l'ancre (la référence se
+    /// tait, un autre programme continue : borne basse du temps réel), et, à défaut, quand les
+    /// octets reçus depuis l'ancre dépassent à la fois 1 s au débit médian des 15 derniers
+    /// intervalles valides de la référence et 10 fois sa plus grande rafale (PCR perdu sans autre
+    /// PID de PCR : l'arrivée reste au plafond, puis avance au débit médian).
     ///
-    /// **Hypothèse** : aucune rafale ne dure plus d'1 s au débit médian (une image I de plus de
-    /// 25 fois une P, PCR à 40 ms). Au-delà, le plafond se lève pendant la rafale, et l'avance
-    /// sur le temps réel peut dépasser 100 ms, de l'excès de la rafale sur 1 s au débit médian.
+    /// **Rafale** : les octets du plus gros intervalle valide vu sur la référence (une image I,
+    /// à débit variable). Ils sont passés en au plus 100 ms ; 10 fois ces octets font donc au
+    /// moins 1 s au débit de pointe le plus bas que cette rafale justifie. Une rafale de même
+    /// taille entre deux PCR (image I suivante) ne lève pas le plafond, même si elle dure bien
+    /// plus d'1 s au débit médian (P seules dans la fenêtre des 15 intervalles : RPT.ARRIVAL.02,
+    /// `bars_vbr`, image I de 75 fois une P). À débit constant, la rafale est un intervalle
+    /// ordinaire (10 fois ses octets restent sous 1 s) : seule compte la seconde au débit médian.
+    ///
+    /// **Hypothèse** : aucune rafale ne dépasse à la fois 1 s au débit médian et 10 fois la plus
+    /// grosse rafale déjà vue sur la référence. Au-delà (en pratique, la 1re image I d'un flux
+    /// pris en cours de GOP, plus de 25 fois une P à PCR de 40 ms, quand le débit est déjà
+    /// connu), le plafond se lève pendant la rafale, et l'avance sur le temps réel peut dépasser
+    /// 100 ms, de l'excès de la rafale sur ce seuil. **Coût** : un PCR perdu sans autre PID de
+    /// PCR fige l'arrivée au plafond jusqu'à 10 fois la plus grosse rafale d'octets (à débit
+    /// variable, plus d'1 s de temps réel).
     fn ceiling(&self, offset: u64) -> i128 {
         let (o, t) = self.anchor;
         let max = i128::from(MAX_INTERVAL_TICKS) << FRAC_BITS;
-        let low = self.median.map_or(0, |f| {
-            let bytes = i128::from(offset.saturating_sub(o));
-            ((bytes * i128::from(f.ticks)) << FRAC_BITS) / i128::from(f.bytes)
+        let (low, bursts) = self.median.map_or((0, 0), |f| {
+            let at_median =
+                |bytes: i128| ((bytes * i128::from(f.ticks)) << FRAC_BITS) / i128::from(f.bytes);
+            (
+                at_median(i128::from(offset.saturating_sub(o))),
+                at_median(i128::from(self.burst) * i128::from(BURSTS_PER_RELEASE)),
+            )
         });
         let release = i128::try_from(SWITCH_AFTER_TICKS).unwrap_or(i128::MAX) << FRAC_BITS;
-        t + max + self.evidence.max(low - release).max(0)
+        t + max + self.evidence.max(low - release.max(bursts)).max(0)
     }
 
     /// Instant d'arrivée (ticks de 27 MHz, origine 0 au premier PCR de référence) de l'octet
@@ -898,9 +929,11 @@ mod tests {
         assert!(a >= (2_900 * MS) as i64 && a <= (4_000 * MS) as i64, "{a}");
     }
 
-    /// Cas limite documenté (hypothèse de [`ArrivalClock::ceiling`]) : une rafale de 1,2 s au
-    /// débit médian (image I de 30 fois une P, PCR à 40 ms) lève le plafond pendant la rafale ;
-    /// l'avance dépasse alors 100 ms, d'au plus l'excès de la rafale sur 1 s (200 ms).
+    /// Cas limite documenté (hypothèse de [`ArrivalClock::ceiling`]) : une **première** rafale de
+    /// 1,2 s au débit médian (image I de 30 fois une P, PCR à 40 ms, aucune rafale comparable
+    /// vue avant) lève le plafond pendant la rafale ; l'avance dépasse alors 100 ms, d'au plus
+    /// l'excès de la rafale sur 1 s (200 ms). Les rafales suivantes de même taille ne le lèvent
+    /// plus (`periodic_dense_i_frame_does_not_lift_the_ceiling`).
     #[test]
     fn burst_beyond_one_second_at_median_is_the_documented_limit() {
         let points = drive(30, |_| 40, |k| if k == 10 { 150_000 } else { 5_000 });
@@ -1014,5 +1047,20 @@ mod tests {
         // 40 000 octets en 60 ms : 40,5 ticks par octet ; 10 000 octets plus loin, +15 ms.
         let a = c.arrival(50_000).unwrap();
         assert!((a - (75 * MS) as i64).abs() <= 1, "{a}");
+    }
+
+    /// RPT.ARRIVAL.02 (M8a, Tâche 9) : TS à débit variable, PCR à 40 ms, une image I de 60 fois
+    /// une P toutes les 25 images (la 1re au début du flux, comme `bars_vbr`) : la rafale d'une
+    /// image I dure 2,4 s au débit médian (fait de P seules dès que la fenêtre des 15 intervalles
+    /// ne contient plus d'image I), mais les PCR qui l'encadrent sont à 40 ms. L'arrivée ne
+    /// dépasse pas le temps des PCR de plus de 100 ms (plafond), à chaque image I.
+    #[ma_trace::covers("RPT.ARRIVAL.02")]
+    #[test]
+    fn periodic_dense_i_frame_does_not_lift_the_ceiling() {
+        let points = drive(80, |_| 40, |k| if k % 25 == 0 { 60_000 } else { 1_000 });
+        assert!(points.len() >= 75, "{}", points.len());
+        for &(t, a) in &points {
+            assert!(a >= t && a - t <= (100 * MS) as i64, "T = {t} : {a}");
+        }
     }
 }

@@ -115,6 +115,10 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "ts_two_videos",
         "deux vidéos dans un programme, alignement de DATA.ALIGN.01 (M8-0, Tâche 4)",
     ),
+    (
+        "bars_vbr",
+        "mire à débit variable, arrivée extrapolée de RPT.ARRIVAL.02 (M8a, Tâche 9)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].
