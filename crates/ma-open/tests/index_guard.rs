@@ -111,6 +111,10 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "h264_360p_afd",
         "AFD inséré, affichage de DATA.PIC.01 (M7, Tâche 9 de la 3e partie)",
     ),
+    (
+        "ts_two_videos",
+        "deux vidéos dans un programme, alignement de DATA.ALIGN.01 (M8-0, Tâche 4)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].

@@ -585,6 +585,37 @@ ind = "2.5"
 pid = 0x105
 reason = "Teletext (un PES à PTS, un sans) : hors du champ de 2.5 pour la même raison que 0x104"
 
+# Un programme à deux vidéos H.264 (0x100 à 25 i/s, 0x110 à 50 i/s décalée de 1,5 s), audio MPEG-1 Layer II
+# (0x101), 20 s. Les PTS de 0x110 reculent de 10 s à une image IDR (vers 10 s), sans
+# `discontinuity_indicator` ; ni 0x100 ni l'audio ne rompent. Sert aux tests d'alignement d'un programme
+# à plusieurs vidéos (M8-0, DATA.ALIGN.01). Valeurs de `[file.two_videos]` relevées avec `ffprobe`.
+
+[[file]]
+name = "ts_two_videos"
+file = "ts_two_videos.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "two_videos"]
+big = false
+
+[file.two_videos]
+second_fps = 50
+second_frames = 925
+first_pts = 133200
+second_first_pts = 268200
+offset_ticks = 135000
+break_decode_idx = 450
+break_pts_before = 1074600
+break_pts_after = 178200
+break_back_ticks = 900000
+
 # Recette de ts_tracks avec `-output_ts_offset` (celui de h264_720p_pts_wrap) : les PTS de toutes les pistes franchissent 2^33 vers 3,7 s.
 
 [[file]]
