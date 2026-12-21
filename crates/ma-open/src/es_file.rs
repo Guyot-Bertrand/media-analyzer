@@ -1205,6 +1205,14 @@ impl ReadAt for Direct {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         self.0.source().read_at(offset, buf)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.0.source().resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.0.source().failure_start(offset)
+    }
 }
 
 // ------------------------------------------------------------------ source d'AU

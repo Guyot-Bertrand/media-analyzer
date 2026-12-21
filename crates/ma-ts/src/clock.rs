@@ -205,11 +205,29 @@ impl ArrivalClock {
         ArrivalClock::default()
     }
 
-    /// Discontinuité déclarée hors bande (ressource segmentée) atteinte : le PCR suivant de
-    /// chaque PID de PCR est lu comme s'il portait `discontinuity_indicator` (aucun intervalle
-    /// à travers la jonction). O(1).
-    pub fn declare(&mut self) {
+    /// Discontinuité déclarée hors bande (ressource segmentée) atteinte au paquet d'offset
+    /// `offset` : le PCR suivant de chaque PID de PCR est lu comme s'il portait
+    /// `discontinuity_indicator` (aucun intervalle à travers la jonction), et l'arrivée repart
+    /// de la plus grande déjà rendue : les octets d'avant `offset` qui ne sont pas arrivés
+    /// (segment perdu, sauté par la lecture) ne comptent pas comme du temps écoulé. O(1).
+    pub fn declare(&mut self, offset: u64) {
         self.declared = self.declared.wrapping_add(1);
+        if offset <= self.anchor.0 {
+            return;
+        }
+        let Some(t) = self
+            .returned
+            .take()
+            .or_else(|| self.arrival_fixed(self.reference_last))
+        else {
+            return;
+        };
+        self.anchor = (offset, t);
+        self.floor = t;
+        self.evidence = 0;
+        for p in self.history.iter_mut().flatten() {
+            p.time = None;
+        }
     }
 
     /// PCR brut vu sur `pid`, dans le paquet d'offset `offset` (offsets croissants) ;
@@ -513,6 +531,40 @@ mod tests {
         assert_eq!(c.median_rate_bps(), None);
         c.see(0x100, 30_000, pcr_of(30_000 * TPB as u64), false);
         assert_eq!(c.median_rate_bps(), Some(4_000_000));
+    }
+
+    #[ma_trace::covers("SEG.MISSING.01")]
+    #[test]
+    fn declared_gap_is_not_elapsed_time() {
+        // 1 s de multiplex CBR, puis 2 s d'octets perdus (sautés par la lecture), puis la suite
+        // avec une base de PCR quelconque : l'arrivée repart de la dernière rendue.
+        let mut c = ArrivalClock::new();
+        let mut last = (0, 0);
+        for (o, pcr) in cbr(1_000) {
+            if pcr.is_some() {
+                c.see(0x100, o, pcr_of(o * TPB as u64), false);
+            }
+            if let Some(a) = c.arrival(o) {
+                last = (o, a);
+            }
+        }
+        let gap = 2 * 27_000_000 / TPB as u64 / 188 * 188;
+        let resume = last.0 + 188 + gap;
+        c.declare(resume);
+        for (o, pcr) in cbr(1_000) {
+            let o = resume + o;
+            if pcr.is_some() {
+                c.see(0x100, o, pcr_of(5_000_000_000 + o * TPB as u64), false);
+            }
+            let a = c.arrival(o).unwrap();
+            // Jamais de recul, jamais le temps des octets perdus (2 s).
+            assert!(a >= last.1, "offset {o} : {a} < {}", last.1);
+            assert!(
+                a - last.1 < 27_000_000 + 27_000_000 / 10,
+                "offset {o} : {a}"
+            );
+            last.1 = a;
+        }
     }
 
     #[test]

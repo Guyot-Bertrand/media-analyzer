@@ -73,6 +73,14 @@ impl<S: ReadAt> ReadAt for LatencySource<S> {
         std::thread::sleep(self.latency);
         self.inner.read_at(offset, buf)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.inner.resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.inner.failure_start(offset)
+    }
 }
 
 /// Simule un fichier tronqué : `len()` reste celui de l'ouverture, mais rien n'existe
@@ -104,6 +112,14 @@ impl<S: ReadAt> ReadAt for TruncatingSource<S> {
         }
         let n = usize::try_from(self.cut_at - offset).map_or(buf.len(), |a| a.min(buf.len()));
         self.inner.read_at(offset, &mut buf[..n])
+    }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.inner.resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.inner.failure_start(offset)
     }
 }
 

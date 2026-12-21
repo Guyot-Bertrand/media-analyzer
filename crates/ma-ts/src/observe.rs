@@ -156,7 +156,7 @@ impl<'a> Observers<'a> {
             return;
         }
         if !matches!(ev, ScanEvent::Resync { .. }) && self.disc.hit(event_offset(ev)) {
-            self.clock.declare();
+            self.clock.declare(event_offset(ev));
         }
         if let ScanEvent::Packet(p) = ev
             && let Some(af) = p.packet.adaptation

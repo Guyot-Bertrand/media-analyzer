@@ -28,6 +28,10 @@ pub struct PcrRow {
     pub offset: u64,
     /// Ticks de 27 MHz, déroulés.
     pub pcr: i64,
+    /// `discontinuity_indicator` du paquet, ou discontinuité déclarée hors bande
+    /// (`EXT-X-DISCONTINUITY`, segment perdu) : l'indexeur la lit comme un indicateur
+    /// synthétique sur le 1er paquet de chaque PID après la jonction, donc marquée ici si ce
+    /// paquet porte un PCR.
     pub discontinuity: bool,
 }
 

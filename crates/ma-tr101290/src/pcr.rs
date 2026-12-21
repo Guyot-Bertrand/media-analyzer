@@ -491,6 +491,8 @@ struct Track {
     last: Option<(Slot, u64, i64)>,
     /// `discontinuity_indicator` vu sur un paquet du PID depuis le dernier PCR.
     flagged: bool,
+    /// Discontinuités déclarées déjà vues par ce PID ([`PcrChecks::declare`]).
+    declared_seen: u32,
     ring: VecDeque<Entry>,
     mean: MeanLine,
     slice: Option<PcrInfoRow>,
@@ -504,6 +506,7 @@ impl Track {
         Track {
             last: None,
             flagged: false,
+            declared_seen: 0,
             ring: VecDeque::with_capacity(RING + 1),
             mean: MeanLine::new(width),
             slice: None,
@@ -576,6 +579,8 @@ pub(crate) struct PcrChecks {
     ref_seen: Option<(u16, i64)>,
     /// Époque : nombre de changements du temps de référence ; ses derniers temps.
     epoch: u64,
+    /// Discontinuités déclarées atteintes ([`PcrChecks::declare`]).
+    declared: u32,
     ref_times: VecDeque<(u64, i64)>,
     /// Offset du dernier créneau vu (fin du flux, pour `finish`).
     last_offset: u64,
@@ -609,6 +614,7 @@ impl PcrChecks {
             ref_now: None,
             ref_seen: None,
             epoch: 0,
+            declared: 0,
             ref_times: VecDeque::with_capacity(REF_TIMES + 1),
             last_offset: 0,
             steps: 0,
@@ -865,10 +871,9 @@ impl PcrChecks {
     /// Discontinuité déclarée hors bande atteinte : le PCR suivant de chaque PID de PCR est lu
     /// comme s'il portait `discontinuity_indicator` (ni 2.3b, ni intervalle 2.3a ou 2.4 à
     /// travers la jonction).
+    /// O(1) : chaque PID constate la nouvelle déclaration à son PCR suivant.
     pub(crate) fn declare(&mut self) {
-        for t in self.tracks.iter_mut().flatten() {
-            t.flagged = true;
-        }
+        self.declared = self.declared.wrapping_add(1);
     }
 
     /// Un 1.4 sur le PID `pid` au paquet `packet` (lien de cause).
@@ -919,7 +924,12 @@ impl PcrChecks {
     ) {
         let at = usize::from(pid) % PIDS;
         let width = self.bucket_width;
-        let track = self.tracks[at].get_or_insert_with(|| Box::new(Track::new(width)));
+        let declared = self.declared;
+        let track = self.tracks[at].get_or_insert_with(|| {
+            let mut t = Track::new(width);
+            t.declared_seen = declared;
+            Box::new(t)
+        });
         let st = &mut self.pids[at];
         st.pcrs += 1;
         st.last_slot = Some(slot);
@@ -927,7 +937,8 @@ impl PcrChecks {
         // Cause : premier 1.4 dans [PCR précédent, ce PCR] ; aucun avant le premier PCR.
         let cause = st.cc_pending.take().filter(|_| track.last.is_some());
         st.cc_pending = (st.cc_last == Some(slot.index)).then_some(slot.index);
-        let disc = disc || std::mem::take(&mut track.flagged);
+        let crossed = std::mem::replace(&mut track.declared_seen, declared) != declared;
+        let disc = disc || std::mem::take(&mut track.flagged) || crossed;
         let cause_of =
             |c: Option<u64>| c.map(|packet| Cause::indicator(Indicator::Continuity, packet));
         // `valid` : intervalle valide pour 2.4 ; `continuous` : la droite de la minute continue
@@ -980,6 +991,12 @@ impl PcrChecks {
             }
         };
         track.last = Some((slot, raw, y));
+        if crossed {
+            // Jonction déclarée (segment perdu compris) : aucun intervalle 2.3a à travers elle,
+            // ses octets d'avant ne sont pas forcément arrivés ; une candidate est oubliée.
+            rep_check = None;
+            self.rep_pending.remove(&pid);
+        }
         if self.rep_on {
             if let Some((since, measured)) = rep_check {
                 self.repetition_at_pcr(slot, pid, since, measured, cause_of(cause), programs, out);

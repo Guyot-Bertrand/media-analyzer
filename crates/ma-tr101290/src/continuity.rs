@@ -25,6 +25,8 @@ struct PidCc {
     dups: u8,
     /// Perte de synchronisation déjà vue par ce PID (numéro d'époque).
     loss_seen: u32,
+    /// Discontinuités déclarées déjà vues par ce PID ([`Continuity::reanchor_all`]).
+    declared_seen: u32,
     /// Paquet TEI à citer, et nombre de paquets à charge utile qui le citent encore.
     tei: Option<(u64, u8)>,
     /// Paquet du PID vu par la continuité.
@@ -57,6 +59,8 @@ pub(crate) struct Continuity {
     loss_epoch: u32,
     /// Paquet du dernier 1.1.
     loss_packet: u64,
+    /// Discontinuités déclarées atteintes ([`Continuity::reanchor_all`]).
+    declared: u32,
 }
 
 impl Continuity {
@@ -65,6 +69,7 @@ impl Continuity {
             pids: vec![PidCc::default(); PIDS],
             loss_epoch: 0,
             loss_packet: 0,
+            declared: 0,
         }
     }
 
@@ -87,12 +92,9 @@ impl Continuity {
 
     /// Discontinuité déclarée hors bande (ressource segmentée) atteinte : le paquet suivant de
     /// chaque PID devient la référence, sans erreur (comme un `discontinuity_indicator` sur
-    /// chacun).
+    /// chacun). O(1) : chaque PID constate la nouvelle déclaration à son paquet suivant.
     pub(crate) fn reanchor_all(&mut self) {
-        for st in &mut self.pids {
-            st.last = None;
-            st.dups = 0;
-        }
+        self.declared = self.declared.wrapping_add(1);
     }
 
     /// Paquet ignoré (option TEI « ignorer ») : le paquet suivant du PID devient la référence.
@@ -110,9 +112,14 @@ impl Continuity {
         payload: bool,
         discontinuity: bool,
     ) -> (CcVerdict, Option<Cause>) {
-        let (epoch, loss_packet) = (self.loss_epoch, self.loss_packet);
+        let (epoch, loss_packet, declared) = (self.loss_epoch, self.loss_packet, self.declared);
         let st = self.pid(pid);
         st.seen = true;
+        if st.declared_seen != declared {
+            st.declared_seen = declared;
+            st.last = None;
+            st.dups = 0;
+        }
         let cc = cc & 0x0F;
         if !payload {
             if discontinuity {
