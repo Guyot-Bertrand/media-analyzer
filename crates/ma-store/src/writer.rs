@@ -7,6 +7,14 @@
 //! [`ReportWriter`] (sourdine, `seq`, compteurs, texte de la recherche). Les analyses courantes
 //! sont tenues ici ([`LiveRuns`]) : `BeginRun` remplace l'analyse précédente du genre, et tout lot
 //! d'une analyse qui n'est plus courante est jeté.
+//!
+//! La file compte des lots, pas des lignes : la borne mémoire au pire reste
+//! [`WRITE_QUEUE`] × [`MAX_BATCH_ROWS`] (plus la transaction en cours,
+//! [`MAX_UNCOMMITTED_BATCHES`]), et la file n'est pas approfondie. C'est aux producteurs
+//! d'envoyer des lots pleins : l'indexeur réunit les unités de tous les programmes dans un même
+//! envoi à chaque publication (lots de `MAX_BATCH_ROWS`, segments et horizons sur le dernier),
+//! au lieu d'un reste par programme qui faisait déborder la file à chaque publication et
+//! bloquait l'indexeur pendant que l'écrivain, ensuite, attendait.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

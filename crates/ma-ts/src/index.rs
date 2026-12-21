@@ -2821,12 +2821,15 @@ impl<'o> Indexer<'o> {
     /// Lots d'unités prêts pleins : envoyés tout de suite (hors de tout verrou), avec les
     /// segments de leurs pistes.
     fn drain_units(&mut self) -> Result<(), StoreError> {
-        for (rows, segs) in self.units.take_full(&self.epochs) {
-            self.out
-                .store
-                .put_units_with_segments(rows, segs, Vec::new())?;
+        let (mut rows, mut segs) = (Vec::new(), Vec::new());
+        for (r, s) in self.units.take_full(&self.epochs) {
+            rows.extend(r);
+            segs.extend(s);
         }
-        Ok(())
+        if rows.is_empty() && segs.is_empty() {
+            return Ok(());
+        }
+        self.out.store.put_units_with_segments(rows, segs, Vec::new())
     }
 
     /// Envoie unités, segments de piste et horizons de tous les programmes ; `finished` :
@@ -2835,15 +2838,22 @@ impl<'o> Indexer<'o> {
         if self.units.dirty() {
             self.drain_units()?;
         }
+        // Tous les programmes dans un même envoi : lots pleins (MAX_BATCH_ROWS), pas un reste
+        // par programme ; segments et horizons sur le dernier lot, publiés une fois toutes ces
+        // unités validées.
+        let (mut rows, mut track_segs, mut horizons) = (Vec::new(), Vec::new(), Vec::new());
         for program in self.units.programs() {
-            let (rows, track_segs, horizons) =
-                self.units
-                    .publish(program, finished, position, &self.epochs);
-            if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() {
-                self.out
-                    .store
-                    .put_units_with_segments(rows, track_segs, horizons)?;
-            }
+            let (r, s, h) = self
+                .units
+                .publish(program, finished, position, &self.epochs);
+            rows.extend(r);
+            track_segs.extend(s);
+            horizons.extend(h);
+        }
+        if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() {
+            self.out
+                .store
+                .put_units_with_segments(rows, track_segs, horizons)?;
         }
         Ok(())
     }
