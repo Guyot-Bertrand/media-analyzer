@@ -1329,23 +1329,22 @@ impl Workspace {
         low_disk_message(&self.dir, free_disk_bytes(&self.dir)?, self.max_bytes()?)
     }
 
-    /// Vrai si les bases et caches **de l'instance** (pas ceux des autres instances) dépassent
-    /// la borne une fois les caches vidés,
-    /// c'est-à-dire si les bases seules (`.sqlite`, `-wal`, `-shm`) la dépassent. Les caches
-    /// cèdent d'abord la place (segments les moins récemment lus en premier). Toujours faux sans
-    /// borne. Quelques `stat` par base ouverte : à appeler de loin en loin (l'indexeur le fait
-    /// toutes les 4 096 entrées).
+    /// Vrai si les bases ouvertes **de l'instance** seules (`.sqlite`, `-wal`, `-shm`) dépassent
+    /// la borne : les caches, eux, cèdent toujours la place. Avant de conclure, les segments en
+    /// cache sont libérés (les moins récemment lus en premier) jusqu'à ce que bases, caches et
+    /// écritures de segments en cours tiennent dans la borne, ou que les caches soient vides.
+    /// Les écritures en cours (place réservée, non libérable) ne rendent jamais vrai : elles ne
+    /// peuvent pas arrêter l'indexation. Toujours faux sans borne. Quelques `stat` par base
+    /// ouverte : à appeler de loin en loin (l'indexeur le fait toutes les 4 096 entrées).
     pub fn over_budget(&self) -> bool {
         let Some(max) = self.max_bytes() else {
             return false;
         };
         let bases = self.bases_bytes();
-        if bases > max {
-            return true;
-        }
         let _g = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
-        self.shrink_caches(max - bases);
-        bases.saturating_add(self.caches_bytes()) > max
+        let reserved = self.reserved_bytes();
+        self.shrink_caches(max.saturating_sub(bases.saturating_add(reserved)));
+        bases > max
     }
 
     /// Vide l'espace de travail : supprime les bases et caches laissés par l'instance elle-même
@@ -1437,13 +1436,14 @@ impl Workspace {
     }
 
     /// Libère les segments les moins récemment lus, tous caches confondus, jusqu'à ce que les
-    /// caches tiennent dans `target` octets. À appeler sous `budget`.
+    /// segments en cache (hors écritures en cours) tiennent dans `target` octets. À appeler sous
+    /// `budget`.
     fn shrink_caches(&self, target: u64) {
         let caches = self.live_caches();
         loop {
             let total = caches
                 .iter()
-                .map(|c| c.charged_bytes())
+                .map(|c| c.bytes())
                 .fold(0u64, u64::saturating_add);
             if total <= target {
                 return;
@@ -1464,15 +1464,27 @@ impl Workspace {
         self.seg_clock.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Octets réservés par les écritures de segments en cours, tous caches de l'instance.
+    fn reserved_bytes(&self) -> u64 {
+        self.live_caches()
+            .iter()
+            .map(|c| c.reserved())
+            .fold(0u64, u64::saturating_add)
+    }
+
     /// Fait la place d'un segment de `len` octets dans les caches : rend faux sans rien libérer
-    /// si le segment ne tient pas même caches vidés (bases seules plus `len` au-delà de la borne).
-    /// À appeler sous la garde rendue par [`Workspace::budget_guard`].
+    /// si le segment ne tient pas même caches vidés (bases, écritures en cours des caches et
+    /// `len` au-delà de la borne). À appeler sous la garde rendue par
+    /// [`Workspace::budget_guard`] ; l'appelant réserve `len` sous la même garde.
     pub(crate) fn make_room(&self, len: u64) -> bool {
         let Some(max) = self.max_bytes() else {
             return true;
         };
-        let bases = self.bases_bytes();
-        let Some(target) = max.checked_sub(bases).and_then(|r| r.checked_sub(len)) else {
+        let fixed = self
+            .bases_bytes()
+            .saturating_add(self.reserved_bytes())
+            .saturating_add(len);
+        let Some(target) = max.checked_sub(fixed) else {
             return false;
         };
         self.shrink_caches(target);
