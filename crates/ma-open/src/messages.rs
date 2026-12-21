@@ -58,6 +58,13 @@ pub(crate) const RECOVERY_UNRESOLVED: MsgDef = MsgDef {
     params: &["frames"],
 };
 
+/// Playlist de plus de `max` segments (`ma_open::ott::MAX_SEGMENTS`) : variante refusée
+/// (`count` : segments listés). Identifiant aussi porté par `IoError::InvalidData`.
+pub const OTT_TOO_MANY_SEGMENTS: MsgDef = MsgDef {
+    id: "ott-too-many-segments",
+    params: &["count", "max"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -70,6 +77,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_ABANDONED,
     OPEN_ANALYSIS_SETTINGS,
     RECOVERY_UNRESOLVED,
+    OTT_TOO_MANY_SEGMENTS,
 ];
 
 #[cfg(test)]

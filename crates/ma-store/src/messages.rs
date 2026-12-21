@@ -23,10 +23,18 @@ pub(crate) const WORKDIR_FALLBACK_REMOTE: MsgDef = MsgDef {
 };
 
 /// Borne de l'espace de travail atteinte par la base seule (réglage `workspace.max_size_mib`,
-/// `max` en Mio) : l'indexation s'arrête comme une annulation, résultats partiels gardés ; ou
-/// segment plus gros que la place libérable, servi sans être gardé en cache.
+/// `max` en Mio) : l'indexation s'arrête comme une annulation, résultats partiels gardés. Un
+/// segment refusé par le cache a son propre message ([`CACHE_FULL`]).
 pub const WORKSPACE_FULL: MsgDef = MsgDef {
     id: "store-workspace-full",
+    params: &["max"],
+};
+
+/// Segment d'une source segmentée plus gros que la place libérable de l'espace de travail
+/// (`max` en Mio) : servi sans être gardé en cache, l'indexation continue. Signalé une fois par
+/// contenu (par la source segmentée de `ma-open`).
+pub const CACHE_FULL: MsgDef = MsgDef {
+    id: "store-cache-full",
     params: &["max"],
 };
 
@@ -49,6 +57,7 @@ pub const MESSAGES: &[MsgDef] = &[
     WORKDIR_UNSAFE,
     WORKDIR_FALLBACK_REMOTE,
     WORKSPACE_FULL,
+    CACHE_FULL,
     WORKSPACE_LOW_DISK,
     WORKSPACE_BUSY,
 ];

@@ -33,6 +33,7 @@
 mod check;
 mod es_file;
 mod messages;
+pub mod ott;
 mod readers;
 mod registry;
 mod syntax;
@@ -47,8 +48,8 @@ pub use messages::MESSAGES;
 pub use readers::{EsReader, TsReader};
 pub use registry::{
     AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, ForcedFormat, FormatKind, FormatReader,
-    FrameAt, FrameInfo, FsResolver, Input, Location, MediaFile, OpenError, OpenOptions, Registry,
-    Resolver, RootKind, VideoTrack,
+    FrameAt, FrameInfo, FsResolver, Input, LOCATION_UNSUPPORTED, LOCATION_VARIANT, Location,
+    MediaFile, OpenError, OpenOptions, Registry, Resolver, RootKind, VariantRef, VideoTrack,
 };
 pub use syntax::{FrameData, FrameSyntax, MAX_POC_WALK, SeqStats, SyntaxAccess, SyntaxError};
 pub use task::{OpenStatus, OpenTask, Opener};

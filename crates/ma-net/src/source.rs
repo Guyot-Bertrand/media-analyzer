@@ -193,4 +193,8 @@ impl SourceImpl for HttpSource {
     fn locality(&self) -> Locality {
         Locality::Remote
     }
+
+    fn is_in_memory(&self) -> bool {
+        HttpSource::is_in_memory(self)
+    }
 }

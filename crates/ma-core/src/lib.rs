@@ -1,9 +1,11 @@
 //! Types partagés du moteur de Media Analyzer : codec et entrées d'index (`media`), horodatages
 //! et déroulement des compteurs 33 bits (`time`), messages identifiés par une clé Fluent
 //! (`message`), indicateurs TR 101 290 (`tr`), pistes et unités horodatées (`track`),
-//! interprétations des champs de syntaxe et code temporel (`syntax`). Aucune dépendance, aucun
+//! interprétations des champs de syntaxe et code temporel (`syntax`), discontinuités déclarées
+//! d'une ressource segmentée (`discontinuities`). Aucune dépendance, aucun
 //! `unsafe`, aucun texte en langue naturelle.
 
+mod discontinuities;
 mod media;
 mod message;
 mod signal;
@@ -12,6 +14,7 @@ mod time;
 mod tr;
 mod track;
 
+pub use discontinuities::{DiscCursor, Discontinuities};
 pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
 };
