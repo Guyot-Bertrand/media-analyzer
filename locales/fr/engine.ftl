@@ -55,6 +55,7 @@ open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou
 # Index d'un flux élémentaire brut (ma-open)
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
 ott-too-many-segments = La playlist compte { $count } segments, au-delà de la limite de { $max } segments.
+ott-plan-overflow = La playlist décrit des plages d'octets hors limites (EXT-X-BYTERANGE) : la variante n'est pas ouverte.
 
 # Contrôles TR 101 290 (ma-tr101290)
 tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.
@@ -429,6 +430,7 @@ net-certificate = Certificat refusé : la connexion sécurisée n'a pas pu êtr
 net-protocol = Réponse du serveur invalide ou interrompue ({ $url }, { $detail }).
 net-too-large = Ressource trop grande pour être lue d'un bloc : plus de { $limit } octets (serveur sans lecture partielle, ou réponse au-delà du plafond) ({ $url }).
 net-cancelled = Requête annulée ({ $url }).
+net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu'une ressource HTTP ou HTTPS, pas un fichier local ({ $url }).
 net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
 
 # Lecture des playlists HLS (ma-hls)

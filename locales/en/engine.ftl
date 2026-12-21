@@ -55,6 +55,7 @@ open-analysis-settings = Analysis settings refused: a duration is zero or the me
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
 ott-too-many-segments = The playlist has { $count } segments, beyond the limit of { $max } segments.
+ott-plan-overflow = The playlist describes out-of-range byte ranges (EXT-X-BYTERANGE): the variant is not opened.
 
 # TR 101 290 checks (ma-tr101290)
 tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.
@@ -429,6 +430,7 @@ net-certificate = Certificate rejected: the secure connection could not be verif
 net-protocol = Invalid or interrupted server response ({ $url }, { $detail }).
 net-too-large = Resource too large to read in one piece: more than { $limit } bytes (server without partial reads, or response over the limit) ({ $url }).
 net-cancelled = Request cancelled ({ $url }).
+net-refused = Resource refused: a playlist read over the network can only designate an HTTP or HTTPS resource, not a local file ({ $url }).
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
 
 # HLS playlist reading (ma-hls)

@@ -43,6 +43,11 @@ pub const NET_CANCELLED: MsgDef = MsgDef {
     id: "net-cancelled",
     params: &["url"],
 };
+/// URI refusée sans requête : un manifeste distant ne désigne que des ressources HTTP(S).
+pub const NET_REFUSED: MsgDef = MsgDef {
+    id: "net-refused",
+    params: &["url"],
+};
 /// Avertissement : hôte ouvert malgré une erreur de certificat (option « ignorer les erreurs
 /// de certificat ») : hôte et erreur ignorée ([`crate::HttpClient::insecure_events`]).
 pub const NET_TLS_INSECURE: MsgDef = MsgDef {
@@ -59,6 +64,7 @@ pub const MESSAGES: &[MsgDef] = &[
     NET_PROTOCOL,
     NET_TOO_LARGE,
     NET_CANCELLED,
+    NET_REFUSED,
     NET_TLS_INSECURE,
 ];
 
@@ -73,6 +79,7 @@ pub fn for_kind(kind: &NetErrorKind) -> &'static MsgDef {
         NetErrorKind::Protocol => &NET_PROTOCOL,
         NetErrorKind::TooLarge => &NET_TOO_LARGE,
         NetErrorKind::Cancelled => &NET_CANCELLED,
+        NetErrorKind::Refused => &NET_REFUSED,
     }
 }
 
@@ -94,7 +101,7 @@ pub fn params_of(kind: &NetErrorKind, url: &str, detail: &str) -> Vec<(&'static 
             url,
             ("limit", Param::UInt(detail.trim().parse().unwrap_or(0))),
         ],
-        NetErrorKind::Cancelled => vec![url],
+        NetErrorKind::Cancelled | NetErrorKind::Refused => vec![url],
         _ => vec![url, detail_p],
     }
 }
@@ -122,6 +129,7 @@ mod tests {
             NetErrorKind::Protocol,
             NetErrorKind::TooLarge,
             NetErrorKind::Cancelled,
+            NetErrorKind::Refused,
         ];
         let mut ids: Vec<&str> = kinds.iter().map(|k| for_kind(k).id).collect();
         ids.sort_unstable();

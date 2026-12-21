@@ -32,6 +32,7 @@ struct Fixture {
     ws: Arc<Workspace>,
     cancel: Arc<AtomicBool>,
     resolver: Arc<dyn Resolver>,
+    client: Arc<HttpClient>,
     /// Octets attendus de chaque segment.
     data: Vec<Vec<u8>>,
 }
@@ -52,9 +53,10 @@ impl Fixture {
         let cancel = Arc::new(AtomicBool::new(false));
         let client = Arc::new(HttpClient::new(HttpConfig::default()).unwrap());
         let resolver: Arc<dyn Resolver> = Arc::new(NetResolver {
-            client,
+            client: Arc::clone(&client),
             cancel: Arc::clone(&cancel),
             files: Arc::new(FsResolver),
+            local_files: true,
         });
         Fixture {
             dir,
@@ -62,6 +64,7 @@ impl Fixture {
             ws: Arc::new(Workspace::temporary().unwrap()),
             cancel,
             resolver,
+            client,
             data,
         }
     }
@@ -177,6 +180,8 @@ fn byterange_segments_from_one_file() {
     let fx = Fixture::new();
     let all = pattern(9, 3000);
     std::fs::write(fx.dir.path().join("all.ts"), &all).unwrap();
+    // Sans `HEAD` : une plage se lit par un seul `GET Range`, jamais le fichier entier.
+    fx.server.fault("/all.ts", Fault::NoHead);
     let uri = fx.server.url("/all.ts");
     let mut a = plan_item(0, uri.clone());
     a.byterange = Some(ma_hls::ByteRange {
@@ -192,16 +197,19 @@ fn byterange_segments_from_one_file() {
     assert_eq!(src.len(), 2200);
     assert_eq!(table.rows(1, 1)[0].source_range, Some(1000..2200));
     assert_eq!(read_all(&src), all[..2200]);
-    let ranges: Vec<Option<String>> = fx
+    let requests: Vec<(String, Option<String>)> = fx
         .server
         .requests()
         .into_iter()
-        .filter(|(m, p, _)| m == "GET" && p == "/all.ts")
-        .map(|(_, _, r)| r)
+        .filter(|(_, p, _)| p == "/all.ts")
+        .map(|(m, _, r)| (m, r))
         .collect();
     assert_eq!(
-        ranges,
-        vec![Some("bytes=0-999".into()), Some("bytes=1000-2199".into())]
+        requests,
+        vec![
+            ("GET".into(), Some("bytes=0-999".into())),
+            ("GET".into(), Some("bytes=1000-2199".into()))
+        ]
     );
 }
 
@@ -551,4 +559,167 @@ fn sequential_reads_prefetch_next_segment() {
     assert_eq!(src.read_at(2500, &mut tail).unwrap(), 700);
     assert_eq!(tail[..], fx.data[2][..]);
     assert_eq!(fx.gets("/s2.ts"), 1);
+}
+
+/// Requêtes reçues pour `path` : (méthode, `Range`).
+fn requests_for(fx: &Fixture, path: &str) -> Vec<(String, Option<String>)> {
+    fx.server
+        .requests()
+        .into_iter()
+        .filter(|(_, p, _)| p == path)
+        .map(|(m, _, r)| (m, r))
+        .collect()
+}
+
+#[ma_trace::covers("SEG.TABLE.04")]
+#[test]
+fn deferred_read_is_one_get_without_head() {
+    let fx = Fixture::new();
+    let (src, _table) = fx.build(fx.plan()).unwrap();
+    // Dimensionnement : un `HEAD` par segment, aucun `GET`.
+    for i in 0..3 {
+        assert_eq!(
+            requests_for(&fx, &format!("/s{i}.ts")),
+            vec![("HEAD".to_string(), None)]
+        );
+    }
+    let mut buf = [0u8; 10];
+    src.read_at(1200, &mut buf).unwrap();
+    // Lecture : un seul `GET` simple, sans nouveau `HEAD`.
+    assert_eq!(
+        requests_for(&fx, "/s1.ts"),
+        vec![("HEAD".to_string(), None), ("GET".to_string(), None)]
+    );
+}
+
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn failure_in_later_segment_of_a_read_resumes() {
+    let fx = Fixture::new();
+    let (src, table) = fx.build(fx.plan()).unwrap();
+    fx.server.fault("/s1.ts", Fault::NotFound);
+    // Lecture qui commence dans le segment 0 (lu sans faute) et échoue dans le segment 1.
+    let mut buf = [0u8; 200];
+    let err = src.read_at(900, &mut buf).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            IoError::Net {
+                kind: NetErrorKind::Status(404),
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(src.resume_after(900), Some(2500));
+    assert_eq!(
+        table.rows(1, 1)[0].state,
+        SegmentState::Missing {
+            kind: NetErrorKind::Status(404)
+        }
+    );
+    assert!(table.rows(2, 1)[0].marks.after_missing);
+    assert_eq!(table.discontinuities().to_vec(), vec![2500]);
+    // Un second lecteur qui atteint le segment déjà absent reprend aussi, sans requête.
+    let gets = fx.gets("/s1.ts");
+    let err = src.read_at(1200, &mut buf).unwrap_err();
+    assert!(matches!(err, IoError::Net { .. }), "{err:?}");
+    assert_eq!(src.resume_after(1200), Some(2500));
+    assert_eq!(src.resume_after(900), Some(2500));
+    assert_eq!(fx.gets("/s1.ts"), gets);
+    assert_eq!(table.discontinuities().to_vec(), vec![2500]);
+}
+
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn oversized_byterange_is_missing_without_request() {
+    let fx = Fixture::new();
+    let uri = fx.server.url("/s0.ts");
+    let mut big = plan_item(0, uri.clone());
+    big.byterange = Some(ma_hls::ByteRange {
+        len: ma_open::ott::MAX_SEGMENT_BYTES + 1,
+        offset: 0,
+    });
+    let (src, table) = fx.build(vec![big, plan_item(1, uri)]).unwrap();
+    let rows = table.rows(0, 2);
+    assert_eq!(
+        rows[0].state,
+        SegmentState::Missing {
+            kind: NetErrorKind::TooLarge
+        }
+    );
+    assert!(rows[0].virt.is_empty());
+    assert!(rows[1].marks.after_missing);
+    assert_eq!(src.len(), 1000);
+    assert!(fx.server.requests().iter().all(|(m, _, _)| m == "HEAD"));
+}
+
+#[test]
+fn byterange_overflow_refused() {
+    let fx = Fixture::new();
+    let mut p = plan_item(0, fx.server.url("/s0.ts"));
+    p.byterange = Some(ma_hls::ByteRange {
+        len: 100,
+        offset: u64::MAX - 10,
+    });
+    let err = fx.build(vec![p]).err().unwrap();
+    assert!(
+        matches!(err, IoError::InvalidData(id) if id == ma_open::ott::OTT_PLAN_OVERFLOW.id),
+        "{err:?}"
+    );
+    assert_eq!(fx.server.requests().len(), 0);
+}
+
+/// Résolveur de fichiers qui compte ses ouvertures.
+struct CountingFiles(std::sync::atomic::AtomicUsize);
+
+impl Resolver for CountingFiles {
+    fn open(&self, loc: &Location) -> Result<Source, IoError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        FsResolver.open(loc)
+    }
+}
+
+#[ma_trace::covers("NET.HTTP.07")]
+#[test]
+fn remote_manifest_refuses_file_uris() {
+    let fx = Fixture::new();
+    let files = Arc::new(CountingFiles(std::sync::atomic::AtomicUsize::new(0)));
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver {
+        client: Arc::clone(&fx.client),
+        cancel: Arc::clone(&fx.cancel),
+        files: Arc::clone(&files) as Arc<dyn Resolver>,
+        local_files: false,
+    });
+    let path = fx.dir.path().join("s1.ts");
+    let mut plan = fx.plan();
+    plan[1].uri = Url::from_file_path(&path).unwrap();
+    let (src, table) = SegmentedSource::build(
+        plan,
+        Arc::clone(&resolver),
+        fx.ws.create_seg_cache().unwrap(),
+        Arc::new(Identity),
+        Arc::clone(&fx.cancel),
+    )
+    .unwrap();
+    assert_eq!(
+        table.rows(1, 1)[0].state,
+        SegmentState::Missing {
+            kind: NetErrorKind::Refused
+        }
+    );
+    assert_eq!(src.len(), 1700);
+    for loc in [
+        Location::File(path.clone()),
+        Location::Url(Url::from_file_path(&path).unwrap()),
+    ] {
+        assert!(matches!(
+            resolver.open(&loc),
+            Err(IoError::Net {
+                kind: NetErrorKind::Refused,
+                ..
+            })
+        ));
+    }
+    assert_eq!(files.0.load(Ordering::SeqCst), 0);
 }

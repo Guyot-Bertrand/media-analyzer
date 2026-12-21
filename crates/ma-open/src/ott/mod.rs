@@ -23,13 +23,15 @@
 mod segmented;
 mod table;
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use ma_io::{IoError, Source};
-use ma_net::{HttpClient, HttpSource};
+use ma_io::{IoError, NetErrorKind, Source};
+use ma_net::{HttpClient, HttpSource, MAX_UNRANGED_BYTES};
+use url::Url;
 
-pub use crate::messages::OTT_TOO_MANY_SEGMENTS;
+pub use crate::messages::{OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS};
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
 use crate::registry::{Location, Resolver, file_url_path};
 pub use ma_hls::ByteRange;
@@ -45,44 +47,134 @@ pub const MAX_SEGMENTS: u32 = 200_000;
 /// le contrôle (une seule constante).
 pub const NET_CONNECTIONS: usize = 4;
 
+/// Taille d'un segment au plus (celle d'une ressource lue d'un bloc, `ma_net`) : au-delà, le
+/// segment est `Missing { TooLarge }` dès le dimensionnement, sans allocation.
+pub const MAX_SEGMENT_BYTES: u64 = MAX_UNRANGED_BYTES;
+
+/// Identifiant de `IoError::InvalidData` : plage d'un segment hors de ses octets (taille changée
+/// par la transformation, ou au-delà de [`MAX_SEGMENT_BYTES`]).
+pub const SEGMENT_BOUNDS: &str = "ott-segment-bounds";
+
 /// Résolveur général d'une session : [`Location::File`] et URL `file://` par `files`, URL
 /// `http(s)` par une [`HttpSource`] qui garde `cancel` ; [`Location::Variant`] et les autres
 /// schémas sont refusés (`IoError::InvalidData`, [`LOCATION_VARIANT`],
 /// [`LOCATION_UNSUPPORTED`]). Un résolveur par session : `cancel` est le jeton de la session,
 /// levé par la fermeture et par le changement de variante.
+///
+/// **Règle d'origine** (décision 11) : un manifeste lu en HTTP(S) ne désigne que des ressources
+/// HTTP(S) (segments, clés, `EXT-X-MAP`, playlists). Avec `local_files` faux (manifeste distant),
+/// un fichier ou une URL `file://` est refusé sans être ouvert : `IoError::Net { kind: Refused }`.
 pub struct NetResolver {
     pub client: Arc<HttpClient>,
     pub cancel: Arc<AtomicBool>,
     /// Fichiers ([`Location::File`] et `file://`) : [`crate::FsResolver`], ou celui des tests.
     pub files: Arc<dyn Resolver>,
+    /// Le manifeste de la session est local (fichier, partage monté) : fichiers permis.
+    pub local_files: bool,
 }
 
 impl std::fmt::Debug for NetResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NetResolver")
             .field("client", &self.client)
+            .field("local_files", &self.local_files)
             .finish_non_exhaustive()
+    }
+}
+
+/// Désignation vue par [`NetResolver`].
+enum Target<'a> {
+    File(Location),
+    Http(&'a Url),
+}
+
+impl NetResolver {
+    fn target<'a>(&self, loc: &'a Location) -> Result<Target<'a>, IoError> {
+        let file = |loc: Location, shown: String| {
+            if self.local_files {
+                Ok(Target::File(loc))
+            } else {
+                Err(IoError::Net {
+                    kind: NetErrorKind::Refused,
+                    url: shown,
+                })
+            }
+        };
+        match loc {
+            Location::File(p) => file(loc.clone(), p.display().to_string()),
+            Location::Url(url) => match url.scheme() {
+                "http" | "https" => Ok(Target::Http(url)),
+                "file" => match file_url_path(url) {
+                    Some(path) => file(Location::File(path), redact(url)),
+                    None => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
+                },
+                _ => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
+            },
+            Location::Variant { .. } => Err(IoError::InvalidData(LOCATION_VARIANT)),
+        }
     }
 }
 
 impl Resolver for NetResolver {
     fn open(&self, loc: &Location) -> Result<Source, IoError> {
-        match loc {
-            Location::File(_) => self.files.open(loc),
-            Location::Url(url) => match url.scheme() {
-                "http" | "https" => HttpSource::open(
-                    Arc::clone(&self.client),
-                    url.clone(),
-                    Arc::clone(&self.cancel),
-                )
-                .map(|s| Source::Http(Arc::new(s))),
-                _ => match file_url_path(url) {
-                    Some(path) => self.files.open(&Location::File(path)),
-                    None => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
-                },
-            },
-            Location::Variant { .. } => Err(IoError::InvalidData(LOCATION_VARIANT)),
+        match self.target(loc)? {
+            Target::File(f) => self.files.open(&f),
+            Target::Http(url) => HttpSource::open(
+                Arc::clone(&self.client),
+                url.clone(),
+                Arc::clone(&self.cancel),
+            )
+            .map(|s| Source::Http(Arc::new(s))),
         }
+    }
+
+    /// HTTP : une seule requête, sans `HEAD` (taille connue, manifeste figé) : `GET` simple
+    /// plafonné à la taille pour une ressource entière, `GET Range` pour une plage ; serveur sans
+    /// lecture partielle : `GET` entier (plafond [`MAX_UNRANGED_BYTES`]) dont la plage est
+    /// extraite.
+    fn read_known(
+        &self,
+        loc: &Location,
+        range: Range<u64>,
+        whole: bool,
+    ) -> Result<Vec<u8>, IoError> {
+        let url = match self.target(loc)? {
+            Target::File(f) => return self.files.read_known(&f, range, whole),
+            Target::Http(url) => url,
+        };
+        let len = range.end.saturating_sub(range.start);
+        if len > MAX_SEGMENT_BYTES {
+            return Err(IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                url: redact(url),
+            });
+        }
+        let body = if whole && range.start == 0 {
+            self.client.get(url, None, len, &self.cancel)?
+        } else {
+            match self.client.get(url, Some(range.clone()), len, &self.cancel) {
+                // Réponse `200` à une requête `Range` : serveur sans lecture partielle.
+                Err(e) if e.kind == NetErrorKind::Protocol => {
+                    let all = self
+                        .client
+                        .get(url, None, MAX_UNRANGED_BYTES, &self.cancel)?;
+                    let start = usize::try_from(range.start).unwrap_or(usize::MAX);
+                    let end = usize::try_from(range.end).unwrap_or(usize::MAX);
+                    match all.get(start..end) {
+                        Some(part) => part.to_vec(),
+                        None => all.get(start.min(all.len())..).unwrap_or_default().to_vec(),
+                    }
+                }
+                r => r?,
+            }
+        };
+        if (body.len() as u64) < len {
+            return Err(IoError::Truncated {
+                expected_len: range.end,
+                actual_len: range.start + body.len() as u64,
+            });
+        }
+        Ok(body)
     }
 }
 

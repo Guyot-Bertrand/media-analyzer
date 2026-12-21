@@ -147,6 +147,49 @@ pub trait Resolver: Send + Sync {
     /// ressource absente) ; `InvalidData` ([`LOCATION_VARIANT`], [`LOCATION_UNSUPPORTED`]) pour
     /// une désignation refusée.
     fn open(&self, loc: &Location) -> Result<Source, IoError>;
+
+    /// Lit les octets `range` de `loc`, ressource dont la taille est déjà connue (`whole` : la
+    /// plage couvre toute la ressource). Une ressource HTTP se lit alors en une seule requête,
+    /// sans `HEAD` ([`crate::ott::NetResolver`]). Défaut : [`Resolver::open`], puis lectures
+    /// positionnelles. Au-delà de [`crate::ott::MAX_SEGMENT_BYTES`] : refus sans allocation.
+    ///
+    /// # Errors
+    /// Celle de l'ouverture ou de la lecture ; `Truncated` si la ressource est plus courte.
+    fn read_known(
+        &self,
+        loc: &Location,
+        range: std::ops::Range<u64>,
+        whole: bool,
+    ) -> Result<Vec<u8>, IoError> {
+        let _ = whole;
+        let src = self.open(loc)?;
+        read_range(&src, range)
+    }
+}
+
+/// Lit la plage `range` de `src` (au plus [`crate::ott::MAX_SEGMENT_BYTES`] octets).
+pub(crate) fn read_range(
+    src: &dyn ReadAt,
+    range: std::ops::Range<u64>,
+) -> Result<Vec<u8>, IoError> {
+    let len = range.end.saturating_sub(range.start);
+    if len > crate::ott::MAX_SEGMENT_BYTES {
+        return Err(IoError::InvalidData(crate::ott::SEGMENT_BOUNDS));
+    }
+    let n = usize::try_from(len).map_err(|_| IoError::InvalidData(crate::ott::SEGMENT_BOUNDS))?;
+    let mut buf = vec![0u8; n];
+    let mut done = 0;
+    while done < n {
+        let got = src.read_at(range.start + done as u64, &mut buf[done..])?;
+        if got == 0 {
+            return Err(IoError::Truncated {
+                expected_len: range.end,
+                actual_len: range.start + done as u64,
+            });
+        }
+        done += got;
+    }
+    Ok(buf)
 }
 
 /// Chemin local d'une URL `file://` (`None` : autre schéma, ou URL sans chemin local).
