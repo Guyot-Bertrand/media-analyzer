@@ -1364,7 +1364,9 @@ pub struct IndexOptions {
     /// `ts-pts-discontinuity` au 1er RAP daté de chaque piste qui la suit, porte
     /// `reconstructed` (et une erreur y deviendrait un avertissement). Seuls les messages la
     /// lisent : ni les époques ni les segments de piste (une limite reconstituée n'est pas une
-    /// discontinuité déclarée). Défaut : vide.
+    /// discontinuité déclarée). Limite connue : une piste sans RAP daté dans le segment qui suit
+    /// la limite garde la marque jusqu'à son prochain RAP daté, si bien qu'un saut de PTS à la
+    /// limite listé → listé suivante est lui aussi marqué. Défaut : vide.
     pub soft_boundaries: Arc<[u64]>,
     /// Jeton d'annulation fourni par l'appelant, pris par la passe lancée en fond
     /// ([`spawn_index_observed`], `TsFile`) à la place d'un jeton neuf : un observateur qui le

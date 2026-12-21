@@ -414,8 +414,14 @@ impl TrAnalyzer {
         }
         let cc = Indicator::Continuity;
         if self.cfg.is_enabled(cc) {
-            v.extend(self.cc.rows().map(|(pid, checks, errors)| {
-                row(cc, Some(pid), Counts { checks, errors }.state(cc), checks)
+            // Défauts aux seules limites reconstituées : avertissement (HLS.RECON.06).
+            v.extend(self.cc.rows().map(|(pid, checks, errors, soft)| {
+                let state = if errors == 0 && soft > 0 {
+                    IndicatorState::Warning
+                } else {
+                    Counts { checks, errors }.state(cc)
+                };
+                row(cc, Some(pid), state, checks)
             }));
         } else {
             v.push(disabled(cc));
@@ -574,6 +580,7 @@ impl TrAnalyzer {
                 }
                 if soft_cc {
                     m = m.at_soft_boundary();
+                    self.cc.soften(pid);
                 }
                 out.push(TrOutput::Occurrence {
                     indicator: cc,

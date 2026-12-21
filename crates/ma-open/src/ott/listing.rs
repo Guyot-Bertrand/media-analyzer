@@ -5,11 +5,14 @@
 //! Une page d'index est une entrée hostile : seuls comptent les liens (`href`) qui se résolvent
 //! dans le **même dossier de la même origine** que les segments listés, sans `..`, et dont le
 //! nom suit le motif ; un numéro n'est gardé que dans la plage examinée. Le listage ne vaut que
-//! s'il cite au moins un segment listé (sinon : sondage).
+//! s'il cite au moins un segment listé (sinon : sondage). Le `Content-Type` n'est pas lu
+//! (décision de revue) : cette garde suffit à écarter une réponse qui n'est pas une page d'index.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use ma_io::{IoError, NetErrorKind};
 use ma_net::MAX_TEXT_BYTES;
@@ -23,6 +26,8 @@ use crate::registry::{Location, Resolver};
 const MAX_ENTRIES: usize = 1_000_000;
 /// Entrées (ou liens) entre deux consultations du jeton d'annulation.
 const CANCEL_EVERY: usize = 4_096;
+/// Tranche d'attente de la page d'index (observation du jeton).
+const SLICE: Duration = Duration::from_millis(50);
 
 /// Numéros présents dans le dossier de `base` (1er segment listé) qui suivent `pattern` et que
 /// `keep` retient ; `None` : pas de listage (dossier distant sans page d'index, page trop
@@ -137,7 +142,38 @@ fn list_http(
     let Ok(dir) = dir.join("./") else {
         return Ok(false);
     };
-    let body = match resolver.read_capped(&Location::Url(dir.clone()), MAX_TEXT_BYTES) {
+    // Lecture sur un fil à part : `cancel` (qui peut différer du jeton du résolveur) est observé
+    // par tranches de 50 ms ; la requête abandonnée finit selon les délais du client.
+    let (tx, rx) = mpsc::channel();
+    let r = Arc::clone(resolver);
+    let loc = Location::Url(dir.clone());
+    let spawned = std::thread::Builder::new()
+        .name("ma-hls-listing".into())
+        .spawn(move || {
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                r.read_capped(&loc, MAX_TEXT_BYTES)
+            }));
+            let _ = tx.send(got.unwrap_or_else(|_| {
+                Err(IoError::Net {
+                    kind: NetErrorKind::Protocol,
+                    url: String::new(),
+                })
+            }));
+        });
+    if spawned.is_err() {
+        return Ok(false);
+    }
+    let read = loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled(base));
+        }
+        match rx.recv_timeout(SLICE) {
+            Ok(r) => break r,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(false),
+        }
+    };
+    let body = match read {
         Ok(b) => b,
         Err(IoError::Net {
             kind: NetErrorKind::Cancelled,

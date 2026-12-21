@@ -33,6 +33,9 @@ struct PidCc {
     seen: bool,
     checks: u64,
     errors: u64,
+    /// Défauts levés à une limite reconstituée ([`Continuity::soften`]) : comptés à part, ils ne
+    /// font qu'un avertissement.
+    soft: u64,
 }
 
 /// Résultat du contrôle d'un paquet.
@@ -170,13 +173,24 @@ impl Continuity {
         (verdict, cause)
     }
 
-    /// (PID, contrôles, erreurs) de chaque PID vu, dans l'ordre des PID.
-    pub(crate) fn rows(&self) -> impl Iterator<Item = (u16, u64, u64)> + '_ {
+    /// Le dernier défaut de `pid` est à une limite reconstituée : il passe des erreurs aux
+    /// défauts rétrogradés (HLS.RECON.06).
+    pub(crate) fn soften(&mut self, pid: u16) {
+        if let Some(st) = self.pids.get_mut(usize::from(pid) % PIDS)
+            && st.errors > 0
+        {
+            st.errors -= 1;
+            st.soft += 1;
+        }
+    }
+
+    /// (PID, contrôles, erreurs, défauts rétrogradés) de chaque PID vu, dans l'ordre des PID.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (u16, u64, u64, u64)> + '_ {
         self.pids
             .iter()
             .zip(0u16..)
             .filter(|(st, _)| st.seen)
-            .map(|(st, pid)| (pid, st.checks, st.errors))
+            .map(|(st, pid)| (pid, st.checks, st.errors, st.soft))
     }
 }
 
@@ -302,6 +316,6 @@ mod tests {
         c.reanchor(0x100);
         assert_eq!(c.check(0x100, 3, true, false).0, CcVerdict::Unchecked);
         let rows: Vec<_> = c.rows().collect();
-        assert_eq!(rows, [(0x100, 5, 1)]);
+        assert_eq!(rows, [(0x100, 5, 1, 0)]);
     }
 }
