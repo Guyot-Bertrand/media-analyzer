@@ -509,3 +509,52 @@ fn usage_separates_instance_bytes() {
     assert_eq!(u.used_bytes, 4000);
     assert_eq!(u.instance_bytes, 1000);
 }
+
+/// Revue de la Tâche 5 (N1) : la place réservée par une écriture en cours compte dans la borne ;
+/// une 2e mise en cache qui la dépasserait est refusée, et la même clé n'est pas réservée deux fois.
+#[ma_trace::covers("WORK.MAX.01")]
+#[ma_trace::covers("SEG.TABLE.04")]
+#[test]
+fn in_flight_reservations_count_against_the_bound() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    let d = private_tempdir();
+    let ws = open(d.path());
+    ws.set_max_bytes(Some(10 * MIB));
+    let cache = ws.create_seg_cache().unwrap();
+    let (half_tx, half_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = std::sync::Mutex::new(go_rx);
+    let once = AtomicBool::new(false);
+    cache.set_write_hook(Some(Box::new(move || {
+        if once.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = half_tx.send(());
+        let _ = go_rx.lock().unwrap().recv_timeout(Duration::from_secs(10));
+    })));
+    let c1 = Arc::clone(&cache);
+    let first = std::thread::spawn(move || c1.put(1, &pattern(mib(8.0), 1)));
+    half_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // 8 Mio réservés : 8 de plus dépasseraient 10 Mio.
+    assert!(matches!(
+        cache.put(2, &pattern(mib(8.0), 2)),
+        Err(StoreError::WorkspaceFull)
+    ));
+    // Même clé déjà en cours d'écriture : rien de réservé ni d'écrit en double.
+    cache.put(1, &pattern(mib(8.0), 1)).unwrap();
+    assert!(!cache.contains(1));
+    // Les réservations ne font jamais conclure au dépassement (bases seules en deçà).
+    assert!(!ws.over_budget());
+    assert_eq!(ws.usage().unwrap().instance_bytes, 8 * MIB);
+    go_tx.send(()).unwrap();
+    first.join().unwrap().unwrap();
+    cache.set_write_hook(None);
+    assert!(cache.contains(1) && !cache.contains(2));
+    assert!(cache.bytes() <= 10 * MIB);
+    assert!(ws.usage().unwrap().used_bytes <= 10 * MIB);
+    // Une fois l'écriture finie, la place libérable sert : 2 remplace 1.
+    cache.put(2, &pattern(mib(8.0), 2)).unwrap();
+    assert!(cache.contains(2) && !cache.contains(1));
+    assert!(cache.bytes() <= 10 * MIB);
+}

@@ -39,6 +39,8 @@ struct State {
     bytes: u64,
     /// Octets réservés par les mises en cache en cours d'écriture (comptés dans la borne).
     reserved: u64,
+    /// Clés en cours d'écriture : une 2e mise en cache de la même clé ne réserve rien.
+    inflight: std::collections::HashSet<u32>,
 }
 
 /// Crochet de test (feature `test-hooks`).
@@ -175,16 +177,27 @@ impl SegCache {
             if self.touch(key) {
                 return Ok(());
             }
+            // Déjà en cours d'écriture par un autre fil : il la finira ; l'appelant sert sa
+            // lecture depuis ses octets.
+            if self.state().inflight.contains(&key) {
+                return Ok(());
+            }
             if !self.workspace.make_room(len) {
                 return Err(StoreError::WorkspaceFull);
             }
-            self.state().reserved += len;
+            let mut st = self.state();
+            st.reserved += len;
+            st.inflight.insert(key);
         }
         let n = self.next_tmp.fetch_add(1, Ordering::Relaxed);
         let tmp = self.dir.join(format!("{key}.{n}.tmp"));
         let written = self.write_tmp(&tmp, bytes);
         let _g = self.workspace.budget_guard();
-        self.state().reserved -= len;
+        {
+            let mut st = self.state();
+            st.reserved -= len;
+            st.inflight.remove(&key);
+        }
         if let Err(e) = written {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
@@ -255,6 +268,11 @@ impl SegCache {
     #[must_use]
     pub fn bytes(&self) -> u64 {
         self.state().bytes
+    }
+
+    /// Octets réservés par les écritures en cours.
+    pub(crate) fn reserved(&self) -> u64 {
+        self.state().reserved
     }
 
     /// Octets comptés dans la borne : en cache et réservés par les écritures en cours.
