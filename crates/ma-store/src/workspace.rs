@@ -46,9 +46,14 @@ const MIB: u64 = 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkspaceUsage {
     /// Octets des fichiers de l'espace dans le dossier de travail : bases (`.sqlite`, `-wal`,
-    /// `-shm`, `-journal`) et caches de segments de toutes les instances (celle-ci, les
-    /// instances vivantes, les restes d'instances arrêtées), verrous compris (vides).
+    /// `-shm`, `-journal`) et caches de segments de **toutes** les instances (celle-ci, les
+    /// autres instances vivantes, les restes d'instances arrêtées), verrous compris (vides).
+    /// C'est ce qu'occupe le dossier ; [`Workspace::empty`] en libère tout sauf la part des
+    /// instances vivantes.
     pub used_bytes: u64,
+    /// Octets de cette instance seule : ses bases ouvertes (`.sqlite`, `-wal`, `-shm`) et ses
+    /// caches. C'est ce que la borne limite ([`Workspace::over_budget`] ne compte que cela).
+    pub instance_bytes: u64,
     /// Borne de l'instance (`None` : sans borne).
     pub max_bytes: Option<u64>,
     /// Place libre sur le disque du dossier pour un utilisateur ordinaire (`statvfs`) ; `None`
@@ -1258,17 +1263,22 @@ impl Workspace {
     /// chemin de l'espace n'est plus celui ouvert à l'ouverture (renommé, remplacé ou supprimé) ;
     /// sinon celles de la création de la base (`Io`, `Sqlite`).
     pub fn create_store(self: &Arc<Self>, opts: StoreOptions) -> Result<Arc<Store>, StoreError> {
-        // Tenu pendant la création : un vidage ([`Workspace::empty`]) ne la croise pas.
-        let mut bases = self
-            .open_bases
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         check_same_dir(&self.dir_handle, &self.dir)?;
         let n = self.next_db.fetch_add(1, Ordering::SeqCst);
         let path = self.dir.join(format!("{}-{n}.sqlite", self.instance));
-        let store = Store::create(Arc::clone(self), path.clone(), opts)?;
-        bases.push(path);
-        Ok(Arc::new(store))
+        // Inscrite avant d'exister : un vidage ([`Workspace::empty`]) qui croise la création
+        // est refusé (`Busy`) au lieu de supprimer ses fichiers.
+        self.open_bases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.clone());
+        match Store::create(Arc::clone(self), path.clone(), opts) {
+            Ok(store) => Ok(Arc::new(store)),
+            Err(e) => {
+                self.forget_base(&path);
+                Err(e)
+            }
+        }
     }
 
     /// Fixe la borne des bases et des caches de l'instance (`None` : sans borne) ; appliquée
@@ -1306,6 +1316,7 @@ impl Workspace {
         }
         Ok(WorkspaceUsage {
             used_bytes: used,
+            instance_bytes: self.bases_bytes().saturating_add(self.caches_bytes()),
             max_bytes: self.max_bytes(),
             free_disk_bytes: free_disk_bytes(&self.dir),
         })
@@ -1318,7 +1329,8 @@ impl Workspace {
         low_disk_message(&self.dir, free_disk_bytes(&self.dir)?, self.max_bytes()?)
     }
 
-    /// Vrai si les bases et caches de l'instance dépassent la borne une fois les caches vidés,
+    /// Vrai si les bases et caches **de l'instance** (pas ceux des autres instances) dépassent
+    /// la borne une fois les caches vidés,
     /// c'est-à-dire si les bases seules (`.sqlite`, `-wal`, `-shm`) la dépassent. Les caches
     /// cèdent d'abord la place (segments les moins récemment lus en premier). Toujours faux sans
     /// borne. Quelques `stat` par base ouverte : à appeler de loin en loin (l'indexeur le fait
@@ -1416,11 +1428,11 @@ impl Workspace {
             .collect()
     }
 
-    /// Octets des caches ouverts de l'instance.
+    /// Octets des caches ouverts de l'instance (écritures en cours comprises).
     fn caches_bytes(&self) -> u64 {
         self.live_caches()
             .iter()
-            .map(|c| c.bytes())
+            .map(|c| c.charged_bytes())
             .fold(0u64, u64::saturating_add)
     }
 
@@ -1431,7 +1443,7 @@ impl Workspace {
         loop {
             let total = caches
                 .iter()
-                .map(|c| c.bytes())
+                .map(|c| c.charged_bytes())
                 .fold(0u64, u64::saturating_add);
             if total <= target {
                 return;

@@ -84,8 +84,67 @@ const TRUNCATE_BUSY_TIMEOUT: Duration = Duration::ZERO;
 const WRITER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Intervalle entre deux essais d'une troncature remise à plus tard (écrivain inoccupé).
 const TRUNCATE_RETRY: Duration = Duration::from_millis(500);
-/// Essais au plus d'une troncature remise à plus tard, après le premier.
+/// Essais rapprochés d'une troncature remise à plus tard, après le premier (après chaque
+/// transaction, ou toutes les [`TRUNCATE_RETRY`] écrivain inoccupé).
 const TRUNCATE_RETRIES: u32 = 10;
+/// Ensuite, intervalle des essais espacés, écrivain inoccupé seulement, jusqu'à la réussite (la
+/// fermeture de la base supprime ses fichiers : rien à tronquer après).
+const TRUNCATE_SLOW_RETRY: Duration = Duration::from_secs(10);
+
+/// Troncature du journal remise à plus tard (un lecteur tenait un instantané).
+#[derive(Debug, Default)]
+struct Deferred {
+    /// Une troncature attend.
+    pending: bool,
+    /// Essais rapprochés restants (0 : essais espacés).
+    fast: u32,
+}
+
+impl Deferred {
+    /// Attente de la file : bloquante sans troncature en attente, sinon jusqu'au prochain essai.
+    fn wait(&self) -> Option<Duration> {
+        match (self.pending, self.fast) {
+            (false, _) => None,
+            (true, 0) => Some(TRUNCATE_SLOW_RETRY),
+            (true, _) => Some(TRUNCATE_RETRY),
+        }
+    }
+
+    /// Fin de l'indexation reçue : premier essai.
+    fn start(&mut self, conn: &Connection, shared: &Shared) {
+        if truncate_wal(conn, shared) {
+            *self = Deferred::default();
+        } else {
+            if !self.pending {
+                eprintln!(
+                    "ma-store : troncature du journal -wal remise à plus tard (un lecteur tient un instantané)"
+                );
+            }
+            self.pending = true;
+            self.fast = TRUNCATE_RETRIES;
+        }
+    }
+
+    /// Nouvel essai ; `idle` : écrivain inoccupé (les essais espacés ne se font qu'alors).
+    fn retry(&mut self, conn: &Connection, shared: &Shared, idle: bool) {
+        if !self.pending || (self.fast == 0 && !idle) {
+            return;
+        }
+        if truncate_wal(conn, shared) {
+            *self = Deferred::default();
+            return;
+        }
+        if self.fast > 0 {
+            self.fast -= 1;
+            if self.fast == 0 {
+                eprintln!(
+                    "ma-store : troncature du journal -wal toujours remise, essais espacés de {} s",
+                    TRUNCATE_SLOW_RETRY.as_secs()
+                );
+            }
+        }
+    }
+}
 
 /// Lot envoyé à l'écrivain.
 pub(crate) enum Cmd {
@@ -359,27 +418,22 @@ pub(crate) fn run(
 ) {
     let mut live = LiveRuns::default();
     // Essais restants d'une troncature du journal remise à plus tard.
-    let mut retries = 0u32;
+    let mut deferred = Deferred::default();
     loop {
-        let first = if retries == 0 {
-            match rx.recv() {
+        let first = match deferred.wait() {
+            None => match rx.recv() {
                 Ok(c) => c,
                 Err(_) => return,
-            }
-        } else {
-            match rx.recv_timeout(TRUNCATE_RETRY) {
+            },
+            Some(d) => match rx.recv_timeout(d) {
                 Ok(c) => c,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     // Inoccupé : nouvel essai.
-                    retries = if truncate_wal(&conn, shared) {
-                        0
-                    } else {
-                        retries - 1
-                    };
+                    deferred.retry(&conn, shared, true);
                     continue;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
+            },
         };
         let mut cmds = vec![first];
         while cmds.len() < MAX_BATCHES_PER_COMMIT {
@@ -422,14 +476,10 @@ pub(crate) fn run(
         }
         publish(shared, &pending);
         // Avant les réponses des `flush` : un `flush` après `index_done` voit la troncature faite.
-        if pending.truncate_wal || retries > 0 {
-            retries = if truncate_wal(&conn, shared) {
-                0
-            } else if pending.truncate_wal {
-                TRUNCATE_RETRIES
-            } else {
-                retries - 1
-            };
+        if pending.truncate_wal {
+            deferred.start(&conn, shared);
+        } else {
+            deferred.retry(&conn, shared, false);
         }
         for f in pending.flushes {
             let _ = f.send(());

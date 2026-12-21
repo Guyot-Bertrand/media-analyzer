@@ -750,7 +750,8 @@ impl Store {
     /// Fin de l'indexation : une fois validé ce qui précède, l'écrivain tronque le journal
     /// `-wal` (`wal_checkpoint(TRUNCATE)`), pour que la place occupée retombe à la taille du
     /// contenu (`WORK.MAX.01`). Sans attendre : si un lecteur tient un instantané, la troncature
-    /// est remise à plus tard (essais quand l'écrivain est inoccupé, comptés dans
+    /// est remise à plus tard (essais rapprochés, puis espacés écrivain inoccupé, jusqu'à la
+    /// réussite ; notée sur la sortie d'erreur et comptée dans
     /// [`WriterStats::wal_truncations_deferred`]) ; jamais une erreur de l'indexation. Un
     /// [`Store::flush`] qui suit rend la main après l'essai.
     ///
