@@ -11,7 +11,7 @@
     - La table est en base, pas en mémoire, au-delà d'une borne fixée au plan.
   levels: [unit]
   source: spec M8 §3.2 ; plan M8a, Tâche 7
-  status: draft
+  status: validated
 
 - id: SEG.TABLE.02
   title: Variante lue comme une seule ressource virtuelle
@@ -24,7 +24,7 @@
     - Chaque segment passe par une étape de transformation par segment, qui est l'identité en M8.
   levels: [unit]
   source: spec M8 §3.2 (décisions 4 et 10) ; plan M8a, Tâche 7
-  status: draft
+  status: validated
 
 - id: SEG.TABLE.03
   title: Rattachement d'une image à son segment
@@ -37,7 +37,7 @@
     - "Double-clic sur un segment : on va à sa première image."
   levels: [unit, ui]
   source: spec M8 §3.2, §3.5 ; plan M8a, Tâches 7 et 17
-  status: draft
+  status: validated
 
 - id: SEG.TABLE.04
   title: Cache des segments sur disque
@@ -51,7 +51,7 @@
     - Le segment le moins récemment lu est libéré en premier.
   levels: [unit]
   source: spec M8 §3.2, §7 ; plan M8a, Tâches 5 et 7
-  status: draft
+  status: validated
 
 - id: SEG.MISSING.01
   title: "Segment absent : ligne gardée, ouverture non bloquée"
@@ -65,7 +65,7 @@
     - Le message d'erreur cite le segment.
   levels: [unit, e2e]
   source: spec M8 §3.2, §7 ; plan M8a, Tâches 7 et 8
-  status: draft
+  status: validated
 
 - id: SEG.CONT.01
   title: Continuité chaînée entre segments
@@ -78,7 +78,7 @@
     - Un saut de PCR ou de PTS entre deux segments consécutifs est signalé de la même façon.
   levels: [unit, e2e]
   source: spec M8 §2 (décision 8), §3.2 ; plan M8a, Tâche 8
-  status: draft
+  status: validated
 
 - id: SEG.DISC.01
   title: "Discontinuité déclarée : nouvelle époque à l'offset déclaré"
@@ -94,7 +94,7 @@
     - Au-delà de 4 096 discontinuités déclarées dans un programme, la dernière époque s'étend, sans jamais rendre une image complète avec des unités mêlées.
   levels: [unit, e2e]
   source: spec M8 §3.2 ; plan M8a, Tâche 8 ; complète DATA.ALIGN.01
-  status: draft
+  status: validated
 
 - id: SEG.DISC.02
   title: "Changement de PID ou de PMT à une discontinuité : alignement selon la position"
@@ -108,7 +108,7 @@
     - La jonction ne produit aucune erreur à cause du changement de PMT.
   levels: [unit, e2e]
   source: spec M8 §3.2 (décision du porteur du 2026-12-21) ; plan M8a, Tâche 8 ; complète DATA.ALIGN.01
-  status: draft
+  status: validated
 
 - id: SEG.EVENT.01
   title: Événements ID3 et SCTE-35 d'un TS repérés et placés sur les images
@@ -121,7 +121,7 @@
     - Le contenu SCTE-35 n'est pas décodé (M10).
   levels: [unit, e2e]
   source: spec M8 §3.4 ; plan M8a, Tâche 13 ; complète DATA.ALIGN.01
-  status: draft
+  status: validated
 
 - id: SEG.EVENT.02
   title: Événements déclarés dans le manifeste
@@ -135,7 +135,7 @@
     - L'événement apparaît sur la ligne du segment où il tombe, avec la source « manifeste ».
   levels: [unit, ui]
   source: spec M8 §2 (décision 7), §3.4 ; plan M8a, Tâche 13
-  status: draft
+  status: validated
 
 - id: SEG.EVENT.03
   title: Cohérence entre événements déclarés et événements des segments
@@ -148,4 +148,4 @@
     - Pour une variante non analysée, le contrôle n'est pas exécuté, sans message d'erreur.
   levels: [unit]
   source: spec M8 §3.3, §12 ; plan M8a, Tâche 13
-  status: draft
+  status: validated

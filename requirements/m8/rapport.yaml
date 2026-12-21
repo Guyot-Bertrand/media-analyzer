@@ -12,7 +12,7 @@
     - Cliquer sur un message qui porte une ligne de manifeste ouvre la vue Manifeste à cette ligne.
   levels: [unit, ui]
   source: spec M8 §3.5 (Rapport) ; plan M8a, Tâches 14 et 17b
-  status: draft
+  status: validated
 
 - id: RPT.MUTE.02
   title: Sourdine du rapport appliquée tout de suite
@@ -24,7 +24,7 @@
     - Le changement de réglage d'une session ouverte parvient au store sans nouvelle ouverture.
   levels: [unit]
   source: spec M8 §3.6 (05, D15) ; plan M8a, Tâche 10
-  status: draft
+  status: validated
 
 - id: RPT.ARRIVAL.02
   title: Pas de fausse erreur d'arrivée sur un TS à débit variable
@@ -37,4 +37,4 @@
     - Les tests existants du plafond de l'horloge (rafale dense limitée à 100 ms) restent vrais.
   levels: [unit]
   source: spec M8 §3.6 (05, revue de la Tâche 12 de M7) ; plan M8a, Tâche 9
-  status: draft
+  status: validated
