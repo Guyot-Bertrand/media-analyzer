@@ -111,8 +111,11 @@
 //! L'horizon porte aussi une **position** (`offset`) : toute unité de la piste dont le paquet de
 //! début la précède est envoyée. C'est `min(octets lus, paquet de début de l'unité commencée et
 //! pas encore rendue)` (PES ouvert, section en cours d'assemblage, trame audio dont des octets
-//! sont reçus) ; la fin du fichier une fois l'indexation finie. Elle est tenue pour toute piste
-//! connue, même sans unité ou muette depuis une rupture de PCR. (segment, instant) et position
+//! sont reçus), ni au-delà du `first_offset` du segment courant tant qu'il n'est pas ancré (pas
+//! encore envoyé, il deviendra candidat d'images d'avant son début, à l'écart près : 1re unité
+//! d'une nouvelle époque sans PTS ; une piste dont aucune unité n'a d'instant reste ainsi
+//! `Partial`, à partir de sa 1re unité, jusqu'à la fin de l'indexation) ; la fin du fichier une fois l'indexation finie.
+//! Elle est tenue pour toute piste connue, même sans unité ou muette depuis une rupture de PCR. (segment, instant) et position
 //! ne reculent jamais et sont fusionnés séparément : un (segment, instant) figé n'empêche pas la
 //! position d'avancer. Une indexation arrêtée fige l'horizon à sa dernière valeur.
 
@@ -1327,13 +1330,21 @@ impl Units {
                     seg: 0,
                     time: i64::MIN,
                 });
-            // Unités dont le 1er paquet précède `offset` : toutes rendues.
+            // Unités dont le 1er paquet précède `offset` : toutes rendues. Segment courant pas
+            // encore ancré (pas envoyé, pas encore candidat) : pas au-delà de son début.
+            let unanchored = info
+                .segs
+                .live
+                .last()
+                .filter(|s| s.anchor.is_none())
+                .map(|s| s.first_offset);
             let offset = if finished {
                 position
             } else {
-                state
-                    .and_then(TrackState::open_offset)
-                    .map_or(position, |o| o.min(position))
+                [state.and_then(TrackState::open_offset), unanchored]
+                    .into_iter()
+                    .flatten()
+                    .fold(position, u64::min)
             };
             // (segment, instant) et position fusionnés séparément : un (segment, instant) figé
             // n'empêche pas la position d'avancer.
@@ -2338,5 +2349,31 @@ mod tests {
         // La prochaine unité reste bien dans le segment 1.
         let got = emit(&mut units, SUB, vec![pes(800, 30_000)], &epochs);
         assert_eq!(times(&got), [(Some(920_001), Some(1), 1)]);
+    }
+    #[ma_trace::covers("DATA.ALIGN.01")]
+    #[test]
+    fn unanchored_segment_holds_the_offset() {
+        // Rupture de PCR puis 1er PES sans PTS : le segment 1 est ouvert sans ancre, pas encore
+        // envoyé. La position de l'horizon ne dépasse pas son début tant qu'il n'est pas ancré
+        // (une image du segment 0 couverte n'en ferait pas un candidat, puis le deviendrait :
+        // un `Complete` qui change) ; ancré par une unité horodatée, elle rejoint la lecture.
+        let mut units = program(Some(0x100), SUB, TrackKind::Subtitles);
+        let mut epochs = Epochs::default();
+        see_pcr(&mut units, &mut epochs, 100, 900_000, false);
+        emit(&mut units, SUB, vec![pes(200, 900_000)], &epochs);
+        see_pcr(&mut units, &mut epochs, 1_000, 10_000, true);
+        let untimed = Fresh {
+            pts33: None,
+            time_kind: TimeKind::None,
+            ..pes(1_200, 0)
+        };
+        let got = emit(&mut units, SUB, vec![untimed], &epochs);
+        assert_eq!(times(&got), [(None, None, 1)]);
+        see_pcr(&mut units, &mut epochs, 4_900, 13_900, false);
+        let got = publish_of(&mut units, SUB, false, 5_000, &epochs).unwrap();
+        assert_eq!(got.offset, 1_200);
+        emit(&mut units, SUB, vec![pes(6_000, 15_000)], &epochs);
+        let got = publish_of(&mut units, SUB, false, 7_000, &epochs).unwrap();
+        assert_eq!(got.offset, 7_000);
     }
 }
