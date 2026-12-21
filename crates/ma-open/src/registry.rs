@@ -148,6 +148,13 @@ pub trait Resolver: Send + Sync {
     /// une désignation refusée.
     fn open(&self, loc: &Location) -> Result<Source, IoError>;
 
+    /// Le résolveur ouvre les fichiers locaux (`Location::File`, `file://`). Faux : tout
+    /// fichier est refusé, et rien ne doit sonder le système de fichiers pour lui (manifeste
+    /// distant, [`crate::ott::NetResolver::remote`]). Défaut `true`.
+    fn allows_local_files(&self) -> bool {
+        true
+    }
+
     /// Lit les octets `range` de `loc`, ressource dont la taille est déjà connue (`whole` : la
     /// plage couvre toute la ressource). Une ressource HTTP se lit alors en une seule requête,
     /// sans `HEAD` ([`crate::ott::NetResolver`]). Défaut : [`Resolver::open`], puis lectures

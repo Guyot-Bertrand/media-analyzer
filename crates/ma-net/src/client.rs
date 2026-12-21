@@ -119,6 +119,11 @@ impl Failure {
 enum Method {
     Head,
     Get,
+    /// `GET Range` ; une réponse `200` (serveur qui ignore `Range`) est lue entière, jusqu'à ce
+    /// plafond, au lieu d'être une erreur.
+    GetOrWhole {
+        whole_cap: u64,
+    },
 }
 
 /// Client HTTP(S) synchrone. Partageable entre fils (`Arc<HttpClient>`).
@@ -182,7 +187,7 @@ impl HttpClient {
     /// Voir [`NetErrorKind`] ; `Cancelled` moins de 50 ms après la levée de `cancel`.
     pub fn head(&self, url: &Url, cancel: &AtomicBool) -> Result<HttpMeta, NetError> {
         self.call(Method::Head, url, None, 0, cancel)
-            .map(|(meta, _)| meta)
+            .map(|(meta, _, _)| meta)
     }
 
     /// Corps de `url`, ou de la plage `range` (`Range: bytes=…`, réponse `206` attendue).
@@ -201,7 +206,33 @@ impl HttpClient {
         cancel: &AtomicBool,
     ) -> Result<Vec<u8>, NetError> {
         self.call(Method::Get, url, range.as_ref(), max_bytes, cancel)
-            .map(|(_, body)| body)
+            .map(|(_, body, _)| body)
+    }
+
+    /// Plage `range` de `url` en une seule requête : `GET Range` (réponse `206`, au plus
+    /// `range.end - range.start` octets) ; un serveur qui ignore `Range` et répond `200` voit son
+    /// corps lu entier, jusqu'à `whole_cap` octets. Rend le corps et `true` s'il s'agit de la
+    /// ressource entière (la plage reste à extraire). Toute autre réponse non conforme (corps
+    /// coupé, `Content-Range` erroné) reste une erreur.
+    ///
+    /// # Errors
+    /// Comme [`HttpClient::get`].
+    pub fn get_range_or_whole(
+        &self,
+        url: &Url,
+        range: Range<u64>,
+        whole_cap: u64,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<u8>, bool), NetError> {
+        let len = range.end.saturating_sub(range.start);
+        self.call(
+            Method::GetOrWhole { whole_cap },
+            url,
+            Some(&range),
+            len,
+            cancel,
+        )
+        .map(|(_, body, whole)| (body, whole))
     }
 
     /// Hôtes dont une connexion n'a pas été vérifiée (option `insecure`) : certificat refusé
@@ -257,7 +288,7 @@ impl HttpClient {
         range: Option<&Range<u64>>,
         max_bytes: u64,
         cancel: &AtomicBool,
-    ) -> Result<(HttpMeta, Vec<u8>), NetError> {
+    ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         let mut cur = url.clone();
         let mut hops = 0u32;
         let mut retried = 0u8;
@@ -277,9 +308,9 @@ impl HttpClient {
                 _ => &self.strict,
             };
             match self.attempt(agent, method, &cur, range.cloned(), max_bytes, cancel) {
-                Ok(Outcome::Done(mut meta, body)) => {
+                Ok(Outcome::Done(mut meta, body, whole)) => {
                     meta.final_url = cur;
-                    return Ok((meta, body));
+                    return Ok((meta, body, whole));
                 }
                 Ok(Outcome::Redirect(location)) => {
                     hops += 1;
@@ -368,7 +399,14 @@ impl HttpClient {
             url: url.clone(),
             range,
             max_bytes,
-            body_limit: self.cfg.read_timeout + Duration::from_secs(max_bytes / MIN_BODY_RATE + 1),
+            body_limit: self.cfg.read_timeout
+                + Duration::from_secs(
+                    match method {
+                        Method::GetOrWhole { whole_cap } => whole_cap.max(max_bytes),
+                        _ => max_bytes,
+                    } / MIN_BODY_RATE
+                        + 1,
+                ),
             progress: Arc::new(AtomicU64::new(0)),
             stop: Arc::new(AtomicBool::new(false)),
         };
@@ -491,7 +529,9 @@ fn agent(cfg: &HttpConfig, roots: &Arc<Vec<Certificate<'static>>>, lax: bool) ->
 
 /// Issue d'un essai réussi.
 enum Outcome {
-    Done(HttpMeta, Vec<u8>),
+    /// En-têtes, corps, et vrai si le corps est la ressource entière en réponse à une plage
+    /// (`Method::GetOrWhole`).
+    Done(HttpMeta, Vec<u8>, bool),
     /// Réponse 3xx : cible (`Location`, éventuellement relative).
     Redirect(String),
 }
@@ -531,7 +571,7 @@ impl Job {
         let url = self.url.as_str();
         let builder = match self.method {
             Method::Head => self.agent.head(url),
-            Method::Get => self.agent.get(url),
+            Method::Get | Method::GetOrWhole { .. } => self.agent.get(url),
         };
         let builder = match &self.range {
             Some(r) => builder.header(
@@ -576,18 +616,27 @@ impl Job {
             final_url: self.url.clone(),
         };
         if self.method == Method::Head {
-            return Ok(Outcome::Done(meta, Vec::new()));
+            return Ok(Outcome::Done(meta, Vec::new(), false));
         }
+        let mut max_bytes = self.max_bytes;
+        let mut whole = false;
         if let Some(r) = &self.range {
-            check_partial(&resp, status, r)?;
+            match self.method {
+                // Serveur qui ignore `Range` : ressource entière, sous son propre plafond.
+                Method::GetOrWhole { whole_cap } if status == 200 => {
+                    max_bytes = whole_cap;
+                    whole = true;
+                }
+                _ => check_partial(&resp, status, r)?,
+            }
         }
         if let Some(n) = len
-            && n > self.max_bytes
+            && n > max_bytes
         {
-            return Err(too_large(self.max_bytes));
+            return Err(too_large(max_bytes));
         }
         let mut reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
-        let cap = usize::try_from(len.unwrap_or(0).min(self.max_bytes)).unwrap_or(0);
+        let cap = usize::try_from(len.unwrap_or(0).min(max_bytes)).unwrap_or(0);
         let mut out = Vec::with_capacity(cap);
         let mut buf = vec![0u8; CHUNK];
         loop {
@@ -600,8 +649,8 @@ impl Job {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(map_io(&e)),
             };
-            if out.len() as u64 + n as u64 > self.max_bytes {
-                return Err(too_large(self.max_bytes));
+            if out.len() as u64 + n as u64 > max_bytes {
+                return Err(too_large(max_bytes));
             }
             out.extend_from_slice(&buf[..n]);
             self.progress.fetch_add(1, Ordering::SeqCst);
@@ -615,7 +664,7 @@ impl Job {
                 true,
             ));
         }
-        Ok(Outcome::Done(meta, out))
+        Ok(Outcome::Done(meta, out, whole))
     }
 }
 

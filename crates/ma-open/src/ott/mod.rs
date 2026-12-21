@@ -65,12 +65,52 @@ pub const SEGMENT_BOUNDS: &str = "ott-segment-bounds";
 /// HTTP(S) (segments, clés, `EXT-X-MAP`, playlists). Avec `local_files` faux (manifeste distant),
 /// un fichier ou une URL `file://` est refusé sans être ouvert : `IoError::Net { kind: Refused }`.
 pub struct NetResolver {
-    pub client: Arc<HttpClient>,
-    pub cancel: Arc<AtomicBool>,
+    client: Arc<HttpClient>,
+    cancel: Arc<AtomicBool>,
     /// Fichiers ([`Location::File`] et `file://`) : [`crate::FsResolver`], ou celui des tests.
-    pub files: Arc<dyn Resolver>,
+    files: Arc<dyn Resolver>,
     /// Le manifeste de la session est local (fichier, partage monté) : fichiers permis.
-    pub local_files: bool,
+    local_files: bool,
+}
+
+impl NetResolver {
+    /// Résolveur d'une session dont le manifeste est **local** (fichier, partage monté) :
+    /// fichiers, `file://` et HTTP(S) permis.
+    #[must_use]
+    pub fn local(
+        client: Arc<HttpClient>,
+        cancel: Arc<AtomicBool>,
+        files: Arc<dyn Resolver>,
+    ) -> NetResolver {
+        NetResolver {
+            client,
+            cancel,
+            files,
+            local_files: true,
+        }
+    }
+
+    /// Résolveur d'une session dont le manifeste est **distant** (HTTP(S)) : HTTP(S) seulement,
+    /// tout fichier refusé sans être ouvert (décision 11).
+    #[must_use]
+    pub fn remote(
+        client: Arc<HttpClient>,
+        cancel: Arc<AtomicBool>,
+        files: Arc<dyn Resolver>,
+    ) -> NetResolver {
+        NetResolver {
+            client,
+            cancel,
+            files,
+            local_files: false,
+        }
+    }
+
+    /// Jeton d'annulation de la session.
+    #[must_use]
+    pub fn cancel(&self) -> &Arc<AtomicBool> {
+        &self.cancel
+    }
 }
 
 impl std::fmt::Debug for NetResolver {
@@ -116,6 +156,10 @@ impl NetResolver {
 }
 
 impl Resolver for NetResolver {
+    fn allows_local_files(&self) -> bool {
+        self.local_files
+    }
+
     fn open(&self, loc: &Location) -> Result<Source, IoError> {
         match self.target(loc)? {
             Target::File(f) => self.files.open(&f),
@@ -152,20 +196,27 @@ impl Resolver for NetResolver {
         let body = if whole && range.start == 0 {
             self.client.get(url, None, len, &self.cancel)?
         } else {
-            match self.client.get(url, Some(range.clone()), len, &self.cancel) {
-                // Réponse `200` à une requête `Range` : serveur sans lecture partielle.
-                Err(e) if e.kind == NetErrorKind::Protocol => {
-                    let all = self
-                        .client
-                        .get(url, None, MAX_UNRANGED_BYTES, &self.cancel)?;
-                    let start = usize::try_from(range.start).unwrap_or(usize::MAX);
-                    let end = usize::try_from(range.end).unwrap_or(usize::MAX);
-                    match all.get(start..end) {
-                        Some(part) => part.to_vec(),
-                        None => all.get(start.min(all.len())..).unwrap_or_default().to_vec(),
-                    }
+            // Serveur qui ignore `Range` (réponse `200`) : la ressource entière arrive dans la
+            // même requête, la plage en est extraite. Un corps coupé ou un `Content-Range`
+            // erroné restent des échecs.
+            let (body, whole_body) = self.client.get_range_or_whole(
+                url,
+                range.clone(),
+                MAX_UNRANGED_BYTES,
+                &self.cancel,
+            )?;
+            if whole_body {
+                let start = usize::try_from(range.start).unwrap_or(usize::MAX);
+                let end = usize::try_from(range.end).unwrap_or(usize::MAX);
+                match body.get(start..end) {
+                    Some(part) => part.to_vec(),
+                    None => body
+                        .get(start.min(body.len())..)
+                        .unwrap_or_default()
+                        .to_vec(),
                 }
-                r => r?,
+            } else {
+                body
             }
         };
         if (body.len() as u64) < len {

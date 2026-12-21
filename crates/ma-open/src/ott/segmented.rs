@@ -185,11 +185,13 @@ fn size_one(resolver: &dyn Resolver, url: &Url) -> Result<SizedSeg, IoError> {
 }
 
 /// Localité de la ressource d'après ses segments : distante si l'un est en HTTP(S) ou sur un
-/// partage réseau (le premier fichier fait foi).
-fn plan_locality(plan: &[SegmentPlan]) -> Locality {
-    if plan
-        .iter()
-        .any(|p| matches!(p.uri.scheme(), "http" | "https"))
+/// partage réseau (le premier fichier fait foi). Fichiers refusés par le résolveur (manifeste
+/// distant) : distante, sans sonder le système de fichiers sur des chemins venus du réseau.
+fn plan_locality(plan: &[SegmentPlan], files_allowed: bool) -> Locality {
+    if !files_allowed
+        || plan
+            .iter()
+            .any(|p| matches!(p.uri.scheme(), "http" | "https"))
     {
         return Locality::Remote;
     }
@@ -225,7 +227,7 @@ impl SegmentedSource {
         {
             return Err(IoError::InvalidData(OTT_PLAN_OVERFLOW.id));
         }
-        let locality = plan_locality(&plan);
+        let locality = plan_locality(&plan, resolver.allows_local_files());
         let sized = size_all(&plan, &resolver, &cancel)?;
         let mut fixed = Vec::with_capacity(plan.len());
         let mut missing = Vec::with_capacity(plan.len());
@@ -516,6 +518,15 @@ impl Inner {
         let _ = self.start_fetch(i);
     }
 
+    /// Segment `i` servi : un échec ancien ne doit plus le faire marquer absent par
+    /// `resume_after`.
+    fn served(&self, i: u32) {
+        let mut failures = lock(&self.failures);
+        if !failures.is_empty() {
+            failures.remove(&i);
+        }
+    }
+
     /// Remplit `out` depuis l'offset `within` du segment `i`.
     fn read_piece(self: &Arc<Self>, i: u32, within: u64, out: &mut [u8]) -> Result<(), IoError> {
         if let SegmentState::Missing { kind } = self.table.state(i) {
@@ -537,12 +548,15 @@ impl Inner {
         if let Some((k, bytes)) = lock(&self.last).as_ref()
             && *k == i
         {
-            return copy(bytes, out);
+            copy(bytes, out)?;
+            self.served(i);
+            return Ok(());
         }
         // Absent du cache, incomplet ou illisible : relu comme un absent.
         if let Ok(Some(n)) = self.cache.read_at(i, within, out)
             && n == out.len()
         {
+            self.served(i);
             return Ok(());
         }
         match self.fetch(i) {
