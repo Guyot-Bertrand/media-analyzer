@@ -49,6 +49,14 @@
 //!     l'unité recule de plus de `SEGMENT_BACKSTEP` (1 s, comme pour les vidéos) sous le maximum
 //!     (`hi`) du segment ; une unité datée par son arrivée (sections, PES sans PTS) n'ouvre un
 //!     segment que sur une nouvelle époque ;
+//!   - nouvelle base vue par une piste **avant** le 1er PCR de sa nouvelle époque (audio
+//!     multiplexé en avance, fichiers mis bout à bout) : le recul de PTS ouvre le segment dans
+//!     l'ancienne époque ; si ce segment, ouvert par un recul après le dernier PCR de son époque,
+//!     est encore le segment courant quand la nouvelle époque arrive, il y est **reporté** au lieu
+//!     d'en ouvrir un autre (une rupture, un segment). Limite : un saut de PTS **en avant** n'ouvre
+//!     pas de segment ; les unités de la nouvelle base lues avant le 1er PCR de leur époque
+//!     restent alors dans le segment précédent (son `hi` monte, sa fin reste celle de l'époque),
+//!     et le segment suivant s'ouvre à la 1re unité de la nouvelle époque ;
 //!   - au plus [`MAX_SEGMENTS_PER_TRACK`] segments par piste (fichier hostile) : au-delà, le
 //!     dernier continue, sans borne de fin ;
 //! - **repère** : l'ancre d'un segment est sa 1re unité horodatée ; `anchor_raw33` = son PTS
@@ -713,8 +721,11 @@ impl TrackState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LiveSeg {
     seg: u32,
-    /// Époque PCR du programme où commence sa 1re unité.
+    /// Époque PCR du programme où commence sa 1re unité (ou celle où il a été reporté, voir
+    /// [`TrackSegs::place`]).
     epoch: u32,
+    /// Ouvert par un recul de PTS (pas par une nouvelle époque).
+    by_backstep: bool,
     first_offset: u64,
     /// Ancre : (PTS brut, instant) de sa 1re unité horodatée ; `None` : aucune encore.
     anchor: Option<(u64, i64)>,
@@ -737,18 +748,39 @@ struct TrackSegs {
 }
 
 impl TrackSegs {
-    /// Place l'unité `f` qui commence dans l'époque `epoch` : `(time, segment)`.
-    fn place(&mut self, unit: &Fresh, epoch: u32) -> (Option<i64>, u32) {
-        let open = match self.live.last() {
+    /// Place l'unité `unit` qui commence dans l'époque `epoch` (époques du programme :
+    /// `epochs`) : `(time, segment)`.
+    ///
+    /// Nouvelle base vue par la piste avant le 1er PCR de sa nouvelle époque (paquets audio
+    /// multiplexés en avance) : le recul de PTS ouvre le segment dans l'ancienne époque ; quand
+    /// la nouvelle époque arrive, ce segment courant, ouvert par un recul après le dernier PCR de
+    /// son époque, y est reporté au lieu d'en ouvrir un autre (une rupture, un segment).
+    fn place(&mut self, unit: &Fresh, epoch: u32, epochs: &[Epoch]) -> (Option<i64>, u32) {
+        let open = match self.live.last_mut() {
             None => true,
             Some(cur) if cur.seg + 1 >= MAX_SEGMENTS_PER_TRACK => false,
-            Some(cur) => epoch > cur.epoch || Self::backstep(cur, unit),
+            Some(cur) if epoch > cur.epoch => {
+                let last_pcr = epochs
+                    .get(usize::try_from(cur.epoch).unwrap_or(usize::MAX))
+                    .and_then(|e| e.last_pcr_offset);
+                if cur.by_backstep && last_pcr.is_some_and(|o| cur.first_offset > o) {
+                    cur.epoch = epoch;
+                    false
+                } else {
+                    true
+                }
+            }
+            Some(cur) => Self::backstep(cur, unit),
         };
         if open {
-            let seg = self.live.last().map_or(0, |cur| cur.seg + 1);
+            let (seg, by_backstep) = self
+                .live
+                .last()
+                .map_or((0, false), |cur| (cur.seg + 1, epoch == cur.epoch));
             self.live.push(LiveSeg {
                 seg,
                 epoch,
+                by_backstep,
                 first_offset: unit.offset,
                 anchor: None,
                 last: (0, 0),
@@ -1164,7 +1196,7 @@ impl Units {
                     tail.offset = f.offset;
                 }
             }
-            let (time, seg) = info.segs.place(&f, epoch_of(eps, f.offset));
+            let (time, seg) = info.segs.place(&f, epoch_of(eps, f.offset), eps);
             let unit = Unit {
                 pid,
                 seq: info.next,
@@ -1532,6 +1564,48 @@ mod tests {
                 (_, None) => true,
                 (None, Some(_)) => false,
             });
+        }
+    }
+
+    /// Audio de la nouvelle base multiplexé avant le 1er PCR de sa nouvelle époque : le segment
+    /// ouvert par le recul est reporté dans la nouvelle époque (une rupture, deux segments) ; un
+    /// recul avant le dernier PCR de l'ancienne époque garde son propre segment.
+    #[ma_trace::covers("DATA.ALIGN.01")]
+    #[test]
+    fn backstep_before_the_new_epoch_pcr_is_one_segment() {
+        for (back_at, want) in [(45_000u64, 2usize), (39_000, 3)] {
+            let mut units = audio_program(Some(0x100));
+            let mut epochs = Epochs::default();
+            epochs.see_pcr(1, 100, 90_000 * 300, false);
+            epochs.see_pcr(1, 40_000, 90_500 * 300, false);
+            let f = (0..10u64)
+                .map(|k| fresh(k * 1000, Some(90_000 + k * 2160)))
+                .collect();
+            emit(&mut units, 0x101, f, &epochs);
+            // Nouvelle base (recul de PTS) lue avant le PCR qui ouvre son époque.
+            let got = emit(&mut units, 0x101, vec![fresh(back_at, Some(100))], &epochs);
+            assert_eq!(got[0].seg, Some(1));
+            epochs.see_pcr(1, 50_000, 10 * 300, false);
+            assert_eq!(epochs.of_program(1)[0].last_pcr_offset, Some(40_000));
+            let got = emit(
+                &mut units,
+                0x101,
+                vec![fresh(51_000, Some(2260)), fresh(52_000, Some(4420))],
+                &epochs,
+            );
+            let segs = units.take_segments(1, &epochs);
+            assert_eq!(segs.len(), want, "recul à {back_at}");
+            let last = u32::try_from(want - 1).unwrap();
+            assert!(got.iter().all(|u| u.seg == Some(last)), "recul à {back_at}");
+            assert_eq!(segs[0].end_offset, Some(back_at));
+            if want == 2 {
+                // Le segment reporté s'étend dans la nouvelle époque, sans borne de fin.
+                assert_eq!((segs[1].first_offset, segs[1].end_offset), (back_at, None));
+                assert_eq!(segs[1].hi, got[1].time.unwrap());
+            } else {
+                // Recul dans l'ancienne base : borné par la fin de l'ancienne époque.
+                assert_eq!(segs[1].end_offset, Some(50_000));
+            }
         }
     }
 

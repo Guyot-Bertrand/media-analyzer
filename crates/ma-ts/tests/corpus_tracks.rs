@@ -849,9 +849,14 @@ fn track_segments_of_concatenated_copies() {
     for pid in TS_TRACKS_PIDS {
         let segs = idx.store().track_segments(pid).unwrap();
         let got = units(&idx, pid);
-        if got.iter().all(|u| u.offset < cut) {
-            // Piste sans unité dans la 2e copie (une seule section 0x106 ?) : un segment.
-            assert_eq!(segs.len(), 1, "{pid:#x}");
+        if pid == 0x106 {
+            // Section privée : une seule unité dans tout le fichier (dans la 1re copie ; la
+            // section identique de la 2e copie n'en donne pas d'autre) : un segment, borné par la
+            // fin de son époque.
+            assert_eq!(got.len(), 1);
+            assert!(got[0].offset < cut);
+            assert_eq!(segs.len(), 1);
+            assert_eq!(segs[0].end_offset, Some(e1));
             continue;
         }
         assert_eq!(segs.len(), 2, "{pid:#x} : {segs:?}");
@@ -865,6 +870,54 @@ fn track_segments_of_concatenated_copies() {
         assert!(segs[1].anchor > segs[0].hi, "{pid:#x}");
         check_in_track_frame(&idx, pid);
     }
+}
+
+/// Deux copies de `ts_tracks` bout à bout, le 1er PES de 0x101 de la 2e copie déplacé en tête
+/// de celle-ci, avant son 1er PCR (audio multiplexé en avance) : la nouvelle base vue par
+/// l'audio dans l'ancienne époque n'ouvre qu'un segment, reporté dans la nouvelle époque.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn audio_ahead_of_the_new_epoch_pcr_gives_two_segments() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let cut = one.len() as u64;
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let packets: Vec<&[u8]> = one.chunks(188).collect();
+    let first_pcr = packets
+        .iter()
+        .position(|p| pid(p) == 0x100 && p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x10 != 0)
+        .unwrap();
+    let audio: Vec<usize> = (0..packets.len())
+        .filter(|&i| pid(packets[i]) == 0x101)
+        .collect();
+    assert!(audio[0] > first_pcr);
+    let starts: Vec<usize> = audio
+        .iter()
+        .copied()
+        .filter(|&i| packets[i][1] & 0x40 != 0)
+        .collect();
+    // 1er PES de 0x101 : ses paquets, du 1er PUSI au suivant exclu.
+    let moved: Vec<usize> = audio.iter().copied().filter(|&i| i < starts[1]).collect();
+    let mut second: Vec<u8> = moved.iter().flat_map(|&i| packets[i].to_vec()).collect();
+    for (i, p) in packets.iter().enumerate() {
+        if !moved.contains(&i) {
+            second.extend_from_slice(p);
+        }
+    }
+    let data = [one.clone(), second].concat();
+    let (idx, _) = index_bytes(data, &IndexOptions::default());
+    let e1 = idx.epochs(1)[1].first_offset;
+    let got = units(&idx, 0x101);
+    let early = got.iter().find(|u| u.offset >= cut).unwrap();
+    assert!(early.offset < e1, "{} contre {e1}", early.offset);
+    let segs = idx.store().track_segments(0x101).unwrap();
+    assert_eq!(segs.len(), 2, "{segs:?}");
+    assert_eq!(segs[1].first_offset, early.offset);
+    assert_eq!(segs[0].end_offset, Some(early.offset));
+    assert_eq!(segs[1].end_offset, None);
+    for u in &got {
+        assert_eq!(u.seg_hint, u32::from(u.offset >= cut), "{u:?}");
+    }
+    check_in_track_frame(&idx, 0x101);
 }
 
 /// Section sur plusieurs paquets : datée par les deux derniers PCR avant son début, même si des
