@@ -62,6 +62,9 @@ pub struct HlsSpec {
     /// Lignes ajoutées telles quelles avant le segment donné de chaque playlist média
     /// (`EXT-X-DATERANGE`, `EXT-X-CUE-OUT`…).
     pub tags: Vec<(usize, String)>,
+    /// Rendu audio séparé (`EXT-X-MEDIA:TYPE=AUDIO`, groupe `aud`) de ce `NAME`, référencé par
+    /// chaque variante : playlist `a/index.m3u8` qui liste les segments de la variante 0.
+    pub audio_rendition: Option<String>,
 }
 
 impl HlsSpec {
@@ -87,6 +90,7 @@ impl HlsSpec {
             discontinuities: Vec::new(),
             live: false,
             tags: Vec::new(),
+            audio_rendition: None,
         }
     }
 }
@@ -115,6 +119,19 @@ impl HlsFixture {
         let root = dir.path();
         let mut sizes = Vec::with_capacity(spec.variants.len());
         let mut master = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
+        if let Some(name) = &spec.audio_rendition {
+            let _ = writeln!(
+                master,
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"{name}\",DEFAULT=YES,URI=\"a/index.m3u8\""
+            );
+            let adir = root.join("a");
+            std::fs::create_dir_all(&adir).expect("dossier du rendu");
+            std::fs::write(
+                adir.join("index.m3u8"),
+                media_playlist_at(spec, None, "../v0/"),
+            )
+            .expect("playlist du rendu");
+        }
         let mut any_key = false;
         for (v, var) in spec.variants.iter().enumerate() {
             let data = std::fs::read(crate::corpus_file(&var.source)).expect("source du corpus");
@@ -150,6 +167,9 @@ impl HlsFixture {
             }
             if let Some(c) = &var.codecs {
                 let _ = write!(master, ",CODECS=\"{c}\"");
+            }
+            if spec.audio_rendition.is_some() {
+                master.push_str(",AUDIO=\"aud\"");
             }
             let _ = write!(master, "\nv{v}/index.m3u8\n");
         }
@@ -193,6 +213,11 @@ impl HlsFixture {
 
 /// Texte de la playlist média d'une variante.
 fn media_playlist(spec: &HlsSpec, var: &HlsVariantSpec) -> String {
+    media_playlist_at(spec, var.key.as_ref(), "")
+}
+
+/// Texte d'une playlist média de clé `key`, segments nommés `{prefix}seg{k}.ts`.
+fn media_playlist_at(spec: &HlsSpec, key: Option<&HlsKeySpec>, prefix: &str) -> String {
     // Arrondi supérieur de la durée cible, en secondes entières (RFC 8216 §4.3.3.1).
     let target = spec.segment_duration.ceil().max(1.0);
     let mut s = format!(
@@ -201,7 +226,7 @@ fn media_playlist(spec: &HlsSpec, var: &HlsVariantSpec) -> String {
     if !spec.live {
         s.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
     }
-    if let Some(k) = &var.key {
+    if let Some(k) = key {
         let _ = write!(s, "#EXT-X-KEY:METHOD={},URI=\"../key.bin\"", k.method);
         if let Some(f) = &k.keyformat {
             let _ = write!(s, ",KEYFORMAT=\"{f}\"");
@@ -216,7 +241,11 @@ fn media_playlist(spec: &HlsSpec, var: &HlsVariantSpec) -> String {
         if spec.discontinuities.contains(&k) {
             s.push_str("#EXT-X-DISCONTINUITY\n");
         }
-        let _ = write!(s, "#EXTINF:{:.3},\nseg{k}.ts\n", spec.segment_duration);
+        let _ = write!(
+            s,
+            "#EXTINF:{:.3},\n{prefix}seg{k}.ts\n",
+            spec.segment_duration
+        );
     }
     if !spec.live {
         s.push_str("#EXT-X-ENDLIST\n");

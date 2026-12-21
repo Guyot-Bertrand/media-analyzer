@@ -36,13 +36,16 @@ use ma_net::{HttpClient, HttpSource, MAX_UNRANGED_BYTES};
 use url::Url;
 
 pub use crate::messages::{
-    OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_PLAN_OVERFLOW,
-    OTT_SEGMENT_LOST, OTT_TOO_MANY_SEGMENTS,
+    OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED,
+    OTT_MANIFEST_BUDGET, OTT_PLAN_OVERFLOW, OTT_SEGMENT_LOST, OTT_TOO_MANY_SEGMENTS,
 };
 pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
 use crate::registry::{Location, Resolver, file_url_path};
-pub use hls::{HLS_READER, HlsReader, SEGMENTS_SUB_FAMILY, VARIANT_SUB_FAMILY, open_manifest};
+pub use hls::{
+    HLS_READER, HlsReader, MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS,
+    SEGMENTS_SUB_FAMILY, VARIANT_SUB_FAMILY, open_manifest,
+};
 pub(crate) use hls::{LostSegments, open_variant, report};
 pub use ma_hls::{ByteRange, RenditionKind};
 pub use manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};

@@ -104,6 +104,14 @@ pub const OTT_AUDIO_RENDITION_M9: MsgDef = MsgDef {
     params: &["name"],
 };
 
+/// Manifeste au-delà du budget de lecture de ses playlists médias (au plus `max` playlists,
+/// 64 Mio de texte et 1 000 000 de segments en tout) : `skipped` variantes ou rendus non lus,
+/// marqués injoignables.
+pub const OTT_MANIFEST_BUDGET: MsgDef = MsgDef {
+    id: "ott-manifest-budget",
+    params: &["skipped", "max"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -122,6 +130,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OTT_ENCRYPTED_NOT_INDEXED,
     OTT_ENCRYPTED_NO_DECODE,
     OTT_AUDIO_RENDITION_M9,
+    OTT_MANIFEST_BUDGET,
 ];
 
 #[cfg(test)]
