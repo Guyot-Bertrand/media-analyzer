@@ -102,6 +102,23 @@ pub trait ReadAt: Send + Sync {
 
     /// Lit à partir de `offset`. Une lecture courte signifie la fin du fichier.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError>;
+
+    /// Après une lecture en échec qui commençait à `failed_offset` : octet où reprendre la
+    /// lecture séquentielle, ou `None` (arrêt). Défaut `None` ; [`Source`] y rend
+    /// [`Source::resume_after`] (une source segmentée y marque le segment perdu et déclare une
+    /// discontinuité).
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        let _ = failed_offset;
+        None
+    }
+
+    /// Début du premier segment en échec à partir de celui qui contient `offset` : une lecture
+    /// de `[offset, début)` ne touche que des segments sains. Défaut `None` ; [`Source`] y rend
+    /// [`Source::failed_segment_start`].
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        let _ = offset;
+        None
+    }
 }
 
 #[cfg(test)]

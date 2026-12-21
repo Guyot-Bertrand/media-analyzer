@@ -862,6 +862,15 @@ impl PcrChecks {
         }
     }
 
+    /// Discontinuité déclarée hors bande atteinte : le PCR suivant de chaque PID de PCR est lu
+    /// comme s'il portait `discontinuity_indicator` (ni 2.3b, ni intervalle 2.3a ou 2.4 à
+    /// travers la jonction).
+    pub(crate) fn declare(&mut self) {
+        for t in self.tracks.iter_mut().flatten() {
+            t.flagged = true;
+        }
+    }
+
     /// Un 1.4 sur le PID `pid` au paquet `packet` (lien de cause).
     pub(crate) fn cc_error(&mut self, pid: u16, packet: u64) {
         let st = &mut self.pids[usize::from(pid) % PIDS];

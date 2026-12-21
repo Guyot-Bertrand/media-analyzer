@@ -25,7 +25,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ma_core::{Message, MessageSink};
+use ma_core::{DiscCursor, Message, MessageSink};
 use ma_io::{IoError, ReadAt};
 use ma_store::{RunStatus, StoreError};
 
@@ -129,15 +129,19 @@ pub(crate) struct Observers<'a> {
     list: &'a mut [Box<dyn PacketObserver>],
     clock: ArrivalClock,
     open: Vec<bool>,
+    /// Discontinuités déclarées (`IndexOptions::discontinuities`) : le PCR suivant de chaque PID
+    /// de PCR est lu par l'horloge comme s'il portait `discontinuity_indicator`.
+    disc: DiscCursor,
 }
 
 impl<'a> Observers<'a> {
-    pub(crate) fn new(list: &'a mut [Box<dyn PacketObserver>]) -> Self {
+    pub(crate) fn new(list: &'a mut [Box<dyn PacketObserver>], opts: &IndexOptions) -> Self {
         let open = vec![true; list.len()];
         Observers {
             list,
             clock: ArrivalClock::new(),
             open,
+            disc: opts.discontinuities.cursor(),
         }
     }
 
@@ -150,6 +154,9 @@ impl<'a> Observers<'a> {
     pub(crate) fn event(&mut self, ev: &ScanEvent<'_>) {
         if self.list.is_empty() {
             return;
+        }
+        if !matches!(ev, ScanEvent::Resync { .. }) && self.disc.hit(event_offset(ev)) {
+            self.clock.declare();
         }
         if let ScanEvent::Packet(p) = ev
             && let Some(af) = p.packet.adaptation
@@ -313,7 +320,7 @@ pub fn observe(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(), IndexError> {
-    let mut obs = Observers::new(observers);
+    let mut obs = Observers::new(observers, opts);
     let r = observe_pass(src, start, index, &mut obs, opts, cancel, progress);
     if let Err(e) = &r {
         obs.abort(status_of(e));
@@ -359,20 +366,26 @@ fn observe_pass(
                 progress(done);
             }
         }
-        match scanner.next_event(&mut sink) {
+        let failed = match scanner.next_event(&mut sink) {
             Ok(Some(ev)) => {
                 checks.slot();
                 if let ScanEvent::Packet(p) = &ev {
                     done = p.offset + format.tail() as u64;
                 }
                 obs.event(&ev);
+                continue;
             }
-            Ok(None) => break,
-            Err(e) => return Err(halt(obs, progress, done, IndexError::Io(e))),
+            Ok(None) => match guarded.take_failure() {
+                None => break,
+                Some(f) => f,
+            },
+            Err(e) => (guarded.take_failed_at().unwrap_or(done), e),
+        };
+        // Lecture en échec : reprise comme l'indexeur (segment perdu sauté), sinon arrêt.
+        match guarded.resume(failed.0, &failed.1) {
+            Some(at) => scanner.restart(at),
+            None => return Err(halt(obs, progress, done, IndexError::Io(failed.1))),
         }
-    }
-    if let Some(e) = guarded.take_failure() {
-        return Err(halt(obs, progress, done, IndexError::Io(e)));
     }
     obs.finish(index, src.len());
     progress(src.len());

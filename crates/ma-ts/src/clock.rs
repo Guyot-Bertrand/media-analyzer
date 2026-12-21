@@ -60,6 +60,9 @@ struct PidPcr {
     /// suit l'ancre de l'horloge d'offset `.0` : preuve que le temps avance quand la référence
     /// se tait.
     evidence: (u64, u64),
+    /// Discontinuités déclarées déjà prises en compte par ce PID (voir
+    /// [`ArrivalClock::declare`]).
+    declared: u64,
 }
 
 impl PidPcr {
@@ -184,6 +187,8 @@ pub struct ArrivalClock {
     /// Deux derniers PCR de référence : (offset, valeur ramenée sous `PCR_WRAP`, temps des PCR
     /// `T` en virgule fixe s'il est connu). `[0]` : le dernier.
     history: [Option<RefPcr>; 2],
+    /// Discontinuités déclarées vues ([`ArrivalClock::declare`]).
+    declared: u64,
 }
 
 /// PCR de référence retenu pour le temps des PCR.
@@ -200,13 +205,25 @@ impl ArrivalClock {
         ArrivalClock::default()
     }
 
+    /// Discontinuité déclarée hors bande (ressource segmentée) atteinte : le PCR suivant de
+    /// chaque PID de PCR est lu comme s'il portait `discontinuity_indicator` (aucun intervalle
+    /// à travers la jonction). O(1).
+    pub fn declare(&mut self) {
+        self.declared = self.declared.wrapping_add(1);
+    }
+
     /// PCR brut vu sur `pid`, dans le paquet d'offset `offset` (offsets croissants) ;
     /// `discontinuity` : `discontinuity_indicator` du paquet.
     pub fn see(&mut self, pid: u16, offset: u64, pcr: Pcr, discontinuity: bool) {
         let pid = pid & PID_MASK;
         let ticks = pcr.ticks() % PCR_WRAP;
         let anchor_offset = self.anchor.0;
+        let declared = self.declared;
         let state = self.pids.entry(pid).or_default();
+        // 1er PCR du PID après une discontinuité déclarée : lu comme s'il portait
+        // `discontinuity_indicator`.
+        let discontinuity =
+            discontinuity || std::mem::replace(&mut state.declared, declared) != declared;
         let interval = state.see(offset, ticks, discontinuity);
         if self.reference.is_some_and(|r| r != pid) {
             // Temps écoulé sur ce PID depuis son premier PCR qui suit l'ancre.

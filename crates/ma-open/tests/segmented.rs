@@ -610,7 +610,16 @@ fn failure_in_later_segment_of_a_read_resumes() {
         ),
         "{err:?}"
     );
+    // Les octets sains de la lecture (fin du segment 0) se relisent avant la reprise (Tâche 8).
+    assert_eq!(src.failed_segment_start(900), Some(1000));
+    assert_eq!(src.failed_segment_start(2500), None);
+    let mut head = [0u8; 100];
+    assert_eq!(src.read_at(900, &mut head).unwrap(), 100);
+    assert_eq!(head[..], fx.data[0][900..1000]);
     assert_eq!(src.resume_after(900), Some(2500));
+    // Segment absent : toujours repéré, rien de plus n'est marqué.
+    assert_eq!(src.failed_segment_start(900), Some(1000));
+    assert_eq!(src.failed_segment_start(1200), Some(1000));
     assert_eq!(
         table.rows(1, 1)[0].state,
         SegmentState::Missing {

@@ -60,6 +60,14 @@ impl ReadAt for Direct {
         self.bytes.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.io.source().resume_after(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.io.source().failed_segment_start(offset)
+    }
 }
 
 /// PID vidéo indexés : ceux de la structure (programmes, puis ordre de la PMT), puis les autres
@@ -203,7 +211,33 @@ impl TsFile {
         observers: Vec<Box<dyn PacketObserver>>,
         syntax: SyntaxLevel,
     ) -> TsFile {
-        Self::start_with(file, format, start, store, false, observers, syntax)
+        Self::start_with_options(
+            file,
+            format,
+            start,
+            store,
+            observers,
+            IndexOptions {
+                syntax,
+                ..IndexOptions::default()
+            },
+        )
+    }
+
+    /// Comme `start_with_syntax`, avec les options d'index complètes (discontinuités, syntaxe).
+    /// Les autres constructeurs l'appellent. Une lecture en échec de `file` (`IoError::Net`) est
+    /// reprise là où la source l'indique ([`Source::resume_after`], qui y déclare une
+    /// discontinuité), après les octets sains de la lecture.
+    #[must_use]
+    pub fn start_with_options(
+        file: Source,
+        format: PacketFormat,
+        start: u64,
+        store: Arc<Store>,
+        observers: Vec<Box<dyn PacketObserver>>,
+        opts: IndexOptions,
+    ) -> TsFile {
+        Self::start_with(file, format, start, store, false, observers, opts)
     }
 
     /// Comme [`TsFile::start`] sur une base créée en interne : supprimée avec le fichier et sa
@@ -221,7 +255,7 @@ impl TsFile {
             store,
             true,
             Vec::new(),
-            SyntaxLevel::default(),
+            IndexOptions::default(),
         )
     }
 
@@ -232,8 +266,9 @@ impl TsFile {
         store: Arc<Store>,
         owned: bool,
         observers: Vec<Box<dyn PacketObserver>>,
-        syntax: SyntaxLevel,
+        opts: IndexOptions,
     ) -> TsFile {
+        let syntax = opts.syntax;
         let cfg = CacheConfig::for_locality(file.locality());
         let len = file.len();
         let io = Arc::new(BlockCache::new(file, cfg));
@@ -257,10 +292,7 @@ impl TsFile {
             Arc::clone(&direct) as Arc<dyn ReadAt>,
             start,
             Arc::clone(&index),
-            IndexOptions {
-                syntax,
-                ..IndexOptions::default()
-            },
+            opts,
             sink,
             Box::new(move || check_end(&checked, check.source(), len)),
             observers,

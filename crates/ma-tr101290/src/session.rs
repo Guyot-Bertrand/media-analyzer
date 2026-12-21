@@ -20,7 +20,8 @@
 //! `TsIndex::wait_pass_end`, par tranches de [`WAIT_SLICE`] pour consulter l'annulation), puis
 //! passe `ma_ts::observe` sur le lecteur
 //! attaché ([`TransportAnalysis::attach`] : lectures directes comptées, jamais le cache de
-//! navigation), avec `IndexOptions::default()` (annulation consultée à chaque bloc et tous les
+//! navigation), avec les discontinuités déclarées de [`AnalysisOptions::discontinuities`] (la
+//! liste partagée de l'index ; annulation consultée à chaque bloc et tous les
 //! `PUBLISH_CHECK_PACKETS` créneaux). Le code d'observation est celui de la passe d'indexation.
 //!
 //! # Une seule analyse courante par genre (Review Focus 2)
@@ -48,7 +49,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ma_core::Indicator;
+use ma_core::{Discontinuities, Indicator};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
     BitrateStats, PcrInfoRow, RunId, RunInfo, RunKind, RunStatus, SLICE_TICKS, SeriesPoint, Store,
@@ -84,6 +85,11 @@ pub struct AnalysisOptions {
     pub config: TrConfig,
     pub tr: Launch,
     pub bitrate: Launch,
+    /// Discontinuités déclarées hors bande (ressource segmentée) : le **même** `Arc` que celui
+    /// de l'index (`ma_ts::IndexOptions::discontinuities`). Au premier paquet d'offset ≥ chacune,
+    /// la continuité (1.4) de chaque PID repart sans erreur et le PCR suivant de chaque PID est
+    /// lu comme s'il portait `discontinuity_indicator` (2.3a, 2.3b, 2.4). Défaut : liste vide.
+    pub discontinuities: Arc<Discontinuities>,
 }
 
 impl Default for AnalysisOptions {
@@ -93,6 +99,7 @@ impl Default for AnalysisOptions {
             config: TrConfig::default(),
             tr: DEFAULT_TR_LAUNCH,
             bitrate: DEFAULT_BITRATE_LAUNCH,
+            discontinuities: Discontinuities::empty(),
         }
     }
 }
@@ -490,6 +497,9 @@ struct Shared {
     busy: Arc<Busy>,
     /// Réveils des attentes de l'index complet ([`TransportAnalysis::index_wakeups`]).
     wakeups: AtomicU64,
+    /// Discontinuités déclarées (`AnalysisOptions::discontinuities`) : analyses d'ouverture et
+    /// réanalyses.
+    discontinuities: Arc<Discontinuities>,
 }
 
 /// Analyse de transport d'un fichier ouvert (voir la documentation du module).
@@ -541,6 +551,7 @@ impl TransportAnalysis {
             config,
             tr,
             bitrate,
+            discontinuities,
         } = opts;
         config.validate().map_err(AnalyzeError::Config)?;
         let shared = Arc::new(Shared {
@@ -550,6 +561,7 @@ impl TransportAnalysis {
             pass: Arc::new(AtomicU8::new(PASS_RUNNING)),
             busy: Arc::default(),
             wakeups: AtomicU64::new(0),
+            discontinuities,
         });
         let ta = TransportAnalysis {
             shared,
@@ -599,7 +611,8 @@ impl TransportAnalysis {
                         cfg.clone(),
                         self.format,
                         self.span(),
-                    );
+                    )
+                    .with_discontinuities(&self.shared.discontinuities);
                     (run, Box::new(obs))
                 }
                 // La syntaxe vidéo n'est pas un greffon de transport (lancée par l'indexeur).
@@ -911,7 +924,10 @@ fn run_job(
                 start,
                 &index,
                 &mut observers,
-                &IndexOptions::default(),
+                &IndexOptions {
+                    discontinuities: Arc::clone(&shared.discontinuities),
+                    ..IndexOptions::default()
+                },
                 &job.cancel,
                 &mut |_| {},
             );

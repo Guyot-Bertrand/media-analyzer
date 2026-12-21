@@ -394,6 +394,7 @@ fn open_registry(
         config: TrConfig::default(),
         tr: launch(on),
         bitrate: launch(on),
+        ..AnalysisOptions::default()
     });
     let media = registry
         .open(

@@ -347,6 +347,7 @@ impl Core {
                 config: self.settings.get().tr101290.to_config(),
                 tr: Launch::OnDemand,
                 bitrate: Launch::OnDemand,
+                ..AnalysisOptions::default()
             },
             syntax: Launch::OnDemand,
             background_reader: Some(wrap),
