@@ -447,7 +447,7 @@ pub trait MediaFile: Send + Sync {
         let _ = program;
         None
     }
-    /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
+    /// Image de la vidéo par défaut du programme `program` d'un TS qui contient la position
     /// `offset` (`TsIndex::frame_at` sur la voie [`ma_store::ReadLane::Query`], index peut-être
     /// en cours) : son `decode_idx`, `None` si la position n'a pas (encore) d'image ou pour un
     /// autre format ; la règle de [`MediaFile::locate_frame_on`] (index complet, la dernière
@@ -473,7 +473,7 @@ pub trait MediaFile: Send + Sync {
         let _ = (lane, program, offset);
         Ok(None)
     }
-    /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
+    /// Image de la vidéo par défaut du programme `program` d'un TS qui contient la position
     /// `offset`, l'attente dite (`FrameAt::Pending`) : position après la dernière image publiée
     /// ou vidéo du programme pas encore connue, tant que l'indexation est en cours. Index
     /// complet, la dernière image contient tout ce qui la suit ; indexation arrêtée avant la fin

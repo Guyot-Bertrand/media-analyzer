@@ -89,7 +89,10 @@
     - Dans un MPTS, les unités de tous les programmes sont alignées dès la fin de l'indexation, sans nouvelle analyse au changement de programme.
     # 2026-12-20 (M7, 3e partie, Tâche 6) : critère ajouté (réponse du porteur à la question 11,
     # compromis de la spec M7 partie 3 § 4) ; aucun critère existant n'est réécrit.
-    - Une vidéo d'un programme qui n'est pas sa vidéo de référence reçoit l'alignement de l'image de même PTS de la vidéo de référence ; sans image de même PTS, l'alignement est refusé et le refus est dit.
+    # 2026-12-21 (M8-0, Tâche 9) : le critère du compromis de M7 (image jumelle dans la vidéo de
+    # référence, sinon refus) est remplacé par les deux critères suivants (spec M8-0 §9).
+    - Pour toute vidéo d'un programme, les unités des autres pistes sont alignées dans le repère de cette vidéo, y compris quand les vidéos du programme ont des PTS, des cadences ou des ruptures différents (fichier `ts_two_videos`).
+    - Une unité n'est jamais rendue pour une image d'une autre portion du fichier ; une portion sans image de la vidéo choisie ne lui prête aucune unité.
   levels: [unit, ui]
-  source: spec M2b §3.2, §10.3, §10.5 ; spec M7 partie 3 § 4 ; 05 (fil rouge « une image et tout ce qui l'accompagne »)
+  source: spec M2b §3.2, §10.3, §10.5 ; spec M7 partie 3 § 4 ; spec M8-0 §6 ; 05 (fil rouge « une image et tout ce qui l'accompagne »)
   status: implemented
