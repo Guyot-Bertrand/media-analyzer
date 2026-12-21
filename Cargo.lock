@@ -2450,6 +2450,7 @@ dependencies = [
  "ma-mpeg2v",
  "ma-testkit",
  "ma-trace",
+ "memchr",
  "proptest",
 ]
 

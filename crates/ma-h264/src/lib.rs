@@ -244,6 +244,8 @@ pub struct SeiInfo {
     pub messages: u16,
     /// 1er message de type 6 ; `None` s'il est absent ou illisible.
     pub recovery_frame_cnt: Option<u32>,
+    /// `broken_link_flag` du même message (faux si `recovery_frame_cnt` est `None`).
+    pub recovery_broken_link: bool,
     /// `user_data_registered_itu_t_t35` « GA94 » avec `cc_data` utile.
     pub captions: bool,
     /// `active_format` du premier `afd_data` (« DTG1 ») qui en porte un.

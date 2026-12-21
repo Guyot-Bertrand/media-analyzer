@@ -84,6 +84,32 @@ pub struct Entry {
     pub zone: Vec<Zone>,
     /// `afd` : `active_format` (AFD, 4 bits) inséré dans chaque image, vérifié avec `ffprobe`.
     pub afd: Option<u8>,
+    /// `two_videos` : valeurs attendues, relevées avec `ffprobe`.
+    pub two_videos: Option<TwoVideos>,
+}
+
+/// Valeurs de `ts_two_videos` (`[file.two_videos]`) : un programme avec la vidéo 0x100 (cadence
+/// `fps`) et la vidéo 0x110 (cadence `second_fps`, décalée de `offset_ticks`), dont les PTS
+/// reculent de `break_back_ticks` sans `discontinuity_indicator`. PTS en ticks de 90 kHz.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TwoVideos {
+    /// Cadence de 0x110, en i/s.
+    pub second_fps: u32,
+    /// Nombre d'images de 0x110.
+    pub second_frames: u32,
+    /// 1er PTS de 0x100 (P0) et de 0x110 (P0 + `offset_ticks`).
+    pub first_pts: i64,
+    pub second_first_pts: i64,
+    /// Décalage de 0x110 sur 0x100 au départ.
+    pub offset_ticks: i64,
+    /// Rang de décodage, dans 0x110, de la première image après la rupture (une image IDR).
+    pub break_decode_idx: u32,
+    /// PTS de 0x110 juste avant la rupture (image précédente en décodage) et juste après.
+    pub break_pts_before: i64,
+    pub break_pts_after: i64,
+    /// Recul du PTS à la rupture.
+    pub break_back_ticks: i64,
 }
 
 /// Zone de référence d'une mire (`[[file.zone]]`), lue aussi par `ma-testkit` et les tests de
@@ -1096,6 +1122,265 @@ fn make_tracks(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     let ts = finish_tracks(&std::fs::read(&raw)?)?;
     std::fs::remove_file(&raw)?;
     std::fs::write(part, ts)?;
+    Ok(())
+}
+
+/// PID de la 2e vidéo de `ts_two_videos`.
+const TWO_VIDEOS_SECOND: u16 = 0x110;
+/// Durée de `ts_two_videos`, en secondes.
+const TWO_VIDEOS_SECONDS: u32 = 20;
+/// Décalage des PTS et DTS de 0x110 sur ceux de 0x100 (1,5 s), en ticks : réécrit sur les PES, les
+/// deux vidéos étant multiplexées en même temps (un `-itsoffset` retarderait aussi l'arrivée des
+/// premiers PES de 0x110, d'où un 2.5 vrai au départ).
+const TWO_VIDEOS_OFFSET: u64 = 135_000;
+/// Rupture de PTS propre à 0x110 : à la première image IDR dont le DTS passe 10 s après le premier
+/// PTS de 0x100 ; le PTS recule de 10 s.
+const TWO_VIDEOS_BREAK_AFTER: i64 = 900_000;
+const TWO_VIDEOS_BREAK_BACK: u64 = 900_000;
+
+/// L'AU contient une tranche IDR (NAL de type 5).
+fn is_idr_au(payload: &[u8]) -> bool {
+    payload
+        .windows(4)
+        .any(|w| w[..3] == [0, 0, 1] && w[3] & 0x1F == 5)
+}
+
+/// Premier PTS du PID dans `ts` (PES vus dans l'ordre du fichier, au plus petit PTS).
+fn first_pts(ts: &[u8], pid: u16) -> Option<u64> {
+    ts.as_chunks::<TS_PACKET>()
+        .0
+        .iter()
+        .filter_map(|raw| {
+            let p = ma_ts::parse_packet(raw).ok()?;
+            if p.header.pid != pid || !p.header.pusi {
+                return None;
+            }
+            ma_ts::parse_pes_header(p.payload).ok()?.pts
+        })
+        .min()
+}
+
+/// Recette de `ts_two_videos` : `FFmpeg` multiplexe une vidéo H.264 à 25 i/s (0x100), une à 50 i/s
+/// aux PTS décalés de 1,5 s (0x110) et de l'audio MPEG-1 Layer II (0x101), puis les PTS et DTS
+/// de 0x110 sont réécrits sur les PES : à partir de la première image IDR dont le DTS dépasse de
+/// 10 s le premier PTS de 0x100, ils reculent de 10 s, sans `discontinuity_indicator`.
+fn make_two_videos(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let two = e
+        .two_videos
+        .as_ref()
+        .context("`[file.two_videos]` attendu")?;
+    let (width, height) = e.dims()?;
+    let filter = code_filter(width, height, e.code_modulo, "yuv420p");
+    let part = tmp_path(dest);
+    let raw = part.with_extension("raw");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=size={width}x{height}:rate={}", e.fps),
+        ])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=size={width}x{height}:rate={}", two.second_fps),
+        ])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
+        .args(["-map", "0:v", "-map", "1:v", "-map", "2:a"])
+        .args(["-filter:v:0", &filter, "-filter:v:1", &filter])
+        .args(encoder_args(e)?)
+        .args(["-c:a", "mp2", "-b:a", "128k", "-ar", "48000", "-ac", "2"])
+        .args(["-t", &TWO_VIDEOS_SECONDS.to_string()])
+        .args([
+            "-streamid",
+            "0:256",
+            "-streamid",
+            "1:272",
+            "-streamid",
+            "2:257",
+        ])
+        // Sans `-program` : FFmpeg place le PCR sur la 1re vidéo (0x100). Débit au-dessus des deux
+        // vidéos (4M chacune) et de l'audio, sans quoi le multiplex étire la durée.
+        .args(["-muxrate", "12M"]);
+    run(cmd.args(["-f", "mpegts"]).arg(&raw))?;
+    let ts = std::fs::read(&raw)?;
+    std::fs::remove_file(&raw)?;
+    let p0 = i64::try_from(first_pts(&ts, VIDEO_PID).context("0x100 sans PTS")?)?;
+    let threshold = p0 + TWO_VIDEOS_BREAK_AFTER;
+    let ts = ma_ts::testutil::rewrite_video_pes(&ts, TWO_VIDEOS_SECOND, |pes| {
+        let mut broken = false;
+        pes.into_iter()
+            .map(|mut p| {
+                let at = i64::try_from(p.dts.or(p.pts).unwrap_or(0)).unwrap_or(0);
+                broken = broken || (at >= threshold && is_idr_au(&p.payload));
+                let shift = |ticks: u64| {
+                    let ticks = ticks + TWO_VIDEOS_OFFSET;
+                    if broken {
+                        ticks - TWO_VIDEOS_BREAK_BACK
+                    } else {
+                        ticks
+                    }
+                };
+                p.pts = p.pts.map(shift);
+                p.dts = p.dts.map(shift);
+                p
+            })
+            .collect()
+    });
+    std::fs::write(part, ts)?;
+    Ok(())
+}
+
+/// PTS (ticks de 90 kHz, dans l'ordre du fichier) des paquets de chaque flux, d'après `ffprobe`,
+/// par PID, avec la cadence annoncée (« 25/1 ») des flux vidéo.
+fn two_videos_probe(path: &Path) -> anyhow::Result<BTreeMap<u16, (String, Vec<i64>)>> {
+    let ffprobe = |entries: &str| -> anyhow::Result<String> {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", entries, "-of", "csv=p=0"])
+            .arg(path)
+            .output()
+            .context("lancement de ffprobe")?;
+        if !out.status.success() {
+            bail!("ffprobe a échoué sur {}", path.display());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    // Flux : « index,codec_name,id,r_frame_rate » ; paquets : « stream_index,pts ».
+    let mut by_index: BTreeMap<u32, u16> = BTreeMap::new();
+    let mut out: BTreeMap<u16, (String, Vec<i64>)> = BTreeMap::new();
+    for line in ffprobe("stream=index,codec_name,id,r_frame_rate")?
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+    {
+        let f: Vec<&str> = line.trim().split(',').collect();
+        let [index, _, id, rate, ..] = f[..] else {
+            bail!("ligne de flux inattendue : {line:?}");
+        };
+        let pid = u16::from_str_radix(id.trim_start_matches("0x"), 16)?;
+        by_index.insert(index.parse()?, pid);
+        out.insert(pid, (rate.to_owned(), Vec::new()));
+    }
+    for line in ffprobe("packet=stream_index,pts")?.lines() {
+        let Some((index, pts)) = line.trim().trim_end_matches(',').split_once(',') else {
+            continue;
+        };
+        if let (Some(pid), Ok(pts)) = (by_index.get(&index.parse()?), pts.parse::<i64>())
+            && let Some(entry) = out.get_mut(pid)
+        {
+            entry.1.push(pts);
+        }
+    }
+    Ok(out)
+}
+
+/// `ts_two_videos` : un programme à deux vidéos H.264 (25 et 50 i/s), 0x110 décalée de 1,5 s au
+/// départ, un recul de PTS sur 0x110 seulement (ni 0x100 ni l'audio), aux valeurs du manifeste.
+fn verify_two_videos(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let two = e
+        .two_videos
+        .as_ref()
+        .context("`[file.two_videos]` attendu")?;
+    let name = &e.name;
+    // Un seul programme, qui porte les deux vidéos et l'audio (structure relue par le projet).
+    let (src, format, start) = ma_ts::probe(path)?;
+    let mut sink = ma_core::VecSink::default();
+    let mut scanner = ma_ts::PacketScanner::new(&src, format, start, None);
+    let mut builder = ma_ts::StructureBuilder::new(format);
+    while let Some(p) = scanner.next(&mut sink)? {
+        builder.push(&p, &mut sink);
+    }
+    let programs: Vec<Vec<u16>> = builder
+        .structure()
+        .programs
+        .iter()
+        .map(|p| {
+            let mut pids: Vec<u16> = p.streams.iter().map(|s| s.pid).collect();
+            pids.sort_unstable();
+            pids
+        })
+        .collect();
+    if programs != [vec![0x100, 0x101, TWO_VIDEOS_SECOND]] {
+        bail!("{name} : un programme à 0x100, 0x101 et 0x110 attendu, lu {programs:?}");
+    }
+    let probed = two_videos_probe(path)?;
+    let get = |pid: u16| {
+        probed
+            .get(&pid)
+            .with_context(|| format!("{name} : 0x{pid:x} absent"))
+    };
+    let (rate1, pts1) = get(VIDEO_PID)?;
+    let (rate2, pts2) = get(TWO_VIDEOS_SECOND)?;
+    let (_, audio) = get(0x101)?;
+    // Cadences et nombres d'images.
+    for (got, want) in [(rate1.clone(), e.fps), (rate2.clone(), two.second_fps)] {
+        if got != format!("{want}/1") {
+            bail!("{name} : cadence {got} au lieu de {want}/1");
+        }
+    }
+    if pts1.len() != e.frames as usize || pts2.len() != two.second_frames as usize {
+        bail!(
+            "{name} : {} et {} images au lieu de {} et {}",
+            pts1.len(),
+            pts2.len(),
+            e.frames,
+            two.second_frames
+        );
+    }
+    // Décalage au départ : 1ers PTS (le plus petit de chaque flux avant la rupture, les B suivent
+    // l'I en décodage).
+    let first = |v: &[i64]| {
+        v.iter()
+            .copied()
+            .take(two.break_decode_idx as usize)
+            .min()
+            .unwrap_or(0)
+    };
+    if (first(pts1), first(pts2)) != (two.first_pts, two.second_first_pts)
+        || two.second_first_pts - two.first_pts != two.offset_ticks
+    {
+        bail!(
+            "{name} : 1ers PTS {} et {} au lieu de {} et {} (décalage {})",
+            first(pts1),
+            first(pts2),
+            two.first_pts,
+            two.second_first_pts,
+            two.offset_ticks
+        );
+    }
+    // Recul de PTS : un seul sur 0x110 (d'au moins 5 s, les B ne reculent que d'une image ; le PTS recule de 10 s à 0,1 s près,
+    // l'image qui précède l'IDR étant une B), aucun
+    // sur 0x100 ni sur l'audio.
+    let backs = |v: &[i64]| -> Vec<(usize, i64, i64)> {
+        v.windows(2)
+            .enumerate()
+            .filter(|(_, w)| w[1] < w[0] - 450_000)
+            .map(|(k, w)| (k + 1, w[0], w[1]))
+            .collect()
+    };
+    let want = [(
+        two.break_decode_idx as usize,
+        two.break_pts_before,
+        two.break_pts_after,
+    )];
+    if backs(pts2) != want
+        || (two.break_pts_before - two.break_pts_after - two.break_back_ticks).abs() > 9_000
+    {
+        bail!(
+            "{name} : reculs de PTS de 0x110 {:?} au lieu de {want:?}",
+            backs(pts2)
+        );
+    }
+    for (pid, v) in [(VIDEO_PID, pts1), (0x101, audio)] {
+        if !backs(v).is_empty() {
+            bail!("{name} : 0x{pid:x} recule : {:?}", backs(v));
+        }
+    }
+    // L'IDR de rupture : son rang de décodage est un multiple du GOP.
+    if two.break_decode_idx % e.gop != 0 {
+        bail!("{name} : la rupture n'est pas sur une image IDR");
+    }
     Ok(())
 }
 
@@ -2794,6 +3079,7 @@ enum Recipe {
     Big,
     RefMux,
     MptsTracks,
+    TwoVideos,
     Tracks,
     Mpts,
     Bars,
@@ -2836,6 +3122,8 @@ fn recipe(e: &Entry) -> Recipe {
         Recipe::Big
     } else if e.has("ref_mux") {
         Recipe::RefMux
+    } else if e.has("two_videos") {
+        Recipe::TwoVideos
     } else if e.has("tracks") && e.has("mpts") {
         Recipe::MptsTracks
     } else if e.has("tracks") {
@@ -2868,6 +3156,7 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
         (Recipe::Pes, _, Some(src)) => verify_pes(e, path, src),
         (Recipe::SyntaxError, _, Some(src)) => verify_syntax_error(e, path, src),
         (Recipe::Bars, ..) => verify_bars(e, path),
+        (Recipe::TwoVideos, ..) => verify_two_videos(e, path),
         (Recipe::Encode, ..) if e.codec == "mpeg2video" && e.has("open_gop") => {
             verify_open_gop_mpeg2(e, path)
         }
@@ -2933,6 +3222,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::Big => make_big(e, &dest, &dir)?,
             Recipe::RefMux => make_ref(e, &dest)?,
             Recipe::MptsTracks => make_mpts_tracks(e, &dest)?,
+            Recipe::TwoVideos => make_two_videos(e, &dest)?,
             Recipe::Tracks => make_tracks(e, &dest)?,
             Recipe::Mpts => make_mpts(e, &dest)?,
             Recipe::Bars => make_bars(e, &dest)?,
@@ -3009,7 +3299,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 57);
+        assert_eq!(entries.len(), 58);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 4);
         for e in &entries {
             let kinds = [

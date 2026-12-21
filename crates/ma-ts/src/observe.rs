@@ -43,11 +43,11 @@ const INCOMPLETE: IoError = IoError::InvalidData("observe-incomplete-index");
 /// Image courante d'une position ([`TsIndex::frame_at`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameLookup {
-    /// `decode_idx` de l'image de la vidéo de référence du programme.
+    /// `decode_idx` de l'image de la vidéo par défaut du programme.
     Frame(u32),
     /// Position antérieure au début de la 1re image.
     BeforeFirst,
-    /// Programme sans vidéo de référence : PMT connue sans flux vidéo analysé, ou tout publié.
+    /// Programme sans vidéo par défaut : PMT connue sans flux vidéo analysé, ou tout publié.
     NoVideo,
     /// Pas encore décidable : vidéo du programme pas encore connue, ou aucune image publiée ne
     /// commence après la position.

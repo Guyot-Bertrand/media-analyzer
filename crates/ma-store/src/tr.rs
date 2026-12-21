@@ -52,7 +52,7 @@ pub struct OccurrencePos {
     pub arrival: Option<i64>,
     /// Image d'affichage la plus proche.
     pub decode_idx: Option<u32>,
-    /// Programme dont la vidéo de référence porte `decode_idx` (celui de la recherche d'image,
+    /// Programme dont la vidéo par défaut porte `decode_idx` (celui de la recherche d'image,
     /// qui n'est pas toujours le programme du PID) ; `None` sans image.
     pub program: Option<u16>,
 }

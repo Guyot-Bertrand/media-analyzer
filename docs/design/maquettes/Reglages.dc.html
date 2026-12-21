@@ -13,70 +13,86 @@
 body{margin:0}
 </style>
 </helmet>
-<div role="dialog" aria-labelledby="settings-title" style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: #12161D; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px; border: 1px solid #384152">
-  <div style="height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 16px; background: #181D26; border-bottom: 1px solid #262D39">
-    <h1 id="settings-title" style="margin: 0; font-size: 13px; font-weight: 600">Réglages</h1>
-    <label style="display: flex; align-items: center; gap: 6px; height: 26px; width: 260px; margin-left: 24px; box-sizing: border-box; padding: 0 8px; border: 1px solid #384152; border-radius: 5px; background: #0E1218; color: #8792A2">
+<div role="dialog" aria-labelledby="settings-title" style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px; border: 1px solid {{t.line2}}">
+  <div style="height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 16px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
+    <h1 id="settings-title" style="margin: 0; font-size: 13px; font-weight: 600">{{s.title}}</h1>
+    <label style="display: flex; align-items: center; gap: 6px; height: 26px; width: 260px; margin-left: 24px; box-sizing: border-box; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx3}}">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
-      <input type="search" placeholder="Rechercher un réglage" aria-label="Rechercher un réglage" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: #E6EAF0; font: inherit">
+      <input type="search" placeholder="{{s.search}}" aria-label="{{s.search}}" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: {{t.tx}}; font: inherit">
     </label>
     <div style="flex: 1"></div>
-    <button title="Fermer sans appliquer (Échap)" aria-label="Fermer" style="width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 5px; background: transparent; color: #AEB7C4; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+    <button title="{{s.closeTip}}" aria-label="{{s.close}}" style="width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 5px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
   </div>
 
   <div style="flex: 1; min-height: 0; display: flex">
-    <nav aria-label="Sections" style="width: 220px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; background: #0E1218; border-right: 1px solid #262D39">
-      <sc-for list="{{nav}}" as="n" hint-placeholder-count="4">
+    <nav aria-label="Sections" style="width: 220px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; background: {{t.bg0}}; border-right: 1px solid {{t.line}}">
+      <sc-for list="{{nav}}" as="n" hint-placeholder-count="7">
         <button aria-current="{{n.cur}}" onClick="{{n.pick}}" style="height: 32px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 0; border-radius: 5px; background: {{n.bg}}; color: {{n.color}}; font: inherit; font-weight: {{n.weight}}; text-align: left; cursor: pointer">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{n.icon}}"></path></svg>{{n.label}}
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{n.icon}}"></path></svg><span style="flex: 1">{{n.label}}</span>
+          <sc-if value="{{n.isNew}}" hint-placeholder-val="{{ false }}"><span style="padding: 0 5px; border-radius: 3px; background: {{t.bg3}}; color: {{t.tx2}}; font-size: 10px; line-height: 14px">M8</span></sc-if>
         </button>
       </sc-for>
       <div style="flex: 1"></div>
-      <p style="margin: 0; padding: 8px 10px; color: #8792A2; font-size: 11px; line-height: 15px">Les réglages s’ouvrent sur la section de l’analyse courante. Les sections des analyses à venir apparaîtront ici.</p>
+      <p style="margin: 0; padding: 8px 10px; color: {{t.tx3}}; font-size: 11px; line-height: 15px">{{s.navNote}}</p>
     </nav>
 
     <section aria-labelledby="sec-title" style="flex: 1; min-width: 0; overflow: auto; padding: 20px 28px 24px">
       <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 4px">
         <h2 id="sec-title" style="margin: 0; font-size: 16px; line-height: 22px; font-weight: 600">{{cur.title}}</h2>
         <div style="flex: 1"></div>
-        <label title="Activer ou désactiver toutes les options de cette section" style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid #384152; border-radius: 5px; color: #E6EAF0; cursor: pointer; white-space: nowrap">
-          <input type="checkbox" checked="{{allOn}}" onChange="{{toggleAll}}" style="width: 15px; height: 15px; margin: 0; accent-color: #A994FF">Tout cocher
+        <label title="{{s.allTip}}" style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; color: {{t.tx}}; cursor: pointer; white-space: nowrap">
+          <input type="checkbox" checked="{{allOn}}" onChange="{{toggleAll}}" style="width: 15px; height: 15px; margin: 0; accent-color: {{t.acc}}">{{s.all}}
         </label>
       </div>
-      <p style="margin: 0 0 18px; color: #AEB7C4; line-height: 18px">{{cur.desc}}</p>
+      <p style="margin: 0 0 18px; color: {{t.tx2}}; line-height: 18px">{{cur.desc}}</p>
 
       <sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
         <div style="margin-bottom: 18px">
-          <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: #AEB7C4; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase">{{g.title}}<span style="flex: 1; height: 1px; background: #262D39"></span></div>
+          <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: {{t.tx2}}; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase">{{g.title}}<span style="flex: 1; height: 1px; background: {{t.line}}"></span></div>
           <sc-for list="{{g.items}}" as="it" hint-placeholder-count="4">
-            <div title="{{it.tip}}" style="min-height: 34px; display: flex; align-items: center; gap: 12px; padding: 2px 0; border-bottom: 1px solid #1B212B">
-              <sc-if value="{{it.isCheck}}" hint-placeholder-val="{{ true }}">
-                <label style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; cursor: pointer">
-                  <input type="checkbox" checked="{{it.on}}" onChange="{{it.toggle}}" style="width: 15px; height: 15px; margin: 0; flex: none; accent-color: #A994FF">
-                  <sc-if value="{{it.hasNum}}" hint-placeholder-val="{{ false }}"><span style="width: 28px; flex: none; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: #8792A2">{{it.num}}</span></sc-if>
-                  <span style="color: {{it.color}}">{{it.label}}</span>
-                  <sc-if value="{{it.hasRef}}" hint-placeholder-val="{{ false }}"><span style="color: #8792A2; font-size: 11px">{{it.ref}}</span></sc-if>
-                </label>
-              </sc-if>
-              <sc-if value="{{it.isText}}" hint-placeholder-val="{{ false }}">
-                <span style="flex: 1; min-width: 0; color: #E6EAF0">{{it.label}}</span>
-              </sc-if>
-              <sc-if value="{{it.hasField}}" hint-placeholder-val="{{ false }}">
-                <label style="display: flex; align-items: center; gap: 6px; color: #8792A2">
-                  <span>{{it.fieldLabel}}</span>
-                  <input type="text" inputmode="numeric" value="{{it.value}}" aria-label="{{it.label}} — {{it.fieldLabel}}" disabled="{{it.off}}" style="width: {{it.fieldW}}px; height: 26px; box-sizing: border-box; padding: 0 8px; border: 1px solid #384152; border-radius: 5px; background: #0E1218; color: {{it.fieldColor}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-align: {{it.align}}">
-                  <span style="width: 22px; font-family: IBM Plex Mono, monospace; font-size: 11px">{{it.unit}}</span>
-                </label>
-              </sc-if>
-              <sc-if value="{{it.hasChoice}}" hint-placeholder-val="{{ false }}">
-                <div role="radiogroup" aria-label="{{it.label}}" style="display: flex; padding: 2px; gap: 2px; border: 1px solid #262D39; border-radius: 6px">
-                  <sc-for list="{{it.choices}}" as="c" hint-placeholder-count="2">
-                    <button role="radio" aria-checked="{{c.on}}" style="height: 24px; padding: 0 10px; border: 0; border-radius: 4px; background: {{c.bg}}; color: {{c.color}}; font: inherit; cursor: pointer; white-space: nowrap">{{c.label}}</button>
-                  </sc-for>
+            <div title="{{it.tip}}" style="display: flex; flex-direction: column; border-bottom: 1px solid {{t.hov}}">
+              <div style="min-height: 34px; display: flex; align-items: center; gap: 12px; padding: 2px 0">
+                <sc-if value="{{it.isCheck}}" hint-placeholder-val="{{ true }}">
+                  <label style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; cursor: pointer">
+                    <input type="checkbox" checked="{{it.on}}" onChange="{{it.toggle}}" style="width: 15px; height: 15px; margin: 0; flex: none; accent-color: {{t.acc}}">
+                    <sc-if value="{{it.hasNum}}" hint-placeholder-val="{{ false }}"><span style="width: 28px; flex: none; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx3}}">{{it.num}}</span></sc-if>
+                    <span style="color: {{it.color}}">{{it.label}}</span>
+                  </label>
+                </sc-if>
+                <sc-if value="{{it.isText}}" hint-placeholder-val="{{ false }}">
+                  <span style="flex: 1; min-width: 0; color: {{t.tx}}; font-family: {{it.font}}">{{it.label}}</span>
+                </sc-if>
+                <sc-if value="{{it.hasMeter}}" hint-placeholder-val="{{ false }}">
+                  <span style="display: flex; align-items: center; gap: 8px; color: {{t.tx2}}">
+                    <span role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{it.pct}}" aria-label="{{it.label}}" style="position: relative; width: 160px; height: 8px; border-radius: 4px; background: {{t.line2}}; overflow: hidden"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: {{it.pct}}%; background: {{t.tx2}}"></span></span>
+                    <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px">{{it.meter}}</span>
+                  </span>
+                </sc-if>
+                <sc-if value="{{it.hasField}}" hint-placeholder-val="{{ false }}">
+                  <label style="display: flex; align-items: center; gap: 6px; color: {{t.tx3}}">
+                    <span>{{it.fieldLabel}}</span>
+                    <input type="text" inputmode="numeric" value="{{it.value}}" aria-label="{{it.label}} — {{it.fieldLabel}}" disabled="{{it.off}}" style="width: {{it.fieldW}}px; height: 26px; box-sizing: border-box; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{it.fieldColor}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-align: {{it.align}}">
+                    <span style="min-width: 22px; font-family: IBM Plex Mono, monospace; font-size: 11px">{{it.unit}}</span>
+                  </label>
+                </sc-if>
+                <sc-if value="{{it.hasChoice}}" hint-placeholder-val="{{ false }}">
+                  <div role="radiogroup" aria-label="{{it.label}}" style="display: flex; padding: 2px; gap: 2px; border: 1px solid {{t.line}}; border-radius: 6px">
+                    <sc-for list="{{it.choices}}" as="c" hint-placeholder-count="2">
+                      <button role="radio" aria-checked="{{c.on}}" style="height: 24px; padding: 0 10px; border: 0; border-radius: 4px; background: {{c.bg}}; color: {{c.color}}; font: inherit; cursor: pointer; white-space: nowrap">{{c.label}}</button>
+                    </sc-for>
+                  </div>
+                </sc-if>
+                <sc-if value="{{it.hasBtn}}" hint-placeholder-val="{{ false }}">
+                  <button title="{{it.btnTip}}" disabled="{{it.btnOff}}" style="height: 26px; padding: 0 10px; border: 1px solid {{it.btnBorder}}; border-radius: 5px; background: transparent; color: {{it.btnColor}}; font: inherit; cursor: {{it.btnCursor}}; white-space: nowrap">{{it.btn}}</button>
+                </sc-if>
+              </div>
+              <sc-if value="{{it.showWarn}}" hint-placeholder-val="{{ false }}">
+                <div role="alert" style="display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px 25px; padding: 7px 10px; border: 1px solid {{t.warn}}; border-radius: 5px; background: {{t.warnBg}}; color: {{t.tx}}; line-height: 17px">
+                  <dc-import name="Led" state="warn" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import><span>{{it.warn}}</span>
                 </div>
               </sc-if>
-              <sc-if value="{{it.hasBtn}}" hint-placeholder-val="{{ false }}">
-                <button style="height: 26px; padding: 0 10px; border: 1px solid #384152; border-radius: 5px; background: transparent; color: #E6EAF0; font: inherit; cursor: pointer">{{it.btn}}</button>
+              <sc-if value="{{it.showNote}}" hint-placeholder-val="{{ false }}">
+                <div style="margin: 0 0 8px 0; color: {{t.tx3}}; font-size: 11px; line-height: 15px">{{it.note}}</div>
               </sc-if>
             </div>
           </sc-for>
@@ -85,39 +101,84 @@ body{margin:0}
     </section>
   </div>
 
-  <div style="height: 52px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: #181D26; border-top: 1px solid #262D39">
-    <button title="Rétablir les valeurs par défaut de cette section" style="height: 30px; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; color: #AEB7C4; font: inherit; cursor: pointer">Valeurs par défaut</button>
-    <span style="color: #8792A2; font-size: 11px">Les modifications TR 101 290 relancent l’analyse du fichier ouvert.</span>
+  <div style="height: 52px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; background: {{t.bg2}}; border-top: 1px solid {{t.line}}">
+    <button title="{{s.defaultsTip}}" style="height: 30px; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; color: {{t.tx2}}; font: inherit; cursor: pointer">{{s.defaults}}</button>
+    <span style="color: {{t.tx3}}; font-size: 11px">{{cur.foot}}</span>
     <div style="flex: 1"></div>
-    <button title="Fermer sans appliquer (Échap)" style="height: 30px; padding: 0 14px; border: 1px solid #384152; border-radius: 5px; background: transparent; color: #E6EAF0; font: inherit; cursor: pointer">Annuler</button>
-    <button title="Appliquer sans fermer" style="height: 30px; padding: 0 14px; border: 1px solid #384152; border-radius: 5px; background: #222937; color: #E6EAF0; font: inherit; cursor: pointer">Appliquer</button>
-    <button title="Appliquer et fermer (Entrée)" style="height: 30px; padding: 0 18px; border: 0; border-radius: 5px; background: #A994FF; color: #0B0E13; font: inherit; font-weight: 600; cursor: pointer">OK</button>
+    <button title="{{s.cancelTip}}" style="height: 30px; padding: 0 14px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer">{{s.cancel}}</button>
+    <button title="{{s.applyTip}}" style="height: 30px; padding: 0 14px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer">{{s.apply}}</button>
+    <button title="{{s.okTip}}" style="height: 30px; padding: 0 18px; border: 0; border-radius: 5px; background: {{t.acc}}; color: {{t.accTx}}; font: inherit; font-weight: 600; cursor: pointer">OK</button>
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"section":{"editor":"enum","options":["display","logs","ts","video"],"default":"ts"},"$preview":{"width":1100,"height":720}}'>
-const IC={display:'M4 5h16v11H4zM9 20h6M12 16v4',logs:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',ts:'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',video:'M3 6h13v12H3zM16 10l5-3v10l-5-3'};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"section":{"editor":"enum","options":["display","logs","ts","video","network","workspace","ott"],"default":"network"},"$preview":{"width":1100,"height":720}}'>
+const TH={dark:{bg0:'#0E1218',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',accTx:'#0B0E13',accBg:'rgba(169,148,255,0.18)',field:'#0E1218',warn:'#F0883E',warnBg:'rgba(240,136,62,0.10)'},light:{bg0:'#F4F6F9',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accTx:'#FFFFFF',accBg:'rgba(100,64,216,0.10)',field:'#FFFFFF',warn:'#B54708',warnBg:'rgba(181,71,8,0.08)'}};
+const IC={display:'M4 5h16v11H4zM9 20h6M12 16v4',logs:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',ts:'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',video:'M3 6h13v12H3zM16 10l5-3v10l-5-3',network:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18',workspace:'M4 5h16v6H4zM4 13h16v6H4zM7.5 8h0.01M7.5 16h0.01',ott:'M4 5h16v4H4zM4 11h16v4H4zM4 17h10v3H4z'};
+const ORDER=['display','logs','ts','video','network','workspace','ott'];
+const NEW={network:1,workspace:1,ott:1};
 const C=(id,label,tip,o)=>Object.assign({id,kind:'check',label,tip},o||{});
-const S={
-  display:{title:'Affichage',desc:'Langue, thème et présentation des valeurs numériques.',groups:[
-    {title:'Interface',items:[{id:'lang',kind:'choice',label:'Langue',tip:'Appliquée à chaud, sans redémarrage (Ctrl+Maj+L)',choices:['Français','English'],sel:0},{id:'theme',kind:'choice',label:'Thème',tip:'Le thème sombre fait ressortir l’image',choices:['Sombre','Clair','Système'],sel:0},{id:'dens',kind:'choice',label:'Densité des tableaux',tip:'Hauteur des lignes des tableaux et des arbres',choices:['Compacte','Confortable'],sel:0}]},
-    {title:'Valeurs',items:[C('hex','Afficher les valeurs de syntaxe en hexadécimal par défaut','Bascule également disponible dans la vue Syntaxe (Ctrl+H)',{on:false}),C('pidboth','Afficher les PID en hexadécimal et en décimal','Exemple : 0x0100 (256)'),C('nearest','Zoom sans lissage (pixels nets)','Interpolation au plus proche voisin pour l’inspection pixel'),C('tips','Afficher les références normatives dans les infobulles','Exemple : ETSI TR 101 290 §5.2.1')]}]},
-  logs:{title:'Journaux',desc:'Fichiers journaux persistants du rapport.',groups:[
-    {title:'Écriture',items:[C('logon','Écrire le rapport dans un fichier journal','Un fichier par fichier analysé'),{id:'dir',kind:'text',label:'~/.local/share/media-analyzer/logs',tip:'Dossier des journaux',btn:'Parcourir…'},{id:'reopen',kind:'choice',label:'À la réouverture d’un fichier',tip:'Comportement si un journal existe déjà',choices:['Écraser','Versionner'],sel:1}]},
-    {title:'Volume',items:[C('mute','Mettre en sourdine un type de message après N occurrences','Les occurrences suivantes sont comptées mais non listées',{field:['N =','1000','',72]}),C('info','Journaliser les messages d’information','Infos de structure, détection des flux, fin d’indexation')]}]},
-  ts:{title:'TS / TR 101 290',desc:'Tests de conformité du Transport Stream selon ETSI TR 101 290. Chaque test peut être désactivé ; les seuils s’appliquent à la prochaine analyse.',groups:[
-    {title:'Général',items:[C('auto','Lancer l’analyse automatiquement à l’ouverture','Analyse en arrière-plan, annulable'),C('dvb','Standard DVB : lire la SDT et les tables DVB','Noms de service, ONID, contrôles DVB'),C('tei','Ignorer les paquets avec transport_error_indicator = 1','Ces paquets ne sont alors pas analysés',{on:false})]},
-    {title:'Priorité 1',items:[C('1.1','TS sync loss','Perte de synchronisation',{num:'1.1',field:['Hystérésis','5','paq.',56]}),C('1.2','Sync byte error','Octet de synchro ≠ 0x47',{num:'1.2'}),C('1.3','PAT error','Absence de PAT, table_id incorrect ou embrouillage',{num:'1.3',field:['Intervalle max','500','ms',72]}),C('1.4','Continuity count error','Compteur de continuité incorrect',{num:'1.4'}),C('1.5','PMT error','Absence de PMT ou embrouillage',{num:'1.5',field:['Intervalle max','500','ms',72]}),C('1.6','PID error','PID référencé absent',{num:'1.6',field:['Délai','5000','ms',72]})]},
-    {title:'Priorité 2',items:[C('2.1','Transport error','transport_error_indicator = 1',{num:'2.1'}),C('2.2','CRC error','CAT, PAT, PMT, NIT, EIT, BAT, SDT, TOT',{num:'2.2'}),C('2.3','PCR repetition error','Intervalle entre deux PCR',{num:'2.3',field:['Intervalle max','40','ms',72]}),C('2.4','PCR discontinuity indicator error','Saut de PCR non signalé',{num:'2.4',field:['Saut max','100','ms',72]}),C('2.5','PCR accuracy error','Gigue du PCR',{num:'2.5',field:['Tolérance ±','500','ns',72]}),C('2.6','PTS error','Intervalle entre deux PTS',{num:'2.6',field:['Intervalle max','700','ms',72]})]}]},
-  video:{title:'Vidéo',desc:'Décodage et navigation image par image.',groups:[
-    {title:'Décodage',items:[C('hw','Décodage matériel (VA-API) quand il est disponible','Bascule automatique vers le décodage logiciel en cas d’échec'),C('gop','Nombre de GOP décodés lors d’un saut','Plus de GOP : navigation arrière plus fluide, plus de mémoire',{field:['GOP','2','',56]}),C('cache','Cache d’images décodées','Mémoire réservée aux images décodées autour de la position',{field:['Taille','512','Mo',72]})]},
-    {title:'Navigation',items:[{id:'nav',kind:'choice',label:'Mode par défaut de la barre de vignettes',tip:'Toutes les images, points d’accès aléatoire ou images I',choices:['Toutes','RAP','I seules'],sel:0},{id:'thumbs',kind:'choice',label:'Nombre de vignettes',tip:'Automatique selon la largeur de la fenêtre',choices:['Auto','7','9','11'],sel:0}]}]}
+const T=(id,label,tip,o)=>Object.assign({id,kind:'text',label,tip},o||{});
+const L={
+  fr:{title:'Réglages',search:'Rechercher un réglage',close:'Fermer',closeTip:'Fermer sans appliquer (Échap)',all:'Tout cocher',allTip:'Activer ou désactiver toutes les options de cette section',navNote:'Les réglages s’ouvrent sur la section de l’analyse courante.',defaults:'Valeurs par défaut',defaultsTip:'Rétablir les valeurs par défaut de cette section',cancel:'Annuler',cancelTip:'Fermer sans appliquer (Échap)',apply:'Appliquer',applyTip:'Appliquer sans fermer',okTip:'Appliquer et fermer (Entrée)',
+    S:{
+      display:{title:'Affichage',desc:'Langue, thème et présentation des valeurs numériques.',foot:'',groups:[
+        {title:'Interface',items:[{id:'lang',kind:'choice',label:'Langue',tip:'Appliquée à chaud, sans redémarrage (Ctrl+Maj+L)',choices:['Français','English'],sel:0},{id:'theme',kind:'choice',label:'Thème',tip:'Le thème sombre fait ressortir l’image',choices:['Sombre','Clair','Système'],sel:0},{id:'dens',kind:'choice',label:'Densité des tableaux',tip:'Hauteur des lignes des tableaux et des arbres',choices:['Compacte','Confortable'],sel:0}]},
+        {title:'Valeurs',items:[C('hex','Afficher les valeurs de syntaxe en hexadécimal par défaut','Bascule aussi dans la vue Syntaxe (Ctrl+H)'),C('pidboth','Afficher les PID en hexadécimal et en décimal','Exemple : 0x0100 (256)'),C('nearest','Zoom sans lissage (pixels nets)','Interpolation au plus proche voisin'),C('tips','Afficher les références normatives dans les infobulles','Exemple : ETSI TR 101 290 §5.2.1')]}]},
+      logs:{title:'Journaux',desc:'Fichiers journaux persistants du rapport.',foot:'',groups:[
+        {title:'Écriture',items:[C('logon','Écrire le rapport dans un fichier journal','Un fichier par contenu analysé',{note:'Les journaux sont écrits dans l’espace de travail (section Espace de travail).'}),{id:'reopen',kind:'choice',label:'À la réouverture d’un contenu',tip:'Comportement si un journal existe déjà',choices:['Écraser','Versionner'],sel:1}]},
+        {title:'Volume',items:[C('mute','Mettre en sourdine un type de message après N occurrences','Les occurrences suivantes sont comptées mais non listées',{field:['N =','1000','',72]}),C('info','Journaliser les messages d’information','Structure, détection des flux, fin d’indexation')]}]},
+      ts:{title:'TS / TR 101 290',desc:'Tests de conformité du Transport Stream selon ETSI TR 101 290. Chaque test peut être désactivé ; les seuils s’appliquent à la prochaine analyse.',foot:'Les modifications TR 101 290 relancent l’analyse du contenu ouvert.',groups:[
+        {title:'Général',items:[C('auto','Lancer l’analyse automatiquement à l’ouverture','Analyse en arrière-plan, annulable'),C('dvb','Standard DVB : lire la SDT et les tables DVB','Noms de service, ONID, contrôles DVB'),C('tei','Ignorer les paquets avec transport_error_indicator = 1','Ces paquets ne sont alors pas analysés')]},
+        {title:'Priorité 1',items:[C('1.1','TS sync loss','Perte de synchronisation',{num:'1.1',field:['Hystérésis','5','paq.',56]}),C('1.3','PAT error','Absence de PAT, table_id incorrect ou embrouillage',{num:'1.3',field:['Intervalle max','500','ms',72]}),C('1.4','Continuity count error','Compteur de continuité incorrect',{num:'1.4'}),C('1.6','PID error','PID référencé absent',{num:'1.6',field:['Délai','5000','ms',72]})]},
+        {title:'Priorité 2',items:[C('2.3','PCR repetition error','Intervalle entre deux PCR',{num:'2.3',field:['Intervalle max','40','ms',72]}),C('2.5','PCR accuracy error','Gigue du PCR',{num:'2.5',field:['Tolérance ±','500','ns',72]}),C('2.6','PTS error','Intervalle entre deux PTS',{num:'2.6',field:['Intervalle max','700','ms',72]})]}]},
+      video:{title:'Vidéo',desc:'Décodage et navigation image par image.',foot:'',groups:[
+        {title:'Décodage',items:[C('hw','Décodage matériel (VA-API) quand il est disponible','Bascule vers le logiciel en cas d’échec'),C('gop','Nombre de GOP décodés lors d’un saut','Plus de GOP : navigation arrière plus fluide, plus de mémoire',{field:['GOP','2','',56]}),C('cache','Cache d’images décodées','Mémoire réservée aux images autour de la position',{field:['Taille','512','Mo',72]})]},
+        {title:'Navigation',items:[{id:'nav',kind:'choice',label:'Mode par défaut de la barre de vignettes',tip:'Toutes, RAP ou I seules',choices:['Toutes','RAP','I seules'],sel:0}]}]},
+      network:{title:'Réseau',desc:'Accès HTTP et HTTPS aux playlists, manifestes et segments. Aucune requête ne fige l’interface : chaque attente est visible et annulable.',foot:'S’applique aux prochaines requêtes ; le contenu ouvert n’est pas relu.',groups:[
+        {title:'Délais et reprises',items:[T('cto','Délai de connexion','Temps maximal pour établir la connexion TCP/TLS',{field:['','10','s',64]}),T('rto','Délai de lecture','Temps maximal sans données reçues',{field:['','30','s',64]}),T('retry','Reprises en cas d’échec','Nouvelles tentatives sur erreur réseau ou HTTP 5xx, avec attente croissante',{field:['','3','',64]}),T('par','Téléchargements simultanés','Segments téléchargés en parallèle',{field:['','4','',64]})]},
+        {title:'Certificats',items:[T('ca','Fichier de CA ou certificat','PEM ajouté aux autorités système (CA d’un laboratoire, certificat auto-signé)',{mono:true,valueLabel:'~/lab/packager-lab-ca.pem',btn:'Parcourir…'}),C('ignoreCert','Ignorer les erreurs de certificat','Désactivé par défaut. À réserver à un serveur de test : la connexion n’est plus authentifiée.',{warn:'La connexion HTTPS n’est plus vérifiée : un intermédiaire pourrait se faire passer pour le serveur. Préférez déclarer le certificat ci-dessus. Une marque « Certificat ignoré » reste visible dans la barre d’état.'})]}]},
+      workspace:{title:'Espace de travail',desc:'Dossier où sont rangés les index, les segments téléchargés, les segments reconstitués et les journaux.',foot:'',groups:[
+        {title:'Dossier',items:[T('dir','~/.local/share/media-analyzer','Dossier de travail (déplacé depuis Journaux)',{mono:true,btn:'Changer…'}),T('max','Taille maximale','Au-delà, l’indexation s’arrête et les résultats restent partiels',{field:['','20','Go',64]}),T('used','Place occupée','Index, segments et journaux',{meter:'3,8 Go sur 20 Go',pct:19})]},
+        {title:'Nettoyage',items:[T('clear','Vider l’espace de travail','Supprime index, segments et journaux ; une confirmation est demandée',{btn:'Vider l’espace de travail…',btnOff:true,btnTip:'Indisponible : un contenu est ouvert. Fermez-le d’abord.',note:'Grisé tant qu’un contenu est ouvert. Une confirmation est demandée : « Supprimer 3,8 Go d’index, de segments et de journaux ? »'})]}]},
+      ott:{title:'OTT',desc:'HLS, MPEG-DASH et fragments MP4.',foot:'',groups:[
+        {title:'Reconstitution',items:[C('recon','Reconstituer les segments non listés d’un direct','Sonde le serveur pour retrouver les segments sortis de la fenêtre du manifeste ; ils sont marqués « R »'),T('reconMax','Limite de sondage','Arrête la recherche après N segments absents consécutifs',{field:['','5','seg.',64]})]},
+        {title:'Contrôles',items:[C('align','Contrôler l’alignement entre variantes','Compare les limites de segments de chaque variante',{field:['Tolérance','1','img',56]}),C('id3','Compter l’ID3 régulier comme événement','Sinon, filtré de « Avec événements »')]}]}
+    }},
+  en:{title:'Settings',search:'Search a setting',close:'Close',closeTip:'Close without applying (Esc)',all:'Check all',allTip:'Turn every option of this section on or off',navNote:'Settings open on the section of the current analysis.',defaults:'Defaults',defaultsTip:'Restore this section’s defaults',cancel:'Cancel',cancelTip:'Close without applying (Esc)',apply:'Apply',applyTip:'Apply without closing',okTip:'Apply and close (Enter)',
+    S:{
+      display:{title:'Display',desc:'Language, theme and number display.',foot:'',groups:[
+        {title:'Interface',items:[{id:'lang',kind:'choice',label:'Language',tip:'Applied live (Ctrl+Shift+L)',choices:['Français','English'],sel:1},{id:'theme',kind:'choice',label:'Theme',tip:'The dark theme makes the picture stand out',choices:['Dark','Light','System'],sel:0},{id:'dens',kind:'choice',label:'Table density',tip:'Row height of tables and trees',choices:['Compact','Comfortable'],sel:0}]},
+        {title:'Values',items:[C('hex','Show syntax values in hexadecimal by default','Also toggles in the Syntax view (Ctrl+H)'),C('pidboth','Show PIDs in hexadecimal and decimal','Example: 0x0100 (256)'),C('nearest','Zoom without smoothing (sharp pixels)','Nearest-neighbour'),C('tips','Show standards references in tooltips','Example: ETSI TR 101 290 §5.2.1')]}]},
+      logs:{title:'Logs',desc:'Persistent report log files.',foot:'',groups:[
+        {title:'Writing',items:[C('logon','Write the report to a log file','One file per analyzed content',{note:'Logs are written to the workspace (Workspace section).'}),{id:'reopen',kind:'choice',label:'When reopening a content',tip:'Behaviour when a log already exists',choices:['Overwrite','Keep versions'],sel:1}]},
+        {title:'Volume',items:[C('mute','Mute a message type after N occurrences','Further occurrences are counted but not listed',{field:['N =','1000','',72]}),C('info','Log information messages','Structure, stream detection, end of indexing')]}]},
+      ts:{title:'TS / TR 101 290',desc:'Transport Stream compliance tests per ETSI TR 101 290. Each test can be turned off; thresholds apply to the next analysis.',foot:'TR 101 290 changes restart the analysis of the open content.',groups:[
+        {title:'General',items:[C('auto','Start the analysis automatically on open','Background, cancellable'),C('dvb','DVB standard: read the SDT and DVB tables','Service names, ONID, DVB checks'),C('tei','Ignore packets with transport_error_indicator = 1','Such packets are then not analyzed')]},
+        {title:'Priority 1',items:[C('1.1','TS sync loss','Loss of synchronisation',{num:'1.1',field:['Hysteresis','5','pkt',56]}),C('1.3','PAT error','PAT missing, wrong table_id or scrambled',{num:'1.3',field:['Max interval','500','ms',72]}),C('1.4','Continuity count error','Wrong continuity counter',{num:'1.4'}),C('1.6','PID error','Referenced PID missing',{num:'1.6',field:['Delay','5000','ms',72]})]},
+        {title:'Priority 2',items:[C('2.3','PCR repetition error','Interval between two PCRs',{num:'2.3',field:['Max interval','40','ms',72]}),C('2.5','PCR accuracy error','PCR jitter',{num:'2.5',field:['Tolerance ±','500','ns',72]}),C('2.6','PTS error','Interval between two PTSs',{num:'2.6',field:['Max interval','700','ms',72]})]}]},
+      video:{title:'Video',desc:'Decoding and frame-by-frame navigation.',foot:'',groups:[
+        {title:'Decoding',items:[C('hw','Hardware decoding (VA-API) when available','Falls back to software on failure'),C('gop','GOPs decoded on a jump','More GOPs: smoother backward navigation, more memory',{field:['GOP','2','',56]}),C('cache','Decoded picture cache','Memory kept for pictures around the position',{field:['Size','512','MB',72]})]},
+        {title:'Navigation',items:[{id:'nav',kind:'choice',label:'Default thumbnail bar mode',tip:'All, RAP or I only',choices:['All','RAP','I only'],sel:0}]}]},
+      network:{title:'Network',desc:'HTTP and HTTPS access to playlists, manifests and segments. No request freezes the interface: every wait is visible and cancellable.',foot:'Applies to the next requests; the open content is not re-read.',groups:[
+        {title:'Timeouts and retries',items:[T('cto','Connection timeout','Maximum time to establish the TCP/TLS connection',{field:['','10','s',64]}),T('rto','Read timeout','Maximum time without data',{field:['','30','s',64]}),T('retry','Retries on failure','New attempts on network error or HTTP 5xx, with increasing delay',{field:['','3','',64]}),T('par','Parallel downloads','Segments downloaded at the same time',{field:['','4','',64]})]},
+        {title:'Certificates',items:[T('ca','CA or certificate file','PEM added to the system authorities (lab CA, self-signed certificate)',{mono:true,valueLabel:'~/lab/packager-lab-ca.pem',btn:'Browse…'}),C('ignoreCert','Ignore certificate errors','Off by default. For a test server only: the connection is no longer authenticated.',{warn:'The HTTPS connection is no longer verified: a third party could impersonate the server. Prefer declaring the certificate above. A “Certificate ignored” mark stays visible in the status bar.'})]}]},
+      workspace:{title:'Workspace',desc:'Folder holding indexes, downloaded segments, reconstructed segments and logs.',foot:'',groups:[
+        {title:'Folder',items:[T('dir','~/.local/share/media-analyzer','Working folder (moved from Logs)',{mono:true,btn:'Change…'}),T('max','Maximum size','Beyond it, indexing stops and results stay partial',{field:['','20','GB',64]}),T('used','Space used','Indexes, segments and logs',{meter:'3.8 GB of 20 GB',pct:19})]},
+        {title:'Cleanup',items:[T('clear','Empty the workspace','Deletes indexes, segments and logs; asks for confirmation',{btn:'Empty workspace…',btnOff:true,btnTip:'Unavailable: a content is open. Close it first.',note:'Greyed out while a content is open. Confirmation: “Delete 3.8 GB of indexes, segments and logs?”'})]}]},
+      ott:{title:'OTT',desc:'HLS, MPEG-DASH and MP4 fragments.',foot:'',groups:[
+        {title:'Reconstruction',items:[C('recon','Reconstruct unlisted segments of a live stream','Probes the server for segments that left the manifest window; they are marked “R”'),T('reconMax','Probe limit','Stops after N consecutive missing segments',{field:['','5','seg.',64]})]},
+        {title:'Checks',items:[C('align','Check alignment between variants','Compares segment boundaries of every variant',{field:['Tolerance','1','pic',56]}),C('id3','Count regular ID3 as an event','Otherwise filtered out of “With events”')]}]}
+    }}
 };
 class Component extends DCLogic {
   renderVals() {
-    const sec = this.state.section ?? this.props.section ?? 'ts';
-    const off = this.state.off ?? {tei: true, hex: true};
-    const cur = S[sec] || S.ts;
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[this.props.lang ?? 'fr'] || L.fr;
+    const S = s.S;
+    const sec = this.state.section ?? this.props.section ?? 'network';
+    const off = this.state.off ?? {tei: true, hex: true, id3: true};
+    const cur = S[sec] || S.network;
     const checks = [];
     cur.groups.forEach(g => g.items.forEach(i => { if (i.kind === 'check') checks.push(i.id); }));
     const allOn = checks.every(id => !off[id]);
@@ -125,18 +186,21 @@ class Component extends DCLogic {
       const isOff = !!off[i.id];
       const f = i.field;
       return {
-        tip: i.tip, label: i.label, isCheck: i.kind === 'check', isText: i.kind === 'text' || i.kind === 'choice',
-        on: !isOff, off: isOff, color: isOff ? '#8792A2' : '#E6EAF0',
-        hasNum: !!i.num, num: i.num || '', hasRef: false, ref: '',
-        hasField: !!f, fieldLabel: f ? f[0] : '', value: f ? f[1] : '', unit: f ? f[2] : '', fieldW: f ? f[3] : 0, align: 'right', fieldColor: isOff ? '#6E7888' : '#E6EAF0',
-        hasChoice: i.kind === 'choice', choices: (i.choices || []).map((c, k) => ({label: c, on: k === i.sel, bg: k === i.sel ? 'rgba(169,148,255,0.18)' : 'transparent', color: k === i.sel ? '#E6EAF0' : '#8792A2'})),
-        hasBtn: !!i.btn, btn: i.btn || '',
+        tip: i.tip, label: i.valueLabel ? i.label + ' — ' + i.valueLabel : i.label, isCheck: i.kind === 'check', isText: i.kind === 'text' || i.kind === 'choice',
+        font: i.mono ? 'IBM Plex Mono, monospace' : 'IBM Plex Sans, system-ui, sans-serif',
+        on: !isOff, off: isOff, color: isOff ? t.tx3 : t.tx,
+        hasNum: !!i.num, num: i.num || '',
+        hasField: !!f, fieldLabel: f ? f[0] : '', value: f ? f[1] : '', unit: f ? f[2] : '', fieldW: f ? f[3] : 0, align: 'right', fieldColor: isOff ? t.dis : t.tx,
+        hasMeter: !!i.meter, meter: i.meter || '', pct: i.pct || 0,
+        hasChoice: i.kind === 'choice', choices: (i.choices || []).map((c, k) => ({label: c, on: k === i.sel, bg: k === i.sel ? t.accBg : 'transparent', color: k === i.sel ? t.tx : t.tx3})),
+        hasBtn: !!i.btn, btn: i.btn || '', btnOff: !!i.btnOff, btnTip: i.btnTip || i.tip, btnBorder: i.btnOff ? t.line : t.line2, btnColor: i.btnOff ? t.dis : t.tx, btnCursor: i.btnOff ? 'not-allowed' : 'pointer',
+        showWarn: !!i.warn && !isOff, warn: i.warn || '', showNote: !!i.note, note: i.note || '',
         toggle: () => this.setState({off: Object.assign({}, off, {[i.id]: !isOff})})
       };
     })}));
-    const nav = ['display', 'logs', 'ts', 'video'].map(k => ({label: S[k].title, icon: IC[k], cur: k === sec ? 'page' : 'false', bg: k === sec ? '#2B2550' : 'transparent', color: k === sec ? '#E6EAF0' : '#AEB7C4', weight: k === sec ? 600 : 400, pick: () => this.setState({section: k})}));
+    const nav = ORDER.map(k => ({label: S[k].title, icon: IC[k], isNew: !!NEW[k], cur: k === sec ? 'page' : 'false', bg: k === sec ? t.sel : 'transparent', color: k === sec ? t.tx : t.tx2, weight: k === sec ? 600 : 400, pick: () => this.setState({section: k})}));
     return {
-      cur, groups, nav, allOn,
+      t, s, theme, cur, groups, nav, allOn,
       toggleAll: () => { const n = Object.assign({}, off); checks.forEach(id => { n[id] = allOn; }); this.setState({off: n}); }
     };
   }

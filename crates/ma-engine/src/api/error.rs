@@ -66,10 +66,12 @@ pub enum UnsupportedReason {
     /// Analyse de transport (TR 101 290, débits) demandée sur un fichier sans transport (ES
     /// brut).
     NoTransport,
-    /// Alignement d'une vidéo qui n'est la vidéo de référence d'aucun programme.
+    /// Alignement d'une vidéo qu'aucun programme ne déclare. Depuis M8-0, toute vidéo d'un
+    /// programme est alignée dans son propre repère.
     NotReferenceVideo,
-    /// Alignement d'une image d'une vidéo secondaire d'un programme : la vidéo de référence du
-    /// programme n'a pas d'image de même PTS du flux, ou pas sans ambiguïté. Ajout v1 (M7).
+    /// Ajout v1 (M7) : image d'une vidéo secondaire sans image de même PTS dans la vidéo de
+    /// référence du programme. Plus jamais rendue depuis M8-0 (alignement dans le repère de
+    /// chaque vidéo) ; gardée pour le contrat.
     NoReferenceFrame,
     /// Codec ou profil que le décodeur ne prend pas en charge.
     Codec,

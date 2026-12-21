@@ -108,9 +108,9 @@ interface Picture {
   frame: FrameData | null;
   /**
    * Onglet « Transport » : alignement, ou refus du moteur (`unsupported`, quelle qu'en soit la
-   * raison : vidéo qui n'est la vidéo de référence d'aucun programme, `not_reference_video` ;
-   * image d'une vidéo secondaire sans image de même instant dans la vidéo de référence de son
-   * programme, `no_reference_frame`), réponse aussi complète.
+   * raison : vidéo déclarée par aucun programme, `not_reference_video` ; depuis M8-0, une vidéo
+   * secondaire d'un programme est alignée dans son propre repère et n'est plus refusée, mais
+   * `no_reference_frame` reste dans le contrat), réponse aussi complète.
    */
   alignment: Alignment | AlignRefusal | null;
 }

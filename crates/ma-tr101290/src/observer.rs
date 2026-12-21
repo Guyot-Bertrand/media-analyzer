@@ -42,12 +42,12 @@
 //!   la résolution ne suppose aucun ordre. Comme `Pending` est monotone en offset dans un
 //!   programme (si `o` attend, tout `o' ≥ o` attend), la file est **indexée par programme** :
 //!   chaque programme bloqué garde un seuil (plus petit offset en attente) et une marque de
-//!   l'index (vidéo de référence, images publiées). À chaque lot, les marques sont relevées
+//!   l'index (vidéo par défaut, images publiées). À chaque lot, les marques sont relevées
 //!   sous un seul verrou ([`TsIndex::marks_since`]) : O(1) si les générations de l'index n'ont
-//!   pas bougé. Seuls sont revus les programmes dont la vidéo de référence a de nouvelles images
+//!   pas bougé. Seuls sont revus les programmes dont la vidéo par défaut a de nouvelles images
 //!   (coût O(vidéos), celui de la publication de l'indexeur), ou tous les programmes bloqués
-//!   quand la structure a changé. Une marque inchangée avec vidéo de référence vaut `Pending`
-//!   sans recherche (les images publiées ne changent plus) ; sans vidéo de référence, une
+//!   quand la structure a changé. Une marque inchangée avec vidéo par défaut vaut `Pending`
+//!   sans recherche (les images publiées ne changent plus) ; sans vidéo par défaut, une
 //!   recherche au seuil, après un changement de structure seulement, peut rendre `NoVideo`
 //!   (définitif). Un programme revu repasse toute sa file ; sinon seules ses nouvelles
 //!   occurrences sont examinées, une occurrence au-delà du seuil ne coûtant qu'une
@@ -168,7 +168,7 @@ struct Blocked {
     min: u64,
 }
 
-/// Marque de l'index pour un programme : vidéo de référence et images publiées.
+/// Marque de l'index pour un programme : vidéo par défaut et images publiées.
 type Mark = (Option<u16>, u32);
 
 type SummaryKey = (Indicator, Option<u16>);
@@ -195,11 +195,11 @@ pub struct TrObserver {
     written: u64,
     /// Programmes qui ont des occurrences pas encore examinées.
     fresh: BTreeSet<u16>,
-    /// Programmes bloqués, par vidéo de référence de leur marque ; `blind` : bloqués sans vidéo
+    /// Programmes bloqués, par vidéo par défaut de leur marque ; `blind` : bloqués sans vidéo
     /// de référence connue (revus seulement quand la structure de l'index change).
     watch: HashMap<u16, BTreeSet<u16>>,
     blind: BTreeSet<u16>,
-    /// Dernières marques relevées de l'index : générations, vidéos de référence, images
+    /// Dernières marques relevées de l'index : générations, vidéos par défaut, images
     /// publiées.
     known: Option<IndexGenerations>,
     references: HashMap<u16, u16>,
@@ -217,7 +217,7 @@ pub struct TrObserver {
     /// faites pour elles, lignes d'état envoyées.
     visits: u64,
     lookups: u64,
-    /// Recherches de contrôle d'un constat d'attente (programme sans vidéo de référence, après
+    /// Recherches de contrôle d'un constat d'attente (programme sans vidéo par défaut, après
     /// un changement de structure).
     probes: u64,
     state_rows: u64,
@@ -507,7 +507,7 @@ impl TrObserver {
         }
     }
 
-    /// Marque d'un programme d'après le dernier relevé : vidéo de référence, images publiées.
+    /// Marque d'un programme d'après le dernier relevé : vidéo par défaut, images publiées.
     fn mark_of(&self, program: u16) -> Mark {
         let video = self.references.get(&program).copied();
         let published = video
@@ -518,7 +518,7 @@ impl TrObserver {
 
     /// Relève les marques de l'index (un verrou, O(1) si rien n'a changé) et rend les programmes
     /// bloqués dont le constat est à revoir : tous si la structure a changé, sinon ceux dont la
-    /// vidéo de référence a de nouvelles images. Coût O(vidéos) quand des images ont été
+    /// vidéo par défaut a de nouvelles images. Coût O(vidéos) quand des images ont été
     /// publiées (le prix de la publication de l'indexeur), O(bloqués) quand la structure a
     /// changé.
     fn refresh(&mut self, index: &TsIndex) -> BTreeSet<u16> {
@@ -548,9 +548,9 @@ impl TrObserver {
         changed
     }
 
-    /// Le constat d'attente de `program` tient-il encore ? Marque inchangée avec une vidéo de
-    /// référence : oui, sans recherche (les images publiées ne changent plus). Sans vidéo de
-    /// référence (revu seulement après un changement de structure) : une recherche au seuil,
+    /// Le constat d'attente de `program` tient-il encore ? Marque inchangée avec une vidéo par
+    /// défaut : oui, sans recherche (les images publiées ne changent plus). Sans vidéo par
+    /// défaut (revu seulement après un changement de structure) : une recherche au seuil,
     /// qui peut rendre `NoVideo`, définitif.
     fn still_blocked(
         &mut self,

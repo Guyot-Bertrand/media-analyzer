@@ -924,6 +924,33 @@ fn alignment_lists_the_units_of_other_tracks() {
     assert_eq!(a.order, PtsOrderName::Decode);
 }
 
+/// M8-0, Tâche 9 : toute vidéo d'un programme est alignée dans son propre repère. L'alignement
+/// d'une image de la vidéo 0x110 de `ts_two_videos` (cadence, décalage et rupture propres) n'est
+/// jamais refusé comme « vidéo secondaire » ni « sans image de référence » ; près de la rupture,
+/// une image n'a simplement aucune unité (portion ambiguë).
+#[test]
+#[ma_trace::covers("DATA.ALIGN.01")]
+fn alignment_of_secondary_video_is_never_refused() {
+    let t = engine_with_ffmpeg();
+    let (s, _) = open_indexed(&t, &corpus_file("ts_two_videos"));
+    let mut seen = 0;
+    let picks = (0..1000).step_by(37).chain(515..535).chain([999]);
+    for pres in picks {
+        match t.alignment(s, 0x110, pres) {
+            Ok(reply) => {
+                let a = value(&t, s, reply, JobResult::into_alignment);
+                assert_eq!((a.video, a.pres_idx), (0x110, pres));
+                seen += 1;
+            }
+            Err(ApiError::Unsupported { reason }) => {
+                panic!("image {pres} refusée : {reason:?}");
+            }
+            Err(e) => panic!("image {pres} : {e:?}"),
+        }
+    }
+    assert!(seen > 30, "{seen}");
+}
+
 /// Chaînes du JSON, avec la clé qui les porte. Sont mis à part les valeurs d'un paramètre
 /// `Text` (clause d'une règle) et les noms normatifs (`InterpView::Name`, `nal_unit_name`) :
 /// textes de la norme, non traduits, qui peuvent avoir des espaces (« IDR slice », « Main 10 »).

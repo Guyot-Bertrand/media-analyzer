@@ -409,6 +409,15 @@ impl ArrivalClock {
         Some((self.reference?, i64::try_from(t).unwrap_or(i64::MAX)))
     }
 
+    /// Débit TS médian (bits par seconde) des 15 derniers intervalles valides du PID de
+    /// référence (leur moyenne sous trois) ; `None` tant qu'il n'a pas deux intervalles valides.
+    #[must_use]
+    pub fn median_rate_bps(&self) -> Option<u64> {
+        let m = self.median?;
+        let bps = u128::from(m.bytes) * 8 * 27_000_000 / u128::from(m.ticks.max(1));
+        Some(u64::try_from(bps).unwrap_or(u64::MAX))
+    }
+
     /// PID de PCR que suit l'horloge (tests : `reference_time` le rend avec l'heure).
     #[cfg(test)]
     #[must_use]
@@ -475,6 +484,18 @@ mod tests {
         c.see(0x100, 45_000, pcr_of(90 * MS), false);
         on_line(&c, 45_000);
         on_line(&c, 0);
+    }
+
+    /// Débit médian (M8-0, Tâche 8 : écart de multiplexage de l'alignement) : inconnu avant deux
+    /// intervalles valides, puis celui du multiplex (4 Mb/s).
+    #[test]
+    fn median_rate_needs_two_intervals() {
+        let mut c = ArrivalClock::new();
+        c.see(0x100, 0, pcr_of(0), false);
+        c.see(0x100, 15_000, pcr_of(15_000 * TPB as u64), false);
+        assert_eq!(c.median_rate_bps(), None);
+        c.see(0x100, 30_000, pcr_of(30_000 * TPB as u64), false);
+        assert_eq!(c.median_rate_bps(), Some(4_000_000));
     }
 
     #[test]

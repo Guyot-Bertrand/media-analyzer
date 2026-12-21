@@ -82,3 +82,83 @@ Onglets futurs (PTS/DTS, buffers, audio, loudness, sous-titres, SCTE-35, qualit�
 2. Créer `tokens.css`, `Led`, `Tooltip`, puis la coque `AppShell` avec panneaux redimensionnables.
 3. Implémenter les composants dans l'ordre : Thumbnails → DataPanel → VideoView → Report → StructureTree → SyntaxView → TransportView → BitrateView → StatusBar → Welcome → Settings.
 4. Comparer chaque composant à sa maquette (ouvrir le `.dc.html` comme référence de cotes et de libellés).
+
+---
+
+## M8 — HLS, MPEG-DASH, MP4
+
+Brief : `docs/16-brief-design-m8.md`. Les maquettes M8 sont sur la page « M8 — OTT » du canevas ; les composants mis à jour restent sur la page « MVP ».
+Données d'exemple communes : `https://packager-lab.local/live/ch1/master.m3u8` (direct arrêté, 4 variantes H.264, 360p en 404), variante 1080p
+analysée (segments 412–421 listés, 367–411 et 422–424 reconstitués, 389 absent), `ad-1` SCTE35-OUT sur 415 et IN sur 418, image courante 7 200 (IDR,
+1re image du segment 415). Connexion HTTPS avec « Ignorer les erreurs de certificat » : l'URL est en `https://` partout.
+
+### Alignement sur l'interface réelle (captures `design/m8/references/`)
+
+Repris dans `TitleBar`, `StructureTree`, `Main`, `StatusBar` : menus Fichier · Affichage · Analyse · Aide ; barre d'outils de la capture ;
+nom et chemin (ou URL raccourcie, URL entière en infobulle) à droite de la barre de menus ; LED sur les onglets ; « Flux sélectionné / Variante
+analysée » à droite des onglets ; barre d'état « Décodage : logiciel · Journal (n) · FR | EN · Moteur connecté ». Les liens du Rapport et de
+Transport ne sont plus en violet (règle de focus unique : le violet est réservé à la sélection et au focus).
+
+### Fichiers modifiés
+
+| Fichier | Changement M8 | Cible React |
+|---|---|---|
+| `Main.dc.html` | Prop `source` (`ts`, `hls`, `cmaf`, `mp4`, `fragment`, `dash`), `analyzed`, onglets contextuels **Segments** et **Manifeste** (et **Variantes** quand aucune variante n'est analysée), props `subtab` (segments, events, alignment) et `split` | `AppShell.tsx` |
+| `TitleBar.dc.html` | Menu Fichier ouvert (`menu="file"`) : « Ouvrir une URL… » Ctrl+U, Récents mêlant fichiers et URL (icône globe / fichier) | `TitleBar.tsx`, `RecentMenu.tsx` |
+| `Accueil.dc.html` | Bouton « Ouvrir une URL… » ; récents avec URL (nom + hôte seulement) | `WelcomeScreen.tsx` |
+| `StructureTree.dc.html` | Racine manifeste (marque DIRECT), variantes (2e ligne listé / reconstitué, erreur d'accès en rouge), rendus audio (M9), variante analysée dépliée sur son sous-arbre TS, action « Analyser cette variante » ; MP4 (`moov`/`trak`), CMAF (`init.mp4`), DASH (MPD → Period → AdaptationSet → Representation). Aucun nœud par segment | `StructureTree.tsx` |
+| `Thumbnails.dc.html` | Barre de position OTT : limites de segments (traits fins cliquables), losanges d'événements au-dessus, zones reconstituées en style d'origine, segment absent en trou pointillé, repères du rapport par-dessus ; vignette de début de segment (« seg. 415 ») ; états « aucune variante analysée » et « fragment sans init » | `ThumbnailBar.tsx`, `PositionBar.tsx` |
+| `DataPanel.dc.html` | Groupes **Segment** (n°, séquence, URI copiable, origine, début + PDT, durée déclarée/« ≈ ») et **Événements actifs** (cartes repliables, données hex) ; Transport MP4 (track ID, sample ID, timestamp, position) ; onglet **Manifeste** quand aucune variante n'est analysée | `DataPanel.tsx` |
+| `TransportView.dc.html` | Bandeau segment au-dessus des indicateurs (index, 1re image, début, durée, URI, origine, préc./suiv.) ; jeu de valeurs OTT ; état **« TR 101 290 sans objet »** pour MP4/CMAF avec résumé des pistes et des fragments | `TransportView.tsx` |
+| `Report.dc.html` | Familles HLS, DASH, MP4 (menu ouvrable, `famOpen`) ; colonne Position : `seg. 415 + 0x…`, `1080p · ligne 37` (lien vers Manifeste), chemin DASH ; marque « R » ; message CC rétrogradé | `ReportTable.tsx` |
+| `StatusBar.dc.html` | Hôte à la place de la taille, contrôle des manifestes (prop `check`, annulable), marques DIRECT et « Certificat ignoré » (bouton vers Réglages › Réseau) | `StatusBar.tsx` |
+| `Reglages.dc.html` | FR/EN et thèmes ; sections **Réseau** (délais, reprises, CA, « Ignorer les erreurs de certificat » + avertissement en ligne), **Espace de travail** (dossier déplacé depuis Journaux, taille max., place occupée, « Vider » grisé + confirmation), **OTT** (reconstitution cochée par défaut, tolérance d'alignement) | `SettingsDialog.tsx` |
+| `Etats.dc.html` | Moitié droite : ouverture d'URL (3/6), sondage du serveur, certificat refusé, serveur injoignable, AES-128 non indexé, SAMPLE-AES, rendu audio seul, espace de travail plein, fragment seul, rapport OTT | référence |
+| `Systeme.dc.html` | Section M8 : origines L / R / C (variantes A et B, deux thèmes), pictos cadenas, DIRECT, losange, certificat ignoré, URL / fichier | référence → `tokens.css` |
+
+### Fichiers nouveaux
+
+| Fichier | Rôle | Cible React |
+|---|---|---|
+| `SegmentsView.dc.html` | Onglet Segments : sous-onglets Segments / Événements / Alignement, filtres rapides, tableau virtualisé (n°, séquence, origine, URI, début, durée, taille, état, événements), légende d'origine, détail du segment dessous ou à côté (`detail`) : paquets marquants (TS) ou `BoxTree` (fMP4) | `SegmentsView.tsx`, `SegmentTable.tsx` (virtualisé), `SegmentDetail.tsx` |
+| `ManifestView.dc.html` | Texte d'origine non modifiable (gouttière n° de ligne + marge des messages), coloration des balises, blocs de lignes **synthétiques** reconstituées (« R », non numérotées, repliables), case « Afficher les lignes reconstituées » ; MPD DASH avec segments **calculés** (« C ») | `ManifestView.tsx` (virtualisé) |
+| `VariantsSummary.dc.html` | Synthèse des variantes et rendus avec mini-frise d'alignement et « Analyser » (Q1, Q5) | `VariantsSummary.tsx` |
+| `EventsList.dc.html` | Liste complète des événements (type, origine, instant, segment, image, schéma, id, durée, données hex repliables) | `EventsList.tsx` (virtualisé) |
+| `AlignmentView.dc.html` | Frises par variante, limites alignées, décalages hors tolérance en rouge (Q5) | `AlignmentView.tsx` |
+| `BoxTree.dc.html` | Arbre des boîtes ISO BMFF (offset, taille) + champs de la boîte sélectionnée façon Syntaxe, LED sur champ fautif (`tfdt` discontinu) ; `file="init"` pour `init.mp4` | `BoxTree.tsx` |
+| `FragmentInit.dc.html` | Fragment `.m4s` seul : explication et « Désigner le segment d'initialisation… » (init.mp4 proposé) | `FragmentInitPrompt.tsx` |
+| `OpenUrlDialog.dc.html` | Boîte « Ouvrir une URL » : validation en direct (http/https, raison sous le champ), URL récentes, Ctrl+U | `OpenUrlDialog.tsx` |
+| `TitleBarMenu.dc.html` | `TitleBar` avec le menu Fichier ouvert | — |
+| `M8*.dc.html`, `ManifesteSplit`, `M8b*`, `M8cDASH` | Variantes de `Main` (captures de recette) | — |
+
+### Décisions (Q1 à Q5)
+
+- **Q1** : quand aucune variante n'est analysée, l'onglet **Variantes** (synthèse) s'ouvre par défaut, avec l'onglet Manifeste à côté (`M8Variantes`).
+- **Q2** : le détail du segment s'affiche **sous** le tableau, dans l'onglet Segments (`M8Segments`, `M8Portable`). Pas de volet latéral.
+- **Q3** : la liste des événements est le sous-onglet **Événements** de Segments, pour la vue globale (`M8Evenements`). Les événements d'un segment donné sont dans le détail du segment. Le panneau du bas reste le seul Rapport.
+- **Q4** : style « reconstitué » = hachures 135° + italique + « R » cerclé, partout (tableaux, barre de position, texte du manifeste). Calculé (DASH) = trame de points + « C ».
+- **Q5** : **les deux** sont gardés : mini-frise d'alignement dans la synthèse des variantes pour repérer, sous-onglet **Alignement** de Segments pour mesurer (`M8Alignement`).
+- Vue Manifeste : **onglet** (`M8Manifeste`). La variante partagée avec Segments (`ManifesteSplit`) est **écartée** par le porteur (2026-12-19) : l'onglet Segments et ses trois sous-onglets jouent déjà ce rôle. Elle n'est pas à implémenter.
+- **Maquettes M8 validées par le porteur le 2026-12-19.**
+
+Le code des maquettes garde quelques branches des variantes écartées (`q1="manifest"`, `detail="side"`, `bottom="tabs"`, `origin="b"`) : elles ne sont plus exposées en réglage et ne sont **pas** à implémenter.
+
+### Pages du canevas
+
+1. Écrans MVP · 2. M8 — HLS · 3. M8 — MP4, CMAF, DASH · 4. Système visuel et composants (dont `TitleBarMenu`, menu Fichier ouvert).
+
+### Comportements
+
+- **Origine ≠ état** : un segment reconstitué garde sa LED (OK, avertissement, erreur) ; l'origine passe par motif + lettre (`--origin-*`), jamais par vert/orange/rouge/violet.
+- **Chiffré** : cadenas neutre, jamais une erreur. **Direct** : marque DIRECT en avertissement (+ picto).
+- **Réseau non bloquant** : ouverture d'URL, contrôle des manifestes, sondage, téléchargements : progression + annulation, ce qui est déjà lu reste utilisable.
+- **Sélection synchronisée** : segment ↔ lignes du manifeste ↔ vignettes ↔ barre de position ↔ Données ; double-clic ou Entrée sur un segment = 1re image ; clic sur une position de manifeste du Rapport = vue Manifeste à la ligne.
+- **Virtualisation** : tableau des segments (jusqu'à 200 000 lignes), liste des événements, texte du manifeste.
+- **Clavier** : Ctrl+U (Ouvrir une URL), Alt+5 / Alt+6 (Segments / Manifeste), Page préc./suiv. (segment préc./suiv. dans Transport), Ctrl+I (segment d'initialisation), Entrée (1re image du segment).
+- Les tableaux nouveaux sont de vrais `<table>` (en-tête collant, `table-layout: fixed`, cellules sur une ligne).
+
+### Tokens ajoutés (`tokens.css`)
+
+`--origin-reconstructed`, `--origin-reconstructed-hatch`, `--origin-computed`, `--origin-computed-dot`, `--event`,
+`--code-tag` (deux thèmes, contraste AA vérifié sur `--bg-1`), et les alias `--mark-live`, `--mark-cert-ignored`, `--mark-encrypted`. Classes
+utilitaires `.origin-reconstructed`, `.origin-computed`.

@@ -85,6 +85,9 @@ fn pts_dts_pos_match_ffprobe() {
 #[ma_trace::covers("NAV.THUMB.01")]
 #[test]
 fn picture_types_and_indices_match_ffprobe() {
+    // `h264_360p_intra_refresh` n'y figure pas (M8-0, spec §7.7) : l'équivalence « clé de ffprobe »
+    // et « RAP de l'index » ne vaut pas pour ses points de reprise sur des P. Ils sont couverts par
+    // `intra_refresh_recovery_spans` (`corpus_index.rs`) et par les tests du moteur.
     for name in [
         "h264_720p_closed",
         "h264_720p_high10",

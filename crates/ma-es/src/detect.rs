@@ -175,7 +175,10 @@ pub fn rap_kind(rap: RapClass, pres_span: u32) -> RapKind {
             closed_gop: false,
             broken_link: true,
         } => RapKind::Bla,
-        RapClass::Recovery { .. } => RapKind::Recovery { pres_span },
+        RapClass::Recovery { broken_link, .. } => RapKind::Recovery {
+            pres_span,
+            broken_link,
+        },
         RapClass::Intra { closed_gop, .. } => RapKind::Intra { closed_gop },
     }
 }
@@ -191,8 +194,17 @@ mod tests {
         assert_eq!(rap_kind(RapClass::Cra, 7), RapKind::Cra);
         assert_eq!(rap_kind(RapClass::Bla, 7), RapKind::Bla);
         assert_eq!(
-            rap_kind(RapClass::Recovery { frame_cnt: 3 }, 7),
-            RapKind::Recovery { pres_span: 7 }
+            rap_kind(
+                RapClass::Recovery {
+                    frame_cnt: 3,
+                    broken_link: true
+                },
+                7
+            ),
+            RapKind::Recovery {
+                pres_span: 7,
+                broken_link: true
+            }
         );
         for closed_gop in [false, true] {
             assert_eq!(

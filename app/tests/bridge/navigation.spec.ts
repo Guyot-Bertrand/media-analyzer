@@ -197,14 +197,9 @@ test("i mode keeps only frame 0 of an intra refresh stream", async ({ app }) => 
   await expect(thumb(page, 0)).toHaveAttribute("data-picture", "I");
 });
 
-// DÉFAUT DU PRODUIT relevé par ce test (Tâche 9, 2026-12-20), laissé au coordinateur : le moteur ne
-// fait un point de reprise (`RapKind::Recovery`) que d'une image I portant le SEI recovery point
-// (`crates/ma-es/src/h264.rs`, `take`), pas d'une P de rafraîchissement progressif : en mode RAP, la
-// barre ne montre que l'image 0, comme le mode I. Correction non triviale (départ du décodage sur
-// une P, images pas encore correctes) : test marqué « échec attendu » ; retirer `test.fail` une fois
-// le moteur corrigé.
+// Flux à rafraîchissement progressif (question 14, M7) : une seule image I, des points de reprise
+// sur des P ; le mode RAP les retient (corrigé à l'étape préparatoire de M8, Tâche 3).
 test("rap mode keeps the recovery points of an intra refresh stream", async ({ app }) => {
-  test.fail(true, "défaut ouvert : point de reprise sur une P non retenu comme RAP par le moteur");
   covers("NAV.MODE.01");
   const starts = intraRefreshStarts();
   await app.openFile("h264_360p_intra_refresh.ts");

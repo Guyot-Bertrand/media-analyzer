@@ -1738,10 +1738,10 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotPublished }`,
-    /// `UnknownVideo`, `Unsupported { NotReferenceVideo }` (vidéo qui n'est la vidéo de
-    /// référence d'aucun programme), `Unsupported { NoReferenceFrame }` (image d'une vidéo
-    /// secondaire sans image de même PTS dans la vidéo de référence de son programme : une
-    /// vidéo secondaire reçoit l'alignement de cette image), `Cancelled`, erreurs de la base.
+    /// `UnknownVideo`, `Unsupported { NotReferenceVideo }` (vidéo déclarée par aucun
+    /// programme), `Cancelled`, erreurs de la base. Toute vidéo d'un programme est alignée dans
+    /// son propre repère (M8-0) : plus de refus « sans image de référence » ; près d'une rupture
+    /// de PTS ambiguë, l'image n'a aucune unité (`NearDiscontinuity`).
     pub fn alignment(
         &self,
         session: SessionId,

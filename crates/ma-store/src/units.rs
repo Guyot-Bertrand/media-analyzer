@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use ma_core::{AudioCodec, TimeKind, TrackKind, Unit, UnitKind};
+use ma_core::{AudioCodec, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 /// Durée maximale d'une unité prise en compte par [`crate::Store::units_overlapping`] (ticks
@@ -175,6 +175,52 @@ pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Res
     Ok(())
 }
 
+/// Segments de piste : remplace ceux déjà écrits (le dernier segment d'une piste est renvoyé
+/// tant qu'il change).
+pub(crate) fn insert_track_segments(
+    tx: &Transaction<'_>,
+    rows: &[TrackSegment],
+) -> rusqlite::Result<()> {
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO track_segments(pid, seg, anchor_raw33, anchor, lo, hi, \
+         first_offset, end_offset) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    for r in rows {
+        st.execute(params![
+            r.pid,
+            r.seg,
+            r.anchor_raw33,
+            r.anchor,
+            r.lo,
+            r.hi,
+            sql_offset(r.first_offset),
+            r.end_offset.map(sql_offset)
+        ])?;
+    }
+    Ok(())
+}
+
+/// Segments de la piste `pid`, par numéro croissant.
+pub(crate) fn track_segments(c: &Connection, pid: u16) -> rusqlite::Result<Vec<TrackSegment>> {
+    let mut st = c.prepare_cached(
+        "SELECT pid, seg, anchor_raw33, anchor, lo, hi, first_offset, end_offset \
+         FROM track_segments WHERE pid = ?1 ORDER BY seg",
+    )?;
+    st.query_map(params![pid], |r| {
+        Ok(TrackSegment {
+            pid: r.get(0)?,
+            seg: r.get(1)?,
+            anchor_raw33: r.get(2)?,
+            anchor: r.get(3)?,
+            lo: r.get(4)?,
+            hi: r.get(5)?,
+            first_offset: r.get(6)?,
+            end_offset: r.get(7)?,
+        })
+    })?
+    .collect()
+}
+
 pub(crate) fn pcrs(c: &Connection, pid: u16, from: u64, to: u64) -> rusqlite::Result<Vec<PcrRow>> {
     let mut st = c.prepare_cached(
         "SELECT pid, packet_index, offset, pcr, discontinuity FROM pcrs \
@@ -254,11 +300,67 @@ pub(crate) fn units_overlapping(
     .collect()
 }
 
-/// Dernière unité d'un segment (index `units_seg`).
+/// Unités du segment `seg` de la piste telles que `time < to && time + max(min(duration,
+/// MAX_UNIT_TICKS), 1) > from` (index `units_seg` imposé : sans statistiques, SQLite
+/// préférerait `units_time` et parcourrait les autres segments), par instant croissant.
+fn overlapping_in_seg_sql() -> String {
+    format!(
+        "SELECT {UNIT_COLUMNS} FROM units INDEXED BY units_seg WHERE pid = ?1 AND seg = ?2 \
+         AND time > ?3 AND time < ?4 AND time + max(min(coalesce(duration, 0), ?5), 1) > ?6 \
+         ORDER BY time, seq"
+    )
+}
+
+/// Comme [`units_overlapping`], dans le segment `seg` de la piste seulement.
+pub(crate) fn units_overlapping_in_seg(
+    c: &Connection,
+    pid: u16,
+    seg: u32,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<Unit>> {
+    let mut st = c.prepare_cached(&overlapping_in_seg_sql())?;
+    st.query_map(
+        params![
+            pid,
+            seg,
+            from.saturating_sub(MAX_UNIT_TICKS),
+            to,
+            MAX_UNIT_TICKS,
+            from
+        ],
+        unit_of,
+    )?
+    .collect()
+}
+
+/// Unités du segment `seg` de la piste telles que `from <= time < to` (index `units_seg`
+/// imposé).
+fn starting_in_seg_sql() -> String {
+    format!(
+        "SELECT {UNIT_COLUMNS} FROM units INDEXED BY units_seg WHERE pid = ?1 AND seg = ?2 \
+         AND time >= ?3 AND time < ?4 ORDER BY time, seq"
+    )
+}
+
+/// Comme [`units_starting_in`], dans le segment `seg` de la piste seulement.
+pub(crate) fn units_starting_in_seg(
+    c: &Connection,
+    pid: u16,
+    seg: u32,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Vec<Unit>> {
+    let mut st = c.prepare_cached(&starting_in_seg_sql())?;
+    st.query_map(params![pid, seg, from, to], unit_of)?
+        .collect()
+}
+
+/// Dernière unité d'un segment d'offset `≤ ?4` (index `units_seg`).
 fn last_sql() -> String {
     format!(
         "SELECT {UNIT_COLUMNS} FROM units WHERE pid = ?1 AND seg = ?2 AND time <= ?3 \
-         ORDER BY time DESC, seq DESC LIMIT 1"
+         AND offset <= ?4 ORDER BY time DESC, seq DESC LIMIT 1"
     )
 }
 
@@ -267,9 +369,11 @@ pub(crate) fn last_unit_at_or_before(
     pid: u16,
     seg: u32,
     t: i64,
+    max_offset: u64,
 ) -> rusqlite::Result<Option<Unit>> {
     let mut st = c.prepare_cached(&last_sql())?;
-    st.query_row(params![pid, seg, t], unit_of).optional()
+    st.query_row(params![pid, seg, t, sql_offset(max_offset)], unit_of)
+        .optional()
 }
 
 /// Unités du PID de rang dans `[from, to)`, par rang (alignées ou non, avec ou sans instant).
@@ -315,50 +419,47 @@ const BEFORE_SQL: &str =
 /// Rang de la première unité d'instant `≥ ?2` (index `units_time`).
 const FROM_SQL: &str =
     "SELECT seq FROM units WHERE pid = ?1 AND time >= ?2 ORDER BY time, seq LIMIT 1";
-/// Unités sans `time` de rang dans `(?2, ?3)` (index partiel couvrant `units_untimed`, imposé :
-/// seules les unités sans instant ou non alignées sont parcourues, sans lecture de la table ;
-/// plan vérifié par `unit_queries_use_their_indexes`).
+/// Unités sans `time` de rang dans `(?2, ?3)` et de position dans `[?4, ?5]` (index partiel
+/// couvrant `units_untimed`, imposé : seules les unités sans instant ou non alignées sont
+/// parcourues, sans lecture de la table ; plan vérifié par `unit_queries_use_their_indexes`).
 const UNTIMED_SQL: &str = "SELECT coalesce(sum(pts33 IS NULL), 0), \
      coalesce(sum(pts33 IS NOT NULL), 0) FROM units INDEXED BY units_untimed \
-     WHERE pid = ?1 AND time IS NULL AND seq > ?2 AND seq < ?3";
+     WHERE pid = ?1 AND time IS NULL AND seq > ?2 AND seq < ?3 AND offset >= ?4 AND offset <= ?5";
 
 /// Unités `time IS NULL` de rang strictement compris entre celui de la dernière unité d'instant
 /// `< from` et celui de la première d'instant `≥ to` (bornes ouvertes si elles manquent ; dans
-/// l'ordre des rangs, quel que soit celui des instants).
+/// l'ordre des rangs, quel que soit celui des instants), de position dans `offsets`.
+/// `(i64::MIN, i64::MAX)` : tous les rangs, sans les rechercher.
 pub(crate) fn untimed_between(
     c: &Connection,
     pid: u16,
     from: i64,
     to: i64,
+    offsets: RangeInclusive<u64>,
 ) -> rusqlite::Result<Untimed> {
     let seq_of = |sql: &str, t: i64| -> rusqlite::Result<Option<i64>> {
         c.prepare_cached(sql)?
             .query_row(params![pid, t], |r| r.get(0))
             .optional()
     };
-    let lo = seq_of(BEFORE_SQL, from)?.unwrap_or(-1);
-    let hi = seq_of(FROM_SQL, to)?.unwrap_or(i64::MAX);
-    c.prepare_cached(UNTIMED_SQL)?
-        .query_row(params![pid, lo.min(hi), lo.max(hi)], |r| {
+    let (lo, hi) = if (from, to) == (i64::MIN, i64::MAX) {
+        (-1, i64::MAX)
+    } else {
+        (
+            seq_of(BEFORE_SQL, from)?.unwrap_or(-1),
+            seq_of(FROM_SQL, to)?.unwrap_or(i64::MAX),
+        )
+    };
+    let (first, last) = (sql_offset(*offsets.start()), sql_offset(*offsets.end()));
+    c.prepare_cached(UNTIMED_SQL)?.query_row(
+        params![pid, lo.min(hi), lo.max(hi), first, last],
+        |r| {
             Ok(Untimed {
                 unplaced: r.get(0)?,
                 unaligned: r.get(1)?,
             })
-        })
-}
-
-/// Non alignées d'une plage de `seg_hint` (index partiel `units_unaligned`, couvrant).
-const UNALIGNED_SQL: &str = "SELECT count(*) FROM units WHERE pid = ?1 \
-     AND seg_hint BETWEEN ?2 AND ?3 AND time IS NULL AND pts33 IS NOT NULL";
-
-/// Unités non alignées (instant brut connu, segment ambigu) dont `seg_hint` est dans `hints`.
-pub(crate) fn unaligned_count(
-    c: &Connection,
-    pid: u16,
-    hints: &RangeInclusive<u32>,
-) -> rusqlite::Result<u32> {
-    let mut st = c.prepare_cached(UNALIGNED_SQL)?;
-    st.query_row(params![pid, hints.start(), hints.end()], |r| r.get(0))
+        },
+    )
 }
 
 #[cfg(test)]
@@ -440,8 +541,12 @@ mod tests {
                 "SEARCH units USING COVERING INDEX units_untimed (pid=? AND seq>? AND seq<?)",
             ),
             (
-                UNALIGNED_SQL.to_owned(),
-                "SEARCH units USING COVERING INDEX units_unaligned (pid=? AND seg_hint>? AND seg_hint<?)",
+                overlapping_in_seg_sql(),
+                "SEARCH units USING INDEX units_seg (pid=? AND seg=? AND time>? AND time<?)",
+            ),
+            (
+                starting_in_seg_sql(),
+                "SEARCH units USING INDEX units_seg (pid=? AND seg=? AND time>? AND time<?)",
             ),
         ];
         for analyzed in [false, true] {
@@ -454,13 +559,14 @@ mod tests {
         }
         let t_end = i64::try_from(N).unwrap() * 2160;
         // Segment 2 sans unité avant l'instant : `units_seg` le dit tout de suite.
-        let (last, d1) = timed(|| last_unit_at_or_before(&c, 0x101, 2, 1000).unwrap());
+        let (last, d1) = timed(|| last_unit_at_or_before(&c, 0x101, 2, 1000, u64::MAX).unwrap());
         assert_eq!(last, None);
         // Fenêtre au-delà de toute la piste : la borne basse est la dernière unité, aucune haute.
-        let (u, d2) = timed(|| untimed_between(&c, 0x101, t_end + 10, t_end + 20).unwrap());
+        let (u, d2) =
+            timed(|| untimed_between(&c, 0x101, t_end + 10, t_end + 20, 0..=u64::MAX).unwrap());
         assert_eq!(u, Untimed::default());
         // Fenêtre avant toute la piste : borne basse absente, toute la piste avant la haute.
-        let (u, d3) = timed(|| untimed_between(&c, 0x101, -20, 4320).unwrap());
+        let (u, d3) = timed(|| untimed_between(&c, 0x101, -20, 4320, 0..=u64::MAX).unwrap());
         assert_eq!(
             u,
             Untimed {
@@ -469,11 +575,19 @@ mod tests {
             }
         );
         // Fenêtre sans borne : tout l'index partiel (500 unités).
-        let (u, d4) = timed(|| untimed_between(&c, 0x101, i64::MIN, i64::MAX).unwrap());
+        let (u, d4) =
+            timed(|| untimed_between(&c, 0x101, i64::MIN, i64::MAX, 0..=u64::MAX).unwrap());
         assert_eq!((u.unplaced, u.unaligned), (250, 250));
-        let (n, d5) = timed(|| unaligned_count(&c, 0x101, &(0..=2)).unwrap());
-        assert_eq!(n, 250);
-        for d in [d1, d2, d3, d4, d5] {
+        // Requêtes par segment de piste (Tâches 7 et 8 de M8-0) : fenêtre du segment 1 au début
+        // du segment 2 (aucune unité du segment 1 rendue), puis au cœur du segment 1.
+        let start2 = i64::try_from(2 * N / 3 + 1).unwrap() * 2160;
+        let (v, d5) = timed(|| units_starting_in_seg(&c, 0x101, 1, start2, start2 + 4320).unwrap());
+        assert_eq!(v, []);
+        let mid1 = i64::try_from(N / 2 + 10).unwrap() * 2160;
+        let (v, d6) = timed(|| units_overlapping_in_seg(&c, 0x101, 1, mid1, mid1 + 4320).unwrap());
+        assert_eq!(v.len(), 2);
+        assert!(v.iter().all(|u| u.seg == Some(1)));
+        for d in [d1, d2, d3, d4, d5, d6] {
             assert!(d < Duration::from_millis(20), "{d:?}");
         }
     }

@@ -180,7 +180,13 @@ fn h264_recovery_points() {
     assert_eq!(recovery.len(), 9);
     for &i in &recovery {
         // x264 (`open-gop=1`) écrit `recovery_frame_cnt = 0`.
-        assert_eq!(aus[i].meta.rap, RapClass::Recovery { frame_cnt: 0 });
+        assert_eq!(
+            aus[i].meta.rap,
+            RapClass::Recovery {
+                frame_cnt: 0,
+                broken_link: false
+            }
+        );
         assert_eq!(aus[i].meta.picture, PictureType::I);
         assert_eq!(aus[i].meta.first_vcl_type, 1);
     }

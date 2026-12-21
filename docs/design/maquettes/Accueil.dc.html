@@ -22,7 +22,7 @@ body{margin:0}
       <div style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 28px">
         <div>
           <h1 style="margin: 0 0 6px; font-size: 22px; line-height: 28px; font-weight: 600">Ouvrir un fichier à analyser</h1>
-          <p style="margin: 0; color: #AEB7C4; font-size: 13px; line-height: 20px">Transport Stream ou flux élémentaire brut. Les fichiers de plusieurs Go s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.</p>
+          <p style="margin: 0; color: #AEB7C4; font-size: 13px; line-height: 20px">Fichier local (Transport Stream, MP4, flux élémentaire brut) ou URL HTTP(S) d’une playlist HLS ou d’un manifeste DASH. Les gros contenus s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.</p>
         </div>
 
         <div style="display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 44px 24px; border: 1.5px dashed #4A5466; border-radius: 10px; background: #0E1218; text-align: center">
@@ -31,19 +31,19 @@ body{margin:0}
           <span style="color: #8792A2">ou</span>
           <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center">
             <button title="Ouvrir un fichier TS ou ES brut (Ctrl+O)" style="height: 34px; padding: 0 16px; border: 0; border-radius: 6px; background: #A994FF; color: #0B0E13; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer">Ouvrir un fichier…</button>
-            <button title="Ouvrir un fichier sur un partage réseau monté (NFS, SMB)" style="height: 34px; padding: 0 16px; border: 1px solid #384152; border-radius: 6px; background: transparent; color: #E6EAF0; font: inherit; font-size: 13px; cursor: pointer">Parcourir le serveur de fichiers…</button>
+            <button title="Ouvrir une playlist HLS, un manifeste DASH ou un fichier par HTTP/HTTPS (Ctrl+U)" style="height: 34px; display: inline-flex; align-items: center; gap: 8px; padding: 0 16px; border: 1px solid #384152; border-radius: 6px; background: #222937; color: #E6EAF0; font: inherit; font-size: 13px; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></svg>Ouvrir une URL…</button>
           </div>
-          <span style="color: #8792A2; font-family: IBM Plex Mono, monospace; font-size: 11px">.ts .trp .mpg .mpeg · .h264 .264 · .h265 .265 .hevc · .m2v</span>
+          <span style="color: #8792A2; font-family: IBM Plex Mono, monospace; font-size: 11px">.ts .trp .mpg · .mp4 .mov .m4s · .m3u8 · .mpd · .h264 .h265 .m2v · http:// https://</span>
         </div>
 
         <section aria-labelledby="recents-title">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px">
-            <h2 id="recents-title" style="margin: 0; font-size: 13px; font-weight: 600">Fichiers récents</h2>
+            <h2 id="recents-title" style="margin: 0; font-size: 13px; font-weight: 600">Fichiers et URL récents</h2>
             <span style="color: #8792A2; font-size: 11px">Un index en cache permet une réouverture instantanée</span>
             <div style="flex: 1"></div>
             <button title="Effacer la liste des fichiers récents (les index en cache sont conservés)" style="height: 24px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: #AEB7C4; font: inherit; font-size: 11px; cursor: pointer">Effacer la liste</button>
           </div>
-          <div role="table" aria-label="Fichiers récents" style="border: 1px solid #262D39; border-radius: 8px; overflow: hidden">
+          <div role="table" aria-label="Fichiers et URL récents" style="border: 1px solid #262D39; border-radius: 8px; overflow: hidden">
             <div role="row" style="height: 26px; display: flex; align-items: center; gap: 12px; padding: 0 14px; background: #181D26; color: #8792A2; font-size: 11px">
               <span role="columnheader" style="flex: 1; min-width: 0">Nom</span>
               <span role="columnheader" style="width: 76px; text-align: right">Taille</span>
@@ -53,10 +53,10 @@ body{margin:0}
             </div>
             <sc-for list="{{recents}}" as="r" hint-placeholder-count="5">
               <a href="Main.dc.html" title="{{r.tip}}" style="height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 14px; border-top: 1px solid #262D39; color: {{r.color}}; text-decoration: none">
-                <span role="cell" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+                <span role="cell" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#AEB7C4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{r.kind}}" style="flex: none"><path d="{{r.icon}}"></path></svg><span style="flex: 1; min-width: 0; display: flex; flex-direction: column">
                   <span style="font-family: IBM Plex Mono, monospace; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.name}}</span>
                   <span style="color: #8792A2; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.info}}</span>
-                </span>
+                </span></span>
                 <span role="cell" style="width: 76px; text-align: right; font-family: IBM Plex Mono, monospace; color: #AEB7C4">{{r.size}}</span>
                 <span role="cell" style="width: 220px; font-family: IBM Plex Mono, monospace; font-size: 11px; color: #8792A2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.path}}</span>
                 <span role="cell" style="width: 110px; color: #AEB7C4">{{r.date}}</span>
@@ -99,18 +99,21 @@ body{margin:0}
 const MONO='IBM Plex Mono, monospace', SANS='IBM Plex Sans, system-ui, sans-serif';
 class Component extends DCLogic {
   renderVals() {
+    const FILE='M6 3h8l4 4v14H6zM14 3v4h4', URL='M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18';
     const recents = [
+      {name:'master.m3u8',info:'packager-lab.local',size:'',path:'',date:'',cache:'En cache',led:'ok',url:'https://packager-lab.local/live/ch1/master.m3u8'},
       {name:'DEMO_UHD_20261014_2000.ts',info:'1 programme · HEVC Main 10 2160p50 · AAC, E-AC-3',size:'4,02 Go',path:'/mnt/nas/ingest/2026-10/',date:'Hier, 18:42',cache:'En cache',led:'ok'},
       {name:'MUX_R1_capture_0927.ts',info:'MPTS · 6 programmes · H.264 / HEVC',size:'12,7 Go',path:'/mnt/nas/captures/',date:'27/10/2026',cache:'En cache',led:'ok'},
+      {name:'manifest.mpd',info:'packager-lab.local',size:'',path:'',date:'',cache:'À indexer',led:'off',url:'https://packager-lab.local/live/ch1_dash/manifest.mpd'},
       {name:'promo_hevc_main10.265',info:'ES brut · HEVC Main 10 1080p25',size:'382 Mo',path:'~/Bureau/',date:'26/10/2026',cache:'À indexer',led:'off'},
       {name:'sport_1080i25_h264.ts',info:'Support amovible déconnecté',size:'2,31 Go',path:'/media/usb-SSD/',date:'22/10/2026',cache:'Inaccessible',led:'warn',dim:true},
-      {name:'archive_sd_mpeg2.m2v',info:'ES brut · MPEG-2 MP@ML 576i25',size:'640 Mo',path:'~/Vidéos/',date:'14/10/2026',cache:'À indexer',led:'off'}
-    ].map(r => Object.assign(r, {color: r.dim ? '#8792A2' : '#E6EAF0', tip: r.dim ? 'Le support /media/usb-SSD n’est pas monté — reconnectez-le pour rouvrir ce fichier' : r.path + r.name + ' — Entrée pour ouvrir'}));
+      {name:'index.m3u8',info:'vod-origin.lab:8443',size:'',path:'',date:'',cache:'En cache',led:'ok',url:'https://vod-origin.lab:8443/vod/film42/index.m3u8'}
+    ].map(r => Object.assign(r, {icon: r.url ? URL : FILE, kind: r.url ? 'URL' : 'Fichier', color: r.dim ? '#8792A2' : '#E6EAF0', tip: r.dim ? 'Le support /media/usb-SSD n’est pas monté — reconnectez-le pour rouvrir ce fichier' : (r.url || r.path + r.name) + ' — Entrée pour ouvrir'}));
     const it = (k, v, tip, mono) => ({k, v, tip: tip || '', font: mono ? MONO : SANS, fs: mono ? 11.5 : 12});
     const modules = [
-      {title:'Conteneurs et flux', items:[it('MPEG-2 TS / TTS','paquets 188, 204, 208 o · SPTS, MPTS','ISO/IEC 13818-1'),it('ES bruts','H.264/AVC · H.265/HEVC · MPEG-2 Video','Flux élémentaires sans conteneur'),it('Audio','AAC, AC-3/E-AC-3, MPEG Audio : détection','Analyse audio détaillée en V1')]},
+      {title:'Conteneurs et flux', items:[it('MPEG-2 TS / TTS','paquets 188, 204, 208 o · SPTS, MPTS','ISO/IEC 13818-1'),it('HLS','playlists .m3u8 · segments TS, fMP4 / CMAF','RFC 8216'),it('MP4 / MOV','fichiers et fragments fMP4, segment d’initialisation','ISO/IEC 14496-12'),it('ES bruts','H.264/AVC · H.265/HEVC · MPEG-2 Video','Flux élémentaires sans conteneur'),it('Audio','AAC, AC-3/E-AC-3, MPEG Audio : détection','Analyse audio détaillée en V1')]},
       {title:'Analyses', items:[it('Structure','PAT · CAT · PMT · SDT · débits par PID'),it('TR 101 290','priorités 1 et 2, en arrière-plan','ETSI TR 101 290'),it('Syntaxe','bit à bit : VPS/SPS/PPS, SEI, slices'),it('Image','décodage, zoom 50–400 %, Y/U/V, slices, tiles'),it('Rapport','filtres, regroupement, export CSV / texte')]},
-      {title:'À venir', later:true, items:[it('Timing','PTS/DTS · buffers T-STD et HRD'),it('Audio','formes d’onde · loudness EBU R128 / ATSC A/85'),it('Données','sous-titres DVB · Teletext · CEA-608/708 · SCTE-35'),it('Qualité','sans référence · PSNR, SSIM, VMAF'),it('OTT','MP4, MKV/WebM · HLS · MPEG-DASH · AV1, VP9, VVC')]}
+      {title:'À venir', later:true, items:[it('Timing','PTS/DTS · buffers T-STD et HRD'),it('Audio','formes d’onde · loudness EBU R128 / ATSC A/85'),it('Données','sous-titres DVB · Teletext · CEA-608/708 · SCTE-35'),it('Qualité','sans référence · PSNR, SSIM, VMAF'),it('OTT','MPEG-DASH (M8c) · MKV/WebM · AV1, VP9, VVC')]}
     ].map(m => Object.assign(m, {later: !!m.later, bg: m.later ? 'transparent' : '#181D26', titleColor: m.later ? '#AEB7C4' : '#E6EAF0', keyColor: m.later ? '#8792A2' : '#AEB7C4', valColor: m.later ? '#8792A2' : '#E6EAF0'}));
     return { recents, modules };
   }

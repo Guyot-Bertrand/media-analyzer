@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Vue Segments</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <sc-if value="{{hasSubtabs}}" hint-placeholder-val="{{ true }}">
+    <div role="tablist" aria-label="{{s.sub}}" style="height: 30px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; border-bottom: 1px solid {{t.line}}">
+      <sc-for list="{{subtabs}}" as="st" hint-placeholder-count="3">
+        <button role="tab" aria-selected="{{st.sel}}" title="{{st.tip}}" onClick="{{st.pick}}" style="display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-bottom: 2px solid {{st.bar}}; background: transparent; color: {{st.color}}; font: inherit; font-weight: {{st.weight}}; cursor: pointer; white-space: nowrap">{{st.label}}<span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">{{st.n}}</span></button>
+      </sc-for>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isSegments}}" hint-placeholder-val="{{ true }}">
+  <div style="flex: 1; min-height: 0; display: flex; flex-direction: {{dir}}; gap: 1px; background: {{t.line}}">
+    <div style="flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
+      <div role="toolbar" aria-label="{{s.filters}}" style="min-height: 34px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 10px; border-bottom: 1px solid {{t.line}}">
+        <div role="radiogroup" aria-label="{{s.filters}}" style="display: flex; gap: 4px; flex-wrap: wrap">
+          <sc-for list="{{chips}}" as="c" hint-placeholder-count="4">
+            <button role="radio" aria-checked="{{c.on}}" title="{{c.tip}}" onClick="{{c.pick}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid {{c.border}}; border-radius: 12px; background: {{c.bg}}; color: {{c.color}}; font: inherit; cursor: pointer; white-space: nowrap">{{c.label}}<span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{c.n}}</span></button>
+          </sc-for>
+        </div>
+        <label style="display: flex; align-items: center; gap: 6px; height: 24px; width: {{searchW}}px; box-sizing: border-box; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx3}}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
+          <input type="search" placeholder="{{s.search}}" aria-label="{{s.search}}" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: {{t.tx}}; font: inherit">
+        </label>
+        <div style="flex: 1"></div>
+        <button title="{{s.exportTip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx2}}; font: inherit; cursor: pointer; white-space: nowrap"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>{{s.export}}</button>
+      </div>
+
+      <div ref="{{scrollRef}}" style="flex: 1; min-height: 0; overflow: auto">
+        <table aria-label="{{s.tableLabel}}" style="width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; table-layout: fixed; font-size: 12px; line-height: 16px">
+          <thead>
+            <tr>
+              <th scope="col" title="{{s.cNTip}}" style="width: 6%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cN}}</th>
+              <th scope="col" title="{{s.cSeqTip}}" style="width: 8%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cSeq}}</th>
+              <th scope="col" title="{{s.cOrigTip}}" style="width: 12%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cOrig}}</th>
+              <th scope="col" title="{{s.cUriTip}}" style="width: 18%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">URI</th>
+              <th scope="col" title="{{s.cStartTip}}" style="width: 12%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cStart}}</th>
+              <th scope="col" title="{{s.cDurTip}}" style="width: 10%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cDur}}</th>
+              <th scope="col" style="width: 9%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cSize}}</th>
+              <th scope="col" title="{{s.cStateTip}}" style="width: 9%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cState}}</th>
+              <th scope="col" title="{{s.cEvtTip}}" style="width: 16%; position: sticky; top: 0; z-index: 1; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">{{s.cEvt}}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <sc-for list="{{rows}}" as="r" hint-placeholder-count="20">
+              <tr aria-selected="{{r.sel}}" title="{{r.tip}}">
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}; border-left: {{r.gutter}}; box-shadow: {{r.selBar}}"><button onClick="{{r.pick}}" onDoubleClick="{{r.go}}" aria-label="{{s.segment}} {{r.seq}}" style="padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: default">{{r.i}}</button></td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.seq}}</td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">
+                  <span style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap">
+                    <span style="min-width: 14px; padding: 0 3px; border: 1px solid {{r.chipBorder}}; border-radius: 3px; background: {{r.chipBg}}; color: {{r.chipColor}}; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center">{{r.chip}}</span>
+                    <span style="color: {{r.origColor}}; font-style: {{r.italic}}">{{r.origLabel}}</span>
+                  </span>
+                </td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{r.uriColor}}; font-style: {{r.italic}}; white-space: nowrap; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.uri}}</td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.start}}</td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{r.durColor}}; white-space: nowrap; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.dur}}</td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.size}}</td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">
+                  <span style="display: inline-flex; align-items: center; gap: 5px; white-space: nowrap">
+                    <dc-import name="Led" state="{{r.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>
+                    <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}">{{r.counts}}</span>
+                  </span>
+                </td>
+                <td style="padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">
+                  <span style="display: inline-flex; align-items: center; gap: 4px; white-space: nowrap">
+                    <sc-for list="{{r.evts}}" as="e" hint-placeholder-count="1">
+                      <span title="{{e.tip}}" style="display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; border-radius: 8px; background: {{e.bg}}; color: {{e.color}}; font-size: 10.5px; line-height: 15px"><svg width="8" height="8" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 0.8L11.2 6 6 11.2 0.8 6z" fill="{{e.color}}"></path></svg>{{e.label}}</span>
+                    </sc-for>
+                  </span>
+                </td>
+              </tr>
+            </sc-for>
+          </tbody>
+        </table>
+      </div>
+      <div style="height: 26px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 10px; border-top: 1px solid {{t.line}}; background: {{t.bg2}}; font-size: 11px; color: {{t.tx2}}; white-space: nowrap; overflow: hidden">
+        <span style="font-weight: 600">{{s.legend}}</span>
+        <sc-for list="{{legend}}" as="lg" hint-placeholder-count="3">
+          <span title="{{lg.tip}}" style="display: inline-flex; align-items: center; gap: 5px">
+            <span style="width: 26px; height: 12px; border-radius: 2px; background: {{lg.bg}}; border-left: {{lg.gutter}}; box-sizing: border-box"></span>
+            <span style="min-width: 14px; padding: 0 3px; border: 1px solid {{lg.chipBorder}}; border-radius: 3px; background: {{lg.chipBg}}; color: {{lg.chipColor}}; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center">{{lg.chip}}</span>
+            <span style="font-style: {{lg.italic}}">{{lg.label}}</span>
+          </span>
+        </sc-for>
+        <span style="display: inline-flex; align-items: center; gap: 5px"><dc-import name="Led" state="err" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import>{{s.absentLegend}}</span>
+        <div style="flex: 1"></div>
+        <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx3}}">{{summary}}</span>
+      </div>
+    </div>
+
+    <sc-if value="{{hasDetail}}" hint-placeholder-val="{{ true }}">
+      <section aria-label="{{s.detail}}" style="flex: none; width: {{dW}}; height: {{dH}}; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
+        <div style="min-height: 32px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 10px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
+          <span style="font-weight: 600">{{s.segment}} {{sel.seq}}</span>
+          <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}">{{sel.uri}}</span>
+          <span style="display: inline-flex; align-items: center; gap: 5px; color: {{t.tx2}}; font-size: 11px"><span style="min-width: 14px; padding: 0 3px; border: 1px solid {{sel.chipBorder}}; border-radius: 3px; background: {{sel.chipBg}}; color: {{sel.chipColor}}; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center">{{sel.chip}}</span>{{sel.origLabel}}</span>
+          <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">{{sel.size}} · {{sel.dur}}</span>
+          <div style="flex: 1"></div>
+          <button title="{{s.goTip}}" onClick="{{goSel}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h12M12 7l5 5-5 5M20 5v14"></path></svg>{{s.go}}</button>
+          <button title="{{s.copyTip}}" aria-label="{{s.copy}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx2}}; cursor: copy"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9zM5 15H4V4h11v1"></path></svg></button>
+        </div>
+        <sc-if value="{{isTsDetail}}" hint-placeholder-val="{{ true }}">
+          <div style="flex: 1; min-height: 0; display: flex; flex-direction: {{detailDir}}; gap: 1px; background: {{t.line}}">
+            <div style="flex: 3 1 0; min-width: 0; min-height: 0; overflow: auto; background: {{t.bg1}}">
+              <div style="padding: 6px 10px 2px; font-size: 11px; font-weight: 600; color: {{t.tx2}}">{{s.packets}}</div>
+              <table aria-label="{{s.packets}}" style="width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; font-size: 11.5px">
+                <thead><tr>
+                  <th scope="col" style="width: 9%; padding: 2px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">{{s.pN}}</th>
+                  <th scope="col" style="width: 11%; padding: 2px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">Offset</th>
+                  <th scope="col" style="width: 10%; padding: 2px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">PID</th>
+                  <th scope="col" style="width: 18%; padding: 2px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">{{s.pType}}</th>
+                  <th scope="col" style="width: 52%; padding: 2px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; border-bottom: 1px solid {{t.line}}">{{s.pDetail}}</th>
+                </tr></thead>
+                <tbody>
+                  <sc-for list="{{packets}}" as="pk" hint-placeholder-count="7">
+                    <tr>
+                      <td style="padding: 2px 8px; text-align: right; font-family: IBM Plex Mono, monospace; color: {{t.tx2}}; border-bottom: 1px solid {{t.line}}">{{pk.n}}</td>
+                      <td style="padding: 2px 8px; text-align: right; font-family: IBM Plex Mono, monospace; color: {{t.tx2}}; border-bottom: 1px solid {{t.line}}">{{pk.off}}</td>
+                      <td style="padding: 2px 8px; font-family: IBM Plex Mono, monospace; border-bottom: 1px solid {{t.line}}">{{pk.pid}}</td>
+                      <td style="padding: 2px 8px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; white-space: nowrap; border-bottom: 1px solid {{t.line}}">{{pk.type}}</td>
+                      <td style="padding: 2px 8px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; color: {{t.tx2}}; border-bottom: 1px solid {{t.line}}">{{pk.detail}}</td>
+                    </tr>
+                  </sc-for>
+                </tbody>
+              </table>
+            </div>
+            <div style="flex: 2 1 0; min-width: 0; min-height: 0; overflow: auto; padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; background: {{t.bg1}}">
+              <span style="font-size: 11px; font-weight: 600; color: {{t.tx2}}">{{s.segEvents}}</span>
+              <sc-for list="{{segEvents}}" as="se" hint-placeholder-count="3">
+                <div title="{{se.tip}}" style="display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; border: 1px solid {{t.line}}; border-radius: 5px">
+                  <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" style="flex: none; margin-top: 3px"><path d="M6 0.8L11.2 6 6 11.2 0.8 6z" fill="{{t.evt}}"></path></svg>
+                  <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px">
+                    <span style="font-weight: 600">{{se.type}} <span style="font-weight: 400; font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}">{{se.id}}</span></span>
+                    <span style="font-size: 11px; color: {{t.tx3}}">{{se.src}} · {{se.when}}</span>
+                  </span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+        </sc-if>
+        <sc-if value="{{isBoxDetail}}" hint-placeholder-val="{{ false }}">
+          <div style="flex: 1; min-height: 0; position: relative">
+            <dc-import name="BoxTree" lang="{{lang}}" theme="{{theme}}" layout="{{boxLayout}}" hint-size="100%,100%"></dc-import>
+          </div>
+        </sc-if>
+      </section>
+    </sc-if>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{isEvents}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; position: relative">
+      <dc-import name="EventsList" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+    </div>
+  </sc-if>
+  <sc-if value="{{isAlignment}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; position: relative">
+      <dc-import name="AlignmentView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"source":{"editor":"enum","options":["hls","cmaf","dash","fragment"],"default":"hls"},"detail":{"editor":"enum","options":["bottom","side","none"],"default":"bottom"},"subtab":{"editor":"enum","options":["segments","events","alignment"],"default":"segments"},"evTab":{"editor":"boolean","default":true},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',field:'#0E1218',err:'#FF6B61',warn:'#F0883E',orig:'#8FA3B5',origBg:'rgba(143,163,181,0.08)',origHatch:'rgba(143,163,181,0.20)',comp:'#A9B4C2',compDot:'rgba(169,180,194,0.28)',evt:'#C3CAD6'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',field:'#FFFFFF',err:'#C4232D',warn:'#B54708',orig:'#5E7487',origBg:'rgba(94,116,135,0.07)',origHatch:'rgba(94,116,135,0.16)',comp:'#66707E',compDot:'rgba(102,112,126,0.25)',evt:'#4A5568'}};
+const L={
+  fr:{sub:'Sous-vues de Segments',filters:'Filtres rapides',search:'Rechercher une URI ou un n°',export:'Exporter',exportTip:'Exporter la table des segments en CSV (Ctrl+E)',tableLabel:'Table des segments de la variante',
+    tabs:{segments:['Segments','Table des segments de la variante analysée'],events:['Événements','Liste complète des événements de la variante : SCTE-35, ID3, EXT-X-DATERANGE, emsg'],alignment:['Alignement','Limites de segments de chaque variante, alignées, avec les décalages']},
+    chips:{all:['Toutes','Tous les segments connus : listés et reconstitués'],err:['En erreur','Segments avec au moins un message d’erreur ou d’avertissement'],evt:['Avec événements','SCTE-35, EXT-X-DATERANGE, emsg — l’ID3 régulier (1 par segment) n’est pas compté'],recon:['Reconstituées','Segments trouvés sur le serveur, hors du manifeste']},
+    cN:'N°',cNTip:'Index dans la variante',cSeq:'Séquence',cSeqTip:'Numéro de séquence média (RFC 8216 §4.3.3.2)',cOrig:'Origine',cOrigTip:'Listé : dans le manifeste · Reconstitué : trouvé sur le serveur · Calculé : SegmentTemplate DASH',cUriTip:'Nom de fichier ; URI entière en infobulle',cStart:'Début',cStartTip:'Début dans la variante',cDur:'Durée',cDurTip:'EXTINF déclarée, ou « ≈ » mesurée sur les PTS',cSize:'Taille',cState:'État',cStateTip:'LED agrégée et nombre d’erreurs ● / avertissements ▲',cEvt:'Événements',cEvtTip:'Nombre et types d’événements dans le segment',
+    listed:'listé',recon:'reconstitué',computed:'calculé',absent:'absent (404)',legend:'Origine',absentLegend:'absent (HTTP 404)',
+    legTips:{L:'Listé : présent dans le manifeste',R:'Reconstitué : trouvé sur le serveur, hors de la fenêtre listée. Peut être OK, en avertissement ou en erreur.',C:'Calculé : généré par un SegmentTemplate DASH, sans liste explicite'},
+    summary:(n,l,r)=>n+' segments · '+l+' listés · '+r+' reconstitués',summaryDash:(n)=>n+' segments calculés · $Number$ 1800 à 1857',
+    detail:'Détail du segment',segment:'Segment',go:'Aller à la 1re image',goTip:'Aller à la première image du segment (Entrée ou double-clic)',copy:'Copier l’URL',copyTip:'Copier l’URL complète du segment',
+    packets:'Paquets marquants',pN:'Paquet',pType:'Type',pDetail:'Détail',segEvents:'Événements du segment',
+    rowTip:(r)=>r.full+' — double-clic ou Entrée : 1re image'},
+  en:{sub:'Segments sub-views',filters:'Quick filters',search:'Search a URI or a number',export:'Export',exportTip:'Export the segment table as CSV (Ctrl+E)',tableLabel:'Segment table of the variant',
+    tabs:{segments:['Segments','Segment table of the analyzed variant'],events:['Events','Full list of the variant’s events: SCTE-35, ID3, EXT-X-DATERANGE, emsg'],alignment:['Alignment','Segment boundaries of each variant, aligned, with offsets']},
+    chips:{all:['All','All known segments: listed and reconstructed'],err:['With errors','Segments with at least one error or warning'],evt:['With events','SCTE-35, EXT-X-DATERANGE, emsg — regular ID3 (1 per segment) is not counted'],recon:['Reconstructed','Segments found on the server, outside the manifest']},
+    cN:'No.',cNTip:'Index in the variant',cSeq:'Sequence',cSeqTip:'Media sequence number (RFC 8216 §4.3.3.2)',cOrig:'Origin',cOrigTip:'Listed: in the manifest · Reconstructed: found on the server · Computed: DASH SegmentTemplate',cUriTip:'File name; full URI in tooltip',cStart:'Start',cStartTip:'Start within the variant',cDur:'Duration',cDurTip:'Declared EXTINF, or “≈” measured on PTS',cSize:'Size',cState:'State',cStateTip:'Aggregated LED and number of errors ● / warnings ▲',cEvt:'Events',cEvtTip:'Number and types of events in the segment',
+    listed:'listed',recon:'reconstructed',computed:'computed',absent:'missing (404)',legend:'Origin',absentLegend:'missing (HTTP 404)',
+    legTips:{L:'Listed: present in the manifest',R:'Reconstructed: found on the server, outside the listed window. Can be OK, warning or error.',C:'Computed: generated by a DASH SegmentTemplate, no explicit list'},
+    summary:(n,l,r)=>n+' segments · '+l+' listed · '+r+' reconstructed',summaryDash:(n)=>n+' computed segments · $Number$ 1800 to 1857',
+    detail:'Segment detail',segment:'Segment',go:'Go to first picture',goTip:'Go to the segment’s first picture (Enter or double-click)',copy:'Copy URL',copyTip:'Copy the segment’s full URL',
+    packets:'Notable packets',pN:'Packet',pType:'Type',pDetail:'Detail',segEvents:'Segment events',
+    rowTip:(r)=>r.full+' — double-click or Enter: first picture'}
+};
+const PK={fr:[['0','0x0','0x0000','PAT','programme 1 → PMT 0x1000 · version 3'],['1','0xBC','0x1000','PMT','PCR_PID 0x0100 · 4 flux · version 3'],['2','0x178','0x0100','PCR · PES vidéo','PCR 26 812 800 · PTS 26 820 000 · IDR · random_access_indicator'],['3','0x234','0x0101','PES audio','AAC · PTS 26 818 560'],['4','0x2F0','0x0102','PES ID3','ID3v2.4 TXXX seg=415 · PTS 26 820 000'],['14','0xA48','0x01F4','Section SCTE-35','splice_insert · out_of_network=1 · break_duration 18,000 s · event_id 1'],['212','0x9BF0','0x0100','PCR','intervalle 38 ms'],['24 041','0x4686BC','0x0100','PES vidéo (fin)','dernière image 7 349 · B']],
+  en:[['0','0x0','0x0000','PAT','program 1 → PMT 0x1000 · version 3'],['1','0xBC','0x1000','PMT','PCR_PID 0x0100 · 4 streams · version 3'],['2','0x178','0x0100','PCR · video PES','PCR 26,812,800 · PTS 26,820,000 · IDR · random_access_indicator'],['3','0x234','0x0101','Audio PES','AAC · PTS 26,818,560'],['4','0x2F0','0x0102','ID3 PES','ID3v2.4 TXXX seg=415 · PTS 26,820,000'],['14','0xA48','0x01F4','SCTE-35 section','splice_insert · out_of_network=1 · break_duration 18.000 s · event_id 1'],['212','0x9BF0','0x0100','PCR','interval 38 ms'],['24,041','0x4686BC','0x0100','Video PES (end)','last picture 7,349 · B']]};
+const SEV={fr:[['EXT-X-DATERANGE','ID="ad-1" · SCTE35-OUT','manifeste, ligne 16','00:04:48.000'],['SCTE-35','splice_insert · event_id 1','PID 0x01F4, paquet 14','PTS 26 820 000'],['ID3','TXXX seg=415','PID 0x0102, paquet 4','PTS 26 820 000']],
+  en:[['EXT-X-DATERANGE','ID="ad-1" · SCTE35-OUT','manifest, line 16','00:04:48.000'],['SCTE-35','splice_insert · event_id 1','PID 0x01F4, packet 14','PTS 26,820,000'],['ID3','TXXX seg=415','PID 0x0102, packet 4','PTS 26,820,000']]};
+const tc=(sec)=>{const z=(n,w)=>String(n).padStart(w||2,'0');return z(Math.floor(sec/3600))+':'+z(Math.floor(sec%3600/60))+':'+z(Math.floor(sec%60))+'.'+z(Math.round((sec%1)*1000),3);};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const source = this.props.source ?? 'hls';
+    const dash = source === 'dash';
+    const cmaf = source === 'cmaf' || source === 'fragment';
+    const compact = !!this.props.compact;
+    const origin = this.props.origin ?? 'a';
+    const detail = this.props.detail ?? 'bottom';
+    const sub = this.state.sub ?? this.props.subtab ?? 'segments';
+    const filter = this.state.filter ?? 'all';
+    const selSeq = this.state.sel ?? 415;
+    const dec = (v) => en ? v : v.replace('.', ',');
+    const oStyle = (kind) => {
+      if (kind === 'R') return origin === 'a'
+        ? {bg: 'repeating-linear-gradient(135deg, ' + t.origHatch + ' 0 1px, transparent 1px 6px)', gutter: '0', italic: 'italic', chipBorder: t.orig, chipBg: 'transparent', chipColor: t.orig, origColor: t.orig}
+        : {bg: t.origBg, gutter: '3px dashed ' + t.orig, italic: 'normal', chipBorder: t.orig, chipBg: t.orig, chipColor: t.bg1, origColor: t.orig};
+      if (kind === 'C') return origin === 'a'
+        ? {bg: 'radial-gradient(' + t.compDot + ' 1px, transparent 1.3px) 0 0 / 6px 6px', gutter: '0', italic: 'normal', chipBorder: t.comp, chipBg: 'transparent', chipColor: t.comp, origColor: t.comp}
+        : {bg: 'transparent', gutter: '3px dotted ' + t.comp, italic: 'normal', chipBorder: t.comp, chipBg: t.comp, chipColor: t.bg1, origColor: t.comp};
+      return {bg: 'transparent', gutter: '0', italic: 'normal', chipBorder: t.line2, chipBg: 'transparent', chipColor: t.tx2, origColor: t.tx2};
+    };
+    const all = [];
+    for (let n = 367; n <= 424; n++) {
+      const i = n - 367;
+      const listed = dash || (n >= 412 && n <= 421);
+      const kind = dash ? 'C' : (listed ? 'L' : 'R');
+      const absent = !dash && n === 389;
+      const sc = n === 415 || n === 418;
+      const led = absent || n === 421 ? 'err' : (n === 391 ? 'warn' : 'ok');
+      const nameN = dash ? 'seg_' + (n + 1433) + '.m4s' : 'seg_0' + n + (cmaf ? '.m4s' : '.ts');
+      const full = dash ? 'https://packager-lab.local/live/ch1_dash/v1080/' + nameN : 'https://packager-lab.local/live/ch1' + (cmaf ? '_cmaf' : '') + '/1080p/' + nameN;
+      const durRaw = listed ? (n === 421 ? '6.600' : '6.000') : (n % 3 === 0 ? '5.960' : (n % 3 === 1 ? '6.040' : '6.000'));
+      const evts = [];
+      if (sc) { evts.push('DATERANGE', cmaf || dash ? 'emsg SCTE-35' : 'SCTE-35'); }
+      if (!absent) evts.push(cmaf || dash ? 'emsg ID3' : 'ID3');
+      all.push({n, i, kind, absent, led, nameN, full, durRaw, evts, sc,
+        counts: absent || n === 421 ? '1 ●' : (n === 391 ? '1 ▲' : ''),
+        size: absent ? '—' : (4.3 + ((n * 37) % 40) / 100).toFixed(2)});
+    }
+    const counts = {all: all.length, err: all.filter(r => r.led !== 'ok').length, evt: all.filter(r => r.sc).length, recon: all.filter(r => r.kind === 'R').length};
+    const keep = (r) => filter === 'all' || (filter === 'err' && r.led !== 'ok') || (filter === 'evt' && r.sc) || (filter === 'recon' && r.kind === 'R');
+    const mkRow = (r) => {
+      const st = oStyle(r.kind);
+      const isSel = r.n === selSeq;
+      return Object.assign({}, st, {
+        i: String(r.i), seq: dash ? String(r.n + 1433) : String(r.n), chip: r.kind, sel: isSel,
+        origLabel: r.kind === 'R' ? s.recon : (r.kind === 'C' ? s.computed : s.listed),
+        uri: r.absent ? r.nameN + ' · ' + s.absent : r.nameN, full: r.full, uriColor: r.absent ? t.err : t.tx,
+        start: tc(r.i * 6), dur: r.absent ? '—' : (r.kind === 'L' || r.kind === 'C' ? dec(r.durRaw) : '≈ ' + dec(r.durRaw.slice(0, 4))), durColor: r.n === 421 && !dash ? t.err : t.tx,
+        size: r.absent ? '—' : dec(r.size) + (en ? ' MB' : ' Mo'), led: r.led, counts: r.counts,
+        evts: r.evts.map(e => ({label: e, tip: e, bg: e.indexOf('ID3') >= 0 ? 'transparent' : t.bg3, color: e.indexOf('ID3') >= 0 ? t.tx3 : t.tx})),
+        bg: isSel ? t.sel : st.bg, selBar: isSel ? 'inset 2px 0 0 ' + t.acc : 'none',
+        tip: s.rowTip({full: r.full}), pick: () => this.setState({sel: r.n}), go: () => this.setState({sel: r.n})
+      });
+    };
+    const rows = all.filter(keep).map(mkRow);
+    const selR = mkRow(all.find(r => r.n === selSeq) || all[48]);
+    const chipDefs = dash ? ['all', 'err', 'evt'] : ['all', 'err', 'evt', 'recon'];
+    const chips = chipDefs.map(k => ({label: s.chips[k][0], tip: s.chips[k][1], n: String(counts[k]), on: filter === k, border: filter === k ? t.acc : t.line2, bg: filter === k ? t.accBg : 'transparent', color: filter === k ? t.tx : t.tx2, pick: () => this.setState({filter: k})}));
+    const legendKinds = dash ? ['L', 'C'] : ['L', 'R', 'C'];
+    const legend = legendKinds.map(k => Object.assign({}, oStyle(k), {chip: k, label: k === 'R' ? s.recon : (k === 'C' ? s.computed : s.listed), tip: s.legTips[k]}));
+    const evTab = this.props.evTab ?? true;
+    const subKeys = ['segments'].concat(evTab ? ['events'] : []).concat(['alignment']);
+    const ns = {segments: String(counts.all), events: '61', alignment: '4'};
+    const subtabs = subKeys.map(k => ({label: s.tabs[k][0], tip: s.tabs[k][1], n: ns[k], sel: sub === k, bar: sub === k ? t.acc : 'transparent', color: sub === k ? t.tx : t.tx2, weight: sub === k ? 600 : 400, pick: () => this.setState({sub: k})}));
+    const side = detail === 'side';
+    const scrolled = this._scrolled;
+    return {
+      t, s, theme, lang, compact, origin,
+      hasSubtabs: source !== 'fragment', subtabs,
+      isSegments: sub === 'segments', isEvents: sub === 'events', isAlignment: sub === 'alignment',
+      dir: side ? 'row' : 'column', hasDetail: detail !== 'none',
+      dW: side ? (compact ? '360px' : '460px') : 'auto', dH: side ? 'auto' : (compact ? '210px' : '240px'),
+      detailDir: side ? 'column' : 'row',
+      isTsDetail: !cmaf && !dash, isBoxDetail: cmaf || dash, boxLayout: side ? 'stack' : 'row',
+      wide: !compact, searchW: compact ? 150 : 220,
+      chips, rows, legend, sel: selR,
+      summary: dash ? s.summaryDash(all.length) : s.summary(counts.all, counts.all - counts.recon, counts.recon),
+      goSel: () => this.setState({sel: selSeq}),
+      packets: (PK[lang] || PK.fr).map(p => ({n: p[0], off: p[1], pid: p[2], type: p[3], detail: p[4]})),
+      segEvents: (SEV[lang] || SEV.fr).map(e => ({type: e[0], id: e[1], src: e[2], when: e[3], tip: e[0] + ' — ' + e[1]})),
+      scrollRef: (el) => { if (el && !this._scrolled && rows.length > 30) { this._scrolled = true; el.scrollTop = 23 * 44; } }
+    };
+  }
+}
+</script>
+</body>
+</html>

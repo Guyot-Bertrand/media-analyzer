@@ -25,8 +25,12 @@ pub enum RapKind {
     ///
     /// `pres_span` : nombre d'images, en ordre de présentation à partir du RAP, qui ne sont pas
     /// encore correctes ; la source le calcule à partir de `recovery_frame_cnt` (Tâche 10).
+    ///
+    /// `broken_link` : `broken_link_flag` du SEI (les images précédant le point dans l'ordre de
+    /// décodage ne sont pas reconstructibles ; la navigation en tire parti, Tâche 2).
     Recovery {
         pres_span: u32,
+        broken_link: bool,
     },
     Intra {
         closed_gop: bool,

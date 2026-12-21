@@ -15,6 +15,7 @@ ma-core = { path = "../ma-core" }
 ma-h264 = { path = "../ma-h264" }
 ma-h265 = { path = "../ma-h265" }
 ma-mpeg2v = { path = "../ma-mpeg2v" }
+memchr = "2"
 
 [dev-dependencies]
 ma-bits = { path = "../ma-bits", features = ["writer"] }

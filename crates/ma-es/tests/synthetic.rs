@@ -220,12 +220,17 @@ fn aud() -> Vec<u8> {
 
 /// SEI H.264 : données utilisateur (type 5, 2 octets), puis « recovery point » si demandé.
 fn h264_sei(recovery: Option<u32>) -> Vec<u8> {
+    h264_sei_link(recovery, false)
+}
+
+/// SEI dont le « recovery point » porte `broken_link_flag`.
+fn h264_sei_link(recovery: Option<u32>, broken_link: bool) -> Vec<u8> {
     let mut v = vec![0x06, 5, 2, 0xAA, 0xBB];
     if let Some(cnt) = recovery {
         let mut w = BitWriter::new();
         w.ue(cnt);
         w.u(1, 1);
-        w.u(1, 0);
+        w.u(1, u64::from(broken_link));
         w.u(2, 0);
         let payload = w.finish();
         v.push(6);
@@ -392,7 +397,7 @@ fn h264_missing_parameter_sets_give_defaults() {
 }
 
 #[test]
-fn h264_recovery_point_on_i_only() {
+fn h264_recovery_point_on_any_coded_picture() {
     let i = Slice {
         nal_type: 1,
         kind: 2,
@@ -404,13 +409,22 @@ fn h264_recovery_point_on_i_only() {
     };
     assert_eq!(
         au(h264_sei(Some(3)), i).rap,
-        RapClass::Recovery { frame_cnt: 3 }
+        RapClass::Recovery {
+            frame_cnt: 3,
+            broken_link: false
+        }
     );
     assert!(au(h264_sei(Some(3)), i).params.contains(ParamSet::SEI));
     assert!(au(h264_sei(Some(3)), i).params.contains(ParamSet::AUD));
     assert_eq!(au(h264_sei(None), i).rap, RapClass::None);
     let p = Slice { kind: 0, ..i };
-    assert_eq!(au(h264_sei(Some(3)), p).rap, RapClass::None);
+    let rec3 = RapClass::Recovery {
+        frame_cnt: 3,
+        broken_link: false,
+    };
+    assert_eq!(au(h264_sei(Some(3)), p).rap, rec3);
+    let b = Slice { kind: 1, ..i };
+    assert_eq!(au(h264_sei(Some(3)), b).rap, rec3);
     assert_eq!(au(h264_sei(Some(3)), IDR).rap, RapClass::Idr);
     // SI (slice_type 4) = I ; SP (3) = P ; B (6).
     assert_eq!(
@@ -425,13 +439,70 @@ fn h264_recovery_point_on_i_only() {
         au(h264_sei(None), Slice { kind: 6, ..i }).picture,
         PictureType::B
     );
-    // Type et taille de charge codés sur plusieurs octets (0xFF), SEI tronqué.
+    // Type et taille de charge codés sur plusieurs octets (0xFF), SEI tronqué ; l'octet de
+    // charge 0b0101_1000 porte exact_match = 1 et broken_link = 1.
     let mut long = vec![0x06, 0xFF, 0x01, 0xFF, 0x00];
     long.extend(std::iter::repeat_n(0x11, 255));
     long.extend([6, 1, 0b0101_1000, 0x80]);
-    assert_eq!(au(long, i).rap, RapClass::Recovery { frame_cnt: 1 });
+    assert_eq!(
+        au(long, i).rap,
+        RapClass::Recovery {
+            frame_cnt: 1,
+            broken_link: true
+        }
+    );
     assert_eq!(au(vec![0x06, 6, 9, 0x40], i).rap, RapClass::None);
     assert_eq!(au(vec![0x06, 0xFF], i).rap, RapClass::None);
+}
+
+#[test]
+fn h264_recovery_point_without_slice_is_not_a_rap() {
+    // Un SEI « recovery point » sans tranche dans l'AU : pas de point d'accès.
+    let (data, _) = es(&[aud(), h264_sps(MAIN), h264_pps(0, 0), h264_sei(Some(3))]);
+    assert!(
+        run(Codec::H264, &data)
+            .iter()
+            .all(|a| a.meta.rap == RapClass::None)
+    );
+}
+
+#[test]
+fn h264_recovery_point_keeps_broken_link() {
+    let p = Slice {
+        nal_type: 1,
+        kind: 0,
+        ..IDR
+    };
+    let au = |sei: Vec<u8>, s: Slice| {
+        let (data, _) = es(&[aud(), h264_sps(MAIN), h264_pps(0, 0), sei, h264_slice(s)]);
+        run(Codec::H264, &data)[0].meta
+    };
+    assert_eq!(
+        au(h264_sei_link(Some(2), true), p).rap,
+        RapClass::Recovery {
+            frame_cnt: 2,
+            broken_link: true
+        }
+    );
+    assert_eq!(
+        au(h264_sei_link(Some(2), false), p).rap,
+        RapClass::Recovery {
+            frame_cnt: 2,
+            broken_link: false
+        }
+    );
+}
+
+#[test]
+fn h264_idr_with_recovery_sei_stays_idr() {
+    let (data, _) = es(&[
+        aud(),
+        h264_sps(MAIN),
+        h264_pps(0, 0),
+        h264_sei_link(Some(3), true),
+        h264_slice(IDR),
+    ]);
+    assert_eq!(run(Codec::H264, &data)[0].meta.rap, RapClass::Idr);
 }
 
 #[test]

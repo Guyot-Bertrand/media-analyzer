@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { syntheticAlignment, syntheticDataEngine, syntheticFrameData, syntheticSeqStats } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { SYNTHETIC_NAV_FRAMES, syntheticFrameItem } from "../../test/fixtures/syntheticNav";
+import { covers } from "../../test/covers";
 import { renderWithApp } from "../../test/render";
 import { DataPanel } from "./DataPanel";
 
@@ -211,9 +212,8 @@ describe("data panel shows one picture at a time", () => {
     });
   }
 
-  // Tâche 17c, A1, revue en M7 (3e partie, Tâche 6) : une vidéo secondaire d'un programme reçoit
-  // l'alignement de l'image de même instant de la vidéo de référence ; sans telle image, le moteur
-  // refuse (`unsupported`, `no_reference_frame`). Un refus, quelle qu'en soit la raison, ne retire
+  // Tâche 17c, A1, revue en M7 (3e partie, Tâche 6) : un refus d'alignement (`unsupported`, ici
+  // `no_reference_frame`, gardée au contrat bien que le moteur ne la rende plus depuis M8-0) ne retire
   // pas l'image gardée : réponse complète (paquets de l'image, note à la place des autres pistes),
   // jamais un « Chargement » à chaque pas.
   test("ts tab on pictures whose alignment is refused keeps one picture per step", async () => {
@@ -250,6 +250,21 @@ describe("data panel shows one picture at a time", () => {
     expect(shown("data-frames")).toBe("—");
     await s.answer("seq_stats", 0);
     expect(shown("data-frames")).toBe("25");
+  });
+
+  // M8-0, Tâche 9 : toute vidéo d'un programme est alignée dans son propre repère ; la vidéo
+  // secondaire montre ses paquets et la piste audio alignée, sans note de refus.
+  test("ts tab of a secondary video shows its alignment without any refusal note", async () => {
+    covers("DATA.ALIGN.01");
+    const s = await setup("ts", ["frames_window", "alignment"]);
+    act(() => s.store.setState({ current: { video: OTHER, presIdx: 12 }, published: [{ video: OTHER, published: 25 }] }));
+    await s.answer("frames_window", 12);
+    await s.answer("alignment", 12);
+    expect(shown("data-pid")).toContain("0x0101");
+    expect(shown("data-track-audio")).not.toBeNull();
+    expect(screen.queryByTestId("data-tracks-refused")).toBeNull();
+    expect(screen.queryAllByRole("alert")).toEqual([]);
+    expect(s.faults).toEqual([]);
   });
 
   test("ts tab never shows values of another track, even after its window", async () => {

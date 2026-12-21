@@ -7,6 +7,14 @@
 //! [`ReportWriter`] (sourdine, `seq`, compteurs, texte de la recherche). Les analyses courantes
 //! sont tenues ici ([`LiveRuns`]) : `BeginRun` remplace l'analyse précédente du genre, et tout lot
 //! d'une analyse qui n'est plus courante est jeté.
+//!
+//! La file compte des lots, pas des lignes : la borne mémoire au pire reste
+//! [`WRITE_QUEUE`] × [`MAX_BATCH_ROWS`] (plus la transaction en cours,
+//! [`MAX_UNCOMMITTED_BATCHES`]), et la file n'est pas approfondie. C'est aux producteurs
+//! d'envoyer des lots pleins : l'indexeur réunit les unités de tous les programmes dans un même
+//! envoi à chaque publication (lots de `MAX_BATCH_ROWS`, segments et horizons sur le dernier),
+//! au lieu d'un reste par programme qui faisait déborder la file à chaque publication et
+//! bloquait l'indexeur pendant que l'écrivain, ensuite, attendait.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -14,7 +22,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Message, Unit};
+use ma_core::{Message, TrackHorizon, TrackSegment, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
@@ -23,7 +31,9 @@ use crate::report::ReportWriter;
 use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
 use crate::store::TextRenderer;
 use crate::tr::{self, TrBatch};
-use crate::units::{PcrRow, TrackRow, insert_pcrs, insert_tracks, insert_units};
+use crate::units::{
+    PcrRow, TrackRow, insert_pcrs, insert_track_segments, insert_tracks, insert_units,
+};
 
 /// Retenue de test (`Cmd::Hold`) : relâchement, point de synchronisation (prise de la
 /// retenue), compte des lots joints à sa transaction pendant la retenue.
@@ -74,9 +84,11 @@ pub(crate) enum Cmd {
     /// dépendent.
     ParamSets(Vec<ParamSetRow>),
     Tracks(Vec<TrackRow>),
+    /// Unités, segments de leurs pistes (remplacés) et horizons de pistes.
     Units {
         rows: Vec<Unit>,
-        horizon: Option<(u16, i64)>,
+        segments: Vec<TrackSegment>,
+        horizons: Vec<(u16, TrackHorizon)>,
     },
     /// Messages du rapport de l'analyse `run` (lot de `MESSAGE_BATCH` au plus).
     Messages {
@@ -161,8 +173,11 @@ impl TrackCommit {
 struct Committed {
     /// Lignes validées par piste.
     frames: HashMap<u16, TrackCommit>,
-    /// Horizon validé des unités par programme (ne recule jamais).
-    horizons: HashMap<u16, i64>,
+    /// Horizon validé des unités par piste (ne recule jamais).
+    horizons: HashMap<u16, TrackHorizon>,
+    /// Transactions validées qui ont écrit des unités ou des segments de piste
+    /// ([`crate::Store::track_units_generation`]).
+    units_gen: u64,
 }
 
 /// État partagé entre le [`crate::Store`] et son fil écrivain.
@@ -265,12 +280,19 @@ impl Shared {
         c.frames.get(&track).map_or(0, |t| t.ahead.len())
     }
 
-    pub(crate) fn unit_horizon(&self, program: u16) -> Option<i64> {
+    pub(crate) fn unit_horizon(&self, pid: u16) -> Option<TrackHorizon> {
         let c = self
             .committed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        c.horizons.get(&program).copied()
+        c.horizons.get(&pid).copied()
+    }
+
+    pub(crate) fn units_generation(&self) -> u64 {
+        self.committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .units_gen
     }
 
     pub(crate) fn stats(&self) -> WriterStats {
@@ -295,7 +317,9 @@ impl Shared {
 struct Pending {
     /// `(piste, premier, nombre)` dans l'ordre d'envoi.
     frames: Vec<(u16, u32, u32)>,
-    horizons: Vec<(u16, i64)>,
+    horizons: Vec<(u16, TrackHorizon)>,
+    /// La transaction écrit des unités ou des segments de piste.
+    units: bool,
     flushes: Vec<Sender<()>>,
     rows: u64,
 }
@@ -443,10 +467,19 @@ fn apply(
             insert_tracks(tx, &rows)?;
             p.rows += rows.len() as u64;
         }
-        Cmd::Units { rows, horizon } => {
+        Cmd::Units {
+            mut rows,
+            segments,
+            horizons,
+        } => {
+            // Par (PID, rang) : chaque piste remplit ses pages d'affilée (unités de plusieurs
+            // pistes entrelacées dans l'ordre du fichier : pages moins pleines, base plus grosse).
+            rows.sort_unstable_by_key(|u| (u.pid, u.seq));
             insert_units(tx, &rows)?;
-            p.rows += rows.len() as u64;
-            p.horizons.extend(horizon);
+            insert_track_segments(tx, &segments)?;
+            p.units |= !rows.is_empty() || !segments.is_empty();
+            p.rows += (rows.len() + segments.len()) as u64;
+            p.horizons.extend(horizons);
         }
         Cmd::Messages { run, msgs } => {
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
@@ -503,7 +536,7 @@ fn apply(
 }
 
 /// Publie les effets validés : les lignes de chaque piste (préfixe contigu, plages au-delà d'un
-/// trou), l'horizon de chaque programme (il ne recule jamais).
+/// trou), l'horizon de chaque piste (il ne recule jamais).
 fn publish(shared: &Shared, p: &Pending) {
     let mut c = shared
         .committed
@@ -515,9 +548,18 @@ fn publish(shared: &Shared, p: &Pending) {
             .or_default()
             .add(first, first.saturating_add(n));
     }
-    for &(program, h) in &p.horizons {
-        let cur = c.horizons.entry(program).or_insert(h);
-        *cur = (*cur).max(h);
+    for &(pid, h) in &p.horizons {
+        let cur = c.horizons.entry(pid).or_insert(h);
+        // (segment, instant) et position fusionnés séparément : chacun ne recule jamais.
+        if (h.seg, h.time) > (cur.seg, cur.time) {
+            (cur.seg, cur.time) = (h.seg, h.time);
+        }
+        cur.offset = cur.offset.max(h.offset);
+    }
+    // Sous le même verrou que les horizons : un horizon lu garantit une génération au moins
+    // égale à celle de la transaction qui l'a validé.
+    if p.units {
+        c.units_gen += 1;
     }
 }
 

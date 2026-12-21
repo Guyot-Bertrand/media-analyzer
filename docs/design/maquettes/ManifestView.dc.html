@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Vue Manifeste</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div role="toolbar" aria-label="{{s.toolbar}}" style="min-height: 36px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 10px; border-bottom: 1px solid {{t.line}}">
+    <div role="radiogroup" aria-label="{{s.playlist}}" title="{{s.playlistTip}}" style="display: flex; flex-wrap: wrap; padding: 2px; gap: 2px; border: 1px solid {{t.line}}; border-radius: 6px">
+      <sc-for list="{{pls}}" as="p" hint-placeholder-count="5">
+        <button role="radio" aria-checked="{{p.on}}" title="{{p.tip}}" onClick="{{p.pick}}" style="height: 22px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 0; border-radius: 4px; background: {{p.bg}}; color: {{p.color}}; font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap">{{p.label}}<sc-if value="{{p.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{p.led}}" theme="{{theme}}" size="9" hint-size="9px,9px"></dc-import></sc-if></button>
+      </sc-for>
+    </div>
+    <sc-if value="{{canRecon}}" hint-placeholder-val="{{ true }}">
+      <label title="{{s.showReconTip}}" style="display: flex; align-items: center; gap: 6px; color: {{t.tx}}; white-space: nowrap; cursor: pointer"><input type="checkbox" checked="{{showRecon}}" onChange="{{toggleRecon}}" style="margin: 0; accent-color: {{t.acc}}">{{reconLabel}}</label>
+    </sc-if>
+    <div style="flex: 1"></div>
+    <span title="{{s.roTip}}" style="display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: {{t.tx3}}; white-space: nowrap"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"></path></svg>{{s.ro}}</span>
+    <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap">{{meta}}</span>
+    <button title="{{s.copyTip}}" aria-label="{{s.copy}}" style="width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx2}}; cursor: copy"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9zM5 15H4V4h11v1"></path></svg></button>
+  </div>
+  <div style="height: 24px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid {{t.line}}; background: {{t.bg2}}; font-size: 11px; color: {{t.tx2}}; white-space: nowrap; overflow: hidden">
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" role="img" aria-label="URL"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></svg>
+    <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}; overflow: hidden; text-overflow: ellipsis">{{url}}</span>
+    <span style="color: {{t.tx3}}">{{fetched}}</span>
+    <div style="flex: 1"></div>
+    <sc-for list="{{counters}}" as="c" hint-placeholder-count="3">
+      <span title="{{c.tip}}" style="display: inline-flex; align-items: center; gap: 4px"><dc-import name="Led" state="{{c.k}}" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import><span style="font-family: IBM Plex Mono, monospace">{{c.n}}</span></span>
+    </sc-for>
+  </div>
+  <div role="document" aria-label="{{s.text}}" style="flex: 1; min-height: 0; overflow: auto; padding: 4px 0 12px; font-family: IBM Plex Mono, monospace; font-size: 12px; line-height: 20px">
+    <sc-for list="{{rows}}" as="r" hint-placeholder-count="24">
+      <div title="{{r.tip}}" style="display: flex; align-items: stretch; min-height: 20px; background: {{r.bg}}; box-shadow: {{r.selBar}}">
+        <span aria-hidden="{{r.noNum}}" style="width: 44px; flex: none; padding-right: 8px; text-align: right; color: {{t.tx3}}; user-select: none; font-variant-numeric: tabular-nums; border-right: 1px solid {{t.line}}">{{r.no}}</span>
+        <span style="width: 40px; flex: none; display: flex; align-items: center; justify-content: center; border-right: {{r.gutter}}">
+          <sc-if value="{{r.hasMark}}" hint-placeholder-val="{{ false }}">
+            <button title="{{r.markTip}}" aria-label="{{r.markTip}}" style="height: 18px; display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; border: 0; border-radius: 3px; background: {{r.markBg}}; color: {{t.tx}}; font: inherit; font-size: 10.5px; cursor: pointer"><dc-import name="Led" state="{{r.markLed}}" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import>{{r.markN}}</button>
+          </sc-if>
+          <sc-if value="{{r.isR}}" hint-placeholder-val="{{ false }}">
+            <span title="{{r.chipTip}}" style="min-width: 14px; padding: 0 3px; border: 1px solid {{r.chipBorder}}; border-radius: 3px; background: {{r.chipBg}}; color: {{r.chipColor}}; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center; font-style: normal">{{r.chip}}</span>
+          </sc-if>
+        </span>
+        <span style="flex: 1; min-width: 0; display: flex; align-items: center; padding-left: {{r.pad}}px; padding-right: 12px; white-space: pre; overflow: hidden; font-style: {{r.italic}}">
+          <sc-if value="{{r.isBlock}}" hint-placeholder-val="{{ false }}">
+            <button aria-expanded="{{r.open}}" onClick="{{r.toggle}}" title="{{r.blockTip}}" style="display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; border: 1px dashed {{r.chipBorder}}; border-radius: 4px; background: transparent; color: {{r.blockColor}}; font: inherit; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11.5px; font-style: normal; cursor: pointer; white-space: nowrap"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{r.caret}}"></path></svg>{{r.blockLabel}}</button>
+          </sc-if>
+          <sc-if value="{{r.isFold}}" hint-placeholder-val="{{ false }}">
+            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-right: 4px"><path d="{{r.caret}}"></path></svg>
+          </sc-if>
+          <sc-for list="{{r.toks}}" as="k" hint-placeholder-count="3"><span style="color: {{k.c}}">{{k.x}}</span></sc-for>
+        </span>
+      </div>
+    </sc-for>
+  </div>
+  <div style="height: 24px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 10px; border-top: 1px solid {{t.line}}; background: {{t.bg2}}; font-size: 11px; color: {{t.tx2}}; white-space: nowrap; overflow: hidden">
+    <span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 34px; text-align: right; font-family: IBM Plex Mono, monospace; color: {{t.tx3}}">37</span>{{s.lgLine}}</span>
+    <span style="display: inline-flex; align-items: center; gap: 5px"><span style="min-width: 14px; padding: 0 3px; border: 1px solid {{lg.chipBorder}}; border-radius: 3px; background: {{lg.chipBg}}; color: {{lg.chipColor}}; font-family: IBM Plex Mono, monospace; font-size: 10px; font-weight: 600; line-height: 13px; text-align: center">{{lg.chip}}</span><span style="font-style: {{lg.italic}}">{{lg.label}}</span></span>
+    <span style="display: inline-flex; align-items: center; gap: 5px"><dc-import name="Led" state="err" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import>{{s.lgMark}}</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"source":{"editor":"enum","options":["hls","cmaf","dash"],"default":"hls"},"playlist":{"editor":"enum","options":["master","1080p","mpd"],"default":"1080p"},"origin":{"editor":"enum","options":["a","b"],"default":"a"},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',err:'#FF6B61',warn:'#F0883E',errBg:'rgba(255,107,97,0.12)',warnBg:'rgba(240,136,62,0.12)',orig:'#8FA3B5',origBg:'rgba(143,163,181,0.08)',origHatch:'rgba(143,163,181,0.18)',comp:'#A9B4C2',compDot:'rgba(169,180,194,0.26)',tag:'#86B6E8'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',err:'#C4232D',warn:'#B54708',errBg:'rgba(196,35,45,0.08)',warnBg:'rgba(181,71,8,0.09)',orig:'#5E7487',origBg:'rgba(94,116,135,0.07)',origHatch:'rgba(94,116,135,0.15)',comp:'#66707E',compDot:'rgba(102,112,126,0.22)',tag:'#1F5FA8'}};
+const L={
+  fr:{toolbar:'Outils de la vue Manifeste',playlist:'Playlist affichée',playlistTip:'Playlist maître, variante ou rendu ; le choix suit aussi la sélection dans l’arbre',showReconTip:'Insère à leur place les segments trouvés sur le serveur, en lignes synthétiques non numérotées. Décoché : texte d’origine exact.',showRecon:'Afficher les lignes reconstituées',showComputed:'Afficher les segments calculés',ro:'Texte d’origine · lecture seule',roTip:'Le texte reçu du serveur n’est jamais modifié ; les lignes ajoutées par l’analyse sont marquées et non numérotées',copy:'Copier',copyTip:'Copier le texte d’origine (sans les lignes reconstituées)',text:'Texte du manifeste',
+    master:'Maître',a720:'720p',a540:'540p',a360:'360p',afra:'audio fra',aeng:'audio eng',lgLine:'n° de ligne du fichier',lgMark:'messages du rapport sur la ligne (clic : filtrer le rapport)',recon:'reconstitué',computed:'calculé',
+    block1:'45 segments reconstitués, 367 à 411',block1Tip:'Trouvés en listant le dossier du serveur, avant la fenêtre du manifeste · 1 absent (389, HTTP 404)',more1:'42 de plus (367 à 408) — tout afficher',block2:'3 segments reconstitués, 422 à 424',block2Tip:'Publiés après la dernière lecture du manifeste',blockC:'58 segments calculés, $Number$ 1800 à 1857',blockCTip:'Générés par SegmentTemplate + SegmentTimeline (ISO/IEC 23009-1 §5.3.9.6)',moreC:'53 de plus (1800 à 1852) — tout afficher',
+    m37:'Erreur · EXTINF 6,6 s > EXT-X-TARGETDURATION 6 (RFC 8216 §4.3.3.1)',m38:'Avertissement · manifeste en direct : pas d’EXT-X-ENDLIST',mb1:'Erreur · segment 389 absent (HTTP 404) · Info · 48 segments reconstitués',m13:'Erreur · variante 360p injoignable (HTTP 404)',m9:'Erreur · segment 418 de 720p décalé de 40 ms (720p, ligne 29)',mS:'Avertissement · @t discontinu : 25 916 400 au lieu de 25 920 000 (écart 3 600)',mT:'Avertissement · MPD dynamique : @minimumUpdatePeriod 2 s',
+    fetched:'lu le 18/12 à 14:22:13 · HTTP 200 · 1,9 Ko',fetchedM:'lu le 18/12 à 14:22:12 · HTTP 200 · 1,1 Ko',fetchedD:'lu le 18/12 à 14:22:13 · HTTP 200 · 3,4 Ko',lines:(n)=>n+' lignes'},
+  en:{toolbar:'Manifest view tools',playlist:'Displayed playlist',playlistTip:'Master, variant or rendition playlist; also follows the selection in the tree',showReconTip:'Inserts the segments found on the server at their place, as unnumbered synthetic lines. Unchecked: exact original text.',showRecon:'Show reconstructed lines',showComputed:'Show computed segments',ro:'Original text · read-only',roTip:'The text received from the server is never modified; lines added by the analysis are marked and unnumbered',copy:'Copy',copyTip:'Copy the original text (without reconstructed lines)',text:'Manifest text',
+    master:'Master',a720:'720p',a540:'540p',a360:'360p',afra:'fra audio',aeng:'eng audio',lgLine:'file line number',lgMark:'report messages on the line (click: filter the report)',recon:'reconstructed',computed:'computed',
+    block1:'45 reconstructed segments, 367 to 411',block1Tip:'Found by listing the server folder, before the manifest window · 1 missing (389, HTTP 404)',more1:'42 more (367 to 408) — show all',block2:'3 reconstructed segments, 422 to 424',block2Tip:'Published after the last manifest read',blockC:'58 computed segments, $Number$ 1800 to 1857',blockCTip:'Generated by SegmentTemplate + SegmentTimeline (ISO/IEC 23009-1 §5.3.9.6)',moreC:'53 more (1800 to 1852) — show all',
+    m37:'Error · EXTINF 6.6 s > EXT-X-TARGETDURATION 6 (RFC 8216 §4.3.3.1)',m38:'Warning · live manifest: no EXT-X-ENDLIST',mb1:'Error · segment 389 missing (HTTP 404) · Info · 48 segments reconstructed',m13:'Error · 360p variant unreachable (HTTP 404)',m9:'Error · 720p segment 418 offset by 40 ms (720p, line 29)',mS:'Warning · @t discontinuity: 25,916,400 instead of 25,920,000 (gap 3,600)',mT:'Warning · dynamic MPD: @minimumUpdatePeriod 2 s',
+    fetched:'read 12/18 at 14:22:13 · HTTP 200 · 1.9 KB',fetchedM:'read 12/18 at 14:22:12 · HTTP 200 · 1.1 KB',fetchedD:'read 12/18 at 14:22:13 · HTTP 200 · 3.4 KB',lines:(n)=>n+' lines'}
+};
+function pdt(n){const sec=14*3600+21*60+12+(n-412)*6;const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60;const z=(x)=>String(x).padStart(2,'0');return '2026-12-18T'+z(h)+':'+z(m)+':'+z(s)+'.000Z';}
+function mediaLines(){
+  const L=['#EXTM3U','#EXT-X-VERSION:6','#EXT-X-TARGETDURATION:6','#EXT-X-MEDIA-SEQUENCE:412','#EXT-X-DISCONTINUITY-SEQUENCE:0','#EXT-X-INDEPENDENT-SEGMENTS'];
+  for(let n=412;n<=421;n++){
+    if(n===415) L.push('#EXT-X-DATERANGE:ID="ad-1",START-DATE="2026-12-18T14:21:30.000Z",PLANNED-DURATION=18.000,SCTE35-OUT=0xFC302500000000000000FFF01405…');
+    if(n===418) L.push('#EXT-X-DATERANGE:ID="ad-1",START-DATE="2026-12-18T14:21:48.000Z",SCTE35-IN=0xFC302000000000000000FFF00F05…');
+    L.push('#EXT-X-PROGRAM-DATE-TIME:'+pdt(n));
+    L.push('#EXTINF:'+(n===421?'6.600':'6.000')+',');
+    L.push('seg_0'+n+'.ts');
+  }
+  return L;
+}
+const MASTER=['#EXTM3U','#EXT-X-VERSION:6','#EXT-X-INDEPENDENT-SEGMENTS','#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="fra",NAME="Français",DEFAULT=YES,AUTOSELECT=YES,URI="audio_fra/index.m3u8"','#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="eng",NAME="English",DEFAULT=NO,AUTOSELECT=YES,URI="audio_eng/index.m3u8"','#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud",FRAME-RATE=25.000','1080p/index.m3u8','#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS="avc1.64001F,mp4a.40.2",AUDIO="aud",FRAME-RATE=25.000','720p/index.m3u8','#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=960x540,CODECS="avc1.4D401F,mp4a.40.2",AUDIO="aud",FRAME-RATE=25.000','540p/index.m3u8','#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.4D401E,mp4a.40.2",AUDIO="aud",FRAME-RATE=25.000','360p/index.m3u8'];
+const MPD=[[0,'<?xml version="1.0" encoding="UTF-8"?>'],[0,'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" profiles="urn:mpeg:dash:profile:isoff-live:2011"','f'],[0,'     availabilityStartTime="2026-12-18T14:00:00Z" minimumUpdatePeriod="PT2S"'],[0,'     timeShiftBufferDepth="PT60S" maxSegmentDuration="PT6S">'],[1,'<Period id="p0" start="PT0S" duration="PT5M48S">','f'],[2,'<EventStream schemeIdUri="urn:scte:scte35:2014:xml+bin" timescale="90000">','f'],[3,'<Event presentationTime="25920000" duration="1620000" id="1">/DAlAAAAAAAAAP/wFAUAAAABf+/+AIobQP4AGLqAAAEAAAAAek8eIg==</Event>'],[3,'<Event presentationTime="27540000" id="2">/DAgAAAAAAAAAP/wDwUAAAABf0/+AJldYAABAAAAADwRops=</Event>'],[2,'</EventStream>'],[2,'<AdaptationSet id="0" contentType="video" mimeType="video/mp4" segmentAlignment="true" startWithSAP="1">','f'],[3,'<SegmentTemplate timescale="90000" initialization="$RepresentationID$/init.mp4"','f'],[3,'                 media="$RepresentationID$/seg_$Number$.m4s" startNumber="1800">'],[4,'<SegmentTimeline>','f'],[5,'<S t="0" d="540000" r="47"/>'],[5,'<S t="25916400" d="540000" r="9"/>','','S'],[4,'</SegmentTimeline>','','C'],[3,'</SegmentTemplate>'],[3,'<Representation id="v1080" bandwidth="6000000" width="1920" height="1080" codecs="avc1.640028"/>'],[3,'<Representation id="v720" bandwidth="3000000" width="1280" height="720" codecs="avc1.64001F"/>'],[3,'<Representation id="v540" bandwidth="1500000" width="960" height="540" codecs="avc1.4D401F"/>'],[2,'</AdaptationSet>'],[2,'<AdaptationSet id="1" contentType="audio" mimeType="audio/mp4" lang="fr"> … </AdaptationSet>','c'],[1,'</Period>'],[1,'<Period id="p1" start="PT5M48S"> … </Period>','c'],[0,'</MPD>']];
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr';
+    const en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const origin = this.props.origin ?? 'a';
+    const source = this.props.source ?? 'hls';
+    const dash = source === 'dash';
+    const pl = this.state.pl ?? this.props.playlist ?? (dash ? 'mpd' : '1080p');
+    const showRecon = this.state.showRecon ?? true;
+    const open = this.state.open ?? {b1: true, b2: true, bc: true};
+    const kindStyle = (k) => {
+      const c = k === 'C' ? t.comp : t.orig;
+      if (origin === 'a') return {bg: k === 'C' ? 'radial-gradient(' + t.compDot + ' 1px, transparent 1.3px) 0 0 / 6px 6px' : 'repeating-linear-gradient(135deg, ' + t.origHatch + ' 0 1px, transparent 1px 6px)', gutter: '1px solid ' + t.line, italic: k === 'C' ? 'normal' : 'italic', chipBorder: c, chipBg: 'transparent', chipColor: c, color: c};
+      return {bg: k === 'C' ? 'transparent' : t.origBg, gutter: '3px ' + (k === 'C' ? 'dotted ' : 'dashed ') + c, italic: 'normal', chipBorder: c, chipBg: c, chipColor: t.bg1, color: c};
+    };
+    const tokHls = (line, dim) => {
+      if (dim) return [{x: line, c: dim}];
+      if (line[0] !== '#') return [{x: line, c: t.tx}];
+      const m = line.match(/^(#[A-Z0-9-]+)(:?)(.*)$/);
+      if (!m) return [{x: line, c: t.tx3}];
+      const out = [{x: m[1], c: t.tag}, {x: m[2], c: t.tx3}];
+      const rest = m[3];
+      const re = /([A-Z0-9-]+)=("[^"]*"|[^,]*)(,?)/g;
+      let last = 0, mm, any = false;
+      while ((mm = re.exec(rest)) !== null) { any = true; if (mm.index > last) out.push({x: rest.slice(last, mm.index), c: t.tx}); out.push({x: mm[1], c: t.tx2}, {x: '=', c: t.tx3}, {x: mm[2], c: t.tx}, {x: mm[3], c: t.tx3}); last = re.lastIndex; if (mm[0] === '') break; }
+      if (!any) out.push({x: rest, c: t.tx}); else if (last < rest.length) out.push({x: rest.slice(last), c: t.tx});
+      return out;
+    };
+    const tokXml = (line) => {
+      const out = [];
+      const re = /(<\/?[A-Za-z?][A-Za-z0-9:]*|\/?>|\?>)|([A-Za-z:]+)(=)("[^"]*")|(\s+|[^<>"=\s]+|.)/g;
+      let mm;
+      while ((mm = re.exec(line)) !== null) {
+        if (mm[1]) out.push({x: mm[1], c: t.tag});
+        else if (mm[2]) out.push({x: mm[2], c: t.tx2}, {x: '=', c: t.tx3}, {x: mm[4], c: t.tx});
+        else out.push({x: mm[5] || mm[0], c: t.tx});
+      }
+      return out;
+    };
+    const row = (o) => Object.assign({no: '', noNum: 'false', hasMark: false, markTip: '', markLed: 'ok', markN: '', markBg: 'transparent', isR: false, chip: '', chipTip: '', chipBorder: 'transparent', chipBg: 'transparent', chipColor: t.tx, isBlock: false, isFold: false, blockLabel: '', blockTip: '', blockColor: t.tx, open: 'false', caret: 'M6 9l6 6 6-6', toggle: null, toks: [], pad: 6, italic: 'normal', bg: 'transparent', selBar: 'none', gutter: '1px solid ' + t.line, tip: ''}, o);
+    const mark = (k, n, tip) => ({hasMark: true, markLed: k, markN: n, markTip: tip, markBg: k === 'err' ? t.errBg : (k === 'warn' ? t.warnBg : 'transparent')});
+    const synth = (k, text, tip) => { const ks = kindStyle(k); return row({noNum: 'true', isR: true, chip: k, chipTip: tip, chipBorder: ks.chipBorder, chipBg: ks.chipBg, chipColor: ks.chipColor, toks: [{x: text, c: ks.color}], italic: ks.italic, bg: ks.bg, gutter: ks.gutter, tip}); };
+    const block = (id, k, label, tip, extra) => { const ks = kindStyle(k); const o = !!open[id]; return row(Object.assign({noNum: 'true', isR: true, chip: k, chipTip: tip, chipBorder: ks.chipBorder, chipBg: ks.chipBg, chipColor: ks.chipColor, isBlock: true, blockLabel: label, blockTip: tip, blockColor: ks.color, open: o ? 'true' : 'false', caret: o ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6', toggle: () => this.setState({open: Object.assign({}, open, {[id]: !o})}), bg: ks.bg, gutter: ks.gutter, tip}, extra || {})); };
+    const rows = [];
+    let nLines = 0, url, fetched, counters;
+    if (dash) {
+      url = 'https://packager-lab.local/live/ch1_dash/manifest.mpd'; fetched = s.fetchedD;
+      MPD.forEach((e, i) => {
+        const no = i + 1; nLines = no;
+        const ind = e[0] * 16;
+        const extra = {};
+        if (no === 2) Object.assign(extra, mark('warn', '1', s.mT));
+        if (e[3] === 'S') Object.assign(extra, mark('warn', '1', s.mS));
+        if (e[3] === 'C' && showRecon) {
+          rows.push(block('bc', 'C', s.blockC, s.blockCTip, {pad: 6 + 5 * 16}));
+          if (open.bc) {
+            rows.push(synth('C', ' '.repeat(5 * 2) + '▸ ' + s.moreC, s.blockCTip));
+            for (let n = 1853; n <= 1857; n++) rows.push(synth('C', '          v1080/seg_' + n + '.m4s   t=' + String((n - 1800) * 540000 - 3600) + '   d=540000', s.blockCTip));
+          }
+        }
+        rows.push(row(Object.assign({no: String(no), isFold: !!e[2], caret: e[2] === 'c' ? 'M9 6l6 6-6 6' : 'M6 9l6 6 6-6', toks: tokXml(e[1]), pad: 6 + ind + (e[2] ? 0 : 13), tip: s.text + ' · ' + no}, extra)));
+      });
+      counters = [{k: 'err', n: '0', tip: 'erreurs'}, {k: 'warn', n: '2', tip: 'avert.'}, {k: 'info', n: '1', tip: 'infos'}];
+    } else if (pl === 'master') {
+      url = 'https://packager-lab.local/live/ch1/master.m3u8'; fetched = s.fetchedM;
+      MASTER.forEach((ln, i) => {
+        const no = i + 1; nLines = no;
+        const extra = {};
+        if (no === 13) Object.assign(extra, mark('err', '1', s.m13), {bg: t.errBg});
+        if (no === 9) Object.assign(extra, mark('err', '1', s.m9));
+        rows.push(row(Object.assign({no: String(no), toks: tokHls(ln), tip: s.text + ' · ' + no}, extra)));
+      });
+      counters = [{k: 'err', n: '2', tip: ''}, {k: 'warn', n: '0', tip: ''}, {k: 'info', n: '0', tip: ''}];
+    } else {
+      url = 'https://packager-lab.local/live/ch1/1080p/index.m3u8'; fetched = s.fetched;
+      const ML = mediaLines();
+      ML.forEach((ln, i) => {
+        const no = i + 1; nLines = no;
+        if (no === 7 && showRecon) {
+          rows.push(block('b1', 'R', s.block1, s.block1Tip, mark('err', '1', s.mb1)));
+          if (open.b1) {
+            rows.push(synth('R', '▸ ' + s.more1, s.block1Tip));
+            for (let n = 409; n <= 411; n++) {
+              rows.push(synth('R', '#EXTINF:≈' + (n % 3 === 0 ? '5.960' : (n % 3 === 1 ? '6.040' : '6.000')) + ',', s.block1Tip));
+              rows.push(synth('R', 'seg_0' + n + '.ts', s.block1Tip));
+            }
+          }
+        }
+        const extra = {};
+        if (no === 37) Object.assign(extra, mark('err', '1', s.m37), {bg: t.errBg});
+        if (no === 38) Object.assign(extra, mark('warn', '1', s.m38));
+        const sel = no >= 17 && no <= 19;
+        if (sel) Object.assign(extra, {bg: t.sel, selBar: 'inset 2px 0 0 ' + t.acc});
+        rows.push(row(Object.assign({no: String(no), toks: tokHls(ln), tip: s.text + ' · ' + no}, extra)));
+      });
+      if (showRecon) {
+        rows.push(block('b2', 'R', s.block2, s.block2Tip));
+        if (open.b2) for (let n = 422; n <= 424; n++) {
+          rows.push(synth('R', '#EXTINF:≈' + (n % 3 === 0 ? '5.960' : (n % 3 === 1 ? '6.040' : '6.000')) + ',', s.block2Tip));
+          rows.push(synth('R', 'seg_0' + n + '.ts', s.block2Tip));
+        }
+      }
+      counters = [{k: 'err', n: '2', tip: ''}, {k: 'warn', n: '1', tip: ''}, {k: 'info', n: '1', tip: ''}];
+    }
+    const lgK = dash ? 'C' : 'R';
+    const lgs = kindStyle(lgK);
+    const plDefs = dash ? [['mpd', 'manifest.mpd', '', '']] : [['master', s.master, 'err', ''], ['1080p', '1080p', 'err', ''], ['720p', s.a720, 'err', ''], ['540p', s.a540, '', ''], ['360p', s.a360, 'err', ''], ['afra', s.afra, '', ''], ['aeng', s.aeng, '', '']];
+    const pls = plDefs.map(p => ({label: p[1], tip: p[1], on: pl === p[0], hasLed: !!p[2], led: p[2] || 'ok', bg: pl === p[0] ? t.accBg : 'transparent', color: pl === p[0] ? t.tx : t.tx2, pick: () => this.setState({pl: p[0]})}));
+    return {
+      t, s, theme, rows, pls, url, fetched, counters, showRecon,
+      canRecon: dash || pl === '1080p', reconLabel: dash ? s.showComputed : s.showRecon,
+      toggleRecon: () => this.setState({showRecon: !showRecon}),
+      meta: s.lines(nLines),
+      lg: {chip: lgK, chipBorder: lgs.chipBorder, chipBg: lgs.chipBg, chipColor: lgs.chipColor, italic: lgs.italic, label: dash ? s.computed : s.recon}
+    };
+  }
+}
+</script>
+</body>
+</html>

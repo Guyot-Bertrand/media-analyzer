@@ -3,14 +3,16 @@
 //! blocs avec resynchronisation, messages identifiés par une clé Fluent ; indexeur progressif
 //! et source d'AU ([`TsAuSource`], `impl AuSource`) pour le décodage ; fichier ouvert sur sa base
 //! de travail ([`TsFile`] : table compacte en mémoire, détail, PCR et messages en base) ;
-//! unités horodatées des autres pistes (trames audio, PES, sections) dans le repère de l'index ;
-//! alignement de ces unités sur une image ([`TsIndex::aligned`]) ; observateurs par paquet
+//! unités horodatées des autres pistes (trames audio, PES, sections) dans le repère de leur
+//! piste ; alignement de ces unités sur une image de chaque vidéo, dans son propre repère
+//! ([`TsIndex::aligned`]) ; observateurs par paquet
 //! ([`PacketObserver`]) branchés dans la passe d'indexation ou dans une passe d'observation
 //! seule ([`observe`]), image courante d'une position ([`TsIndex::frame_at`]).
 
 mod align;
 mod bad_sync;
 mod clock;
+mod epochs;
 mod es_read;
 mod file;
 mod index;
@@ -20,6 +22,7 @@ mod packet;
 mod pes;
 mod psi;
 mod scan;
+mod segmap;
 mod source;
 mod structure;
 mod syntax;
@@ -32,6 +35,7 @@ mod tracks;
 
 pub use align::{AlignError, MUX_SKEW_LIMIT_S};
 pub use clock::ArrivalClock;
+pub use epochs::{Epoch, Epochs};
 pub use es_read::{EsMap, read_entry, read_es};
 pub use file::TsFile;
 pub use index::{
@@ -60,4 +64,4 @@ pub use tables::{
     AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, parse_pat,
     parse_pmt, parse_sdt, stream_kind,
 };
-pub use tracks::{MARGIN_TICKS, MAX_PENDING_UNITS, stream_unit};
+pub use tracks::{MARGIN_TICKS, MAX_SEGMENTS_PER_TRACK, stream_unit};

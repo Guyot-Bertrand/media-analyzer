@@ -16,7 +16,10 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
-use ma_core::{ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, Unit};
+use ma_core::{
+    ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, TrackHorizon, TrackSegment,
+    Unit,
+};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, InterruptHandle};
 
@@ -683,29 +686,54 @@ impl Store {
     }
 
     /// Unités, ajoutées à la table `units` et mises en file comme [`Store::put_pcrs`] ;
-    /// `horizon` : `(programme, instant)` jusqu'où les unités de ce programme sont complètes. Il
-    /// part avec le dernier lot (seul si `rows` est vide) et n'est publié par
-    /// [`Store::unit_horizon`] qu'une fois ce lot validé (il ne recule jamais).
+    /// `horizons` : `(PID, horizon)` des pistes dont l'horizon a avancé ([`TrackHorizon`]). Ils
+    /// partent avec le dernier lot (seuls si `rows` est vide) et ne sont publiés par
+    /// [`Store::unit_horizon`] qu'une fois ce lot validé (un horizon ne recule jamais).
     ///
     /// # Errors
     /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
     pub fn put_units(
         &self,
         rows: Vec<Unit>,
-        horizon: Option<(u16, i64)>,
+        horizons: Vec<(u16, TrackHorizon)>,
+    ) -> Result<(), StoreError> {
+        self.put_units_with_segments(rows, Vec::new(), horizons)
+    }
+
+    /// Comme [`Store::put_units`], avec les segments des pistes de ces unités
+    /// ([`Store::track_segments`] ; une ligne existante du même (PID, segment) est remplacée),
+    /// écrits avec le dernier lot, dans la même transaction que lui et que les horizons.
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn put_units_with_segments(
+        &self,
+        rows: Vec<Unit>,
+        segments: Vec<TrackSegment>,
+        horizons: Vec<(u16, TrackHorizon)>,
     ) -> Result<(), StoreError> {
         if rows.is_empty() {
-            // L'horizon seul est envoyé aussi.
-            return self.send(Cmd::Units { rows, horizon });
+            // Segments et horizons seuls sont envoyés aussi.
+            return self.send(Cmd::Units {
+                rows,
+                segments,
+                horizons,
+            });
         }
-        // L'horizon accompagne le dernier lot (publié une fois toutes les unités validées).
+        // Segments et horizons accompagnent le dernier lot (publiés une fois toutes les unités
+        // validées).
         self.send_split(
             rows,
             |rows| Cmd::Units {
                 rows,
-                horizon: None,
+                segments: Vec::new(),
+                horizons: Vec::new(),
             },
-            |rows| Cmd::Units { rows, horizon },
+            |rows| Cmd::Units {
+                rows,
+                segments,
+                horizons,
+            },
         )
     }
 
@@ -782,10 +810,21 @@ impl Store {
         self.shared.frame_gaps(track)
     }
 
-    /// Horizon validé des unités du programme `program` (Tâche 8).
+    /// Horizon validé des unités de la piste `pid`, dans son repère ([`TrackHorizon`]) ; `None`
+    /// : aucun encore.
     #[must_use]
-    pub fn unit_horizon(&self, program: u16) -> Option<i64> {
-        self.shared.unit_horizon(program)
+    pub fn unit_horizon(&self, pid: u16) -> Option<TrackHorizon> {
+        self.shared.unit_horizon(pid)
+    }
+
+    /// Génération des unités et segments de piste validés : avance à chaque transaction validée
+    /// qui en écrit, publiée avec ses horizons. Lue **après** un horizon, elle est au moins celle
+    /// de la transaction qui l'a validé : des segments ou décomptes lus après l'avoir relevée
+    /// sont au moins ceux de cette transaction (cache de [`Store::track_segments`] et de
+    /// [`Store::untimed_total`] par publication).
+    #[must_use]
+    pub fn track_units_generation(&self) -> u64 {
+        self.shared.units_generation()
     }
 
     #[must_use]
@@ -855,7 +894,8 @@ impl Store {
         })
     }
 
-    /// Dernière unité du segment `seg` d'instant `≤ t`.
+    /// Dernière unité du segment `seg` d'instant `≤ t` dont le paquet de début est à un offset
+    /// `≤ max_offset` (`u64::MAX` : sans borne).
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -864,9 +904,10 @@ impl Store {
         pid: u16,
         seg: u32,
         t: i64,
+        max_offset: u64,
     ) -> Result<Option<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::last_unit_at_or_before(c, pid, seg, t)
+            units::last_unit_at_or_before(c, pid, seg, t, max_offset)
         })
     }
 
@@ -895,23 +936,74 @@ impl Store {
     /// peuvent tomber dans `[from, to)` : de rang strictement compris entre celui de la dernière
     /// unité d'instant `< from` et celui de la première d'instant `≥ to` (début ou fin de la piste
     /// si l'une manque). Spec M2b §5 et C20 : une unité sans instant n'est rendue par aucune
-    /// requête temporelle, ce décompte dit qu'elle peut manquer.
+    /// requête temporelle, ce décompte dit qu'elle peut manquer. Seules comptent les unités dont
+    /// le paquet de début est dans `offsets` (écart de multiplexage autour de l'image, spec M8-0
+    /// §6.3) ; `(i64::MIN, i64::MAX)` : sans recherche des rangs.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn untimed_between(&self, pid: u16, from: i64, to: i64) -> Result<Untimed, StoreError> {
+    pub fn untimed_between(
+        &self,
+        pid: u16,
+        from: i64,
+        to: i64,
+        offsets: RangeInclusive<u64>,
+    ) -> Result<Untimed, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::untimed_between(c, pid, from, to)
+            units::untimed_between(c, pid, from, to, offsets)
         })
     }
 
-    /// Nombre d'unités non alignées (PTS brut connu, segment ambigu : `time == None`) dont
-    /// `seg_hint` est dans `hints`.
+    /// Toutes les unités sans `time` de la piste `pid` (sans instant, non alignées).
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn unaligned_count(&self, pid: u16, hints: RangeInclusive<u32>) -> Result<u32, StoreError> {
-        self.read(ReadLane::Query, |c| units::unaligned_count(c, pid, &hints))
+    pub fn untimed_total(&self, pid: u16) -> Result<Untimed, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            units::untimed_between(c, pid, i64::MIN, i64::MAX, 0..=u64::MAX)
+        })
+    }
+
+    /// Segments validés de la piste `pid` (repère de ses unités, bornes en temps et en
+    /// position), par numéro croissant.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn track_segments(&self, pid: u16) -> Result<Vec<TrackSegment>, StoreError> {
+        self.read(ReadLane::Query, |c| units::track_segments(c, pid))
+    }
+
+    /// Comme [`Store::units_overlapping`], dans le segment `seg` de la piste seulement (instants
+    /// dans le repère de la piste).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units_overlapping_in_seg(
+        &self,
+        pid: u16,
+        seg: u32,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<Unit>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            units::units_overlapping_in_seg(c, pid, seg, from, to)
+        })
+    }
+
+    /// Comme [`Store::units_starting_in`], dans le segment `seg` de la piste seulement.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units_starting_in_seg(
+        &self,
+        pid: u16,
+        seg: u32,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<Unit>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            units::units_starting_in_seg(c, pid, seg, from, to)
+        })
     }
 
     /// Puits de messages du rapport pour l'indexation (`message_sink_in(0)`).
@@ -1528,6 +1620,7 @@ mod tests {
                 "tr_pcr_info",
                 "tr_states",
                 "tr_summary",
+                "track_segments",
                 "tracks",
                 "units"
             ]
@@ -1836,6 +1929,114 @@ mod tests {
         assert_eq!(row, Some(vec![7; 4]));
         assert!(took < Duration::from_millis(100), "{took:?}");
         holder.join().unwrap();
+    }
+
+    /// Horizon d'une piste (M8-0, Tâche 7) : publié seulement une fois son lot validé (après le
+    /// délai de validation), par piste, et il ne recule jamais dans l'ordre (segment, instant).
+    #[test]
+    fn horizon_published_after_commit_only() {
+        use ma_core::{TimeKind, TrackHorizon, UnitKind};
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w
+            .create_store(StoreOptions {
+                commit_delay: Duration::from_millis(1500),
+                ..StoreOptions::default()
+            })
+            .unwrap();
+        let unit = Unit {
+            pid: 0x101,
+            seq: 0,
+            offset: 0,
+            size: 10,
+            kind: UnitKind::AudioFrame,
+            time_kind: TimeKind::Pts,
+            pts33: Some(1_000),
+            duration: Some(2_160),
+            time: Some(1_000),
+            seg: Some(0),
+            seg_hint: 0,
+            damaged: false,
+        };
+        let h = |seg, time, offset| TrackHorizon { seg, time, offset };
+        s.put_units(vec![unit], vec![(0x101, h(0, 500, 1_000))])
+            .unwrap();
+        // Lot validé (l'unité se lit) : l'horizon attend la fin du délai.
+        let t0 = std::time::Instant::now();
+        while s.units(0x101, 0..1).unwrap().is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(1), "lot jamais validé");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.unit_horizon(0x101), None);
+        s.flush().unwrap();
+        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500, 1_000)));
+        assert_eq!(s.unit_horizon(0x102), None);
+        // (segment, instant) ne recule pas, mais la position avance seule ; chaque piste a le
+        // sien.
+        s.put_units(
+            Vec::new(),
+            vec![(0x101, h(0, 100, 9_000)), (0x102, h(2, 7, 50))],
+        )
+        .unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500, 9_000)));
+        assert_eq!(s.unit_horizon(0x102), Some(h(2, 7, 50)));
+        // Un segment postérieur fait avancer (segment, instant) ; la position ne recule pas.
+        s.put_units(Vec::new(), vec![(0x101, h(1, -5, 10))])
+            .unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.unit_horizon(0x101), Some(h(1, -5, 9_000)));
+    }
+
+    /// Génération des unités de piste (M8-0, Tâche 8) : elle n'avance qu'avec un lot validé qui
+    /// écrit des unités ou des segments.
+    #[test]
+    fn units_generation_follows_committed_units() {
+        use ma_core::{TrackHorizon, TrackSegment};
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w.create_store(StoreOptions::default()).unwrap();
+        assert_eq!(s.track_units_generation(), 0);
+        let h = TrackHorizon {
+            seg: 0,
+            time: 0,
+            offset: 10,
+        };
+        s.put_units(Vec::new(), vec![(0x101, h)]).unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.track_units_generation(), 0);
+        // Une unité sans instant, sans segment : la génération avance aussi.
+        let u = ma_core::Unit {
+            pid: 0x101,
+            seq: 0,
+            offset: 0,
+            size: 7,
+            kind: ma_core::UnitKind::Section,
+            time_kind: ma_core::TimeKind::Arrival,
+            pts33: None,
+            duration: None,
+            time: None,
+            seg: None,
+            seg_hint: 0,
+            damaged: false,
+        };
+        s.put_units(vec![u], vec![(0x101, h)]).unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.track_units_generation(), 1);
+        assert_eq!(s.untimed_total(0x101).unwrap().unplaced, 1);
+        let seg = TrackSegment {
+            pid: 0x101,
+            seg: 0,
+            anchor_raw33: 0,
+            anchor: 0,
+            lo: 0,
+            hi: 0,
+            first_offset: 0,
+            end_offset: None,
+        };
+        s.put_units_with_segments(Vec::new(), vec![seg], vec![(0x101, h)])
+            .unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.track_units_generation(), 2);
+        assert_eq!(s.track_segments(0x101).unwrap(), vec![seg]);
     }
 
     #[test]
