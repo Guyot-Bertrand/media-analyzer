@@ -197,3 +197,43 @@ fn https_to_http_redirect_refused_unless_insecure() {
     assert_eq!(events[0].0, "127.0.0.1");
     assert!(events[0].1.contains("HTTPS"), "{events:?}");
 }
+
+#[ma_trace::covers("NET.TLS.02")]
+#[test]
+fn downgrade_target_stays_verified_over_https() {
+    // A (autorité connue) redirige vers P, en clair, sur le même hôte 127.0.0.1.
+    let (_da, a, ca_a) = tls_server();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("c.ts"), b"clair").unwrap();
+    let plain = TestServer::start(dir.path().to_path_buf());
+    a.fault("/r.ts", Fault::Redirect(plain.url("/c.ts").to_string()));
+    let (_dc, c, _ca_c) = tls_server();
+    let (_dd, d, _ca_d) = tls_server();
+    let lax = HttpClient::new(HttpConfig {
+        ca_file: Some(ca_a),
+        insecure: true,
+        ..HttpConfig::default()
+    })
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    lax.get(&a.url("/r.ts"), None, 100, &cancel).unwrap();
+    assert_eq!(lax.insecure_events().len(), 1);
+    // C, en HTTPS sur le même hôte, passe d'abord par la vérification : l'erreur de
+    // certificat est retenue, avec l'origine.
+    lax.get(&c.url("/a.ts"), None, 100, &cancel).unwrap();
+    let events = lax.insecure_events();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(
+        events[1]
+            .1
+            .contains(&format!("https://127.0.0.1:{}", c.port())),
+        "{events:?}"
+    );
+    // D, autre port du même hôte : vérifié à son tour, sa propre erreur est retenue.
+    lax.get(&d.url("/a.ts"), None, 100, &cancel).unwrap();
+    assert_eq!(lax.insecure_events().len(), 3);
+    // A, certificat valide : vérifié, rien de plus.
+    lax.get(&a.url("/a.ts"), None, 100, &cancel).unwrap();
+    assert_eq!(lax.insecure_events().len(), 3);
+    assert_eq!(lax.insecure_hosts(), vec!["127.0.0.1".to_string()]);
+}

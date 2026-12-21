@@ -1,7 +1,7 @@
 //! Client HTTP synchrone, annulable, avec reprises et plafonds. Voir la documentation de la
 //! crate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -128,9 +128,12 @@ pub struct HttpClient {
     strict: Agent,
     /// Agent sans vérification (`insecure`), pour les hôtes dont le certificat a été refusé.
     lax: Option<Agent>,
-    /// Hôtes ouverts malgré une erreur de certificat (ou atteints en clair par une redirection
-    /// depuis HTTPS) → erreur ignorée.
-    insecure: Mutex<BTreeMap<String, String>>,
+    /// Origines (schéma, hôte, port) dont le certificat a réellement été refusé : elles seules
+    /// passent par l'agent sans vérification.
+    lax_origins: Mutex<BTreeSet<(String, String, u16)>>,
+    /// Trace des connexions non vérifiées : hôte → raisons (certificat refusé, redirection de
+    /// HTTPS vers HTTP), sans doublon, dans l'ordre d'arrivée.
+    insecure: Mutex<BTreeMap<String, Vec<String>>>,
 }
 
 impl std::fmt::Debug for HttpClient {
@@ -162,6 +165,7 @@ impl HttpClient {
             cfg,
             strict,
             lax,
+            lax_origins: Mutex::new(BTreeSet::new()),
             insecure: Mutex::new(BTreeMap::new()),
         })
     }
@@ -200,7 +204,9 @@ impl HttpClient {
             .map(|(_, body)| body)
     }
 
-    /// Hôtes ouverts malgré une erreur de certificat (option `insecure`), triés.
+    /// Hôtes dont une connexion n'a pas été vérifiée (option `insecure`) : certificat refusé
+    /// puis ignoré, ou hôte atteint en clair par une redirection depuis HTTPS. Triés ; détail
+    /// dans [`HttpClient::insecure_events`].
     ///
     /// # Panics
     /// Si le verrou est empoisonné.
@@ -209,9 +215,10 @@ impl HttpClient {
         self.insecure.lock().unwrap().keys().cloned().collect()
     }
 
-    /// Hôtes ouverts malgré une erreur de certificat, avec l'erreur ignorée (la 1re vue pour
-    /// cet hôte), triés par hôte. Une redirection de HTTPS vers HTTP suivie grâce à l'option y
-    /// figure aussi, au nom de l'hôte atteint en clair.
+    /// Connexions non vérifiées, triées par hôte : `(hôte, raison)`, une entrée par raison
+    /// distincte. Raisons : erreur de certificat ignorée (préfixée de l'origine
+    /// `https://hôte:port`), ou redirection de HTTPS vers HTTP suivie grâce à l'option (au nom
+    /// de l'hôte atteint en clair).
     ///
     /// # Panics
     /// Si le verrou est empoisonné.
@@ -221,16 +228,16 @@ impl HttpClient {
             .lock()
             .unwrap()
             .iter()
-            .map(|(h, d)| (h.clone(), d.clone()))
+            .flat_map(|(h, rs)| rs.iter().map(move |r| (h.clone(), r.clone())))
             .collect()
     }
 
-    fn record_insecure(&self, host: &str, detail: String) {
-        self.insecure
-            .lock()
-            .unwrap()
-            .entry(host.to_string())
-            .or_insert(detail);
+    fn record_insecure(&self, host: &str, reason: String) {
+        let mut map = self.insecure.lock().unwrap();
+        let reasons = map.entry(host.to_string()).or_default();
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
     }
 
     fn error(url: &Url, f: Failure) -> NetError {
@@ -259,7 +266,12 @@ impl HttpClient {
                 return Err(Self::error(&cur, cancelled()));
             }
             let host = cur.host_str().unwrap_or_default().to_string();
-            let known_insecure = self.insecure.lock().unwrap().contains_key(&host);
+            let origin = (
+                cur.scheme().to_string(),
+                host.clone(),
+                cur.port_or_known_default().unwrap_or(0),
+            );
+            let known_insecure = self.lax_origins.lock().unwrap().contains(&origin);
             let agent = match &self.lax {
                 Some(lax) if known_insecure => lax,
                 _ => &self.strict,
@@ -289,7 +301,17 @@ impl HttpClient {
                             ),
                         )
                     })?;
-                    if cur.scheme() == "https" && next.scheme() != "https" {
+                    if !matches!(next.scheme(), "http" | "https") {
+                        return Err(Self::error(
+                            &cur,
+                            Failure::new(
+                                NetErrorKind::Protocol,
+                                format!("redirection vers un schéma refusé ({})", next.scheme()),
+                                false,
+                            ),
+                        ));
+                    }
+                    if cur.scheme() == "https" && next.scheme() == "http" {
                         let detail = format!(
                             "redirection de HTTPS vers {} ({} → {})",
                             next.scheme().to_uppercase(),
@@ -302,6 +324,8 @@ impl HttpClient {
                                 Failure::new(NetErrorKind::Protocol, detail, false),
                             ));
                         }
+                        // Trace seulement : l'hôte en clair ne passe pas pour autant à l'agent
+                        // sans vérification.
                         self.record_insecure(next.host_str().unwrap_or_default(), detail);
                     }
                     cur = next;
@@ -312,7 +336,9 @@ impl HttpClient {
                     }
                     // Certificat refusé, option `insecure` : l'hôte atteint est retenu avec
                     // l'erreur, l'essai rejoué sans vérification (ce n'est pas une reprise).
-                    self.record_insecure(&host, f.detail);
+                    let reason = format!("https://{}:{} : {}", origin.1, origin.2, f.detail);
+                    self.lax_origins.lock().unwrap().insert(origin);
+                    self.record_insecure(&host, reason);
                 }
                 Err(f) if f.retry && retried < self.cfg.retries => {
                     let pause = RETRY_BASE * (1u32 << retried.min(4));
@@ -522,10 +548,15 @@ impl Job {
             .map_err(|e| map_ureq(&e))?;
         self.progress.fetch_add(1, Ordering::SeqCst);
         let status = resp.status().as_u16();
-        if (300..400).contains(&status)
-            && let Some(location) = header(&resp, "location")
-        {
-            return Ok(Outcome::Redirect(location));
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return match header(&resp, "location") {
+                Some(l) if !l.trim().is_empty() => Ok(Outcome::Redirect(l.trim().to_string())),
+                _ => Err(Failure::new(
+                    NetErrorKind::Protocol,
+                    format!("redirection {status} sans Location lisible"),
+                    false,
+                )),
+            };
         }
         if !(200..300).contains(&status) {
             return Err(Failure::new(

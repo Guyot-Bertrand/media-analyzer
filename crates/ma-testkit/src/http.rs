@@ -636,8 +636,8 @@ fn tls_config() -> (rustls::ServerConfig, String) {
 }
 
 /// Faute écrite en ligne de commande (`test-http-server --fault <chemin>=<faute>`) : `404`,
-/// `status:<n>`, `status-once:<n>`, `stall`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`, `no-range`,
-/// `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`.
+/// `status:<n>`, `status-once:<n>`, `stall`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`,
+/// `no-range`, `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`.
 ///
 /// # Errors
 /// Faute inconnue ou valeur illisible.

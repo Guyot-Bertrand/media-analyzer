@@ -564,3 +564,56 @@ fn credentials_are_redacted_from_errors() {
     );
     assert!(!err.to_string().contains("secret"));
 }
+
+#[ma_trace::covers("NET.HTTP.03", "NET.HTTP.06")]
+#[test]
+fn invalid_redirects_are_protocol_errors() {
+    let (_dir, server) = server_with("a.ts", &pattern(10));
+    server.fault("/empty", Fault::Redirect(String::new()));
+    server.fault("/ftp", Fault::Redirect("ftp://127.0.0.1/a.ts".into()));
+    server.fault("/bare", Fault::Status(302));
+    let c = client();
+    for path in ["/empty", "/ftp", "/bare"] {
+        let err = c
+            .get(&server.url(path), None, 100, &no_cancel())
+            .unwrap_err();
+        assert_eq!(err.kind, NetErrorKind::Protocol, "{path} : {err:?}");
+        assert_eq!(gets(&server, path), 1, "{path} : pas de nouvel essai");
+    }
+}
+
+/// Fils `ma-net-http` vivants dans le processus.
+fn helper_threads() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok())
+        .filter(|c| c.trim() == "ma-net-http")
+        .count()
+}
+
+#[ma_trace::covers("NET.CANCEL.01", "NET.HTTP.04")]
+#[test]
+fn abandoned_helper_ends_within_read_timeout() {
+    let (_dir, server) = server_with("a.ts", &pattern(1 << 20));
+    server.fault("/a.ts", Fault::StallAfter(100_000));
+    let c = client_with(|c| c.read_timeout = Duration::from_millis(300));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let lifter = raise_after(Arc::clone(&cancel), Duration::from_millis(100));
+    let err = c
+        .get(&server.url("/a.ts"), None, 2 << 20, &cancel)
+        .unwrap_err();
+    lifter.join().unwrap();
+    assert_eq!(err.kind, NetErrorKind::Cancelled);
+    assert!(
+        helper_threads() > 0,
+        "le fil est encore bloqué sur sa lecture"
+    );
+    let t = Instant::now();
+    while helper_threads() > 0 {
+        assert!(
+            t.elapsed() < Duration::from_millis(1000),
+            "fil auxiliaire encore vivant"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
