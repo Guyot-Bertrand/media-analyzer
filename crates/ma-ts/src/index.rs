@@ -618,9 +618,9 @@ struct Shared {
     progress: Progress,
     /// Pistes autres que les vidéos analysées, par PID (C18 : gardées en mémoire).
     tracks: Vec<TrackRow>,
-    /// Vidéo de référence de chaque programme : (programme, PID).
+    /// Vidéo par défaut de chaque programme : (programme, PID).
     references: Vec<(u16, u16)>,
-    /// Générations publiées : structure (et vidéos de référence), images.
+    /// Générations publiées : structure (et vidéos par défaut), images.
     generations: IndexGenerations,
     /// Époques PCR des programmes (copie publiée de celles de l'indexeur).
     epochs: Epochs,
@@ -630,11 +630,11 @@ struct Shared {
 }
 
 /// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
-/// Deux relevés égaux garantissent que ni la structure, ni les vidéos de référence, ni le nombre
+/// Deux relevés égaux garantissent que ni la structure, ni les vidéos par défaut, ni le nombre
 /// d'images publiées d'aucune vidéo n'ont changé entre eux.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IndexGenerations {
-    /// Structure (PAT, PMT) et vidéos de référence des programmes.
+    /// Structure (PAT, PMT) et vidéos par défaut des programmes.
     pub structure: u64,
     /// Images publiées, toutes vidéos confondues.
     pub frames: u64,
@@ -644,7 +644,7 @@ pub struct IndexGenerations {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexMarks {
     pub generations: IndexGenerations,
-    /// Vidéo de référence de chaque programme (programme, PID), si la génération de structure a
+    /// Vidéo par défaut de chaque programme (programme, PID), si la génération de structure a
     /// changé depuis le relevé connu ; sinon `None`.
     pub references: Option<Vec<(u16, u16)>>,
     /// Images publiées de chaque vidéo indexée (PID, nombre).
@@ -899,7 +899,7 @@ impl TsIndex {
         Ok(self.read().tracks.clone())
     }
 
-    /// Vidéo de référence du programme `program` : sa 1re vidéo analysée et indexée, dans
+    /// Vidéo par défaut du programme `program` : sa 1re vidéo analysée et indexée, dans
     /// l'ordre de la PMT ; `None` pour un programme sans vidéo (PTS brut seul) ou inconnu.
     #[must_use]
     pub fn reference_video(&self, program: u16) -> Option<u16> {
@@ -935,7 +935,7 @@ impl TsIndex {
 
     /// Marques de l'index sous un seul verrou de lecture, si elles ont changé depuis `known` :
     /// `None` si les générations sont celles de `known` (O(1)) ; sinon les images publiées de
-    /// chaque vidéo, et les vidéos de référence si la structure a changé.
+    /// chaque vidéo, et les vidéos par défaut si la structure a changé.
     #[must_use]
     pub fn marks_since(&self, known: Option<IndexGenerations>) -> Option<IndexMarks> {
         let sh = self.read();
@@ -957,13 +957,13 @@ impl TsIndex {
     }
 
     /// Image courante de la position `offset` (octet 0x47 d'un paquet) dans le programme
-    /// `program` : la dernière image de sa vidéo de référence dont `start.packet_offset` ≤
+    /// `program` : la dernière image de sa vidéo par défaut dont `start.packet_offset` ≤
     /// `offset` (deux AU qui commencent dans le même paquet : la dernière des deux).
     ///
     /// - `Pending` tant que ce n'est pas décidable : aucune image publiée ne commence après
     ///   `offset` et `all_published` est faux, ou vidéo du programme encore inconnue (C11 : PMT
     ///   pas encore vue) et `all_published` faux.
-    /// - `NoVideo` : programme sans vidéo de référence alors que sa PMT est connue (ou
+    /// - `NoVideo` : programme sans vidéo par défaut alors que sa PMT est connue (ou
     ///   `all_published`) ; `BeforeFirst` : `offset` précède la 1re image.
     ///
     /// Un curseur par vidéo (dernier résultat et début de l'image suivante) sert le cas croissant
@@ -1081,12 +1081,12 @@ impl TsIndex {
         Ok(FrameLookup::Frame(frame))
     }
 
-    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo de
-    /// référence du programme `program` : `[début, fin)`, `fin` étant le début de l'image
+    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo par
+    /// défaut du programme `program` : `[début, fin)`, `fin` étant le début de l'image
     /// suivante, `None` (sans borne) pour la dernière image quand `all_published` (elle contient
     /// tout ce qui la suit). Intervalle vide (`début == fin`) pour une image qui commence dans le
     /// même paquet que la suivante (la position va à la dernière des deux). `None` : programme
-    /// sans vidéo de référence, image pas publiée, ou dernière image publiée tant que
+    /// sans vidéo par défaut, image pas publiée, ou dernière image publiée tant que
     /// `all_published` est faux (sa fin n'est pas décidée : `frame_at` y répond `Pending`).
     ///
     /// # Errors
@@ -2746,7 +2746,7 @@ struct Indexer<'o> {
 /// `Indexer::last_cc` d'un PID jamais vu.
 const NO_CC: u8 = 0xFF;
 
-/// Vidéo de référence de chaque programme de `structure` : sa 1re vidéo analysée et indexée
+/// Vidéo par défaut de chaque programme de `structure` : sa 1re vidéo analysée et indexée
 /// (`slot` non nul) dans l'ordre de la PMT.
 fn reference_videos(structure: &TsStructure, slot: &[u16]) -> Vec<(u16, Option<u16>)> {
     structure
@@ -3029,7 +3029,7 @@ impl<'o> Indexer<'o> {
                 t.videos
                     .extend(prog.streams.iter().filter(|e| e.analysed).map(|e| e.pid));
             }
-            // Vidéo de référence de chaque programme, publiée sous le **même** verrou que la
+            // Vidéo par défaut de chaque programme, publiée sous le **même** verrou que la
             // structure : un lecteur ne voit jamais une PMT dont la vidéo n'est pas encore
             // référencée (C11).
             references = reference_videos(&structure, &self.slot);

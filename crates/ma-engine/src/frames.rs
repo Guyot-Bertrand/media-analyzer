@@ -277,6 +277,11 @@ const _: () = assert!(2 * MAX_NAV_SCAN as usize * size_of::<FrameEntry>() <= RAP
 /// pas un point de reprise, ou c'est une reprise résolue (`pres_span` fini) dont la fenêtre se
 /// termine avant le RAP suivant déjà relevé, `next` : aucune image après `next` n'a besoin de
 /// remonter plus loin.
+///
+/// Limite prudente (flux réordonné) : une image de tête de `next` (rang de présentation sous
+/// celui de `next`) qui tombe dans la fenêtre de reprise de `oldest` n'est pas couverte par ce
+/// test ; la marche s'arrête alors trop tôt et l'image peut être dite non décodable alors
+/// qu'elle l'est, jamais l'inverse.
 fn stops_walk(oldest: &FrameEntry, next: &FrameEntry) -> bool {
     match oldest.rap {
         RapKind::Recovery { pres_span, .. } => {

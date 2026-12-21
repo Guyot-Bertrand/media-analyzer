@@ -136,7 +136,7 @@ fn align_cost(index: &TsIndex, pid: u16, range: std::ops::Range<u32>) -> Result<
     ))
 }
 
-/// 1re vidéo dont l'image 0 est alignable (vidéo de référence de son programme).
+/// 1re vidéo dont l'image 0 est alignable (vidéo par défaut de son programme).
 fn align_video(index: &TsIndex) -> Option<u16> {
     let mut pids: Vec<u16> = index.videos().into_iter().map(|(p, _)| p).collect();
     pids.sort_unstable();

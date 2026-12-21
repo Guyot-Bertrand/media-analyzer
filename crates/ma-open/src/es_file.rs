@@ -20,8 +20,10 @@
 //!   l'attente (4 096 entrées, contrôlé à chaque AU), ou si `recovery_frame_cnt` dépasse 256, la
 //!   fenêtre est non résolue : `pres_span = u32::MAX` (jamais un départ suffisant, `start_for`
 //!   recule). Au plafond de l'attente, le message `es-recovery-unresolved` (image du point de
-//!   reprise, `frames` = nombre d'entrées retenues jusqu'à la dernière vue) le signale. **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre
-//!   de **sortie** (les images qui suivent R en sortie sont correctes) ; ici, faute d'ordre de
+//!   reprise, `frames` = nombre d'entrées retenues jusqu'à la dernière vue) le signale.
+//!
+//!   **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre de
+//!   **sortie** (les images qui suivent R en sortie sont correctes) ; ici, faute d'ordre de
 //!   présentation, l'intervalle est compté en ordre de **décodage**. Une image décodée après R
 //!   mais sortie avant elle peut donc être tenue pour correcte alors qu'elle ne l'est pas
 //!   (cas de `recovery_frame_cnt` > 0 avec réordonnancement ; x264 écrit 0).

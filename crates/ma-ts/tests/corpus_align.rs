@@ -680,7 +680,7 @@ fn assert_own_frame(idx: &TsIndex, pres: u32) -> Alignment {
 /// 0x100.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
-fn secondary_video_shares_the_reference_alignment() {
+fn secondary_video_is_aligned_in_its_own_frame() {
     let idx = index_bytes(with_second_video(|p| p));
     assert_eq!(idx.program_of_video(0x110), Some(1));
     let n = published(&idx, 0x110);
@@ -761,7 +761,7 @@ fn units_from_copy(al: &Alignment, copies: &[u64], copy: usize) -> usize {
 /// celles de l'image de même PTS de 0x100 dans la même copie.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
-fn secondary_video_match_stays_in_its_segment() {
+fn secondary_video_stays_in_its_segment() {
     let one = with_second_video(|p| p);
     let cut = one.len() as u64;
     let idx = index_bytes([one.clone(), one].concat());

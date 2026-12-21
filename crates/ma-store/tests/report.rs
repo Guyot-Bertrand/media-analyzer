@@ -935,7 +935,7 @@ fn messages_in_frame_take_program_and_position() {
         ..scope.clone()
     };
     assert_eq!(seqs(&undecided, 100), [0, 1, 2]);
-    // Sans programme (piste qui n'est la vidéo de référence d'aucun programme) : la piste seule.
+    // Sans programme (piste qui n'est la vidéo par défaut d'aucun programme) : la piste seule.
     let alone = FrameScope {
         programs: Vec::new(),
         ..scope
