@@ -82,7 +82,8 @@ Cinq cas que la spec implique sans les nommer et qu'un utilisateur rencontrera. 
   - `SEG.DISC.01` : une discontinuité déclarée (`EXT-X-DISCONTINUITY`, segment absent) ouvre une nouvelle époque dans chaque programme, à l'offset déclaré, et un nouveau segment pour chaque vidéo et chaque piste ; ni CC, ni PCR, ni PTS en défaut à la jonction ; aucune unité rendue de l'autre côté (complète DATA.ALIGN.01 sans le réécrire) ;
   - `SEG.DISC.02` : quand les PID ou la PMT changent à une discontinuité déclarée (publicité insérée, RFC 8216), chaque vidéo est alignée d'après le programme qui la déclarait **à sa position** dans le fichier ; les images d'avant la jonction gardent leur alignement (`Complete`, pistes de l'ancien programme) même si la nouvelle PMT ne déclare plus leur vidéo, et celles d'après suivent le nouveau programme ;
   - `WORK.MAX.01`, `WORK.EMPTY.01` (décision 11, complètent SET.WORK.01 sans la réécrire) ;
-  - `UI.URL.01`, `UI.MANIFEST.01` (vue Manifeste, lignes reconstituées), `UI.OTT.TREE.01`, `UI.SEG.TAB.01`, `UI.SEG.MARKS.01`, `DATA.SEG.01` ;
+  - `UI.URL.01`, `UI.MANIFEST.01` (vue Manifeste, lignes reconstituées), `UI.OTT.TREE.01`, `UI.SEG.TAB.01`, `UI.SEG.MARKS.01`, `UI.SEG.TRANSPORT.01` (champs « segment » de la vue Transport), `UI.SET.01` (réglages Réseau et Espace de travail), `DATA.SEG.01` ;
+  - `RPT.POS.01` (position d'un message : segment + octet, ou ligne de manifeste), `RPT.MUTE.02` (Tâche 10), `RPT.ARRIVAL.02` (Tâche 9), `NET.HTTP.07`, `NET.HTTP.08`, `HLS.CHECK.15`, `SEG.EVENT.02`, `SEG.EVENT.03` (voir `requirements/m8/*.yaml`, 65 exigences) ;
   - `PERF.OTT.SEEK.01` (moins de 1 s au p95 vers un segment pas en cache), `PERF.OTT.OPEN.01` (arbre des variantes en moins de 2 s).
   Aucun ID de cette liste n'entre en collision avec `requirements/mvp` (seuls DATA.ALIGN.01, SET.WORK.01 et NAV.MODE.01 sont voisins, et ne sont pas réécrits).
 - [ ] **Étape 5 :** `cargo nextest run -p xtask` puis `cargo xtask trace`. Attendu : vert (des exigences `draft` n'exigent aucun test).
@@ -205,7 +206,7 @@ pub(crate) fn index_error(e: IndexError) -> OpenError; // seule traduction ; Can
 - Créer : `crates/ma-testkit/src/http.rs` (serveur de test, feature `http`), `crates/ma-testkit/src/bin/test-http-server.rs` (même serveur lançable depuis Node pour les e2e de la Tâche 20, `required-features = ["http"]`)
 - Modifier : `crates/ma-testkit/Cargo.toml` (feature `http` : `rustls` et `rcgen` en dépendances **optionnelles** de la bibliothèque, pas de développement, puisque `TestServer` est dans `src/`), `deny.toml` (si une licence ou un doublon l'exige, avec justification), `locales/{fr,en}/engine.ftl`
 - Test : `crates/ma-net/tests/client.rs`, `crates/ma-net/tests/tls.rs`
-- Exigences couvertes : `NET.HTTP.01` à `NET.HTTP.06`, `NET.TLS.01`, `NET.TLS.02`, `NET.CANCEL.01`.
+- Exigences couvertes : `NET.HTTP.01` à `NET.HTTP.06`, `NET.HTTP.08`, `NET.TLS.01`, `NET.TLS.02`, `NET.CANCEL.01`.
 
 **Interfaces :**
 - Consomme : Tâche 2 (`SourceImpl`, `IoError::Net`, `NetErrorKind`).
@@ -560,7 +561,7 @@ pub struct AnalysisOptions { …, pub discontinuities: Arc<Discontinuities> }   
 - Test : `crates/ma-ts/src/clock.rs` (tests du module), `crates/ma-tr101290/tests/corpus_vbr.rs`
 
 - [ ] **Étape 1 :** ajouter au corpus `bars_vbr`. C'est la recette de la mire `bars` de M7 (`make_bars`), **sans** `-muxrate` ; vérifier avec `verify_bars`.
-- [ ] **Étape 2 :** écrire `bars_vbr_no_false_arrival_errors` : sur `bars_vbr`, aucun message 1.3, 1.5 ni 2.5. On garde l'éventuelle 2.3a vraie (PCR à 80 ms), constatée dans 05. Écrire aussi un test unitaire de l'horloge : une image I de 60 fois une P à débit médian ne lève pas le plafond au-delà de ce que les PCR encadrants justifient.
+- [ ] **Étape 2 :** écrire `bars_vbr_no_false_arrival_errors` (`covers("RPT.ARRIVAL.02")`, ainsi que le test unitaire de l'horloge) : sur `bars_vbr`, aucun message 1.3, 1.5 ni 2.5. On garde l'éventuelle 2.3a vraie (PCR à 80 ms), constatée dans 05. Écrire aussi un test unitaire de l'horloge : une image I de 60 fois une P à débit médian ne lève pas le plafond au-delà de ce que les PCR encadrants justifient.
 - [ ] **Étape 3 :** lancer les tests. Attendu : ÉCHEC (1.3, 1.5 et 2.5 au paquet 422, d'après 05).
 - [ ] **Étape 4 :** corriger `ArrivalClock::ceiling` en suivant superpowers:systematic-debugging. La cause relevée est l'hypothèse « image I de moins de 25 fois une P ». La correction doit garder `dense_burst_advance_is_capped_at_100ms` (tests du module, vers la l. 798) et ses voisins, ou bien les ajuster en le justifiant dans le journal. Garde-fous de M8-0 : `ArrivalClock::median_rate_bps` donne l'écart de multiplexage de l'alignement (`MUX_SKEW_LIMIT_S`, 2 s au débit médian, `segmap::skew_bytes`) ; la correction de `ceiling` ne le change pas (`median_rate_needs_two_intervals` reste vert), `corpus_align` reste vert, et sur `bars_vbr` `TsIndex::epochs(program)` n'a qu'une époque (un flux VBR avance moins que prévu sans rupture ; test `bars_vbr_single_epoch` dans `corpus_vbr.rs`).
 - [ ] **Étape 5 :** `cargo nextest run -p ma-ts -p ma-tr101290`, puis `cargo xtask corpus gen`. Attendu : vert.
@@ -569,6 +570,7 @@ pub struct AnalysisOptions { …, pub discontinuities: Arc<Discontinuities> }   
 ### Task 10: `report.mute_after` appliqué tout de suite (report §3.6)
 
 **Fichiers :** `crates/ma-store/src/writer.rs` (lecture du seuil partagé), `crates/ma-store/src/store.rs` (`Store::set_mute_after`), `crates/ma-store/src/report.rs`, `crates/ma-engine/src/engine.rs` (`set_settings_if`), `crates/ma-engine/src/api/settings.rs` (doc du champ), `contract/` (régénéré : la doc du champ est exportée dans `engine-api.ts`)
+Exigence couverte : `RPT.MUTE.02` (`covers("RPT.MUTE.02")` sur `mute_after_change_applies_to_next_message`).
 Test : `crates/ma-store/tests/mute_after.rs`, `crates/ma-engine/tests/settings_apply.rs`
 
 **Interfaces :** `pub fn set_mute_after(&self, mute_after: Option<u32>)` sur `Store`. Le seuil est un `AtomicU32` partagé entre le `Store` et l'écrivain (`u32::MAX` = `None`), lu à chaque message : aucune commande dans la file de l'écrivain (`WRITE_QUEUE` inchangé, Ruling 12 de M8-0), donc jamais d'attente, même quand la file est pleine pendant l'indexation.
@@ -832,7 +834,7 @@ pub(crate) struct EventTap;   // appelé par les unités de piste déjà découp
 - Créer : `crates/ma-engine/src/manifest_state.rs` (état de manifeste partagé, H4 du pré-vol)
 - Modifier : `crates/ma-engine/examples/record_mock.rs` (scénario `hls_ts`), `contract/` (régénéré), `contract/recordings/` (`cargo xtask mock record`)
 - Test : `crates/ma-engine/tests/ott_api.rs`
-- Exigences couvertes : `SEG.TABLE.01`, `SEG.TABLE.03`, `SEG.EVENT.01`, `SEG.EVENT.02`, `HLS.CHECK.07`, `HLS.CHECK.15`, `HLS.RECON.04`, `HLS.RECON.07`, `NET.HTTP.04`, `NET.TLS.02`, `NET.CANCEL.01`, `WORK.MAX.01`, `WORK.EMPTY.01`, `PERF.OTT.OPEN.01`.
+- Exigences couvertes : `RPT.POS.01`, `SEG.TABLE.01`, `SEG.TABLE.03`, `SEG.EVENT.01`, `SEG.EVENT.02`, `HLS.CHECK.07`, `HLS.CHECK.15`, `HLS.RECON.04`, `HLS.RECON.07`, `NET.HTTP.04`, `NET.TLS.02`, `NET.CANCEL.01`, `WORK.MAX.01`, `WORK.EMPTY.01`, `PERF.OTT.OPEN.01`.
 
 **Interfaces :**
 - Consomme : Tâches 4, 5, 7 (`NetResolver`, `VariantRef`), 11 (`open_variant`, `HlsFixture`), 11b (`Reconstructed`), 12 (`ManifestControl`, `ControlEvent`, `AlignmentTable`) et 13 (`EventFilter`).
@@ -918,7 +920,7 @@ Settings.network: Option<NetworkSettings>, Settings.workspace: Option<WorkspaceS
   - `HttpClient` est reconstruit depuis `NetworkSettings` à chaque ouverture. Changer un réglage réseau vaut pour l'ouverture suivante.
   - `Workspace::set_max_bytes` est appliqué aussitôt quand le réglage change.
   - `Event::TlsInsecure` est émis une fois par hôte et par session, avec le message `net-tls-insecure` (avertissement, `Family::File`) au rapport.
-  - Les messages `HLS` d'une variante ont `ReportRow.segment` d'après leur octet ou leur paramètre `segment`, et `ReportRow.manifest` d'après `playlist` et `line`.
+  - Les messages `HLS` d'une variante ont `ReportRow.segment` d'après leur octet ou leur paramètre `segment`, et `ReportRow.manifest` d'après `playlist` et `line` (`covers("RPT.POS.01")`).
   - Doc de `OttSettings.align_tolerance_ms` et de `AlignmentPage` : « alignement des segments entre variantes » ; ni l'un ni l'autre ne touche l'alignement des pistes d'un programme (`frame_data`, DATA.ALIGN.01, écart de multiplexage de 2 s de M8-0). `AlignmentPage.base` est la variante de base (Tâche 12) ; le mot « référence » n'est pas employé, pour ne pas le confondre avec la « vidéo par défaut du programme » de M8-0.
 
 - [ ] **Étape 1 :** écrire les tests de `ott_api.rs`, sur `TestServer` et des fixtures `HlsFixture` (Tâche 11) décrites par chaque test. Fixture principale : **4 variantes vidéo** (1080p, 720p, 360p, 180p, découpées de `ts_ref` en 3 segments), la 360p avec sa playlist en 404, la 180p décalée de 40 ms au segment 1, une `EXT-X-DISCONTINUITY` au segment 2 de la 1080p, un `DATERANGE` au segment 1 ; plus 2 rendus audio déclarés.
@@ -1028,7 +1030,7 @@ Exigences couvertes : `UI.OTT.TREE.01`, `HLS.ENC.01` (cadenas). Tests Vitest (js
 - Créer : `app/src/components/ManifestView/ManifestView.tsx`, `ManifestView.css`, `ManifestView.test.tsx`
 - Maquettes : `ManifestView`, `M8Manifeste` (onglet ; l'écran partagé `ManifesteSplit` est écarté)
 - Modifier : `app/src/components/Tabs/tabs.ts` (onglet `manifest`), `AppShell.tsx`, `SegmentsView` (colonne « origine », style, légende), `StructureTree` (« 1 min listée + 4 min 30 reconstituées », action « Reconstituer les segments non listés » sur une variante VOD), `ReportTable` (marqueur « reconstitué » ; message qui porte `manifest` : aller à la ligne), `locales/{fr,en}/ui.ftl`
-- Exigences couvertes : `UI.MANIFEST.01`, `HLS.RECON.07`. Tests Vitest (jsdom).
+- Exigences couvertes : `RPT.POS.01` (clic sur un message à ligne), `UI.MANIFEST.01`, `HLS.RECON.07`. Tests Vitest (jsdom).
 
 **Interfaces :**
 - Consomme : `manifest_text`, `reconstruct`, `SegmentView.reconstructed` et `measured`, `NodeKind::Variant.listed_s`, `reconstructed` et `reconstructed_s`, `ReportRow.manifest` (Tâche 14).
@@ -1056,7 +1058,7 @@ Exigences couvertes : `UI.OTT.TREE.01`, `HLS.ENC.01` (cadenas). Tests Vitest (js
 ### Task 18: interface, marques, Données, Transport, barre d'état
 
 **Fichiers :** `app/src/components/PositionBar/PositionBar.tsx`, `position.ts`, `app/src/components/ThumbnailBar/ThumbnailBar.tsx`, `app/src/components/DataPanel/DataPanel.tsx`, `app/src/components/TransportView/TransportView.tsx`, `app/src/components/StatusBar/StatusBar.tsx`, leurs tests, `locales/{fr,en}/ui.ftl`
-Exigences couvertes : `UI.SEG.MARKS.01`, `DATA.SEG.01`, `NET.TLS.02`, `HLS.RECON.07`. Tests Vitest (jsdom).
+Exigences couvertes : `UI.SEG.MARKS.01`, `DATA.SEG.01`, `UI.SEG.TRANSPORT.01`, `NET.TLS.02`, `HLS.RECON.07`. Tests Vitest (jsdom).
 
 **Interfaces :**
 - Consomme : `ott_marks` et `frame_data.segment`/`events` (Tâche 14), `Event::TlsInsecure`.
@@ -1066,7 +1068,7 @@ Exigences couvertes : `UI.SEG.MARKS.01`, `DATA.SEG.01`, `NET.TLS.02`, `HLS.RECON
   - `PositionBar` teinte chaque zone de `ottMarks.reconstructed` (`covers("HLS.RECON.07", "UI.SEG.MARKS.01")`) ;
   - `PositionBar` dessine N-1 limites et un losange par case d'événements ; cliquer sur un losange appelle `onEvent` (`covers("UI.SEG.MARKS.01", …)`).
   - `DataPanel` affiche le groupe « Segment » (n°, URI, copiable) et les événements actifs (`covers("DATA.SEG.01", …)`).
-  - `TransportView` affiche pour une variante le bandeau segment (index, 1re image, début, durée, URI, origine, préc./suiv.) ; Page préc./suiv. change de segment.
+  - `TransportView` affiche pour une variante le bandeau segment (index, 1re image, début, durée, URI, origine, préc./suiv.) ; Page préc./suiv. change de segment (`covers("UI.SEG.TRANSPORT.01", …)`).
   - `DataPanel` affiche l'onglet **Manifeste** quand aucune variante n'est analysée (maquette `DataPanel`).
   - `StatusBar` affiche la marque « certificat ignoré » après un `TlsInsecure`, avec l'hôte en infobulle (`covers("NET.TLS.02", …)`).
 - [ ] **Étape 2 :** lancer. Attendu : ÉCHEC.
