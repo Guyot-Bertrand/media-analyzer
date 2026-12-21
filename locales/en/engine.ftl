@@ -36,6 +36,9 @@ ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any fr
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
 store-workdir-unsafe = Work directory refused: { $dir } is not safe (reason: { $reason }).
 store-workdir-fallback-remote = The work directory is on a network file system, and so is the fallback directory { $dir }: no local directory to hold the working database.
+store-workspace-full = The workspace has reached its maximum size ({ $max } MiB, setting “Maximum workspace size”): indexing stops, partial results are kept.
+store-workspace-low-disk = The disk of the work directory { $dir } has only { $free } MiB free, less than the maximum workspace size ({ $max } MiB).
+store-workspace-busy = The workspace cannot be emptied while content is open.
 
 # Opening a file (ma-open)
 open-empty = The file is empty: nothing to analyze.

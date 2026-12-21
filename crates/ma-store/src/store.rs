@@ -747,6 +747,19 @@ impl Store {
         done.recv().map_err(|_| self.writer_error())
     }
 
+    /// Fin de l'indexation : une fois validé ce qui précède, l'écrivain tronque le journal
+    /// `-wal` (`wal_checkpoint(TRUNCATE)`), pour que la place occupée retombe à la taille du
+    /// contenu (`WORK.MAX.01`). Sans attendre : si un lecteur tient un instantané, la troncature
+    /// est remise à plus tard (essais quand l'écrivain est inoccupé, comptés dans
+    /// [`WriterStats::wal_truncations_deferred`]) ; jamais une erreur de l'indexation. Un
+    /// [`Store::flush`] qui suit rend la main après l'essai.
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn index_done(&self) -> Result<(), StoreError> {
+        self.send(Cmd::IndexDone)
+    }
+
     /// Numéro de la dernière transaction validée par l'écrivain (nombre de transactions
     /// validées depuis la création de la base, celui de [`WriterStats::commits`]) : à passer à
     /// [`Store::wait_commit`].
@@ -1520,6 +1533,7 @@ impl Store {
         }
         let failures = remove_files(&self.path);
         self.remove_failures.fetch_add(failures, Ordering::SeqCst);
+        self.workspace.forget_base(&self.path);
     }
 
     /// Nombre de suppressions de fichiers en échec lors de `discard` (jamais avalées).
