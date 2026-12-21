@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ma_core::{AudioCodec, TimeKind, TrackKind, Unit, UnitKind};
+use ma_core::{AudioCodec, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
 use ma_store::{MAX_UNIT_TICKS, PcrRow, Store, StoreOptions, TrackRow, Workspace};
 
 fn store() -> (Arc<Workspace>, Arc<Store>) {
@@ -77,10 +77,6 @@ fn unit_queries_follow_the_rules() {
         times(&s.units_starting_in(PID, 4320, 6480).unwrap()),
         [4320]
     );
-    assert_eq!(s.unaligned_count(PID, 1..=3).unwrap(), 3);
-    assert_eq!(s.unaligned_count(PID, 2..=2).unwrap(), 3);
-    assert_eq!(s.unaligned_count(PID, 4..=5).unwrap(), 0);
-    assert_eq!(s.unaligned_count(0x102, 0..=5).unwrap(), 0);
     // L'aller-retour garde tous les champs.
     assert_eq!(
         s.units_starting_in(PID, 0, 1).unwrap(),
@@ -355,5 +351,63 @@ fn untimed_units_between_two_instants() {
             unplaced: 1,
             unaligned: 0
         }
+    );
+}
+
+/// Segments de piste : écrits avec le dernier lot d'unités (validés avec lui), remplacés par
+/// (PID, segment), relus par numéro ; requêtes d'unités par segment de piste.
+#[test]
+fn track_segments_roundtrip_and_replace() {
+    let (_w, s) = store();
+    let seg = |n: u32, hi: i64, end: Option<u64>| TrackSegment {
+        pid: 0x101,
+        seg: n,
+        anchor_raw33: 126_000,
+        anchor: 126_000 + i64::from(n) * 1_000_000,
+        lo: 126_000 + i64::from(n) * 1_000_000,
+        hi,
+        first_offset: u64::from(n) * 1_000_000,
+        end_offset: end,
+    };
+    let rows: Vec<Unit> = (0..10)
+        .map(|i| {
+            frame(
+                0x101,
+                i,
+                Some(126_000 + i64::try_from(i).unwrap() * 2160),
+                Some(0),
+                0,
+            )
+        })
+        .collect();
+    s.put_units_with_segments(rows, vec![seg(0, 145_440, None)], Some((1, 145_440)))
+        .unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.track_segments(0x101).unwrap(), [seg(0, 145_440, None)]);
+    assert_eq!(s.track_segments(0x102).unwrap(), []);
+    // Segment 0 fermé, segment 1 ouvert, sans unité : remplacés, relus par numéro.
+    s.put_units_with_segments(
+        Vec::new(),
+        vec![seg(1, 1_200_000, None), seg(0, 147_600, Some(1_000_000))],
+        None,
+    )
+    .unwrap();
+    s.flush().unwrap();
+    assert_eq!(
+        s.track_segments(0x101).unwrap(),
+        [seg(0, 147_600, Some(1_000_000)), seg(1, 1_200_000, None)]
+    );
+    let in0 = s
+        .units_overlapping_in_seg(0x101, 0, 126_000 + 2160, 126_000 + 4320)
+        .unwrap();
+    assert_eq!(times(&in0), [128_160]);
+    assert_eq!(
+        s.units_overlapping_in_seg(0x101, 1, 126_000, 200_000)
+            .unwrap(),
+        []
+    );
+    assert_eq!(
+        times(&s.units_starting_in_seg(0x101, 0, 126_000, 130_320).unwrap()),
+        [126_000, 128_160]
     );
 }

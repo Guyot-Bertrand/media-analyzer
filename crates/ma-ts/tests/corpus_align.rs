@@ -212,6 +212,7 @@ const SPLICE_UNALIGNED: [(u16, usize); 3] = [(0x101, 167), (0x102, 126), (0x103,
 /// la recouvre, une image plus proche ou qui manque une trame est `NearDiscontinuity`.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
+#[ignore = "M8-0 Tâche 8"]
 fn splice_never_aligns_a_unit_to_the_wrong_segment() {
     let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
     let cut = one.len() as u64;

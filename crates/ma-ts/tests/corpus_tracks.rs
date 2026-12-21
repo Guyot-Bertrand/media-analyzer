@@ -23,8 +23,8 @@ use ma_ts::testutil::{
     AfSpec, descriptor, packet, pat, pes_bytes, pes_bytes_with_id, pes_packets, pmt, psi_packets,
 };
 use ma_ts::{
-    IndexOptions, MARGIN_TICKS, MAX_PENDING_UNITS, MESSAGES, PacketFormat, PacketScanner, TsIndex,
-    detect_format, index, probe,
+    IndexOptions, MARGIN_TICKS, MESSAGES, PacketFormat, PacketScanner, TsIndex, detect_format,
+    index, probe,
 };
 use proptest::prelude::*;
 
@@ -108,18 +108,22 @@ fn check_frames(name: &str, idx: &TsIndex, pid: u16, duration: u32) {
     }
 }
 
-/// Unités alignées dans le repère de l'index : `time = anchor + wrap_diff(pts33, anchor_raw33)`
-/// du segment retenu.
-fn check_aligned(idx: &TsIndex, video: u16, pid: u16) {
-    let segs = idx.segments(video);
+/// Unités horodatées dans le repère de leur piste : `time = anchor + wrap_diff(pts33,
+/// anchor_raw33)` de leur segment de piste, dans ses bornes, et `seg_hint == seg`.
+fn check_in_track_frame(idx: &TsIndex, pid: u16) {
+    let segs = idx.store().track_segments(pid).unwrap();
     for u in units(idx, pid) {
         let (Some(t), Some(seg), Some(p)) = (u.time, u.seg, u.pts33) else {
-            panic!("{pid:#x} unité {} non alignée : {u:?}", u.seq);
+            panic!("{pid:#x} unité {} sans instant : {u:?}", u.seq);
         };
         let s = segs.iter().find(|s| s.seg == seg).unwrap();
         let d = (p.wrapping_sub(s.anchor_raw33) & MASK_33) as i64;
         let d = if d >= 1 << 32 { d - WRAP } else { d };
         assert_eq!(t, s.anchor + d, "{pid:#x} unité {}", u.seq);
+        assert!((s.lo..=s.hi).contains(&t), "{pid:#x} unité {}", u.seq);
+        assert_eq!(u.seg_hint, seg, "{pid:#x} unité {}", u.seq);
+        assert!(u.offset >= s.first_offset);
+        assert!(s.end_offset.is_none_or(|e| u.offset < e));
     }
 }
 
@@ -132,7 +136,7 @@ fn audio_frames_match_ffprobe() {
     check_frames("ts_tracks", &idx, 0x102, 2880);
     check_frames("ts_tracks", &idx, 0x103, 1920);
     for pid in [0x101, 0x102, 0x103] {
-        check_aligned(&idx, 0x100, pid);
+        check_in_track_frame(&idx, pid);
     }
     assert!(
         sink.messages.iter().all(|m| m.id != "ts-audio-resync"),
@@ -211,7 +215,7 @@ fn subtitle_and_teletext_units_are_pes() {
     assert_eq!(tt[1].time_kind, TimeKind::Arrival);
     assert!(tt[1].pts33.is_some());
     for pid in [0x104, 0x105] {
-        check_aligned(&idx, 0x100, pid);
+        check_in_track_frame(&idx, pid);
     }
 }
 
@@ -260,7 +264,7 @@ fn scte35_sections_have_arrival_time() {
     assert_eq!(private.len(), 1);
     assert_eq!(private[0].kind, UnitKind::Section);
     assert_eq!(private[0].time_kind, TimeKind::Arrival);
-    check_aligned(&idx, 0x100, 0x1F4);
+    check_in_track_frame(&idx, 0x1F4);
 }
 
 #[test]
@@ -270,11 +274,11 @@ fn all_programs_have_units() {
     let structure = idx.structure();
     let mut audio = 0;
     for prog in &structure.programs {
-        let video = idx.reference_video(prog.number).unwrap();
+        assert!(idx.reference_video(prog.number).is_some());
         for es in &prog.streams {
             if es.stream_type == 0x03 || es.stream_type == 0x04 {
                 check_frames(name, &idx, es.pid, 2160);
-                check_aligned(&idx, video, es.pid);
+                check_in_track_frame(&idx, es.pid);
                 audio += 1;
             }
         }
@@ -367,7 +371,7 @@ fn audio_pts_wrap_matches_ffprobe() {
     let (idx, _) = index_file(name);
     for (pid, duration) in [(0x101, 2160), (0x102, 2880), (0x103, 1920)] {
         check_frames(name, &idx, pid, duration);
-        check_aligned(&idx, 0x100, pid);
+        check_in_track_frame(&idx, pid);
         let got = units(&idx, pid);
         assert!(
             got.windows(2).any(|w| w[1].pts33 < w[0].pts33),
@@ -536,8 +540,10 @@ fn unrecognized_audio_falls_back_to_pes() {
     }
 }
 
+/// Programme sans vidéo : unités horodatées dans le repère de leur piste (spec M8-0 §6.1), PTS
+/// déroulé à travers le bouclage.
 #[test]
-fn units_of_a_program_without_video_have_raw_pts_only() {
+fn units_of_a_program_without_video_are_timed() {
     const AUDIO: u16 = 0x101;
     let mut ts = Ts::default();
     ts.tables(AUDIO, &[(0x03, AUDIO, &[])]);
@@ -568,7 +574,8 @@ fn units_of_a_program_without_video_have_raw_pts_only() {
             TimeKind::Derived
         };
         assert_eq!(u.time_kind, kind);
-        assert_eq!((u.time, u.seg, u.seg_hint), (None, None, 0));
+        let t = (first + k * MP2_TICKS) as i64;
+        assert_eq!((u.time, u.seg, u.seg_hint), (Some(t), Some(0), 0));
         assert_eq!(u.duration, Some(MP2_TICKS as u32));
     }
     let resync: Vec<_> = sink
@@ -587,8 +594,10 @@ fn units_of_a_program_without_video_have_raw_pts_only() {
     );
 }
 
+/// Vidéo sans RAP (rien de publié avant la fin) : les unités n'attendent aucune vidéo, toutes
+/// horodatées dans le repère de leur piste, en un seul segment.
 #[test]
-fn pending_units_are_bounded() {
+fn units_never_wait_for_the_video() {
     const AUDIO: u16 = 0x101;
     const FRAMES: usize = 100_000;
     const PER_PES: usize = 25;
@@ -613,21 +622,17 @@ fn pending_units_are_bounded() {
         ..IndexOptions::default()
     };
     let (idx, _) = index_bytes(ts.bytes(), &opts);
-    assert!(
-        idx.unit_queue_peak() <= MAX_PENDING_UNITS,
-        "{}",
-        idx.unit_queue_peak()
-    );
-    assert!(idx.unit_queue_peak() > MAX_PENDING_UNITS / 2);
     let got = units(&idx, AUDIO);
     assert_eq!(got.len(), FRAMES);
-    assert!(got.iter().all(|u| u.time.is_none() && u.pts33.is_some()));
-    assert!(got.iter().all(|u| u.seg.is_none()));
+    assert!(got.iter().all(|u| u.seg == Some(0) && u.pts33.is_some()));
+    assert!(got.windows(2).all(|w| w[1].time > w[0].time));
+    check_in_track_frame(&idx, AUDIO);
+    assert_eq!(idx.store().track_segments(AUDIO).unwrap().len(), 1);
 }
 
 #[test]
 fn units_are_resolved_while_indexing() {
-    // Avec une vidéo à RAP, la file se vide au fil des publications (aucun débordement).
+    // Avec une vidéo à RAP : unités et horizon publiés au fil de l'indexation.
     const AUDIO: u16 = 0x101;
     let mut ts = Ts::default();
     ts.tables(0x100, &[(0x02, 0x100, &[]), (0x03, AUDIO, &[])]);
@@ -646,15 +651,13 @@ fn units_are_resolved_while_indexing() {
         ..IndexOptions::default()
     };
     let (idx, _) = index_bytes(ts.bytes(), &opts);
-    // 2 000 images (80 s) : la file reste sous quelques secondes d'unités.
-    assert!(idx.unit_queue_peak() < 1_000, "{}", idx.unit_queue_peak());
     let got = units(&idx, AUDIO);
     assert_eq!(got.len(), 667 * 5);
-    check_aligned(&idx, 0x100, AUDIO);
+    check_in_track_frame(&idx, AUDIO);
     let horizon = idx.store().unit_horizon(1).unwrap();
     let last = idx.segments(0x100).last().unwrap().hi;
     assert_eq!(horizon, last);
-    assert_eq!((MARGIN_TICKS, MAX_PENDING_UNITS), (180_000, 65_536));
+    assert_eq!(MARGIN_TICKS, 180_000);
 }
 
 #[test]
@@ -765,45 +768,102 @@ proptest! {
             let u = out.store().units(t.pid, 0..u64::MAX).unwrap();
             prop_assert!(u.iter().enumerate().all(|(k, u)| u.seq == k as u64));
         }
-        prop_assert!(out.unit_queue_peak() <= MAX_PENDING_UNITS);
     }
 }
 
-/// C15 : `ts_tracks` bout à bout (PTS qui recule de 4 s, deux segments qui couvrent les mêmes
-/// PTS bruts) : toute unité alignée l'est dans le segment de sa copie ; seules des unités proches
-/// du changement restent non alignées, jamais rattachées au hasard.
+/// `ts_tracks` bout à bout (PTS et PCR qui reculent de 4 s) : chaque unité horodatée l'est dans
+/// le segment de piste de sa copie, jamais dans l'autre.
 #[test]
 fn back_to_back_units_are_never_aligned_at_random() {
     let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
     let cut = one.len() as u64;
     let data = [one.clone(), one].concat();
     let (idx, _) = index_bytes(data, &IndexOptions::default());
-    let segs = idx.segments(0x100);
-    assert_eq!(segs.len(), 2, "{segs:?}");
-    let change = segs[1].start_offset;
     for pid in [0x101, 0x102, 0x103] {
         let got = units(&idx, pid);
-        let mut unaligned = 0;
         for u in &got {
+            let copy = u32::from(u.offset >= cut);
+            assert_eq!(
+                u.seg_hint, copy,
+                "{pid:#x} unité {} : mauvaise copie",
+                u.seq
+            );
             let Some(seg) = u.seg else {
-                // Sans instant (trame abîmée au raccord) ou non alignée près du changement.
-                unaligned += usize::from(u.pts33.is_some());
-                assert!(u.offset.abs_diff(change) < 2_000_000, "{pid:#x} {u:?}");
+                // Sans instant : trame abîmée au raccord seulement.
+                assert!(u.offset.abs_diff(cut) < 2_000_000, "{pid:#x} {u:?}");
                 continue;
             };
-            let copy = u32::from(u.offset >= cut);
             assert_eq!(seg, copy, "{pid:#x} unité {} : mauvaise copie", u.seq);
         }
-        // Fenêtre de C15 : ± MARGIN_TICKS d'arrivée autour du changement, soit 4 s de trames
-        // au plus (2 × 2 s), sur des copies de 4 s.
-        let per_4s = (4 * 90_000 / got[0].duration.unwrap()) as usize + 1;
-        assert!(unaligned <= per_4s, "{pid:#x} : {unaligned} non alignées");
         for copy in [0, 1] {
             assert!(
                 got.iter().any(|u| u.seg == Some(copy)),
                 "{pid:#x} copie {copy}"
             );
         }
+        check_in_track_frame(&idx, pid);
+    }
+}
+
+/// PID des pistes de `ts_tracks`.
+const TS_TRACKS_PIDS: [u16; 7] = [0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x1F4];
+
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn track_segments_of_ts_tracks() {
+    let (idx, _) = index_file("ts_tracks");
+    for pid in TS_TRACKS_PIDS {
+        let segs = idx.store().track_segments(pid).unwrap();
+        assert_eq!(segs.len(), 1, "{pid:#x} : {segs:?}");
+        let s = segs[0];
+        let got = units(&idx, pid);
+        assert_eq!((s.pid, s.seg, s.end_offset), (pid, 0, None), "{pid:#x}");
+        assert_eq!(s.first_offset, got[0].offset, "{pid:#x}");
+        let times: Vec<i64> = got.iter().filter_map(|u| u.time).collect();
+        assert_eq!(s.lo, *times.iter().min().unwrap(), "{pid:#x}");
+        assert_eq!(s.hi, *times.iter().max().unwrap(), "{pid:#x}");
+        // 1er segment : ancré au PTS brut de sa 1re unité horodatée.
+        let first = got.iter().find(|u| u.pts33.is_some()).unwrap();
+        assert_eq!(
+            (s.anchor_raw33, s.anchor),
+            (first.pts33.unwrap(), first.pts33.unwrap() as i64),
+            "{pid:#x}"
+        );
+        check_in_track_frame(&idx, pid);
+    }
+}
+
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn track_segments_of_concatenated_copies() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let cut = one.len() as u64;
+    let data = [one.clone(), one].concat();
+    let (idx, _) = index_bytes(data, &IndexOptions::default());
+    // La 2e copie ouvre une époque PCR au 1er PCR qu'elle porte (ses 3 premiers paquets sont
+    // SDT, PAT et PMT).
+    let epochs = idx.epochs(1);
+    assert_eq!(epochs.len(), 2, "{epochs:?}");
+    let e1 = epochs[1].first_offset;
+    assert!((cut..cut + 16 * 188).contains(&e1), "{e1} contre {cut}");
+    for pid in TS_TRACKS_PIDS {
+        let segs = idx.store().track_segments(pid).unwrap();
+        let got = units(&idx, pid);
+        if got.iter().all(|u| u.offset < cut) {
+            // Piste sans unité dans la 2e copie (une seule section 0x106 ?) : un segment.
+            assert_eq!(segs.len(), 1, "{pid:#x}");
+            continue;
+        }
+        assert_eq!(segs.len(), 2, "{pid:#x} : {segs:?}");
+        let second = got.iter().find(|u| u.offset >= cut).unwrap();
+        assert_eq!(segs[1].first_offset, second.offset, "{pid:#x}");
+        // Fin du 1er segment : la fin de son époque (1er PCR de la 2e copie), avant la 1re
+        // unité de la piste dans la 2e copie ; rien de la 1re copie au-delà.
+        assert_eq!(segs[0].end_offset, Some(e1.min(second.offset)), "{pid:#x}");
+        assert!(segs[0].end_offset.unwrap() >= cut, "{pid:#x}");
+        assert_eq!(segs[1].end_offset, None, "{pid:#x}");
+        assert!(segs[1].anchor > segs[0].hi, "{pid:#x}");
+        check_in_track_frame(&idx, pid);
     }
 }
 

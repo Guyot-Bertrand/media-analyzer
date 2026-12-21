@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Message, Unit};
+use ma_core::{Message, TrackSegment, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
@@ -23,7 +23,9 @@ use crate::report::ReportWriter;
 use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
 use crate::store::TextRenderer;
 use crate::tr::{self, TrBatch};
-use crate::units::{PcrRow, TrackRow, insert_pcrs, insert_tracks, insert_units};
+use crate::units::{
+    PcrRow, TrackRow, insert_pcrs, insert_track_segments, insert_tracks, insert_units,
+};
 
 /// Retenue de test (`Cmd::Hold`) : relâchement, point de synchronisation (prise de la
 /// retenue), compte des lots joints à sa transaction pendant la retenue.
@@ -74,8 +76,10 @@ pub(crate) enum Cmd {
     /// dépendent.
     ParamSets(Vec<ParamSetRow>),
     Tracks(Vec<TrackRow>),
+    /// Unités, segments de leurs pistes (remplacés) et horizon d'un programme.
     Units {
         rows: Vec<Unit>,
+        segments: Vec<TrackSegment>,
         horizon: Option<(u16, i64)>,
     },
     /// Messages du rapport de l'analyse `run` (lot de `MESSAGE_BATCH` au plus).
@@ -443,9 +447,14 @@ fn apply(
             insert_tracks(tx, &rows)?;
             p.rows += rows.len() as u64;
         }
-        Cmd::Units { rows, horizon } => {
+        Cmd::Units {
+            rows,
+            segments,
+            horizon,
+        } => {
             insert_units(tx, &rows)?;
-            p.rows += rows.len() as u64;
+            insert_track_segments(tx, &segments)?;
+            p.rows += (rows.len() + segments.len()) as u64;
             p.horizons.extend(horizon);
         }
         Cmd::Messages { run, msgs } => {
