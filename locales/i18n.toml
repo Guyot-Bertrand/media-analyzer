@@ -122,6 +122,8 @@ same_text = [
     "key-right",
     "recent-size-unknown",
     "report-family-tr101290",
+    "report-family-hls",
+    "export-family-hls",
     "report-group-count",
     "report-row-hover-tip",
     "report-total",

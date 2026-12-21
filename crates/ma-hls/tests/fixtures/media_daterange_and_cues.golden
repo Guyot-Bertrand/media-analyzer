@@ -1,0 +1,14 @@
+media version=Some(3) target=Some(6) seq=0 disc_seq=0 type=None endlist=true independent_segments=false live=false
+  segment l5 #0 http://h/p/q/s0.ts dur=6 range=None disc=false pdt=Some("2026-12-19T10:00:00Z") map=None
+  segment l9 #1 http://h/p/q/s1.ts dur=6 range=None disc=false pdt=None map=None
+  segment l12 #2 http://h/p/q/s2.ts dur=6 range=None disc=false pdt=None map=None
+  segment l16 #3 http://h/p/q/s3.ts dur=6 range=None disc=false pdt=None map=None
+  segment l20 #4 http://h/p/q/s4.ts dur=6 range=None disc=false pdt=None map=None
+  daterange l7 seg1 id="pub-1" class=Some("com.example.ad") start="2026-12-19T10:00:06Z" end=None dur=None planned=Some(30.0) out=Some(21) in=None cmd=None end_on_next=false
+  daterange l14 seg3 id="pub-1" class=None start="2026-12-19T10:00:06Z" end=Some("2026-12-19T10:00:18Z") dur=Some(12.0) planned=None out=None in=Some(3) cmd=None end_on_next=false
+  daterange l18 seg4 id="pub-2" class=Some("c") start="2026-12-19T10:00:24+00:00" end=None dur=None planned=None out=None in=None cmd=None end_on_next=true
+  cue l8 seg1 Out { duration: Some(30.0) }
+  cue l11 seg2 OutCont
+  cue l15 seg3 In
+  cue l19 seg4 Out { duration: Some(12.0) }
+  cue l22 seg5 In

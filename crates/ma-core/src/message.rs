@@ -21,6 +21,8 @@ pub enum Family {
     Tr101290,
     /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
     Syntax,
+    /// Manifestes HLS (sous-famille : « Parsing » pour la lecture et la syntaxe, `ma-hls`).
+    Hls,
 }
 
 /// Valeur de paramètre. `Text` ne porte que des noms normatifs ou des chemins, jamais de phrase.

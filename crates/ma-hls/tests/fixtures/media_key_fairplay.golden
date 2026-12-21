@@ -1,0 +1,8 @@
+media version=Some(6) target=Some(6) seq=0 disc_seq=0 type=None endlist=true independent_segments=false live=false
+  segment l5 #0 http://h/p/q/s0.ts dur=6 range=None disc=false pdt=None map=None
+    key l4 SampleAes uri=Some("skd://k1") iv=None keyformat=Some("com.apple.streamingkeydelivery")
+  segment l8 #1 http://h/p/q/s1.ts dur=6 range=None disc=false pdt=None map=None
+    key l7 Aes128 uri=Some("http://h/p/q/key.bin") iv=Some("0x000102030405060708090A0B0C0D0E0F") keyformat=None
+  segment l12 #2 http://h/p/q/s2.mp4 dur=6 range=None disc=false pdt=None map=Some(("http://h/p/q/init.mp4", Some((720, 0))))
+finding l4 Warning hls-encrypted [("method", Text("SAMPLE-AES")), ("uri", Text("skd://k1")), ("keyformat", Text("com.apple.streamingkeydelivery")), ("drm", Text("FairPlay"))]
+finding l7 Warning hls-encrypted [("method", Text("AES-128")), ("uri", Text("http://h/p/q/key.bin")), ("keyformat", Text("none")), ("drm", Text("none"))]

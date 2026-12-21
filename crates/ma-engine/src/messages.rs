@@ -418,6 +418,11 @@ pub(crate) const EXPORT_FAMILY_SYNTAX: MsgDef = MsgDef {
     id: "export-family-syntax",
     params: &[],
 };
+/// Famille : HLS.
+pub(crate) const EXPORT_FAMILY_HLS: MsgDef = MsgDef {
+    id: "export-family-hls",
+    params: &[],
+};
 
 // Export du contenu d'une vue (`export/views.rs`) : titres, séparateurs, titres des colonnes,
 // libellés des données Séquence et Image, valeurs d'énumération rendues.
@@ -1052,6 +1057,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FAMILY_DECODE,
     EXPORT_FAMILY_TR101290,
     EXPORT_FAMILY_SYNTAX,
+    EXPORT_FAMILY_HLS,
     EXPORT_VIEW_TITLE_STRUCTURE,
     EXPORT_VIEW_TITLE_SYNTAX_TREE,
     EXPORT_VIEW_TITLE_FRAME_DATA,

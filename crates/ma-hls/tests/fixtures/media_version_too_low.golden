@@ -1,0 +1,3 @@
+media version=Some(3) target=Some(6) seq=0 disc_seq=0 type=None endlist=true independent_segments=false live=false
+  segment l4 #0 http://h/p/q/a.ts dur=6 range=Some((1000, 0)) disc=false pdt=None map=None
+finding l5 Error hls-version-too-low [("feature", Text("EXT-X-BYTERANGE")), ("required", UInt(4)), ("version", UInt(3))]
