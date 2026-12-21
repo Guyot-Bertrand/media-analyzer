@@ -64,6 +64,13 @@ impl Candidate {
         from.saturating_add(self.delta) <= k.hi.saturating_add(TIME_SLACK_TICKS)
             && to.saturating_add(self.delta) > k.lo.saturating_sub(TIME_SLACK_TICKS)
     }
+
+    /// La fenêtre qui finit à `to` (repère de la vidéo), traduite dans celui de la piste, tombe
+    /// sous `lo − 2 s` : écartée par le bas (définitif, `lo` ne bouge plus qu'à la marge près).
+    #[must_use]
+    pub fn below(&self, to: i64) -> bool {
+        to.saturating_add(self.delta) <= self.track_seg.lo.saturating_sub(TIME_SLACK_TICKS)
+    }
 }
 
 /// Décalage entre le repère du segment `video` et celui du segment `track` (voir le module).
