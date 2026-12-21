@@ -27,6 +27,8 @@ mod corpus;
 mod corrupt;
 mod frame_code;
 #[cfg(feature = "http")]
+pub mod hls;
+#[cfg(feature = "http")]
 pub mod http;
 mod memory;
 mod oracle;

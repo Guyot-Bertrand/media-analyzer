@@ -404,6 +404,13 @@ impl TsFile {
         Some(self.failure().map_or(Ok(()), Err))
     }
 
+    /// Jeton d'annulation de l'indexation (celui de [`TsFile::cancel`]) : un observateur de la
+    /// passe le lève pour l'arrêter (borne de l'espace de travail, `ma-open`).
+    #[must_use]
+    pub fn cancel_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
     /// Demande l'arrêt de l'indexation (au bloc suivant) ; l'index partiel reste valable.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);

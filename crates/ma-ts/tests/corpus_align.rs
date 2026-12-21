@@ -27,8 +27,8 @@ use ma_ts::testutil::{
     rewrite_video_pes, section, section_of,
 };
 use ma_ts::{
-    AlignError, IndexOptions, MARGIN_TICKS, PacketFormat, Segment, TsFile, TsIndex, detect_format,
-    index, probe,
+    AlignError, IndexError, IndexOptions, MARGIN_TICKS, PacketFormat, Segment, TsFile, TsIndex,
+    detect_format, index, probe,
 };
 
 mod common;
@@ -1075,6 +1075,29 @@ impl ReadAt for CancelAt {
         }
         self.inner.read_at(offset, buf)
     }
+}
+
+/// Annulation levée pendant la lecture du dernier bloc, après le dernier point de contrôle
+/// (M8a, Tâche 11 : borne de l'espace de travail vue par un observateur au dernier point de
+/// contrôle) : la passe s'arrête `Cancelled`, l'index n'est jamais vu complet.
+#[test]
+fn cancel_after_last_checkpoint_is_honoured() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let src = CancelAt {
+        at: data.len() as u64,
+        inner: MemSource::new(data),
+        cancel: Arc::clone(&cancel),
+    };
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let opts = IndexOptions {
+        chunk_size: 16 << 10,
+        ..IndexOptions::default()
+    };
+    let mut sink = VecSink::default();
+    let r = index(&src, 0, &out, &opts, &mut sink, &cancel);
+    assert!(matches!(r, Err(IndexError::Cancelled)), "{r:?}");
+    assert!(!out.progress().complete);
 }
 
 /// Indexation de `ts_tracks` annulée à mi-fichier (M8-0, Tâche 7) : l'horizon de chaque piste,

@@ -3905,7 +3905,8 @@ fn halt(
     e
 }
 
-#[allow(clippy::too_many_arguments)]
+// Boucle de la passe en un seul endroit (contrôles, lecture, reprise, fin).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn index_pass(
     src: &dyn ReadAt,
     start: u64,
@@ -3925,7 +3926,7 @@ fn index_pass(
     let mut ix = Indexer::new(out, opts.syntax, &opts.discontinuities);
     let mut checks = Checks::new(start, opts);
     let mut done = start;
-    let observed = !obs.is_empty();
+    let observed = obs.wants_events();
     let mut held = BadSyncRun::new(format.size() as u64);
     #[cfg(feature = "test-hooks")]
     let mut first_check = true;
@@ -4006,6 +4007,12 @@ fn index_pass(
         };
         held.clear();
         scanner.restart(at);
+    }
+    // Annulation demandée après le dernier point de contrôle (par un observateur qui y a vu la
+    // borne de l'espace de travail, ou pendant la fin du flux) : arrêt comme au cours de la
+    // passe, jamais un index complet.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(halt(&mut ix, obs, sink, done, IndexError::Cancelled));
     }
     ix.finish(sink);
     ix.flush_syntax(sink);
@@ -4095,7 +4102,7 @@ pub(crate) fn spawn_index_then(
         .name("ma-index".into())
         .spawn(move || {
             let mut observers = pending.take();
-            index_then(
+            let r = index_then(
                 &*src,
                 start,
                 &out,
@@ -4104,7 +4111,15 @@ pub(crate) fn spawn_index_then(
                 &flag,
                 after,
                 &mut observers,
-            )
+            );
+            // Arrêt sur annulation (fermeture, borne de l'espace de travail) : une fois les
+            // messages du puits envoyés, le journal `-wal` est tronqué comme à la fin
+            // (WORK.MAX.01) ; sans effet sur une base supprimée.
+            if matches!(r, Err(IndexError::Cancelled)) {
+                drop(sink);
+                let _ = out.store().index_done();
+            }
+            r
         });
     let (thread, spawn_error) = match spawned {
         Ok(t) => (Some(t), None),

@@ -536,11 +536,16 @@ fn reader_can_open_other_locations_through_the_resolver() {
 #[test]
 fn registry_order_and_names() {
     let reg = Registry::mvp();
-    assert_eq!(reg.names(), vec!["ts", "raw-es"]);
+    // M8a (Tâche 11) : le lecteur HLS (tête `#EXTM3U`) passe avant le TS et les ES bruts.
+    assert_eq!(reg.names(), vec!["hls", "ts", "raw-es"]);
+    assert_eq!(
+        reg.detect(b"\xEF\xBB\xBF#EXTM3U\n#EXT-X-VERSION:3\n"),
+        Some((0, FormatKind::Other("hls")))
+    );
     let ts = std::fs::read(corpus_file("ts_ref")).unwrap();
-    assert!(matches!(reg.detect(&ts), Some((0, FormatKind::Ts { .. }))));
+    assert!(matches!(reg.detect(&ts), Some((1, FormatKind::Ts { .. }))));
     let es = std::fs::read(corpus_file("es_hevc")).unwrap();
-    assert_eq!(reg.detect(&es), Some((1, FormatKind::RawEs(Codec::Hevc))));
+    assert_eq!(reg.detect(&es), Some((2, FormatKind::RawEs(Codec::Hevc))));
     assert_eq!(reg.detect(b"texte"), None);
     // Même placé en tête, le lecteur d'ES ne prend jamais un TS pour un ES brut (une seule règle
     // de synchronisation TS, celle de `ma_ts::detect_format`, sur toute la tête).

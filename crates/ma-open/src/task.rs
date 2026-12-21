@@ -238,10 +238,11 @@ impl Job {
         choice: Option<ForcedFormat>,
     ) -> Result<Arc<dyn MediaFile>, OpenError> {
         let resolver = Arc::clone(&self.resolver);
-        let (input, reader, kind) = match choice {
+        let (mut input, reader, kind) = match choice {
             Some(c) => self.registry.probe_as(loc, resolver, c)?,
             None => self.registry.probe(loc, resolver)?,
         };
+        input.workspace = Some(Arc::clone(&self.workspace));
         if self.shared.abandoned() {
             return Err(OpenError::Abandoned);
         }

@@ -56,6 +56,19 @@ open-analysis-settings = Analysis settings refused: a duration is zero or the me
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
 ott-too-many-segments = The playlist has { $count } segments, beyond the limit of { $max } segments.
 ott-plan-overflow = The playlist describes out-of-range byte ranges (EXT-X-BYTERANGE): the variant is not opened.
+ott-segment-lost = Segment { $number } missing: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] segment too large
+        [cancelled] read cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }. Indexing resumes at the next segment, marked discontinuous.
+ott-encrypted-not-indexed = Encrypted variant ({ $method }): the segment table is read, but the content is not indexed (no byte is ever decrypted).
+ott-encrypted-no-decode = Encrypted variant ({ $method }): the transport stream is indexed, but pictures are neither decoded nor checked (their data is encrypted).
+ott-audio-rendition-m9 = Separate audio rendition “{ $name }”: only the segment table and events are read; audio analysis will come in a later version.
 
 # TR 101 290 checks (ma-tr101290)
 tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.

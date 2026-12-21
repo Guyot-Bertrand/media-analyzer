@@ -56,6 +56,19 @@ open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
 ott-too-many-segments = La playlist compte { $count } segments, au-delà de la limite de { $max } segments.
 ott-plan-overflow = La playlist décrit des plages d'octets hors limites (EXT-X-BYTERANGE) : la variante n'est pas ouverte.
+ott-segment-lost = Segment { $number } absent : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide ou incomplète
+        [too-large] segment trop grand
+        [cancelled] lecture annulée
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }. L'indexation reprend au segment suivant, marqué discontinu.
+ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des segments est lue, mais le contenu n'est pas indexé (aucun octet n'est déchiffré).
+ott-encrypted-no-decode = Variante chiffrée ({ $method }) : le flux de transport est indexé, mais les images ne sont ni décodées ni contrôlées (leurs données sont chiffrées).
+ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la table des segments et les événements sont lus ; l'analyse audio viendra dans une version ultérieure.
 
 # Contrôles TR 101 290 (ma-tr101290)
 tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.

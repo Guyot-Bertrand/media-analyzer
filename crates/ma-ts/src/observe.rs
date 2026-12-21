@@ -102,6 +102,14 @@ pub trait PacketObserver: Send {
     /// Passe interrompue ou observateur en échec (C10) : `Cancelled` sur une annulation, `Failed`
     /// sinon. L'observateur écrit ses résultats partiels et clôt son analyse.
     fn abort(&mut self, status: RunStatus);
+
+    /// L'observateur reçoit les événements du scanner (`event`, `reference_time`). Faux : il ne
+    /// suit que les points de contrôle, les publications et la fin de passe (garde de l'espace
+    /// de travail, messages d'une source segmentée) ; une passe dont aucun observateur ne veut
+    /// les événements ne calcule pas l'horloge d'arrivée. Défaut : vrai.
+    fn wants_events(&self) -> bool {
+        true
+    }
 }
 
 /// Offset d'un événement : celui du créneau, ou du 1er octet perdu d'une reprise.
@@ -129,6 +137,10 @@ pub(crate) struct Observers<'a> {
     list: &'a mut [Box<dyn PacketObserver>],
     clock: ArrivalClock,
     open: Vec<bool>,
+    /// Observateurs qui veulent les événements ([`PacketObserver::wants_events`]).
+    wants: Vec<bool>,
+    /// L'un au moins les veut.
+    events: bool,
     /// Discontinuités déclarées (`IndexOptions::discontinuities`) : le PCR suivant de chaque PID
     /// de PCR est lu par l'horloge comme s'il portait `discontinuity_indicator`.
     disc: DiscCursor,
@@ -137,22 +149,27 @@ pub(crate) struct Observers<'a> {
 impl<'a> Observers<'a> {
     pub(crate) fn new(list: &'a mut [Box<dyn PacketObserver>], opts: &IndexOptions) -> Self {
         let open = vec![true; list.len()];
+        let wants: Vec<bool> = list.iter().map(|o| o.wants_events()).collect();
+        let events = wants.contains(&true);
         Observers {
             list,
             clock: ArrivalClock::new(),
             open,
+            wants,
+            events,
             disc: opts.discontinuities.cursor(),
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.list.is_empty()
+    /// Un observateur au moins veut les événements du scanner.
+    pub(crate) fn wants_events(&self) -> bool {
+        self.events
     }
 
-    /// Un événement : l'horloge prend le PCR du paquet, puis chaque observateur ouvert reçoit
-    /// l'événement et son arrivée. Sans observateur, rien n'est calculé.
+    /// Un événement : l'horloge prend le PCR du paquet, puis chaque observateur ouvert qui veut
+    /// les événements le reçoit avec son arrivée. Sans un tel observateur, rien n'est calculé.
     pub(crate) fn event(&mut self, ev: &ScanEvent<'_>) {
-        if self.list.is_empty() {
+        if !self.events {
             return;
         }
         if !matches!(ev, ScanEvent::Resync { .. }) && self.disc.hit(event_offset(ev)) {
@@ -167,8 +184,8 @@ impl<'a> Observers<'a> {
         }
         let arrival = self.clock.arrival(event_offset(ev));
         let reference = self.clock.reference_time();
-        for (o, open) in self.list.iter_mut().zip(&self.open) {
-            if *open {
+        for ((o, open), wants) in self.list.iter_mut().zip(&self.open).zip(&self.wants) {
+            if *open && *wants {
                 o.reference_time(reference);
                 o.event(ev, arrival);
             }
