@@ -1,103 +1,114 @@
-//! Alignement des unités des autres pistes sur une image (spec M2b §3.2, §5, §10.5 ;
-//! DATA.ALIGN.01) : « une image et tout ce qui l'accompagne ».
+//! Alignement des unités des autres pistes sur une image (spec M2b §3.2, §5, §10.5 ; spec M8-0
+//! §6 ; DATA.ALIGN.01) : « une image et tout ce qui l'accompagne ».
 //!
 //! # Règle
 //!
-//! Pour l'image de rang de présentation N de la vidéo V :
+//! Chaque vidéo d'un programme est alignée **dans son propre repère** : aucune vidéo de
+//! référence, aucune image jumelle (le compromis de M7 a disparu). Pour l'image de rang de
+//! présentation N de la vidéo V :
 //!
 //! - **T** = PTS de l'index de l'image ; **D** = PTS de l'index de l'image N + 1 − T si elle est
-//!   publiée, sinon T − PTS de l'image N − 1, sinon 3600 ; **s** = segment de l'image (le
-//!   dernier dont la 1re image en décodage précède ou est l'image) ;
-//! - les instants des unités sont ramenés dans le repère de la **vidéo de référence** du
-//!   programme (1re vidéo analysée et indexée dans l'ordre de la PMT) seulement. Compromis M7
-//!   (spec M7 partie 3, § 4) : toutes les vidéos d'un programme sont supposées partager cadence,
-//!   PTS et images clés. Pour une vidéo V2 qui n'est pas la vidéo de référence R de son
-//!   programme (1er programme qui la déclare), l'alignement de l'image N de V2 est celui de
-//!   l'image de R de **même PTS du flux** (vérifié sur l'AU de R : un PTS d'index relevé par
-//!   R20 ne compte pas ; une image sans PTS, `pts_estimated`, d'un côté ou de l'autre, n'est
-//!   jamais jumelle) et à au plus [`MUX_SKEW_LIMIT_S`] secondes de paquets (au débit moyen de R)
-//!   de l'image de V2 dans le fichier (les numéros de segment sont propres à chaque PID : les
-//!   segments de R examinés sont ceux qui peuvent porter une image dans cette borne). Rendu
-//!   pour V2 (`video_pid`, `pres_idx` de V2) ; `captions` est lu dans l'image de V2. Deux
-//!   jumelles dans la borne (ambigu) ou un PTS estimé : `AlignError::NoReferenceFrame`. Aucune
-//!   jumelle dans la borne, débit de R pas encore connu, ou (pendant l'indexation) R pas encore
-//!   publiée au-delà de la borne après l'image de V2 : `NotPublished` tant que l'indexation
-//!   n'est pas complète (la jumelle peut encore venir), `NoReferenceFrame` ensuite ;
-//!   jamais une image voisine ni d'un autre moment. Jamais de partage entre deux programmes.
-//!   `NotReferenceVideo` : vidéo indexée qu'aucun programme ne déclare. Solution propre, plus
-//!   tard (même § 4) : un repère par vidéo ;
-//! - pistes : celles du programme de V (`TrackRow::program`, 1er programme qui déclare le PID :
-//!   un PID partagé par deux programmes n'est aligné que dans le premier), par PID croissant ;
-//! - unités, selon `TrackKind::rule` :
-//!   - `Overlap` (trames audio) : `units_overlapping(pid, T, T + D)` ;
-//!   - `LastAtOrBefore` (sous-titres, Teletext, audio en PES) : `last_unit_at_or_before(pid, s,
-//!     T)` ;
-//!   - `StartsIn` (SCTE-35, données, sections) : `units_starting_in(pid, T, T + D)` ;
-//!
-//!   pour `Overlap` et `StartsIn`, seules les unités du segment s sont gardées : une unité d'un
-//!   autre segment dont l'instant tombe dans `[T, T + D)` (audio du segment suivant qui précède
-//!   sa 1re image) n'accompagne pas cette image ;
+//!   publiée, sinon T − PTS de l'image N − 1, sinon 3600 ; **s** = segment de V de l'image (le
+//!   dernier dont la 1re image en décodage précède ou est l'image) ; **o** = position du paquet
+//!   où l'image commence ;
+//! - **programme** : celui de V (`TsIndex::program_of_video`, 1er programme qui la déclare) ; une
+//!   vidéo indexée qu'aucun programme ne déclare (plus) : `AlignError::NotReferenceVideo` ;
+//! - **pistes** : celles du programme de V (`TrackRow::program`, 1er programme qui déclare le
+//!   PID : un PID partagé par deux programmes n'est aligné que dans le premier), par PID
+//!   croissant ; jamais de partage entre programmes ;
+//! - **écart de multiplexage** : [`MUX_SKEW_LIMIT_S`] (2 s) au débit TS médian du fichier
+//!   d'après les PCR (`TsIndex::ts_rate_bps`, [`crate::ArrivalClock`]), le même pour toutes les
+//!   vidéos ; tant que ce débit n'est pas connu (avant le 2e intervalle de PCR valide), toute
+//!   piste est `Partial` ; un index complet sans débit (fichier sans PCR) ne borne pas la
+//!   position : tous les segments de la piste sont candidats et seul le temps les départage ;
+//! - pour chaque piste P (table de correspondance, `segmap`) :
+//!   1. **candidats en position** : les segments k de P dont
+//!      `[first_offset − écart, end_offset + écart]` contient o (segment ouvert : sans fin),
+//!      chacun avec son décalage `delta` (`t_piste = t_vidéo + delta`) ;
+//!   2. **départage par le temps**, s'il y en a plusieurs : seuls restent ceux dont la fenêtre
+//!      traduite `[T + delta, T + D + delta)` recoupe `[lo − 2 s, hi + 2 s]` (s'il n'en reste
+//!      aucun, tous restent). Un seul candidat en position est gardé sans ce départage : une
+//!      piste clairsemée garde sa dernière unité (`LastAtOrBefore`) loin de son `hi` ;
+//!   3. **aucun candidat** : la piste n'a rien pour cette image ;
+//!   4. **un candidat k**, dont l'étendue est du même côté que o de toute rupture de PCR du
+//!      programme (début d'une époque) : les requêtes de la piste sur `(pid, seg = k, time)`, fenêtre
+//!      traduite :
+//!      - `Overlap` (trames audio) : `units_overlapping_in_seg(pid, k, T + delta, T + D +
+//!        delta)` ;
+//!      - `LastAtOrBefore` (sous-titres, Teletext, audio en PES) : `last_unit_at_or_before(pid,
+//!        k, T + delta)` ;
+//!      - `StartsIn` (SCTE-35, données, sections) : `units_starting_in_seg(pid, k, T + delta,
+//!        T + D + delta)` ;
+//!   5. **plusieurs candidats** (près d'une jonction : fichiers mis bout à bout, PTS qui se
+//!      recouvrent), ou un seul retenu grâce à l'écart **de l'autre côté d'une rupture de PCR**
+//!      (son repère n'est peut-être pas celui de l'image : boucle courte dont les mêmes PTS
+//!      reviennent, débit médian qui fait couvrir à l'écart toute une copie) : aucune unité
+//!      n'est rendue ; celles de chaque candidat qui tombent dans
+//!      sa fenêtre traduite (règle 4) sont comptées **non alignées**, jamais rattachées au
+//!      hasard (spec §6.2). *Choix du constructeur (Tâche 8)* : le brief rendait les unités du
+//!      candidat qui contient o sans écart ; une image de la nouvelle copie dont les paquets
+//!      précèdent la rupture de PCR (vidéo multiplexée avant le paquet qui porte le PCR) tombe
+//!      dans le segment de l'ancienne copie et en recevrait les unités : c'est l'erreur que la
+//!      spec interdit. Un départage par la position des unités (à moins de l'écart de l'image)
+//!      échoue aussi : l'écart, 2 s au débit médian du fichier, peut couvrir toute une copie
+//!      courte quand le débit varie d'une portion à l'autre ;
+//!   - `LastAtOrBefore` ne rend ni ne compte jamais une unité dont le paquet de début est
+//!     après o + écart : elle n'est pas encore arrivée quand l'image l'est (un segment de piste
+//!     clairsemée peut couvrir deux copies sans rupture de PCR ni recul de PTS d'1 s : la
+//!     dernière unité d'instant ≤ T y est alors celle de la copie suivante) ;
+//! - **valeurs rendues** dans le repère de V : `time − delta` et `seg = s` ; `seg_hint` reste le
+//!   segment de la piste qui contient le paquet de début de l'unité ;
 //! - **statut** de chaque piste, dans cet ordre :
-//!   1. `Partial` si l'indexation n'est pas `complete` et si l'instant de l'horizon validé de la
-//!      piste (`Store::unit_horizon`, **transitoire (M8-0, Tâches 7 à 8)** : son instant seul,
-//!      dans le repère de la piste, comparé tel quel) manque ou est `< T + D + MAX_UNIT_TICKS` ;
-//!      une indexation arrêtée
-//!      (annulation, erreur de lecture ou de base) n'est jamais `complete` et son horizon reste
-//!      figé : tout ce qui est au-delà reste `Partial` ;
+//!   1. `Partial` si l'indexation n'est pas `complete` et que la piste n'est pas **couverte** :
+//!      débit médian inconnu, ou position de l'horizon validé de la piste
+//!      (`Store::unit_horizon`) `< o + écart` (l'ensemble des candidats n'est pas encore
+//!      connu), ou, pour un candidat k, (segment, instant) de l'horizon avant
+//!      `(k, T + D + delta + MAX_UNIT_TICKS)` ; une indexation arrêtée (annulation, erreur de lecture ou de base)
+//!      n'est jamais `complete` et son horizon reste figé : tout ce qui est au-delà reste
+//!      `Partial` ;
 //!   2. `Partial` si des unités **sans instant** (`pts33` absent, C20) peuvent tomber dans
-//!      l'image : `unplaced` > 0 (voir la fenêtre ci-dessous) ;
-//!   3. `NearDiscontinuity { unaligned }` si l'image est près d'un changement de segment
-//!      réellement présent (C19 : s a un précédent et T − lo(s) < `MARGIN_TICKS`, ou s a un
-//!      suivant et hi(s) − T < `MARGIN_TICKS`) et si des unités voisines sont non alignées ;
-//!      **transitoire (M8-0, Tâches 6 à 8)** : les unités sont datées dans le repère de leur
-//!      piste (`tracks`) et ne sont plus jamais non alignées, ce cas ne se présente plus avant
-//!      la nouvelle règle de la Tâche 8 ;
-//!   4. `NearDiscontinuity { unaligned }` si des unités **non alignées** (segment ambigu)
-//!      peuvent tomber dans l'image (même fenêtre) : filet de sécurité, une image loin d'une
-//!      borne de segment n'est jamais dite `Complete` s'il lui manque une unité ;
-//!   5. `Complete` sinon.
+//!      l'image : `unplaced` > 0 (fenêtre ci-dessous, dans le repère de la piste, pour le
+//!      candidat rendu) ;
+//!   3. `NearDiscontinuity { unaligned }` si des unités d'autres candidats sont comptées non
+//!      alignées (règle 5), ou si des unités non alignées (`pts33` présent, `time` absent)
+//!      peuvent tomber dans l'image (filet de sécurité : le modèle par piste n'en produit plus) ;
+//!   4. `Complete` sinon (une piste sans candidat et couverte : `Complete`, sans unité).
 //! - **fenêtre des unités sans instant** (`Store::untimed_between`) : unités `time IS NULL` de
 //!   rang strictement compris entre la dernière unité d'instant `< from` et la première
-//!   d'instant `≥ to`, avec `[from, to) = [T, T + D)` (`Overlap`, `StartsIn`) ou
-//!   `[instant de l'unité rendue + 1, T + 1)` (`LastAtOrBefore` ; sans unité rendue, depuis le
-//!   début de la piste) ;
-//! - `captions` = `AuInfo::captions` de l'image (CEA-608/708 dans la vidéo).
+//!   d'instant `≥ to`, avec `[from, to) = [T + delta, T + D + delta)` (`Overlap`, `StartsIn`) ou
+//!   `[instant de l'unité rendue + 1, T + delta + 1)` (`LastAtOrBefore` ; sans unité rendue,
+//!   depuis le début de la piste) ;
+//! - `captions` = `AuInfo::captions` de l'image de V.
 //!
 //! # Limites (prudence large des pistes clairsemées)
 //!
 //! La fenêtre des unités sans instant va d'une unité alignée à la suivante : sur une piste
-//! clairsemée (SCTE-35, données en sections, sous-titres), elle couvre plusieurs secondes.
+//! clairsemée (SCTE-35, données en sections, sous-titres), elle couvre plusieurs secondes. Une
+//! section lue **avant le 2e PCR** (arrivée non calculable, `pts33` absent) rend la piste
+//! `Partial` pour toutes les images jusqu'à la section suivante. C'est voulu (« inconnu plutôt
+//! que faux », spec M2b §5).
 //!
-//! - Une section **non alignée** (segment ambigu près d'une épissure) met en
-//!   `NearDiscontinuity` toutes les images jusqu'à la section datée suivante, même loin de
-//!   l'épissure.
-//! - Une section lue **avant le 2e PCR** (arrivée non calculable, `pts33` absent) rend la piste
-//!   `Partial` pour toutes les images jusqu'à la section suivante.
-//!
-//! C'est voulu (« inconnu plutôt que faux », spec §5) : on ne sait pas dire où tombe une unité
-//! sans instant, donc aucune image de la fenêtre n'est déclarée complète.
+//! Le débit médian peut évoluer pendant l'indexation : l'écart change, ce qui ne change le
+//! résultat que près d'une jonction.
 //!
 //! # Lectures
 //!
-//! L'avancement (`complete`) est lu avant l'horizon, et l'horizon avant les unités : une unité
-//! d'instant inférieur à l'horizon lu est déjà validée quand les requêtes la lisent. Les pistes
-//! viennent de la mémoire (C18) : une piste annoncée avant toute validation est rendue, vide et
-//! `Partial`.
+//! L'avancement (`complete`) est lu avant le débit, le débit avant l'horizon de chaque piste,
+//! l'horizon avant ses segments (`SegCache` : relus une fois par publication qui en écrit), et
+//! les segments avant les unités : une unité couverte par l'horizon lu est déjà validée quand
+//! les requêtes la lisent, et ses segments aussi. Les pistes viennent de la mémoire (C18) : une
+//! piste annoncée avant toute validation est rendue, vide et `Partial`.
 
-use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackUnits, Unit};
-use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow, Untimed};
+use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackHorizon, TrackUnits, Unit};
+use ma_store::{MAX_UNIT_TICKS, Store, StoreError, TrackRow, Untimed};
 
-use crate::index::{Segment, TsIndex, VideoIndex, wrap_diff};
-use crate::tracks::MARGIN_TICKS;
+use crate::index::{Segment, TsIndex, VideoIndex};
+use crate::segmap::{Candidate, candidates, skew_bytes};
 
-/// Borne de multiplexage entre deux vidéos d'un programme, en secondes de paquets au débit
-/// moyen : le T-STD MPEG-2 borne à 1 s le séjour d'une unité vidéo en tampon, × 2 de marge.
-/// Deux images de même instant plus éloignées dans le fichier ne sont pas jumelles.
+/// Écart de multiplexage entre une image et les unités qui l'accompagnent, en secondes de
+/// paquets au débit TS médian : le T-STD MPEG-2 borne à 1 s le séjour d'une unité en tampon,
+/// × 2 de marge (spec M8-0 §6.3).
 pub const MUX_SKEW_LIMIT_S: u64 = 2;
-
-/// Durée minimale d'une image prise pour le débit de la borne de multiplexage (120 images/s) :
-/// au-delà, une cadence est supposée fausse (PTS bloqués).
-const MIN_FRAME_TICKS: u64 = 750;
 
 /// Durée d'une image sans voisine publiée (25 images/s).
 const DEFAULT_DURATION: i64 = 3600;
@@ -111,11 +122,12 @@ pub enum AlignError {
     /// L'image n'est pas (encore) publiée.
     #[error("image non publiée")]
     NotPublished,
-    /// La vidéo n'est la vidéo de référence d'aucun programme.
+    /// Vidéo indexée qu'aucun programme ne déclare (plus). Depuis M8-0, jamais rendu pour une
+    /// vidéo d'un programme : chacune est alignée dans son propre repère.
     #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
     NotReferenceVideo,
-    /// Vidéo secondaire d'un programme dont l'image n'a pas d'image de même PTS du flux, sans
-    /// ambiguïté, dans la vidéo de référence du programme.
+    /// Compromis de M7 (image jumelle dans la vidéo de référence), retiré en M8-0 : plus
+    /// jamais rendu par [`TsIndex::aligned`] ; gardé pour le contrat.
     #[error("pas d'image de même instant dans la vidéo de référence du programme")]
     NoReferenceFrame,
     #[error(transparent)]
@@ -157,38 +169,60 @@ fn segment_index(segs: &[Segment], d: u32) -> Option<usize> {
         .checked_sub(1)
 }
 
-/// C19 : près d'un changement de segment réellement présent, du côté où il existe.
-fn near_change(segs: &[Segment], i: usize, t: i64) -> bool {
-    let s = &segs[i];
-    (i > 0 && t.saturating_sub(s.lo) < MARGIN_TICKS)
-        || (i + 1 < segs.len() && s.hi.saturating_sub(t) < MARGIN_TICKS)
+/// Candidats retenus pour une image : en position, puis départagés par le temps s'il y en a
+/// plusieurs (règles 1 et 2 du module).
+fn retained(pos: Vec<Candidate>, from: i64, to: i64) -> Vec<Candidate> {
+    if pos.len() <= 1 {
+        return pos;
+    }
+    let timed: Vec<Candidate> = pos
+        .iter()
+        .copied()
+        .filter(|c| c.in_time(from, to))
+        .collect();
+    if timed.is_empty() { pos } else { timed }
+}
+
+/// La piste est couverte par son horizon `h` pour l'image de position `o` (règle de statut 1,
+/// hors index complet) : position atteinte, et chaque candidat couvert en (segment, instant)
+/// jusqu'à la fin de la fenêtre traduite plus `MAX_UNIT_TICKS`. `skew` : `None` si le débit
+/// médian n'est pas connu.
+fn covered(
+    h: Option<TrackHorizon>,
+    skew: Option<u64>,
+    o: u64,
+    end: i64,
+    chosen: &[Candidate],
+) -> bool {
+    let (Some(h), Some(skew)) = (h, skew) else {
+        return false;
+    };
+    h.offset >= o.saturating_add(skew)
+        && chosen.iter().all(|c| {
+            let k = c.track_seg.seg;
+            let e = end.saturating_add(c.delta).saturating_add(MAX_UNIT_TICKS);
+            h.seg > k || (h.seg == k && h.time >= e)
+        })
 }
 
 /// Ce que le statut d'une piste prend en compte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Facts {
-    complete: bool,
-    horizon: Option<i64>,
-    /// T + D.
-    end: i64,
-    /// Image près d'un changement de segment (C19).
-    near: bool,
-    /// `unaligned_count(pid, s−1..=s+1)` (calculé seulement près d'un changement).
-    unaligned_near: u32,
+    /// Indexation complète, ou piste couverte par son horizon.
+    covered: bool,
+    /// Unités d'autres candidats qui tombent dans l'image (règle 5).
+    ambiguous: u32,
     /// Unités sans instant ou non alignées qui peuvent tomber dans l'image.
     untimed: Untimed,
 }
 
 /// Statut d'une piste (voir le module).
 fn status(f: &Facts) -> AlignStatus {
-    let reached = f
-        .horizon
-        .is_some_and(|h| h >= f.end.saturating_add(MAX_UNIT_TICKS));
-    if (!f.complete && !reached) || f.untimed.unplaced > 0 {
+    if !f.covered || f.untimed.unplaced > 0 {
         AlignStatus::Partial
-    } else if f.near && f.unaligned_near > 0 {
+    } else if f.ambiguous > 0 {
         AlignStatus::NearDiscontinuity {
-            unaligned: f.unaligned_near,
+            unaligned: f.ambiguous,
         }
     } else if f.untimed.unaligned > 0 {
         AlignStatus::NearDiscontinuity {
@@ -199,205 +233,120 @@ fn status(f: &Facts) -> AlignStatus {
     }
 }
 
+/// Unités d'une piste dans le segment `c` pour la fenêtre `[t, end)` de l'image (repère de la
+/// vidéo), selon `rule`, dans le repère de la piste ; et la fenêtre des unités sans instant.
+/// `LastAtOrBefore` : seules les unités envoyées au plus tard à `max_offset` (position de
+/// l'image plus l'écart de multiplexage) comptent.
+fn query(
+    store: &Store,
+    pid: u16,
+    rule: AlignRule,
+    c: &Candidate,
+    (t, end): (i64, i64),
+    max_offset: u64,
+) -> Result<(Vec<Unit>, i64, i64), StoreError> {
+    let k = c.track_seg.seg;
+    let (from, to) = (t.saturating_add(c.delta), end.saturating_add(c.delta));
+    Ok(match rule {
+        AlignRule::Overlap => (store.units_overlapping_in_seg(pid, k, from, to)?, from, to),
+        AlignRule::StartsIn => (store.units_starting_in_seg(pid, k, from, to)?, from, to),
+        AlignRule::LastAtOrBefore => {
+            let last = store.last_unit_at_or_before(pid, k, from, max_offset)?;
+            let lo = last
+                .as_ref()
+                .and_then(|u| u.time)
+                .map_or(i64::MIN, |x| x.saturating_add(1));
+            (last.into_iter().collect(), lo, from.saturating_add(1))
+        }
+    })
+}
+
+/// Unités d'un candidat et leur fenêtre des unités sans instant (repère de la piste).
+type Found = (Vec<Unit>, i64, i64);
+
+/// Candidat dont les unités sont rendues, et nombre d'unités comptées non alignées (règle 5 du
+/// module) : un seul candidat, du même côté de toute rupture de PCR que l'image, est rendu tel
+/// quel ; sinon aucun n'est rendu et toutes les unités des candidats (chacune dans sa fenêtre
+/// traduite) sont comptées non alignées.
+fn pick(
+    found: Vec<(Candidate, Found)>,
+    o: u64,
+    breaks: &[u64],
+) -> (Option<(Candidate, Found)>, u32) {
+    if let [(c, _)] = found.as_slice()
+        && !c.across_epoch(o, breaks)
+    {
+        return (found.into_iter().next(), 0);
+    }
+    let n: usize = found.iter().map(|(_, f)| f.0.len()).sum();
+    (None, u32::try_from(n).unwrap_or(u32::MAX))
+}
+
 impl TsIndex {
     /// Unités de chaque autre piste du programme de la vidéo `video_pid` rattachées à son image
-    /// de rang de présentation `pres_idx`, avec leur statut (règle dans le module `align`).
-    /// Une vidéo qui n'est pas la vidéo de référence de son programme reçoit l'alignement de
-    /// l'image de même PTS du flux de la vidéo de référence, proche dans le fichier (compromis
-    /// M7, règle dans le module).
+    /// de rang de présentation `pres_idx`, dans le repère de cette vidéo, avec leur statut
+    /// (règle dans le module `align`). Toute vidéo d'un programme est alignée dans son propre
+    /// repère, sans vidéo de référence.
     ///
     /// # Errors
     /// `UnknownVideo` (PID qui n'est pas une vidéo indexée), `NotPublished`, `NotReferenceVideo`
-    /// (vidéo d'aucun programme), `NoReferenceFrame` (vidéo secondaire sans image de même PTS
-    /// dans la vidéo de référence), `Store` (lecture en base).
+    /// (vidéo indexée qu'aucun programme ne déclare), `Store` (lecture en base). Jamais
+    /// `NoReferenceFrame` (compromis de M7, retiré).
     pub fn aligned(&self, video_pid: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
         let frame = self
             .with_video(video_pid, |v| frame_of(v, pres_idx))
             .ok_or(AlignError::UnknownVideo)?
             .ok_or(AlignError::NotPublished)?;
-        if let Some(program) = self.reference_program(video_pid) {
-            return self.aligned_in(program, video_pid, pres_idx, frame);
-        }
-        // Vidéo secondaire : image de même PTS du flux de la vidéo de référence du programme, dans
-        // la borne de multiplexage ; `captions` est lu dans l'image de la vidéo choisie.
         let program = self
             .program_of_video(video_pid)
             .ok_or(AlignError::NotReferenceVideo)?;
-        let reference = self
-            .reference_video(program)
-            .ok_or(AlignError::NotReferenceVideo)?;
+        // Avancement, débit, puis par piste horizon, segments et unités (voir le module).
+        let complete = self.progress().complete;
+        let rate = self.ts_rate_bps();
+        let skew = rate.map(skew_bytes);
+        let store = self.store();
+        let segs = self.segments(video_pid);
+        let vseg = segs[segment_index(&segs, frame.decode_idx).ok_or(AlignError::NotPublished)?];
         let au = self
             .au(video_pid, frame.decode_idx)?
             .ok_or(AlignError::NotPublished)?;
-        // Avancement lu avant l'index de la vidéo de référence : complet, ce qui manque à
-        // celle-ci n'arrivera plus.
-        let complete = self.progress().complete;
-        // Une image sans PTS n'a pas d'instant à comparer : jamais de jumelle.
-        if au.pts_estimated {
-            return Err(AlignError::NoReferenceFrame);
-        }
-        let undecided = if complete {
-            AlignError::NoReferenceFrame
-        } else {
-            AlignError::NotPublished
-        };
-        let Some(limit) = self.mux_skew_bytes(reference)? else {
-            return Err(undecided);
-        };
-        let o = au.pes_packet;
-        // Pendant l'indexation, R doit être publiée au-delà de la borne : sinon la vraie jumelle
-        // peut encore venir, et une autre image déjà publiée dans la borne serait prise à tort.
-        if !complete {
-            let last = self
-                .with_video(reference, |v| v.published().checked_sub(1))
-                .flatten();
-            let reached = match last {
-                Some(d) => self
-                    .au(reference, d)?
-                    .is_some_and(|a| a.pes_packet >= o.saturating_add(limit)),
-                None => false,
-            };
-            if !reached {
-                return Err(AlignError::NotPublished);
-            }
-        }
-        let ref_segs = self.segments(reference);
-        let raw33 = u64::try_from(au.pts_raw.rem_euclid(1 << 33)).unwrap_or(0);
-        // Segments de R qui peuvent porter une image à moins de `limit` octets de l'image de V2
-        // (les numéros de segment sont propres à chaque PID).
-        let first = ref_segs
-            .partition_point(|s| s.start_offset <= o.saturating_sub(limit))
-            .saturating_sub(1);
-        let end = ref_segs.partition_point(|s| s.start_offset <= o.saturating_add(limit));
-        let mut found: Vec<(u32, Frame)> = Vec::new();
-        let mut estimated = false;
-        for s in ref_segs.get(first..end).unwrap_or_default() {
-            let t = s.anchor.saturating_add(wrap_diff(raw33, s.anchor_raw33));
-            let hit = self
-                .with_video(reference, |v| {
-                    let pres = v.pres_idx_of_pts(t, s.seg)?;
-                    Some((pres, frame_of(v, pres)?))
-                })
-                .flatten();
-            let Some((pres, f)) = hit else { continue };
-            let Some(ref_au) = self.au(reference, f.decode_idx)? else {
-                continue;
-            };
-            // PTS du flux de l'image trouvée : un PTS d'index relevé (R20) n'est pas l'instant
-            // de l'image de V2 ; hors de la borne de multiplexage, c'est un autre moment.
-            if ref_au.pts_raw.rem_euclid(1 << 33) != au.pts_raw.rem_euclid(1 << 33)
-                || ref_au.pes_packet.abs_diff(o) > limit
-            {
-                continue;
-            }
-            estimated |= ref_au.pts_estimated;
-            found.push((pres, f));
-        }
-        let (ref_pres, ref_frame) = match found.as_slice() {
-            // Aucune jumelle dans la borne : pendant l'indexation, elle peut encore venir.
-            [] => return Err(undecided),
-            [one] if !estimated => *one,
-            // Deux jumelles (ambigu) ou un PTS estimé : refus.
-            _ => return Err(AlignError::NoReferenceFrame),
-        };
-        let mut al = self.aligned_in(program, reference, ref_pres, ref_frame)?;
-        al.video_pid = video_pid;
-        al.pres_idx = pres_idx;
-        al.captions = au.captions;
-        Ok(al)
-    }
-
-    /// Borne de multiplexage ([`MUX_SKEW_LIMIT_S`]) en octets, au débit moyen de la vidéo
-    /// `video` publiée : écart d'offset entre sa 1re et sa dernière image en décodage, rapporté
-    /// à sa durée. La durée est l'écart de PTS d'index entre sa 1re et sa dernière image en
-    /// présentation, porté au moins à (images − 1) × [`MIN_FRAME_TICKS`] : des PTS bloqués,
-    /// relevés de 1 par R20, ne la réduisent pas, donc ne gonflent pas la borne (sens
-    /// dangereux). `None` tant que ce débit n'est pas connu : moins de deux images, octets nuls
-    /// ou moins d'1 s de PTS publiée (début d'indexation, débit encore incertain).
-    ///
-    /// Limite : le débit est celui de la partie du fichier couverte par R ; si R manque sur une
-    /// partie du fichier (vidéo qui s'arrête, qui démarre tard), le débit de cette partie n'est
-    /// pas mesuré et la borne peut s'en écarter.
-    fn mux_skew_bytes(&self, video: u16) -> Result<Option<u64>, AlignError> {
-        let span = self
-            .with_video(video, |v| {
-                let n = v.published();
-                let first = v.decode_idx_of(0).and_then(|d| v.entry(d))?.pts;
-                Some((n, v.last_pts()?.saturating_sub(first)))
-            })
-            .flatten();
-        let Some((n, span)) = span.filter(|&(n, t)| n >= 2 && t >= 90_000) else {
-            return Ok(None);
-        };
-        let (Some(a), Some(b)) = (self.au(video, 0)?, self.au(video, n - 1)?) else {
-            return Ok(None);
-        };
-        let bytes = a.pes_packet.abs_diff(b.pes_packet);
-        if bytes == 0 {
-            return Ok(None);
-        }
-        let floor = u128::from(n - 1) * u128::from(MIN_FRAME_TICKS);
-        let ticks = u128::from(span.unsigned_abs()).max(floor);
-        let limit = u128::from(bytes) * u128::from(MUX_SKEW_LIMIT_S) * 90_000 / ticks;
-        Ok(Some(u64::try_from(limit).unwrap_or(u64::MAX)))
-    }
-
-    /// Alignement de l'image `frame` (rang de présentation `pres_idx`) de la vidéo de référence
-    /// `video_pid` du programme `program`.
-    fn aligned_in(
-        &self,
-        program: u16,
-        video_pid: u16,
-        pres_idx: u32,
-        frame: Frame,
-    ) -> Result<Alignment, AlignError> {
-        // Avancement, puis horizon, puis unités (voir le module).
-        let complete = self.progress().complete;
-        let store = self.store();
-        let segs = self.segments(video_pid);
-        let i = segment_index(&segs, frame.decode_idx).ok_or(AlignError::NotPublished)?;
-        let seg = segs[i].seg;
-        let near = near_change(&segs, i, frame.time);
+        let o = au.start.packet_offset;
         let (t, end) = (frame.time, frame.time.saturating_add(frame.duration));
-        let captions = self
-            .au(video_pid, frame.decode_idx)?
-            .is_some_and(|a| a.captions);
+        // Ruptures de PCR du programme : début de chaque époque après la 1re.
+        let breaks: Vec<u64> = self
+            .epochs(program)
+            .iter()
+            .skip(1)
+            .map(|e| e.first_offset)
+            .collect();
         let mut tracks = Vec::new();
         for row in self.tracks()?.into_iter().filter(|r| r.program == program) {
-            let horizon = store.unit_horizon(row.pid).map(|h| h.time);
+            let horizon = store.unit_horizon(row.pid);
+            let tsegs = self.seg_cache.get(store, row.pid)?;
             let rule = row.kind.rule(row.unit);
-            let in_seg = |u: &Unit| u.seg == Some(seg);
-            let (units, from, to) = match rule {
-                AlignRule::Overlap => {
-                    let mut v = store.units_overlapping(row.pid, t, end)?;
-                    v.retain(in_seg);
-                    (v, t, end)
-                }
-                AlignRule::StartsIn => {
-                    let mut v = store.units_starting_in(row.pid, t, end)?;
-                    v.retain(in_seg);
-                    (v, t, end)
-                }
-                AlignRule::LastAtOrBefore => {
-                    let last = store.last_unit_at_or_before(row.pid, seg, t)?;
-                    let from = last
-                        .as_ref()
-                        .and_then(|u| u.time)
-                        .map_or(i64::MIN, |x| x.saturating_add(1));
-                    (last.into_iter().collect(), from, t.saturating_add(1))
-                }
+            let skew_or_all = skew.unwrap_or(u64::MAX);
+            let pos = candidates(&vseg, o, &tsegs, skew_or_all);
+            let chosen = retained(pos, t, end);
+            let max_offset = o.saturating_add(skew_or_all);
+            let mut found = Vec::with_capacity(chosen.len());
+            for c in &chosen {
+                found.push((*c, query(store, row.pid, rule, c, (t, end), max_offset)?));
+            }
+            let (shown, ambiguous) = pick(found, o, &breaks);
+            let (mut units, untimed, shown) = match shown {
+                Some((c, (v, from, to))) => (v, store.untimed_between(row.pid, from, to)?, Some(c)),
+                None => (Vec::new(), Untimed::default(), None),
             };
-            let untimed = store.untimed_between(row.pid, from, to)?;
-            // Transitoire (M8-0, Tâches 6 à 8) : les unités sont datées dans le repère de leur
-            // piste et plus jamais « non alignées » ; l'ambiguïté près d'une jonction sera
-            // calculée à la requête (Tâche 8).
-            let unaligned_near = 0;
+            if let Some(c) = shown {
+                // Repère de la vidéo (spec M8-0 §6.3, « Repère des valeurs rendues »).
+                for u in &mut units {
+                    u.time = u.time.map(|x| x.saturating_sub(c.delta));
+                    u.seg = Some(vseg.seg);
+                }
+            }
             let facts = Facts {
-                complete,
-                horizon,
-                end,
-                near,
-                unaligned_near,
+                covered: complete || covered(horizon, skew, o, end, &chosen),
+                ambiguous,
                 untimed,
             };
             tracks.push(track_units(&row, rule, status(&facts), units, untimed));
@@ -408,7 +357,7 @@ impl TsIndex {
             order: PtsOrder::Presentation,
             time: t,
             duration: frame.duration,
-            captions,
+            captions: au.captions,
             tracks,
         })
     }
@@ -433,140 +382,176 @@ fn track_units(
 
 #[cfg(test)]
 mod tests {
+    use ma_core::TrackSegment;
+
     use super::*;
 
     fn seg(seg: u32, first_decode_idx: u32, lo: i64, hi: i64) -> Segment {
         Segment {
             seg,
             first_decode_idx,
-            start_offset: 0,
+            start_offset: u64::from(first_decode_idx) * 10_000,
             anchor_raw33: 0,
             anchor: lo,
             lo,
             hi,
-            last_offset: u64::MAX,
+            last_offset: u64::from(first_decode_idx) * 10_000 + 9_999,
         }
     }
 
-    fn facts() -> Facts {
-        Facts {
-            complete: false,
-            horizon: Some(1_000_000),
-            end: 500_000,
-            near: false,
-            unaligned_near: 0,
-            untimed: Untimed::default(),
+    fn cand(seg: u32, delta: i64) -> Candidate {
+        Candidate {
+            track_seg: TrackSegment {
+                pid: 0x101,
+                seg,
+                anchor_raw33: 0,
+                anchor: 0,
+                lo: 0,
+                hi: 900_000,
+                first_offset: 0,
+                end_offset: None,
+            },
+            delta,
         }
     }
 
+    fn h(seg: u32, time: i64, offset: u64) -> TrackHorizon {
+        TrackHorizon { seg, time, offset }
+    }
+
+    #[ma_trace::covers("DATA.ALIGN.01")]
     #[test]
     fn horizon_bound_with_its_neighbour() {
-        // Horizon exactement à T + D + MAX_UNIT_TICKS : atteint ; un tick dessous : partiel.
-        let f = Facts {
-            horizon: Some(500_000 + MAX_UNIT_TICKS),
-            ..facts()
-        };
-        assert_eq!(status(&f), AlignStatus::Complete);
-        let f = Facts {
-            horizon: Some(500_000 + MAX_UNIT_TICKS - 1),
-            ..facts()
-        };
-        assert_eq!(status(&f), AlignStatus::Partial);
-        // Sans horizon : partiel, sauf indexation complète.
-        let f = Facts {
-            horizon: None,
-            ..facts()
-        };
-        assert_eq!(status(&f), AlignStatus::Partial);
-        let f = Facts {
-            complete: true,
-            horizon: None,
-            ..facts()
-        };
-        assert_eq!(status(&f), AlignStatus::Complete);
-        // Fin d'image proche de i64::MAX : pas de débordement.
-        let f = Facts {
-            end: i64::MAX,
-            horizon: Some(i64::MAX),
-            ..facts()
-        };
-        assert_eq!(status(&f), AlignStatus::Complete);
+        // Fin d'image 500 000, décalage 1 000 : couvert à 501 000 + MAX_UNIT_TICKS exactement.
+        let c = [cand(2, 1_000)];
+        let e = 501_000 + MAX_UNIT_TICKS;
+        let skew = Some(5_000);
+        assert!(covered(Some(h(2, e, 15_000)), skew, 10_000, 500_000, &c));
+        assert!(!covered(
+            Some(h(2, e - 1, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            &c
+        ));
+        // Horizon dans un segment postérieur : couvert, quel que soit l'instant ; antérieur : non.
+        assert!(covered(
+            Some(h(3, i64::MIN, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            &c
+        ));
+        assert!(!covered(
+            Some(h(1, i64::MAX, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            &c
+        ));
+        // Position : o + écart exactement atteinte, un octet dessous non.
+        assert!(!covered(Some(h(2, e, 14_999)), skew, 10_000, 500_000, &c));
+        // Sans candidat : la position seule.
+        assert!(covered(
+            Some(h(0, i64::MIN, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            &[]
+        ));
+        assert!(!covered(
+            Some(h(0, i64::MIN, 14_999)),
+            skew,
+            10_000,
+            500_000,
+            &[]
+        ));
+        // Sans horizon ou sans débit : jamais.
+        assert!(!covered(None, skew, 10_000, 500_000, &[]));
+        assert!(!covered(Some(h(9, i64::MAX, u64::MAX)), None, 0, 0, &[]));
+        // Deux candidats : les deux doivent être couverts.
+        let two = [cand(2, 1_000), cand(3, -400_000)];
+        assert!(!covered(Some(h(3, 0, 15_000)), skew, 10_000, 500_000, &two));
+        assert!(covered(
+            Some(h(3, 100_000 + MAX_UNIT_TICKS, 15_000)),
+            skew,
+            10_000,
+            500_000,
+            &two
+        ));
+        // Valeurs extrêmes : saturées.
+        assert!(covered(
+            Some(h(2, i64::MAX, u64::MAX)),
+            Some(u64::MAX),
+            u64::MAX,
+            i64::MAX,
+            &c
+        ));
     }
 
+    #[ma_trace::covers("DATA.ALIGN.01")]
     #[test]
     fn unplaced_units_are_never_complete() {
-        // C20 : une unité sans instant possible rend `Partial`, même index complet et près d'une
-        // discontinuité ; zéro : rien ne change.
+        // C20 : une unité sans instant possible rend `Partial`, même couverte et ambiguë ; zéro :
+        // rien ne change.
         let f = Facts {
-            complete: true,
-            near: true,
-            unaligned_near: 3,
+            covered: true,
+            ambiguous: 3,
             untimed: Untimed {
                 unplaced: 1,
                 unaligned: 2,
             },
-            ..facts()
         };
         assert_eq!(status(&f), AlignStatus::Partial);
         let f = Facts {
-            untimed: Untimed {
-                unplaced: 0,
-                unaligned: 0,
-            },
-            complete: true,
-            ..facts()
+            covered: true,
+            ambiguous: 0,
+            untimed: Untimed::default(),
         };
         assert_eq!(status(&f), AlignStatus::Complete);
+        let f = Facts {
+            covered: false,
+            ..f
+        };
+        assert_eq!(status(&f), AlignStatus::Partial);
     }
 
+    #[ma_trace::covers("DATA.ALIGN.01")]
     #[test]
-    fn unaligned_units_make_a_near_discontinuity() {
-        let near = Facts {
-            complete: true,
-            near: true,
-            unaligned_near: 3,
-            ..facts()
-        };
-        assert_eq!(
-            status(&near),
-            AlignStatus::NearDiscontinuity { unaligned: 3 }
-        );
-        // Près d'un changement sans unité non alignée : complet.
+    fn ambiguous_units_make_a_near_discontinuity() {
         let f = Facts {
-            unaligned_near: 0,
-            ..near
+            covered: true,
+            ambiguous: 3,
+            untimed: Untimed::default(),
         };
-        assert_eq!(status(&f), AlignStatus::Complete);
-        // Loin d'un changement, mais une unité non alignée peut tomber dans l'image.
+        assert_eq!(status(&f), AlignStatus::NearDiscontinuity { unaligned: 3 });
+        // Filet de sécurité : une unité non alignée peut tomber dans l'image.
         let f = Facts {
-            near: false,
-            unaligned_near: 0,
+            ambiguous: 0,
             untimed: Untimed {
                 unplaced: 0,
                 unaligned: 1,
             },
-            ..near
+            ..f
         };
         assert_eq!(status(&f), AlignStatus::NearDiscontinuity { unaligned: 1 });
     }
 
+    #[ma_trace::covers("DATA.ALIGN.01")]
     #[test]
-    fn near_change_bounds_with_their_neighbour() {
-        // C19 : seul le côté où un segment voisin existe compte.
-        let segs = [seg(0, 0, 90_000, 450_000), seg(1, 100, 453_600, 813_600)];
-        // Segment 0 : pas de précédent ; suivant : hi − T < MARGIN_TICKS.
-        assert!(!near_change(&segs, 0, 90_000));
-        assert!(!near_change(&segs, 0, 450_000 - MARGIN_TICKS));
-        assert!(near_change(&segs, 0, 450_000 - MARGIN_TICKS + 1));
-        // Segment 1 : pas de suivant ; précédent : T − lo < MARGIN_TICKS.
-        assert!(near_change(&segs, 1, 453_600 + MARGIN_TICKS - 1));
-        assert!(!near_change(&segs, 1, 453_600 + MARGIN_TICKS));
-        assert!(!near_change(&segs, 1, 813_600));
-        // Un seul segment : jamais près d'un changement (début et fin du fichier).
-        assert!(!near_change(&segs[..1], 0, 450_000));
-        // Instants extrêmes : saturés.
-        assert!(near_change(&segs, 1, i64::MIN));
-        assert!(near_change(&segs, 0, i64::MAX));
+    fn time_decides_only_between_several_candidates() {
+        // Un seul candidat : gardé même loin dans le temps (piste clairsemée).
+        let far = cand(0, 10_000_000);
+        assert_eq!(retained(vec![far], 0, 3600), vec![far]);
+        // Deux : seul celui dont la fenêtre traduite tombe dans [lo − 2 s, hi + 2 s] reste.
+        let near = cand(1, 0);
+        assert_eq!(retained(vec![far, near], 0, 3600), vec![near]);
+        // Aucun dans le temps : tous restent (ambiguïté comptée).
+        let far2 = cand(1, -10_000_000);
+        assert_eq!(retained(vec![far, far2], 0, 3600), vec![far, far2]);
+        // Deux dans le temps : les deux restent.
+        let near2 = cand(2, 1_000);
+        assert_eq!(retained(vec![near, near2], 0, 3600), vec![near, near2]);
     }
 
     #[test]

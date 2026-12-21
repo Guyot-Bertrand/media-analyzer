@@ -817,6 +817,15 @@ impl Store {
         self.shared.unit_horizon(pid)
     }
 
+    /// Génération des segments de piste validés : avance à chaque transaction validée qui en
+    /// écrit, publiée avec ses horizons. Lue **après** un horizon, elle est au moins celle de la
+    /// transaction qui l'a validé : des segments lus après l'avoir relevée sont au moins ceux de
+    /// cette transaction (cache de [`Store::track_segments`] par publication).
+    #[must_use]
+    pub fn track_segments_generation(&self) -> u64 {
+        self.shared.segments_generation()
+    }
+
     #[must_use]
     pub fn writer_stats(&self) -> WriterStats {
         self.shared.stats()
@@ -884,7 +893,8 @@ impl Store {
         })
     }
 
-    /// Dernière unité du segment `seg` d'instant `≤ t`.
+    /// Dernière unité du segment `seg` d'instant `≤ t` dont le paquet de début est à un offset
+    /// `≤ max_offset` (`u64::MAX` : sans borne).
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -893,9 +903,10 @@ impl Store {
         pid: u16,
         seg: u32,
         t: i64,
+        max_offset: u64,
     ) -> Result<Option<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::last_unit_at_or_before(c, pid, seg, t)
+            units::last_unit_at_or_before(c, pid, seg, t, max_offset)
         })
     }
 
@@ -1955,6 +1966,39 @@ mod tests {
             .unwrap();
         s.flush().unwrap();
         assert_eq!(s.unit_horizon(0x101), Some(h(1, -5, 9_000)));
+    }
+
+    /// Génération des segments de piste (M8-0, Tâche 8) : elle n'avance qu'avec un lot validé
+    /// qui écrit des segments.
+    #[test]
+    fn segments_generation_follows_committed_segments() {
+        use ma_core::{TrackHorizon, TrackSegment};
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w.create_store(StoreOptions::default()).unwrap();
+        assert_eq!(s.track_segments_generation(), 0);
+        let h = TrackHorizon {
+            seg: 0,
+            time: 0,
+            offset: 10,
+        };
+        s.put_units(Vec::new(), vec![(0x101, h)]).unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.track_segments_generation(), 0);
+        let seg = TrackSegment {
+            pid: 0x101,
+            seg: 0,
+            anchor_raw33: 0,
+            anchor: 0,
+            lo: 0,
+            hi: 0,
+            first_offset: 0,
+            end_offset: None,
+        };
+        s.put_units_with_segments(Vec::new(), vec![seg], vec![(0x101, h)])
+            .unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.track_segments_generation(), 1);
+        assert_eq!(s.track_segments(0x101).unwrap(), vec![seg]);
     }
 
     #[test]

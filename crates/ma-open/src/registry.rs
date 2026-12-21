@@ -327,11 +327,12 @@ pub enum AlignError {
     /// L'image n'est pas (encore) publiée.
     #[error("image non publiée")]
     NotPublished,
-    /// La vidéo n'est la vidéo de référence d'aucun programme.
+    /// Vidéo qu'aucun programme ne déclare (plus). Depuis M8-0, jamais rendu pour une vidéo d'un
+    /// programme : chacune est alignée dans son propre repère.
     #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
     NotReferenceVideo,
-    /// Vidéo secondaire d'un programme : pas d'image de même PTS du flux, sans ambiguïté, dans
-    /// la vidéo de référence du programme.
+    /// Compromis de M7 (image jumelle dans la vidéo de référence du programme), retiré en M8-0 :
+    /// plus jamais rendu par l'alignement ; gardé pour le contrat.
     #[error("pas d'image de même instant dans la vidéo de référence du programme")]
     NoReferenceFrame,
     #[error(transparent)]
@@ -411,7 +412,8 @@ pub trait MediaFile: Send + Sync {
     /// piste ; `Alignment::order` dit si `time` est un instant ou une clé interne).
     ///
     /// # Errors
-    /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `NoReferenceFrame`, `Store`.
+    /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo` (vidéo d'aucun programme), `Store` ;
+    /// `NoReferenceFrame` n'est plus rendu (M8-0).
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
     fn store(&self) -> &Arc<Store>;
     /// Arrête les analyses (contrôle de syntaxe, puis analyse de transport s'il y en a une), puis

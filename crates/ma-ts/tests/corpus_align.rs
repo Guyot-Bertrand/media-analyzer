@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ma_bits::BitWriter;
-use ma_core::{AlignRule, AlignStatus, Alignment, Pcr, TimeKind, TrackUnits, Unit, VecSink};
+use ma_core::{
+    AlignRule, AlignStatus, Alignment, Pcr, TimeKind, TrackHorizon, TrackUnits, Unit, VecSink,
+};
 use ma_io::ReadAt;
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_store::{MAX_UNIT_TICKS, StoreOptions, Workspace};
@@ -119,6 +121,40 @@ fn segment_of(segs: &[Segment], d: u32) -> &Segment {
     segs.iter().rev().find(|s| s.first_decode_idx <= d).unwrap()
 }
 
+/// Condition nécessaire d'une piste `Complete` pendant l'indexation (spec M8-0 §6.3) : l'horizon
+/// `horizon` de la piste `pid` couvre l'image `al` (rang `pres` de `video`). Si un segment de la piste
+/// contient la position de l'image : (segment, instant) de l'horizon au-delà de la fin de la
+/// fenêtre traduite dans ce segment plus `MAX_UNIT_TICKS` ; sinon, position de l'horizon au-delà
+/// de celle de l'image plus l'écart de multiplexage. Débit inconnu : jamais.
+fn horizon_covers(
+    idx: &TsIndex,
+    video: u16,
+    al: &Alignment,
+    pid: u16,
+    horizon: Option<TrackHorizon>,
+) -> bool {
+    let (Some(h), Some(rate)) = (horizon, idx.ts_rate_bps()) else {
+        return false;
+    };
+    let d = decode_idx(idx, video, al.pres_idx);
+    let o = idx.au(video, d).unwrap().unwrap().start.packet_offset;
+    let vseg = *segment_of(&idx.segments(video), d);
+    let k = idx
+        .store()
+        .track_segments(pid)
+        .unwrap()
+        .into_iter()
+        .find(|k| k.first_offset <= o && k.end_offset.is_none_or(|e| o < e));
+    match k {
+        Some(k) => {
+            let delta = k.anchor - vseg.anchor + wrap_diff(vseg.anchor_raw33, k.anchor_raw33);
+            let end = al.time + al.duration + delta + MAX_UNIT_TICKS;
+            h.seg > k.seg || (h.seg == k.seg && h.time >= end)
+        }
+        None => h.offset >= o + rate / 4,
+    }
+}
+
 // ------------------------------------------------------------------ corpus
 
 /// Pour chaque image de `ts_tracks`, les trames MP2 (0x101), AC-3 (0x102) et AAC LATM (0x103)
@@ -200,92 +236,71 @@ fn subtitles_last_at_or_before_and_scte35_starts_in() {
     assert!(sections >= 3, "{sections}");
 }
 
-/// Trames non alignées au plus, par piste, sur `ts_tracks` bout à bout : la fenêtre de C15
-/// (± `MARGIN_TICKS` d'arrivée autour du raccord, soit 4 s de trames) ; mesuré en Tâche 8 :
-/// 166, 125 et 188 ; borne = mesure + 1 trame.
-const SPLICE_UNALIGNED: [(u16, usize); 3] = [(0x101, 167), (0x102, 126), (0x103, 189)];
-
-/// Épissure (`ts_tracks` mis deux fois bout à bout : le PTS recule de 4 s, deux segments qui
-/// couvrent les mêmes PTS bruts) : chaque trame rendue a l'instant de son propre segment, celui
-/// de l'image, jamais celui de l'autre copie ; les non alignées restent dans la fenêtre de C15 ;
-/// une image à plus de 2 s du raccord est `Complete` sauf si une trame non alignée de sa copie
-/// la recouvre, une image plus proche ou qui manque une trame est `NearDiscontinuity`.
+/// Épissure (`ts_tracks` mis deux fois bout à bout : PTS et PCR reculent de 4 s ; la vidéo et
+/// chaque piste audio ont deux segments qui couvrent les mêmes PTS bruts). Réécrit en M8-0
+/// (Tâche 8, Ruling 7) : les unités ne sont plus jamais stockées « non alignées », l'ambiguïté
+/// se calcule à la requête. Intention gardée :
+///
+/// - une trame rendue l'est dans le repère de l'image (segment de l'image, instant de son PTS
+///   brut) et vient de la copie de l'image, jamais de l'autre ;
+/// - près du raccord (à moins de l'écart de multiplexage, 2 s au débit médian), l'image peut être
+///   `NearDiscontinuity` (trames de l'autre copie comptées non alignées), jamais `Complete` avec
+///   une trame de l'autre copie ;
+/// - loin du raccord, `Complete` avec exactement les trames de `ffprobe` qui recouvrent l'image.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
-#[ignore = "M8-0 Tâche 8"]
 fn splice_never_aligns_a_unit_to_the_wrong_segment() {
-    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let path = corpus_file("ts_tracks");
+    let one = std::fs::read(&path).unwrap();
     let cut = one.len() as u64;
     let idx = index_bytes([one.clone(), one].concat());
     let segs = idx.segments(0x100);
     assert_eq!(segs.len(), 2, "{segs:?}");
-    for (pid, bound) in SPLICE_UNALIGNED {
-        let unaligned = units(&idx, pid)
-            .iter()
-            .filter(|u| u.pts33.is_some() && u.time.is_none())
-            .count();
-        assert!(unaligned <= bound, "{pid:#x} : {unaligned} non alignées");
-        assert!(unaligned > 0, "{pid:#x} : raccord sans trame ambiguë");
-    }
-    // Trames non alignées de chaque piste : (copie, instant qu'elles auraient dans le segment de
-    // leur copie, durée).
-    let ambiguous: BTreeMap<u16, Vec<(u32, i64, i64)>> = AUDIO
+    let want: BTreeMap<u16, Vec<ProbeStreamPacket>> = AUDIO
         .iter()
         .map(|&pid| {
-            let v = units(&idx, pid)
-                .iter()
-                .filter(|u| u.pts33.is_some() && u.time.is_none())
-                .map(|u| {
-                    let copy = u32::from(u.offset >= cut);
-                    let s = &segs[copy as usize];
-                    let t = s.anchor + wrap_diff(u.pts33.unwrap(), s.anchor_raw33);
-                    (copy, t, i64::from(u.duration.unwrap()))
-                })
-                .collect();
-            (pid, v)
+            assert_eq!(idx.store().track_segments(pid).unwrap().len(), 2);
+            (pid, ffprobe_stream_packets(&path, pid))
         })
         .collect();
-    let (mut complete, mut near, mut missing_far) = (0, 0, 0);
+    // Écart de multiplexage : 2 s au débit TS médian.
+    let skew = idx.ts_rate_bps().unwrap() / 4;
+    let (mut complete, mut near) = (0, 0);
     for pres in 0..published(&idx, 0x100) {
         let al = idx.aligned(0x100, pres).unwrap();
-        let s = segment_of(&segs, decode_idx(&idx, 0x100, pres));
-        let far = (s.seg == 0 || al.time - s.lo >= MARGIN_TICKS)
-            && (s.seg == 1 || s.hi - al.time >= MARGIN_TICKS);
-        let end = al.time + al.duration;
+        let d = decode_idx(&idx, 0x100, pres);
+        let s = segment_of(&segs, d);
+        let au = idx.au(0x100, d).unwrap().unwrap();
+        let o = au.start.packet_offset;
         for pid in AUDIO {
             let tr = track(&al, pid);
-            // Une trame non alignée de sa copie recouvre l'image : il lui manque une trame,
-            // elle n'est jamais `Complete`, même à plus de 2 s du raccord (l'audio est
-            // multiplexé en avance : la fenêtre d'arrivée de C15 déborde de 2 s en PTS).
-            let missing = ambiguous[&pid]
-                .iter()
-                .any(|&(c, t, d)| c == s.seg && t < end && t + d > al.time);
             for u in &tr.units {
-                let (Some(t), Some(seg), Some(p)) = (u.time, u.seg, u.pts33) else {
-                    panic!("image {pres} : unité rendue non alignée {u:?}");
-                };
-                assert_eq!(seg, s.seg, "image {pres} {pid:#x} : mauvais segment");
-                let us = &segs[seg as usize];
-                let raw = t - (us.anchor - us.anchor_raw33 as i64);
-                assert_eq!(raw.rem_euclid(WRAP) as u64, p, "image {pres} {pid:#x}");
+                assert_eq!(
+                    u.seg,
+                    Some(s.seg),
+                    "image {pres} {pid:#x} : mauvais segment"
+                );
+                let off = wrap_diff(u.pts33.unwrap(), au.pts_raw as u64 & MASK_33);
+                assert_eq!(u.time, Some(al.time + off), "image {pres} {pid:#x}");
                 // Jamais la mauvaise copie.
-                assert_eq!(u32::from(u.offset >= cut), seg, "image {pres} {pid:#x}");
+                assert_eq!(u32::from(u.offset >= cut), s.seg, "image {pres} {pid:#x}");
             }
-            if far && !missing {
-                assert_eq!(tr.status, AlignStatus::Complete, "image {pres} {pid:#x}");
-                complete += 1;
-            } else if let AlignStatus::NearDiscontinuity { unaligned } = tr.status {
-                assert!(unaligned > 0);
-                near += 1;
-                missing_far += usize::from(far);
-            } else {
-                panic!("image {pres} {pid:#x} près du raccord : {:?}", tr.status);
+            match tr.status {
+                AlignStatus::Complete => {
+                    let expected = audio_overlapping_raw(&want[&pid], au.pts_raw, al.duration);
+                    assert_eq!(pts_set(tr), expected, "image {pres} {pid:#x}");
+                    complete += 1;
+                }
+                AlignStatus::NearDiscontinuity { unaligned } => {
+                    assert!(unaligned > 0);
+                    assert!(o.abs_diff(cut) <= skew + 188 * 200, "image {pres} {pid:#x}");
+                    near += 1;
+                }
+                AlignStatus::Partial => panic!("image {pres} {pid:#x} : Partial"),
             }
         }
     }
     assert!(complete > 0 && near > 0, "{complete} {near}");
-    // Sur ce corpus : 5 images (de 2 s à 2,16 s avant le raccord) × 3 pistes.
-    assert!(missing_far > 0, "{missing_far}");
 }
 
 /// MPTS : l'image 10 de chaque vidéo n'a que les trames MPEG audio de son propre programme,
@@ -341,14 +356,13 @@ fn alignment_is_partial_until_horizon() {
     let last = published(&idx, video) - 1;
     let early = idx.aligned(video, last).unwrap();
     // Lus juste après la requête : l'horizon d'une piste ne recule jamais et `complete` ne
-    // redevient jamais faux ; s'il est encore sous la fin de l'image, il l'était pendant la
-    // requête (transitoire, Tâche 8 : instant de l'horizon de la piste comparé tel quel).
+    // redevient jamais faux ; s'il ne couvre pas encore l'image (dans le repère de la piste), il
+    // ne la couvrait pas pendant la requête.
     let complete = idx.progress().complete;
     assert!(!early.tracks.is_empty(), "pistes en mémoire (C18)");
-    let end = early.time + early.duration + MAX_UNIT_TICKS;
     for t in &early.tracks {
         let horizon = idx.store().unit_horizon(t.pid);
-        if !complete && horizon.is_none_or(|h| h.time < end) {
+        if !complete && !horizon_covers(&idx, video, &early, t.pid, horizon) {
             assert_eq!(t.status, AlignStatus::Partial, "{t:?}");
         }
     }
@@ -550,15 +564,14 @@ fn unknown_video_and_unpublished_frame_are_errors() {
         idx.aligned(0x100, u32::MAX),
         Err(AlignError::NotPublished)
     ));
-    // Deuxième vidéo d'un programme : alignée sur la vidéo de référence (compromis M7, § 4).
+    // Deuxième vidéo d'un programme : alignée dans son propre repère (M8-0), sans PCR ni
+    // débit connu (index complet).
     let idx = index_bytes(two_videos());
-    assert_eq!(idx.reference_video(1), Some(0x100));
     assert_eq!(idx.program_of_video(0x110), Some(1));
     assert!(published(&idx, 0x110) > 0);
     let al = idx.aligned(0x110, 0).unwrap();
-    let reference = idx.aligned(0x100, 0).unwrap();
     assert_eq!((al.video_pid, al.pres_idx), (0x110, 0));
-    assert_eq!((al.time, al.duration), (reference.time, reference.duration));
+    assert_eq!(al.time, index_pts(&idx, 0x110, 0).unwrap());
 }
 
 // ------------------------------------------- vidéo secondaire d'un programme (M7, compromis)
@@ -632,45 +645,63 @@ fn by_segment_and_pts(idx: &TsIndex, video: u16) -> BTreeMap<(u32, i64), u32> {
         .collect()
 }
 
-/// Rang de présentation dans 0x100 de l'image de même numéro de segment (les deux vidéos de ces
-/// multiplex ont les mêmes ruptures) et de même PTS du flux que
-/// l'image `pres` de 0x110.
-fn twin(idx: &TsIndex, reference: &BTreeMap<(u32, i64), u32>, pres: u32) -> Option<u32> {
+/// Rang de présentation dans 0x100 de l'image de même numéro de segment et de même PTS du flux
+/// que l'image `pres` de 0x110 (les deux vidéos de ces multiplex ont les mêmes PES).
+fn counterpart(idx: &TsIndex, by_pts: &BTreeMap<(u32, i64), u32>, pres: u32) -> Option<u32> {
     let d = decode_idx(idx, 0x110, pres);
     let seg = segment_of(&idx.segments(0x110), d).seg;
     let au = idx.au(0x110, d).unwrap().unwrap();
-    reference.get(&(seg, au.pts_raw)).copied()
+    by_pts.get(&(seg, au.pts_raw)).copied()
 }
 
-/// Compare l'alignement de l'image `pres` de 0x110 à celui de son image jumelle `m` de 0x100.
-fn assert_shares(idx: &TsIndex, pres: u32, m: u32) -> Alignment {
+/// L'image `pres` de 0x110 est alignée dans son propre repère (instant et durée de ses propres
+/// images, unités dans son repère) ; rend son alignement.
+fn assert_own_frame(idx: &TsIndex, pres: u32) -> Alignment {
     let al = idx.aligned(0x110, pres).unwrap();
-    let reference = idx.aligned(0x100, m).unwrap();
     assert_eq!((al.video_pid, al.pres_idx), (0x110, pres));
-    assert_eq!(al.order, reference.order);
-    assert_eq!(al.time, reference.time, "image {pres}");
-    assert_eq!(al.duration, reference.duration, "image {pres}");
-    assert_eq!(al.tracks, reference.tracks, "image {pres}");
+    assert_eq!(
+        al.time,
+        index_pts(idx, 0x110, pres).unwrap(),
+        "image {pres}"
+    );
+    let seg = segment_of(&idx.segments(0x110), decode_idx(idx, 0x110, pres)).seg;
+    for t in &al.tracks {
+        assert!(
+            t.units.iter().all(|u| u.seg == Some(seg)),
+            "image {pres} : {t:?}"
+        );
+    }
     al
 }
 
-/// Compromis M7 (spec partie 3, § 4) : chaque image publiée de la vidéo secondaire 0x110 reçoit
-/// l'alignement (instant, durée, pistes) de l'image de même PTS de la vidéo de référence 0x100,
-/// rendu pour 0x110.
+/// Vidéo secondaire d'un programme (M8-0 : chaque vidéo dans son propre repère, aucune vidéo de
+/// référence) : 0x110 porte les mêmes PES que 0x100 ; chacune de ses images est alignée dans son
+/// propre repère, et reçoit donc les mêmes instant, durée et pistes que l'image de même PTS de
+/// 0x100.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn secondary_video_shares_the_reference_alignment() {
     let idx = index_bytes(with_second_video(|p| p));
-    assert_eq!(idx.reference_video(1), Some(0x100));
     assert_eq!(idx.program_of_video(0x110), Some(1));
     let n = published(&idx, 0x110);
     assert_eq!(n, 100);
-    let reference = by_segment_and_pts(&idx, 0x100);
+    let by_pts = by_segment_and_pts(&idx, 0x100);
     let mut units = 0;
     for pres in 0..n {
-        let m = twin(&idx, &reference, pres).unwrap();
-        let al = assert_shares(&idx, pres, m);
+        let al = assert_own_frame(&idx, pres);
+        let other = idx
+            .aligned(0x100, counterpart(&idx, &by_pts, pres).unwrap())
+            .unwrap();
+        assert_eq!(
+            (al.time, al.duration, &al.tracks),
+            (other.time, other.duration, &other.tracks),
+            "image {pres}"
+        );
         assert!(al.tracks.len() >= 3, "{al:?}");
+        assert!(
+            al.tracks.iter().all(|t| t.status == AlignStatus::Complete),
+            "{al:?}"
+        );
         units += al.tracks.iter().map(|t| t.units.len()).sum::<usize>();
     }
     assert!(units > 0);
@@ -706,63 +737,53 @@ fn secondary_video_captions_come_from_its_own_frame() {
     assert_eq!(with, [3]);
 }
 
-/// Une image de 0x110 dont le PTS manque à 0x100 (image en plus, après la dernière) : refus
-/// explicite, jamais une image voisine ; les autres images restent alignées.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn secondary_video_without_matching_pts_is_refused() {
-    let idx = index_bytes(with_second_video(|mut pes| {
-        let last = pes.iter().filter_map(|p| p.pts).max().unwrap();
-        let extra = NewPes {
-            pts: Some(last + 3600),
-            dts: None,
-            payload: pes[0].payload.clone(),
-        };
-        pes.push(extra);
-        pes
-    }));
-    assert_eq!(published(&idx, 0x100), 100);
-    let n = published(&idx, 0x110);
-    assert_eq!(n, 101);
-    let reference = by_segment_and_pts(&idx, 0x100);
-    for pres in 0..n - 1 {
-        assert_shares(&idx, pres, twin(&idx, &reference, pres).unwrap());
+/// Les unités rendues pour l'image `pres` de 0x110 viennent toutes de la copie `copy` (octets
+/// `[copies[copy], copies[copy + 1])`) ; rend leur nombre.
+fn units_from_copy(al: &Alignment, copies: &[u64], copy: usize) -> usize {
+    let mut n = 0;
+    for t in &al.tracks {
+        for u in &t.units {
+            assert!(
+                (copies[copy]..copies[copy + 1]).contains(&u.offset),
+                "image {} {:#x} : unité d'une autre copie que la {copy} : {u:?}",
+                al.pres_idx,
+                t.pid
+            );
+            n += 1;
+        }
     }
-    assert!(twin(&idx, &reference, n - 1).is_none());
-    assert!(matches!(
-        idx.aligned(0x110, n - 1),
-        Err(AlignError::NoReferenceFrame)
-    ));
+    n
 }
 
-/// Épissure (le multiplex à deux vidéos mis deux fois bout à bout : chaque vidéo a deux
-/// segments qui couvrent les mêmes PTS du flux) : l'image jumelle est cherchée dans le segment
-/// de l'image de 0x110, jamais dans l'autre copie.
+/// Épissure (le multiplex à deux vidéos mis deux fois bout à bout : chaque vidéo et chaque piste
+/// ont deux segments qui couvrent les mêmes PTS du flux) : chaque image de 0x110 est alignée dans
+/// son propre segment, avec les unités de sa copie, jamais de l'autre ; loin du raccord, ce sont
+/// celles de l'image de même PTS de 0x100 dans la même copie.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn secondary_video_match_stays_in_its_segment() {
     let one = with_second_video(|p| p);
+    let cut = one.len() as u64;
     let idx = index_bytes([one.clone(), one].concat());
     assert_eq!(idx.segments(0x100).len(), 2);
     assert_eq!(idx.segments(0x110).len(), 2);
-    let reference = by_segment_and_pts(&idx, 0x100);
+    let by_pts = by_segment_and_pts(&idx, 0x100);
     let n = published(&idx, 0x110);
     assert_eq!(n, 200);
     let segs = idx.segments(0x110);
-    let mut second = 0;
+    let (mut second, mut units, mut same) = (0, 0, 0);
     for pres in 0..n {
-        let m = twin(&idx, &reference, pres).unwrap();
         let seg = segment_of(&segs, decode_idx(&idx, 0x110, pres)).seg;
-        // La même PTS du flux existe dans l'autre segment de 0x100.
-        let au = idx
-            .au(0x110, decode_idx(&idx, 0x110, pres))
-            .unwrap()
+        let al = assert_own_frame(&idx, pres);
+        units += units_from_copy(&al, &[0, cut, 2 * cut], seg as usize);
+        let other = idx
+            .aligned(0x100, counterpart(&idx, &by_pts, pres).unwrap())
             .unwrap();
-        assert!(
-            reference.contains_key(&(1 - seg, au.pts_raw)),
-            "image {pres}"
-        );
-        let al = assert_shares(&idx, pres, m);
+        let complete = |a: &Alignment| a.tracks.iter().all(|t| t.status == AlignStatus::Complete);
+        if complete(&al) && complete(&other) {
+            assert_eq!(al.tracks, other.tracks, "image {pres}");
+            same += 1;
+        }
         if seg == 1 {
             second += 1;
             assert!(
@@ -772,10 +793,13 @@ fn secondary_video_match_stays_in_its_segment() {
         }
     }
     assert_eq!(second, 100);
+    // Loin des raccords (à plus de l'écart de multiplexage), les deux vidéos ont les mêmes
+    // unités.
+    assert!(units > 0 && same > 0, "{units} {same}");
 }
 
-/// Jamais de partage entre programmes : dans un MPTS, chaque vidéo est la vidéo de référence de
-/// son propre programme et n'a que ses pistes.
+/// Jamais de partage entre programmes : dans un MPTS, chaque vidéo n'a que les pistes de son
+/// propre programme.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn videos_of_another_program_are_never_shared() {
@@ -800,184 +824,54 @@ fn videos_of_another_program_are_never_shared() {
     assert_eq!(idx.program_of_video(0x999), None);
 }
 
-/// Rang de décodage k (> 10) d'un PES de `pes` qui suit, d'une image exactement, le PES
-/// précédent en PTS (deux images B consécutives en décodage).
-fn consecutive_b(pes: &[OrigPes]) -> usize {
-    (11..pes.len())
-        .find(|&k| match (pes[k - 1].pts, pes[k].pts) {
-            (Some(a), Some(b)) => b == a + 3600,
-            _ => false,
-        })
-        .unwrap()
-}
-
-/// Boucle (revue de la Tâche 6, I1) : 0x110 n'apparaît que dans la seconde copie ; son segment
-/// 0 couvre les mêmes PTS du flux que le segment 0 de 0x100 (première copie). La jumelle est
-/// cherchée d'après la position dans le fichier : celle de la seconde copie, jamais la première.
+/// Boucle (revue de la Tâche 6 de M7, I1) : 0x110 n'apparaît que dans la seconde copie ; son
+/// segment 0 couvre les mêmes PTS du flux que le segment 0 des pistes (première copie). Les
+/// unités de ses images sont choisies d'après la position dans le fichier : celles de la seconde
+/// copie, jamais de la première, index complet comme pendant l'indexation (arrêtée aux trois
+/// quarts de la seconde copie).
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn secondary_video_joining_late_is_matched_by_file_position() {
     let first = with_second_video(|_| Vec::new());
     let second = with_second_video(|p| p);
-    let idx = index_bytes([first, second].concat());
+    let cut = first.len() as u64;
+    let end = cut + second.len() as u64;
+    let data = [first, second].concat();
+    let idx = index_bytes(data.clone());
     assert_eq!(idx.segments(0x100).len(), 2);
     assert_eq!(idx.segments(0x110).len(), 1);
     assert_eq!(idx.segments(0x110)[0].seg, 0);
-    let reference = by_segment_and_pts(&idx, 0x100);
+    let by_pts = by_segment_and_pts(&idx, 0x100);
     let n = published(&idx, 0x110);
     assert_eq!(n, 100);
+    let mut units = 0;
     for pres in 0..n {
         let au = idx
             .au(0x110, decode_idx(&idx, 0x110, pres))
             .unwrap()
             .unwrap();
-        // Même PTS du flux dans les deux copies de 0x100 : la bonne est la seconde (segment 1).
-        assert!(reference.contains_key(&(0, au.pts_raw)), "image {pres}");
-        let m = reference[&(1, au.pts_raw)];
-        assert!(m >= 100, "image {pres}");
-        assert_shares(&idx, pres, m);
+        // Même PTS du flux dans les deux copies de 0x100.
+        assert!(by_pts.contains_key(&(0, au.pts_raw)), "image {pres}");
+        assert!(by_pts.contains_key(&(1, au.pts_raw)), "image {pres}");
+        let al = assert_own_frame(&idx, pres);
+        units += units_from_copy(&al, &[0, cut, end], 1);
     }
-}
-
-/// Image intérieure de 0x110 dont le PTS (décalé d'un tick) n'existe pas dans 0x100 : refus ;
-/// ses voisines restent appariées.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn secondary_inner_frame_without_twin_is_refused() {
-    let mut k = 0;
-    let idx = index_bytes(with_second_video(|mut pes| {
-        k = consecutive_b(&pes);
-        pes[k].pts = pes[k].pts.map(|p| p + 1);
-        pes[k].dts = None;
-        pes
-    }));
-    let reference = by_segment_and_pts(&idx, 0x100);
-    let n = published(&idx, 0x110);
-    assert_eq!(n, 100);
-    let mut refused = Vec::new();
-    for pres in 0..n {
-        if let Some(m) = twin(&idx, &reference, pres) {
-            assert_shares(&idx, pres, m);
-        } else {
-            assert!(matches!(
-                idx.aligned(0x110, pres),
-                Err(AlignError::NoReferenceFrame)
-            ));
-            refused.push(decode_idx(&idx, 0x110, pres));
-        }
+    assert!(units > 0);
+    // Pendant l'indexation : arrêtée aux trois quarts de la seconde copie.
+    let out = index_cut(data, cut + (end - cut) * 3 / 4);
+    let mut units = 0;
+    for pres in 0..published(&out, 0x110) {
+        let al = out.aligned(0x110, pres).unwrap();
+        units += units_from_copy(&al, &[0, cut, end], 1);
     }
-    assert_eq!(refused, [k as u32]);
+    assert!(units > 0);
 }
 
-/// PES d'origine de la vidéo 0x100 de `ts_tracks`.
-fn ts_tracks_pes() -> Vec<OrigPes> {
-    let mut original = Vec::new();
-    let _ = rewrite_video_pes(
-        &std::fs::read(corpus_file("ts_tracks")).unwrap(),
-        0x100,
-        |pes| {
-            original.clone_from(&pes);
-            pes
-        },
-    );
-    original
-}
-
-/// Rang de présentation de l'image de rang de décodage `d` de `video`.
-fn pres_of(idx: &TsIndex, video: u16, d: u32) -> u32 {
-    (0..published(idx, video))
-        .find(|&p| decode_idx(idx, video, p) == d)
-        .unwrap()
-}
-
-/// Revue de la Tâche 6, tour 2 : boucle de deux copies dont la 2e a perdu une image B de 0x100.
-/// La seule image de même PTS du flux est celle de la 1re copie, à une copie (4 s) de là, hors
-/// de la borne de multiplexage : refus, jamais l'image d'un autre moment.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn secondary_frame_whose_twin_is_lost_is_refused() {
-    let k = consecutive_b(&ts_tracks_pes());
-    let first = with_second_video(|p| p);
-    let second = with_videos(
-        |mut pes| {
-            pes.remove(k);
-            pes
-        },
-        |p| p,
-    );
-    let idx = index_bytes([first, second].concat());
-    assert_eq!(published(&idx, 0x110), 200);
-    let d = 100 + k as u32;
-    let pres = pres_of(&idx, 0x110, d);
-    assert!(matches!(
-        idx.aligned(0x110, pres),
-        Err(AlignError::NoReferenceFrame)
-    ));
-    // Les autres images de la 2e copie restent appariées.
-    assert!(idx.aligned(0x110, pres_of(&idx, 0x110, d + 2)).is_ok());
-}
-
-/// Même cas pendant l'indexation : la 2e copie de 0x100 n'est pas (encore) là, l'indexation
-/// s'arrête avant la fin. La jumelle de la 1re copie, hors de la borne, n'est jamais prise :
-/// `NotPublished` (l'index n'est pas complet), pas un alignement.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn secondary_frame_ahead_of_the_reference_is_not_published() {
-    let first = with_second_video(|p| p);
-    let second = with_videos(|_| Vec::new(), |p| p);
-    let third = with_second_video(|p| p);
-    let data = [first.clone(), second.clone(), third].concat();
-    // Coupe au début de la 3e copie : la 2e copie de 0x110 est lue en entier.
-    let cut = (first.len() + second.len() + 188 * 400) as u64;
-    let src = TruncatingSource::new(MemSource::new(data), cut);
-    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
-    let mut sink = VecSink::default();
-    let r = index(
-        &src,
-        0,
-        &out,
-        &IndexOptions::default(),
-        &mut sink,
-        &AtomicBool::new(false),
-    );
-    assert!(r.is_err());
-    assert!(!out.progress().complete);
-    let n = published(&out, 0x110);
-    assert!(n > 150, "{n}");
-    let reference = by_segment_and_pts(&out, 0x100);
-    let (mut ahead, mut shared) = (0, 0);
-    for pres in 0..n {
-        let d = decode_idx(&out, 0x110, pres);
-        let r = out.aligned(0x110, pres);
-        if (100..200).contains(&d) {
-            assert!(
-                matches!(r, Err(AlignError::NotPublished)),
-                "image {pres} : {r:?}"
-            );
-            ahead += 1;
-        } else if d < 100 {
-            // 1re copie : alignée sur sa jumelle, ou pas encore publiée quand 0x100 ne l'est pas
-            // au-delà de la borne (fin de la copie, tour 3) ; jamais refusée.
-            if r.is_ok() {
-                assert_shares(&out, pres, twin(&out, &reference, pres).unwrap());
-                shared += 1;
-            } else {
-                assert!(
-                    matches!(r, Err(AlignError::NotPublished)),
-                    "image {pres} : {r:?}"
-                );
-            }
-        }
-    }
-    assert_eq!(ahead, 100);
-    assert!(shared > 0);
-}
-
-/// Cause racine de l'instabilité du test précédent (Tâche 9b) : sur une erreur de lecture,
-/// `index` (puits sans base) rendait la main avant que l'écrivain ait validé le dernier lot
-/// d'unités ; deux requêtes successives lisaient deux états de la base. Au retour, tout ce
-/// que l'indexation a envoyé est validé : rien ne change ensuite (écrivain ralenti pour que
-/// l'écart soit certain).
+/// Cause racine de l'instabilité d'un ancien test du compromis de M7 (Tâche 9b de M7) : sur
+/// une erreur de lecture, `index` (puits sans base) rendait la main avant que l'écrivain ait
+/// validé le dernier lot d'unités ; deux requêtes successives lisaient deux états de la base.
+/// Au retour, tout ce que l'indexation a envoyé est validé : rien ne change ensuite (écrivain
+/// ralenti pour que l'écart soit certain).
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn truncated_index_returns_with_its_units_committed() {
@@ -1018,193 +912,6 @@ fn truncated_index_returns_with_its_units_committed() {
     store.flush().unwrap();
     assert_eq!(at_return, read());
     assert!(at_return.1 > 0, "{at_return:?}");
-}
-
-/// Deux jumelles dans la borne de multiplexage (boucle de 1,2 s, sans audio : la copie voisine
-/// est à moins de 2 s de paquets) : refus, ambigu.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn two_twins_within_the_mux_limit_are_refused() {
-    let one = two_videos();
-    let idx = index_bytes([one.clone(), one].concat());
-    assert_eq!(idx.segments(0x100).len(), 2);
-    let n = published(&idx, 0x110);
-    assert_eq!(n, 60);
-    for pres in 0..n {
-        let r = idx.aligned(0x110, pres);
-        assert!(
-            matches!(r, Err(AlignError::NoReferenceFrame)),
-            "image {pres} : {r:?}"
-        );
-    }
-}
-
-/// Boucle courte (30 images, 1,2 s) dont la vidéo de référence 0x100 est multiplexée en
-/// retard : copie 1 entrelacée, puis les copies 2 et 3 de 0x110, puis la copie 2 de 0x100. Rend
-/// le flux et l'offset du début de la copie 2 de 0x100.
-fn short_loop_late_reference() -> (Vec<u8>, usize) {
-    let aus: Vec<OrigPes> = ts_tracks_pes().into_iter().take(30).collect();
-    let mut packets: Vec<[u8; 188]> = Vec::new();
-    packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
-    packets.extend(psi_packets(
-        PMT_PID,
-        &pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[]), (0x1B, 0x110, &[])]),
-        0,
-    ));
-    let mut cc = [0u8; 2];
-    let mut put = |packets: &mut Vec<[u8; 188]>, k: usize, p: &OrigPes| {
-        let pid = [0x100, 0x110][k];
-        let pkts = pes_packets(pid, cc[k], &pes_bytes(p.pts, p.dts, &p.payload), 184);
-        cc[k] = cc[k].wrapping_add(pkts.len() as u8) & 0x0F;
-        packets.extend(pkts);
-    };
-    for p in &aus {
-        put(&mut packets, 0, p);
-        put(&mut packets, 1, p);
-    }
-    for _ in 0..2 {
-        for p in &aus {
-            put(&mut packets, 1, p);
-        }
-    }
-    let late = packets.len() * 188;
-    for p in &aus {
-        put(&mut packets, 0, p);
-    }
-    (packets.iter().flatten().copied().collect(), late)
-}
-
-/// Re-revue de la Tâche 6, tour 3 (I-A) : pendant l'indexation, la vraie jumelle (copie 2 de
-/// 0x100) n'est pas encore publiée alors que celle de la copie 1, dans la borne, l'est : la
-/// réponse est `NotPublished`, jamais l'image de la copie 1. Index complet : deux jumelles dans
-/// la borne, refus.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn reference_not_yet_published_past_the_mux_limit_is_not_published() {
-    let (data, late) = short_loop_late_reference();
-    // Coupe au milieu de la copie 2 de 0x100 : son IDR est vu (la copie 1 est publiée), pas
-    // l'image I suivante (rien de la copie 2 n'est publié).
-    let cut = (late + (data.len() - late) / 2) as u64;
-    let src = TruncatingSource::new(MemSource::new(data.clone()), cut);
-    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
-    let mut sink = VecSink::default();
-    let r = index(
-        &src,
-        0,
-        &out,
-        &IndexOptions::default(),
-        &mut sink,
-        &AtomicBool::new(false),
-    );
-    assert!(r.is_err());
-    assert!(!out.progress().complete);
-    assert_eq!(published(&out, 0x100), 30);
-    assert!(published(&out, 0x110) >= 60);
-    let full = index_bytes(data);
-    for d in 30..60 {
-        let pres = pres_of(&out, 0x110, d);
-        let r = out.aligned(0x110, pres);
-        assert!(
-            matches!(r, Err(AlignError::NotPublished)),
-            "image {d} : {r:?}"
-        );
-        let r = full.aligned(0x110, pres_of(&full, 0x110, d));
-        assert!(
-            matches!(r, Err(AlignError::NoReferenceFrame)),
-            "image {d} : {r:?}"
-        );
-    }
-}
-
-/// Une image sans PTS (PTS estimé, `pts_estimated`) n'est jamais une jumelle, de quelque côté
-/// qu'elle soit, même si l'estimation tombe juste.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn estimated_pts_never_matches() {
-    let k = consecutive_b(&ts_tracks_pes());
-    let drop_pts = move |mut pes: Vec<OrigPes>| {
-        pes[k].pts = None;
-        pes[k].dts = None;
-        pes
-    };
-    for (on_reference, data) in [
-        (true, with_videos(drop_pts, |p| p)),
-        (false, with_videos(|p| p, drop_pts)),
-    ] {
-        let idx = index_bytes(data);
-        let (estimated, other) = if on_reference {
-            (0x100, 0x110)
-        } else {
-            (0x110, 0x100)
-        };
-        let e = idx.au(estimated, k as u32).unwrap().unwrap();
-        let o = idx.au(other, k as u32).unwrap().unwrap();
-        assert!(e.pts_estimated && !o.pts_estimated);
-        // L'estimation tombe juste : seul `pts_estimated` distingue les deux.
-        assert_eq!(e.pts_raw, o.pts_raw);
-        let pres = pres_of(&idx, 0x110, k as u32);
-        let r = idx.aligned(0x110, pres);
-        assert!(
-            matches!(r, Err(AlignError::NoReferenceFrame)),
-            "{on_reference} : {r:?}"
-        );
-    }
-}
-
-/// Revue de la Tâche 6, I2 : dans 0x100, l'image k reprend le PTS du flux X de l'image k − 1 ;
-/// l'index rend l'une des deux unique à X + 1 (R20). L'image k de 0x110, de PTS du flux X + 1,
-/// tombe sur ce PTS d'index relevé : elle est refusée, jamais appariée à cette image d'un autre
-/// instant.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn secondary_frame_never_matches_a_raised_index_pts() {
-    let mut original = Vec::new();
-    let _ = rewrite_video_pes(
-        &std::fs::read(corpus_file("ts_tracks")).unwrap(),
-        0x100,
-        |pes| {
-            original.clone_from(&pes);
-            pes
-        },
-    );
-    let k = consecutive_b(&original);
-    let x = original[k - 1].pts.unwrap();
-    let data = with_videos(
-        |mut pes| {
-            pes[k].pts = Some(x);
-            pes[k].dts = None;
-            pes
-        },
-        |mut pes| {
-            pes[k].pts = Some(x + 1);
-            pes[k].dts = None;
-            pes
-        },
-    );
-    let idx = index_bytes(data);
-    // L'index de 0x100 a bien relevé un PTS : X et X + 1 y sont tous deux, d'un PTS du flux X.
-    let n = published(&idx, 0x100);
-    let raised: Vec<u32> = (0..n)
-        .filter(|&p| {
-            let au = idx.au(0x100, decode_idx(&idx, 0x100, p)).unwrap().unwrap();
-            au.pts_raw == x as i64
-        })
-        .collect();
-    assert_eq!(raised.len(), 2, "{raised:?}");
-    let pts: Vec<i64> = raised
-        .iter()
-        .map(|&p| index_pts(&idx, 0x100, p).unwrap())
-        .collect();
-    assert_eq!(pts[1], pts[0] + 1, "{pts:?}");
-    let pres = (0..published(&idx, 0x110))
-        .find(|&p| decode_idx(&idx, 0x110, p) == k as u32)
-        .unwrap();
-    let au = idx.au(0x110, k as u32).unwrap().unwrap();
-    assert_eq!(au.pts_raw, x as i64 + 1);
-    assert!(matches!(
-        idx.aligned(0x110, pres),
-        Err(AlignError::NoReferenceFrame)
-    ));
 }
 
 /// C20 : `ts_tracks` privé d'un paquet de 0x101 : les trames sans instant qui suivent le trou
@@ -1290,11 +997,10 @@ fn stopped_indexing_stays_partial() {
     let mut partial = 0;
     for pres in 0..n {
         let al = out.aligned(0x100, pres).unwrap();
-        let end = al.time + al.duration + MAX_UNIT_TICKS;
         let mut beyond = false;
         for t in &al.tracks {
             let horizon = out.store().unit_horizon(t.pid);
-            if horizon.is_none_or(|h| h.time < end) {
+            if !horizon_covers(&out, 0x100, &al, t.pid, horizon) {
                 assert_eq!(t.status, AlignStatus::Partial, "image {pres} {t:?}");
                 beyond = true;
             }
@@ -1399,14 +1105,13 @@ fn stopped_index_freezes_track_horizons() {
     for pres in 0..n {
         let al = out.aligned(0x100, pres).unwrap();
         let fin = full.aligned(0x100, pres).unwrap();
-        let end = al.time + al.duration + MAX_UNIT_TICKS;
         assert_eq!(al.tracks.len(), 7);
         for t in &al.tracks {
             let horizon = pids
                 .iter()
                 .position(|&p| p == t.pid)
                 .and_then(|i| at_return[i]);
-            if horizon.is_none_or(|h| h.time < end) {
+            if !horizon_covers(&out, 0x100, &al, t.pid, horizon) {
                 assert_eq!(t.status, AlignStatus::Partial, "image {pres} {t:?}");
                 partial += 1;
                 beyond += usize::from(horizon.is_some());
@@ -1997,7 +1702,6 @@ fn audio_overlapping_raw(want: &[ProbeStreamPacket], raw: i64, d: i64) -> Vec<u6
 /// `Complete`, sauf pour 0x110 à moins de 2 s de sa rupture (`Complete` ou `NearDiscontinuity`).
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
-#[ignore = "M8-0 Tâche 8"]
 fn two_videos_each_aligned_in_its_own_frame() {
     let idx = index_file("ts_two_videos");
     let want = two_videos_audio();
@@ -2067,7 +1771,6 @@ fn two_videos_each_aligned_in_its_own_frame() {
 /// l'image de 0x110 : dans `[T − durée de la trame, T + D)`.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
-#[ignore = "M8-0 Tâche 8"]
 fn two_videos_unit_time_is_in_the_chosen_video_frame() {
     let idx = index_file("ts_two_videos");
     let mut checked = 0;
@@ -2098,9 +1801,15 @@ fn two_videos_unit_time_is_in_the_chosen_video_frame() {
 /// sa vidéo 0x100. La seconde copie, sans aucune image de la vidéo, reprend les PTS de la
 /// première : ses unités ne sont rattachées à aucune image de 0x100 et ne rendent aucune image
 /// `Complete` à tort.
+///
+/// Écart assumé (M8-0, Tâche 8) : le PCR de `ts_tracks` est porté par 0x100, la seconde copie
+/// n'a donc aucun PCR, donc aucune rupture de PCR ni nouvelle époque (spec §6.1). Ses sections
+/// (SCTE-35, données), datées par leur arrivée d'après les derniers PCR de la première copie,
+/// continuent l'horloge sans reprendre aucun instant : près du raccord, une section de la seconde
+/// copie arrivée pendant l'image (instant dans `[T, T + D)`) l'accompagne réellement et est
+/// tolérée. Les unités qui reprennent les PTS (audio, sous-titres, Teletext) ne le sont jamais.
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
-#[ignore = "M8-0 Tâche 8"]
 fn copied_portion_without_reference_lends_nothing() {
     let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
     let cut = one.len() as u64;
@@ -2128,7 +1837,12 @@ fn copied_portion_without_reference_lends_nothing() {
             .packet_offset;
         let is_far = cut - pos > near_bytes;
         for tr in &al.tracks {
-            if let Some(u) = tr.units.iter().find(|u| u.offset >= cut) {
+            let continued = |u: &Unit| {
+                !is_far
+                    && u.time_kind == TimeKind::Arrival
+                    && (al.time..al.time + al.duration).contains(&u.time.unwrap())
+            };
+            if let Some(u) = tr.units.iter().find(|u| u.offset >= cut && !continued(u)) {
                 panic!(
                     "image {pres} {:#x} : unité de la seconde copie {u:?}",
                     tr.pid
@@ -2167,4 +1881,279 @@ fn copied_portion_without_reference_lends_nothing() {
         }
     }
     assert!(far >= 25, "{far} images loin du raccord");
+}
+
+// ------------------------------------- pistes et vidéos qui apparaissent, bouclage (M8-0, Tâche 8)
+
+fn pid_of(p: &[u8]) -> u16 {
+    u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])
+}
+
+/// Offset du `k`-ième paquet à PUSI (0 : le premier) du PID `pid`.
+fn pusi_offset(data: &[u8], pid: u16, k: usize) -> u64 {
+    let i = data
+        .chunks(188)
+        .enumerate()
+        .filter(|(_, p)| pid_of(p) == pid && p[1] & 0x40 != 0)
+        .nth(k)
+        .unwrap()
+        .0;
+    i as u64 * 188
+}
+
+/// Flux du programme 1 de `ts_two_videos` (PCR sur 0x100) : `(stream_type, PID)`.
+fn two_videos_streams(pids: &[u16]) -> Vec<(u8, u16, &'static [u8])> {
+    pids.iter()
+        .map(|&pid| (if pid == TWO_AUDIO { 0x03 } else { 0x1B }, pid, &[][..]))
+        .collect()
+}
+
+/// `data` (programme 1, PMT d'un paquet sur `PMT_PID`) dont les PMT sont remplacées : avant
+/// l'octet `at`, une PMT de version 0 qui déclare `before`, et aucun paquet du PID `late` ; à
+/// partir de `at`, une PMT de version 1 qui déclare `after`. Rend le flux et la position de `at`
+/// dans ce flux.
+fn with_pmt_update(
+    data: &[u8],
+    at: u64,
+    late: u16,
+    before: &[(u8, u16, &[u8])],
+    after: &[(u8, u16, &[u8])],
+) -> (Vec<u8>, u64) {
+    let mut out = Vec::with_capacity(data.len());
+    let mut at_out = 0;
+    for (i, p) in data.chunks(188).enumerate() {
+        let early = (i as u64 * 188) < at;
+        if i as u64 * 188 == at {
+            at_out = out.len() as u64;
+        }
+        match pid_of(p) {
+            PMT_PID => {
+                // PMT d'un seul paquet, `pointer_field` nul.
+                assert!(p[1] & 0x40 != 0 && p[4] == 0);
+                let (version, streams) = if early { (0, before) } else { (1, after) };
+                let pkts = psi_packets(PMT_PID, &pmt(1, version, 0x100, &[], streams), p[3] & 0x0F);
+                assert_eq!(pkts.len(), 1);
+                out.extend(pkts[0]);
+            }
+            pid if pid == late && early => {}
+            _ => out.extend_from_slice(p),
+        }
+    }
+    (out, at_out)
+}
+
+/// Décale de `shift` ticks (modulo 2^33) le PTS et le DTS de chaque PES du PID `pid`, en place
+/// (en-tête PES entier dans le paquet à PUSI).
+fn shift_pes_pts(data: &mut [u8], pid: u16, shift: u64) {
+    for p in data.chunks_mut(188) {
+        if pid_of(p) != pid || p[1] & 0x40 == 0 {
+            continue;
+        }
+        let start = match (p[3] >> 4) & 3 {
+            1 => 4,
+            3 => 5 + usize::from(p[4]),
+            _ => continue,
+        };
+        let h = &mut p[start..];
+        assert_eq!(h[..3], [0, 0, 1]);
+        let fields = match h[7] >> 6 {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        };
+        for f in 0..fields {
+            let b = &mut h[9 + 5 * f..14 + 5 * f];
+            let v = u64::from(b[0] >> 1 & 7) << 30
+                | u64::from(b[1]) << 22
+                | u64::from(b[2] >> 1) << 15
+                | u64::from(b[3]) << 7
+                | u64::from(b[4] >> 1);
+            let v = (v + shift) & MASK_33;
+            b[0] = (b[0] & 0xF1) | ((v >> 29) as u8 & 0x0E);
+            b[1] = (v >> 22) as u8;
+            b[2] = ((v >> 14) as u8 & 0xFE) | 1;
+            b[3] = (v >> 7) as u8;
+            b[4] = ((v << 1) as u8 & 0xFE) | 1;
+        }
+    }
+}
+
+/// PTS bruts des unités de `units` qui recouvrent `[raw, raw + d)` (PTS du flux sur 33 bits).
+fn units_overlapping_raw(units: &[Unit], raw: i64, d: i64) -> Vec<u64> {
+    units
+        .iter()
+        .filter_map(|u| {
+            let p = u.pts33?;
+            let off = wrap_diff(p, raw as u64 & MASK_33);
+            (off < d && off + i64::from(u.duration?) > 0).then_some(p)
+        })
+        .collect()
+}
+
+/// Durée de l'image `pres` de `video` : jusqu'à la suivante, sinon depuis la précédente.
+fn frame_duration(idx: &TsIndex, video: u16, pres: u32) -> i64 {
+    let t = index_pts(idx, video, pres).unwrap();
+    index_pts(idx, video, pres + 1).map_or_else(
+        || t - index_pts(idx, video, pres - 1).unwrap(),
+        |next| next - t,
+    )
+}
+
+/// Point d'attention 2 (spec M8-0 §6.3) : l'audio 0x101 n'apparaît qu'à 5 s, par une mise à
+/// jour de PMT. Les images de 0x100 d'avant son 1er PTS n'ont aucune unité audio et sont
+/// `Complete` une fois l'index complet ; les suivantes ont exactement les trames qui recouvrent
+/// leur PTS du flux.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn track_appearing_mid_file_is_complete_before() {
+    let data = std::fs::read(corpus_file("ts_two_videos")).unwrap();
+    let at = pusi_offset(&data, 0x100, 125);
+    let (data, at) = with_pmt_update(
+        &data,
+        at,
+        TWO_AUDIO,
+        &two_videos_streams(&[0x100, TWO]),
+        &two_videos_streams(&[0x100, TWO, TWO_AUDIO]),
+    );
+    let idx = index_bytes(data);
+    let audio = units(&idx, TWO_AUDIO);
+    assert!(!audio.is_empty() && audio.iter().all(|u| u.offset >= at));
+    let (mut before, mut with) = (0, 0);
+    for pres in 0..published(&idx, 0x100) {
+        let al = idx.aligned(0x100, pres).unwrap();
+        let d = frame_duration(&idx, 0x100, pres);
+        assert_eq!(al.time, index_pts(&idx, 0x100, pres).unwrap());
+        let raw = idx
+            .au(0x100, decode_idx(&idx, 0x100, pres))
+            .unwrap()
+            .unwrap()
+            .pts_raw;
+        let tr = track(&al, TWO_AUDIO);
+        assert_eq!(tr.status, AlignStatus::Complete, "image {pres}");
+        let expected = units_overlapping_raw(&audio, raw, d);
+        assert_eq!(pts_set(tr), expected, "image {pres}");
+        if expected.is_empty() {
+            before += 1;
+        } else {
+            with += 1;
+        }
+    }
+    assert!(before >= 75 && with > 100, "{before} {with}");
+}
+
+/// Point d'attention 3 : `ts_tracks_wrap` dont l'audio 0x101 a 1 s d'avance (PTS + 1 s) :
+/// son PTS boucle environ 1 s avant celui de la vidéo dans le fichier. Autour du bouclage de la
+/// vidéo, les trames rendues sont celles de `ffprobe` (PTS décalés), situées 1 s plus tôt
+/// dans le fichier, et couvrent toute l'image.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn mapping_survives_wrap_at_different_offsets() {
+    const SHIFT: u64 = 90_000;
+    let mut data = std::fs::read(corpus_file("ts_tracks_wrap")).unwrap();
+    shift_pes_pts(&mut data, 0x101, SHIFT);
+    let want: Vec<ProbeStreamPacket> =
+        ffprobe_stream_packets(&corpus_file("ts_tracks_wrap"), 0x101)
+            .into_iter()
+            .map(|p| ProbeStreamPacket {
+                pts: p.pts.map(|t| (t + SHIFT as i64).rem_euclid(WRAP)),
+                ..p
+            })
+            .collect();
+    let idx = index_bytes(data);
+    // Bouclages dans le fichier : 1re trame audio de PTS plus petit que la précédente, 1re image
+    // de PTS du flux au-delà de 2^33.
+    let audio = units(&idx, 0x101);
+    let audio_wrap = audio
+        .windows(2)
+        .find(|w| w[1].pts33.unwrap() < w[0].pts33.unwrap())
+        .unwrap()[1]
+        .offset;
+    let video_wrap = (0..published(&idx, 0x100))
+        .map(|d| idx.au(0x100, d).unwrap().unwrap())
+        .filter(|a| a.pts_raw >= WRAP)
+        .map(|a| a.start.packet_offset)
+        .min()
+        .unwrap();
+    // ts_tracks : environ 500 000 octets par seconde.
+    assert!(
+        video_wrap > audio_wrap + 300_000,
+        "{audio_wrap} {video_wrap}"
+    );
+    let (mut before, mut after) = (0, 0);
+    for pres in 0..published(&idx, 0x100) {
+        let au = idx
+            .au(0x100, decode_idx(&idx, 0x100, pres))
+            .unwrap()
+            .unwrap();
+        if (au.pts_raw - WRAP).abs() > 90_000 {
+            continue;
+        }
+        if au.pts_raw < WRAP {
+            before += 1;
+        } else {
+            after += 1;
+        }
+        let al = idx.aligned(0x100, pres).unwrap();
+        let tr = track(&al, 0x101);
+        assert_eq!(tr.status, AlignStatus::Complete, "image {pres}");
+        let expected = audio_overlapping_raw(&want, au.pts_raw, al.duration);
+        assert!(!expected.is_empty(), "image {pres}");
+        assert_eq!(pts_set(tr), expected, "image {pres}");
+        // Dans le repère de l'image, jointives, couvrant toute sa durée.
+        let first = &tr.units[0];
+        let last = &tr.units[tr.units.len() - 1];
+        assert!(first.time.unwrap() <= al.time, "image {pres}");
+        assert!(
+            last.time.unwrap() + i64::from(last.duration.unwrap()) >= al.time + al.duration,
+            "image {pres}"
+        );
+        // Ces trames sont environ 1 s plus tôt dans le fichier que l'image.
+        assert!(
+            tr.units
+                .iter()
+                .all(|u| u.offset + 300_000 < au.start.packet_offset),
+            "image {pres}"
+        );
+    }
+    assert!(before > 0 && after > 0, "{before} {after}");
+}
+
+/// Point d'attention 4 : la vidéo 0x110 de `ts_two_videos` n'apparaît qu'à 5 s, par une mise à
+/// jour de PMT. Ses premières images ont exactement les trames audio de `ffprobe` qui recouvrent
+/// leur PTS du flux (même contrôle que `audio_overlap_matches_ffprobe`), dans leur propre repère.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn video_added_by_pmt_update_is_aligned() {
+    let data = std::fs::read(corpus_file("ts_two_videos")).unwrap();
+    let at = pusi_offset(&data, 0x100, 125);
+    let (data, at) = with_pmt_update(
+        &data,
+        at,
+        TWO,
+        &two_videos_streams(&[0x100, TWO_AUDIO]),
+        &two_videos_streams(&[0x100, TWO, TWO_AUDIO]),
+    );
+    let idx = index_bytes(data);
+    assert_eq!(idx.program_of_video(TWO), Some(1));
+    assert!(published(&idx, TWO) > 100);
+    assert!(idx.au(TWO, 0).unwrap().unwrap().start.packet_offset >= at);
+    let want = two_videos_audio();
+    for pres in 0..50 {
+        let al = idx.aligned(TWO, pres).unwrap();
+        let d = frame_duration(&idx, TWO, pres);
+        assert_eq!(
+            (al.video_pid, al.pres_idx, al.time, al.duration),
+            (TWO, pres, index_pts(&idx, TWO, pres).unwrap(), d)
+        );
+        let raw = idx
+            .au(TWO, decode_idx(&idx, TWO, pres))
+            .unwrap()
+            .unwrap()
+            .pts_raw;
+        let tr = track(&al, TWO_AUDIO);
+        assert_eq!(tr.status, AlignStatus::Complete, "image {pres}");
+        let expected = audio_overlapping_raw(&want, raw, d);
+        assert!(!expected.is_empty(), "image {pres}");
+        assert_eq!(pts_set(tr), expected, "image {pres}");
+    }
 }
