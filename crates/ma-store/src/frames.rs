@@ -194,7 +194,7 @@ impl FrameIndex {
             FAR
         }));
         blk.tag.push(tag_of(e));
-        if let RapKind::Recovery { pres_span } = e.rap
+        if let RapKind::Recovery { pres_span, .. } = e.rap
             && pres_span != 0
         {
             self.spans.insert(d, pres_span);
@@ -263,6 +263,8 @@ impl FrameIndex {
             3 => RapKind::Bla,
             4 => RapKind::Recovery {
                 pres_span: self.spans.get(&decode_idx).copied().unwrap_or(0),
+                // Non stocké ici (Tâche 2 : `RapTag::RecoveryBroken`).
+                broken_link: false,
             },
             5 => RapKind::Intra { closed_gop: false },
             _ => RapKind::Intra { closed_gop: true },

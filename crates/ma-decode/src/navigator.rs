@@ -1473,7 +1473,10 @@ mod tests {
         };
         let recovery_only = FakeSource::from_entries(
             crate::Codec::H264,
-            vec![entry(crate::RapKind::Recovery { pres_span: 4 })],
+            vec![entry(crate::RapKind::Recovery {
+                pres_span: 4,
+                broken_link: false,
+            })],
         );
         assert!(matches!(
             self::nav(&recovery_only).probe_size(&never),

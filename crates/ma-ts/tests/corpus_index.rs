@@ -394,7 +394,7 @@ fn recovery_span_from_reference_count() {
     let gop = manifest(name).gop;
     let mut seen = 0;
     for (j, m) in metas.iter().enumerate() {
-        let ma_es::RapClass::Recovery { frame_cnt } = m.rap else {
+        let ma_es::RapClass::Recovery { frame_cnt, .. } = m.rap else {
             continue;
         };
         // R : 1re AU à partir du RAP telle que [RAP, R) compte `frame_cnt` AU de référence.
@@ -409,7 +409,14 @@ fn recovery_span_from_reference_count() {
             })
             .expect("point de reprise non résolu");
         let span = e[r].0.pres_idx.saturating_sub(e[j].0.pres_idx);
-        assert_eq!(e[j].0.rap, RapKind::Recovery { pres_span: span }, "AU {j}");
+        assert_eq!(
+            e[j].0.rap,
+            RapKind::Recovery {
+                pres_span: span,
+                broken_link: false
+            },
+            "AU {j}"
+        );
         assert!(span <= gop);
         seen += 1;
     }

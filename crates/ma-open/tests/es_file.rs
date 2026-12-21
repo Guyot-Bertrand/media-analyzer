@@ -516,7 +516,7 @@ fn pending_entries_stay_bounded_at_the_real_read_cadence() {
     f.join().unwrap();
     let src = f.source();
     assert_eq!(src.len(), 300_001);
-    let RapKind::Recovery { pres_span } = src.entry(0).unwrap().rap else {
+    let RapKind::Recovery { pres_span, .. } = src.entry(0).unwrap().rap else {
         panic!("{:?}", src.entry(0));
     };
     assert!(

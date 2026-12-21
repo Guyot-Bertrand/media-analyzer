@@ -126,6 +126,7 @@ fn sei_recovery_point_and_captions() {
         SeiInfo {
             messages: 2,
             recovery_frame_cnt: Some(3),
+            recovery_broken_link: false,
             captions: true,
             afd: None,
             timecode: None,

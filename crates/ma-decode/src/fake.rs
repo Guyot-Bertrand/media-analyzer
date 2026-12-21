@@ -197,7 +197,13 @@ impl FakeSource {
                 let (picture, rap) = if i == 0 {
                     (PictureType::I, RapKind::Idr)
                 } else if i % gop_len == 0 {
-                    (PictureType::I, RapKind::Recovery { pres_span })
+                    (
+                        PictureType::I,
+                        RapKind::Recovery {
+                            pres_span,
+                            broken_link: false,
+                        },
+                    )
                 } else {
                     (PictureType::P, RapKind::None)
                 };
@@ -562,7 +568,7 @@ impl FakeDecoder {
             return;
         }
         let needs_prev = e.leading == Leading::Skippable
-            || matches!(gop.rap.rap, RapKind::Recovery { pres_span }
+            || matches!(gop.rap.rap, RapKind::Recovery { pres_span, .. }
                 if e.rap == RapKind::None
                     && e.pres_idx < gop.rap.pres_idx.saturating_add(pres_span));
         let corrupt = match (needs_prev, self.prev_gop) {
@@ -828,7 +834,13 @@ mod tests {
     fn recovery_and_mid_gop_shapes() {
         let r = FakeSource::recovery(3, 5, 2);
         assert_eq!(r.entry(0).unwrap().rap, RapKind::Idr);
-        assert_eq!(r.entry(5).unwrap().rap, RapKind::Recovery { pres_span: 2 });
+        assert_eq!(
+            r.entry(5).unwrap().rap,
+            RapKind::Recovery {
+                pres_span: 2,
+                broken_link: false
+            }
+        );
         let m = FakeSource::starting_mid_gop(2, 4, 0, 3);
         assert_eq!(m.entry(2).unwrap().rap, RapKind::None);
         assert_eq!(m.entry(3).unwrap().rap, RapKind::Idr);
