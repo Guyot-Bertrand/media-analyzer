@@ -2819,7 +2819,8 @@ impl<'o> Indexer<'o> {
     }
 
     /// Lots d'unités prêts pleins : envoyés tout de suite (hors de tout verrou), avec les
-    /// segments de leurs pistes.
+    /// segments de leurs pistes. Pic côté producteur : jusqu'à un lot plein par programme
+    /// réunis avant l'envoi, il croît donc avec le nombre de programmes.
     fn drain_units(&mut self) -> Result<(), StoreError> {
         let (mut rows, mut segs) = (Vec::new(), Vec::new());
         for (r, s) in self.units.take_full(&self.epochs) {
