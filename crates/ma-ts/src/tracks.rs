@@ -1341,6 +1341,7 @@ mod tests {
             anchor,
             lo,
             hi,
+            last_offset: u64::MAX,
         }
     }
 

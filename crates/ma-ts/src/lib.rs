@@ -11,6 +11,7 @@
 mod align;
 mod bad_sync;
 mod clock;
+mod epochs;
 mod es_read;
 mod file;
 mod index;
@@ -32,6 +33,7 @@ mod tracks;
 
 pub use align::{AlignError, MUX_SKEW_LIMIT_S};
 pub use clock::ArrivalClock;
+pub use epochs::{Epoch, Epochs};
 pub use es_read::{EsMap, read_entry, read_es};
 pub use file::TsFile;
 pub use index::{
