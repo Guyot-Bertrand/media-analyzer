@@ -650,17 +650,21 @@ fn units_are_resolved_while_indexing() {
         publish_every: Duration::ZERO,
         ..IndexOptions::default()
     };
-    let (idx, _) = index_bytes(ts.bytes(), &opts);
+    let data = ts.bytes();
+    let len = data.len() as u64;
+    let (idx, _) = index_bytes(data, &opts);
     let got = units(&idx, AUDIO);
     assert_eq!(got.len(), 667 * 5);
     check_in_track_frame(&idx, AUDIO);
-    // Indexation finie : tout le dernier segment de la piste est définitif.
+    // Indexation finie : tout le dernier segment de la piste est définitif, jusqu'à la fin du
+    // fichier.
     let horizon = idx.store().unit_horizon(AUDIO).unwrap();
     assert_eq!(
         horizon,
         TrackHorizon {
             seg: 0,
-            time: i64::MAX
+            time: i64::MAX,
+            offset: len,
         }
     );
     assert_eq!(MARGIN_TICKS, 180_000);

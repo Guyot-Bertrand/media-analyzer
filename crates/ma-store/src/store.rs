@@ -1927,8 +1927,9 @@ mod tests {
             seg_hint: 0,
             damaged: false,
         };
-        let h = |seg, time| TrackHorizon { seg, time };
-        s.put_units(vec![unit], vec![(0x101, h(0, 500))]).unwrap();
+        let h = |seg, time, offset| TrackHorizon { seg, time, offset };
+        s.put_units(vec![unit], vec![(0x101, h(0, 500, 1_000))])
+            .unwrap();
         // Lot validé (l'unité se lit) : l'horizon attend la fin du délai.
         let t0 = std::time::Instant::now();
         while s.units(0x101, 0..1).unwrap().is_empty() {
@@ -1937,17 +1938,23 @@ mod tests {
         }
         assert_eq!(s.unit_horizon(0x101), None);
         s.flush().unwrap();
-        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500)));
+        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500, 1_000)));
         assert_eq!(s.unit_horizon(0x102), None);
-        // Il ne recule pas ; un segment postérieur le fait avancer ; chaque piste a le sien.
-        s.put_units(Vec::new(), vec![(0x101, h(0, 100)), (0x102, h(2, 7))])
+        // (segment, instant) ne recule pas, mais la position avance seule ; chaque piste a le
+        // sien.
+        s.put_units(
+            Vec::new(),
+            vec![(0x101, h(0, 100, 9_000)), (0x102, h(2, 7, 50))],
+        )
+        .unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500, 9_000)));
+        assert_eq!(s.unit_horizon(0x102), Some(h(2, 7, 50)));
+        // Un segment postérieur fait avancer (segment, instant) ; la position ne recule pas.
+        s.put_units(Vec::new(), vec![(0x101, h(1, -5, 10))])
             .unwrap();
         s.flush().unwrap();
-        assert_eq!(s.unit_horizon(0x101), Some(h(0, 500)));
-        assert_eq!(s.unit_horizon(0x102), Some(h(2, 7)));
-        s.put_units(Vec::new(), vec![(0x101, h(1, -5))]).unwrap();
-        s.flush().unwrap();
-        assert_eq!(s.unit_horizon(0x101), Some(h(1, -5)));
+        assert_eq!(s.unit_horizon(0x101), Some(h(1, -5, 9_000)));
     }
 
     #[test]

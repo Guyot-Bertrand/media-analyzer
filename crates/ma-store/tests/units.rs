@@ -30,7 +30,11 @@ fn frame(pid: u16, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32)
 }
 
 fn h(seg: u32, time: i64) -> TrackHorizon {
-    TrackHorizon { seg, time }
+    TrackHorizon {
+        seg,
+        time,
+        offset: 0,
+    }
 }
 
 fn times(v: &[Unit]) -> Vec<i64> {

@@ -529,7 +529,11 @@ fn publish(shared: &Shared, p: &Pending) {
     }
     for &(pid, h) in &p.horizons {
         let cur = c.horizons.entry(pid).or_insert(h);
-        *cur = (*cur).max(h);
+        // (segment, instant) et position fusionnés séparément : chacun ne recule jamais.
+        if (h.seg, h.time) > (cur.seg, cur.time) {
+            (cur.seg, cur.time) = (h.seg, h.time);
+        }
+        cur.offset = cur.offset.max(h.offset);
     }
 }
 

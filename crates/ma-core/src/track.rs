@@ -128,11 +128,16 @@ pub struct Unit {
 
 /// Horizon des unités d'une piste (spec M8-0 §6.3), dans le repère de la piste : ses unités
 /// d'un segment antérieur à `seg`, et celles du segment `seg` d'instant inférieur à `time`, sont
-/// toutes définitives. Ordonné par (segment, instant) : il ne recule jamais dans cet ordre.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// toutes définitives ; de même toutes celles dont le paquet de début précède `offset`.
+/// (`seg`, `time`) ne recule jamais dans l'ordre (segment, instant), `offset` ne recule jamais ;
+/// les deux avancent séparément (pas d'ordre entre horizons). Piste sans unité : `seg = 0`,
+/// `time = i64::MIN`, seul `offset` renseigne.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrackHorizon {
     pub seg: u32,
     pub time: i64,
+    /// Position dans le fichier : toute unité dont le 1er paquet la précède est envoyée.
+    pub offset: u64,
 }
 
 /// Segment de PTS d'une piste (spec M8-0 §6.1) : repère de ses unités et bornes, en temps et en

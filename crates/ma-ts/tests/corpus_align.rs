@@ -1617,9 +1617,11 @@ enum Scte {
     /// Comme `ShortThenLong`, avec un PCR à discontinuité (+100 s) au milieu de l'envoi de la 1re
     /// section longue.
     ShortThenLongWithJump,
-    /// Une section courte (image 2), puis une seule section longue, cassée : son 6e paquet
-    /// manque, les 4 suivants arrivent, puis plus rien sur le PID.
+    /// Une seule section longue, cassée : son 6e paquet manque, les 4 suivants arrivent, puis
+    /// plus rien sur le PID.
     Broken,
+    /// Une section courte (image 2), puis comme `Broken`.
+    ShortThenBroken,
 }
 
 /// Paquets d'une section courte puis d'une section longue commencée dans le même paquet à PUSI.
@@ -1695,25 +1697,24 @@ fn delayed_video(frames: u64, scte: Scte) -> Vec<u8> {
             }
             continue;
         }
-        if scte == Scte::Broken && i == 2 {
+        let broken = matches!(scte, Scte::Broken | Scte::ShortThenBroken);
+        if scte == Scte::ShortThenBroken && i == 2 {
             // La piste a une unité, donc un segment et un horizon (M8-0, Tâche 7).
             let pkts = psi_packets(SCTE, &SHORT_SECTION, cc_s);
             cc_s = cc_s.wrapping_add(pkts.len() as u8) & 0x0F;
             packets.extend(pkts);
         }
-        let begins = if scte == Scte::Broken {
-            i == 200
-        } else {
-            i % 400 == 200
-        };
+        let begins = if broken { i == 200 } else { i % 400 == 200 };
         if begins {
             sending = match scte {
-                Scte::Long | Scte::Broken => psi_packets(SCTE, &long_section(), cc_s),
+                Scte::Long | Scte::Broken | Scte::ShortThenBroken => {
+                    psi_packets(SCTE, &long_section(), cc_s)
+                }
                 _ => short_then_long(cc_s),
             };
             assert_eq!(sending.len(), 20);
             cc_s = cc_s.wrapping_add(20) & 0x0F;
-            if scte == Scte::Broken {
+            if broken {
                 sending.truncate(10);
                 sending.remove(5);
             }
@@ -1861,7 +1862,7 @@ fn section_keeps_the_time_base_of_its_start() {
 /// et son début n'est plus compté : l'horizon n'est pas figé à son arrivée.
 #[test]
 fn broken_section_never_freezes_the_horizon() {
-    let data = delayed_video(1500, Scte::Broken);
+    let data = delayed_video(1500, Scte::ShortThenBroken);
     // Arrêt aux trois quarts (≈ 45 s) : l'horizon reste celui de la dernière publication.
     let cut = data.len() as u64 * 3 / 4;
     let src = TruncatingSource::new(MemSource::new(data), cut);
@@ -1874,7 +1875,11 @@ fn broken_section_never_freezes_the_horizon() {
     let mut sink = VecSink::default();
     assert!(index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).is_err());
     out.store().flush().unwrap();
-    assert_eq!(units(&out, 0x1F4).len(), 1, "section cassée émise");
+    assert_eq!(
+        units(&out, 0x1F4).len(),
+        1,
+        "seule la section courte est émise, jamais la cassée"
+    );
     assert!(sink.messages.iter().any(|m| m.id == "ts-psi-incomplete"));
     // Arrivée de son début : image 200 (PCR 90 000 + 200 × 3 600) ; l'horizon de la piste
     // (repère de la piste : arrivée de sa 1re section, son ancre) suit le PCR au-delà.
@@ -1885,6 +1890,80 @@ fn broken_section_never_freezes_the_horizon() {
         horizon.time > broken + 20 * 90_000,
         "{horizon:?} figé près de {broken}"
     );
+}
+
+/// Index de `data` arrêté par une erreur de lecture à l'octet `cut`, base validée.
+fn index_cut(data: Vec<u8>, cut: u64) -> TsIndex {
+    let src = TruncatingSource::new(MemSource::new(data), cut);
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let opts = IndexOptions {
+        chunk_size: 16 << 10,
+        publish_every: Duration::ZERO,
+        ..IndexOptions::default()
+    };
+    let mut sink = VecSink::default();
+    assert!(index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).is_err());
+    out.store().flush().unwrap();
+    out
+}
+
+/// Offsets des paquets du PID `pid`.
+fn packets_of(data: &[u8], pid: u16) -> Vec<u64> {
+    data.chunks(188)
+        .enumerate()
+        .filter(|(_, p)| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]) == pid)
+        .map(|(i, _)| i as u64 * 188)
+        .collect()
+}
+
+/// Section cassée sur une piste sans aucune unité (M8-0, Tâche 7) : la piste a un horizon
+/// `(0, MIN)` dont la position ne dépasse pas le début de la section tant qu'elle s'assemble, et
+/// le dépasse une fois l'assembleur l'ayant abandonnée.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn broken_section_holds_the_offset_until_abandoned() {
+    let data = delayed_video(1500, Scte::Broken);
+    let scte = packets_of(&data, 0x1F4);
+    assert_eq!(scte.len(), 9);
+    let start = scte[0];
+    // Coupé après son 3e paquet : en cours d'assemblage.
+    let during = index_cut(data.clone(), scte[2] + 188);
+    let h = during.store().unit_horizon(0x1F4).unwrap();
+    assert_eq!((h.seg, h.time), (0, i64::MIN));
+    assert!(h.offset <= start, "{h:?} au-delà de {start}");
+    assert!(h.offset > 0);
+    // Aux trois quarts : abandonnée, jamais émise ; la position la dépasse largement.
+    let after = index_cut(data.clone(), data.len() as u64 * 3 / 4);
+    assert!(units(&after, 0x1F4).is_empty(), "section cassée émise");
+    let h = after.store().unit_horizon(0x1F4).unwrap();
+    assert_eq!((h.seg, h.time), (0, i64::MIN));
+    assert!(
+        h.offset > scte[8] + 20 * 188 * 50,
+        "{h:?} figé près de {start}"
+    );
+}
+
+/// Piste de `ts_tracks` (0x105) avant sa 1re unité : son horizon `(0, MIN)` existe pendant
+/// l'indexation et sa position avance avec la lecture.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn empty_track_offset_advances() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let len = data.len() as u64;
+    let full = index_bytes(data.clone());
+    // Indexation finie : position = fin du fichier.
+    assert_eq!(full.store().unit_horizon(0x105).unwrap().offset, len);
+    let first = units(&full, 0x105).first().map_or(len, |u| u.offset);
+    assert!(first > 400_000, "{first}");
+    let mut last = 0;
+    for cut in [first * 3 / 10, first * 6 / 10, first * 9 / 10] {
+        let out = index_cut(data.clone(), cut);
+        assert_eq!(units(&out, 0x105), Vec::new());
+        let h = out.store().unit_horizon(0x105).unwrap();
+        assert_eq!((h.seg, h.time), (0, i64::MIN));
+        assert!(h.offset > last && h.offset <= cut, "{h:?} {last} {cut}");
+        last = h.offset;
+    }
 }
 
 // ------------------------------------- chaque vidéo dans son repère (M8-0, spec §1 et §8)
