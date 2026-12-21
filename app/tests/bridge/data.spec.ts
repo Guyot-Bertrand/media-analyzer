@@ -294,11 +294,10 @@ test("other tracks aligned on the frame in ts_tracks", async ({ app, engine }) =
     .toContain(`arrivée ${fr(section?.pts33 ?? -1)}`);
 });
 
-// Tâche 17c, A1, revue en M7 (3e partie, Tâche 6, compromis de la spec § 4) : deux vidéos de
-// `mpts_3prog` (images distinctes, mêmes PTS) réunies dans un seul programme avec la piste MPEG
-// audio de `ts_tracks` (FFmpeg, copie sans réencodage : 0x0100, 0x0101, 0x0102). La 2e vidéo
-// (0x0101) n'est pas la vidéo de référence du programme : le moteur lui rend l'alignement de
-// l'image de même PTS de 0x0100. Choisie dans l'arbre, l'onglet Transport montre à chaque pas les
+// Tâche 17c, A1, revue en M7 (3e partie, Tâche 6) : deux vidéos de `mpts_3prog` (images
+// distinctes, mêmes PTS) réunies dans un seul programme avec la piste MPEG audio de `ts_tracks`
+// (FFmpeg, copie sans réencodage : 0x0100, 0x0101, 0x0102). Depuis M8-0, le moteur aligne la 2e
+// vidéo (0x0101) dans son propre repère, sans image jumelle. Choisie dans l'arbre, l'onglet Transport montre à chaque pas les
 // paquets de son image et la piste audio alignée, sans note de refus, jamais « Chargement » ; les
 // autres vues (Séquence / Image, Syntaxe, Débits, Vidéo) lisent la vidéo choisie.
 function twoVideosOneProgram(): string {
@@ -390,4 +389,69 @@ test("every view follows a secondary video of a program", async ({ app, engine }
   } finally {
     rmSync(dirname(file), { recursive: true, force: true });
   }
+});
+
+/** PTS (ticks de 90 kHz) des paquets du flux `selector` de `file`, dans l'ordre du fichier (`ffprobe`). */
+function packetPts(file: string, selector: string): number[] {
+  const out = execFileSync("ffprobe", ["-v", "error", "-select_streams", selector, "-show_entries", "packet=pts", "-of", "csv=p=0", file], {
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+    encoding: "utf8",
+  });
+  return out
+    .split("\n")
+    .map((l) => l.replace(/,/g, "").trim())
+    .filter((l) => l !== "")
+    .map(Number);
+}
+
+// M8-0, Tâche 9 (DATA.ALIGN.01) : `ts_two_videos`, deux vidéos dans un programme (0x0100 à 25 i/s
+// et 0x0110 à 50 i/s, décalée de 1,5 s, avec une rupture de PTS à l'image 525 de 0x0110) et la
+// piste audio 0x0101. On choisit 0x0110 : l'onglet Transport liste les paquets audio de l'image
+// avec leur PTS, sans note de refus. Valeurs attendues relevées avec `ffprobe` (PTS des images de
+// 0x0110 avant la rupture, durée 1 800 ticks ; trames MP2 de 2 160 ticks qui chevauchent l'image).
+// Après la rupture, l'image est soit alignée (trames du fichier, PTS connus de `ffprobe`), soit
+// proche de la discontinuité (aucune unité) ; jamais un refus.
+test("audio of ts_two_videos is aligned on the frames of the second video", async ({ app, engine }) => {
+  covers("DATA.ALIGN.01");
+  const file = corpusFile("ts_two_videos.ts");
+  const frames = packetPts(file, "v:1").slice(0, 525).sort((a, b) => a - b);
+  const audio = packetPts(file, "a:0");
+  const FRAME = 1800;
+  const FRAME_AUDIO = 2160;
+  await app.openFile("ts_two_videos.ts");
+  const { page } = app;
+  await openTab(page, "Transport");
+  const pick = page.locator('[data-testid="tree-row"][data-node="pid:272"]');
+  await pick.click();
+  await expect(pick).toHaveAttribute("aria-selected", "true");
+  await expectValue(page, "data-pid", "0x0110 (272)");
+  const tracks = panel(page).getByTestId("data-group-tracks");
+  const alignmentOf = (pres: number): Alignment | undefined =>
+    engine
+      .of("alignment")
+      .map((r) => r.value as Alignment)
+      .findLast((a) => a.video === 0x110 && a.pres_idx === pres);
+  const shownAudio = async (): Promise<string> => plain(await tracks.locator('[data-key="data-track-audio"]').getByTestId("kv-text").textContent());
+  for (const pres of [10, 100, 300]) {
+    await goto(page, pres);
+    await expect.poll(() => alignmentOf(pres) !== undefined).toBe(true);
+    const start = frames[pres] ?? -1;
+    const wanted = audio.filter((pts) => pts < start + FRAME && pts + FRAME_AUDIO > start);
+    expect(wanted.length).toBeGreaterThan(0);
+    await expect.poll(shownAudio).toContain(`PTS ${fr(wanted[0] ?? -1)}`);
+    const text = await shownAudio();
+    for (const pts of wanted) expect(text).toContain(`PTS ${fr(pts)}`);
+    expect(text.match(/PTS \d/g)?.length ?? 0).toBe(wanted.length);
+    await expect(tracks.getByTestId("data-tracks-refused")).toHaveCount(0);
+  }
+  // Après la rupture (image 525 de décodage) : jamais un refus ; les trames rendues, s'il y en a,
+  // sont des trames du fichier.
+  await goto(page, 800);
+  await expect.poll(() => alignmentOf(800) !== undefined).toBe(true);
+  await expect(panel(page).locator('[role="tabpanel"]')).not.toHaveAttribute("aria-busy", "true");
+  await expect(tracks.getByTestId("data-tracks-refused")).toHaveCount(0);
+  const units = alignmentOf(800)?.tracks.find((t) => t.pid === 0x101)?.units ?? [];
+  for (const u of units) expect(audio).toContain(u.pts33 ?? -1);
+  await expect(panel(page).getByRole("alert")).toHaveCount(0);
 });

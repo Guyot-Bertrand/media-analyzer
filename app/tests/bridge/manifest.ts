@@ -1,6 +1,6 @@
 // Manifeste du corpus généré (`corpus/manifest.toml`), lu par les tests du pont et de la fenêtre
 // Tauri pour leurs valeurs attendues (jamais recopiées). Lecteur du seul sous-ensemble de TOML que
-// le manifeste emploie : tableaux de tables `[[file]]` et `[[file.<liste>]]`, une clé par ligne,
+// le manifeste emploie : tableaux de tables `[[file]]` et `[[file.<liste>]]`, table simple `[file.<nom>]`, une clé par ligne,
 // valeurs chaîne, entier (décimal ou 0x…), nombre, booléen, tableau de chaînes ou de nombres ; une table en ligne
 // (`{ … }`) est gardée telle quelle, en texte. Une ligne hors de ce sous-ensemble fait échouer la
 // lecture : le manifeste a changé de forme, ce lecteur doit suivre.
@@ -92,6 +92,14 @@ export function manifest(): Map<string, ManifestFile> {
         table = {};
         (current.lists[list] ??= []).push(table);
       }
+      continue;
+    }
+    // Table simple `[file.<nom>]` (une seule par fichier, ex. `two_videos`) : gardée comme liste d'un élément.
+    const single = /^\[file\.([a-z_]+)\]$/.exec(t);
+    if (single !== null) {
+      if (current === null) throw new Error(`${where} : [file.${single[1]}] avant tout [[file]]`);
+      table = {};
+      (current.lists[single[1] ?? ""] ??= []).push(table);
       continue;
     }
     const kv = /^([a-z_0-9]+)\s*=\s*(.+)$/.exec(t);

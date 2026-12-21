@@ -679,7 +679,7 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
     let file = t.session().file.expect("fichier");
     let videos: Vec<u32> = file.videos.iter().map(|v| v.video).collect();
-    // Occurrence du tableau de bord : image de la vidéo de référence, située en présentation.
+    // Occurrence du tableau de bord : image de la vidéo par défaut, située en présentation.
     let row = dashboard(&t, s)
         .summary
         .into_iter()

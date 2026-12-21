@@ -223,10 +223,11 @@ pub(crate) fn syntax_error(e: &SyntaxError, video: u32, decode_idx: u32) -> ApiE
 }
 
 /// Échec de `MediaFile::alignment` sur l'image `pres_idx` de la piste `video` : piste inconnue,
-/// image pas encore publiée (`NotReady { NotPublished }`), vidéo qui n'est la référence d'aucun
-/// programme (`Unsupported { NotReferenceVideo }` : l'alignement ne s'y applique pas), image
-/// d'une vidéo secondaire sans image de même PTS dans la vidéo de référence de son programme
-/// (`Unsupported { NoReferenceFrame }`), base ; une variante à venir, `Internal`.
+/// image pas encore publiée (`NotReady { NotPublished }`), vidéo déclarée par aucun programme
+/// (`Unsupported { NotReferenceVideo }` : l'alignement ne s'y applique pas), base ; une variante
+/// à venir, `Internal`. Toute vidéo d'un programme est alignée dans son propre repère (M8-0) :
+/// `NoReferenceFrame` n'est plus rendue par le moteur (variante gardée, le contrat ne fait que
+/// grandir).
 pub(crate) fn align_error(e: &AlignError, video: u32) -> ApiError {
     match e {
         AlignError::UnknownVideo => ApiError::UnknownVideo { video },

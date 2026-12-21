@@ -111,7 +111,8 @@ pub(crate) const API_UNSUPPORTED_NOT_REFERENCE_VIDEO: MsgDef = MsgDef {
     id: "api-unsupported-not-reference-video",
     params: &[],
 };
-/// Image d'une vidéo secondaire sans image de même PTS dans la vidéo de référence du programme.
+/// Image d'une vidéo secondaire sans image de même PTS dans la vidéo de référence du programme
+/// (M7 ; plus rendue depuis M8-0, message gardé pour le contrat).
 pub(crate) const API_UNSUPPORTED_NO_REFERENCE_FRAME: MsgDef = MsgDef {
     id: "api-unsupported-no-reference-frame",
     params: &[],

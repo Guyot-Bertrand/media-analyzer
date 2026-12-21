@@ -943,7 +943,7 @@ pub(crate) fn messages_at(
 ///   PID) ;
 /// - rattachés à `decode_idx` dans un programme de `programs` (son `program`, sinon son PID parmi
 ///   `program_pids`), sans être à une autre piste vidéo : famille TR 101 290, sans PID, ou PID
-///   hors de `video_pids` (l'image d'un tel message est celle de la vidéo de référence de son
+///   hors de `video_pids` (l'image d'un tel message est celle de la vidéo par défaut de son
 ///   programme) ;
 /// - sans `decode_idx`, situés par leur position dans `span` (`[début, fin)`, fin `None` : sans
 ///   borne), dans un programme de `programs` (même règle).
@@ -953,7 +953,7 @@ pub(crate) fn messages_at(
 pub struct FrameScope {
     pub decode_idx: u32,
     pub pid: Option<u16>,
-    /// Programmes dont la piste est la vidéo de référence.
+    /// Programmes dont la piste est la vidéo par défaut.
     pub programs: Vec<u16>,
     /// PID rangés dans ces programmes (programme d'un message qui n'a pas de `program`).
     pub program_pids: Vec<u16>,
@@ -972,7 +972,7 @@ fn marks(n: usize) -> String {
 /// ne dépend que du nombre de programmes et de PID, et reste dans le cache des requêtes).
 ///
 /// Dans un TS (`scope.pid` présent), un message TR 101 290 n'est jamais rattaché par la voie de
-/// la piste : son image est celle de la vidéo de référence de son programme (même règle que
+/// la piste : son image est celle de la vidéo par défaut de son programme (même règle que
 /// `Locator::frame` du moteur), qu'il soit sur le PID de cette piste ou non.
 pub(crate) fn frame_query(
     c: &Connection,

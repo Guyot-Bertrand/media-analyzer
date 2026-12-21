@@ -1,4 +1,4 @@
-//! Pistes autres que la vidéo de référence et leurs unités horodatées (spec M2b §3.2, §10.3,
+//! Pistes autres que la vidéo par défaut et leurs unités horodatées (spec M2b §3.2, §10.3,
 //! §10.5) : nature de la piste, unités, repère temporel, règle et résultat de l'alignement.
 
 use crate::PtsOrder;

@@ -8,9 +8,9 @@
 //!   D9) ; [`MAX_PAGE`] lignes au plus. `total` vient des compteurs tenus par l'écrivain (sans
 //!   parcours des messages, sauf recherche plein texte).
 //! - **Image d'un message** (colonne « Image », RPT.NAV.01) : avec un `decode_idx`, l'image de
-//!   la vidéo du PID du message, ou de la vidéo de référence de son programme (son `program`,
+//!   la vidéo du PID du message, ou de la vidéo par défaut de son programme (son `program`,
 //!   à défaut le programme de son PID ; toujours elle pour un message TR 101 290, dont l'image
-//!   est celle de la vidéo de référence) ; sans `decode_idx`, l'image de la vidéo de référence
+//!   est celle de la vidéo par défaut) ; sans `decode_idx`, l'image de la vidéo par défaut
 //!   qui contient sa position (`MediaFile::frame_at`) ; ES brut : sa piste unique. `None` pour
 //!   un message global (ni image ni position situable).
 //! - **Recherche** : la base est créée avec un rendu Fluent dans la langue des réglages ; un
@@ -196,7 +196,7 @@ pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<ReportGroup
 /// l'image `decode_idx` de la piste `video`, `limit` au plus (un de plus est lu pour savoir s'il
 /// y en a d'autres) : ceux rattachés à l'image sur le PID de la vidéo (sans PID pour un ES
 /// brut) ; dans un TS, aussi ceux rattachés à l'image dans un programme dont `video` est la
-/// vidéo de référence (TR 101 290, PID d'une piste non vidéo, sans PID), et ceux qui n'ont que
+/// vidéo par défaut (TR 101 290, PID d'une piste non vidéo, sans PID), et ceux qui n'ont que
 /// leur position, quand elle tombe dans l'image (`MediaFile::frame_span_on`, même règle que
 /// `MediaFile::locate_frame_on`).
 pub(crate) fn of_frame(
@@ -358,7 +358,7 @@ impl<'a> Locator<'a> {
     }
 
     /// Image `decode_idx` d'une occurrence TR 101 290, cherchée par l'analyse dans le programme
-    /// `program` (`OccurrencePos::program`) : celle de la vidéo de référence de ce programme.
+    /// `program` (`OccurrencePos::program`) : celle de la vidéo par défaut de ce programme.
     /// Le programme n'est pas redéduit ici : celui du PID dans la structure finale, ou le
     /// premier de sa PAT, peut ne pas être celui de l'analyse à l'instant de l'occurrence (PAT
     /// ou PMT changée en cours de fichier).
@@ -377,10 +377,10 @@ impl<'a> Locator<'a> {
     }
 
     /// Image de la piste `video` qui contient la position `offset` (point de la série des
-    /// débits) : par le programme dont `video` est la vidéo de référence
+    /// débits) : par le programme dont `video` est la vidéo par défaut
     /// (`MediaFile::locate_frame_on` ; index complet, la dernière image contient tout ce qui la
     /// suit, règle que suivent aussi les messages situés par leur position). `(None, false)` si
-    /// la piste n'est la vidéo de référence d'aucun programme, si la position précède sa
+    /// la piste n'est la vidéo par défaut d'aucun programme, si la position précède sa
     /// première image ou si l'indexation s'est arrêtée avant de l'atteindre ; `(None, true)`
     /// tant que ce n'est pas décidable (indexation en cours).
     pub(crate) fn at(
