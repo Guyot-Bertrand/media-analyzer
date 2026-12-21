@@ -1926,20 +1926,19 @@ fn copied_portion_without_reference_lends_nothing() {
         .collect();
     let idx = index_bytes([one, without_video].concat());
     assert_eq!(published(&idx, 0x100), 100);
-    // Unités de la seconde copie, par piste : leur instant dans le repère où l'index les place.
-    let second: BTreeMap<u16, Vec<Unit>> = [0x101, 0x102, 0x103, 0x104, 0x1F4]
-        .into_iter()
-        .map(|pid| {
-            let v: Vec<Unit> = units(&idx, pid)
-                .into_iter()
-                .filter(|u| u.offset >= cut)
-                .collect();
-            assert!(!v.is_empty(), "{pid:#x} : seconde copie vide");
-            (pid, v)
-        })
-        .collect();
+    // 2 s au débit moyen du fichier (`ts_tracks` dure 4 s) : en deçà de cette distance du raccord,
+    // une image peut être `NearDiscontinuity`.
+    let near_bytes = cut / 4 * 2;
+    let mut far = 0;
     for pres in 0..published(&idx, 0x100) {
         let al = idx.aligned(0x100, pres).unwrap();
+        let pos = idx
+            .au(0x100, decode_idx(&idx, 0x100, pres))
+            .unwrap()
+            .unwrap()
+            .start
+            .packet_offset;
+        let is_far = cut - pos > near_bytes;
         for tr in &al.tracks {
             if let Some(u) = tr.units.iter().find(|u| u.offset >= cut) {
                 panic!(
@@ -1947,21 +1946,37 @@ fn copied_portion_without_reference_lends_nothing() {
                     tr.pid
                 );
             }
-            let Some(lent) = second.get(&tr.pid) else {
-                continue;
-            };
-            let window = al.time..al.time + al.duration;
-            if lent
-                .iter()
-                .any(|u| u.time.is_some_and(|t| window.contains(&t)))
-            {
-                assert_ne!(
+            if is_far {
+                assert_eq!(
                     tr.status,
                     AlignStatus::Complete,
-                    "image {pres} {:#x} : `Complete` avec une unité de la seconde copie",
+                    "image {pres} {:#x}",
                     tr.pid
+                );
+            } else {
+                assert!(
+                    matches!(
+                        tr.status,
+                        AlignStatus::Complete | AlignStatus::NearDiscontinuity { .. }
+                    ),
+                    "image {pres} {:#x} : {:?}",
+                    tr.pid,
+                    tr.status
                 );
             }
         }
+        if is_far {
+            // Pas de réussite à vide : l'audio rendu couvre toute l'image.
+            far += 1;
+            let units = &track(&al, 0x101).units;
+            let (first, last) = (units.first().unwrap(), units.last().unwrap());
+            assert!(
+                first.time.unwrap() <= al.time
+                    && last.time.unwrap() + i64::from(last.duration.unwrap())
+                        >= al.time + al.duration,
+                "image {pres} : audio qui ne couvre pas l'image"
+            );
+        }
     }
+    assert!(far >= 25, "{far} images loin du raccord");
 }
