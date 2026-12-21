@@ -272,7 +272,15 @@ fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
     if !job.head {
         if job.byterange.is_some() {
             let end = base.saturating_add(size.unwrap_or(1).min(1));
-            resolver.read_head(&loc, base..end)?;
+            match resolver.read_head(&loc, base..end) {
+                // Serveur sans `Range` et plage lointaine : présent, rien de lu.
+                Ok(_)
+                | Err(IoError::Net {
+                    kind: NetErrorKind::TooLarge,
+                    ..
+                }) => {}
+                Err(e) => return Err(e),
+            }
         }
         return Ok((size, None));
     }
@@ -287,7 +295,21 @@ fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
         let chunk = if from < limit {
             match resolver.read_head(&loc, base.saturating_add(from)..base.saturating_add(limit)) {
                 Ok(c) => c,
-                Err(e) if buf.is_empty() && job.byterange.is_some() => return Err(e),
+                // Plage sans `HEAD` : la lecture tient lieu de sonde de présence, sauf refus
+                // `TooLarge` (serveur sans `Range`, plage lointaine) : présent, tête inconnue.
+                Err(e)
+                    if buf.is_empty()
+                        && job.byterange.is_some()
+                        && !matches!(
+                            e,
+                            IoError::Net {
+                                kind: NetErrorKind::TooLarge,
+                                ..
+                            }
+                        ) =>
+                {
+                    return Err(e);
+                }
                 Err(
                     e @ IoError::Net {
                         kind: NetErrorKind::Cancelled,

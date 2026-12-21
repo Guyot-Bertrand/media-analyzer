@@ -237,7 +237,8 @@ impl Resolver for NetResolver {
     }
 
     /// HTTP : un seul `GET Range` ; serveur qui ignore `Range` : corps entier accepté jusqu'à
-    /// `range.end` octets, la plage en est extraite.
+    /// `range.end` octets sans dépasser [`MAX_UNRANGED_BYTES`] (au-delà, `TooLarge` : une plage
+    /// lointaine ne fait pas mettre en mémoire toute la ressource), la plage en est extraite.
     fn read_head(&self, loc: &Location, range: Range<u64>) -> Result<Vec<u8>, IoError> {
         let url = match self.target(loc)? {
             Target::File(f) => return self.files.read_head(&f, range),
@@ -249,9 +250,12 @@ impl Resolver for NetResolver {
                 url: redact(url),
             });
         }
-        let (body, whole) =
-            self.client
-                .get_range_or_whole(url, range.clone(), range.end, &self.cancel)?;
+        let (body, whole) = self.client.get_range_or_whole(
+            url,
+            range.clone(),
+            range.end.min(MAX_UNRANGED_BYTES),
+            &self.cancel,
+        )?;
         if !whole {
             return Ok(body);
         }

@@ -636,7 +636,9 @@ impl Job {
             return Err(too_large(max_bytes));
         }
         let mut reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
-        let cap = usize::try_from(len.unwrap_or(0).min(max_bytes)).unwrap_or(0);
+        // `Content-Length` vient du serveur : réservation initiale bornée, le tampon grandit
+        // au fil des octets reçus.
+        let cap = usize::try_from(len.unwrap_or(0).min(max_bytes).min(CHUNK as u64)).unwrap_or(0);
         let mut out = Vec::with_capacity(cap);
         let mut buf = vec![0u8; CHUNK];
         loop {
