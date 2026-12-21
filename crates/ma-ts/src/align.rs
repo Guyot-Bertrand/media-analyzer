@@ -61,7 +61,7 @@
 //! - **statut** de chaque piste, dans cet ordre :
 //!   1. `Partial` si l'indexation n'est pas `complete` et que la piste n'est pas **couverte** :
 //!      débit médian inconnu, ou position de l'horizon validé de la piste
-//!      (`Store::unit_horizon`) `< o + écart` (l'ensemble des candidats n'est pas encore
+//!      (`Store::unit_horizon`) `≤ o + écart` (l'ensemble des candidats n'est pas encore
 //!      connu), ou, pour un candidat k, (segment, instant) de l'horizon avant
 //!      `(k, T + D + delta + MAX_UNIT_TICKS)`, ou un candidat en position écarté par le temps
 //!      **par le haut** (fenêtre traduite au-delà de `hi + 2 s`) dont l'horizon n'a pas dépassé
@@ -210,7 +210,8 @@ fn retained(pos: Vec<Candidate>, from: i64, to: i64) -> (Vec<Candidate>, Vec<Can
 }
 
 /// La piste est couverte par son horizon `h` pour l'image de position `o` (règle de statut 1,
-/// hors index complet) : position atteinte, chaque candidat retenu couvert en (segment,
+/// hors index complet) : position dépassée (une unité ou un segment peut commencer à
+/// `o + écart` même : il n'est pas encore écrit), chaque candidat retenu couvert en (segment,
 /// instant) jusqu'à la fin de la fenêtre traduite plus `MAX_UNIT_TICKS`, et chaque candidat
 /// écarté par le haut (`above`, voir [`retained`]) refermé : horizon dans un segment suivant.
 /// `skew` : `None` si le débit médian n'est pas connu.
@@ -224,7 +225,7 @@ fn covered(
     let (Some(h), Some(skew)) = (h, skew) else {
         return false;
     };
-    h.offset >= o.saturating_add(skew)
+    h.offset > o.saturating_add(skew)
         && chosen.iter().all(|c| {
             let k = c.track_seg.seg;
             let e = end.saturating_add(c.delta).saturating_add(MAX_UNIT_TICKS);
@@ -486,14 +487,14 @@ mod tests {
         let e = 501_000 + MAX_UNIT_TICKS;
         let skew = Some(5_000);
         assert!(covered(
-            Some(h(2, e, 15_000)),
+            Some(h(2, e, 15_001)),
             skew,
             10_000,
             500_000,
             (&c, &[])
         ));
         assert!(!covered(
-            Some(h(2, e - 1, 15_000)),
+            Some(h(2, e - 1, 15_001)),
             skew,
             10_000,
             500_000,
@@ -501,37 +502,38 @@ mod tests {
         ));
         // Horizon dans un segment postérieur : couvert, quel que soit l'instant ; antérieur : non.
         assert!(covered(
-            Some(h(3, i64::MIN, 15_000)),
+            Some(h(3, i64::MIN, 15_001)),
             skew,
             10_000,
             500_000,
             (&c, &[])
         ));
         assert!(!covered(
-            Some(h(1, i64::MAX, 15_000)),
+            Some(h(1, i64::MAX, 15_001)),
             skew,
             10_000,
             500_000,
             (&c, &[])
         ));
-        // Position : o + écart exactement atteinte, un octet dessous non.
+        // Position : o + écart dépassée ; à o + écart même, non (M1, revue finale : une unité ou
+        // un segment peut y commencer, pas encore écrit).
         assert!(!covered(
-            Some(h(2, e, 14_999)),
+            Some(h(2, e, 15_000)),
             skew,
             10_000,
             500_000,
             (&c, &[])
         ));
-        // Sans candidat : la position seule.
+        // Sans candidat : la position seule (o + écart même : non).
         assert!(covered(
-            Some(h(0, i64::MIN, 15_000)),
+            Some(h(0, i64::MIN, 15_001)),
             skew,
             10_000,
             500_000,
             (&[], &[])
         ));
         assert!(!covered(
-            Some(h(0, i64::MIN, 14_999)),
+            Some(h(0, i64::MIN, 15_000)),
             skew,
             10_000,
             500_000,
@@ -549,14 +551,14 @@ mod tests {
         // Deux candidats : les deux doivent être couverts.
         let two = [cand(2, 1_000), cand(3, -400_000)];
         assert!(!covered(
-            Some(h(3, 0, 15_000)),
+            Some(h(3, 0, 15_001)),
             skew,
             10_000,
             500_000,
             (&two, &[])
         ));
         assert!(covered(
-            Some(h(3, 100_000 + MAX_UNIT_TICKS, 15_000)),
+            Some(h(3, 100_000 + MAX_UNIT_TICKS, 15_001)),
             skew,
             10_000,
             500_000,
@@ -566,21 +568,21 @@ mod tests {
         // segment, encore ouvert (son `hi` peut monter), non couvert ; refermé, couvert.
         let above = [cand(3, 0)];
         assert!(!covered(
-            Some(h(3, i64::MAX, 15_000)),
+            Some(h(3, i64::MAX, 15_001)),
             skew,
             10_000,
             500_000,
             (&c, &above)
         ));
         assert!(covered(
-            Some(h(4, i64::MIN, 15_000)),
+            Some(h(4, i64::MIN, 15_001)),
             skew,
             10_000,
             500_000,
             (&c, &above)
         ));
-        // Valeurs extrêmes : saturées.
-        assert!(covered(
+        // Valeurs extrêmes : saturées, sans débordement (position saturée jamais dépassée).
+        assert!(!covered(
             Some(h(2, i64::MAX, u64::MAX)),
             Some(u64::MAX),
             u64::MAX,
