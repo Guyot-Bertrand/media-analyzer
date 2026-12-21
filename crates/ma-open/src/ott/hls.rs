@@ -15,6 +15,7 @@
 //!   SAMPLE-AES : conteneur indexé, syntaxe et décodage refusés (`ott-encrypted-no-decode`).
 //! - **Rendu audio séparé** (décision 6) : table seule (`ott-audio-rendition-m9`).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,7 +23,7 @@ use std::time::Duration;
 
 use ma_core::{Alignment, Family, Message, MessageSink, Param, Progress, Severity};
 use ma_hls::{Finding, Key, KeyMethod, MasterPlaylist, MediaPlaylist, Playlist, RenditionKind};
-use ma_io::{HeadError, IoError, NetErrorKind, PROBE_BYTES, ReadAt, Source, read_head};
+use ma_io::{HeadError, IoError, NetErrorKind, PROBE_BYTES, ReadAt, Source};
 use ma_net::MAX_TEXT_BYTES;
 use ma_store::{Store, StoreError};
 use ma_ts::detect_format;
@@ -230,7 +231,18 @@ fn open_error(e: IoError) -> OpenError {
 }
 
 /// Playlist média lue, avec ses constats, ou son échec.
-type Fetched = Result<(MediaPlaylist, Vec<Finding>), NetErrorKind>;
+type Fetched = Result<(Arc<MediaPlaylist>, Vec<Finding>), NetErrorKind>;
+
+/// Playlist média lue et la taille de son texte, ou son échec.
+type Raw = Result<(Arc<MediaPlaylist>, Vec<Finding>, usize), NetErrorKind>;
+
+/// Playlists médias lues au plus pour un manifeste (URL distinctes) : au-delà, les variantes et
+/// rendus restants ne sont pas lus (`NetErrorKind::TooLarge`, message `ott-manifest-budget`).
+pub const MAX_MEDIA_PLAYLISTS: usize = 256;
+/// Texte des playlists médias lu au plus pour un manifeste (somme des corps).
+pub const MAX_MANIFEST_TEXT_BYTES: u64 = 64 << 20;
+/// Segments analysés au plus dans les playlists médias d'un manifeste (somme).
+pub const MAX_MANIFEST_SEGMENTS: u64 = 1_000_000;
 
 fn read_manifest(
     loc: &Location,
@@ -275,6 +287,7 @@ fn media_only(
         variant_playlists: vec![Some(Arc::new(media))],
         rendition_playlists: Vec::new(),
         media_only: true,
+        budget_skipped: 0,
     }
 }
 
@@ -356,7 +369,7 @@ fn from_master(
         ));
     }
     let urls: Vec<Option<Url>> = jobs.iter().map(|(_, u)| u.clone()).collect();
-    let mut fetched = fetch_all(&urls, resolver, cancel)?;
+    let (mut fetched, skipped) = fetch_all(&urls, resolver, cancel)?;
     let mut all_findings = findings;
     let mut playlists = vec!["master".to_string(); all_findings.len()];
     let mut variants = Vec::with_capacity(master.variants.len());
@@ -373,7 +386,7 @@ fn from_master(
             Some(Ok((media, f))) => {
                 playlists.extend(std::iter::repeat_n(name.to_string(), f.len()));
                 all_findings.extend(f);
-                out.push(Some(Arc::new(media)));
+                out.push(Some(media));
                 None
             }
             Some(Err(kind)) => {
@@ -398,6 +411,10 @@ fn from_master(
         ov.resolution = v.resolution;
         ov.frame_rate = v.frame_rate;
         ov.error = take(i, &jobs[i].0, &mut variant_playlists);
+        if jobs[i].1.is_none() {
+            // URI qui ne se résout pas : variante injoignable, jamais choisie d'office.
+            ov.error = Some(NetErrorKind::Protocol);
+        }
         if let Some(Some(media)) = variant_playlists.last() {
             summarize(&mut ov, media);
         }
@@ -440,39 +457,106 @@ fn from_master(
         variant_playlists,
         rendition_playlists,
         media_only: false,
+        budget_skipped: skipped,
     })
 }
 
 /// Lit et analyse une playlist média.
-fn fetch_one(resolver: &Arc<dyn Resolver>, url: &Url) -> Fetched {
+fn fetch_one(resolver: &Arc<dyn Resolver>, url: &Url) -> Raw {
     let loc = Location::Url(url.clone());
     let text = read_text(&loc, &redact(url), None, resolver).map_err(|e| net_kind(&e))?;
     match ma_hls::parse(&text, url) {
-        Ok((Playlist::Media(m), f)) => Ok((m, f)),
+        Ok((Playlist::Media(m), f)) => Ok((Arc::new(m), f, text.len())),
         Ok((Playlist::Master(_), _)) | Err(_) => Err(NetErrorKind::Protocol),
     }
 }
 
+/// Budget de lecture des playlists médias d'un manifeste (Ruling 14) : texte et segments
+/// cumulés. Une playlist qui le dépasse, et toutes celles qui restent, ne sont pas retenues.
+#[derive(Default)]
+struct Budget {
+    text: u64,
+    segments: u64,
+    exceeded: bool,
+}
+
+impl Budget {
+    /// Retient `r` si le budget le permet ; sinon `TooLarge` (et le budget est épuisé).
+    fn admit(&mut self, r: Raw) -> Fetched {
+        if self.exceeded {
+            return Err(NetErrorKind::TooLarge);
+        }
+        let (media, findings, bytes) = r?;
+        let text = self.text.saturating_add(bytes as u64);
+        let segments = self.segments.saturating_add(media.segments.len() as u64);
+        if text > MAX_MANIFEST_TEXT_BYTES || segments > MAX_MANIFEST_SEGMENTS {
+            self.exceeded = true;
+            return Err(NetErrorKind::TooLarge);
+        }
+        (self.text, self.segments) = (text, segments);
+        Ok((media, findings))
+    }
+}
+
+/// Lectures à faire pour [`fetch_all`].
+struct Plan {
+    /// Résultat par entrée (`TooLarge` déjà posé au-delà de [`MAX_MEDIA_PLAYLISTS`]).
+    out: Vec<Option<Fetched>>,
+    /// Entrées à lire : première de chaque URL distincte, dans la limite.
+    todo: Vec<(usize, Url)>,
+    /// `(entrée, première entrée de la même URL)` : résultat recopié.
+    copies: Vec<(usize, usize)>,
+    /// Entrées non lues faute de budget.
+    skipped: Vec<bool>,
+}
+
+fn plan_fetches(urls: &[Option<Url>]) -> Plan {
+    let mut plan = Plan {
+        out: (0..urls.len()).map(|_| None).collect(),
+        todo: Vec::new(),
+        copies: Vec::new(),
+        skipped: vec![false; urls.len()],
+    };
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (i, u) in urls.iter().enumerate() {
+        let Some(u) = u else { continue };
+        if let Some(&j) = first.get(u.as_str()) {
+            plan.copies.push((i, j));
+        } else {
+            first.insert(u.as_str(), i);
+            if plan.todo.len() < MAX_MEDIA_PLAYLISTS {
+                plan.todo.push((i, u.clone()));
+            } else {
+                plan.out[i] = Some(Err(NetErrorKind::TooLarge));
+                plan.skipped[i] = true;
+            }
+        }
+    }
+    plan
+}
+
 /// Lit les playlists `urls` (`None` : rien à lire) sur [`NET_CONNECTIONS`] fils ; rend un
-/// résultat par entrée (`None` pour une entrée sans URL). Annulé : `None`, sans attendre les
-/// fils (ils finissent leur requête en cours, bornée par les délais du client, puis s'arrêtent).
+/// résultat par entrée (`None` pour une entrée sans URL) et le nombre de playlists non lues
+/// faute de budget. Une URL répétée n'est lue qu'une fois (ses constats vont à sa première
+/// entrée). Au plus [`MAX_MEDIA_PLAYLISTS`] URL lues, [`MAX_MANIFEST_TEXT_BYTES`] octets de
+/// texte et [`MAX_MANIFEST_SEGMENTS`] segments en tout : au-delà, les entrées restantes valent
+/// `TooLarge` et plus aucune requête ne part. Annulé : `None`, sans attendre les fils (ils
+/// finissent leur requête en cours, bornée par les délais du client, puis s'arrêtent).
 fn fetch_all(
     urls: &[Option<Url>],
     resolver: &Arc<dyn Resolver>,
     cancel: &AtomicBool,
-) -> Option<Vec<Option<Fetched>>> {
-    let todo: Vec<(usize, Url)> = urls
-        .iter()
-        .enumerate()
-        .filter_map(|(i, u)| u.clone().map(|u| (i, u)))
-        .collect();
-    let mut out: Vec<Option<Fetched>> = (0..urls.len()).map(|_| None).collect();
-    if todo.is_empty() {
-        return Some(out);
-    }
+) -> Option<(Vec<Option<Fetched>>, u32)> {
+    let Plan {
+        mut out,
+        todo,
+        copies,
+        mut skipped,
+    } = plan_fetches(urls);
+    let mut budget = Budget::default();
     let expected = todo.len();
     let queue = Arc::new(Mutex::new(todo.into_iter()));
-    let (tx, rx) = mpsc::channel::<(usize, Fetched)>();
+    let (tx, rx) = mpsc::channel::<(usize, Raw)>();
     for _ in 0..NET_CONNECTIONS.min(expected) {
         let queue = Arc::clone(&queue);
         let tx = tx.clone();
@@ -494,14 +578,33 @@ fn fetch_all(
     }
     drop(tx);
     let mut got = 0;
+    // Budget épuisé : la file est vidée (plus aucune requête), ses entrées valent `TooLarge`.
+    let drain = |out: &mut Vec<Option<Fetched>>, skipped: &mut Vec<bool>| -> usize {
+        let rest: Vec<(usize, Url)> = queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_ref()
+            .collect();
+        for &(i, _) in &rest {
+            out[i] = Some(Err(NetErrorKind::TooLarge));
+            skipped[i] = true;
+        }
+        rest.len()
+    };
     while got < expected {
         if cancel.load(Ordering::SeqCst) {
             return None;
         }
         match rx.recv_timeout(SLICE) {
             Ok((i, r)) => {
+                let was = budget.exceeded;
+                let r = budget.admit(r);
+                skipped[i] = matches!(r, Err(NetErrorKind::TooLarge)) && budget.exceeded;
                 out[i] = Some(r);
                 got += 1;
+                if budget.exceeded && !was {
+                    got += drain(&mut out, &mut skipped);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
@@ -515,13 +618,27 @@ fn fetch_all(
                     if cancel.load(Ordering::SeqCst) {
                         return None;
                     }
-                    out[i] = Some(fetch_one(resolver, &url));
+                    let r = if budget.exceeded {
+                        Err(NetErrorKind::TooLarge)
+                    } else {
+                        budget.admit(fetch_one(resolver, &url))
+                    };
+                    skipped[i] = budget.exceeded;
+                    out[i] = Some(r);
                 }
                 break;
             }
         }
     }
-    Some(out)
+    for (i, j) in copies {
+        out[i] = out[j].as_ref().map(|r| match r {
+            Ok((media, _)) => Ok((Arc::clone(media), Vec::new())),
+            Err(k) => Err(k.clone()),
+        });
+        skipped[i] = skipped[j];
+    }
+    let skipped = u32::try_from(skipped.iter().filter(|&&k| k).count()).unwrap_or(u32::MAX);
+    Some((out, skipped))
 }
 
 // ------------------------------------------------------------------ variante
@@ -726,34 +843,93 @@ pub(crate) fn open_variant(
         workspace: Some(Arc::clone(&input.workspace)),
         ott: Some(ott(Some(Arc::clone(&table)))),
         session: Some(input.cancel),
-        refuse_syntax: sample_aes,
+        encrypted: sample_aes,
     };
     ts.open_media(Source::Segmented(Arc::new(src)), kind, store, extras)
 }
 
-/// Format TS d'une variante, lu dans la tête de son premier segment présent seulement (au moins
-/// `MIN_PROBE` octets) : un segment suivant n'est lu que par l'indexation, qui sait reprendre
-/// après sa perte.
+/// Segments perdus au plus pendant la lecture de la tête d'une variante : au-delà, la variante
+/// est refusée (erreur du dernier).
+const PROBE_MAX_LOST: usize = 16;
+
+/// Format TS d'une variante, lu dans sa tête : segment par segment, chaque lecture bornée au
+/// segment lu, jusqu'à [`MIN_PROBE`] octets (au plus `PROBE_BYTES`). Un segment perdu (réponse
+/// en échec, même après un HEAD réussi) ne fait pas échouer la variante (`SEG.MISSING.01`) : les
+/// octets déjà lus sont essayés, sinon la lecture reprend au segment suivant
+/// (`ReadAt::resume_point`, qui marque le segment perdu et sa discontinuité), et le début du TS
+/// est cherché à partir de là. Seuls l'annulation, plus de [`PROBE_MAX_LOST`] segments perdus ou
+/// une variante sans segment lisible la refusent.
 fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKind, OpenError> {
-    let first = (0..table.len())
-        .map(|i| table.fixed(i).virt.clone())
-        .find(|r| !r.is_empty())
-        .map_or(0, |r| r.end - r.start);
-    let probe = usize::try_from(first)
-        .unwrap_or(PROBE_BYTES)
-        .clamp(MIN_PROBE, PROBE_BYTES);
-    let head = read_head(src, probe).map_err(|e| match e {
-        HeadError::Io(IoError::Net {
-            kind: NetErrorKind::Cancelled,
-            ..
-        }) => OpenError::Abandoned,
-        e => OpenError::from(e),
-    })?;
-    let (format, start) = detect_format(&head).ok_or(OpenError::Unrecognized)?;
-    Ok(FormatKind::Ts {
-        format,
-        start: start as u64,
-    })
+    let total = table.total_len();
+    if total == 0 {
+        return Err(OpenError::Empty);
+    }
+    let detected = |head: &[u8], base: u64| {
+        detect_format(head).map(|(format, start)| FormatKind::Ts {
+            format,
+            start: base + start as u64,
+        })
+    };
+    let mut head: Vec<u8> = Vec::new();
+    let mut base = 0u64;
+    let mut at = 0u64;
+    let mut lost = 0usize;
+    while head.len() < MIN_PROBE && at < total {
+        let Some(i) = table.locate(at) else {
+            break;
+        };
+        let seg_end = table.fixed(i).virt.end;
+        let room = (PROBE_BYTES - head.len()) as u64;
+        let end = seg_end.min(at.saturating_add(room));
+        let mut buf = vec![0u8; usize::try_from(end - at).unwrap_or(0)];
+        match read_full(src, at, &mut buf) {
+            Ok(n) => {
+                if head.is_empty() {
+                    base = at;
+                }
+                head.extend_from_slice(&buf[..n]);
+                if n < buf.len() {
+                    break;
+                }
+                at = end;
+            }
+            Err(e) => {
+                if matches!(
+                    &e,
+                    IoError::Net {
+                        kind: NetErrorKind::Cancelled,
+                        ..
+                    }
+                ) {
+                    return Err(OpenError::Abandoned);
+                }
+                if let Some(kind) = detected(&head, base) {
+                    return Ok(kind);
+                }
+                lost += 1;
+                match src.resume_point(at) {
+                    Some(next) if lost <= PROBE_MAX_LOST && next > at => {
+                        head.clear();
+                        at = next;
+                    }
+                    _ => return Err(open_error(e)),
+                }
+            }
+        }
+    }
+    detected(&head, base).ok_or(OpenError::Unrecognized)
+}
+
+/// Lit `buf` à `offset` jusqu'au bout ou à la fin de la source ; rend les octets lus.
+fn read_full(src: &SegmentedSource, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+    let mut done = 0;
+    while done < buf.len() {
+        match src.read_at(offset + done as u64, &mut buf[done..])? {
+            0 => break,
+            n => done += n,
+        }
+    }
+    Ok(done)
 }
 
 /// Playlist média de la variante ou du rendu `which` (et le rendu), lue à l'ouverture du

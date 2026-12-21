@@ -20,7 +20,8 @@ use ma_core::{AlignStatus, Family, Param};
 use ma_io::NetErrorKind;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
-    HLS_READER, MAX_SEGMENTS, NetResolver, OttManifest, SegmentState, VariantRef, open_manifest,
+    HLS_READER, MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENTS, NetResolver, OttManifest,
+    SegmentState, VariantRef, open_manifest,
 };
 use ma_open::{
     FormatKind, FsResolver, Launch, Location, MediaFile, OpenError, OpenOptions, Registry,
@@ -154,6 +155,15 @@ fn video(m: &dyn MediaFile) -> u32 {
 
 fn frames(m: &dyn MediaFile) -> u32 {
     m.source(video(m)).map_or(0, |s| s.len())
+}
+
+/// Images publiées de la piste montrée, lues dans l'index (sans source d'AU).
+fn published(m: &dyn MediaFile) -> u32 {
+    let pid = u16::try_from(video(m)).unwrap();
+    m.ts_index()
+        .unwrap()
+        .with_video(pid, ma_ts::VideoIndex::published)
+        .unwrap()
 }
 
 /// Offsets (dans la ressource virtuelle) du début de chaque image publiée.
@@ -366,6 +376,60 @@ fn segment_lost_during_index_continues() {
     media.close();
 }
 
+/// Segment perdu pendant la lecture de la tête de la variante (`SEG.MISSING.01`, anti-but :
+/// jamais toute la variante refusée) : `lost` répond au `HEAD` du dimensionnement puis échoue
+/// au `GET` ; la variante s'ouvre et s'indexe à partir du segment lisible suivant.
+fn probe_survives_lost_segment(segments: usize, lost: usize) {
+    let env = env(&HlsSpec::new("ts_ref", 1, segments));
+    env.server.fault(
+        &format!("/{}", env.fx.segment(0, lost)),
+        Fault::OnGet(Box::new(Fault::NotFound)),
+    );
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    let table = Arc::clone(media.ott().unwrap().table.as_ref().unwrap());
+    let rows = table.rows(0, u32::try_from(segments).unwrap());
+    assert_eq!(
+        rows[lost].state,
+        SegmentState::Missing {
+            kind: NetErrorKind::Status(404)
+        }
+    );
+    let offsets = frame_offsets(&*media);
+    assert!(!offsets.is_empty());
+    assert!(!offsets.iter().any(|o| rows[lost].virt.contains(o)));
+    let msgs = messages(&*media);
+    let lost_msgs: Vec<_> = msgs.iter().filter(|m| m.id == "ott-segment-lost").collect();
+    assert_eq!(lost_msgs.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(
+        param(lost_msgs[0], "segment"),
+        Some(&Param::UInt(lost as u64))
+    );
+    media.close();
+}
+
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn first_segment_lost_at_probe_opens_variant() {
+    probe_survives_lost_segment(3, 0);
+}
+
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn small_first_segment_then_lost_opens_variant() {
+    // 16 segments de `ts_ref` : chacun sous les 64 Kio de la tête minimale, qui s'étendait
+    // au segment 1 perdu.
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 16));
+    assert!(
+        fx.segment_sizes(0)[0] < 64 << 10,
+        "{:?}",
+        fx.segment_sizes(0)
+    );
+    drop(fx);
+    probe_survives_lost_segment(16, 1);
+}
+
 #[ma_trace::covers("HLS.ENC.01")]
 #[test]
 fn sample_aes_no_syntax() {
@@ -384,7 +448,9 @@ fn sample_aes_no_syntax() {
     );
     let media = env.variant(&m, 0);
     wait_end(&*media).unwrap();
-    assert_eq!(frames(&*media), TS_REF_FRAMES);
+    // Indexée (images publiées), jamais décodée : aucune source d'AU.
+    assert_eq!(published(&*media), TS_REF_FRAMES);
+    assert!(media.source(video(&*media)).is_none());
     let msgs = messages(&*media);
     assert!(
         msgs.iter().all(|m| m.family != Family::Syntax),
@@ -394,6 +460,34 @@ fn sample_aes_no_syntax() {
     assert!(ids(&msgs).contains(&"ott-encrypted-no-decode"));
     assert!(media.syntax_analysis().is_none());
     assert!(media.syntax(video(&*media)).is_none());
+    media.close();
+}
+
+/// Playlist média SAMPLE-AES locale ouverte par le registre (analyse d'office, chemin de
+/// l'ouverture d'un fichier) : indexée, jamais décodée.
+#[ma_trace::covers("HLS.ENC.01")]
+#[test]
+fn local_sample_aes_media_playlist_never_decoded() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].key = Some(HlsKeySpec {
+        method: "SAMPLE-AES".into(),
+        keyformat: None,
+    });
+    let fx = HlsFixture::build(&spec);
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let media = Registry::mvp()
+        .open(
+            Location::File(fx.dir().join(fx.media(0))),
+            Arc::new(FsResolver),
+            &ws,
+            StoreOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(media.ott().unwrap().variant, Some(VariantRef::Variant(0)));
+    wait_end(&*media).unwrap();
+    assert_eq!(published(&*media), TS_REF_FRAMES);
+    assert!(media.videos().iter().all(|v| media.source(v.id).is_none()));
+    assert!(ids(&messages(&*media)).contains(&"ott-encrypted-no-decode"));
     media.close();
 }
 
@@ -597,7 +691,7 @@ fn workspace_full_stops_index() {
         .open_variant(&m, VariantRef::Variant(0), input, store)
         .unwrap();
     let end = wait_end(&*media);
-    assert!(matches!(end, Err(OpenError::Abandoned)), "{end:?}");
+    assert!(matches!(end, Err(OpenError::WorkspaceFull)), "{end:?}");
     assert!(!media.progress().complete);
     let n = frames(&*media);
     assert!(n > 0 && n < 500, "{n}");
@@ -645,6 +739,10 @@ fn workspace_full_stops_index() {
             complete += 1;
         }
     }
+    // `beyond` reste nul ici : dans `ts_tr` (comme `h264_720p_closed`, `tr_cc`), l'audio est
+    // multiplexé en avance sur la vidéo, et l'arrêt à la 1re image publiée laisse toute image
+    // publiée sous l'horizon audio ; la branche `Partial` est couverte par M8-0
+    // (`stopped_index_freezes_track_horizons`, `ts_tracks`, trop court pour être arrêté ici).
     assert!(complete > 0, "{beyond} {complete}");
     media.close();
     full.close();
@@ -705,5 +803,166 @@ fn too_many_segments_reported() {
         param(refused[0], "count"),
         Some(&Param::UInt(u64::from(MAX_SEGMENTS) + 1))
     );
+    media.close();
+}
+
+/// Maître de `uris.len()` variantes écrit dans `dir` (`master.m3u8`).
+fn write_master(dir: &std::path::Path, uris: &[String]) -> std::path::PathBuf {
+    let mut master = String::from("#EXTM3U\n");
+    for (i, u) in uris.iter().enumerate() {
+        let _ = write!(
+            master,
+            "#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=1280x720\n{u}\n",
+            100_000 + i
+        );
+    }
+    let path = dir.join("master.m3u8");
+    std::fs::write(&path, master).unwrap();
+    path
+}
+
+/// Playlist média de `n` segments.
+fn media_text(n: usize) -> String {
+    let mut t = String::with_capacity(n * 16 + 64);
+    t.push_str("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    for _ in 0..n {
+        t.push_str("#EXTINF:1,\ns.ts\n");
+    }
+    t.push_str("#EXT-X-ENDLIST\n");
+    t
+}
+
+fn budget_messages(m: &OttManifest) -> Vec<ma_core::Message> {
+    m.finding_messages()
+        .into_iter()
+        .filter(|m| m.id == "ott-manifest-budget")
+        .collect()
+}
+
+/// Ruling 14 : au plus `MAX_MEDIA_PLAYLISTS` playlists médias lues par manifeste ; les
+/// variantes restantes valent `TooLarge`, un seul message au rapport.
+#[test]
+fn manifest_reads_at_most_max_media_playlists() {
+    let dir = tempfile::tempdir().unwrap();
+    let total = MAX_MEDIA_PLAYLISTS + 44;
+    let uris: Vec<String> = (0..total).map(|i| format!("v{i}.m3u8")).collect();
+    for u in &uris {
+        std::fs::write(dir.path().join(u), media_text(2)).unwrap();
+    }
+    let path = write_master(dir.path(), &uris);
+    let resolver: Arc<dyn Resolver> = Arc::new(FsResolver);
+    let m = open_manifest(&Location::File(path), &resolver, &AtomicBool::new(false)).unwrap();
+    let read = m.variants.iter().filter(|v| v.error.is_none()).count();
+    let refused = m
+        .variants
+        .iter()
+        .filter(|v| v.error == Some(NetErrorKind::TooLarge))
+        .count();
+    assert_eq!((read, refused), (MAX_MEDIA_PLAYLISTS, 44));
+    let msgs = budget_messages(&m);
+    assert_eq!(msgs.len(), 1);
+    assert!(
+        msgs[0]
+            .params
+            .iter()
+            .any(|(k, v)| *k == "skipped" && *v == Param::UInt(44)),
+        "{:?}",
+        msgs[0].params
+    );
+}
+
+/// Ruling 14 : segments cumulés bornés (`MAX_MANIFEST_SEGMENTS`) : la playlist qui dépasse et
+/// les suivantes ne sont pas retenues.
+#[test]
+fn manifest_segment_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let per = usize::try_from(MAX_MANIFEST_SEGMENTS / 4).unwrap() + 1;
+    let uris: Vec<String> = (0..6).map(|i| format!("v{i}.m3u8")).collect();
+    let text = media_text(per);
+    for u in &uris {
+        std::fs::write(dir.path().join(u), &text).unwrap();
+    }
+    let path = write_master(dir.path(), &uris);
+    let resolver: Arc<dyn Resolver> = Arc::new(FsResolver);
+    let m = open_manifest(&Location::File(path), &resolver, &AtomicBool::new(false)).unwrap();
+    let read: u64 = m
+        .variants
+        .iter()
+        .filter(|v| v.error.is_none())
+        .map(|v| u64::from(v.segments))
+        .sum();
+    assert!(read <= MAX_MANIFEST_SEGMENTS, "{read}");
+    let refused = m
+        .variants
+        .iter()
+        .filter(|v| v.error == Some(NetErrorKind::TooLarge))
+        .count();
+    assert_eq!(refused, 3);
+    assert_eq!(budget_messages(&m).len(), 1);
+}
+
+/// Ruling 14 : une URL répétée par plusieurs variantes n'est lue qu'une fois, sans compter
+/// dans le budget.
+#[test]
+fn repeated_playlist_url_fetched_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("same.m3u8"), media_text(3)).unwrap();
+    let uris = vec!["same.m3u8".to_string(); MAX_MEDIA_PLAYLISTS + 10];
+    write_master(dir.path(), &uris);
+    let server = TestServer::start(dir.path().to_path_buf());
+    let client = Arc::new(HttpClient::new(HttpConfig::default()).unwrap());
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::remote(
+        client,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    ));
+    let m = open_manifest(
+        &Location::Url(server.url("/master.m3u8")),
+        &resolver,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(m.variants.len(), MAX_MEDIA_PLAYLISTS + 10);
+    assert!(
+        m.variants
+            .iter()
+            .all(|v| v.error.is_none() && v.segments == 3)
+    );
+    assert!(budget_messages(&m).is_empty());
+    let gets = server
+        .requests()
+        .iter()
+        .filter(|(m, p, _)| m == "GET" && p == "/same.m3u8")
+        .count();
+    assert_eq!(gets, 1);
+}
+
+/// Rendu audio séparé (`EXT-X-MEDIA`) : ouvert sans indexation, table des segments présente,
+/// aucune image, message `ott-audio-rendition-m9` (analyse audio en M9).
+#[test]
+fn separate_audio_rendition_has_table_and_no_frames() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.audio_rendition = Some("Français".into());
+    let env = env(&spec);
+    let m = env.manifest();
+    assert_eq!(m.renditions.len(), 1);
+    assert_eq!(m.renditions[0].kind, ma_open::ott::RenditionKind::Audio);
+    assert_eq!(m.renditions[0].name, "Français");
+    let media = env
+        .registry
+        .open_variant(&m, VariantRef::Rendition(0), env.input(), env.store())
+        .unwrap();
+    let ott = media.ott().unwrap();
+    assert_eq!(ott.variant, Some(VariantRef::Rendition(0)));
+    assert_eq!(ott.table.as_ref().unwrap().len(), 3);
+    assert!(media.videos().is_empty());
+    assert!(matches!(media.index_end(), Some(Ok(()))));
+    let msgs = messages(&*media);
+    let m9: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "ott-audio-rendition-m9")
+        .collect();
+    assert_eq!(m9.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(param(m9[0], "name"), Some(&Param::Text("Français".into())));
     media.close();
 }

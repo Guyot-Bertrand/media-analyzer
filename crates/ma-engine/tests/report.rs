@@ -1069,3 +1069,66 @@ fn report_message_after_the_last_frame_start_is_in_the_last_frame() {
         assert_eq!(target(&t, s, row.seq), Some(frame), "{row:?}");
     }
 }
+
+/// Borne de l'espace de travail atteinte pendant l'indexation d'un TS (WORK.MAX.01, M8a
+/// Tâche 11) : l'index s'arrête comme sur une annulation (vu `cancelled`, tâche `Cancelled`,
+/// jamais en échec ni en erreur interne), ses images publiées restent, et le rapport porte
+/// `store-workspace-full`.
+#[test]
+#[ma_trace::covers("WORK.MAX.01")]
+fn workspace_bound_stops_the_index_like_a_cancellation() {
+    let config = tempfile::TempDir::new().unwrap();
+    let files = tempfile::TempDir::new().unwrap();
+    let mut o = common::options(
+        config.path(),
+        Arc::new(ma_ffmpeg::FfmpegFactory::default()),
+        Arc::new(ma_open::FsResolver),
+        TestHooks::default(),
+    );
+    let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+    // La base seule dépasse un octet : la borne est vue dès la première image publiée.
+    ws.set_max_bytes(Some(1));
+    o.workspace = Some(Arc::clone(&ws));
+    let (engine, rx) = Engine::start(o).unwrap();
+    let t = TestEngine {
+        engine,
+        rx,
+        config,
+        files,
+    };
+    let s = t.open(&corpus_file("ts_tr"), None);
+    let deadline = Instant::now() + WAIT;
+    let file = loop {
+        while let Some(e) = t.rx.try_recv() {
+            assert!(
+                !matches!(
+                    e,
+                    Event::Session {
+                        state: SessionState::Failed,
+                        ..
+                    }
+                ),
+                "{e:?}"
+            );
+        }
+        let f = t.session().file;
+        if let Some(f) = f.filter(|f| f.index.cancelled || f.index.complete) {
+            break f;
+        }
+        assert!(Instant::now() < deadline, "indexation ni arrêtée ni finie");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(file.index.cancelled && !file.index.complete, "{file:?}");
+    let published = file.videos.iter().map(|v| v.published).sum::<u32>();
+    assert!(published > 0 && published < 500, "{published}");
+    let jobs = t.jobs(s).unwrap().value.jobs;
+    let index = jobs.iter().find(|j| j.kind == JobKind::Index).unwrap();
+    assert_eq!(index.state, JobState::Cancelled, "{index:?}");
+    assert_eq!(t.session().state, SessionState::Ready);
+    let rows = all_rows(&t, s, &ReportFilter::default());
+    assert!(
+        rows.iter()
+            .any(|r| r.description.id == "store-workspace-full"),
+        "{rows:?}"
+    );
+}

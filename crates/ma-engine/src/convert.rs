@@ -884,7 +884,9 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),
         OpenError::Io(e) => io_error(e),
         OpenError::Workspace(e) => workspace_error(e),
-        OpenError::Abandoned => ApiError::Cancelled,
+        // Indexation arrêtée par la borne de l'espace de travail (WORK.MAX.01) : un arrêt comme
+        // une annulation, le message `store-workspace-full` est au rapport.
+        OpenError::Abandoned | OpenError::WorkspaceFull => ApiError::Cancelled,
         OpenError::AnalysisSettings(_) => ApiError::InvalidRequest {
             field: RequestField::Tr101290,
         },
@@ -918,6 +920,7 @@ mod tests {
             ),
             (OpenError::NoVideo, unsupported(UnsupportedReason::NoVideo)),
             (OpenError::Abandoned, ApiError::Cancelled),
+            (OpenError::WorkspaceFull, ApiError::Cancelled),
             (
                 OpenError::Io(IoError::Modified),
                 ApiError::Io {

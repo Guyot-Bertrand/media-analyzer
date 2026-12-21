@@ -366,6 +366,11 @@ pub enum OpenError {
     /// Réglages de l'analyse de transport refusés (`TrConfig::validate`).
     #[error("réglages d'analyse : {0}")]
     AnalysisSettings(TrConfigError),
+    /// Indexation arrêtée par la borne de l'espace de travail (`WORK.MAX.01`, message
+    /// `store-workspace-full` au rapport) : un arrêt comme une annulation, résultats partiels
+    /// gardés, jamais un échec. Rendue seulement par [`MediaFile::index_end`].
+    #[error("indexation arrêtée : espace de travail plein")]
+    WorkspaceFull,
 }
 
 impl OpenError {
@@ -382,6 +387,7 @@ impl OpenError {
             OpenError::Workspace(e) => OpenError::Workspace(copy_store(e)),
             OpenError::Abandoned => OpenError::Abandoned,
             OpenError::AnalysisSettings(e) => OpenError::AnalysisSettings(*e),
+            OpenError::WorkspaceFull => OpenError::WorkspaceFull,
         }
     }
 
@@ -398,6 +404,7 @@ impl OpenError {
             OpenError::Workspace(_) => OPEN_WORKSPACE.id,
             OpenError::Abandoned => OPEN_ABANDONED.id,
             OpenError::AnalysisSettings(_) => OPEN_ANALYSIS_SETTINGS.id,
+            OpenError::WorkspaceFull => ma_store::WORKSPACE_FULL.id,
         }
     }
 }

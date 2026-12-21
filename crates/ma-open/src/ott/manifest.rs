@@ -43,17 +43,41 @@ pub struct OttManifest {
     pub(crate) rendition_playlists: Vec<Option<Arc<MediaPlaylist>>>,
     /// Le manifeste est une playlist média ouverte directement (variante 0, sans maître).
     pub(crate) media_only: bool,
+    /// Playlists médias non lues faute de budget (`MAX_MEDIA_PLAYLISTS`, texte et segments
+    /// cumulés) : leurs variantes valent `error: Some(TooLarge)` ; un message
+    /// `ott-manifest-budget` au rapport.
+    pub(crate) budget_skipped: u32,
 }
 
 impl OttManifest {
     /// Constats de lecture en messages du rapport, chacun situé dans sa playlist.
     #[must_use]
     pub fn finding_messages(&self) -> Vec<ma_core::Message> {
-        self.findings
+        let mut out: Vec<ma_core::Message> = self
+            .findings
             .iter()
             .zip(&self.finding_playlists)
             .map(|(f, p)| f.to_message_at(p))
-            .collect()
+            .collect();
+        if self.budget_skipped > 0 {
+            out.push(
+                ma_core::Message::new(
+                    &crate::messages::OTT_MANIFEST_BUDGET,
+                    ma_core::Severity::Warning,
+                    ma_core::Family::Hls,
+                    super::VARIANT_SUB_FAMILY,
+                )
+                .param(
+                    "skipped",
+                    ma_core::Param::UInt(u64::from(self.budget_skipped)),
+                )
+                .param(
+                    "max",
+                    ma_core::Param::UInt(super::MAX_MEDIA_PLAYLISTS as u64),
+                ),
+            );
+        }
+        out
     }
 
     /// La playlist média a été ouverte directement, sans maître.

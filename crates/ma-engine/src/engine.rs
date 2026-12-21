@@ -719,6 +719,8 @@ impl Core {
 /// puis la décision de lancement est tentée, `launch.rs`), `Failed` (erreur typée de
 /// l'indexation : `Io`, `Workspace`…) si l'indexation s'arrête sur une erreur ; annulée, elle
 /// arrête l'indexation (`MediaFile::cancel_index`) sans fermer le fichier et finit `Cancelled`.
+/// Indexation arrêtée par la borne de l'espace de travail (`OpenError::WorkspaceFull`) : comme
+/// une annulation (index vu `cancelled`, tâche `Cancelled`, index partiel gardé).
 /// Arrêtée sans index complet, les analyses qui l'attendaient finissent `Cancelled`.
 fn index_work(
     core: Weak<Core>,
@@ -805,9 +807,13 @@ fn index_work(
             }
             if let Some(end) = end {
                 transport::emit_report_counts(session, &store, &hub);
+                // Borne de l'espace de travail (WORK.MAX.01) : indexation arrêtée comme par une
+                // annulation, index partiel gardé ; jamais un échec.
+                let full = matches!(end, Err(OpenError::WorkspaceFull));
                 if let Some(core) = core.upgrade() {
-                    core.index_stopped(session, false);
+                    core.index_stopped(session, full);
                 }
+                // `WorkspaceFull` finit `Cancelled` (`convert::open_error`).
                 return Err(index_failure(end.err()));
             }
             ctx.progress(
@@ -854,7 +860,8 @@ impl Drop for IndexGuard {
     }
 }
 
-/// Erreur d'une indexation finie sans index complet, sa tâche n'étant pas annulée. Arrêtée par
+/// Erreur d'une indexation finie sans index complet, sa tâche n'étant pas annulée : arrêtée par
+/// la borne de l'espace de travail (`WorkspaceFull`), `Cancelled`. Arrêtée par
 /// une annulation ou une fermeture (`Abandoned`), ou finie sans erreur ni index complet : seule
 /// la tâche arrête l'indexation, et la fermeture annule la tâche avant de fermer le média ; c'est
 /// donc une erreur interne (un ordre de fermeture rompu), jamais rapportée comme une annulation.

@@ -15,8 +15,8 @@
 //! Une seule traduction des erreurs d'indexation ([`index_error`]) sert aux deux lecteurs : une
 //! annulation (`IndexError::Cancelled`, requête réseau annulée) est un abandon, jamais un échec.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ma_core::{
@@ -174,7 +174,7 @@ impl FormatReader for TsReader {
             workspace: input.workspace,
             ott: None,
             session: None,
-            refuse_syntax: false,
+            encrypted: false,
         };
         self.open_media(input.source, kind, store, extras)
     }
@@ -182,13 +182,13 @@ impl FormatReader for TsReader {
 
 /// Ce qu'une ouverture de TS reçoit en plus de la source : discontinuités déclarées (source
 /// segmentée), espace de travail dont la borne est surveillée, partie OTT, jeton de la session
-/// (levé par `close`), refus de la syntaxe vidéo (SAMPLE-AES).
+/// (levé par `close`), tranches vidéo chiffrées (SAMPLE-AES : syntaxe et décodage refusés).
 pub(crate) struct TsExtras {
     pub(crate) discontinuities: Arc<Discontinuities>,
     pub(crate) workspace: Option<Arc<Workspace>>,
     pub(crate) ott: Option<OttMedia>,
     pub(crate) session: Option<Arc<AtomicBool>>,
-    pub(crate) refuse_syntax: bool,
+    pub(crate) encrypted: bool,
 }
 
 impl TsReader {
@@ -214,7 +214,9 @@ impl TsReader {
         // réanalyses lisent par le lecteur direct du fichier, jamais par le cache de navigation.
         let (transport, mut observers) =
             TransportAnalysis::prepare(Arc::clone(&store), format, start, file.len(), analysis)?;
-        let stop = Arc::new(OnceLock::new());
+        // Jeton de l'indexation créé ici : la garde le tient dès le premier point de contrôle.
+        let stop = Arc::new(AtomicBool::new(false));
+        let full = Arc::new(AtomicBool::new(false));
         let table = extras.ott.as_ref().and_then(|o| o.table.clone());
         if extras.workspace.is_some() || table.is_some() {
             observers.push(Box::new(IndexGuard {
@@ -222,13 +224,13 @@ impl TsReader {
                 workspace: extras.workspace.clone(),
                 lost: table.map(LostSegments::new),
                 stop: Arc::clone(&stop),
+                full: Arc::clone(&full),
                 next_entries: 1,
                 next_bytes: CHECK_BYTES,
-                full: false,
             }));
         }
         // SAMPLE-AES : tranches chiffrées, syntaxe lue au seul niveau de l'index, sans faute.
-        let syntax = if extras.refuse_syntax {
+        let syntax = if extras.encrypted {
             SyntaxLevel::IndexOnly
         } else {
             syntax_level(self.syntax)
@@ -242,10 +244,10 @@ impl TsReader {
             IndexOptions {
                 syntax,
                 discontinuities: extras.discontinuities,
+                cancel: Some(stop),
                 ..IndexOptions::default()
             },
         );
-        let _ = stop.set(file.cancel_token());
         let reader = background(self.background_reader.as_ref(), file.reader());
         transport.attach(Arc::clone(file.index()), Arc::clone(&reader));
         let syntax = Arc::new(SyntaxAnalysis::ts(
@@ -263,7 +265,8 @@ impl TsReader {
             closed: AtomicBool::new(false),
             ott: extras.ott,
             session: extras.session,
-            refuse_syntax: extras.refuse_syntax,
+            encrypted: extras.encrypted,
+            full,
         }))
     }
 }
@@ -273,9 +276,10 @@ impl TsReader {
 ///
 /// - **borne de l'espace de travail** (`WORK.MAX.01`) : `Workspace::over_budget` au point de
 ///   contrôle où la première image est publiée, puis toutes les [`CHECK_ENTRIES`] images
-///   publiées (et tous les [`CHECK_BYTES`] octets lus, pour un contenu sans vidéo) ; vrai,
-///   l'indexation est annulée (résultats partiels gardés, consultables, comme une annulation)
-///   avec le message `store-workspace-full` ;
+///   publiées, et au plus tard tous les [`CHECK_BYTES`] octets lus depuis le contrôle précédent
+///   (avec ou sans vidéo) ; vrai, l'indexation est arrêtée comme par une annulation (résultats
+///   partiels gardés, consultables) avec le message `store-workspace-full`, et sa fin est
+///   [`OpenError::WorkspaceFull`] ;
 /// - **segments perdus** (`SEG.MISSING.01`) : à la fin de la passe, ou à son arrêt,
 ///   `ott-segment-lost` pour chaque segment absent de la table, et les messages de la table
 ///   (`store-cache-full`) ; ceux-ci aussi à chaque publication.
@@ -283,21 +287,21 @@ struct IndexGuard {
     store: Arc<Store>,
     workspace: Option<Arc<Workspace>>,
     lost: Option<LostSegments>,
-    /// Jeton d'annulation de l'indexation, posé juste après son lancement.
-    stop: Arc<OnceLock<Arc<AtomicBool>>>,
+    /// Jeton d'annulation de l'indexation (celui de la passe, donné à son lancement).
+    stop: Arc<AtomicBool>,
+    /// Borne atteinte (message émis) : partagé avec le média, dont la fin d'indexation devient
+    /// [`OpenError::WorkspaceFull`].
+    full: Arc<AtomicBool>,
     /// Images publiées à partir desquelles la borne est de nouveau contrôlée.
     next_entries: u64,
     /// Octets lus à partir desquels la borne est de nouveau contrôlée.
     next_bytes: u64,
-    /// Borne atteinte (message émis) : l'arrêt est redemandé à chaque point de contrôle tant que
-    /// le jeton n'est pas encore posé.
-    full: bool,
 }
 
 /// Images publiées entre deux contrôles de la borne de l'espace de travail ([`IndexGuard`]).
 const CHECK_ENTRIES: u64 = 4_096;
-/// Octets lus entre deux contrôles de la borne, quelles que soient les images publiées (contenu
-/// sans vidéo).
+/// Octets lus au plus entre deux contrôles de la borne, quel que soit le nombre d'images publiées
+/// entre-temps (contenu sans vidéo, ou aux images rares).
 const CHECK_BYTES: u64 = 256 << 20;
 
 /// Images publiées de toutes les vidéos de l'index.
@@ -317,9 +321,7 @@ fn published_entries(index: &TsIndex) -> u64 {
 
 impl IndexGuard {
     fn request_stop(&self) {
-        if let Some(stop) = self.stop.get() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        self.stop.store(true, Ordering::Relaxed);
     }
 
     fn report_lost(&mut self) {
@@ -337,8 +339,7 @@ impl PacketObserver for IndexGuard {
     }
 
     fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
-        if self.full {
-            self.request_stop();
+        if self.full.load(Ordering::Relaxed) {
             return Ok(());
         }
         let Some(ws) = &self.workspace else {
@@ -351,7 +352,7 @@ impl PacketObserver for IndexGuard {
         self.next_entries = entries.max(1) + CHECK_ENTRIES;
         self.next_bytes = done.saturating_add(CHECK_BYTES);
         if ws.over_budget() {
-            self.full = true;
+            self.full.store(true, Ordering::Relaxed);
             let max = ws.max_bytes().unwrap_or(0) >> 20;
             let m = Message::new(&ma_store::WORKSPACE_FULL, Severity::Error, Family::File, "")
                 .param("max", Param::UInt(max));
@@ -401,8 +402,13 @@ struct TsMedia {
     ott: Option<OttMedia>,
     /// Jeton de la session OTT, levé par `close` (requêtes en cours des segments).
     session: Option<Arc<AtomicBool>>,
-    /// Syntaxe vidéo refusée (SAMPLE-AES : tranches chiffrées).
-    refuse_syntax: bool,
+    /// Tranches vidéo chiffrées (SAMPLE-AES) : syntaxe vidéo et décodage refusés — aucune
+    /// source d'AU ([`MediaFile::source`] rend `None`), le moteur ne décode jamais une tranche
+    /// chiffrée ; l'index (images, alignement, transport) reste.
+    encrypted: bool,
+    /// Borne de l'espace de travail atteinte ([`IndexGuard`]) : l'arrêt de l'indexation est
+    /// [`OpenError::WorkspaceFull`], pas un abandon.
+    full: Arc<AtomicBool>,
 }
 
 impl MediaFile for TsMedia {
@@ -429,6 +435,9 @@ impl MediaFile for TsMedia {
     }
 
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
+        if self.encrypted {
+            return None;
+        }
         self.file
             .source(u16::try_from(video).ok()?)
             .map(|s| Arc::new(s) as Arc<dyn AuSource>)
@@ -508,7 +517,14 @@ impl MediaFile for TsMedia {
     }
 
     fn index_end(&self) -> Option<Result<(), OpenError>> {
-        self.file.index_end().map(|r| r.map_err(index_error))
+        self.file.index_end().map(|r| {
+            r.map_err(|e| match index_error(e) {
+                OpenError::Abandoned if self.full.load(Ordering::Relaxed) => {
+                    OpenError::WorkspaceFull
+                }
+                e => e,
+            })
+        })
     }
 
     fn ts_structure(&self) -> Option<(TsStructure, u32)> {
@@ -579,7 +595,7 @@ impl MediaFile for TsMedia {
 
     /// `None` pour une variante SAMPLE-AES (tranches chiffrées).
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
-        if self.refuse_syntax {
+        if self.encrypted {
             return None;
         }
         let source = self.file.source(u16::try_from(video).ok()?)?;
@@ -587,7 +603,7 @@ impl MediaFile for TsMedia {
     }
 
     fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
-        if self.refuse_syntax {
+        if self.encrypted {
             return None;
         }
         let source = self.file.source(u16::try_from(video).ok()?)?;
@@ -596,7 +612,7 @@ impl MediaFile for TsMedia {
     }
 
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
-        (!self.refuse_syntax).then(|| Arc::clone(&self.syntax))
+        (!self.encrypted).then(|| Arc::clone(&self.syntax))
     }
 
     fn ott(&self) -> Option<&OttMedia> {
@@ -984,7 +1000,8 @@ mod tests {
             closed: AtomicBool::new(false),
             ott: None,
             session: None,
-            refuse_syntax: false,
+            encrypted: false,
+            full: Arc::new(AtomicBool::new(false)),
         };
         transport
             .analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
@@ -1094,7 +1111,8 @@ mod tests {
             closed: AtomicBool::new(false),
             ott: None,
             session: None,
-            refuse_syntax: false,
+            encrypted: false,
+            full: Arc::new(AtomicBool::new(false)),
         };
         entered
             .recv_timeout(std::time::Duration::from_secs(60))

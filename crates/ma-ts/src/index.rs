@@ -1357,6 +1357,12 @@ pub struct IndexOptions {
     /// le premier paquet d'offset ≥ chacune est lu comme si chaque PID y portait un
     /// `discontinuity_indicator` (voir le module `epochs`). Défaut : liste vide.
     pub discontinuities: Arc<Discontinuities>,
+    /// Jeton d'annulation fourni par l'appelant, pris par la passe lancée en fond
+    /// ([`spawn_index_observed`], `TsFile`) à la place d'un jeton neuf : un observateur qui le
+    /// tient peut arrêter la passe dès son premier point de contrôle (borne de l'espace de
+    /// travail, `ma-open`). Défaut : `None` (jeton neuf). Sans effet sur [`index`], qui reçoit le
+    /// sien.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for IndexOptions {
@@ -1366,6 +1372,7 @@ impl Default for IndexOptions {
             publish_every: Duration::from_millis(100),
             syntax: SyntaxLevel::default(),
             discontinuities: Discontinuities::empty(),
+            cancel: None,
         }
     }
 }
@@ -4093,7 +4100,10 @@ pub(crate) fn spawn_index_then(
     after: AfterIndex,
     observers: Vec<Box<dyn PacketObserver>>,
 ) -> IndexHandle {
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = opts
+        .cancel
+        .clone()
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let flag = cancel.clone();
     let index = Arc::clone(&out);
     // Fil qui ne démarre pas : la fermeture est lâchée, le garde prévient les observateurs.
