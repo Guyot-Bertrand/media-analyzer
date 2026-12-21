@@ -95,6 +95,7 @@ hls-codecs-mismatch = CODECS déclaré « { $declared } », mais la tête du 1
 hls-resolution-mismatch = RESOLUTION déclarée { $declared }, mais la tête du 1er segment montre { $measured }.
 hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
 hls-average-bandwidth-off = Débit moyen mesuré de { $measured } b/s, à plus de 10 % de AVERAGE-BANDWIDTH ({ $declared } b/s).
+hls-average-bandwidth-unchecked = Débit du rendu audio { $rendition } inconnu : AVERAGE-BANDWIDTH, qui couvre vidéo et audio, non contrôlé.
 
 # Contrôles TR 101 290 (ma-tr101290)
 tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.

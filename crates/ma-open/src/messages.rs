@@ -206,6 +206,13 @@ pub const HLS_AVERAGE_BANDWIDTH_OFF: MsgDef = MsgDef {
     params: &["measured", "declared"],
 };
 
+/// Débit du rendu audio séparé `rendition` (groupe `AUDIO` de la variante) inconnu :
+/// `AVERAGE-BANDWIDTH` n'est pas contrôlé (HLS.CHECK.11).
+pub const HLS_AVERAGE_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
+    id: "hls-average-bandwidth-unchecked",
+    params: &["rendition"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -238,6 +245,7 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_RESOLUTION_MISMATCH,
     HLS_BANDWIDTH_EXCEEDED,
     HLS_AVERAGE_BANDWIDTH_OFF,
+    HLS_AVERAGE_BANDWIDTH_UNCHECKED,
 ];
 
 #[cfg(test)]

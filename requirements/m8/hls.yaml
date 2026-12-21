@@ -177,12 +177,13 @@
 
 - id: HLS.CHECK.11
   title: BANDWIDTH et AVERAGE-BANDWIDTH contre le débit mesuré
-  description: Le débit crête mesuré sur les segments sondés (taille × 8 / durée déclarée) est comparé à BANDWIDTH ; AVERAGE-BANDWIDTH est comparé au débit moyen mesuré.
+  description: Le débit crête mesuré sur les segments sondés (taille × 8 / durée déclarée) est comparé à BANDWIDTH ; AVERAGE-BANDWIDTH est comparé au débit moyen mesuré. Les deux couvrent le flux de variante entier (RFC 8216 §4.3.4.2) ; le débit moyen du rendu audio séparé du groupe AUDIO (DEFAULT=YES, à défaut le premier) s'ajoute à celui de la vidéo. Chaque variante d'une playlist partagée est contrôlée.
   domain: F14
   lot: M8
   acceptance:
     - Un débit crête supérieur à BANDWIDTH × 1,10 produit l'avertissement hls-bandwidth-exceeded.
     - Un écart de plus de 10 % avec AVERAGE-BANDWIDTH produit l'avertissement hls-average-bandwidth-off.
+    - Débit du rendu audio séparé inconnu, AVERAGE-BANDWIDTH n'est pas contrôlé et l'information hls-average-bandwidth-unchecked le dit.
     - Un manifeste cohérent ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12

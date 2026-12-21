@@ -290,6 +290,7 @@ fn media_only(
         media_only: true,
         budget_skipped: 0,
         independent_segments: false,
+        variant_audio: vec![None],
     }
 }
 
@@ -466,6 +467,7 @@ fn from_master(
         media_only: false,
         budget_skipped: skipped,
         independent_segments: master.independent_segments,
+        variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
     })
 }
 
