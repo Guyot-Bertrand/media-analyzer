@@ -105,8 +105,15 @@
 //!     segments, aucune avance ;
 //!   - aucun PCR : `hi(k) − MARGIN_TICKS`.
 //!
-//! Indexation finie : `(k, i64::MAX)`. Une piste sans aucune unité n'a pas d'horizon. Une
-//! indexation arrêtée fige l'horizon à sa dernière valeur.
+//! Indexation finie : `(k, i64::MAX)`. Une piste sans aucune unité a `(0, i64::MIN)`.
+//!
+//! L'horizon porte aussi une **position** (`offset`) : toute unité de la piste dont le paquet de
+//! début la précède est envoyée. C'est `min(octets lus, paquet de début de l'unité commencée et
+//! pas encore rendue)` (PES ouvert, section en cours d'assemblage, trame audio dont des octets
+//! sont reçus) ; la fin du fichier une fois l'indexation finie. Elle est tenue pour toute piste
+//! connue, même sans unité ou muette depuis une rupture de PCR. (segment, instant) et position
+//! ne reculent jamais et sont fusionnés séparément : un (segment, instant) figé n'empêche pas la
+//! position d'avancer. Une indexation arrêtée fige l'horizon à sa dernière valeur.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -717,6 +724,17 @@ impl TrackState {
         }
     }
 
+    /// Offset du paquet de début de la plus ancienne unité commencée mais pas encore rendue
+    /// (PES ouvert, section en cours d'assemblage, trame audio dont des octets sont reçus).
+    fn open_offset(&self) -> Option<u64> {
+        match &self.ex {
+            Extractor::Pes(PesUnits { open: Some(o), .. }) => Some(o.unit.offset),
+            Extractor::Section(s) => s.pending.map(|f| f.offset),
+            Extractor::Audio(a) => (a.es_total > a.floor).then(|| a.offset_of(a.floor)),
+            _ => None,
+        }
+    }
+
     /// Unité commencée mais pas encore rendue (PES ouvert, section en cours d'assemblage : la
     /// plus ancienne), pour l'horizon : son instant brut.
     fn open(&self) -> Option<u64> {
@@ -910,11 +928,18 @@ struct TrackInfo {
     horizon: Option<TrackHorizon>,
 }
 
+/// Borne (segment, instant) d'un horizon de piste, ordonnée par segment puis instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Bound {
+    seg: u32,
+    time: i64,
+}
+
 /// Dernière trame d'une piste audio : fin (segment, instant + durée) de la plus tardive trame
 /// horodatée, et offset de la dernière trame placée.
 #[derive(Debug, Clone, Copy)]
 struct Tail {
-    end: Option<TrackHorizon>,
+    end: Option<Bound>,
     offset: u64,
 }
 
@@ -922,7 +947,7 @@ impl TrackSegs {
     /// Instant brut `pts33` ramené dans le segment courant (voir le module) ; segment pas encore
     /// ancré : sa future ancre moins `MARGIN_TICKS` (`i64::MIN` si la piste n'a encore aucun
     /// instant).
-    fn at(&self, pts33: u64) -> Option<TrackHorizon> {
+    fn at(&self, pts33: u64) -> Option<Bound> {
         let cur = self.live.last()?;
         let time = match cur.anchor {
             Some(_) => cur.last.1.saturating_add(wrap_diff(pts33, cur.last.0)),
@@ -930,14 +955,14 @@ impl TrackSegs {
                 .end
                 .map_or(i64::MIN, |e| e.saturating_sub(MARGIN_TICKS)),
         };
-        Some(TrackHorizon { seg: cur.seg, time })
+        Some(Bound { seg: cur.seg, time })
     }
 
     /// `hi` du segment courant moins `MARGIN_TICKS` (pas encore ancré : comme [`Self::at`]).
-    fn below_hi(&self) -> Option<TrackHorizon> {
+    fn below_hi(&self) -> Option<Bound> {
         let cur = self.live.last()?;
         match cur.anchor {
-            Some(_) => Some(TrackHorizon {
+            Some(_) => Some(Bound {
                 seg: cur.seg,
                 time: cur.hi.saturating_sub(MARGIN_TICKS),
             }),
@@ -947,7 +972,7 @@ impl TrackSegs {
 
     /// Borne des unités pas encore lues : dernier PCR (`pcr`, 27 MHz, à l'offset `pcr_offset`)
     /// ; `None` : aucun PCR (voir le module).
-    fn unread(&self, pcr: Option<(u64, i64)>, epochs: &[Epoch]) -> Option<TrackHorizon> {
+    fn unread(&self, pcr: Option<(u64, i64)>, epochs: &[Epoch]) -> Option<Bound> {
         let cur = self.live.last()?;
         let Some((offset, value)) = pcr else {
             return self.below_hi();
@@ -963,7 +988,7 @@ impl TrackSegs {
             return self.at(pcr33);
         }
         if cur.seg + 1 >= MAX_SEGMENTS_PER_TRACK {
-            return Some(TrackHorizon {
+            return Some(Bound {
                 seg: cur.seg,
                 time: i64::MIN,
             });
@@ -975,7 +1000,7 @@ impl TrackSegs {
             // Reporté dans la nouvelle époque à sa prochaine unité : même base que le PCR.
             return self.at(pcr33);
         }
-        Some(TrackHorizon {
+        Some(Bound {
             seg: cur.seg + 1,
             time: i64::MIN,
         })
@@ -985,7 +1010,7 @@ impl TrackSegs {
 /// Fin de la trame audio horodatée `u` dans la piste.
 fn note_tail(tail: Option<&mut Tail>, u: &Unit) {
     if let (UnitKind::AudioFrame, Some(t), Some(seg), Some(tail)) = (u.kind, u.time, u.seg, tail) {
-        let end = TrackHorizon {
+        let end = Bound {
             seg,
             time: t.saturating_add(i64::from(u.duration.unwrap_or(0))),
         };
@@ -1282,17 +1307,45 @@ impl Units {
             if info.row.program != program {
                 continue;
             }
-            let Some(h) = Self::horizon(
-                info,
-                self.slot.get(usize::from(pid)).copied().unwrap_or(0),
-                &self.states,
-                (finished, position, rate),
-                pcr,
-                eps,
-            ) else {
-                continue;
+            let state = usize::from(self.slot.get(usize::from(pid)).copied().unwrap_or(0))
+                .checked_sub(1)
+                .and_then(|i| self.states.get(i))
+                .and_then(Option::as_ref);
+            // Piste sans unité : (0, MIN), seule la position avance.
+            let b =
+                Self::horizon(info, state, (finished, position, rate), pcr, eps).unwrap_or(Bound {
+                    seg: 0,
+                    time: i64::MIN,
+                });
+            // Unités dont le 1er paquet précède `offset` : toutes rendues.
+            let offset = if finished {
+                position
+            } else {
+                state
+                    .and_then(TrackState::open_offset)
+                    .map_or(position, |o| o.min(position))
             };
-            if info.horizon.is_none_or(|old| h > old) {
+            // (segment, instant) et position fusionnés séparément : un (segment, instant) figé
+            // n'empêche pas la position d'avancer.
+            let h = match info.horizon {
+                None => TrackHorizon {
+                    seg: b.seg,
+                    time: b.time,
+                    offset,
+                },
+                Some(old) => {
+                    let st = b.max(Bound {
+                        seg: old.seg,
+                        time: old.time,
+                    });
+                    TrackHorizon {
+                        seg: st.seg,
+                        time: st.time,
+                        offset: offset.max(old.offset),
+                    }
+                }
+            };
+            if info.horizon != Some(h) {
                 info.horizon = Some(h);
                 horizons.push((pid, h));
             }
@@ -1300,29 +1353,25 @@ impl Units {
         (std::mem::take(&mut p.ready), segs, horizons)
     }
 
-    /// Horizon de la piste `info` (voir le module) ; `slot` : 1 + position de son état dans
-    /// `states` (0 : plus suivie) ; `read` : (indexation finie, octets lus, débit).
+    /// (segment, instant) de l'horizon de la piste `info` (voir le module) ; `state` : son
+    /// extraction (aucune : plus suivie) ; `read` : (indexation finie, octets lus, débit).
     fn horizon(
         info: &TrackInfo,
-        slot: u16,
-        states: &[Option<TrackState>],
+        state: Option<&TrackState>,
         read: (bool, u64, Option<Rate>),
         pcr: Option<(u64, i64)>,
         eps: &[Epoch],
-    ) -> Option<TrackHorizon> {
+    ) -> Option<Bound> {
         let (finished, position, rate) = read;
         let cur = info.segs.live.last()?;
         if finished {
-            return Some(TrackHorizon {
+            return Some(Bound {
                 seg: cur.seg,
                 time: i64::MAX,
             });
         }
         // PES ouvert ou section en cours d'assemblage.
-        let open = usize::from(slot)
-            .checked_sub(1)
-            .and_then(|i| states.get(i))
-            .and_then(Option::as_ref)
+        let open = state
             .and_then(TrackState::open)
             .and_then(|pts| info.segs.at(pts));
         // Piste audio en retard : pas au-delà de la fin de sa dernière trame horodatée, sauf
@@ -1846,12 +1895,28 @@ mod tests {
 
     const SUB: u16 = 0x102;
 
-    fn h(seg: u32, time: i64) -> TrackHorizon {
-        TrackHorizon { seg, time }
+    /// (segment, instant) d'un horizon.
+    fn h(seg: u32, time: i64) -> (u32, i64) {
+        (seg, time)
+    }
+
+    fn st(x: TrackHorizon) -> (u32, i64) {
+        (x.seg, x.time)
     }
 
     /// Horizon publié de la piste `pid` (s'il a avancé) ; lecture à `position`.
     fn horizon_of(
+        units: &mut Units,
+        pid: u16,
+        finished: bool,
+        position: u64,
+        epochs: &Epochs,
+    ) -> Option<(u32, i64)> {
+        publish_of(units, pid, finished, position, epochs).map(st)
+    }
+
+    /// Horizon complet publié de la piste `pid` (s'il a changé).
+    fn publish_of(
         units: &mut Units,
         pid: u16,
         finished: bool,
@@ -1879,13 +1944,27 @@ mod tests {
             horizon_of(&mut units, SUB, false, 300, &epochs),
             Some(h(0, 1_000_000))
         );
-        // Dernier PCR qui le tirerait en arrière (même époque) : il ne recule pas.
+        // Dernier PCR qui le tirerait en arrière (même époque) : (segment, instant) ne recule
+        // pas ; même position : rien n'est publié.
         units.see_pcr(0x100, 400, 900_000 * 300, false);
-        assert_eq!(horizon_of(&mut units, SUB, false, 500, &epochs), None);
-        // Fin de l'indexation : tout est définitif.
+        assert_eq!(horizon_of(&mut units, SUB, false, 300, &epochs), None);
+        // La position avance seule, (segment, instant) figé.
         assert_eq!(
-            horizon_of(&mut units, SUB, true, 500, &epochs),
-            Some(h(0, i64::MAX))
+            publish_of(&mut units, SUB, false, 500, &epochs),
+            Some(TrackHorizon {
+                seg: 0,
+                time: 1_000_000,
+                offset: 500
+            })
+        );
+        // Fin de l'indexation : tout est définitif, position = fin du fichier.
+        assert_eq!(
+            publish_of(&mut units, SUB, true, 9_000, &epochs),
+            Some(TrackHorizon {
+                seg: 0,
+                time: i64::MAX,
+                offset: 9_000
+            })
         );
         assert_eq!(
             units.publish(2, true, 500, &epochs),
@@ -1913,6 +1992,7 @@ mod tests {
         // 1 octet = 1 tick : la piste audio a été lue il y a moins de 4 s.
         see_pcr(&mut units, &mut epochs, 12_000, pcr, false);
         let (_, _, hs) = units.publish(1, false, 12_000, &epochs);
+        let hs: Vec<_> = hs.into_iter().map(|(p, x)| (p, st(x))).collect();
         assert_eq!(hs, [(0x101, h(0, end)), (SUB, h(0, pcr))]);
         assert_eq!(pcr - end, 270_000);
     }
@@ -1987,7 +2067,16 @@ mod tests {
         let none = Epochs::default();
         emit(&mut units, 0x101, vec![fresh(1_000, Some(90_000))], &none);
         let tail = units.rows[&0x101].tail.unwrap();
-        assert_eq!((tail.offset, tail.end), (1_000, Some(h(0, 92_160))));
+        assert_eq!(
+            (tail.offset, tail.end),
+            (
+                1_000,
+                Some(Bound {
+                    seg: 0,
+                    time: 92_160
+                })
+            )
+        );
         emit(
             &mut units,
             0x101,
@@ -2086,10 +2175,78 @@ mod tests {
             horizon_of(&mut sub_with_clock(None), SUB, false, 0, &none),
             Some(h(0, -MARGIN_TICKS))
         );
-        // Piste sans unité : aucun horizon.
+        // Piste sans unité : (0, MIN), seule la position renseigne, et elle avance.
         let mut empty = program(Some(0x100), SUB, TrackKind::Subtitles);
         empty.clocks.insert(0x100, c);
-        assert_eq!(horizon_of(&mut empty, SUB, false, 0, &none), None);
+        for position in [100, 5_000] {
+            assert_eq!(
+                publish_of(&mut empty, SUB, false, position, &none),
+                Some(TrackHorizon {
+                    seg: 0,
+                    time: i64::MIN,
+                    offset: position
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn open_units_hold_the_offset() {
+        // PES ouvert à l'offset 200 : la position de l'horizon s'y arrête ; refermé (rendu), elle
+        // rejoint la lecture.
+        let mut units = program(Some(0x100), SUB, TrackKind::Subtitles);
+        let none = Epochs::default();
+        let mut state = TrackState::new(&units.rows[&SUB].row.clone(), true);
+        let Extractor::Pes(p) = &mut state.ex else {
+            panic!("{:?}", state.pid);
+        };
+        p.open = Some(OpenPes {
+            unit: pes(200, 95_000),
+        });
+        units.states.push(Some(state));
+        units.slot[usize::from(SUB)] = 1;
+        assert_eq!(
+            publish_of(&mut units, SUB, false, 10_000, &none).map(|x| x.offset),
+            Some(200)
+        );
+        let Some(Some(TrackState {
+            ex: Extractor::Pes(p),
+            ..
+        })) = units.states.get_mut(0)
+        else {
+            panic!("pas de PES");
+        };
+        let mut out = Vec::new();
+        p.close(&mut out);
+        emit(&mut units, SUB, out, &none);
+        assert_eq!(
+            publish_of(&mut units, SUB, false, 10_000, &none).map(|x| x.offset),
+            Some(10_000)
+        );
+    }
+
+    #[test]
+    fn silent_track_offset_advances_across_a_pcr_break() {
+        // Piste muette depuis une rupture de PCR : (1, MIN) reste, la position avance.
+        let mut units = program(Some(0x100), SUB, TrackKind::Subtitles);
+        let mut epochs = Epochs::default();
+        see_pcr(&mut units, &mut epochs, 100, 900_000, false);
+        emit(&mut units, SUB, vec![pes(200, 900_000)], &epochs);
+        see_pcr(&mut units, &mut epochs, 1_000, 10_000, true);
+        let mut last = 0;
+        for (i, position) in [1_100u64, 20_000, 60_000].into_iter().enumerate() {
+            see_pcr(
+                &mut units,
+                &mut epochs,
+                position - 50,
+                10_000 + 1000 * i as i64,
+                false,
+            );
+            let got = publish_of(&mut units, SUB, false, position, &epochs).unwrap();
+            assert_eq!(st(got), h(1, i64::MIN));
+            assert!(got.offset > last);
+            last = got.offset;
+        }
     }
 
     #[test]
@@ -2112,7 +2269,7 @@ mod tests {
         c.see(45_000, 18_000 * 300, false);
         let later = i64::try_from(c.arrival(45_100).unwrap()).unwrap();
         assert!((18_000..18_100).contains(&later), "{later}");
-        assert!(got.time <= later);
+        assert!(got.1 <= later);
     }
 
     #[test]
