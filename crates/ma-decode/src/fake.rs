@@ -213,6 +213,19 @@ impl FakeSource {
         FakeSource::from_raw(Codec::H264, raw)
     }
 
+    /// `count` images en ordre de décodage = ordre de présentation : des P, sauf les RAP donnés
+    /// (`decode_idx`, nature ; une image I).
+    #[must_use]
+    pub fn with_raps(count: u32, raps: &[(u32, RapKind)]) -> FakeSource {
+        let raw = (0..count)
+            .map(|i| match raps.iter().find(|(d, _)| *d == i) {
+                Some(&(_, rap)) => (i, PictureType::I, rap, Leading::None),
+                None => (i, PictureType::P, RapKind::None, Leading::None),
+            })
+            .collect();
+        FakeSource::from_raw(Codec::H264, raw)
+    }
+
     /// Fichier coupé au milieu d'un GOP : `lead_in` images P sans RAP, puis des GOP fermés.
     #[must_use]
     pub fn starting_mid_gop(gops: u32, gop_len: u32, bframes: u32, lead_in: u32) -> FakeSource {

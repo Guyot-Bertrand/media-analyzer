@@ -17,9 +17,10 @@
 //! - **`Recovery`** : R est la 1re AU, à partir du RAP, telle que [RAP, R) compte
 //!   `recovery_frame_cnt` AU de référence (borné à 256) ; `pres_span = R − RAP`, compté en ordre
 //!   de décodage. L'entrée attend R pour être publiée ; sans R à la fin du flux, ou au plafond de
-//!   l'attente (4 096 entrées, contrôlé à chaque AU), `pres_span` court jusqu'à la dernière
-//!   entrée vue ; au plafond, le message `es-recovery-unresolved` (image du point de reprise,
-//!   `frames` = `pres_span` retenu) le signale. **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre
+//!   l'attente (4 096 entrées, contrôlé à chaque AU), ou si `recovery_frame_cnt` dépasse 256, la
+//!   fenêtre est non résolue : `pres_span = u32::MAX` (jamais un départ suffisant, `start_for`
+//!   recule). Au plafond de l'attente, le message `es-recovery-unresolved` (image du point de
+//!   reprise, `frames` = nombre d'entrées retenues jusqu'à la dernière vue) le signale. **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre
 //!   de **sortie** (les images qui suivent R en sortie sont correctes) ; ici, faute d'ordre de
 //!   présentation, l'intervalle est compté en ordre de **décodage**. Une image décodée après R
 //!   mais sortie avant elle peut donc être tenue pour correcte alors qu'elle ne l'est pas
@@ -182,6 +183,10 @@ impl EsAuInfo {
 #[derive(Debug, Clone, Copy)]
 struct Recovery {
     frame_cnt: u32,
+    /// `recovery_frame_cnt` au-delà du plafond : fenêtre non résolue (`pres_span = u32::MAX`).
+    capped: bool,
+    /// Coupé sans R (fin de flux ou plafond de l'attente) : fenêtre non résolue aussi.
+    forced: bool,
     /// AU de référence vues dans [RAP, AU courante).
     refs: u32,
     /// `R − RAP` (ordre de décodage), une fois R vue.
@@ -348,6 +353,8 @@ impl EsBuilder {
             RapClass::Recovery { frame_cnt, .. } => {
                 let mut rc = Recovery {
                     frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
+                    capped: frame_cnt > MAX_RECOVERY_FRAMES,
+                    forced: false,
                     refs: 0,
                     span: None,
                 };
@@ -399,6 +406,7 @@ impl EsBuilder {
                     if let Some(rc) = self.pending.get_mut(pos).and_then(|p| p.recovery.as_mut()) {
                         let span = u32::try_from(len - pos).unwrap_or(u32::MAX);
                         rc.span = Some(span);
+                        rc.forced = true;
                         if !all {
                             let at = u32::try_from(pos).unwrap_or(u32::MAX);
                             self.cut.push((self.base.saturating_add(at), span));
@@ -417,7 +425,13 @@ impl EsBuilder {
             es_bytes: 0,
         };
         for (d, p) in (self.base..).zip(self.pending.drain(..k)) {
-            let span = p.recovery.and_then(|rc| rc.span).unwrap_or(0);
+            let span = p.recovery.map_or(0, |rc| {
+                if rc.capped || rc.forced {
+                    u32::MAX
+                } else {
+                    rc.span.unwrap_or(0)
+                }
+            });
             batch.entries.push(FrameEntry {
                 decode_idx: d,
                 pres_idx: d,
@@ -1568,7 +1582,7 @@ mod tests {
                 broken_link: false
             }
         );
-        // Sans R à la fin du flux : jusqu'à la dernière entrée.
+        // Sans R à la fin du flux : fenêtre non résolue.
         let e = build(
             Codec::H264,
             stream(&[
@@ -1586,8 +1600,28 @@ mod tests {
         assert_eq!(
             e[0].rap,
             RapKind::Recovery {
-                pres_span: 3,
+                pres_span: u32::MAX,
                 broken_link: false
+            }
+        );
+    }
+
+    #[test]
+    fn recovery_beyond_cap_is_unresolved() {
+        let mut aus = vec![(
+            I,
+            RapClass::Recovery {
+                frame_cnt: 300,
+                broken_link: true,
+            },
+        )];
+        aus.extend((0..300).map(|_| (P, NONE)));
+        let e = build(Codec::H264, stream(&aus));
+        assert_eq!(
+            e[0].rap,
+            RapKind::Recovery {
+                pres_span: u32::MAX,
+                broken_link: true
             }
         );
     }
@@ -1612,7 +1646,7 @@ mod tests {
                     assert_eq!(
                         batch.entries[0].rap,
                         RapKind::Recovery {
-                            pres_span: u32::try_from(MAX_PENDING).unwrap(),
+                            pres_span: u32::MAX,
                             broken_link: false
                         }
                     );
@@ -1644,7 +1678,7 @@ mod tests {
         assert_eq!(
             batch.entries[0].rap,
             RapKind::Recovery {
-                pres_span: 2,
+                pres_span: u32::MAX,
                 broken_link: false
             }
         );

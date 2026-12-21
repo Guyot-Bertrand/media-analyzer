@@ -519,11 +519,8 @@ fn pending_entries_stay_bounded_at_the_real_read_cadence() {
     let RapKind::Recovery { pres_span, .. } = src.entry(0).unwrap().rap else {
         panic!("{:?}", src.entry(0));
     };
-    assert!(
-        pres_span <= 4096,
-        "pres_span {pres_span} : attente non bornée"
-    );
-    assert!(pres_span > 0);
+    // Fenêtre non résolue (plafond de l'attente) : jamais un départ suffisant.
+    assert_eq!(pres_span, u32::MAX);
     // Le plafond qui coupe le point de reprise non résolu est signalé (une fois, sur son image).
     let cut: Vec<_> = f
         .store()
@@ -536,7 +533,7 @@ fn pending_entries_stay_bounded_at_the_real_read_cadence() {
     assert_eq!(cut[0].decode_idx, Some(0));
     assert_eq!(
         cut[0].params,
-        vec![("frames".to_owned(), Param::UInt(u64::from(pres_span)))]
+        vec![("frames".to_owned(), Param::UInt(4096))]
     );
 }
 

@@ -206,6 +206,8 @@ enum RapTag {
     Cra,
     Bla,
     Recovery,
+    /// Reprise dont le `broken_link_flag` vaut 1 (même octet que les autres, valeur 7).
+    RecoveryBroken,
     Intra,
     IntraClosed,
 }
@@ -217,7 +219,12 @@ impl RapTag {
             RapKind::Idr => RapTag::Idr,
             RapKind::Cra => RapTag::Cra,
             RapKind::Bla => RapTag::Bla,
-            RapKind::Recovery { .. } => RapTag::Recovery,
+            RapKind::Recovery {
+                broken_link: false, ..
+            } => RapTag::Recovery,
+            RapKind::Recovery {
+                broken_link: true, ..
+            } => RapTag::RecoveryBroken,
             RapKind::Intra { closed_gop: false } => RapTag::Intra,
             RapKind::Intra { closed_gop: true } => RapTag::IntraClosed,
         }
@@ -338,6 +345,7 @@ impl Record {
             RapTag::Recovery => 4,
             RapTag::Intra => 5,
             RapTag::IntraClosed => 6,
+            RapTag::RecoveryBroken => 7,
         };
         let leading = match self.leading {
             Leading::None => 0,
@@ -388,6 +396,7 @@ impl Record {
             4 => RapTag::Recovery,
             5 => RapTag::Intra,
             6 => RapTag::IntraClosed,
+            7 => RapTag::RecoveryBroken,
             _ => return None,
         };
         let leading = match r.u8()? {
@@ -452,8 +461,11 @@ impl Record {
             RapTag::Bla => RapKind::Bla,
             RapTag::Recovery => RapKind::Recovery {
                 pres_span: self.pres_span,
-                // Non stocké pour l'instant (Tâche 2 : `RapTag::RecoveryBroken`).
                 broken_link: false,
+            },
+            RapTag::RecoveryBroken => RapKind::Recovery {
+                pres_span: self.pres_span,
+                broken_link: true,
             },
             RapTag::Intra => RapKind::Intra { closed_gop: false },
             RapTag::IntraClosed => RapKind::Intra { closed_gop: true },
@@ -1228,6 +1240,8 @@ struct ResolvedAu {
 struct Recovery {
     /// Borné à `MAX_RECOVERY_FRAMES`.
     frame_cnt: u32,
+    /// `recovery_frame_cnt` au-delà du plafond : fenêtre non résolue (`pres_span = u32::MAX`).
+    capped: bool,
     /// AU de référence vues dans [RAP, AU courante).
     refs: u32,
     /// Index de décodage de R.
@@ -1883,6 +1897,7 @@ impl EntryBuilder {
         };
         let mut rc = Recovery {
             frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
+            capped: frame_cnt > MAX_RECOVERY_FRAMES,
             refs: 0,
             r: None,
             closed: false,
@@ -2313,15 +2328,22 @@ impl EntryBuilder {
             if let Some(rc) = batch[i].recovery {
                 let pres = batch[i].rec.pres_idx;
                 let until = match rc.r {
+                    // Plafond atteint : fenêtre non résolue, jamais un départ suffisant.
+                    _ if rc.capped => u32::MAX,
                     // Segments concaténés : les images des segments antérieurs occupent
                     // exactement les rangs [0, 1er index du segment suivant).
                     Some(r) if rc.closed => r,
                     Some(r) => batch
                         .get((r - base) as usize)
                         .map_or(end, |e| e.rec.pres_idx),
-                    None => end,
+                    // Fin de flux sans R : non résolue.
+                    None => u32::MAX,
                 };
-                batch[i].rec.pres_span = until.saturating_sub(pres);
+                batch[i].rec.pres_span = if until == u32::MAX {
+                    u32::MAX
+                } else {
+                    until.saturating_sub(pres)
+                };
             }
         }
         let bytes = batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
@@ -4373,7 +4395,7 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_recovery_spans_to_the_end() {
+    fn unresolved_recovery_at_the_end_is_max() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         let rec = RapClass::Recovery {
@@ -4401,7 +4423,7 @@ mod tests {
         assert_eq!(
             all.records[0].rap_kind(),
             RapKind::Recovery {
-                pres_span: 6,
+                pres_span: u32::MAX,
                 broken_link: false
             }
         );
@@ -4950,6 +4972,7 @@ mod tests {
             RapTag::Cra,
             RapTag::Bla,
             RapTag::Recovery,
+            RapTag::RecoveryBroken,
             RapTag::Intra,
             RapTag::IntraClosed,
         ];
@@ -6095,6 +6118,35 @@ mod tests {
         );
     }
 
+    #[ma_trace::covers("NAV.ORACLE.03")]
+    #[test]
+    fn recovery_beyond_cap_is_unresolved() {
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        let rec = RapClass::Recovery {
+            frame_cnt: 300,
+            broken_link: true,
+        };
+        b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
+        let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
+        for i in 1..=n {
+            b.push(
+                rau(i, Some(i * 10), meta(RapClass::None, true, PictureType::P)),
+                &mut sink,
+            );
+        }
+        ipppp(&mut b, n + 1, 1_000_000, &mut sink);
+        ipppp(&mut b, n + 6, 1_100_000, &mut sink);
+        let out = b.publish(false).unwrap();
+        assert_eq!(
+            out.records[0].rap_kind(),
+            RapKind::Recovery {
+                pres_span: u32::MAX,
+                broken_link: true
+            }
+        );
+    }
+
     #[test]
     fn huge_recovery_frame_cnt_is_bounded() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
@@ -6111,7 +6163,8 @@ mod tests {
                 &mut sink,
             );
         }
-        // Borné à 256 : R = AU 256, [0, 256) compte 256 AU de référence (RAP compris).
+        // Borné à 256 : R = AU 256, [0, 256) compte 256 AU de référence (RAP compris) ; mais la
+        // fenêtre plafonnée est non résolue (`u32::MAX`).
         assert_eq!(b.unresolved, Vec::<u32>::new());
         assert_eq!(b.pending[0].recovery.unwrap().r, Some(256));
         ipppp(&mut b, n + 1, 1_000_000, &mut sink);
@@ -6120,7 +6173,7 @@ mod tests {
         assert_eq!(
             out.records[0].rap_kind(),
             RapKind::Recovery {
-                pres_span: 256,
+                pres_span: u32::MAX,
                 broken_link: false
             }
         );

@@ -37,7 +37,8 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32) -> Option<FrameEntry> {
 /// `OutOfRange` si `decode_idx` n'est pas dans la source ; `BeforeFirstRap` si aucun RAP ne
 /// précède la cible ; `LeadingOfFirstRap` si la cible a besoin d'un RAP antérieur au premier
 /// (image `Skippable` ou en reprise du premier RAP) ; `BrokenLink` pour une image `Skippable`
-/// d'un `Bla`.
+/// d'un `Bla`, ou de la fenêtre d'une reprise à `broken_link`. Une fenêtre non résolue
+/// (`pres_span == u32::MAX`) n'est jamais un départ suffisant : on recule.
 pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodable> {
     let target = src.entry(decode_idx).ok_or(NotDecodable::OutOfRange)?;
     let mut from = decode_idx;
@@ -59,6 +60,19 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
             RapKind::Recovery { pres_span, .. }
                 if target.pres_idx < rap.pres_idx.saturating_add(pres_span)
         );
+        // Liaison rompue : la fenêtre ne se répare pas depuis le RAP précédent (comme un `Bla`).
+        if nearest
+            && recovering
+            && matches!(
+                rap.rap,
+                RapKind::Recovery {
+                    broken_link: true,
+                    ..
+                }
+            )
+        {
+            return Err(NotDecodable::BrokenLink);
+        }
         if !skipped && !recovering {
             return Ok(rap.decode_idx);
         }
@@ -155,6 +169,19 @@ fn start_for_bounded(
             RapKind::Recovery { pres_span, .. }
                 if target.pres_idx < rap.pres_idx.saturating_add(pres_span)
         );
+        // Liaison rompue : la fenêtre ne se répare pas depuis le RAP précédent (comme un `Bla`).
+        if nearest
+            && recovering
+            && matches!(
+                rap.rap,
+                RapKind::Recovery {
+                    broken_link: true,
+                    ..
+                }
+            )
+        {
+            return Ok(Err(NotDecodable::BrokenLink));
+        }
         if !skipped && !recovering {
             return Ok(Ok(rap.decode_idx));
         }
@@ -392,6 +419,56 @@ mod tests {
         assert_eq!(start_for(&s, 7), Ok(0));
         assert_eq!(start_for(&s, 4), Ok(0));
         assert_eq!(start_for(&s, 6), Ok(6));
+    }
+
+    fn recovery_at_25(pres_span: u32, broken_link: bool) -> FakeSource {
+        FakeSource::with_raps(
+            100,
+            &[
+                (0, RapKind::Idr),
+                (
+                    25,
+                    RapKind::Recovery {
+                        pres_span,
+                        broken_link,
+                    },
+                ),
+            ],
+        )
+    }
+
+    #[ma_trace::covers("NAV.ORACLE.03")]
+    #[test]
+    fn p_recovery_target_after_span_starts_at_recovery() {
+        let s = recovery_at_25(24, false);
+        assert_eq!(start_for(&s, 60), Ok(25));
+    }
+
+    #[ma_trace::covers("NAV.ORACLE.03")]
+    #[test]
+    fn p_recovery_target_in_span_starts_from_previous() {
+        let s = recovery_at_25(24, false);
+        assert_eq!(start_for(&s, 30), Ok(0));
+    }
+
+    #[ma_trace::covers("NAV.ORACLE.03")]
+    #[test]
+    fn broken_link_recovery_refuses_its_span() {
+        let s = recovery_at_25(24, true);
+        assert_eq!(start_for(&s, 30), Err(NotDecodable::BrokenLink));
+        assert_eq!(start_for(&s, 60), Ok(25));
+        let mut budget = u32::MAX;
+        assert_eq!(
+            start_for_within(&s, 30, &mut budget),
+            Some(Err(NotDecodable::BrokenLink))
+        );
+    }
+
+    #[ma_trace::covers("NAV.ORACLE.03")]
+    #[test]
+    fn unresolved_recovery_is_never_a_start() {
+        let s = recovery_at_25(u32::MAX, false);
+        assert_eq!(start_for(&s, 60), Ok(0));
     }
 
     /// Image décodable de plus petit (ou plus grand) `pres_idx`, par la définition : `start_for`
