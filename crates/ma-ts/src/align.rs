@@ -68,8 +68,8 @@
 //!      `Partial` ;
 //!   2. `Partial` si des unités **sans instant** (`pts33` absent, C20) peuvent tomber dans
 //!      l'image : `unplaced` > 0 (fenêtre ci-dessous, dans le repère de la piste : celle du
-//!      candidat rendu ; rien de rendu, la plus grande de celles des candidats, ou sans
-//!      candidat celle qui va du segment de piste commencé au plus tard à o au suivant) ; avant
+//!      candidat rendu ; rien de rendu, la plus grande de celles des candidats ; sans candidat,
+//!      la position seule, et rien n'est lu si la piste n'est pas couverte) ; avant
 //!      `NearDiscontinuity` : une image ambiguë avec des unités sans instant est `Partial` ;
 //!   3. `NearDiscontinuity { unaligned }` si des unités d'autres candidats sont comptées non
 //!      alignées (règle 5), ou si des unités non alignées (`pts33` présent, `time` absent)
@@ -79,7 +79,11 @@
 //!   rang strictement compris entre la dernière unité d'instant `< from` et la première
 //!   d'instant `≥ to`, avec `[from, to) = [T + delta, T + D + delta)` (`Overlap`, `StartsIn`) ou
 //!   `[instant de l'unité rendue + 1, T + delta + 1)` (`LastAtOrBefore` ; sans unité rendue,
-//!   depuis le début de la piste) ;
+//!   depuis le début de la piste) ; dans tous les cas, seules comptent les unités dont le
+//!   paquet de début est à moins de l'écart de o (`[o − écart, o + écart]` : une unité sans
+//!   instant laissée en fin de piste ne rend pas `Partial` toutes les images qui suivent) ; une
+//!   piste sans aucune unité sans `time` (décompte gardé par publication, `SegCache`) n'est pas
+//!   lue ;
 //! - `captions` = `AuInfo::captions` de l'image de V.
 //!
 //! # Limites (prudence large des pistes clairsemées)
@@ -112,9 +116,7 @@
 //! les requêtes la lisent, et ses segments aussi. Les pistes viennent de la mémoire (C18) : une
 //! piste annoncée avant toute validation est rendue, vide et `Partial`.
 
-use ma_core::{
-    AlignRule, AlignStatus, Alignment, PtsOrder, TrackHorizon, TrackSegment, TrackUnits, Unit,
-};
+use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackHorizon, TrackUnits, Unit};
 use ma_store::{MAX_UNIT_TICKS, Store, StoreError, TrackRow, Untimed};
 
 use crate::index::{Segment, TsIndex, VideoIndex};
@@ -276,19 +278,6 @@ fn query(
     })
 }
 
-/// Fenêtre des unités sans instant d'une piste sans candidat pour la position `o` (repère de la
-/// piste) : après le dernier segment commencé au plus tard à `o`, avant le premier commencé
-/// après (bornes ouvertes s'ils manquent : une piste sans segment compte toutes ses unités sans
-/// instant).
-fn between_segments(tsegs: &[TrackSegment], o: u64) -> (i64, i64) {
-    let i = tsegs.partition_point(|k| k.first_offset <= o);
-    let from = i
-        .checked_sub(1)
-        .map_or(i64::MIN, |p| tsegs[p].hi.saturating_add(1));
-    let to = tsegs.get(i).map_or(i64::MAX, |k| k.lo);
-    (from, to)
-}
-
 /// Unités sans instant de plusieurs fenêtres : le plus grand décompte de chaque sorte (une
 /// unité peut tomber dans plusieurs fenêtres, elle n'est pas comptée deux fois).
 fn merge(a: Untimed, b: Untimed) -> Untimed {
@@ -356,16 +345,27 @@ impl TsIndex {
         let mut tracks = Vec::new();
         for row in self.tracks()?.into_iter().filter(|r| r.program == program) {
             let horizon = store.unit_horizon(row.pid);
-            let tsegs = self.seg_cache.get(store, row.pid)?;
+            let track = self.seg_cache.get(store, row.pid)?;
             let rule = row.kind.rule(row.unit);
             let skew_or_all = skew.unwrap_or(u64::MAX);
-            let pos = candidates(&vseg, o, &tsegs, skew_or_all);
+            let pos = candidates(&vseg, o, &track.segs, skew_or_all);
             let chosen = retained(pos, t, end);
             let max_offset = o.saturating_add(skew_or_all);
             let mut found = Vec::with_capacity(chosen.len());
             for c in &chosen {
                 found.push((*c, query(store, row.pid, rule, c, (t, end), max_offset)?));
             }
+            let covered = complete || covered(horizon, skew, o, end, &chosen);
+            // Unités sans instant à moins de l'écart de l'image, dans une fenêtre en temps ;
+            // aucune lecture si la piste n'en a aucune (cas courant).
+            let offsets = o.saturating_sub(skew_or_all)..=max_offset;
+            let untimed_in = |from: i64, to: i64| -> Result<Untimed, StoreError> {
+                if track.untimed == Untimed::default() {
+                    Ok(Untimed::default())
+                } else {
+                    store.untimed_between(row.pid, from, to, offsets.clone())
+                }
+            };
             let (shown, ambiguous) = pick(&found, o, breaks);
             let (units, untimed) = if let Some(i) = shown {
                 let (c, (mut units, from, to)) = found.swap_remove(i);
@@ -374,21 +374,26 @@ impl TsIndex {
                     u.time = u.time.map(|x| x.saturating_sub(c.delta));
                     u.seg = Some(vseg.seg);
                 }
-                (units, store.untimed_between(row.pid, from, to)?)
+                (units, untimed_in(from, to)?)
             } else if found.is_empty() {
-                // Sans candidat : entre les segments voisins de la position.
-                let (from, to) = between_segments(&tsegs, o);
-                (Vec::new(), store.untimed_between(row.pid, from, to)?)
+                // Sans candidat : la position seule borne la fenêtre ; piste non couverte :
+                // `Partial` de toute façon, rien à lire.
+                let untimed = if covered {
+                    untimed_in(i64::MIN, i64::MAX)?
+                } else {
+                    Untimed::default()
+                };
+                (Vec::new(), untimed)
             } else {
                 // Rien de rendu : la fenêtre de chaque candidat.
                 let mut untimed = Untimed::default();
                 for (_, (_, from, to)) in &found {
-                    untimed = merge(untimed, store.untimed_between(row.pid, *from, *to)?);
+                    untimed = merge(untimed, untimed_in(*from, *to)?);
                 }
                 (Vec::new(), untimed)
             };
             let facts = Facts {
-                covered: complete || covered(horizon, skew, o, end, &chosen),
+                covered,
                 ambiguous,
                 untimed,
             };
@@ -533,27 +538,6 @@ mod tests {
     }
 
     #[ma_trace::covers("DATA.ALIGN.01")]
-    /// Sans candidat : du segment commencé au plus tard à o au suivant, bornes ouvertes s'ils
-    /// manquent.
-    #[test]
-    fn untimed_window_between_neighbour_segments() {
-        let k = |seg, first, lo, hi| TrackSegment {
-            pid: 0x1F4,
-            seg,
-            anchor_raw33: 0,
-            anchor: lo,
-            lo,
-            hi,
-            first_offset: first,
-            end_offset: None,
-        };
-        let tsegs = [k(0, 1_000, 10, 20), k(1, 50_000, 500, 900)];
-        assert_eq!(between_segments(&tsegs, 0), (i64::MIN, 10));
-        assert_eq!(between_segments(&tsegs, 1_000), (21, 500));
-        assert_eq!(between_segments(&tsegs, 60_000), (901, i64::MAX));
-        assert_eq!(between_segments(&[], 60_000), (i64::MIN, i64::MAX));
-    }
-
     /// Fenêtres de plusieurs candidats : le plus grand décompte de chaque sorte.
     #[test]
     fn merged_untimed_keeps_the_largest_counts() {

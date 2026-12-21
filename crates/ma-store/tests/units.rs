@@ -358,7 +358,7 @@ fn untimed_units_between_two_instants() {
     s.put_units(rows, Vec::new()).unwrap();
     s.flush().unwrap();
     let u = |from, to| {
-        let c = s.untimed_between(PID, from, to).unwrap();
+        let c = s.untimed_between(PID, from, to, 0..=u64::MAX).unwrap();
         (c.unplaced, c.unaligned)
     };
     assert_eq!(u(25_000, 26_000), (2, 0));
@@ -369,8 +369,21 @@ fn untimed_units_between_two_instants() {
     assert_eq!(u(40_000, 50_000), (0, 1));
     assert_eq!(u(40_001, 50_000), (0, 0));
     assert_eq!(u(i64::MIN, i64::MAX), (2, 1));
+    // Bornées en position (paquet de début, rang × 188), bornes comprises : 11 → 2068,
+    // 12 → 2256, 14 → 2632.
+    let near = |from, to, offsets| {
+        let c = s.untimed_between(PID, from, to, offsets).unwrap();
+        (c.unplaced, c.unaligned)
+    };
+    assert_eq!(near(i64::MIN, i64::MAX, 2068..=2256), (2, 0));
+    assert_eq!(near(i64::MIN, i64::MAX, 2069..=2632), (1, 1));
+    assert_eq!(near(i64::MIN, i64::MAX, 2257..=2631), (0, 0));
+    assert_eq!(near(30_000, 35_000, 0..=2067), (0, 0));
+    assert_eq!(near(30_000, 35_000, 2256..=2632), (1, 1));
+    assert_eq!(s.untimed_total(PID).unwrap().unplaced, 2);
+    assert_eq!(s.untimed_total(PID).unwrap().unaligned, 1);
     assert_eq!(
-        s.untimed_between(0x102, 0, 1).unwrap(),
+        s.untimed_between(0x102, 0, 1, 0..=u64::MAX).unwrap(),
         ma_store::Untimed {
             unplaced: 1,
             unaligned: 0

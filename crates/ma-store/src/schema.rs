@@ -67,7 +67,7 @@ const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
          PRIMARY KEY(pid, seq)) WITHOUT ROWID;
      CREATE INDEX units_time ON units(pid, time);
      CREATE INDEX units_seg ON units(pid, seg, time);
-     CREATE INDEX units_untimed ON units(pid, seq, pts33, time) WHERE time IS NULL;
+     CREATE INDEX units_untimed ON units(pid, seq, pts33, time, offset) WHERE time IS NULL;
      CREATE TABLE track_segments(
          pid INTEGER NOT NULL, seg INTEGER NOT NULL, anchor_raw33 INTEGER NOT NULL,
          anchor INTEGER NOT NULL, lo INTEGER NOT NULL, hi INTEGER NOT NULL,

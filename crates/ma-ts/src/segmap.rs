@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ma_core::TrackSegment;
-use ma_store::{Store, StoreError};
+use ma_store::{Store, StoreError, Untimed};
 
 use crate::align::MUX_SKEW_LIMIT_S;
 use crate::index::{Segment, wrap_diff};
@@ -111,43 +111,52 @@ pub fn skew_bytes(median_rate_bps: u64) -> u64 {
     median_rate_bps.saturating_mul(MUX_SKEW_LIMIT_S) / 8
 }
 
-/// Segments des pistes lus en base, gardés tant que la génération des segments validés
-/// ([`Store::track_segments_generation`]) ne change pas : une lecture par piste et par
-/// publication, jamais à chaque requête.
+/// Segments et décompte des unités sans `time` de chaque piste lus en base, gardés tant que la
+/// génération des unités validées ([`Store::track_units_generation`]) ne change pas : une
+/// lecture par piste et par publication qui en écrit, jamais à chaque requête.
 #[derive(Debug, Default)]
 pub(crate) struct SegCache {
-    /// Génération lue et segments de chaque piste lus depuis.
-    inner: Mutex<(u64, SegsByPid)>,
+    /// Génération lue et pistes lues depuis.
+    inner: Mutex<(u64, ByPid)>,
 }
 
-/// Segments d'une piste, par PID.
-type SegsByPid = HashMap<u16, Arc<Vec<TrackSegment>>>;
+/// Ce qu'une requête d'alignement lit d'une piste en dehors de ses unités.
+#[derive(Debug, Clone)]
+pub(crate) struct TrackFacts {
+    /// Segments validés, par numéro croissant.
+    pub segs: Arc<Vec<TrackSegment>>,
+    /// Toutes les unités sans `time` de la piste (`untimed_between` inutile s'il n'y en a
+    /// aucune, cas courant).
+    pub untimed: Untimed,
+}
+
+/// Pistes lues, par PID.
+type ByPid = HashMap<u16, TrackFacts>;
 
 impl SegCache {
-    /// Segments validés de la piste `pid`, au moins ceux de la génération lue à l'appel (à
-    /// appeler **après** la lecture de l'horizon de la piste).
-    pub(crate) fn get(
-        &self,
-        store: &Store,
-        pid: u16,
-    ) -> Result<Arc<Vec<TrackSegment>>, StoreError> {
-        let g = store.track_segments_generation();
+    /// Segments validés de la piste `pid` et son décompte d'unités sans `time`, au moins ceux de
+    /// la génération lue à l'appel (à appeler **après** la lecture de l'horizon de la piste).
+    pub(crate) fn get(&self, store: &Store, pid: u16) -> Result<TrackFacts, StoreError> {
+        let g = store.track_units_generation();
         {
             let c = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             if c.0 == g
                 && let Some(v) = c.1.get(&pid)
             {
-                return Ok(Arc::clone(v));
+                return Ok(v.clone());
             }
         }
         // Lu hors du verrou : les requêtes d'alignement ne s'attendent pas.
-        let v = Arc::new(store.track_segments(pid)?);
+        let v = TrackFacts {
+            segs: Arc::new(store.track_segments(pid)?),
+            untimed: store.untimed_total(pid)?,
+        };
         let mut c = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if g > c.0 {
             *c = (g, HashMap::new());
         }
         if c.0 == g {
-            c.1.insert(pid, Arc::clone(&v));
+            c.1.insert(pid, v.clone());
         }
         Ok(v)
     }

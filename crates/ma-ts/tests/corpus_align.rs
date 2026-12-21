@@ -2253,3 +2253,61 @@ fn untimed_units_keep_an_ambiguous_image_partial() {
     }
     assert!(partial > 0, "aucune image sur les trames non placées");
 }
+
+/// Fenêtre des unités sans instant bornée par la position (spec M8-0 §6.3) : `ts_tracks` dont
+/// l'audio 0x101 s'arrête tôt, sa dernière PES abîmée (trames sans instant en fin de piste).
+/// Après l'indexation, une image à moins de l'écart de ces trames est `Partial` ; une image plus
+/// loin est `Complete`, pas `Partial` pour toujours.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn trailing_untimed_unit_bounds_partial_by_position() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let packets: Vec<&[u8]> = data.chunks(188).collect();
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let audio: Vec<usize> = (0..packets.len())
+        .filter(|&i| pid(packets[i]) == 0x101)
+        .collect();
+    let starts: Vec<usize> = audio
+        .iter()
+        .copied()
+        .filter(|&i| packets[i][1] & 0x40 != 0)
+        .collect();
+    let k = audio.iter().position(|&i| i == starts[2]).unwrap();
+    let removed = audio[k + 1];
+    let kept: Vec<u8> = packets
+        .iter()
+        .enumerate()
+        .filter(|&(i, p)| i != removed && !(pid(p) == 0x101 && i >= starts[3]))
+        .flat_map(|(_, p)| p.iter().copied())
+        .collect();
+    let idx = index_bytes(kept);
+    let got = units(&idx, 0x101);
+    let last = got.last().unwrap();
+    assert!(
+        last.pts33.is_none(),
+        "dernière trame avec instant : {last:?}"
+    );
+    let x = last.offset;
+    let skew = idx.ts_rate_bps().unwrap() / 4;
+    let (mut near, mut far) = (0, 0);
+    for pres in 0..published(&idx, 0x100) {
+        let d = decode_idx(&idx, 0x100, pres);
+        let o = idx.au(0x100, d).unwrap().unwrap().start.packet_offset;
+        let al = idx.aligned(0x100, pres).unwrap();
+        let tr = track(&al, 0x101);
+        if o.abs_diff(x) <= skew && al.time >= last_time(&got) {
+            assert_eq!(tr.status, AlignStatus::Partial, "image {pres}");
+            near += 1;
+        } else if o > x + skew {
+            assert_eq!(tr.status, AlignStatus::Complete, "image {pres}");
+            assert_eq!(tr.unplaced, 0, "image {pres}");
+            far += 1;
+        }
+    }
+    assert!(near > 0 && far > 0, "{near} {far} x {x} skew {skew}");
+}
+
+/// Instant de la dernière unité horodatée.
+fn last_time(units: &[Unit]) -> i64 {
+    units.iter().rev().find_map(|u| u.time).unwrap()
+}
