@@ -583,19 +583,19 @@ Chaque point ouvert de `12-revue-m6a.md` et chaque report « M7 » de ce documen
 
 Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-open`) :
 
-- **Sources autres qu'un fichier local** : le registre ne suppose plus un fichier local. `Resolver::open` rend une `ma_io::Source` (`#[non_exhaustive]`, MVP : `Source::File`) et `Input` la porte. En revanche, `ma_ts::TsFile` et `ma_open::EsFile` ne lisent encore qu'un `FileSource`, et les lecteurs du MVP refusent toute autre variante (`Unrecognized`). Leur généralisation (ressource HTTP, segment de playlist) reste à faire en M8, sous cette API.
+- ~~**Sources autres qu'un fichier local** : le registre ne suppose plus un fichier local. `Resolver::open` rend une `ma_io::Source` (`#[non_exhaustive]`, MVP : `Source::File`) et `Input` la porte. En revanche, `ma_ts::TsFile` et `ma_open::EsFile` ne lisent encore qu'un `FileSource`, et les lecteurs du MVP refusent toute autre variante (`Unrecognized`). Leur généralisation (ressource HTTP, segment de playlist) reste à faire en M8, sous cette API.~~ Traité (M8a, Tâche 3, eaa6400) : `TsFile` et `EsFile` lisent toute `Source` (fichier, `Source::Http`, `Source::Segmented`) ; `local_file` est supprimé, les lecteurs prennent la `Source` de l'`Input` telle quelle ; `ma_ts::probe_source` détecte le format d'une source déjà ouverte.
 - **Changements cassants évités dès M2b** : `MediaFile::alignment` rend une `ma_open::AlignError` propre au registre (`#[non_exhaustive]`, convertie depuis `ma_ts::AlignError`), et non plus l'erreur de `ma-ts`. `VideoTrack.id` et les identifiants de piste de `MediaFile` sont des `u32`, ce qui laisse la place au `track_ID` MP4 (32 bits) ; un PID TS y tient sans perte.
 - **Reste à prévoir en M8** : `ma_core::Alignment::video_pid` est un `u16` (PID). Une piste MP4 demandera de l'élargir, ou un `Alignment` propre au registre.
 - **Fichier qui grossit** (enregistrement en cours, D5 de M2b) : il est vu comme `Modified`, l'ouverture échoue ou la source se bloque ; à traiter avec HLS en direct (`08-mesures-m2b.md` §7).
 
-Décidé à la revue finale de M2b : la duplication entre `TsFile` (ma-ts) et `EsFile` (ma-open) est à factoriser avec la généralisation de `Source` :
+Décidé à la revue finale de M2b : la duplication entre `TsFile` (ma-ts) et `EsFile` (ma-open) est à factoriser avec la généralisation de `Source` (traité en M8a, Tâche 3, eaa6400) :
 
-- boucles d'attente en `sleep(1 ms)` dans `TsFile` et dans `EsFile` ;
-- `revalidate` et `gate` dupliqués entre `TsAuSource` (état dans `Health`) et `EsAuSource` ;
-- traductions divergentes de `IndexError::Cancelled` (`ma_ts::file::index_error` et `ma_open::readers::index_error`) ;
-- `wait_first_frame` qui rend un PID (`u16`) côté TS et un nombre d'images (`u32`) côté ES ;
-- `AuInfo` (ma-ts) et `EsAuInfo` (ma-open), deux descriptions d'une unité d'accès ;
-- base gardée par la source TS (`TsAuSource`), pas par la source ES.
+- ~~boucles d'attente en `sleep(1 ms)` dans `TsFile` et dans `EsFile` ;~~ remplacées par un `ma_core::Signal` de l'index, notifié à chaque publication et à la fin de la passe (`wait_first_frame(timeout)`, `wait_pass_end`) ;
+- ~~`revalidate` et `gate` dupliqués entre `TsAuSource` (état dans `Health`) et `EsAuSource` ;~~ un seul état, `ma_io::SourceHealth`, partagé par le fichier, ses sources d'AU et le contrôle de fin de l'indexation (un `Modified` constaté à la fin est vu par les sources déjà obtenues) ;
+- ~~traductions divergentes de `IndexError::Cancelled` (`ma_ts::file::index_error` et `ma_open::readers::index_error`) ;~~ une seule, `ma_open::readers::index_error` (`Cancelled`, et une requête réseau annulée, ⇒ `Abandoned`) ; `TsAuSource::open*`, qui n'annulent jamais leur indexation, gardent une conversion interne vers `ma_ts::OpenError` ;
+- ~~`wait_first_frame` qui rend un PID (`u16`) côté TS et un nombre d'images (`u32`) côté ES ;~~ même signature des deux côtés : `wait_first_frame(timeout) -> Result<Option<u32>, IndexError>` (piste vidéo : PID, ou `ES_TRACK` ; `None` à l'échéance ou à la fin sans image) ;
+- `AuInfo` (ma-ts) et `EsAuInfo` (ma-open), deux descriptions d'une unité d'accès : **gardés distincts** (décision de M8a) ; leur contenu diffère (positions dans les paquets TS, horodatages et dommages d'un côté ; octets d'ES de l'autre). Ce qu'ils ont en commun, le contrôle de l'état de la source avant lecture, passe par `SourceHealth::gate(fin)` ;
+- ~~base gardée par la source TS (`TsAuSource`), pas par la source ES.~~ `EsAuSource` garde la base vivante comme `TsAuSource` (référence à la base par son index) : le fichier lâché, ses sources restent lisibles ; seul l'abandon explicite la supprime sous elles.
 
 ## Reports de M1 à M2b vers M6, M7, M9 et M10
 
