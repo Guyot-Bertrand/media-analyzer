@@ -452,6 +452,8 @@ impl Record {
             RapTag::Bla => RapKind::Bla,
             RapTag::Recovery => RapKind::Recovery {
                 pres_span: self.pres_span,
+                // Non stocké pour l'instant (Tâche 2 : `RapTag::RecoveryBroken`).
+                broken_link: false,
             },
             RapTag::Intra => RapKind::Intra { closed_gop: false },
             RapTag::IntraClosed => RapKind::Intra { closed_gop: true },
@@ -1876,7 +1878,7 @@ impl EntryBuilder {
                 rc.see(decode_idx, reference);
             }
         }
-        let RapClass::Recovery { frame_cnt } = meta.rap else {
+        let RapClass::Recovery { frame_cnt, .. } = meta.rap else {
             return None;
         };
         let mut rc = Recovery {
@@ -4311,7 +4313,10 @@ mod tests {
     #[test]
     fn recovery_waits_for_r_and_spans_presentation() {
         use PictureType::{B, I, P};
-        let rec = RapClass::Recovery { frame_cnt: 2 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 2,
+            broken_link: false,
+        };
         // (PTS, classe, référence, type) en ordre de décodage.
         let aus = [
             (0, RapClass::Idr, true, I),
@@ -4347,7 +4352,14 @@ mod tests {
         assert_eq!(
             kinds(&second),
             [
-                (3, RapKind::Recovery { pres_span: 1 }, Leading::None),
+                (
+                    3,
+                    RapKind::Recovery {
+                        pres_span: 1,
+                        broken_link: false
+                    },
+                    Leading::None
+                ),
                 (2, RapKind::None, Leading::Skippable),
                 (5, RapKind::None, Leading::None),
                 (4, RapKind::None, Leading::None),
@@ -4364,7 +4376,10 @@ mod tests {
     fn unresolved_recovery_spans_to_the_end() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
-        let rec = RapClass::Recovery { frame_cnt: 100 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 100,
+            broken_link: false,
+        };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
         for i in 1..4 {
             b.push(
@@ -4385,7 +4400,10 @@ mod tests {
         let all = b.publish(true).unwrap();
         assert_eq!(
             all.records[0].rap_kind(),
-            RapKind::Recovery { pres_span: 6 }
+            RapKind::Recovery {
+                pres_span: 6,
+                broken_link: false
+            }
         );
     }
 
@@ -4790,7 +4808,10 @@ mod tests {
     fn segment_closes_unresolved_recovery() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
-        let rec = RapClass::Recovery { frame_cnt: 50 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 50,
+            broken_link: false,
+        };
         b.push(
             rau(0, Some(10_000), meta(rec, true, PictureType::I)),
             &mut sink,
@@ -4820,7 +4841,14 @@ mod tests {
         let first = b.publish(false).unwrap();
         assert_eq!(
             kinds(&first)[0],
-            (0, RapKind::Recovery { pres_span: 3 }, Leading::None)
+            (
+                0,
+                RapKind::Recovery {
+                    pres_span: 3,
+                    broken_link: false
+                },
+                Leading::None
+            )
         );
         assert_eq!(first.by_pres, [0, 2, 1]);
         let rest = b.publish(true).unwrap();
@@ -5530,7 +5558,13 @@ mod tests {
         // Revue finale de M4 (tests manquants) : tête ouverte par un point de reprise non IDR
         // (H.264, image I précédée d'un SEI « recovery point »), sans PTS.
         let head = [
-            (RapClass::Recovery { frame_cnt: 0 }, PictureType::I),
+            (
+                RapClass::Recovery {
+                    frame_cnt: 0,
+                    broken_link: false,
+                },
+                PictureType::I,
+            ),
             (RapClass::None, PictureType::P),
         ];
         let (r, segments) = head_then_real(&head);
@@ -6065,7 +6099,10 @@ mod tests {
     fn huge_recovery_frame_cnt_is_bounded() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
-        let rec = RapClass::Recovery { frame_cnt: 65_535 };
+        let rec = RapClass::Recovery {
+            frame_cnt: 65_535,
+            broken_link: false,
+        };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
         let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
         for i in 1..=n {
@@ -6082,7 +6119,10 @@ mod tests {
         let out = b.publish(false).unwrap();
         assert_eq!(
             out.records[0].rap_kind(),
-            RapKind::Recovery { pres_span: 256 }
+            RapKind::Recovery {
+                pres_span: 256,
+                broken_link: false
+            }
         );
     }
 
@@ -6327,7 +6367,7 @@ mod tests {
             for (n, &(rap, reference, jump, disc)) in aus.iter().enumerate() {
                 let class = match rap {
                     0 | 1 => RapClass::Idr,
-                    2 => RapClass::Recovery { frame_cnt: u32::from(rap) + n as u32 % 4 },
+                    2 => RapClass::Recovery { frame_cnt: u32::from(rap) + n as u32 % 4, broken_link: false },
                     _ => RapClass::None,
                 };
                 if disc {

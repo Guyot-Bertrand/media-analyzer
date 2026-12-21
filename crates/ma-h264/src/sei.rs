@@ -118,7 +118,8 @@ fn body<R: Recorder>(
         (6, _) => {
             let cnt = s.group("recovery_point", recovery_point);
             if first_recovery {
-                info.recovery_frame_cnt = cnt.ok();
+                info.recovery_frame_cnt = cnt.as_ref().ok().map(|r| r.0);
+                info.recovery_broken_link = cnt.as_ref().is_ok_and(|r| r.1);
             }
             cnt.map(drop)
         }
@@ -126,12 +127,12 @@ fn body<R: Recorder>(
     }
 }
 
-fn recovery_point<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<u32, BitError> {
+fn recovery_point<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(u32, bool), BitError> {
     let cnt = s.ue("recovery_frame_cnt")?;
     s.flag("exact_match_flag")?;
-    s.flag("broken_link_flag")?;
+    let broken_link = s.flag("broken_link_flag")?;
     s.u("changing_slice_group_idc", 2)?;
-    Ok(cnt)
+    Ok((cnt, broken_link))
 }
 
 /// HRD qui donne les longueurs des délais : NAL, sinon VCL (§D.2.3 : mêmes longueurs).

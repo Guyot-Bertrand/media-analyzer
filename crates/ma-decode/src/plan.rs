@@ -56,7 +56,7 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
         }
         let recovering = matches!(
             rap.rap,
-            RapKind::Recovery { pres_span }
+            RapKind::Recovery { pres_span, .. }
                 if target.pres_idx < rap.pres_idx.saturating_add(pres_span)
         );
         if !skipped && !recovering {
@@ -152,7 +152,7 @@ fn start_for_bounded(
         }
         let recovering = matches!(
             rap.rap,
-            RapKind::Recovery { pres_span }
+            RapKind::Recovery { pres_span, .. }
                 if target.pres_idx < rap.pres_idx.saturating_add(pres_span)
         );
         if !skipped && !recovering {
@@ -330,7 +330,10 @@ mod tests {
                 pres_idx: 0,
                 pts: 0,
                 picture: PictureType::I,
-                rap: RapKind::Recovery { pres_span: 2 },
+                rap: RapKind::Recovery {
+                    pres_span: 2,
+                    broken_link: false,
+                },
                 leading: Leading::None,
             }],
         );

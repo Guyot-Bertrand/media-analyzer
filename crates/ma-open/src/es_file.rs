@@ -345,7 +345,7 @@ impl EsBuilder {
                 .is_some_and(|rc| rc.span.is_none())
         });
         let recovery = match meta.rap {
-            RapClass::Recovery { frame_cnt } => {
+            RapClass::Recovery { frame_cnt, .. } => {
                 let mut rc = Recovery {
                     frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
                     refs: 0,
@@ -1480,7 +1480,13 @@ mod tests {
                 (I, RapClass::Idr),
                 (B, NONE),
                 (P, NONE),
-                (I, RapClass::Recovery { frame_cnt: 0 }),
+                (
+                    I,
+                    RapClass::Recovery {
+                        frame_cnt: 0,
+                        broken_link: false,
+                    },
+                ),
                 (B, NONE),
             ]),
         );
@@ -1513,7 +1519,13 @@ mod tests {
         // (le RAP compris) ; les B ne comptent pas.
         let kinds = [
             (I, RapClass::Idr),
-            (I, RapClass::Recovery { frame_cnt: 2 }),
+            (
+                I,
+                RapClass::Recovery {
+                    frame_cnt: 2,
+                    broken_link: false,
+                },
+            ),
             (B, NONE),
             (P, NONE),
             (B, NONE),
@@ -1530,30 +1542,68 @@ mod tests {
         assert!(b.publish(false).is_none());
         b.push(aus[4]);
         let e = b.publish(false).unwrap().entries;
-        assert_eq!(e[0].rap, RapKind::Recovery { pres_span: 3 });
+        assert_eq!(
+            e[0].rap,
+            RapKind::Recovery {
+                pres_span: 3,
+                broken_link: false
+            }
+        );
         assert_eq!(e.len(), 4);
         // `recovery_frame_cnt` = 0 : R est le RAP lui-même.
         let e = build(
             Codec::H264,
-            stream(&[(I, RapClass::Recovery { frame_cnt: 0 })]),
+            stream(&[(
+                I,
+                RapClass::Recovery {
+                    frame_cnt: 0,
+                    broken_link: false,
+                },
+            )]),
         );
-        assert_eq!(e[0].rap, RapKind::Recovery { pres_span: 0 });
+        assert_eq!(
+            e[0].rap,
+            RapKind::Recovery {
+                pres_span: 0,
+                broken_link: false
+            }
+        );
         // Sans R à la fin du flux : jusqu'à la dernière entrée.
         let e = build(
             Codec::H264,
             stream(&[
-                (I, RapClass::Recovery { frame_cnt: 9 }),
+                (
+                    I,
+                    RapClass::Recovery {
+                        frame_cnt: 9,
+                        broken_link: false,
+                    },
+                ),
                 (P, NONE),
                 (B, NONE),
             ]),
         );
-        assert_eq!(e[0].rap, RapKind::Recovery { pres_span: 3 });
+        assert_eq!(
+            e[0].rap,
+            RapKind::Recovery {
+                pres_span: 3,
+                broken_link: false
+            }
+        );
     }
 
     #[test]
     fn pending_entries_are_bounded() {
         let mut b = EsBuilder::new(Codec::H264);
-        b.push(au(0, 10, I, RapClass::Recovery { frame_cnt: 200 }));
+        b.push(au(
+            0,
+            10,
+            I,
+            RapClass::Recovery {
+                frame_cnt: 200,
+                broken_link: false,
+            },
+        ));
         let mut published = 0;
         for i in 1..10_000u64 {
             b.push(au(10 * i, 10 * i + 10, B, NONE));
@@ -1562,7 +1612,8 @@ mod tests {
                     assert_eq!(
                         batch.entries[0].rap,
                         RapKind::Recovery {
-                            pres_span: u32::try_from(MAX_PENDING).unwrap()
+                            pres_span: u32::try_from(MAX_PENDING).unwrap(),
+                            broken_link: false
                         }
                     );
                 }
@@ -1578,11 +1629,25 @@ mod tests {
     #[test]
     fn recovery_cut_by_the_end_of_stream_is_not_reported() {
         let mut b = EsBuilder::new(Codec::H264);
-        b.push(au(0, 10, I, RapClass::Recovery { frame_cnt: 200 }));
+        b.push(au(
+            0,
+            10,
+            I,
+            RapClass::Recovery {
+                frame_cnt: 200,
+                broken_link: false,
+            },
+        ));
         b.push(au(10, 20, B, NONE));
         assert!(b.publish(false).is_none());
         let batch = b.publish(true).unwrap();
-        assert_eq!(batch.entries[0].rap, RapKind::Recovery { pres_span: 2 });
+        assert_eq!(
+            batch.entries[0].rap,
+            RapKind::Recovery {
+                pres_span: 2,
+                broken_link: false
+            }
+        );
         assert_eq!(b.cut, []);
     }
 

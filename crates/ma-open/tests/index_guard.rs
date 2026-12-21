@@ -49,7 +49,17 @@ const EXCEPTIONS: &[(&str, u32, &str)] = &[
     ("tr_sync", 320, TR_SYNC_SLOTS),
     ("tr_sync", 384, TR_SYNC_SLOTS),
     ("tr_sync", 448, TR_SYNC_SLOTS),
+    // M8-0, Tâche 1 : points de reprise sur images P et B.
+    ("h264_720p_recovery", 0, H264_RECOVERY_ANY_PICTURE),
+    ("h264_720p_recovery", 64, H264_RECOVERY_ANY_PICTURE),
+    ("h264_720p_recovery", 128, H264_RECOVERY_ANY_PICTURE),
+    ("h264_720p_recovery", 192, H264_RECOVERY_ANY_PICTURE),
 ];
+
+/// M8-0, Tâche 1 : un SEI « recovery point » (H.264 D.2.8) désigne un point de reprise sur
+/// toute image codée, pas seulement sur une image I ; `broken_link` est désormais porté.
+const H264_RECOVERY_ANY_PICTURE: &str =
+    "point de reprise H.264 reconnu sur les images P et B (ISO/IEC 14496-10 D.2.8)";
 
 /// `tr_sync` (M5, D13 élargie par la Tâche 7) : les créneaux 20 000 et 20 001 (vidéo 0x100,
 /// début de PES au 1er) ont un octet de synchro faux (ISO/IEC 13818-1 §2.4.3.2, 0x47) mais un

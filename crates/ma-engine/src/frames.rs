@@ -351,7 +351,7 @@ impl<'a> Raps<'a> {
             }
             let recovering = matches!(
                 r.rap,
-                RapKind::Recovery { pres_span } if e.pres_idx < r.pres_idx.saturating_add(pres_span)
+                RapKind::Recovery { pres_span, .. } if e.pres_idx < r.pres_idx.saturating_add(pres_span)
             );
             if !skipped && !recovering {
                 return true;

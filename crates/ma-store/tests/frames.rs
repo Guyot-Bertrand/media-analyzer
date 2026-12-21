@@ -27,7 +27,10 @@ fn rap(k: u8, span: u32) -> RapKind {
         1 => RapKind::Idr,
         2 => RapKind::Cra,
         3 => RapKind::Bla,
-        4 => RapKind::Recovery { pres_span: span },
+        4 => RapKind::Recovery {
+            pres_span: span,
+            broken_link: false,
+        },
         5 => RapKind::Intra { closed_gop: false },
         _ => RapKind::Intra { closed_gop: true },
     }
@@ -115,7 +118,7 @@ proptest! {
         let f = far.index(n);
         entries[f].pres_idx += 40_000;
         by_pres[f] += 40_000;
-        entries[recovery.index(n)].rap = RapKind::Recovery { pres_span: 70_000 };
+        entries[recovery.index(n)].rap = RapKind::Recovery { pres_span: 70_000, broken_link: false };
         let mut fi = FrameIndex::new(0x100, 4);
         push_all(&mut fi, &entries, &by_pres, chunk);
         check(&fi, &entries, &by_pres);
@@ -198,7 +201,10 @@ fn frame_index_is_compact() {
     let idr = compact_bytes_per_frame(RapKind::Idr);
     assert!(idr <= 16.0, "{idr} octets/image");
     // Un `Recovery` par GOP : une entrée de carte creuse (majorée à 32 octets) toutes les 50 images.
-    let recovery = compact_bytes_per_frame(RapKind::Recovery { pres_span: 3 });
+    let recovery = compact_bytes_per_frame(RapKind::Recovery {
+        pres_span: 3,
+        broken_link: false,
+    });
     assert!(recovery <= 16.0, "{recovery} octets/image");
     assert!(recovery > idr);
 }
