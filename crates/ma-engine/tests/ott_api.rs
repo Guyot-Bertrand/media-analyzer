@@ -1131,6 +1131,15 @@ fn derived_session_answers_manifest_requests_while_opening() {
     assert!(t.segment_alignment(next, 0, 10).is_ok());
     let s = value(&t, t.structure(next), JobResult::into_structure);
     assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));
+    // Revue de la tâche 16 (C1, Ruling 26) : la variante demandée attend sa reconstitution, elle
+    // n'est pas encore « analysée ».
+    assert!(
+        s.root
+            .children
+            .iter()
+            .all(|c| !matches!(c.kind, NodeKind::Variant { analyzed: true, .. })),
+        "aucune variante analysée pendant l'attente"
+    );
     t.close(next).expect("close");
 }
 

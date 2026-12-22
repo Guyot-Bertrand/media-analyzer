@@ -357,10 +357,19 @@
   font-weight: 600;
 }
 
+.st-actionrow {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+  padding-bottom: 4px;
+  padding-right: 8px;
+}
+
 .st-action {
-  flex: none;
-  align-self: center;
-  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
   padding: 0 8px;
   border: 1px solid var(--line-strong);
   border-radius: 3px;
@@ -372,9 +381,4 @@
 
 .st-action:hover {
   background: var(--bg-hover);
-}
-
-.st-action:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }

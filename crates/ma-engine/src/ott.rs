@@ -986,10 +986,11 @@ fn node(
 /// La racine compte tout le rapport (celui de `inner`, où les messages du manifeste sont
 /// recopiés) ; une variante compte les messages dont le paramètre `variant` la désigne.
 /// Arbre du manifeste seul, variante pas encore ouverte (session en ouverture) : variantes et
-/// rendus, aucun sous-arbre.
+/// rendus, aucun sous-arbre. Aucune variante n'y est « analysée » : celle qui est demandée attend
+/// sa reconstitution (`_which`), elle ne l'est qu'une fois ouverte.
 pub(crate) fn manifest_only_structure(
     state: &ManifestState,
-    which: Option<VariantRef>,
+    _which: Option<VariantRef>,
 ) -> Structure {
     let pending = Structure {
         generation: 0,
@@ -1004,7 +1005,7 @@ pub(crate) fn manifest_only_structure(
             false,
         ),
     };
-    manifest_structure(pending, state, which, false)
+    manifest_structure(pending, state, None, false)
 }
 
 pub(crate) fn manifest_structure(
