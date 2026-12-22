@@ -123,7 +123,17 @@ const EventMark = memo(function EventMark({
       </button>
     </Tooltip>
   );
-});
+},
+// Case comparée par ses champs : une relecture d'`ott_marks` (nouveaux objets, mêmes cases) ne rend
+// à nouveau aucun losange.
+(a, b) =>
+  a.label === b.label &&
+  a.isStop === b.isStop &&
+  a.onEvent === b.onEvent &&
+  a.bucket.seq === b.bucket.seq &&
+  a.bucket.count === b.bucket.count &&
+  a.bucket.fraction === b.bucket.fraction &&
+  a.bucket.manifest === b.bucket.manifest);
 
 /** Rangée des losanges, isolée comme les repères (`contain`) : le curseur n'y touche pas. */
 const EventRow = memo(function EventRow({

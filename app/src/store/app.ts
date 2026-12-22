@@ -471,6 +471,11 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
   }
 
   const store = createStore<AppState>()((set, get) => {
+  /**
+   * Numéro des demandes de ligne de l'onglet Segments : propre au store, il ne repart jamais de
+   * zéro (la demande servie est remise à `null`, la suivante doit rester nouvelle).
+   */
+  let segmentsNonce = 0;
   /** Demande d'analyse (`analyze_variant`) ou de reconstitution (`reconstruct`) d'une variante. */
   const requestVariant = (variant: number, previous: VariantTarget | null, action: VariantRequest["action"]): Promise<void> => {
     const s = get();
@@ -511,7 +516,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
     showSegments(sub, row) {
       set((cur) => ({
-        segmentsTarget: { sub, row, nonce: (cur.segmentsTarget?.nonce ?? 0) + 1 },
+        segmentsTarget: { sub, row, nonce: ++segmentsNonce },
         viewRequest: { tab: "segments", nonce: (cur.viewRequest?.nonce ?? 0) + 1 },
       }));
     },

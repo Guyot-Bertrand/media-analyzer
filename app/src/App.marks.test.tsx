@@ -185,3 +185,36 @@ test("Transport: Page Down and Page Up change segment, the banner follows", asyn
   await waitFor(() => expect(screen.getByTestId("tr-seg")).toHaveAttribute("data-index", "3"));
   expect(store.getState().current?.presIdx).toBe(15);
 });
+
+/** Ligne active de la liste `testid` (rang), une fois rendue. */
+async function activeRow(testid: string, index: number): Promise<void> {
+  await waitFor(() => {
+    const active = within(screen.getByTestId(testid))
+      .getAllByTestId(`${testid}-row`)
+      .find((r) => r.getAttribute("aria-selected") === "true");
+    expect(active?.dataset["index"]).toBe(String(index));
+  });
+}
+
+test("each request is served: two diamonds in a row, then « Show in Segments » of the data panel, then a diamond", async () => {
+  covers("UI.SEG.MARKS.01", "DATA.SEG.01");
+  const { store } = renderWithApp(<App />, { transport: engine(), state: STATE, prefs: PREFS });
+  await screen.findAllByTestId("posbar-event");
+  const diamond = (k: number): HTMLElement => screen.getAllByTestId("posbar-event")[k] as HTMLElement;
+  // 1er losange (événement 7, rang 6), puis l'autre (événement 3, rang 2) : la 2e demande est servie.
+  fireEvent.click(diamond(1));
+  await activeRow("ev-table", 6);
+  fireEvent.click(diamond(0));
+  await activeRow("ev-table", 2);
+  await waitFor(() => expect(store.getState().current?.presIdx).toBe(3));
+  // Panneau Données : « Voir dans Segments » du segment de l'image 3 (segment 0) → sous-onglet Segments.
+  fireEvent.click(await screen.findByTestId("data-seg-show"));
+  await waitFor(() => expect(screen.getByTestId("seg-sub-segments")).toHaveAttribute("aria-selected", "true"));
+  await activeRow("seg-table", 0);
+  // Puis un losange : retour au sous-onglet Événements, sur son événement.
+  fireEvent.click(diamond(1));
+  await waitFor(() => expect(screen.getByTestId("seg-sub-events")).toHaveAttribute("aria-selected", "true"));
+  await activeRow("ev-table", 6);
+  expect(store.getState().segmentsTarget).toBeNull();
+  // Quatre parcours de l'application montée : plus long que le délai par défaut sous la suite complète.
+}, 20_000);
