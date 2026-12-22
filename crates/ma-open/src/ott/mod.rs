@@ -183,6 +183,10 @@ impl NetResolver {
             Location::File(p) => file(loc.clone(), p.display().to_string()),
             Location::Url(url) => match url.scheme() {
                 "http" | "https" => Ok(Target::Http(url)),
+                REFUSED_SCHEME => Err(IoError::Net {
+                    kind: NetErrorKind::Refused,
+                    url: url.path().to_string(),
+                }),
                 "file" => match file_url_path(url) {
                     Some(path) => file(Location::File(path), redact(url)),
                     None => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
@@ -352,8 +356,30 @@ impl Resolver for NetResolver {
     }
 }
 
+/// Schéma d'une ressource refusée par la règle d'origine (décision 11) : URI non HTTP(S)
+/// (`file://`…) citée par une playlist lue en HTTP(S). La désignation d'origine suit le `:`,
+/// sans identifiants ; [`NetResolver`] la refuse sans rien ouvrir (`net-refused`).
+pub const REFUSED_SCHEME: &str = "x-ma-refused";
+
+/// URI `u` d'une playlist, résolue contre l'emplacement de la playlist qui la cite, **règle
+/// d'origine appliquée par playlist** (décision 11) : une playlist lue en HTTP(S) ne désigne que
+/// des ressources HTTP(S), même sous un maître local ; autre schéma ⇒ URL
+/// [`REFUSED_SCHEME`], jamais lue.
+///
+/// # Errors
+/// Seulement si la résolution échoue, ce que la lecture de la playlist a déjà exclu.
+pub fn cited(u: &ma_hls::Uri) -> Result<Url, url::ParseError> {
+    let url = u.url()?;
+    let web = |x: &Url| matches!(x.scheme(), "http" | "https");
+    if web(u.base()) && !web(&url) {
+        return Url::parse(&format!("{REFUSED_SCHEME}:{}", redact(&url)));
+    }
+    Ok(url)
+}
+
 /// URL sans identifiants (`user:pass@`), pour la table et les erreurs.
-pub(crate) fn redact(url: &url::Url) -> String {
+#[must_use]
+pub fn redact(url: &url::Url) -> String {
     if url.username().is_empty() && url.password().is_none() {
         return url.as_str().to_string();
     }

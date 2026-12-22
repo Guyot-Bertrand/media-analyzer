@@ -742,3 +742,246 @@ fn insecure_event_once() {
     );
     assert_eq!(page.total, 1);
 }
+
+/// Playlist média de la variante 0 de `fx`, URI de segment `k` remplacée par `uri(k, écrite)`.
+fn rewritten_media(fx: &HlsFixture, uri: impl Fn(usize, &str) -> String) -> String {
+    let text = std::fs::read_to_string(fx.dir().join(fx.media(0))).expect("playlist");
+    let mut k = 0;
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            out.push_str(line);
+        } else {
+            out.push_str(&uri(k, line));
+            k += 1;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Revue de sécurité (tâche 14) : une URL à identifiants (`user:pass@`) n'en laisse rien
+/// paraître, ni dans les lignes reconstituées du texte des playlists, ni dans les segments,
+/// les variantes ou le chemin de la session.
+#[test]
+fn credentials_never_shown() {
+    let fx = HlsFixture::build(&window_spec(true));
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let mut url = server.url(fx.master());
+    url.set_username("user").expect("identifiant");
+    url.set_password(Some("s3cr3t")).expect("mot de passe");
+    let id = t.open_url(url.as_str()).expect("open_url");
+    wait_ready(&t.rx, id);
+    let id = t.reconstruct(id, 0).expect("reconstruct");
+    wait_ready(&t.rx, id);
+    let text = value(
+        &t,
+        t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
+        JobResult::into_manifest_text,
+    );
+    let recon: Vec<&str> = text
+        .lines
+        .iter()
+        .filter(|l| matches!(l.kind, ManifestLineKind::Reconstructed { .. }))
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(recon.iter().any(|l| l.starts_with("http")), "{recon:?}");
+    let mut shown: Vec<String> = text.lines.iter().map(|l| l.text.clone()).collect();
+    shown.push(text.uri.clone());
+    let page = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
+    shown.extend(page.rows.iter().map(|r| r.uri.clone()));
+    let summary = value(&t, t.variants(id), JobResult::into_variants);
+    shown.push(format!("{summary:?}"));
+    shown.push(format!("{:?}", t.session()));
+    for s in &shown {
+        assert!(
+            !s.contains("s3cr3t") && !s.contains("user@") && !s.contains("user:"),
+            "{s}"
+        );
+    }
+}
+
+/// Règle d'origine par playlist (décision 11) : sous un maître **local**, une playlist média lue
+/// en HTTP ne désigne pas de fichier local ; son segment `file://` est refusé sans être lu
+/// (`refused`), les autres segments restent lisibles.
+#[test]
+fn http_playlist_under_local_master_cannot_cite_a_file() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].resolution = Some((1280, 720));
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    let local = url::Url::from_file_path(fx.dir().join(fx.segment(0, 0))).expect("URL de fichier");
+    let base = server.url("v0/");
+    let media = rewritten_media(&fx, |k, line| {
+        if k == 0 {
+            local.to_string()
+        } else {
+            base.join(line).expect("URI").to_string()
+        }
+    });
+    std::fs::write(fx.dir().join("evil.m3u8"), media).expect("playlist");
+    let master = format!(
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\n{}\n",
+        server.url("evil.m3u8")
+    );
+    let path = fx.dir().join("local_master.m3u8");
+    std::fs::write(&path, master).expect("maître");
+    let t = engine_with_ffmpeg();
+    let id = t.open(&path, None);
+    wait_ready(&t.rx, id);
+    let page = value(&t, t.segments(id, 0, 10), JobResult::into_segments);
+    assert_eq!(page.rows.len(), 3);
+    assert_eq!(
+        page.rows[0].error.as_deref(),
+        Some("refused"),
+        "{:?}",
+        page.rows[0]
+    );
+    assert!(
+        page.rows[0].uri.starts_with("x-ma-refused:"),
+        "{}",
+        page.rows[0].uri
+    );
+    // Le fichier local n'est jamais servi : aucune requête ne le vise non plus.
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|(_, p, _)| !p.ends_with("seg0.ts")),
+        "segment 0 demandé"
+    );
+}
+
+/// Revue de sécurité (tâche 14) : un hôte contacté seulement par le contrôle de fond (session du
+/// manifeste seul, sans indexation de variante) est signalé non vérifié (événement et message).
+#[test]
+fn insecure_host_reached_by_the_control_only_is_reported() {
+    let mut spec = HlsSpec::new("ts_ref", 2, 3);
+    spec.variants[0].resolution = Some((1280, 720));
+    spec.variants[1].resolution = Some((640, 360));
+    let fx = HlsFixture::build(&spec);
+    let plain = TestServer::start(fx.dir().to_owned());
+    let (tls, _ca) = TestServer::start_tls(fx.dir().to_owned());
+    let mut secure = tls.url("v0/");
+    secure.set_host(Some("localhost")).expect("hôte");
+    let media = rewritten_media(&fx, |_, line| secure.join(line).expect("URI").to_string());
+    std::fs::write(fx.dir().join("ctl.m3u8"), media).expect("playlist");
+    let master = format!(
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n{0}\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\n{0}\n",
+        plain.url("ctl.m3u8")
+    );
+    let path = fx.dir().join("ctl_master.m3u8");
+    std::fs::write(&path, master).expect("maître");
+    let t = engine_with_ffmpeg();
+    let mut s = t.settings();
+    s.network = Some(NetworkSettings {
+        insecure_tls: true,
+        ..NetworkSettings::default()
+    });
+    t.set_settings(s).expect("réglages");
+    let id = t.open(&path, None);
+    let deadline = Instant::now() + WAIT;
+    let mut hosts = Vec::new();
+    let mut ready = false;
+    while Instant::now() < deadline
+        && !(ready && control_state(&t, id).is_some_and(|s| s != RunState::Running))
+    {
+        if let Some(e) = t.rx.recv_timeout(Duration::from_millis(50)) {
+            match e {
+                Event::TlsInsecure { session, host } if session == id => hosts.push(host),
+                Event::Session {
+                    session: Some(s),
+                    state,
+                    error,
+                } if s == id => {
+                    assert_ne!(state, SessionState::Failed, "{error:?}");
+                    ready |= state == SessionState::Ready;
+                }
+                _ => {}
+            }
+        }
+    }
+    // Derniers événements après la fin du contrôle.
+    while let Some(e) = t.rx.recv_timeout(Duration::from_millis(200)) {
+        if let Event::TlsInsecure { session, host } = e
+            && session == id
+        {
+            hosts.push(host);
+        }
+    }
+    assert!(ready);
+    let s = value(&t, t.structure(id), JobResult::into_structure);
+    assert!(
+        matches!(s.root.kind, NodeKind::Manifest { .. }),
+        "manifeste seul"
+    );
+    assert_eq!(hosts, vec!["localhost".to_owned()]);
+    let page = value(
+        &t,
+        t.report_page(
+            id,
+            ReportFilter {
+                ids: vec!["net-tls-insecure".to_owned()],
+                ..ReportFilter::default()
+            },
+            ReportFrom::Start,
+            10,
+        ),
+        JobResult::into_report_page,
+    );
+    assert_eq!(page.total, 1);
+}
+
+/// Revue de sécurité (tâche 14) : une URL simple (segment TS, sans manifeste) servie en TLS non
+/// vérifié est signalée comme une session de manifeste (relevé indépendant du manifeste).
+#[test]
+fn insecure_plain_url_is_reported() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].resolution = Some((1280, 720));
+    let fx = HlsFixture::build(&spec);
+    let (server, _ca) = TestServer::start_tls(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let mut s = t.settings();
+    s.network = Some(NetworkSettings {
+        insecure_tls: true,
+        ..NetworkSettings::default()
+    });
+    t.set_settings(s).expect("réglages");
+    let id = t
+        .open_url(server.url(&fx.segment(0, 0)).as_str())
+        .expect("open_url");
+    let deadline = Instant::now() + WAIT;
+    let mut tls = 0;
+    while Instant::now() < deadline && !t.session().file.is_some_and(|f| f.index.complete) {
+        if let Some(Event::TlsInsecure { session, .. }) =
+            t.rx.recv_timeout(Duration::from_millis(50))
+            && session == id
+        {
+            tls += 1;
+        }
+    }
+    while let Some(e) = t.rx.recv_timeout(Duration::from_millis(200)) {
+        if let Event::TlsInsecure { session, .. } = e
+            && session == id
+        {
+            tls += 1;
+        }
+    }
+    assert_eq!(tls, 1);
+    let page = value(
+        &t,
+        t.report_page(
+            id,
+            ReportFilter {
+                ids: vec!["net-tls-insecure".to_owned()],
+                ..ReportFilter::default()
+            },
+            ReportFrom::Start,
+            10,
+        ),
+        JobResult::into_report_page,
+    );
+    assert_eq!(page.total, 1);
+}

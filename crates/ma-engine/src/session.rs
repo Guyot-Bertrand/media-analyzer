@@ -20,6 +20,23 @@ use crate::api::{
     SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
+
+/// Réseau d'une session (NET.TLS.02) : clients dont les connexions non vérifiées sont relevées
+/// par `Core::tls_check`, une fois par hôte.
+#[derive(Default)]
+pub(crate) struct NetCtx {
+    pub clients: Vec<Arc<ma_net::HttpClient>>,
+    pub tls_seen: std::collections::BTreeSet<String>,
+}
+
+impl NetCtx {
+    /// Ajoute `client` (une seule fois).
+    pub(crate) fn register(&mut self, client: &Arc<ma_net::HttpClient>) {
+        if !self.clients.iter().any(|c| Arc::ptr_eq(c, client)) {
+            self.clients.push(Arc::clone(client));
+        }
+    }
+}
 use crate::events::EventHub;
 use crate::frames::Ends;
 use crate::image::Frames;
@@ -72,6 +89,9 @@ pub(crate) struct Data {
     pub syntax: Vec<(u32, Arc<SyntaxAccess>)>,
     /// Manifeste OTT de la session (M8a, `ott.rs`), dès qu'il est lu.
     pub ott: Option<crate::ott::OttCtx>,
+    /// Clients réseau de la session (le sien, celui du contrôle de fond du manifeste) et hôtes
+    /// déjà signalés non vérifiés, indépendants du manifeste (une URL simple en a aussi).
+    pub net: NetCtx,
 }
 
 pub(crate) struct Session {
@@ -119,6 +139,7 @@ impl Session {
                 frames: None,
                 syntax: Vec::new(),
                 ott: None,
+                net: NetCtx::default(),
             }),
         }
     }

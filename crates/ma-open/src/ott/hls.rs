@@ -678,7 +678,7 @@ pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
     for s in &media.segments {
         // Résolution vérifiée à la lecture ; une URI qui ne se résoudrait plus reste listée,
         // injoignable (schéma refusé par le résolveur).
-        let uri = s.uri.url().unwrap_or_else(|_| {
+        let uri = super::cited(&s.uri).unwrap_or_else(|_| {
             Url::parse("invalid:segment").unwrap_or_else(|_| (**s.uri.base()).clone())
         });
         out.push(SegmentPlan {

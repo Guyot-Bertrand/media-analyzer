@@ -10,12 +10,11 @@
 //! marques lisent les événements par pages de [`MARKS_PAGE`] (au plus `MAX_TS_EVENTS` +
 //! `MAX_MANIFEST_EVENTS` en tout) ; `ott_marks` prend au plus [`MAX_BUCKETS`] cases.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ma_core::{Param, Severity};
-use ma_net::HttpClient;
 use ma_open::MediaFile;
 use ma_open::ott::{
     OttManifest, RenditionKind, SegmentOrigin, SegmentRow, SegmentState, SegmentTable, VariantRef,
@@ -45,17 +44,12 @@ const MAX_DETAIL_EVENTS: u32 = 500;
 /// Taille d'un paquet TS (rang d'un paquet dans la ressource virtuelle).
 const TS_PACKET: u64 = 188;
 
-/// Manifeste d'une session (M8a) : état partagé, variante ouverte, client réseau.
+/// Manifeste d'une session (M8a) : état partagé, variante ouverte.
 #[derive(Clone)]
 pub(crate) struct OttCtx {
     pub state: Arc<ManifestState>,
     /// Variante ou rendu de la session ; `None` : manifeste seul.
     pub which: Option<VariantRef>,
-    /// Clients réseau de la session (le sien, et celui du contrôle) : leurs connexions non
-    /// vérifiées sont relevées par `Core::tls_check`.
-    pub clients: Vec<Arc<HttpClient>>,
-    /// Hôtes déjà signalés (`Event::TlsInsecure`), une fois par session.
-    pub tls_seen: BTreeSet<String>,
 }
 
 /// Refus d'une requête OTT sur une session sans manifeste.
@@ -693,7 +687,8 @@ pub(crate) fn manifest_text(
         let extinf = p
             .declared_duration
             .map_or_else(|| "#EXTINF:".to_owned(), |d| format!("#EXTINF:{d:.3},"));
-        [extinf, p.uri.to_string()].map(|text| ManifestLine {
+        // Sans identifiants (`user:pass@`), comme toute URI montrée.
+        [extinf, ma_open::ott::redact(&p.uri)].map(|text| ManifestLine {
             kind: ManifestLineKind::Reconstructed { segment },
             text,
             errors: 0,
@@ -743,12 +738,7 @@ pub(crate) fn manifest_text(
 fn location_text(m: &OttManifest) -> String {
     match &m.location {
         ma_open::Location::File(p) => p.display().to_string(),
-        ma_open::Location::Url(u) => {
-            let mut u = u.clone();
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.to_string()
-        }
+        ma_open::Location::Url(u) => ma_open::ott::redact(u),
         _ => String::new(),
     }
 }

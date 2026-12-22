@@ -250,7 +250,7 @@ impl Target {
         if let Some(s) = self.playlist.segments.get(i - before) {
             return Some(Seg {
                 seq: s.seq,
-                url: s.uri.url().ok(),
+                url: super::cited(&s.uri).ok(),
                 reconstructed: false,
                 duration: Some(s.duration),
                 byterange: s.byterange,

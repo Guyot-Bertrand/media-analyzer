@@ -97,7 +97,16 @@ pub(crate) struct ManifestState {
     /// Tolérance de l'alignement des segments en vigueur au lancement du contrôle (ms ; 0 :
     /// automatique), celle de ses messages `hls-segment-misaligned`.
     pub control_tolerance_ms: f64,
+    /// Client réseau du contrôle : ajouté aux clients de chaque session du manifeste (ses
+    /// connexions non vérifiées y sont signalées, NET.TLS.02).
+    pub control_client: Arc<ma_net::HttpClient>,
+    /// Appelé à chaque avancée du contrôle et à sa fin (relevé TLS de la session courante du
+    /// manifeste, indépendant de son indexation).
+    tick: Mutex<Option<Tick>>,
 }
+
+/// Rappel d'avancée du contrôle.
+pub(crate) type Tick = Arc<dyn Fn() + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -129,7 +138,11 @@ const RECONSTRUCT_IDS: [&str; 3] = [
 impl ManifestState {
     /// État du manifeste `manifest`, ses constats de lecture déjà gardés ; contrôle pas encore
     /// lancé ([`ManifestState::start_control`]).
-    pub(crate) fn new(manifest: Arc<OttManifest>, tolerance_ms: f64) -> Arc<ManifestState> {
+    pub(crate) fn new(
+        manifest: Arc<OttManifest>,
+        tolerance_ms: f64,
+        control_client: Arc<ma_net::HttpClient>,
+    ) -> Arc<ManifestState> {
         let alignment = AlignmentTable::from_manifest(&manifest).unwrap_or_default();
         Arc::new(ManifestState {
             delivery: Mutex::new(Delivery {
@@ -148,7 +161,22 @@ impl ManifestState {
             control_cancel: Arc::new(AtomicBool::new(false)),
             control_done: Signal::new(),
             control_tolerance_ms: tolerance_ms,
+            control_client,
+            tick: Mutex::new(None),
         })
+    }
+
+    /// Rappel d'avancée du contrôle (celui de la dernière session ouverte sur ce manifeste).
+    pub(crate) fn set_tick(&self, tick: Tick) {
+        *lock(&self.tick) = Some(tick);
+    }
+
+    /// Appelle le rappel d'avancée, hors de tout verrou de l'état.
+    fn tick(&self) {
+        let t = lock(&self.tick).clone();
+        if let Some(t) = t {
+            t();
+        }
     }
 
     /// Lance le contrôle sur un fil `ma-manifest` (`resolver` : son jeton est
@@ -206,6 +234,7 @@ impl ManifestState {
                     last = Instant::now();
                     complete |= p >= 1.0;
                     lock(&self.delivery).progress.fraction = p;
+                    self.tick();
                 }
             },
         );
@@ -218,6 +247,8 @@ impl ManifestState {
             ControlEnd::Aborted
         };
         self.finish(end);
+        // Hôtes contactés par le contrôle seul, même après la fin de l'indexation.
+        self.tick();
     }
 
     /// Fin du contrôle : analyses `Manifest` des bases closes, attentes réveillées.
