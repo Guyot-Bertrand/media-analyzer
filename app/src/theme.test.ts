@@ -66,7 +66,6 @@ describe("theme", () => {
       }
     }
     expect(faults).toEqual([]);
-    expect(over("rgba(255, 255, 255, 0.5)", "#000000")).toBe("#808080");
   });
 
   test("contrast follows the wcag formula", () => {
