@@ -29,8 +29,11 @@
 //!   une requête à la fois) ; au plus `2 × NET_CONNECTIONS` sondages en file ; tête lue au plus
 //!   [`HEAD_PROBE_BYTES`] par segment ; une playlist partagée par plusieurs variantes n'est
 //!   sondée qu'une fois (le budget de lecture du manifeste borne donc le nombre de sondages),
-//!   ses mesures servent aux contrôles de chacune. Sans fil de sondage, le contrôle s'arrête
-//!   sans conclure (pas de progression 1).
+//!   ses mesures servent aux contrôles déclaratifs de chacune (linéaires en variantes) ; ses
+//!   alignements sont rendus une fois, sous sa 1re variante ([`AlignmentTable::column`] y
+//!   ramène les autres). Variantes et rendus : au plus `ma_hls::MAX_VARIANTS_PER_PLAYLIST`
+//!   chacun (au-delà, écartés à la lecture, `hls-too-many-entries`). Sans fil de sondage, le
+//!   contrôle s'arrête sans conclure (pas de progression 1).
 //!   Mémoire : le 1er PTS de chaque segment de la variante de base, et les écarts en attente de
 //!   la base.
 //! - **Annulation** (`NET.CANCEL.01`) : `cancel` est observé par tranches de 50 ms ; [`ManifestControl::run`]
@@ -113,8 +116,9 @@ pub enum ControlEvent {
         result: Arc<Reconstructed>,
     },
     Message(Message),
-    /// 1er PTS (et durée d'image) mesuré en tête du segment de séquence `seq` d'une variante
-    /// vidéo ; tenu par [`AlignmentTable`].
+    /// 1er PTS (et durée d'image) mesuré en tête du segment de séquence `seq` d'une playlist
+    /// vidéo, rendu sous sa 1re variante (une fois pour toutes celles qui la partagent) ; tenu
+    /// par [`AlignmentTable`].
     Alignment {
         seq: u64,
         variant: u32,
@@ -180,6 +184,7 @@ struct Target {
 }
 
 /// Rendu audio séparé d'une variante (débit du flux de variante entier).
+#[derive(Debug, Clone, Copy)]
 enum Audio {
     /// Pas de groupe `AUDIO`, ou audio porté par la playlist de la variante.
     Muxed,
@@ -464,6 +469,13 @@ struct Control<'m, 's> {
     threads: usize,
     /// Variantes dont les débits sont contrôlés.
     bw_done: HashSet<u32>,
+    /// Cible de chaque variante (par numéro), résolue avant les sondages.
+    variant_target: Vec<Option<usize>>,
+    /// Rendu audio séparé de chaque variante (par numéro).
+    audio_of: Vec<Audio>,
+    /// Par cible : variantes dont elle porte le rendu audio séparé.
+    dependents: Vec<Vec<u32>>,
+    cancel: &'m AtomicBool,
 }
 
 impl Control<'_, '_> {
@@ -510,6 +522,9 @@ impl Control<'_, '_> {
             };
             let target_d = td(&base_pl).max(td(&target.playlist));
             for id in target.variant_ids() {
+                if self.cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 let v = &self.manifest.variants[id as usize];
                 if (v.listed_duration - base_v.listed_duration).abs() > target_d {
                     out.push(
@@ -651,19 +666,18 @@ impl Control<'_, '_> {
         {
             target.head_codec = Some((index, c));
         }
-        let ids = target.variant_ids();
-        if ids.is_empty() {
+        // Un alignement par playlist, sous sa 1re variante (celles qui la partagent sont des
+        // alias : `AlignmentTable::column`).
+        let Some(variant) = target.variant_id() else {
             return;
-        }
+        };
         let not_rap = target.independent && h.first_is_rap == Some(false);
-        for variant in ids {
-            (self.sink)(ControlEvent::Alignment {
-                seq: seg.seq,
-                variant,
-                first_pts: h.first_pts,
-                frame_duration: h.frame_duration,
-            });
-        }
+        (self.sink)(ControlEvent::Alignment {
+            seq: seg.seq,
+            variant,
+            first_pts: h.first_pts,
+            frame_duration: h.frame_duration,
+        });
         if not_rap {
             let m = self.targets[t].seg_message(
                 &HLS_SEGMENT_NOT_RAP,
@@ -708,6 +722,9 @@ impl Control<'_, '_> {
         let target = &self.targets[t];
         let mut out = Vec::new();
         for id in target.variant_ids() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let v = &self.manifest.variants[id as usize];
             if let (Some(declared), Some((_, codec))) = (&v.codecs, target.head_codec)
                 && let Some((family, pl)) = declared_video(declared)
@@ -751,73 +768,95 @@ impl Control<'_, '_> {
         for m in out {
             self.emit(m);
         }
-        self.check_bandwidths();
+        self.check_bandwidths(t);
     }
 
-    /// Rendu audio séparé de la variante `id`, dont la vidéo est sondée par la cible `video` :
-    /// rendu `DEFAULT=YES` de son groupe `AUDIO`, à défaut le 1er du groupe.
-    fn audio(&self, id: u32, video: usize) -> Audio {
-        let Some(Some(group)) = self.manifest.variant_audio.get(id as usize) else {
-            return Audio::Muxed;
-        };
-        let in_group = |r: &&super::OttRendition| {
-            matches!(r.kind, RenditionKind::Audio) && r.group_id == *group
-        };
-        let renditions = &self.manifest.renditions;
-        let Some(r) = renditions
-            .iter()
-            .filter(in_group)
-            .find(|r| r.default)
-            .or_else(|| renditions.iter().find(in_group))
-        else {
-            return Audio::Muxed;
-        };
-        if r.uri.is_none() {
-            return Audio::Muxed;
-        }
-        let t = self
-            .manifest
-            .rendition_playlists
-            .get(r.id as usize)
-            .and_then(Option::as_ref)
-            .and_then(|pl| {
-                self.targets
-                    .iter()
-                    .position(|t| Arc::ptr_eq(&t.playlist, pl))
-            });
-        match t {
-            Some(t) if t == video => Audio::Muxed,
-            Some(t) => Audio::Probed(r.id, t),
-            None => Audio::Unknown(r.id),
-        }
-    }
-
-    /// `BANDWIDTH` et `AVERAGE-BANDWIDTH` (`HLS.CHECK.11`) de chaque variante dont la vidéo et
-    /// le rendu audio séparé sont sondés : ils couvrent le flux de variante entier (RFC 8216
-    /// §4.3.4.2), le débit moyen du rendu s'ajoute au débit crête et moyen de la vidéo. Débit
-    /// du rendu inconnu : `AVERAGE-BANDWIDTH` non contrôlé (message d'information), la crête
-    /// est contrôlée sur la vidéo seule (minorant : pas de faux avertissement).
-    fn check_bandwidths(&mut self) {
-        let mut ready = Vec::new();
+    /// Résout, avant les sondages, la cible de chaque variante et son rendu audio séparé :
+    /// rendu `DEFAULT=YES` de son groupe `AUDIO`, à défaut le 1er du groupe. Linéaire en
+    /// variantes et rendus.
+    fn link(&mut self) {
+        let m = self.manifest;
+        let mut by_playlist: HashMap<usize, usize> = HashMap::new();
+        self.variant_target = vec![None; m.variants.len()];
         for (t, target) in self.targets.iter().enumerate() {
-            if !target.finished {
+            by_playlist.insert(Arc::as_ptr(&target.playlist) as usize, t);
+            for id in target.variant_ids() {
+                if let Some(slot) = self.variant_target.get_mut(id as usize) {
+                    *slot = Some(t);
+                }
+            }
+        }
+        // Groupe → rendu choisi.
+        let mut chosen: HashMap<&str, &super::OttRendition> = HashMap::new();
+        for r in &m.renditions {
+            if !matches!(r.kind, RenditionKind::Audio) {
                 continue;
             }
-            for id in target.variant_ids() {
-                if self.bw_done.contains(&id) {
-                    continue;
-                }
-                let (rate, rendition) = match self.audio(id, t) {
-                    Audio::Muxed => (Some(0.0), None),
-                    Audio::Unknown(r) => (None, Some(r)),
-                    Audio::Probed(_, a) if !self.targets[a].finished => continue,
-                    Audio::Probed(r, a) => {
-                        let a = &self.targets[a];
-                        ((a.secs > 0.0).then(|| a.bits / a.secs), Some(r))
-                    }
-                };
-                ready.push((t, id, rate, rendition));
+            let e = chosen.entry(r.group_id.as_str()).or_insert(r);
+            if r.default && !e.default {
+                *e = r;
             }
+        }
+        self.audio_of = vec![Audio::Muxed; m.variants.len()];
+        self.dependents = vec![Vec::new(); self.targets.len()];
+        for (id, group) in m.variant_audio.iter().enumerate() {
+            let (Some(group), Some(Some(video))) = (group, self.variant_target.get(id)) else {
+                continue;
+            };
+            let Some(r) = chosen.get(group.as_str()).filter(|r| r.uri.is_some()) else {
+                continue;
+            };
+            let t = m
+                .rendition_playlists
+                .get(r.id as usize)
+                .and_then(Option::as_ref)
+                .and_then(|pl| by_playlist.get(&(Arc::as_ptr(pl) as usize)).copied());
+            let id = u32::try_from(id).unwrap_or(u32::MAX);
+            self.audio_of[id as usize] = match t {
+                Some(t) if t == *video => Audio::Muxed,
+                Some(t) => {
+                    self.dependents[t].push(id);
+                    Audio::Probed(r.id, t)
+                }
+                None => Audio::Unknown(r.id),
+            };
+        }
+    }
+
+    /// `BANDWIDTH` et `AVERAGE-BANDWIDTH` (`HLS.CHECK.11`) des variantes qui dépendent de la
+    /// cible `t` qui vient de finir (les siennes, et celles dont elle porte l'audio), si leur
+    /// vidéo et leur rendu audio séparé sont sondés : ils couvrent le flux de variante entier
+    /// (RFC 8216 §4.3.4.2), le débit moyen du rendu s'ajoute au débit crête et moyen de la
+    /// vidéo. Débit du rendu inconnu : `AVERAGE-BANDWIDTH` non contrôlé (message
+    /// d'information), la crête est contrôlée sur la vidéo seule (minorant : pas de faux
+    /// avertissement).
+    fn check_bandwidths(&mut self, t: usize) {
+        let mut ready = Vec::new();
+        let candidates = self.targets[t]
+            .variant_ids()
+            .into_iter()
+            .chain(self.dependents[t].iter().copied())
+            .collect::<Vec<u32>>();
+        for id in candidates {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(Some(vt)) = self.variant_target.get(id as usize).copied() else {
+                continue;
+            };
+            if !self.targets[vt].finished || self.bw_done.contains(&id) {
+                continue;
+            }
+            let (rate, rendition) = match self.audio_of[id as usize] {
+                Audio::Muxed => (Some(0.0), None),
+                Audio::Unknown(r) => (None, Some(r)),
+                Audio::Probed(_, a) if !self.targets[a].finished => continue,
+                Audio::Probed(r, a) => {
+                    let a = &self.targets[a];
+                    ((a.secs > 0.0).then(|| a.bits / a.secs), Some(r))
+                }
+            };
+            ready.push((vt, id, rate, rendition));
         }
         let mut out = Vec::new();
         for (t, id, rate, rendition) in ready {
@@ -951,7 +990,12 @@ impl ManifestControl {
             progress: 0.0,
             threads,
             bw_done: HashSet::new(),
+            variant_target: Vec::new(),
+            audio_of: Vec::new(),
+            dependents: Vec::new(),
+            cancel,
         };
+        c.link();
         (c.sink)(ControlEvent::Progress(0.0));
         let recon: Vec<usize> = c
             .targets
@@ -1188,11 +1232,15 @@ type Cell = Option<(i64, Option<i64>)>;
 /// partir des [`ControlEvent::Alignment`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AlignmentTable {
-    /// Variantes vidéo, ordre du maître.
+    /// Une colonne par playlist média vidéo distincte : sa 1re variante, ordre du maître.
     pub variants: Vec<u32>,
+    /// Autres variantes de la playlist de chaque colonne (même playlist : mêmes mesures).
+    pub shared: Vec<Vec<u32>>,
     /// Variante de base.
     pub base: u32,
-    /// Par séquence, par variante (rang dans `variants`) : 1er PTS et durée d'image.
+    /// Colonne de chaque variante (celles de `variants` et de `shared`).
+    columns: HashMap<u32, usize>,
+    /// Par séquence, par colonne : 1er PTS et durée d'image.
     cells: BTreeMap<u64, Vec<Cell>>,
     /// Durée d'image mesurée de chaque variante (la 1re connue).
     frames: Vec<Option<i64>>,
@@ -1215,16 +1263,25 @@ pub struct AlignmentRowData {
 }
 
 impl AlignmentTable {
-    /// Table vide de `variants` (ordre du maître), écarts comptés depuis `base`.
+    /// Table vide d'une colonne par variante de `variants` (ordre du maître), écarts comptés
+    /// depuis `base`.
     #[must_use]
     pub fn new(variants: Vec<u32>, base: u32) -> AlignmentTable {
         AlignmentTable {
             frames: vec![None; variants.len()],
+            shared: vec![Vec::new(); variants.len()],
+            columns: variants.iter().enumerate().map(|(k, &v)| (v, k)).collect(),
             variants,
             base,
             cells: BTreeMap::new(),
             listed: None,
         }
+    }
+
+    /// Colonne de la variante `variant` (la sienne, ou celle de la playlist qu'elle partage).
+    #[must_use]
+    pub fn column(&self, variant: u32) -> Option<usize> {
+        self.columns.get(&variant).copied()
     }
 
     /// Table des variantes vidéo de `m` (celles que le contrôle sonde), base = 1re dont la tête
@@ -1237,9 +1294,16 @@ impl AlignmentTable {
             .filter(|t| t.video && t.variant_id().is_some())
             .collect();
         let base = video.iter().find(|t| t.heads)?;
-        let mut ids: Vec<u32> = video.iter().flat_map(|t| t.variant_ids()).collect();
-        ids.sort_unstable();
-        let mut table = AlignmentTable::new(ids, base.variant_id()?);
+        let mut table = AlignmentTable::new(
+            video.iter().filter_map(|t| t.variant_id()).collect(),
+            base.variant_id()?,
+        );
+        for (k, t) in video.iter().enumerate() {
+            for &v in &t.also {
+                table.columns.insert(v, k);
+            }
+            table.shared[k].clone_from(&t.also);
+        }
         table.listed = base
             .playlist
             .segments
@@ -1258,7 +1322,7 @@ impl AlignmentTable {
         first_pts: Option<i64>,
         frame_duration: Option<i64>,
     ) {
-        let Some(k) = self.variants.iter().position(|&v| v == variant) else {
+        let Some(k) = self.column(variant) else {
             return;
         };
         let n = self.variants.len();
@@ -1284,7 +1348,7 @@ impl AlignmentTable {
     /// d'image mesurée, à défaut 20 ms) : `count` séquences à partir du rang `from`.
     #[must_use]
     pub fn rows(&self, from: u32, count: u32, tolerance_ms: f64) -> Vec<AlignmentRowData> {
-        let base = self.variants.iter().position(|&v| v == self.base);
+        let base = self.column(self.base);
         self.cells
             .iter()
             .skip(from as usize)
