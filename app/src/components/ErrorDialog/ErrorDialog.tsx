@@ -37,6 +37,7 @@ export function ErrorDialog({
   path,
   onClose,
   onChooseFile,
+  chooseUrl = false,
   onRetry,
 }: {
   error: EngineFailure | TransportFailure;
@@ -45,6 +46,8 @@ export function ErrorDialog({
   onClose: () => void;
   /** « Choisir un autre fichier… » (tout échec, sauf moteur injoignable). */
   onChooseFile?: () => void;
+  /** L'échec est celui d'une URL : l'action devient « Modifier l'URL… ». */
+  chooseUrl?: boolean;
   /** « Réessayer » (moteur injoignable). */
   onRetry?: () => void;
 }): JSX.Element {
@@ -115,9 +118,9 @@ export function ErrorDialog({
             </Tooltip>
           )}
           {choose !== undefined && (
-            <Tooltip content={t("dlg-choose-file-tip")}>
+            <Tooltip content={t(chooseUrl ? "dlg-edit-url-tip" : "dlg-choose-file-tip")}>
               <button ref={primary} type="button" className="button button-primary" onClick={choose}>
-                {t("dlg-choose-file")}
+                {t(chooseUrl ? "dlg-edit-url" : "dlg-choose-file")}
               </button>
             </Tooltip>
           )}

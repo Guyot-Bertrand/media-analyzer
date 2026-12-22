@@ -25,9 +25,12 @@ function okMessageId(url: string): string {
 
 export function OpenUrlDialog({
   recents,
+  initial = "",
   onOpen,
   onClose,
 }: {
+  /** Saisie de départ (échec d'une ouverture : l'URL tapée). */
+  initial?: string;
   /** Fichiers récents ; seules les URL sont montrées. */
   recents: readonly RecentFile[];
   onOpen: (url: string) => void;
@@ -38,7 +41,7 @@ export function OpenUrlDialog({
   const id = useId();
   const dialog = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(initial);
   const checked = validateUrl(value);
   const urls = recents.filter((r) => r.kind === "url");
 

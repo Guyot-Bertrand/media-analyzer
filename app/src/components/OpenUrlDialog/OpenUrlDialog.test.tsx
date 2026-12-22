@@ -33,7 +33,12 @@ describe("validateUrl", () => {
   test("http and https only, spaces trimmed", () => {
     covers("UI.URL.01");
     expect(validateUrl(" http://h/x.m3u8 ")).toEqual({ ok: true, url: "http://h/x.m3u8" });
-    expect(validateUrl("HTTPS://h:8443/a?b=c")).toEqual({ ok: true, url: "HTTPS://h:8443/a?b=c" });
+    expect(validateUrl("HTTPS://h:8443/a?b=c")).toEqual({ ok: true, url: "https://h:8443/a?b=c" });
+    // Forme normalisée du moteur ; mot de passe contenant « / », « ? » ou « # » : refusé.
+    expect(validateUrl("HTTPS://CDN.Lab/x")).toEqual({ ok: true, url: "https://cdn.lab/x" });
+    for (const bad of ["https://bob:pa/ss@cdn.lab/x.m3u8", "https://bob:p?w@cdn.lab/x", "https://bob:p#w@cdn.lab/x", "http://h:abc/x"]) {
+      expect(validateUrl(bad)).toEqual({ ok: false, reason: "syntax" });
+    }
     expect(validateUrl("ftp://h/x")).toEqual({ ok: false, reason: "scheme" });
     expect(validateUrl("file:///a.ts")).toEqual({ ok: false, reason: "scheme" });
     expect(validateUrl("http//")).toEqual({ ok: false, reason: "syntax" });
@@ -52,6 +57,8 @@ describe("credentials never kept", () => {
     expect(stripUserinfo("https://bob:s3cret@host:8443/a/b.m3u8?x=y@z")).toBe("https://host:8443/a/b.m3u8?x=y@z");
     expect(stripUserinfo("http://bob@host/a")).toBe("http://host/a");
     expect(stripUserinfo("http://host/a@b")).toBe("http://host/a@b");
+    expect(stripUserinfo("https://bob:p%40ss%2Fw@CDN.lab/a.m3u8")).toBe("https://cdn.lab/a.m3u8");
+    expect(stripUserinfo("https://bob@cdn.lab")).toBe("https://cdn.lab/");
     expect(urlParts("https://bob:pw@h.lab:8443/v/index.m3u8?t=1")).toEqual({ name: "index.m3u8", host: "h.lab:8443" });
   });
 
@@ -170,6 +177,28 @@ describe("open URL dialog", () => {
     expect(rows[0]).toHaveFocus();
     fireEvent.click(rows[0] as HTMLElement);
     expect(screen.getByTestId("open-url-field")).toHaveValue("http://h.lab:8080/v/index.m3u8");
+  });
+});
+
+describe("failed URL open", () => {
+  test("no credential is shown anywhere; the dialog action edits the typed URL", async () => {
+    covers("UI.URL.01");
+    const error: ApiError = { type: "io", kind: "other", net: { kind: "status", status: 404, url: "https://cdn.lab/x.m3u8" } };
+    const transport = new FakeTransport().on("open_url", () => error);
+    const { store } = renderApp(transport);
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://bob:p%40ss@CDN.lab/x.m3u8" } });
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    expect(screen.getByTestId("welcome-opening")).toHaveTextContent("https://cdn.lab/x.m3u8");
+    const alert = await screen.findByRole("alertdialog");
+    expect(document.body.textContent).not.toContain("p%40ss");
+    expect(alert).toHaveTextContent("https://cdn.lab/x.m3u8");
+    expect(JSON.stringify(store.getState().prefs)).not.toContain("bob");
+    // « Modifier l'URL… » : la boîte revient avec la saisie, identifiants compris (champ seulement).
+    fireEvent.click(within(alert).getByRole("button", { name: "Modifier l’URL…" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByTestId("open-url-field")).toHaveValue("https://bob:p%40ss@cdn.lab/x.m3u8");
+    expect(screen.queryByTestId("open-dialog")).toBeNull();
   });
 });
 
