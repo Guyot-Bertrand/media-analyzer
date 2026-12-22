@@ -588,6 +588,56 @@ Issus de la revue de la Tâche 20 (clôture de M8a) et de sa correction (Ruling 
 - **Mesures OTT** : la campagne du commit 35c822b (`docs/15-mesures-m8a.md`) dépasse le seuil du pas suivant en cache (p95 159 ms pour 100 ms ; 80 ms à la campagne précédente, même code de l'application), sous une charge de 3,6 à 4,0 ; non relancée (pas de reprise pour la charge). PERF.OTT.SEEK.01 est rendue à `validated` (trace : « ✗ non couverte ») ; à rejuger avant la fusion (nouvelle campagne `cargo xtask measure --only PERF.OTT.SEEK.01`, ou décision sur l'écart). **Porteur.**
 - **Tests instables relevés pendant M8a** (verts seuls, à reprendre) : `ma-open` `stale_failure_cleared_when_segment_served` (404 sur un segment, Tâche 20) ; `ma-engine` `ott_api` `insecure_event_once` ; vitest `VariantsSummary.test.tsx` « « Analyser » goes through the store: same wait, Cancel focused… » (focus de « Annuler » sous charge) ; pont `settings.spec.ts` « hardware decoding off shows software mode with correct frames » (image restée à 0 après « Aller à » 137, déjà vue en M7, Tâche 17c). **Outillage.**
 
+Mineures différées des Tâches 2 à 20, classées « peut attendre » par la revue finale de la branche et non corrigées par sa vague de correction (C1, I1, ID3, arbre pendant l'attente, m1, m2, m4 corrigés) ; une ligne chacune, raison entre parenthèses :
+
+- T2 : commentaire d'invariant de `expected_len`, doc de `resume_after` (doc).
+- T3 : docs périmées `es_file.rs` (`Arc<EsIndex>` garde la base) et `readers.rs` (`Ok(None)`) ; doc de `wait_first_frame` (délai ou fin sans image) (doc).
+- T3 : assertion `Net{Cancelled}` ⇒ `Abandoned` dans `index_errors_map_to_open_errors` ; test TS d'un `Modified` vu en fin de passe (tests ; comportement couvert ailleurs).
+- T3 : ligne de plus de 100 colonnes (style).
+- T4 : `abandoned_helper_ends_within_read_timeout` compte les fils de tout le processus (instable en parallèle seulement).
+- T4 : `insecure_events` : plusieurs raisons par hôte, raison de certificat préfixée « https://hôte:port : » (présentation).
+- T6 : doc de `MAX_SEGMENTS_PER_PLAYLIST` sous-estime la mémoire (~200 Mo avec `DATERANGE`) (doc).
+- T6 : libellé de `hls-invalid-uri` sans mention de la longueur (libellé).
+- T6 : `hls-version-too-low` fréquent (`EXTINF` décimal sans `EXT-X-VERSION`) (constat juste au sens de la RFC).
+- T6 : `hls-findings-capped` affiche un identifiant brut (rare ; une ligne Fluent à prévoir).
+- T8 : doc de `MAX_DECLARED` sous-estime la mémoire (~32-96 Mio) ; `declarations_bounded_with_many_programs` borné à 20 s (doc, test).
+- T10 : `u32::MAX` vaut « sans sourdine » (inatteignable par l'UI) ; course étroite à l'ouverture (seuil appliqué un message plus tard) ; hash de D15 dans ce document (doc).
+- T11 : doc « plus de requête » (en vol ≤ `NET_CONNECTIONS`) ; plafond texte 64 Mio sans test ; `IndexOptions.cancel` partagé si cloné ; `IndexProgress` périmé à l'arrêt plein (sans effet observé).
+- T11 : `skipped` surcompté dans `ott-manifest-budget` (faux seulement au-delà de 256 playlists).
+- T12 : plafond de 64 Mio par sonde (×4), 16 Mio suffiraient (mémoire bornée de toute façon).
+- T12 : corps sans `Range` plus court que l'offset ⇒ segment compté présent (BYTERANGE et serveur sans `Range` seulement).
+- T12 : doc de l'alignement par la 1re variante ; messages non émis à l'annulation (doc ; annulation voulue).
+- T12 : cible partagée `video=false` si la 1re variante est audio seule (maître ordonné audio d'abord, rare).
+- T13 : doc de `DeclaredTags` ; tests placés avant `use super::*` (`events.rs`, `tables.rs`) ; `Placer` reconstruit à chaque appel (doc, style, coût non mesuré).
+- T14 : `flush` tient `send` pendant une file pleine (latence, pas d'interblocage constaté) ; `head_psi` sans test du jeton de requête (test).
+- T14 : la reconstitution attend toute la phase 1 (attente visible et annulable depuis T16).
+- T14 : durée reconstituée mesurée (`reconstructed_s`) jamais calculée (dette déclarée, T17b).
+- T14 : deux `analyze_variant` concurrents (l'UI sérialise, le moteur ferme la session courante) ; `workspace_usage` synchrone (coût non mesuré gênant).
+- T15 : jetons en chaîne de requête (URL signées) gardés dans les récents et affichés (hors contrainte, qui ne vise que l'userinfo). **Porteur, avant publication.**
+- T15 : récent protégé (drapeau « avait des identifiants », boîte pré-remplie) ; pastille « certificat ignoré » sur le récent (le message dit de ressaisir ; marque TLS faite en T18/T19).
+- T15 : Accueil, boîte d'URL, jetons CSS, LED du champ vide, raccourci, CSS emprunté, `data-testid`, guillemets anglais (présentation).
+- T15 : `bob:12/x@h` lu hôte `bob` port 12 (même lecture que le moteur, WHATWG).
+- T16 : durées listée et reconstituée, unités insécables, format « HLS » en dur, infos du manifeste, badges, codec du rendu audio, cadenas, focus CSS en double (présentation).
+- T16 : `<button>` directement sous `role=tree` (ARIA, lecteurs d'écran).
+- T16 : `variantRequest` jamais remis à `null` après succès (sans effet visible constaté).
+- T16 : état de l'arbre remis à zéro au retour ; Entrée/Espace sur « Annuler » (double `cancelWait`, idempotent) (présentation).
+- T16 : refus de sortie d'échec seulement journalisé ; retour vers un rendu non testé (rare ; test à ajouter).
+- T17 : `SegmentDetail` sans version, cases d'Alignement hors clavier, lecture avant accès image non annulable, `goToDecode` muet sans vidéo, pas d'attente au défilement, nombres non formatés, rendus sans action, rapport sur le retour d'onglet (présentation, clavier).
+- T17 : lignes de variante focalisables au clic (`tabIndex=-1`) (présentation).
+- T17b : `hideUserinfo` tronque à tort `seg//v@2.ts`, `a//b@c.ts`, chemins Windows (affichage d'un nom rare).
+- T17b : ligne active repérée par rang affiché, `role=alert` dans la grille, gouttière au-delà de 99 999 lignes, `useReconstructed` relit tout (présentation, coût).
+- T17b : test d'en-tête `Authorization` (Basic tiré de l'userinfo, hérité en relatif, jamais vers un autre hôte : vérifié à la lecture, pas testé).
+- T17b : ←/→ défilent sans ligne active (clavier).
+- T17c : coût de `message_counts` sur un très long direct (à mesurer ; direct long = M14) ; commentaire de `format.ts` (doc).
+- T18 : cible jamais servie si le viewport est nul ; pastille du récent par hôte de la session maître ; `Resync` peut perdre `TlsInsecure` (la marque revient au prochain événement) (rares).
+- T18 : écarts de contrat déclarés (Début sans PDT, onglet Manifeste sans Version, Cible, Fenêtre listée, Sur le serveur), infobulles, Page préc./suiv. globaux, limites au clavier (présentation).
+- T18 : la relecture des marques remet l'arrêt de tabulation des losanges sur celui du curseur (clavier).
+- T19 : fichier de CA illisible annoncé « certificat refusé » (`detail` dit l'erreur ; message dédié souhaitable).
+- T19 : `reconstruct` par défaut en dur, « Vider… » inerte sans raison liée, confirmation sans nouvelle vérification de `can_empty`, `QuietTransport`, espaces avant ms/Mio (présentation, tests).
+- T20 : contrôle des certificats de `verify-deb.sh` sans valeur (le contrôle de dépendance avant lui suffit).
+- T20 : banc OTT : ouvertures 2 à 5 peuvent lire l'arbre précédent (à reprendre au banc).
+- T20 : assertions « aucune erreur » sans témoin positif (SEG.CONT.01 sur `hls_ts_ref`, SEG.DISC.02) ; SEG.CONT.01 sans défaut ne regarde que CC, PCR et PTS ; `verify_hls` ne vérifie ni la déclaration PMT des PID SCTE-35 et ID3 ni le PTS ID3 ; commentaire table contre rapport (tests).
+
 ## Reports de M2b vers M8
 
 Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-open`) :
