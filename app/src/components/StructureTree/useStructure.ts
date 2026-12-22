@@ -14,7 +14,7 @@
 import type { Structure } from "@contract";
 import { useState } from "react";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
-import { pendingVariant } from "../../store/app";
+import { analysisPending } from "../../store/app";
 import { useApp } from "../../store/context";
 
 export interface StructureQuery {
@@ -38,7 +38,7 @@ export function useStructure(): StructureQuery {
   const sessionId = useApp((s) => s.sessionId);
   const ready = useApp((s) => s.session?.state === "ready");
   // Session d'une variante qui attend sa reconstitution : le moteur sert l'arbre du manifeste.
-  const waiting = useApp((s) => pendingVariant(s) !== null && s.session?.state === "opening");
+  const waiting = useApp((s) => analysisPending(s) && s.session?.state === "opening");
   const generation = useApp((s) => s.generation);
   const counts = useApp((s) => s.reportCounts);
   const indexed = useApp((s) => s.index?.complete === true);

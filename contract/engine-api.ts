@@ -2463,9 +2463,12 @@ export type OpenUrlRequest = { url: string, };
 
 /**
  * `analyze_variant` (M8a) : analyse la variante `variant` du manifeste de la session (nouvelle
- * session sur le même manifeste, contrôle de fond gardé).
+ * session sur le même manifeste, contrôle de fond gardé). `variant` absent (`null`) : retour au
+ * manifeste seul, aucune variante analysée (même état de manifeste : contrôle, reconstitutions et
+ * client avec identifiants gardés) ; accepté aussi sur une session en ouverture, dont il annule
+ * l'attente.
  */
-export type AnalyzeVariantRequest = { session: SessionId, variant: number, };
+export type AnalyzeVariantRequest = { session: SessionId, variant: number | null, };
 
 /**
  * `analyze_rendition` (M8a) : ouvre le rendu `rendition` du manifeste (table des segments ;

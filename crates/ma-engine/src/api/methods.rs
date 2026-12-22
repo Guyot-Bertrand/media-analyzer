@@ -500,11 +500,15 @@ pub struct OpenUrlRequest {
 request!(OpenUrlRequest, open_url -> SessionId, |r| (&r.url));
 
 /// `analyze_variant` (M8a) : analyse la variante `variant` du manifeste de la session (nouvelle
-/// session sur le même manifeste, contrôle de fond gardé).
+/// session sur le même manifeste, contrôle de fond gardé). `variant` absent (`null`) : retour au
+/// manifeste seul, aucune variante analysée (même état de manifeste : contrôle, reconstitutions et
+/// client avec identifiants gardés) ; accepté aussi sur une session en ouverture, dont il annule
+/// l'attente.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct AnalyzeVariantRequest {
     pub session: SessionId,
-    pub variant: u32,
+    #[serde(default)]
+    pub variant: Option<u32>,
 }
 request!(AnalyzeVariantRequest, analyze_variant -> SessionId, |r| (r.session, r.variant));
 
