@@ -34,7 +34,7 @@ const MAX_ID3_FRAMES: usize = 16;
 const SUB_FAMILY: &str = "events";
 
 /// Identifiants des premières trames d'une balise `ID3v2` en tête de `payload` (versions 2.2 à
-/// 2.4), séparés par des espaces, au plus [`MAX_ID3_FRAMES`] et [`MAX_EVENT_TEXT`] octets ;
+/// 2.4), séparés par des espaces, au plus 16 trames et [`MAX_EVENT_TEXT`] octets ;
 /// `None` si `payload` ne commence pas par un en-tête `ID3v2` lisible. Jamais de panique : toute
 /// longueur est bornée par les octets présents.
 #[must_use]
