@@ -287,6 +287,20 @@ describe("manifest view", () => {
     for (const l of text.lines) expect(hideUserinfo(l.text)).not.toMatch(/sec\r?ret|user|us\ter/);
     expect(hideUserinfo("//user:secret@other.example/a.ts")).toBe("//other.example/a.ts");
     expect(hideUserinfo('URI="//u,x=1:secret@keys.example/k1"')).toBe('URI="//keys.example/k1"');
+    for (const [a, b] of [
+      ["https:/u:secret@h.example/a", "https:/h.example/a"],
+      ["https:\\\\u:secret@h.example/a", "https:\\\\h.example/a"],
+      ["https:\\u:secret@h.example/a", "https:\\h.example/a"],
+      ["https:///u:secret@h.example/a", "https:///h.example/a"],
+      ['#EXT-X-KEY:METHOD=AES-128, URI = "//u:secret@k.example/k"', '#EXT-X-KEY:METHOD=AES-128, URI = "//k.example/k"'],
+      ['#EXT-X-MEDIA:NAME="a,URI=",URI="//u:secret@h.example/a.m3u8"', '#EXT-X-MEDIA:NAME="a,URI=",URI="//h.example/a.m3u8"'],
+      ['#EXT-X-DATERANGE:ID="ad",X-ASSET-URI="https://u:secret@ads.example/x.m3u8"', '#EXT-X-DATERANGE:ID="ad",X-ASSET-URI="https://ads.example/x.m3u8"'],
+    ]) {
+      expect(hideUserinfo(a ?? "")).toBe(b);
+    }
+    // Une barre seule sans schéma spécial n'ouvre pas d'autorité (chemin).
+    expect(hideUserinfo("a/b@c")).toBe("a/b@c");
+    expect(hideUserinfo("x:/b@c")).toBe("x:/b@c");
     // Texte sans identifiants : intact (un `@` de chemin ou de prose n'est pas un identifiant).
     for (const t of ["../a@b.ts", "mail a@b.c", "#EXT-X-BYTERANGE:1000@0", "erreur : x@y"]) expect(hideUserinfo(t)).toBe(t);
     // Linéaire sur une ligne hostile de plusieurs Mio.

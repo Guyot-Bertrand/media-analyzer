@@ -851,25 +851,28 @@ pub(crate) fn mask_credentials<'a>(
             None => Cow::Borrowed(line),
         };
     }
-    // Attributs `URI="…"` (nom précédé de `:` ou `,`), parcourus une fois.
+    // Attributs `URI` et `…-URI`, lus par la grammaire du lecteur de playlist (guillemets suivis,
+    // espaces tolérés), morceaux illisibles compris.
     let mut out = String::new();
     let mut last = 0;
-    let mut from = 0;
-    while let Some(k) = line[from..].find("URI=\"") {
-        let at = from + k;
-        let start = at + "URI=\"".len();
-        let end = line[start..].find('"').map_or(line.len(), |e| start + e);
-        from = end.min(line.len());
-        let named = at == 0 || matches!(line.as_bytes()[at - 1], b':' | b',');
-        if named && let Some(u) = with_credentials(&line[start..end], base) {
-            out.push_str(&line[last..start]);
+    for a in ma_hls::tag_attributes(line) {
+        let name = a.name;
+        let uri_like = name.eq_ignore_ascii_case("URI")
+            || (name.len() > 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b"-URI"));
+        if !uri_like || a.value.start < last {
+            continue;
+        }
+        // Morceau illisible : la valeur entre son guillemet ouvrant et le suivant.
+        let mut v = a.value.clone();
+        if !a.quoted && line[v.clone()].starts_with('"') {
+            v.start += 1;
+            v.end = line[v.clone()].find('"').map_or(v.end, |k| v.start + k);
+        }
+        if let Some(u) = with_credentials(line[v.clone()].trim(), base) {
+            out.push_str(&line[last..v.start]);
             out.push_str(&ma_open::ott::redact(&u));
-            last = end;
+            last = v.end;
         }
-        if from >= line.len() {
-            break;
-        }
-        from += 1;
     }
     if last == 0 {
         Cow::Borrowed(line)
@@ -1232,6 +1235,35 @@ mod tests {
                 "{l}"
             );
         }
+        // Grammaire du lecteur : espaces, faux `URI=` dans une valeur, noms en `-URI`, illisibles.
+        assert_eq!(
+            m("#EXT-X-KEY:METHOD=AES-128, URI=\"//u:p@k.example/k\""),
+            "#EXT-X-KEY:METHOD=AES-128, URI=\"https://k.example/k\""
+        );
+        assert_eq!(
+            m("#EXT-X-KEY:METHOD=AES-128,URI = \"//u:p@k.example/k\""),
+            "#EXT-X-KEY:METHOD=AES-128,URI = \"https://k.example/k\""
+        );
+        assert_eq!(
+            m("#EXT-X-MEDIA:NAME=\"a,URI=\",URI=\"//u:p@h.example/a.m3u8\""),
+            "#EXT-X-MEDIA:NAME=\"a,URI=\",URI=\"https://h.example/a.m3u8\""
+        );
+        assert_eq!(
+            m("#EXT-X-DATERANGE:ID=\"ad\",X-ASSET-URI=\"https://u:p@ads.example/x.m3u8\""),
+            "#EXT-X-DATERANGE:ID=\"ad\",X-ASSET-URI=\"https://ads.example/x.m3u8\""
+        );
+        assert_eq!(
+            m("#EXT-X-KEY:URI=\"//u:p@k.example/k\" junk"),
+            "#EXT-X-KEY:URI=\"https://k.example/k\" junk"
+        );
+        assert_eq!(
+            m("#EXT-X-KEY:URI=\"//u:p@k.example/k"),
+            "#EXT-X-KEY:URI=\"https://k.example/k"
+        );
+        assert_eq!(
+            m("  #EXT-X-MAP:URI=\"https:/u:p@cdn.example/i.mp4\""),
+            "  #EXT-X-MAP:URI=\"https://cdn.example/i.mp4\""
+        );
         // Ligne hostile de 1 Mio : parcours linéaire.
         let long = format!("#EXT-X-FOO:{}", "URI=\"a\",".repeat(150_000));
         let t = std::time::Instant::now();

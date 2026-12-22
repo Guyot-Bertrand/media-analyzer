@@ -25,7 +25,7 @@ mod parse;
 
 use ma_core::{Family, Message, MsgDef, Param, Severity};
 
-pub use attr::date_seconds;
+pub use attr::{AttrSpan, date_seconds, tag_attributes};
 pub use model::{
     ByteRange, Cue, CueKind, DateRange, Key, KeyMethod, MapRef, MasterPlaylist, MediaPlaylist,
     MediaSegment, Playlist, PlaylistType, Rendition, RenditionKind, Uri, Variant,

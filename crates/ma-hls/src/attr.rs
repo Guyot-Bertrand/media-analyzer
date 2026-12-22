@@ -90,6 +90,57 @@ pub(crate) fn parse_list(s: &str) -> (Vec<Attr<'_>>, Vec<AttrError<'_>>) {
     (attrs, errors)
 }
 
+/// Valeur d'un attribut d'une ligne de balise, située dans la ligne.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttrSpan<'a> {
+    /// Nom, tel que lu par [`crate::parse`] (espaces retirés).
+    pub name: &'a str,
+    /// Plage de la valeur dans la ligne, en octets, guillemets exclus ; pour un morceau illisible
+    /// (texte après la valeur, guillemet non fermé), la valeur telle qu'écrite.
+    pub value: std::ops::Range<usize>,
+    /// Valeur entre guillemets lue comme telle.
+    pub quoted: bool,
+}
+
+/// Attributs d'une ligne de playlist lus avec la grammaire de [`crate::parse`] (ligne rognée,
+/// `#EXT…:` puis la liste, guillemets suivis, espaces tolérés autour du nom et après `=`),
+/// morceaux illisibles compris. Vide pour une ligne qui n'est pas une balise. Linéaire.
+#[must_use]
+pub fn tag_attributes(line: &str) -> Vec<AttrSpan<'_>> {
+    let Some(tag) = line.trim().strip_prefix('#') else {
+        return Vec::new();
+    };
+    if !tag.starts_with("EXT") {
+        return Vec::new();
+    }
+    let Some((_, list)) = tag.split_once(':') else {
+        return Vec::new();
+    };
+    // Les morceaux lus sont des sous-chaînes de `line` : leur place s'en déduit.
+    let at = |x: &str| x.as_ptr() as usize - line.as_ptr() as usize;
+    let (attrs, errors) = parse_list(list);
+    let mut out: Vec<AttrSpan<'_>> = attrs
+        .iter()
+        .map(|a| AttrSpan {
+            name: a.name,
+            value: at(a.value)..at(a.value) + a.value.len(),
+            quoted: a.quoted,
+        })
+        .chain(
+            errors
+                .iter()
+                .filter(|e| !e.value.is_empty())
+                .map(|e| AttrSpan {
+                    name: e.name,
+                    value: at(e.value)..at(e.value) + e.value.len(),
+                    quoted: false,
+                }),
+        )
+        .collect();
+    out.sort_by_key(|a| a.value.start);
+    out
+}
+
 /// Entier décimal (`decimal-integer` : 1 à 20 chiffres, dans `u64`).
 pub(crate) fn dec_int(s: &str) -> Option<u64> {
     if s.is_empty() || s.len() > 20 || !s.bytes().all(|c| c.is_ascii_digit()) {
@@ -264,6 +315,29 @@ mod tests {
         assert_eq!(errs, [("Y", ""), ("Z", "\"q\" junk"), ("W", "\"open")]);
         assert_eq!(parse_list(""), (vec![], vec![]));
         assert_eq!(parse_list(",,").1, vec![]);
+    }
+
+    #[test]
+    fn tag_attributes_are_placed_in_the_line() {
+        let line =
+            r#"  #EXT-X-KEY:METHOD=AES-128, URI = "k,1",X-ASSET-URI="a",NAME="a,URI=",W="open"#;
+        let got: Vec<(&str, &str, bool)> = tag_attributes(line)
+            .iter()
+            .map(|a| (a.name, &line[a.value.clone()], a.quoted))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("METHOD", "AES-128", false),
+                ("URI", "k,1", true),
+                ("X-ASSET-URI", "a", true),
+                ("NAME", "a,URI=", true),
+                ("W", "\"open", false)
+            ]
+        );
+        assert_eq!(tag_attributes("seg.ts"), []);
+        assert_eq!(tag_attributes("# URI=\"x\""), []);
+        assert_eq!(tag_attributes("#EXT-X-ENDLIST"), []);
     }
 
     #[test]
