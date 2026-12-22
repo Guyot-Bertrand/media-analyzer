@@ -12,7 +12,7 @@
   # 2026-12-22 (M8a, Tâche 20) : niveau e2e remplacé par measure (banc `@ott`, docs/15-mesures-m8a.md).
   levels: [measure]
   source: spec M8 §10 ; plan M8a, Tâche 20
-  status: validated
+  status: implemented
 
 - id: PERF.OTT.OPEN.01
   title: Arbre des variantes affiché en moins de 2 s
@@ -25,4 +25,4 @@
   # 2026-12-22 (M8a, Tâche 20) : niveau e2e remplacé par measure (banc `@ott`, docs/15-mesures-m8a.md).
   levels: [measure]
   source: spec M8 §10 ; plan M8a, Tâche 20
-  status: validated
+  status: implemented

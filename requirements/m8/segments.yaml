@@ -11,7 +11,7 @@
     - La table est en base, pas en mémoire, au-delà d'une borne fixée au plan.
   levels: [unit]
   source: spec M8 §3.2 ; plan M8a, Tâche 7
-  status: validated
+  status: implemented
 
 - id: SEG.TABLE.02
   title: Variante lue comme une seule ressource virtuelle
@@ -24,7 +24,7 @@
     - Chaque segment passe par une étape de transformation par segment, qui est l'identité en M8.
   levels: [unit]
   source: spec M8 §3.2 (décisions 4 et 10) ; plan M8a, Tâche 7
-  status: validated
+  status: implemented
 
 - id: SEG.TABLE.03
   title: Rattachement d'une image à son segment
@@ -51,7 +51,7 @@
     - Le segment le moins récemment lu est libéré en premier.
   levels: [unit]
   source: spec M8 §3.2, §7 ; plan M8a, Tâches 5 et 7
-  status: validated
+  status: implemented
 
 - id: SEG.MISSING.01
   title: "Segment absent : ligne gardée, ouverture non bloquée"
@@ -148,4 +148,4 @@
     - Pour une variante non analysée, le contrôle n'est pas exécuté, sans message d'erreur.
   levels: [unit]
   source: spec M8 §3.3, §12 ; plan M8a, Tâche 13
-  status: validated
+  status: implemented

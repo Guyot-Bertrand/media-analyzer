@@ -10,7 +10,7 @@
     - Chaque élément garde le numéro de la ligne d'où il vient.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.PARSE.02
   title: Lecture de la playlist média
@@ -24,7 +24,7 @@
     - Une playlist média ouverte directement, sans maître, est acceptée.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.PARSE.03
   title: Lecture tolérante d'un manifeste peu soigné
@@ -36,7 +36,7 @@
     - Un seul message d'information hls-unknown-tag est produit pour la balise inconnue.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, point d'attention 5, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.PARSE.04
   title: Texte qui n'est pas du HLS
@@ -48,7 +48,7 @@
     - La cible de fuzz hls_parse ne panique jamais dans la porte de fuzz courte.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.01
   title: "Syntaxe du manifeste : attributs mal formés ou absents"
@@ -61,7 +61,7 @@
     - Un manifeste conforme ne produit aucun message de ce type.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.02
   title: Version incompatible avec les balises utilisées
@@ -73,7 +73,7 @@
     - "Les seuils suivent la RFC : BYTERANGE 4, MAP 6 (5 dans une playlist EXT-X-I-FRAMES-ONLY), IV 2, EXTINF décimal 3."
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.03
   title: EXTINF supérieure à EXT-X-TARGETDURATION
@@ -85,7 +85,7 @@
     - EXTINF:6.4 avec TARGETDURATION:6 ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.04
   title: Durée totale cohérente entre variantes
@@ -97,7 +97,7 @@
     - Deux variantes dont l'écart est d'au plus un TARGETDURATION n'en produisent pas.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.05
   title: Nombre de segments cohérent entre variantes
@@ -109,7 +109,7 @@
     - Un nombre égal ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.06
   title: Segments injoignables
@@ -123,7 +123,7 @@
     - Le sondage ne dépasse pas 4 connexions simultanées.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.07
   title: Alignement des segments entre variantes
@@ -137,7 +137,7 @@
     - Le libellé du message dit « alignement des segments ».
   levels: [unit]
   source: spec M8 §3.3, §3.5 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.08
   title: Point d'accès aléatoire en tête de segment
@@ -149,7 +149,7 @@
     - Sans INDEPENDENT-SEGMENTS, aucun message n'est produit.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.09
   title: CODECS déclarés et tête du premier segment
@@ -161,7 +161,7 @@
     - Un CODECS exact ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.10
   title: RESOLUTION déclarée et tête du premier segment
@@ -173,7 +173,7 @@
     - Une RESOLUTION exacte ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.11
   title: BANDWIDTH et AVERAGE-BANDWIDTH contre le débit mesuré
@@ -187,7 +187,7 @@
     - Un manifeste cohérent ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.12
   title: Groupes de rendus définis
@@ -199,7 +199,7 @@
     - Un groupe défini ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.13
   title: EXT-X-DATERANGE mal formé
@@ -211,7 +211,7 @@
     - Un EXT-X-DATERANGE correct ne produit aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.14
   title: CUE-OUT et SCTE35-OUT appariés
@@ -224,7 +224,7 @@
     - Des balises appariées ne produisent aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.CHECK.15
   title: "Contrôle des manifestes : tâche de fond annulable"
@@ -238,7 +238,7 @@
     - Les segments reconstitués entrent dans le contrôle, avec le marqueur « reconstitué ».
   levels: [unit]
   source: spec M8 §3.3, §3.3 bis ; plan M8a, Tâche 12
-  status: validated
+  status: implemented
 
 - id: HLS.LIVE.01
   title: Manifeste en direct détecté et signalé
@@ -252,7 +252,7 @@
     - Le manifeste n'est jamais relu après l'ouverture.
   levels: [unit]
   source: spec M8 §2 (décision 3), §3.3 ; plan M8a, Tâche 6
-  status: validated
+  status: implemented
 
 - id: HLS.ENC.01
   title: Chiffrement signalé, jamais déchiffré ; AES-128 non indexé
@@ -266,7 +266,7 @@
     - Le nœud de la variante et l'en-tête portent une marque de contenu chiffré.
   levels: [unit, ui]
   source: spec M8 §2 (décision 10), §3.3 ; plan M8a, Tâches 6, 11 et 16
-  status: validated
+  status: implemented
 
 - id: HLS.RECON.01
   title: Motif de nommage des segments
@@ -278,7 +278,7 @@
     - "Un décalage non constant, ou des noms horodatés ou à empreinte, ne donne aucun motif : pas de reconstitution, et un message d'information le dit."
   levels: [unit]
   source: spec M8 §3.3 bis (décision 12) ; plan M8a, Tâche 11b
-  status: validated
+  status: implemented
 
 - id: HLS.RECON.02
   title: Découverte des segments par listage
@@ -291,7 +291,7 @@
     - Un segment qui ne suit pas le motif est ignoré.
   levels: [unit]
   source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
-  status: validated
+  status: implemented
 
 - id: HLS.RECON.03
   title: Découverte des segments par sondage
@@ -305,7 +305,7 @@
     - Le sondage est annulable en moins de 500 ms.
   levels: [unit]
   source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
-  status: validated
+  status: implemented
 
 - id: HLS.RECON.04
   title: Déclenchement de la reconstitution
@@ -318,7 +318,7 @@
     - Une variante en EXT-X-BYTERANGE n'est pas reconstituée, et un message d'information l'indique.
   levels: [unit, ui]
   source: spec M8 §3.3 bis ; plan M8a, Tâches 11b et 16
-  status: validated
+  status: implemented
 
 - id: HLS.RECON.05
   title: Propriétés d'un segment reconstitué
@@ -331,7 +331,7 @@
     - Aucune discontinuité ni balise d'événement n'est supposée.
   levels: [unit]
   source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
-  status: validated
+  status: implemented
 
 - id: HLS.RECON.06
   title: Défauts à la limite d'un segment reconstitué rétrogradés
@@ -344,7 +344,7 @@
     - À une limite entre deux segments listés, le même défaut reste une erreur.
   levels: [unit]
   source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
-  status: validated
+  status: implemented
 
 - id: HLS.RECON.07
   title: Éléments reconstitués distingués à l'affichage
@@ -358,4 +358,4 @@
     - Les messages du rapport issus d'un segment reconstitué portent le marqueur « reconstitué ».
   levels: [ui]
   source: spec M8 §2 (décision 12), §3.3 bis ; plan M8a, Tâches 11b, 16, 17 et 18
-  status: validated
+  status: implemented
