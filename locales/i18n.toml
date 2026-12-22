@@ -28,7 +28,10 @@ same_text = [
     "set-grp-interface",
     "thumb-tip-pts",
     "tr-pid",
+    "tree-manifest-named",
     "tree-program-info",
+    "tree-rendition-audio",
+    "tree-rendition-lang",
     "video-mode-hardware",
     "video-slices",
     "video-tiles",
@@ -164,6 +167,11 @@ same_text = [
 [[dynamic_prefixes]]
 prefix = "analysis-kind-"
 file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
+
+[[dynamic_prefixes]]
+prefix = "tree-rendition-"
+file = "app/src/components/StructureTree/StructureTree.tsx"
+needle = "tree-rendition-${"
 
 [[dynamic_prefixes]]
 prefix = "rail-"

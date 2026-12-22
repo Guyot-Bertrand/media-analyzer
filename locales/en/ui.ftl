@@ -654,6 +654,39 @@ tree-stream-audio-mpeg = MPEG audio
 tree-not-analysed = not analyzed
 tree-manifest = Manifest
 tree-variant = Variant { $number }
+tree-manifest-named = { $format } · { $name }
+tree-rendition-audio = Audio
+tree-rendition-video = Video
+tree-rendition-subtitles = Subtitles
+tree-rendition-closed_captions = Closed captions
+tree-rendition-lang = { $kind } { $language }
+tree-rendition-m9 = audio analysis with M9
+tree-live = live
+tree-live-badge = LIVE
+tree-encrypted = Encrypted
+tree-encrypted-tip = Encrypted content: pictures indexed and browsable, never decoded
+tree-analyze-variant = Analyze this variant
+tree-variant-pending = Analysis waiting for the segments to be reconstructed…
+tree-variant-pending-tip = Analysis requested: it starts once the reconstruction of this variant’s segments is done
+tree-variant-analyzed-tip = Analyzed variant
+tree-variant-error = Playlist unreachable: { $reason }
+tree-variant-error-tip = Variant playlist unreachable: { $reason }
+tree-variant-failed = Analysis refused: { $reason }
+tree-variant-failed-tip = Variant analysis refused: { $reason }
+tree-dur-listed = listed duration: { $duration }
+tree-dur-reconstructed = reconstructed: { $duration }
+tree-segments-reconstructed = { $n ->
+    [one] { $count } segment reconstructed
+   *[other] { $count } segments reconstructed
+}
+tree-footer-variants = { $n ->
+    [one] { $count } variant
+   *[other] { $count } variants
+}
+tree-footer-renditions = { $n ->
+    [one] { $count } rendition
+   *[other] { $count } renditions
+}
 tree-raw-es = { $codec } elementary stream
 tree-video-info = { $width } × { $height } · { $fps } fps · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
@@ -963,6 +996,8 @@ br-frame-pending = Position not indexed yet: the frame at that time will be know
 
 ## Barre d'état (StatusBar.dc.html) et journal du moteur
 status-no-file = No file open
+status-encrypted = Encrypted
+status-encrypted-tip = Encrypted content: pictures indexed and browsable, never decoded
 status-file-tip = Open file: { $path }
 status-size-tip = { $bytes } bytes
 status-format-packet = { $size } B

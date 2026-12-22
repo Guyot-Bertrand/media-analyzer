@@ -399,6 +399,28 @@ function message(id: string, params: MsgRef["params"]): MsgRef {
   return { id, params };
 }
 
+describe("encrypted mark", () => {
+  const manifest = (encrypted: boolean): StructureNode => ({
+    id: "manifest",
+    kind: { type: "manifest", format: "hls", live: false, encrypted },
+    state: "ok",
+    errors: 0,
+    warnings: 0,
+    children: [],
+  });
+
+  test("a lock with its tooltip is shown for an encrypted manifest only", () => {
+    covers("HLS.ENC.01");
+    const { unmount } = renderBar({ root: manifest(true) });
+    const mark = screen.getByTestId("status-encrypted");
+    expect(mark).toHaveTextContent("Chiffré");
+    expect(mark.getAttribute("data-tip")).toBe("Contenu chiffré\u00a0: images indexées et navigables, jamais décodées");
+    unmount();
+    renderBar({ root: manifest(false) });
+    expect(screen.queryByTestId("status-encrypted")).toBeNull();
+  });
+});
+
 describe("lifecycle panel", () => {
   test("lifecycle messages name cleanup and search rebuild causes", () => {
     renderWithApp(<StatusBar />, {

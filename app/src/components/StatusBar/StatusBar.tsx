@@ -18,6 +18,7 @@ import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LifecyclePanel } from "../LifecyclePanel/LifecyclePanel";
 import { Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { LOCK_PATH, isEncrypted } from "../StructureTree/tree";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
 
@@ -219,6 +220,16 @@ export function StatusBar({
             </span>
           </Tooltip>
           <FormatItem format={fileFormat(file.root, root)} />
+          {isEncrypted(root) && (
+            <Tooltip content={t("status-encrypted-tip")}>
+              <span className="sb-item" tabIndex={0} data-testid="status-encrypted">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={LOCK_PATH} />
+                </svg>
+                {t("status-encrypted")}
+              </span>
+            </Tooltip>
+          )}
         </>
       )}
       {indexView !== null && index !== null && (

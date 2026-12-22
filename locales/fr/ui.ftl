@@ -654,6 +654,39 @@ tree-stream-audio-mpeg = Audio MPEG
 tree-not-analysed = non analysé
 tree-manifest = Manifeste
 tree-variant = Variante { $number }
+tree-manifest-named = { $format } · { $name }
+tree-rendition-audio = Audio
+tree-rendition-video = Vidéo
+tree-rendition-subtitles = Sous-titres
+tree-rendition-closed_captions = Sous-titres codés
+tree-rendition-lang = { $kind } { $language }
+tree-rendition-m9 = analyse audio avec M9
+tree-live = en direct
+tree-live-badge = DIRECT
+tree-encrypted = Chiffré
+tree-encrypted-tip = Contenu chiffré : images indexées et navigables, jamais décodées
+tree-analyze-variant = Analyser cette variante
+tree-variant-pending = Analyse en attente de la reconstitution des segments…
+tree-variant-pending-tip = Analyse demandée : elle commence quand la reconstitution des segments de cette variante est finie
+tree-variant-analyzed-tip = Variante analysée
+tree-variant-error = Playlist injoignable : { $reason }
+tree-variant-error-tip = Playlist de la variante injoignable : { $reason }
+tree-variant-failed = Analyse refusée : { $reason }
+tree-variant-failed-tip = Analyse de la variante refusée : { $reason }
+tree-dur-listed = durée listée : { $duration }
+tree-dur-reconstructed = reconstituée : { $duration }
+tree-segments-reconstructed = { $n ->
+    [one] { $count } segment reconstitué
+   *[other] { $count } segments reconstitués
+}
+tree-footer-variants = { $n ->
+    [one] { $count } variante
+   *[other] { $count } variantes
+}
+tree-footer-renditions = { $n ->
+    [one] { $count } rendu
+   *[other] { $count } rendus
+}
 tree-raw-es = Flux élémentaire { $codec }
 tree-video-info = { $width } × { $height } · { $fps } im/s · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
@@ -963,6 +996,8 @@ br-frame-pending = Position pas encore indexée : l’image de cet instant sera
 
 ## Barre d'état (StatusBar.dc.html) et journal du moteur
 status-no-file = Aucun fichier ouvert
+status-encrypted = Chiffré
+status-encrypted-tip = Contenu chiffré : images indexées et navigables, jamais décodées
 status-file-tip = Fichier ouvert : { $path }
 status-size-tip = { $bytes } octets
 status-format-packet = { $size } o

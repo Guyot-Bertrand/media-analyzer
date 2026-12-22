@@ -8,7 +8,7 @@ import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { fakeHost, renderWithApp } from "../../test/render";
-import { stripUserinfo, urlParts, validateUrl } from "./url";
+import { hideUserinfo, stripUserinfo, urlParts, validateUrl } from "./url";
 
 // Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
 vi.mock("../../video/gl", () => import("../../test/fakeGl"));
@@ -52,6 +52,14 @@ describe("validateUrl", () => {
 });
 
 describe("credentials never kept", () => {
+  test("hideUserinfo removes the credentials of every URL quoted in a text", () => {
+    covers("UI.URL.01");
+    expect(hideUserinfo("HTTP 404 sur https://bob:p@ss@cdn.lab/a.m3u8 puis http://x:y@h.lab/b")).toBe(
+      "HTTP 404 sur https://cdn.lab/a.m3u8 puis http://h.lab/b",
+    );
+    expect(hideUserinfo("mail a@b.c, rien à retirer")).toBe("mail a@b.c, rien à retirer");
+  });
+
   test("stripUserinfo removes user and password, only in the authority", () => {
     covers("UI.URL.01");
     expect(stripUserinfo("https://bob:s3cret@host:8443/a/b.m3u8?x=y@z")).toBe("https://host:8443/a/b.m3u8?x=y@z");
