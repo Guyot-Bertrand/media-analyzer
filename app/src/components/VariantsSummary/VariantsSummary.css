@@ -232,3 +232,9 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.vs-col-sub {
+  display: block;
+  font-weight: 400;
+  color: var(--text-3);
+}

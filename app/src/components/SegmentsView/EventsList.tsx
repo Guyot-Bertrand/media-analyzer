@@ -51,7 +51,7 @@ export function EventsList({
   const selected = active === null ? undefined : rows.row(active);
   const n = (v: number): string => formatInt(v, l);
 
-  const fail = (e: unknown): void => setNotice({ owner, text: t("seg-go-failed", { reason: failureText(asFailure(e)).message }) });
+  const fail = (e: unknown): void => setNotice({ owner, text: t("seg-go-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) });
   /** Image de l'événement : la sienne, sinon la 1re de son segment (événement de manifeste). */
   const open = (i: number): void => {
     const e = rows.row(i);

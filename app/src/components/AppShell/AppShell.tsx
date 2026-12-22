@@ -435,7 +435,7 @@ export function AppShell(): JSX.Element {
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
                         {activeTab === "segments" && <SegmentsView compact={narrow} />}
-                        {activeTab === "variants" && <VariantsSummary compact={narrow} />}
+                        {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
                       </div>
                     </Tooltip>
                   </div>

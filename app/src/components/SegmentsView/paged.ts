@@ -42,9 +42,12 @@ export interface PagedRows<R> {
   retry: () => void;
 }
 
-/** Premiers rangs des pages qui couvrent `first` à `last` (inclus), la première comprise. */
+/**
+ * Premiers rangs des pages qui couvrent `first` à `last` (inclus) ; la première aussi tant que le
+ * total n'est pas connu (chaque page le donne ensuite).
+ */
 export function pagesOf(first: number, last: number, total: number | null): number[] {
-  const out = new Set<number>([0]);
+  const out = new Set<number>(total === null ? [0] : []);
   const end = total === null ? last : Math.min(last, total - 1);
   for (let from = Math.floor(Math.max(0, first) / PAGE) * PAGE; from <= end; from += PAGE) out.add(from);
   return [...out].sort((a, b) => a - b);
@@ -74,6 +77,11 @@ export function usePagedRows<R>(
 
   const wanted = pagesOf(first, last, pages.total);
   const wantedKey = wanted.join(",");
+  /** Pages voulues au dernier rendu : jamais évincées (lues par l'éviction, hors du rendu). */
+  const wantedNow = useRef<readonly number[]>(wanted);
+  useEffect(() => {
+    wantedNow.current = wantedKey === "" ? [] : wantedKey.split(",").map(Number);
+  }, [wantedKey]);
   const failed = pages.failed !== null;
   const read_ = pages.read;
 
@@ -104,11 +112,18 @@ export function usePagedRows<R>(
             if (s.owner !== owner) return s;
             const next = new Map(s.read);
             next.set(from, { version, rows: page.rows });
-            // Pages gardées bornées : les plus éloignées de celle-ci partent d'abord.
+            // Pages gardées bornées : parmi celles qui ne sont pas voulues (visibles ou lues
+            // pour la vue courante), les plus éloignées de la vue partent d'abord ; une page voulue
+            // n'est jamais évincée (sinon deux pages s'évinceraient l'une l'autre sans fin).
+            const keepers = new Set([...wantedNow.current, from]);
+            const centre = wantedNow.current[0] ?? from;
             while (next.size > KEPT_PAGES) {
-              let far = from;
-              for (const k of next.keys()) if (Math.abs(k - from) > Math.abs(far - from)) far = k;
-              if (far === from) break;
+              let far: number | null = null;
+              for (const k of next.keys()) {
+                if (keepers.has(k)) continue;
+                if (far === null || Math.abs(k - centre) > Math.abs(far - centre)) far = k;
+              }
+              if (far === null) break;
               next.delete(far);
             }
             return { ...s, total: page.total, read: next, failed: null };

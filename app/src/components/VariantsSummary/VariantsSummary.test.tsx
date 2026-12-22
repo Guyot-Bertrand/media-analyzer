@@ -90,8 +90,8 @@ test("« Analyser » goes through the store: same wait, Cancel focused, cancel r
   const id = await e.opening();
   await e.answer();
   // Attente visible sur la ligne, autres boutons inactifs, « Annuler » focalisé.
-  const cancel = await screen.findByTestId("vs-cancel");
-  await waitFor(() => expect(cancel).toHaveFocus());
+  await waitFor(() => expect(screen.getByTestId("vs-cancel")).toHaveFocus());
+  const cancel = screen.getByTestId("vs-cancel");
   expect(row(2)).toHaveAttribute("aria-busy", "true");
   expect(row(2)).toHaveAttribute("data-led", "run");
   expect(within(row(1)).getByTestId("vs-analyze")).toHaveAttribute("aria-disabled", "true");
@@ -105,6 +105,13 @@ test("« Analyser » goes through the store: same wait, Cancel focused, cancel r
   );
   expect(store.getState().variantRequest).toMatchObject({ kind: "return", variant: 0 });
   expect(store.getState().session).toEqual(syntheticOpeningSession(id));
+  // « Annuler » parti : le focus ne tombe jamais sur body ; une fois revenu, il va à la ligne analysée.
+  await act(async () => {
+    transport.emit({ type: "session", session: id, state: "ready", error: null });
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(screen.getByTestId("variants-summary").contains(document.activeElement)).toBe(true));
+  expect(document.body).not.toHaveFocus();
 });
 
 test("a refused analysis is told, and the button keeps the focus", async () => {
@@ -117,4 +124,37 @@ test("a refused analysis is told, and the button keeps the focus", async () => {
   expect(await screen.findByTestId("vs-notice")).toHaveTextContent("Analyse refusée");
   await waitFor(() => expect(within(row(2)).getByTestId("vs-analyze")).toHaveFocus());
   expect(row(2)).not.toHaveAttribute("aria-busy");
+});
+
+test("a segment out of tolerance beyond the strip's 200 sequences: the row is not called aligned", async () => {
+  covers("UI.SEG.TAB.01", "HLS.CHECK.07");
+  // 1 800 séquences ; la frise lit les 200 premières, toutes dans la tolérance ; le moteur compte
+  // 2 segments hors tolérance pour la 540p (séquence 900, par exemple).
+  const rows = Array.from({ length: 200 }, (_, k) => ({
+    seq: k,
+    reconstructed: false,
+    starts_s: [k * 6, k * 6, k * 6],
+    offsets_ms: [0, 0, 0],
+    out_of_tolerance: [false, false, false],
+  }));
+  const summary = syntheticVariantsSummary();
+  const transport = new FakeTransport()
+    .on("variants", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { ...summary, variants: summary.variants.map((v) => (v.variant === 2 ? { ...v, misaligned: 2 } : v)) },
+    }))
+    .on("segment_alignment", (r) => ({ type: "ready", session: r.session, value: { ...syntheticAlignmentPage(), total: 1800, rows } }))
+    .on("session", () => syntheticReadySession(1));
+  renderWithApp(<VariantsSummary />, { transport, state: READY });
+  await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(4));
+  const text = within(row(2)).getByTestId("vs-strip-text");
+  expect(text).toHaveTextContent("2 hors tolérance");
+  expect(text).toHaveAttribute("data-bad", "true");
+  expect(within(row(2)).getByTestId("vs-strip").getAttribute("aria-label")).toContain("au-delà des séquences de la frise");
+  // La frise dit sa couverture partielle.
+  expect(screen.getByTestId("vs-align-window").textContent).toBe("Frise\u00a0: séquences 0–199 sur 1\u202f800");
+  // La 720p (misaligned 1 dans la synthèse) n'est pas dite alignée non plus ; la base reste « base ».
+  expect(within(row(1)).getByTestId("vs-strip-text")).toHaveAttribute("data-bad", "true");
+  expect(within(row(0)).getByTestId("vs-strip-text")).toHaveTextContent("base");
 });

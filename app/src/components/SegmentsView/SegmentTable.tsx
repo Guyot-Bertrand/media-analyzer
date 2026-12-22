@@ -9,6 +9,7 @@ import { asFailure } from "../../api/errors";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useAppStore, useClient } from "../../store/context";
+import { hideUserinfo } from "../OpenUrlDialog/url";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { LED_OF_STATE } from "../StructureTree/tree";
@@ -107,7 +108,7 @@ export function SegmentTable({
       return;
     }
     goToDecode(client, store, session, r.first_frame).catch((e: unknown) =>
-      setNotice({ owner, text: t("seg-go-failed", { reason: failureText(asFailure(e)).message }) }),
+      setNotice({ owner, text: t("seg-go-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) }),
     );
   };
 
