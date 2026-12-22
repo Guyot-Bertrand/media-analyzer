@@ -1596,7 +1596,7 @@ manifest-count-infos = { $n ->
    *[other] { $count } information messages
 } on the lines of this playlist
 manifest-text = Text of the { $playlist } playlist
-manifest-text-tip = Arrows, Page Up/Down, Home and End to browse; Enter on a line with messages: see them in the report; Enter, ← or → on a reconstructed block: expand or collapse it
+manifest-text-tip = Arrows, Page Up/Down, Home and End to browse; Enter on a line with messages: see them in the report; ← and → on a line: scroll it sideways (long lines); Enter, ← or → on a reconstructed block: expand or collapse it
 manifest-reconstructed-mark = reconstructed
 manifest-reconstructed-tip = Synthetic line: segment found on the server, missing from the playlist (unnumbered)
 manifest-block = { $n ->

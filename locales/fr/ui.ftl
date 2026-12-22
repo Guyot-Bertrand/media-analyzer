@@ -1596,7 +1596,7 @@ manifest-count-infos = { $n ->
    *[other] { $count } informations
 } sur les lignes de cette playlist
 manifest-text = Texte de la playlist { $playlist }
-manifest-text-tip = Flèches, Page préc./suiv., Début et Fin pour parcourir ; Entrée sur une ligne à messages : les voir dans le rapport ; Entrée, ← ou → sur un bloc reconstitué : le déplier ou le replier
+manifest-text-tip = Flèches, Page préc./suiv., Début et Fin pour parcourir ; Entrée sur une ligne à messages : les voir dans le rapport ; ← et → sur une ligne : la faire défiler (lignes longues) ; Entrée, ← ou → sur un bloc reconstitué : le déplier ou le replier
 manifest-reconstructed-mark = reconstitué
 manifest-reconstructed-tip = Ligne synthétique : segment trouvé sur le serveur, absent de la playlist (non numérotée)
 manifest-block = { $n ->

@@ -233,6 +233,39 @@ describe("manifest view", () => {
     expect(lines().some((l) => l.dataset["line"] === "437")).toBe(true);
   });
 
+  test("a long line is read to its end from the keyboard: ← and → scroll it, and still fold a block", async () => {
+    covers("UI.MANIFEST.01");
+    const long = `#EXT-X-DATERANGE:ID="ad-1",START-DATE="2026-12-18T14:21:30.000Z",SCTE35-OUT=0x${"FC30".repeat(80)}`;
+    const text: ManifestText = {
+      uri: "https://cdn.example/vod/index.m3u8",
+      lines: [manifestLine(1, "#EXTM3U"), manifestLine(2, long), reconstructedLine(0, "seg_0.ts"), manifestLine(3, "seg_1.ts")],
+    };
+    renderWithApp(<ManifestView manifest={tree()} />, { transport: engine({ "variant:1": text }), state: READY });
+    await waitFor(() => expect(lines().length).toBeGreaterThan(0));
+    const grid = screen.getByTestId("mf-text-area");
+    const scroller = screen.getByTestId("mf-scroller");
+    act(() => grid.focus());
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(activeRow()).toHaveAttribute("data-line", "2");
+    for (let k = 0; k < 5; k++) fireEvent.keyDown(grid, { key: "ArrowRight" });
+    expect(scroller.scrollLeft).toBe(5 * 64);
+    fireEvent.keyDown(grid, { key: "ArrowLeft" });
+    expect(scroller.scrollLeft).toBe(4 * 64);
+    for (let k = 0; k < 10; k++) fireEvent.keyDown(grid, { key: "ArrowLeft" });
+    expect(scroller.scrollLeft).toBe(0);
+    // Sur un bloc reconstitué, ← et → le replient et le déplient, sans défilement.
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(activeRow()).toHaveAttribute("data-testid", "mf-block");
+    fireEvent.keyDown(grid, { key: "ArrowLeft" });
+    expect(activeRow()).toHaveAttribute("aria-expanded", "false");
+    fireEvent.keyDown(grid, { key: "ArrowRight" });
+    expect(activeRow()).toHaveAttribute("aria-expanded", "true");
+    expect(scroller.scrollLeft).toBe(0);
+    expect(grid).toHaveFocus();
+    expect(grid.getAttribute("data-tip")).toContain("← et → sur une ligne");
+  });
+
   test("the margin counter selects the line's most severe message in the report", async () => {
     covers("UI.MANIFEST.01", "RPT.POS.01");
     const pos = (line: number) => ({ manifest: { playlist: { type: "variant" as const, variant: 1 }, line } });

@@ -824,8 +824,17 @@ const FALLBACK_BASE: &str = "http://base.invalid/";
 /// Référence `r` résolue par `Url::join` (l'analyseur du moteur) sur `base`, puis sur la base de
 /// repli : l'URL obtenue si elle porte des identifiants, sinon `None`.
 fn with_credentials(r: &str, base: Option<&url::Url>) -> Option<url::Url> {
+    // Base sans ses propres identifiants (URL saisie avec `user:pass@`) : `Url::join` les recopie
+    // sur toute référence relative, qui serait alors réécrite à tort. Seule une référence qui
+    // apporte son propre userinfo en porte après résolution.
+    let base = base.map(|b| {
+        let mut b = b.clone();
+        let _ = b.set_username("");
+        let _ = b.set_password(None);
+        b
+    });
     let fallback = url::Url::parse(FALLBACK_BASE).ok();
-    [base, fallback.as_ref()]
+    [base.as_ref(), fallback.as_ref()]
         .into_iter()
         .flatten()
         .filter_map(|b| b.join(r).ok())
@@ -1172,6 +1181,47 @@ pub(crate) fn manifest_structure(
 
 #[cfg(test)]
 mod tests {
+
+    /// Maître ouverte par une URL à identifiants : ses références relatives restent le texte du
+    /// fichier, octet pour octet (relecture de la Tâche 17b, I2).
+    #[test]
+    #[ma_trace::covers("UI.MANIFEST.01")]
+    fn manifest_text_keeps_relative_references_under_a_base_with_credentials() {
+        // Base saisie avec identifiants (maître ouverte par `https://user:pw@…`) : les références
+        // relatives restent octet pour octet ; seules celles qui portent un userinfo sont masquées.
+        let creds = url::Url::parse("https://user:pw@cdn.example/live/master.m3u8").unwrap();
+        let playlist = [
+            "#EXTM3U",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"fra\",URI=\"audio/fra.m3u8\"",
+            "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"../keys/k1\"",
+            "#EXT-X-STREAM-INF:BANDWIDTH=6000000",
+            "1080p/index.m3u8",
+            "/abs/720p.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000",
+            "https://u2:p2@other.example/540p.m3u8",
+            "#EXT-X-I-FRAME-STREAM-INF:URI=\"//u3:p3@other.example/if.m3u8\"",
+        ];
+        let shown: Vec<String> = playlist
+            .iter()
+            .map(|l| mask_credentials(l, Some(&creds)).into_owned())
+            .collect();
+        assert_eq!(shown.len(), playlist.len());
+        assert_eq!(shown[..7], playlist[..7]);
+        for l in &playlist[..7] {
+            assert!(
+                matches!(
+                    mask_credentials(l, Some(&creds)),
+                    std::borrow::Cow::Borrowed(_)
+                ),
+                "{l}"
+            );
+        }
+        assert_eq!(shown[7], "https://other.example/540p.m3u8");
+        assert_eq!(
+            shown[8],
+            "#EXT-X-I-FRAME-STREAM-INF:URI=\"https://other.example/if.m3u8\""
+        );
+    }
 
     /// Identifiants des références d'une playlist masqués par l'analyseur qui les résout, sous
     /// toutes leurs formes (revue de sécurité de la Tâche 17b).
