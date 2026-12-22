@@ -78,6 +78,16 @@ else
   echo "FFmpeg du système (paquet $version : libavcodec liée)"
 fi
 media-analyzer --version
+# Autorités du système pour les URL HTTPS (rustls les lit au démarrage du client HTTP) : dépendance
+# du paquet, et magasin présent après l'installation.
+if ! dpkg-deb -f "$deb" Depends | grep -q -w ca-certificates; then
+  echo "::error::ca-certificates absent des dépendances du paquet"
+  exit 1
+fi
+if [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+  echo "::error::/etc/ssl/certs/ca-certificates.crt absent ou vide après l'installation"
+  exit 1
+fi
 # Aucun crochet de test dans le binaire livré (feature test-hooks) : mêmes marqueurs que
 # `TEST_HOOK_MARKERS` de xtask/src/package.rs, déjà vérifiés par `cargo xtask package`.
 hooks='MA_TEST_(DIALOG|LOG|HOLD_INDEX)|test_drop|test_frame_stats'

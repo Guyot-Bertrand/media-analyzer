@@ -69,7 +69,9 @@ bureau (WebKitGTK). Avec --browser, le moteur est servi sur un port libre de 127
 l'interface s'ouvre dans le navigateur."""
 section = "video"
 priority = "optional"
-depends = "$auto, xdg-utils"
+# `ca-certificates` : autorités du système lues par rustls pour les URL HTTPS (M8a), absentes d'une
+# Ubuntu minimale (conteneur 22.04).
+depends = "$auto, xdg-utils, ca-certificates"
 # Notifications du bureau des erreurs du lancement depuis le menu (`notify-send`), facultatives.
 recommends = "libnotify-bin"
 assets = [
@@ -114,6 +116,8 @@ fi
 [package.metadata.generate-rpm.requires]
 ffmpeg-libs = "*"
 xdg-utils = "*"
+# Autorités du système lues par rustls pour les URL HTTPS (M8a).
+ca-certificates = "*"
 
 # Notifications du bureau des erreurs du lancement depuis le menu (`notify-send`), facultatives.
 [package.metadata.generate-rpm.recommends]
