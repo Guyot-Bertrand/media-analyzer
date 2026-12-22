@@ -23,6 +23,17 @@ const LABELS: Record<string, string> = {
   "tr101290.ignore_tei": "set-tei",
   "tr101290.mean_rate_window_s": "set-rate-window",
   "tr101290.pid_missing_all_streams": "set-pid-all",
+  network: "set-sec-network",
+  "network.connect_timeout_ms": "set-net-connect",
+  "network.read_timeout_ms": "set-net-read",
+  "network.retries": "set-net-retries",
+  "network.ca_file": "set-net-ca",
+  "network.insecure_tls": "set-net-insecure",
+  workspace: "set-sec-workspace",
+  "workspace.max_size_mib": "set-ws-max",
+  ott: "set-sec-ott",
+  "ott.reconstruct": "set-ott-recon",
+  "ott.align_tolerance_ms": "set-ott-tolerance",
 };
 
 export function overriddenLabel(path: string, t: Translate): string {

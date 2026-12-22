@@ -1,13 +1,43 @@
-// Dossier de travail des réglages (SET.LOG.01) : saisie d'un chemin, dossiers proposés par l'hôte
-// (`Host.complete`, flèches, Entrée retient le dossier proposé sans valider le dialogue).
+// Chemin des réglages : dossier de travail (WORK.MAX.01, mode `dir`) ou fichier de CA (NET.TLS.01,
+// mode `file`). Saisie d'un chemin, entrées proposées par l'hôte (`Host.complete` : dossiers, et
+// fichiers en mode `file`) ; flèches, Entrée retient l'entrée proposée sans valider le dialogue.
+// Un dossier retenu relance la complétion, un fichier la clôt. Un échec de complétion est
+// journalisé sans le chemin saisi (donnée personnelle).
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { useHost } from "../../store/context";
 import { dirOf } from "../ExportDialog/ExportDialog";
 import { Tooltip } from "../Tooltip/Tooltip";
 
-/** Dossier de travail : saisie d'un chemin, dossiers proposés par l'hôte (`Host.complete`). */
-export function WorkDirField({ value, onChange }: { value: string; onChange: (v: string) => void }): JSX.Element {
+/** Libellés d'un champ de chemin (clés de traduction). */
+export interface PathFieldText {
+  label: string;
+  tip: string;
+  placeholder: string;
+  suggestions: string;
+}
+
+const WORK_DIR_TEXT: PathFieldText = {
+  label: "set-work-dir",
+  tip: "set-work-dir-tip",
+  placeholder: "set-work-dir-placeholder",
+  suggestions: "set-work-dir-suggestions",
+};
+
+/** Champ de chemin : saisie, dossiers (et fichiers en mode `file`) proposés par l'hôte. */
+export function WorkDirField({
+  value,
+  onChange,
+  mode = "dir",
+  text = WORK_DIR_TEXT,
+  testId,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  mode?: "dir" | "file";
+  text?: PathFieldText;
+  testId?: string;
+}): JSX.Element {
   const t = useT();
   const host = useHost();
   const id = useId();
@@ -35,16 +65,28 @@ export function WorkDirField({ value, onChange }: { value: string; onChange: (v:
       (entries) => {
         if (n !== asked.current) return;
         const dir = dirOf(v);
-        const dirs = entries.filter((e) => e.isDir).map((e) => `${dir}${e.name}/`);
-        setSuggestions(dirs);
-        setExpanded(dirs.length > 0);
+        const found = entries.filter((e) => e.isDir || mode === "file").map((e) => (e.isDir ? `${dir}${e.name}/` : `${dir}${e.name}`));
+        setSuggestions(found);
+        setExpanded(found.length > 0);
       },
       (e: unknown) => {
         if (n !== asked.current) return;
-        console.error("work dir completion failed", e);
+        console.error("path completion failed", e instanceof Error ? e.name : typeof e);
         setFailed(true);
       },
     );
+  };
+  /** Entrée proposée retenue : un dossier relance la complétion, un fichier la clôt. */
+  const pick = (s: string): void => {
+    if (s.endsWith("/")) {
+      edit(s);
+      return;
+    }
+    asked.current += 1;
+    onChange(s);
+    setSuggestions([]);
+    setExpanded(false);
+    setActive(-1);
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>): void => {
     const n = suggestions.length;
@@ -61,7 +103,7 @@ export function WorkDirField({ value, onChange }: { value: string; onChange: (v:
       e.preventDefault();
       e.stopPropagation();
       const s = suggestions[active];
-      if (s !== undefined) edit(s);
+      if (s !== undefined) pick(s);
     } else if (e.key === "Escape" && expanded) {
       e.preventDefault();
       e.stopPropagation();
@@ -73,17 +115,18 @@ export function WorkDirField({ value, onChange }: { value: string; onChange: (v:
   const listId = `${id}-list`;
   return (
     <div className="set-path">
-      <Tooltip content={t("set-work-dir-tip")}>
+      <Tooltip content={t(text.tip)}>
         <input
           type="text"
           role="combobox"
           className="set-input set-path-input mono"
-          aria-label={t("set-work-dir")}
+          aria-label={t(text.label)}
           aria-autocomplete="list"
           aria-expanded={shown}
           aria-controls={listId}
           aria-activedescendant={shown && active >= 0 ? `${id}-opt-${active}` : undefined}
-          placeholder={t("set-work-dir-placeholder")}
+          placeholder={t(text.placeholder)}
+          data-testid={testId}
           spellCheck={false}
           autoComplete="off"
           value={value}
@@ -91,7 +134,7 @@ export function WorkDirField({ value, onChange }: { value: string; onChange: (v:
           onKeyDown={onKey}
         />
       </Tooltip>
-      <ul id={listId} role="listbox" aria-label={t("set-work-dir-suggestions")} className="set-path-list" hidden={!shown}>
+      <ul id={listId} role="listbox" aria-label={t(text.suggestions)} className="set-path-list" hidden={!shown}>
         {suggestions.map((s, i) => (
           <li
             key={s}
@@ -100,7 +143,7 @@ export function WorkDirField({ value, onChange }: { value: string; onChange: (v:
             aria-selected={i === active}
             className="set-path-option mono"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => edit(s)}
+            onClick={() => pick(s)}
           >
             {s}
           </li>

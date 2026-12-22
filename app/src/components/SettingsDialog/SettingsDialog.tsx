@@ -1,6 +1,7 @@
 // Fenêtre des réglages (Reglages.dc.html, SET.PANEL.01) : sections Affichage, Journaux,
-// TS / TR 101 290 et Vidéo (un fichier chacune), ouverte sur la section de la vue courante ;
-// « Tout cocher » par section ; Annuler (Échap), Appliquer, OK (Entrée). Dialogue modal : focus
+// TS / TR 101 290, Vidéo, Réseau, Espace de travail et OTT (un fichier chacune), ouverte sur la
+// section de la vue courante ; « Tout cocher » par section qui a des cases à cocher en bloc
+// (ni Réseau, où « Ignorer les erreurs de certificat » se coche seul, ni Espace de travail) ; Annuler (Échap), Appliquer, OK (Entrée). Dialogue modal : focus
 // piégé, rendu à l'élément d'origine à la fermeture. Les réglages sont relus à l'ouverture (le
 // moteur a pu les changer : extension mémorisée, langue de la barre d'état) ; à l'application,
 // seuls les champs modifiés dans le dialogue s'écrivent, sur les réglages relus juste avant
@@ -22,6 +23,8 @@ import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { DisplaySection } from "./DisplaySection";
 import { LogsSection } from "./LogsSection";
+import { NetworkSection } from "./NetworkSection";
+import { OttSection } from "./OttSection";
 import { overriddenLabel } from "./overridden";
 import {
   SETTINGS_SECTIONS,
@@ -39,6 +42,7 @@ import {
 } from "./model";
 import { TrSection } from "./TrSection";
 import { VideoSection } from "./VideoSection";
+import { WorkspaceSection } from "./WorkspaceSection";
 import "./SettingsDialog.css";
 
 export type { SettingsSection } from "./model";
@@ -48,7 +52,13 @@ const SECTIONS: Record<SettingsSection, (p: SectionProps) => JSX.Element> = {
   logs: LogsSection,
   tr101290: TrSection,
   video: VideoSection,
+  network: NetworkSection,
+  workspace: WorkspaceSection,
+  ott: OttSection,
 };
+
+/** Note du pied de la fenêtre, selon la section. */
+const FOOT_NOTES: Partial<Record<SettingsSection, string>> = { tr101290: "set-tr-note", network: "set-net-note" };
 
 type Status =
   | { kind: "idle" }
@@ -209,6 +219,7 @@ export function SettingsDialog({
   };
 
   const Section = SECTIONS[section];
+  const footNote = FOOT_NOTES[section];
   const checks = draft === null ? null : checksOf(section, draft);
   const allOn = checks !== null && checks.on.every(Boolean);
   const clampedMessages =
@@ -328,17 +339,19 @@ export function SettingsDialog({
                 <div className="set-panel-head">
                   <h2 className="set-panel-title">{sectionTitle(section)}</h2>
                   <div className="set-spacer" />
-                  <Tooltip content={t("set-check-all-tip")}>
-                    <label className="set-all">
-                      <input
-                        type="checkbox"
-                        checked={allOn}
-                        data-testid="settings-check-all"
-                        onChange={() => edit(checks.set(!allOn))}
-                      />
-                      {t("set-check-all")}
-                    </label>
-                  </Tooltip>
+                  {checks.on.length > 0 && (
+                    <Tooltip content={t("set-check-all-tip")}>
+                      <label className="set-all">
+                        <input
+                          type="checkbox"
+                          checked={allOn}
+                          data-testid="settings-check-all"
+                          onChange={() => edit(checks.set(!allOn))}
+                        />
+                        {t("set-check-all")}
+                      </label>
+                    </Tooltip>
+                  )}
                 </div>
                 <p className="set-desc">{t(`set-sec-${section}-desc`)}</p>
                 <Section draft={draft} edit={edit} invalid={invalid} />
@@ -354,7 +367,7 @@ export function SettingsDialog({
           </ul>
         )}
         <div className="set-foot">
-          {section === "tr101290" && <span className="set-foot-note">{t("set-tr-note")}</span>}
+          {footNote !== undefined && <span className="set-foot-note">{t(footNote)}</span>}
           {footStatus}
           <div className="set-spacer" />
           <Tooltip content={t("set-cancel-tip")}>

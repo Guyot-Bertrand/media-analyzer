@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
+import { covers } from "../../test/covers";
 import { syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { NETWORK_DEFAULTS, OTT_DEFAULTS, WORKSPACE_DEFAULTS } from "./model";
 import { overriddenLabel } from "./overridden";
 
 /** Traduction factice : clé et arguments. */
@@ -19,5 +21,14 @@ describe("overriddenLabel", () => {
     const fields = Object.keys(syntheticSettings().tr101290);
     expect(fields.length).toBeGreaterThan(0);
     for (const f of fields) expect(overriddenLabel(`tr101290.${f}`, t), f).not.toBe(`tr101290.${f}`);
+  });
+
+  test("network, workspace and ott settings have a readable label", () => {
+    covers("UI.SET.01");
+    const sections = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS };
+    for (const [section, fields] of Object.entries(sections)) {
+      expect(overriddenLabel(section, t)).toBe(`set-sec-${section}`);
+      for (const f of Object.keys(fields)) expect(overriddenLabel(`${section}.${f}`, t), f).not.toBe(`${section}.${f}`);
+    }
   });
 });
