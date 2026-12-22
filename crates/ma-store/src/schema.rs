@@ -17,7 +17,9 @@
 //!   `(id, pid)` (dépliage d'un groupe), `(severity)` (filtre de gravité, position dans la barre de
 //!   défilement), `(pid)`, `(run, seq)` (suppression d'une analyse remplacée, rang par marques) et
 //!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` partiel sur les messages sans
-//!   `decode_idx` (messages situés par leur position dans une image) ;
+//!   `decode_idx` (messages situés par leur position dans une image) ; position d'un message de
+//!   manifeste (`manifest_playlist`, `manifest_line` : paramètres `playlist` et `line`, `NULL`
+//!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ;
 //! - `message_marks` : `seq` du message de rang `k × MARK_STEP` de chaque analyse (rang d'une
 //!   ligne du rapport sans `OFFSET` long), index `(run, seq)` (plus grande marque sous un `seq`) ;
 //! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family)`
@@ -31,13 +33,15 @@
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
 //!
-//! Version 15 (M8a, Tâche 13) : table `events` ; la 14 (M8-0) avait ajouté `track_segments` et
-//! l'index partiel des unités sans instant.
+//! Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` et
+//! leur index partiel ; la 15 (M8a, Tâche 13) avait ajouté la table `events`, la 14 (M8-0)
+//! `track_segments` et l'index partiel des unités sans instant. Une base n'est jamais rouverte
+//! (jetable, créée à l'ouverture d'une session) : aucune migration.
 
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "15";
+pub(crate) const SCHEMA_VERSION: &str = "16";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -104,13 +108,16 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              severity INTEGER NOT NULL, family INTEGER NOT NULL, sub_family TEXT NOT NULL,
              offset INTEGER, pid INTEGER, decode_idx INTEGER, params TEXT NOT NULL,
              packet INTEGER, program INTEGER, arrival INTEGER, cause_ind TEXT,
-             cause_packet INTEGER, arrival_source INTEGER);
+             cause_packet INTEGER, arrival_source INTEGER, manifest_playlist TEXT,
+             manifest_line INTEGER);
          CREATE INDEX messages_key ON messages(id, pid);
          CREATE INDEX messages_severity ON messages(severity);
          CREATE INDEX messages_pid ON messages(pid);
          CREATE INDEX messages_run ON messages(run, seq);
          CREATE INDEX messages_frame ON messages(decode_idx, pid) WHERE decode_idx IS NOT NULL;
          CREATE INDEX messages_span ON messages(offset) WHERE decode_idx IS NULL;
+         CREATE INDEX messages_manifest ON messages(manifest_playlist, manifest_line)
+             WHERE manifest_line IS NOT NULL;
          CREATE TABLE message_marks(
              run INTEGER NOT NULL, k INTEGER NOT NULL, seq INTEGER NOT NULL,
              PRIMARY KEY(run, k)) WITHOUT ROWID;

@@ -1584,7 +1584,14 @@ export type ReportFilter = { severities?: Array<Severity>, families?: Array<Fami
 /**
  * Identifiants Fluent.
  */
-ids?: Array<string>, text?: string | null, };
+ids?: Array<string>, text?: string | null,
+/**
+ * Ajout v1 (M8a, Tâche 17c, UI.MANIFEST.01) : messages de cette ligne de cette playlist
+ * seulement (ceux dont `ReportRow::manifest` la désigne). Sous ce critère, `muted` des
+ * compteurs vaut 0 et chaque groupe compte ses messages enregistrés (`stored == total`) :
+ * une occurrence en sourdine n'a pas de ligne, comme sous une recherche.
+ */
+manifest?: ManifestPos | null, };
 
 /**
  * Début d'une page.

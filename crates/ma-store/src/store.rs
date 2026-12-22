@@ -1728,8 +1728,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("15".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "15");
+        assert_eq!(version, Value::Text("16".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "16");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

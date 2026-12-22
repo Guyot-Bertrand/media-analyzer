@@ -64,8 +64,8 @@ pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::{CACHE_FULL, MESSAGES, WORKSPACE_BUSY, WORKSPACE_FULL, WORKSPACE_LOW_DISK};
 pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};
 pub use report::{
-    FrameScope, MARK_STEP, MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, NodeCounts,
-    PageAt, PageFrom, PidSel, RunScope, StoreSink,
+    FrameScope, MARK_STEP, MESSAGE_BATCH, ManifestSel, MessageCounts, MessageFilter, MessageGroup,
+    NodeCounts, PageAt, PageFrom, PidSel, RunScope, StoreSink,
 };
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};

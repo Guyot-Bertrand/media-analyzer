@@ -347,6 +347,12 @@ pub(crate) const EXPORT_FILTER_TEXT: MsgDef = MsgDef {
     id: "export-filter-text",
     params: &["text"],
 };
+/// Critère du filtre : ligne d'une playlist de manifeste (`playlist` : `master`, `variant` ou
+/// `rendition` ; `number` : rang de la variante ou du rendu, 0 pour la maître).
+pub(crate) const EXPORT_FILTER_MANIFEST: MsgDef = MsgDef {
+    id: "export-filter-manifest",
+    params: &["line", "playlist", "number"],
+};
 /// Titre de colonne : Type.
 pub(crate) const EXPORT_COL_TYPE: MsgDef = MsgDef {
     id: "export-col-type",
@@ -1068,6 +1074,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FILTER_IDS,
     EXPORT_FILTER_SEPARATOR,
     EXPORT_FILTER_TEXT,
+    EXPORT_FILTER_MANIFEST,
     EXPORT_COL_TYPE,
     EXPORT_COL_FAMILY,
     EXPORT_COL_SUB_FAMILY,

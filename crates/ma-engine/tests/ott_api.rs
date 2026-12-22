@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use common::{WAIT, engine_with_ffmpeg};
 use ma_engine::Engine;
 use ma_engine::api::{
-    AnalysisKind, ApiError, Event, JobResult, ManifestLineKind, ManifestPos, ManifestRef,
-    NetworkSettings, NodeKind, OttSettings, Reply, ReportFilter, ReportFrom, RunState, SessionId,
-    SessionState, Settings, StructureNode,
+    AnalysisKind, ApiError, Event, ExportFormat, FamilyName, JobResult, JobState, Locale,
+    ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings, Reply,
+    ReportExport, ReportFilter, ReportFrom, RunState, SessionId, SessionState, Settings,
+    StructureNode,
 };
 use ma_engine::events::EventReceiver;
 use ma_testkit::hls::{HlsFixture, HlsSpec};
@@ -383,6 +384,160 @@ fn report_row_has_manifest_line() {
             line: u32::try_from(line).unwrap(),
         })
     );
+}
+
+/// Variante 0 de la fixture principale analysée, contrôle fini, avec deux `EXTINF` au-delà de
+/// `EXT-X-TARGETDURATION` (deux lignes en message).
+fn two_long_extinf() -> (HlsFixture, TestServer, common::TestEngine, SessionId) {
+    let fx = HlsFixture::build(&main_spec());
+    let playlist = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&playlist).expect("playlist");
+    std::fs::write(
+        &playlist,
+        text.replacen("#EXTINF:2.000,", "#EXTINF:4.000,", 2),
+    )
+    .expect("playlist modifiée");
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let id = t.analyze_variant(id, Some(0)).expect("analyze_variant");
+    wait_ready(&t.rx, id);
+    wait_index(&t);
+    wait_control(&t, id);
+    (fx, server, t, id)
+}
+
+/// Texte de l'export du rapport de `id` sous `filter`, en anglais.
+fn export_text(t: &common::TestEngine, id: SessionId, filter: ReportFilter) -> String {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = dir.path().join("rapport.txt");
+    let a = t
+        .export_report(
+            id,
+            ReportExport {
+                path: path.to_str().expect("UTF-8").to_owned(),
+                format: ExportFormat::Text,
+                filter,
+                lang: Some(Locale::En),
+            },
+        )
+        .expect("export");
+    let end = common::wait_job(&t.rx, a.value.job, WAIT);
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+    std::fs::read_to_string(&path).expect("export lu")
+}
+
+/// Filtre du rapport par ligne de manifeste (Tâche 17c) : pages, compteurs, groupes et export
+/// ne gardent que les messages de cette ligne de cette playlist, combinés aux autres critères ;
+/// une playlist ou une ligne sans message ne rend rien.
+#[ma_trace::covers("UI.MANIFEST.01", "RPT.POS.01")]
+#[test]
+fn report_filters_by_manifest_line() {
+    let (_fx, _server, t, id) = two_long_extinf();
+    let page = |filter: ReportFilter| {
+        value(
+            &t,
+            t.report_page(id, filter, ReportFrom::Start, 500),
+            JobResult::into_report_page,
+        )
+    };
+    let all = page(ReportFilter::default());
+    assert!(all.total < 500, "{}", all.total);
+    let over: Vec<ManifestPos> = all
+        .rows
+        .iter()
+        .filter(|r| r.description.id == "hls-extinf-over-target")
+        .filter_map(|r| r.manifest)
+        .collect();
+    assert_eq!(over.len(), 2, "{over:?}");
+    let pos = over[0];
+    let on = |extra: ReportFilter| ReportFilter {
+        manifest: Some(pos),
+        ..extra
+    };
+    let want: Vec<u64> = all
+        .rows
+        .iter()
+        .filter(|r| r.manifest == Some(pos))
+        .map(|r| r.seq)
+        .collect();
+    let got = page(on(ReportFilter::default()));
+    assert_eq!(got.rows.iter().map(|r| r.seq).collect::<Vec<_>>(), want);
+    assert_eq!(got.total, want.len() as u64);
+    assert!(got.rows.iter().all(|r| r.manifest == Some(pos)));
+    // L'autre ligne en message n'y est pas.
+    assert!(got.rows.iter().all(|r| r.manifest != Some(over[1])));
+    let severity = got.rows[0].severity;
+    let counts = value(
+        &t,
+        t.report_counts(id, on(ReportFilter::default())),
+        JobResult::into_report_counts,
+    );
+    assert_eq!(
+        counts.errors + counts.warnings + counts.infos,
+        want.len() as u64
+    );
+    assert_eq!(counts.muted, 0);
+    let groups = value(
+        &t,
+        t.report_groups(id, on(ReportFilter::default())),
+        JobResult::into_report_groups,
+    );
+    assert_eq!(
+        groups.groups.iter().map(|g| g.stored).sum::<u64>(),
+        want.len() as u64
+    );
+    assert!(
+        groups
+            .groups
+            .iter()
+            .any(|g| g.id == "hls-extinf-over-target")
+    );
+    // Combiné : gravité et famille.
+    let same = page(on(ReportFilter {
+        severities: vec![severity],
+        families: vec![FamilyName::Hls],
+        ..ReportFilter::default()
+    }));
+    assert!(same.rows.iter().any(|r| r.seq == got.rows[0].seq));
+    assert!(same.rows.iter().all(|r| r.severity == severity));
+    assert_eq!(
+        page(on(ReportFilter {
+            families: vec![FamilyName::Transport],
+            ..ReportFilter::default()
+        }))
+        .total,
+        0
+    );
+    // Playlist inconnue, ligne sans message.
+    for p in [
+        ManifestPos {
+            playlist: ManifestRef::Variant { variant: 9 },
+            line: pos.line,
+        },
+        ManifestPos {
+            playlist: pos.playlist,
+            line: 100_000,
+        },
+    ] {
+        let none = ReportFilter {
+            manifest: Some(p),
+            ..ReportFilter::default()
+        };
+        assert_eq!(page(none.clone()).rows.len(), 0);
+        let c = value(&t, t.report_counts(id, none), JobResult::into_report_counts);
+        assert_eq!(c.errors + c.warnings + c.infos + c.muted, 0);
+    }
+    // Export texte : le filtre rappelé, une ligne par message de la ligne.
+    let out = export_text(&t, id, on(ReportFilter::default()));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[2],
+        format!("Filter: line {} of the playlist of variant 0", pos.line)
+    );
+    // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), une vide, les titres, puis les
+    // messages.
+    assert_eq!(lines.len(), 7 + want.len(), "{out}");
 }
 
 #[ma_trace::covers("HLS.CHECK.15")]

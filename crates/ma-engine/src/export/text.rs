@@ -17,8 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ma_core::MsgDef;
 
 use crate::api::{
-    ArrivalSource, FamilyName, MsgRef, ParamValue, PidFilter, ReportCounts, ReportFilter,
-    ReportRow, Severity,
+    ArrivalSource, FamilyName, ManifestRef, MsgRef, ParamValue, PidFilter, ReportCounts,
+    ReportFilter, ReportRow, Severity,
 };
 use crate::fluent::Renderer;
 use crate::messages;
@@ -148,6 +148,21 @@ impl TextExport {
         if let Some(t) = f.text.as_deref().filter(|t| !t.trim().is_empty()) {
             parts.push(self.with(messages::EXPORT_FILTER_TEXT, vec![("text", text(t))]));
         }
+        if let Some(m) = f.manifest {
+            let (playlist, number) = match m.playlist {
+                ManifestRef::Master => ("master", 0),
+                ManifestRef::Variant { variant } => ("variant", variant),
+                ManifestRef::Rendition { rendition } => ("rendition", rendition),
+            };
+            parts.push(self.with(
+                messages::EXPORT_FILTER_MANIFEST,
+                vec![
+                    ("line", ParamValue::UInt(u64::from(m.line))),
+                    ("playlist", text(playlist)),
+                    ("number", ParamValue::UInt(u64::from(number))),
+                ],
+            ));
+        }
         (!parts.is_empty()).then(|| parts.join(&self.plain(messages::EXPORT_FILTER_SEPARATOR)))
     }
 
@@ -235,7 +250,7 @@ impl TextExport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{ArrivalSource, FrameRef, Locale};
+    use crate::api::{ArrivalSource, FrameRef, Locale, ManifestPos};
 
     #[test]
     fn dates_are_iso8601_utc() {
@@ -415,6 +430,7 @@ mod tests {
             pids: vec![PidFilter::Pid { pid: 0x101 }, PidFilter::None],
             ids: vec!["ts-cc-gap".to_owned()],
             text: Some("continuité".to_owned()),
+            manifest: None,
         };
         let en = TextExport::new(Renderer::new(Locale::En));
         let h = en.header("f.ts", "d", &filter, &counts, None);
@@ -447,6 +463,58 @@ mod tests {
                 .unwrap()
                 .contains("Erreur, Avertissement\u{202f}; familles"),
             "{fr_filter}"
+        );
+    }
+
+    /// Rappel du filtre par ligne de manifeste (Tâche 17c), dans les deux langues, combiné à un
+    /// autre critère ; jamais d'URL (la playlist est nommée par sa nature et son rang).
+    #[ma_trace::covers("UI.MANIFEST.01", "RPT.EXPORT.01")]
+    #[test]
+    fn header_names_the_manifest_line() {
+        let counts = ReportCounts {
+            errors: 1,
+            warnings: 0,
+            infos: 0,
+            muted: 0,
+            runs: vec![0],
+        };
+        let at = |playlist, line| ReportFilter {
+            manifest: Some(ManifestPos { playlist, line }),
+            ..ReportFilter::default()
+        };
+        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let en = TextExport::new(Renderer::new(Locale::En));
+        let line = |x: &TextExport, f: &ReportFilter| {
+            x.header("f.m3u8", "d", f, &counts, None)
+                .lines()
+                .nth(2)
+                .unwrap()
+                .to_owned()
+        };
+        let variant = at(ManifestRef::Variant { variant: 2 }, 37);
+        assert_eq!(
+            line(&fr, &variant),
+            "Filtre\u{a0}: ligne\u{a0}37 de la playlist de la variante\u{a0}2"
+        );
+        assert_eq!(
+            line(&en, &variant),
+            "Filter: line 37 of the playlist of variant 2"
+        );
+        assert_eq!(
+            line(&fr, &at(ManifestRef::Master, 1_234)),
+            "Filtre\u{a0}: ligne\u{a0}1234 de la playlist maître"
+        );
+        assert_eq!(
+            line(&en, &at(ManifestRef::Rendition { rendition: 1 }, 5)),
+            "Filter: line 5 of the playlist of rendition 1"
+        );
+        let both = ReportFilter {
+            severities: vec![Severity::Error],
+            ..variant
+        };
+        assert_eq!(
+            line(&en, &both),
+            "Filter: types Error; line 37 of the playlist of variant 2"
         );
     }
 }

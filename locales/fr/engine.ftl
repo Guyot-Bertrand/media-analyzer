@@ -338,6 +338,11 @@ export-filter-no-pid = sans PID
 export-filter-ids = identifiants { $values }
 export-filter-separator = { " ; " }
 export-filter-text = texte « { $text } »
+export-filter-manifest = ligne { $line } de { $playlist ->
+    [master] la playlist maître
+    [rendition] la playlist du rendu { $number }
+   *[variant] la playlist de la variante { $number }
+}
 export-col-type = Type
 export-col-family = Famille
 export-col-sub-family = Sous-famille
