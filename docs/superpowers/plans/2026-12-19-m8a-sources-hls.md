@@ -854,7 +854,7 @@ pub(crate) struct ManifestState {
 - Produit (requêtes JSON, ajoutées à `with_json_methods!`) :
 ```rust
 pub struct OpenUrlRequest { pub url: String }                                            // open_url -> SessionId
-pub struct AnalyzeVariantRequest { pub session: SessionId, pub variant: u32 }             // analyze_variant -> SessionId (nouvelle session, manifeste gardé)
+pub struct AnalyzeVariantRequest { pub session: SessionId, pub variant: Option<u32> }     // analyze_variant -> SessionId (nouvelle session, manifeste gardé) ; None = retour au manifeste seul, accepté aussi sur une session dérivée en ouverture dont il annule l'attente (Ruling 27)
 pub struct AnalyzeRenditionRequest { pub session: SessionId, pub rendition: u32 }         // analyze_rendition -> SessionId
 pub struct SegmentsRequest { pub session: SessionId, pub from: u32, pub count: u32 }      // segments -> Reply<SegmentPage>
 pub struct SegmentDetailRequest { pub session: SessionId, pub segment: u32 }              // segment_detail -> Reply<SegmentDetail>
