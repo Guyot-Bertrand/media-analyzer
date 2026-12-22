@@ -8,7 +8,11 @@
 //! changements de l'arbre faits depuis sont censés corriger les tests en échec, et sont listés.
 //! Sinon la relance est refusée, avec la commande à lancer. La relance ne repasse ni les étapes
 //! hors tests (formatage, clippy, couverture, fuzzing, types, lint, constructions) ni les tests
-//! qui passaient : la passe complète reste due avant une fusion, et `--release` en exige une.
+//! qui passaient : une partie relancée verte est `rerun_passed`, jamais `passed` ; seule une
+//! passe la rend `passed`. Une partie seule (`--rust`, `--ui`) ne reprend pour la traçabilité
+//! que l'autre partie `passed` au commit `HEAD`. Rien à relancer : pas de traçabilité, et un
+//! échec si `HEAD` ou l'arbre ont changé depuis la passe (aucun test n'a tourné sur ce code).
+//! La passe complète reste due avant une fusion, et `--release` en exige une.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -25,6 +29,10 @@ pub(crate) enum State {
     Running,
     /// Toutes les étapes vertes.
     Passed,
+    /// Tests en échec de la passe relancés et verts par `--rerun-failed`, à `head` : ce n'est pas
+    /// une passe verte (le code changé depuis la passe n'a pas été testé), jamais reprise pour la
+    /// traçabilité d'une autre partie.
+    RerunPassed { head: String },
     /// Toutes les étapes ont tourné ; ces étapes de tests ont des tests en échec, consignés dans
     /// leurs fichiers de résultats.
     TestsFailed { steps: Vec<String> },
@@ -145,7 +153,7 @@ pub(crate) fn rerun_refusal(
                      la corriger, puis lancer `cargo xtask ci {flag}`"
                 ));
             }
-            State::Passed | State::TestsFailed { .. } => {}
+            State::Passed | State::RerunPassed { .. } | State::TestsFailed { .. } => {}
         }
         if run.commit != head && !is_ancestor(&run.commit) {
             return Some(format!(
@@ -159,13 +167,28 @@ pub(crate) fn rerun_refusal(
 }
 
 /// Vrai si les résultats de la partie `run` peuvent compléter la traçabilité d'une autre partie
-/// lancée seule : passe verte, au commit `head` ou à un de ses ancêtres.
-pub(crate) fn usable(
-    run: Option<&PartRun>,
-    head: &str,
-    is_ancestor: &dyn Fn(&str) -> bool,
-) -> bool {
-    run.is_some_and(|r| r.state == State::Passed && (r.commit == head || is_ancestor(&r.commit)))
+/// lancée seule : passe verte (pas une relance verte) au commit `head`.
+pub(crate) fn usable(run: Option<&PartRun>, head: &str) -> bool {
+    run.is_some_and(|r| r.state == State::Passed && r.commit == head)
+}
+
+/// Vrai si une partie a des tests en échec à relancer.
+pub(crate) fn has_failed_tests(w: &Witness) -> bool {
+    [Part::Rust, Part::Ui].iter().any(|p| {
+        matches!(
+            w.part(*p).map(|r| &r.state),
+            Some(State::TestsFailed { .. })
+        )
+    })
+}
+
+/// Issue de `--rerun-failed` quand rien n'est à relancer : vrai seulement si la passe est celle
+/// du code courant (commit de chaque partie = `head`, aucun fichier changé depuis).
+pub(crate) fn idle_rerun_ok(w: &Witness, head: &str, changed: &[String]) -> bool {
+    changed.is_empty()
+        && [Part::Rust, Part::Ui]
+            .iter()
+            .all(|p| w.part(*p).is_some_and(|r| r.commit == head))
 }
 
 fn short(commit: &str) -> &str {
@@ -294,24 +317,46 @@ mod tests {
     }
 
     #[test]
-    fn other_part_completes_the_trace_only_when_green_on_this_history() {
-        assert!(usable(
-            run("aaa", State::Passed).as_ref(),
+    fn other_part_completes_the_trace_only_when_green_on_head() {
+        assert!(usable(run("aaa", State::Passed).as_ref(), "aaa"));
+        // Une passe verte d'un commit ancêtre ne complète pas la trace (code changé depuis).
+        assert!(!usable(run("aaa", State::Passed).as_ref(), "bbb"));
+        assert!(!usable(run("aaa", tests_failed("vitest")).as_ref(), "aaa"));
+        assert!(!usable(None, "aaa"));
+    }
+
+    /// Revue N1 : une relance verte n'est pas une passe verte ; rien à relancer sur du code changé
+    /// depuis la passe n'est pas un vert.
+    #[test]
+    fn rerun_green_is_not_a_pass_and_idle_rerun_on_changed_code_is_not_green() {
+        let rerun_green = run(
             "aaa",
-            NO_ANCESTOR
-        ));
-        assert!(usable(run("aaa", State::Passed).as_ref(), "bbb", &|c| c == "aaa"));
-        assert!(!usable(
-            run("ccc", State::Passed).as_ref(),
+            State::RerunPassed {
+                head: "bbb".to_owned(),
+            },
+        );
+        assert!(!usable(rerun_green.as_ref(), "aaa"));
+        assert!(!usable(rerun_green.as_ref(), "bbb"));
+        // Une relance verte ne bloque pas la relance de l'autre partie.
+        let w = Witness {
+            rust: rerun_green,
+            ui: run("aaa", tests_failed("vitest")),
+        };
+        assert_eq!(rerun_refusal(Some(&w), "bbb", &|c| c == "aaa"), None);
+        assert!(has_failed_tests(&w));
+
+        let green = Witness {
+            rust: run("aaa", State::Passed),
+            ui: run("aaa", State::Passed),
+        };
+        assert!(!has_failed_tests(&green));
+        assert!(idle_rerun_ok(&green, "aaa", &[]));
+        assert!(!idle_rerun_ok(&green, "bbb", &[]));
+        assert!(!idle_rerun_ok(
+            &green,
             "aaa",
-            NO_ANCESTOR
+            &["crates/ma-hls/src/lib.rs".to_owned()]
         ));
-        assert!(!usable(
-            run("aaa", tests_failed("vitest")).as_ref(),
-            "aaa",
-            NO_ANCESTOR
-        ));
-        assert!(!usable(None, "aaa", NO_ANCESTOR));
     }
 
     #[test]

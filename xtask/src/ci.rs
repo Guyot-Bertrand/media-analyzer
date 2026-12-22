@@ -659,8 +659,8 @@ fn work_dir(root: &Path) -> anyhow::Result<String> {
 /// hors tests en échec arrête la passe ; une étape de tests dont le fichier de résultats consigne
 /// les échecs la laisse continuer, pour que chaque partie lancée aille au bout. Renvoie `false`
 /// en cas d'échec. La traçabilité ne tourne que si tout est vert ; une partie seule (`Rust` ou
-/// `Ui`) la complète avec les résultats de l'autre si sa dernière passe est verte sur
-/// l'historique de `HEAD`, sinon l'annonce sans la lancer.
+/// `Ui`) la complète avec les résultats de l'autre si sa dernière passe est verte au
+/// commit `HEAD` (une relance verte ne compte pas), sinon l'annonce sans la lancer.
 pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
     if scope == Scope::RerunFailed {
         return rerun::run(root);
@@ -674,6 +674,8 @@ pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
     } else {
         Witness::load(root)?.unwrap_or_default()
     };
+    // Une passe rouge ne doit pas laisser affichée la matrice d'une trace antérieure.
+    clear_trace(root)?;
     let m = machine()?;
     let mut green = true;
     let start = |w: &mut Witness, p: Part| -> anyhow::Result<()> {
@@ -690,7 +692,7 @@ pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
         match state {
             State::Failed { .. } => return Ok(false),
             State::TestsFailed { .. } => green = false,
-            State::Passed | State::Running => {}
+            State::Passed | State::RerunPassed { .. } | State::Running => {}
         }
     }
     let ui = if scope == Scope::Rust {
@@ -735,10 +737,10 @@ pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
         } else {
             Part::Rust
         };
-        if !witness::usable(w.part(other), &head, &|c| witness::is_ancestor(root, c)) {
+        if !witness::usable(w.part(other), &head) {
             println!(
-                "==> traçabilité : sans objet (l'autre partie n'a pas de passe verte sur \
-                 l'historique de HEAD : lancer `cargo xtask ci`)"
+                "==> traçabilité : sans objet (l'autre partie n'a pas de passe verte au commit \
+                 HEAD : lancer `cargo xtask ci`)"
             );
             return Ok(true);
         }
@@ -747,6 +749,19 @@ pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
     let trace = trace_args(root, &ui, release);
     let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
     step("traçabilité", &cargo, &trace, root, &[])
+}
+
+/// Sorties de `cargo xtask trace` (dossier par défaut), relatives à la racine.
+const TRACE_OUT: &str = "target/trace";
+
+/// Efface les sorties de la traçabilité (`target/trace/`) : seule une trace de la passe ou de la
+/// relance en cours peut y être lue ensuite.
+fn clear_trace(root: &Path) -> anyhow::Result<()> {
+    let dir = root.join(TRACE_OUT);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
 }
 
 /// Étape des tests Rust (rapport `JUnit` et lcov).

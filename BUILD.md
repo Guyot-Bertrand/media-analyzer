@@ -101,14 +101,20 @@ la passe finit en échec, sans traçabilité. Chaque passe efface d'abord les fi
 ses parties, puis tient un témoin, `target/ci/last-pass.json` : pour la partie Rust et la partie
 interface, le commit de la passe et son état (en cours, verte, tests en échec et leurs étapes, ou
 arrêt sur une étape). Une passe complète repart d'un témoin vide. Une partie seule finit par la
-traçabilité si la dernière passe de l'autre partie est verte sur l'historique de `HEAD`, sinon elle
+traçabilité si la dernière passe de l'autre partie est verte au commit `HEAD`, sinon elle
 l'annonce sans objet. `--release` (garde de livraison) n'est accepté que sur une passe complète.
 
 `--rerun-failed` relance les tests en échec (nextest, Vitest et Playwright test par test ; les
 fichiers `.e2e.ts` de la fenêtre en entier, `WebdriverIO` n'ayant pas de filtre par test fiable),
 fusionne leurs nouveaux résultats dans les fichiers de la passe (`target/nextest/ci/junit.xml`,
-`target/ui/*.json`), marque verte chaque partie qui n'a plus d'échec, puis recalcule la traçabilité
-quand les deux le sont. Il est refusé, avec la commande à lancer, si le témoin manque ou montre une
+`target/ui/*.json`), marque chaque partie qui n'a plus d'échec « relancée verte » (`rerun_passed`,
+jamais `passed` : seule une passe rend une partie verte), puis recalcule la traçabilité quand
+aucune partie n'a plus d'échec, et finit par « relance verte ≠ passe verte » avec les fichiers
+changés depuis la passe. Sans test en échec à relancer, il ne fait rien (pas de traçabilité) et
+échoue si `HEAD` ou l'arbre ont changé depuis la passe : aucun test n'a tourné sur ce code. Une
+partie seule ne reprend pour la traçabilité que l'autre partie `passed` au commit `HEAD`. Chaque
+passe et chaque relance effacent d'abord `target/trace/`, si bien qu'une matrice affichée est
+toujours celle de la dernière trace lancée. Il est refusé, avec la commande à lancer, si le témoin manque ou montre une
 partie non lancée, interrompue, arrêtée sur une étape hors tests, ou passée à un commit qui n'est ni
 `HEAD` ni un de ses ancêtres. Les commits et changements faits depuis la passe sont permis (ce sont
 les corrections) et listés ; mais rien d'autre n'est repassé : ni les étapes hors tests, ni les

@@ -789,6 +789,30 @@ pub(super) fn existing_ui_results(root: &Path) -> Vec<(crate::requirements::Leve
         .collect()
 }
 
+/// Relance des étapes de tests de l'interface ; rend aussi les étapes encore en échec.
+fn rerun_ui(root: &Path, ran: &mut bool) -> anyhow::Result<(bool, Vec<String>)> {
+    let mut ok = rerun_vitest(root, ran)?;
+    ok &= rerun_playwright(
+        root,
+        "playwright mock",
+        crate::ui::PLAYWRIGHT_MOCK_JSON,
+        ran,
+    )?;
+    ok &= rerun_playwright(
+        root,
+        "playwright bridge",
+        crate::ui::PLAYWRIGHT_BRIDGE_JSON,
+        ran,
+    )?;
+    ok &= rerun_tauri(root, ran)?;
+    let still = crate::ui::UI_TEST_STEPS
+        .iter()
+        .filter(|s| failures_recorded(root, s))
+        .map(|s| (*s).to_owned())
+        .collect();
+    Ok((ok, still))
+}
+
 /// `cargo xtask ci --rerun-failed` (voir le module) : refusée selon le témoin de passe ; sinon
 /// les tests en échec sont relancés, puis la traçabilité recalculée quand les deux parties sont
 /// vertes.
@@ -807,59 +831,62 @@ pub fn run(root: &Path) -> anyhow::Result<bool> {
         .iter()
         .filter_map(|p| w.part(*p).map(|r| r.commit.clone()))
         .collect();
-    for c in &commits {
-        let files = witness::changed_since(root, c);
-        if !files.is_empty() {
-            println!(
-                "==> {} fichier(s) changé(s) depuis la passe ({}) ; seuls les tests en échec sont \
-                 relancés :",
-                files.len(),
-                c.get(..12).unwrap_or(c)
-            );
-            for f in files.iter().take(20) {
-                println!("    {f}");
-            }
+    let changed: Vec<String> = commits
+        .iter()
+        .flat_map(|c| witness::changed_since(root, c))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let list_changed = || {
+        println!(
+            "    {} fichier(s) changé(s) depuis la passe ({}) :",
+            changed.len(),
+            commits
+                .iter()
+                .map(|c| c.get(..12).unwrap_or(c))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for f in &changed {
+            println!("      {f}");
         }
+    };
+    if !witness::has_failed_tests(&w) {
+        println!("==> rien à relancer : aucune partie n'a de test en échec dans la dernière passe");
+        if witness::idle_rerun_ok(&w, &head, &changed) {
+            return Ok(true);
+        }
+        eprintln!(
+            "aucun test n'a tourné sur le code courant (HEAD ou arbre changés depuis la passe) : \
+             lancer `cargo xtask ci`"
+        );
+        if !changed.is_empty() {
+            list_changed();
+        }
+        return Ok(false);
     }
+    // Une matrice d'avant la relance ne doit pas rester affichée si elle échoue.
+    super::clear_trace(root)?;
     let failed =
         |w: &Witness, p| matches!(w.part(p).map(|r| &r.state), Some(State::TestsFailed { .. }));
+    let rerun_green = State::RerunPassed { head: head.clone() };
     let mut ran = false;
     let mut ok = true;
     if failed(&w, Part::Rust) {
         ok &= rerun_rust(root, &mut ran)?;
         if !failures_recorded(root, "tests + couverture") {
-            w.set_state(root, Part::Rust, State::Passed)?;
+            w.set_state(root, Part::Rust, rerun_green.clone())?;
         }
     }
     if failed(&w, Part::Ui) {
-        ok &= rerun_vitest(root, &mut ran)?;
-        ok &= rerun_playwright(
-            root,
-            "playwright mock",
-            crate::ui::PLAYWRIGHT_MOCK_JSON,
-            &mut ran,
-        )?;
-        ok &= rerun_playwright(
-            root,
-            "playwright bridge",
-            crate::ui::PLAYWRIGHT_BRIDGE_JSON,
-            &mut ran,
-        )?;
-        ok &= rerun_tauri(root, &mut ran)?;
-        let still: Vec<String> = crate::ui::UI_TEST_STEPS
-            .iter()
-            .filter(|s| failures_recorded(root, s))
-            .map(|s| (*s).to_owned())
-            .collect();
+        let (ui_ok, still) = rerun_ui(root, &mut ran)?;
+        ok &= ui_ok;
         let state = if still.is_empty() {
-            State::Passed
+            rerun_green.clone()
         } else {
             State::TestsFailed { steps: still }
         };
         w.set_state(root, Part::Ui, state)?;
-    }
-    if !ran {
-        println!("==> aucun test en échec dans la dernière passe");
     }
     if failed(&w, Part::Rust) || failed(&w, Part::Ui) {
         eprintln!("tests encore en échec : traçabilité non recalculée");
@@ -868,7 +895,15 @@ pub fn run(root: &Path) -> anyhow::Result<bool> {
     let trace = super::trace_args(root, &existing_ui_results(root), false);
     let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    Ok(super::step("traçabilité", &cargo, &trace, root, &[])? && ok)
+    let traced = super::step("traçabilité", &cargo, &trace, root, &[])?;
+    println!(
+        "==> relance verte ≠ passe verte : seuls les tests en échec de la passe ont tourné ; \
+         `cargo xtask ci` reste dû avant une fusion"
+    );
+    if !changed.is_empty() {
+        list_changed();
+    }
+    Ok(traced && ok)
 }
 
 #[cfg(test)]
