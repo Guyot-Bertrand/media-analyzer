@@ -209,6 +209,22 @@ impl HttpClient {
             .map(|(_, body, _)| body)
     }
 
+    /// Comme [`HttpClient::get`], avec l'URL finale (après les redirections).
+    ///
+    /// # Errors
+    /// Voir [`HttpClient::get`].
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn get_final(
+        &self,
+        url: &Url,
+        range: Option<Range<u64>>,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> Result<(Url, Vec<u8>), NetError> {
+        self.call(Method::Get, url, range.as_ref(), max_bytes, cancel)
+            .map(|(meta, body, _)| (meta.final_url, body))
+    }
+
     /// Plage `range` de `url` en une seule requête : `GET Range` (réponse `206`, au plus
     /// `range.end - range.start` octets) ; un serveur qui ignore `Range` et répond `200` voit son
     /// corps lu entier, jusqu'à `whole_cap` octets. Rend le corps et `true` s'il s'agit de la

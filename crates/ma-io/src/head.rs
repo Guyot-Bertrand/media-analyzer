@@ -41,6 +41,14 @@ pub trait SourceImpl: ReadAt + std::fmt::Debug {
     fn is_in_memory(&self) -> bool {
         false
     }
+
+    /// Emplacement final de la ressource, après les redirections de l'ouverture (URL d'une
+    /// ressource HTTP) : base des URI relatives de son contenu (RFC 3986 §5.1.3). Texte interne,
+    /// jamais montré (il peut porter les identifiants de l'URL saisie). Défaut `None` : celui
+    /// qui a été demandé.
+    fn final_location(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Ressource ouverte par un résolveur (`ma_open::Resolver`) : un fichier lu par lectures
@@ -82,6 +90,15 @@ impl Source {
         match self {
             Source::File(_) => None,
             Source::Http(s) | Source::Segmented(s) => s.resume_after(failed_offset),
+        }
+    }
+
+    /// Voir [`SourceImpl::final_location`]. Un fichier : `None`.
+    #[must_use]
+    pub fn final_location(&self) -> Option<String> {
+        match self {
+            Source::File(_) => None,
+            Source::Http(s) | Source::Segmented(s) => s.final_location(),
         }
     }
 

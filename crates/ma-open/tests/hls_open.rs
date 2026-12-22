@@ -1012,3 +1012,93 @@ fn separate_audio_rendition_has_table_and_no_frames() {
     assert_eq!(param(m9[0], "name"), Some(&Param::Text("Français".into())));
     media.close();
 }
+
+/// Revue finale de M8a (I1, Ruling 36) : les URI relatives se résolvent contre l'URL finale,
+/// après redirection, du maître, des playlists médias et donc des segments (RFC 3986 §5.1.3).
+/// Le maître `/master.m3u8` redirige vers `/cdn/master.m3u8` ; la playlist de la variante 1
+/// (`/cdn/v1/index.m3u8`) redirige vers `/cdn/node/v1/index.m3u8`, seul dossier où ses segments
+/// existent. Par le registre (source déjà ouverte) et par `open_manifest`.
+#[ma_trace::covers("NET.HTTP.03")]
+#[test]
+fn relative_uris_resolve_against_the_final_url() {
+    let env = env(&HlsSpec::new("ts_ref", 2, 3));
+    let root = env.fx.dir();
+    std::fs::create_dir_all(root.join("cdn/node")).unwrap();
+    std::fs::rename(root.join("master.m3u8"), root.join("cdn/master.m3u8")).unwrap();
+    std::fs::rename(root.join("v0"), root.join("cdn/v0")).unwrap();
+    std::fs::rename(root.join("v1"), root.join("cdn/node/v1")).unwrap();
+    env.server
+        .fault("/master.m3u8", Fault::Redirect("/cdn/master.m3u8".into()));
+    env.server.fault(
+        "/cdn/v1/index.m3u8",
+        Fault::Redirect("/cdn/node/v1/index.m3u8".into()),
+    );
+    let by_registry = env.open(env.fx.master());
+    let m = Arc::clone(&by_registry.ott().expect("partie OTT").manifest);
+    for m in [m, env.manifest()] {
+        for v in &m.variants {
+            assert!(v.error.is_none(), "variante {} : {:?}", v.id, v.error);
+            assert_eq!(v.segments, 3);
+        }
+        let media = env.variant(&m, 1);
+        wait_end(&*media).unwrap();
+        assert_eq!(frames(&*media), TS_REF_FRAMES);
+        let table = Arc::clone(media.ott().unwrap().table.as_ref().unwrap());
+        for row in table.rows(0, 3) {
+            assert!(
+                !matches!(row.state, SegmentState::Missing { .. }),
+                "{:?}",
+                row.state
+            );
+        }
+        media.close();
+        // `close` lève le jeton partagé par le résolveur et la variante suivante.
+        env.cancel.store(false, Ordering::SeqCst);
+    }
+    by_registry.close();
+    // Aucune requête vers l'ancienne base (segments ou playlists sous `/v…` ou `/cdn/v1/seg`).
+    let wrong: Vec<String> = env
+        .server
+        .requests()
+        .into_iter()
+        .map(|(_, p, _)| p)
+        .filter(|p| p.starts_with("/v") || p.starts_with("/cdn/v1/seg"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Ruling 36 : la règle d'origine vaut pour l'URL finale ; une redirection vers un schéma non
+/// web (`file:`) reste refusée, sans rien lire du disque.
+#[test]
+fn redirect_to_a_file_url_is_refused() {
+    let env = env(&HlsSpec::new("ts_ref", 1, 3));
+    let target = env.fx.dir().join("master.m3u8");
+    env.server.fault(
+        "/entry.m3u8",
+        Fault::Redirect(format!("file://{}", target.display())),
+    );
+    let r = open_manifest(
+        &env.loc("entry.m3u8"),
+        &env.resolver,
+        &AtomicBool::new(false),
+    );
+    assert!(r.is_err(), "redirection vers file: suivie");
+}
+
+/// I1 : même règle quand le serveur refuse `HEAD` (lecture entière par `GET`, redirection
+/// suivie) : la base est l'URL finale du `GET`.
+#[ma_trace::covers("NET.HTTP.03")]
+#[test]
+fn final_url_of_a_get_without_head_is_the_base() {
+    let env = env(&HlsSpec::new("ts_ref", 1, 3));
+    let root = env.fx.dir();
+    std::fs::create_dir_all(root.join("cdn")).unwrap();
+    std::fs::rename(root.join("master.m3u8"), root.join("cdn/master.m3u8")).unwrap();
+    std::fs::rename(root.join("v0"), root.join("cdn/v0")).unwrap();
+    env.server
+        .fault("/master.m3u8", Fault::Redirect("/cdn/master.m3u8".into()));
+    env.server.fault("/cdn/master.m3u8", Fault::NoHead);
+    let m = env.manifest();
+    assert!(m.variants[0].error.is_none(), "{:?}", m.variants[0].error);
+    assert_eq!(m.variants[0].segments, 3);
+}
