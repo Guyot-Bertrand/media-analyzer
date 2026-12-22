@@ -244,7 +244,8 @@ impl StoreSink {
 
 impl MessageSink for StoreSink {
     fn push(&mut self, m: Message) {
-        self.batch.push(m);
+        // Rien de ce qui est gardé ne porte d'identifiants d'URL (rapport, export).
+        self.batch.push(m.without_userinfo());
         if self.batch.len() >= MESSAGE_BATCH {
             // Erreur gardée par le magasin (écrivain arrêté, base supprimée).
             let _ = self.send();

@@ -13,6 +13,7 @@ mod syntax;
 mod time;
 mod tr;
 mod track;
+mod userinfo;
 
 pub use discontinuities::{DiscCursor, Discontinuities};
 pub use media::{
@@ -32,6 +33,7 @@ pub use track::{
     AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment,
     TrackUnits, Unit, UnitKind,
 };
+pub use userinfo::mask_userinfo;
 
 /// Avancement de l'indexation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

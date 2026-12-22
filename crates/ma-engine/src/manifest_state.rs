@@ -163,7 +163,11 @@ impl ManifestState {
         let alignment = AlignmentTable::from_manifest(&manifest).unwrap_or_default();
         Arc::new(ManifestState {
             delivery: Mutex::new(Delivery {
-                messages: manifest.finding_messages(),
+                messages: manifest
+                    .finding_messages()
+                    .into_iter()
+                    .map(Message::without_userinfo)
+                    .collect(),
                 sinks: Vec::new(),
                 progress: ControlProgress {
                     fraction: 0.0,
@@ -285,7 +289,11 @@ impl ManifestState {
         if msgs.is_empty() {
             return;
         }
-        lock(&self.delivery).messages.extend(msgs);
+        // Seule entrée des messages du manifeste (constats, contrôle) : identifiants d'URL
+        // retirés de tout paramètre texte avant la base, le rapport et l'export.
+        lock(&self.delivery)
+            .messages
+            .extend(msgs.into_iter().map(Message::without_userinfo));
         self.flush();
     }
 

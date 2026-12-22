@@ -704,7 +704,8 @@ fn check_partial(
 fn map_ureq(e: &ureq::Error) -> Failure {
     use NetErrorKind as K;
     use ureq::Error as E;
-    let d = e.to_string();
+    // Texte de `ureq` : peut citer l'URL (`BadUri`) ; jamais ses identifiants.
+    let d = ma_core::mask_userinfo(&e.to_string()).into_owned();
     match e {
         E::StatusCode(c) => Failure::new(K::Status(*c), d, *c >= 500),
         E::Timeout(_) => Failure::new(K::Timeout, d, false),

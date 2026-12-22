@@ -844,11 +844,21 @@ fn with_credentials(r: &str, base: Option<&url::Url>) -> Option<url::Url> {
 /// Ligne de playlist sans les identifiants (`user:pass@`) de ses références : ligne d'URI, et
 /// attributs `URI="…"` d'une balise. Une référence qui en porte, d'après l'analyseur qui la résout
 /// (forme sans schéma `//…`, `\`, tabulations…), est remplacée par sa forme résolue sans eux ;
-/// toute autre ligne reste intacte (texte d'origine).
+/// toute autre ligne reste intacte (texte d'origine). Une forme que l'analyseur ne lit pas
+/// (hôte illisible…) passe en plus par la lecture textuelle `ma_core::mask_userinfo`.
 pub(crate) fn mask_credentials<'a>(
     line: &'a str,
     base: Option<&url::Url>,
 ) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    match mask_parsed(line, base) {
+        Cow::Borrowed(l) => ma_core::mask_userinfo(l),
+        Cow::Owned(l) => Cow::Owned(ma_core::mask_userinfo(&l).into_owned()),
+    }
+}
+
+/// [`mask_credentials`] par l'analyseur d'URL seul.
+fn mask_parsed<'a>(line: &'a str, base: Option<&url::Url>) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -1274,7 +1284,6 @@ mod tests {
             "#EXT-X-MAP:URI=\"init.mp4\"",
             "",
             "  ",
-            "#EXT-X-KEYFORMATURI=\"//u:p@h/\"",
             "../a@b.ts",
         ] {
             assert!(
@@ -1285,6 +1294,13 @@ mod tests {
                 "{l}"
             );
         }
+        // Hors attribut d'URI, la lecture textuelle masque encore ce qui se lit comme une
+        // autorité (revue finale C1) : jamais d'identifiants montrés.
+        assert_eq!(
+            m("#EXT-X-KEYFORMATURI=\"//u:p@h/\""),
+            "#EXT-X-KEYFORMATURI=\"//h/\""
+        );
+        assert_eq!(m("http://u:p@[bad/x.ts"), "http://[bad/x.ts");
         // Grammaire du lecteur : espaces, faux `URI=` dans une valeur, noms en `-URI`, illisibles.
         assert_eq!(
             m("#EXT-X-KEY:METHOD=AES-128, URI=\"//u:p@k.example/k\""),

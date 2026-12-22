@@ -238,7 +238,10 @@ impl NetFailure {
     /// statut).
     #[must_use]
     pub fn message(&self) -> MsgRef {
-        let url = ("url", ParamValue::Text(self.url.clone()));
+        let url = (
+            "url",
+            ParamValue::Text(ma_core::mask_userinfo(&self.url).into_owned()),
+        );
         let detail = ("detail", ParamValue::Text(String::new()));
         let (def, params) = match self.kind {
             NetErrorName::Unreachable => (ma_net::messages::NET_UNREACHABLE, vec![url, detail]),
