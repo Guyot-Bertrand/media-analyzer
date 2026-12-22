@@ -78,8 +78,9 @@ else
   echo "FFmpeg du système (paquet $version : libavcodec liée)"
 fi
 media-analyzer --version
-# Autorités du système pour les URL HTTPS (rustls les lit au démarrage du client HTTP) : dépendance
-# du paquet, et magasin présent après l'installation.
+# Autorités du système pour les URL HTTPS (rustls les lit au démarrage du client HTTP) : la
+# dépendance du paquet est la seule garde. Le magasin vérifié ensuite peut aussi venir d'un autre
+# paquet de l'image (curl recommande ca-certificates) : ce contrôle ne dit que son état final.
 if ! dpkg-deb -f "$deb" Depends | grep -q -w ca-certificates; then
   echo "::error::ca-certificates absent des dépendances du paquet"
   exit 1

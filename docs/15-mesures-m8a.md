@@ -8,10 +8,10 @@
 
 - Commande : `cargo xtask measure --only PERF.OTT.OPEN.01` puis `cargo xtask measure --only PERF.OTT.SEEK.01`, fenêtre sous Xvfb (1920 × 1080), binaire `release` avec les crochets de test (`target/measure`). Les deux passes lancent le même banc `@ott` de `app/tests/tauri/measure.e2e.ts` ; chacune garde les critères de son exigence, et `target/measure/results.json` réunit les deux (même commit, copie propre : `dirty` faux).
 - Garde de charge du banc de M7 (`waitCalm`, seuil max(4, processeurs / 3) = 4 sur 12) avant chaque série : elle a attendu 60 s avant la série d'ouverture de la passe PERF.OTT.OPEN.01 (machine chargée par la génération du corpus de mesure et une autre activité), aucune attente ailleurs.
-- Corpus de mesure (`ott_fixtures` de `xtask/src/measure.rs`, dans `target/measure/ott`, régénérable, supprimé après la campagne) :
+- Corpus de mesure (`ott_fixtures` de `xtask/src/measure.rs`, dans `target/measure/ott`, régénérable ; la commande le garde, à supprimer après la campagne par `rm -rf target/measure/ott`) :
   - `open/` : playlist maître de 5 variantes, chacune de 1 800 segments de 6 s déclarés (3 h de VOD par variante, 9 000 segments en tout ; chaque segment est un lien vers un même segment de `hls_ts_ref`) ;
   - `seek/` : une variante 1280 × 720 à 25 i/s, H.264 à 6 Mb/s constants (`nal-hrd=cbr`), sans image B, image IDR toutes les 6 s, 500 segments de 6 s (2,2 Gio), découpée par `ffmpeg -f hls`.
-- Serveur : `test-http-server` (`ma-testkit`, construit en `release` par la commande) sur 127.0.0.1, fautes posées sur toutes les requêtes (`--fault '*=…'`) : `latency:1` (1 ms par requête) pour `open/`, `rate:125000000` (1 Gb/s) pour `seek/`.
+- Serveur : `test-http-server` (`ma-testkit`, construit en `release` par la commande) sur 127.0.0.1, fautes posées sur toutes les requêtes (`--fault '*=…'`) : `latency:1` (1 ms par requête) pour `open/`, `rate:125000000` (1 Gb/s par connexion : chaque requête est bridée séparément, le débit total n'est pas borné) pour `seek/`.
 - Espace de travail réglé à sa borne basse (`[workspace] max_size_mib = 1024`) pendant le banc, réglages d'origine remis ensuite : la variante de `seek/` n'y tient pas, et la tête de la variante sort du cache pendant l'indexation et les analyses (lecture de tous les segments). L'état des segments est relu au moteur (`segments`) avant les sauts : 272 segments `read` (lus, plus en cache), 228 `cached`.
 
 ## 2. Résultats (commit 11d51d3)
