@@ -43,7 +43,16 @@ const READY = {
 };
 
 function engine(
-  o: { segments?: number; missing?: number; reconstructed?: number[]; events?: number; alignmentTotal?: number; frameError?: boolean } = {},
+  o: {
+    segments?: number;
+    missing?: number;
+    reconstructed?: number[];
+    events?: number;
+    /** Rang (à partir de 1) d'une balise `EXT-X-CUE-IN` non placée (après le dernier segment). */
+    unplaced?: number;
+    alignmentTotal?: number;
+    frameError?: boolean;
+  } = {},
 ) {
   const total = o.segments ?? 450;
   const transport = new FakeTransport()
@@ -84,6 +93,21 @@ function engine(
           // Contrat réel : `from` est le rang (à partir de 1) du premier événement rendu (`seq ≥ from`).
           rows: Array.from({ length: Math.max(0, Math.min(r.count, n - Math.max(1, r.from) + 1)) }, (_, k) => {
             const seq = Math.max(1, r.from) + k;
+            if (seq === o.unplaced) {
+              return {
+                ...event(seq, true),
+                kind: "hls_cue" as const,
+                source: { type: "manifest" as const, line: 21 },
+                segment: null,
+                time_s: null,
+                duration_s: null,
+                scheme: null,
+                value: "CUE-IN",
+                id: null,
+                payload_hex: "",
+                placed: false,
+              };
+            }
             return event(seq, seq === 1);
           }),
         },
@@ -210,7 +234,7 @@ describe("segments table", () => {
   });
 
   test("double-click or Enter goes to the segment's first picture (frame_data, then the current picture)", async () => {
-    covers("UI.SEG.TAB.01");
+    covers("UI.SEG.TAB.01", "SEG.TABLE.03");
     const transport = engine();
     const { store } = renderWithApp(<SegmentsView />, { transport, state: READY });
     await waitFor(() => expect(segRow(2)).toBeInTheDocument());
@@ -281,6 +305,31 @@ describe("events sub-tab", () => {
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(221 * 15 + 2));
     // Données entières de l'événement actif, dessous.
     expect(screen.getByTestId("ev-data")).toHaveTextContent("49 44 33 04");
+  });
+
+  test("manifest tags: source line, segment and time when placed; an unplaced one stays listed, marked « non placé », without segment", async () => {
+    covers("SEG.EVENT.02", "UI.SEG.TAB.01");
+    renderWithApp(<SegmentsView />, { transport: engine({ events: 3, unplaced: 2 }), state: READY });
+    fireEvent.click(screen.getByTestId("seg-sub-events"));
+    await waitFor(() => expect(evRow(1)).toBeInTheDocument());
+    const cells = (r: HTMLElement): string[] => within(r).getAllByRole("gridcell").map((c) => c.textContent ?? "");
+    // Placée : source « manifeste » et sa ligne, instant, segment où elle tombe.
+    expect(evRow(0)).toHaveAttribute("data-source", "manifest");
+    expect(within(evRow(0)).getByTestId("seg-event-manifest")).toHaveTextContent("manifeste");
+    expect(evRow(0)).toHaveTextContent("ligne 16");
+    expect(cells(evRow(0))[2]).toMatch(/00:00:18/);
+    expect(cells(evRow(0))[3]).toBe("3");
+    // Non placée : gardée dans la liste, marquée « non placé », sans segment ; Entrée le dit.
+    expect(evRow(1)).toHaveAttribute("data-source", "manifest");
+    expect(evRow(1)).toHaveAttribute("data-kind", "hls_cue");
+    expect(evRow(1)).toHaveTextContent("ligne 21");
+    expect(cells(evRow(1))[2]).toBe("non placé");
+    expect(cells(evRow(1))[3]).toBe("—");
+    const grid = screen.getByTestId("ev-table");
+    fireEvent.keyDown(grid, { key: "Home" });
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(await screen.findByTestId("ev-notice")).toHaveTextContent("Aucune image indexée");
   });
 
   test("6 000 events scrolled to the end and back: a bounded number of reads, never a loop", async () => {
