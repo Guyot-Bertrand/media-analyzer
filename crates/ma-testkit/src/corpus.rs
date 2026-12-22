@@ -620,7 +620,11 @@ mod tests {
                 "daterange",
                 "cue_out",
                 "cue_in",
-                "shift"
+                "shift",
+                "cc_jump",
+                "scte35",
+                "id3",
+                "pid_change"
             ]
         );
         // Hors HLS : rien.

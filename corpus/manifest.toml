@@ -2173,7 +2173,13 @@ bitrate = "400k"
 # segment 3 de la variante 0 retiré du dossier (toujours listé), `EXTINF` du segment 1 de la variante 0
 # porté à 3,5 s (durée cible 2 s), `EXT-X-ENDLIST` retiré de la variante 1 (toujours `VOD`), date de
 # programme et `EXT-X-DATERANGE` de 4 s au segment 2 de la variante 0, `EXT-X-CUE-OUT` de 4 s au segment 4
-# et `EXT-X-CUE-IN` après le dernier, variante 1 décalée d'une demi-seconde (PCR, PTS et DTS + 45 000).
+# et `EXT-X-CUE-IN` après le dernier, variante 1 décalée d'une demi-seconde (PCR, PTS et DTS + 45 000) ;
+# M8a, Tâche 20 (correction) : CC de la vidéo (0x100) du segment 5 de la variante 0 avancé de 5 (vrai défaut
+# entre deux segments consécutifs, SEG.CONT.01) ; PMT de la variante 0 complétée de SCTE-35 (0x1F4, « CUEI »)
+# et d'ID3 (0x1F5, `metadata_descriptor` « ID3 »), une section SCTE-35 `splice_null` au milieu du segment 2 et
+# un PES ID3 (PTS : 1re image + 1 s) au milieu du segment 4, de part et d'autre du segment 3 absent
+# (SEG.EVENT.01) ; variante 1 : audio passé de 0x101 à 0x201 (PMT version 1, vidéo 0x100 déclarée par les deux)
+# à partir du segment 3, précédé de `EXT-X-DISCONTINUITY` (publicité insérée, SEG.DISC.02).
 [[file]]
 name = "hls_ts_faults"
 file = "hls_ts_faults/master.m3u8"
@@ -2238,6 +2244,27 @@ segment = 6
 kind = "shift"
 variant = 1
 value = 45000
+
+[[file.hls_fault]]
+kind = "cc_jump"
+variant = 0
+segment = 5
+value = 5
+
+[[file.hls_fault]]
+kind = "scte35"
+variant = 0
+segment = 2
+
+[[file.hls_fault]]
+kind = "id3"
+variant = 0
+segment = 4
+
+[[file.hls_fault]]
+kind = "pid_change"
+variant = 1
+segment = 3
 
 # `hls_ts_window` : cas de reconstitution du porteur. Une variante (640×360 à 1 Mb/s, piste AAC) de 30
 # segments de 2 s sur le disque ; la playlist média, en direct (ni type, ni fin de liste), n'en liste que

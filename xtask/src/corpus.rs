@@ -3337,7 +3337,126 @@ fn hls_faults_of<'a>(e: &'a Entry, kind: &'a str, v: usize) -> impl Iterator<Ite
         .filter(move |f| f.kind == kind && f.variant as usize == v)
 }
 
+/// PID de la vidéo et de l'audio des segments HLS écrits par `FFmpeg` (`-f hls`), et celui qui
+/// remplace l'audio après un changement de PMT (`pid_change`, publicité insérée).
+const HLS_VIDEO_PID: u16 = 0x100;
+const HLS_AUDIO_PID: u16 = 0x101;
+const HLS_AUDIO_PID2: u16 = 0x201;
+/// PID des métadonnées temporisées ID3 ajoutées par le défaut `id3`.
+const HLS_ID3_PID: u16 = 0x1F5;
+
+/// PMT du programme 1 d'un segment HLS : H.264 et AAC (ADTS) aux PID donnés, plus, si `events`,
+/// SCTE-35 (`registration_descriptor` « CUEI ») et ID3 (`metadata_descriptor` « ID3 »).
+fn hls_event_pmt(version: u8, video: u16, audio: u16, events: bool) -> Vec<u8> {
+    use ma_ts::testutil::descriptor;
+    let cuei = descriptor(0x05, b"CUEI");
+    let mut id3 = vec![0xFF, 0xFF];
+    id3.extend(b"ID3 ");
+    id3.push(0xFF);
+    id3.extend(b"ID3 ");
+    id3.extend([0x00, 0x0F]);
+    let id3 = descriptor(0x26, &id3);
+    let mut streams: Vec<(u8, u16, &[u8])> = vec![(0x1B, video, &[]), (0x0F, audio, &[])];
+    if events {
+        streams.push((0x86, SCTE35_PID, &cuei));
+        streams.push((0x15, HLS_ID3_PID, &id3));
+    }
+    ma_ts::testutil::pmt(1, version, video, &[], &streams)
+}
+
+/// `ts` dont chaque PMT (PID `PMT_PID`, un paquet) est remplacée par `pmt`, compteurs de
+/// continuité d'origine gardés (la suite de segments reste continue).
+fn with_pmt(ts: &[u8], pmt: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let is_pmt = |p: &[u8]| (u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])) == PMT_PID;
+    let ccs: Vec<u8> = ts
+        .as_chunks::<TS_PACKET>()
+        .0
+        .iter()
+        .filter(|p| is_pmt(&p[..]))
+        .map(|p| p[3] & 0x0F)
+        .collect();
+    let mut out =
+        ma_ts::testutil::replace_psi(ts, PMT_PID, &[pmt.to_vec()]).map_err(anyhow::Error::msg)?;
+    let mut pmts = out
+        .as_chunks_mut::<TS_PACKET>()
+        .0
+        .iter_mut()
+        .filter(|p| is_pmt(&p[..]));
+    for cc in &ccs {
+        let p = pmts.next().context("PMT réécrite sur plus de paquets")?;
+        p[3] = (p[3] & 0xF0) | cc;
+    }
+    if pmts.next().is_some() {
+        bail!("PMT réécrite sur plus de paquets que l'originale");
+    }
+    Ok(out)
+}
+
+/// Balise ID3v2.4 d'une trame `PRIV` d'horodatage Apple (`com.apple.streaming.transportStreamTimestamp`).
+fn hls_id3_tag() -> Vec<u8> {
+    let mut data = b"com.apple.streaming.transportStreamTimestamp\0".to_vec();
+    data.extend([0, 0, 0, 0, 0, 0, 0, 1]);
+    let mut frame = b"PRIV".to_vec();
+    #[allow(clippy::cast_possible_truncation)]
+    let n = data.len() as u32;
+    frame.extend([0, 0, 0, u8::try_from(n).unwrap_or(0x7F)]);
+    frame.extend([0, 0]);
+    frame.extend(data);
+    let mut tag = b"ID3".to_vec();
+    tag.extend([4, 0, 0]);
+    #[allow(clippy::cast_possible_truncation)]
+    let len = frame.len() as u32;
+    tag.extend([0, 0, (len >> 7 & 0x7F) as u8, (len & 0x7F) as u8]);
+    tag.extend(frame);
+    tag
+}
+
+/// Paquets `extra` insérés au milieu de `ts` (frontière de paquet).
+fn insert_mid(ts: &[u8], extra: &[[u8; 188]]) -> Vec<u8> {
+    let at = ts.len() / TS_PACKET / 2 * TS_PACKET;
+    let mut out = ts[..at].to_vec();
+    for p in extra {
+        out.extend_from_slice(p);
+    }
+    out.extend_from_slice(&ts[at..]);
+    out
+}
+
+/// Ajoute `by` (modulo 16) au `continuity_counter` de chaque paquet du `pid` : un saut de CC à la
+/// tête de `ts`, régulier ensuite.
+fn cc_shift(ts: &mut [u8], pid: u16, by: u8) {
+    for p in ts.as_chunks_mut::<TS_PACKET>().0 {
+        if p[0] == 0x47 && (u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])) == pid {
+            p[3] = (p[3] & 0xF0) | ((p[3] & 0x0F).wrapping_add(by) & 0x0F);
+        }
+    }
+}
+
+/// Change les PID des paquets selon `map` (`(ancien, nouveau)`).
+fn remap_pids(ts: &mut [u8], map: &[(u16, u16)]) {
+    for p in ts.as_chunks_mut::<TS_PACKET>().0 {
+        let pid = u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+        if let Some(&(_, to)) = map.iter().find(|(from, _)| *from == pid) {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                p[1] = (p[1] & 0xE0) | (to >> 8) as u8;
+                p[2] = (to & 0xFF) as u8;
+            }
+        }
+    }
+}
+
+/// PID présents dans un segment TS.
+fn ts_pids(ts: &[u8]) -> std::collections::BTreeSet<u16> {
+    ts.as_chunks::<TS_PACKET>()
+        .0
+        .iter()
+        .map(|p| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]))
+        .collect()
+}
+
 /// Dérive une entrée `hls_faults` du dossier de sa source (copie, puis défauts dans l'ordre).
+#[allow(clippy::too_many_lines)]
 fn make_hls_faults(e: &Entry, source: &Path, out: &Path) -> anyhow::Result<()> {
     let hls = hls_of(e)?;
     for entry in walkdir::WalkDir::new(source) {
@@ -3350,6 +3469,8 @@ fn make_hls_faults(e: &Entry, source: &Path, out: &Path) -> anyhow::Result<()> {
             std::fs::copy(entry.path(), &dest)?;
         }
     }
+    // Variantes dont la PMT déclare déjà les PID d'événements (SCTE-35, ID3).
+    let mut evented: Vec<usize> = Vec::new();
     for f in &e.hls_fault {
         let vdir = out.join(format!("v{}", f.variant));
         let playlist = vdir.join("index.m3u8");
@@ -3405,6 +3526,75 @@ fn make_hls_faults(e: &Entry, source: &Path, out: &Path) -> anyhow::Result<()> {
                     ma_testkit::shift_timestamps(&mut ts, ticks as i64);
                     std::fs::write(&path, ts)?;
                 }
+            }
+            "cc_jump" => {
+                let path = vdir.join(format!("seg{}.ts", seg()?));
+                let mut ts = std::fs::read(&path)?;
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                cc_shift(&mut ts, HLS_VIDEO_PID, value()? as u8);
+                std::fs::write(&path, ts)?;
+            }
+            "scte35" | "id3" => {
+                let v = f.variant as usize;
+                if !evented.contains(&v) {
+                    evented.push(v);
+                    for k in 0..hls.segments {
+                        let path = vdir.join(format!("seg{k}.ts"));
+                        if path.exists() {
+                            let ts = std::fs::read(&path)?;
+                            std::fs::write(
+                                &path,
+                                with_pmt(
+                                    &ts,
+                                    &hls_event_pmt(0, HLS_VIDEO_PID, HLS_AUDIO_PID, true),
+                                )?,
+                            )?;
+                        }
+                    }
+                }
+                let path = vdir.join(format!("seg{}.ts", seg()?));
+                let ts = std::fs::read(&path)?;
+                let ts = if f.kind == "scte35" {
+                    insert_mid(
+                        &ts,
+                        &[ma_ts::testutil::packet(
+                            SCTE35_PID,
+                            true,
+                            0,
+                            None,
+                            &splice_null_payload(),
+                        )],
+                    )
+                } else {
+                    let (_, pts) = first_video_packet(&path)?;
+                    // Une seconde après la 1re image du segment (25 i/s : 25 images de 3 600 ticks).
+                    #[allow(clippy::cast_sign_loss)]
+                    let at = (pts + 90_000) as u64;
+                    let pes =
+                        ma_ts::testutil::pes_bytes_with_id(0xBD, Some(at), None, &hls_id3_tag(), 0);
+                    insert_mid(
+                        &ts,
+                        &ma_ts::testutil::pes_packets(HLS_ID3_PID, 0, &pes, 184),
+                    )
+                };
+                std::fs::write(&path, ts)?;
+            }
+            "pid_change" => {
+                let from = seg()?;
+                for k in from..usize::try_from(hls.segments)? {
+                    let path = vdir.join(format!("seg{k}.ts"));
+                    if !path.exists() {
+                        continue;
+                    }
+                    let mut ts = std::fs::read(&path)?;
+                    remap_pids(&mut ts, &[(HLS_AUDIO_PID, HLS_AUDIO_PID2)]);
+                    std::fs::write(
+                        &path,
+                        with_pmt(&ts, &hls_event_pmt(1, HLS_VIDEO_PID, HLS_AUDIO_PID2, false))?,
+                    )?;
+                }
+                let at = tag_line(&lines, &segs, from);
+                lines.insert(at, "#EXT-X-DISCONTINUITY".to_owned());
             }
             other => bail!("{} : défaut HLS inconnu « {other} »", e.name),
         }
@@ -3536,6 +3726,65 @@ fn verify_hls(e: &Entry, master: &Path, source: Option<&Path>) -> anyhow::Result
         ] {
             if fault(kind, v).next().is_some() && !media.contains(tag) {
                 bail!("{} : variante {v} sans {tag}", e.name);
+            }
+        }
+        for f in fault("cc_jump", v) {
+            let k = f.segment.unwrap_or_default();
+            let src = hls_dir(source.context("hls_faults : source attendue")?)?;
+            let cc = |p: &Path| -> anyhow::Result<u8> {
+                let ts = std::fs::read(p)?;
+                ts.as_chunks::<TS_PACKET>()
+                    .0
+                    .iter()
+                    .find(|p| (u16::from(p[1] & 0x1F) << 8 | u16::from(p[2])) == HLS_VIDEO_PID)
+                    .map(|p| p[3] & 0x0F)
+                    .context("aucun paquet vidéo")
+            };
+            let (a, b) = (
+                cc(&src.join(format!("v{v}/seg{k}.ts")))?,
+                cc(&vdir.join(format!("seg{k}.ts")))?,
+            );
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let want = f.value.unwrap_or_default() as u8;
+            if b.wrapping_sub(a) & 0x0F != want {
+                bail!(
+                    "{} : variante {v}, seg{k}.ts : CC décalé de {} au lieu de {want}",
+                    e.name,
+                    b.wrapping_sub(a) & 0x0F
+                );
+            }
+        }
+        for (kind, pid) in [("scte35", SCTE35_PID), ("id3", HLS_ID3_PID)] {
+            for f in fault(kind, v) {
+                let k = f.segment.unwrap_or_default();
+                if !ts_pids(&std::fs::read(vdir.join(format!("seg{k}.ts")))?).contains(&pid) {
+                    bail!(
+                        "{} : variante {v}, seg{k}.ts sans paquet {kind} (PID {pid:#x})",
+                        e.name
+                    );
+                }
+            }
+        }
+        for f in fault("pid_change", v) {
+            let k = f.segment.unwrap_or_default();
+            let (before, after) = (
+                ts_pids(&std::fs::read(
+                    vdir.join(format!("seg{}.ts", k.saturating_sub(1))),
+                )?),
+                ts_pids(&std::fs::read(vdir.join(format!("seg{k}.ts")))?),
+            );
+            if !before.contains(&HLS_AUDIO_PID)
+                || after.contains(&HLS_AUDIO_PID)
+                || !after.contains(&HLS_AUDIO_PID2)
+                || !after.contains(&HLS_VIDEO_PID)
+            {
+                bail!(
+                    "{} : variante {v} : PID audio non changé au segment {k}",
+                    e.name
+                );
+            }
+            if !media.contains("#EXT-X-DISCONTINUITY\n") {
+                bail!("{} : variante {v} sans EXT-X-DISCONTINUITY", e.name);
             }
         }
         for f in fault("shift", v) {
