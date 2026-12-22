@@ -875,7 +875,7 @@ pub struct SegmentPage { pub total: u32, pub rows: Vec<SegmentView> }
 pub struct PsiPacketView { pub offset: u64, pub packet: u64, pub pid: u16, pub table: String /* « PAT », « PMT », « SCTE-35 », « ID3 » : noms normatifs */, pub version: Option<u8> }
 pub struct SegmentDetail { pub index: u32, pub psi: Vec<PsiPacketView>, pub events: Vec<EventView> }   // M8b : boîtes ; psi borné aux 64 premiers paquets marquants
 pub enum EventKindName { Id3, Scte35Section, HlsDateRange, HlsCue }
-pub enum EventSourceView { Bytes { offset: u64, pid: u16 }, Manifest { line: u32 } }
+pub enum EventSourceView { Bytes { offset: u64, track: u32 }, Manifest { line: u32 } }   // Ruling 15 : piste sur 32 bits
 pub struct EventView { pub seq: u64, pub kind: EventKindName, pub source: EventSourceView, pub segment: Option<u32>, pub frame: Option<u32>, pub time_s: Option<f64>, pub duration_s: Option<f64>, pub scheme: Option<String>, pub value: Option<String>, pub id: Option<String>, pub payload_hex: String, pub placed: bool }
 pub struct EventPage { pub total: u64, pub rows: Vec<EventView> }
 pub struct OttEventBucket { pub fraction: f64, pub count: u32, pub seq: u64 /* 1er événement de la case : cible du clic */, pub manifest: bool /* au moins un événement de manifeste */ }
