@@ -84,8 +84,9 @@ enum Cmd {
 #[derive(Debug, PartialEq, Eq, clap::Args)]
 struct CiArgs {
     /// Applique aussi la garde de livraison de la traçabilité, mesures comprises (lit
-    /// `target/measure/results.json`, n'en lance aucune).
-    #[arg(long)]
+    /// `target/measure/results.json`, n'en lance aucune). Passe complète seulement : la garde
+    /// ne vaut pas sur une partie seule ni sur une relance.
+    #[arg(long, conflicts_with_all = ["rust", "ui", "rerun_failed"])]
     release: bool,
     /// Partie Rust seule : formatage, i18n, clippy, rustdoc, cibles de fuzzing, cargo deny,
     /// corpus, nextest sous couverture, seuil de couverture, fuzzing court.
@@ -95,7 +96,9 @@ struct CiArgs {
     #[arg(long, conflicts_with = "rerun_failed")]
     ui: bool,
     /// Relance seulement les tests en échec de la dernière passe (nextest, Vitest, Playwright ;
-    /// fichiers `.e2e.ts` entiers pour Tauri) et met à jour leurs fichiers de résultats.
+    /// fichiers `.e2e.ts` entiers pour Tauri) et met à jour leurs fichiers de résultats. Refusée
+    /// si le témoin de passe (`target/ci/last-pass.json`) montre une partie non lancée,
+    /// interrompue, arrêtée sur une étape hors tests ou passée hors de l'historique de `HEAD`.
     #[arg(long)]
     rerun_failed: bool,
 }
@@ -365,9 +368,14 @@ mod tests {
             (ci::Scope::All, false)
         );
         assert_eq!(
-            parse(&["xtask", "ci", "--rerun-failed", "--release"]),
-            (ci::Scope::RerunFailed, true)
+            parse(&["xtask", "ci", "--rerun-failed"]),
+            (ci::Scope::RerunFailed, false)
         );
+        assert_eq!(parse(&["xtask", "ci", "--release"]), (ci::Scope::All, true));
+        // La garde de livraison ne vaut que sur une passe complète.
+        for partial in ["--rerun-failed", "--rust", "--ui"] {
+            assert!(Cli::try_parse_from(["xtask", "ci", partial, "--release"]).is_err());
+        }
         assert!(Cli::try_parse_from(["xtask", "ci", "--rerun-failed", "--rust"]).is_err());
         assert!(Cli::try_parse_from(["xtask", "ci", "--rerun-failed", "--ui"]).is_err());
     }

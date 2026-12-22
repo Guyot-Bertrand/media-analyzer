@@ -3,6 +3,10 @@
 //! dernière passe ([`rerun`]).
 
 mod rerun;
+mod witness;
+
+pub(crate) use rerun::failures_recorded;
+use witness::{Part, PartRun, State, Witness};
 
 use crate::requirements::Level;
 use std::collections::BTreeMap;
@@ -549,6 +553,9 @@ fn steps<'a>(
                 features,
                 "--profile",
                 "ci",
+                // Tests en échec : le rapport lcov est quand même produit et la passe continue ;
+                // l'échec est lu dans le `JUnit` (`--rerun-failed` le relance).
+                "--ignore-run-fail",
                 "--lcov",
                 "--output-path",
                 lcov_arg,
@@ -648,69 +655,147 @@ fn work_dir(root: &Path) -> anyhow::Result<String> {
     Ok(work_path.to_string_lossy().into_owned())
 }
 
-/// Lance la partie `scope` de la passe ; s'arrête au premier échec. Renvoie `false` en cas
-/// d'échec. Une partie seule (`Rust` ou `Ui`) finit par la traçabilité si les résultats de
-/// l'autre partie sont présents (dernière passe), sinon l'annonce sans la lancer.
+/// Lance la partie `scope` de la passe et tient le témoin de passe ([`witness`]). Une étape
+/// hors tests en échec arrête la passe ; une étape de tests dont le fichier de résultats consigne
+/// les échecs la laisse continuer, pour que chaque partie lancée aille au bout. Renvoie `false`
+/// en cas d'échec. La traçabilité ne tourne que si tout est vert ; une partie seule (`Rust` ou
+/// `Ui`) la complète avec les résultats de l'autre si sa dernière passe est verte sur
+/// l'historique de `HEAD`, sinon l'annonce sans la lancer.
 pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
     if scope == Scope::RerunFailed {
-        return rerun::run(root, release);
+        return rerun::run(root);
     }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let head = witness::head(root)?;
+    // Une passe complète repart d'un témoin vide : une partie qu'elle n'atteint pas est « non
+    // lancée », jamais celle d'une passe antérieure.
+    let mut w = if scope == Scope::All {
+        Witness::default()
+    } else {
+        Witness::load(root)?.unwrap_or_default()
+    };
     let m = machine()?;
-    if scope != Scope::Ui && !run_rust(root, &m)? {
-        return Ok(false);
+    let mut green = true;
+    let start = |w: &mut Witness, p: Part| -> anyhow::Result<()> {
+        *w.part_mut(p) = Some(PartRun {
+            commit: head.clone(),
+            state: State::Running,
+        });
+        w.save(root)
+    };
+    if scope != Scope::Ui {
+        start(&mut w, Part::Rust)?;
+        let state = run_rust(root, &m)?;
+        w.set_state(root, Part::Rust, state.clone())?;
+        match state {
+            State::Failed { .. } => return Ok(false),
+            State::TestsFailed { .. } => green = false,
+            State::Passed | State::Running => {}
+        }
     }
     let ui = if scope == Scope::Rust {
         rerun::existing_ui_results(root)
     } else {
-        let Some(ui) = crate::ui::run_ci(root, &m.features)? else {
-            return Ok(false);
-        };
-        ui
+        start(&mut w, Part::Ui)?;
+        match crate::ui::run_ci(root, &m.features)? {
+            Err(step) => {
+                w.set_state(
+                    root,
+                    Part::Ui,
+                    State::Failed {
+                        step: step.to_owned(),
+                    },
+                )?;
+                return Ok(false);
+            }
+            Ok(r) => {
+                let state = if r.failed_tests.is_empty() {
+                    State::Passed
+                } else {
+                    green = false;
+                    State::TestsFailed {
+                        steps: r.failed_tests.iter().map(|s| (*s).to_owned()).collect(),
+                    }
+                };
+                w.set_state(root, Part::Ui, state)?;
+                r.files
+            }
+        }
     };
-    let other_missing = match scope {
-        Scope::Rust => ui.is_empty(),
-        Scope::Ui => !root.join(CI_JUNIT).exists(),
-        _ => false,
-    };
-    if other_missing {
-        println!(
-            "==> traçabilité : sans objet (résultats de l'autre partie absents : lancer `cargo xtask ci`)"
+    if !green {
+        eprintln!(
+            "tests en échec (voir plus haut) : `cargo xtask ci --rerun-failed` les relance, puis \
+             recalcule la traçabilité"
         );
-        return Ok(true);
+        return Ok(false);
     }
     if scope != Scope::All {
-        println!("==> traçabilité : résultats de l'autre partie repris de la dernière passe");
+        let other = if scope == Scope::Rust {
+            Part::Ui
+        } else {
+            Part::Rust
+        };
+        if !witness::usable(w.part(other), &head, &|c| witness::is_ancestor(root, c)) {
+            println!(
+                "==> traçabilité : sans objet (l'autre partie n'a pas de passe verte sur \
+                 l'historique de HEAD : lancer `cargo xtask ci`)"
+            );
+            return Ok(true);
+        }
+        println!("==> traçabilité : résultats de l'autre partie repris de sa dernière passe verte");
     }
     let trace = trace_args(root, &ui, release);
     let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
     step("traçabilité", &cargo, &trace, root, &[])
 }
 
+/// Étape des tests Rust (rapport `JUnit` et lcov).
+const TEST_STEP: &str = "tests + couverture";
+
 /// Partie Rust de la passe : étapes `cargo`, filtres des groupes de nextest, seuil de
-/// couverture, fuzzing court.
-fn run_rust(root: &Path, m: &Machine) -> anyhow::Result<bool> {
+/// couverture, fuzzing court. Rend l'état de la partie pour le témoin.
+fn run_rust(root: &Path, m: &Machine) -> anyhow::Result<State> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let lcov = root.join("target/lcov.info");
     let lcov_arg = lcov.to_string_lossy().into_owned();
+    // Aucun résultat d'une passe antérieure ne doit être lu pour celle-ci.
+    for f in [root.join(CI_JUNIT), lcov.clone()] {
+        if f.exists() {
+            std::fs::remove_file(&f)?;
+        }
+    }
+    let failed = |step: &str| State::Failed {
+        step: step.to_owned(),
+    };
     let (features, vpp, env) = (&m.features, m.vpp, &m.env[..]);
     let work_dir = work_dir(root)?;
     let test_env = test_env(env, &work_dir);
     let bench_features = format!("{features},ma-engine/bench");
     let steps = steps(features, &bench_features, &lcov_arg);
+    let mut tests_failed = false;
     for (name, args) in &steps {
-        let base = if *name == "tests + couverture" {
+        let base = if *name == TEST_STEP {
             &test_env[..]
         } else {
             env
         };
         let envs: Vec<(&str, &str)> = base.iter().chain(step_env(name)).copied().collect();
         if !step(name, &cargo, args, root, &envs)? {
-            return Ok(false);
+            return Ok(failed(name));
+        }
+        if *name == TEST_STEP {
+            if !root.join(CI_JUNIT).exists() {
+                eprintln!("échec de l'étape : {name} (pas de rapport {CI_JUNIT})");
+                return Ok(failed(name));
+            }
+            if failures_recorded(root, name) {
+                eprintln!("==> {name} : tests en échec, la passe continue");
+                tests_failed = true;
+            }
         }
     }
     if !check_serial_filters(root)? {
-        return Ok(false);
+        return Ok(failed("filtres des groupes de nextest"));
     }
 
     println!("==> seuil de couverture ({COVERAGE_THRESHOLD} %)");
@@ -734,10 +819,19 @@ fn run_rust(root: &Path, m: &Machine) -> anyhow::Result<bool> {
                 }
             }
         }
-        return Ok(false);
+        return Ok(failed("seuil de couverture"));
     }
 
-    crate::fuzz::short_run(root)
+    if !crate::fuzz::short_run(root)? {
+        return Ok(failed("fuzzing court"));
+    }
+    Ok(if tests_failed {
+        State::TestsFailed {
+            steps: vec![TEST_STEP.to_owned()],
+        }
+    } else {
+        State::Passed
+    })
 }
 
 /// Arguments de `cargo xtask trace` : le `JUnit` des tests Rust, puis les résultats de l'interface

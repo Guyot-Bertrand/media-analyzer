@@ -12,12 +12,16 @@
 //!   relancés par `fichier:ligne` ; les nouveaux `specs` remplacent les anciens (même `id`).
 //! - **Tauri** (`target/ui/tauri-e2e.json`) : `WebdriverIO` n'a pas de filtre par test fiable ; les
 //!   fichiers `.e2e.ts` dont une session a échoué (`target/ui/tauri-e2e/results-*.json`) sont
-//!   relancés entiers (`--spec`) ; les rapports des autres sessions sont gardés, puis le tout est
-//!   refusionné comme le fait `wdio.conf.ts`.
+//!   relancés entiers (`--spec`) ; les rapports des autres sessions sont gardés sous un nom
+//!   `kept-<n>.json` qui ne croise jamais ceux de la relance, puis le tout est refusionné comme
+//!   le fait `wdio.conf.ts`.
 //!
-//! Chaque relance suppose que la dernière passe a construit ce qu'elle utilise (pont, application,
-//! `dist/`, corpus). Toutes les étapes sont relancées même si l'une échoue, puis la traçabilité
-//! est recalculée sur les fichiers de résultats présents.
+//! La relance n'est permise que selon le témoin de passe (voir [`super::witness`]) : chaque
+//! partie est allée au bout, ses seuls échecs sont des tests, et sa passe est sur l'historique de
+//! `HEAD`. Elle suppose que la passe a construit ce qu'elle utilise (pont, application, `dist/`,
+//! corpus). Toutes les relances sont faites même si l'une échoue ; une partie dont les fichiers
+//! ne consignent plus d'échec est marquée verte dans le témoin, et la traçabilité est recalculée
+//! quand les deux le sont.
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -25,6 +29,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+use super::witness::{self, Part, State, Witness};
 
 /// Cas `JUnit` désigné par sa classe (`binary_id` de nextest) et son nom.
 pub(super) type Case = (String, String);
@@ -679,6 +685,22 @@ fn wdio_runners(dir: &Path) -> anyhow::Result<Vec<(String, Value)>> {
 }
 
 fn rerun_tauri(root: &Path, ran: &mut bool) -> anyhow::Result<bool> {
+    let step = ui_step(root, "bout en bout Tauri")?;
+    rerun_tauri_with(root, ran, &|specs| {
+        let mut extra: Vec<&str> = vec!["--"];
+        for s in specs {
+            extra.extend(["--spec", s.as_str()]);
+        }
+        crate::ui::run_step(&step, &extra)
+    })
+}
+
+/// Cœur de [`rerun_tauri`], la relance des fichiers `.e2e.ts` (`exec`) injectée (tests).
+fn rerun_tauri_with(
+    root: &Path,
+    ran: &mut bool,
+    exec: &dyn Fn(&[String]) -> bool,
+) -> anyhow::Result<bool> {
     let dir = root.join(crate::ui::TAURI_E2E_DIR);
     let Ok(runners) = wdio_runners(&dir) else {
         println!("==> bout en bout Tauri : pas de résultats : rien à relancer");
@@ -698,24 +720,34 @@ fn rerun_tauri(root: &Path, ran: &mut bool) -> anyhow::Result<bool> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let step = ui_step(root, "bout en bout Tauri")?;
-    let mut extra: Vec<&str> = vec!["--"];
+    println!(
+        "==> bout en bout Tauri : relance de {} fichier(s)",
+        specs.len()
+    );
     for s in &specs {
         println!("    relance : {s}");
-        extra.extend(["--spec", s.as_str()]);
     }
-    // `wdio.conf.ts` vide le dossier des rapports au démarrage : ceux des sessions passées sont
-    // réécrits ensuite, sous un nom qui ne croise pas ceux de la relance (rien n'est réécrit si
-    // la relance s'est arrêtée avant de le vider).
-    let ok = crate::ui::run_step(&step, &extra);
+    // Les rapports d'avant la relance sont gardés en mémoire et retirés du dossier : après la
+    // relance, il ne contient que les siens (`wdio.conf.ts` le vide aussi à son démarrage).
+    for (name, _) in failed.iter().chain(&kept) {
+        std::fs::remove_file(dir.join(name))?;
+    }
+    let ok = exec(&specs);
     std::fs::create_dir_all(&dir)?;
-    for (name, v) in kept.iter().filter(|(name, _)| !dir.join(name).exists()) {
-        let name = if name.starts_with("kept-") {
-            name.clone()
-        } else {
-            format!("kept-{name}")
-        };
-        std::fs::write(dir.join(name), serde_json::to_string_pretty(v)?)?;
+    let fresh: BTreeSet<String> = wdio_runners(&dir)?
+        .iter()
+        .flat_map(|(_, v)| wdio_runner_specs(v))
+        .collect();
+    // Rapports gardés : sessions vertes, et sessions en échec que la relance n'a pas rejouées
+    // (arrêtée avant elles), qui restent rouges. Noms `kept-<n>` : jamais ceux de la relance.
+    let stale = failed
+        .iter()
+        .filter(|(_, v)| wdio_runner_specs(v).iter().any(|s| !fresh.contains(s)));
+    for (n, (_, v)) in kept.iter().chain(stale).enumerate() {
+        std::fs::write(
+            dir.join(format!("kept-{n}.json")),
+            serde_json::to_string_pretty(v)?,
+        )?;
     }
     let all: Vec<Value> = wdio_runners(&dir)?.into_iter().map(|(_, v)| v).collect();
     std::fs::write(
@@ -723,6 +755,30 @@ fn rerun_tauri(root: &Path, ran: &mut bool) -> anyhow::Result<bool> {
         serde_json::to_string_pretty(&merge_wdio(&all))?,
     )?;
     Ok(ok)
+}
+
+/// Vrai si le fichier de résultats de l'étape de tests `step` consigne des tests en échec : ses
+/// échecs sont alors relançables, et l'étape n'arrête pas la passe.
+pub(crate) fn failures_recorded(root: &Path, step: &str) -> bool {
+    let json = |f: &str| -> Option<Value> {
+        serde_json::from_str(&std::fs::read_to_string(root.join(f)).ok()?).ok()
+    };
+    match step {
+        "tests + couverture" => std::fs::read_to_string(root.join(super::CI_JUNIT))
+            .ok()
+            .and_then(|t| junit_failed(&t).ok())
+            .is_some_and(|f| !f.is_empty()),
+        "vitest" => json(crate::ui::VITEST_JSON)
+            .is_some_and(|v| vitest_failed(&v) != VitestFailed::default()),
+        "playwright mock" => {
+            json(crate::ui::PLAYWRIGHT_MOCK_JSON).is_some_and(|v| !playwright_failed(&v).is_empty())
+        }
+        "playwright bridge" => json(crate::ui::PLAYWRIGHT_BRIDGE_JSON)
+            .is_some_and(|v| !playwright_failed(&v).is_empty()),
+        "bout en bout Tauri" => wdio_runners(&root.join(crate::ui::TAURI_E2E_DIR))
+            .is_ok_and(|r| r.iter().any(|(_, v)| wdio_runner_failed(v))),
+        _ => false,
+    }
 }
 
 /// Fichiers de résultats de l'interface présents (ceux de la dernière passe), avec leur niveau.
@@ -733,29 +789,83 @@ pub(super) fn existing_ui_results(root: &Path) -> Vec<(crate::requirements::Leve
         .collect()
 }
 
-/// `cargo xtask ci --rerun-failed` (voir le module) ; puis la traçabilité sur les fichiers de
-/// résultats présents.
-pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
-    let mut ran = false;
-    let mut ok = rerun_rust(root, &mut ran)?;
-    ok &= rerun_vitest(root, &mut ran)?;
-    ok &= rerun_playwright(
-        root,
-        "playwright mock",
-        crate::ui::PLAYWRIGHT_MOCK_JSON,
-        &mut ran,
-    )?;
-    ok &= rerun_playwright(
-        root,
-        "playwright bridge",
-        crate::ui::PLAYWRIGHT_BRIDGE_JSON,
-        &mut ran,
-    )?;
-    ok &= rerun_tauri(root, &mut ran)?;
-    if !ran {
-        println!("==> aucun test en échec dans les résultats de la dernière passe");
+/// `cargo xtask ci --rerun-failed` (voir le module) : refusée selon le témoin de passe ; sinon
+/// les tests en échec sont relancés, puis la traçabilité recalculée quand les deux parties sont
+/// vertes.
+pub fn run(root: &Path) -> anyhow::Result<bool> {
+    let head = witness::head(root)?;
+    let w = Witness::load(root)?;
+    if let Some(msg) = witness::rerun_refusal(w.as_ref(), &head, &|c| witness::is_ancestor(root, c))
+    {
+        eprintln!("relance refusée : {msg}");
+        return Ok(false);
     }
-    let trace = super::trace_args(root, &existing_ui_results(root), release);
+    let Some(mut w) = w else {
+        unreachable!("témoin absent : relance refusée plus haut")
+    };
+    let commits: BTreeSet<String> = [Part::Rust, Part::Ui]
+        .iter()
+        .filter_map(|p| w.part(*p).map(|r| r.commit.clone()))
+        .collect();
+    for c in &commits {
+        let files = witness::changed_since(root, c);
+        if !files.is_empty() {
+            println!(
+                "==> {} fichier(s) changé(s) depuis la passe ({}) ; seuls les tests en échec sont \
+                 relancés :",
+                files.len(),
+                c.get(..12).unwrap_or(c)
+            );
+            for f in files.iter().take(20) {
+                println!("    {f}");
+            }
+        }
+    }
+    let failed =
+        |w: &Witness, p| matches!(w.part(p).map(|r| &r.state), Some(State::TestsFailed { .. }));
+    let mut ran = false;
+    let mut ok = true;
+    if failed(&w, Part::Rust) {
+        ok &= rerun_rust(root, &mut ran)?;
+        if !failures_recorded(root, "tests + couverture") {
+            w.set_state(root, Part::Rust, State::Passed)?;
+        }
+    }
+    if failed(&w, Part::Ui) {
+        ok &= rerun_vitest(root, &mut ran)?;
+        ok &= rerun_playwright(
+            root,
+            "playwright mock",
+            crate::ui::PLAYWRIGHT_MOCK_JSON,
+            &mut ran,
+        )?;
+        ok &= rerun_playwright(
+            root,
+            "playwright bridge",
+            crate::ui::PLAYWRIGHT_BRIDGE_JSON,
+            &mut ran,
+        )?;
+        ok &= rerun_tauri(root, &mut ran)?;
+        let still: Vec<String> = crate::ui::UI_TEST_STEPS
+            .iter()
+            .filter(|s| failures_recorded(root, s))
+            .map(|s| (*s).to_owned())
+            .collect();
+        let state = if still.is_empty() {
+            State::Passed
+        } else {
+            State::TestsFailed { steps: still }
+        };
+        w.set_state(root, Part::Ui, state)?;
+    }
+    if !ran {
+        println!("==> aucun test en échec dans la dernière passe");
+    }
+    if failed(&w, Part::Rust) || failed(&w, Part::Ui) {
+        eprintln!("tests encore en échec : traçabilité non recalculée");
+        return Ok(false);
+    }
+    let trace = super::trace_args(root, &existing_ui_results(root), false);
     let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     Ok(super::step("traçabilité", &cargo, &trace, root, &[])? && ok)
@@ -1024,6 +1134,80 @@ mod tests {
         std::fs::write(&p, merged.to_string()).unwrap();
         let r = load_results(&[(Level::E2e, p)]).unwrap();
         assert_eq!(r[&(Level::E2e, "b.e2e.ts t".to_owned())], Outcome::Passed);
+    }
+
+    /// Relance Tauri où le fichier en échec n'est pas le premier : la relance écrit
+    /// `results-0-0.json`, nom d'un rapport vert gardé, qui ne doit pas être perdu. Une relance
+    /// arrêtée avant d'écrire garde le rapport rouge.
+    #[test]
+    fn tauri_rerun_keeps_every_green_report_whatever_the_rerun_names() {
+        for rerun_writes in [true, false] {
+            let root = Tmp::new(&format!("tauri-{rerun_writes}"));
+            let dir = root.path().join(crate::ui::TAURI_E2E_DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, v) in [
+                ("results-0-0.json", runner("a.e2e.ts", "passed", None)),
+                ("results-0-1.json", runner("b.e2e.ts", "failed", None)),
+                ("results-0-2.json", runner("c.e2e.ts", "passed", None)),
+            ] {
+                std::fs::write(dir.join(name), v.to_string()).unwrap();
+            }
+            let mut ran = false;
+            let ok = rerun_tauri_with(root.path(), &mut ran, &|specs| {
+                assert_eq!(specs, ["/r/app/tests/tauri/b.e2e.ts"]);
+                if rerun_writes {
+                    std::fs::write(
+                        dir.join("results-0-0.json"),
+                        runner("b.e2e.ts", "passed", None).to_string(),
+                    )
+                    .unwrap();
+                }
+                rerun_writes
+            })
+            .unwrap();
+            assert!(ran);
+            assert_eq!(ok, rerun_writes);
+            let merged: Value = serde_json::from_str(
+                &std::fs::read_to_string(root.path().join(crate::ui::TAURI_E2E_JSON)).unwrap(),
+            )
+            .unwrap();
+            let expected = if rerun_writes {
+                json!({"passed": 3, "failed": 0, "skipped": 0})
+            } else {
+                json!({"passed": 2, "failed": 1, "skipped": 0})
+            };
+            assert_eq!(merged["state"], expected);
+            let mut suites: Vec<&str> = merged["suites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["name"].as_str().unwrap())
+                .collect();
+            suites.sort_unstable();
+            assert_eq!(suites, ["a.e2e.ts", "b.e2e.ts", "c.e2e.ts"]);
+            assert_eq!(
+                failures_recorded(root.path(), "bout en bout Tauri"),
+                !rerun_writes
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_failures_are_read_from_each_results_file() {
+        let root = Tmp::new("recorded");
+        let r = root.path();
+        assert!(!failures_recorded(r, "vitest"));
+        assert!(!failures_recorded(r, "tests + couverture"));
+        std::fs::create_dir_all(r.join("target/nextest/ci")).unwrap();
+        std::fs::write(r.join(super::super::CI_JUNIT), OLD).unwrap();
+        assert!(failures_recorded(r, "tests + couverture"));
+        std::fs::write(
+            r.join(super::super::CI_JUNIT),
+            NEW.replace("<failure type=\"test failure\">encore</failure>", ""),
+        )
+        .unwrap();
+        assert!(!failures_recorded(r, "tests + couverture"));
+        assert!(!failures_recorded(r, "clippy"));
     }
 
     /// Le fichier d'origine est fusionné avec ce que la relance a écrit ; une relance qui n'écrit

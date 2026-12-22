@@ -93,12 +93,27 @@ cargo xtask ci --ui     # partie interface seule (étapes de `cargo xtask ui che
 cargo xtask ci --rerun-failed   # seulement les tests en échec de la dernière passe
 ```
 
-Une partie seule finit par la traçabilité si les résultats de l'autre partie (dernière passe) sont
-présents. `--rerun-failed` relit les résultats de la dernière passe (`target/nextest/ci/junit.xml`,
-`target/ui/*.json`), relance les tests en échec (nextest, Vitest et Playwright test par test ; les
+Une étape hors tests en échec (formatage, clippy, rustdoc, deny, corpus, filtres de nextest, seuil
+de couverture, fuzzing court, types, lint, constructions) arrête la passe. Une étape de tests en
+échec dont le fichier de résultats consigne les échecs la laisse continuer (nextest avec
+`--ignore-run-fail` : le rapport lcov est produit quand même) : chaque partie lancée va au bout, et
+la passe finit en échec, sans traçabilité. Chaque passe efface d'abord les fichiers de résultats de
+ses parties, puis tient un témoin, `target/ci/last-pass.json` : pour la partie Rust et la partie
+interface, le commit de la passe et son état (en cours, verte, tests en échec et leurs étapes, ou
+arrêt sur une étape). Une passe complète repart d'un témoin vide. Une partie seule finit par la
+traçabilité si la dernière passe de l'autre partie est verte sur l'historique de `HEAD`, sinon elle
+l'annonce sans objet. `--release` (garde de livraison) n'est accepté que sur une passe complète.
+
+`--rerun-failed` relance les tests en échec (nextest, Vitest et Playwright test par test ; les
 fichiers `.e2e.ts` de la fenêtre en entier, `WebdriverIO` n'ayant pas de filtre par test fiable),
-fusionne leurs nouveaux résultats dans ces fichiers puis recalcule la traçabilité : elle reste exacte
-sans refaire toute la passe. Il suppose que la dernière passe a construit ce qu'il utilise (pont,
+fusionne leurs nouveaux résultats dans les fichiers de la passe (`target/nextest/ci/junit.xml`,
+`target/ui/*.json`), marque verte chaque partie qui n'a plus d'échec, puis recalcule la traçabilité
+quand les deux le sont. Il est refusé, avec la commande à lancer, si le témoin manque ou montre une
+partie non lancée, interrompue, arrêtée sur une étape hors tests, ou passée à un commit qui n'est ni
+`HEAD` ni un de ses ancêtres. Les commits et changements faits depuis la passe sont permis (ce sont
+les corrections) et listés ; mais rien d'autre n'est repassé : ni les étapes hors tests, ni les
+tests qui passaient, ni le seuil de couverture (le lcov reste celui de la passe). La passe complète
+reste due avant une fusion. Il suppose que la passe a construit ce qu'il utilise (pont,
 application, `dist/`, corpus) ; les étapes d'interface se lancent sous `xvfb-run -a`.
 
 ### SQLite embarquée et dossier de travail
