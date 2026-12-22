@@ -32,6 +32,9 @@ export const PANEL_SHORTCUTS: Record<PanelId, string> = {
 /** Raccourci du champ d'ouverture. */
 export const OPEN_SHORTCUT = "Ctrl+O";
 
+/** Raccourci de « Ouvrir une URL… » (UI.URL.01). */
+export const OPEN_URL_SHORTCUT = "Ctrl+U";
+
 const PANEL_ICONS: Record<PanelId, IconName> = { structure: "structure", data: "data", report: "report" };
 
 /** Bouton de la barre d'outils : icône, libellé (sauf écran étroit), infobulle. */
@@ -82,6 +85,7 @@ export function TitleBar({
   hidden,
   onTogglePanel,
   onOpen,
+  onOpenUrl,
   onOpenRecent,
   onCloseFile,
   file,
@@ -95,7 +99,9 @@ export function TitleBar({
   onTogglePanel: (id: PanelId) => void;
   /** Dialogue d'ouverture. */
   onOpen: () => void;
-  /** Ouvre un fichier récent (panneau « Récents »). */
+  /** Boîte « Ouvrir une URL » (entrée du menu Fichier, Ctrl+U). */
+  onOpenUrl: () => void;
+  /** Ouvre un fichier ou une URL récents (panneau « Récents »). */
   onOpenRecent: (path: string) => void;
   /** Ferme le fichier ouvert (entrée du menu Fichier, avec un fichier). */
   onCloseFile: () => void;
@@ -137,6 +143,13 @@ export function TitleBar({
             tip={t("menu-file-tip")}
             items={[
               { id: "open", label: t("tb-open"), tip: t("tb-open-tip"), shortcut: OPEN_SHORTCUT, run: onOpen },
+              {
+                id: "open-url",
+                label: t("menu-file-open-url"),
+                tip: t("menu-file-open-url-tip"),
+                shortcut: OPEN_URL_SHORTCUT,
+                run: onOpenUrl,
+              },
               // Pendant une ouverture, le fichier montré va être remplacé : rien à fermer.
               ...(file === null || opening !== null
                 ? []

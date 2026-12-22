@@ -14,6 +14,7 @@ export const ICONS = {
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
   // Fenêtre d'ouverture : fichier, dossier personnel, racine du disque.
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18",
   home: "M4 11l8-7 8 7M6 9v11h12V9",
   root: "M3 14h18v6H3zM5 14l2-9h10l2 9M17 17h.01",
 } as const;

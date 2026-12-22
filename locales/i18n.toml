@@ -437,3 +437,7 @@ file = "app/src/components/Tabs/tabs.ts"
 suffix = "-tip"
 file = "app/src/components/AppShell/AppShell.tsx"
 
+
+[[dynamic_prefixes]]
+prefix = "open-url-err-"
+file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"

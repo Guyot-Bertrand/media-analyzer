@@ -14,6 +14,11 @@
 // dit ; un dossier est refusé et dit ; de deux dépôts rapides, le dernier gagne. Le survol de fichiers
 // (`ma-drag`) est rendu aux écrans par `dragging` (surlignage).
 //
+// URL (M8a, UI.URL.01) : Ctrl+U ou « Ouvrir une URL… » affiche la boîte de saisie (`OpenUrlDialog`),
+// `open_url` ouvre l'URL saisie. Les identifiants (`user:password@`) servent à l'ouverture mais ne
+// sont jamais montrés (barre de titre, message d'erreur) ni mémorisés : l'URL des récents en est
+// privée, la rouvrir depuis les récents demande de les ressaisir (par Ctrl+U) si le serveur en exige.
+//
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
 import type { FormatChoice, OpenRequest, SessionId } from "@contract";
 import {
@@ -36,7 +41,9 @@ import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { FileBrowser } from "../FileBrowser/FileBrowser";
 import { DropNotice, type Notice } from "./DropNotice";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
-import { OPEN_SHORTCUT } from "../TitleBar/TitleBar";
+import { OpenUrlDialog } from "../OpenUrlDialog/OpenUrlDialog";
+import { stripUserinfo, validateUrl } from "../OpenUrlDialog/url";
+import { OPEN_SHORTCUT, OPEN_URL_SHORTCUT } from "../TitleBar/TitleBar";
 
 /** Format imposé à l'ouverture, et sa mémorisation pour l'extension. */
 export interface FormatChosen {
@@ -49,6 +56,12 @@ export interface OpenFlow {
   open: (path: string, chosen?: FormatChosen) => void;
   /** Affiche la fenêtre d'ouverture, partant du chemin `path` (son dossier, gardé dans le champ). */
   showOpenDialog: (path?: string) => void;
+  /** Ouvre l'URL `url` (`open_url`) ; mal formée : rien. */
+  openUrl: (url: string) => void;
+  /** Affiche la boîte « Ouvrir une URL ». */
+  showUrlDialog: () => void;
+  /** Rouvre un récent : l'URL par `open_url`, le fichier par `open`. */
+  openRecent: (path: string) => void;
   /** Ferme le fichier ouvert (retour à l'accueil). */
   closeFile: () => void;
   /** Un dialogue de l'ouverture est affiché : l'écran derrière est inerte. */
@@ -90,10 +103,19 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const t = useT();
   const native = host.kind === "tauri";
   const session = useApp((s) => s.session);
+  const recents = useApp((s) => s.prefs.recent);
   /** Dialogue d'ouverture affiché, avec sa saisie de départ. */
   const [dialog, setDialog] = useState<{ path: string } | null>(null);
   /** Session ouverte par cette page, le chemin demandé, et si le moteur mémorise son format. */
-  const [opened, setOpened] = useState<{ id: SessionId; path: string; remember: boolean } | null>(null);
+  const [opened, setOpened] = useState<{
+    id: SessionId;
+    path: string;
+    remember: boolean;
+    /** URL ouverte, sans identifiants (`path` en est alors la forme montrée). */
+    url?: string;
+  } | null>(null);
+  /** Boîte « Ouvrir une URL » affichée. */
+  const [urlDialog, setUrlDialog] = useState(false);
   /** Chemin dont la réponse de `open` est attendue. */
   const [asking, setAsking] = useState<string | null>(null);
   /** Rejet de `open` (la session n'existe pas). */
@@ -113,31 +135,51 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   /** Dernière session mémorisée dont les réglages ont été relus. */
   const reloaded = useRef<SessionId | null>(null);
 
-  const open = (raw: string, chosen?: FormatChosen): void => {
-    const path = raw.trim();
-    if (path === "") return;
+  /** Ouverture de `shown` (ce qui est dit à l'utilisateur) par `call` ; `url` pour une URL. */
+  const begin = (shown: string, call: () => Promise<SessionId>, remember: boolean, url?: string): void => {
     const asked = ++attempt.current;
     setDialog(null);
+    setUrlDialog(false);
     setRejected(null);
     setOpened(null);
-    setAsking(path);
-    const request: OpenRequest =
-      chosen === undefined ? { path } : { path, format: chosen.format, remember: chosen.remember };
-    client.call("open", request).then(
+    setAsking(shown);
+    call().then(
       (id) => {
         if (asked !== attempt.current) return;
         setAsking(null);
         // Une session plus récente est déjà apparue : cette réponse ne vaut plus.
         const current = store.getState().sessionId;
         if (current !== null && current > id) return;
-        setOpened({ id, path, remember: chosen?.remember === true });
+        setOpened({ id, path: shown, remember, ...(url === undefined ? {} : { url }) });
       },
       (e: unknown) => {
         if (asked !== attempt.current) return;
         setAsking(null);
-        setRejected({ error: asFailure(e), path });
+        setRejected({ error: asFailure(e), path: shown });
       },
     );
+  };
+
+  const open = (raw: string, chosen?: FormatChosen): void => {
+    const path = raw.trim();
+    if (path === "") return;
+    const request: OpenRequest =
+      chosen === undefined ? { path } : { path, format: chosen.format, remember: chosen.remember };
+    begin(path, () => client.call("open", request), chosen?.remember === true);
+  };
+
+  const openUrl = (raw: string): void => {
+    const checked = validateUrl(raw);
+    if (!checked.ok) return;
+    // Le moteur reçoit l'URL telle que saisie ; l'interface n'en montre ni n'en garde les identifiants.
+    const shown = stripUserinfo(checked.url);
+    begin(shown, () => client.call("open_url", { url: checked.url }), false, shown);
+  };
+
+  const openRecent = (path: string): void => {
+    const entry = store.getState().prefs.recent.find((r) => r.path === path);
+    if (entry?.kind === "url") openUrl(stripUserinfo(path));
+    else open(path);
   };
 
   /**
@@ -243,14 +285,21 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
 
   // Fichier prêt : ajouté en tête des récents, avec ce que l'hôte en dit (taille, date).
   const readyFile = mine?.state === "ready" ? mine.file : null;
+  const url = opened?.url;
   useEffect(() => {
     if (readyFile === null || mine === null || recorded.current === mine.session) return;
     recorded.current = mine.session;
-    const add = (size: number | null, modifiedMs: number | null): void => {
-      const entry: RecentFile = { path: readyFile.path, size, modifiedMs, openedAt: Date.now() };
+    const record = (entry: RecentFile): void => {
       const s = store.getState();
       s.updatePrefs({ recent: [entry, ...s.prefs.recent.filter((r) => r.path !== entry.path)] });
     };
+    // URL : mémorisée sans identifiants, sans lecture de l'hôte (ni taille ni date).
+    if (url !== undefined) {
+      record({ path: url, size: null, modifiedMs: null, openedAt: Date.now(), kind: "url" });
+      return;
+    }
+    const add = (size: number | null, modifiedMs: number | null): void =>
+      record({ path: readyFile.path, size, modifiedMs, openedAt: Date.now() });
     host.stat(readyFile.path).then(
       (st) => (st?.isFile === true ? add(st.size, st.modifiedMs) : add(readyFile.size, null)),
       (e: unknown) => {
@@ -259,7 +308,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         add(readyFile.size, null);
       },
     );
-  }, [readyFile, mine, host, store]);
+  }, [readyFile, mine, host, store, url]);
 
   // Format mémorisé par le moteur à l'ouverture : les réglages du store, devenus périmés, sont
   // relus (ce qu'ils affichent, et la base de la prochaine écriture).
@@ -285,8 +334,12 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     if (native) pickNative();
     else setDialog({ path });
   };
-  const modal = dialog !== null || failure !== null || needsFormat !== null;
-  useShortcuts([{ keys: OPEN_SHORTCUT, run: () => showOpenDialog() }]);
+  const showUrlDialog = (): void => setUrlDialog(true);
+  const modal = dialog !== null || urlDialog || failure !== null || needsFormat !== null;
+  useShortcuts([
+    { keys: OPEN_SHORTCUT, run: () => showOpenDialog() },
+    { keys: OPEN_URL_SHORTCUT, run: showUrlDialog },
+  ]);
 
   // Dialogue fermé sans autre cible du focus (l'élément d'origine a disparu avec l'écran) : bouton
   // d'ouverture.
@@ -304,13 +357,16 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const waiting =
     opened !== null && (seen === null || seen < opened.id || (mine !== null && mine.state === "opening"));
   const opening = asking ?? (waiting ? opened.path : null);
-  const value: OpenFlow = { open, showOpenDialog, closeFile, modal, opening, dragging };
+  const value: OpenFlow = { open, showOpenDialog, openUrl, showUrlDialog, openRecent, closeFile, modal, opening, dragging };
   return (
     <OpenFlowContext.Provider value={value}>
       {children}
       {notice !== null && <DropNotice notice={notice} onClose={() => setNotice(null)} />}
       {dialog !== null && (
         <FileBrowser initialPath={dialog.path} onOpen={(p) => open(p)} onClose={() => setDialog(null)} />
+      )}
+      {urlDialog && dialog === null && (
+        <OpenUrlDialog recents={recents} onOpen={openUrl} onClose={() => setUrlDialog(false)} />
       )}
       {dialog === null && failure === null && needsFormat !== null && mine !== null && (
         <FormatChoiceDialog

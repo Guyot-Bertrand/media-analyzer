@@ -11,7 +11,9 @@ import { useHost } from "../../store/context";
 import type { RecentFile } from "../../store/prefs";
 import { dirOf } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { stripUserinfo, urlParts } from "../OpenUrlDialog/url";
 import "./WelcomeScreen.css";
 
 /** État d'un fichier récent. */
@@ -28,6 +30,8 @@ export type RecentState =
  * ne se compare pas).
  */
 export function recentState(r: RecentFile, stat: FileStat | null): RecentState {
+  // URL : rien à lire sur l'hôte, état inconnu jusqu'à l'ouverture.
+  if (r.kind === "url") return { kind: "unknown" };
   if (stat === null || !stat.isFile) return { kind: "missing" };
   const sizeChanged = r.size !== null && stat.size !== r.size;
   const dateChanged = r.modifiedMs !== null && stat.modifiedMs !== r.modifiedMs;
@@ -78,6 +82,11 @@ export function RecentList({
           states: new Map(c.list === recents ? c.states : []).set(r.path, s),
         }));
       };
+      // Une URL ne se lit pas par l'hôte : pas de `stat`, état inconnu.
+      if (r.kind === "url") {
+        settle(recentState(r, null));
+        continue;
+      }
       host.stat(r.path).then(
         (stat) => settle(recentState(r, stat)),
         (e: unknown) => {
@@ -135,8 +144,13 @@ export function RecentList({
         >
           {recents.map((r, i) => {
             const state = states.get(r.path) ?? { kind: "checking" };
+            const isUrl = r.kind === "url";
+            // Une URL se montre sans identifiants, même si la préférence en gardait.
+            const shownPath = isUrl ? stripUserinfo(r.path) : r.path;
+            const parts = isUrl ? urlParts(shownPath) : null;
             let info: string | null = null;
-            if (state.kind === "missing") info = t("recent-info-missing");
+            if (isUrl) info = t("recent-info-url");
+            else if (state.kind === "missing") info = t("recent-info-missing");
             else if (state.kind === "unknown") info = t("recent-info-unknown");
             else if (state.kind === "changed") {
               info = t("recent-info-changed", {
@@ -145,7 +159,7 @@ export function RecentList({
               });
             }
             return (
-              <Tooltip key={r.path} content={t("recent-row-tip", { path: r.path })}>
+              <Tooltip key={r.path} content={t("recent-row-tip", { path: shownPath })}>
                 <li
                   id={`${id}-${i}`}
                   role="option"
@@ -160,8 +174,11 @@ export function RecentList({
                 >
                   <span className="recent-col-name">
                     {/* Nom et dossier venus du système de fichiers : jamais traduits. */}
-                    <span className="recent-name mono" translate="no">
-                      {nameOf(r.path)}
+                    <span className="recent-name-line">
+                      {isUrl && <Icon name="globe" size={13} />}
+                      <span className="recent-name mono" translate="no">
+                        {parts === null ? nameOf(r.path) : parts.name}
+                      </span>
                     </span>
                     {info !== null && (
                       <span className="recent-info" data-testid="recent-info">
@@ -170,10 +187,10 @@ export function RecentList({
                     )}
                   </span>
                   <span className="recent-col-size mono" data-testid="recent-size">
-                    {r.size === null ? t("recent-size-unknown") : formatBytes(r.size, lang)}
+                    {r.size === null || isUrl ? t("recent-size-unknown") : formatBytes(r.size, lang)}
                   </span>
                   <span className="recent-col-dir mono" data-testid="recent-dir" translate="no">
-                    {dirOf(r.path)}
+                    {parts === null ? dirOf(r.path) : parts.host}
                   </span>
                   <span className="recent-col-opened" data-testid="recent-opened">
                     {formatDate(r.openedAt, lang)}
