@@ -56,8 +56,11 @@ export function urlParts(url: string): { name: string; host: string } {
   return { name: name === "" ? host : name, host };
 }
 
-/** Schémas « spéciaux » (WHATWG) : leur autorité se lit aussi sans `//` (`http:user@hôte`). */
+/** Schémas « spéciaux » (WHATWG) : leur autorité se lit aussi sans `//` ou avec une seule barre ou plus de deux (`http:user@hôte`, `https:/user@hôte`,
+ * `https:\\\\user@hôte`). */
 const SPECIAL_SCHEME = /(?<![a-zA-Z0-9+.-])(?:https?|wss?|ftp|file):/i;
+/** Même schéma, en fin de texte (juste avant les barres de l'autorité). */
+const SPECIAL_SCHEME_END = /(?<![a-zA-Z0-9+.-])(?:https?|wss?|ftp|file):$/i;
 
 /**
  * `text` sans les identifiants des URL qu'il contient (`https://user:secret@hôte/` devient
@@ -82,7 +85,11 @@ export function hideUserinfo(text: string): string {
       continue;
     }
     const slash = (c: string): boolean => c === "/" || c === "\\";
-    if (j >= 1 && slash(text.charAt(j)) && slash(text.charAt(j - 1))) from = j + 1;
+    // Barres avant l'autorité candidate : deux au moins, ou un schéma spécial devant (`https:/`,
+    // `https:\\\\`, `https:///` se lisent tous comme `https://`).
+    let s = j;
+    while (s >= last && slash(text.charAt(s))) s--;
+    if (s < j && (j - s >= 2 || SPECIAL_SCHEME_END.test(text.slice(Math.max(0, s - 6), s + 1)))) from = j + 1;
     else {
       // `http:user:pass@hôte` : premier schéma spécial du candidat (mots fixes, sans retour arrière).
       const start = j + 1;
