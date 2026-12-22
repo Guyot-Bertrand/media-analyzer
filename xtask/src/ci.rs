@@ -1,4 +1,8 @@
-//! Pipeline de vérification locale (`cargo xtask ci`), identique à celui de la CI.
+//! Pipeline de vérification locale (`cargo xtask ci`), identique à celui de la CI. Une partie
+//! seulement avec `--rust` ou `--ui` ; `--rerun-failed` relance les seuls tests en échec de la
+//! dernière passe ([`rerun`]).
+
+mod rerun;
 
 use crate::requirements::Level;
 use std::collections::BTreeMap;
@@ -569,12 +573,29 @@ fn test_env<'a>(env: &[(&'a str, &'a str)], work_dir: &'a str) -> Vec<(&'a str, 
         .collect()
 }
 
-/// Enchaîne les étapes ; s'arrête au premier échec. Renvoie `false` en cas d'échec.
-#[allow(clippy::too_many_lines)]
-pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let lcov = root.join("target/lcov.info");
-    let lcov_arg = lcov.to_string_lossy().into_owned();
+/// Partie de la passe lancée par `cargo xtask ci`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Toute la passe (sans option, ou `--rust --ui`).
+    All,
+    /// `--rust` : étapes `cargo`, tests sous couverture, seuil, fuzzing court.
+    Rust,
+    /// `--ui` : étapes de l'interface (celles de `ui check`).
+    Ui,
+    /// `--rerun-failed` : tests en échec de la dernière passe seulement ([`rerun`]).
+    RerunFailed,
+}
+
+/// Machine de la passe : feature `FFmpeg` de `ma-ffmpeg`, VPP présente, variables VA-API des
+/// tests.
+struct Machine {
+    features: String,
+    vpp: bool,
+    env: Vec<(&'static str, &'static str)>,
+}
+
+/// Version de `FFmpeg` et périphérique VA-API de la machine (affichés).
+fn machine() -> anyhow::Result<Machine> {
     let (version, feature) = libavcodec_feature()?;
     let features = format!("ma-ffmpeg/{feature}");
     println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
@@ -599,6 +620,15 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
             &[]
         }
     };
+    Ok(Machine {
+        features,
+        vpp,
+        env: env.to_vec(),
+    })
+}
+
+/// Dossier de travail SQLite des tests (`target/work`, 0700), créé au besoin.
+fn work_dir(root: &Path) -> anyhow::Result<String> {
     // Espace de travail SQLite des tests : dans `target/`, jamais dans le cache de l'utilisateur.
     // Dossier propre à la CI, mis en 0700 (jamais à travers un lien) : les tests ne dépendent
     // pas des comptes de la machine. En contrepartie, la CI n'exerce pas le cas d'un dossier en
@@ -615,10 +645,59 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         work_path.display()
     );
     std::fs::set_permissions(&work_path, std::fs::Permissions::from_mode(0o700))?;
-    let work_dir = work_path.to_string_lossy().into_owned();
+    Ok(work_path.to_string_lossy().into_owned())
+}
+
+/// Lance la partie `scope` de la passe ; s'arrête au premier échec. Renvoie `false` en cas
+/// d'échec. Une partie seule (`Rust` ou `Ui`) finit par la traçabilité si les résultats de
+/// l'autre partie sont présents (dernière passe), sinon l'annonce sans la lancer.
+pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
+    if scope == Scope::RerunFailed {
+        return rerun::run(root, release);
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let m = machine()?;
+    if scope != Scope::Ui && !run_rust(root, &m)? {
+        return Ok(false);
+    }
+    let ui = if scope == Scope::Rust {
+        rerun::existing_ui_results(root)
+    } else {
+        let Some(ui) = crate::ui::run_ci(root, &m.features)? else {
+            return Ok(false);
+        };
+        ui
+    };
+    let other_missing = match scope {
+        Scope::Rust => ui.is_empty(),
+        Scope::Ui => !root.join(CI_JUNIT).exists(),
+        _ => false,
+    };
+    if other_missing {
+        println!(
+            "==> traçabilité : sans objet (résultats de l'autre partie absents : lancer `cargo xtask ci`)"
+        );
+        return Ok(true);
+    }
+    if scope != Scope::All {
+        println!("==> traçabilité : résultats de l'autre partie repris de la dernière passe");
+    }
+    let trace = trace_args(root, &ui, release);
+    let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
+    step("traçabilité", &cargo, &trace, root, &[])
+}
+
+/// Partie Rust de la passe : étapes `cargo`, filtres des groupes de nextest, seuil de
+/// couverture, fuzzing court.
+fn run_rust(root: &Path, m: &Machine) -> anyhow::Result<bool> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let lcov = root.join("target/lcov.info");
+    let lcov_arg = lcov.to_string_lossy().into_owned();
+    let (features, vpp, env) = (&m.features, m.vpp, &m.env[..]);
+    let work_dir = work_dir(root)?;
     let test_env = test_env(env, &work_dir);
     let bench_features = format!("{features},ma-engine/bench");
-    let steps = steps(&features, &bench_features, &lcov_arg);
+    let steps = steps(features, &bench_features, &lcov_arg);
     for (name, args) in &steps {
         let base = if *name == "tests + couverture" {
             &test_env[..]
@@ -658,17 +737,7 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         return Ok(false);
     }
 
-    if !crate::fuzz::short_run(root)? {
-        return Ok(false);
-    }
-
-    let Some(ui) = crate::ui::run_ci(root, &features)? else {
-        return Ok(false);
-    };
-
-    let trace = trace_args(root, &ui, release);
-    let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
-    step("traçabilité", &cargo, &trace, root, &[])
+    crate::fuzz::short_run(root)
 }
 
 /// Arguments de `cargo xtask trace` : le `JUnit` des tests Rust, puis les résultats de l'interface

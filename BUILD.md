@@ -88,7 +88,18 @@ la font échouer ; ceux d'une session passée restent dans le dossier sans bloqu
 ```bash
 cargo build --workspace
 cargo xtask ci          # formatage, clippy, rustdoc (-D warnings), licences, tests + couverture, traçabilité
+cargo xtask ci --rust   # partie Rust seule (compilation, nextest sous couverture, fuzzing court, deny, doc)
+cargo xtask ci --ui     # partie interface seule (étapes de `cargo xtask ui check`)
+cargo xtask ci --rerun-failed   # seulement les tests en échec de la dernière passe
 ```
+
+Une partie seule finit par la traçabilité si les résultats de l'autre partie (dernière passe) sont
+présents. `--rerun-failed` relit les résultats de la dernière passe (`target/nextest/ci/junit.xml`,
+`target/ui/*.json`), relance les tests en échec (nextest, Vitest et Playwright test par test ; les
+fichiers `.e2e.ts` de la fenêtre en entier, `WebdriverIO` n'ayant pas de filtre par test fiable),
+fusionne leurs nouveaux résultats dans ces fichiers puis recalcule la traçabilité : elle reste exacte
+sans refaire toute la passe. Il suppose que la dernière passe a construit ce qu'il utilise (pont,
+application, `dist/`, corpus) ; les étapes d'interface se lancent sous `xvfb-run -a`.
 
 ### SQLite embarquée et dossier de travail
 

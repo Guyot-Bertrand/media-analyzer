@@ -72,11 +72,13 @@ impl Browsers {
 }
 
 /// Résultats JSON, relatifs à la racine du dépôt (écrits par les scripts npm de `app/`).
-const VITEST_JSON: &str = "target/ui/vitest.json";
-const PLAYWRIGHT_MOCK_JSON: &str = "target/ui/playwright-mock.json";
-const PLAYWRIGHT_BRIDGE_JSON: &str = "target/ui/playwright-bridge.json";
+pub(crate) const VITEST_JSON: &str = "target/ui/vitest.json";
+pub(crate) const PLAYWRIGHT_MOCK_JSON: &str = "target/ui/playwright-mock.json";
+pub(crate) const PLAYWRIGHT_BRIDGE_JSON: &str = "target/ui/playwright-bridge.json";
 /// Rapports JSON des sessions `WebdriverIO` fusionnés (`app/tests/tauri/wdio.conf.ts`), niveau `e2e`.
-const TAURI_E2E_JSON: &str = "target/ui/tauri-e2e.json";
+pub(crate) const TAURI_E2E_JSON: &str = "target/ui/tauri-e2e.json";
+/// Rapports JSON de chaque session `WebdriverIO` (`results-<cid>.json`, avant fusion).
+pub(crate) const TAURI_E2E_DIR: &str = "target/ui/tauri-e2e";
 
 /// Résultats rendus par les étapes : fichiers et niveau, `None` si une étape a échoué.
 pub type Produced = Option<Vec<(Level, PathBuf)>>;
