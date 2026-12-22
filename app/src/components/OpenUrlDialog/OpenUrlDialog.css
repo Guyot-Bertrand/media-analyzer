@@ -1,0 +1,153 @@
+/* Boîte « Ouvrir une URL » (OpenUrlDialog.dc.html) : mêmes fond, bord et rayon que les autres
+   dialogues ; fond assombri `.dialog-backdrop` d'ErrorDialog.css. Le violet reste réservé au
+   focus : le champ pris en erreur est signalé en rouge, jamais en violet. */
+.open-url-dialog {
+  width: 560px;
+  max-width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 18px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-2);
+  box-shadow: var(--shadow-dialog);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.open-url-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.open-url-title {
+  flex: 1;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.open-url-shortcut {
+  color: var(--text-3);
+  font-size: var(--fs-mono);
+}
+
+.open-url-close {
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.open-url-label {
+  color: var(--text-2);
+}
+
+.open-url-field {
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-0, var(--bg-1));
+  color: var(--text);
+  font-size: var(--fs-mono);
+}
+
+.open-url-field[aria-invalid="true"]:not(:placeholder-shown) {
+  border-color: var(--err);
+}
+
+.open-url-msg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  color: var(--text-2);
+}
+
+.open-url-msg.is-error {
+  color: var(--err);
+}
+
+.open-url-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.open-url-recent-title {
+  color: var(--text-3);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.open-url-recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 168px;
+  overflow: auto;
+}
+
+.open-url-recent-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.open-url-recent-row:hover {
+  background: var(--bg-3);
+}
+
+.open-url-recent-row svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  color: var(--text-2);
+}
+
+.open-url-recent-name {
+  font-size: var(--fs-mono);
+}
+
+.open-url-recent-host {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-mono);
+}
+
+.open-url-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
+.open-url-hint {
+  flex: 1;
+  color: var(--text-3);
+  font-size: 11px;
+}

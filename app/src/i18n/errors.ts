@@ -6,6 +6,7 @@ import type {
   IoKind,
   MsgRef,
   NotDecodableReason,
+  NetErrorName,
   NotReadyReason,
   UnsupportedReason,
 } from "@contract";
@@ -36,6 +37,17 @@ const IO = {
   other: "err-io-other",
   is_directory: "err-io-is-directory",
 } as const satisfies Record<IoKind, string>;
+
+const NET = {
+  unreachable: "err-net-unreachable",
+  timeout: "err-net-timeout",
+  status: "err-net-status",
+  certificate: "err-net-certificate",
+  protocol: "err-net-protocol",
+  too_large: "err-net-too-large",
+  cancelled: "err-net-cancelled",
+  refused: "err-net-refused",
+} as const satisfies Record<NetErrorName, string>;
 
 const NOT_DECODABLE = {
   before_first_rap: "err-not-decodable-before-first-rap",
@@ -158,6 +170,13 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
     case "cancelled":
       return none("err-cancelled");
     case "io":
+      // Échec réseau : son genre, avec l'URL (sans identifiants, dite par le moteur).
+      if (e.net !== undefined) {
+        return {
+          id: lookup(NET, e.net.kind, "err-io-other"),
+          args: { url: e.net.url, status: e.net.status ?? 0 },
+        };
+      }
       return none(lookup(IO, e.kind, "err-io-other"));
     case "not_decodable":
       return none(lookup(NOT_DECODABLE, e.reason, "err-not-decodable-other"));
