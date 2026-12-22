@@ -19,10 +19,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::ts_time::{layout, shift_packet};
+
 /// Taille des paquets des TS du corpus découpés ici.
 const PACKET: usize = 188;
-/// Modulo des horodatages MPEG (33 bits).
-const WRAP: i64 = 1 << 33;
 
 /// Clé déclarée par une variante (`EXT-X-KEY`) ; aucun octet n'est chiffré.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,18 +265,6 @@ fn media_playlist_at(spec: &HlsSpec, key: Option<&HlsKeySpec>, prefix: &str) -> 
     s
 }
 
-/// Champ d'adaptation et charge utile d'un paquet : (début de la charge, drapeaux du champ
-/// d'adaptation s'il en a un de longueur non nulle).
-fn layout(p: &[u8]) -> (usize, Option<u8>) {
-    let afc = (p[3] >> 4) & 3;
-    if afc & 2 == 0 {
-        return (4, None);
-    }
-    let len = usize::from(p[4]);
-    let flags = (len > 0).then(|| p[5]);
-    (5 + len, flags)
-}
-
 /// Le paquet commence un PES vidéo (`PUSI`, préfixe 00 00 01, flux 0xE0 à 0xEF).
 fn video_pes_start(p: &[u8]) -> bool {
     let (at, _) = layout(p);
@@ -330,79 +318,10 @@ fn cut_points(data: &[u8], segments: usize) -> Vec<usize> {
     cuts.iter().map(|&i| i * PACKET).collect()
 }
 
-/// Horodatage de 33 bits d'un en-tête de PES (5 octets).
-fn read_ts(b: &[u8]) -> i64 {
-    (i64::from((b[0] >> 1) & 7) << 30)
-        | (i64::from(b[1]) << 22)
-        | (i64::from(b[2] >> 1) << 15)
-        | (i64::from(b[3]) << 7)
-        | i64::from(b[4] >> 1)
-}
-
-/// Octet de rang `shift` (en bits) de `v`, ramené dans [0, 2^33) au préalable.
-fn byte(v: i64, shift: u32) -> u8 {
-    // Toujours dans [0, 255] : masqué.
-    u8::try_from((v.rem_euclid(WRAP) >> shift) & 0xFF).unwrap_or(0)
-}
-
-/// Réécrit l'horodatage de 33 bits `v` (modulo 2^33) en gardant le préfixe et les marqueurs.
-fn write_ts(b: &mut [u8], v: i64) {
-    b[0] = (b[0] & 0xF1) | (byte(v, 29) & 0x0E);
-    b[1] = byte(v, 22);
-    b[2] = (byte(v, 14) & 0xFE) | 1;
-    b[3] = byte(v, 7);
-    b[4] = (byte(v << 1, 0) & 0xFE) | 1;
-}
-
-/// Flux de PES qui portent un en-tête optionnel (PTS possible).
-fn has_header(stream_id: u8) -> bool {
-    !matches!(
-        stream_id,
-        0xBC | 0xBE | 0xBF | 0xF0 | 0xF1 | 0xF2 | 0xF8 | 0xFF
-    )
-}
-
-/// Décale PCR, PTS et DTS d'un paquet de `shift` ticks à 90 kHz.
-fn shift_packet(p: &mut [u8], shift: i64) {
-    let (at, flags) = layout(p);
-    if let Some(f) = flags
-        && f & 0x10 != 0
-        && usize::from(p[4]) >= 7
-    {
-        let b = &mut p[6..12];
-        let base = (i64::from(b[0]) << 25)
-            | (i64::from(b[1]) << 17)
-            | (i64::from(b[2]) << 9)
-            | (i64::from(b[3]) << 1)
-            | i64::from(b[4] >> 7);
-        let base = base + shift;
-        b[0] = byte(base, 25);
-        b[1] = byte(base, 17);
-        b[2] = byte(base, 9);
-        b[3] = byte(base, 1);
-        b[4] = (b[4] & 0x7F) | ((byte(base, 0) & 1) << 7);
-    }
-    if p[1] & 0x40 == 0 || (p[3] >> 4) & 1 == 0 || at + 14 > PACKET {
-        return;
-    }
-    let pl = &mut p[at..];
-    if pl[0..3] != [0, 0, 1] || !has_header(pl[3]) || pl[6] & 0xC0 != 0x80 {
-        return;
-    }
-    let pts_dts = pl[7] >> 6;
-    if pts_dts & 2 != 0 {
-        let v = read_ts(&pl[9..14]);
-        write_ts(&mut pl[9..14], v + shift);
-    }
-    if pts_dts == 3 && pl.len() >= 19 {
-        let v = read_ts(&pl[14..19]);
-        write_ts(&mut pl[14..19], v + shift);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ts_time::{WRAP, read_ts, write_ts};
 
     #[test]
     fn segments_concatenate_to_the_source() {

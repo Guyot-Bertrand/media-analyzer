@@ -171,7 +171,8 @@ impl TestServer {
         Url::parse(&format!("{scheme}://127.0.0.1:{}/{path}", self.addr.port())).expect("URL")
     }
 
-    /// Ajoute une faute sur `path` (chemin absolu, sans requête).
+    /// Ajoute une faute sur `path` (chemin absolu, sans requête) ; sur `*`, la faute vaut pour
+    /// toutes les requêtes (latence d'un réseau, mesures).
     ///
     /// # Panics
     /// Si un verrou est empoisonné.
@@ -386,12 +387,25 @@ struct Active {
     redirect: Option<String>,
 }
 
+/// Chemin des fautes qui valent pour toutes les requêtes ([`TestServer::fault`] sur `*`).
+const ALL_PATHS: &str = "/*";
+
 fn active_faults(st: &State, req: &Request) -> Active {
     let mut a = Active::default();
     let mut faults = st.faults.lock().unwrap();
-    let Some(list) = faults.get_mut(&req.path) else {
-        return a;
-    };
+    for key in [req.path.as_str(), ALL_PATHS] {
+        if key == ALL_PATHS && req.path == ALL_PATHS {
+            continue;
+        }
+        if let Some(list) = faults.get_mut(key) {
+            apply_faults(&mut a, list, req);
+        }
+    }
+    a
+}
+
+/// Ajoute à `a` les fautes de `list` ; les fautes « une fois » sont consommées.
+fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
     let mut consumed = Vec::new();
     for (i, f) in list.iter().enumerate() {
         let f = match f {
@@ -428,7 +442,6 @@ fn active_faults(st: &State, req: &Request) -> Active {
     for i in consumed.into_iter().rev() {
         list.remove(i);
     }
-    a
 }
 
 /// Attend `d` par tranches ; `false` si le serveur s'arrête entre-temps.

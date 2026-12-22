@@ -119,6 +119,18 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "bars_vbr",
         "mire à débit variable, arrivée extrapolée de RPT.ARRIVAL.02 (M8a, Tâche 9)",
     ),
+    (
+        "hls_ts_ref",
+        "dossier HLS de référence, servi en HTTP aux tests e2e (M8a, Tâche 20)",
+    ),
+    (
+        "hls_ts_faults",
+        "dossier HLS à défauts, dérivé de hls_ts_ref (M8a, Tâche 20)",
+    ),
+    (
+        "hls_ts_window",
+        "dossier HLS dont la playlist ne liste qu'une fenêtre, reconstitution (M8a, Tâche 20)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].

@@ -14,6 +14,7 @@ use anyhow::{Context, bail};
 use ma_ts::PacketFormat;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -86,6 +87,57 @@ pub struct Entry {
     pub afd: Option<u8>,
     /// `two_videos` : valeurs attendues, relevées avec `ffprobe`.
     pub two_videos: Option<TwoVideos>,
+    /// HLS (`hls`, `[file.hls]`) : découpe en segments et fenêtre listée.
+    pub hls: Option<Hls>,
+    /// HLS (`[[file.variant]]`) : variantes, dans l'ordre de la playlist maître.
+    #[serde(default)]
+    pub variant: Vec<Variant>,
+    /// `hls_faults` (`[[file.hls_fault]]`) : défauts appliqués à la source, dans l'ordre.
+    #[serde(default)]
+    pub hls_fault: Vec<HlsFault>,
+}
+
+/// Découpe d'une entrée HLS (`[file.hls]`) : dossier `<nom>/` avec `master.m3u8`, puis
+/// `v<n>/index.m3u8` et `v<n>/seg<k>.ts` par variante (`hls_segment_filename` de `FFmpeg`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hls {
+    /// Segments écrits par variante.
+    pub segments: u32,
+    /// Durée de chaque segment (`-hls_time`), en secondes.
+    pub segment_s: u32,
+    /// Segments listés `[premier, dernier]` (inclus) de chaque playlist média ; absent : tous.
+    /// Les autres restent sur le disque (segments à reconstituer).
+    pub listed: Option<[u32; 2]>,
+    /// Playlists en direct : ni `EXT-X-PLAYLIST-TYPE`, ni `EXT-X-ENDLIST`.
+    #[serde(default)]
+    pub live: bool,
+}
+
+/// Variante d'une entrée HLS (`[[file.variant]]`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    /// Taille de l'image, « `WxH` ».
+    pub size: String,
+    /// Débit vidéo visé (`-b:v`), écrit comme pour `FFmpeg` (« 1M », « 400k »).
+    pub bitrate: String,
+}
+
+/// Défaut d'une entrée `hls_faults` (`[[file.hls_fault]]`), appliqué à la variante `variant` :
+/// `removed` (segment `segment` retiré du dossier, toujours listé), `extinf` (`EXTINF` du segment
+/// porté à `value` s), `no_endlist` (`EXT-X-ENDLIST` retiré), `daterange` (date du programme avant
+/// le 1er segment et `EXT-X-DATERANGE` de `value` s datée du début du segment), `cue_out`
+/// (`EXT-X-CUE-OUT` de `value` s avant le segment), `cue_in` (`EXT-X-CUE-IN` avant le segment ;
+/// au-delà du dernier : après tous), `shift` (PCR, PTS et DTS de tous les segments avancés de
+/// `value` ticks à 90 kHz).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HlsFault {
+    pub kind: String,
+    pub variant: u32,
+    pub segment: Option<u32>,
+    pub value: Option<f64>,
 }
 
 /// Valeurs de `ts_two_videos` (`[file.two_videos]`) : un programme avec la vidéo 0x100 (cadence
@@ -3067,9 +3119,448 @@ fn check_tools() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Entrée HLS (dossier de playlists et de segments, `hls`).
+fn is_hls(e: &Entry) -> bool {
+    matches!(recipe(e), Recipe::Hls | Recipe::HlsFaults)
+}
+
+/// Date du programme (`EXT-X-PROGRAM-DATE-TIME`) du 1er segment, défaut `daterange`.
+const HLS_PDT_BASE: &str = "2026-01-01T00:00:00.000Z";
+
+/// Découpe `[file.hls]` d'une entrée HLS.
+fn hls_of(e: &Entry) -> anyhow::Result<&Hls> {
+    e.hls
+        .as_ref()
+        .with_context(|| format!("{} : table [file.hls] attendue", e.name))
+}
+
+/// Dossier d'une entrée HLS : celui de sa playlist maître (`file`).
+fn hls_dir(master: &Path) -> anyhow::Result<&Path> {
+    master
+        .parent()
+        .context("playlist maître sans dossier parent")
+}
+
+/// Génère le dossier d'une entrée HLS dans `<dossier>.part`, le vérifie, puis le met en place
+/// (un ancien dossier est remplacé).
+fn generate_hls(
+    e: &Entry,
+    master: &Path,
+    source_master: &Path,
+    entries: &[Entry],
+    dir: &Path,
+) -> anyhow::Result<()> {
+    let out = hls_dir(master)?;
+    let part = tmp_path(out);
+    if part.exists() {
+        std::fs::remove_dir_all(&part)?;
+    }
+    std::fs::create_dir_all(&part)?;
+    let name = master.file_name().context("playlist maître sans nom")?;
+    let made = match recipe(e) {
+        Recipe::Hls => make_hls(e, &part),
+        _ => make_hls_faults(e, hls_dir(source_master)?, &part),
+    }
+    .and_then(|()| check(e, &part.join(name), entries, dir))
+    .with_context(|| format!("génération de {}", e.name));
+    if let Err(err) = made {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err(err);
+    }
+    if out.exists() {
+        std::fs::remove_dir_all(out)?;
+    }
+    std::fs::rename(&part, out)?;
+    Ok(())
+}
+
+/// Encode une entrée HLS : `testsrc2` numéroté à la taille de chaque variante (même numéro
+/// d'image dans toutes), une piste AAC (`sine`) multiplexée dans chaque variante, segments de
+/// `segment_s` s coupés sur des images IDR (GOP de `gop` images, sans détection de scène) par le
+/// muxeur `hls` de `FFmpeg` (`-var_stream_map`) ; puis réécriture des playlists d'une fenêtre
+/// listée.
+fn make_hls(e: &Entry, out: &Path) -> anyhow::Result<()> {
+    let hls = hls_of(e)?;
+    let n = e.variant.len();
+    if n == 0 || e.variant[0].size != e.size {
+        bail!("{} : 1re variante attendue, de la taille `size`", e.name);
+    }
+    let secs = hls.segments * hls.segment_s;
+    if e.frames != secs * e.fps || e.gop != hls.segment_s * e.fps {
+        bail!(
+            "{} : `frames` = segments × durée × fps et `gop` = durée × fps attendus",
+            e.name
+        );
+    }
+    let mut graph = format!("[0:v]split={n}");
+    for i in 0..n {
+        let _ = write!(graph, "[s{i}]");
+    }
+    for (i, v) in e.variant.iter().enumerate() {
+        let (w, h) = parse_dims(&v.size)?;
+        let _ = write!(
+            graph,
+            ";[s{i}]scale={w}:{h},{}[v{i}]",
+            code_filter(w, h, e.code_modulo, "yuv420p")
+        );
+        std::fs::create_dir_all(out.join(format!("v{i}")))?;
+    }
+    let mut cmd = Command::new("ffmpeg");
+    cmd.current_dir(out)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!(
+            "testsrc2=size={}:rate={}:duration={secs}",
+            e.size, e.fps
+        ))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!(
+            "sine=frequency=1000:sample_rate=48000:duration={secs}"
+        ))
+        .args(["-filter_complex", &graph]);
+    for i in 0..n {
+        cmd.args(["-map", &format!("[v{i}]"), "-map", "1:a"]);
+    }
+    let gop = e.gop.to_string();
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-profile:v",
+        "high",
+        "-pix_fmt",
+        "yuv420p",
+        "-bf",
+        &e.bframes.to_string(),
+        "-g",
+        &gop,
+        "-keyint_min",
+        &gop,
+        "-sc_threshold",
+        "0",
+    ]);
+    for (i, v) in e.variant.iter().enumerate() {
+        cmd.args([&format!("-b:v:{i}"), &v.bitrate])
+            .args([&format!("-maxrate:v:{i}"), &v.bitrate])
+            .args([&format!("-bufsize:v:{i}"), &v.bitrate]);
+    }
+    let map: Vec<String> = (0..n).map(|i| format!("v:{i},a:{i}")).collect();
+    cmd.args(["-c:a", "aac", "-b:a", "64k", "-ac", "2"])
+        .args(["-f", "hls", "-hls_time", &hls.segment_s.to_string()])
+        .args(["-hls_playlist_type", "vod"])
+        .args(["-hls_segment_filename", "v%v/seg%d.ts"])
+        .args(["-master_pl_name", "master.m3u8"])
+        .args(["-var_stream_map", &map.join(" ")])
+        .arg("v%v/index.m3u8");
+    run(&mut cmd)?;
+    if hls.listed.is_some() || hls.live {
+        for i in 0..n {
+            let path = out.join(format!("v{i}/index.m3u8"));
+            let text = std::fs::read_to_string(&path)?;
+            std::fs::write(&path, list_window(&text, hls.listed, hls.live)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Segments d'une playlist média : (rang dans la liste, ligne `EXTINF`, ligne de l'URI).
+fn media_segments(lines: &[String]) -> Vec<(usize, usize)> {
+    let mut segs = Vec::new();
+    let mut extinf = None;
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("#EXTINF:") {
+            extinf = Some(i);
+        } else if !l.is_empty()
+            && !l.starts_with('#')
+            && let Some(x) = extinf.take()
+        {
+            segs.push((x, i));
+        }
+    }
+    segs
+}
+
+/// Playlist média réécrite pour ne lister que `listed` (`EXT-X-MEDIA-SEQUENCE` = premier), en
+/// direct si `live` (ni type de playlist, ni fin de liste).
+fn list_window(text: &str, listed: Option<[u32; 2]>, live: bool) -> anyhow::Result<String> {
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let segs = media_segments(&lines);
+    let [first, last] = listed.unwrap_or([0, u32::try_from(segs.len())?.saturating_sub(1)]);
+    let (first, last) = (usize::try_from(first)?, usize::try_from(last)?);
+    if first > last || last >= segs.len() {
+        bail!("fenêtre {first}..={last} hors des {} segments", segs.len());
+    }
+    let mut out = String::new();
+    for l in &lines[..segs[0].0] {
+        if live && l.starts_with("#EXT-X-PLAYLIST-TYPE") {
+            continue;
+        }
+        if l.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+            let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{first}");
+        } else {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    for &(x, u) in &segs[first..=last] {
+        let _ = write!(out, "{}\n{}\n", lines[x], lines[u]);
+    }
+    if !live {
+        out.push_str("#EXT-X-ENDLIST\n");
+    }
+    Ok(out)
+}
+
+/// Date ISO 8601 (UTC) `HLS_PDT_BASE` + `secs` secondes (moins d'une heure).
+fn hls_date(secs: u32) -> String {
+    format!("2026-01-01T00:{:02}:{:02}.000Z", secs / 60 % 60, secs % 60)
+}
+
+/// Ligne d'une playlist média avant laquelle insérer une balise « avant le segment `k` » :
+/// l'`EXTINF` du segment, sinon (au-delà du dernier) la fin de liste ou la fin du texte.
+fn tag_line(lines: &[String], segs: &[(usize, usize)], k: usize) -> usize {
+    segs.get(k).map_or_else(
+        || {
+            lines
+                .iter()
+                .position(|l| l == "#EXT-X-ENDLIST")
+                .unwrap_or(lines.len())
+        },
+        |s| s.0,
+    )
+}
+
+/// Défauts `kind` de la variante `v` d'une entrée `hls_faults`.
+fn hls_faults_of<'a>(e: &'a Entry, kind: &'a str, v: usize) -> impl Iterator<Item = &'a HlsFault> {
+    e.hls_fault
+        .iter()
+        .filter(move |f| f.kind == kind && f.variant as usize == v)
+}
+
+/// Dérive une entrée `hls_faults` du dossier de sa source (copie, puis défauts dans l'ordre).
+fn make_hls_faults(e: &Entry, source: &Path, out: &Path) -> anyhow::Result<()> {
+    let hls = hls_of(e)?;
+    for entry in walkdir::WalkDir::new(source) {
+        let entry = entry?;
+        let rel = entry.path().strip_prefix(source)?;
+        let dest = out.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&dest)?;
+        } else {
+            std::fs::copy(entry.path(), &dest)?;
+        }
+    }
+    for f in &e.hls_fault {
+        let vdir = out.join(format!("v{}", f.variant));
+        let playlist = vdir.join("index.m3u8");
+        let mut lines: Vec<String> = std::fs::read_to_string(&playlist)?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let segs = media_segments(&lines);
+        let seg = || -> anyhow::Result<usize> {
+            let k = usize::try_from(f.segment.context("hls_fault : `segment` attendu")?)?;
+            Ok(k)
+        };
+        let value = || f.value.context("hls_fault : `value` attendu");
+        match f.kind.as_str() {
+            "removed" => std::fs::remove_file(vdir.join(format!("seg{}.ts", seg()?)))?,
+            "extinf" => {
+                let at = segs.get(seg()?).context("hls_fault : segment absent")?.0;
+                lines[at] = format!("#EXTINF:{:.6},", value()?);
+            }
+            "no_endlist" => lines.retain(|l| l != "#EXT-X-ENDLIST"),
+            "daterange" => {
+                let k = seg()?;
+                let start = u32::try_from(k)? * hls.segment_s;
+                let at = tag_line(&lines, &segs, k);
+                lines.insert(
+                    at,
+                    format!(
+                        "#EXT-X-DATERANGE:ID=\"m8a-{k}\",START-DATE=\"{}\",DURATION={:.1}",
+                        hls_date(start),
+                        value()?
+                    ),
+                );
+                let first = tag_line(&lines, &segs, 0);
+                lines.insert(first, format!("#EXT-X-PROGRAM-DATE-TIME:{HLS_PDT_BASE}"));
+            }
+            "cue_out" => {
+                let at = tag_line(&lines, &segs, seg()?);
+                lines.insert(at, format!("#EXT-X-CUE-OUT:DURATION={:.1}", value()?));
+            }
+            "cue_in" => {
+                let at = tag_line(&lines, &segs, seg()?);
+                lines.insert(at, "#EXT-X-CUE-IN".to_owned());
+            }
+            "shift" => {
+                let ticks = value()?;
+                for k in 0..hls.segments {
+                    let path = vdir.join(format!("seg{k}.ts"));
+                    if !path.exists() {
+                        continue;
+                    }
+                    let mut ts = std::fs::read(&path)?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    ma_testkit::shift_timestamps(&mut ts, ticks as i64);
+                    std::fs::write(&path, ts)?;
+                }
+            }
+            other => bail!("{} : défaut HLS inconnu « {other} »", e.name),
+        }
+        let mut text = lines.join("\n");
+        text.push('\n');
+        std::fs::write(&playlist, text)?;
+    }
+    Ok(())
+}
+
+/// 1er paquet vidéo d'un segment : (drapeaux `ffprobe`, PTS en ticks à 90 kHz).
+fn first_video_packet(seg: &Path) -> anyhow::Result<(String, i64)> {
+    let line = probe(seg, "packet=flags,pts", &["-read_intervals", "%+#1"])?;
+    let (pts, flags) = line
+        .split_once(',')
+        .with_context(|| format!("{} : paquet vidéo illisible ({line:?})", seg.display()))?;
+    Ok((flags.to_owned(), pts.parse()?))
+}
+
+/// Vérifie un dossier HLS : playlist maître (une ligne par variante, à sa taille), playlists
+/// médias (segments listés, séquence, fin de liste), segments sur le disque (chacun commence par
+/// une image clé ; H.264 au profil et à la taille de la variante, piste AAC ; nombre d'images),
+/// puis, pour `hls_faults`, chaque défaut face à la source.
+#[allow(clippy::too_many_lines)]
+fn verify_hls(e: &Entry, master: &Path, source: Option<&Path>) -> anyhow::Result<()> {
+    let hls = hls_of(e)?;
+    let dir = hls_dir(master)?;
+    let text = std::fs::read_to_string(master)
+        .with_context(|| format!("{} : playlist maître absente", e.name))?;
+    let streams: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("#EXT-X-STREAM-INF:"))
+        .collect();
+    if streams.len() != e.variant.len() {
+        bail!(
+            "{} : {} variantes dans la playlist maître au lieu de {}",
+            e.name,
+            streams.len(),
+            e.variant.len()
+        );
+    }
+    let fault = |kind: &'static str, v: usize| hls_faults_of(e, kind, v);
+    for (v, (var, inf)) in e.variant.iter().zip(&streams).enumerate() {
+        if !inf.contains(&format!("RESOLUTION={}", var.size)) {
+            bail!(
+                "{} : variante {v} ({inf}) sans RESOLUTION={}",
+                e.name,
+                var.size
+            );
+        }
+        let vdir = dir.join(format!("v{v}"));
+        let media = std::fs::read_to_string(vdir.join("index.m3u8"))?;
+        let lines: Vec<String> = media.lines().map(str::to_owned).collect();
+        let listed: Vec<String> = media_segments(&lines)
+            .iter()
+            .map(|&(_, u)| lines[u].clone())
+            .collect();
+        let [first, last] = hls.listed.unwrap_or([0, hls.segments - 1]);
+        let want: Vec<String> = (first..=last).map(|k| format!("seg{k}.ts")).collect();
+        if listed != want {
+            bail!(
+                "{} : variante {v} liste {listed:?} au lieu de {want:?}",
+                e.name
+            );
+        }
+        if !media.contains(&format!("#EXT-X-MEDIA-SEQUENCE:{first}\n")) {
+            bail!(
+                "{} : variante {v} sans EXT-X-MEDIA-SEQUENCE:{first}",
+                e.name
+            );
+        }
+        let ended = hls.live || fault("no_endlist", v).next().is_some();
+        if media.contains("#EXT-X-ENDLIST") == ended {
+            bail!("{} : variante {v}, fin de liste inattendue", e.name);
+        }
+        let removed: Vec<u32> = fault("removed", v).filter_map(|f| f.segment).collect();
+        let mut frames = 0u32;
+        for k in 0..hls.segments {
+            let seg = vdir.join(format!("seg{k}.ts"));
+            if removed.contains(&k) {
+                if seg.exists() {
+                    bail!("{} : seg{k}.ts de la variante {v} non retiré", e.name);
+                }
+                continue;
+            }
+            let (flags, _) = first_video_packet(&seg)?;
+            if !flags.starts_with('K') {
+                bail!(
+                    "{} : seg{k}.ts de la variante {v} sans image clé en tête",
+                    e.name
+                );
+            }
+            if k == 0 {
+                let cp = probe(&seg, "stream=codec_name,profile,width,height", &[])?;
+                let want = format!("{},{},{}", e.codec, e.profile, var.size.replace('x', ","));
+                if cp != want {
+                    bail!("{} : variante {v} : {cp:?} au lieu de {want:?}", e.name);
+                }
+                let audio = Command::new("ffprobe")
+                    .args(["-v", "error", "-select_streams", "a:0"])
+                    .args(["-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+                    .arg(&seg)
+                    .output()
+                    .context("lancement de ffprobe")?;
+                if !String::from_utf8_lossy(&audio.stdout).contains("aac") {
+                    bail!("{} : variante {v} sans piste AAC", e.name);
+                }
+            }
+            let n: u32 = probe(&seg, "stream=nb_read_packets", &["-count_packets"])?.parse()?;
+            frames += n;
+        }
+        if removed.is_empty() && frames != e.frames {
+            bail!(
+                "{} : variante {v} : {frames} images au lieu de {}",
+                e.name,
+                e.frames
+            );
+        }
+        for f in fault("extinf", v) {
+            let want = format!("#EXTINF:{:.6},", f.value.unwrap_or_default());
+            if !lines.contains(&want) {
+                bail!("{} : variante {v} sans « {want} »", e.name);
+            }
+        }
+        for (kind, tag) in [
+            ("daterange", "#EXT-X-DATERANGE:"),
+            ("cue_out", "#EXT-X-CUE-OUT:"),
+            ("cue_in", "#EXT-X-CUE-IN"),
+        ] {
+            if fault(kind, v).next().is_some() && !media.contains(tag) {
+                bail!("{} : variante {v} sans {tag}", e.name);
+            }
+        }
+        for f in fault("shift", v) {
+            let src = hls_dir(source.context("hls_faults : source attendue")?)?;
+            let (_, a) = first_video_packet(&src.join(format!("v{v}/seg0.ts")))?;
+            let (_, b) = first_video_packet(&vdir.join("seg0.ts"))?;
+            #[allow(clippy::cast_possible_truncation)]
+            let want = f.value.unwrap_or_default() as i64;
+            if b - a != want {
+                bail!(
+                    "{} : variante {v} décalée de {} au lieu de {want}",
+                    e.name,
+                    b - a
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Recette de génération d'une entrée du manifeste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recipe {
+    Hls,
+    HlsFaults,
     Inject,
     SyntaxError,
     TrBase,
@@ -3097,7 +3588,9 @@ enum Recipe {
 /// Recette d'une entrée : dérivée (`derived_from`) ou générée.
 fn recipe(e: &Entry) -> Recipe {
     if e.derived_from.is_some() {
-        return if e.has("tr_injected") || e.has("tr_flood") {
+        return if e.has("hls") {
+            Recipe::HlsFaults
+        } else if e.has("tr_injected") || e.has("tr_flood") {
             Recipe::Inject
         } else if e.has("syntax_error") {
             Recipe::SyntaxError
@@ -3117,7 +3610,9 @@ fn recipe(e: &Entry) -> Recipe {
             Recipe::Cut
         };
     }
-    if e.has("size_change") {
+    if e.has("hls") {
+        Recipe::Hls
+    } else if e.has("size_change") {
         Recipe::SizeChange
     } else if e.has("tr_base") {
         Recipe::TrBase
@@ -3149,9 +3644,12 @@ fn recipe(e: &Entry) -> Recipe {
 /// Vérification complète d'un fichier : celle de `verify`, puis celle de sa recette (empreinte et
 /// tables de `ts_tr`, débits de `ts_cbr25`, injections et attendus des `tr_*`, PES réécrits).
 fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result<()> {
-    verify(e, path)?;
     let source = source_of(e, entries)?;
     let source_path = source.map(|s| dir.join(&s.file));
+    if is_hls(e) {
+        return verify_hls(e, path, source_path.as_deref());
+    }
+    verify(e, path)?;
     match (recipe(e), source, &source_path) {
         (Recipe::TrBase, ..) => verify_tr_base(e, path),
         (Recipe::Cbr, ..) => verify_cbr(e, path),
@@ -3174,9 +3672,11 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
 }
 
 /// Fichiers revérifiés même déjà présents : `big` (génération longue, parfois interrompue), le
-/// corpus TR 101 290 et les fichiers `syntax_error`, dont les attendus dépendent du contenu exact.
+/// corpus TR 101 290 et les fichiers `syntax_error`, dont les attendus dépendent du contenu exact,
+/// et les dossiers HLS (un segment retiré à la main se voit).
 fn recheck_present(e: &Entry) -> bool {
     e.big
+        || is_hls(e)
         || matches!(
             recipe(e),
             Recipe::TrBase
@@ -3210,6 +3710,11 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
         println!("    {} : génération", e.name);
         let src_e = source_of(e, &entries)?;
         let source = src_e.map_or_else(PathBuf::new, |s| dir.join(&s.file));
+        if is_hls(e) {
+            generate_hls(e, &dest, &source, &entries, &dir)?;
+            created.push(e.name.clone());
+            continue;
+        }
         match recipe(e) {
             Recipe::Inject => {
                 make_injected(e, src_e.context("injection sans source")?, &source, &dest)?;
@@ -3234,6 +3739,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::Mpts => make_mpts(e, &dest)?,
             Recipe::Bars => make_bars(e, &dest)?,
             Recipe::Afd => make_afd(e, &dest)?,
+            Recipe::Hls | Recipe::HlsFaults => unreachable!("dossier HLS : generate_hls"),
         }
         let part = tmp_path(&dest);
         check(e, &part, &entries, &dir).with_context(|| format!("vérification de {}", e.name))?;
@@ -3303,10 +3809,57 @@ mod tests {
     }
 
     #[test]
+    fn hls_entries_have_their_recipes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let find = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        assert_eq!(recipe(find("hls_ts_ref")), Recipe::Hls);
+        assert_eq!(recipe(find("hls_ts_window")), Recipe::Hls);
+        assert_eq!(recipe(find("hls_ts_faults")), Recipe::HlsFaults);
+        let w = find("hls_ts_window");
+        let h = w.hls.as_ref().unwrap();
+        // 30 segments de 2 s sur le disque, 6 listés au milieu, en direct.
+        assert_eq!(
+            (h.segments, h.segment_s, h.listed, h.live),
+            (30, 2, Some([12, 17]), true)
+        );
+        assert_eq!(w.frames, 30 * 2 * w.fps);
+        assert_eq!(find("hls_ts_ref").variant.len(), 2);
+    }
+
+    #[test]
+    fn window_playlist_lists_only_its_segments() {
+        let mut text = String::from(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-PLAYLIST-TYPE:VOD\n",
+        );
+        for k in 0..5 {
+            let _ = write!(text, "#EXTINF:2.000000,\nseg{k}.ts\n");
+        }
+        text.push_str("#EXT-X-ENDLIST\n");
+        let live = list_window(&text, Some([1, 3]), true).unwrap();
+        assert_eq!(
+            live,
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n\
+             #EXTINF:2.000000,\nseg1.ts\n#EXTINF:2.000000,\nseg2.ts\n#EXTINF:2.000000,\nseg3.ts\n"
+        );
+        let vod = list_window(&text, None, false).unwrap();
+        assert_eq!(vod, text);
+        assert!(list_window(&text, Some([3, 9]), true).is_err());
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let segs = media_segments(&lines);
+        assert_eq!(segs.len(), 5);
+        assert_eq!(tag_line(&lines, &segs, 0), 5);
+        assert_eq!(tag_line(&lines, &segs, 5), lines.len() - 1);
+        assert_eq!(hls_date(4), "2026-01-01T00:00:04.000Z");
+        assert_eq!(hls_date(75), "2026-01-01T00:01:15.000Z");
+    }
+
+    #[test]
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 59);
+        assert_eq!(entries.len(), 62);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 4);
         for e in &entries {
             let kinds = [
