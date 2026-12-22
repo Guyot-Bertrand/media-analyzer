@@ -30,6 +30,10 @@ use super::{
     StartedAnalyses, Structure, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
     ViewExport,
 };
+use super::{
+    AlignmentPage, CleanupSummary, EventPage, ManifestRef, ManifestText, OttMarks, SegmentDetail,
+    SegmentPage, VariantsSummary, WorkspaceUsageView,
+};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -487,6 +491,137 @@ request!(
     |r| (r.session, r.export)
 );
 
+/// `open_url` (M8a) : ferme le contenu courant et ouvre l'URL `url` (`http`, `https` : manifeste
+/// HLS ou ressource TS ; `file` : comme `open`). Rend la nouvelle session sans attendre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenUrlRequest {
+    pub url: String,
+}
+request!(OpenUrlRequest, open_url -> SessionId, |r| (&r.url));
+
+/// `analyze_variant` (M8a) : analyse la variante `variant` du manifeste de la session (nouvelle
+/// session sur le même manifeste, contrôle de fond gardé).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AnalyzeVariantRequest {
+    pub session: SessionId,
+    pub variant: u32,
+}
+request!(AnalyzeVariantRequest, analyze_variant -> SessionId, |r| (r.session, r.variant));
+
+/// `analyze_rendition` (M8a) : ouvre le rendu `rendition` du manifeste (table des segments ;
+/// rendu audio : analyse en M9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AnalyzeRenditionRequest {
+    pub session: SessionId,
+    pub rendition: u32,
+}
+request!(
+    AnalyzeRenditionRequest,
+    analyze_rendition -> SessionId,
+    |r| (r.session, r.rendition)
+);
+
+/// `segments` (M8a) : page de la table des segments de la variante ouverte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SegmentsRequest {
+    pub session: SessionId,
+    pub from: u32,
+    pub count: u32,
+}
+request!(SegmentsRequest, segments -> Reply<SegmentPage>, |r| (r.session, r.from, r.count));
+
+/// `segment_detail` (M8a) : paquets marquants et événements du segment `segment`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SegmentDetailRequest {
+    pub session: SessionId,
+    pub segment: u32,
+}
+request!(
+    SegmentDetailRequest,
+    segment_detail -> Reply<SegmentDetail>,
+    |r| (r.session, r.segment)
+);
+
+/// `events` (M8a) : page des événements à partir du rang `from` (à partir de 1), ceux du
+/// segment `segment` s'il est donné.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EventsRequest {
+    pub session: SessionId,
+    #[ts(type = "number")]
+    pub from: u64,
+    pub count: u32,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub segment: Option<u32>,
+}
+request!(
+    EventsRequest,
+    events -> Reply<EventPage>,
+    |r| (r.session, r.from, r.count, r.segment)
+);
+
+/// `ott_marks` (M8a) : marques de la barre de position (limites des segments, événements en
+/// `buckets` cases, zones reconstituées).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OttMarksRequest {
+    pub session: SessionId,
+    pub buckets: u32,
+}
+request!(OttMarksRequest, ott_marks -> Reply<OttMarks>, |r| (r.session, r.buckets));
+
+/// `reconstruct` (M8a) : reconstitue les segments de la variante `variant` (même VOD) puis la
+/// rouvre avec eux ; rend la nouvelle session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReconstructRequest {
+    pub session: SessionId,
+    pub variant: u32,
+}
+request!(ReconstructRequest, reconstruct -> SessionId, |r| (r.session, r.variant));
+
+/// `manifest_text` (M8a) : texte d'une playlist du manifeste, lignes reconstituées insérées.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ManifestTextRequest {
+    pub session: SessionId,
+    pub playlist: ManifestRef,
+}
+request!(
+    ManifestTextRequest,
+    manifest_text -> Reply<ManifestText>,
+    |r| (r.session, r.playlist)
+);
+
+/// `variants` (M8a) : résumé des variantes et rendus du manifeste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct VariantsRequest {
+    pub session: SessionId,
+}
+request!(VariantsRequest, variants -> Reply<VariantsSummary>, |r| (r.session));
+
+/// `segment_alignment` (M8a) : page de l'alignement des segments entre variantes (HLS.CHECK.07),
+/// sans rapport avec `alignment` (pistes d'un programme sur une image).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SegmentAlignmentRequest {
+    pub session: SessionId,
+    pub from: u32,
+    pub count: u32,
+}
+request!(
+    SegmentAlignmentRequest,
+    segment_alignment -> Reply<AlignmentPage>,
+    |r| (r.session, r.from, r.count)
+);
+
+/// `workspace_usage` (M8a) : occupation de l'espace de travail (méthode globale).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkspaceUsageRequest {}
+request!(WorkspaceUsageRequest, workspace_usage -> WorkspaceUsageView, |_| ());
+
+/// `empty_workspace` (M8a) : vide l'espace de travail ; refusé tant qu'un contenu est ouvert
+/// (WORK.EMPTY.01).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EmptyWorkspaceRequest {}
+request!(EmptyWorkspaceRequest, empty_workspace -> CleanupSummary, |_| ());
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -528,7 +663,20 @@ macro_rules! with_json_methods {
             $crate::api::methods::BitrateStatsRequest,
             $crate::api::methods::BitrateSeriesRequest,
             $crate::api::methods::ExportReportRequest,
-            $crate::api::methods::ExportViewRequest
+            $crate::api::methods::ExportViewRequest,
+            $crate::api::methods::OpenUrlRequest,
+            $crate::api::methods::AnalyzeVariantRequest,
+            $crate::api::methods::AnalyzeRenditionRequest,
+            $crate::api::methods::SegmentsRequest,
+            $crate::api::methods::SegmentDetailRequest,
+            $crate::api::methods::EventsRequest,
+            $crate::api::methods::OttMarksRequest,
+            $crate::api::methods::ReconstructRequest,
+            $crate::api::methods::ManifestTextRequest,
+            $crate::api::methods::VariantsRequest,
+            $crate::api::methods::SegmentAlignmentRequest,
+            $crate::api::methods::WorkspaceUsageRequest,
+            $crate::api::methods::EmptyWorkspaceRequest
         ]
     };
 }

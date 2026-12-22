@@ -38,6 +38,16 @@
 //! dépend ni des champs Rust ni de la fonction `preserve_order` de `serde_json`), sessions et
 //! tâches renumérotées 1, 2, 3… dans l'ordre de première apparition dans le document trié,
 //! chemins du fichier et des exports réduits à leur nom ; texte par [`to_text`].
+//!
+//! Scénario OTT [`HLS`] (M8a) : une fixture HLS d'une variante (`ts_ref` en 3 segments), servie
+//! par un serveur HTTP local lancé ici (jamais Internet) ; `session`, réglages, `open_url` du
+//! maître jusqu'à `Ready`, fin de l'indexation, des analyses et du contrôle du manifeste ; puis
+//! `session`, `settings`, `jobs`, `analyses`, `structure`, `frames_window`, `frame_data` et
+//! `request_frame` (image 0) de la piste vidéo, `variants`, `segments`, `segment_detail` (segment 1), `events`, `ott_marks`,
+//! `manifest_text` (maître et variante), `segment_alignment`, `report_counts`, `decode_mode`,
+//! l'exemple différé (`report_page` des messages TR 101 290 : leur ordre ne dépend pas du
+//! contrôle, qui tourne en même temps que l'indexation), une valeur ramenée aux bornes et
+//! `lifecycle`. L'URL du serveur (port variable) est enregistrée `http://server`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -60,6 +70,10 @@ use ma_engine::api::{
     SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode, ViewExport,
     WaitFrameRequest,
 };
+use ma_engine::api::{
+    EventsRequest, ManifestRef, ManifestTextRequest, OpenUrlRequest, OttMarksRequest,
+    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+};
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, ExportPoint, TestHooks};
 use ma_open::FsResolver;
@@ -73,6 +87,15 @@ pub const RECORDED: [&str; 4] = ["ts_ref", "tr_cc", "mpts_3prog", "es_h264"];
 
 /// Fichier dont l'enregistrement montre aussi le lancement à la demande (`AnalysisAvailable`).
 pub const ON_DEMAND: &str = "es_h264";
+
+/// Enregistrement du scénario OTT (M8a) : fixture HLS servie en local, hors du corpus.
+pub const HLS: &str = "hls_ts";
+
+/// Nom enregistré du manifeste du scénario OTT.
+pub const HLS_FILE: &str = "master.m3u8";
+
+/// Origine enregistrée du serveur local du scénario OTT (son port varie d'une fois à l'autre).
+pub const HLS_SERVER: &str = "http://server";
 
 /// Attente maximale d'une étape du scénario (indexation, analyses, image).
 const STEP_WAIT: Duration = Duration::from_secs(600);
@@ -197,6 +220,8 @@ pub struct Recorder {
     hold: Arc<Hold>,
     /// Réponses rendues différées puis résolues (relevé du déterminisme).
     pub deferred: usize,
+    /// Origine du serveur local du scénario OTT, enregistrée [`HLS_SERVER`].
+    server: Option<String>,
     /// Mode de preuve : avant chaque réponse bornée, la voie « requêtes » de la base est tenue
     /// [`STALL_MS`] (crochet `test_query`), si bien que la réponse est différée.
     stall: bool,
@@ -213,6 +238,16 @@ const STALL_MS: u32 = 200;
 impl Recorder {
     /// Démarre un moteur neuf (réglages et espace de travail temporaires).
     fn start(path: &Path, stall: bool) -> Recorder {
+        let file = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("nom de fichier UTF-8")
+            .to_owned();
+        Recorder::start_as(path.to_str().expect("chemin UTF-8").to_owned(), file, stall)
+    }
+
+    /// Démarre un moteur neuf pour le contenu `path` (chemin ou URL), enregistré `file`.
+    fn start_as(path: String, file: String, stall: bool) -> Recorder {
         let config = tempfile::tempdir().expect("dossier des réglages");
         let hold = Arc::new(Hold::default());
         let at = Arc::clone(&hold);
@@ -230,11 +265,6 @@ impl Recorder {
         };
         let (engine, rx) =
             Engine::start(opts).unwrap_or_else(|e| panic!("démarrage du moteur : {e:?}"));
-        let file = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .expect("nom de fichier UTF-8")
-            .to_owned();
         let exports = tempfile::tempdir().expect("dossier des exports");
         let in_exports = |name: &str| {
             exports
@@ -250,7 +280,7 @@ impl Recorder {
             rx,
             _config: config,
             session: SessionId(0),
-            path: path.to_str().expect("chemin UTF-8").to_owned(),
+            path,
             file,
             _exports: exports,
             export,
@@ -268,6 +298,7 @@ impl Recorder {
             hold,
             deferred: 0,
             stall,
+            server: None,
         }
     }
 
@@ -608,10 +639,15 @@ impl Recorder {
     /// Réponse différée enregistrée telle quelle (la voie « requêtes » tenue [`STALL_MS`] : la
     /// page attend plus que `QUERY_BUDGET`), puis son résultat par `job_result`.
     fn deferred_example(&mut self) {
+        self.deferred_example_of(ReportFilter::default());
+    }
+
+    /// [`Recorder::deferred_example`] sous `filter`.
+    fn deferred_example_of(&mut self, filter: ReportFilter) {
         let session = self.session;
         let req = ReportPageRequest {
             session,
-            filter: ReportFilter::default(),
+            filter,
             from: ReportFrom::Start,
             limit: 5,
         };
@@ -835,6 +871,148 @@ impl Recorder {
         });
     }
 
+    /// Contrôle du manifeste de la session courante fini.
+    fn control_done(&self) -> bool {
+        self.engine.analyses(self.session).is_ok_and(|a| {
+            a.value
+                .analyses
+                .iter()
+                .filter(|a| a.kind == AnalysisKind::Manifest)
+                .all(|a| a.current.is_some_and(|c| c.state != RunState::Running))
+        })
+    }
+
+    /// Requêtes OTT du scénario `hls_ts` : variantes, segments, événements, marques, textes des
+    /// playlists, alignement.
+    fn hls_queries(&mut self) {
+        let session = self.session;
+        let _ = self.reply(VariantsRequest { session });
+        let _ = self.reply(SegmentsRequest {
+            session,
+            from: 0,
+            count: 10,
+        });
+        let _ = self.reply(SegmentDetailRequest {
+            session,
+            segment: 1,
+        });
+        let _ = self.reply(EventsRequest {
+            session,
+            from: 1,
+            count: 50,
+            segment: None,
+        });
+        let _ = self.reply(OttMarksRequest {
+            session,
+            buckets: 100,
+        });
+        for playlist in [ManifestRef::Master, ManifestRef::Variant { variant: 0 }] {
+            let _ = self.reply(ManifestTextRequest { session, playlist });
+        }
+        let _ = self.reply(SegmentAlignmentRequest {
+            session,
+            from: 0,
+            count: 10,
+        });
+    }
+
+    /// Le scénario OTT (voir la documentation du module) sur le maître `url`.
+    fn scenario_hls(&mut self, url: &str) {
+        self.call(SessionRequest {})
+            .expect("session avant l'ouverture");
+        let mut settings = Settings::default();
+        settings.ui.language = Language::Fr;
+        settings.video.hw_decode = HwDecode::Off;
+        settings.analysis.launch = LaunchPolicy::Always;
+        self.call(SetSettingsRequest {
+            settings,
+            expected: None,
+        })
+        .expect("réglages");
+        self.session = self
+            .call(OpenUrlRequest {
+                url: url.to_owned(),
+            })
+            .expect("ouverture de l'URL");
+        self.until("ouverture", |r| {
+            r.sessions.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Session {
+                        state: ma_engine::api::SessionState::Ready,
+                        ..
+                    }
+                )
+            })
+        });
+        self.until("indexation et analyses", Recorder::settled);
+        self.until("contrôle du manifeste", |r| r.control_done());
+        let session = self.session;
+        let info = self.call(SessionRequest {}).expect("session");
+        self.call(SettingsRequest {}).expect("réglages");
+        self.call(JobsRequest { session }).expect("tâches");
+        self.call(AnalysesRequest { session }).expect("analyses");
+        let _ = self.reply(StructureRequest { session });
+        let video = info
+            .file
+            .expect("variante ouverte")
+            .videos
+            .first()
+            .map(|v| v.video)
+            .expect("une piste vidéo");
+        // Piste vidéo de la variante : fenêtre d'images et données d'image (segment, événements),
+        // sans arbres de syntaxe (déjà enregistrés sur `ts_ref`, taille des enregistrements).
+        let _ = self.reply(FramesWindowRequest {
+            session,
+            video,
+            mode: NavMode::All,
+            pres_idx: 0,
+            count: 64,
+        });
+        for decode_idx in [0, 1] {
+            let _ = self.reply(FrameDataRequest {
+                session,
+                video,
+                decode_idx,
+            });
+        }
+        // Image 0 décodée depuis l'espace de travail (mode de décodage publié).
+        let request = FrameRequest {
+            video,
+            pres_idx: 0,
+            region: None,
+            out_width: 640,
+            out_height: 360,
+        };
+        let ticket = self
+            .call(RequestFrameRequest { session, request })
+            .expect("demande d'image")
+            .value;
+        self.until("image 0", |r| r.frames.contains_key(&ticket.0));
+        self.hls_queries();
+        let _ = self.reply(ReportCountsRequest {
+            session,
+            filter: ReportFilter::default(),
+        });
+        self.call(DecodeModeRequest { session })
+            .expect("mode de décodage");
+        self.deferred_example_of(ReportFilter {
+            families: vec![ma_engine::api::FamilyName::Tr101290],
+            ..ReportFilter::default()
+        });
+        let read = self.engine.settings();
+        let mut settings = read.clone();
+        settings.video.jump_gops = 9;
+        self.call(SetSettingsRequest {
+            settings,
+            expected: Some(read),
+        })
+        .expect("réglages");
+        self.until("message du cycle de vie", |r| !r.lifecycle.is_empty());
+        self.call(LifecycleRequest {}).expect("journal");
+        self.until("derniers états", Recorder::merged_settled);
+    }
+
     /// Événements gardés, regroupés : sessions dans l'ordre, indexation complète, fins des
     /// tâches hors requêtes (par tâche), analyses disponibles, images (par ticket).
     fn events(&self) -> Vec<Value> {
@@ -868,12 +1046,18 @@ impl Recorder {
         doc.insert("calls".into(), Value::Array(self.calls.clone()));
         doc.insert("events".into(), Value::Array(self.events()));
         let mut doc = canonical(Value::Object(doc));
-        let paths = [
-            (self.path.as_str(), self.file.as_str()),
+        // Scénario OTT : l'URL ouverte garde son chemin, origine remplacée plus bas.
+        let mut paths = vec![
             (self.export.as_str(), EXPORT_FILE),
             (self.view.as_str(), VIEW_FILE),
         ];
+        if self.server.is_none() {
+            paths.push((self.path.as_str(), self.file.as_str()));
+        }
         normalize(&mut doc, &paths, &mut Ids::default());
+        if let Some(origin) = &self.server {
+            replace_origin(&mut doc, origin);
+        }
         to_text(&doc)
     }
 }
@@ -1024,7 +1208,10 @@ fn normalize(v: &mut Value, paths: &[(&str, &str)], ids: &mut Ids) {
             }
         }
         Value::Object(map) => {
-            let open = map.get("method").and_then(Value::as_str) == Some(OpenRequest::METHOD);
+            let open = map
+                .get("method")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m == OpenRequest::METHOD || m == OpenUrlRequest::METHOD);
             for (key, value) in map.iter_mut() {
                 match (key.as_str(), &mut *value) {
                     ("session", Value::Number(_)) => renumber(value, &mut ids.sessions),
@@ -1057,6 +1244,39 @@ pub fn record(path: &Path, stall: bool) -> (String, usize) {
     (r.finish(), deferred)
 }
 
+/// Remplace l'origine `origin` (début de chaîne) par [`HLS_SERVER`] dans toutes les chaînes.
+fn replace_origin(v: &mut Value, origin: &str) {
+    match v {
+        Value::String(s) => {
+            if let Some(rest) = s.strip_prefix(origin) {
+                *s = format!("{HLS_SERVER}{rest}");
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|i| replace_origin(i, origin)),
+        Value::Object(map) => map.values_mut().for_each(|x| replace_origin(x, origin)),
+        _ => {}
+    }
+}
+
+/// Enregistre le scénario OTT : fixture HLS d'une variante (`ts_ref` en 3 segments, 1280 × 720)
+/// servie par un serveur HTTP local le temps de l'enregistrement.
+#[must_use]
+pub fn record_hls() -> String {
+    use ma_testkit::hls::{HlsFixture, HlsSpec};
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].resolution = Some((1280, 720));
+    let fx = HlsFixture::build(&spec);
+    let server = ma_testkit::http::TestServer::start(fx.dir().to_owned());
+    let url = server.url(fx.master());
+    let mut origin = url.clone();
+    origin.set_path("");
+    let origin = origin.as_str().trim_end_matches('/').to_owned();
+    let mut r = Recorder::start_as(url.as_str().to_owned(), HLS_FILE.to_owned(), false);
+    r.server = Some(origin);
+    r.scenario_hls(url.as_str());
+    r.finish()
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -1077,8 +1297,8 @@ fn main() {
     }
     if let Some(name) = &only {
         assert!(
-            RECORDED.contains(&name.as_str()),
-            "{name} n'est pas enregistré ({RECORDED:?})"
+            RECORDED.contains(&name.as_str()) || name == HLS,
+            "{name} n'est pas enregistré ({RECORDED:?}, {HLS})"
         );
     }
     std::fs::create_dir_all(&out).expect("dossier de sortie");
@@ -1094,5 +1314,11 @@ fn main() {
             dest.display(),
             text.len()
         );
+    }
+    if only.as_deref().is_none_or(|o| o == HLS) {
+        let text = record_hls();
+        let dest = out.join(format!("{HLS}.json"));
+        std::fs::write(&dest, &text).expect("écriture de l'enregistrement");
+        println!("{} : {} octets", dest.display(), text.len());
     }
 }

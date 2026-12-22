@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{JobId, MsgRef, ParamValue, SessionId};
+use super::{JobId, MsgRef, NetErrorName, NetFailure, ParamValue, SessionId};
 use crate::messages;
 
 /// Genre d'erreur d'entrée/sortie.
@@ -79,6 +79,9 @@ pub enum UnsupportedReason {
     NoSyntax,
     /// Ouverture : chemin qui n'est pas de l'UTF-8 (il ne passerait pas le contrat sans perte).
     PathNotUtf8,
+    /// Ajout v1 (M8a) : requête OTT (segments, variantes, manifeste) sur un contenu qui n'est
+    /// pas un manifeste, ou sans variante ouverte pour les requêtes de la table des segments.
+    NotOtt,
 }
 
 /// Raison d'un `ApiError::NotDecodable`.
@@ -120,6 +123,18 @@ pub enum RequestField {
     OutHeight,
     /// Chemin d'export qui n'est pas absolu.
     Path,
+    /// Ajout v1 (M8a) : URL illisible, ou d'un schéma autre que `http`, `https`, `file`.
+    Url,
+    /// Ajout v1 (M8a) : variante absente du manifeste.
+    Variant,
+    /// Ajout v1 (M8a) : rendu absent du manifeste.
+    Rendition,
+    /// Ajout v1 (M8a) : segment absent de la table.
+    Segment,
+    /// Ajout v1 (M8a) : nombre de cases nul ou trop grand (`ott_marks`).
+    Buckets,
+    /// Ajout v1 (M8a) : playlist absente ou non lue (`manifest_text`).
+    Playlist,
 }
 
 impl RequestField {
@@ -137,6 +152,12 @@ impl RequestField {
             Self::OutWidth => "out_width",
             Self::OutHeight => "out_height",
             Self::Path => "path",
+            Self::Url => "url",
+            Self::Variant => "variant",
+            Self::Rendition => "rendition",
+            Self::Segment => "segment",
+            Self::Buckets => "buckets",
+            Self::Playlist => "playlist",
         }
     }
 }
@@ -179,6 +200,11 @@ pub enum ApiError {
     Cancelled,
     Io {
         kind: IoKind,
+        /// Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
+        /// playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        net: Option<NetFailure>,
     },
     /// Image que le décodeur ne peut pas rendre, par construction du flux.
     NotDecodable {
@@ -202,6 +228,40 @@ pub enum ApiError {
     Internal {
         message: MsgRef,
     },
+}
+
+impl NetFailure {
+    /// Message de l'échec : la clé `net-…` de son genre (`ma_net::messages`), avec l'URL (et le
+    /// statut).
+    #[must_use]
+    pub fn message(&self) -> MsgRef {
+        let url = ("url", ParamValue::Text(self.url.clone()));
+        let detail = ("detail", ParamValue::Text(String::new()));
+        let (def, params) = match self.kind {
+            NetErrorName::Unreachable => (ma_net::messages::NET_UNREACHABLE, vec![url, detail]),
+            NetErrorName::Timeout => (ma_net::messages::NET_TIMEOUT, vec![url, detail]),
+            NetErrorName::Status => (
+                ma_net::messages::NET_STATUS,
+                vec![
+                    (
+                        "status",
+                        ParamValue::UInt(u64::from(self.status.unwrap_or(0))),
+                    ),
+                    url,
+                    detail,
+                ],
+            ),
+            NetErrorName::Certificate => (ma_net::messages::NET_CERTIFICATE, vec![url, detail]),
+            NetErrorName::Protocol => (ma_net::messages::NET_PROTOCOL, vec![url, detail]),
+            NetErrorName::TooLarge => (
+                ma_net::messages::NET_TOO_LARGE,
+                vec![url, ("limit", ParamValue::UInt(ma_net::MAX_UNRANGED_BYTES))],
+            ),
+            NetErrorName::Cancelled => (ma_net::messages::NET_CANCELLED, vec![url]),
+            NetErrorName::Refused => (ma_net::messages::NET_REFUSED, vec![url]),
+        };
+        MsgRef::with(def, params)
+    }
 }
 
 impl ApiError {
@@ -241,7 +301,8 @@ impl ApiError {
                 vec![("field", ParamValue::Text(field.name().to_owned()))],
             ),
             Self::Cancelled => MsgRef::plain(messages::API_CANCELLED),
-            Self::Io { kind } => MsgRef::plain(match kind {
+            Self::Io { net: Some(n), .. } => n.message(),
+            Self::Io { kind, net: None } => MsgRef::plain(match kind {
                 IoKind::Truncated => messages::API_IO_TRUNCATED,
                 IoKind::Modified => messages::API_IO_MODIFIED,
                 IoKind::Discarded => messages::API_IO_DISCARDED,
@@ -270,6 +331,7 @@ impl ApiError {
                 UnsupportedReason::Codec => messages::API_UNSUPPORTED_CODEC,
                 UnsupportedReason::NoSyntax => messages::API_UNSUPPORTED_NO_SYNTAX,
                 UnsupportedReason::PathNotUtf8 => messages::API_UNSUPPORTED_PATH_NOT_UTF8,
+                UnsupportedReason::NotOtt => messages::API_UNSUPPORTED_NOT_OTT,
             }),
             Self::SettingsChanged => MsgRef::plain(messages::API_SETTINGS_CHANGED),
             Self::Decode { message } | Self::Workspace { message } | Self::Internal { message } => {

@@ -191,6 +191,8 @@ mod tests {
             arrival: Some(27_000_000 + 13_500_000),
             cause: None,
             arrival_source: None,
+            segment: None,
+            manifest: None,
         }
     }
 

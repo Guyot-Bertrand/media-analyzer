@@ -7,7 +7,7 @@ Ce dossier porte le contrat entre le moteur (`crates/ma-engine`) et l'interface 
 |---|---|---|
 | `engine-api.ts` | En-tête (nombres : tout `number` est un double, entier de 64 bits exact sous 2^53 ; suffixes `…View` et `…Name`), `API_VERSION`, bornes (`MAX_PAGE`, `QUERY_BUDGET_MS`…), types TypeScript du contrat (`ts-rs`), requêtes des méthodes (champ facultatif : `champ?:`), table `EngineMethods` (méthode → requête, réponse) et `EngineByteMethods` (octets hors JSON). | `MA_BLESS=1 cargo nextest run -p ma-engine contract` |
 | `v1-names.txt` | Instantané **typé** du contrat à la version 1, une ligne par élément : types (`Type`, ou `Type = corps` pour un alias simple), champs avec leur type (`Type.champ: T`, `Type.champ?: T` s'il est facultatif), variantes (`Type::variante`) et leurs champs typés (`Type::variante.champ: T`), méthodes avec leur requête et leur réponse (`EngineMethods.m(Requête): Réponse`), bornes avec leur valeur (`const NOM = valeur`). | créé au gel (`MA_BLESS=1`, seulement s'il n'existe pas) |
-| `recordings/*.json` | Enregistrements du mock de l'interface : un scénario fixe rejoué par le moteur sur un fichier du **corpus généré** (`ts_ref`, `tr_cc`, `mpts_3prog`, `es_h264`). | `cargo xtask mock record` |
+| `recordings/*.json` | Enregistrements du mock de l'interface : un scénario fixe rejoué par le moteur sur un fichier du **corpus généré** (`ts_ref`, `tr_cc`, `mpts_3prog`, `es_h264`) ; `hls_ts` : scénario OTT sur une fixture HLS tirée de `ts_ref`, servie par un serveur HTTP local. | `cargo xtask mock record` |
 
 ## Enregistrements
 
@@ -29,6 +29,13 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   lancement à la demande :
   `close`, réglages `on_demand`, réouverture (session 2), `analysis_available`, `analyses`,
   `start_analysis`, fin de l'analyse, `analyses`, `jobs`.
+- `hls_ts` (M8a) a son propre scénario, décrit au même endroit : `open_url` du maître d'une
+  fixture HLS d'une variante (`ts_ref` en 3 segments) servie par un serveur HTTP local lancé par
+  l'enregistreur, fin du contrôle du manifeste, puis `variants`, `segments`, `segment_detail`,
+  `events`, `ott_marks`, `manifest_text`, `segment_alignment`, une image et ses données (segment
+  et événements), l'exemple différé (rapport TR 101 290, ordre indépendant du contrôle qui tourne
+  en même temps que l'indexation) et le cycle de vie. L'origine du serveur (port variable) est
+  enregistrée `http://server`.
 - Déterministe : une réponse différée (`Reply::Deferred`) est résolue par `job_result` et
   enregistrée `ready`, sauf **un exemple** par fichier : une `report_page` différée à coup sûr
   (voie « requêtes » tenue par le scénario), enregistrée `deferred`, suivie du `job_result` de
@@ -53,12 +60,13 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   temps (par exemple l'indexation et une analyse), les lots s'entrelacent selon le minutage :
   aucun ordre n'est garanti entre leurs messages. Le scénario n'en a pas (les passes de fichier
   se suivent).
-- Sources : le corpus **généré** seulement (`corpus/manifest.toml`), jamais le corpus privé.
+- Sources : le corpus **généré** seulement (`corpus/manifest.toml`, et la fixture HLS qui en est
+  tirée), jamais le corpus privé.
   Moins de 2 Mo au total.
 
 Vérifié par `crates/ma-engine/tests/recordings.rs`, donc par `cargo xtask ci` (types du contrat,
 réponses prêtes et l'exemple différé, sessions et tâches renumérotées, corpus généré, taille,
-exemples `analysis_available`, des clés fusionnées et du cycle de vie ; `recordings_are_fresh` rejoue les quatre fichiers au calme, et `ts_ref` et
+exemples `analysis_available`, des clés fusionnées et du cycle de vie ; `recordings_are_fresh` rejoue les cinq fichiers au calme, et `ts_ref` et
 `es_h264` sous charge avec des réponses différées, et compare aux fichiers commités) ; à la main par
 `cargo xtask mock record --check`.
 

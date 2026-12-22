@@ -28,7 +28,9 @@ ma-bits = { path = "../ma-bits" }
 ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
 ma-es = { path = "../ma-es" }
+ma-hls = { path = "../ma-hls" }
 ma-io = { path = "../ma-io" }
+ma-net = { path = "../ma-net" }
 ma-open = { path = "../ma-open" }
 ma-store = { path = "../ma-store" }
 ma-ts = { path = "../ma-ts" }
@@ -39,13 +41,14 @@ serde_path_to_error = { version = "0.1", optional = true }
 toml = "1"
 ts-rs = "12"
 unic-langid = "0.9"
+url = "2"
 
 [dev-dependencies]
 ma-engine = { path = ".", features = ["test-hooks", "dispatch"] }
 ma-bits = { path = "../ma-bits", features = ["writer"] }
 ma-decode = { path = "../ma-decode", features = ["fake"] }
 ma-ffmpeg = { path = "../ma-ffmpeg" }
-ma-testkit = { path = "../ma-testkit" }
+ma-testkit = { path = "../ma-testkit", features = ["http"] }
 ma-trace = { path = "../ma-trace" }
 ma-ts = { path = "../ma-ts", features = ["testutil"] }
 proptest = "1"

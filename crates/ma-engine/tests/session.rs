@@ -487,7 +487,8 @@ fn failed_open_carries_a_typed_error() {
     assert_eq!(
         e,
         ApiError::Io {
-            kind: IoKind::NotFound
+            kind: IoKind::NotFound,
+            net: None
         }
     );
     assert!(catalogued(&e), "{:?}", e.message());
@@ -1105,6 +1106,7 @@ fn index_failure_after_ready_fails_the_index_job() {
     let info = wait_job(&t.rx, job, WAIT);
     let modified = Some(ApiError::Io {
         kind: IoKind::Modified,
+        net: None,
     });
     assert_eq!(info.state, JobState::Failed);
     assert_eq!(info.error, modified);

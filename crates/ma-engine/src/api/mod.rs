@@ -30,6 +30,7 @@ mod image;
 mod job;
 mod message;
 pub mod methods;
+mod ott;
 mod report;
 mod session;
 pub(crate) mod settings;
@@ -70,6 +71,20 @@ pub use methods::{
     StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
     TrHistogramRequest, WaitFrameRequest,
 };
+pub use methods::{
+    AnalyzeRenditionRequest, AnalyzeVariantRequest, EmptyWorkspaceRequest, EventsRequest,
+    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
+    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+    WorkspaceUsageRequest,
+};
+pub use ott::{
+    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
+    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
+    NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
+    RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName,
+    SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow, VariantsSummary,
+    WorkspaceUsageView,
+};
 pub use report::{
     CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,
     ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
@@ -80,7 +95,8 @@ pub use session::{
 };
 pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
-    ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
+    NetworkSettings, OttSettings, ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings,
+    UiSettings, VideoSettings, WorkspaceSettings,
 };
 pub use structure::{
     NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,

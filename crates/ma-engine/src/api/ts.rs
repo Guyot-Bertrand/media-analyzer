@@ -21,6 +21,12 @@ use super::methods::{
     StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
     TrHistogramRequest, WaitFrameRequest, with_byte_methods, with_json_methods,
 };
+use super::methods::{
+    AnalyzeRenditionRequest, AnalyzeVariantRequest, EmptyWorkspaceRequest, EventsRequest,
+    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
+    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+    WorkspaceUsageRequest,
+};
 use super::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
 use super::{
     API_VERSION, ActiveParamView, AlignRuleName, AlignStatusName, Alignment, Analyses,
@@ -44,6 +50,14 @@ use super::{
     TimeKindName, TimecodeView, TrDashboard, TrHistogram, TrIndicatorCode, TrPriority, TrSettings,
     TrackKindName, TrackUnitsView, TreeEnd, UiSettings, UnitKindName, UnitTreeView, UnitView,
     UnsupportedReason, VideoFrames, VideoInfo, VideoSettings, ViewExport, ViewRect,
+};
+use super::{
+    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
+    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
+    NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName, OttMarks,
+    OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
+    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow,
+    VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -242,6 +256,39 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ExportedView,
     ViewExport,
     ExportView,
+    // Ajouts M8a : sources OTT, réseau, espace de travail.
+    NetErrorName,
+    NetFailure,
+    NetworkSettings,
+    WorkspaceSettings,
+    OttSettings,
+    OttFormatName,
+    RenditionKindName,
+    SegmentStateName,
+    SegmentMarkName,
+    SegmentView,
+    SegmentPage,
+    PsiPacketView,
+    EventKindName,
+    EventSourceView,
+    EventView,
+    EventPage,
+    SegmentDetail,
+    SegmentBrief,
+    OttEventBucket,
+    OttMarks,
+    ManifestRef,
+    ManifestPos,
+    ManifestLineKind,
+    ManifestLine,
+    ManifestText,
+    VariantSummaryRow,
+    RenditionSummaryRow,
+    VariantsSummary,
+    AlignmentRow,
+    AlignmentPage,
+    WorkspaceUsageView,
+    CleanupSummary,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -279,6 +326,19 @@ pub const TYPES: &[TypeEntry] = contract_types![
     BitrateSeriesRequest,
     ExportReportRequest,
     ExportViewRequest,
+    OpenUrlRequest,
+    AnalyzeVariantRequest,
+    AnalyzeRenditionRequest,
+    SegmentsRequest,
+    SegmentDetailRequest,
+    EventsRequest,
+    OttMarksRequest,
+    ReconstructRequest,
+    ManifestTextRequest,
+    VariantsRequest,
+    SegmentAlignmentRequest,
+    WorkspaceUsageRequest,
+    EmptyWorkspaceRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];

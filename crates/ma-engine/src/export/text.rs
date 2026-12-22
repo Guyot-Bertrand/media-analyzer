@@ -276,6 +276,8 @@ mod tests {
             arrival: None,
             cause: None,
             arrival_source: None,
+            segment: None,
+            manifest: None,
         }
     }
 

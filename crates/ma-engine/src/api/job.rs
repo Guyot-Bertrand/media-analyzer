@@ -8,6 +8,9 @@ use super::{
     PcrInfo, ReportCounts, ReportGroups, ReportOfFrame, ReportPage, SeqStats, SessionId, Structure,
     SyntaxFrame, TrDashboard, TrHistogram,
 };
+use super::{
+    AlignmentPage, EventPage, ManifestText, OttMarks, SegmentDetail, SegmentPage, VariantsSummary,
+};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -138,6 +141,20 @@ pub enum JobResult {
     ReportOfFrame { value: ReportOfFrame },
     /// Réponse différée de `Engine::report_target`.
     ReportTarget { value: Option<FrameRef> },
+    /// Ajout v1 (M8a) : réponse différée de `Engine::segments`.
+    Segments { value: SegmentPage },
+    /// Ajout v1 (M8a) : réponse différée de `Engine::segment_detail`.
+    SegmentDetail { value: SegmentDetail },
+    /// Ajout v1 (M8a) : réponse différée de `Engine::events`.
+    Events { value: EventPage },
+    /// Ajout v1 (M8a) : réponse différée de `Engine::ott_marks`.
+    OttMarks { value: OttMarks },
+    /// Ajout v1 (M8a) : réponse différée de `Engine::manifest_text`.
+    ManifestText { value: ManifestText },
+    /// Ajout v1 (M8a) : réponse différée de `Engine::variants`.
+    Variants { value: VariantsSummary },
+    /// Ajout v1 (M8a) : réponse différée de `Engine::segment_alignment`.
+    SegmentAlignment { value: AlignmentPage },
 }
 
 /// `JobResult::into_<variante>` pour chaque variante qui porte une valeur.
@@ -178,6 +195,13 @@ into_variant! {
     into_report_groups => ReportGroups: ReportGroups,
     into_report_of_frame => ReportOfFrame: ReportOfFrame,
     into_report_target => ReportTarget: Option<FrameRef>,
+    into_segments => Segments: SegmentPage,
+    into_segment_detail => SegmentDetail: SegmentDetail,
+    into_events => Events: EventPage,
+    into_ott_marks => OttMarks: OttMarks,
+    into_manifest_text => ManifestText: ManifestText,
+    into_variants => Variants: VariantsSummary,
+    into_segment_alignment => SegmentAlignment: AlignmentPage,
 }
 
 #[cfg(test)]

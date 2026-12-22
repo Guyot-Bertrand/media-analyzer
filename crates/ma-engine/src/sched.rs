@@ -1117,7 +1117,8 @@ fn cancel_aftermath(e: &ApiError) -> bool {
         e,
         ApiError::Cancelled
             | ApiError::Io {
-                kind: IoKind::Discarded | IoKind::Truncated | IoKind::Modified
+                kind: IoKind::Discarded | IoKind::Truncated | IoKind::Modified,
+                ..
             }
             | ApiError::NotReady {
                 reason: NotReadyReason::IndexIncomplete
@@ -1377,6 +1378,7 @@ mod tests {
         let (sched, rx) = setup();
         let discarded = || ApiError::Io {
             kind: crate::api::IoKind::Discarded,
+            net: None,
         };
         let begun = body_flag();
         let flag = Arc::clone(&begun);
@@ -1413,7 +1415,7 @@ mod tests {
                 while !ctx.cancel.is_cancelled() {
                     sleep(Duration::from_millis(2));
                 }
-                Err::<(), _>(ApiError::Io { kind })
+                Err::<(), _>(ApiError::Io { kind, net: None })
             });
             started.recv_timeout(GUARD).expect("tâche lancée");
             sched.cancel(id).expect("annulation");
@@ -1421,7 +1423,9 @@ mod tests {
             assert_eq!(got[&id].state, JobState::Cancelled, "{kind:?}");
             assert_eq!(got[&id].error, None);
             // Sans annulation, la même erreur est un échec.
-            let failed = sched.submit(bg(), move |_| Err::<(), _>(ApiError::Io { kind }));
+            let failed = sched.submit(bg(), move |_| {
+                Err::<(), _>(ApiError::Io { kind, net: None })
+            });
             let got = finals(&rx, &[failed], GUARD);
             assert_eq!(got[&failed].state, JobState::Failed);
         }
@@ -1452,6 +1456,7 @@ mod tests {
             until_cancelled(ctx, &flag);
             Err(ApiError::Io {
                 kind: crate::api::IoKind::AccessDenied,
+                net: None,
             })
         });
         for (id, flag) in [panics, fails].into_iter().zip(&started) {
@@ -1469,7 +1474,8 @@ mod tests {
         assert_eq!(
             got[&fails].error,
             Some(ApiError::Io {
-                kind: crate::api::IoKind::AccessDenied
+                kind: crate::api::IoKind::AccessDenied,
+                net: None
             })
         );
     }

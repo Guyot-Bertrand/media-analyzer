@@ -133,6 +133,7 @@ fn json_round_trip_of_each_base_type() {
             }],
             error: Some(ApiError::Io {
                 kind: IoKind::Truncated,
+                net: None,
             }),
         },
         concat!(
@@ -165,6 +166,8 @@ fn arrival_source_is_said_for_rows_and_ts_roots() {
         arrival: Some(27_000_000),
         cause: None,
         arrival_source,
+        segment: None,
+        manifest: None,
     };
     let head = concat!(
         r#"{"seq":3,"run":1,"severity":"error","family":"tr101290","sub_family":"p1","#,
@@ -383,21 +386,27 @@ fn errors_have_a_catalogued_message() {
         ApiError::Cancelled,
         ApiError::Io {
             kind: IoKind::Truncated,
+            net: None,
         },
         ApiError::Io {
             kind: IoKind::Modified,
+            net: None,
         },
         ApiError::Io {
             kind: IoKind::Discarded,
+            net: None,
         },
         ApiError::Io {
             kind: IoKind::NotFound,
+            net: None,
         },
         ApiError::Io {
             kind: IoKind::AccessDenied,
+            net: None,
         },
         ApiError::Io {
             kind: IoKind::Other,
+            net: None,
         },
         ApiError::Internal {
             message: msg("api-internal"),
@@ -468,7 +477,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 10] {
+fn every_request_field() -> [RequestField; 16] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -480,6 +489,12 @@ fn every_request_field() -> [RequestField; 10] {
         RequestField::OutWidth,
         RequestField::OutHeight,
         RequestField::Path,
+        RequestField::Url,
+        RequestField::Variant,
+        RequestField::Rendition,
+        RequestField::Segment,
+        RequestField::Buckets,
+        RequestField::Playlist,
     ];
     for field in all {
         match field {
@@ -492,7 +507,13 @@ fn every_request_field() -> [RequestField; 10] {
             | RequestField::Tr101290
             | RequestField::OutWidth
             | RequestField::OutHeight
-            | RequestField::Path => {}
+            | RequestField::Path
+            | RequestField::Url
+            | RequestField::Variant
+            | RequestField::Rendition
+            | RequestField::Segment
+            | RequestField::Buckets
+            | RequestField::Playlist => {}
         }
     }
     all
@@ -708,13 +729,20 @@ fn example(request: &str, field: &str) -> serde_json::Value {
     }
     match field {
         "session" | "job" | "ticket" | "seq" => serde_json::json!(1),
-        "video" | "pres_idx" | "decode_idx" | "pid" => serde_json::json!(0),
+        "video" | "pres_idx" | "decode_idx" | "pid" | "variant" | "rendition" | "segment"
+        | "buckets" => serde_json::json!(0),
         "count" | "limit" | "points" | "window_ms" | "out_width" | "out_height" => {
             serde_json::json!(16)
         }
         "path" => serde_json::json!("ts_ref.ts"),
+        "url" => serde_json::json!("http://127.0.0.1:1/master.m3u8"),
+        "playlist" => serde_json::json!({"type": "master"}),
         "kinds" => serde_json::json!([]),
         "mode" => v(&NavMode::All),
+        "from" if request == "EventsRequest" => serde_json::json!(1),
+        "from" if request == "SegmentsRequest" || request == "SegmentAlignmentRequest" => {
+            serde_json::json!(0)
+        }
         "from" => v(&ReportFrom::Start),
         "indicator" => v(&TrIndicatorCode::Continuity),
         "settings" => v(&Settings::default()),
@@ -795,6 +823,19 @@ fn every_request_parses_from_its_required_fields_only() {
         BitrateSeriesRequest,
         ExportReportRequest,
         ExportViewRequest,
+        OpenUrlRequest,
+        AnalyzeVariantRequest,
+        AnalyzeRenditionRequest,
+        SegmentsRequest,
+        SegmentDetailRequest,
+        EventsRequest,
+        OttMarksRequest,
+        ReconstructRequest,
+        ManifestTextRequest,
+        VariantsRequest,
+        SegmentAlignmentRequest,
+        WorkspaceUsageRequest,
+        EmptyWorkspaceRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -817,8 +858,9 @@ fn every_request_parses_from_its_required_fields_only() {
     }
     // Dix depuis `TrHistogramRequest.pids` (Tâche 18, ronde 1), onze depuis
     // `BitrateSeriesRequest.video` (Tâche 19), douze depuis `OpenRequest.remember` (Tâche 21),
-    // treize depuis `SetSettingsRequest.expected` (Tâche 22).
-    assert_eq!(optional, 13, "champs facultatifs des requêtes");
+    // treize depuis `SetSettingsRequest.expected` (Tâche 22), quatorze depuis
+    // `EventsRequest.segment` (M8a, Tâche 14).
+    assert_eq!(optional, 14, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -865,7 +907,10 @@ fn method_table_is_exact() {
         StartAnalysisRequest, AnalysesRequest, ReportPageRequest, ReportCountsRequest,
         ReportGroupsRequest, ReportOfFrameRequest, ReportTargetRequest, TrDashboardRequest,
         TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,
-        ExportReportRequest, ExportViewRequest;
+        ExportReportRequest, ExportViewRequest, OpenUrlRequest, AnalyzeVariantRequest,
+        AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
+        OttMarksRequest, ReconstructRequest, ManifestTextRequest, VariantsRequest,
+        SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()

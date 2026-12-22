@@ -18,6 +18,16 @@ pub const SETTINGS_VERSION: u32 = 1;
 pub(crate) const JUMP_GOPS: std::ops::RangeInclusive<u32> = 1..=4;
 /// Bornes de `tr101290.mean_rate_window_s` (`MAX_MEAN_RATE_WINDOW` : 600 s).
 pub(crate) const MEAN_RATE_WINDOW_S: std::ops::RangeInclusive<u32> = 1..=600;
+/// Bornes de `network.connect_timeout_ms`.
+pub(crate) const CONNECT_TIMEOUT_MS: std::ops::RangeInclusive<u32> = 100..=60_000;
+/// Bornes de `network.read_timeout_ms`.
+pub(crate) const READ_TIMEOUT_MS: std::ops::RangeInclusive<u32> = 500..=120_000;
+/// Bornes de `network.retries`.
+pub(crate) const RETRIES: std::ops::RangeInclusive<u32> = 0..=5;
+/// Bornes de `workspace.max_size_mib` (1 Gio à 1 Tio).
+pub(crate) const MAX_SIZE_MIB: std::ops::RangeInclusive<u32> = 1024..=1_048_576;
+/// Bornes de `ott.align_tolerance_ms` (0 : automatique).
+pub(crate) const ALIGN_TOLERANCE_MS: std::ops::RangeInclusive<u32> = 0..=1000;
 
 /// Langue de l'interface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -290,6 +300,74 @@ pub struct LogSettings {
     pub export_format: ExportFormat,
 }
 
+/// Réglages du réseau (NET.HTTP.04, NET.TLS.01, NET.TLS.02) : valent pour l'ouverture suivante
+/// (le client HTTP est reconstruit à chaque ouverture).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct NetworkSettings {
+    /// Délai de connexion, TLS compris (ms), de 100 à 60 000.
+    pub connect_timeout_ms: u32,
+    /// Délai de chaque lecture (ms), de 500 à 120 000.
+    pub read_timeout_ms: u32,
+    /// Reprises après une erreur réseau ou un 5xx, de 0 à 5.
+    pub retries: u8,
+    /// Fichier PEM d'autorités ou de certificat de serveur, ajoutés à ceux du système.
+    #[ts(optional = nullable)]
+    pub ca_file: Option<String>,
+    /// Ignorer les erreurs de certificat (désactivé par défaut) : chaque hôte ouvert malgré une
+    /// erreur laisse `Event::TlsInsecure` et un avertissement `net-tls-insecure` au rapport.
+    pub insecure_tls: bool,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            connect_timeout_ms: 3000,
+            read_timeout_ms: 10_000,
+            retries: 2,
+            ca_file: None,
+            insecure_tls: false,
+        }
+    }
+}
+
+/// Réglages de l'espace de travail (WORK.MAX.01).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct WorkspaceSettings {
+    /// Taille maximale des bases et du cache des segments de l'instance (Mio), de 1 024 à
+    /// 1 048 576 ; appliquée aussitôt.
+    pub max_size_mib: u32,
+}
+
+impl Default for WorkspaceSettings {
+    fn default() -> Self {
+        Self {
+            max_size_mib: 20_480,
+        }
+    }
+}
+
+/// Réglages des sources OTT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct OttSettings {
+    /// Reconstituer les segments non listés d'une playlist en direct (HLS.RECON.04).
+    pub reconstruct: bool,
+    /// Tolérance de l'alignement des segments entre variantes (ms) ; 0 : automatique
+    /// (demi-durée d'image). Ne touche pas l'alignement des pistes d'un programme sur une image.
+    pub align_tolerance_ms: u32,
+}
+
+impl Default for OttSettings {
+    fn default() -> Self {
+        Self {
+            reconstruct: true,
+            align_tolerance_ms: 0,
+        }
+    }
+}
+
 /// Tous les réglages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -305,6 +383,18 @@ pub struct Settings {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub logs: Option<LogSettings>,
+    /// Ajout v1 (M8a) : réseau ; `None` : valeurs par défaut.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub network: Option<NetworkSettings>,
+    /// Ajout v1 (M8a) : espace de travail ; `None` : valeurs par défaut.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub workspace: Option<WorkspaceSettings>,
+    /// Ajout v1 (M8a) : sources OTT ; `None` : valeurs par défaut.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub ott: Option<OttSettings>,
 }
 
 impl Default for Settings {
@@ -318,6 +408,9 @@ impl Default for Settings {
             tr101290: TrSettings::default(),
             formats: FormatSettings::default(),
             logs: None,
+            network: None,
+            workspace: None,
+            ott: None,
         }
     }
 }

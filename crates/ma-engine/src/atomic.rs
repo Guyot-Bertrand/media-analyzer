@@ -40,6 +40,7 @@ pub(crate) const CREATE_ATTEMPTS: u32 = 64;
 pub(crate) fn io(e: &std::io::Error) -> ApiError {
     ApiError::Io {
         kind: convert::io_kind(e.kind()),
+        net: None,
     }
 }
 
@@ -167,6 +168,7 @@ fn create_temp(dir: &Path, name: &str, counter: &AtomicU64) -> Result<(PathBuf, 
     }
     Err(ApiError::Io {
         kind: IoKind::Other,
+        net: None,
     })
 }
 
@@ -211,12 +213,14 @@ impl AtomicFile {
         else {
             return Err(ApiError::Io {
                 kind: IoKind::Other,
+                net: None,
             });
         };
         match fs::symlink_metadata(path) {
             Ok(m) if m.is_dir() => {
                 return Err(ApiError::Io {
                     kind: IoKind::IsDirectory,
+                    net: None,
                 });
             }
             Ok(_) => {}
@@ -315,13 +319,15 @@ mod tests {
         assert_eq!(
             AtomicFile::create(&missing).err(),
             Some(ApiError::Io {
-                kind: IoKind::NotFound
+                kind: IoKind::NotFound,
+                net: None
             })
         );
         assert_eq!(
             AtomicFile::create(Path::new("/")).err(),
             Some(ApiError::Io {
-                kind: IoKind::Other
+                kind: IoKind::Other,
+                net: None
             })
         );
         // Destination qui est un dossier : refusée d'emblée, rien de créé.
@@ -330,7 +336,8 @@ mod tests {
         assert_eq!(
             AtomicFile::create(&target).err(),
             Some(ApiError::Io {
-                kind: IoKind::IsDirectory
+                kind: IoKind::IsDirectory,
+                net: None
             })
         );
         assert_eq!(parts(dir.path()), Vec::<String>::new());
@@ -473,7 +480,8 @@ mod tests {
         assert_eq!(
             AtomicFile::create_numbered(&path, &counter).err(),
             Some(ApiError::Io {
-                kind: IoKind::Other
+                kind: IoKind::Other,
+                net: None
             })
         );
         assert_eq!(parts(dir.path()).len(), held.len());
