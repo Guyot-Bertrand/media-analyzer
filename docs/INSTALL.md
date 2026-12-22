@@ -1,6 +1,6 @@
 # Installer Media Analyzer
 
-Notice d'installation de la version 0.8.0 : analyseur de flux et de fichiers vidéo (MPEG-TS,
+Notice d'installation de la version 0.9.0 : analyseur de flux et de fichiers vidéo (MPEG-TS,
 H.264, HEVC, MPEG-2 Video) qui s'ouvre dans une fenêtre de bureau. Le mode de la 0.6, servi en
 local sur `127.0.0.1` et affiché dans le navigateur, reste disponible (`media-analyzer
 --browser`, section 5).
@@ -9,10 +9,10 @@ Paquets publiés, x86_64 seulement :
 
 | Système | Paquet |
 |---|---|
-| Ubuntu 22.04 | `media-analyzer_0.8.0_ubuntu22.04_amd64.deb` |
-| Ubuntu 24.04 | `media-analyzer_0.8.0_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 | `media-analyzer_0.8.0_ubuntu26.04_amd64.deb` |
-| Fedora 44 avec RPM Fusion | `media-analyzer-0.8.0-1.fc44.x86_64.rpm` |
+| Ubuntu 22.04 | `media-analyzer_0.9.0_ubuntu22.04_amd64.deb` |
+| Ubuntu 24.04 | `media-analyzer_0.9.0_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 | `media-analyzer_0.9.0_ubuntu26.04_amd64.deb` |
+| Fedora 44 avec RPM Fusion | `media-analyzer-0.9.0-1.fc44.x86_64.rpm` |
 
 Chaque `.deb` est construit pour une version d'Ubuntu (`ubuntu22.04`, `ubuntu24.04` ou
 `ubuntu26.04` dans son nom) et ne vaut que pour elle : les paquets 24.04 et 26.04 dépendent des
@@ -27,7 +27,7 @@ Construire depuis les sources : voir [BUILD.md](../BUILD.md).
 ## 1. Télécharger et vérifier
 
 Sur la page des versions du dépôt
-(<https://github.com/Guyot-Bertrand/media-analyzer/releases>), version `v0.8.0`, télécharger le
+(<https://github.com/Guyot-Bertrand/media-analyzer/releases>), version `v0.9.0`, télécharger le
 paquet de son système et le fichier `SHA256SUMS`, dans le même dossier. Puis, dans ce dossier :
 
 ```bash
@@ -50,14 +50,14 @@ intact, elle ne prouve pas son auteur.
 
    | Version imprimée | Paquet |
    |---|---|
-   | `22.04` | `media-analyzer_0.8.0_ubuntu22.04_amd64.deb` (FFmpeg 8 intégré) |
-   | `24.04` | `media-analyzer_0.8.0_ubuntu24.04_amd64.deb` (FFmpeg 6) |
-   | `26.04` | `media-analyzer_0.8.0_ubuntu26.04_amd64.deb` (FFmpeg 8) |
+   | `22.04` | `media-analyzer_0.9.0_ubuntu22.04_amd64.deb` (FFmpeg 8 intégré) |
+   | `24.04` | `media-analyzer_0.9.0_ubuntu24.04_amd64.deb` (FFmpeg 6) |
+   | `26.04` | `media-analyzer_0.9.0_ubuntu26.04_amd64.deb` (FFmpeg 8) |
 
    ```bash
-   sudo apt install ./media-analyzer_0.8.0_ubuntu22.04_amd64.deb    # Ubuntu 22.04
-   sudo apt install ./media-analyzer_0.8.0_ubuntu24.04_amd64.deb    # Ubuntu 24.04
-   sudo apt install ./media-analyzer_0.8.0_ubuntu26.04_amd64.deb    # Ubuntu 26.04
+   sudo apt install ./media-analyzer_0.9.0_ubuntu22.04_amd64.deb    # Ubuntu 22.04
+   sudo apt install ./media-analyzer_0.9.0_ubuntu24.04_amd64.deb    # Ubuntu 24.04
+   sudo apt install ./media-analyzer_0.9.0_ubuntu26.04_amd64.deb    # Ubuntu 26.04
    ```
 
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
@@ -86,8 +86,8 @@ FFmpeg d'Ubuntu et ses correctifs de sécurité.
 
 **Mise à niveau d'Ubuntu** (22.04 vers 24.04, 24.04 vers 26.04) : après la mise à niveau, installer
 le paquet de la nouvelle version d'Ubuntu, de la même version de Media Analyzer. Il remplace le
-paquet installé : sa version Debian est plus récente pour `apt` (`0.8.0-1~ubuntu22.04` <
-`0.8.0-1~ubuntu24.04` < `0.8.0-1~ubuntu26.04`). Le paquet 24.04 ne vaut plus sur 26.04 (il dépend
+paquet installé : sa version Debian est plus récente pour `apt` (`0.9.0-1~ubuntu22.04` <
+`0.9.0-1~ubuntu24.04` < `0.9.0-1~ubuntu26.04`). Le paquet 24.04 ne vaut plus sur 26.04 (il dépend
 des bibliothèques FFmpeg 6, que 26.04 ne livre pas) ; le paquet 22.04 fonctionnerait encore sur
 24.04, mais sans les correctifs de sécurité de FFmpeg d'Ubuntu (voir ci-dessus).
 
@@ -111,7 +111,7 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
 3. Installer le paquet :
 
    ```bash
-   sudo dnf install ./media-analyzer-0.8.0-1.fc44.x86_64.rpm
+   sudo dnf install ./media-analyzer-0.9.0-1.fc44.x86_64.rpm
    ```
 
    Si `dnf` signale un conflit avec les bibliothèques FFmpeg de Fedora (paquets `*-free`, déjà
