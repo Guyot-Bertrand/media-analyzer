@@ -87,8 +87,12 @@ const DRMS: [(&str, &str); 3] = [
 /// Valeur d'un paramètre texte absent.
 const NONE: &str = "none";
 
-/// Paramètre texte tiré du manifeste, tronqué à [`MAX_PARAM_CHARS`] caractères.
+/// Paramètre texte tiré du manifeste, sans identifiants d'URL, tronqué à [`MAX_PARAM_CHARS`]
+/// caractères. Masqué **avant** la troncature : une coupe entre `user:` et `@` laisserait
+/// passer une part du mot de passe que le masquage ne reconnaîtrait plus.
 fn text(s: &str) -> Param {
+    let s = ma_core::mask_userinfo(s);
+    let s = s.as_ref();
     match s.char_indices().nth(MAX_PARAM_CHARS) {
         Some((cut, _)) => Param::Text(format!("{}…", &s[..cut])),
         None => Param::Text(s.to_owned()),
@@ -123,14 +127,6 @@ impl Sink {
             return;
         }
         c.0 += 1;
-        // Texte recopié du manifeste (URI illisible, attribut fautif) : sans identifiants d'URL.
-        let params = params
-            .into_iter()
-            .map(|(n, p)| match p {
-                Param::Text(t) => (n, Param::Text(ma_core::mask_userinfo(&t).into_owned())),
-                p => (n, p),
-            })
-            .collect();
         self.list.push(Finding {
             line,
             def,

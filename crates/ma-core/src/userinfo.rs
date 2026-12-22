@@ -2,9 +2,10 @@
 //! détail d'erreur, ligne de playlist que l'analyseur d'URL ne sait pas lire. Lecture textuelle,
 //! sans analyseur d'URL, qui suit les formes qu'un analyseur WHATWG lit comme une autorité :
 //! `//`, `\\` (ou mélangés, tabulations et sauts de ligne ignorés), et `http:`, `https:`, `ws:`,
-//! `wss:`, `ftp:` suivis directement de l'autorité ; `//` seulement en tête d'une référence. Dans l'autorité (jusqu'à `/`, `\`, `?`, `#`,
-//! un guillemet ou `<`/`>`), tout ce qui précède le dernier `@` est retiré. Prudente : un texte
-//! libre qui ressemble à une autorité perd aussi ce qui précède son `@`.
+//! `wss:`, `ftp:` suivis directement de l'autorité ; `//` seulement en tête d'une référence.
+//! Dans l'autorité (jusqu'à `/`, `\`, `?` ou `#`, guillemets et chevrons compris), tout ce qui
+//! précède le dernier `@` est retiré. Prudente : un texte libre qui ressemble à une autorité perd
+//! aussi ce qui précède son `@`.
 
 use std::borrow::Cow;
 
@@ -27,11 +28,14 @@ fn is_scheme_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.')
 }
 
-/// Fin d'une autorité commencée en `a`.
+/// Fin d'une autorité commencée en `a` : `/`, `\\`, `?` ou `#` seulement, comme un analyseur
+/// d'URL (un guillemet ou un chevron peut faire partie de l'userinfo). Un `@` après un guillemet
+/// (valeur d'attribut suivante) fait donc masquer plus que l'userinfo : trop masquer est
+/// acceptable, laisser passer un mot de passe ne l'est pas.
 fn authority_end(b: &[u8], a: usize) -> usize {
     b[a..]
         .iter()
-        .position(|&c| matches!(c, b'/' | b'\\' | b'?' | b'#' | b'"' | b'\'' | b'<' | b'>'))
+        .position(|&c| matches!(c, b'/' | b'\\' | b'?' | b'#'))
         .map_or(b.len(), |k| a + k)
 }
 
@@ -143,6 +147,14 @@ mod tests {
                 "URI=\"https://h/a\",X=\"ftp://f\"",
             ),
             ("ws://é:ü@hôte/x", "ws://hôte/x"),
+            // Revue de sécurité : guillemets et chevrons ne terminent pas l'autorité.
+            ("https://user:pa'ss@h/x", "https://h/x"),
+            ("http://user:pa<ss@[bad/x", "http://[bad/x"),
+            ("https://user:pa\"ss@h/x", "https://h/x"),
+            (
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"https://u:p@h/k\",IV=0x01,KEYFORMAT=\"x\"",
+                "#EXT-X-KEY:METHOD=AES-128,URI=\"https://h/k\",IV=0x01,KEYFORMAT=\"x\"",
+            ),
         ] {
             assert_eq!(mask_userinfo(input), want, "{input}");
         }
