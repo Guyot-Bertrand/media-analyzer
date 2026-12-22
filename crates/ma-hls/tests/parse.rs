@@ -1162,3 +1162,33 @@ fn over_long_key_attributes_are_refused() {
         }
     }
 }
+
+/// Revue de sécurité de la vague finale : la troncature à `MAX_PARAM_CHARS` qui tombe entre
+/// `user:` et `@` ne laisse jamais passer une part du mot de passe (masquage avant troncature).
+#[test]
+fn truncation_never_keeps_part_of_a_password() {
+    let secret = "s".repeat(300);
+    for uri in [
+        format!("http://user:{secret}@[bad/k.bin"),
+        format!("https://user:{secret}@h.example/{}", "x".repeat(5000)),
+    ] {
+        let t = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=AES-128,URI=\"{uri}\"\n\
+             #EXT-X-DATERANGE:ID=\"d\",START-DATE=\"2026-01-01T00:00:00Z\",X-A-URI=\"a\",X-A-URI=\"{uri}\"\n\
+             #EXTINF:6,\n{uri}\n#EXT-X-ENDLIST\n"
+        );
+        let (_, f) = media(&t);
+        assert!(!f.is_empty());
+        for finding in &f {
+            for (_, p) in &finding.params {
+                if let Param::Text(v) = p {
+                    assert!(
+                        !v.contains("sss") && !v.contains("user"),
+                        "{}: {v}",
+                        finding.def.id
+                    );
+                }
+            }
+        }
+    }
+}
