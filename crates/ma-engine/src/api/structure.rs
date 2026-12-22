@@ -125,8 +125,8 @@ pub enum NodeKind {
         listed_s: Option<f64>,
         /// Segments reconstitués connus.
         reconstructed: Option<u32>,
-        /// Durée mesurée des segments reconstitués (s) ; `None` tant que la variante n'est pas
-        /// indexée.
+        /// Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas
+        /// mesurée (jamais une estimation ; M8a ne la mesure pas encore).
         reconstructed_s: Option<f64>,
     },
     /// Ajout v1 (M8a) : rendu du manifeste (`EXT-X-MEDIA`, nœud `rendition:<n>`).

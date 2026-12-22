@@ -289,24 +289,10 @@ struct Kept {
 
 /// Images publiées de la piste `video` de `media` (0 si ce n'est pas, ou pas encore, une piste
 /// vidéo).
-/// Variante chiffrée en SAMPLE-AES (M8a) : sans source d'AU, les images publiées se comptent
-/// sur l'index du TS (navigation et vues d'index permises, décodage et syntaxe refusés).
+/// Variante chiffrée en SAMPLE-AES (M8a) : index du TS (`MediaFile::index_source`), navigation
+/// et vues d'index permises, décodage et syntaxe refusés.
 fn published(media: &dyn MediaFile, video: u32) -> u32 {
-    media.source(video).map_or_else(
-        || {
-            let encrypted = media.ott().is_some();
-            u16::try_from(video)
-                .ok()
-                .filter(|_| encrypted)
-                .and_then(|pid| {
-                    media
-                        .ts_index()?
-                        .with_video(pid, ma_ts::VideoIndex::published)
-                })
-                .unwrap_or(0)
-        },
-        |s| s.len(),
-    )
+    media.index_source(video).map_or(0, |s| s.len())
 }
 
 /// Images publiées de chaque piste vidéo de `media` (`Event::IndexProgress`, relevé par le

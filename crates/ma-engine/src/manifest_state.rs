@@ -71,22 +71,39 @@ pub(crate) struct ControlProgress {
 struct Sink {
     store: Weak<Store>,
     run: RunId,
+    /// Rang du premier message pas encore recopié dans cette base (numéro de livraison).
+    sent: usize,
+    /// Analyse close (fin du contrôle recopiée).
+    ended: bool,
 }
 
-/// Ce que le verrou des messages protège : les messages et les bases qui les reçoivent (une
-/// base rattachée a reçu tous les messages d'avant son rattachement, sous ce même verrou).
+/// Ce que le verrou des messages protège : les messages, les bases qui les reçoivent et leur
+/// rang de livraison. Les requêtes (`counts`, `messages`) ne prennent que ce verrou ; les
+/// recopies dans les bases (files bornées, qui peuvent attendre) se font hors de lui, sous
+/// `send` qui garde leur ordre.
 struct Delivery {
     messages: Vec<Message>,
-    /// Rang du premier message pas encore recopié dans les bases.
-    delivered: usize,
     sinks: Vec<Sink>,
     progress: ControlProgress,
+}
+
+/// Recopie à faire dans une base, préparée sous le verrou des messages.
+struct Batch {
+    store: Weak<Store>,
+    run: RunId,
+    messages: Vec<Message>,
+    end: Option<RunStatus>,
 }
 
 /// État de manifeste partagé (voir le module).
 pub(crate) struct ManifestState {
     pub manifest: Arc<OttManifest>,
     delivery: Mutex<Delivery>,
+    /// Sérialise les recopies dans les bases (ordre des messages gardé, hors du verrou des
+    /// messages).
+    send: Mutex<()>,
+    /// Fin de la 1re phase du contrôle (reconstitutions).
+    phase1_done: AtomicBool,
     pub alignment: Mutex<AlignmentTable>,
     pub reconstructed: Mutex<HashMap<u32, Arc<Reconstructed>>>,
     /// Variantes dont la 1re phase du contrôle est réglée (reconstituées, ou sans rien à
@@ -147,7 +164,6 @@ impl ManifestState {
         Arc::new(ManifestState {
             delivery: Mutex::new(Delivery {
                 messages: manifest.finding_messages(),
-                delivered: 0,
                 sinks: Vec::new(),
                 progress: ControlProgress {
                     fraction: 0.0,
@@ -155,6 +171,8 @@ impl ManifestState {
                 },
             }),
             manifest,
+            send: Mutex::new(()),
+            phase1_done: AtomicBool::new(false),
             alignment: Mutex::new(alignment),
             reconstructed: Mutex::new(HashMap::new()),
             settled: Mutex::new(HashSet::new()),
@@ -229,6 +247,10 @@ impl ManifestState {
                     first_pts,
                     frame_duration,
                 } => lock(&self.alignment).record(seq, variant, first_pts, frame_duration),
+                ControlEvent::ReconstructionDone => {
+                    self.phase1_done.store(true, Ordering::SeqCst);
+                    self.control_done.notify();
+                }
                 ControlEvent::Progress(p) => {
                     self.push(std::mem::take(&mut pending));
                     last = Instant::now();
@@ -253,15 +275,8 @@ impl ManifestState {
 
     /// Fin du contrôle : analyses `Manifest` des bases closes, attentes réveillées.
     fn finish(&self, end: ControlEnd) {
-        let mut d = lock(&self.delivery);
-        d.progress.end = Some(end);
-        Self::deliver(&mut d);
-        for s in &d.sinks {
-            if let Some(store) = s.store.upgrade() {
-                let _ = store.end_run(s.run, end.status());
-            }
-        }
-        drop(d);
+        lock(&self.delivery).progress.end = Some(end);
+        self.flush();
         self.control_done.notify();
     }
 
@@ -270,33 +285,58 @@ impl ManifestState {
         if msgs.is_empty() {
             return;
         }
-        let mut d = lock(&self.delivery);
-        d.messages.extend(msgs);
-        Self::deliver(&mut d);
+        lock(&self.delivery).messages.extend(msgs);
+        self.flush();
     }
 
-    /// Recopie les messages pas encore recopiés dans chaque base vivante (sans attendre leur
-    /// validation) ; oublie les bases fermées.
-    fn deliver(d: &mut Delivery) {
-        let from = d.delivered;
-        d.delivered = d.messages.len();
-        if from == d.delivered {
-            return;
-        }
-        let new = &d.messages[from..];
-        d.sinks.retain(|s| {
-            let Some(store) = s.store.upgrade() else {
-                return false;
+    /// Recopie dans chaque base vivante les messages qu'elle n'a pas encore (puis la fin du
+    /// contrôle) : préparé sous le verrou des messages, envoyé hors de lui (une file bornée
+    /// qui attend ne bloque jamais les requêtes), dans l'ordre (`send`). Oublie les bases
+    /// fermées.
+    fn flush(&self) {
+        let _order = lock(&self.send);
+        let batches: Vec<Batch> = {
+            let mut d = lock(&self.delivery);
+            let total = d.messages.len();
+            let end = d.progress.end.map(ControlEnd::status);
+            d.sinks.retain(|s| s.store.strong_count() > 0);
+            let mut out = Vec::new();
+            let Delivery {
+                messages, sinks, ..
+            } = &mut *d;
+            for s in sinks.iter_mut() {
+                let end = end.filter(|_| !s.ended);
+                if s.sent == total && end.is_none() {
+                    continue;
+                }
+                out.push(Batch {
+                    store: s.store.clone(),
+                    run: s.run,
+                    messages: messages[s.sent..total].to_vec(),
+                    end,
+                });
+                s.sent = total;
+                s.ended |= end.is_some();
+            }
+            out
+        };
+        for b in batches {
+            let Some(store) = b.store.upgrade() else {
+                continue;
             };
             if store.is_discarded() {
-                return false;
+                continue;
             }
-            let mut sink = store.message_sink_in(s.run);
-            for m in new {
-                sink.push(m.clone());
+            {
+                let mut sink = store.message_sink_in(b.run);
+                for m in b.messages {
+                    sink.push(m);
+                }
             }
-            true
-        });
+            if let Some(status) = b.end {
+                let _ = store.end_run(b.run, status);
+            }
+        }
     }
 
     /// Rattache la base d'une session : analyse `Manifest` ouverte (ou reprise), messages déjà
@@ -306,25 +346,53 @@ impl ManifestState {
     /// # Errors
     /// Celles de la base (`Discarded`, `WriterStopped`, `WriterFailed`).
     pub(crate) fn attach(&self, store: &Arc<Store>) -> Result<(), ma_store::StoreError> {
-        let mut d = lock(&self.delivery);
         let run = match store.current_run(RunKind::Manifest) {
             Some(run) => run,
             None => store.begin_run(RunKind::Manifest, "manifest".to_owned(), 0)?,
         };
-        {
-            let mut sink = store.message_sink_in(run);
-            for m in &d.messages[..d.delivered] {
-                sink.push(m.clone());
-            }
-        }
-        if let Some(end) = d.progress.end {
-            store.end_run(run, end.status())?;
-        }
-        d.sinks.push(Sink {
+        lock(&self.delivery).sinks.push(Sink {
             store: Arc::downgrade(store),
             run,
+            sent: 0,
+            ended: false,
         });
+        self.flush();
         Ok(())
+    }
+
+    /// Attend que la 1re phase du contrôle soit réglée pour `variant` (reconstituée, sans rien
+    /// à reconstituer, phase finie ou contrôle fini), ou `cancel` levé. Bornée par le contrôle
+    /// lui-même (ses propres bornes de temps et d'annulation). `true` : réglée.
+    pub(crate) fn wait_settled(&self, variant: u32, cancel: &AtomicBool) -> bool {
+        loop {
+            let ready = self.control_done.wait_while(Duration::from_millis(50), || {
+                !self.is_settled(variant) && !cancel.load(Ordering::SeqCst)
+            });
+            if ready {
+                return !cancel.load(Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// 1re phase réglée pour `variant`.
+    pub(crate) fn is_settled(&self, variant: u32) -> bool {
+        self.phase1_done.load(Ordering::SeqCst)
+            || self.control_ended()
+            || lock(&self.settled).contains(&variant)
+    }
+
+    /// Attend la fin de la 1re phase du contrôle (toutes variantes), ou `cancel` levé.
+    pub(crate) fn wait_phase1(&self, cancel: &AtomicBool) -> bool {
+        loop {
+            let ready = self.control_done.wait_while(Duration::from_millis(50), || {
+                !self.phase1_done.load(Ordering::SeqCst)
+                    && !self.control_ended()
+                    && !cancel.load(Ordering::SeqCst)
+            });
+            if ready {
+                return !cancel.load(Ordering::SeqCst);
+            }
+        }
     }
 
     /// Copie des messages gardés (constats et contrôle).
@@ -387,6 +455,63 @@ impl ManifestState {
 mod tests {
     use super::*;
     use ma_core::{Family, MsgDef};
+    use ma_open::Location;
+    use ma_testkit::hls::{HlsFixture, HlsSpec};
+
+    /// Revue de la tâche 14 (I3) : une base dont la file d'écriture est pleine (écrivain
+    /// retenu) ne bloque jamais les lectures de l'état (`counts`, `messages`, `progress`) : la
+    /// recopie se fait hors du verrou des messages.
+    #[test]
+    fn full_sink_never_blocks_reads() {
+        let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+        let resolver: Arc<dyn Resolver> = Arc::new(ma_open::FsResolver);
+        let cancel = AtomicBool::new(false);
+        let manifest = ma_open::ott::open_manifest(
+            &Location::File(fx.dir().join(fx.master())),
+            &resolver,
+            &cancel,
+        )
+        .expect("manifeste");
+        let client =
+            Arc::new(ma_net::HttpClient::new(ma_net::HttpConfig::default()).expect("client"));
+        let state = ManifestState::new(manifest, 0.0, client);
+        let ws = Arc::new(ma_store::Workspace::temporary().expect("espace"));
+        let store = ws
+            .create_store(ma_store::StoreOptions::default())
+            .expect("base");
+        state.attach(&store).expect("rattachement");
+        let hold = store.hold_writer().expect("retenue");
+        let pusher = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || {
+                for _ in 0..(ma_store::WRITE_QUEUE + 8) {
+                    state.push(vec![Message::new(
+                        &DEF,
+                        Severity::Warning,
+                        Family::Hls,
+                        "Variant",
+                    )]);
+                }
+            })
+        };
+        // Laisse la file se remplir : l'envoi suivant attend l'écrivain.
+        thread::sleep(Duration::from_millis(200));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || {
+                let _ = state.counts(|_| true);
+                let _ = state.progress();
+                let _ = tx.send(());
+            })
+        };
+        let answered = rx.recv_timeout(Duration::from_millis(500)).is_ok();
+        drop(hold);
+        pusher.join().expect("fil d'envoi");
+        reader.join().expect("fil de lecture");
+        assert!(answered, "lecture bloquée par une base pleine");
+        store.discard();
+    }
 
     const DEF: MsgDef = MsgDef {
         id: "hls-reconstructed",

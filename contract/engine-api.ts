@@ -138,7 +138,7 @@ export type NotReadyReason = "opening" | "not_published" | "not_committed" | "in
 /**
  * Raison d'un `ApiError::Unsupported` : ce que le fichier n'a pas pour l'opération demandée.
  */
-export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8" | "not_ott";
+export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8" | "not_ott" | "encrypted";
 
 /**
  * Raison d'un `ApiError::NotDecodable`.
@@ -642,8 +642,8 @@ listed_s: number | null,
  */
 reconstructed: number | null,
 /**
- * Durée mesurée des segments reconstitués (s) ; `None` tant que la variante n'est pas
- * indexée.
+ * Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas
+ * mesurée (jamais une estimation ; M8a ne la mesure pas encore).
  */
 reconstructed_s: number | null, } | { "type": "rendition", rendition: number, kind: RenditionKindName, language: string | null, name: string, analyzed: boolean, };
 
@@ -2159,9 +2159,10 @@ segments: number,
  */
 listed_s: number,
 /**
- * Durée des segments reconstitués connus (s) : nombre × durée moyenne listée.
+ * Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas mesurée
+ * (jamais une estimation présentée comme mesure ; M8a ne la mesure pas encore).
  */
-reconstructed_s: number, led: NodeState, errors: number, warnings: number, encrypted: boolean,
+reconstructed_s?: number | null, led: NodeState, errors: number, warnings: number, encrypted: boolean,
 /**
  * Playlist injoignable : comme `SegmentView.error`.
  */

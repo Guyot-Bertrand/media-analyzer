@@ -138,6 +138,11 @@ pub(crate) const API_UNSUPPORTED_NOT_OTT: MsgDef = MsgDef {
     id: "api-unsupported-not-ott",
     params: &[],
 };
+/// Image demandée sur une variante chiffrée (M8a).
+pub(crate) const API_UNSUPPORTED_ENCRYPTED: MsgDef = MsgDef {
+    id: "api-unsupported-encrypted",
+    params: &[],
+};
 /// Image non décodable : avant le premier point d'accès aléatoire.
 pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
     id: "api-not-decodable-before-first-rap",
@@ -1025,6 +1030,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_NO_SYNTAX,
     API_UNSUPPORTED_PATH_NOT_UTF8,
     API_UNSUPPORTED_NOT_OTT,
+    API_UNSUPPORTED_ENCRYPTED,
     API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,

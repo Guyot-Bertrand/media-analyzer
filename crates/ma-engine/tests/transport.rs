@@ -971,8 +971,11 @@ fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
         RunState::Cancelled
     );
 
-    // Contrôle de syntaxe (ES brut, relu par blocs ralentis).
-    let (hooks, hurry) = five_seconds_until();
+    // Contrôle de syntaxe (ES brut, relu par blocs ralentis). `es_h264` ne fait que 64 Kio :
+    // à 500 ms par Mio il se relisait en ~30 ms et finissait parfois avant l'annulation sous
+    // charge (échec intermittent, revue de la tâche 14 de M8a) ; 60 s par Mio ⇒ ~4 s.
+    let hurry = Arc::new(AtomicBool::new(false));
+    let hooks = slowed_until(Duration::from_secs(60), &hurry);
     let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "es_h264");
     let job = start(&t, s, &[AnalysisKind::Syntax])[0];

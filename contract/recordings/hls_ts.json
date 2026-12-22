@@ -340,8 +340,8 @@
                     "errors": 0,
                     "id": "ts",
                     "kind": {"packet_size": 188, "ts_id": 1, "type": "transport_stream"},
-                    "state": "warning",
-                    "warnings": 1
+                    "state": "ok",
+                    "warnings": 0
                   }
                 ],
                 "errors": 0,
@@ -367,7 +367,7 @@
             "id": "manifest",
             "kind": {"encrypted": false, "format": "hls", "live": false, "type": "manifest"},
             "state": "warning",
-            "warnings": 1
+            "warnings": 0
           }
         }
       }
@@ -1740,7 +1740,7 @@
               "led": "warning",
               "listed_s": 6.0,
               "misaligned": 0,
-              "reconstructed_s": 0.0,
+              "reconstructed_s": null,
               "resolution": [1280, 720],
               "segments": 3,
               "variant": 0,
@@ -1826,7 +1826,12 @@
         "value": {
           "events": [],
           "index": 1,
-          "psi": []
+          "psi": [
+            {"offset": 450072, "packet": 2394, "pid": 0, "table": "PAT", "version": 0},
+            {"offset": 450260, "packet": 2395, "pid": 4096, "table": "PMT", "version": 0},
+            {"offset": 525084, "packet": 2793, "pid": 0, "table": "PAT", "version": 0},
+            {"offset": 525272, "packet": 2794, "pid": 4096, "table": "PMT", "version": 0}
+          ]
         }
       }
     },

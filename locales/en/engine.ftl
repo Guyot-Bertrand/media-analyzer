@@ -267,6 +267,7 @@ api-unsupported-no-reference-frame = No picture at the same instant in the refer
 api-unsupported-codec = Video codec or profile not supported by the decoder.
 api-unsupported-no-syntax = Syntax not available for this file format.
 api-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
+api-unsupported-encrypted = Encrypted variant: its pictures are indexed and can be navigated, but are never decoded.
 api-unsupported-not-ott = Request only available for manifests: the open content is not one, or no variant is open.
 api-settings-changed = The settings changed since they were read: nothing was written, read them again and retry.
 api-internal = Internal engine error.

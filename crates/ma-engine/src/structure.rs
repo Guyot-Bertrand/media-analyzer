@@ -317,8 +317,24 @@ pub(crate) fn read_on(media: &dyn MediaFile, lane: ReadLane) -> Result<Structure
     let indexed = media.progress().complete;
     let ts = media.ts_structure();
     let store = media.store();
+    // Variante d'un manifeste (M8a) : les messages du manifeste recopiés dans sa base (analyse
+    // `Manifest`) colorent les nœuds du manifeste, jamais le sous-arbre du TS.
+    let filter = if media.ott().is_some() {
+        let mut runs = vec![0];
+        runs.extend(
+            [RunKind::Tr, RunKind::Bitrate, RunKind::Syntax]
+                .into_iter()
+                .filter_map(|k| store.current_run(k)),
+        );
+        MessageFilter {
+            runs: ma_store::RunScope::Only(runs),
+            ..MessageFilter::default()
+        }
+    } else {
+        MessageFilter::default()
+    };
     let counts = store
-        .message_counts_by_node_on(lane, &MessageFilter::default())
+        .message_counts_by_node_on(lane, &filter)
         .map_err(|e| convert::store_error(&e))?;
     let tr = match store.current_run(RunKind::Tr) {
         Some(run) => store

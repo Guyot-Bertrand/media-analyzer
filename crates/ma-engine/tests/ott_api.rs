@@ -210,6 +210,47 @@ fn analyze_variant_new_session_keeps_control() {
     // Le contrôle du manifeste continue dans la nouvelle session.
     assert!(control_state(&t, next).is_some());
     assert_ne!(wait_control(&t, next), RunState::Cancelled);
+    wait_index(&t);
+    // Revue (M3) : les messages HLS du manifeste sont au rapport de la nouvelle session.
+    let hls = ReportFilter {
+        families: vec![ma_engine::api::FamilyName::Hls],
+        ..ReportFilter::default()
+    };
+    let page = value(
+        &t,
+        t.report_page(next, hls.clone(), ReportFrom::Start, 10),
+        JobResult::into_report_page,
+    );
+    assert!(page.total > 0, "aucun message HLS dans la nouvelle session");
+    // Revue (M5) : ils colorent les nœuds du manifeste, jamais le sous-arbre du TS.
+    let hls_counts = value(
+        &t,
+        t.report_counts(next, hls),
+        JobResult::into_report_counts,
+    );
+    let all = value(
+        &t,
+        t.report_counts(next, ReportFilter::default()),
+        JobResult::into_report_counts,
+    );
+    assert!(
+        hls_counts.errors + hls_counts.warnings > 0,
+        "{hls_counts:?}"
+    );
+    let s = value(&t, t.structure(next), JobResult::into_structure);
+    let v1 = find(&s.root, "variant:1").expect("variante 1");
+    let ts = v1
+        .children
+        .iter()
+        .find(|c| matches!(c.kind, NodeKind::TransportStream { .. }))
+        .expect("sous-arbre TS");
+    assert!(
+        ts.errors + ts.warnings
+            <= (all.errors + all.warnings) - (hls_counts.errors + hls_counts.warnings),
+        "TS {}/{} ; tout {all:?} ; HLS {hls_counts:?}",
+        ts.errors,
+        ts.warnings
+    );
     assert!(matches!(
         t.analyze_variant(next, 9),
         Err(ApiError::InvalidRequest { .. })
@@ -838,11 +879,14 @@ fn http_playlist_under_local_master_cannot_cite_a_file() {
         "{:?}",
         page.rows[0]
     );
-    assert!(
-        page.rows[0].uri.starts_with("x-ma-refused:"),
-        "{}",
-        page.rows[0].uri
+    // URI d'origine montrée, jamais le schéma interne du refus ; état `missing` dès la table.
+    assert_eq!(page.rows[0].uri, local.to_string());
+    assert_eq!(
+        page.rows[0].state,
+        ma_engine::api::SegmentStateName::Missing
     );
+    let all = serde_json::to_string(&page).expect("JSON");
+    assert!(!all.contains("x-ma-refused"), "{all}");
     // Le fichier local n'est jamais servi : aucune requête ne le vise non plus.
     assert!(
         server
@@ -984,4 +1028,243 @@ fn insecure_plain_url_is_reported() {
         JobResult::into_report_page,
     );
     assert_eq!(page.total, 1);
+}
+
+/// Deux variantes VOD de `ts_ref`, 10 segments, fenêtre listée 4 à 6 (segments 0 à 3 et 7 à 9
+/// à reconstituer) ; le contrôle de fond reste en vie tant que les segments listés de la
+/// variante 1 sont figés.
+fn two_window_spec() -> HlsSpec {
+    let mut spec = HlsSpec::new("ts_ref", 2, 10);
+    spec.variants[0].resolution = Some((1280, 720));
+    spec.variants[1].resolution = Some((640, 360));
+    spec.window = Some((4, 6));
+    spec
+}
+
+/// Attend la fin du fil `ma-manifest` (contrôle arrêté) en moins de 500 ms après `start`.
+fn control_stops_within(start: Instant) {
+    while threads_named("ma-manifest") > 0 {
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "contrôle encore en vie après {:?}",
+            start.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Revue de la tâche 14 (C1) : une session dérivée (`reconstruct`) fermée pendant sa
+/// reconstitution (réseau figé) arrête le contrôle de fond en moins de 500 ms.
+#[test]
+fn close_during_reconstruct_stops_control() {
+    let fx = HlsFixture::build(&two_window_spec());
+    let server = TestServer::start(fx.dir().to_owned());
+    for k in (0..4).chain(7..10) {
+        server.fault(&fx.segment(0, k), Fault::Stall);
+    }
+    for k in 4..7 {
+        server.fault(&fx.segment(1, k), Fault::Stall);
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    assert_eq!(threads_named("ma-manifest"), 1);
+    let next = t.reconstruct(id, 0).expect("reconstruct");
+    // Reconstitution figée sur les segments non listés de la variante 0.
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    t.close(next).expect("close");
+    control_stops_within(start);
+}
+
+/// Revue de la tâche 14 (C1) : une session dérivée qui échoue avant d'ouvrir sa variante
+/// (client réseau impossible : fichier d'autorités absent), puis fermée, arrête le contrôle.
+#[test]
+fn close_after_failed_derived_session_stops_control() {
+    let fx = HlsFixture::build(&two_window_spec());
+    let server = TestServer::start(fx.dir().to_owned());
+    for k in 4..7 {
+        server.fault(&fx.segment(1, k), Fault::Stall);
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    assert_eq!(threads_named("ma-manifest"), 1);
+    let mut s = t.settings();
+    s.network = Some(NetworkSettings {
+        ca_file: Some("/nonexistent/ca.pem".to_owned()),
+        ..NetworkSettings::default()
+    });
+    t.set_settings(s).expect("réglages");
+    let next = t.reconstruct(id, 0).expect("reconstruct");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < deadline, "session dérivée jamais en échec");
+        if let Some(Event::Session {
+            session: Some(s),
+            state: SessionState::Failed,
+            ..
+        }) = t.rx.recv_timeout(Duration::from_millis(50))
+            && s == next
+        {
+            break;
+        }
+    }
+    let start = Instant::now();
+    t.close(next).expect("close");
+    control_stops_within(start);
+}
+
+/// Revue de la tâche 14 (C1) : pendant l'ouverture d'une session dérivée, les requêtes du
+/// manifeste répondent (jamais `NotOtt`).
+#[test]
+fn derived_session_answers_manifest_requests_while_opening() {
+    let fx = HlsFixture::build(&two_window_spec());
+    let server = TestServer::start(fx.dir().to_owned());
+    for k in (0..4).chain(7..10) {
+        server.fault(&fx.segment(0, k), Fault::Stall);
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let next = t.reconstruct(id, 0).expect("reconstruct");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(t.variants(next).is_ok(), "{:?}", t.variants(next));
+    assert!(t.manifest_text(next, ManifestRef::Master).is_ok());
+    assert!(t.segment_alignment(next, 0, 10).is_ok());
+    let s = value(&t, t.structure(next), JobResult::into_structure);
+    assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));
+    t.close(next).expect("close");
+}
+
+/// Revue de la tâche 14 (I1) : variante SAMPLE-AES : piste montrée, fenêtre d'images et choix
+/// de piste permis (index du TS) ; image et syntaxe refusées.
+#[ma_trace::covers("HLS.ENC.01")]
+#[test]
+fn sample_aes_variant_is_navigable_never_decoded() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].resolution = Some((1280, 720));
+    spec.variants[0].key = Some(ma_testkit::hls::HlsKeySpec {
+        method: "SAMPLE-AES".into(),
+        keyformat: None,
+    });
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    wait_index(&t);
+    let file = t.session().file.expect("fichier");
+    let video = file.video.expect("piste montrée");
+    assert!(
+        file.videos
+            .iter()
+            .any(|v| v.video == video && v.published > 0)
+    );
+    let window = value(
+        &t,
+        t.frames_window(id, video, ma_engine::api::NavMode::All, 0, 16),
+        JobResult::into_frames_window,
+    );
+    assert_ne!(window.items.len(), 0);
+    t.select_video(id, video).expect("piste choisie");
+    let req = ma_engine::api::FrameRequest {
+        video,
+        pres_idx: 0,
+        region: None,
+        out_width: 160,
+        out_height: 90,
+    };
+    assert!(matches!(
+        t.request_frame(id, req),
+        Err(ApiError::Unsupported {
+            reason: ma_engine::api::UnsupportedReason::Encrypted
+        })
+    ));
+    assert!(t.syntax_frame(id, video, 0).is_err());
+}
+
+/// Revue de la tâche 14 (I2, spec §3.3 bis) : ouverture d'office d'une variante en direct : elle
+/// attend la 1re phase du contrôle et reprend ses segments reconstitués, sans `reconstruct`.
+#[ma_trace::covers("HLS.RECON.04")]
+#[test]
+fn default_open_includes_reconstructed_segments() {
+    let fx = HlsFixture::build(&window_spec(true));
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let page = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
+    assert!(page.total > 3, "{} segments", page.total);
+    assert!(page.rows.iter().any(|r| r.reconstructed));
+}
+
+/// Revue de la tâche 14 (I2b, Ruling 14) : `reconstruct` lancé pendant la 1re phase du contrôle
+/// attend sa fin et reprend ses segments : une seule reconstitution par variante.
+#[test]
+fn reconstruct_during_phase_one_is_serialized() {
+    let mut spec = window_spec(true);
+    spec.variants.push(spec.variants[0].clone());
+    spec.variants[1].resolution = Some((640, 360));
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    // Sondages lents : la 1re phase dure.
+    for v in 0..2 {
+        for k in (0..4).chain(7..10) {
+            server.fault(
+                &fx.segment(v, k),
+                Fault::Latency(Duration::from_millis(150)),
+            );
+        }
+    }
+    let t = engine_with_ffmpeg();
+    let id = t
+        .open_url(server.url(fx.master()).as_str())
+        .expect("open_url");
+    wait_ready(&t.rx, id);
+    let next = t.reconstruct(id, 0).expect("reconstruct");
+    wait_ready(&t.rx, next);
+    wait_control(&t, next);
+    let page = value(
+        &t,
+        t.report_page(
+            next,
+            ReportFilter {
+                ids: vec!["hls-reconstructed".to_owned()],
+                ..ReportFilter::default()
+            },
+            ReportFrom::Start,
+            10,
+        ),
+        JobResult::into_report_page,
+    );
+    let of_v0 =
+        page.rows
+            .iter()
+            .filter(|r| {
+                r.description.params.iter().any(|(k, v)| {
+                    k == "variant" && matches!(v, ma_engine::api::ParamValue::UInt(0))
+                })
+            })
+            .count();
+    assert_eq!(of_v0, 1, "{:#?}", page.rows);
+}
+
+/// Revue de la tâche 14 (M2, M1) : le détail d'un segment commence par ses paquets PAT et PMT ;
+/// durée reconstituée jamais estimée.
+#[test]
+fn segment_detail_starts_with_pat_and_pmt() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let next = t.analyze_variant(id, 0).expect("analyze_variant");
+    wait_ready(&t.rx, next);
+    wait_index(&t);
+    let d = value(
+        &t,
+        t.segment_detail(next, 1),
+        JobResult::into_segment_detail,
+    );
+    let tables: Vec<&str> = d.psi.iter().take(2).map(|p| p.table.as_str()).collect();
+    assert_eq!(tables, ["PAT", "PMT"], "{:?}", d.psi);
+    assert_eq!(d.psi[0].pid, 0);
+    assert!(d.psi.len() <= 64);
+    let summary = value(&t, t.variants(next), JobResult::into_variants);
+    assert!(summary.variants.iter().all(|v| v.reconstructed_s.is_none()));
 }

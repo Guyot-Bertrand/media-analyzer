@@ -82,7 +82,7 @@ test(=five_million_messages_page_fast)
 | test(=export::views::tests::big_syntax_tree_export_memory_stays_bounded)
 | test(=slow_media_in_session_info_never_holds_close)
 | test(=hung_decoder_never_delays_closing_the_media)
-| (binary(=ott_api) & (test(=open_url_then_structure_has_variants) | test(=analyze_variant_keeps_running_control) | test(=close_during_stall_under_500ms) | test(=close_stops_control_under_500ms)))
+| (binary(=ott_api) & (test(=open_url_then_structure_has_variants) | test(=analyze_variant_keeps_running_control) | test(=close_during_stall_under_500ms) | test(=close_stops_control_under_500ms) | test(=close_during_reconstruct_stops_control) | test(=close_after_failed_derived_session_stops_control)))
 """
 test-group = "serial-timing"
 
