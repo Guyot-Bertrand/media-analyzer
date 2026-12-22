@@ -13,7 +13,8 @@ import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
 import { ottVariant, syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { ManifestView } from "./ManifestView";
-import { originalText, playlistKey, tokensOf } from "./manifest";
+import { hideUserinfo } from "../OpenUrlDialog/url";
+import { originalText, playlistKey, TOKENS_MAX_LEN, tokensOf } from "./manifest";
 
 /** Hauteur visible simulée de la liste (jsdom ne calcule aucune mise en page) : 40 lignes. */
 const VIEWPORT = 880;
@@ -261,6 +262,40 @@ describe("manifest view", () => {
     fireEvent.keyDown(screen.getByTestId("mf-text-area"), { key: "Enter" });
     expect(store.getState().reportReveal).toBeNull();
   });
+
+  test("second defense: credentials are hidden in every form a URL parser reads", async () => {
+    covers("UI.MANIFEST.01");
+    // Le moteur masque déjà (analyseur de résolution) ; l'application refait le masquage, aux
+    // mêmes formes : sans schéma, `\\`, tabulation ou retour chariot, schéma spécial sans `//`, guillemets.
+    const text: ManifestText = {
+      uri: "https://cdn.example/live/1080p/index.m3u8",
+      lines: [
+        manifestLine(1, "//user:secret@other.example/a.ts"),
+        manifestLine(2, "\\\\user:secret@other.example\\b.ts"),
+        manifestLine(3, "ht\ttps://us\ter:sec\rret@other.example/c.ts"),
+        manifestLine(4, "http:user:secret@other.example/d.ts"),
+        manifestLine(5, '#EXT-X-KEY:METHOD=AES-128,URI="//u,x=1:secret@keys.example/k1",IV=0x01'),
+        manifestLine(6, '#EXT-X-MAP:URI="http:u:secret@cdn.example/init.mp4"'),
+        manifestLine(7, "https://bob:p@secret@cdn.example/e.ts"),
+      ],
+    };
+    renderWithApp(<ManifestView manifest={tree()} />, { transport: engine({ "variant:1": text }), state: READY });
+    await waitFor(() => expect(lines()).toHaveLength(7));
+    const view = screen.getByTestId("manifest-view");
+    expect(view.innerHTML).not.toContain("secret");
+    expect(view.innerHTML).not.toContain("sec\rret");
+    for (const l of text.lines) expect(hideUserinfo(l.text)).not.toMatch(/sec\r?ret|user|us\ter/);
+    expect(hideUserinfo("//user:secret@other.example/a.ts")).toBe("//other.example/a.ts");
+    expect(hideUserinfo('URI="//u,x=1:secret@keys.example/k1"')).toBe('URI="//keys.example/k1"');
+    // Texte sans identifiants : intact (un `@` de chemin ou de prose n'est pas un identifiant).
+    for (const t of ["../a@b.ts", "mail a@b.c", "#EXT-X-BYTERANGE:1000@0", "erreur : x@y"]) expect(hideUserinfo(t)).toBe(t);
+    // Linéaire sur une ligne hostile de plusieurs Mio.
+    const t0 = performance.now();
+    hideUserinfo(`${"a".repeat(1 << 20)}@${"b:".repeat(1 << 19)}@`);
+    hideUserinfo("@".repeat(1 << 20));
+    hideUserinfo(`${"http:".repeat(1 << 18)}@`);
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
 });
 
 describe("manifest model", () => {
@@ -280,5 +315,30 @@ describe("manifest model", () => {
     }
     expect(tokensOf("#EXTINF:6.000,")[0]).toEqual({ text: "#EXTINF", kind: "tag" });
     expect(tokensOf("# commentaire")[0]?.kind).toBe("comment");
+    expect(tokensOf('#EXT-X-MAP:URI="a,b",BYTERANGE="1@0"').map((t) => t.kind)).toEqual([
+      "tag", "punct", "attr", "punct", "value", "punct", "attr", "punct", "value",
+    ]);
+  });
+
+  test("coloring stays linear on a hostile line of 1 MiB, and is not applied past its cap", () => {
+    covers("UI.MANIFEST.01");
+    const hostile = [
+      `#EXT-X-FOO:${"A".repeat(1 << 20)}`,
+      `#EXT-X-FOO:${"A=".repeat(1 << 19)}`,
+      `#EXT-X-FOO:${'A="'.repeat(350_000)}`,
+      `#EXT-X-FOO:${"A-".repeat(1 << 19)}=`,
+    ];
+    const t0 = performance.now();
+    for (const line of hostile) {
+      const toks = tokensOf(line);
+      expect(toks.map((t) => t.text).join("")).toBe(line);
+      expect(toks).toHaveLength(1);
+    }
+    expect(performance.now() - t0).toBeLessThan(2000);
+    // Sous le plafond, le parcours reste linéaire : 8 Kio de noms sans `=` se découpent vite.
+    const near = `#EXT-X-FOO:${"A,".repeat((TOKENS_MAX_LEN - 12) / 2)}`;
+    const t1 = performance.now();
+    for (let k = 0; k < 50; k++) expect(tokensOf(`${near}${k}`).map((t) => t.text).join("")).toBe(`${near}${k}`);
+    expect(performance.now() - t1).toBeLessThan(1000);
   });
 });

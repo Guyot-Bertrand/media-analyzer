@@ -56,10 +56,43 @@ export function urlParts(url: string): { name: string; host: string } {
   return { name: name === "" ? host : name, host };
 }
 
+/** Schémas « spéciaux » (WHATWG) : leur autorité se lit aussi sans `//` (`http:user@hôte`). */
+const SPECIAL_SCHEME = /(?<![a-zA-Z0-9+.-])(?:https?|wss?|ftp|file):/i;
+
 /**
  * `text` sans les identifiants des URL qu'il contient (`https://user:secret@hôte/` devient
- * `https://hôte/`) : message d'erreur ou nom venu du moteur, jamais montré tel quel s'il peut citer une URL.
+ * `https://hôte/`) : message d'erreur, nom ou ligne de playlist venus du moteur, jamais montrés tels
+ * quels s'ils peuvent citer une URL. Reconnaît aussi les formes que lit un analyseur d'URL : référence
+ * sans schéma (`//user@hôte`), `\` pour `/`, tabulation ou retour chariot dans l'URL, schéma spécial
+ * sans `//` (`http:user@hôte`). Parcours linéaire (chaque `@` regarde en arrière jusqu'au `@`
+ * précédent au plus), sans expression à retour arrière.
  */
 export function hideUserinfo(text: string): string {
-  return text.replace(/\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s/?#]*@/g, "$1");
+  const STOP = " \n/\\?#@";
+  let out = "";
+  let last = 0;
+  for (let k = text.indexOf("@"); k >= 0; k = text.indexOf("@", k + 1)) {
+    // Début de l'autorité candidate : premier séparateur avant le `@`.
+    let j = k - 1;
+    while (j >= last && !STOP.includes(text.charAt(j))) j--;
+    let from = -1;
+    // Même autorité que le `@` masqué juste avant (`user:p@ss@hôte`) : seul le dernier `@` la clôt.
+    if (j < last && last > 0 && text.charAt(last - 1) === "@") {
+      last = k + 1;
+      continue;
+    }
+    const slash = (c: string): boolean => c === "/" || c === "\\";
+    if (j >= 1 && slash(text.charAt(j)) && slash(text.charAt(j - 1))) from = j + 1;
+    else {
+      // `http:user:pass@hôte` : premier schéma spécial du candidat (mots fixes, sans retour arrière).
+      const start = j + 1;
+      const m = SPECIAL_SCHEME.exec(text.slice(start, k));
+      if (m !== null) from = start + m.index + m[0].length;
+    }
+    if (from >= 0) {
+      out += text.slice(last, from);
+      last = k + 1;
+    }
+  }
+  return last === 0 ? text : out + text.slice(last);
 }
