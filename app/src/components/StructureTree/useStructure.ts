@@ -10,11 +10,13 @@
 // - une relecture de l'état après reconnexion (`resync`).
 // Une lecture en vol n'est jamais abandonnée pour un de ces changements : elle finit, puis l'arbre
 // est relu une fois si la version voulue a changé entre-temps. Un changement de session, lui,
-// abandonne la lecture de l'ancienne.
+// abandonne la lecture de l'ancienne ; pendant l'attente d'une variante (analyse ou
+// reconstitution), l'arbre du manifeste de la session d'origine reste montré (`previous`) jusqu'à ce
+// que la session de la variante rende le sien : ni l'arbre ni la barre d'onglets ne disparaissent.
 import type { Structure } from "@contract";
 import { useState } from "react";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
-import { analysisPending } from "../../store/app";
+import { analysisPending, waitingRequest } from "../../store/app";
 import { useApp } from "../../store/context";
 
 export interface StructureQuery {
@@ -45,6 +47,8 @@ export function useStructure(): StructureQuery {
   const finished = useApp(
     (s) => Object.values(s.jobs).filter((j) => j.state === "done" && j.kind !== "index").length,
   );
+  // Session d'origine d'une attente de variante : son arbre reste montré pendant l'attente.
+  const waitFrom = useApp((s) => waitingRequest(s)?.from ?? null);
   const [attempt, setAttempt] = useState(0);
   const base = [
     counts === null ? "" : `${counts.errors}/${counts.warnings}/${counts.infos}/${counts.runs.join(",")}`,
@@ -80,5 +84,14 @@ export function useStructure(): StructureQuery {
     }
   }
 
+  // Dernier arbre lu, avec sa session : celui de la session d'origine sert pendant l'attente.
+  const [held, setHeld] = useState<{ session: number; value: Structure } | null>(null);
+  if (state.status === "ready" && sessionId !== null && (held?.session !== sessionId || held.value !== state.value)) {
+    setHeld({ session: sessionId, value: state.value });
+  }
+  const noValue = state.status === "idle" || (state.status !== "ready" && state.previous === null);
+  if (noValue && waitFrom !== null && held !== null && held.session === waitFrom) {
+    return { state: { status: "loading", previous: held.value }, retry: () => setAttempt((a) => a + 1) };
+  }
   return { state, retry: () => setAttempt((a) => a + 1) };
 }

@@ -248,3 +248,41 @@ test("a double click on Analyze never cancels, and Cancel only exists once the e
   await screen.findByTestId("tree-analyze-cancel");
   expect(screen.getByTestId("tree-analyze-cancel").closest(".st-actionrow")).toHaveClass("st-actionrow-end");
 });
+
+test("the manifest tree and the tab bar stay rendered while the variant session's tree is read", async () => {
+  // Revue finale (T17) : pendant l'attente, l'arbre du manifeste reste affiché (ni l'arbre ni la
+  // barre d'onglets ne disparaissent le temps que la session de la variante rende le sien).
+  covers("UI.OTT.TREE.01");
+  const e = engine(false);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const tree = (analyzed: boolean) =>
+    syntheticOttTree([0, 1].map((n) => ottVariant(n, { analyzed: analyzed && n === 1 })));
+  e.transport.on("structure", async (r) => {
+    if (r.session !== 1) await gate;
+    return { type: "ready", session: r.session, value: tree(false) };
+  });
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await waitFor(() => expect(screen.getAllByTestId("tree-row")).toHaveLength(4));
+  const tabs = (): string[] => screen.queryAllByRole("tab").map((t) => t.id);
+  const before = tabs();
+  expect(before.length).toBeGreaterThan(0);
+  fireEvent.click(rowOf(1));
+  fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+  await e.opening();
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+  expect(tabs()).toEqual(before);
+  await e.answer();
+  // La lecture de l'arbre de la session 2 n'a pas encore répondu : l'arbre du manifeste reste.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+  expect(tabs()).toEqual(before);
+  expect(rowOf(1)).toHaveAttribute("aria-busy", "true");
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+});
