@@ -1055,6 +1055,22 @@ Exigences couvertes : `UI.OTT.TREE.01`, `HLS.ENC.01` (cadenas). Tests Vitest (js
 - [ ] **Étape 4 :** `npm run test:unit`. Attendu : vert.
 - [ ] **Étape 5 :** commit `feat(app): vue Manifeste et éléments reconstitués distingués`.
 
+### Task 17c: filtre du rapport par ligne de manifeste (Ruling 30)
+
+**Fichiers :** `crates/ma-engine/src/api/report.rs` (`ReportFilter`), `crates/ma-store/src/report.rs` et `schema.rs` (schéma 16), `crates/ma-engine` (compteurs, groupes, export), `contract/engine-api.ts` (régénéré), `app/src/components/ManifestView/ManifestView.tsx`, `ReportTable` (pastille de filtre), `locales/{fr,en}/ui.ftl`
+Exigences couvertes : `UI.MANIFEST.01` (compteurs de marge qui filtrent), `RPT.POS.01`.
+
+**Interfaces :**
+- Produit : `ReportFilter.manifest?: { playlist: string, line: number } | null` — ne garde que les messages dont `ReportRow.manifest` désigne cette playlist et cette ligne ; combinable avec les autres critères ; appliqué à `report_page`, `report_counts`, `report_groups` et à l'export (le rappel du filtre à l'export le cite).
+- Stockage : colonnes `manifest_playlist` et `manifest_line` indexées dans la table des messages (schéma `15` → `16`, migration des bases existantes ou refus propre selon la règle des versions de `ma-store`).
+- Remplace la sélection plafonnée de la Tâche 17b (40 pages × 500) : cliquer sur un compteur de marge pose ce filtre et ouvre le rapport filtré ; une pastille « ligne N de <playlist> » le montre et l'enlève ; les compteurs de marge viennent de `report_counts` par ligne (ou d'un regroupement moteur), sans plafond silencieux.
+
+- [ ] **Étape 1 :** tests Rust : filtre seul, combiné à la gravité et à la famille, compteurs et groupes filtrés, export qui rappelle le filtre, playlist inconnue → vide ; migration 15 → 16. Tests Vitest : clic sur un compteur → `report_page` avec `filter.manifest`, pastille affichée et retirable au clavier, direct long (plus de 20 000 messages) sans « aucun message » à tort. Chacun porte `covers(...)`.
+- [ ] **Étape 2 :** lancer. Attendu : ÉCHEC.
+- [ ] **Étape 3 :** implémenter ; régénérer types et enregistrements via `cargo xtask` (budget des enregistrements mock : 2 000 000 octets — n'ajouter que le nécessaire, signaler la taille).
+- [ ] **Étape 4 :** `timeout 2400 cargo xtask ci`. Attendu : vert.
+- [ ] **Étape 5 :** commit `feat(report): filtre par ligne de manifeste`.
+
 ### Task 18: interface, marques, Données, Transport, barre d'état
 
 **Fichiers :** `app/src/components/PositionBar/PositionBar.tsx`, `position.ts`, `app/src/components/ThumbnailBar/ThumbnailBar.tsx`, `app/src/components/DataPanel/DataPanel.tsx`, `app/src/components/TransportView/TransportView.tsx`, `app/src/components/StatusBar/StatusBar.tsx`, leurs tests, `locales/{fr,en}/ui.ftl`
