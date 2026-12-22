@@ -449,6 +449,7 @@ fn track_units(
     TrackUnits {
         pid: row.pid,
         kind: row.kind,
+        unit: row.unit,
         rule,
         status,
         units,

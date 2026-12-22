@@ -7017,6 +7017,7 @@
               "pid": 257,
               "rule": "overlap",
               "status": {"type": "complete"},
+              "unit": "audio_frame",
               "units": [
                 {"damaged": false, "duration": 2160, "kind": "audio_frame", "offset": 35156, "pid": 257, "pts33": 132298, "seg": 0, "seg_hint": 0, "size": 384, "time": 132298, "time_kind": "pts", "unit_idx": 0},
                 {"damaged": false, "duration": 2160, "kind": "audio_frame", "offset": 47000, "pid": 257, "pts33": 134458, "seg": 0, "seg_hint": 0, "size": 384, "time": 134458, "time_kind": "pts", "unit_idx": 1},

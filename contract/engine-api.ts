@@ -1303,7 +1303,12 @@ seg_hint: number, damaged: boolean, };
 /**
  * Unités d'une piste rattachées à une image.
  */
-export type TrackUnitsView = { pid: number, kind: TrackKindName, rule: AlignRuleName, status: AlignStatusName, units: Array<UnitView>,
+export type TrackUnitsView = { pid: number, kind: TrackKindName,
+/**
+ * Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
+ * PES, pas de sections).
+ */
+unit: UnitKindName, rule: AlignRuleName, status: AlignStatusName, units: Array<UnitView>,
 /**
  * Unités sans instant qui peuvent tomber dans l'image.
  */

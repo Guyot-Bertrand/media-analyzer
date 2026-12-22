@@ -8,7 +8,7 @@
 // l'index (`entry.time`) : seul le PTS du flux est affiché.
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
-import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, StructureNode, TrackUnitsView, UnitKindName, UnitView } from "@contract";
+import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, StructureNode, TrackUnitsView, UnitView } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
@@ -42,21 +42,6 @@ const MANIFEST_TABS: readonly TabId[] = ["manifest"];
 
 
 const CHROMA: Record<string, string> = { monochrome: "4:0:0", c420: "4:2:0", c422: "4:2:2", c444: "4:4:4" };
-
-/** Genre d'unité par défaut d'une piste sans unité rendue. */
-function unitKindOf(track: TrackUnitsView): UnitKindName {
-  const first = track.units[0];
-  if (first !== undefined) return first.kind;
-  switch (track.kind.type) {
-    case "audio":
-      return "audio_frame";
-    case "scte35":
-    case "data":
-      return "section";
-    default:
-      return "pes";
-  }
-}
 
 /** Valeurs propres à une image, montrées ensemble : celles de l'onglet `tab`, `null` si pas encore lues. */
 interface Picture {
@@ -514,7 +499,7 @@ function TracksGroup({
   }
   const trackValue = (track: TrackUnitsView): string => {
     const codec = track.kind.type === "audio" && track.kind.codec !== null ? ` ${AUDIO_CODEC_NAMES[track.kind.codec]}` : "";
-    const parts = [`${pidHex(track.pid)}${codec}`, t(`data-units-${unitKindOf(track)}`, { n: track.units.length })];
+    const parts = [`${pidHex(track.pid)}${codec}`, t(`data-units-${track.unit}`, { n: track.units.length })];
     const times = new Set(track.units.map((u) => unitTime(u)));
     if (times.size > 0) parts.push([...times].join(", "));
     if (track.unplaced > 0) parts.push(t("data-unplaced", { n: track.unplaced }));

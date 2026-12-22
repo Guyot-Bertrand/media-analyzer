@@ -11939,6 +11939,7 @@
               "pid": 257,
               "rule": "overlap",
               "status": {"type": "complete"},
+              "unit": "audio_frame",
               "units": [
                 {"damaged": false, "duration": 1920, "kind": "audio_frame", "offset": 137240, "pid": 257, "pts33": 129600, "seg": 0, "seg_hint": 0, "size": 370, "time": 129600, "time_kind": "derived", "unit_idx": 1}
               ],
@@ -11949,6 +11950,7 @@
               "pid": 258,
               "rule": "overlap",
               "status": {"type": "complete"},
+              "unit": "audio_frame",
               "units": [
                 {"damaged": false, "duration": 2880, "kind": "audio_frame", "offset": 90428, "pid": 258, "pts33": 129120, "seg": 0, "seg_hint": 0, "size": 768, "time": 129120, "time_kind": "pts", "unit_idx": 0}
               ],
@@ -11959,6 +11961,7 @@
               "pid": 259,
               "rule": "last_at_or_before",
               "status": {"type": "complete"},
+              "unit": "pes",
               "units": [],
               "unplaced": 0
             },
@@ -11967,6 +11970,7 @@
               "pid": 500,
               "rule": "starts_in",
               "status": {"type": "complete"},
+              "unit": "section",
               "units": [],
               "unplaced": 0
             }
