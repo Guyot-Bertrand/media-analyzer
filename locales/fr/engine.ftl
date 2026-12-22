@@ -31,6 +31,7 @@ syn-events-lost = Rapport de syntaxe incomplet : { $count } événements (faut
 
 # Pistes autres que la vidéo (ma-ts)
 ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame ignorés (resynchronisation).
+ts-events-capped = Plus de { $max } événements (ID3, SCTE-35) dans le fichier : les suivants ne sont pas relevés.
 
 # Espace de travail (ma-store)
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
@@ -96,6 +97,9 @@ hls-resolution-mismatch = RESOLUTION déclarée { $declared }, mais la tête du 
 hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
 hls-average-bandwidth-off = Débit moyen mesuré de { $measured } b/s, à plus de 10 % de AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Débit du rendu audio { $rendition } inconnu : AVERAGE-BANDWIDTH, qui couvre vidéo et audio, non contrôlé.
+hls-events-capped = Plus de { $max } balises d'événements dans la playlist de la variante : les suivantes ne sont pas relevées.
+hls-cue-without-scte35 = Coupure déclarée sur le segment { $number } sans section SCTE-35 dans ce segment ni le précédent, alors que la variante porte un PID SCTE-35.
+hls-scte35-not-declared = Section SCTE-35 dans le segment { $number } sans balise d'événement du manifeste dans ce segment ni le précédent.
 
 # Contrôles TR 101 290 (ma-tr101290)
 tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.

@@ -26,6 +26,7 @@ use ma_core::{Message, TrackHorizon, TrackSegment, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
+use crate::events::{self, EventRow};
 use crate::params::{self, ParamSetRow};
 use crate::report::ReportWriter;
 use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
@@ -61,7 +62,8 @@ pub const MAX_UNCOMMITTED_BATCHES: usize = WRITE_QUEUE + MAX_BATCHES_PER_COMMIT;
 /// Statistiques de l'écrivain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriterStats {
-    /// Lignes écrites (images, PCR, pistes, unités, messages, résultats TR et débits).
+    /// Lignes écrites (images, PCR, pistes, unités, événements, messages, résultats TR et
+    /// débits).
     pub rows: u64,
     /// Transactions validées.
     pub commits: u64,
@@ -159,12 +161,16 @@ pub(crate) enum Cmd {
     /// dépendent.
     ParamSets(Vec<ParamSetRow>),
     Tracks(Vec<TrackRow>),
-    /// Unités, segments de leurs pistes (remplacés) et horizons de pistes.
+    /// Unités, segments de leurs pistes (remplacés), horizons de pistes, et événements relevés
+    /// sur ces unités (joints à l'envoi de la publication, jamais un petit lot de plus).
     Units {
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
         horizons: Vec<(u16, TrackHorizon)>,
+        events: Vec<EventRow>,
     },
+    /// Événements seuls (lot de `MAX_BATCH_ROWS` lignes et `EVENT_BATCH_BYTES` octets au plus).
+    Events(Vec<EventRow>),
     /// Messages du rapport de l'analyse `run` (lot de `MESSAGE_BATCH` au plus).
     Messages {
         run: RunId,
@@ -578,7 +584,10 @@ fn apply(
             mut rows,
             segments,
             horizons,
+            events,
         } => {
+            events::insert(tx, &events)?;
+            p.rows += events.len() as u64;
             // Par (PID, rang) : chaque piste remplit ses pages d'affilée (unités de plusieurs
             // pistes entrelacées dans l'ordre du fichier : pages moins pleines, base plus grosse).
             rows.sort_unstable_by_key(|u| (u.pid, u.seq));
@@ -587,6 +596,10 @@ fn apply(
             p.units |= !rows.is_empty() || !segments.is_empty();
             p.rows += (rows.len() + segments.len()) as u64;
             p.horizons.extend(horizons);
+        }
+        Cmd::Events(rows) => {
+            events::insert(tx, &rows)?;
+            p.rows += rows.len() as u64;
         }
         Cmd::Messages { run, msgs } => {
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.

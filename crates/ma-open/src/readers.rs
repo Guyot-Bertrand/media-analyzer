@@ -227,6 +227,11 @@ impl TsReader {
                 store: Arc::clone(&store),
                 workspace: extras.workspace.clone(),
                 lost: table.map(LostSegments::new),
+                // Variante analysée : cohérence de ses événements à la fin de l'indexation.
+                coherence: extras
+                    .ott
+                    .clone()
+                    .filter(|o| o.variant.is_some() && o.table.is_some()),
                 stop: Arc::clone(&stop),
                 full: Arc::clone(&full),
                 next_entries: 1,
@@ -287,11 +292,16 @@ impl TsReader {
 ///   [`OpenError::WorkspaceFull`] ;
 /// - **segments perdus** (`SEG.MISSING.01`) : à la fin de la passe, ou à son arrêt,
 ///   `ott-segment-lost` pour chaque segment absent de la table, et les messages de la table
-///   (`store-cache-full`) ; ceux-ci aussi à chaque publication.
+///   (`store-cache-full`) ; ceux-ci aussi à chaque publication ;
+/// - **cohérence des événements** (`SEG.EVENT.03`, variante d'un manifeste) : à la fin de la
+///   passe, ou à son arrêt, sur le fil de l'index (`ott::coherence`).
 struct IndexGuard {
     store: Arc<Store>,
     workspace: Option<Arc<Workspace>>,
     lost: Option<LostSegments>,
+    /// Variante analysée (manifeste, variante et table) : contrôle de cohérence de ses
+    /// événements à la fin de la passe.
+    coherence: Option<OttMedia>,
     /// Jeton d'annulation de l'indexation (celui de la passe, donné à son lancement).
     stop: Arc<AtomicBool>,
     /// Borne atteinte (message émis) : partagé avec le média, dont la fin d'indexation devient
@@ -332,6 +342,14 @@ impl IndexGuard {
     fn report_lost(&mut self) {
         if let Some(lost) = &mut self.lost {
             report(&self.store, lost.drain());
+        }
+    }
+
+    /// Cohérence des événements de la variante (une fois, fin ou arrêt de la passe) ; une erreur
+    /// de la base (base jetée, écrivain arrêté) n'a rien à signaler de plus.
+    fn check_coherence(&mut self) {
+        if let Some(ott) = self.coherence.take() {
+            let _ = crate::ott::coherence(&ott, &self.store);
         }
     }
 }
@@ -376,11 +394,13 @@ impl PacketObserver for IndexGuard {
 
     fn finish(&mut self, _index: &TsIndex, _end: u64) -> Result<(), StoreError> {
         self.report_lost();
+        self.check_coherence();
         Ok(())
     }
 
     fn abort(&mut self, _status: RunStatus) {
         self.report_lost();
+        self.check_coherence();
     }
 }
 

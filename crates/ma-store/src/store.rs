@@ -25,6 +25,7 @@ use rusqlite::{Connection, InterruptHandle};
 
 use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
+use crate::events::{self, EventFilter, EventRow};
 use crate::params::{self, ParamSetRow, ParamSetsFor};
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageAt, PageFrom, ReportWriter,
@@ -733,29 +734,127 @@ impl Store {
         segments: Vec<TrackSegment>,
         horizons: Vec<(u16, TrackHorizon)>,
     ) -> Result<(), StoreError> {
+        self.put_units_with_events(rows, segments, horizons, Vec::new())
+    }
+
+    /// Comme [`Store::put_units_with_segments`], avec les événements relevés sur ces unités
+    /// ([`Store::put_events`]) : le dernier lot d'événements est joint au dernier lot d'unités
+    /// (un seul envoi par publication), les précédents (au-delà de `MAX_BATCH_ROWS` lignes ou
+    /// [`crate::EVENT_BATCH_BYTES`] octets) partent seuls avant lui.
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn put_units_with_events(
+        &self,
+        rows: Vec<Unit>,
+        segments: Vec<TrackSegment>,
+        horizons: Vec<(u16, TrackHorizon)>,
+        events: Vec<EventRow>,
+    ) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        let mut lots = events::split(events.into_iter().map(events::bounded).collect());
+        let events = lots.pop().unwrap_or_default();
+        for lot in lots {
+            self.send(Cmd::Events(lot))?;
+        }
         if rows.is_empty() {
-            // Segments et horizons seuls sont envoyés aussi.
+            // Segments, horizons et événements seuls sont envoyés aussi.
             return self.send(Cmd::Units {
                 rows,
                 segments,
                 horizons,
+                events,
             });
         }
-        // Segments et horizons accompagnent le dernier lot (publiés une fois toutes les unités
-        // validées).
+        // Segments, horizons et événements accompagnent le dernier lot (publiés une fois toutes
+        // les unités validées).
         self.send_split(
             rows,
             |rows| Cmd::Units {
                 rows,
                 segments: Vec::new(),
                 horizons: Vec::new(),
+                events: Vec::new(),
             },
             |rows| Cmd::Units {
                 rows,
                 segments,
                 horizons,
+                events,
             },
         )
+    }
+
+    /// Événements, ajoutés à la table `events` (rangs `seq` attribués dans l'ordre d'envoi) et
+    /// mis en file par lots de `MAX_BATCH_ROWS` lignes et [`crate::EVENT_BATCH_BYTES`] octets au
+    /// plus ; charge utile et textes bornés ([`crate::MAX_EVENT_PAYLOAD`],
+    /// [`crate::MAX_EVENT_TEXT`]).
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn put_events(&self, rows: Vec<EventRow>) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        for lot in events::split(rows.into_iter().map(events::bounded).collect()) {
+            self.send(Cmd::Events(lot))?;
+        }
+        Ok(())
+    }
+
+    /// Page d'au plus `count` événements de `seq ≥ from`, par `seq` croissant ; `filter` : ceux
+    /// d'un segment HLS ([`EventFilter`] : d'octets dans sa plage virtuelle, de manifeste du
+    /// segment).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events(
+        &self,
+        lane: ReadLane,
+        from: u64,
+        count: u32,
+        filter: Option<EventFilter>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        self.read(lane, move |c| events::page(c, from, count, filter.as_ref()))
+    }
+
+    /// Nombre d'événements (sous `filter`, comme [`Store::events`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn event_count(
+        &self,
+        lane: ReadLane,
+        filter: Option<EventFilter>,
+    ) -> Result<u64, StoreError> {
+        self.read(lane, move |c| events::count(c, filter.as_ref()))
+    }
+
+    /// Événements des unités `(piste, offset du paquet de début)` rendues par l'alignement d'une
+    /// image (jamais par comparaison d'instants bruts), par `seq` croissant, sans doublon.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_at(
+        &self,
+        lane: ReadLane,
+        units: &[(u32, u64)],
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if units.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read(lane, |c| events::at(c, units))
+    }
+
+    /// Positions (paquet de début) des événements d'octets de la piste `track`, croissantes
+    /// (contrôle de cohérence : bornées par le nombre d'événements relevés).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn event_offsets(&self, lane: ReadLane, track: u32) -> Result<Vec<u64>, StoreError> {
+        self.read(lane, |c| events::offsets(c, track))
     }
 
     /// Rend la main quand tout ce qui a été envoyé avant l'appel est validé.
@@ -1612,7 +1711,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text(schema::SCHEMA_VERSION.into()));
+        assert_eq!(version, Value::Text("15".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "15");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -1643,6 +1743,7 @@ mod tests {
                 "br_slices",
                 "br_timing",
                 "br_totals",
+                "events",
                 "frames",
                 "message_counts",
                 "message_marks",

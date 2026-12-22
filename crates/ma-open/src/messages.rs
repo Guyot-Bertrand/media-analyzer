@@ -213,6 +213,28 @@ pub const HLS_AVERAGE_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
     params: &["rendition"],
 };
 
+/// Plus de `max` balises d'événements (`EXT-X-DATERANGE`, `EXT-X-CUE-*`) dans la playlist de
+/// la variante : les suivantes ne sont pas relevées (SEG.EVENT.02).
+pub const HLS_EVENTS_CAPPED: MsgDef = MsgDef {
+    id: "hls-events-capped",
+    params: &["max"],
+};
+
+/// Coupure déclarée (`EXT-X-CUE-OUT`, `SCTE35-OUT`) sur le segment `number` sans section
+/// SCTE-35 dans ce segment ni le précédent, alors que la variante a un PID SCTE-35
+/// (SEG.EVENT.03).
+pub const HLS_CUE_WITHOUT_SCTE35: MsgDef = MsgDef {
+    id: "hls-cue-without-scte35",
+    params: &["number"],
+};
+
+/// Section SCTE-35 dans le segment `number` sans balise d'événement du manifeste dans ce
+/// segment ni le précédent (SEG.EVENT.03).
+pub const HLS_SCTE35_NOT_DECLARED: MsgDef = MsgDef {
+    id: "hls-scte35-not-declared",
+    params: &["number"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -246,6 +268,9 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_BANDWIDTH_EXCEEDED,
     HLS_AVERAGE_BANDWIDTH_OFF,
     HLS_AVERAGE_BANDWIDTH_UNCHECKED,
+    HLS_EVENTS_CAPPED,
+    HLS_CUE_WITHOUT_SCTE35,
+    HLS_SCTE35_NOT_DECLARED,
 ];
 
 #[cfg(test)]

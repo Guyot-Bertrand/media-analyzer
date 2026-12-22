@@ -3156,16 +3156,19 @@ impl<'o> Indexer<'o> {
             rows.extend(r);
             segs.extend(s);
         }
-        if rows.is_empty() && segs.is_empty() {
+        // Événements relevés joints au même envoi (un lot plein d'événements suffit à le
+        // déclencher).
+        let events = self.units.take_events();
+        if rows.is_empty() && segs.is_empty() && events.is_empty() {
             return Ok(());
         }
         self.out
             .store
-            .put_units_with_segments(rows, segs, Vec::new())
+            .put_units_with_events(rows, segs, Vec::new(), events)
     }
 
-    /// Envoie unités, segments de piste et horizons de tous les programmes ; `finished` :
-    /// l'indexation est allée au bout (tout est publié).
+    /// Envoie unités, segments de piste, horizons et événements relevés de tous les programmes ;
+    /// `finished` : l'indexation est allée au bout (tout est publié).
     fn publish_units(&mut self, finished: bool, position: u64) -> Result<(), StoreError> {
         if self.units.dirty() {
             self.drain_units()?;
@@ -3182,10 +3185,14 @@ impl<'o> Indexer<'o> {
             track_segs.extend(s);
             horizons.extend(h);
         }
-        if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() {
+        // Événements relevés depuis l'envoi précédent : joints au même envoi (aucun petit lot
+        // de plus par publication).
+        let events = self.units.take_events();
+        if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() || !events.is_empty()
+        {
             self.out
                 .store
-                .put_units_with_segments(rows, track_segs, horizons)?;
+                .put_units_with_events(rows, track_segs, horizons, events)?;
         }
         Ok(())
     }

@@ -1,0 +1,347 @@
+//! Événements d'une variante HLS (SEG.EVENT.02, SEG.EVENT.03) contre le serveur de test local :
+//! balises d'événements de la playlist relevées à l'ouverture (source : ligne du manifeste,
+//! segment, instant ou « non placé »), cohérence avec les sections SCTE-35 des segments à la fin
+//! de l'indexation. Aucune requête ne sort de la machine.
+
+// Rangs et tailles de tests bornés par construction.
+#![allow(clippy::cast_possible_truncation, clippy::assert_is_empty)]
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use ma_core::{Param, Severity};
+use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::{NetResolver, OttManifest, VariantRef, open_manifest};
+use ma_open::{FsResolver, Location, MediaFile, OpenError, Registry, Resolver, VariantInput};
+use ma_store::{
+    EventKind, EventRow, EventSource, MessageFilter, PageFrom, ReadLane, StoreOptions,
+    StoredMessage, Workspace,
+};
+use ma_testkit::corpus_file;
+use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
+use ma_testkit::http::TestServer;
+
+/// PID SCTE-35 de `ts_tracks` (une section `splice_null` par seconde).
+const SCTE: u16 = 0x1F4;
+const CUE_WITHOUT: &str = "hls-cue-without-scte35";
+const NOT_DECLARED: &str = "hls-scte35-not-declared";
+
+struct Env {
+    // Ordre de `Drop` : le serveur s'arrête avant que le dossier servi disparaisse.
+    server: TestServer,
+    fx: HlsFixture,
+    ws: Arc<Workspace>,
+    cancel: Arc<AtomicBool>,
+    resolver: Arc<dyn Resolver>,
+    registry: Registry,
+}
+
+fn env(spec: &HlsSpec) -> Env {
+    let fx = HlsFixture::build(spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let client = Arc::new(HttpClient::new(HttpConfig::default()).unwrap());
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::remote(
+        client,
+        Arc::clone(&cancel),
+        Arc::new(FsResolver),
+    ));
+    Env {
+        server,
+        fx,
+        ws: Arc::new(Workspace::temporary().unwrap()),
+        cancel,
+        resolver,
+        registry: Registry::mvp(),
+    }
+}
+
+impl Env {
+    fn manifest(&self) -> Arc<OttManifest> {
+        open_manifest(
+            &Location::Url(self.server.url(self.fx.master())),
+            &self.resolver,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+
+    /// Variante 0 ouverte, indexation terminée.
+    fn variant(&self) -> Box<dyn MediaFile> {
+        let m = self.manifest();
+        let input = VariantInput {
+            resolver: Arc::clone(&self.resolver),
+            cache: self.ws.create_seg_cache().unwrap(),
+            cancel: Arc::clone(&self.cancel),
+            workspace: Arc::clone(&self.ws),
+            reconstructed: None,
+        };
+        let store = self.ws.create_store(StoreOptions::default()).unwrap();
+        let v = self
+            .registry
+            .open_variant(&m, VariantRef::Variant(0), input, store)
+            .unwrap();
+        wait_end(v.as_ref()).unwrap();
+        v
+    }
+
+    /// Ligne (à partir de 1) de la playlist média de la variante 0 qui commence par `prefix`.
+    fn line_of(&self, prefix: &str) -> u32 {
+        let text = std::fs::read_to_string(self.fx.dir().join(self.fx.media(0))).unwrap();
+        text.lines().position(|l| l.starts_with(prefix)).unwrap() as u32 + 1
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Fin de l'indexation (au plus 60 s) ; un média sans index rend aussitôt.
+fn wait_end(m: &dyn MediaFile) -> Result<(), OpenError> {
+    if m.ts_index().is_none() {
+        return Ok(());
+    }
+    let t0 = Instant::now();
+    loop {
+        if let Some(end) = m.index_end() {
+            return end;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "indexation sans fin"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn events(m: &dyn MediaFile) -> Vec<EventRow> {
+    m.store().flush().unwrap();
+    m.store().events(ReadLane::Query, 0, 10_000, None).unwrap()
+}
+
+/// Événements de manifeste seuls (`ts_ref` porte aussi des sections SCTE-35).
+fn manifest_events(m: &dyn MediaFile) -> Vec<EventRow> {
+    events(m)
+        .into_iter()
+        .filter(|e| matches!(e.source, EventSource::ManifestLine { .. }))
+        .collect()
+}
+
+fn messages(m: &dyn MediaFile, id: &str) -> Vec<StoredMessage> {
+    m.store().flush().unwrap();
+    m.store()
+        .messages(&MessageFilter::default(), PageFrom::Start, 100_000)
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.id == id)
+        .collect()
+}
+
+fn number(m: &StoredMessage) -> u64 {
+    match m.params.iter().find(|(n, _)| n == "number").map(|(_, v)| v) {
+        Some(Param::UInt(n)) => *n,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn manifest_event(all: &[EventRow], line: u32) -> &EventRow {
+    all.iter()
+        .find(|e| e.source == EventSource::ManifestLine { line })
+        .unwrap_or_else(|| panic!("ligne {line} : {all:?}"))
+}
+
+#[ma_trace::covers("SEG.EVENT.02")]
+#[test]
+fn manifest_events_placed() {
+    // Avec `EXT-X-PROGRAM-DATE-TIME` sur le 1er segment (segments de 2 s).
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.tags = vec![
+        (0, "#EXT-X-PROGRAM-DATE-TIME:2026-12-22T10:00:00.000Z".into()),
+        (
+            1,
+            "#EXT-X-DATERANGE:ID=\"ad1\",CLASS=\"com.example.ad\",START-DATE=\"2026-12-22T10:00:03.500Z\",DURATION=10.0,SCTE35-OUT=0xFC301100"
+                .into(),
+        ),
+        (2, "#EXT-X-CUE-OUT:DURATION=30".into()),
+        // Après le dernier segment : gardé, non placé.
+        (
+            3,
+            "#EXT-X-DATERANGE:ID=\"late\",START-DATE=\"2026-12-22T10:00:09.000Z\"".into(),
+        ),
+    ];
+    let e = env(&spec);
+    let v = e.variant();
+    let all = manifest_events(v.as_ref());
+    // Trois balises d'événements (la date n'en est pas une).
+    assert_eq!(all.len(), 3, "{all:?}");
+    let ad = manifest_event(&all, e.line_of("#EXT-X-DATERANGE:ID=\"ad1\""));
+    assert_eq!(ad.kind, EventKind::HlsDateRange);
+    assert_eq!(ad.segment, Some(1));
+    // START-DATE − date du segment 1 (10:00:02) + début du segment 1 (2 s).
+    assert_eq!(ad.time_s, Some(3.5));
+    assert_eq!(ad.duration_s, Some(10.0));
+    assert_eq!(ad.id.as_deref(), Some("ad1"));
+    assert_eq!(ad.scheme.as_deref(), Some("com.example.ad"));
+    assert_eq!(ad.value.as_deref(), Some("SCTE35-OUT"));
+    assert_eq!(ad.payload, [0xFC, 0x30, 0x11, 0x00]);
+    assert!(ad.placed);
+    let cue = manifest_event(&all, e.line_of("#EXT-X-CUE-OUT"));
+    assert_eq!(cue.kind, EventKind::HlsCue);
+    assert_eq!(cue.segment, Some(2));
+    assert_eq!(cue.time_s, Some(4.0));
+    assert_eq!(cue.duration_s, Some(30.0));
+    assert_eq!(cue.value.as_deref(), Some("CUE-OUT"));
+    assert!(cue.placed);
+    let late = manifest_event(&all, e.line_of("#EXT-X-DATERANGE:ID=\"late\""));
+    assert_eq!(late.segment, None);
+    assert_eq!(late.time_s, None);
+    assert!(!late.placed);
+    // Sur la ligne du segment : filtre du segment 1 (plage d'octets vide : manifeste seul).
+    let f = ma_store::EventFilter {
+        segment: 1,
+        bytes: 0..0,
+    };
+    let seg1 = v.store().events(ReadLane::Query, 0, 100, Some(f)).unwrap();
+    assert_eq!(seg1, std::slice::from_ref(ad));
+
+    // Sans `EXT-X-PROGRAM-DATE-TIME` : début déclaré de son segment.
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.tags = vec![(
+        1,
+        "#EXT-X-DATERANGE:ID=\"ad2\",START-DATE=\"2026-12-22T10:00:03.500Z\"".into(),
+    )];
+    let e = env(&spec);
+    let v = e.variant();
+    let all = manifest_events(v.as_ref());
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].segment, Some(1));
+    assert_eq!(all[0].time_s, Some(2.0));
+    assert!(all[0].placed);
+}
+
+/// Sections SCTE-35 de `ts_tracks` : segment (rang) de chaque section quand le fichier est
+/// découpé en `segments` segments, et la position de la 1re section de chacun.
+fn sections_by_segment(segments: usize) -> Vec<(u32, u64)> {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_tracks", 1, segments));
+    let ends: Vec<u64> = fx
+        .segment_sizes(0)
+        .iter()
+        .scan(0, |acc, s| {
+            *acc += s;
+            Some(*acc)
+        })
+        .collect();
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let mut out: Vec<(u32, u64)> = Vec::new();
+    for (i, p) in data.chunks(188).enumerate() {
+        let pid = u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+        if pid != SCTE || p[1] & 0x40 == 0 {
+            continue;
+        }
+        let at = i as u64 * 188;
+        let k = ends.partition_point(|&e| e <= at) as u32;
+        if out.last().is_none_or(|l| l.0 != k) {
+            out.push((k, at));
+        }
+    }
+    out
+}
+
+const SEGMENTS: usize = 8;
+
+#[ma_trace::covers("SEG.EVENT.03")]
+#[test]
+fn scte35_not_declared_info() {
+    let want = sections_by_segment(SEGMENTS);
+    assert!(want.len() >= 3, "{want:?}");
+    let e = env(&HlsSpec::new("ts_tracks", 1, SEGMENTS));
+    let v = e.variant();
+    // Sections relevées comme événements d'octets.
+    let scte: Vec<_> = events(v.as_ref())
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Scte35Section)
+        .collect();
+    assert!(scte.len() >= want.len(), "{scte:?}");
+    let got = messages(v.as_ref(), NOT_DECLARED);
+    assert_eq!(
+        got.iter()
+            .map(|m| (number(m) as u32, m.offset.unwrap()))
+            .collect::<Vec<_>>(),
+        want
+    );
+    assert!(
+        got.iter()
+            .all(|m| m.severity == Severity::Info && m.pid == Some(SCTE))
+    );
+    assert!(messages(v.as_ref(), CUE_WITHOUT).is_empty());
+}
+
+#[ma_trace::covers("SEG.EVENT.03")]
+#[test]
+fn cue_without_scte35_warns() {
+    let with: BTreeSet<u32> = sections_by_segment(SEGMENTS).iter().map(|s| s.0).collect();
+    // Segment sans section ni dans le précédent, et segment qui en a une.
+    let empty = (1..SEGMENTS as u32)
+        .find(|k| !with.contains(k) && !with.contains(&(k - 1)))
+        .expect("un segment sans section ni avant lui");
+    let signalled = *with.iter().next().unwrap();
+    let mut spec = HlsSpec::new("ts_tracks", 1, SEGMENTS);
+    spec.tags = vec![
+        (empty as usize, "#EXT-X-CUE-OUT:DURATION=30".into()),
+        (signalled as usize, "#EXT-X-CUE-OUT:DURATION=30".into()),
+    ];
+    let e = env(&spec);
+    let v = e.variant();
+    let got = messages(v.as_ref(), CUE_WITHOUT);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(number(&got[0]), u64::from(empty));
+    assert_eq!(got[0].severity, Severity::Warning);
+    // Renvoi vers la ligne du manifeste.
+    let line = got[0]
+        .params
+        .iter()
+        .find(|(n, _)| n == "line")
+        .map(|(_, v)| v.clone());
+    assert!(matches!(line, Some(Param::UInt(_))), "{got:?}");
+    // La section du segment signalé, et celle du suivant, sont déclarées.
+    let undeclared: BTreeSet<u64> = messages(v.as_ref(), NOT_DECLARED)
+        .iter()
+        .map(number)
+        .collect();
+    assert!(!undeclared.contains(&u64::from(signalled)));
+    assert!(!undeclared.contains(&(u64::from(signalled) + 1)));
+
+    // Variante sans PID SCTE-35 : aucune coupure n'est signalée.
+    let mut spec = HlsSpec::new("h264_720p_closed", 1, 3);
+    spec.tags = vec![(1, "#EXT-X-CUE-OUT:DURATION=30".into())];
+    let e = env(&spec);
+    let v = e.variant();
+    assert!(
+        v.store()
+            .tracks()
+            .unwrap()
+            .iter()
+            .all(|t| t.kind != ma_core::TrackKind::Scte35)
+    );
+    assert_eq!(manifest_events(v.as_ref()).len(), 1);
+    assert!(messages(v.as_ref(), CUE_WITHOUT).is_empty());
+
+    // Variante non analysée (AES-128 : table seule) : contrôle non exécuté, sans erreur.
+    let mut spec = HlsSpec::new("ts_tracks", 1, SEGMENTS);
+    spec.variants[0].key = Some(HlsKeySpec {
+        method: "AES-128".into(),
+        keyformat: None,
+    });
+    spec.tags = vec![(empty as usize, "#EXT-X-CUE-OUT:DURATION=30".into())];
+    let e = env(&spec);
+    let v = e.variant();
+    assert!(v.ts_index().is_none());
+    assert!(messages(v.as_ref(), CUE_WITHOUT).is_empty());
+    assert!(messages(v.as_ref(), NOT_DECLARED).is_empty());
+    // Ses événements de manifeste sont relevés quand même.
+    assert_eq!(events(v.as_ref()).len(), 1);
+}

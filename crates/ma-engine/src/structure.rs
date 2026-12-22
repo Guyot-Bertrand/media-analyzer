@@ -410,6 +410,7 @@ mod tests {
             kind,
             carries_pcr: false,
             analysed: matches!(kind, StreamKind::Video(Some(_))),
+            id3: false,
         }
     }
 

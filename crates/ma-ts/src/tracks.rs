@@ -129,9 +129,10 @@ use ma_core::{
     TrackSegment, Unit, UnitKind,
 };
 use ma_es::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
-use ma_store::{MAX_BATCH_ROWS, TrackRow};
+use ma_store::{EventKind, EventRow, MAX_BATCH_ROWS, MAX_EVENT_PAYLOAD, TrackRow};
 
 use crate::epochs::{Epoch, Epochs};
+use crate::events::EventTap;
 use crate::index::SEGMENT_BACKSTEP;
 use crate::messages::AUDIO_RESYNC;
 use crate::pes::PesAssembler;
@@ -274,7 +275,7 @@ impl PcrClock {
 // ------------------------------------------------------------------ unités extraites
 
 /// Unité extraite, avant son rang et sa résolution.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Fresh {
     offset: u64,
     size: u64,
@@ -283,6 +284,9 @@ struct Fresh {
     pts33: Option<u64>,
     duration: Option<u32>,
     damaged: bool,
+    /// Charge utile gardée pour le relevé des événements (piste ID3 ou SCTE-35 seulement,
+    /// [`MAX_EVENT_PAYLOAD`] octets au plus) ; `None` pour toute autre piste.
+    payload: Option<Vec<u8>>,
 }
 
 /// Instant d'arrivée, ou aucun.
@@ -489,6 +493,7 @@ impl AudioUnits {
             pts33,
             duration,
             damaged: f.damaged,
+            payload: None,
         }
     }
 
@@ -523,7 +528,7 @@ impl AudioUnits {
 }
 
 /// PES en cours d'une piste à unités PES.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct OpenPes {
     unit: Fresh,
 }
@@ -532,6 +537,24 @@ struct OpenPes {
 struct PesUnits {
     asm: PesAssembler,
     open: Option<OpenPes>,
+    /// Garder la charge utile de chaque PES (piste d'événements ID3).
+    capture: bool,
+}
+
+impl PesUnits {
+    fn new(pid: u16, capture: bool) -> Self {
+        PesUnits {
+            asm: PesAssembler::new(pid),
+            open: None,
+            capture,
+        }
+    }
+}
+
+/// Ajoute `data` à la charge gardée `buf`, sans dépasser [`MAX_EVENT_PAYLOAD`] octets.
+fn keep(buf: &mut Vec<u8>, data: &[u8]) {
+    let room = MAX_EVENT_PAYLOAD.saturating_sub(buf.len());
+    buf.extend_from_slice(&data[..data.len().min(room)]);
 }
 
 impl PesUnits {
@@ -564,6 +587,7 @@ impl PesUnits {
                     pts33,
                     duration: None,
                     damaged: false,
+                    payload: self.capture.then(Vec::new),
                 },
             });
         } else if let Some(o) = self.open.as_mut() {
@@ -571,6 +595,9 @@ impl PesUnits {
         }
         if let Some(o) = self.open.as_mut() {
             o.unit.size += c.data.len() as u64;
+            if let Some(buf) = o.unit.payload.as_mut() {
+                keep(buf, c.data);
+            }
         }
     }
 
@@ -591,6 +618,8 @@ struct SectionUnits {
     /// borne l'horizon tant qu'elle s'assemble (comme un PES ouvert) ; oubliée quand l'assembleur
     /// l'émet ou l'abandonne.
     pending: Option<SectionStart>,
+    /// Garder chaque section entière (piste d'événements SCTE-35).
+    capture: bool,
 }
 
 /// Début d'une section : paquet à PUSI où elle commence, instant d'arrivée calculé à la lecture
@@ -603,11 +632,12 @@ struct SectionStart {
 }
 
 impl SectionUnits {
-    fn new(pid: u16) -> Self {
+    fn new(pid: u16, capture: bool) -> Self {
         SectionUnits {
             asm: SectionAssembler::new(pid),
             done: Vec::new(),
             pending: None,
+            capture,
         }
     }
 
@@ -635,6 +665,15 @@ impl SectionUnits {
         for s in self.done.drain(..) {
             // Début inconnu (impossible sans PUSI lu) : sans instant, jamais l'horloge du moment.
             let (pts33, time_kind) = start_at(s.offset).map_or((None, TimeKind::None), |f| f.time);
+            // Section gardée telle qu'assemblée : ses 3 octets d'en-tête et son corps (une section
+            // longue perd son en-tête étendu et son CRC ; SCTE-35 est une section courte, entière).
+            let payload = self.capture.then(|| {
+                let mut buf =
+                    Vec::with_capacity((s.head.len() + s.body.len()).min(MAX_EVENT_PAYLOAD));
+                keep(&mut buf, &s.head);
+                keep(&mut buf, &s.body);
+                buf
+            });
             out.push(Fresh {
                 offset: s.offset,
                 size: s.len as u64,
@@ -643,6 +682,7 @@ impl SectionUnits {
                 pts33,
                 duration: None,
                 damaged: !s.crc_ok,
+                payload,
             });
         }
         // Section encore en cours après ce paquet (commencée avant ou dans ce paquet) ; une
@@ -669,25 +709,25 @@ struct TrackState {
     pid: u16,
     program: u16,
     ex: Extractor,
+    /// Piste d'événements (ID3, SCTE-35) : charge utile de ses unités gardée.
+    capture: bool,
 }
 
 impl TrackState {
-    fn new(row: &TrackRow, decided: bool) -> Self {
+    fn new(row: &TrackRow, decided: bool, capture: bool) -> Self {
         let ex = match (row.kind, row.unit) {
             (TrackKind::Audio(Some(codec)), UnitKind::AudioFrame) => {
                 Extractor::Audio(Box::new(AudioUnits::new(row.pid, codec)))
             }
-            (_, UnitKind::Section) => Extractor::Section(SectionUnits::new(row.pid)),
+            (_, UnitKind::Section) => Extractor::Section(SectionUnits::new(row.pid, capture)),
             _ if !decided => Extractor::Undecided,
-            _ => Extractor::Pes(PesUnits {
-                asm: PesAssembler::new(row.pid),
-                open: None,
-            }),
+            _ => Extractor::Pes(PesUnits::new(row.pid, capture)),
         };
         TrackState {
             pid: row.pid,
             program: row.program,
             ex,
+            capture,
         }
     }
 
@@ -704,13 +744,10 @@ impl TrackState {
             return None;
         }
         if payload.starts_with(&[0, 0, 1]) {
-            self.ex = Extractor::Pes(PesUnits {
-                asm: PesAssembler::new(self.pid),
-                open: None,
-            });
+            self.ex = Extractor::Pes(PesUnits::new(self.pid, self.capture));
             Some(UnitKind::Pes)
         } else {
-            self.ex = Extractor::Section(SectionUnits::new(self.pid));
+            self.ex = Extractor::Section(SectionUnits::new(self.pid, self.capture));
             Some(UnitKind::Section)
         }
     }
@@ -966,6 +1003,8 @@ struct TrackInfo {
     tail: Option<Tail>,
     /// Dernier horizon envoyé.
     horizon: Option<TrackHorizon>,
+    /// Genre des événements que portent ses unités (piste ID3 ou SCTE-35).
+    event: Option<EventKind>,
 }
 
 /// Borne (segment, instant) d'un horizon de piste, ordonnée par segment puis instant.
@@ -1071,6 +1110,8 @@ pub(crate) struct Units {
     programs: BTreeMap<u16, ProgramUnits>,
     clocks: BTreeMap<u16, PcrClock>,
     fresh: Vec<Fresh>,
+    /// Relevé des événements (unités des pistes ID3 et SCTE-35).
+    events: EventTap,
     /// Un lot prêt est plein.
     dirty: bool,
     /// Dernier offset de paquet vu.
@@ -1086,6 +1127,7 @@ impl Units {
             programs: BTreeMap::new(),
             clocks: BTreeMap::new(),
             fresh: Vec::new(),
+            events: EventTap::default(),
             dirty: false,
             at: 0,
         }
@@ -1132,11 +1174,11 @@ impl Units {
             let p = self.programs.entry(prog.number).or_default();
             p.pcr_pid = prog.pcr_pid;
         }
-        let mut wanted: Vec<(u16, u16, u8, StreamKind)> = Vec::new();
+        let mut wanted: Vec<(u16, u16, u8, StreamKind, bool)> = Vec::new();
         for prog in &structure.programs {
             for es in &prog.streams {
                 if !es.analysed && !is_video(es.pid) && wanted.iter().all(|w| w.0 != es.pid) {
-                    wanted.push((es.pid, prog.number, es.stream_type, es.kind));
+                    wanted.push((es.pid, prog.number, es.stream_type, es.kind, es.id3));
                 }
             }
         }
@@ -1149,12 +1191,12 @@ impl Units {
                 self.slot[usize::from(s.pid)] = 0;
                 let mut fresh = std::mem::take(&mut self.fresh);
                 s.finish(self.at, sink, &mut fresh);
-                self.emit(s.pid, s.program, &mut fresh, epochs);
+                self.emit(s.pid, s.program, &mut fresh, epochs, sink);
                 self.fresh = fresh;
             }
         }
         let mut new_rows = Vec::new();
-        for (pid, program, stream_type, kind) in wanted {
+        for (pid, program, stream_type, kind, id3) in wanted {
             let Some(slot) = self.slot.get_mut(usize::from(pid)) else {
                 continue;
             };
@@ -1162,8 +1204,8 @@ impl Units {
                 continue;
             }
             // PID qui revient : sa piste d'origine (programme, nature, rangs, segments) continue.
-            let (row, decided) = if let Some(info) = self.rows.get(&pid) {
-                (info.row.clone(), true)
+            let (row, decided, event) = if let Some(info) = self.rows.get(&pid) {
+                (info.row.clone(), true, info.event)
             } else {
                 let kind = track_kind(kind);
                 let unit = unit_kind(kind, stream_type);
@@ -1174,6 +1216,12 @@ impl Units {
                     kind,
                     unit: unit.unwrap_or(UnitKind::Pes),
                 };
+                // Pistes d'événements : SCTE-35, et données ID3 (PMT, `EsInfo::id3`).
+                let event = match kind {
+                    TrackKind::Scte35 => Some(EventKind::Scte35Section),
+                    TrackKind::Data if id3 => Some(EventKind::Id3),
+                    _ => None,
+                };
                 self.rows.insert(
                     pid,
                     TrackInfo {
@@ -1182,14 +1230,15 @@ impl Units {
                         segs: TrackSegs::default(),
                         tail: None,
                         horizon: None,
+                        event,
                     },
                 );
                 new_rows.push(row.clone());
-                (row, unit.is_some())
+                (row, unit.is_some(), event)
             };
             // Place libérée par une piste retirée (PMT qui change souvent : `states` borné par
             // le nombre de PID suivis à la fois).
-            let state = Some(TrackState::new(&row, decided));
+            let state = Some(TrackState::new(&row, decided, event.is_some()));
             let at = if let Some(free) = self.states.iter().position(Option::is_none) {
                 self.states[free] = state;
                 free
@@ -1228,7 +1277,7 @@ impl Units {
         let mut fresh = std::mem::take(&mut self.fresh);
         state.push(pkt, clock, sink, &mut fresh);
         let (pid, program) = (state.pid, state.program);
-        self.emit(pid, program, &mut fresh, epochs);
+        self.emit(pid, program, &mut fresh, epochs, sink);
         self.fresh = fresh;
         let unit = decided?;
         let info = self.rows.get_mut(&pid)?;
@@ -1244,7 +1293,7 @@ impl Units {
             };
             let mut fresh = std::mem::take(&mut self.fresh);
             s.finish(self.at, sink, &mut fresh);
-            self.emit(s.pid, s.program, &mut fresh, epochs);
+            self.emit(s.pid, s.program, &mut fresh, epochs, sink);
             self.fresh = fresh;
             self.states[i] = Some(s);
         }
@@ -1252,7 +1301,14 @@ impl Units {
 
     /// Range les unités extraites : rang, segment et instant dans le repère de la piste (voir
     /// le module), prêtes à envoyer.
-    fn emit(&mut self, pid: u16, program: u16, fresh: &mut Vec<Fresh>, epochs: &Epochs) {
+    fn emit(
+        &mut self,
+        pid: u16,
+        program: u16,
+        fresh: &mut Vec<Fresh>,
+        epochs: &Epochs,
+        sink: &mut dyn MessageSink,
+    ) {
         if fresh.is_empty() {
             return;
         }
@@ -1262,7 +1318,8 @@ impl Units {
         };
         let eps = epochs.of_program(program);
         let p = self.programs.entry(program).or_default();
-        for f in fresh.drain(..) {
+        for mut f in fresh.drain(..) {
+            let payload = f.payload.take();
             if f.kind == UnitKind::AudioFrame {
                 let tail = info.tail.get_or_insert(Tail {
                     end: None,
@@ -1291,14 +1348,28 @@ impl Units {
             };
             info.next += 1;
             note_tail(info.tail.as_mut(), &unit);
+            // Unité d'une piste d'événements (ID3 : PES ; SCTE-35 : section) : relevée.
+            match (info.event, unit.kind) {
+                (Some(k @ EventKind::Id3), UnitKind::Pes)
+                | (Some(k @ EventKind::Scte35Section), UnitKind::Section) => {
+                    self.events
+                        .record(k, &unit, payload.unwrap_or_default(), sink);
+                }
+                _ => {}
+            }
             p.ready.push(unit);
         }
-        self.dirty |= p.ready.len() >= MAX_BATCH_ROWS;
+        self.dirty |= p.ready.len() >= MAX_BATCH_ROWS || self.events.full();
     }
 
-    /// Des lots prêts sont pleins (voir [`Units::take_full`]).
+    /// Des lots prêts sont pleins (voir [`Units::take_full`]), ou un lot d'événements.
     pub(crate) fn dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Événements relevés depuis l'envoi précédent, à joindre à l'envoi des unités.
+    pub(crate) fn take_events(&mut self) -> Vec<EventRow> {
+        self.events.take()
     }
 
     /// Segments à envoyer des pistes du programme (voir [`TrackSegs::take`]).
@@ -1498,6 +1569,7 @@ mod tests {
                 segs: TrackSegs::default(),
                 tail: None,
                 horizon: None,
+                event: None,
             },
         );
     }
@@ -1522,13 +1594,14 @@ mod tests {
             pts33,
             duration: Some(2160),
             damaged: false,
+            payload: None,
         }
     }
 
     /// Unités extraites de `f` sur la piste `pid` du programme 1, prêtes.
     fn emit(units: &mut Units, pid: u16, f: Vec<Fresh>, epochs: &Epochs) -> Vec<Unit> {
         let mut f = f;
-        units.emit(pid, 1, &mut f, epochs);
+        units.emit(pid, 1, &mut f, epochs, &mut ma_core::VecSink::default());
         std::mem::take(&mut units.programs.get_mut(&1).unwrap().ready)
     }
 
@@ -1609,6 +1682,7 @@ mod tests {
             pts33: Some(t),
             duration: None,
             damaged: false,
+            payload: None,
         };
         let got = emit(
             &mut units,
@@ -1753,7 +1827,7 @@ mod tests {
         const SCTE: u16 = 0x1F4;
         let mut units = program(Some(0x100), SCTE, TrackKind::Scte35);
         let row = units.rows[&SCTE].row.clone();
-        units.states.push(Some(TrackState::new(&row, true)));
+        units.states.push(Some(TrackState::new(&row, true, false)));
         units.slot[usize::from(SCTE)] = 1;
         let mut epochs = Epochs::default();
         let pcr = |units: &mut Units, epochs: &mut Epochs, offset: u64, t: i64, d: bool| {
@@ -1982,6 +2056,7 @@ mod tests {
             pts33: Some(pts33),
             duration: None,
             damaged: false,
+            payload: None,
         }
     }
 
@@ -2127,7 +2202,7 @@ mod tests {
         let mut epochs = Epochs::default();
         see_pcr(&mut units, &mut epochs, 0, 0, false);
         emit(&mut units, SUB, vec![pes(100, 90_000)], &epochs);
-        let mut state = TrackState::new(&units.rows[&SUB].row.clone(), true);
+        let mut state = TrackState::new(&units.rows[&SUB].row.clone(), true, false);
         let Extractor::Pes(p) = &mut state.ex else {
             panic!("{:?}", state.pid);
         };
@@ -2288,7 +2363,7 @@ mod tests {
         // rejoint la lecture.
         let mut units = program(Some(0x100), SUB, TrackKind::Subtitles);
         let none = Epochs::default();
-        let mut state = TrackState::new(&units.rows[&SUB].row.clone(), true);
+        let mut state = TrackState::new(&units.rows[&SUB].row.clone(), true, false);
         let Extractor::Pes(p) = &mut state.ex else {
             panic!("{:?}", state.pid);
         };

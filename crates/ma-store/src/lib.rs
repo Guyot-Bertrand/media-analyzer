@@ -25,6 +25,8 @@
 //! - jeux de paramètres vidéo ([`Store::put_param_sets`], [`Store::param_sets_at`],
 //!   [`Store::param_sets_for`], [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à
 //!   une image ;
+//! - événements des segments et du manifeste ([`Store::put_events`], [`Store::events`],
+//!   [`Store::event_count`], [`Store::events_at`], [`EventRow`], [`EventFilter`]) ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
@@ -33,6 +35,7 @@
 
 mod bitrate;
 mod error;
+mod events;
 mod frames;
 mod messages;
 mod params;
@@ -53,6 +56,10 @@ pub use bitrate::{
     SLICE_TICKS, SeriesPoint,
 };
 pub use error::StoreError;
+pub use events::{
+    EVENT_BATCH_BYTES, EventFilter, EventKind, EventRow, EventSource, MAX_EVENT_PAYLOAD,
+    MAX_EVENT_TEXT,
+};
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::{CACHE_FULL, MESSAGES, WORKSPACE_BUSY, WORKSPACE_FULL, WORKSPACE_LOW_DISK};
 pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};

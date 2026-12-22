@@ -46,22 +46,24 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ma_core::{Codec, Family, Message, MsgDef, Param, Severity};
+use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, Severity, TrackKind};
 use ma_hls::{ByteRange, MediaPlaylist, RenditionKind};
 use ma_io::{IoError, NetErrorKind};
+use ma_store::{ReadLane, RunKind, RunStatus, Store, StoreError};
 use url::Url;
 
+use super::events::{EVENTS_SUB_FAMILY, declared_tags, listed_base, playlist_name};
 use super::head_probe::{
     HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, probe_head, probe_head_final, ts_diff,
 };
-use super::hls::{SEGMENTS_SUB_FAMILY, error_code, is_video, net_kind};
+use super::hls::{SEGMENTS_SUB_FAMILY, error_code, is_video, net_kind, playlist_of};
 use super::reconstruct::{Reconstructed, reconstruct_variant};
-use super::{NET_CONNECTIONS, OttManifest, VariantRef, redact};
+use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, redact};
 use crate::messages::{
     HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
-    HLS_CODECS_MISMATCH, HLS_DURATION_MISMATCH, HLS_RESOLUTION_MISMATCH,
-    HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED, HLS_SEGMENT_NOT_RAP,
-    HLS_SEGMENT_UNREACHABLE,
+    HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_RESOLUTION_MISMATCH,
+    HLS_SCTE35_NOT_DECLARED, HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED,
+    HLS_SEGMENT_NOT_RAP, HLS_SEGMENT_UNREACHABLE,
 };
 use crate::registry::{Location, Resolver};
 
@@ -1390,6 +1392,113 @@ impl AlignmentTable {
             })
             .collect()
     }
+}
+
+/// Messages de cohérence au plus par contrôle et par genre (entrée hostile : une section
+/// SCTE-35 par paquet).
+const MAX_COHERENCE_MESSAGES: usize = ma_hls::MAX_FINDINGS_PER_MESSAGE;
+
+/// Cohérence entre les événements déclarés dans la playlist et les sections SCTE-35 des
+/// segments (décision 7, `SEG.EVENT.03`), faite à la fin de l'indexation de la variante (ou à
+/// son arrêt), sur le fil de l'index, par le lecteur TS de la variante : jamais pour une
+/// variante non analysée. Écrite comme un lot de l'analyse `RunKind::Manifest` courante de la
+/// base (commencée et close ici s'il n'y en a pas) :
+///
+/// - `hls-cue-without-scte35` (avertissement) : une `EXT-X-CUE-OUT` ou un `SCTE35-OUT` sur le
+///   segment k sans section SCTE-35 dans les segments k − 1 à k, alors que la variante a un PID
+///   SCTE-35 ;
+/// - `hls-scte35-not-declared` (information) : une section SCTE-35 dans le segment k sans balise
+///   d'événement du manifeste dans k − 1 à k (un message par segment, à sa 1re section).
+///
+/// Au plus [`MAX_COHERENCE_MESSAGES`] messages de chaque genre. Sections : positions relevées
+/// par l'indexation (`Store::event_offsets`), placées dans les segments par la table.
+///
+/// # Errors
+/// Celles de la base (`Discarded`, `WriterStopped`, `WriterFailed`, `Sqlite`).
+pub(crate) fn coherence(ott: &OttMedia, store: &Arc<Store>) -> Result<(), StoreError> {
+    let (Some(table), Some(which)) = (&ott.table, ott.variant) else {
+        return Ok(());
+    };
+    let Ok((media, _)) = playlist_of(&ott.manifest, which) else {
+        return Ok(());
+    };
+    // Tout ce que la passe a envoyé (unités, événements) est validé avant la lecture.
+    store.flush()?;
+    let scte: Vec<u16> = store
+        .tracks()?
+        .into_iter()
+        .filter(|t| t.kind == TrackKind::Scte35)
+        .map(|t| t.pid)
+        .collect();
+    // Segment → 1re section (position, PID).
+    let mut sections: BTreeMap<u32, (u64, u16)> = BTreeMap::new();
+    for &pid in &scte {
+        for offset in store.event_offsets(ReadLane::Analysis, u32::from(pid))? {
+            if let Some(k) = table.locate(offset) {
+                let e = sections.entry(k).or_insert((offset, pid));
+                if offset < e.0 {
+                    *e = (offset, pid);
+                }
+            }
+        }
+    }
+    let declared = declared_tags(&media, listed_base(table));
+    let near = |set: &dyn Fn(u32) -> bool, k: u32| set(k) || k.checked_sub(1).is_some_and(set);
+    let playlist = playlist_name(which);
+    let uri = |k: u32| Param::Text(redact(&table.fixed(k).url));
+    let message = |def: &'static MsgDef, severity, k: u32| {
+        Message::new(def, severity, Family::Hls, EVENTS_SUB_FAMILY)
+            .param("number", Param::UInt(u64::from(k)))
+            .param("segment", Param::UInt(u64::from(k)))
+            .param("uri", uri(k))
+    };
+    let mut msgs = Vec::new();
+    if !scte.is_empty() {
+        let has = |k: u32| sections.contains_key(&k);
+        msgs.extend(
+            declared
+                .outs
+                .iter()
+                .filter(|&&(k, _)| !near(&has, k))
+                .take(MAX_COHERENCE_MESSAGES)
+                .map(|&(k, line)| {
+                    message(&HLS_CUE_WITHOUT_SCTE35, Severity::Warning, k)
+                        .at_manifest(&playlist, line)
+                }),
+        );
+    }
+    let tagged = |k: u32| declared.any.contains(&k);
+    msgs.extend(
+        sections
+            .iter()
+            .filter(|&(&k, _)| !near(&tagged, k))
+            .take(MAX_COHERENCE_MESSAGES)
+            .map(|(&k, &(offset, pid))| {
+                message(&HLS_SCTE35_NOT_DECLARED, Severity::Info, k)
+                    .at(offset)
+                    .pid(pid)
+            }),
+    );
+    if msgs.is_empty() {
+        return Ok(());
+    }
+    let (run, began) = match store.current_run(RunKind::Manifest) {
+        Some(run) => (run, false),
+        None => (
+            store.begin_run(RunKind::Manifest, "coherence".to_owned(), 0)?,
+            true,
+        ),
+    };
+    let mut sink = store.message_sink_in(run);
+    for m in msgs {
+        sink.push(m);
+    }
+    sink.flush()?;
+    if began {
+        store.end_run(run, RunStatus::Complete)?;
+        store.flush()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

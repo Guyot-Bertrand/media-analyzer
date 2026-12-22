@@ -19,10 +19,14 @@
 //!   dimensionnement, les lectures différées et l'anticipation l'observent par tranches de 50 ms.
 //! - **Manifeste HLS** ([`open_manifest`], [`HlsReader`]) : maître et playlists médias lus une
 //!   fois ; une variante s'ouvre depuis ce modèle ([`crate::Registry::open_variant`]).
+//! - **Événements** (`SEG.EVENT`) : balises d'événements de la playlist écrites dans la base à
+//!   l'ouverture de la variante ; cohérence avec les sections SCTE-35 des segments contrôlée à la
+//!   fin de son indexation (`control::coherence`).
 //! - **Mémoire** : la table vit en mémoire, bornée par [`MAX_SEGMENTS`] (de l'ordre de 300 octets
 //!   par ligne, URI comprise : environ 60 Mo à la borne).
 
 mod control;
+mod events;
 mod head_probe;
 mod hls;
 mod listing;
@@ -41,20 +45,23 @@ use url::Url;
 
 pub use crate::messages::{
     HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
-    HLS_CODECS_MISMATCH, HLS_DURATION_MISMATCH, HLS_RECONSTRUCT_BYTERANGE,
-    HLS_RECONSTRUCT_KEY_UNKNOWN, HLS_RECONSTRUCT_NO_PATTERN, HLS_RECONSTRUCTED,
-    HLS_RESOLUTION_MISMATCH, HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED,
-    HLS_SEGMENT_NOT_RAP, HLS_SEGMENT_UNREACHABLE, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE,
+    HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_EVENTS_CAPPED,
+    HLS_RECONSTRUCT_BYTERANGE, HLS_RECONSTRUCT_KEY_UNKNOWN, HLS_RECONSTRUCT_NO_PATTERN,
+    HLS_RECONSTRUCTED, HLS_RESOLUTION_MISMATCH, HLS_SCTE35_NOT_DECLARED,
+    HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED, HLS_SEGMENT_NOT_RAP,
+    HLS_SEGMENT_UNREACHABLE, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE,
     OTT_ENCRYPTED_NOT_INDEXED, OTT_MANIFEST_BUDGET, OTT_PLAN_OVERFLOW, OTT_SEGMENT_LOST,
     OTT_TOO_MANY_SEGMENTS,
 };
 pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
 use crate::registry::{Location, Resolver, file_url_path};
+pub(crate) use control::coherence;
 pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
+pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, NeedMore, probe_head};
 pub use hls::{
     HLS_READER, HlsReader, MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS,

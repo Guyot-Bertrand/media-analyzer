@@ -9,7 +9,7 @@ use crate::packet::PacketFormat;
 use crate::psi::{Section, SectionAssembler};
 use crate::scan::ScannedPacket;
 use crate::tables::{
-    Pat, Pmt, Sdt, SdtService, StreamKind, parse_pat, parse_pmt, parse_sdt, stream_kind,
+    Pat, Pmt, Sdt, SdtService, StreamKind, is_id3, parse_pat, parse_pmt, parse_sdt, stream_kind,
 };
 
 const PID_PAT: u16 = 0x0000;
@@ -31,6 +31,9 @@ pub struct EsInfo {
     /// Flux analysé par le moteur (M2a : vidéo H.264, HEVC et MPEG-2) ; les autres sont
     /// affichés génériquement.
     pub analysed: bool,
+    /// Métadonnées temporisées ID3 (HLS) : `stream_type` 0x15 et `metadata_descriptor` de
+    /// format `ID3 ` ; ses PES sont des événements (`SEG.EVENT.01`).
+    pub id3: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,6 +383,7 @@ impl StructureBuilder {
                                 kind,
                                 carries_pcr: pcr_pid == Some(s.pid),
                                 analysed: matches!(kind, StreamKind::Video(Some(_))),
+                                id3: is_id3(s.stream_type, &s.descriptors),
                             }
                         })
                         .collect()
