@@ -72,6 +72,7 @@ err-unsupported-not-reference-video = Alignement impossible : aucun programme n
 err-unsupported-no-reference-frame = Pas d’image de même instant dans la vidéo de référence du programme : alignement impossible pour cette image.
 err-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 err-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
+err-unsupported-encrypted = Variante chiffrée : images indexées et navigables, jamais décodées.
 err-unsupported-not-ott = Opération possible seulement sur un contenu OTT (manifeste HLS).
 err-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n’est pas du texte UTF-8.
 err-unsupported-other = Opération non prise en charge pour ce fichier.

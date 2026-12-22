@@ -43,6 +43,11 @@ const MAX_DETAIL_PACKETS: usize = 64;
 const MAX_DETAIL_EVENTS: u32 = 500;
 /// Taille d'un paquet TS (rang d'un paquet dans la ressource virtuelle).
 const TS_PACKET: u64 = 188;
+/// Paquets lus en tête d'un segment pour y trouver PAT et PMT (`segment_detail`) : 192 Kio, de
+/// quoi couvrir plusieurs répétitions (au plus 500 ms entre deux PAT, ISO/IEC 13818-1).
+const HEAD_PSI_PACKETS: u64 = 1024;
+/// Paquets PAT et PMT au plus dans le détail d'un segment (les premiers).
+const HEAD_PSI_MAX: usize = 8;
 
 /// Manifeste d'une session (M8a) : état partagé, variante ouverte.
 #[derive(Clone)]
@@ -255,6 +260,7 @@ pub(crate) fn segments(
     video: Option<u32>,
     from: u32,
     count: u32,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<SegmentPage, ApiError> {
     let table = table_of(media)?;
     let store = media.store();
@@ -268,6 +274,9 @@ pub(crate) fn segments(
     let se = |e: ma_store::StoreError| convert::store_error(&e);
     let mut rows = Vec::new();
     for r in table.rows(from, count.min(MAX_OTT_PAGE)) {
+        if cancel() {
+            return Err(ApiError::Cancelled);
+        }
         let first_frame = match (video, program) {
             (Some(v), Some(p)) => first_frame_in(media, v, p, &r.virt)?,
             _ => None,
@@ -433,27 +442,31 @@ pub(crate) fn segment_detail(
     video: Option<u32>,
     segment: u32,
 ) -> Result<SegmentDetail, ApiError> {
-    table_of(media)?;
+    let table = table_of(media)?;
     let page = events(media, video, 1, MAX_DETAIL_EVENTS, Some(segment))?;
-    let psi = page
-        .rows
-        .iter()
-        .filter_map(|e| match e.source {
-            EventSourceView::Bytes { offset, track } => Some(PsiPacketView {
-                offset,
-                packet: offset / TS_PACKET,
-                pid: u16::try_from(track).unwrap_or(u16::MAX),
-                table: match e.kind {
-                    EventKindName::Id3 => "ID3",
-                    _ => "SCTE-35",
-                }
-                .to_owned(),
-                version: None,
-            }),
-            EventSourceView::Manifest { .. } => None,
-        })
-        .take(MAX_DETAIL_PACKETS)
-        .collect();
+    // PAT et PMT en tête du segment d'abord (brief : « PAT/PMT en tête »), puis les paquets
+    // des événements ; 64 paquets marquants au plus.
+    let mut psi = table
+        .rows(segment, 1)
+        .first()
+        .map(|r| head_psi(media, &r.virt))
+        .unwrap_or_default();
+    let events_psi = page.rows.iter().filter_map(|e| match e.source {
+        EventSourceView::Bytes { offset, track } => Some(PsiPacketView {
+            offset,
+            packet: offset / TS_PACKET,
+            pid: u16::try_from(track).unwrap_or(u16::MAX),
+            table: match e.kind {
+                EventKindName::Id3 => "ID3",
+                _ => "SCTE-35",
+            }
+            .to_owned(),
+            version: None,
+        }),
+        EventSourceView::Manifest { .. } => None,
+    });
+    psi.extend(events_psi);
+    psi.truncate(MAX_DETAIL_PACKETS);
     Ok(SegmentDetail {
         index: segment,
         psi,
@@ -461,11 +474,68 @@ pub(crate) fn segment_detail(
     })
 }
 
+/// Paquets d'une PAT ou d'une PMT qui commencent une section ([`HEAD_PSI_MAX`] au plus), dans
+/// les [`HEAD_PSI_PACKETS`] premiers paquets du segment `virt` (octets lus par `MediaFile::read_bytes`, bornés) ; aucun
+/// si le format ne donne pas ses octets ou si la lecture échoue.
+fn head_psi(media: &dyn MediaFile, virt: &std::ops::Range<u64>) -> Vec<PsiPacketView> {
+    let len = (virt.end.saturating_sub(virt.start)).min(HEAD_PSI_PACKETS * TS_PACKET);
+    let len = len - len % TS_PACKET;
+    let Ok(n) = usize::try_from(len) else {
+        return Vec::new();
+    };
+    let mut buf = vec![0u8; n];
+    if !matches!(media.read_bytes(virt.start, &mut buf), Some(Ok(()))) {
+        return Vec::new();
+    }
+    let pmts: Vec<u16> = media
+        .ts_structure()
+        .map(|(s, _)| s.programs.iter().map(|p| p.pmt_pid).collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (k, p) in buf.as_chunks::<188>().0.iter().enumerate() {
+        if p[0] != 0x47 || p[1] & 0x40 == 0 {
+            continue;
+        }
+        let pid = (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+        let table = match pid {
+            0 => "PAT",
+            _ if pmts.contains(&pid) => "PMT",
+            _ => continue,
+        };
+        // Charge utile : après le champ d'adaptation, puis le pointeur de section.
+        let start = match (p[3] >> 4) & 0x3 {
+            1 => 4,
+            3 => 5 + usize::from(p[4]),
+            _ => continue,
+        };
+        let version = p
+            .get(start)
+            .and_then(|&ptr| p.get(start + 1 + usize::from(ptr) + 5))
+            .map(|b| (b >> 1) & 0x1F);
+        let offset = virt.start + (k as u64) * TS_PACKET;
+        out.push(PsiPacketView {
+            offset,
+            packet: offset / TS_PACKET,
+            pid,
+            table: table.to_owned(),
+            version,
+        });
+        if out.len() >= HEAD_PSI_MAX {
+            break;
+        }
+    }
+    out
+}
+
 /// Marques de la barre de position (`Engine::ott_marks`).
 ///
 /// # Errors
 /// `Unsupported { NotOtt }`, `InvalidRequest { buckets }`, erreurs de la base.
-pub(crate) fn ott_marks(media: &dyn MediaFile, buckets: u32) -> Result<OttMarks, ApiError> {
+pub(crate) fn ott_marks(
+    media: &dyn MediaFile,
+    buckets: u32,
+    cancel: &dyn Fn() -> bool,
+) -> Result<OttMarks, ApiError> {
     if buckets == 0 || buckets > MAX_BUCKETS {
         return Err(ApiError::InvalidRequest {
             field: RequestField::Buckets,
@@ -502,6 +572,9 @@ pub(crate) fn ott_marks(media: &dyn MediaFile, buckets: u32) -> Result<OttMarks,
     let mut cases: BTreeMap<u32, OttEventBucket> = BTreeMap::new();
     let mut from = 1u64;
     loop {
+        if cancel() {
+            return Err(ApiError::Cancelled);
+        }
         let page = store
             .events(ReadLane::Query, from, MARKS_PAGE, None)
             .map_err(|e| convert::store_error(&e))?;
@@ -611,11 +684,6 @@ pub(crate) fn frame_events(
     (!out.is_empty()).then_some(out)
 }
 
-/// Texte d'une playlist, avec les lignes des segments reconstitués à leur place
-/// (`Engine::manifest_text`, HLS.RECON.07).
-///
-/// # Errors
-/// `InvalidRequest { playlist }` : playlist absente ou non lue.
 /// Messages du contrôle par ligne de la playlist `playlist` : (erreurs, avertissements, infos).
 fn line_counts(state: &ManifestState, playlist: ManifestRef) -> BTreeMap<u32, (u32, u32, u32)> {
     let key = playlist_key(playlist);
@@ -635,6 +703,11 @@ fn line_counts(state: &ManifestState, playlist: ManifestRef) -> BTreeMap<u32, (u
     per_line
 }
 
+/// Texte d'une playlist, avec les lignes des segments reconstitués à leur place
+/// (`Engine::manifest_text`, HLS.RECON.07).
+///
+/// # Errors
+/// `InvalidRequest { playlist }` : playlist absente ou non lue.
 pub(crate) fn manifest_text(
     state: &ManifestState,
     playlist: ManifestRef,
@@ -761,18 +834,6 @@ fn variant_label(v: &ma_open::ott::OttVariant) -> String {
     }
 }
 
-/// Durée des segments reconstitués de la variante `variant` : nombre × durée moyenne listée.
-fn reconstructed_seconds(state: &ManifestState, v: &ma_open::ott::OttVariant) -> Option<f64> {
-    let r = state.reconstructed_of(v.id)?;
-    let mean = if v.listed > 0 {
-        v.listed_duration / f64::from(v.listed)
-    } else {
-        0.0
-    };
-    #[allow(clippy::cast_precision_loss)] // au plus `MAX_SEGMENTS` segments
-    Some(r.len() as f64 * mean)
-}
-
 /// Résumé des variantes et rendus (`Engine::variants`).
 pub(crate) fn variants(
     state: &ManifestState,
@@ -794,7 +855,8 @@ pub(crate) fn variants(
                 codecs: v.codecs.clone(),
                 segments: v.segments,
                 listed_s: v.listed_duration,
-                reconstructed_s: reconstructed_seconds(state, v).unwrap_or(0.0),
+                // Pas encore mesurée (M1 de la revue) : jamais une estimation.
+                reconstructed_s: None,
                 led: led(errors, warnings, state.control_ended()),
                 errors,
                 warnings,
@@ -923,6 +985,28 @@ fn node(
 /// (la variante analysée porte le sous-arbre TS de `inner`), un nœud `rendition:<n>` par rendu.
 /// La racine compte tout le rapport (celui de `inner`, où les messages du manifeste sont
 /// recopiés) ; une variante compte les messages dont le paramètre `variant` la désigne.
+/// Arbre du manifeste seul, variante pas encore ouverte (session en ouverture) : variantes et
+/// rendus, aucun sous-arbre.
+pub(crate) fn manifest_only_structure(
+    state: &ManifestState,
+    which: Option<VariantRef>,
+) -> Structure {
+    let pending = Structure {
+        generation: 0,
+        root: node(
+            String::new(),
+            NodeKind::Other {
+                name: String::new(),
+            },
+            0,
+            0,
+            Vec::new(),
+            false,
+        ),
+    };
+    manifest_structure(pending, state, which, false)
+}
+
 pub(crate) fn manifest_structure(
     inner: Structure,
     state: &ManifestState,
@@ -960,9 +1044,8 @@ pub(crate) fn manifest_structure(
                     reconstructed: reconstructed
                         .as_ref()
                         .map(|r| u32::try_from(r.len()).unwrap_or(u32::MAX)),
-                    reconstructed_s: (analyzed && indexed)
-                        .then(|| reconstructed_seconds(state, v))
-                        .flatten(),
+                    // Pas encore mesurée : jamais une estimation.
+                    reconstructed_s: None,
                 },
                 errors,
                 warnings,
@@ -1014,6 +1097,59 @@ pub(crate) fn manifest_structure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Revue de la tâche 14 (I4) : la page de segments et les marques vérifient l'annulation de
+    /// leur tâche à chaque ligne (ou page d'événements) : annulées après la 3e vérification,
+    /// elles rendent `Cancelled` sans finir la page.
+    #[test]
+    fn segments_and_marks_check_cancellation() {
+        use ma_testkit::hls::{HlsFixture, HlsSpec};
+        let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 20));
+        let files: Arc<dyn ma_open::Resolver> = Arc::new(ma_open::FsResolver);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let manifest = ma_open::ott::open_manifest(
+            &ma_open::Location::File(fx.dir().join(fx.master())),
+            &files,
+            &cancel,
+        )
+        .expect("manifeste");
+        let ws = Arc::new(ma_store::Workspace::temporary().expect("espace"));
+        let store = ws
+            .create_store(ma_store::StoreOptions::default())
+            .expect("base");
+        let input = ma_open::ott::VariantInput {
+            resolver: Arc::clone(&files),
+            cache: ws.create_seg_cache().expect("cache"),
+            cancel: Arc::clone(&cancel),
+            workspace: Arc::clone(&ws),
+            reconstructed: None,
+        };
+        let media = ma_open::Registry::mvp()
+            .open_variant(&manifest, VariantRef::Variant(0), input, store)
+            .expect("variante");
+        let _ = media.wait_first_frame();
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let after_three = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
+        assert!(matches!(
+            segments(media.as_ref(), None, None, 0, 20, &after_three),
+            Err(ApiError::Cancelled)
+        ));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let never = || false;
+        assert_eq!(
+            segments(media.as_ref(), None, None, 0, 20, &never)
+                .expect("page")
+                .rows
+                .len(),
+            20
+        );
+        let always = || true;
+        assert!(matches!(
+            ott_marks(media.as_ref(), 100, &always),
+            Err(ApiError::Cancelled)
+        ));
+        media.close();
+    }
 
     #[test]
     fn playlist_refs_roundtrip() {

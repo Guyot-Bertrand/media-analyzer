@@ -55,6 +55,7 @@ const UNSUPPORTED = {
   no_syntax: "err-unsupported-no-syntax",
   path_not_utf8: "err-unsupported-path-not-utf8",
   not_ott: "err-unsupported-not-ott",
+  encrypted: "err-unsupported-encrypted",
 } as const satisfies Record<UnsupportedReason, string>;
 
 /** Genre d'échec propre au mock d'enregistrements. */

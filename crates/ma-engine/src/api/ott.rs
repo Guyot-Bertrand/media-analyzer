@@ -279,8 +279,11 @@ pub struct VariantSummaryRow {
     pub segments: u32,
     /// Durée listée (somme des `EXTINF`, s).
     pub listed_s: f64,
-    /// Durée des segments reconstitués connus (s) : nombre × durée moyenne listée.
-    pub reconstructed_s: f64,
+    /// Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas mesurée
+    /// (jamais une estimation présentée comme mesure ; M8a ne la mesure pas encore).
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub reconstructed_s: Option<f64>,
     pub led: NodeState,
     #[ts(type = "number")]
     pub errors: u64,

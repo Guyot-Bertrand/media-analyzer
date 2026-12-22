@@ -82,6 +82,9 @@ pub enum UnsupportedReason {
     /// Ajout v1 (M8a) : requête OTT (segments, variantes, manifeste) sur un contenu qui n'est
     /// pas un manifeste, ou sans variante ouverte pour les requêtes de la table des segments.
     NotOtt,
+    /// Ajout v1 (M8a) : image demandée sur une variante chiffrée (SAMPLE-AES) : indexée et
+    /// navigable, jamais décodée.
+    Encrypted,
 }
 
 /// Raison d'un `ApiError::NotDecodable`.
@@ -332,6 +335,7 @@ impl ApiError {
                 UnsupportedReason::NoSyntax => messages::API_UNSUPPORTED_NO_SYNTAX,
                 UnsupportedReason::PathNotUtf8 => messages::API_UNSUPPORTED_PATH_NOT_UTF8,
                 UnsupportedReason::NotOtt => messages::API_UNSUPPORTED_NOT_OTT,
+                UnsupportedReason::Encrypted => messages::API_UNSUPPORTED_ENCRYPTED,
             }),
             Self::SettingsChanged => MsgRef::plain(messages::API_SETTINGS_CHANGED),
             Self::Decode { message } | Self::Workspace { message } | Self::Internal { message } => {

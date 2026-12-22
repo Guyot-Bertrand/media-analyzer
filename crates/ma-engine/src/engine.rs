@@ -562,7 +562,7 @@ impl Core {
             media
                 .videos()
                 .into_iter()
-                .find(|t| media.source(t.id).is_some_and(|s| !s.is_empty()))
+                .find(|t| media.index_source(t.id).is_some_and(|s| !s.is_empty()))
                 .map(|t| t.id)
         });
         if session.is_closed() {
@@ -727,6 +727,17 @@ impl Core {
     }
 }
 
+/// Piste `video` décodable : une variante chiffrée (index sans AU lisibles) est refusée
+/// (`Unsupported { Encrypted }`, M8a).
+fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiError> {
+    if media.source(video).is_none() && media.index_source(video).is_some() {
+        return Err(convert::unsupported(
+            crate::api::UnsupportedReason::Encrypted,
+        ));
+    }
+    Ok(())
+}
+
 /// La playlist de `which` est lue en HTTP(S) : ce qu'elle cite l'est aussi (décision 11).
 fn cites_web(m: &ma_open::ott::OttManifest, which: VariantRef) -> bool {
     let uri = match which {
@@ -859,8 +870,21 @@ impl Core {
             state.cancel_control();
         }
         let which = manifest.auto_variant();
+        {
+            let mut d = session.lock();
+            if let Some(ctx) = d.ott.as_mut() {
+                ctx.which = which;
+            }
+        }
+        // Spec §3.3 bis : la variante attend la 1re phase du contrôle pour elle (segments
+        // reconstitués repris) ; le manifeste répond pendant ce temps.
         let reconstructed = match which {
-            Some(VariantRef::Variant(v)) => state.reconstructed_of(v),
+            Some(VariantRef::Variant(v)) => {
+                if !state.wait_settled(v, &session.cancel) {
+                    return;
+                }
+                state.reconstructed_of(v)
+            }
             _ => None,
         };
         self.open_ott(session, &state, which, reconstructed, &client, remote);
@@ -954,28 +978,37 @@ impl Core {
     /// Connexions non vérifiées de la session (NET.TLS.02) : une fois par hôte et par session,
     /// `Event::TlsInsecure` et un avertissement `net-tls-insecure` au rapport.
     pub(crate) fn tls_check(&self, session: &Session) {
-        let mut d = session.lock();
-        if d.state == SessionState::Closed {
-            return;
-        }
-        let store = d.media.as_ref().map(|m| Arc::clone(m.store()));
-        let ctx = &mut d.net;
-        let mut fresh: Vec<(String, String)> = Vec::new();
-        for c in &ctx.clients {
-            for (host, reason) in c.insecure_events() {
-                if !ctx.tls_seen.contains(&host) && !fresh.iter().any(|(h, _)| *h == host) {
-                    fresh.push((host, reason));
+        // Relevé sous le verrou de la session ; écriture et événement hors de lui (une file
+        // bornée qui attend ne bloque jamais `close`).
+        let (store, fresh) = {
+            let mut d = session.lock();
+            if d.state == SessionState::Closed {
+                return;
+            }
+            // Sans base (pas encore ouverte) : relevé plus tard, au prochain passage.
+            let Some(store) = d.media.as_ref().map(|m| Arc::clone(m.store())) else {
+                return;
+            };
+            let ctx = &mut d.net;
+            let mut fresh: Vec<(String, String)> = Vec::new();
+            for c in &ctx.clients {
+                for (host, reason) in c.insecure_events() {
+                    if !ctx.tls_seen.contains(&host) && !fresh.iter().any(|(h, _)| *h == host) {
+                        fresh.push((host, reason));
+                    }
                 }
             }
-        }
-        // Sans base (pas encore ouverte) : relevé plus tard, au prochain passage.
-        let Some(store) = store else {
-            return;
+            for (host, _) in &fresh {
+                ctx.tls_seen.insert(host.clone());
+            }
+            (store, fresh)
         };
+        if fresh.is_empty() {
+            return;
+        }
         let mut sink = store.message_sink();
         for (host, reason) in fresh {
             use ma_core::MessageSink as _;
-            ctx.tls_seen.insert(host.clone());
             sink.push(
                 ma_core::Message::new(
                     &ma_net::messages::NET_TLS_INSECURE,
@@ -1069,6 +1102,16 @@ impl Core {
         }
         let reconstructed = match which {
             VariantRef::Variant(v) if reconstruct => {
+                // Ruling 14 : après la 1re phase du contrôle (ses reconstitutions comptées dans
+                // `already`, budget du manifeste jamais dépassé).
+                if !state.wait_phase1(&session.cancel) {
+                    return;
+                }
+                // Déjà reconstituée (par le contrôle ou une demande précédente) : reprise telle
+                // quelle, une seule reconstitution par variante.
+                if let Some(r) = state.reconstructed_of(v) {
+                    return self.open_ott(session, state, Some(which), Some(r), &client, remote);
+                }
                 let resolver = self.net_resolver(&client, &session.cancel, remote);
                 let already = state.reconstructed_elsewhere(v);
                 match reconstruct_variant(
@@ -1089,7 +1132,12 @@ impl Core {
                     Err(e) => return self.fail(session, convert::io_error(&e)),
                 }
             }
-            VariantRef::Variant(v) => state.reconstructed_of(v),
+            VariantRef::Variant(v) => {
+                if !state.wait_settled(v, &session.cancel) {
+                    return;
+                }
+                state.reconstructed_of(v)
+            }
             VariantRef::Rendition(_) => None,
         };
         self.open_ott(session, state, Some(which), reconstructed, &client, remote);
@@ -1426,11 +1474,24 @@ impl Engine {
     /// Ferme le contenu courant (voir [`Engine::close_current`]) et crée la session suivante
     /// (`Opening` émis).
     fn new_session(&self, path: &Path, keep_control: bool) -> Arc<Session> {
+        self.new_session_with(path, keep_control, None)
+    }
+
+    /// [`Engine::new_session`] ; `ott` : manifeste de la session dès sa création (variante
+    /// d'un manifeste déjà ouvert) : sa fermeture arrête le contrôle de fond dès l'ouverture,
+    /// et les requêtes du manifeste répondent pendant l'ouverture.
+    fn new_session_with(
+        &self,
+        path: &Path,
+        keep_control: bool,
+        ott: Option<OttCtx>,
+    ) -> Arc<Session> {
         let mut cur = self.lock();
         self.close_current(&cur, keep_control);
         cur.last_id += 1;
         let id = SessionId(cur.last_id);
         let session = Arc::new(Session::new(id, path));
+        session.lock().ott = ott;
         self.core.hub.emit(Event::Session {
             session: Some(id),
             state: SessionState::Opening,
@@ -1542,7 +1603,18 @@ impl Engine {
     /// Manifeste de la session ouverte `session`.
     fn ott_ctx(&self, session: SessionId) -> Result<(Arc<Session>, OttCtx), ApiError> {
         let s = self.open_session(session)?;
-        let ctx = s.lock().ott.clone().ok_or_else(ott::not_ott)?;
+        let d = s.lock();
+        let ctx = match (&d.ott, d.state) {
+            (Some(ctx), _) => ctx.clone(),
+            // Manifeste pas encore lu : on ne sait pas encore si c'en est un.
+            (None, SessionState::Opening) => {
+                return Err(ApiError::NotReady {
+                    reason: NotReadyReason::Opening,
+                });
+            }
+            (None, _) => return Err(ott::not_ott()),
+        };
+        drop(d);
         Ok((s, ctx))
     }
 
@@ -1568,9 +1640,16 @@ impl Engine {
             }
             _ => {}
         }
-        let next = self.new_session(&s.path, true);
-        let id = next.id;
         let state = ctx.state;
+        let next = self.new_session_with(
+            &s.path,
+            true,
+            Some(OttCtx {
+                state: Arc::clone(&state),
+                which: Some(which),
+            }),
+        );
+        let id = next.id;
         self.spawn_session(&next, move |core, n| {
             core.follow_variant(n, &state, which, reconstruct);
         });
@@ -1644,7 +1723,17 @@ impl Engine {
                 "segments",
                 |value| JobResult::Segments { value },
                 JobResult::into_segments,
-                move |_ctx| ott::segments(media.as_ref(), state.as_deref(), video, from, count),
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    ott::segments(
+                        media.as_ref(),
+                        state.as_deref(),
+                        video,
+                        from,
+                        count,
+                        &cancel,
+                    )
+                },
             )
         });
         self.still_open(session)?;
@@ -1717,7 +1806,10 @@ impl Engine {
                 "ott_marks",
                 |value| JobResult::OttMarks { value },
                 JobResult::into_ott_marks,
-                move |_ctx| ott::ott_marks(media.as_ref(), buckets),
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    ott::ott_marks(media.as_ref(), buckets, &cancel)
+                },
             )
         });
         self.still_open(session)?;
@@ -2002,9 +2094,20 @@ impl Engine {
     /// de la base.
     pub fn structure(&self, session: SessionId) -> Result<Reply<Structure>, ApiError> {
         let s = self.open_session(session)?;
-        let media = s.media().ok_or(ApiError::NotReady {
-            reason: NotReadyReason::Opening,
-        })?;
+        let Some(media) = s.media() else {
+            // Manifeste lu, variante pas encore ouverte (attente de sa reconstitution) : arbre
+            // du manifeste tout de suite (PERF.OTT.OPEN.01).
+            let ott = s.lock().ott.clone();
+            return match ott {
+                Some(ctx) => Ok(Reply::Ready {
+                    session,
+                    value: ott::manifest_only_structure(&ctx.state, ctx.which),
+                }),
+                None => Err(ApiError::NotReady {
+                    reason: NotReadyReason::Opening,
+                }),
+            };
+        };
         let ott = s
             .lock()
             .ott
@@ -2038,8 +2141,9 @@ impl Engine {
         let media = s.media().ok_or(ApiError::NotReady {
             reason: NotReadyReason::Opening,
         })?;
+        // Variante chiffrée (SAMPLE-AES) : index du TS, AU jamais lues (M8a).
         let src = media
-            .source(video)
+            .index_source(video)
             .ok_or(ApiError::UnknownVideo { video })?;
         Ok((s, media, src))
     }
@@ -2054,7 +2158,7 @@ impl Engine {
             reason: NotReadyReason::Opening,
         })?;
         // Lu hors du verrou de la session (code de `ma-open`).
-        if media.source(video).is_none() {
+        if media.index_source(video).is_none() {
             return Err(ApiError::UnknownVideo { video });
         }
         let mut d = s.lock();
@@ -2198,6 +2302,7 @@ impl Engine {
         req: FrameRequest,
     ) -> Result<Answer<FrameTicket>, ApiError> {
         let (s, media, _) = self.video_source(session, req.video)?;
+        decodable(media.as_ref(), req.video)?;
         check_out(req.out_width, req.out_height)?;
         if req.region.is_some_and(|r| r.width == 0 || r.height == 0) {
             return Err(ApiError::InvalidRequest {
@@ -2231,6 +2336,7 @@ impl Engine {
         out_height: u32,
     ) -> Result<Answer<Thumbnails>, ApiError> {
         let (s, media, _) = self.video_source(session, video)?;
+        decodable(media.as_ref(), video)?;
         if pres_idx.len() > MAX_THUMBNAILS {
             return Err(ApiError::InvalidRequest {
                 field: RequestField::PresIdx,
