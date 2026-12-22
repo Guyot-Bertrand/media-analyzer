@@ -145,6 +145,13 @@ describe("OTT position bar", () => {
     // Arrêt déplacé : l'ancien et le nouveau seulement.
     rerender(0.5);
     expect(eventRenders.labels).toHaveLength(2);
+    // Relecture d'`ott_marks` (nouveaux objets, mêmes cases) : aucun losange rendu à nouveau.
+    eventRenders.labels.length = 0;
+    rerender(0.5, { ...m, events: m.events.map((b) => ({ ...b })) });
+    expect(eventRenders.labels).toEqual([]);
+    // Une case changée : elle seule.
+    rerender(0.5, { ...m, events: m.events.map((b, k) => (k === 10 ? { ...b, count: 99 } : { ...b })) });
+    expect(eventRenders.labels).toHaveLength(1);
     expect(screen.getAllByTestId("posbar-recon")).toHaveLength(1);
   });
 

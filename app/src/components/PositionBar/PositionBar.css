@@ -135,8 +135,9 @@
   fill: var(--event);
 }
 
+/* Anneau à l'intérieur du losange, comme les repères : la couche `contain: strict` le couperait. */
 .posbar-event:focus-visible {
-  outline-offset: 0;
+  outline-offset: -2px;
 }
 
 /* Zones reconstituées et limites de segment, sous les repères du rapport. */
