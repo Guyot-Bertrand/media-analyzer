@@ -556,8 +556,8 @@ async function pageOpenTree(a: { variants: number; timeoutMs: number }): Promise
 
 /**
  * Dans la page : `count` clics sur les variantes de l'arbre, à tour de rôle, un toutes les `paceMs` ;
- * chacun mesuré jusqu'à l'animation qui suit sa sélection (`aria-selected`), `NaN` au-delà de
- * `timeoutMs`.
+ * chacun mesuré jusqu'à l'animation qui suit la ligne devenue active (`st-active` ; une variante
+ * n'a pas de flux à sélectionner), `NaN` au-delà de `timeoutMs`.
  */
 async function pageTreeRespond(a: { variants: number; count: number; paceMs: number; timeoutMs: number }): Promise<number[]> {
   const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
@@ -574,7 +574,7 @@ async function pageTreeRespond(a: { variants: number; count: number; paceMs: num
     let ms = NaN;
     while (performance.now() - t0 < a.timeoutMs) {
       await frame();
-      if (row()?.getAttribute("aria-selected") === "true") {
+      if (row()?.classList.contains("st-active") === true) {
         await frame();
         ms = performance.now() - t0;
         break;
@@ -1167,7 +1167,7 @@ describe("measure", function () {
   // fin, même en échec ; serveurs arrêtés de même.
   // 1. `open/` (5 variantes de 1 800 segments) servi avec 1 ms de latence par requête : 5 ouvertures
   //    par « Ouvrir une URL », du clic sur « Ouvrir » à l'arbre des 5 variantes de la nouvelle
-  //    session peint ; puis 20 clics sur les variantes de l'arbre (sélection peinte), pendant le
+  //    session peint ; puis 20 clics sur les variantes de l'arbre (ligne active peinte), pendant le
   //    contrôle de fond du manifeste.
   // 2. `seek/` servi à 1 Gb/s (`rate:125000000`) : variante unique analysée d'office ; après
   //    l'indexation et les analyses, l'état des segments est relu au moteur (`segments`) ; 50 sauts
@@ -1207,7 +1207,7 @@ describe("measure", function () {
           if (r.ok) tree.push(r.ms);
           else failures += 1;
         }
-        const respond = await limited("pageTreeRespond", 120_000, browser.execute(pageTreeRespond, { variants: OTT_VARIANTS, count: 20, paceMs: 150, timeoutMs: 10_000 }));
+        const respond = await limited("pageTreeRespond", 120_000, browser.execute(pageTreeRespond, { variants: OTT_VARIANTS, count: 20, paceMs: 150, timeoutMs: 3_000 }));
         return {
           variants: OTT_VARIANTS,
           segmentsPerVariant: OTT_OPEN_SEGMENTS,
