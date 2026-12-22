@@ -38,7 +38,7 @@ pub struct HttpSource {
 impl std::fmt::Debug for HttpSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpSource")
-            .field("url", &self.url.as_str())
+            .field("url", &redact(&self.url))
             .field("len", &self.len)
             .field(
                 "mode",
@@ -103,7 +103,8 @@ impl HttpSource {
                     Some(m) => m.final_url,
                     None => url,
                 };
-                let data = client.get(&url, None, MAX_UNRANGED_BYTES, &cancel)?;
+                // URL finale du `GET` (redirections suivies sans `HEAD`) : base des URI relatives.
+                let (url, data) = client.get_final(&url, None, MAX_UNRANGED_BYTES, &cancel)?;
                 Ok(HttpSource {
                     client,
                     url,
@@ -196,5 +197,9 @@ impl SourceImpl for HttpSource {
 
     fn is_in_memory(&self) -> bool {
         HttpSource::is_in_memory(self)
+    }
+
+    fn final_location(&self) -> Option<String> {
+        Some(self.url.to_string())
     }
 }

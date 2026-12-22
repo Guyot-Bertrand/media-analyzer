@@ -180,13 +180,33 @@ fn base_url(loc: &Location) -> Result<Url, OpenError> {
     }
 }
 
-/// Texte d'une ressource (au plus [`MAX_TEXT_BYTES`]) ; `opened` : source déjà ouverte et sa tête.
+/// Base des URI relatives d'une playlist lue depuis `requested` : l'URL finale de sa source
+/// (après redirection, RFC 3986 §5.1.3), sinon `requested`. Règle d'origine (Rulings 11 et 36) :
+/// une playlist demandée en http(s) garde une base http(s) ; toute autre URL finale est refusée
+/// (`ma-net` ne suit déjà que celles-là).
+fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
+    let Some(text) = src.final_location() else {
+        return Ok(requested.clone());
+    };
+    let web = |u: &Url| matches!(u.scheme(), "http" | "https");
+    match Url::parse(&text) {
+        Ok(u) if !web(requested) || web(&u) => Ok(u),
+        _ => Err(IoError::Net {
+            kind: NetErrorKind::Refused,
+            url: redact(requested),
+        }),
+    }
+}
+
+/// Texte d'une ressource (au plus [`MAX_TEXT_BYTES`]) et base de ses URI relatives
+/// ([`final_base`] de `requested`) ; `opened` : source déjà ouverte et sa tête.
 fn read_text(
     loc: &Location,
-    shown: &str,
+    requested: &Url,
     opened: Option<(&Source, &[u8])>,
     resolver: &Arc<dyn Resolver>,
-) -> Result<String, IoError> {
+) -> Result<(String, Url), IoError> {
+    let shown = redact(requested);
     let fresh;
     let (src, head) = if let Some((s, h)) = opened {
         (s, h)
@@ -198,15 +218,16 @@ fn read_text(
     if len > MAX_TEXT_BYTES {
         return Err(IoError::Net {
             kind: NetErrorKind::TooLarge,
-            url: shown.to_string(),
+            url: shown,
         });
     }
+    let base = final_base(src, requested)?;
     let bytes = if head.len() as u64 == len {
         head.to_vec()
     } else {
         read_range(src, 0..len)?
     };
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), base))
 }
 
 /// Genre d'échec réseau d'une erreur de lecture de playlist.
@@ -255,13 +276,15 @@ fn read_manifest(
     if cancel.load(Ordering::SeqCst) {
         return Err(OpenError::Abandoned);
     }
-    let base = base_url(loc)?;
-    let text = read_text(loc, &redact(&base), opened, resolver).map_err(open_error)?;
+    let requested = base_url(loc)?;
+    // URI relatives résolues contre l'URL finale (après redirection) ; l'emplacement montré
+    // reste celui qui a été demandé.
+    let (text, base) = read_text(loc, &requested, opened, resolver).map_err(open_error)?;
     let (playlist, findings) = ma_hls::parse(&text, &base).map_err(|_| OpenError::Unrecognized)?;
     let text: Arc<str> = Arc::from(text);
     let manifest = match playlist {
         Playlist::Media(media) => {
-            let mut m = media_only(loc, &base, media, findings);
+            let mut m = media_only(loc, &requested, media, findings);
             m.texts.insert("variant:0".to_string(), text);
             m
         }
@@ -487,8 +510,8 @@ fn from_master(
 /// Lit et analyse une playlist média.
 fn fetch_one(resolver: &Arc<dyn Resolver>, url: &Url) -> Raw {
     let loc = Location::Url(url.clone());
-    let text = read_text(&loc, &redact(url), None, resolver).map_err(|e| net_kind(&e))?;
-    match ma_hls::parse(&text, url) {
+    let (text, base) = read_text(&loc, url, None, resolver).map_err(|e| net_kind(&e))?;
+    match ma_hls::parse(&text, &base) {
         Ok((Playlist::Media(m), f)) => Ok((Arc::new(m), f, Arc::from(text))),
         Ok((Playlist::Master(_), _)) | Err(_) => Err(NetErrorKind::Protocol),
     }
