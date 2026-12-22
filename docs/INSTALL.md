@@ -62,7 +62,8 @@ intact, elle ne prouve pas son auteur.
 
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
 aussi les dépendances : bibliothèques FFmpeg et VA-API d'Ubuntu (24.04 et 26.04 ; VA-API seulement
-pour 22.04), WebKitGTK 4.1 et GTK 3 (la fenêtre), `xdg-utils`. Le paquet d'une autre version
+pour 22.04), WebKitGTK 4.1 et GTK 3 (la fenêtre), `xdg-utils`, `ca-certificates` (autorités
+du système, pour les URL HTTPS, section 4). Le paquet d'une autre version
 d'Ubuntu est refusé par `apt` (bibliothèques FFmpeg introuvables), sauf le paquet 22.04, qui
 s'installe aussi sur 24.04 (ci-dessous).
 
@@ -128,6 +129,22 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   - en ligne de commande : `media-analyzer chemin/du/fichier.ts` ;
   - depuis le gestionnaire de fichiers : clic droit sur un fichier MPEG-TS (`.ts`), « Ouvrir
     avec », « Media Analyzer » (l'entrée du menu déclare les types `video/mp2t`).
+- **Ouvrir une URL** (source HLS servie en HTTP ou HTTPS) : menu Fichier, « Ouvrir une URL… »
+  (Ctrl+U), ou le lien de l'écran d'accueil. Saisir l'adresse de la playlist maître ou d'une
+  playlist média (`https://exemple.invalid/live/master.m3u8`, par exemple) ; l'arbre montre les
+  variantes et les rendus du manifeste, et « Analyser » (ou un double-clic) analyse une variante.
+  Les segments téléchargés sont gardés dans le cache du dossier de travail (taille maximale :
+  Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
+  sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués
+  « reconstitué » dans les onglets Segments et Manifeste.
+- **HTTPS et certificats** : les certificats des serveurs sont vérifiés avec les autorités du
+  système (paquet `ca-certificates`, dépendance du paquet). Pour un serveur de laboratoire signé
+  par une autorité privée ou auto-signé, déclarer son fichier PEM dans Réglages › Réseau,
+  « Fichier de CA ou certificat » (par exemple `/home/demo/labo-ca.pem`) : il s'ajoute aux
+  autorités du système. En dernier recours, « Ignorer les erreurs de certificat » ouvre la
+  connexion sans vérification ; chaque hôte ainsi ouvert est signalé dans le rapport et par une
+  marque « Certificat ignoré » dans la barre d'état. Un certificat refusé donne le message
+  « Certificat refusé : la connexion sécurisée n'a pas pu être vérifiée ».
 - **Une seule fenêtre** : si une fenêtre est déjà ouverte dans la session, un 2e
   `media-analyzer fichier.ts` (ou « Ouvrir avec ») lui passe le fichier, la met au premier plan
   et rend la main aussitôt ; aucun 2e moteur ne démarre.
