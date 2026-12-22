@@ -69,9 +69,9 @@ pub struct ReportFilter {
     #[ts(optional = nullable)]
     pub text: Option<String>,
     /// Ajout v1 (M8a, Tâche 17c, UI.MANIFEST.01) : messages de cette ligne de cette playlist
-    /// seulement (ceux dont `ReportRow::manifest` la désigne). Sous ce critère, `muted` des
-    /// compteurs vaut 0 et chaque groupe compte ses messages enregistrés (`stored == total`) :
-    /// une occurrence en sourdine n'a pas de ligne, comme sous une recherche.
+    /// seulement (ceux dont `ReportRow::manifest` la désigne). Les compteurs gardent la sourdine
+    /// de la ligne (`muted` : ses occurrences non enregistrées ; groupes : `total` les compte) :
+    /// enregistrés plus en sourdine égalent le compteur de la ligne dans `ManifestLine`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub manifest: Option<ManifestPos>,

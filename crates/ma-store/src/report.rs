@@ -9,18 +9,21 @@
 //!   `arrival_source` : origine de l'heure d'arrivée dont dépend le contrôle (1 : estimée) ;
 //!   `manifest_playlist`, `manifest_line` : position d'un message de manifeste, recopiée de ses
 //!   paramètres `playlist` (texte) et `line` (entier) quand il a les deux, `NULL` sinon ;
-//! - `message_counts` : compteurs par `(run, id, pid, severity, family, sub_family)` (en pratique
-//!   une ligne par clé de sourdine), « aucun PID » valant `-1` : `stored` (enregistrés), `total`
+//! - `message_counts` : compteurs par `(run, id, pid, severity, family, sub_family,
+//!   manifest_playlist, manifest_line)` (en pratique une ligne par clé de sourdine, et par ligne
+//!   de manifeste pour un message de manifeste), « aucun PID » valant `-1`, « aucune ligne »
+//!   `('', -1)` : `stored` (enregistrés), `total`
 //!   (toutes les occurrences), `first_seq` (`seq` du premier message **enregistré** de la ligne,
 //!   `NULL` tant qu'aucun ne l'est : jamais celui d'un autre message), `first_occ` (rang de la
 //!   première occurrence parmi toutes les occurrences, enregistrées ou non : ordre des groupes).
 //!   Un groupe `(id, pid)` est la somme de ses lignes, toutes analyses confondues ; les compteurs
-//!   et les groupes restent exacts sous un filtre de gravité, de famille ou de sous-famille.
+//!   et les groupes restent exacts sous un filtre de gravité, de famille, de sous-famille ou de
+//!   ligne de manifeste (sourdine de la ligne comprise).
 //!
 //! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`, `(run, seq)`,
 //! `(decode_idx, pid)` partiel (messages d'une image), `(manifest_playlist, manifest_line)` partiel
-//! (filtre par ligne de manifeste : une page, ses compteurs et ses groupes ne lisent que les
-//! entrées de l'index de cette ligne). Un filtre de famille ou de sous-famille
+//! (filtre par ligne de manifeste : une page ne lit que les entrées de l'index de cette ligne ;
+//! ses compteurs et ses groupes, celles de `message_counts_manifest`). Un filtre de famille ou de sous-famille
 //! **seul** n'a pas d'index : une page parcourt la table par `seq` jusqu'à trouver `limit`
 //! messages, donc toute la table si la (sous-)famille est rare ou absente. Les familles sont 5 et
 //! couvrent en pratique de grandes parts du rapport ; un index de sous-famille sera ajouté si
@@ -96,9 +99,9 @@ pub struct ManifestSel {
 
 /// Filtre du rapport : chaque liste vide ne filtre pas ; les critères se combinent par ET, les
 /// valeurs d'une même liste par OU. `text` : recherche plein texte (mots en préfixe, par ET).
-/// `manifest` : messages de cette ligne de manifeste seulement ; compteurs et groupes sont alors
-/// comptés sur les messages enregistrés (`muted` vaut 0 : une occurrence en sourdine n'a pas de
-/// position en base), comme sous une recherche.
+/// `manifest` : messages de cette ligne de manifeste seulement ; compteurs et groupes restent lus
+/// sur `message_counts`, dont la clé porte la ligne : `muted` compte les occurrences de la ligne
+/// mises en sourdine.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MessageFilter {
     pub severities: Vec<Severity>,
@@ -123,12 +126,6 @@ impl MessageFilter {
             && self.ids.is_empty()
             && self.text.is_none()
             && self.manifest.is_none()
-    }
-
-    /// Compteurs et groupes lus sur `messages` (recherche `fts`, ou ligne de manifeste) et non
-    /// sur `message_counts`.
-    fn per_message(&self, fts: Option<&str>) -> bool {
-        fts.is_some() || self.manifest.is_some()
     }
 }
 
@@ -472,6 +469,7 @@ type CountKey = (
     Severity,
     Family,
     &'static str,
+    Option<(Box<str>, u32)>,
 );
 /// Clé de sourdine : `(analyse, id, pid)`.
 type MuteKey = (RunId, &'static str, Option<u16>);
@@ -540,6 +538,7 @@ impl ReportWriter {
         for m in msgs {
             let occ = self.occurrences;
             self.occurrences += 1;
+            let manifest = manifest_of(m);
             let k = self
                 .counts
                 .entry((
@@ -550,6 +549,7 @@ impl ReportWriter {
                     m.severity,
                     m.family,
                     m.sub_family,
+                    manifest.map(|(p, l)| (Box::from(p), l)),
                 ))
                 .or_insert(KeyCount {
                     stored: 0,
@@ -575,7 +575,6 @@ impl ReportWriter {
                 mark.execute(params![run, *rank / MARK_STEP, seq])?;
             }
             *rank += 1;
-            let manifest = manifest_of(m);
             st.execute(params![
                 seq,
                 m.id,
@@ -611,21 +610,24 @@ impl ReportWriter {
     pub(crate) fn finish(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare_cached(
             "INSERT OR REPLACE INTO message_counts(run, id, pid, program, severity, family,
-             sub_family, stored, total, first_seq, first_occ)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             sub_family, manifest_playlist, manifest_line, stored, total, first_seq, first_occ)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
-        for (&(run, id, pid, program, severity, family, sub_family), k) in &mut self.counts {
+        for ((run, id, pid, program, severity, family, sub_family, manifest), k) in &mut self.counts
+        {
             if !k.dirty {
                 continue;
             }
             st.execute(params![
                 run,
                 id,
-                pid_key(pid),
-                pid_key(program),
-                severity_code(severity),
-                family_code(family),
+                pid_key(*pid),
+                pid_key(*program),
+                severity_code(*severity),
+                family_code(*family),
                 sub_family,
+                manifest.as_ref().map_or("", |(p, _)| &**p),
+                manifest.as_ref().map_or(-1, |(_, l)| i64::from(*l)),
                 k.stored,
                 k.total,
                 k.first_seq,
@@ -686,8 +688,8 @@ impl Where {
             fts: fts.is_some(),
         };
         // Sous une ligne de manifeste, les autres critères ne sont pas cherchés dans leur index
-        // (`+colonne`) : la requête part toujours de `messages_manifest`, qui ne retient que les
-        // messages de la ligne (l'index de gravité, choisi sinon pour un `GROUP BY severity`,
+        // (`+colonne`) : la requête part toujours de l'index de la ligne (`messages_manifest`,
+        // `message_counts_manifest`), qui ne retient que les messages de la ligne (l'index de gravité, choisi sinon pour un `GROUP BY severity`,
         // parcourrait toutes les erreurs du rapport).
         let col = |c: &'static str| -> String {
             if f.manifest.is_some() {
@@ -711,9 +713,7 @@ impl Where {
         w.pids(&col("pid"), &f.pids, counts);
         w.any(&col("id"), f.ids.iter().map(|s| s.clone().into()));
         if let Some(m) = &f.manifest {
-            // Colonnes de `messages` seulement : `counts` est alors toujours faux
-            // (`MessageFilter::per_message`).
-            debug_assert!(!counts, "ligne de manifeste sur message_counts");
+            // Mêmes colonnes dans `messages` et `message_counts`.
             w.clauses
                 .push("manifest_playlist = ? AND manifest_line = ?".to_owned());
             w.args.push(m.playlist.clone().into());
@@ -1199,8 +1199,7 @@ pub(crate) fn counts_by_node(
         .collect())
 }
 
-/// Compteurs sous le filtre : depuis `message_counts` sans recherche ni ligne de manifeste,
-/// depuis `messages` avec.
+/// Compteurs sous le filtre : depuis `message_counts` sans recherche, depuis `messages` avec.
 pub(crate) fn counts(
     c: &Connection,
     f: &MessageFilter,
@@ -1229,9 +1228,8 @@ fn counts_query(
     f: &MessageFilter,
     fts: Option<&str>,
 ) -> rusqlite::Result<(String, Vec<Value>)> {
-    // Avec la recherche ou une ligne de manifeste, la requête porte sur `messages` (« aucun PID »
-    // y est `NULL`).
-    let per_message = f.per_message(fts);
+    // Avec la recherche, la requête porte sur `messages` (« aucun PID » y est `NULL`).
+    let per_message = fts.is_some();
     let w = Where::new(c, f, fts, !per_message)?;
     let sql = if per_message {
         format!(
@@ -1344,7 +1342,7 @@ fn groups_query(
     fts: Option<&str>,
     limit: Option<u32>,
 ) -> rusqlite::Result<(String, Vec<Value>)> {
-    let per_message = filter.per_message(fts);
+    let per_message = fts.is_some();
     let w = Where::new(conn, filter, fts, !per_message)?;
     let mut args = w.args.clone();
     args.push(Value::Integer(limit.map_or(-1, i64::from)));
@@ -1505,38 +1503,74 @@ mod tests {
         ];
         let uses_index = |what: &str, plan: &str| {
             assert!(
-                plan.contains(
-                    "USING INDEX messages_manifest (manifest_playlist=? AND manifest_line=?"
-                ),
+                plan.contains("_manifest (manifest_playlist=? AND manifest_line=?"),
                 "{what} : {plan}"
             );
-            assert!(!plan.contains("SCAN"), "{what} : {plan}");
-        };
-        for f in &filters {
-            for from in [
-                PageFrom::Start,
-                PageFrom::End,
-                PageFrom::After(10),
-                PageFrom::Before(1_000),
-            ] {
-                let (sql, args, _) = page_query(&c, f, None, from, 100).unwrap();
-                let plan = plan_of(&c, &sql, &args);
-                uses_index(&format!("page {from:?} {f:?}"), &plan);
-                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            // Aucun parcours de table (les sous-requêtes des groupes sont parcourues, elles ne
+            // portent que les compteurs de la ligne).
+            for table in ["SCAN messages", "SCAN message_counts"] {
+                assert!(!plan.contains(table), "{what} : {plan}");
             }
-            let (sql, args) = counts_query(&c, f, None).unwrap();
-            uses_index(&format!("compteurs {f:?}"), &plan_of(&c, &sql, &args));
-            let (sql, args) = groups_query(&c, f, None, Some(10)).unwrap();
-            uses_index(&format!("groupes {f:?}"), &plan_of(&c, &sql, &args));
-            // Rang d'une ligne (barre de défilement) : `OFFSET` dans l'index de la ligne.
-            let w = Where::new(&c, f, None, false).unwrap();
-            let sql = format!(
-                "SELECT seq FROM messages WHERE {} ORDER BY seq LIMIT 1 OFFSET ?",
-                w.sql()
-            );
-            let mut args = w.args;
-            args.push(0.into());
-            uses_index(&format!("rang {f:?}"), &plan_of(&c, &sql, &args));
+        };
+        // Sans statistiques (les bases de travail ne reçoivent jamais `ANALYZE`), puis avec.
+        for analyzed in [false, true] {
+            if analyzed {
+                c.execute_batch("ANALYZE").unwrap();
+            }
+            for f in &filters {
+                let what = |q: &str| format!("{q} {f:?} (ANALYZE : {analyzed})");
+                for from in [
+                    PageFrom::Start,
+                    PageFrom::End,
+                    PageFrom::After(10),
+                    PageFrom::Before(1_000),
+                ] {
+                    let (sql, args, _) = page_query(&c, f, None, from, 100).unwrap();
+                    let plan = plan_of(&c, &sql, &args);
+                    uses_index(&what(&format!("page {from:?}")), &plan);
+                    assert!(plan.contains("messages_manifest"), "{plan}");
+                    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+                }
+                // Compteurs et groupes : `message_counts`, sourdine de la ligne comprise (le tri
+                // du `GROUP BY` ne porte que sur les compteurs de la ligne).
+                let (sql, args) = counts_query(&c, f, None).unwrap();
+                let plan = plan_of(&c, &sql, &args);
+                uses_index(&what("compteurs"), &plan);
+                assert!(plan.contains("message_counts_manifest"), "{plan}");
+                let (sql, args) = groups_query(&c, f, None, Some(10)).unwrap();
+                let plan = plan_of(&c, &sql, &args);
+                uses_index(&what("groupes"), &plan);
+                assert!(plan.contains("message_counts_manifest"), "{plan}");
+                // Rang d'une ligne (barre de défilement) : `OFFSET` dans l'index de la ligne.
+                let w = Where::new(&c, f, None, false).unwrap();
+                let sql = format!(
+                    "SELECT seq FROM messages WHERE {} ORDER BY seq LIMIT 1 OFFSET ?",
+                    w.sql()
+                );
+                let mut args = w.args;
+                args.push(0.into());
+                uses_index(&what("rang"), &plan_of(&c, &sql, &args));
+            }
+            // Avec une recherche : l'index plein texte mène (comme toute recherche), chaque
+            // entrée jointe à son message par la clé ; jamais de parcours de `messages`.
+            let f = &filters[0];
+            for (sql, args) in [
+                {
+                    let (sql, args, _) =
+                        page_query(&c, f, Some("autre*"), PageFrom::Start, 100).unwrap();
+                    (sql, args)
+                },
+                counts_query(&c, f, Some("autre*")).unwrap(),
+                groups_query(&c, f, Some("autre*"), Some(10)).unwrap(),
+            ] {
+                let plan = plan_of(&c, &sql, &args);
+                assert!(plan.contains("messages_fts VIRTUAL TABLE"), "{plan}");
+                assert!(!plan.contains("SCAN messages "), "{plan}");
+                assert!(
+                    plan.contains("SEARCH messages USING INTEGER PRIMARY KEY"),
+                    "{plan}"
+                );
+            }
         }
     }
 

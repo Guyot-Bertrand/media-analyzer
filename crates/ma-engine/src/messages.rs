@@ -347,11 +347,51 @@ pub(crate) const EXPORT_FILTER_TEXT: MsgDef = MsgDef {
     id: "export-filter-text",
     params: &["text"],
 };
-/// Critère du filtre : ligne d'une playlist de manifeste (`playlist` : `master`, `variant` ou
-/// `rendition` ; `number` : rang de la variante ou du rendu, 0 pour la maître).
+/// Critère du filtre : ligne d'une playlist de manifeste (`line` : numéro déjà groupé par
+/// milliers ; `playlist` : nom court de la playlist, celui de l'interface).
 pub(crate) const EXPORT_FILTER_MANIFEST: MsgDef = MsgDef {
     id: "export-filter-manifest",
-    params: &["line", "playlist", "number"],
+    params: &["line", "playlist"],
+};
+/// Nom de la playlist maître.
+pub(crate) const EXPORT_PLAYLIST_MASTER: MsgDef = MsgDef {
+    id: "export-playlist-master",
+    params: &[],
+};
+/// Nom d'une variante dont le manifeste ne dit ni hauteur ni débit (rang `number`).
+pub(crate) const EXPORT_PLAYLIST_VARIANT: MsgDef = MsgDef {
+    id: "export-playlist-variant",
+    params: &["number"],
+};
+/// Nom d'un rendu inconnu du manifeste (rang `number`).
+pub(crate) const EXPORT_PLAYLIST_RENDITION: MsgDef = MsgDef {
+    id: "export-playlist-rendition",
+    params: &["number"],
+};
+/// Nature d'un rendu : audio.
+pub(crate) const EXPORT_RENDITION_AUDIO: MsgDef = MsgDef {
+    id: "export-rendition-audio",
+    params: &[],
+};
+/// Nature d'un rendu : vidéo.
+pub(crate) const EXPORT_RENDITION_VIDEO: MsgDef = MsgDef {
+    id: "export-rendition-video",
+    params: &[],
+};
+/// Nature d'un rendu : sous-titres.
+pub(crate) const EXPORT_RENDITION_SUBTITLES: MsgDef = MsgDef {
+    id: "export-rendition-subtitles",
+    params: &[],
+};
+/// Nature d'un rendu : sous-titres codés.
+pub(crate) const EXPORT_RENDITION_CLOSED_CAPTIONS: MsgDef = MsgDef {
+    id: "export-rendition-closed-captions",
+    params: &[],
+};
+/// Nom d'un rendu : nature et langue.
+pub(crate) const EXPORT_RENDITION_LANG: MsgDef = MsgDef {
+    id: "export-rendition-lang",
+    params: &["kind", "language"],
 };
 /// Titre de colonne : Type.
 pub(crate) const EXPORT_COL_TYPE: MsgDef = MsgDef {
@@ -1075,6 +1115,14 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FILTER_SEPARATOR,
     EXPORT_FILTER_TEXT,
     EXPORT_FILTER_MANIFEST,
+    EXPORT_PLAYLIST_MASTER,
+    EXPORT_PLAYLIST_VARIANT,
+    EXPORT_PLAYLIST_RENDITION,
+    EXPORT_RENDITION_AUDIO,
+    EXPORT_RENDITION_VIDEO,
+    EXPORT_RENDITION_SUBTITLES,
+    EXPORT_RENDITION_CLOSED_CAPTIONS,
+    EXPORT_RENDITION_LANG,
     EXPORT_COL_TYPE,
     EXPORT_COL_FAMILY,
     EXPORT_COL_SUB_FAMILY,

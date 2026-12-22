@@ -1587,9 +1587,9 @@ export type ReportFilter = { severities?: Array<Severity>, families?: Array<Fami
 ids?: Array<string>, text?: string | null,
 /**
  * Ajout v1 (M8a, Tâche 17c, UI.MANIFEST.01) : messages de cette ligne de cette playlist
- * seulement (ceux dont `ReportRow::manifest` la désigne). Sous ce critère, `muted` des
- * compteurs vaut 0 et chaque groupe compte ses messages enregistrés (`stored == total`) :
- * une occurrence en sourdine n'a pas de ligne, comme sous une recherche.
+ * seulement (ceux dont `ReportRow::manifest` la désigne). Les compteurs gardent la sourdine
+ * de la ligne (`muted` : ses occurrences non enregistrées ; groupes : `total` les compte) :
+ * enregistrés plus en sourdine égalent le compteur de la ligne dans `ManifestLine`.
  */
 manifest?: ManifestPos | null, };
 
@@ -2139,7 +2139,9 @@ export type ManifestPos = { playlist: ManifestRef, line: number, };
 export type ManifestLineKind = { "type": "original", line: number, } | { "type": "reconstructed", segment: number, };
 
 /**
- * Ligne du texte d'une playlist, avec les messages qui la citent.
+ * Ligne du texte d'une playlist, avec les messages qui la citent : `errors`, `warnings` et
+ * `infos` comptent toutes les occurrences du contrôle, enregistrées au rapport ou en sourdine
+ * (le rapport filtré sur la ligne en montre la somme : lignes plus `muted`).
  */
 export type ManifestLine = { kind: ManifestLineKind, text: string, errors: number, warnings: number, infos: number, };
 

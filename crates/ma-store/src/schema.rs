@@ -22,8 +22,10 @@
 //!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ;
 //! - `message_marks` : `seq` du message de rang `k × MARK_STEP` de chaque analyse (rang d'une
 //!   ligne du rapport sans `OFFSET` long), index `(run, seq)` (plus grande marque sous un `seq`) ;
-//! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family)`
-//!   (sourdine par `(run, id, pid)`), « aucun PID » et « aucun programme » = -1 ;
+//! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family,
+//!   manifest_playlist, manifest_line)` (sourdine par `(run, id, pid)`), « aucun PID » et « aucun
+//!   programme » = -1, « aucune ligne de manifeste » = `('', -1)` ; index `(manifest_playlist,
+//!   manifest_line)` (compteurs et sourdine d'une ligne) ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
 //! - `runs` : analyse courante de chaque genre (voir `runs.rs`) ;
 //! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
@@ -33,10 +35,11 @@
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
 //!
-//! Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` et
-//! leur index partiel ; la 15 (M8a, Tâche 13) avait ajouté la table `events`, la 14 (M8-0)
-//! `track_segments` et l'index partiel des unités sans instant. Une base n'est jamais rouverte
-//! (jetable, créée à l'ouverture d'une session) : aucune migration.
+//! Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` (et
+//! leur index partiel) et de `message_counts` (dans la clé, et leur index) ; la 15 (M8a, Tâche 13)
+//! avait ajouté la table `events`, la 14 (M8-0) `track_segments` et l'index partiel des unités
+//! sans instant. Une base n'est jamais rouverte (jetable, créée à l'ouverture d'une session) :
+//! aucune migration.
 
 use rusqlite::Connection;
 
@@ -125,10 +128,14 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE message_counts(
              run INTEGER NOT NULL, id TEXT NOT NULL, pid INTEGER NOT NULL,
              program INTEGER NOT NULL, severity INTEGER NOT NULL, family INTEGER NOT NULL,
-             sub_family TEXT NOT NULL,
+             sub_family TEXT NOT NULL, manifest_playlist TEXT NOT NULL DEFAULT '',
+             manifest_line INTEGER NOT NULL DEFAULT -1,
              stored INTEGER NOT NULL, total INTEGER NOT NULL, first_seq INTEGER,
              first_occ INTEGER NOT NULL,
-             PRIMARY KEY(run, id, pid, program, severity, family, sub_family)) WITHOUT ROWID;
+             PRIMARY KEY(run, id, pid, program, severity, family, sub_family, manifest_playlist,
+                         manifest_line)) WITHOUT ROWID;
+         CREATE INDEX message_counts_manifest
+             ON message_counts(manifest_playlist, manifest_line);
          CREATE VIRTUAL TABLE messages_fts USING fts5(
              text, content = '', tokenize = 'unicode61 remove_diacritics 2');
          CREATE TABLE runs(

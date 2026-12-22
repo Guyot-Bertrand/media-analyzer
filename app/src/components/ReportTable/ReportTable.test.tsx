@@ -13,6 +13,7 @@ import { useTheme } from "../../theme";
 import { renderWithApp } from "../../test/render";
 import { MAX_SCROLL_PX } from "./pages";
 import { ReportTable } from "./ReportTable";
+import { filterReportByLine } from "./reveal";
 
 /** Hauteur visible simulée de la liste (jsdom ne calcule aucune mise en page) : 20 lignes. */
 const VIEWPORT = 440;
@@ -404,6 +405,34 @@ describe("report table", () => {
     expect(screen.queryByTestId("report-line-filter")).toBeNull();
     expect(screen.getByTestId("report-chip-error")).toHaveFocus();
     await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ severities: ["error"] }));
+  });
+
+  test("each new line filter clears the other filters, even after the pill was removed", async () => {
+    covers("UI.MANIFEST.01");
+    const at = (line: number) => ({ playlist: { type: "variant" as const, variant: 1 }, line });
+    const { transport } = syntheticReportEngine({
+      rowsOf: (f) => (f?.manifest != null ? { count: 1, row: () => syntheticReportRow(f.manifest?.line ?? 0) } : { count: 30, row: (r) => syntheticReportRow(r) }),
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready, locale: "en" });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    // Ligne 5, pastille retirée, filtre Info, puis ligne 7 : le filtre Info est levé.
+    act(() => filterReportByLine(store, at(5)));
+    await waitFor(() => expect(seqs()).toEqual([5]));
+    fireEvent.click(screen.getByTestId("report-line-filter"));
+    expect(store.getState().reportLine).toBeNull();
+    fireEvent.click(screen.getByTestId("report-chip-info"));
+    expect(screen.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "true");
+    act(() => filterReportByLine(store, at(7)));
+    await waitFor(() => expect(seqs()).toEqual([7]));
+    expect(screen.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "false");
+    expect(pageRequests(transport).at(-1)?.filter).toEqual({ manifest: at(7) });
+    // Encore une fois : même ligne reposée après un retrait.
+    fireEvent.click(screen.getByTestId("report-line-filter"));
+    fireEvent.click(screen.getByTestId("report-chip-info"));
+    act(() => filterReportByLine(store, at(7)));
+    await waitFor(() => expect(screen.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "false"));
+    expect(seqs()).toEqual([7]);
   });
 
   test("a failed read is shown as a failure, never as no message", async () => {

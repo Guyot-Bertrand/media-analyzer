@@ -18,6 +18,8 @@ same_text = [
     "data-stat-intra",
     "data-track-scte35",
     "data-tref",
+    "export-rendition-audio",
+    "export-rendition-lang",
     "fmt-h264",
     "fmt-hevc",
     "fmt-mpeg2",

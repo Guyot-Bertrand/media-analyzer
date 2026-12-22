@@ -12,8 +12,8 @@ use ma_engine::Engine;
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, ExportFormat, FamilyName, JobResult, JobState, Locale,
     ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings, Reply,
-    ReportExport, ReportFilter, ReportFrom, RunState, SessionId, SessionState, Settings,
-    StructureNode,
+    ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId, SessionState,
+    Settings, StructureNode,
 };
 use ma_engine::events::EventReceiver;
 use ma_testkit::hls::{HlsFixture, HlsSpec};
@@ -387,8 +387,11 @@ fn report_row_has_manifest_line() {
 }
 
 /// Variante 0 de la fixture principale analysée, contrôle fini, avec deux `EXTINF` au-delà de
-/// `EXT-X-TARGETDURATION` (deux lignes en message).
-fn two_long_extinf() -> (HlsFixture, TestServer, common::TestEngine, SessionId) {
+/// `EXT-X-TARGETDURATION` (deux lignes en message) ; sourdine après `mute_after` messages d'un
+/// même type (`None` : celle des réglages par défaut).
+fn two_long_extinf(
+    mute_after: Option<u32>,
+) -> (HlsFixture, TestServer, common::TestEngine, SessionId) {
     let fx = HlsFixture::build(&main_spec());
     let playlist = fx.dir().join(fx.media(0));
     let text = std::fs::read_to_string(&playlist).expect("playlist");
@@ -399,6 +402,13 @@ fn two_long_extinf() -> (HlsFixture, TestServer, common::TestEngine, SessionId) 
     .expect("playlist modifiée");
     let server = serve(&fx);
     let t = engine_with_ffmpeg();
+    if let Some(n) = mute_after {
+        let s = Settings {
+            report: ReportSettings { mute_after: n },
+            ..t.settings()
+        };
+        t.set_settings(s).expect("réglages");
+    }
     let id = open_main(&t, &server, &fx);
     let id = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, id);
@@ -433,7 +443,7 @@ fn export_text(t: &common::TestEngine, id: SessionId, filter: ReportFilter) -> S
 #[ma_trace::covers("UI.MANIFEST.01", "RPT.POS.01")]
 #[test]
 fn report_filters_by_manifest_line() {
-    let (_fx, _server, t, id) = two_long_extinf();
+    let (_fx, _server, t, id) = two_long_extinf(None);
     let page = |filter: ReportFilter| {
         value(
             &t,
@@ -533,11 +543,79 @@ fn report_filters_by_manifest_line() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(
         lines[2],
-        format!("Filter: line {} of the playlist of variant 0", pos.line)
+        // Nom de la playlist : celui de l'interface (hauteur de la variante).
+        format!("Filter: line {} of 1080p", pos.line)
     );
     // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), une vide, les titres, puis les
     // messages.
     assert_eq!(lines.len(), 7 + want.len(), "{out}");
+}
+
+/// Sourdine sous le filtre par ligne (Tâche 17c, correction 1) : le 2e `EXTINF` trop long dépasse
+/// le seuil (1) ; sa ligne n'a aucun message enregistré, mais ses compteurs disent l'occurrence en
+/// sourdine, et chaque ligne de la marge égale ses messages enregistrés plus ceux en sourdine.
+#[ma_trace::covers("UI.MANIFEST.01", "RPT.MUTE.01")]
+#[test]
+fn manifest_line_counts_its_muted_occurrences() {
+    let (_fx, _server, t, id) = two_long_extinf(Some(1));
+    let all = value(
+        &t,
+        t.report_page(id, ReportFilter::default(), ReportFrom::Start, 500),
+        JobResult::into_report_page,
+    );
+    let text = value(
+        &t,
+        t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
+        JobResult::into_manifest_text,
+    );
+    let mut lines_with_messages = 0;
+    let mut muted_lines = 0;
+    for l in &text.lines {
+        let ManifestLineKind::Original { line } = l.kind else {
+            continue;
+        };
+        let margin = u64::from(l.errors + l.warnings + l.infos);
+        if margin == 0 {
+            continue;
+        }
+        lines_with_messages += 1;
+        let pos = ManifestPos {
+            playlist: ManifestRef::Variant { variant: 0 },
+            line,
+        };
+        let filter = ReportFilter {
+            manifest: Some(pos),
+            ..ReportFilter::default()
+        };
+        let c = value(
+            &t,
+            t.report_counts(id, filter.clone()),
+            JobResult::into_report_counts,
+        );
+        let page = value(
+            &t,
+            t.report_page(id, filter, ReportFrom::Start, 500),
+            JobResult::into_report_page,
+        );
+        let stored = c.errors + c.warnings + c.infos;
+        assert_eq!(page.total, stored, "ligne {line}");
+        assert_eq!(page.rows.len() as u64, stored, "ligne {line}");
+        // Marge = enregistrés + en sourdine : aucun plafond silencieux.
+        assert_eq!(stored + c.muted, margin, "ligne {line}");
+        if stored == 0 {
+            muted_lines += 1;
+            assert!(c.muted > 0, "ligne {line}");
+        }
+    }
+    assert!(lines_with_messages >= 2, "{lines_with_messages}");
+    // Le 2e `EXTINF` trop long : sa ligne n'a que l'occurrence en sourdine.
+    assert!(muted_lines >= 1, "{muted_lines}");
+    let over = all
+        .rows
+        .iter()
+        .filter(|r| r.description.id == "hls-extinf-over-target")
+        .count();
+    assert_eq!(over, 1);
 }
 
 #[ma_trace::covers("HLS.CHECK.15")]

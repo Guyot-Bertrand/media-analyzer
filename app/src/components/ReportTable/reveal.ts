@@ -35,6 +35,9 @@ function showReport(store: StoreApi<AppState>): void {
   if (hidden.report) s.updatePrefs({ hidden: { ...hidden, report: false } });
 }
 
+/** Numéro de la dernière pose du filtre par ligne, croissant pour toute la vie de l'application. */
+let lineNonce = 0;
+
 /**
  * Filtre le rapport sur la ligne `pos` d'une playlist du manifeste (compteur de la marge de la vue
  * Manifeste, UI.MANIFEST.01) : critère `manifest` du moteur, pastille retirable dans le rapport, les
@@ -43,7 +46,9 @@ function showReport(store: StoreApi<AppState>): void {
 export function filterReportByLine(store: StoreApi<AppState>, pos: ManifestPos): void {
   const s = store.getState();
   if (s.sessionId === null) return;
-  store.setState({ reportLine: { pos, nonce: (s.reportLine?.nonce ?? 0) + 1 } });
+  // Jamais remis à zéro (un retrait du filtre ne fait pas reprendre une valeur déjà vue).
+  lineNonce += 1;
+  store.setState({ reportLine: { pos, nonce: lineNonce } });
   showReport(store);
 }
 

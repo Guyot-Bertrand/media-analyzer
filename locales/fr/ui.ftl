@@ -562,6 +562,11 @@ report-empty = Aucun message
 report-empty-body = Aucun message enregistré pour ce fichier.
 report-empty-filtered = Aucun message ne correspond aux filtres
 report-empty-filtered-body = Modifier les filtres ou la recherche.
+report-empty-muted = { $n ->
+    [one] { $count } occurrence en sourdine
+   *[other] { $count } occurrences en sourdine
+}
+report-empty-muted-body = Elles sont comptées sans être listées : au-delà du seuil de sourdine des réglages, les occurrences suivantes d’un même type ne sont plus enregistrées.
 report-empty-running = Aucun message pour l’instant
 report-empty-running-body = Analyse en cours : les messages arrivent au fil de l’analyse.
 
@@ -1615,7 +1620,7 @@ manifest-margin-tip = Ligne { $line } : { $errors ->
     [0] aucune information
     [one] 1 information
    *[other] { $infos } informations
-}. Clic : filtrer le rapport sur cette ligne
+}. Occurrences en sourdine comprises. Clic : filtrer le rapport sur cette ligne
 manifest-legend-line = n° de ligne du fichier
 manifest-legend-margin = messages du rapport sur la ligne (clic : filtrer le rapport sur la ligne)
 report-line-filter = ligne { $line } de { $playlist }

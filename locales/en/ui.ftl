@@ -562,6 +562,11 @@ report-empty = No message
 report-empty-body = No message recorded for this file.
 report-empty-filtered = No message matches the filters
 report-empty-filtered-body = Change the filters or the search.
+report-empty-muted = { $n ->
+    [one] { $count } muted occurrence
+   *[other] { $count } muted occurrences
+}
+report-empty-muted-body = They are counted but not listed: past the mute threshold of the settings, further occurrences of the same message are no longer recorded.
 report-empty-running = No message yet
 report-empty-running-body = Analysis running: messages arrive as the analysis proceeds.
 
@@ -1615,7 +1620,7 @@ manifest-margin-tip = Line { $line }: { $errors ->
     [0] no information messages
     [one] 1 information message
    *[other] { $infos } information messages
-}. Click: filter the report on this line
+}. Muted occurrences included. Click: filter the report on this line
 manifest-legend-line = file line number
 manifest-legend-margin = report messages on the line (click: filter the report on the line)
 report-line-filter = line { $line } of { $playlist }
