@@ -328,3 +328,53 @@
   bottom: 3px;
   line-height: 0;
 }
+
+/* Contenu OTT (UI.OTT.TREE.01) : cadenas du contenu chiffré (HLS.ENC.01, jamais un état d'erreur :
+   couleur de texte, pas celle d'une LED), marque « direct », erreur d'accès, action de la variante. */
+.st-lock {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-2);
+}
+
+.st-live {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+
+.st-error {
+  color: var(--err);
+}
+
+.st-row.st-analyzed .st-label {
+  font-weight: 600;
+}
+
+.st-action {
+  flex: none;
+  align-self: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.st-action:hover {
+  background: var(--bg-hover);
+}
+
+.st-action:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}

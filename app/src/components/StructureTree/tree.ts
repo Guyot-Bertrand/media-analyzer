@@ -3,7 +3,8 @@
 // où le moteur le met), état agrégé du moteur. Seul ajout : la ligne du PID porteur du PCR d'un
 // programme quand ce PID n'est pas un de ses flux (PCR sur PID dédié, STRUCT.TREE.02) ; elle n'a
 // pas d'état propre (ses messages comptent dans celui du programme).
-import type { NodeState, StructureNode } from "@contract";
+import type { NodeKind, NodeState, StructureNode } from "@contract";
+import { formatInt, formatTrimmed } from "../../i18n/format";
 import type { LedState } from "../Led/Led";
 
 /** PID nul (ISO/IEC 13818-1 §2.4.3.3) : un PCR_PID de 0x1FFF dit « aucun PCR ». */
@@ -30,6 +31,9 @@ export const TREE_ICONS = {
   sub: "M3 5h18v14H3zM7 13h4M13 13h4M7 16h10",
   data: "M4 6h16M4 12h16M4 18h10",
 } as const;
+
+/** Cadenas du contenu chiffré (tracé 24 × 24) : anse puis corps. */
+export const LOCK_PATH = "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z";
 
 export type TreeIcon = keyof typeof TREE_ICONS;
 
@@ -209,9 +213,15 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
   return rows;
 }
 
-/** Programmes, flux élémentaires et tables PSI/SI de l'arbre (pied du panneau). */
-export function treeCounts(root: StructureNode): { programs: number; streams: number; tables: number } {
-  const out = { programs: 0, streams: 0, tables: 0 };
+/** Programmes, flux élémentaires, tables PSI/SI, variantes et rendus de l'arbre (pied du panneau). */
+export function treeCounts(root: StructureNode): {
+  programs: number;
+  streams: number;
+  tables: number;
+  variants: number;
+  renditions: number;
+} {
+  const out = { programs: 0, streams: 0, tables: 0, variants: 0, renditions: 0 };
   const visit = (node: StructureNode): void => {
     switch (node.kind.type) {
       case "program":
@@ -224,6 +234,12 @@ export function treeCounts(root: StructureNode): { programs: number; streams: nu
       case "cat":
       case "sdt":
         out.tables += 1;
+        break;
+      case "variant":
+        out.variants += 1;
+        break;
+      case "rendition":
+        out.renditions += 1;
         break;
       default:
         break;
@@ -242,9 +258,60 @@ export const LED_OF_STATE: Record<NodeState, LedState> = {
   pending: "run",
 };
 
-/** LED d'une ligne : toujours l'état agrégé du moteur ; aucune pour la ligne d'un PCR dédié. */
+/**
+ * LED d'une ligne : l'état agrégé du moteur ; aucune pour la ligne d'un PCR dédié. Une variante dont
+ * la playlist est injoignable est en erreur, même si le moteur ne lui compte aucun message.
+ */
 export function rowLed(row: TreeRow): LedState | null {
-  return row.node === null ? null : LED_OF_STATE[row.node.state];
+  if (row.node === null) return null;
+  if (row.node.kind.type === "variant" && row.node.kind.error !== null) return "err";
+  return LED_OF_STATE[row.node.state];
+}
+
+type Variant = Extract<NodeKind, { type: "variant" }>;
+
+/** Débit d'une variante : « 6 Mb/s », « 800 kb/s » (unités normatives, jamais traduites). */
+function bandwidthLabel(bits: number, l: "fr" | "en"): string {
+  return bits >= 1_000_000 ? `${formatTrimmed(bits / 1_000_000, l)} Mb/s` : `${formatInt(Math.round(bits / 1000), l)} kb/s`;
+}
+
+/**
+ * Libellé technique d'une variante : « 1080p · 6 Mb/s · avc1.640028 » ; ce que le manifeste ne dit
+ * pas est omis (`null` si rien n'est dit : l'interface donne alors le numéro).
+ */
+export function variantLabel(k: Variant, l: "fr" | "en"): string | null {
+  const parts: string[] = [];
+  if (k.resolution !== null) parts.push(`${k.resolution[1]}p`);
+  if (k.bandwidth !== null) parts.push(bandwidthLabel(k.bandwidth, l));
+  if (k.codecs !== null && k.codecs !== "") parts.push(k.codecs);
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+/** Durée en secondes pour une ligne d'information : « 45 s », « 4 min 30 », « 1 h 05 ». */
+export function durationLabel(seconds: number): { text: string } {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return { text: `${total} s` };
+  const two = (v: number): string => String(v).padStart(2, "0");
+  if (total < 3600) {
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return { text: s === 0 ? `${m} min` : `${m} min ${two(s)}` };
+  }
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  return { text: m === 0 ? `${h} h` : `${h} h ${two(m)}` };
+}
+
+/** Contenu chiffré du fichier ouvert : manifeste à clé, ou variante analysée chiffrée (marque de la barre d'état). */
+export function isEncrypted(root: StructureNode | null): boolean {
+  if (root === null) return false;
+  const visit = (node: StructureNode): boolean => {
+    const k = node.kind;
+    if (k.type === "manifest" && k.encrypted) return true;
+    if (k.type === "variant" && k.analyzed && k.encrypted) return true;
+    return node.children.some(visit);
+  };
+  return visit(root);
 }
 
 /** Flux de l'arbre pour le rail replié (STRUCT.TREE.08) : toutes les lignes de flux, repliées ou non. */

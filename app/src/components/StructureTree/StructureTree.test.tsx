@@ -5,7 +5,7 @@ import type { Structure } from "@contract";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
-import { syntheticTree } from "../../test/fixtures/syntheticTree";
+import { ottVariant, syntheticOttTree, syntheticTree } from "../../test/fixtures/syntheticTree";
 import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
 import { AppShell } from "../AppShell/AppShell";
@@ -362,5 +362,288 @@ describe("structure rail", () => {
     // Le bouton du rail déplie l'arbre.
     fireEvent.click(within(rail).getByRole("button", { name: "Afficher le panneau Structure" }));
     expect(screen.getByTestId("panel-structure")).toBeInTheDocument();
+  });
+});
+
+describe("OTT nodes", () => {
+  const ott = (structure: Structure): FakeTransport =>
+    new FakeTransport()
+      .on("structure", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: structure,
+      }))
+      .on("analyze_variant", () => 2)
+      .on("select_video", (r) => ({ session: r.session, value: null }));
+  const label = (node: string): string =>
+    within(row(node)).getByTestId("tree-label").textContent ?? "";
+
+  test("a variant is labelled with its resolution, bitrate and codecs", async () => {
+    covers("UI.OTT.TREE.01");
+    renderWithApp(<Harness />, {
+      transport: ott(
+        syntheticOttTree([
+          ottVariant(1),
+          ottVariant(2, { resolution: null, bandwidth: 800_000, codecs: null }),
+          ottVariant(3, { resolution: null, bandwidth: null, codecs: null }),
+        ]),
+      ),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(5));
+    expect(label("variant:1")).toBe("1080p · 6 Mb/s · avc1.640028");
+    expect(label("variant:2")).toBe("800 kb/s");
+    expect(label("variant:3")).toBe("Variante 3");
+    expect(label("rendition:0")).toBe("Audio fra · aud");
+    expect(within(row("variant:1")).getByTestId("tree-info").textContent).toBe("durée listée : 1 min");
+    expect(screen.getByTestId("tree-footer")).toHaveTextContent(
+      "3 variantes · 1 rendu",
+    );
+  });
+
+  test("a reconstructed duration is told only when measured", async () => {
+    covers("UI.OTT.TREE.01");
+    renderWithApp(<Harness />, {
+      transport: ott(
+        syntheticOttTree([
+          ottVariant(1, { reconstructed_s: 270 }),
+          ottVariant(2, { reconstructed: 45 }),
+        ]),
+      ),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(within(row("variant:1")).getByTestId("tree-info").textContent).toBe("durée listée : 1 min + reconstituée : 4 min 30");
+    expect(within(row("variant:2")).getByTestId("tree-info").textContent).toBe("durée listée : 1 min + 45 segments reconstitués");
+  });
+
+  test("the analyze button and Enter ask the engine to analyze the variant, which waits unmarked", async () => {
+    covers("UI.OTT.TREE.01");
+    let release: (id: number) => void = () => undefined;
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: syntheticOttTree([ottVariant(1), ottVariant(2)]),
+      }))
+      .on(
+        "analyze_variant",
+        () => new Promise<number>((resolve) => (release = resolve)),
+      );
+    renderWithApp(<Harness />, { transport, state: READY });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(
+      within(row("variant:1")).getByTestId("tree-analyze-variant"),
+    ).toHaveTextContent("Analyser cette variante");
+    // Un seul arrêt de tabulation : le bouton n'en est pas un.
+    expect(
+      within(row("variant:1")).getByTestId("tree-analyze-variant"),
+    ).toHaveAttribute("tabindex", "-1");
+    fireEvent.click(
+      within(row("variant:1")).getByTestId("tree-analyze-variant"),
+    );
+    expect(
+      transport.calls
+        .filter((c) => c.method === "analyze_variant")
+        .map((c) => c.request),
+    ).toEqual([{ session: 1, variant: 1 }]);
+    // En attente de la reconstitution : LED « en cours », pas « analysée ».
+    await waitFor(() =>
+      expect(row("variant:1")).toHaveAttribute("data-led", "run"),
+    );
+    expect(row("variant:1")).not.toHaveAttribute("aria-current");
+    expect(row("variant:1")).toHaveAttribute("aria-busy", "true");
+    expect(
+      within(row("variant:1")).getByTestId("tree-variant-state"),
+    ).toHaveTextContent("Analyse en attente de la reconstitution des segments");
+    expect(
+      within(row("variant:1")).queryByTestId("tree-analyze-variant"),
+    ).toBeNull();
+    await act(() => {
+      release(2);
+      return Promise.resolve();
+    });
+    // Entrée sur le nœud focalisé : même appel, pour la variante 2.
+    const tree = screen.getByTestId("tree");
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    fireEvent.keyDown(tree, { key: "Enter" });
+    expect(
+      transport.calls
+        .filter((c) => c.method === "analyze_variant")
+        .map((c) => c.request),
+    ).toEqual([
+      { session: 1, variant: 1 },
+      { session: 1, variant: 2 },
+    ]);
+  });
+
+  test("a refused analysis is told with its reason", async () => {
+    covers("UI.OTT.TREE.01");
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: syntheticOttTree(),
+      }))
+      .on(
+        "analyze_variant",
+        () => ({ type: "invalid_request", field: "variant" }) as never,
+      );
+    renderWithApp(<Harness />, { transport, state: READY });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    fireEvent.click(
+      within(row("variant:1")).getByTestId("tree-analyze-variant"),
+    );
+    await waitFor(() =>
+      expect(
+        within(row("variant:1")).getByTestId("tree-variant-state"),
+      ).toHaveAttribute("data-state", "failed"),
+    );
+    expect(row("variant:1")).toHaveAttribute("data-led", "err");
+    expect(
+      within(row("variant:1")).getByTestId("tree-analyze-variant"),
+    ).toBeInTheDocument();
+  });
+
+  test("the analyzed variant is marked", async () => {
+    covers("UI.OTT.TREE.01");
+    renderWithApp(<Harness />, {
+      transport: ott(
+        syntheticOttTree([ottVariant(1, { analyzed: true }), ottVariant(2)]),
+      ),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(row("variant:1")).toHaveAttribute("aria-current", "true");
+    expect(row("variant:2")).not.toHaveAttribute("aria-current");
+    expect(
+      within(row("variant:1")).queryByTestId("tree-analyze-variant"),
+    ).toBeNull();
+    expect(
+      within(row("variant:2")).getByTestId("tree-analyze-variant"),
+    ).toBeInTheDocument();
+  });
+
+  test("an encrypted manifest and variant show a lock with its tooltip", async () => {
+    covers("UI.OTT.TREE.01", "HLS.ENC.01");
+    renderWithApp(<Harness />, {
+      transport: ott(
+        syntheticOttTree([ottVariant(1, { encrypted: true }), ottVariant(2)], {
+          encrypted: true,
+        }),
+      ),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    const locks = screen.getAllByTestId("tree-lock");
+    expect(locks).toHaveLength(2);
+    expect(
+      within(row("manifest")).getByTestId("tree-lock"),
+    ).toBeInTheDocument();
+    expect(
+      within(row("variant:1")).getByTestId("tree-lock"),
+    ).toBeInTheDocument();
+    expect(within(row("variant:2")).queryByTestId("tree-lock")).toBeNull();
+    expect(locks[0]).toHaveAttribute(
+      "data-tip",
+      "Contenu chiffré\u00a0: images indexées et navigables, jamais décodées",
+    );
+    expect(locks[0]).toHaveAccessibleName("Chiffré");
+    // Le chiffrement n'est pas un état d'erreur.
+    expect(row("variant:1")).toHaveAttribute("data-led", "ok");
+  });
+
+  test("no lock when nothing is encrypted", async () => {
+    covers("HLS.ENC.01");
+    renderWithApp(<Harness />, {
+      transport: ott(syntheticOttTree()),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(screen.queryByTestId("tree-lock")).toBeNull();
+  });
+
+  test("an audio rendition says audio analysis comes with M9 once analyzed", async () => {
+    covers("UI.OTT.TREE.01");
+    const { unmount } = renderWithApp(<Harness />, {
+      transport: ott(syntheticOttTree()),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(screen.queryByTestId("tree-m9")).toBeNull();
+    unmount();
+    renderWithApp(<Harness />, {
+      transport: ott(syntheticOttTree([ottVariant(1)], {}, true)),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(within(row("rendition:0")).getByTestId("tree-m9")).toHaveTextContent(
+      "analyse audio avec M9",
+    );
+    expect(row("rendition:0")).toHaveAttribute("aria-current", "true");
+  });
+
+  test("a failed variant has a red LED and its error in the tooltip, without credentials", async () => {
+    covers("UI.OTT.TREE.01");
+    const error = "HTTP 404 sur https://user:secret@cdn.test/360p/index.m3u8";
+    renderWithApp(<Harness />, {
+      transport: ott(
+        syntheticOttTree([
+          ottVariant(1, { error, resolution: [640, 360], bandwidth: 800_000 }),
+        ]),
+      ),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(row("variant:1")).toHaveAttribute("data-led", "err");
+    const tip = row("variant:1").getAttribute("data-tip") ?? "";
+    expect(tip).toContain("Playlist de la variante injoignable");
+    expect(tip).toContain("https://cdn.test/360p/index.m3u8");
+    expect(tip).not.toContain("secret");
+    expect(row("variant:1").textContent).not.toContain("secret");
+    expect(
+      within(row("variant:1")).getByTestId("tree-variant-state"),
+    ).toHaveTextContent("https://cdn.test/360p/index.m3u8");
+  });
+
+  test("five variants of 1800 segments make only manifest, variant and rendition nodes", async () => {
+    covers("UI.OTT.TREE.01");
+    const variants = [1, 2, 3, 4, 5].map((n) =>
+      ottVariant(n, { reconstructed: 1800, listed_s: 10800 }),
+    );
+    renderWithApp(<Harness />, {
+      transport: ott(syntheticOttTree(variants)),
+      state: READY,
+    });
+    await waitFor(() => expect(rows()).toHaveLength(7));
+    expect(rows().map((r) => r.dataset["node"]?.split(":")[0])).toEqual([
+      "manifest",
+      "variant",
+      "variant",
+      "variant",
+      "variant",
+      "variant",
+      "rendition",
+    ]);
+    expect(within(row("variant:1")).getByTestId("tree-info").textContent).toBe("durée listée : 3 h + 1\u202f800 segments reconstitués");
+  });
+
+  test("a manifest row names its format and file, and says when it is live", async () => {
+    covers("UI.OTT.TREE.01");
+    const base = syntheticReadySession(1);
+    const session = {
+      ...base,
+      file: base.file === null ? null : { ...base.file, name: "master.m3u8" },
+    };
+    renderWithApp(<Harness />, {
+      transport: ott(syntheticOttTree([ottVariant(1)], { live: true })),
+      state: { sessionId: 1, session },
+    });
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(label("manifest")).toBe("HLS · master.m3u8");
+    expect(within(row("manifest")).getByTestId("tree-live")).toHaveTextContent(
+      "DIRECT",
+    );
   });
 });

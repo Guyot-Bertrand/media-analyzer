@@ -55,3 +55,11 @@ export function urlParts(url: string): { name: string; host: string } {
   const name = path.slice(path.lastIndexOf("/") + 1);
   return { name: name === "" ? host : name, host };
 }
+
+/**
+ * `text` sans les identifiants des URL qu'il contient (`https://user:secret@hôte/` devient
+ * `https://hôte/`) : message d'erreur ou nom venu du moteur, jamais montré tel quel s'il peut citer une URL.
+ */
+export function hideUserinfo(text: string): string {
+  return text.replace(/\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s/?#]*@/g, "$1");
+}
