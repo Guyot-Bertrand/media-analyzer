@@ -87,9 +87,9 @@ test("new work dir receives the next file base and the old one nothing", async (
   await app.openFile("ts_ref.ts");
   expect(bases(bridge.workDir).length).toBeGreaterThan(0);
   expect(bases(next)).toEqual([]);
-  // Section Journaux : dossier de travail saisi.
+  // Section Espace de travail : dossier de travail saisi.
   const dialog = await openSettings(page);
-  await dialog.getByRole("tab", { name: "Journaux" }).click();
+  await dialog.getByRole("tab", { name: "Espace de travail" }).click();
   const field = dialog.getByRole("combobox", { name: "Dossier de travail" });
   await field.fill(next);
   await ok(dialog);

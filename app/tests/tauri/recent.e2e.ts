@@ -14,7 +14,7 @@ import { guardConsole, invoke, session, until, waitFilesReady, waitOpened } from
 /** Ferme le fichier ouvert (menu Fichier › Fermer) et attend l'écran d'accueil. */
 async function closeFile(): Promise<void> {
   await $(".titlebar-menus .menu:first-child .menu-button").click();
-  await $(".titlebar-menus .menu:first-child .menu-list > :nth-child(2)").click();
+  await $(".titlebar-menus .menu:first-child .menu-list > :nth-child(3)").click();
   await until("écran d'accueil", () => $('[data-testid="welcome"]').isDisplayed());
 }
 

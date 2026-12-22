@@ -1,0 +1,416 @@
+# MP4 / MOV / fMP4 : lecture, conformité (lot M8, M8b) et déclaré contre mesuré (lot M8, M8c)
+# Validé par le porteur le 2026-12-21.
+
+# ── M8b : lecture ─────────────────────────────────────────────────────────────
+
+- id: MP4.PARSE.01
+  title: Arbre des boîtes ISO BMFF avec leurs positions
+  description: "Un analyseur ISO BMFF propre (sans unsafe, sans dépendance externe) lit l'arbre des boîtes d'un fichier MP4, MOV ou fMP4 : type, offset, taille (y compris largesize et taille 0 « jusqu'à la fin »), boîtes filles, et les champs des boîtes connues."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Un MP4 du corpus donne ftyp, moov (mvhd, trak › tkhd, mdia › mdhd, hdlr, minf › stbl), mdat, avec offset et taille exacts.
+    - Une boîte inconnue est gardée comme boîte opaque (type, offset, taille), sans faire échouer la lecture.
+    - Une boîte dont la taille dépasse son parent ou la fin du fichier est signalée et la lecture continue avec ce qui est lisible.
+    - L'analyse est bornée (profondeur, nombre de boîtes, tailles annoncées) et ne s'effondre pas sur une entrée hostile (cible de fuzz).
+  levels: [unit]
+  source: spec M8 §3.4
+  status: validated
+
+- id: MP4.PARSE.02
+  title: Tables d'échantillons et liste d'édition
+  description: "Les tables d'échantillons (stsd, stts, ctts, stss, stsc, stsz/stz2, stco/co64, sdtp) et la liste d'édition (edts/elst) donnent, pour chaque piste, la position, la taille, le temps de décodage et de présentation de chaque échantillon."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Sur un H.264 à images B du corpus, l'ordre de présentation et les PTS obtenus égalent ceux de FFmpeg (ffprobe) image par image.
+    - Une liste d'édition qui décale le début (elst à media_time > 0) est appliquée aux temps de présentation.
+    - co64 et stz2 sont lus comme stco et stsz.
+  levels: [unit]
+  source: spec M8 §3.4
+  status: validated
+
+- id: MP4.PARSE.03
+  title: Fragments (moof, traf, trun, tfdt, sidx)
+  description: "Un fMP4 est lu fragment par fragment : mvex/trex (valeurs par défaut), moof › mfhd, traf › tfhd, tfdt, trun (drapeaux, durées, tailles, décalages de composition), sidx et styp. Chaque moof + mdat est un segment de la table."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Un fMP4 du corpus donne autant de segments que de moof, avec la plage d'octets de chaque moof + mdat.
+    - Les échantillons d'un fragment ont le même PTS que dans le MP4 non fragmenté de même source.
+    - Les valeurs par défaut de trex et tfhd sont appliquées quand trun ne porte pas le champ.
+  levels: [unit]
+  source: spec M8 §3.4, §3.5 (fragments = segments)
+  status: validated
+
+- id: MP4.PARSE.04
+  title: MOV (QuickTime) courant
+  description: Les fichiers MOV courants sont lus avec les mêmes lecteurs que le MP4, y compris les atomes QuickTime nécessaires (wide, free, skip, ftyp « qt », moov sans ftyp, tables 32 bits).
+  domain: F1
+  lot: M8
+  acceptance:
+    - Un MOV H.264 + audio du corpus (muxeur mov de FFmpeg) s'ouvre avec ses images et ses pistes.
+    - Un MOV sans ftyp est détecté par son moov ou son mdat.
+  levels: [unit]
+  source: spec M8 §3.4
+  status: validated
+
+- id: MP4.DEMUX.01
+  title: Échantillons vidéo en unités d'accès décodables
+  description: "Chaque échantillon vidéo H.264, HEVC ou MPEG-2 devient une unité d'accès pour l'index, le décodage et la syntaxe. Les NAL à longueur préfixée sont convertis au format attendu par les décodeurs, et les jeux de paramètres d'avcC/hvcC sont fournis avant les points d'accès."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Les images décodées d'un MP4 H.264 et d'un MP4 HEVC du corpus égalent celles de FFmpeg (même empreinte par image) sur toute la durée.
+    - La vue Syntaxe lit les SPS, PPS, en-têtes de tranche d'un MP4 comme ceux d'un TS.
+    - Une longueur de NAL de 1, 2 ou 4 octets (lengthSizeMinusOne) est prise en charge.
+  levels: [unit]
+  source: spec M8 §3.4
+  status: validated
+
+- id: MP4.DEMUX.02
+  title: Pistes audio et autres pistes
+  description: Les pistes audio (codecs du MVP) sont découpées en trames comme en TS ; les autres pistes (texte, métadonnées, événements) sont listées avec leur type et leurs échantillons, sans décodage.
+  domain: F1
+  lot: M8
+  acceptance:
+    - Un MP4 AAC + AC-3 du corpus donne deux pistes audio avec le bon nombre de trames.
+    - Une piste de type inconnu apparaît dans l'arbre avec son handler, sans faire échouer l'ouverture.
+  levels: [unit]
+  source: spec M8 §3.4
+  status: validated
+
+- id: MP4.TRACKID.01
+  title: Identifiant de piste sur 32 bits
+  description: "L'identifiant de piste (track_ID MP4) va jusqu'à 2^32−1 partout où une piste est désignée : alignement, unités, segments de piste, base, API, rapport. Les PID d'un TS restent inchangés."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Un MP4 dont une piste a un track_ID supérieur à 65 535 s'ouvre, s'aligne et s'affiche avec son identifiant exact.
+    - Le contrat de l'API ne fait que grandir ; un TS donne les mêmes résultats qu'avant (garde d'index identique).
+  levels: [unit]
+  source: spec M8 §3.4 (Alignment élargi, report M2b)
+  status: validated
+
+- id: MP4.ALIGN.01
+  title: Alignement des pistes d'un MP4 sur une image
+  description: "Pour une image d'un MP4 ou d'un fMP4, les unités des autres pistes qui l'accompagnent sont rendues comme pour un TS (DATA.ALIGN.01), chaque piste dans son repère de temps (timescale, liste d'édition, tfdt), sans comparer des temps de repères différents."
+  domain: F4
+  lot: M8
+  acceptance:
+    - Sur un MP4 vidéo 25 i/s + AAC 48 kHz, chaque image reçoit les trames audio dont l'intervalle la recouvre, comme le donne le calcul à partir des tables.
+    - Une liste d'édition différente par piste décale correctement l'alignement.
+    - Les résultats sont identiques pour le même contenu en MP4 et en fMP4.
+  levels: [unit]
+  source: spec M8 §3.4 ; spec M8-0 (alignement par piste)
+  status: validated
+
+- id: MP4.OPEN.01
+  title: MP4, MOV et fMP4 ouverts seuls
+  description: Un fichier MP4, MOV ou fMP4 s'ouvre en local, sur un partage monté ou par URL, avec les mêmes vues qu'un TS (image par image, données, syntaxe, rapport). Un MP4 non fragmenté n'a pas d'onglet Segments ; un fMP4 a un segment par fragment.
+  domain: F1
+  lot: M8
+  acceptance:
+    - Les MP4, MOV et fMP4 du corpus s'ouvrent en local et par URL (serveur de test), avec le même nombre d'images.
+    - La vue Transport d'un MP4 montre track ID, timestamp, position et sample ID ; l'état « TR 101 290 sans objet » remplace les indicateurs TS.
+  levels: [unit, e2e]
+  source: spec M8 §3.4, §3.5
+  status: validated
+
+- id: MP4.FRAG.01
+  title: Fragment fMP4 seul et désignation de son segment d'initialisation
+  description: "Un fragment fMP4 seul (.m4s, sans segment d'initialisation) s'ouvre : on voit ses boîtes et ses événements, et un message explique l'absence d'image. L'utilisateur peut désigner le segment d'initialisation (fichier ou URL) ; l'image et la syntaxe reviennent alors, comme pour une variante d'un seul segment."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Un .m4s du corpus ouvert seul montre styp, sidx, moof, mdat et ses emsg, sans image, avec le message d'absence du segment d'initialisation.
+    - Après désignation de son init.mp4, les images du fragment sont décodées et égales à celles de la variante complète.
+    - Un segment d'initialisation incompatible (piste ou codec différents) est refusé avec un message, sans fermer le fragment.
+  levels: [unit, e2e]
+  source: spec M8 §3.4 (demande du porteur du 2026-12-19)
+  status: validated
+
+- id: MP4.HLS.01
+  title: Variante HLS en fMP4/CMAF
+  description: "Une variante HLS dont la playlist porte EXT-X-MAP est lue comme une ressource virtuelle (segment d'initialisation puis fragments) et analysée de bout en bout, avec la table des segments, la continuité chaînée et les discontinuités déclarées (EXT-X-DISCONTINUITY, changement de EXT-X-MAP, segment absent)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une variante CMAF du corpus (muxeur hls de FFmpeg, hls_segment_type fmp4) donne le même nombre d'images que le MP4 d'origine et aucune erreur de continuité aux limites de segment.
+    - Un changement de EXT-X-MAP en cours de playlist ouvre une discontinuité et le nouveau segment d'initialisation s'applique aux fragments suivants.
+    - Un segment absent ne fait pas échouer la variante (SEG.MISSING.01).
+  levels: [unit, e2e]
+  source: spec M8 §3.2, §4
+  status: validated
+
+- id: MP4.HLS.02
+  title: Alignement des segments entre variantes fMP4
+  description: Le contrôle d'alignement des segments entre variantes (HLS.CHECK de M8a) lit le tfdt de tête de chaque fragment au lieu du premier PTS d'un TS.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Deux variantes fMP4 dont le segment 3 est décalé de 200 ms donnent l'écart attendu par rapport à la variante de base.
+  levels: [unit]
+  source: spec M8 §3.3
+  status: validated
+
+- id: MP4.EVENT.01
+  title: Événements emsg
+  description: "Les boîtes emsg (versions 0 et 1) d'un fichier ou d'un segment fMP4 sont relevées pendant l'indexation : schéma (scheme_id_uri), valeur, timescale, instant de présentation, durée, id, données. Elles rejoignent la liste des événements (SEG.EVENT) avec leur source (segment et octet) et sont placées sur l'image par l'alignement MP4."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un fMP4 du corpus avec des emsg injectés (SCTE-35 et ID3) les liste avec leurs champs et leur image.
+    - Un emsg v0 (presentation_time_delta) est placé par rapport au début de son fragment, un v1 par son temps absolu.
+    - Un emsg dont l'instant tombe hors de la variante est gardé et marqué « non placé ».
+  levels: [unit]
+  source: spec M8 §3.4
+  status: validated
+
+- id: MP4.EVENT.02
+  title: Pistes d'événements emib / emeb
+  description: Les échantillons emib et emeb d'une piste d'événements (ISO/IEC 23001-18) sont relevés comme des événements, avec leur piste et leur instant.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un fMP4 du corpus avec une piste d'événements donne un événement par échantillon emib, et emeb est reconnu comme « pas d'événement ».
+  levels: [unit]
+  source: spec M8 §3.4
+  status: validated
+
+- id: MP4.ENC.01
+  title: Chiffrement et protection signalés en MP4
+  description: "Une piste chiffrée (encv, enca, sinf › frma, schm, schi › tenc) et les boîtes pssh (système DRM reconnu par son identifiant) sont signalées en avertissement. Rien n'est déchiffré ; la structure, les segments, les boîtes et les événements restent lisibles, mais pas le décodage ni la syntaxe vidéo."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un MP4 CENC (cenc ou cbcs) du corpus donne un avertissement qui cite le schéma, le KID par défaut et les systèmes pssh reconnus (Widevine, PlayReady, FairPlay).
+    - Aucune image n'est décodée et aucun message de syntaxe vidéo n'est levé pour la piste chiffrée.
+  levels: [unit]
+  source: spec M8 §3.3 (chiffrement), décision 10
+  status: validated
+
+# ── Ajout du porteur (2026-12-21) : toutes les boîtes, pas seulement celles de la lecture ──
+
+- id: MP4.PARSE.05
+  title: Registre et décodage général des boîtes
+  description: "Le registre des boîtes connaît les types enregistrés (ISO BMFF, QuickTime, CMAF, DASH, 3GPP, CENC, Dolby, AV1/VP9, Apple ; liste MP4RA figée dans le dépôt) : nom et norme pour chacun, y compris les boîtes uuid par UUID connu. Les champs sont décodés pour toutes les boîtes des normes prises en charge, pas seulement celles qu'utilise la lecture : notamment kind, elng, name, udta, meta, hdlr, ilst, tref et ses types, sgpd/sbgp (roll, rap, sync, seig…), saio/saiz, senc, subs, sdtp, prft, mfra/tfra/mfro, leva, ssix, trep, colr, pasp, clap, btrt, fiel, mdcv, clli, dvcC/dvvC, av1C, vpcC, emsg, emib, emeb, evte. Une boîte reconnue mais non décodée montre son nom, sa norme et ses octets ; une boîte inconnue, ses octets."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Chaque boîte de la liste décodée (fixée au plan) a un test de ses champs sur un fichier construit.
+    - Une boîte reconnue non décodée affiche nom et norme ; une boîte inconnue reste opaque ; leur vue hexadécimale est paginée et bornée.
+    - Le décodage d'une boîte est borné et ne fait jamais échouer la lecture du fichier (cible de fuzz).
+  levels: [unit]
+  source: remarque du porteur du 2026-12-21 (boîtes à traiter en général)
+  status: validated
+
+# ── M8b : conformité (niveau 2) ───────────────────────────────────────────────
+
+- id: MP4.CHECK.01
+  title: Famille de rapport MP4
+  description: Les contrôles d'un MP4/MOV/fMP4 vont dans une famille de rapport MP4, avec des sous-familles (structure, échantillons, fragments, CMAF), et leur position est « boîte + offset » (ou « segment n° + octet » dans une variante).
+  domain: F17
+  lot: M8
+  acceptance:
+    - Un défaut injecté dans un MP4 apparaît dans la famille MP4, sous-famille correcte, avec la boîte et son offset ; cliquer mène à la boîte dans l'onglet Segments ou à l'image.
+  levels: [unit, ui]
+  source: spec M8 §3.5 (Rapport)
+  status: validated
+
+- id: MP4.CHECK.02
+  title: Structure des boîtes
+  description: "Sont signalés : boîte tronquée ou débordant de son parent, boîte obligatoire absente (ftyp hors MOV, moov, mvhd, trak › tkhd, mdia, mdhd, hdlr, stbl, stsd, stts, stsc, stsz, stco), boîte en double là où une seule est permise, version ou drapeaux inconnus."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Chaque cas a un fichier fautif construit et lève exactement son message.
+    - Le MP4, le MOV et le fMP4 propres du corpus ne lèvent aucun message de la famille.
+  levels: [unit]
+  source: ISO/IEC 14496-12 ; spec M8 §3.3 (conformité)
+  status: validated
+
+- id: MP4.CHECK.03
+  title: Cohérence des tables d'échantillons
+  description: "Sont signalés : nombres d'échantillons différents entre stts, stsz, ctts et stsc ; échantillon hors du fichier ou hors de tout mdat ; échantillons qui se recouvrent ; stss qui cite un échantillon inexistant ; temps de décodage non croissants ; décalage de composition qui rend un PTS négatif sans liste d'édition qui le compense."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Chaque cas a un fichier fautif construit et lève exactement son message, avec la piste et l'échantillon.
+  levels: [unit]
+  source: ISO/IEC 14496-12 ; spec M8 §3.3
+  status: validated
+
+- id: MP4.CHECK.04
+  title: Liste d'édition
+  description: "Sont signalés : entrée elst au-delà de la durée de la piste, media_rate non pris en charge, liste vide ou à plusieurs entrées non vides (signalée en information : lecture prise en charge partiellement)."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Chaque cas a un fichier construit et lève son message, avec la piste.
+  levels: [unit]
+  source: ISO/IEC 14496-12 §8.6.6
+  status: validated
+
+- id: MP4.CHECK.05
+  title: Suite des fragments
+  description: "Sont signalés : mfhd.sequence_number non croissant, tfdt qui ne suit pas la fin du fragment précédent de la même piste (trou ou recouvrement au-delà d'une tolérance d'un tick), trun dont les données sortent du mdat qui suit, track_ID de tfhd absent du moov, sidx incohérent avec les fragments qu'il référence (taille, durée, SAP)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque cas a un fMP4 fautif construit et lève exactement son message, avec le numéro de fragment.
+    - Dans une variante HLS, un trou de tfdt à une limite de segment sans EXT-X-DISCONTINUITY est un défaut qui cite le segment (décision 8) ; avec la balise, il n'en est pas un.
+  levels: [unit]
+  source: ISO/IEC 14496-12 §8.8 ; spec M8 décision 8
+  status: validated
+
+- id: MP4.CHECK.06
+  title: Contraintes CMAF
+  description: "Quand les marques déclarées annoncent CMAF (cmfc, cmf2, cmfs…), sont vérifiés : une seule piste par fragment, un fragment par segment, segment commençant par un point d'accès (premier échantillon synchrone), tfdt présent, segment d'initialisation sans échantillon, emsg placés avant le moof."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque contrainte violée par un fichier construit lève son message ; la variante CMAF propre du corpus n'en lève aucun.
+    - Sans marque CMAF, ces contrôles ne s'appliquent pas.
+  levels: [unit]
+  source: ISO/IEC 23000-19 (CMAF)
+  status: validated
+
+- id: MP4.CHECK.07
+  title: emsg conformes
+  description: "Sont signalés : emsg de version inconnue, scheme_id_uri vide, timescale nul, emsg v1 placé hors d'un segment CMAF au mauvais endroit, emsg identiques (même schéma, valeur, id) dont les données diffèrent."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque cas a un fichier construit et lève son message.
+  levels: [unit]
+  source: ISO/IEC 23009-1 §5.10.3.3 ; ISO/IEC 23000-19
+  status: validated
+
+# ── M8b : interface et performances ───────────────────────────────────────────
+
+- id: UI.MP4.TREE.01
+  title: Arbre de structure d'un MP4
+  description: "Un MP4 a pour racine le fichier, puis moov et ses pistes ; une variante fMP4 a pour racine son segment d'initialisation et ses pistes. Un nœud de piste reprend l'état agrégé et les compteurs (STRUCT.TREE.07). Aucun nœud par fragment."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Les nœuds d'un MP4 du corpus montrent les pistes avec codec, handler, langue, track ID ; un fMP4 de 500 fragments ne donne aucun nœud de fragment.
+  levels: [ui]
+  source: spec M8 §3.4, §3.5 ; maquettes M8 (StructureTree)
+  status: validated
+
+- id: UI.BOX.01
+  title: Arbre des boîtes d'un segment dans l'onglet Segments
+  description: Sélectionner un segment fMP4 (ou un MP4 non fragmenté, vu comme un seul segment) montre l'arbre de ses boîtes, lu à la demande, avec offset et taille, puis le détail d'une boîte (champs) sur le modèle de la vue Syntaxe.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le segment 3 d'une variante CMAF montre styp › emsg › moof › mfhd, traf › tfhd, tfdt, trun › mdat, avec offsets et tailles exacts ; le détail de trun liste ses échantillons (pagination au-delà d'une borne).
+    - La lecture de l'arbre est une requête à durée bornée ; un mdat n'est jamais lu en entier pour l'afficher.
+  levels: [unit, ui]
+  source: spec M8 §3.5 ; maquettes M8 (SegmentsView, BoxTree)
+  status: validated
+
+- id: UI.MP4.FRAG.01
+  title: Désigner le segment d'initialisation d'un fragment ouvert seul
+  description: Quand un fragment est ouvert sans segment d'initialisation, l'interface propose de le désigner (fichier ou URL), puis rafraîchit les vues.
+  domain: F1
+  lot: M8
+  acceptance:
+    - Depuis l'état « fragment seul », choisir un init.mp4 fait apparaître les images sans rouvrir le fragment ; un mauvais choix affiche le message de refus.
+  levels: [ui, e2e]
+  source: spec M8 §3.4 ; maquettes M8 (FragmentInit)
+  status: validated
+
+- id: PERF.MP4.OPEN.01
+  title: Ouverture d'un MP4 non fragmenté
+  description: Un MP4 non fragmenté est indexé à partir de ses tables, sans parcourir le mdat ; la 1re image est affichée aussi vite que pour un TS de même taille.
+  domain: F1
+  lot: M8
+  acceptance:
+    - Sur le MP4 long du corpus, la 1re image s'affiche en moins de 1 s et l'indexation finit en moins de 10 % du temps d'indexation du TS de même contenu.
+  levels: [measure]
+  source: spec M8 §10
+  status: validated
+
+- id: PERF.MP4.NAV.01
+  title: Navigation dans un MP4
+  description: Les seuils de navigation du MVP (PERF.STEP, PERF.SEEK) s'appliquent à un MP4 et à une variante fMP4 dont le segment est en cache.
+  domain: F2
+  lot: M8
+  acceptance:
+    - Les mesures de navigation du banc sur le MP4 et la variante CMAF du corpus respectent PERF.STEP et PERF.SEEK.
+  levels: [measure]
+  source: spec M8 §10
+  status: validated
+
+# ── M8c : déclaré contre mesuré (niveau 3) ────────────────────────────────────
+
+- id: MP4.DECL.01
+  title: Images-clés déclarées contre vrais points d'accès
+  description: "Chaque échantillon marqué synchrone (stss, ou sample_flags de trun / tfhd / trex sans sample_is_non_sync_sample) est comparé au flux : IDR, CRA/BLA ou point de reprise annoncé. Un échantillon marqué synchrone qui n'est pas un point d'accès est une erreur ; un vrai point d'accès non marqué est un avertissement."
+  domain: F5
+  lot: M8
+  acceptance:
+    - Un MP4 dont stss cite une image P, et un fMP4 dont trun marque une image non IDR synchrone, lèvent chacun l'erreur avec la piste et l'échantillon.
+    - Un IDR non marqué lève l'avertissement ; le corpus propre ne lève rien.
+  levels: [unit]
+  source: décision du porteur du 2026-12-21 (M8c)
+  status: validated
+
+- id: MP4.DECL.02
+  title: avcC / hvcC contre les jeux de paramètres du flux
+  description: Profil, niveau, compatibilité et jeux de paramètres d'avcC ou hvcC sont comparés aux SPS/PPS (et VPS) présents dans le flux ; une divergence est signalée avec les champs qui diffèrent.
+  domain: F5
+  lot: M8
+  acceptance:
+    - Un fichier dont avcC annonce le niveau 3.1 alors que le SPS du flux dit 4.0 lève le message avec les deux valeurs.
+    - Des SPS identiques en avcC et dans le flux ne lèvent rien.
+  levels: [unit]
+  source: décision du porteur du 2026-12-21 (M8c)
+  status: validated
+
+- id: MP4.DECL.03
+  title: Dimensions, aspect et couleurs déclarés
+  description: "La largeur et la hauteur de tkhd et de l'entrée d'échantillon, pasp et colr sont comparés au SPS et à ses VUI (taille après recadrage, rapport d'aspect des pixels, primaires, transfert, matrice)."
+  domain: F5
+  lot: M8
+  acceptance:
+    - Chaque divergence a un fichier construit et lève son message avec les deux valeurs.
+  levels: [unit]
+  source: décision du porteur du 2026-12-21 (M8c)
+  status: validated
+
+- id: MP4.DECL.04
+  title: Durées déclarées
+  description: "Les durées de mvhd, mdhd, tkhd (et mehd pour un fMP4) sont comparées à la somme des échantillons de la piste et à la liste d'édition ; une liste d'édition qui ne tombe pas sur un échantillon est signalée."
+  domain: F5
+  lot: M8
+  acceptance:
+    - Un écart supérieur à une image (ou à une trame audio) lève le message avec les deux durées ; un écart inférieur ne lève rien.
+  levels: [unit]
+  source: décision du porteur du 2026-12-21 (M8c)
+  status: validated
+
+- id: MP4.DECL.05
+  title: Débit et fréquence d'images déclarés
+  description: Le débit déclaré (btrt, esds avgBitrate et maxBitrate) et la fréquence d'images déclarée (durées stts constantes, VUI timing) sont comparés aux mesures, avec une tolérance réglable.
+  domain: F5
+  lot: M8
+  acceptance:
+    - Un btrt qui annonce la moitié du débit mesuré lève le message avec les deux valeurs ; un écart dans la tolérance ne lève rien.
+  levels: [unit]
+  source: décision du porteur du 2026-12-21 (M8c)
+  status: validated
+
+- id: MP4.DECL.06
+  title: Injecteur de défauts MP4
+  description: "Le banc (cargo xtask) sait construire, à partir d'un MP4 ou d'un fMP4 propre du corpus, les fichiers fautifs des contrôles MP4.CHECK et MP4.DECL, de façon déterministe."
+  domain: F1
+  lot: M8
+  acceptance:
+    - Chaque contrôle a au moins un cas du corpus construit par l'injecteur, régénéré à l'identique par cargo xtask corpus gen.
+  levels: [unit]
+  source: décision du porteur du 2026-12-21 (M8c)
+  status: validated

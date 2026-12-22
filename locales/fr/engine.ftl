@@ -31,11 +31,16 @@ syn-events-lost = Rapport de syntaxe incomplet : { $count } événements (faut
 
 # Pistes autres que la vidéo (ma-ts)
 ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame ignorés (resynchronisation).
+ts-events-capped = Plus de { $max } événements (ID3, SCTE-35) dans le fichier : les suivants ne sont pas relevés.
 
 # Espace de travail (ma-store)
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
 store-workdir-unsafe = Dossier de travail refusé : { $dir } n'est pas sûr (motif : { $reason }).
 store-workdir-fallback-remote = Le dossier de travail est sur un système de fichiers réseau, et le dossier de repli { $dir } aussi : aucun dossier local où créer la base de travail.
+store-workspace-full = L'espace de travail a atteint sa taille maximale ({ $max } Mio, réglage « Taille maximale de l'espace de travail ») : l'indexation s'arrête, les résultats partiels sont gardés.
+store-cache-full = L'espace de travail a atteint sa taille maximale ({ $max } Mio, réglage « Taille maximale de l'espace de travail ») : un segment est lu sans être gardé en cache, l'indexation continue.
+store-workspace-low-disk = Le disque du dossier de travail { $dir } n'a que { $free } Mio de libre, moins que la taille maximale de l'espace de travail ({ $max } Mio).
+store-workspace-busy = L'espace de travail ne peut pas être vidé tant qu'un contenu est ouvert.
 
 # Ouverture d'un fichier (ma-open)
 open-empty = Le fichier est vide : aucun contenu à analyser.
@@ -50,6 +55,51 @@ open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou
 
 # Index d'un flux élémentaire brut (ma-open)
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
+ott-too-many-segments = La playlist compte { $count } segments, au-delà de la limite de { $max } segments.
+ott-plan-overflow = La playlist décrit des plages d'octets hors limites (EXT-X-BYTERANGE) : la variante n'est pas ouverte.
+ott-segment-lost = Segment { $number } absent : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide ou incomplète
+        [too-large] segment trop grand
+        [cancelled] lecture annulée
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }. L'indexation reprend au segment suivant, marqué discontinu.
+ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des segments est lue, mais le contenu n'est pas indexé (aucun octet n'est déchiffré).
+ott-encrypted-no-decode = Variante chiffrée ({ $method }) : le flux de transport est indexé, mais les images ne sont ni décodées ni contrôlées (leurs données sont chiffrées).
+ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la table des segments et les événements sont lus ; l'analyse audio viendra dans une version ultérieure.
+ott-manifest-budget = Manifeste trop volumineux : { $skipped } playlists médias ne sont pas lues (au plus { $max } playlists, 64 Mio de texte et 1 000 000 de segments par manifeste).
+hls-reconstructed = Segments non listés reconstitués : { $before } avant la fenêtre de la playlist et { $after } après, trouvés { $mode ->
+        [listing] par listage du dossier
+       *[probe] par sondage du serveur
+    }.
+hls-reconstruct-no-pattern = Aucun motif de nommage commun aux segments listés (noms horodatés ou à empreinte, numéros qui ne suivent pas la séquence) : les segments non listés ne sont pas reconstitués.
+hls-reconstruct-byterange = Variante en EXT-X-BYTERANGE (un seul fichier) : les segments non listés ne peuvent pas être reconstitués.
+hls-reconstruct-key-unknown = Les segments listés n'ont pas tous la même clé : la clé des segments reconstitués est inconnue.
+hls-duration-mismatch = Durée totale de { $duration } s, différente de celle de la variante de base { $base } ({ $base_duration } s) de plus d'une durée cible ({ $target } s).
+hls-segment-count-mismatch = { $count } segments, contre { $base_count } pour la variante de base { $base }, pour une même durée totale.
+hls-segment-unreachable = Segment { $number } injoignable : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide ou incomplète
+        [too-large] segment trop grand
+        [cancelled] sondage annulé
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }.
+hls-segment-misaligned = Défaut d'alignement des segments : le segment { $number } commence à { $offset_ms } ms de celui de la variante de base { $base } (tolérance : { $tolerance_ms } ms).
+hls-segment-not-rap = Le segment { $number } ne commence pas par un point d'accès aléatoire, alors que EXT-X-INDEPENDENT-SEGMENTS l'annonce.
+hls-codecs-mismatch = CODECS déclaré « { $declared } », mais la tête du 1er segment montre { $codec } (profil { $profile }, niveau { $level }).
+hls-resolution-mismatch = RESOLUTION déclarée { $declared }, mais la tête du 1er segment montre { $measured }.
+hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
+hls-average-bandwidth-off = Débit moyen mesuré de { $measured } b/s, à plus de 10 % de AVERAGE-BANDWIDTH ({ $declared } b/s).
+hls-average-bandwidth-unchecked = Débit du rendu audio { $rendition } inconnu : AVERAGE-BANDWIDTH, qui couvre vidéo et audio, non contrôlé.
+hls-events-capped = Plus de { $max } balises d'événements dans la playlist de la variante : les suivantes ne sont pas relevées.
+hls-cue-without-scte35 = Coupure déclarée sur le segment { $number } sans section SCTE-35 dans ce segment ni le précédent, alors que la variante porte un PID SCTE-35.
+hls-scte35-not-declared = Section SCTE-35 dans le segment { $number } sans balise d'événement du manifeste dans ce segment ni le précédent.
 
 # Contrôles TR 101 290 (ma-tr101290)
 tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.
@@ -217,6 +267,8 @@ api-unsupported-no-reference-frame = Pas d'image de même instant dans la vidéo
 api-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 api-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
 api-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n'est pas du texte UTF-8.
+api-unsupported-encrypted = Variante chiffrée : ses images sont indexées et navigables, mais jamais décodées.
+api-unsupported-not-ott = Requête réservée aux manifestes : le contenu ouvert n’en est pas un, ou aucune variante n’est ouverte.
 api-settings-changed = Les réglages ont changé depuis leur lecture : rien n'a été écrit, relire puis réessayer.
 api-internal = Erreur interne du moteur.
 api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
@@ -286,6 +338,15 @@ export-filter-no-pid = sans PID
 export-filter-ids = identifiants { $values }
 export-filter-separator = { " ; " }
 export-filter-text = texte « { $text } »
+export-filter-manifest = ligne { $line } de { $playlist }
+export-playlist-master = Maître
+export-playlist-variant = Variante { $number }
+export-playlist-rendition = Rendu { $number }
+export-rendition-audio = Audio
+export-rendition-video = Vidéo
+export-rendition-subtitles = Sous-titres
+export-rendition-closed-captions = Sous-titres codés
+export-rendition-lang = { $kind } { $language }
 export-col-type = Type
 export-col-family = Famille
 export-col-sub-family = Sous-famille
@@ -302,6 +363,7 @@ export-family-video = Vidéo
 export-family-decode = Décodage
 export-family-tr101290 = TR 101 290
 export-family-syntax = Syntaxe
+export-family-hls = HLS
 
 # Export du contenu d'une vue (ma-engine)
 export-view-title-structure = Structure : { $file }
@@ -379,6 +441,9 @@ export-view-kind-transport-stream = Flux de transport
 export-view-kind-program = Programme
 export-view-kind-raw-es = Flux élémentaire vidéo
 export-view-kind-other = Autre format
+export-view-kind-manifest = Manifeste
+export-view-kind-variant = Variante
+export-view-kind-rendition = Rendu
 export-view-kind-video = Vidéo
 export-view-kind-audio = Audio
 export-view-kind-subtitles = Sous-titres
@@ -414,3 +479,60 @@ export-view-scan-progressive = Progressif
 export-view-scan-interlaced = Entrelacé
 export-view-scan-unknown = Inconnu
 export-view-chroma-monochrome = Monochrome
+
+# Sources réseau (ma-net)
+net-unreachable = Serveur injoignable : { $url } ({ $detail }).
+net-timeout = Délai dépassé : le serveur ne répond plus ({ $url }, { $detail }).
+net-status = Le serveur a refusé la requête : statut HTTP { $status } ({ $url }, { $detail }).
+net-certificate = Certificat refusé : la connexion sécurisée n'a pas pu être vérifiée ({ $url }, { $detail }).
+net-protocol = Réponse du serveur invalide ou interrompue ({ $url }, { $detail }).
+net-too-large = Ressource trop grande pour être lue d'un bloc : plus de { $limit } octets (serveur sans lecture partielle, ou réponse au-delà du plafond) ({ $url }).
+net-cancelled = Requête annulée ({ $url }).
+net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu'une ressource HTTP ou HTTPS, pas un fichier local ({ $url }).
+net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
+
+# Lecture des playlists HLS (ma-hls)
+hls-not-a-playlist = Ce texte n'est pas une playlist HLS : la première ligne n'est pas #EXTM3U.
+hls-unknown-tag = Balise inconnue ignorée : { $tag }.
+hls-malformed-attribute = Valeur mal formée : { $attribute } = { $value } ({ $tag }).
+hls-missing-attribute = Élément obligatoire absent : { $attribute } ({ $tag }).
+hls-version-too-low = { $feature } demande EXT-X-VERSION { $required } au moins ; la playlist déclare la version { $version }.
+hls-extinf-over-target = Durée de segment { $duration } s au-delà de la durée cible ({ $target } s) une fois arrondie.
+hls-live-playlist = Playlist en direct (sans EXT-X-ENDLIST, ou de type EVENT) : seuls les segments listés à la lecture sont analysés.
+hls-encrypted = Contenu chiffré ({ $method }) : il n'est pas déchiffré. Clé : { $key_uri ->
+    [none] non indiquée
+   *[other] { $key_uri }
+}{ $keyformat ->
+    [none] {""}
+   *[other] , KEYFORMAT { $keyformat }
+}{ $drm ->
+    [none] {""}
+   *[other] {""} (DRM { $drm })
+}.
+hls-daterange-invalid = EXT-X-DATERANGE invalide ({ $id ->
+    [none] sans ID
+   *[other] ID { $id }
+}) : { $reason ->
+    [missing-id] ID absent
+    [missing-start-date] START-DATE absent
+    [end-before-start] END-DATE avant START-DATE
+    [negative-planned-duration] PLANNED-DURATION négative
+   *[negative-duration] DURATION négative
+}.
+hls-cue-unmatched = { $kind ->
+    [scte35] SCTE35-OUT sans SCTE35-IN de même ID ({ $id })
+   *[cue] EXT-X-CUE-OUT sans EXT-X-CUE-IN
+} : coupure sans retour.
+hls-group-missing = Groupe { $attribute } « { $group } » cité par la variante mais défini par aucun EXT-X-MEDIA de ce type.
+hls-invalid-uri = URI impossible à résoudre contre l'emplacement de la playlist : { $value }.
+hls-mixed-playlist = Balises de playlist maître et de playlist média mêlées : lue comme une playlist maître.
+hls-findings-capped = Message { $message } trop fréquent : { $omitted } occurrence(s) suivante(s) non gardée(s).
+hls-too-many-entries = Playlist trop longue : { $omitted } { $kind ->
+    [segments] segment(s)
+    [dateranges] EXT-X-DATERANGE
+    [cues] balise(s) EXT-X-CUE
+    [variants] variante(s)
+    [iframe-variants] variante(s) I-frame
+    [renditions] rendu(s)
+   *[session-keys] clé(s) de session
+} écarté(s) au-delà de { $limit } ; les premiers restent analysés.

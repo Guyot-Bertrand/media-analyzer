@@ -220,6 +220,14 @@ impl<S: ReadAt> ReadAt for BlockCache<S> {
         self.read_exact_at(offset, &mut buf[..n])?;
         Ok(n)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.src.resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.src.failure_start(offset)
+    }
 }
 
 #[cfg(test)]

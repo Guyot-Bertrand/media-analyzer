@@ -9,22 +9,31 @@
 //! Les passes de fond (réanalyse de transport, contrôle de syntaxe) lisent le fichier par le
 //! lecteur direct, enveloppé par `background_reader` s'il est donné (barrière de `ma-engine`).
 //!
-//! Les lecteurs du MVP ne lisent que [`Source::File`] (positions de l'index, cache de blocs) ;
-//! une autre variante de [`Source`] (M8) rend `Unrecognized`. Généraliser `TsFile` et `EsFile` à
-//! d'autres sources reste à faire en M8 (05, « Reports de M2b »).
+//! Les lecteurs prennent la [`Source`] de l'[`Input`] telle quelle : fichier, ressource HTTP,
+//! source segmentée (M8a). Le cache de blocs est réglé selon sa localité.
+//!
+//! Une seule traduction des erreurs d'indexation ([`index_error`]) sert aux deux lecteurs : une
+//! annulation (`IndexError::Cancelled`, requête réseau annulée) est un abandon, jamais un échec.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use ma_core::{Alignment, AuSource, Progress, PtsOrder};
+use ma_core::{
+    Alignment, AuSource, Discontinuities, Family, Message, Param, Progress, PtsOrder, Severity,
+};
 use ma_es::SyntaxLevel;
 use ma_es::detect_es;
-use ma_io::{FileSource, ReadAt, Source};
-use ma_store::{ReadLane, Store, StoreError};
+use ma_io::{IoError, NetErrorKind, ReadAt, Source};
+use ma_store::{ReadLane, RunStatus, Store, StoreError, Workspace};
 use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
-use ma_ts::{FrameLookup, IndexError, TsFile, TsStructure, detect_format};
+use ma_ts::{
+    FrameLookup, IndexError, IndexOptions, PacketObserver, ScanEvent, TsFile, TsIndex, TsStructure,
+    detect_format,
+};
 
 use crate::check::SyntaxAnalysis;
+use crate::ott::{LostSegments, OttMedia, report};
 
 use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
 use crate::registry::{
@@ -46,13 +55,29 @@ fn background(wrap: Option<&BackgroundReader>, direct: Arc<dyn ReadAt>) -> Arc<d
     }
 }
 
-/// Fichier local d'une entrée ; une autre variante de [`Source`] n'est pas lisible par les
-/// lecteurs du MVP.
-fn local_file(source: Source) -> Result<FileSource, OpenError> {
-    match source {
-        Source::File(f) => Ok(f),
-        // `Source` est `#[non_exhaustive]` : variantes de M8.
-        _ => Err(OpenError::Unrecognized),
+/// Tranche d'attente de la 1re image entre deux consultations de la fermeture du média
+/// ([`first_frame`]) : borne le délai de rendu de `wait_first_frame` après `close`.
+const CLOSE_CHECK: Duration = Duration::from_millis(100);
+
+/// Attente de la 1re image commune aux deux lecteurs, sur `wait` (`TsFile` ou `EsFile` :
+/// `Some(piste)`, ou `None` à l'échéance ou à la fin sans image) et `ended` (fin de la passe
+/// d'indexation, lue **avant** chaque attente : vue, aucune image ne viendra plus ⇒ `NoVideo`).
+/// Le média fermé pendant l'attente rend `Abandoned` au plus une tranche plus tard.
+fn first_frame(
+    closed: &AtomicBool,
+    ended: impl Fn() -> bool,
+    wait: impl Fn(Duration) -> Result<Option<u32>, IndexError>,
+) -> Result<u32, OpenError> {
+    loop {
+        if closed.load(Ordering::SeqCst) {
+            return Err(OpenError::Abandoned);
+        }
+        let over = ended();
+        match wait(CLOSE_CHECK).map_err(index_error)? {
+            Some(video) => return Ok(video),
+            None if over => return Err(OpenError::NoVideo),
+            None => {}
+        }
     }
 }
 
@@ -74,11 +99,17 @@ fn syntax_level(launch: Launch) -> SyntaxLevel {
     }
 }
 
-/// Erreur d'indexation vue par l'ouverture (`Cancelled` : seule `close` annule).
-fn index_error(e: IndexError) -> OpenError {
+/// Erreur d'indexation vue par l'ouverture, seule traduction des lecteurs TS et ES : une
+/// annulation (`Cancelled` : `close` ou `cancel_index` ; requête réseau annulée par la
+/// fermeture) ⇒ `Abandoned` ; base supprimée ⇒ `Abandoned` (`From<StoreError>`).
+pub(crate) fn index_error(e: IndexError) -> OpenError {
     match e {
+        IndexError::Cancelled
+        | IndexError::Io(IoError::Net {
+            kind: NetErrorKind::Cancelled,
+            ..
+        }) => OpenError::Abandoned,
         IndexError::Io(e) => OpenError::Io(e),
-        IndexError::Cancelled => OpenError::Abandoned,
         IndexError::Store(e) => e.into(),
     }
 }
@@ -138,26 +169,95 @@ impl FormatReader for TsReader {
         kind: FormatKind,
         store: Arc<Store>,
     ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let extras = TsExtras {
+            discontinuities: Discontinuities::empty(),
+            soft_boundaries: Arc::from([]),
+            workspace: input.workspace,
+            ott: None,
+            session: None,
+            encrypted: false,
+        };
+        self.open_media(input.source, kind, store, extras)
+    }
+}
+
+/// Ce qu'une ouverture de TS reçoit en plus de la source : discontinuités déclarées (source
+/// segmentée), espace de travail dont la borne est surveillée, partie OTT, jeton de la session
+/// (levé par `close`), tranches vidéo chiffrées (SAMPLE-AES : syntaxe et décodage refusés).
+pub(crate) struct TsExtras {
+    pub(crate) discontinuities: Arc<Discontinuities>,
+    /// Limites qui touchent un segment reconstitué (index et analyse de transport).
+    pub(crate) soft_boundaries: Arc<[u64]>,
+    pub(crate) workspace: Option<Arc<Workspace>>,
+    pub(crate) ott: Option<OttMedia>,
+    pub(crate) session: Option<Arc<AtomicBool>>,
+    pub(crate) encrypted: bool,
+}
+
+impl TsReader {
+    /// Ouvre le TS `file` (format `kind`) sur `store` avec `extras` : la même liste de
+    /// discontinuités va à l'indexation et à l'analyse de transport (partie OTT seulement ; un
+    /// fichier garde celles de `analysis`), et la passe d'indexation est surveillée par
+    /// [`IndexGuard`] (borne de l'espace de travail, segments perdus).
+    pub(crate) fn open_media(
+        &self,
+        file: Source,
+        kind: FormatKind,
+        store: Arc<Store>,
+        extras: TsExtras,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
         let FormatKind::Ts { format, start } = kind else {
             return Err(OpenError::Unrecognized);
         };
-        let file = local_file(input.source)?;
+        let mut analysis = self.analysis.clone();
+        if extras.ott.is_some() {
+            analysis.discontinuities = Arc::clone(&extras.discontinuities);
+            analysis.soft_boundaries = Arc::clone(&extras.soft_boundaries);
+        }
         // Greffons « avec l'indexation » sur la passe d'indexation (une seule lecture) ; les
         // réanalyses lisent par le lecteur direct du fichier, jamais par le cache de navigation.
-        let (transport, observers) = TransportAnalysis::prepare(
-            Arc::clone(&store),
-            format,
-            start,
-            file.len(),
-            self.analysis.clone(),
-        )?;
-        let file = TsFile::start_with_syntax(
+        let (transport, mut observers) =
+            TransportAnalysis::prepare(Arc::clone(&store), format, start, file.len(), analysis)?;
+        // Jeton de l'indexation créé ici : la garde le tient dès le premier point de contrôle.
+        let stop = Arc::new(AtomicBool::new(false));
+        let full = Arc::new(AtomicBool::new(false));
+        let table = extras.ott.as_ref().and_then(|o| o.table.clone());
+        if extras.workspace.is_some() || table.is_some() {
+            observers.push(Box::new(IndexGuard {
+                store: Arc::clone(&store),
+                workspace: extras.workspace.clone(),
+                lost: table.map(LostSegments::new),
+                // Variante analysée : cohérence de ses événements à la fin de l'indexation.
+                indexed: 0,
+                coherence: extras
+                    .ott
+                    .clone()
+                    .filter(|o| o.variant.is_some() && o.table.is_some()),
+                stop: Arc::clone(&stop),
+                full: Arc::clone(&full),
+                next_entries: 1,
+                next_bytes: CHECK_BYTES,
+            }));
+        }
+        // SAMPLE-AES : tranches chiffrées, syntaxe lue au seul niveau de l'index, sans faute.
+        let syntax = if extras.encrypted {
+            SyntaxLevel::IndexOnly
+        } else {
+            syntax_level(self.syntax)
+        };
+        let file = TsFile::start_with_options(
             file,
             format,
             start,
             store,
             observers,
-            syntax_level(self.syntax),
+            IndexOptions {
+                syntax,
+                discontinuities: extras.discontinuities,
+                soft_boundaries: extras.soft_boundaries,
+                cancel: Some(stop),
+                ..IndexOptions::default()
+            },
         );
         let reader = background(self.background_reader.as_ref(), file.reader());
         transport.attach(Arc::clone(file.index()), Arc::clone(&reader));
@@ -174,7 +274,141 @@ impl FormatReader for TsReader {
             syntax,
             background: reader,
             closed: AtomicBool::new(false),
+            ott: extras.ott,
+            session: extras.session,
+            encrypted: extras.encrypted,
+            full,
         }))
+    }
+}
+
+/// Garde de la passe d'indexation d'un TS, observateur des seuls points de contrôle et de la fin
+/// de passe (sans les événements du scanner, donc sans horloge d'arrivée) :
+///
+/// - **borne de l'espace de travail** (`WORK.MAX.01`) : `Workspace::over_budget` au point de
+///   contrôle où la première image est publiée, puis toutes les [`CHECK_ENTRIES`] images
+///   publiées, et au plus tard tous les [`CHECK_BYTES`] octets lus depuis le contrôle précédent
+///   (avec ou sans vidéo) ; vrai, l'indexation est arrêtée comme par une annulation (résultats
+///   partiels gardés, consultables) avec le message `store-workspace-full`, et sa fin est
+///   [`OpenError::WorkspaceFull`] ;
+/// - **segments perdus** (`SEG.MISSING.01`) : à la fin de la passe, ou à son arrêt,
+///   `ott-segment-lost` pour chaque segment absent de la table, et les messages de la table
+///   (`store-cache-full`) ; ceux-ci aussi à chaque publication ;
+/// - **cohérence des événements** (`SEG.EVENT.03`, variante d'un manifeste) : à la fin de la
+///   passe, ou à son arrêt, sur le fil de l'index (`ott::coherence`).
+struct IndexGuard {
+    store: Arc<Store>,
+    workspace: Option<Arc<Workspace>>,
+    lost: Option<LostSegments>,
+    /// Variante analysée (manifeste, variante et table) : contrôle de cohérence de ses
+    /// événements à la fin de la passe.
+    coherence: Option<OttMedia>,
+    /// Position (octets virtuels) atteinte par l'indexation au dernier point de contrôle ou à
+    /// la dernière publication : borne des segments examinés par la cohérence à l'arrêt.
+    indexed: u64,
+    /// Jeton d'annulation de l'indexation (celui de la passe, donné à son lancement).
+    stop: Arc<AtomicBool>,
+    /// Borne atteinte (message émis) : partagé avec le média, dont la fin d'indexation devient
+    /// [`OpenError::WorkspaceFull`].
+    full: Arc<AtomicBool>,
+    /// Images publiées à partir desquelles la borne est de nouveau contrôlée.
+    next_entries: u64,
+    /// Octets lus à partir desquels la borne est de nouveau contrôlée.
+    next_bytes: u64,
+}
+
+/// Images publiées entre deux contrôles de la borne de l'espace de travail ([`IndexGuard`]).
+const CHECK_ENTRIES: u64 = 4_096;
+/// Octets lus au plus entre deux contrôles de la borne, quel que soit le nombre d'images publiées
+/// entre-temps (contenu sans vidéo, ou aux images rares).
+const CHECK_BYTES: u64 = 256 << 20;
+
+/// Images publiées de toutes les vidéos de l'index.
+fn published_entries(index: &TsIndex) -> u64 {
+    index
+        .videos()
+        .iter()
+        .map(|&(pid, _)| {
+            u64::from(
+                index
+                    .with_video(pid, ma_ts::VideoIndex::published)
+                    .unwrap_or(0),
+            )
+        })
+        .sum()
+}
+
+impl IndexGuard {
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn report_lost(&mut self) {
+        if let Some(lost) = &mut self.lost {
+            report(&self.store, lost.drain());
+        }
+    }
+
+    /// Cohérence des événements de la variante (une fois, fin ou arrêt de la passe) ; une erreur
+    /// de la base (base jetée, écrivain arrêté) n'a rien à signaler de plus.
+    fn check_coherence(&mut self, indexed: u64) {
+        if let Some(ott) = self.coherence.take() {
+            let _ = crate::ott::coherence(&ott, &self.store, indexed);
+        }
+    }
+}
+
+impl PacketObserver for IndexGuard {
+    fn event(&mut self, _: &ScanEvent<'_>, _: Option<i64>) {}
+
+    fn wants_events(&self) -> bool {
+        false
+    }
+
+    fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.indexed = self.indexed.max(done);
+        if self.full.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let Some(ws) = &self.workspace else {
+            return Ok(());
+        };
+        let entries = published_entries(index);
+        if entries < self.next_entries && done < self.next_bytes {
+            return Ok(());
+        }
+        self.next_entries = entries.max(1) + CHECK_ENTRIES;
+        self.next_bytes = done.saturating_add(CHECK_BYTES);
+        if ws.over_budget() {
+            self.full.store(true, Ordering::Relaxed);
+            let max = ws.max_bytes().unwrap_or(0) >> 20;
+            let m = Message::new(&ma_store::WORKSPACE_FULL, Severity::Error, Family::File, "")
+                .param("max", Param::UInt(max));
+            report(&self.store, vec![m]);
+            self.request_stop();
+        }
+        Ok(())
+    }
+
+    fn publish(&mut self, _index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.indexed = self.indexed.max(done);
+        if let Some(lost) = &self.lost {
+            report(&self.store, lost.table_messages());
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, _index: &TsIndex, _end: u64) -> Result<(), StoreError> {
+        self.report_lost();
+        // Passe allée au bout : toute la ressource est indexée.
+        self.check_coherence(u64::MAX);
+        Ok(())
+    }
+
+    fn abort(&mut self, _status: RunStatus) {
+        self.report_lost();
+        let indexed = self.indexed;
+        self.check_coherence(indexed);
     }
 }
 
@@ -197,19 +431,17 @@ struct TsMedia {
     /// Lecteur des passes de fond (accès de fond à la syntaxe).
     background: Arc<dyn ReadAt>,
     closed: AtomicBool,
-}
-
-impl TsMedia {
-    fn error(e: ma_ts::OpenError) -> OpenError {
-        match e {
-            ma_ts::OpenError::Empty => OpenError::Empty,
-            ma_ts::OpenError::AccessDenied => OpenError::AccessDenied,
-            ma_ts::OpenError::NotTs => OpenError::Unrecognized,
-            ma_ts::OpenError::NoVideo => OpenError::NoVideo,
-            ma_ts::OpenError::Io(e) => OpenError::Io(e),
-            ma_ts::OpenError::Store(e) => e.into(),
-        }
-    }
+    /// Partie OTT (variante d'un manifeste).
+    ott: Option<OttMedia>,
+    /// Jeton de la session OTT, levé par `close` (requêtes en cours des segments).
+    session: Option<Arc<AtomicBool>>,
+    /// Tranches vidéo chiffrées (SAMPLE-AES) : syntaxe vidéo et décodage refusés — aucune
+    /// source d'AU ([`MediaFile::source`] rend `None`), le moteur ne décode jamais une tranche
+    /// chiffrée ; l'index (images, alignement, transport) reste.
+    encrypted: bool,
+    /// Borne de l'espace de travail atteinte ([`IndexGuard`]) : l'arrêt de l'indexation est
+    /// [`OpenError::WorkspaceFull`], pas un abandon.
+    full: Arc<AtomicBool>,
 }
 
 impl MediaFile for TsMedia {
@@ -236,9 +468,21 @@ impl MediaFile for TsMedia {
     }
 
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
+        if self.encrypted {
+            return None;
+        }
         self.file
             .source(u16::try_from(video).ok()?)
             .map(|s| Arc::new(s) as Arc<dyn AuSource>)
+    }
+
+    fn index_source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
+        let src = self.file.source(u16::try_from(video).ok()?)?;
+        Some(if self.encrypted {
+            Arc::new(IndexOnly(Arc::new(src))) as Arc<dyn AuSource>
+        } else {
+            Arc::new(src) as Arc<dyn AuSource>
+        })
     }
 
     fn progress(&self) -> Progress {
@@ -246,9 +490,12 @@ impl MediaFile for TsMedia {
     }
 
     fn wait_first_frame(&self) -> Result<u32, OpenError> {
-        let r = after_wait(&self.closed, Ok(()))
-            .and_then(|()| self.file.wait_first_frame().map_err(Self::error));
-        after_wait(&self.closed, r.map(u32::from))
+        let r = first_frame(
+            &self.closed,
+            || self.file.index().pass_ended(),
+            |t| self.file.wait_first_frame(t),
+        );
+        after_wait(&self.closed, r)
     }
 
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
@@ -267,6 +514,9 @@ impl MediaFile for TsMedia {
     /// attendrait un écrivain en retard), la base étant supprimée aussitôt.
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        if let Some(session) = &self.session {
+            session.store(true, Ordering::SeqCst);
+        }
         self.syntax.stop();
         self.transport.stop();
         self.file.cancel();
@@ -309,7 +559,14 @@ impl MediaFile for TsMedia {
     }
 
     fn index_end(&self) -> Option<Result<(), OpenError>> {
-        self.file.index_end().map(|r| r.map_err(index_error))
+        self.file.index_end().map(|r| {
+            r.map_err(|e| match index_error(e) {
+                OpenError::Abandoned if self.full.load(Ordering::Relaxed) => {
+                    OpenError::WorkspaceFull
+                }
+                e => e,
+            })
+        })
     }
 
     fn ts_structure(&self) -> Option<(TsStructure, u32)> {
@@ -378,19 +635,38 @@ impl MediaFile for TsMedia {
         Some(Arc::clone(&self.transport))
     }
 
+    /// `None` pour une variante SAMPLE-AES (tranches chiffrées).
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        if self.encrypted {
+            return None;
+        }
         let source = self.file.source(u16::try_from(video).ok()?)?;
         Some(Arc::new(SyntaxAccess::ts(source, Arc::clone(self.store()))))
     }
 
     fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        if self.encrypted {
+            return None;
+        }
         let source = self.file.source(u16::try_from(video).ok()?)?;
         let acc = SyntaxAccess::ts(source, Arc::clone(self.store()));
         Some(Arc::new(acc.background(Arc::clone(&self.background))))
     }
 
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
-        Some(Arc::clone(&self.syntax))
+        (!self.encrypted).then(|| Arc::clone(&self.syntax))
+    }
+
+    fn ott(&self) -> Option<&OttMedia> {
+        self.ott.as_ref()
+    }
+
+    fn ts_index(&self) -> Option<&Arc<TsIndex>> {
+        Some(self.file.index())
+    }
+
+    fn read_bytes(&self, offset: u64, buf: &mut [u8]) -> Option<Result<(), ma_io::IoError>> {
+        Some(self.file.io().read_exact_at(offset, buf))
     }
 }
 
@@ -450,8 +726,7 @@ impl FormatReader for EsReader {
         let FormatKind::RawEs(codec) = kind else {
             return Err(OpenError::Unrecognized);
         };
-        let file = local_file(input.source)?;
-        let file = EsFile::start_with_syntax(file, codec, store, syntax_level(self.syntax));
+        let file = EsFile::start_with_syntax(input.source, codec, store, syntax_level(self.syntax));
         Ok(Box::new(EsMedia::new(
             file,
             self.syntax,
@@ -508,14 +783,13 @@ impl MediaFile for EsMedia {
         self.file.progress()
     }
 
-    /// `Ok(0)` d'[`EsFile::wait_first_frame`] (indexation complète sans image) ⇒ `NoVideo`.
+    /// Indexation complète sans image ⇒ `NoVideo`.
     fn wait_first_frame(&self) -> Result<u32, OpenError> {
-        let r =
-            after_wait(&self.closed, Ok(())).and_then(|()| match self.file.wait_first_frame() {
-                Ok(0) => Err(OpenError::NoVideo),
-                Ok(_) => Ok(u32::from(ES_TRACK)),
-                Err(e) => Err(index_error(e)),
-            });
+        let r = first_frame(
+            &self.closed,
+            || self.file.index().pass_ended(),
+            |t| self.file.wait_first_frame(t),
+        );
         after_wait(&self.closed, r)
     }
 
@@ -605,6 +879,39 @@ impl MediaFile for EsMedia {
     }
 }
 
+/// Index d'une piste chiffrée (SAMPLE-AES) : images connues, AU jamais lues (leurs octets sont
+/// chiffrés ; aucune clé n'est récupérée).
+struct IndexOnly(Arc<dyn AuSource>);
+
+impl AuSource for IndexOnly {
+    fn codec(&self) -> ma_core::Codec {
+        self.0.codec()
+    }
+
+    fn len(&self) -> u32 {
+        self.0.len()
+    }
+
+    fn entry(&self, decode_idx: u32) -> Option<ma_core::FrameEntry> {
+        self.0.entry(decode_idx)
+    }
+
+    fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+        self.0.decode_idx_of(pres_idx)
+    }
+
+    fn read_au(&self, _decode_idx: u32, _buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
+        Err(ma_core::AuReadError::Other {
+            kind: std::io::ErrorKind::Unsupported,
+            detail: "variante chiffrée".to_owned(),
+        })
+    }
+
+    fn pts_order(&self) -> ma_core::PtsOrder {
+        self.0.pts_order()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,7 +996,7 @@ mod tests {
         std::fs::write(&path, [0xFFu8; 4096]).unwrap();
         let media = EsMedia::new(
             EsFile::start(
-                ma_io::FileSource::open(&path).unwrap(),
+                ma_io::Source::File(ma_io::FileSource::open(&path).unwrap()),
                 Codec::H264,
                 ws.create_store(ma_store::StoreOptions::default()).unwrap(),
             ),
@@ -770,6 +1077,10 @@ mod tests {
             syntax,
             background: Arc::clone(&slow) as Arc<dyn ReadAt>,
             closed: AtomicBool::new(false),
+            ott: None,
+            session: None,
+            encrypted: false,
+            full: Arc::new(AtomicBool::new(false)),
         };
         transport
             .analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
@@ -877,6 +1188,10 @@ mod tests {
             syntax,
             background: reader,
             closed: AtomicBool::new(false),
+            ott: None,
+            session: None,
+            encrypted: false,
+            full: Arc::new(AtomicBool::new(false)),
         };
         entered
             .recv_timeout(std::time::Duration::from_secs(60))

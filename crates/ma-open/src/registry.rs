@@ -12,11 +12,12 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ma_core::{Alignment, AuSource, Codec, FrameEntry, Progress};
 use ma_es::ParamSet;
 use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
-use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
 use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, TransportAnalysis};
 use ma_ts::{PacketFormat, TsStructure, detect_format};
 
@@ -25,6 +26,7 @@ use crate::messages::{
     OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO,
     OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
+use crate::ott::{HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
 
@@ -106,25 +108,188 @@ pub enum ForcedFormat {
     RawEs(Codec),
 }
 
-/// Désignation d'une ressource à ouvrir. M8 : URL, segments de playlist.
+/// Désignation d'une ressource à ouvrir : fichier, URL (`http`, `https`, `file`), ou variante
+/// d'un manifeste.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Location {
     /// Fichier local (ou monté).
     File(PathBuf),
+    /// Ressource désignée par une URL : HTTP(S) ([`crate::ott::NetResolver`]) ou `file://`.
+    Url(url::Url),
+    /// Variante ou rendu d'un manifeste. Ce n'est qu'un identifiant (titre, journal) : une
+    /// variante ne s'ouvre jamais en relisant sa playlist, mais depuis le manifeste déjà lu
+    /// (Tâche 11) ; un résolveur la refuse ([`LOCATION_VARIANT`]).
+    Variant {
+        manifest: Box<Location>,
+        variant: VariantRef,
+    },
 }
 
-/// Ouvre une ressource désignée par une [`Location`] et rend une [`Source`] (MVP : un fichier ;
-/// M8 : d'autres variantes, `#[non_exhaustive]`). Le registre ne lit jamais le système de
-/// fichiers lui-même : un lecteur ouvre aussi par lui les ressources qu'un média désigne.
+/// Variante (`EXT-X-STREAM-INF`, rang) ou rendu (`EXT-X-MEDIA`, rang) d'un manifeste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VariantRef {
+    Variant(u32),
+    Rendition(u32),
+}
+
+/// Identifiant de `IoError::InvalidData` : un résolveur n'ouvre pas une variante
+/// ([`Location::Variant`]).
+pub const LOCATION_VARIANT: &str = "ma-location-variant";
+/// Identifiant de `IoError::InvalidData` : désignation que le résolveur ne sait pas ouvrir
+/// (schéma d'URL, ou HTTP pour [`FsResolver`]).
+pub const LOCATION_UNSUPPORTED: &str = "ma-location-unsupported";
+
+/// Ouvre une ressource désignée par une [`Location`] et rend une [`Source`] (un fichier, une
+/// ressource HTTP…, `#[non_exhaustive]`). Le registre ne lit jamais le système de fichiers
+/// lui-même : un lecteur ouvre aussi par lui les ressources qu'un média désigne.
 pub trait Resolver: Send + Sync {
     /// # Errors
     /// Celle de l'ouverture (`PermissionDenied` pour un refus d'accès, `NotFound` pour une
-    /// ressource absente).
+    /// ressource absente) ; `InvalidData` ([`LOCATION_VARIANT`], [`LOCATION_UNSUPPORTED`]) pour
+    /// une désignation refusée.
     fn open(&self, loc: &Location) -> Result<Source, IoError>;
+
+    /// Le résolveur ouvre les fichiers locaux (`Location::File`, `file://`). Faux : tout
+    /// fichier est refusé, et rien ne doit sonder le système de fichiers pour lui (manifeste
+    /// distant, [`crate::ott::NetResolver::remote`]). Défaut `true`.
+    fn allows_local_files(&self) -> bool {
+        true
+    }
+
+    /// Lit les octets `range` de `loc`, ressource dont la taille est déjà connue (`whole` : la
+    /// plage couvre toute la ressource). Une ressource HTTP se lit alors en une seule requête,
+    /// sans `HEAD` ([`crate::ott::NetResolver`]). Défaut : [`Resolver::open`], puis lectures
+    /// positionnelles. Au-delà de [`crate::ott::MAX_SEGMENT_BYTES`] : refus sans allocation.
+    ///
+    /// # Errors
+    /// Celle de l'ouverture ou de la lecture ; `Truncated` si la ressource est plus courte.
+    fn read_known(
+        &self,
+        loc: &Location,
+        range: std::ops::Range<u64>,
+        whole: bool,
+    ) -> Result<Vec<u8>, IoError> {
+        let _ = whole;
+        let src = self.open(loc)?;
+        read_range(&src, range)
+    }
+
+    /// La ressource `loc` existe (sondage de la reconstitution, `HLS.RECON.03`) : HTTP par
+    /// `HEAD`, repli sur un `GET` d'un octet ([`crate::ott::NetResolver`]). Défaut : ouverture
+    /// par [`Resolver::open`] ; une ressource absente (`NotFound`, statut 404 ou 410) vaut
+    /// `false`.
+    ///
+    /// # Errors
+    /// Tout autre échec de l'ouverture (annulation comprise).
+    fn exists(&self, loc: &Location) -> Result<bool, IoError> {
+        match self.open(loc) {
+            Ok(_) => Ok(true),
+            Err(e) if is_absent(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Ressource `loc` lue entière, au plus `max` octets (page d'index d'un dossier HTTP,
+    /// `HLS.RECON.02`) ; au-delà, `IoError::Net { kind: TooLarge }` sans lire la suite. Défaut :
+    /// [`Resolver::open`], taille comparée, puis lecture.
+    ///
+    /// # Errors
+    /// Celles de l'ouverture et de la lecture ; `TooLarge` au-delà de `max`.
+    fn read_capped(&self, loc: &Location, max: u64) -> Result<Vec<u8>, IoError> {
+        let src = self.open(loc)?;
+        let len = src.len();
+        if len > max || len > crate::ott::MAX_SEGMENT_BYTES {
+            return Err(IoError::Net {
+                kind: ma_io::NetErrorKind::TooLarge,
+                url: match loc {
+                    Location::File(p) => p.display().to_string(),
+                    Location::Url(u) => crate::ott::redact(u),
+                    Location::Variant { .. } => String::new(),
+                },
+            });
+        }
+        read_range(&src, 0..len)
+    }
+
+    /// Sondage d'un segment par le contrôle des manifestes (`HLS.CHECK.06`) : la ressource
+    /// répond, et sa taille si elle est annoncée. HTTP : `HEAD` ; refusé (400, 403, 405, 501),
+    /// `GET` du premier octet (`Range: bytes=0-0`), taille inconnue
+    /// ([`crate::ott::NetResolver`]). Défaut : [`Resolver::open`] et sa longueur.
+    ///
+    /// # Errors
+    /// Celle de la requête ou de l'ouverture (statut, délai, annulation…).
+    fn probe_size(&self, loc: &Location) -> Result<Option<u64>, IoError> {
+        self.open(loc).map(|s| Some(s.len()))
+    }
+
+    /// Octets `range` du début d'une ressource, au plus `range.end - range.start` (moins si la
+    /// ressource est plus courte), lus pour la tête d'un segment (contrôle des manifestes). HTTP :
+    /// un seul `GET Range` ; un serveur qui ignore `Range` n'est lu entier que si la ressource
+    /// tient dans `range.end` octets, sinon `TooLarge` sans lire la suite. Défaut :
+    /// [`Resolver::open`], puis lecture positionnelle bornée à la longueur.
+    ///
+    /// # Errors
+    /// Celle de la requête, de l'ouverture ou de la lecture.
+    fn read_head(&self, loc: &Location, range: std::ops::Range<u64>) -> Result<Vec<u8>, IoError> {
+        let src = self.open(loc)?;
+        let end = range.end.min(src.len());
+        if range.start >= end {
+            return Ok(Vec::new());
+        }
+        read_range(&src, range.start..end)
+    }
 }
 
-/// [`Resolver`] du système de fichiers local ([`FileSource::open`]).
+/// Échec d'ouverture qui dit que la ressource n'existe pas : fichier absent, statut 404 ou 410.
+pub(crate) fn is_absent(e: &IoError) -> bool {
+    match e {
+        IoError::Os(os) => os.kind() == std::io::ErrorKind::NotFound,
+        IoError::Net {
+            kind: ma_io::NetErrorKind::Status(404 | 410),
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
+/// Lit la plage `range` de `src` (au plus [`crate::ott::MAX_SEGMENT_BYTES`] octets).
+pub(crate) fn read_range(
+    src: &dyn ReadAt,
+    range: std::ops::Range<u64>,
+) -> Result<Vec<u8>, IoError> {
+    let len = range.end.saturating_sub(range.start);
+    if len > crate::ott::MAX_SEGMENT_BYTES {
+        return Err(IoError::InvalidData(crate::ott::SEGMENT_BOUNDS));
+    }
+    let n = usize::try_from(len).map_err(|_| IoError::InvalidData(crate::ott::SEGMENT_BOUNDS))?;
+    let mut buf = vec![0u8; n];
+    let mut done = 0;
+    while done < n {
+        let got = src.read_at(range.start + done as u64, &mut buf[done..])?;
+        if got == 0 {
+            return Err(IoError::Truncated {
+                expected_len: range.end,
+                actual_len: range.start + done as u64,
+            });
+        }
+        done += got;
+    }
+    Ok(buf)
+}
+
+/// Chemin local d'une URL `file://` (`None` : autre schéma, ou URL sans chemin local).
+pub(crate) fn file_url_path(url: &url::Url) -> Option<PathBuf> {
+    if url.scheme() == "file" {
+        url.to_file_path().ok()
+    } else {
+        None
+    }
+}
+
+/// [`Resolver`] du système de fichiers local ([`FileSource::open`]) : [`Location::File`] et URL
+/// `file://` ; le reste est refusé (`InvalidData`). Le résolveur général, réseau compris, est
+/// [`crate::ott::NetResolver`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FsResolver;
 
@@ -132,6 +297,11 @@ impl Resolver for FsResolver {
     fn open(&self, loc: &Location) -> Result<Source, IoError> {
         match loc {
             Location::File(path) => FileSource::open(path).map(Source::File),
+            Location::Url(url) => match file_url_path(url) {
+                Some(path) => FileSource::open(&path).map(Source::File),
+                None => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
+            },
+            Location::Variant { .. } => Err(IoError::InvalidData(LOCATION_VARIANT)),
         }
     }
 }
@@ -143,6 +313,33 @@ pub struct Input {
     pub source: Source,
     pub head: Vec<u8>,
     pub resolver: Arc<dyn Resolver>,
+    /// Espace de travail de l'ouverture, posé par [`Registry::open`] (et par l'ouverture hors
+    /// du fil appelant, [`crate::Opener`]) : lu par le lecteur TS (borne de l'espace,
+    /// `Workspace::over_budget`) et par le lecteur HLS (cache des segments d'une variante
+    /// ouverte d'office). `None` : ni borne surveillée, ni analyse d'office.
+    pub workspace: Option<Arc<Workspace>>,
+}
+
+/// Ce qu'il faut pour ouvrir une variante ([`Registry::open_variant`]) : résolveur, cache des
+/// segments et jeton d'annulation de la session (levé par la fermeture et par le changement de
+/// variante), espace de travail (borne surveillée pendant l'indexation).
+pub struct VariantInput {
+    pub resolver: Arc<dyn Resolver>,
+    pub cache: Arc<SegCache>,
+    pub cancel: Arc<AtomicBool>,
+    pub workspace: Arc<Workspace>,
+    /// Segments reconstitués de la variante ([`crate::ott::reconstruct_variant`], tenus par
+    /// l'état de manifeste du moteur) : la table devient `before`, les segments listés, puis
+    /// `after`. `None` : segments listés seuls.
+    pub reconstructed: Option<Arc<crate::ott::Reconstructed>>,
+}
+
+impl std::fmt::Debug for VariantInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VariantInput")
+            .field("cancel", &self.cancel)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Input {
@@ -169,6 +366,7 @@ impl Input {
             source,
             head,
             resolver,
+            workspace: None,
         })
     }
 }
@@ -249,6 +447,11 @@ pub enum OpenError {
     /// Réglages de l'analyse de transport refusés (`TrConfig::validate`).
     #[error("réglages d'analyse : {0}")]
     AnalysisSettings(TrConfigError),
+    /// Indexation arrêtée par la borne de l'espace de travail (`WORK.MAX.01`, message
+    /// `store-workspace-full` au rapport) : un arrêt comme une annulation, résultats partiels
+    /// gardés, jamais un échec. Rendue seulement par [`MediaFile::index_end`].
+    #[error("indexation arrêtée : espace de travail plein")]
+    WorkspaceFull,
 }
 
 impl OpenError {
@@ -265,6 +468,7 @@ impl OpenError {
             OpenError::Workspace(e) => OpenError::Workspace(copy_store(e)),
             OpenError::Abandoned => OpenError::Abandoned,
             OpenError::AnalysisSettings(e) => OpenError::AnalysisSettings(*e),
+            OpenError::WorkspaceFull => OpenError::WorkspaceFull,
         }
     }
 
@@ -281,6 +485,7 @@ impl OpenError {
             OpenError::Workspace(_) => OPEN_WORKSPACE.id,
             OpenError::Abandoned => OPEN_ABANDONED.id,
             OpenError::AnalysisSettings(_) => OPEN_ANALYSIS_SETTINGS.id,
+            OpenError::WorkspaceFull => ma_store::WORKSPACE_FULL.id,
         }
     }
 }
@@ -401,7 +606,18 @@ pub trait MediaFile: Send + Sync {
     fn videos(&self) -> Vec<VideoTrack>;
     /// Source d'AU de la piste `video` ; `None` si ce n'est pas (encore) une piste vidéo.
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>>;
+    /// Index des images de la piste `video` (navigation, fenêtres, piste montrée) : celui de
+    /// [`MediaFile::source`], ou, pour une variante chiffrée (SAMPLE-AES, M8a), l'index du TS
+    /// dont les AU ne se lisent pas (décodage et syntaxe refusés).
+    fn index_source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
+        self.source(video)
+    }
     fn progress(&self) -> Progress;
+    /// Octets bruts `offset..offset + buf.len()` du contenu (ressource virtuelle d'une
+    /// variante) ; `None` si le format ne les donne pas (détail d'un segment, M8a).
+    fn read_bytes(&self, _offset: u64, _buf: &mut [u8]) -> Option<Result<(), ma_io::IoError>> {
+        None
+    }
     /// Attend la piste à montrer : sa 1re image publiée, ou la fin de l'indexation. Un média
     /// fermé pendant l'attente rend `Abandoned`, quel que soit le résultat de l'attente.
     ///
@@ -533,6 +749,14 @@ pub trait MediaFile: Send + Sync {
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         None
     }
+    /// Partie OTT du média (manifeste, variante ouverte, table des segments) ; `None` hors OTT.
+    fn ott(&self) -> Option<&OttMedia> {
+        None
+    }
+    /// Index d'un flux de transport (époques, segments de PTS) ; `None` pour un autre format.
+    fn ts_index(&self) -> Option<&Arc<ma_ts::TsIndex>> {
+        None
+    }
 }
 
 /// Lecteur d'un format.
@@ -554,9 +778,12 @@ pub trait FormatReader: Send + Sync {
     ) -> Result<Box<dyn MediaFile>, OpenError>;
 }
 
-/// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte.
+/// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte. Les variantes
+/// d'un manifeste ([`Registry::open_variant`]) sont lues par le lecteur TS du registre (réglages
+/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]).
 pub struct Registry {
     readers: Vec<Box<dyn FormatReader>>,
+    ts: TsReader,
 }
 
 impl std::fmt::Debug for Registry {
@@ -568,20 +795,25 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    /// Lecteurs du MVP, dans l'ordre : TS, puis ES bruts (à compléter par M8 sans refonte :
-    /// [`Registry::with`]).
+    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), TS, puis ES bruts (à compléter
+    /// sans refonte : [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
         Self::mvp_readers_with(OpenOptions::default())
     }
 
+    fn ts_reader(o: &OpenOptions) -> TsReader {
+        TsReader {
+            analysis: o.analysis.clone(),
+            syntax: o.syntax,
+            background_reader: o.background_reader.clone(),
+        }
+    }
+
     fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
         vec![
-            Box::new(TsReader {
-                analysis: o.analysis,
-                syntax: o.syntax,
-                background_reader: o.background_reader.clone(),
-            }),
+            Box::new(HlsReader::new(Self::ts_reader(&o))),
+            Box::new(Self::ts_reader(&o)),
             Box::new(EsReader {
                 syntax: o.syntax,
                 background_reader: o.background_reader,
@@ -608,12 +840,18 @@ impl Registry {
     /// Registre du MVP ouvert selon `o` (analyse de transport, lancement de la syntaxe).
     #[must_use]
     pub fn mvp_opts(o: OpenOptions) -> Registry {
-        Registry::with(Self::mvp_readers_with(o))
+        Registry {
+            ts: Self::ts_reader(&o),
+            readers: Self::mvp_readers_with(o),
+        }
     }
 
     #[must_use]
     pub fn with(readers: Vec<Box<dyn FormatReader>>) -> Registry {
-        Registry { readers }
+        Registry {
+            readers,
+            ts: TsReader::default(),
+        }
     }
 
     /// Noms des lecteurs, dans l'ordre.
@@ -716,8 +954,30 @@ impl Registry {
         ws: &Arc<Workspace>,
         opts: StoreOptions,
     ) -> Result<Box<dyn MediaFile>, OpenError> {
-        let (input, reader, kind) = self.probe(loc, resolver)?;
+        let (mut input, reader, kind) = self.probe(loc, resolver)?;
+        input.workspace = Some(Arc::clone(ws));
         let store = ws.create_store(opts).map_err(OpenError::Workspace)?;
         self.open_probed(input, reader, kind, store)
+    }
+
+    /// Ouvre une variante ou un rendu **depuis le manifeste déjà lu** (jamais de relecture de
+    /// playlist, décision 3) : table des segments, ressource segmentée (`Identity`, cache et jeton
+    /// de la session), lue par le lecteur TS avec les discontinuités de la table. Le média rendu a
+    /// [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
+    ///
+    /// # Errors
+    /// `NotFound` (variante ou rendu inconnu), `Io` (playlist injoignable à l'ouverture du
+    /// manifeste, segments illisibles), `Abandoned` (jeton levé), `Unrecognized` (variante qui
+    /// n'est pas un TS), celles du lecteur TS.
+    pub fn open_variant(
+        &self,
+        manifest: &Arc<OttManifest>,
+        which: VariantRef,
+        input: VariantInput,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let keep = Arc::clone(&store);
+        crate::ott::open_variant(&self.ts, manifest, which, input, store)
+            .inspect_err(|_| keep.discard())
     }
 }

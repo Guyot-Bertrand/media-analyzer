@@ -93,6 +93,10 @@ pub enum Event {
         session: SessionId,
         counts: ReportCounts,
     },
+    /// Ajout v1 (M8a, NET.TLS.02) : l'hôte `host` a été ouvert malgré une erreur de
+    /// certificat (`network.insecure_tls`) ; une fois par hôte et par session, avec un
+    /// avertissement `net-tls-insecure` au rapport (marque de la barre d'état).
+    TlsInsecure { session: SessionId, host: String },
     /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`,
     /// `decode_mode()` et `report_counts()`, et l'issue de chaque ticket d'image encore attendu
     /// par `wait_frame`.

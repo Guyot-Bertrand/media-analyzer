@@ -30,10 +30,25 @@
   /* M8 — origine des segments (jamais une couleur d'état ni l'accent) */
   --origin-reconstructed: #8FA3B5;                 /* texte, lettre « R », filet B — 6,9:1 sur --bg-1 */
   --origin-reconstructed-hatch: rgba(143, 163, 181, 0.20); /* variante A : hachures 135°, 1 px tous les 6 px */
+  --origin-reconstructed-text: #A3B4C4;            /* texte d'une ligne reconstituée (Manifeste, Segments) — AA sur les hachures, même sur --bg-3 et --bg-selected */
   --origin-computed: #A9B4C2;                      /* DASH SegmentTemplate, lettre « C » */
   --origin-computed-dot: rgba(169, 180, 194, 0.28);       /* variante A : trame de points 6 px */
   --event: #C3CAD6;                                /* losange d'événement, couleur neutre */
   --code-tag: #86B6E8;                             /* balises #EXT-X-… et éléments XML de la vue Manifeste */
+  /* M8b — familles de boîtes ISO BMFF (arbre : pastille ; carte : remplissage). Jamais vert, orange, rouge ni violet. */
+  --box-file: #A9B3C1;                             /* ftyp, styp, free, skip, sidx, prft, mfra — texte --bg-0 : 9,1:1 */
+  --box-meta: #6E9BD1;                             /* moov, mvhd, udta, meta, ilst, kind… — 6,7:1 */
+  --box-track: #4DB6AC;                            /* trak, mdia, minf, stbl et tables — 7,9:1 */
+  --box-frag: #C8A15A;                             /* mvex, moof, traf, tfhd, tfdt, trun — 8,0:1 */
+  --box-media: #3A4354;                            /* mdat : fond neutre, texte --text, filet --line-strong */
+  --box-media-text: #E6EAF0;
+  --box-event: #E1E5EC;                            /* emsg, emib, emeb */
+  --box-protect: #9CC3D5;                          /* sinf, schm, tenc, pssh, senc, saiz, saio — 10,3:1 */
+  --box-on-fill: #0B0E13;                          /* libellé sur une famille pleine (sauf mdat) */
+  /* M8b — pistes dans l'entrelacement du mdat (G2) */
+  --track-1: #5AA9E6;
+  --track-2: #D9B44A;
+  --track-3: #E59AC6;
 }
 
 :root[data-theme="light"] {
@@ -66,10 +81,23 @@
   /* M8 — origine des segments */
   --origin-reconstructed: #5E7487;                 /* 4,9:1 sur blanc */
   --origin-reconstructed-hatch: rgba(94, 116, 135, 0.16);
+  --origin-reconstructed-text: #4A5D6E;            /* texte reconstitué : AA sur les hachures, même sur --bg-3 et --bg-selected */
   --origin-computed: #66707E;
   --origin-computed-dot: rgba(102, 112, 126, 0.25);
   --event: #4A5568;
   --code-tag: #1F5FA8;
+  --box-file: #6B7686;                             /* texte blanc : 4,6:1 */
+  --box-meta: #2F63A6;
+  --box-track: #0F7C73;
+  --box-frag: #8A6A1F;
+  --box-media: #C9D0DA;
+  --box-media-text: #121820;
+  --box-event: #1F2733;
+  --box-protect: #2D6F8A;
+  --box-on-fill: #FFFFFF;
+  --track-1: #1E6BB0;
+  --track-2: #8A6A00;
+  --track-3: #A0407A;
   /* Séries du graphe de débits, thème clair (BitrateView.dc.html) */
   --series-1: #4A5FD6; --series-2: #A8771A; --series-3: #14897C;
   --series-4: #9A48B8; --series-5: #5C6878; --series-6: #B4BCC8;
@@ -124,3 +152,12 @@
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* M8b — états des boîtes (décision Q3 · A : mots) */
+.box-state { padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; font-size: 10px; line-height: 13px; color: var(--text-3); }
+.box-state--unknown { border-style: dashed; }
+.box-state--truncated, .box-state--overflow { border-color: var(--err); color: var(--err); }
+/* Sur la carte : décodée = remplissage plein ; reconnue = contour de la famille ; inconnue = neutre ; tronquée = contour --err */
+.box-cell--recognized { background: var(--bg-2); box-shadow: inset 0 0 0 1.5px currentColor; }
+.box-cell--unknown { background: var(--bg-3); }
+.box-cell--truncated { box-shadow: inset 0 0 0 1.5px var(--err); }

@@ -22,6 +22,12 @@ use ma_testkit::{
 use ma_ts::testutil::{packet, pat, pmt, psi_packets};
 use ma_ts::{IndexError, MAX_AU_BYTES, OpenError, REVALIDATE_EVERY, TsAuSource, TsFile, probe};
 
+/// PID de la vidéo à montrer (attente bornée).
+fn first_video(f: &TsFile) -> u16 {
+    let v = f.wait_first_frame(Duration::from_secs(60)).unwrap();
+    u16::try_from(v.expect("vidéo à montrer")).unwrap()
+}
+
 fn open(name: &str) -> TsAuSource {
     TsAuSource::open(&corpus_file(name)).unwrap()
 }
@@ -391,7 +397,7 @@ fn read_after_discard_is_typed() {
     let store = temp_store(StoreOptions::default());
     let mut file = start_file(&corpus_file("h264_720p_closed"), Arc::clone(&store));
     file.join().unwrap();
-    let src = file.source(file.wait_first_frame().unwrap()).unwrap();
+    let src = file.source(first_video(&file)).unwrap();
     let mut buf = Vec::new();
     src.read_au(0, &mut buf).unwrap();
     store.discard();
@@ -982,9 +988,9 @@ fn wait_after_join_keeps_the_original_error() {
         matches!(r, Err(IndexError::Store(StoreError::Discarded))),
         "{r:?}"
     );
-    let r = f.wait_first_frame();
+    let r = f.wait_first_frame(Duration::from_secs(60));
     assert!(
-        matches!(r, Err(OpenError::Store(StoreError::Discarded))),
+        matches!(r, Err(IndexError::Store(StoreError::Discarded))),
         "{r:?}"
     );
 }
@@ -998,7 +1004,7 @@ fn discarded_store_stops_indexing() {
         ..StoreOptions::default()
     });
     let mut f = start_file(&corpus_file("hevc_720p_main10"), Arc::clone(&store));
-    f.wait_first_frame().unwrap();
+    first_video(&f);
     assert!(!f.is_finished(), "indexation déjà finie : test sans objet");
     store.discard();
     let t0 = Instant::now();
@@ -1018,9 +1024,9 @@ fn discarded_store_stops_indexing() {
     let gone = temp_store(StoreOptions::default());
     gone.discard();
     let mut f = start_file(&path, Arc::clone(&gone));
-    let r = f.wait_first_frame();
+    let r = f.wait_first_frame(Duration::from_secs(60));
     assert!(
-        matches!(r, Err(OpenError::Store(StoreError::Discarded))),
+        matches!(r, Err(IndexError::Store(StoreError::Discarded))),
         "{r:?}"
     );
     let r = f.join();

@@ -32,6 +32,10 @@ pub enum RunKind {
     /// Syntaxe vidéo (H.264, HEVC, MPEG-2) : contrôles de l'indexation en niveau complet ou
     /// contrôle à la demande ; une nouvelle analyse remplace la précédente.
     Syntax,
+    /// Contrôle du manifeste OTT ouvert : messages recopiés au fil de l'eau par l'état de
+    /// manifeste du moteur (le contrôle tourne hors de la base, rattaché au manifeste) ; « en
+    /// cours » tant que le contrôle tourne.
+    Manifest,
 }
 
 /// État d'une analyse.
@@ -80,6 +84,7 @@ impl RunKind {
             RunKind::Tr => 0,
             RunKind::Bitrate => 1,
             RunKind::Syntax => 2,
+            RunKind::Manifest => 3,
         }
     }
 
@@ -88,6 +93,7 @@ impl RunKind {
             RunKind::Tr => 0,
             RunKind::Bitrate => 1,
             RunKind::Syntax => 2,
+            RunKind::Manifest => 3,
         }
     }
 }
@@ -116,7 +122,7 @@ impl RunStatus {
 /// Analyses courantes, tenues par l'écrivain (0 : aucune pour ce genre).
 #[derive(Debug, Default)]
 pub(crate) struct LiveRuns {
-    current: [RunId; 3],
+    current: [RunId; 4],
 }
 
 impl LiveRuns {
@@ -235,6 +241,11 @@ mod tests {
         assert!(!l.is_live_as(0, RunKind::Tr) && !l.is_live_as(0, RunKind::Bitrate));
         assert!(!l.is_live_as(2, RunKind::Tr) && !l.is_live_as(4, RunKind::Bitrate));
         assert!(!l.is_live_as(1, RunKind::Tr));
+        // Contrôle du manifeste : 4e emplacement, indépendant des autres.
+        assert_eq!(l.begin(RunKind::Manifest, 5), Some(0));
+        assert!(l.is_live(5) && l.is_live_as(5, RunKind::Manifest));
+        assert!(l.is_live(4) && l.is_live(2));
+        assert_eq!(RunKind::Manifest.code(), 3);
     }
 
     #[test]

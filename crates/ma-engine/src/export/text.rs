@@ -16,9 +16,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ma_core::MsgDef;
 
+use ma_open::ott::{OttManifest, RenditionKind};
+
 use crate::api::{
-    ArrivalSource, FamilyName, MsgRef, ParamValue, PidFilter, ReportCounts, ReportFilter,
-    ReportRow, Severity,
+    ArrivalSource, FamilyName, Locale, ManifestRef, MsgRef, ParamValue, PidFilter, ReportCounts,
+    ReportFilter, ReportRow, Severity,
 };
 use crate::fluent::Renderer;
 use crate::messages;
@@ -29,6 +31,7 @@ pub(crate) const ABSENT: &str = "—";
 /// Rendu du texte d'un export.
 pub(crate) struct TextExport {
     renderer: Renderer,
+    lang: Locale,
 }
 
 fn text(v: &str) -> ParamValue {
@@ -82,7 +85,48 @@ fn family_def(f: FamilyName) -> MsgDef {
         FamilyName::Decode => messages::EXPORT_FAMILY_DECODE,
         FamilyName::Tr101290 => messages::EXPORT_FAMILY_TR101290,
         FamilyName::Syntax => messages::EXPORT_FAMILY_SYNTAX,
+        FamilyName::Hls => messages::EXPORT_FAMILY_HLS,
     }
+}
+
+/// Entier groupé par milliers comme l'interface (`formatInt`) : espace fine insécable en
+/// français (« 1 234 »), virgule en anglais (« 1,234 »).
+pub(crate) fn grouped(n: u64, lang: Locale) -> String {
+    let sep = match lang {
+        Locale::Fr => '\u{202f}',
+        Locale::En => ',',
+    };
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// Débit d'une variante comme l'interface (`bandwidthLabel`) : « 6 Mb/s », « 2,5 Mb/s » (deux
+/// décimales au plus), « 800 kb/s ».
+fn bandwidth_label(bits: u64, lang: Locale) -> String {
+    if bits < 1_000_000 {
+        return format!("{} kb/s", grouped((bits + 500) / 1000, lang));
+    }
+    // Centièmes de Mb/s, arrondis.
+    let c = (bits + 5_000) / 10_000;
+    let (int, frac) = (c / 100, c % 100);
+    let mut out = grouped(int, lang);
+    if frac != 0 {
+        out.push(match lang {
+            Locale::Fr => ',',
+            Locale::En => '.',
+        });
+        let f = format!("{frac:02}");
+        out.push_str(f.trim_end_matches('0'));
+    }
+    out.push_str(" Mb/s");
+    out
 }
 
 /// Une ligne : tabulations et sauts de ligne remplacés par des espaces.
@@ -91,8 +135,11 @@ pub(crate) fn one_line(s: &str) -> String {
 }
 
 impl TextExport {
-    pub fn new(renderer: Renderer) -> TextExport {
-        TextExport { renderer }
+    pub fn new(lang: Locale) -> TextExport {
+        TextExport {
+            renderer: Renderer::new(lang),
+            lang,
+        }
     }
 
     fn plain(&self, def: MsgDef) -> String {
@@ -105,7 +152,7 @@ impl TextExport {
 
     /// Critères du filtre rendus, séparés par `export-filter-separator` ; `None` : aucun
     /// critère.
-    fn filter(&self, f: &ReportFilter) -> Option<String> {
+    fn filter(&self, f: &ReportFilter, manifest: Option<&OttManifest>) -> Option<String> {
         let join = |v: Vec<String>| v.join(", ");
         let mut parts = Vec::new();
         if !f.severities.is_empty() {
@@ -147,7 +194,59 @@ impl TextExport {
         if let Some(t) = f.text.as_deref().filter(|t| !t.trim().is_empty()) {
             parts.push(self.with(messages::EXPORT_FILTER_TEXT, vec![("text", text(t))]));
         }
+        if let Some(m) = f.manifest {
+            // Même texte que la pastille du rapport (`report-line-filter`) : numéro de ligne
+            // groupé par milliers et nom court de la playlist de l'interface.
+            parts.push(self.with(
+                messages::EXPORT_FILTER_MANIFEST,
+                vec![
+                    ("line", text(&grouped(u64::from(m.line), self.lang))),
+                    ("playlist", text(&self.playlist_name(m.playlist, manifest))),
+                ],
+            ));
+        }
         (!parts.is_empty()).then(|| parts.join(&self.plain(messages::EXPORT_FILTER_SEPARATOR)))
+    }
+
+    /// Nom court d'une playlist, celui de l'interface (`playlistName` de l'application) :
+    /// « Maître », hauteur (« 1080p ») ou débit (« 800 kb/s ») d'une variante, nature et langue
+    /// d'un rendu (« Audio fra ») ; à défaut « Variante 2 », « Rendu 1 ». Jamais d'URL.
+    fn playlist_name(&self, r: ManifestRef, manifest: Option<&OttManifest>) -> String {
+        let number = |n: u32| vec![("number", ParamValue::UInt(u64::from(n)))];
+        match r {
+            ManifestRef::Master => self.plain(messages::EXPORT_PLAYLIST_MASTER),
+            ManifestRef::Variant { variant } => {
+                let v = manifest.and_then(|m| m.variants.iter().find(|v| v.id == variant));
+                match v.map(|v| (v.resolution, v.bandwidth)) {
+                    Some((Some((_, h)), _)) => format!("{h}p"),
+                    Some((None, Some(b))) => bandwidth_label(b, self.lang),
+                    _ => self.with(messages::EXPORT_PLAYLIST_VARIANT, number(variant)),
+                }
+            }
+            ManifestRef::Rendition { rendition } => {
+                let Some(x) =
+                    manifest.and_then(|m| m.renditions.iter().find(|x| x.id == rendition))
+                else {
+                    return self.with(messages::EXPORT_PLAYLIST_RENDITION, number(rendition));
+                };
+                let kind = self.plain(match x.kind {
+                    RenditionKind::Audio => messages::EXPORT_RENDITION_AUDIO,
+                    RenditionKind::Video => messages::EXPORT_RENDITION_VIDEO,
+                    RenditionKind::Subtitles => messages::EXPORT_RENDITION_SUBTITLES,
+                    RenditionKind::ClosedCaptions => messages::EXPORT_RENDITION_CLOSED_CAPTIONS,
+                });
+                match &x.language {
+                    None => kind,
+                    Some(l) => self.with(
+                        messages::EXPORT_RENDITION_LANG,
+                        vec![
+                            ("kind", text(&kind)),
+                            ("language", text(&crate::ott::mask_credentials(l, None))),
+                        ],
+                    ),
+                }
+            }
+        }
     }
 
     /// En-tête : quatre lignes (cinq pour un fichier qui a une heure d'arrivée, `arrival` : son
@@ -159,8 +258,9 @@ impl TextExport {
         filter: &ReportFilter,
         c: &ReportCounts,
         arrival: Option<ArrivalSource>,
+        manifest: Option<&OttManifest>,
     ) -> String {
-        let filter = match self.filter(filter) {
+        let filter = match self.filter(filter, manifest) {
             Some(f) => self.with(messages::EXPORT_REPORT_FILTER, vec![("filter", text(&f))]),
             None => self.plain(messages::EXPORT_REPORT_FILTER_NONE),
         };
@@ -234,7 +334,7 @@ impl TextExport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{ArrivalSource, FrameRef, Locale};
+    use crate::api::{ArrivalSource, FrameRef, ManifestPos};
 
     #[test]
     fn dates_are_iso8601_utc() {
@@ -275,12 +375,14 @@ mod tests {
             arrival: None,
             cause: None,
             arrival_source: None,
+            segment: None,
+            manifest: None,
         }
     }
 
     #[test]
     fn rows_follow_the_language() {
-        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let fr = TextExport::new(Locale::Fr);
         let mut out = String::new();
         fr.row(&mut out, &row());
         assert_eq!(
@@ -288,7 +390,7 @@ mod tests {
             "Erreur\tTransport\tcc\t3\t376\tRupture du compteur de continuité sur le PID\u{a0}257\u{a0}: \
              attendu\u{a0}3, reçu\u{a0}5.\n"
         );
-        let en = TextExport::new(Renderer::new(Locale::En));
+        let en = TextExport::new(Locale::En);
         let global = ReportRow {
             frame: None,
             offset: None,
@@ -314,14 +416,14 @@ mod tests {
             arrival_source: Some(ArrivalSource::Estimated),
             ..row()
         };
-        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let fr = TextExport::new(Locale::Fr);
         let mut out = String::new();
         fr.row(&mut out, &marked);
         assert!(
             out.ends_with("reçu\u{a0}5. (heure d'arrivée estimée d'après les PCR)\n"),
             "{out}"
         );
-        let en = TextExport::new(Renderer::new(Locale::En));
+        let en = TextExport::new(Locale::En);
         let mut out = String::new();
         en.row(&mut out, &marked);
         assert!(
@@ -346,31 +448,33 @@ mod tests {
             runs: vec![0],
         };
         let filter = ReportFilter::default();
-        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let fr = TextExport::new(Locale::Fr);
         let h = fr.header(
             "f.ts",
             "d",
             &filter,
             &counts,
             Some(ArrivalSource::Estimated),
+            None,
         );
         let lines: Vec<&str> = h.lines().collect();
         assert_eq!(lines.len(), 7, "{h}");
         assert_eq!(lines[4], "Heure d'arrivée\u{a0}: estimée d'après les PCR");
         assert_eq!(lines[5], "");
-        let en = TextExport::new(Renderer::new(Locale::En));
+        let en = TextExport::new(Locale::En);
         let h = en.header(
             "f.ts",
             "d",
             &filter,
             &counts,
             Some(ArrivalSource::Estimated),
+            None,
         );
         assert_eq!(
             h.lines().nth(4),
             Some("Arrival time: estimated from the PCRs")
         );
-        let h = en.header("f.264", "d", &filter, &counts, None);
+        let h = en.header("f.264", "d", &filter, &counts, None, None);
         assert_eq!(h.lines().count(), 6, "{h}");
     }
 
@@ -383,12 +487,13 @@ mod tests {
             muted: 0,
             runs: vec![0],
         };
-        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let fr = TextExport::new(Locale::Fr);
         let h = fr.header(
             "/x/tr_cc.ts",
             "2026-12-11T10:00:00Z",
             &ReportFilter::default(),
             &counts,
+            None,
             None,
         );
         let lines: Vec<&str> = h.lines().collect();
@@ -412,9 +517,10 @@ mod tests {
             pids: vec![PidFilter::Pid { pid: 0x101 }, PidFilter::None],
             ids: vec!["ts-cc-gap".to_owned()],
             text: Some("continuité".to_owned()),
+            manifest: None,
         };
-        let en = TextExport::new(Renderer::new(Locale::En));
-        let h = en.header("f.ts", "d", &filter, &counts, None);
+        let en = TextExport::new(Locale::En);
+        let h = en.header("f.ts", "d", &filter, &counts, None, None);
         let line = h.lines().nth(2).unwrap();
         assert_eq!(
             line,
@@ -431,12 +537,12 @@ mod tests {
             infos: 1,
             ..counts.clone()
         };
-        let h = en.header("f.ts", "d", &ReportFilter::default(), &one, None);
+        let h = en.header("f.ts", "d", &ReportFilter::default(), &one, None, None);
         assert_eq!(
             h.lines().nth(3).unwrap(),
             "Messages: 1 error, 0 warnings, 1 info message"
         );
-        let fr_filter = fr.header("f.ts", "d", &filter, &counts, None);
+        let fr_filter = fr.header("f.ts", "d", &filter, &counts, None, None);
         assert!(
             fr_filter
                 .lines()
@@ -445,5 +551,74 @@ mod tests {
                 .contains("Erreur, Avertissement\u{202f}; familles"),
             "{fr_filter}"
         );
+    }
+
+    /// Rappel du filtre par ligne de manifeste (Tâche 17c), dans les deux langues, combiné à un
+    /// autre critère ; jamais d'URL (la playlist est nommée par sa nature et son rang).
+    #[ma_trace::covers("UI.MANIFEST.01", "RPT.EXPORT.01")]
+    #[test]
+    fn header_names_the_manifest_line() {
+        let counts = ReportCounts {
+            errors: 1,
+            warnings: 0,
+            infos: 0,
+            muted: 0,
+            runs: vec![0],
+        };
+        let at = |playlist, line| ReportFilter {
+            manifest: Some(ManifestPos { playlist, line }),
+            ..ReportFilter::default()
+        };
+        let fr = TextExport::new(Locale::Fr);
+        let en = TextExport::new(Locale::En);
+        let line = |x: &TextExport, f: &ReportFilter| {
+            x.header("f.m3u8", "d", f, &counts, None, None)
+                .lines()
+                .nth(2)
+                .unwrap()
+                .to_owned()
+        };
+        // Sans manifeste : noms de repli de l'interface (« Variante 2 », « Rendu 1 »).
+        let variant = at(ManifestRef::Variant { variant: 2 }, 37);
+        assert_eq!(
+            line(&fr, &variant),
+            "Filtre\u{a0}: ligne\u{a0}37 de Variante 2"
+        );
+        assert_eq!(line(&en, &variant), "Filter: line 37 of Variant 2");
+        // Numéro groupé comme la pastille (`formatInt`).
+        assert_eq!(
+            line(&fr, &at(ManifestRef::Master, 1_234)),
+            "Filtre\u{a0}: ligne\u{a0}1\u{202f}234 de Maître"
+        );
+        assert_eq!(
+            line(&en, &at(ManifestRef::Master, 1_234_567)),
+            "Filter: line 1,234,567 of Master"
+        );
+        assert_eq!(
+            line(&en, &at(ManifestRef::Rendition { rendition: 1 }, 5)),
+            "Filter: line 5 of Rendition 1"
+        );
+        let both = ReportFilter {
+            severities: vec![Severity::Error],
+            ..variant
+        };
+        assert_eq!(
+            line(&en, &both),
+            "Filter: types Error; line 37 of Variant 2"
+        );
+    }
+
+    /// Débit d'une variante sans hauteur : même texte que `bandwidthLabel` de l'interface.
+    #[test]
+    fn bandwidth_labels_follow_the_interface() {
+        assert_eq!(bandwidth_label(800_000, Locale::Fr), "800 kb/s");
+        assert_eq!(bandwidth_label(999_499, Locale::En), "999 kb/s");
+        assert_eq!(bandwidth_label(6_000_000, Locale::Fr), "6 Mb/s");
+        assert_eq!(bandwidth_label(2_500_000, Locale::Fr), "2,5 Mb/s");
+        assert_eq!(bandwidth_label(2_345_678, Locale::En), "2.35 Mb/s");
+        assert_eq!(bandwidth_label(1_234_000_000, Locale::En), "1,234 Mb/s");
+        assert_eq!(grouped(0, Locale::Fr), "0");
+        assert_eq!(grouped(999, Locale::En), "999");
+        assert_eq!(grouped(1_000, Locale::Fr), "1\u{202f}000");
     }
 }

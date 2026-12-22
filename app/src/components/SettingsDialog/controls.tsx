@@ -54,6 +54,7 @@ export function Check({
   num,
   term = false,
   testId,
+  describedBy,
   children,
 }: {
   label: string;
@@ -64,13 +65,21 @@ export function Check({
   /** Libellé normatif, jamais traduit. */
   term?: boolean;
   testId?: string;
+  /** Élément qui décrit la case (avertissement en ligne). */
+  describedBy?: string;
   children?: ReactNode;
 }): JSX.Element {
   return (
     <div className="set-row">
       <label className={checked ? "set-check" : "set-check is-off"}>
         <Tooltip content={tip}>
-          <input type="checkbox" checked={checked} data-testid={testId} onChange={(e) => onChange(e.currentTarget.checked)} />
+          <input
+            type="checkbox"
+            checked={checked}
+            data-testid={testId}
+            aria-describedby={describedBy}
+            onChange={(e) => onChange(e.currentTarget.checked)}
+          />
         </Tooltip>
         {/* Numéro de l'indicateur dans la norme (TR 101 290) : jamais traduit. */}
         {num !== undefined && (
@@ -100,6 +109,7 @@ export function NumberInput({
   value,
   invalid,
   disabled = false,
+  describedBy,
   onChange,
 }: {
   rowLabel: string;
@@ -109,6 +119,8 @@ export function NumberInput({
   value: string;
   invalid: boolean;
   disabled?: boolean;
+  /** Élément qui décrit le champ (note sous la ligne). */
+  describedBy?: string;
   onChange: (v: string) => void;
 }): JSX.Element {
   const t = useT();
@@ -122,6 +134,7 @@ export function NumberInput({
           className="set-input mono"
           aria-label={label === "" ? rowLabel : `${rowLabel} — ${label}`}
           aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
           disabled={disabled}
           spellCheck={false}
           value={value}

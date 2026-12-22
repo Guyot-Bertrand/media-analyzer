@@ -4,7 +4,7 @@
 import { ALT_TABS } from "../Tabs/Tabs";
 import { SETTINGS_SHORTCUT } from "../SettingsDialog/settingsFlow";
 import { BUTTON_KEYS, GOTO_SHORTCUT, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT, type ButtonId } from "../ThumbnailBar/NavButton";
-import { OPEN_SHORTCUT, PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import { OPEN_SHORTCUT, OPEN_URL_SHORTCUT, PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import type { PanelId } from "../AppShell/layout";
 import { EXPORT_SHORTCUT } from "../ReportTable/ReportTable";
 import { SYNTAX_SHORTCUTS } from "../SyntaxView/SyntaxView";
@@ -61,6 +61,7 @@ export function shortcutGroups(): ShortcutGroup[] {
       titleId: "shortcuts-group-screen",
       rows: [
         { labelId: "tb-open", keys: [OPEN_SHORTCUT] },
+        { labelId: "menu-file-open-url", keys: [OPEN_URL_SHORTCUT] },
         { labelId: "settings", keys: [SETTINGS_SHORTCUT] },
         ...(Object.keys(PANEL_SHORTCUTS) as PanelId[]).map((id) => ({
           labelId: PANEL_LABELS[id],

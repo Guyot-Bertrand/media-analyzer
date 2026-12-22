@@ -294,7 +294,7 @@ fn raw_es_source(name: &str, codec: ma_decode::Codec) -> Arc<ma_open::EsAuSource
     let store = Arc::new(ma_store::Workspace::temporary().unwrap())
         .create_store(ma_store::StoreOptions::default())
         .unwrap();
-    let file = ma_io::FileSource::open(&corpus_file(name)).unwrap();
+    let file = ma_io::Source::File(ma_io::FileSource::open(&corpus_file(name)).unwrap());
     let mut es = ma_open::EsFile::start(file, codec, store);
     es.join().unwrap();
     Arc::new(es.source())

@@ -21,7 +21,17 @@ use super::methods::{
     StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
     TrHistogramRequest, WaitFrameRequest, with_byte_methods, with_json_methods,
 };
-use super::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
+use super::methods::{
+    AnalyzeRenditionRequest, AnalyzeVariantRequest, EmptyWorkspaceRequest, EventsRequest,
+    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
+    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+    WorkspaceUsageRequest,
+};
+use super::settings::{
+    ALIGN_TOLERANCE_MS, CONNECT_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB,
+    DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES, JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S,
+    READ_TIMEOUT_MS, RETRIES,
+};
 use super::{
     API_VERSION, ActiveParamView, AlignRuleName, AlignStatusName, Alignment, Analyses,
     AnalysisKind, AnalysisRef, AnalysisSettings, AnalysisStatus, Answer, ApiError, ArrivalSource,
@@ -44,6 +54,14 @@ use super::{
     TimeKindName, TimecodeView, TrDashboard, TrHistogram, TrIndicatorCode, TrPriority, TrSettings,
     TrackKindName, TrackUnitsView, TreeEnd, UiSettings, UnitKindName, UnitTreeView, UnitView,
     UnsupportedReason, VideoFrames, VideoInfo, VideoSettings, ViewExport, ViewRect,
+};
+use super::{
+    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
+    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
+    NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName, OttMarks,
+    OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
+    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow,
+    VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -242,6 +260,39 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ExportedView,
     ViewExport,
     ExportView,
+    // Ajouts M8a : sources OTT, réseau, espace de travail.
+    NetErrorName,
+    NetFailure,
+    NetworkSettings,
+    WorkspaceSettings,
+    OttSettings,
+    OttFormatName,
+    RenditionKindName,
+    SegmentStateName,
+    SegmentMarkName,
+    SegmentView,
+    SegmentPage,
+    PsiPacketView,
+    EventKindName,
+    EventSourceView,
+    EventView,
+    EventPage,
+    SegmentDetail,
+    SegmentBrief,
+    OttEventBucket,
+    OttMarks,
+    ManifestRef,
+    ManifestPos,
+    ManifestLineKind,
+    ManifestLine,
+    ManifestText,
+    VariantSummaryRow,
+    RenditionSummaryRow,
+    VariantsSummary,
+    AlignmentRow,
+    AlignmentPage,
+    WorkspaceUsageView,
+    CleanupSummary,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -279,6 +330,19 @@ pub const TYPES: &[TypeEntry] = contract_types![
     BitrateSeriesRequest,
     ExportReportRequest,
     ExportViewRequest,
+    OpenUrlRequest,
+    AnalyzeVariantRequest,
+    AnalyzeRenditionRequest,
+    SegmentsRequest,
+    SegmentDetailRequest,
+    EventsRequest,
+    OttMarksRequest,
+    ReconstructRequest,
+    ManifestTextRequest,
+    VariantsRequest,
+    SegmentAlignmentRequest,
+    WorkspaceUsageRequest,
+    EmptyWorkspaceRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];
@@ -418,6 +482,66 @@ pub const BOUNDS: &[Bound] = &[
         name: "MEAN_RATE_WINDOW_S_MAX",
         value: *MEAN_RATE_WINDOW_S.end() as u64,
         doc: "Valeur maximale de `tr101290.mean_rate_window_s` (ramenée à la borne).",
+    },
+    Bound {
+        name: "CONNECT_TIMEOUT_MS_MIN",
+        value: *CONNECT_TIMEOUT_MS.start() as u64,
+        doc: "Valeur minimale de `network.connect_timeout_ms` (ramenée à la borne).",
+    },
+    Bound {
+        name: "CONNECT_TIMEOUT_MS_MAX",
+        value: *CONNECT_TIMEOUT_MS.end() as u64,
+        doc: "Valeur maximale de `network.connect_timeout_ms` (ramenée à la borne).",
+    },
+    Bound {
+        name: "CONNECT_TIMEOUT_MS_DEFAULT",
+        value: DEFAULT_CONNECT_TIMEOUT_MS as u64,
+        doc: "Valeur de `network.connect_timeout_ms` quand la section `network` est absente.",
+    },
+    Bound {
+        name: "READ_TIMEOUT_MS_MIN",
+        value: *READ_TIMEOUT_MS.start() as u64,
+        doc: "Valeur minimale de `network.read_timeout_ms` (ramenée à la borne).",
+    },
+    Bound {
+        name: "READ_TIMEOUT_MS_MAX",
+        value: *READ_TIMEOUT_MS.end() as u64,
+        doc: "Valeur maximale de `network.read_timeout_ms` (ramenée à la borne).",
+    },
+    Bound {
+        name: "READ_TIMEOUT_MS_DEFAULT",
+        value: DEFAULT_READ_TIMEOUT_MS as u64,
+        doc: "Valeur de `network.read_timeout_ms` quand la section `network` est absente.",
+    },
+    Bound {
+        name: "RETRIES_MAX",
+        value: *RETRIES.end() as u64,
+        doc: "Valeur maximale de `network.retries` (ramenée à la borne ; minimum 0).",
+    },
+    Bound {
+        name: "RETRIES_DEFAULT",
+        value: DEFAULT_RETRIES as u64,
+        doc: "Valeur de `network.retries` quand la section `network` est absente.",
+    },
+    Bound {
+        name: "MAX_SIZE_MIB_MIN",
+        value: *MAX_SIZE_MIB.start() as u64,
+        doc: "Valeur minimale de `workspace.max_size_mib` (ramenée à la borne).",
+    },
+    Bound {
+        name: "MAX_SIZE_MIB_MAX",
+        value: *MAX_SIZE_MIB.end() as u64,
+        doc: "Valeur maximale de `workspace.max_size_mib` (ramenée à la borne).",
+    },
+    Bound {
+        name: "MAX_SIZE_MIB_DEFAULT",
+        value: DEFAULT_MAX_SIZE_MIB as u64,
+        doc: "Valeur de `workspace.max_size_mib` quand la section `workspace` est absente.",
+    },
+    Bound {
+        name: "ALIGN_TOLERANCE_MS_MAX",
+        value: *ALIGN_TOLERANCE_MS.end() as u64,
+        doc: "Valeur maximale de `ott.align_tolerance_ms` (ramenée à la borne ; 0 : automatique).",
     },
 ];
 

@@ -23,6 +23,10 @@ use ma_engine::api::{
     StartAnalysisRequest, StructureRequest, SyntaxFrameRequest, TrDashboardRequest,
     TrHistogramRequest, WaitFrameRequest, ts,
 };
+use ma_engine::api::{
+    EventsRequest, ManifestTextRequest, OpenUrlRequest, OttMarksRequest, SegmentAlignmentRequest,
+    SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -57,6 +61,7 @@ fn recordings() -> Vec<(String, String)> {
         names,
         {
             let mut r = record_mock::RECORDED.to_vec();
+            r.push(record_mock::HLS);
             r.sort_unstable();
             r
         },
@@ -108,7 +113,7 @@ macro_rules! dispatch {
 }
 
 /// Méthodes appelées par le scénario de `record_mock`.
-const SCENARIO_METHODS: [&str; 36] = [
+const SCENARIO_METHODS: [&str; 44] = [
     "set_settings",
     "open",
     "close",
@@ -146,6 +151,15 @@ const SCENARIO_METHODS: [&str; 36] = [
     "lifecycle",
     "cancel_job",
     "job_result",
+    // Scénario OTT (M8a).
+    "open_url",
+    "variants",
+    "segments",
+    "segment_detail",
+    "events",
+    "ott_marks",
+    "manifest_text",
+    "segment_alignment",
 ];
 
 #[test]
@@ -212,6 +226,14 @@ fn recordings_deserialize_into_contract_types() {
                 BitrateSeriesRequest,
                 ExportReportRequest,
                 ExportViewRequest,
+                OpenUrlRequest,
+                SegmentsRequest,
+                SegmentDetailRequest,
+                EventsRequest,
+                OttMarksRequest,
+                ManifestTextRequest,
+                VariantsRequest,
+                SegmentAlignmentRequest,
             );
             assert!(known, "{what} : aucune requête Rust de ce nom");
         }
@@ -331,7 +353,7 @@ fn recorded_replies_are_ready_and_renumbered() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|c| c["method"] == "open")
+            .filter(|c| c["method"] == "open" || c["method"] == "open_url")
             .map(|c| &c["response"])
             .collect();
         assert_eq!(in_order(&name, "open", &opened), expected, "{name} : open");
@@ -349,6 +371,15 @@ fn recordings_come_from_the_generated_corpus_only() {
     for (name, text) in recordings() {
         let doc = parse(&text);
         let file = doc["file"].as_str().unwrap();
+        // Scénario OTT : fixture HLS tirée de `ts_ref` (corpus généré), servie en local.
+        if name == record_mock::HLS {
+            assert_eq!(file, record_mock::HLS_FILE);
+            assert!(
+                !text.contains("127.0.0.1"),
+                "{name} : origine du serveur gardée"
+            );
+            continue;
+        }
         assert_eq!(file, ma_testkit::manifest(&name).file, "{name}");
         assert!(
             public.contains(&file),
@@ -428,6 +459,13 @@ fn recordings_are_fresh() {
             first_difference(&committed[name], &calm)
         );
     }
+    let hls = record_mock::record_hls();
+    assert!(
+        hls == committed[record_mock::HLS],
+        "{} : enregistrement périmé : cargo xtask mock record\n{}",
+        record_mock::HLS,
+        first_difference(&committed[record_mock::HLS], &hls)
+    );
     // Sous charge, réponses différées : `ts_ref` (scénario principal) et `es_h264` (suite à la
     // demande : fermeture, réouverture, `start_analysis`).
     for name in ["ts_ref", record_mock::ON_DEMAND] {

@@ -14,7 +14,7 @@ pub struct RecordArgs {
     /// Compare aux enregistrements commités au lieu de les écrire ; échoue sur un écart.
     #[arg(long)]
     pub check: bool,
-    /// Un seul fichier (nom du manifeste : `ts_ref`, `tr_cc`, `mpts_3prog`, `es_h264`).
+    /// Un seul fichier (nom du manifeste : `ts_ref`, `tr_cc`, `mpts_3prog`, `es_h264`, ou `hls_ts`).
     #[arg(long)]
     pub only: Option<String>,
     /// Dossier des enregistrements (défaut : `contract/recordings`).

@@ -7,7 +7,7 @@ use fluent_syntax::ast::{
     CallArguments, Entry, Expression, InlineExpression, Pattern, PatternElement,
 };
 use fluent_syntax::parser;
-use ma_core::MsgDef;
+use ma_core::{CONTEXT_PARAMS, MsgDef};
 
 const LANGS: [&str; 2] = ["fr", "en"];
 
@@ -147,6 +147,8 @@ fn load(path: &Path) -> Result<Vec<(String, BTreeSet<String>)>, String> {
 
 /// Compare `defs` aux catalogues `locales/<langue>/engine.ftl` : renvoie les écarts (identifiant
 /// absent en `fr` ou en `en`, variables différentes de `MsgDef::params`). Vide si tout concorde.
+/// Les paramètres de contexte ([`CONTEXT_PARAMS`] : ligne de manifeste, segment…) sont ignorés
+/// des deux côtés : ils situent le message sans faire partie de sa phrase.
 #[must_use]
 pub fn check_catalog(defs: &[MsgDef], locales: &Path) -> Vec<String> {
     let mut issues = Vec::new();
@@ -164,8 +166,18 @@ pub fn check_catalog(defs: &[MsgDef], locales: &Path) -> Vec<String> {
                 issues.push(format!("{}: identifiant absent en {lang}", def.id));
                 continue;
             };
-            let declared: BTreeSet<String> = def.params.iter().map(|s| (*s).to_string()).collect();
-            if *vars != declared {
+            let declared: BTreeSet<String> = def
+                .params
+                .iter()
+                .filter(|p| !CONTEXT_PARAMS.contains(p))
+                .map(|s| (*s).to_string())
+                .collect();
+            let vars: BTreeSet<String> = vars
+                .iter()
+                .filter(|v| !CONTEXT_PARAMS.contains(&v.as_str()))
+                .cloned()
+                .collect();
+            if vars != declared {
                 issues.push(format!(
                     "{}: variables différentes en {lang} (catalogue {vars:?}, déclarées {declared:?})",
                     def.id
@@ -189,6 +201,38 @@ pub fn check_syntax(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use ma_core::MsgDef;
+
+    /// Les paramètres de contexte (ligne de manifeste…) ne comptent ni côté déclaration ni côté
+    /// catalogue ; les autres écarts restent signalés.
+    #[test]
+    fn context_params_are_ignored_by_check_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        for lang in LANGS {
+            std::fs::create_dir_all(dir.path().join(lang)).unwrap();
+            std::fs::write(
+                dir.path().join(lang).join("engine.ftl"),
+                "a = Valeur { $x }.\nb = Valeur { $x } ligne { $line }.\nc = { $x }\n",
+            )
+            .unwrap();
+        }
+        let defs = [
+            MsgDef {
+                id: "a",
+                params: &["x", "playlist", "line"],
+            },
+            MsgDef {
+                id: "b",
+                params: &["x"],
+            },
+            MsgDef {
+                id: "c",
+                params: &["x", "y", "segment"],
+            },
+        ];
+        let issues = check_catalog(&defs, dir.path());
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(issues.iter().all(|i| i.starts_with("c: ")), "{issues:?}");
+    }
 
     /// Revue finale M6a C-m1 : les catalogues de l'interface et du moteur, dans les deux langues,
     /// n'ont aucune entrée illisible.

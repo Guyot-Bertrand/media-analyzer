@@ -16,7 +16,8 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { useOpenFlow } from "../OpenDialog/openFlow";
 import { SETTINGS_SHORTCUT, useSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { StatusBar } from "../StatusBar/StatusBar";
-import { TitleBar } from "../TitleBar/TitleBar";
+import { Icon } from "../TitleBar/icons";
+import { OPEN_URL_SHORTCUT, TitleBar } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { RecentList } from "./RecentList";
 import "./WelcomeScreen.css";
@@ -59,7 +60,8 @@ export function WelcomeScreen(): JSX.Element {
         hidden={hidden}
         onTogglePanel={togglePanel}
         onOpen={() => flow.showOpenDialog()}
-        onOpenRecent={(path) => flow.open(path)}
+        onOpenUrl={() => flow.showUrlDialog()}
+        onOpenRecent={(path) => flow.openRecent(path)}
         onCloseFile={() => flow.closeFile()}
         onSettings={() => settings.openSettings()}
         file={null}
@@ -87,6 +89,17 @@ export function WelcomeScreen(): JSX.Element {
                   onClick={() => flow.showOpenDialog()}
                 >
                   {t("welcome-open")}
+                </button>
+              </Tooltip>
+              <Tooltip content={t("welcome-open-url-tip")} shortcut={OPEN_URL_SHORTCUT}>
+                <button
+                  type="button"
+                  className="button button-secondary welcome-open-url"
+                  data-testid="welcome-open-url"
+                  onClick={() => flow.showUrlDialog()}
+                >
+                  <Icon name="globe" size={15} />
+                  {t("welcome-open-url")}
                 </button>
               </Tooltip>
               {canDrop && (
@@ -128,7 +141,7 @@ export function WelcomeScreen(): JSX.Element {
               {recent.length === 0 ? (
                 <p className="welcome-recent-empty">{t("welcome-recent-empty")}</p>
               ) : (
-                <RecentList recents={recent} onOpen={(path) => flow.open(path)} />
+                <RecentList recents={recent} onOpen={(path) => flow.openRecent(path)} />
               )}
             </section>
           </div>

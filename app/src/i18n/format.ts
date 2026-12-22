@@ -90,6 +90,31 @@ export function formatBytes(n: number, l: UiLocale): string {
   return `${formatDecimal(s.v, s.digits, l)} ${units[s.unit] ?? ""}`;
 }
 
+const IEC_UNITS: Record<UiLocale, readonly [string, string]> = {
+  fr: ["Mio", "Gio"],
+  en: ["MiB", "GiB"],
+};
+
+const MIB = 1024 * 1024;
+
+/**
+ * Taille en mébioctets ou gibioctets (place de l'espace de travail, WORK.MAX.01), trois chiffres
+ * significatifs au plus, sans zéros inutiles, espace insécable avant l'unité : « 3,8 Gio »,
+ * « 20 Gio », « 612 Mio », « 0,25 Mio » (fr) ; « 3.8 GiB » (en). Gio dès que la valeur arrondie
+ * atteint 1 024 Mio.
+ */
+export function formatIec(n: number, l: UiLocale): string {
+  const [mib, gib] = IEC_UNITS[l];
+  const s = scaled(n / MIB, 1024, 2, (v) => (v >= 100 ? 0 : v >= 10 ? 1 : 2));
+  const key = `${l}:upto${s.digits}`;
+  let f = cache.get(key);
+  if (f === undefined) {
+    f = new Intl.NumberFormat(l, { minimumFractionDigits: 0, maximumFractionDigits: s.digits });
+    cache.set(key, f);
+  }
+  return `${f.format(s.v)}\u00a0${s.unit === 0 ? mib : gib}`;
+}
+
 const dateFormats = new Map<UiLocale, Intl.DateTimeFormat>();
 
 /** Date et heure locales (24 h) : « 13/12/2026 14:05 » (fr), « 12/13/2026, 14:05 » (en). */

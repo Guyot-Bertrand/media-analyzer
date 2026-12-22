@@ -12,16 +12,19 @@ workspace = true
 [dependencies]
 ma-core = { path = "../ma-core" }
 ma-es = { path = "../ma-es" }
+ma-hls = { path = "../ma-hls" }
 ma-io = { path = "../ma-io" }
+ma-net = { path = "../ma-net" }
 ma-store = { path = "../ma-store" }
 ma-tr101290 = { path = "../ma-tr101290" }
 ma-ts = { path = "../ma-ts" }
 thiserror = "2"
+url = "2"
 
 [dev-dependencies]
 ma-bits = { path = "../ma-bits", features = ["writer"] }
 ma-store = { path = "../ma-store", features = ["test-hooks"] }
-ma-testkit = { path = "../ma-testkit" }
+ma-testkit = { path = "../ma-testkit", features = ["http"] }
 ma-trace = { path = "../ma-trace" }
 ma-ts = { path = "../ma-ts", features = ["testutil", "test-hooks"] }
 tempfile = "3"

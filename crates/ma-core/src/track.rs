@@ -183,6 +183,9 @@ pub enum AlignStatus {
 pub struct TrackUnits {
     pub pid: u16,
     pub kind: TrackKind,
+    /// Unité de la piste (celle de ses lignes, même sans unité dans l'image) : `Pes` pour des
+    /// données ID3 (`stream_type` 0x15), `Section` pour des sections.
+    pub unit: UnitKind,
     pub rule: AlignRule,
     pub status: AlignStatus,
     pub units: Vec<Unit>,

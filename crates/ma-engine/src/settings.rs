@@ -23,7 +23,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::api::ApiError;
-use crate::api::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
+use crate::api::settings::{
+    ALIGN_TOLERANCE_MS, CONNECT_TIMEOUT_MS, JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S,
+    READ_TIMEOUT_MS, RETRIES,
+};
 use crate::api::{
     IoKind, LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity,
     TrIndicatorCode,
@@ -84,6 +87,17 @@ fn bounds() -> Vec<(&'static str, &'static str, i64, i64)> {
             i64::from(*MEAN_RATE_WINDOW_S.end()),
         ),
     ];
+    let range = |r: &std::ops::RangeInclusive<u32>| (i64::from(*r.start()), i64::from(*r.end()));
+    for (section, key, r) in [
+        ("network", "connect_timeout_ms", &CONNECT_TIMEOUT_MS),
+        ("network", "read_timeout_ms", &READ_TIMEOUT_MS),
+        ("network", "retries", &RETRIES),
+        ("workspace", "max_size_mib", &MAX_SIZE_MIB),
+        ("ott", "align_tolerance_ms", &ALIGN_TOLERANCE_MS),
+    ] {
+        let (lo, hi) = range(r);
+        v.push((section, key, lo, hi));
+    }
     for key in [
         "pat_interval_ms",
         "pmt_interval_ms",
@@ -215,6 +229,31 @@ fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
         &mut t.mean_rate_window_s,
         &MEAN_RATE_WINDOW_S,
     );
+    if let Some(n) = &mut s.network {
+        bound(
+            "network.connect_timeout_ms",
+            &mut n.connect_timeout_ms,
+            &CONNECT_TIMEOUT_MS,
+        );
+        bound(
+            "network.read_timeout_ms",
+            &mut n.read_timeout_ms,
+            &READ_TIMEOUT_MS,
+        );
+        let mut retries = u32::from(n.retries);
+        bound("network.retries", &mut retries, &RETRIES);
+        n.retries = u8::try_from(retries).unwrap_or(5);
+    }
+    if let Some(w) = &mut s.workspace {
+        bound("workspace.max_size_mib", &mut w.max_size_mib, &MAX_SIZE_MIB);
+    }
+    if let Some(o) = &mut s.ott {
+        bound(
+            "ott.align_tolerance_ms",
+            &mut o.align_tolerance_ms,
+            &ALIGN_TOLERANCE_MS,
+        );
+    }
     s.version = SETTINGS_VERSION;
     let normalized = std::mem::take(&mut s.formats.extensions)
         .into_iter()
@@ -577,7 +616,7 @@ fn write_via(
     create: impl FnOnce(&Path) -> Result<AtomicFile, ApiError>,
 ) -> Result<(), IoKind> {
     let api_kind = |e: ApiError| match e {
-        ApiError::Io { kind } => kind,
+        ApiError::Io { kind, net: None } => kind,
         _ => IoKind::Other,
     };
     let body = file_body(s, extra).map_err(|_| IoKind::Other)?;
@@ -744,7 +783,14 @@ mod tests {
     /// sans bornes y serait lu sans être ramené (valeur hors d'un type Rust ⇒ fichier invalide).
     #[test]
     fn every_integer_setting_has_bounds() {
-        let body = toml::to_string(&Settings::default()).unwrap();
+        // Sections facultatives présentes : leurs entiers aussi.
+        let all = Settings {
+            network: Some(crate::api::NetworkSettings::default()),
+            workspace: Some(crate::api::WorkspaceSettings::default()),
+            ott: Some(crate::api::OttSettings::default()),
+            ..Settings::default()
+        };
+        let body = toml::to_string(&all).unwrap();
         let table: toml::Table = body.parse().unwrap();
         let bounded: Vec<(&str, &str)> = bounds().iter().map(|&(s, k, _, _)| (s, k)).collect();
         let mut integers = Vec::new();
@@ -1501,6 +1547,8 @@ mod tests {
             mute in edge(),
             gops in any::<u8>(),
             tei in any::<bool>(),
+            net in proptest::array::uniform4(edge()),
+            retries in any::<u8>(),
         ) {
             let before = Settings {
                 video: crate::api::VideoSettings { jump_gops: gops, ..Default::default() },
@@ -1517,6 +1565,17 @@ mod tests {
                     ignore_tei: tei,
                     ..TrSettings::default()
                 },
+                network: Some(crate::api::NetworkSettings {
+                    connect_timeout_ms: net[0],
+                    read_timeout_ms: net[1],
+                    retries,
+                    ..Default::default()
+                }),
+                workspace: Some(crate::api::WorkspaceSettings { max_size_mib: net[2] }),
+                ott: Some(crate::api::OttSettings {
+                    align_tolerance_ms: net[3],
+                    ..Default::default()
+                }),
                 ..Settings::default()
             };
             let mut s = before.clone();

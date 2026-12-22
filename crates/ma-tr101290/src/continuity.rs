@@ -25,12 +25,17 @@ struct PidCc {
     dups: u8,
     /// Perte de synchronisation déjà vue par ce PID (numéro d'époque).
     loss_seen: u32,
+    /// Discontinuités déclarées déjà vues par ce PID ([`Continuity::reanchor_all`]).
+    declared_seen: u32,
     /// Paquet TEI à citer, et nombre de paquets à charge utile qui le citent encore.
     tei: Option<(u64, u8)>,
     /// Paquet du PID vu par la continuité.
     seen: bool,
     checks: u64,
     errors: u64,
+    /// Défauts levés à une limite reconstituée ([`Continuity::soften`]) : comptés à part, ils ne
+    /// font qu'un avertissement.
+    soft: u64,
 }
 
 /// Résultat du contrôle d'un paquet.
@@ -57,6 +62,8 @@ pub(crate) struct Continuity {
     loss_epoch: u32,
     /// Paquet du dernier 1.1.
     loss_packet: u64,
+    /// Discontinuités déclarées atteintes ([`Continuity::reanchor_all`]).
+    declared: u32,
 }
 
 impl Continuity {
@@ -65,6 +72,7 @@ impl Continuity {
             pids: vec![PidCc::default(); PIDS],
             loss_epoch: 0,
             loss_packet: 0,
+            declared: 0,
         }
     }
 
@@ -85,6 +93,13 @@ impl Continuity {
         self.pid(pid).tei = Some((packet, 2));
     }
 
+    /// Discontinuité déclarée hors bande (ressource segmentée) atteinte : le paquet suivant de
+    /// chaque PID devient la référence, sans erreur (comme un `discontinuity_indicator` sur
+    /// chacun). O(1) : chaque PID constate la nouvelle déclaration à son paquet suivant.
+    pub(crate) fn reanchor_all(&mut self) {
+        self.declared = self.declared.wrapping_add(1);
+    }
+
     /// Paquet ignoré (option TEI « ignorer ») : le paquet suivant du PID devient la référence.
     pub(crate) fn reanchor(&mut self, pid: u16) {
         let st = self.pid(pid);
@@ -100,9 +115,14 @@ impl Continuity {
         payload: bool,
         discontinuity: bool,
     ) -> (CcVerdict, Option<Cause>) {
-        let (epoch, loss_packet) = (self.loss_epoch, self.loss_packet);
+        let (epoch, loss_packet, declared) = (self.loss_epoch, self.loss_packet, self.declared);
         let st = self.pid(pid);
         st.seen = true;
+        if st.declared_seen != declared {
+            st.declared_seen = declared;
+            st.last = None;
+            st.dups = 0;
+        }
         let cc = cc & 0x0F;
         if !payload {
             if discontinuity {
@@ -153,13 +173,24 @@ impl Continuity {
         (verdict, cause)
     }
 
-    /// (PID, contrôles, erreurs) de chaque PID vu, dans l'ordre des PID.
-    pub(crate) fn rows(&self) -> impl Iterator<Item = (u16, u64, u64)> + '_ {
+    /// Le dernier défaut de `pid` est à une limite reconstituée : il passe des erreurs aux
+    /// défauts rétrogradés (HLS.RECON.06).
+    pub(crate) fn soften(&mut self, pid: u16) {
+        if let Some(st) = self.pids.get_mut(usize::from(pid) % PIDS)
+            && st.errors > 0
+        {
+            st.errors -= 1;
+            st.soft += 1;
+        }
+    }
+
+    /// (PID, contrôles, erreurs, défauts rétrogradés) de chaque PID vu, dans l'ordre des PID.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (u16, u64, u64, u64)> + '_ {
         self.pids
             .iter()
             .zip(0u16..)
             .filter(|(st, _)| st.seen)
-            .map(|(st, pid)| (pid, st.checks, st.errors))
+            .map(|(st, pid)| (pid, st.checks, st.errors, st.soft))
     }
 }
 
@@ -285,6 +316,6 @@ mod tests {
         c.reanchor(0x100);
         assert_eq!(c.check(0x100, 3, true, false).0, CcVerdict::Unchecked);
         let rows: Vec<_> = c.rows().collect();
-        assert_eq!(rows, [(0x100, 5, 1)]);
+        assert_eq!(rows, [(0x100, 5, 1, 0)]);
     }
 }

@@ -145,6 +145,10 @@ pub(crate) fn copy_io(e: &IoError) -> IoError {
         IoError::Modified => IoError::Modified,
         IoError::InvalidData(s) => IoError::InvalidData(s),
         IoError::Os(e) => IoError::Os(std::io::Error::new(e.kind(), e.to_string())),
+        IoError::Net { kind, url } => IoError::Net {
+            kind: kind.clone(),
+            url: url.clone(),
+        },
     }
 }
 
@@ -163,6 +167,8 @@ pub(crate) fn copy_store(e: &StoreError) -> StoreError {
             row_len: *row_len,
         },
         StoreError::SearchUnavailable => StoreError::SearchUnavailable,
+        StoreError::Busy => StoreError::Busy,
+        StoreError::WorkspaceFull => StoreError::WorkspaceFull,
         StoreError::MissingFrameRow { track, idx } => StoreError::MissingFrameRow {
             track: *track,
             idx: *idx,
@@ -817,7 +823,7 @@ mod tests {
     fn es_check() -> (EsFile, SyntaxAnalysis) {
         let path = ma_testkit::corpus_file("es_h264");
         let file = EsFile::start_with_syntax(
-            FileSource::open(&path).unwrap(),
+            ma_io::Source::File(FileSource::open(&path).unwrap()),
             Codec::H264,
             store(),
             SyntaxLevel::IndexOnly,

@@ -33,7 +33,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ma_core::Family;
 use ma_io::ReadAt;
@@ -229,8 +229,9 @@ fn run(args: &Args) -> Result<String, String> {
         args.syntax,
     );
     let open_ms = ms(t0);
-    ts.wait_first_frame()
-        .map_err(|e| format!("1re image : {e}"))?;
+    ts.wait_first_frame(Duration::from_secs(600))
+        .map_err(|e| format!("1re image : {e}"))?
+        .ok_or("1re image : aucune vidéo en 600 s")?;
     let first_publish_ms = ms(t0);
     let n = args.align_steps;
     let during = align_during(ts.index(), n)?;

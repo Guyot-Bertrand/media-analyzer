@@ -1,0 +1,207 @@
+// « Ouvrir une URL » (OpenUrlDialog.dc.html, UI.URL.01) : champ validé en direct (http et https
+// seulement, raison sous le champ), URL récentes sous le champ (↓ depuis le champ), « Ouvrir »
+// inactif tant que l'URL n'est pas valide, rappel de Ctrl+U. Dialogue modal (convention
+// `Dialog/modal`) : Entrée ouvre, Échap ferme, focus piégé puis rendu à l'élément d'origine. Les
+// URL récentes n'ont jamais d'identifiants ; ceux qu'on saisit ici ne sont pas mémorisés.
+import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import { useT } from "../../i18n/I18nProvider";
+import type { RecentFile } from "../../store/prefs";
+import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
+import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { Icon } from "../TitleBar/icons";
+import { Tooltip } from "../Tooltip/Tooltip";
+import { CERT_IGNORED_PATH } from "../StructureTree/tree";
+import { stripUserinfo, urlParts, validateUrl } from "./url";
+import "../ErrorDialog/ErrorDialog.css";
+import "./OpenUrlDialog.css";
+
+/** Indication sous le champ d'une URL valide, d'après l'extension du chemin. */
+function okMessageId(url: string): string {
+  const path = /^[^?#]*/.exec(url)?.[0] ?? "";
+  if (/\.m3u8$/i.test(path)) return "open-url-ok-m3u8";
+  if (/\.mpd$/i.test(path)) return "open-url-ok-mpd";
+  return "open-url-ok-other";
+}
+
+export function OpenUrlDialog({
+  recents,
+  initial = "",
+  onOpen,
+  onClose,
+}: {
+  /** Saisie de départ (échec d'une ouverture : l'URL tapée). */
+  initial?: string;
+  /** Fichiers récents ; seules les URL sont montrées. */
+  recents: readonly RecentFile[];
+  onOpen: (url: string) => void;
+  onClose: () => void;
+}): JSX.Element {
+  useModal();
+  const t = useT();
+  const id = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState(initial);
+  const checked = validateUrl(value);
+  const urls = recents.filter((r) => r.kind === "url");
+
+  useEffect(() => {
+    const before = document.activeElement;
+    field.current?.focus();
+    return () => restoreFocus(before);
+  }, []);
+
+  const confirm = (): void => {
+    if (checked.ok) onOpen(checked.url);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key === "Enter" && e.target === field.current) {
+      e.preventDefault();
+      confirm();
+      return;
+    }
+    if (e.key === "ArrowDown" && e.target === field.current) {
+      const first = dialog.current?.querySelector<HTMLElement>(".open-url-recent-row");
+      if (first !== null && first !== undefined) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+    // Entre les URL récentes : flèches.
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target instanceof HTMLElement) {
+      const rows = [...(dialog.current?.querySelectorAll<HTMLElement>(".open-url-recent-row") ?? [])];
+      const at = rows.indexOf(e.target);
+      if (at >= 0) {
+        e.preventDefault();
+        if (e.key === "ArrowUp" && at === 0) field.current?.focus();
+        else rows[Math.min(Math.max(at + (e.key === "ArrowDown" ? 1 : -1), 0), rows.length - 1)]?.focus();
+      }
+      return;
+    }
+    trapTab(e, dialog.current);
+  };
+
+  const message = checked.ok ? t(okMessageId(checked.url)) : t(`open-url-err-${checked.reason}`);
+
+  return createPortal(
+    <div className="dialog-backdrop">
+      <div
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${id}-title`}
+        className="open-url-dialog"
+        data-testid="open-url-dialog"
+        onKeyDown={onKeyDown}
+      >
+        <div className="open-url-head">
+          <span id={`${id}-title`} className="open-url-title">
+            {t("open-url-title")}
+          </span>
+          <span className="open-url-shortcut mono">Ctrl+U</span>
+          <Tooltip content={t("open-url-close-tip")}>
+            <button type="button" className="open-url-close" aria-label={t("open-url-close")} onClick={onClose}>
+              ×
+            </button>
+          </Tooltip>
+        </div>
+        <label htmlFor={`${id}-field`} className="open-url-label">
+          {t("open-url-field")}
+        </label>
+        <input
+          ref={field}
+          id={`${id}-field`}
+          type="text"
+          className="open-url-field mono"
+          data-testid="open-url-field"
+          value={value}
+          spellCheck={false}
+          autoComplete="off"
+          aria-invalid={!checked.ok || undefined}
+          aria-describedby={`${id}-msg`}
+          placeholder="https://"
+          onChange={(e) => setValue(e.currentTarget.value)}
+        />
+        <div
+          id={`${id}-msg`}
+          className={checked.ok ? "open-url-msg" : "open-url-msg is-error"}
+          role="status"
+          data-testid="open-url-msg"
+        >
+          <Led state={checked.ok ? "ok" : value.trim() === "" ? "off" : "err"} size={12} label={t(LED_LABEL_IDS[checked.ok ? "ok" : "err"])} />
+          {message}
+        </div>
+        {urls.length > 0 && (
+          <section className="open-url-recent" aria-label={t("open-url-recent")}>
+            <span className="open-url-recent-title">{t("open-url-recent")}</span>
+            <ul className="open-url-recent-list">
+              {urls.map((r) => {
+                const url = stripUserinfo(r.path);
+                const { name, host } = urlParts(url);
+                return (
+                  <li key={url}>
+                    <Tooltip content={r.insecureTls === true ? `${t("open-url-recent-tip")}\n${t("open-url-recent-cert-tip")}` : t("open-url-recent-tip")}>
+                      <button
+                        type="button"
+                        className="open-url-recent-row"
+                        data-testid="open-url-recent"
+                        onClick={() => {
+                          setValue(url);
+                          field.current?.focus();
+                        }}
+                      >
+                        <Icon name="globe" />
+                        <span className="open-url-recent-name mono" translate="no">
+                          {name}
+                        </span>
+                        <span className="open-url-recent-host mono" translate="no">
+                          {host}
+                        </span>
+                        {r.insecureTls === true && (
+                          <span className="open-url-recent-cert" data-testid="open-url-recent-cert">
+                            <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
+                              <path d={CERT_IGNORED_PATH} />
+                            </svg>
+                            {t("open-url-recent-cert")}
+                          </span>
+                        )}
+                      </button>
+                    </Tooltip>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+        <div className="open-url-foot">
+          <span className="open-url-hint">{t("open-url-hint")}</span>
+          <Tooltip content={t("open-url-cancel-tip")}>
+            <button type="button" className="button button-secondary" onClick={onClose}>
+              {t("action-cancel")}
+            </button>
+          </Tooltip>
+          <Tooltip content={t("open-url-open-tip")}>
+            <button
+              type="button"
+              className="button button-primary"
+              data-testid="open-url-open"
+              aria-disabled={!checked.ok || undefined}
+              onClick={confirm}
+            >
+              {t("open-url-open")}
+            </button>
+          </Tooltip>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

@@ -9,7 +9,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{CodecName, LeadingName, MsgRef, ParamSetName, PictureKind, RapName, Severity};
+use super::{
+    CodecName, EventView, LeadingName, MsgRef, ParamSetName, PictureKind, RapName, SegmentBrief,
+    Severity,
+};
 
 /// Interprétation d'une valeur lue : nom normatif non traduit (« High »), ou message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -360,6 +363,17 @@ pub struct FrameData {
     pub grids: Vec<SliceGridView>,
     /// HEVC : tiles de l'image.
     pub tiles: Option<TileGridView>,
+    /// Ajout v1 (M8a) : segment de la variante où l'image commence (SEG.TABLE.03) ; absent
+    /// hors OTT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub segment: Option<SegmentBrief>,
+    /// Ajout v1 (M8a) : événements actifs pour l'image (SEG.EVENT.01, SEG.EVENT.02) : unités
+    /// ID3 et SCTE-35 rendues par l'alignement de l'image, événements de manifeste de son
+    /// segment ; absent sans événement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub events: Option<Vec<EventView>>,
 }
 
 /// Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).
@@ -496,6 +510,9 @@ pub struct UnitView {
 pub struct TrackUnitsView {
     pub pid: u16,
     pub kind: TrackKindName,
+    /// Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
+    /// PES, pas de sections).
+    pub unit: UnitKindName,
     pub rule: AlignRuleName,
     pub status: AlignStatusName,
     pub units: Vec<UnitView>,

@@ -8,11 +8,20 @@
 // du rapport filtré par `ExportDialog` (RPT.EXPORT.01). Un message demandé par une autre vue
 // (« Voir dans le rapport ») y est sélectionné (`useReveal`). Un message dont le contrôle lit l'heure
 // d'arrivée (estimée d'après les PCR) porte « ≈ » devant sa description (RPT.ARRIVAL.01).
+// Contenu OTT (RPT.POS.01, HLS.RECON.07) : la position d'un message de manifeste est « playlist ·
+// ligne N », lien vers la vue Manifeste à cette ligne (clic, double-clic ou Entrée sur le message) ;
+// un message d'un segment reconstitué porte la marque « R ». Un compteur de la marge de la vue
+// Manifeste filtre le rapport sur sa ligne (critère `manifest` du moteur, `reportLine` du store) : les
+// autres filtres de l'écran sont levés, une pastille « ligne N de <playlist> » le montre et le retire
+// (clic, Entrée, Espace, Suppr ou Retour arrière ; le focus passe alors à la première pastille de
+// gravité). Le texte de la pastille est celui que l'export rappelle (numéro groupé, nom court de la
+// playlist). Le compteur de la marge compte aussi les occurrences en sourdine : le rapport filtré les
+// dit (« N en sourdine », ou un état vide qui les nomme), jamais « aucun message ».
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
 import { useViewport } from "../../hooks/useViewport";
-import { MAX_PAGE, type Event, type FamilyName, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
+import { MAX_PAGE, type Event, type FamilyName, type ManifestPos, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
 import {
   useCallback,
   useEffect,
@@ -36,6 +45,9 @@ import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptySta
 import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import { playlistName } from "../ManifestView/manifest";
+import { hideUserinfo } from "../OpenUrlDialog/url";
+import type { StructureNode } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
 import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
@@ -43,7 +55,7 @@ import { useReveal } from "./useReveal";
 import "./ReportTable.css";
 
 const SEVERITIES: readonly Severity[] = ["error", "warning", "info"];
-const FAMILIES: readonly FamilyName[] = ["file", "transport", "video", "decode", "tr101290", "syntax"];
+const FAMILIES: readonly FamilyName[] = ["file", "transport", "video", "decode", "tr101290", "syntax", "hls"];
 const LED_OF: Record<Severity, LedState> = { error: "err", warning: "warn", info: "info" };
 const COUNT_OF: Record<Severity, keyof Pick<ReportCounts, "errors" | "warnings" | "infos">> = {
   error: "errors",
@@ -71,7 +83,17 @@ function rowHeightOf(el: HTMLElement | null): number {
   return Number.isFinite(v) && v > 0 ? v : ROW_H;
 }
 
-export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
+/** Contenu OTT du rapport (fourni par la coque) ; absent hors manifeste. */
+export interface ReportOtt {
+  /** Nœud du manifeste : noms des playlists de la colonne Position. */
+  manifest: StructureNode;
+  /** Segments reconstitués (rangs dans la table) de la variante analysée. */
+  reconstructed: ReadonlySet<number>;
+  /** Ouvre la vue Manifeste à la position d'un message. */
+  openManifest: (pos: ManifestPos) => void;
+}
+
+export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?: ReportOtt | null }): JSX.Element {
   const t = useT();
   const msg = useMsg();
   const locale = useLocale();
@@ -111,16 +133,36 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   } | null>(null);
   const [notice, setNotice] = useState<{ session: number; text: string } | null>(null);
 
+  // Filtre par ligne de manifeste (vue Manifeste) : une nouvelle pose lève les autres filtres.
+  const reportLine = useApp((s) => s.reportLine);
+  const line = session === null ? null : (reportLine?.pos ?? null);
+  const [seenLine, setSeenLine] = useState<number | null>(null);
+  if (reportLine !== null && reportLine.nonce !== seenLine) {
+    setSeenLine(reportLine.nonce);
+    setSeverities([]);
+    setFamily("");
+    setSubFamily("");
+    setText("");
+  }
+  const chipsRef = useRef<HTMLDivElement | null>(null);
+  /** Retire le filtre par ligne ; le focus, s'il était sur la pastille, passe à la première pastille de gravité. */
+  const removeLine = (pill: HTMLElement | null): void => {
+    const had = pill !== null && pill.contains(document.activeElement);
+    store.setState({ reportLine: null });
+    if (had) chipsRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  };
+
   /** Filtre sans les gravités : celui des compteurs des puces. */
   const base = useMemo<ReportFilter>(() => {
     const f: ReportFilter = {};
+    if (line !== null) f.manifest = line;
     if (family !== "") f.families = [family];
     const sub = subFamily.trim();
     if (sub !== "") f.sub_families = [sub];
     const q = text.trim();
     if (q !== "") f.text = q;
     return f;
-  }, [family, subFamily, text]);
+  }, [line, family, subFamily, text]);
   const filter = useMemo<ReportFilter>(
     () => (severities.length === 0 ? base : { severities: [...severities], ...base }),
     [severities, base],
@@ -298,6 +340,7 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     expandedKeys,
     filtered: severities.length > 0 || Object.keys(base).length > 0,
     clearFilters: () => {
+      store.setState({ reportLine: null });
       setSeverities([]);
       setFamily("");
       setSubFamily("");
@@ -348,7 +391,15 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     return rows.row(it.seg, it.row)?.seq ?? null;
   };
   const openItem = (i: number): void => {
-    const seq = seqOf(itemAt(i));
+    const it = itemAt(i);
+    // Message de manifeste (RPT.POS.01) : vue Manifeste à sa ligne, et son image s'il en a une.
+    const r = it.kind === "head" ? undefined : rows.row(it.seg, it.row);
+    if (r?.manifest !== undefined && ott !== null) {
+      ott.openManifest(r.manifest);
+      if (r.frame !== null) navigate(r.seq);
+      return;
+    }
+    const seq = seqOf(it);
     if (seq !== null) navigate(seq);
   };
 
@@ -490,7 +541,17 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
             {r === undefined ? "" : pres === null ? "—" : n(pres)}
           </span>
           <span role="gridcell" className="rp-c-num rp-c-pos mono">
-            {r === undefined ? "" : r.offset === null ? "—" : n(r.offset)}
+            {r === undefined ? "" : r.manifest !== undefined ? (
+              <ManifestPosition
+                pos={r.manifest}
+                ott={ott}
+                onOpen={(el) => {
+                  setActiveState({ owner: listOwner, index: i });
+                  el.closest<HTMLElement>('[role="treegrid"]')?.focus();
+                  if (ott !== null && r.manifest !== undefined) ott.openManifest(r.manifest);
+                }}
+              />
+            ) : r.offset === null ? "—" : n(r.offset)}
           </span>
           <span role="gridcell" className="rp-c-desc">
             {r?.arrival_source === "estimated" && (
@@ -504,6 +565,14 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
                   aria-label={t("report-arrival-estimated-tip")}
                 >
                   ≈
+                </span>
+              </Tooltip>
+            )}
+            {r?.segment !== undefined && ott !== null && ott.reconstructed.has(r.segment) && (
+              // Message d'un segment reconstitué (HLS.RECON.07) : marque d'origine, jamais une couleur d'état.
+              <Tooltip content={t("report-reconstructed-tip")}>
+                <span className="rp-recon mono" role="img" aria-label={t("report-reconstructed")} data-testid="report-recon">
+                  R
                 </span>
               </Tooltip>
             )}
@@ -534,11 +603,17 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     body = groupsError !== null ? <ViewError error={groupsError} onRetry={retry} /> : <LoadingState />;
   } else if (total === 0) {
     const filtered = severities.length > 0 || Object.keys(base).length > 0;
-    const [title, text2, led]: [string, string, LedState] = filtered
-      ? [t("report-empty-filtered"), t("report-empty-filtered-body"), "info"]
-      : running
-        ? [t("report-empty-running"), t("report-empty-running-body"), "run"]
-        : [t("report-empty"), t("report-empty-body"), "ok"];
+    // Occurrences toutes en sourdine (une ligne de manifeste d'un long direct, par exemple) : jamais
+    // « aucun message ».
+    const mutedOnly = counts.muted;
+    const [title, text2, led]: [string, string, LedState] =
+      mutedOnly > 0
+        ? [t("report-empty-muted", { n: mutedOnly, count: n(mutedOnly) }), t("report-empty-muted-body"), "warn"]
+        : filtered
+          ? [t("report-empty-filtered"), t("report-empty-filtered-body"), "info"]
+          : running
+            ? [t("report-empty-running"), t("report-empty-running-body"), "run"]
+            : [t("report-empty"), t("report-empty-body"), "ok"];
     body = (
       <div className="rp-empty" data-testid="report-empty">
         <EmptyState led={led} title={title} body={text2} live="status" />
@@ -616,7 +691,7 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     <div className="rp" data-testid="report-view" data-running={session !== null && running}>
       <div className="rp-head">
         <span className="rp-title">{t("report-title")}</span>
-        <div role="group" aria-label={t("report-quick")} className="rp-chips">
+        <div ref={chipsRef} role="group" aria-label={t("report-quick")} className="rp-chips">
           {SEVERITIES.map((s) => {
             const on = severities.includes(s);
             return (
@@ -637,6 +712,7 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
             );
           })}
         </div>
+        {line !== null && <LinePill pos={line} ott={ott} onRemove={removeLine} />}
         <label className="rp-field">
           <span>{t("report-family")}</span>
           <Tooltip content={t("report-family-tip")}>
@@ -772,5 +848,87 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Pastille du filtre par ligne de manifeste : « ligne 37 de 1080p » (jamais d'identifiant d'URL), un
+ * seul arrêt de tabulation ; clic, Entrée, Espace, Suppr ou Retour arrière la retirent.
+ */
+function LinePill({
+  pos,
+  ott,
+  onRemove,
+}: {
+  pos: ManifestPos;
+  ott: ReportOtt | null;
+  onRemove: (pill: HTMLElement) => void;
+}): JSX.Element {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const label = t("report-line-filter", {
+    line: formatInt(pos.line, l),
+    playlist: hideUserinfo(playlistName(pos.playlist, ott?.manifest ?? null, t, l)),
+  });
+  return (
+    <Tooltip content={t("report-line-filter-tip")}>
+      <button
+        type="button"
+        className="rp-line"
+        data-testid="report-line-filter"
+        aria-label={t("report-line-filter-remove", { filter: label })}
+        onClick={(e) => onRemove(e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key !== "Delete" && e.key !== "Backspace") return;
+          e.preventDefault();
+          onRemove(e.currentTarget);
+        }}
+      >
+        <span className="rp-line-label">{label}</span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
+    </Tooltip>
+  );
+}
+
+/**
+ * Position d'un message de manifeste : « 1080p · ligne 37 », lien vers la vue Manifeste (pas un arrêt
+ * de tabulation : Entrée sur le message fait de même).
+ */
+function ManifestPosition({
+  pos,
+  ott,
+  onOpen,
+}: {
+  pos: ManifestPos;
+  ott: ReportOtt | null;
+  /** Lien actionné (`el` : le lien, dans la ligne du rapport). */
+  onOpen: (el: HTMLElement) => void;
+}): JSX.Element {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const label = t("report-pos-manifest", {
+    playlist: playlistName(pos.playlist, ott?.manifest ?? null, t, l),
+    line: formatInt(pos.line, l),
+  });
+  if (ott === null) return <span data-testid="report-pos-manifest">{label}</span>;
+  return (
+    <Tooltip content={t("report-pos-manifest-tip")}>
+      <button
+        type="button"
+        tabIndex={-1}
+        className="rp-pos-link"
+        data-testid="report-pos-manifest"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen(e.currentTarget);
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        {label}
+      </button>
+    </Tooltip>
   );
 }

@@ -1,6 +1,6 @@
 # Installer Media Analyzer
 
-Notice d'installation de la version 0.8.0 : analyseur de flux et de fichiers vidéo (MPEG-TS,
+Notice d'installation de la version 0.9.0 : analyseur de flux et de fichiers vidéo (MPEG-TS,
 H.264, HEVC, MPEG-2 Video) qui s'ouvre dans une fenêtre de bureau. Le mode de la 0.6, servi en
 local sur `127.0.0.1` et affiché dans le navigateur, reste disponible (`media-analyzer
 --browser`, section 5).
@@ -9,10 +9,10 @@ Paquets publiés, x86_64 seulement :
 
 | Système | Paquet |
 |---|---|
-| Ubuntu 22.04 | `media-analyzer_0.8.0_ubuntu22.04_amd64.deb` |
-| Ubuntu 24.04 | `media-analyzer_0.8.0_ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 | `media-analyzer_0.8.0_ubuntu26.04_amd64.deb` |
-| Fedora 44 avec RPM Fusion | `media-analyzer-0.8.0-1.fc44.x86_64.rpm` |
+| Ubuntu 22.04 | `media-analyzer_0.9.0_ubuntu22.04_amd64.deb` |
+| Ubuntu 24.04 | `media-analyzer_0.9.0_ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 | `media-analyzer_0.9.0_ubuntu26.04_amd64.deb` |
+| Fedora 44 avec RPM Fusion | `media-analyzer-0.9.0-1.fc44.x86_64.rpm` |
 
 Chaque `.deb` est construit pour une version d'Ubuntu (`ubuntu22.04`, `ubuntu24.04` ou
 `ubuntu26.04` dans son nom) et ne vaut que pour elle : les paquets 24.04 et 26.04 dépendent des
@@ -27,7 +27,7 @@ Construire depuis les sources : voir [BUILD.md](../BUILD.md).
 ## 1. Télécharger et vérifier
 
 Sur la page des versions du dépôt
-(<https://github.com/Guyot-Bertrand/media-analyzer/releases>), version `v0.8.0`, télécharger le
+(<https://github.com/Guyot-Bertrand/media-analyzer/releases>), version `v0.9.0`, télécharger le
 paquet de son système et le fichier `SHA256SUMS`, dans le même dossier. Puis, dans ce dossier :
 
 ```bash
@@ -50,19 +50,20 @@ intact, elle ne prouve pas son auteur.
 
    | Version imprimée | Paquet |
    |---|---|
-   | `22.04` | `media-analyzer_0.8.0_ubuntu22.04_amd64.deb` (FFmpeg 8 intégré) |
-   | `24.04` | `media-analyzer_0.8.0_ubuntu24.04_amd64.deb` (FFmpeg 6) |
-   | `26.04` | `media-analyzer_0.8.0_ubuntu26.04_amd64.deb` (FFmpeg 8) |
+   | `22.04` | `media-analyzer_0.9.0_ubuntu22.04_amd64.deb` (FFmpeg 8 intégré) |
+   | `24.04` | `media-analyzer_0.9.0_ubuntu24.04_amd64.deb` (FFmpeg 6) |
+   | `26.04` | `media-analyzer_0.9.0_ubuntu26.04_amd64.deb` (FFmpeg 8) |
 
    ```bash
-   sudo apt install ./media-analyzer_0.8.0_ubuntu22.04_amd64.deb    # Ubuntu 22.04
-   sudo apt install ./media-analyzer_0.8.0_ubuntu24.04_amd64.deb    # Ubuntu 24.04
-   sudo apt install ./media-analyzer_0.8.0_ubuntu26.04_amd64.deb    # Ubuntu 26.04
+   sudo apt install ./media-analyzer_0.9.0_ubuntu22.04_amd64.deb    # Ubuntu 22.04
+   sudo apt install ./media-analyzer_0.9.0_ubuntu24.04_amd64.deb    # Ubuntu 24.04
+   sudo apt install ./media-analyzer_0.9.0_ubuntu26.04_amd64.deb    # Ubuntu 26.04
    ```
 
 Le `./` est nécessaire : sans lui, `apt` cherche un paquet de ce nom dans les dépôts. `apt` installe
 aussi les dépendances : bibliothèques FFmpeg et VA-API d'Ubuntu (24.04 et 26.04 ; VA-API seulement
-pour 22.04), WebKitGTK 4.1 et GTK 3 (la fenêtre), `xdg-utils`. Le paquet d'une autre version
+pour 22.04), WebKitGTK 4.1 et GTK 3 (la fenêtre), `xdg-utils`, `ca-certificates` (autorités
+du système, pour les URL HTTPS, section 4). Le paquet d'une autre version
 d'Ubuntu est refusé par `apt` (bibliothèques FFmpeg introuvables), sauf le paquet 22.04, qui
 s'installe aussi sur 24.04 (ci-dessous).
 
@@ -85,8 +86,8 @@ FFmpeg d'Ubuntu et ses correctifs de sécurité.
 
 **Mise à niveau d'Ubuntu** (22.04 vers 24.04, 24.04 vers 26.04) : après la mise à niveau, installer
 le paquet de la nouvelle version d'Ubuntu, de la même version de Media Analyzer. Il remplace le
-paquet installé : sa version Debian est plus récente pour `apt` (`0.8.0-1~ubuntu22.04` <
-`0.8.0-1~ubuntu24.04` < `0.8.0-1~ubuntu26.04`). Le paquet 24.04 ne vaut plus sur 26.04 (il dépend
+paquet installé : sa version Debian est plus récente pour `apt` (`0.9.0-1~ubuntu22.04` <
+`0.9.0-1~ubuntu24.04` < `0.9.0-1~ubuntu26.04`). Le paquet 24.04 ne vaut plus sur 26.04 (il dépend
 des bibliothèques FFmpeg 6, que 26.04 ne livre pas) ; le paquet 22.04 fonctionnerait encore sur
 24.04, mais sans les correctifs de sécurité de FFmpeg d'Ubuntu (voir ci-dessus).
 
@@ -110,7 +111,7 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
 3. Installer le paquet :
 
    ```bash
-   sudo dnf install ./media-analyzer-0.8.0-1.fc44.x86_64.rpm
+   sudo dnf install ./media-analyzer-0.9.0-1.fc44.x86_64.rpm
    ```
 
    Si `dnf` signale un conflit avec les bibliothèques FFmpeg de Fedora (paquets `*-free`, déjà
@@ -128,6 +129,22 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   - en ligne de commande : `media-analyzer chemin/du/fichier.ts` ;
   - depuis le gestionnaire de fichiers : clic droit sur un fichier MPEG-TS (`.ts`), « Ouvrir
     avec », « Media Analyzer » (l'entrée du menu déclare les types `video/mp2t`).
+- **Ouvrir une URL** (source HLS servie en HTTP ou HTTPS) : menu Fichier, « Ouvrir une URL… »
+  (Ctrl+U), ou le lien de l'écran d'accueil. Saisir l'adresse de la playlist maître ou d'une
+  playlist média (`https://exemple.invalid/live/master.m3u8`, par exemple) ; l'arbre montre les
+  variantes et les rendus du manifeste, et « Analyser » (ou un double-clic) analyse une variante.
+  Les segments téléchargés sont gardés dans le cache du dossier de travail (taille maximale :
+  Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
+  sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués
+  « reconstitué » dans les onglets Segments et Manifeste.
+- **HTTPS et certificats** : les certificats des serveurs sont vérifiés avec les autorités du
+  système (paquet `ca-certificates`, dépendance du paquet). Pour un serveur de laboratoire signé
+  par une autorité privée ou auto-signé, déclarer son fichier PEM dans Réglages › Réseau,
+  « Fichier de CA ou certificat » (par exemple `/home/demo/labo-ca.pem`) : il s'ajoute aux
+  autorités du système. En dernier recours, « Ignorer les erreurs de certificat » ouvre la
+  connexion sans vérification ; chaque hôte ainsi ouvert est signalé dans le rapport et par une
+  marque « Certificat ignoré » dans la barre d'état. Un certificat refusé donne le message
+  « Certificat refusé : la connexion sécurisée n'a pas pu être vérifiée ».
 - **Une seule fenêtre** : si une fenêtre est déjà ouverte dans la session, un 2e
   `media-analyzer fichier.ts` (ou « Ouvrir avec ») lui passe le fichier, la met au premier plan
   et rend la main aussitôt ; aucun 2e moteur ne démarre.

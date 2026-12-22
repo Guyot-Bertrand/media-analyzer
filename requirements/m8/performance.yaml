@@ -1,0 +1,30 @@
+# Performances OTT (lot M8, M8a)
+# Niveau e2e provisoire jusqu'à la Tâche 20, qui le remplace par measure (banc `@ott` de cargo xtask measure), comme PERF.OPEN.01 au MVP.
+
+- id: PERF.OTT.SEEK.01
+  title: Saut vers un segment pas en cache
+  description: Un saut vers un segment qui n'est pas encore en cache reste rapide sur un réseau local gigabit.
+  domain: TRANS
+  lot: M8
+  acceptance:
+    - Pour des segments de 6 s à 6 Mb/s, le saut vers un segment pas en cache prend moins de 1 s au p95.
+    - Dans un segment en cache, les seuils de navigation du MVP (PERF.STEP, PERF.SEEK) s'appliquent tels quels.
+  # 2026-12-22 (M8a, Tâche 20) : niveau e2e remplacé par measure (banc `@ott`, docs/15-mesures-m8a.md).
+  levels: [measure]
+  source: spec M8 §10 ; plan M8a, Tâche 20
+  # 2026-12-22 (M8a, Tâche 20, correction) : rendue à validated ; pas suivant en cache au p95 de 159 ms (seuil 100 ms) à la campagne du commit 35c822b, non relancée (docs/15-mesures-m8a.md, docs/05 « Reports de M8a »).
+  # 2026-12-22 (M8a, vague de correction finale) : campagne du commit 006ca92, les quatre critères tenus (pas suivant en cache au p95 : 63 ms) ; passée à implemented.
+  status: implemented
+
+- id: PERF.OTT.OPEN.01
+  title: Arbre des variantes affiché en moins de 2 s
+  description: L'ouverture d'un manifeste affiche l'arbre des variantes rapidement ; le contrôle complet se poursuit en fond.
+  domain: TRANS
+  lot: M8
+  acceptance:
+    - Sur réseau local, l'arbre des variantes d'une VOD de 3 h (5 variantes de 1 800 segments) est affiché en moins de 2 s.
+    - Le sondage de tous les segments se poursuit en tâche de fond, sans bloquer l'interface.
+  # 2026-12-22 (M8a, Tâche 20) : niveau e2e remplacé par measure (banc `@ott`, docs/15-mesures-m8a.md).
+  levels: [measure]
+  source: spec M8 §10 ; plan M8a, Tâche 20
+  status: implemented

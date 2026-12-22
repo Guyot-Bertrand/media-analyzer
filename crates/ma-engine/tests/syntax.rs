@@ -224,6 +224,7 @@ fn unreadable_param_set_offset_degrades_to_unknown() {
         OffsetRead::ParamSets,
         ApiError::Io {
             kind: IoKind::Modified,
+            net: None,
         },
     );
     let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
@@ -257,6 +258,7 @@ fn unreadable_carrier_au_degrades_to_unknown() {
         OffsetRead::Carrier,
         ApiError::Io {
             kind: IoKind::Modified,
+            net: None,
         },
     );
     let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
@@ -281,6 +283,7 @@ fn cancelled_or_discarded_offset_read_fails_the_request() {
         ApiError::Cancelled,
         ApiError::Io {
             kind: IoKind::Discarded,
+            net: None,
         },
     ] {
         let t = engine_failing(OffsetRead::ParamSets, e.clone());

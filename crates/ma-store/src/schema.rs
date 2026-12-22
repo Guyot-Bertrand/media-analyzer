@@ -17,22 +17,34 @@
 //!   `(id, pid)` (dépliage d'un groupe), `(severity)` (filtre de gravité, position dans la barre de
 //!   défilement), `(pid)`, `(run, seq)` (suppression d'une analyse remplacée, rang par marques) et
 //!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` partiel sur les messages sans
-//!   `decode_idx` (messages situés par leur position dans une image) ;
+//!   `decode_idx` (messages situés par leur position dans une image) ; position d'un message de
+//!   manifeste (`manifest_playlist`, `manifest_line` : paramètres `playlist` et `line`, `NULL`
+//!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ;
 //! - `message_marks` : `seq` du message de rang `k × MARK_STEP` de chaque analyse (rang d'une
 //!   ligne du rapport sans `OFFSET` long), index `(run, seq)` (plus grande marque sous un `seq`) ;
-//! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family)`
-//!   (sourdine par `(run, id, pid)`), « aucun PID » et « aucun programme » = -1 ;
+//! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family,
+//!   manifest_playlist, manifest_line)` (sourdine par `(run, id, pid)`), « aucun PID » et « aucun
+//!   programme » = -1, « aucune ligne de manifeste » = `('', -1)` ; index `(manifest_playlist,
+//!   manifest_line)` (compteurs et sourdine d'une ligne) ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
 //! - `runs` : analyse courante de chaque genre (voir `runs.rs`) ;
 //! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
 //! - `param_sets` : jeux de paramètres vidéo, une ligne par changement de contenu, clé
 //!   `(track, serial)`, index `(track, kind, id, decode_idx)` (voir `params.rs`) ;
-//! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`).
+//! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`) ;
+//! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
+//!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
+//!
+//! Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` (et
+//! leur index partiel) et de `message_counts` (dans la clé, et leur index) ; la 15 (M8a, Tâche 13)
+//! avait ajouté la table `events`, la 14 (M8-0) `track_segments` et l'index partiel des unités
+//! sans instant. Une base n'est jamais rouverte (jetable, créée à l'ouverture d'une session) :
+//! aucune migration.
 
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "14";
+pub(crate) const SCHEMA_VERSION: &str = "16";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -74,9 +86,21 @@ const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
          first_offset INTEGER NOT NULL, end_offset INTEGER,
          PRIMARY KEY(pid, seg)) WITHOUT ROWID;";
 
+/// Table des événements (voir `events.rs`) : source d'octets (`offset`, `track`, `tseg`) ou ligne
+/// de manifeste (`line`, `segment`).
+const EVENTS_SCHEMA: &str = "CREATE TABLE events(
+         seq INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
+         offset INTEGER, track INTEGER, tseg INTEGER, line INTEGER, segment INTEGER,
+         pts INTEGER, time_s REAL, duration_s REAL, scheme TEXT, value TEXT, ident TEXT,
+         payload BLOB NOT NULL, payload_len INTEGER NOT NULL, placed INTEGER NOT NULL);
+     CREATE INDEX events_unit ON events(track, offset) WHERE offset IS NOT NULL;
+     CREATE INDEX events_bytes ON events(offset) WHERE offset IS NOT NULL;
+     CREATE INDEX events_segment ON events(segment) WHERE segment IS NOT NULL;";
+
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(TRACKS_SCHEMA)?;
+    conn.execute_batch(EVENTS_SCHEMA)?;
     conn.execute_batch(
         "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
          CREATE TABLE frames(
@@ -87,13 +111,16 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              severity INTEGER NOT NULL, family INTEGER NOT NULL, sub_family TEXT NOT NULL,
              offset INTEGER, pid INTEGER, decode_idx INTEGER, params TEXT NOT NULL,
              packet INTEGER, program INTEGER, arrival INTEGER, cause_ind TEXT,
-             cause_packet INTEGER, arrival_source INTEGER);
+             cause_packet INTEGER, arrival_source INTEGER, manifest_playlist TEXT,
+             manifest_line INTEGER);
          CREATE INDEX messages_key ON messages(id, pid);
          CREATE INDEX messages_severity ON messages(severity);
          CREATE INDEX messages_pid ON messages(pid);
          CREATE INDEX messages_run ON messages(run, seq);
          CREATE INDEX messages_frame ON messages(decode_idx, pid) WHERE decode_idx IS NOT NULL;
          CREATE INDEX messages_span ON messages(offset) WHERE decode_idx IS NULL;
+         CREATE INDEX messages_manifest ON messages(manifest_playlist, manifest_line)
+             WHERE manifest_line IS NOT NULL;
          CREATE TABLE message_marks(
              run INTEGER NOT NULL, k INTEGER NOT NULL, seq INTEGER NOT NULL,
              PRIMARY KEY(run, k)) WITHOUT ROWID;
@@ -101,10 +128,14 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE message_counts(
              run INTEGER NOT NULL, id TEXT NOT NULL, pid INTEGER NOT NULL,
              program INTEGER NOT NULL, severity INTEGER NOT NULL, family INTEGER NOT NULL,
-             sub_family TEXT NOT NULL,
+             sub_family TEXT NOT NULL, manifest_playlist TEXT NOT NULL DEFAULT '',
+             manifest_line INTEGER NOT NULL DEFAULT -1,
              stored INTEGER NOT NULL, total INTEGER NOT NULL, first_seq INTEGER,
              first_occ INTEGER NOT NULL,
-             PRIMARY KEY(run, id, pid, program, severity, family, sub_family)) WITHOUT ROWID;
+             PRIMARY KEY(run, id, pid, program, severity, family, sub_family, manifest_playlist,
+                         manifest_line)) WITHOUT ROWID;
+         CREATE INDEX message_counts_manifest
+             ON message_counts(manifest_playlist, manifest_line);
          CREATE VIRTUAL TABLE messages_fts USING fts5(
              text, content = '', tokenize = 'unicode61 remove_diacritics 2');
          CREATE TABLE runs(

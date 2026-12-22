@@ -304,6 +304,40 @@ const TAG_EXTENSION: u8 = 0x7F;
 /// `descriptor_tag_extension` de l'AC-4.
 const EXT_AC4: u8 = 0x15;
 
+/// `metadata_descriptor` (ISO/IEC 13818-1 §2.6.60).
+const TAG_METADATA: u8 = 0x26;
+/// `registration_descriptor` (ISO/IEC 13818-1 §2.6.8).
+const TAG_REGISTRATION: u8 = 0x05;
+/// `stream_type` des métadonnées portées par des PES (ISO/IEC 13818-1 §2.4.4.10).
+const METADATA_IN_PES: u8 = 0x15;
+
+/// Flux de métadonnées temporisées ID3 (spécification Apple « Timed Metadata for HTTP Live
+/// Streaming ») : `stream_type` 0x15 et un `metadata_descriptor` dont le format est
+/// `0xFF` suivi de l'identifiant `ID3 `, ou, à défaut (packagers qui ne l'écrivent pas), un
+/// `registration_descriptor` dont le `format_identifier` est `ID3 `. Lecture bornée par le
+/// descripteur (jamais de panique).
+#[must_use]
+pub fn is_id3(stream_type: u8, descriptors: &[Descriptor]) -> bool {
+    stream_type == METADATA_IN_PES
+        && descriptors.iter().any(|d| {
+            if d.tag == TAG_REGISTRATION {
+                return d.data.get(..4) == Some(b"ID3 ");
+            }
+            if d.tag != TAG_METADATA {
+                return false;
+            }
+            let b = &d.data;
+            // metadata_application_format (16), identifiant (32) s'il vaut 0xFFFF.
+            let at = match b.get(..2) {
+                Some([0xFF, 0xFF]) => 6,
+                Some(_) => 2,
+                None => return false,
+            };
+            // metadata_format (8), identifiant (32) s'il vaut 0xFF.
+            b.get(at) == Some(&0xFF) && b.get(at + 1..at + 5) == Some(b"ID3 ")
+        })
+}
+
 /// Classe un flux élémentaire. Seuls H.264, HEVC et MPEG-2 sont des vidéos analysées.
 #[must_use]
 pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {
@@ -340,6 +374,26 @@ pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {
 #[allow(clippy::cast_possible_truncation, clippy::assert_is_empty)]
 mod tests {
     use super::*;
+
+    /// ID3 : `metadata_descriptor` (format 0xFF + `ID3 `, avec ou sans identifiant
+    /// d'application), ou `registration_descriptor` `ID3 ` ; jamais hors du `stream_type` 0x15.
+    #[test]
+    fn id3_is_recognised_by_either_descriptor() {
+        let d = |tag: u8, data: &[u8]| Descriptor {
+            tag,
+            data: data.to_vec(),
+        };
+        let meta = d(0x26, b"\x00\x01\xFFID3 \x00");
+        let meta_app = d(0x26, b"\xFF\xFFabcd\xFFID3 ");
+        let reg = d(0x05, b"ID3 ");
+        for ok in [&meta, &meta_app, &reg] {
+            assert!(is_id3(0x15, std::slice::from_ref(ok)), "{ok:?}");
+            assert!(!is_id3(0x06, std::slice::from_ref(ok)));
+        }
+        assert!(!is_id3(0x15, &[d(0x05, b"CUEI")]));
+        assert!(!is_id3(0x15, &[d(0x05, b"ID3")]));
+        assert!(!is_id3(0x15, &[d(0x26, b"\x00")]));
+    }
     use crate::psi::Section;
     use crate::testutil::{descriptor, pat, pmt, sdt, section_of};
     use ma_core::Codec;

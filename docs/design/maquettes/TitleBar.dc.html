@@ -108,7 +108,7 @@ const SRC={
   hls:['master.m3u8','packager-lab.local/…/ch1/','https://packager-lab.local/live/ch1/master.m3u8',true],
   cmaf:['master.m3u8','packager-lab.local/…/ch1_cmaf/','https://packager-lab.local/live/ch1_cmaf/master.m3u8',true],
   dash:['manifest.mpd','packager-lab.local/…/ch1_dash/','https://packager-lab.local/live/ch1_dash/manifest.mpd',true],
-  mp4:['interview_1080p.mp4','~/Vidéos/','/home/demo/Vidéos/interview_1080p.mp4',false],
+  mp4:['film.mp4','~/Vidéos/','/home/demo/Vidéos/film.mp4',false],
   fragment:['seg_0415.m4s','packager-lab.local/…/1080p/','https://packager-lab.local/live/ch1_cmaf/1080p/seg_0415.m4s',true]
 };
 class Component extends DCLogic {
@@ -134,7 +134,7 @@ class Component extends DCLogic {
       ['master.m3u8', 'packager-lab.local', 'https://packager-lab.local/live/ch1/master.m3u8', true],
       ['DEMO_UHD_20261014_2000.ts', '/mnt/nas/ingest/2026-10/', '/mnt/nas/ingest/2026-10/DEMO_UHD_20261014_2000.ts', false],
       ['manifest.mpd', 'packager-lab.local', 'https://packager-lab.local/live/ch1_dash/manifest.mpd', true],
-      ['interview_1080p.mp4', '~/Vidéos/', '/home/demo/Vidéos/interview_1080p.mp4', false],
+      ['film.mp4', '~/Vidéos/', '/home/demo/Vidéos/film.mp4', false],
       ['index.m3u8', 'vod-origin.lab:8443', 'https://vod-origin.lab:8443/vod/film42/index.m3u8', true]
     ].map(r => ({name: r[0], where: r[1], tip: r[2], kind: r[3] ? s.kUrl : s.kFile, icon: r[3] ? I.url : I.file, iconColor: t.tx2}));
     return {

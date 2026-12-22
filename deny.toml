@@ -64,6 +64,10 @@ skip = [
   # rand 0.9 (tungstenite 0.29, masque des trames) et `tauri` tirent getrandom 0.3 et
   # rand_core 0.9 ; tempfile, uuid et proptest sont en getrandom 0.4 / rand_core 0.10.
   { crate = "getrandom@0.3.4", reason = "tauri 2 et rand 0.9 (tungstenite 0.29) ; tempfile et uuid en 0.4" },
+  # ring 0.17 (fournisseur TLS de rustls pour `ma-net` et le serveur de test de `ma-testkit`,
+  # M8a Tâche 4) tire getrandom 0.2 ; aucune version de ring n'est passée à 0.3 ou 0.4. La
+  # seule autre voie, aws-lc-rs, compile une bibliothèque C de plus.
+  { crate = "getrandom@0.2.17", reason = "ring 0.17 (rustls de ma-net et du serveur de test) ; tauri en 0.3, tempfile et uuid en 0.4" },
   { crate = "rand_core@0.9.5", reason = "rand 0.9 de tungstenite 0.29 ; getrandom 0.4 et rand 0.10 en 0.10" },
   # schemars 0.8 (tauri-utils, tauri-plugin : schémas des permissions) tire indexmap 1, donc
   # hashbrown 0.12 ; le reste du graphe est en indexmap 2 / hashbrown 0.17.

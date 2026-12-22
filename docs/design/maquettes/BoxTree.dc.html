@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<title>Arbre des boîtes MP4</title>
+<title>Arbre des boîtes ISO BMFF</title>
 <script src="./support.js"></script>
 </head>
 <body>
@@ -13,110 +13,592 @@
 body{margin:0}
 </style>
 </helmet>
-<div style="position: absolute; inset: 0; display: flex; flex-direction: {{dir}}; gap: 1px; overflow: hidden; background: {{t.line}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
-  <section aria-label="{{s.tree}}" style="flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
-    <div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx2}}">
-      <span style="font-weight: 600">{{s.tree}}</span>
-      <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx3}}">{{fileName}}</span>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <sc-if value="{{showTools}}" hint-placeholder-val="{{ true }}">
+    <div role="toolbar" aria-label="{{s.tools}}" style="min-height: 34px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 10px; border-bottom: 1px solid {{t.line}}">
+      <label title="{{s.searchTip}}" style="width: {{searchW}}px; height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg2}}; color: {{t.tx3}}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg>
+        <input aria-label="{{s.search}}" value="{{q}}" placeholder="{{s.searchPh}}" onInput="{{onQ}}" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: {{t.tx}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
+        <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap">{{hitTxt}}</span>
+      </label>
+      <button title="{{s.prevTip}}" aria-label="{{s.prev}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"></path></svg></button>
+      <button title="{{s.nextTip}}" aria-label="{{s.next}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></button>
+      <label title="{{s.onlyTip}}" style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx2}}; white-space: nowrap; cursor: pointer">
+        <input type="checkbox" checked="{{only}}" onChange="{{toggleOnly}}" style="margin: 0; accent-color: {{t.acc}}">{{s.only}}
+      </label>
       <div style="flex: 1"></div>
-      <span title="{{s.ref}}" style="color: {{t.tx3}}">ISO/IEC 14496-12</span>
+      <label title="{{s.gotoTip}}" style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx3}}; white-space: nowrap">
+        <span>{{s.goto}}</span>
+        <input aria-label="{{s.goto}}" value="{{gotoVal}}" placeholder="0x… / {{s.timePh}}" style="width: {{gotoW}}px; height: 22px; padding: 0 6px; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.bg2}}; color: {{t.tx}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 11px">
+      </label>
+      <span title="{{s.countTip}}" style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap">{{countTxt}}</span>
     </div>
-    <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
-      <span role="columnheader" style="flex: 1">{{s.cBox}}</span>
-      <span role="columnheader" title="{{s.cOffTip}}" style="width: 70px; text-align: right">Offset</span>
-      <span role="columnheader" title="{{s.cSizeTip}}" style="width: 86px; text-align: right">{{s.cSize}}</span>
-    </div>
-    <div role="tree" aria-label="{{s.tree}}" style="flex: 1; min-height: 0; overflow: auto">
-      <sc-for list="{{boxes}}" as="b" hint-placeholder-count="10">
-        <button role="treeitem" aria-selected="{{b.sel}}" title="{{b.tip}}" onClick="{{b.pick}}" style="width: 100%; height: 22px; display: flex; align-items: center; padding: 0 10px; border: 0; border-left: 2px solid {{b.bar}}; background: {{b.bg}}; color: {{t.tx}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-align: left; cursor: default">
-          <span style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; padding-left: {{b.indent}}px; white-space: nowrap; overflow: hidden">
-            <span aria-hidden="true" style="width: 10px; flex: none; color: {{t.tx3}}"><sc-if value="{{b.node}}" hint-placeholder-val="{{ false }}"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></sc-if></span>
-            <span style="font-weight: 600">{{b.type}}</span>
-            <span style="font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11px; color: {{t.tx3}}; overflow: hidden; text-overflow: ellipsis">{{b.note}}</span>
-            <sc-if value="{{b.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{b.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
-            <sc-if value="{{b.evt}}" hint-placeholder-val="{{ false }}"><svg width="9" height="9" viewBox="0 0 12 12" role="img" aria-label="{{s.evt}}"><path d="M6 0.8L11.2 6 6 11.2 0.8 6z" fill="{{t.evt}}"></path></svg></sc-if>
+  </sc-if>
+  <nav aria-label="{{s.crumb}}" style="height: 24px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid {{t.line}}; background: {{t.bg2}}; font-family: IBM Plex Mono, monospace; font-size: 11px; white-space: nowrap; overflow: hidden">
+    <sc-for list="{{crumbs}}" as="c" hint-placeholder-count="5">
+      <span style="display: inline-flex; align-items: center; gap: 2px">
+        <span aria-hidden="true" style="color: {{t.tx3}}; display: {{c.sepD}}">›</span>
+        <button title="{{c.tip}}" onClick="{{c.pick}}" style="height: 20px; padding: 0 4px; border: 0; border-radius: 3px; background: transparent; color: {{c.color}}; font: inherit; font-weight: {{c.weight}}; cursor: pointer">{{c.label}}</button>
+      </span>
+    </sc-for>
+    <div style="flex: 1"></div>
+    <span style="font-family: IBM Plex Sans, system-ui, sans-serif; color: {{t.tx3}}">{{fileInfo}}</span>
+  </nav>
+
+  <div style="flex: 1; min-height: 0; display: flex; flex-direction: {{dir}}; gap: 1px; background: {{t.line}}">
+    <section aria-label="{{s.tree}}" style="flex: {{treeFlex}}; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
+      <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
+        <span role="columnheader" style="flex: 1">{{s.cBox}}</span>
+        <span role="columnheader" title="{{s.cOffTip}}" style="width: 92px; text-align: right">Offset</span>
+        <span role="columnheader" title="{{s.cSizeTip}}" style="width: {{sizeW}}px; text-align: right">{{s.cSize}}</span>
+      </div>
+      <div role="tree" aria-label="{{s.tree}}" ref="{{treeRef}}" style="flex: 1; min-height: 0; overflow: auto">
+        <sc-for list="{{rows}}" as="b" hint-placeholder-count="12">
+          <button role="treeitem" aria-selected="{{b.sel}}" aria-expanded="{{b.exp}}" aria-level="{{b.lvl}}" title="{{b.tip}}" onClick="{{b.pick}}" style="width: 100%; height: 22px; display: flex; align-items: center; padding: 0 10px; border: 0; border-left: 2px solid {{b.bar}}; background: {{b.bg}}; color: {{t.tx}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 11.5px; text-align: left; cursor: default">
+            <span style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; padding-left: {{b.indent}}px; white-space: nowrap; overflow: hidden">
+              <span aria-hidden="true" style="width: 10px; flex: none; display: inline-flex; color: {{t.tx3}}; transform: rotate({{b.rot}}deg); visibility: {{b.caretV}}"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></span>
+              <sc-if value="{{glyphCol}}" hint-placeholder-val="{{ false }}">
+                <span title="{{b.stTip}}" style="width: 16px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center">
+                  <sc-if value="{{b.gRec}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="{{b.stTip}}" style="font-size: 9px; font-weight: 600; line-height: 12px; padding: 0 1px; border: 1px solid {{t.tx3}}; border-radius: 2px; color: {{t.tx2}}">0x</span></sc-if>
+                  <sc-if value="{{b.gUnk}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="{{b.stTip}}" style="width: 12px; height: 12px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; border: 1px dashed {{t.tx2}}; border-radius: 2px; font-size: 9px; font-weight: 600; color: {{t.tx2}}">?</span></sc-if>
+                  <sc-if value="{{b.gTrunc}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{b.stTip}}" width="14" height="12" viewBox="0 0 14 12"><path d="M1 1h8l2 2-2 2 2 2-2 2 2 2H1z" fill="none" stroke="{{t.err}}" stroke-width="1.4" stroke-linejoin="round"></path></svg></sc-if>
+                  <sc-if value="{{b.gOver}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{b.stTip}}" width="14" height="12" viewBox="0 0 14 12"><rect x="1" y="2" width="8" height="8" rx="1" fill="none" stroke="{{t.err}}" stroke-width="1.4"></rect><path d="M7 6h6M11 4l2 2-2 2" fill="none" stroke="{{t.err}}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path></svg></sc-if>
+                </span>
+              </sc-if>
+              <span aria-hidden="true" style="width: 4px; height: 12px; flex: none; border-radius: 1px; background: {{b.fam}}; outline: 1px {{b.famLine}} {{b.famO}}; outline-offset: -1px"></span>
+              <span style="font-weight: {{b.weight}}; color: {{b.typeColor}}; font-style: normal">{{b.type}}</span>
+              <span style="font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11px; color: {{t.tx3}}; display: {{nameD}}">{{b.name}}</span>
+              <span style="font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11px; color: {{b.noteColor}}; overflow: hidden; text-overflow: ellipsis">{{b.note}}</span>
+              <sc-if value="{{b.chip}}" hint-placeholder-val="{{ false }}"><span style="flex: none; padding: 0 4px; border: 1px {{b.chipLine}} {{b.chipBorder}}; border-radius: 3px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 10px; line-height: 13px; color: {{b.chipColor}}">{{b.chipTxt}}</span></sc-if>
+              <sc-if value="{{b.lock}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{s.lock}}" width="10" height="11" viewBox="0 0 10 11" style="flex: none"><rect x="1" y="4.5" width="8" height="6" rx="1" fill="none" stroke="{{t.tx2}}" stroke-width="1.2"></rect><path d="M3 4.5V3a2 2 0 014 0v1.5" fill="none" stroke="{{t.tx2}}" stroke-width="1.2"></path></svg></sc-if>
+              <sc-if value="{{b.evt}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{s.evt}}" width="9" height="9" viewBox="0 0 12 12" style="flex: none"><path d="M6 0.8L11.2 6 6 11.2 0.8 6z" fill="{{t.evt}}"></path></svg></sc-if>
+              <sc-if value="{{b.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{b.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+            </span>
+            <span style="width: 92px; flex: none; text-align: right; color: {{t.tx2}}">{{b.off}}</span>
+            <span style="width: {{sizeW}}px; flex: none; text-align: right; color: {{t.tx2}}">{{b.size}}</span>
+          </button>
+        </sc-for>
+      </div>
+      <div role="note" aria-label="{{s.legend}}" style="min-height: 26px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 3px 10px; border-top: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
+        <sc-for list="{{legend}}" as="lg" hint-placeholder-count="5">
+          <span title="{{lg.tip}}" style="display: inline-flex; align-items: center; gap: 5px; white-space: nowrap">
+            <sc-if value="{{lg.isGlyph}}" hint-placeholder-val="{{ false }}"><span style="min-width: 14px; text-align: center; font-family: IBM Plex Mono, monospace; font-size: 10px; color: {{lg.gColor}}">{{lg.glyph}}</span></sc-if>
+            <sc-if value="{{lg.isChip}}" hint-placeholder-val="{{ false }}"><span style="padding: 0 4px; border: 1px {{lg.chipLine}} {{lg.chipBorder}}; border-radius: 3px; font-size: 10px; line-height: 13px; color: {{lg.chipColor}}">{{lg.chipTxt}}</span></sc-if>
+            <span style="color: {{lg.color}}">{{lg.label}}</span>
           </span>
-          <span style="width: 70px; text-align: right; color: {{t.tx2}}">{{b.off}}</span>
-          <span style="width: 86px; text-align: right; color: {{t.tx2}}">{{b.size}}</span>
-        </button>
-      </sc-for>
-    </div>
-  </section>
-  <section aria-label="{{s.fields}}" style="flex: 1.3 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
-    <div style="height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx2}}">
-      <span style="font-weight: 600">{{s.fields}}</span>
-      <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">{{selType}}</span>
-      <span style="color: {{t.tx3}}">{{selNote}}</span>
-    </div>
-    <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
-      <span role="columnheader" style="width: 40%; flex: none">{{s.cField}}</span>
-      <span role="columnheader" style="width: 96px; flex: none; text-align: right; padding-right: 12px">{{s.cVal}}</span>
-      <span role="columnheader" style="flex: 1; min-width: 0">{{s.cInt}}</span>
-    </div>
-    <div style="flex: 1; min-height: 0; overflow: auto">
-      <sc-for list="{{fields}}" as="f" hint-placeholder-count="8">
-        <div role="row" title="{{f.tip}}" style="min-height: 21px; display: flex; align-items: center; padding: 0 10px; border-left: 2px solid {{f.bar}}; background: {{f.bg}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
-          <span role="gridcell" style="width: 40%; flex: none; color: {{f.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.k}}</span>
-          <span role="gridcell" style="width: 96px; flex: none; box-sizing: border-box; text-align: right; padding-right: 12px; color: {{f.vColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.v}}</span>
-          <span role="gridcell" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; color: {{f.iColor}}; overflow: hidden">
-            <sc-if value="{{f.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{f.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{f.i}}</span>
-          </span>
+        </sc-for>
+      </div>
+    </section>
+
+    <section aria-label="{{s.detail}}" style="flex: {{detFlex}}; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
+      <div style="flex: none; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px 5px; border-bottom: 1px solid {{t.line}}; background: {{t.bg2}}">
+        <div style="display: flex; align-items: center; gap: 8px; min-width: 0">
+          <span aria-hidden="true" style="width: 4px; height: 14px; flex: none; border-radius: 1px; background: {{cur.fam}}"></span>
+          <span style="font-family: IBM Plex Mono, monospace; font-weight: 600; font-size: 13px">{{cur.type}}</span>
+          <span style="color: {{t.tx2}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{cur.name}}</span>
+          <span title="{{s.normTip}}" style="font-size: 11px; color: {{t.tx3}}; white-space: nowrap">{{cur.norm}}</span>
+          <span style="flex: none; padding: 0 5px; border: 1px {{cur.stLine}} {{cur.stBorder}}; border-radius: 3px; font-size: 10.5px; line-height: 15px; color: {{cur.stColor}}">{{cur.stTxt}}</span>
+          <div style="flex: 1"></div>
+          <sc-if value="{{cur.hasMsg}}" hint-placeholder-val="{{ false }}">
+            <button title="{{s.msgTip}}" style="height: 22px; flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap"><dc-import name="Led" state="{{cur.led}}" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import>{{s.msg}}</button>
+          </sc-if>
         </div>
-      </sc-for>
-    </div>
-  </section>
+        <div style="display: flex; flex-wrap: wrap; gap: 2px 14px; font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">
+          <sc-for list="{{cur.meta}}" as="m" hint-placeholder-count="5">
+            <span title="{{m.tip}}" style="white-space: nowrap">{{m.k}} <span style="color: {{t.tx}}">{{m.v}}</span></span>
+          </sc-for>
+        </div>
+      </div>
+      <div role="tablist" aria-label="{{s.modes}}" style="height: 28px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; border-bottom: 1px solid {{t.line}}">
+        <sc-for list="{{modes}}" as="md" hint-placeholder-count="3">
+          <button role="tab" aria-selected="{{md.sel}}" aria-disabled="{{md.dis}}" title="{{md.tip}}" onClick="{{md.pick}}" style="display: flex; align-items: center; gap: 5px; padding: 0 10px; border: 0; border-bottom: 2px solid {{md.bar}}; background: transparent; color: {{md.color}}; font: inherit; font-weight: {{md.weight}}; cursor: pointer; white-space: nowrap">{{md.label}}<span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}">{{md.n}}</span></button>
+        </sc-for>
+      </div>
+
+      <sc-if value="{{isFields}}" hint-placeholder-val="{{ true }}">
+        <div style="flex: 1; min-height: 0; overflow: auto">
+          <div role="row" style="height: 22px; display: flex; align-items: center; padding: 0 10px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
+            <span role="columnheader" style="width: 36%; flex: none">{{s.cField}}</span>
+            <span role="columnheader" style="width: 30%; flex: none; text-align: right; padding-right: 12px; box-sizing: border-box">{{s.cVal}}</span>
+            <span role="columnheader" style="flex: 1; min-width: 0">{{s.cInt}}</span>
+          </div>
+          <sc-for list="{{fields}}" as="f" hint-placeholder-count="6">
+            <div role="row" title="{{f.tip}}" style="min-height: 21px; display: flex; align-items: center; padding: 0 10px; border-left: 2px solid {{f.bar}}; background: {{f.bg}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
+              <span role="gridcell" style="width: 36%; flex: none; color: {{f.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.k}}</span>
+              <span role="gridcell" style="width: 30%; flex: none; box-sizing: border-box; text-align: right; padding-right: 12px; color: {{f.vColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{f.v}}</span>
+              <span role="gridcell" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; color: {{f.iColor}}; overflow: hidden">
+                <sc-if value="{{f.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{f.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{f.i}}</span>
+              </span>
+            </div>
+          </sc-for>
+          <sc-if value="{{isElst}}" hint-placeholder-val="{{ false }}">
+            <figure aria-label="{{s.g4}}" style="margin: 10px; padding: 8px 10px 10px; border: 1px solid {{t.line}}; border-radius: 6px">
+              <figcaption style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px"><span style="font-weight: 600; color: {{t.tx2}}">{{s.g4}}</span><span style="font-size: 11px; color: {{t.tx3}}">{{s.g4sub}}</span></figcaption>
+              <svg role="img" aria-label="{{s.g4alt}}" width="100%" height="104" viewBox="0 0 560 104" preserveAspectRatio="none" style="display: block; font-family: IBM Plex Sans, system-ui, sans-serif">
+                <text x="0" y="12" font-size="10.5" fill="{{t.tx3}}">{{s.g4media}}</text>
+                <rect x="0" y="18" width="560" height="14" rx="2" fill="{{t.bg3}}"></rect>
+                <rect x="0" y="18" width="22" height="14" rx="2" fill="{{t.bg1}}" stroke="{{t.tx3}}" stroke-dasharray="3 2"></rect>
+                <rect x="22" y="18" width="538" height="14" rx="2" fill="{{famTrack}}" opacity="0.85"></rect>
+                <text x="26" y="29" font-size="10" fill="{{t.onFam}}">0,08 s → 30:00,08</text>
+                <polygon points="22,32 560,32 538,72 0,72" fill="{{famTrack}}" opacity="0.18"></polygon>
+                <line x1="22" y1="32" x2="0" y2="72" stroke="{{famTrack}}" stroke-width="1.4"></line>
+                <rect x="0" y="72" width="538" height="14" rx="2" fill="{{famTrack}}" opacity="0.85"></rect>
+                <rect x="538" y="72" width="22" height="14" rx="2" fill="{{t.bg3}}"></rect>
+                <text x="4" y="83" font-size="10" fill="{{t.onFam}}">0 → 30:00,00</text>
+                <text x="0" y="100" font-size="10.5" fill="{{t.tx3}}">{{s.g4pres}}</text>
+                <text x="26" y="48" font-size="10.5" fill="{{t.tx2}}">{{s.g4skip}}</text>
+              </svg>
+            </figure>
+          </sc-if>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{isTable}}" hint-placeholder-val="{{ false }}">
+        <div role="toolbar" aria-label="{{s.pager}}" style="min-height: 30px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 2px 10px; border-bottom: 1px solid {{t.line}}; font-size: 11.5px; color: {{t.tx2}}">
+          <button title="{{s.pPrev}}" aria-label="{{s.pPrev}}" style="width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg></button>
+          <span style="font-family: IBM Plex Mono, monospace">{{tbl.pageTxt}}</span>
+          <button title="{{s.pNext}}" aria-label="{{s.pNext}}" style="width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></button>
+          <span style="color: {{t.tx3}}">{{tbl.rangeTxt}}</span>
+          <div style="flex: 1"></div>
+          <label style="display: inline-flex; align-items: center; gap: 6px; color: {{t.tx3}}; white-space: nowrap">{{s.jump}}<input aria-label="{{s.jump}}" value="{{tbl.jump}}" style="width: 64px; height: 20px; padding: 0 6px; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.bg2}}; color: {{t.tx}}; font: inherit; font-family: IBM Plex Mono, monospace; font-size: 11px"></label>
+        </div>
+        <div ref="{{tblRef}}" style="flex: 1; min-height: 0; overflow: auto">
+          <table aria-label="{{tbl.label}}" style="width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; table-layout: fixed; font-size: 11.5px">
+            <thead><tr>
+              <th scope="col" style="position: sticky; top: 0; width: 14%; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg1}}; border-bottom: 1px solid {{t.line}}">{{tbl.c0}}</th>
+              <th scope="col" style="position: sticky; top: 0; width: 20%; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg1}}; border-bottom: 1px solid {{t.line}}">{{tbl.c1}}</th>
+              <th scope="col" style="position: sticky; top: 0; width: 18%; padding: 3px 8px; text-align: right; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg1}}; border-bottom: 1px solid {{t.line}}">{{tbl.c2}}</th>
+              <th scope="col" style="position: sticky; top: 0; width: 48%; padding: 3px 8px; text-align: left; font-weight: 500; font-size: 11px; color: {{t.tx3}}; background: {{t.bg1}}; border-bottom: 1px solid {{t.line}}">{{tbl.c3}}</th>
+            </tr></thead>
+            <tbody>
+              <sc-for list="{{tbl.rows}}" as="r" hint-placeholder-count="12">
+                <tr title="{{r.tip}}">
+                  <td style="padding: 2px 8px; text-align: right; font-family: IBM Plex Mono, monospace; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.n}}</td>
+                  <td style="padding: 2px 8px; text-align: right; font-family: IBM Plex Mono, monospace; color: {{r.c1Color}}; white-space: nowrap; overflow: hidden; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.c1}}</td>
+                  <td style="padding: 1px 8px; text-align: right; font-family: IBM Plex Mono, monospace; white-space: nowrap; overflow: hidden; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}"><button title="{{r.linkTip}}" style="padding: 0 2px; border: 0; background: transparent; color: {{t.tx}}; font: inherit; text-decoration: underline; text-decoration-color: {{t.tx3}}; text-underline-offset: 2px; cursor: pointer">{{r.c2}}</button></td>
+                  <td style="padding: 2px 8px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; color: {{r.c3Color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: {{r.bg}}; border-bottom: 1px solid {{t.line}}">{{r.c3}}</td>
+                </tr>
+              </sc-for>
+            </tbody>
+          </table>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{isHex}}" hint-placeholder-val="{{ false }}">
+        <div style="min-height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 10px; border-bottom: 1px solid {{t.line}}; font-size: 11.5px; color: {{t.tx3}}">
+          <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx2}}">{{hex.pageTxt}}</span>
+          <span>{{hex.note}}</span>
+        </div>
+        <div style="flex: 1; min-height: 0; overflow: auto; padding: 4px 10px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; line-height: 18px">
+          <sc-for list="{{hex.rows}}" as="h" hint-placeholder-count="10">
+            <div style="display: flex; gap: 14px; white-space: pre">
+              <span style="width: 86px; flex: none; color: {{t.tx3}}">{{h.off}}</span>
+              <span style="flex: none"><span style="background: {{t.hdrBg}}; color: {{t.tx}}">{{h.hHead}}</span><span style="color: {{t.tx2}}">{{h.hRest}}</span></span>
+              <span style="color: {{t.tx3}}">{{h.ascii}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+    </section>
+  </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"layout":{"editor":"enum","options":["row","stack"],"default":"row"},"file":{"editor":"enum","options":["segment","init"],"default":"segment"},"$preview":{"width":640,"height":560}}'>
-const TH={dark:{bg1:'#12161D',bg2:'#181D26',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',err:'#FF6B61',errBg:'rgba(255,107,97,0.12)',evt:'#C3CAD6'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',err:'#C4232D',errBg:'rgba(196,35,45,0.08)',evt:'#4A5568'}};
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"file":{"editor":"enum","options":["mp4","segment","init","frag"],"default":"segment"},"sel":{"editor":"string","default":""},"mode":{"editor":"enum","options":["auto","fields","table","hex"],"default":"auto"},"layout":{"editor":"enum","options":["row","stack"],"default":"row"},"states":{"editor":"enum","options":["a","b"],"default":"a"},"group":{"editor":"enum","options":["count","time"],"default":"count"},"search":{"editor":"string","default":""},"only":{"editor":"boolean","default":false},"tools":{"editor":"boolean","default":true},"compact":{"editor":"boolean","default":false},"alone":{"editor":"boolean","default":false},"onPick":{"editor":null},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',hit:'#1E2633',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',err:'#FF6B61',errBg:'rgba(255,107,97,0.12)',warn:'#F0883E',warnBg:'rgba(240,136,62,0.10)',evt:'#C3CAD6',hdrBg:'rgba(169,180,194,0.16)',onFam:'#0B0E13',
+  fam:{file:'#A9B3C1',meta:'#6E9BD1',track:'#4DB6AC',frag:'#C8A15A',media:'#3A4354',event:'#E1E5EC',protect:'#9CC3D5',none:'#4A5262'},famTx:{media:'#E6EAF0'}},
+  light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',hit:'#EEF2F7',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',err:'#C4232D',errBg:'rgba(196,35,45,0.08)',warn:'#B54708',warnBg:'rgba(181,71,8,0.08)',evt:'#4A5568',hdrBg:'rgba(102,112,126,0.16)',onFam:'#FFFFFF',
+  fam:{file:'#6B7686',meta:'#2F63A6',track:'#0F7C73',frag:'#8A6A1F',media:'#C9D0DA',event:'#1F2733',protect:'#2D6F8A',none:'#A7B1BF'},famTx:{media:'#121820'}}};
 const L={
-  fr:{tree:'Boîtes',fields:'Champs',ref:'ISO Base Media File Format',cBox:'Boîte',cOffTip:'Offset de la boîte dans le fichier, en octets',cSize:'Taille',cSizeTip:'Taille de la boîte (en-tête compris), en octets',cField:'Champ',cVal:'Valeur',cInt:'Interprétation',evt:'Événement',
-    notes:{styp:'type de segment · msdh, cmfs',emsg1:'SCTE-35 · id 1',emsg2:'ID3 · id 415',moof:'fragment',mfhd:'sequence_number 415',traf:'piste 1',tfhd:'track_ID 1',tfdt:'discontinu',trun:'150 échantillons',mdat:'données',ftyp:'cmfc, iso6',moov:'',mvhd:'timescale 1 000',trak:'vidéo',tkhd:'1920 × 1080',mdia:'',mdhd:'timescale 90 000',hdlr:'vide',minf:'',stbl:'',stsd:'1 entrée',avc1:'1920 × 1080',avcC:'High 4.0',mvex:'fragmenté',trex:'track_ID 1'},
-    tfdt:[['size','20','',''],['type','tfdt','',''],['version','1','64 bits',''],['flags','0x000000','',''],['baseMediaDecodeTime','26 816 400','Attendu 26 820 000 (fin du fragment 414) : écart −3 600 (−40 ms)','err']],
-    emsg1:[['size','72','',''],['version','1','presentation_time absolu',''],['scheme_id_uri','urn:scte:scte35:2013:bin','SCTE 214-3',''],['value','""','',''],['timescale','90 000','',''],['presentation_time','26 820 000','00:04:48.000 · image 7 200',''],['event_duration','1 620 000','18,000 s',''],['id','1','',''],['message_data','35 octets','FC 30 25 00 … splice_insert out','']],
-    emsg2:[['size','64','',''],['version','1','',''],['scheme_id_uri','https://aomedia.org/emsg/ID3','AOM ID3 in emsg',''],['timescale','90 000','',''],['presentation_time','26 820 000','',''],['event_duration','0xFFFFFFFF','durée inconnue',''],['id','415','',''],['message_data','28 octets','ID3v2.4 TXXX seg=415','']],
-    trun:[['size','1 160','',''],['version','0','',''],['flags','0x000F01','data_offset, durée, taille, flags, cts',''],['sample_count','150','6,000 s à 25 i/s',''],['data_offset','1 248','→ mdat + 8',''],['sample[0].flags','0x02000000','sync (IDR)','']],
-    mfhd:[['size','16','',''],['sequence_number','415','= séquence média HLS','']],
-    tfhd:[['size','28','',''],['flags','0x020038','default-base-is-moof',''],['track_ID','1','',''],['default_sample_duration','3 600','40 ms','']],
-    avcC:[['configurationVersion','1','',''],['AVCProfileIndication','100','High',''],['profile_compatibility','0x00','',''],['AVCLevelIndication','40','Level 4.0',''],['lengthSizeMinusOne','3','longueur NAL sur 4 octets',''],['numOfSequenceParameterSets','1','SPS 25 octets',''],['numOfPictureParameterSets','1','PPS 4 octets','']],
-    generic:[['size','—','Sélectionnez une boîte détaillée',''],['type','—','','']]},
-  en:{tree:'Boxes',fields:'Fields',ref:'ISO Base Media File Format',cBox:'Box',cOffTip:'Box offset in the file, in bytes',cSize:'Size',cSizeTip:'Box size (header included), in bytes',cField:'Field',cVal:'Value',cInt:'Interpretation',evt:'Event',
-    notes:{styp:'segment type · msdh, cmfs',emsg1:'SCTE-35 · id 1',emsg2:'ID3 · id 415',moof:'fragment',mfhd:'sequence_number 415',traf:'track 1',tfhd:'track_ID 1',tfdt:'discontinuous',trun:'150 samples',mdat:'data',ftyp:'cmfc, iso6',moov:'',mvhd:'timescale 1,000',trak:'video',tkhd:'1920 × 1080',mdia:'',mdhd:'timescale 90,000',hdlr:'vide',minf:'',stbl:'',stsd:'1 entry',avc1:'1920 × 1080',avcC:'High 4.0',mvex:'fragmented',trex:'track_ID 1'},
-    tfdt:[['size','20','',''],['type','tfdt','',''],['version','1','64-bit',''],['flags','0x000000','',''],['baseMediaDecodeTime','26,816,400','Expected 26,820,000 (end of fragment 414): gap −3,600 (−40 ms)','err']],
-    emsg1:[['size','72','',''],['version','1','absolute presentation_time',''],['scheme_id_uri','urn:scte:scte35:2013:bin','SCTE 214-3',''],['value','""','',''],['timescale','90,000','',''],['presentation_time','26,820,000','00:04:48.000 · picture 7,200',''],['event_duration','1,620,000','18.000 s',''],['id','1','',''],['message_data','35 bytes','FC 30 25 00 … splice_insert out','']],
-    emsg2:[['size','64','',''],['version','1','',''],['scheme_id_uri','https://aomedia.org/emsg/ID3','AOM ID3 in emsg',''],['timescale','90,000','',''],['presentation_time','26,820,000','',''],['event_duration','0xFFFFFFFF','unknown duration',''],['id','415','',''],['message_data','28 bytes','ID3v2.4 TXXX seg=415','']],
-    trun:[['size','1,160','',''],['version','0','',''],['flags','0x000F01','data_offset, duration, size, flags, cts',''],['sample_count','150','6.000 s at 25 fps',''],['data_offset','1,248','→ mdat + 8',''],['sample[0].flags','0x02000000','sync (IDR)','']],
-    mfhd:[['size','16','',''],['sequence_number','415','= HLS media sequence','']],
-    tfhd:[['size','28','',''],['flags','0x020038','default-base-is-moof',''],['track_ID','1','',''],['default_sample_duration','3,600','40 ms','']],
-    avcC:[['configurationVersion','1','',''],['AVCProfileIndication','100','High',''],['profile_compatibility','0x00','',''],['AVCLevelIndication','40','Level 4.0',''],['lengthSizeMinusOne','3','4-byte NAL length',''],['numOfSequenceParameterSets','1','SPS 25 bytes',''],['numOfPictureParameterSets','1','PPS 4 bytes','']],
-    generic:[['size','—','Select a detailed box',''],['type','—','','']]}
+  fr:{tools:'Outils de l’arbre des boîtes',search:'Rechercher un type de boîte',searchPh:'type : trun, emsg, stsz…',searchTip:'Rechercher par type (4CC) dans tout le fichier, y compris les nœuds repliés (Ctrl+F). Entrée : suivant, Maj+Entrée : précédent',prev:'Précédent',prevTip:'Occurrence précédente (Maj+F3)',next:'Suivant',nextTip:'Occurrence suivante (F3)',
+    only:'Seulement les boîtes avec un message',onlyTip:'Masquer les boîtes sans message du rapport (les parentes restent pour situer)',goto:'Aller à',gotoTip:'Aller à un offset (0x… ou décimal) ou, pour un fichier fragmenté, à un instant hh:mm:ss (Ctrl+G)',timePh:'hh:mm:ss',
+    countTip:'Nombre total de boîtes lues dans le fichier',crumb:'Chemin de la boîte sélectionnée',tree:'Boîtes',detail:'Détail de la boîte',cBox:'Boîte',cOffTip:'Offset de la boîte dans le fichier (décimal en infobulle)',cSize:'Taille',cSizeTip:'Taille de la boîte, en-tête compris, en octets',
+    lock:'Chiffré (pas une erreur)',evt:'Événement',legend:'États des boîtes',normTip:'Norme et paragraphe, d’après le registre MP4RA',msg:'Voir le message',msgTip:'Ouvrir le message du rapport qui porte sur cette boîte (et le sélectionner)',
+    modes:'Présentation du détail',mFields:'Champs',mTable:'Table',mHex:'Octets',mFieldsTip:'Champs décodés, valeur et interprétation (comme la vue Syntaxe)',mTableTip:'Entrées de la table, par pages de 200 : jamais chargée en entier',mHexTip:'Octets bruts et ASCII, par pages de 4 Kio',
+    cField:'Champ',cVal:'Valeur',cInt:'Interprétation',pager:'Pagination de la table',pPrev:'Page précédente (Page préc.)',pNext:'Page suivante (Page suiv.)',jump:'Aller à l’entrée',
+    st:{dec:'décodée',rec:'octets',unk:'inconnue',trunc:'tronquée',over:'déborde'},stLong:{dec:'Décodée champ par champ',rec:'Reconnue (registre MP4RA), non décodée : nom, norme et octets',unk:'Inconnue : type absent du registre, octets seulement',trunc:'Tronquée : la boîte annonce plus d’octets que le fichier n’en contient',over:'Déborde de sa boîte parente'},
+    stHead:{dec:'Décodée',rec:'Reconnue, non décodée',unk:'Inconnue',trunc:'Tronquée',over:'Déborde de sa parente'},
+    g4:'Liste d’édition',g4sub:'elst · temps du média → temps de présentation',g4alt:'Le média commence 80 ms avant la présentation : les 2 premières images sont décodées mais pas montrées.',g4media:'Temps du média (mdhd, 12 800)',g4pres:'Temps de présentation (film)',g4skip:'media_time 1 024 : 2 images décodées, non présentées',
+    meta:{off:'Offset',size:'Taille',hdr:'En-tête',ver:'version',flags:'flags',large:'largesize'},octets:'octets',boxes:'boîtes',levels:'niveaux',
+    hexNote:'Le reste de la boîte n’est pas lu : seuls l’en-tête et les premiers octets sont chargés.',hexNoteFull:'Boîte entière.',page:'Page',on:'sur',entries:'entrées',hexPer:'4 Kio par page',
+    tbl:{entry:'N°',image:'Image',imgTip:'Aller à cette image',sample:'Échantillon'}},
+  en:{tools:'Box tree tools',search:'Search a box type',searchPh:'type: trun, emsg, stsz…',searchTip:'Search by type (4CC) across the whole file, folded nodes included (Ctrl+F). Enter: next, Shift+Enter: previous',prev:'Previous',prevTip:'Previous match (Shift+F3)',next:'Next',nextTip:'Next match (F3)',
+    only:'Only boxes with a message',onlyTip:'Hide boxes without a report message (parents stay, for context)',goto:'Go to',gotoTip:'Go to an offset (0x… or decimal) or, for a fragmented file, to a time hh:mm:ss (Ctrl+G)',timePh:'hh:mm:ss',
+    countTip:'Total number of boxes read in the file',crumb:'Path of the selected box',tree:'Boxes',detail:'Box detail',cBox:'Box',cOffTip:'Box offset in the file (decimal in tooltip)',cSize:'Size',cSizeTip:'Box size, header included, in bytes',
+    lock:'Encrypted (not an error)',evt:'Event',legend:'Box states',normTip:'Standard and clause, from the MP4RA registry',msg:'Show message',msgTip:'Open the report message about this box (and select it)',
+    modes:'Detail presentation',mFields:'Fields',mTable:'Table',mHex:'Bytes',mFieldsTip:'Decoded fields, value and interpretation (like the Syntax view)',mTableTip:'Table entries, in pages of 200: never loaded whole',mHexTip:'Raw bytes and ASCII, in 4 KiB pages',
+    cField:'Field',cVal:'Value',cInt:'Interpretation',pager:'Table paging',pPrev:'Previous page (Page Up)',pNext:'Next page (Page Down)',jump:'Go to entry',
+    st:{dec:'decoded',rec:'bytes',unk:'unknown',trunc:'truncated',over:'overflows'},stLong:{dec:'Decoded field by field',rec:'Recognized (MP4RA registry), not decoded: name, standard and bytes',unk:'Unknown: type not in the registry, bytes only',trunc:'Truncated: the box declares more bytes than the file holds',over:'Overflows its parent box'},
+    stHead:{dec:'Decoded',rec:'Recognized, not decoded',unk:'Unknown',trunc:'Truncated',over:'Overflows parent'},
+    g4:'Edit list',g4sub:'elst · media time → presentation time',g4alt:'Media starts 80 ms before presentation: the first 2 pictures are decoded but not shown.',g4media:'Media time (mdhd, 12,800)',g4pres:'Presentation time (movie)',g4skip:'media_time 1,024: 2 pictures decoded, not presented',
+    meta:{off:'Offset',size:'Size',hdr:'Header',ver:'version',flags:'flags',large:'largesize'},octets:'bytes',boxes:'boxes',levels:'levels',
+    hexNote:'The rest of the box is not read: only the header and the first bytes are loaded.',hexNoteFull:'Whole box.',page:'Page',on:'of',entries:'entries',hexPer:'4 KiB per page',
+    tbl:{entry:'#',image:'Picture',imgTip:'Go to this picture',sample:'Sample'}}
 };
-const SEG=[['styp',0,'styp',0,24],['emsg1',0,'emsg',24,72,1],['emsg2',0,'emsg',96,64,1],['moof',0,'moof',160,1240,0,1],['mfhd',1,'mfhd',168,16],['traf',1,'traf',184,1216,0,1],['tfhd',2,'tfhd',192,28],['tfdt',2,'tfdt',220,20,0,0,'err'],['trun',2,'trun',240,1160],['mdat',0,'mdat',1400,4512880]];
-const INIT=[['ftyp',0,'ftyp',0,28],['moov',0,'moov',28,812,0,1],['mvhd',1,'mvhd',36,108],['trak',1,'trak',144,620,0,1],['tkhd',2,'tkhd',152,92],['mdia',2,'mdia',244,520,0,1],['mdhd',3,'mdhd',252,32],['hdlr',3,'hdlr',284,45],['minf',3,'minf',329,435,0,1],['stbl',4,'stbl',353,411,0,1],['stsd',5,'stsd',361,171,0,1],['avc1',6,'avc1',377,155,0,1],['avcC',7,'avcC',463,47],['mvex',1,'mvex',764,40,0,1],['trex',2,'trex',772,32]];
+/* ===== Données des boîtes (partagées par BoxTree ; BoxMap en reprend un extrait) ===== */
+const FAM={ftyp:'file',styp:'file',free:'file',skip:'file',sidx:'file',prft:'file',mfra:'file',tfra:'file',mfro:'file',
+  moov:'meta',mvhd:'meta',udta:'meta',meta:'meta',ilst:'meta',kind:'meta',elng:'meta',lgcy:'meta',uuid:'meta',hdlr:'meta',
+  trak:'track',tkhd:'track',edts:'track',elst:'track',mdia:'track',mdhd:'track',minf:'track',vmhd:'track',smhd:'track',dinf:'track',stbl:'track',stsd:'track',stts:'track',ctts:'track',stss:'track',stsz:'track',stsc:'track',stco:'track',co64:'track',sgpd:'track',sbgp:'track',avc1:'track',avcC:'track',mp4a:'track','ac-3':'track',
+  mvex:'frag',trex:'frag',moof:'frag',mfhd:'frag',traf:'frag',tfhd:'frag',tfdt:'frag',trun:'frag',grp:'frag',
+  mdat:'media',emsg:'event',
+  sinf:'protect',frma:'protect',schm:'protect',schi:'protect',tenc:'protect',pssh:'protect',senc:'protect',saiz:'protect',saio:'protect',encv:'protect'};
+/* nœud : [id, type, nom du registre, note FR, note EN, taille (null = somme des filles + en-tête), options, filles] */
+function X(id,type,name,nf_,ne,size,o,kids){return {id,type,name,nf:nf_,ne,size,o:o||{},kids:kids||null};}
+const MP4T=[
+  X('ftyp','ftyp','File Type Box','isom · isom, iso2, avc1, mp41','isom · isom, iso2, avc1, mp41',32),
+  X('free','free','Free Space Box','8 octets libres','8 free bytes',8),
+  X('mdat','mdat','Media Data Box','1,79 Go · 3 pistes entrelacées','1.79 GB · 3 interleaved tracks',null,{big:true,hdr:16}),
+  X('moov','moov','Movie Box','en fin de fichier','at end of file',null,{open:true,led:'err'},[
+    X('mvhd','mvhd','Movie Header Box','timescale 1 000 · 00:30:00.000','timescale 1,000 · 00:30:00.000',108),
+    X('trak1','trak','Track Box','piste 1 · vidéo H.264','track 1 · H.264 video',null,{open:true,led:'err'},[
+      X('tkhd1','tkhd','Track Header Box','track_ID 1 · 1920 × 1080','track_ID 1 · 1920 × 1080',92),
+      X('edts1','edts','Edit Box','','',null,{open:true},[
+        X('elst1','elst','Edit List Box','1 entrée · décalage 2 images','1 entry · 2-picture offset',28,{tbl:1})]),
+      X('mdia1','mdia','Media Box','','',null,{open:true,led:'err'},[
+        X('mdhd1','mdhd','Media Header Box','timescale 12 800 · und','timescale 12,800 · und',32),
+        X('hdlr1','hdlr','Handler Reference Box','vide','vide',45),
+        X('minf1','minf','Media Information Box','','',null,{open:true,led:'err'},[
+          X('vmhd1','vmhd','Video Media Header Box','','',20),
+          X('dinf1','dinf','Data Information Box','dref · 1 entrée','dref · 1 entry',36,{closed:true}),
+          X('stbl1','stbl','Sample Table Box','','',null,{open:true,led:'err'},[
+            X('stsd1','stsd','Sample Description Box','avc1 · avcC, colr, pasp','avc1 · avcC, colr, pasp',171,{closed:true}),
+            X('stts1','stts','Decoding Time to Sample Box','1 entrée · 512 ticks','1 entry · 512 ticks',24,{tbl:1}),
+            X('ctts1','ctts','Composition Time to Sample Box','45 000 entrées','45,000 entries',360016,{tbl:45000}),
+            X('stss1','stss','Sync Sample Box','1 500 entrées','1,500 entries',6016,{tbl:1500,led:'err'}),
+            X('stsz1','stsz','Sample Size Box','45 000 entrées','45,000 entries',180020,{tbl:45000}),
+            X('stsc1','stsc','Sample To Chunk Box','1 entrée · 25 échantillons par morceau','1 entry · 25 samples per chunk',28,{tbl:1}),
+            X('stco1','stco','Chunk Offset Box','1 800 entrées','1,800 entries',7216,{tbl:1800}),
+            X('sgpd1','sgpd','Sample Group Description Box','roll · 1 entrée','roll · 1 entry',26,{tbl:1}),
+            X('sbgp1','sbgp','Sample To Group Box','roll · 1 entrée','roll · 1 entry',28,{tbl:1})])])])]),
+    X('trak2','trak','Track Box','piste 2 · AAC · fra · kind main','track 2 · AAC · fra · kind main',341884,{closed:true}),
+    X('trak3','trak','Track Box','piste 3 · AC-3 · eng · kind commentary','track 3 · AC-3 · eng · kind commentary',12436,{closed:true}),
+    X('udta','udta','User Data Box','','',null,{open:true},[
+      X('meta','meta','Meta Box','','',null,{open:true,hdr:12},[
+        X('hdlrm','hdlr','Handler Reference Box','mdir','mdir',33),
+        X('ilst','ilst','Item List Box','©nam « Le Grand Voyage »','©nam “Le Grand Voyage”',64)]),
+      X('uuidx','uuid','User Extension Box','XMP · BE7ACFCB-97A9-42E8','XMP · BE7ACFCB-97A9-42E8',512,{st:'rec'}),
+      X('lgcy','lgcy','—','absente du registre MP4RA','not in the MP4RA registry',40,{st:'unk'})])])
+];
+const SEGT=[
+  X('styp','styp','Segment Type Box','msdh · msdh, msix, cmfs','msdh · msdh, msix, cmfs',28),
+  X('sidx','sidx','Segment Index Box','1 référence · 6,000 s','1 reference · 6.000 s',44),
+  X('emsg1','emsg','Event Message Box','SCTE-35 · id 1','SCTE-35 · id 1',72,{evt:true}),
+  X('emsg2','emsg','Event Message Box','ID3 · id 415','ID3 · id 415',64,{evt:true}),
+  X('prft','prft','Producer Reference Time Box','NTP 2026-12-18T14:21:30.000Z','NTP 2026-12-18T14:21:30.000Z',32),
+  X('moof','moof','Movie Fragment Box','fragment 1 / 3 · 48 échantillons','fragment 1 / 3 · 48 samples',null,{open:true,led:'err'},[
+    X('mfhd','mfhd','Movie Fragment Header Box','sequence_number 1 243','sequence_number 1,243',16),
+    X('traf','traf','Track Fragment Box','piste 1 · chiffrée cbcs','track 1 · cbcs encrypted',null,{open:true,led:'err',lock:true},[
+      X('tfhd','tfhd','Track Fragment Header Box','track_ID 1','track_ID 1',28),
+      X('tfdt','tfdt','Track Fragment Decode Time Box','discontinu · +40 ms','discontinuous · +40 ms',20,{led:'err'}),
+      X('trun','trun','Track Fragment Run Box','48 échantillons','48 samples',788,{tbl:48}),
+      X('sbgp','sbgp','Sample To Group Box','seig · 1 entrée','seig · 1 entry',28,{tbl:1}),
+      X('sgpd','sgpd','Sample Group Description Box','seig · 1 entrée','seig · 1 entry',40,{tbl:1}),
+      X('saiz','saiz','Sample Auxiliary Information Sizes Box','48 échantillons · 8 octets','48 samples · 8 bytes',17),
+      X('saio','saio','Sample Auxiliary Information Offsets Box','1 offset','1 offset',20),
+      X('senc','senc','Sample Encryption Box','48 entrées · sous-échantillons','48 entries · subsamples',400,{tbl:48})])]),
+  X('mdat','mdat','Media Data Box','1,47 Mo','1.47 MB',1466880,{big:true}),
+  X('moof2','moof','Movie Fragment Box','fragment 2 / 3 · 48 échantillons','fragment 2 / 3 · 48 samples',1373,{closed:true,lock:true}),
+  X('mdat2','mdat','Media Data Box','1,53 Mo','1.53 MB',1528000,{big:true}),
+  X('moof3','moof','Movie Fragment Box','fragment 3 / 3 · 54 échantillons','fragment 3 / 3 · 54 samples',1379,{closed:true,lock:true}),
+  X('mdat3','mdat','Media Data Box','1,65 Mo','1.65 MB',1650000,{big:true})
+];
+const INITT=[
+  X('ftyp','ftyp','File Type Box','cmfc · cmfc, iso6, cmf2','cmfc · cmfc, iso6, cmf2',28),
+  X('moov','moov','Movie Box','','',null,{open:true,lock:true},[
+    X('mvhd','mvhd','Movie Header Box','timescale 1 000','timescale 1,000',108),
+    X('trak1','trak','Track Box','piste 1 · vidéo','track 1 · video',null,{open:true},[
+      X('tkhd1','tkhd','Track Header Box','1920 × 1080','1920 × 1080',92),
+      X('mdia1','mdia','Media Box','','',null,{open:true},[
+        X('mdhd1','mdhd','Media Header Box','timescale 90 000','timescale 90,000',32),
+        X('hdlr1','hdlr','Handler Reference Box','vide','vide',45),
+        X('minf1','minf','Media Information Box','','',null,{open:true},[
+          X('stbl1','stbl','Sample Table Box','vide (fragmenté)','empty (fragmented)',null,{open:true},[
+            X('stsd1','stsd','Sample Description Box','1 entrée','1 entry',null,{open:true,hdr:16},[
+              X('encv','encv','Encrypted Video Sample Entry','1920 × 1080','1920 × 1080',null,{open:true,hdr:86,lock:true},[
+                X('avcC','avcC','AVC Configuration Box','High 4.0','High 4.0',47),
+                X('sinf','sinf','Protection Scheme Info Box','','',null,{open:true},[
+                  X('frma','frma','Original Format Box','avc1','avc1',12),
+                  X('schm','schm','Scheme Type Box','cbcs · version 0x10000','cbcs · version 0x10000',20),
+                  X('schi','schi','Scheme Information Box','','',null,{open:true},[
+                    X('tenc','tenc','Track Encryption Box','KID 9EB4050D…, IV constant','KID 9EB4050D…, constant IV',48)])])])]),
+            X('sttsi','stts','Decoding Time to Sample Box','0 entrée','0 entries',16)])])])]),
+    X('mvex','mvex','Movie Extends Box','','',null,{open:true},[
+      X('trex','trex','Track Extends Box','track_ID 1','track_ID 1',32)]),
+    X('pssh1','pssh','Protection System Specific Header','Widevine · EDEF8BA9…','Widevine · EDEF8BA9…',86,{lock:true}),
+    X('pssh2','pssh','Protection System Specific Header','PlayReady · 9A04F079…','PlayReady · 9A04F079…',742,{lock:true})]),
+  X('uuidp','uuid','User Extension Box','PIFF · 8974DBCE-7BE7-4C51','PIFF · 8974DBCE-7BE7-4C51',40,{st:'rec'})
+];
+/* Fichier fragmenté de 40 000 fragments (Q4) : arbres construits par regroupement */
+function fragTree(group){
+  const top=[X('ftyp','ftyp','File Type Box','iso6 · iso6, cmfc','iso6 · iso6, cmfc',28),
+    X('moov','moov','Movie Box','mvex · 2 pistes','mvex · 2 tracks',1184,{closed:true}),
+    X('sidxf','sidx','Segment Index Box','40 000 références','40,000 references',480032,{tbl:40000})];
+  const FR=40000, FS=1250000, base=28+1184+480032;
+  const fOff=k=>base+(k-1)*FS;
+  const frag=(k,d,sel)=>[
+    X('moof'+k,'moof','Movie Fragment Box','fragment '+k.toLocaleString('fr-FR'),'fragment '+k.toLocaleString('en-US'),1240,{closed:true,abs:fOff(k),led:k===15433?'err':undefined}),
+    X('mdat'+k,'mdat','Media Data Box','2,000 s','2.000 s',FS-1240,{abs:fOff(k)+1240,big:true})];
+  const kids=[];
+  if(group==='count'){
+    for(let g=0;g<40;g++){
+      const a=g*1000+1,b=(g+1)*1000, open=g===15;
+      const ch=[];
+      if(open){for(const k of [15431,15432,15433,15434]) ch.push(...frag(k));}
+      kids.push(X('g'+g,'grp','','fragments '+a.toLocaleString('fr-FR')+' – '+b.toLocaleString('fr-FR'),'fragments '+a.toLocaleString('en-US')+' – '+b.toLocaleString('en-US'),1000*FS,{grp:true,open,closed:!open,abs:fOff(a),led:g===15?'err':(g===27?'warn':undefined),gn:open?'':''},open?ch:null));
+    }
+  } else {
+    const hh=n=>String(n).padStart(2,'0');
+    for(let h=0;h<23;h++){
+      const a=h*1800+1,b=Math.min((h+1)*1800,FR), open=h===8;
+      let ch=null;
+      if(open){ch=[];for(let m=0;m<6;m++){const ma=a+m*300, mb=ma+299, o2=m===3;
+        ch.push(X('m'+m,'grp','',hh(h)+':'+hh(m*10)+' – '+hh(h)+':'+hh(m*10+10)+' · '+ma.toLocaleString('fr-FR')+' – '+mb.toLocaleString('fr-FR'),hh(h)+':'+hh(m*10)+' – '+hh(h)+':'+hh(m*10+10)+' · '+ma.toLocaleString('en-US')+' – '+mb.toLocaleString('en-US'),300*FS,{grp:true,open:o2,closed:!o2,abs:fOff(ma),led:m===3?'err':undefined},o2?[...frag(15431),...frag(15432),...frag(15433),...frag(15434)]:null));}}
+      kids.push(X('h'+h,'grp','',hh(h)+':00 – '+hh(h+1)+':00 · '+a.toLocaleString('fr-FR')+' – '+b.toLocaleString('fr-FR'),hh(h)+':00 – '+hh(h+1)+':00 · '+a.toLocaleString('en-US')+' – '+b.toLocaleString('en-US'),(b-a+1)*FS,{grp:true,open,closed:!open,abs:fOff(a),led:h===8?'err':(h===15?'warn':undefined)},ch));
+    }
+  }
+  return top.concat(kids,[X('mfra','mfra','Movie Fragment Random Access Box','tfra · 40 000 entrées','tfra · 40,000 entries',480060,{closed:true,abs:base+FR*FS})]);
+}
+/* Aplatit l'arbre : offsets calculés depuis les tailles, en-tête 8 octets sauf indication */
+function flat(tree){
+  const out=[];
+  const size=n=>{if(n.size!=null)return n.size; if(n.o.big)return null; return (n.o.hdr||8)+(n.kids||[]).reduce((a,k)=>a+size(k),0);};
+  let total=0;
+  const walk=(list,d,off,path)=>{let o=off;for(const n of list){
+    const s=n.o.grp?n.size:size(n); const at=n.o.abs!=null?n.o.abs:o;
+    const row={n,d,off:at,size:s,path:path.concat([n])}; out.push(row);
+    if(n.kids&&n.o.open&&!n.o.grp)walk(n.kids,d+1,at+(n.o.hdr||8),row.path);
+    else if(n.kids&&n.o.open)walk(n.kids,d+1,at,row.path);
+    o=at+(s||0);}
+    return o;};
+  walk(tree,0,0,[]);
+  return out;
+}
+function sizeOf(n){if(n.size!=null)return n.size; return (n.o.hdr||8)+(n.kids||[]).reduce((a,k)=>a+sizeOf(k),0);}
+(function(){const moov=MP4T[3], mdat=MP4T[2]; mdat.size=1792000000-40-sizeOf(moov);})();
+/* Champs par boîte : [champ, valeur (nombre ou texte), interprétation FR, interprétation EN, LED] */
+const FLD={
+  ftyp:[['major_brand','isom','ISO Base Media, version 1','ISO Base Media, version 1'],['minor_version',512,'',''],['compatible_brands','isom, iso2, avc1, mp41','4 marques','4 brands']],
+  free:[['(contenu)','8 octets','Espace libre, ignoré à la lecture','Free space, ignored by readers']],
+  mdat:[['size',1,'→ taille sur 64 bits (largesize)','→ 64-bit size (largesize)'],['largesize',1791091017,'1,79 Go','1.79 GB'],['(données)','—','Non affichées : seuls l’en-tête et les 4 premiers Kio sont lus (onglet Octets)','Not shown: only the header and the first 4 KiB are read (Bytes tab)'],['entrelacement','3 pistes','Morceaux de 1,000 s : vidéo, audio fra, audio eng (voir la carte)','1.000 s chunks: video, audio fra, audio eng (see the map)']],
+  moov:[['position','fin de fichier','Après mdat : la lecture progressive doit tout télécharger avant la 1re image','After mdat: progressive playback must download everything before the first picture','warn'],['filles','mvhd, 3 trak, udta','',''],['pistes',3,'vidéo H.264 · audio AAC fra · audio AC-3 eng','H.264 video · AAC audio fra · AC-3 audio eng']],
+  mvhd:[['creation_time','3 844 840 462','2026-11-02 09:14:22 UTC','2026-11-02 09:14:22 UTC'],['timescale',1000,'1 tick = 1 ms','1 tick = 1 ms'],['duration',1800000,'00:30:00.000','00:30:00.000'],['rate','0x00010000','1,0','1.0'],['volume','0x0100','1,0','1.0'],['next_track_ID',4,'','']],
+  trak1:[['tkhd.track_ID',1,'',''],['mdia.hdlr','vide','Vidéo','Video'],['stsd','avc1','H.264 High 4.0 · 1920 × 1080','H.264 High 4.0 · 1920 × 1080'],['échantillons',45000,'25 i/s · 00:30:00.000','25 fps · 00:30:00.000'],['messages','1 erreur','stss : échantillon 45 012 inexistant','stss: sample 45,012 does not exist','err']],
+  trak2:[['tkhd.track_ID',2,'',''],['mdia.hdlr','soun','Audio','Audio'],['stsd','mp4a · esds','AAC-LC (mp4a.40.2) · 48 kHz · stéréo','AAC-LC (mp4a.40.2) · 48 kHz · stereo'],['mdhd.language','fra','Français','French'],['udta.kind','urn:mpeg:dash:role:2011','main','main'],['échantillons',84375,'1 024 par trame · 00:30:00.000','1,024 per frame · 00:30:00.000']],
+  trak3:[['tkhd.track_ID',3,'',''],['mdia.hdlr','soun','Audio','Audio'],['stsd','ac-3 · dac3','AC-3 · 48 kHz · 2/0 · 192 kbit/s','AC-3 · 48 kHz · 2/0 · 192 kbit/s'],['mdhd.language','eng','Anglais','English'],['udta.kind','urn:mpeg:dash:role:2011','commentary','commentary'],['échantillons',56250,'taille constante 768 octets (stsz.sample_size)','constant size 768 bytes (stsz.sample_size)']],
+  tkhd1:[['version',0,'',''],['flags','0x000003','activée, dans le film','enabled, in movie'],['track_ID',1,'',''],['duration',1800000,'00:30:00.000 (échelle du film)','00:30:00.000 (movie timescale)'],['width','1920.0','',''],['height','1080.0','','']],
+  edts1:[['filles','elst','1 liste d’édition','1 edit list']],
+  elst1:[['version',0,'',''],['entry_count',1,'',''],['[0] segment_duration',1800000,'00:30:00.000 (échelle du film)','00:30:00.000 (movie timescale)'],['[0] media_time',1024,'80 ms = 2 images à 25 i/s, sautées au début','80 ms = 2 pictures at 25 fps, skipped at start'],['[0] media_rate','1.0','Débit normal','Normal rate']],
+  mdia1:[['filles','mdhd, hdlr, minf','','']],
+  mdhd1:[['timescale',12800,'512 ticks par image','512 ticks per picture'],['duration',23040000,'00:30:00.000',''],['language','und','Non précisée','Undetermined']],
+  hdlr1:[['handler_type','vide','Piste vidéo','Video track'],['name','VideoHandler','','']],
+  minf1:[['filles','vmhd, dinf, stbl','','']],
+  vmhd1:[['graphicsmode',0,'copie','copy'],['opcolor','0, 0, 0','','']],
+  dinf1:[['dref.entry_count',1,'url  · self-contained','url  · self-contained']],
+  stbl1:[['filles','stsd, stts, ctts, stss, stsz, stsc, stco, sgpd, sbgp','',''],['messages','1 erreur (stss)','','1 error (stss)','err']],
+  stsd1:[['entry_count',1,'',''],['[0]','avc1','1920 × 1080 · avcC High 4.0 · colr nclx BT.709 · pasp 1:1','1920 × 1080 · avcC High 4.0 · colr nclx BT.709 · pasp 1:1']],
+  stts1:[['entry_count',1,'',''],['[0] sample_count',45000,'',''],['[0] sample_delta',512,'40 ms (25 i/s)','40 ms (25 fps)']],
+  ctts1:[['version',0,'',''],['entry_count',45000,'Une entrée par échantillon (onglet Table)','One entry per sample (Table tab)']],
+  stss1:[['version',0,'',''],['entry_count',1500,'Une image de synchronisation toutes les 30 (1,2 s)','One sync picture every 30 (1.2 s)'],['entry[1499].sample_number',45012,'L’échantillon 45 012 n’existe pas : la piste en compte 45 000 (stsz)','Sample 45,012 does not exist: the track has 45,000 (stsz)','err']],
+  stsz1:[['sample_size',0,'Tailles individuelles (onglet Table)','Individual sizes (Table tab)'],['sample_count',45000,'',''],['total','1,68 Go','Somme des entrées · 7,46 Mbit/s moyen','Sum of entries · 7.46 Mbit/s average']],
+  stsc1:[['entry_count',1,'',''],['[0] first_chunk',1,'',''],['[0] samples_per_chunk',25,'1,000 s par morceau','1.000 s per chunk'],['[0] sample_description_index',1,'','']],
+  stco1:[['entry_count',1800,'1 800 morceaux vidéo · offsets 32 bits','1,800 video chunks · 32-bit offsets']],
+  sgpd1:[['grouping_type','roll','Récupération progressive','Gradual decoding refresh'],['version',1,'',''],['default_length',2,'',''],['entry_count',1,'',''],['[0] roll_distance',2,'2 images avant une image décodable','2 pictures before a decodable picture']],
+  sbgp1:[['grouping_type','roll','',''],['entry_count',1,'',''],['[0] sample_count',45000,'',''],['[0] group_description_index',1,'→ sgpd[0]','→ sgpd[0]']],
+  udta:[['filles','meta, uuid, lgcy','','']],
+  meta:[['version',0,'',''],['filles','hdlr, ilst','','']],
+  hdlrm:[['handler_type','mdir','Métadonnées iTunes','iTunes metadata']],
+  ilst:[['©nam.data','Le Grand Voyage','Titre · UTF-8','Title · UTF-8'],['©day.data','2026','',''],['©too.data','packager-lab 4.2','','']],
+  uuidx:[['usertype','BE7ACFCB-97A9-42E8-9C71-999491E3AFAC','XMP (Adobe) : reconnue, non décodée','XMP (Adobe): recognized, not decoded'],['(données)','496 octets','Voir l’onglet Octets','See the Bytes tab']],
+  lgcy:[['type','0x6C676379','« lgcy » : absent du registre MP4RA','“lgcy”: not in the MP4RA registry'],['(données)','32 octets','Inconnue : seuls ses octets sont montrés','Unknown: only its bytes are shown']],
+  styp:[['major_brand','msdh','Segment média DASH/CMAF','DASH/CMAF media segment'],['minor_version',0,'',''],['compatible_brands','msdh, msix, cmfs','',''] ],
+  sidx:[['version',0,'',''],['reference_ID',1,'',''],['timescale',90000,'',''],['earliest_presentation_time',37350000,'image 7 200 · 00:04:48.000 de la variante','picture 7,200 · 00:04:48.000 into the variant'],['reference_count',1,'',''],['[0] referenced_size',4649173,'3 × (moof + mdat)','3 × (moof + mdat)'],['[0] subsegment_duration',540000,'6,000 s','6.000 s'],['[0] SAP','1 · type 1','Commence par un point d’accès','Starts with an access point']],
+  emsg1:[['version',1,'presentation_time absolu','absolute presentation_time'],['scheme_id_uri','urn:scte:scte35:2013:bin','SCTE 214-3',''],['timescale',90000,'',''],['presentation_time',37350000,'image 7 200 · 00:04:48.000','picture 7,200 · 00:04:48.000'],['event_duration',1620000,'18,000 s','18.000 s'],['id',1,'',''],['message_data','35 octets','FC 30 25 00 … splice_insert out','FC 30 25 00 … splice_insert out']],
+  emsg2:[['version',1,'',''],['scheme_id_uri','https://aomedia.org/emsg/ID3','AOM ID3 in emsg',''],['timescale',90000,'',''],['presentation_time',37350000,'',''],['event_duration','0xFFFFFFFF','durée inconnue','unknown duration'],['id',415,'',''],['message_data','28 octets','ID3v2.4 TXXX seg=415','ID3v2.4 TXXX seg=415']],
+  prft:[['version',1,'',''],['flags','0x000000','Heure d’encodage','Encoder time'],['reference_track_ID',1,'',''],['ntp_timestamp','0xEB0A2C7A00000000','2026-12-18T14:21:30.000Z',''],['media_time',37350000,'image 7 200','picture 7,200']],
+  moof:[['filles','mfhd, traf','',''],['fragment','1 / 3','48 + 48 + 54 = 150 échantillons (6,000 s)','48 + 48 + 54 = 150 samples (6.000 s)'],['messages','1 erreur (tfdt)','','1 error (tfdt)','err']],
+  mfhd:[['sequence_number',1243,'Fragment 1 sur 3 du segment 415 (CMAF faible latence)','Fragment 1 of 3 of segment 415 (low-latency CMAF)']],
+  traf:[['filles','tfhd, tfdt, trun, sbgp, sgpd, saiz, saio, senc','',''],['chiffrement','cbcs','Chiffré, pas une erreur : clés absentes, images non décodées','Encrypted, not an error: no keys, pictures not decoded']],
+  tfhd:[['flags','0x020038','default-base-is-moof · durée, taille, flags par défaut','default-base-is-moof · default duration, size, flags'],['track_ID',1,'',''],['default_sample_duration',3600,'40 ms',''],['default_sample_size',30580,'',''],['default_sample_flags','0x01010000','non sync','non-sync']],
+  tfdt:[['version',1,'64 bits','64-bit'],['baseMediaDecodeTime',37350000,'Attendu 37 346 400 (fin du segment 414) : écart +3 600 (+40 ms)','Expected 37,346,400 (end of segment 414): gap +3,600 (+40 ms)','err']],
+  trun:[['version',0,'',''],['flags','0x000F01','data_offset, durée, taille, flags, cts','data_offset, duration, size, flags, cts'],['sample_count',48,'1,920 s à 25 i/s','1.920 s at 25 fps'],['data_offset',1381,'→ mdat + 8','→ mdat + 8'],['sample[0].flags','0x02000000','sync (IDR)','sync (IDR)']],
+  sbgp:[['grouping_type','seig','Groupe de chiffrement','Encryption group'],['entry_count',1,'',''],['[0] sample_count',48,'',''],['[0] group_description_index',65537,'0x10001 → sgpd de ce fragment, entrée 1','0x10001 → this fragment’s sgpd, entry 1']],
+  sgpd:[['grouping_type','seig','',''],['entry_count',1,'',''],['[0] isProtected',1,'',''],['[0] crypt / skip','1 / 9','cbcs 1:9','cbcs 1:9'],['[0] KID','9EB4050D-E44B-4802-932E-27D75083E266','',''],['[0] constant_IV','16 octets','','']],
+  saiz:[['default_sample_info_size',8,'',''],['sample_count',48,'','']],
+  saio:[['entry_count',1,'',''],['[0] offset',1229,'→ senc + 16','→ senc + 16']],
+  senc:[['flags','0x000002','sous-échantillons présents','subsamples present'],['sample_count',48,'IV constant (sgpd) : 0 octet par échantillon','constant IV (sgpd): 0 bytes per sample']],
+  ftypi:[],
+  avcC:[['configurationVersion',1,'',''],['AVCProfileIndication',100,'High',''],['AVCLevelIndication',40,'Level 4.0',''],['lengthSizeMinusOne',3,'longueur NAL sur 4 octets','4-byte NAL length'],['numOfSequenceParameterSets',1,'SPS 25 octets','SPS 25 bytes'],['numOfPictureParameterSets',1,'PPS 4 octets','PPS 4 bytes']],
+  encv:[['width',1920,'',''],['height',1080,'',''],['(filles)','avcC, sinf','Entrée chiffrée : format d’origine dans sinf › frma','Encrypted entry: original format in sinf › frma']],
+  frma:[['data_format','avc1','Format d’origine','Original format']],
+  schm:[['scheme_type','cbcs','CENC, motif 1:9','CENC, 1:9 pattern'],['scheme_version','0x00010000','1.0','1.0']],
+  tenc:[['version',1,'',''],['default_crypt_byte_block',1,'',''],['default_skip_byte_block',9,'',''],['default_isProtected',1,'',''],['default_Per_Sample_IV_Size',0,'IV constant','constant IV'],['default_KID','9EB4050D-E44B-4802-932E-27D75083E266','',''],['default_constant_IV','16 octets','','']],
+  trex:[['track_ID',1,'',''],['default_sample_description_index',1,'',''],['default_sample_duration',3600,'40 ms','']],
+  pssh1:[['version',0,'',''],['SystemID','EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED','Widevine',''],['DataSize',54,'','']],
+  pssh2:[['version',0,'',''],['SystemID','9A04F079-9840-4286-AB92-E65BE0885F95','PlayReady',''],['DataSize',710,'PlayReady Object (UTF-16)','PlayReady Object (UTF-16)']],
+  uuidp:[['usertype','8974DBCE-7BE7-4C51-84F9-7148F9882554','PIFF Track Encryption : reconnue, non décodée','PIFF Track Encryption: recognized, not decoded']],
+  sidxf:[['version',0,'',''],['reference_count',40000,'Un par fragment (onglet Table)','One per fragment (Table tab)'],['timescale',90000,'','']],
+  moof15433:[['mfhd.sequence_number',15433,'',''],['traf.tfhd.track_ID',1,'',''],['traf.tfdt.baseMediaDecodeTime',2777760000,'Attendu 2 777 940 000 : trou de 180 000 (−2,000 s), un fragment manque','Expected 2,777,940,000: gap of 180,000 (−2.000 s), one fragment missing','err'],['traf.trun.sample_count',50,'2,000 s','2.000 s']],
+  grp:[['(groupe)','—','Groupe d’affichage, pas une boîte : il rassemble des moof + mdat voisins','Display group, not a box: it gathers neighbouring moof + mdat']]
+};
+const NORM={ftyp:'14496-12 § 4.3',free:'14496-12 § 8.1.2',mdat:'14496-12 § 8.1.1',moov:'14496-12 § 8.2.1',mvhd:'14496-12 § 8.2.2',trak:'14496-12 § 8.3.1',tkhd:'14496-12 § 8.3.2',edts:'14496-12 § 8.6.5',elst:'14496-12 § 8.6.6',mdia:'14496-12 § 8.4.1',mdhd:'14496-12 § 8.4.2',hdlr:'14496-12 § 8.4.3',minf:'14496-12 § 8.4.4',vmhd:'14496-12 § 12.1.2',dinf:'14496-12 § 8.7.1',stbl:'14496-12 § 8.5.1',stsd:'14496-12 § 8.5.2',stts:'14496-12 § 8.6.1.2',ctts:'14496-12 § 8.6.1.3',stss:'14496-12 § 8.6.2',stsz:'14496-12 § 8.7.3',stsc:'14496-12 § 8.7.4',stco:'14496-12 § 8.7.5',sgpd:'14496-12 § 8.9.3',sbgp:'14496-12 § 8.9.2',udta:'14496-12 § 8.10.1',meta:'14496-12 § 8.11.1',ilst:'QuickTime · Apple',uuid:'14496-12 § 4.2',styp:'14496-12 § 8.16.2',sidx:'14496-12 § 8.16.3',emsg:'23009-1 § 5.10.3',prft:'14496-12 § 8.16.5',moof:'14496-12 § 8.8.4',mfhd:'14496-12 § 8.8.5',traf:'14496-12 § 8.8.6',tfhd:'14496-12 § 8.8.7',tfdt:'14496-12 § 8.8.12',trun:'14496-12 § 8.8.8',saiz:'14496-12 § 8.7.8',saio:'14496-12 § 8.7.9',senc:'23001-7 § 7.2',avcC:'14496-15 § 5.3.3',encv:'14496-12 § 8.12',sinf:'14496-12 § 8.12.1',frma:'14496-12 § 8.12.2',schm:'14496-12 § 8.12.5',schi:'14496-12 § 8.12.6',tenc:'23001-7 § 8.2',pssh:'23001-7 § 8.1',mvex:'14496-12 § 8.8.1',trex:'14496-12 § 8.8.3',mfra:'14496-12 § 8.8.9',lgcy:''};
+const FILES={
+  mp4:{name:'film.mp4',info:['MP4 · 1,79 Go · moov en fin','MP4 · 1.79 GB · moov at end'],count:['3 412 boîtes · 9 niveaux','3,412 boxes · 9 levels'],def:'stss1',tree:()=>MP4T},
+  segment:{name:'seg_0415.m4s',info:['fMP4 / CMAF · 4,65 Mo · 3 fragments','fMP4 / CMAF · 4.65 MB · 3 fragments'],count:['46 boîtes · 4 niveaux','46 boxes · 4 levels'],def:'tfdt',tree:()=>SEGT},
+  init:{name:'init.mp4',info:['Segment d’initialisation · 1,5 Kio · cbcs','Initialization segment · 1.5 KiB · cbcs'],count:['26 boîtes · 10 niveaux','26 boxes · 10 levels'],def:'tenc',tree:()=>INITT},
+  frag:{name:'enregistrement.mp4',info:['fMP4 · 50,0 Go · 40 000 fragments · 22 h 13 min','fMP4 · 50.0 GB · 40,000 fragments · 22 h 13 min'],count:['520 006 boîtes · 6 niveaux','520,006 boxes · 6 levels'],def:'moof15433',tree:g=>fragTree(g)}
+};
+const HITS={mp4:{trak:3,stsz:3,stss:1,elst:1,kind:2,emsg:0},segment:{emsg:2,trun:3,moof:3,tfdt:3,senc:3},init:{pssh:2,tenc:1},frag:{trun:40000,moof:40000,tfdt:40000,emsg:212}};
 const nf=(n,l)=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':'\u202F');
+const hx=(n,w)=>'0x'+n.toString(16).toUpperCase().padStart(w||8,'0');
+/* Tables paginées (200 entrées par page) : fenêtre visible seulement */
+function tableFor(id,type,lang){
+  const en=lang==='en', N=(n)=>nf(n,lang);
+  const T=(c0,c1,c2,c3,n,page,first,count,gen)=>({c0,c1,c2,c3,n,page,first,count,gen});
+  const IMG=k=>N(k-1);
+  if(id==='stss1') return T('N°','sample_number',en?'Picture':'Image',en?'Interpretation':'Interprétation',1500,8,1487,14,i=>{const sn=i===1500?45012:30*(i-1)+1;return {c1:sn,c2:i===1500?'—':IMG(sn),c3:i===1500?(en?'Sample 45,012 does not exist (45,000 samples)':'L’échantillon 45 012 n’existe pas (45 000 échantillons)'):(en?'IDR · ':'IDR · ')+tc((sn-1)*0.04),err:i===1500};});
+  if(id==='stsz1') return T('N°','entry_size',en?'Picture':'Image',en?'Type':'Type',45000,37,7195,14,i=>{const k=(i-1)%30;const ty=k===0?'I':(k%3===0?'P':'B');const sz=ty==='I'?412330+((i*97)%9000):ty==='P'?118000+((i*53)%6000):37000+((i*31)%3000);return {c1:sz,c2:IMG(i),c3:ty==='I'?'IDR':ty,sel:i===7201};});
+  if(id==='ctts1') return T('N°','sample_count','sample_offset',en?'Interpretation':'Interprétation',45000,1,1,14,i=>{const o=[1024,2560,0,512,1536,0][i%6];return {c1:1,c2:N(o),c3:'+'+(o/12800*1000).toFixed(0)+' ms',noLink:true};});
+  if(id==='stco1') return T('N°','chunk_offset',en?'Samples':'Échantillons',en?'Interpretation':'Interprétation',1800,1,1,14,i=>({c1:hx(48+(i-1)*995050),c2:N((i-1)*25+1)+' – '+N(i*25),c3:(en?'video chunk ':'morceau vidéo ')+N(i)+' · '+tc(i-1)+' → '+tc(i),raw:true,noLink:true}));
+  if(id==='trun') return T('N°',en?'size':'taille',en?'Picture':'Image','flags · cts',48,1,1,14,i=>{const k=(i-1)%30;const ty=k===0?'IDR':(k%3===0?'P':'B');return {c1:ty==='IDR'?412330:(ty==='P'?118470:37720+i*11),c2:N(7199+i),c3:(k===0?'0x02000000 sync':'0x01010000')+' · cts '+(ty==='B'?'0':'+7 200')+' · '+ty};});
+  if(id==='senc') return T('N°','IV',en?'Subsamples':'Sous-éch.',en?'Clear / protected bytes':'Octets en clair / chiffrés',48,1,1,14,i=>({c1:en?'constant':'constant',c2:'1',c3:(i===1?'112 / 412 218':'96 / '+N(118374-i*7)),noLink:true,raw:true}));
+  if(id==='sidxf') return T('N°','referenced_size',en?'Duration':'Durée','SAP',40000,78,15421,14,i=>({c1:1248000+((i*131)%4000),c2:'2,000 s',c3:'1 · type 1 · '+(en?'fragment ':'fragment ')+N(i),sel:i===15433,noLink:true}));
+  const one={elst1:['segment_duration 1 800 000','media_time 1 024','media_rate 1.0'],stts1:['sample_count 45 000','sample_delta 512','40 ms'],stsc1:['first_chunk 1','samples_per_chunk 25','sdi 1'],sgpd1:['roll_distance 2','—','roll'],sbgp1:['sample_count 45 000','index 1','roll'],sgpd:['crypt 1 / skip 9','KID 9EB4050D…','seig'],sbgp:['sample_count 48','index 65 537','seig'],sidx:['referenced_size 4 649 173','6,000 s','SAP 1 · type 1']}[id];
+  if(one) return T('N°',en?'Value':'Valeur',en?'Detail':'Détail',en?'Interpretation':'Interprétation',1,1,1,1,()=>({c1:one[0],c2:one[1],c3:one[2],raw:true,noLink:true}));
+  return null;
+}
+function tc(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=(s%60);return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+x.toFixed(3).padStart(6,'0');}
+/* Octets : en-tête réel + charge utile déterministe */
+function hexFor(r,lang){
+  const n=r.n, big=n.o.big, size=r.size||0;
+  const b=[];
+  const be=(v,k)=>{for(let i=k-1;i>=0;i--)b.push(Math.floor(v/Math.pow(256,i))%256);};
+  const hdr=big&&size>0xFFFFFFFF||n.o.hdr===16&&n.type==='mdat'?16:8;
+  if(n.type==='mdat'&&n.id==='mdat'&&r.off===40){be(1,4);[...'mdat'].forEach(c=>b.push(c.charCodeAt(0)));be(size,8);}
+  else{be(size,4);[...(n.type==='grp'?'????':n.type)].forEach(c=>b.push(c.charCodeAt(0)));}
+  const head=b.length;
+  const pay={ilst:'\u0000\u0000\u0000\u0023\u00A9nam\u0000\u0000\u0000\u001Bdata\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0000Le Grand Voyage\u0000\u0000\u0000\u001C\u00A9day',uuidx:'\u00BE\u007A\u00CF\u00CB\u0097\u00A9\u0042\u00E8\u009C\u0071\u0099\u0094\u0091\u00E3\u00AF\u00AC<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">',uuidp:'\u0089\u0074\u00DB\u00CE\u007B\u00E7\u004C\u0051\u0084\u00F9\u0071\u0048\u00F9\u0088\u0025\u0054\u0000\u0000\u0000\u0000\u0000\u0000\u0001\u009E\u00B4\u0005\u000D',lgcy:'\u0001\u0000LGCY-v2\u0000\u00A0\u0013\u0042\u0007\u0000\u0000\u0010\u0000\u00FF\u00FF\u0000\u0021\u0003\u0002\u0001\u0000\u0042\u0042\u0000'}[n.id];
+  if(pay){for(const c of pay)b.push(c.charCodeAt(0)&255);}
+  else if(n.type==='mdat'){[0,0,0,0x1A,0x06,0x05,0x16,0xDC,0x45,0xE9,0xBD,0xE6,0xD9,0x48,0xB7,0x96,0x2C,0xD8,0x20,0xD9,0x23,0xEE,0xEF,0x78,0x32,0x36,0x34,0x20,0x2D,0x20,0x63,0x6F,0x72,0x65,0,0,0,0x19,0x67,0x64,0,0x28,0xAC,0xD9,0x40,0x78,0x02,0x27,0xE5,0x84].forEach(x=>b.push(x));}
+  let seed=n.type.charCodeAt(0)*131+n.type.charCodeAt(3);
+  const want=Math.min(Math.max(size,b.length),12*16);
+  while(b.length<want){seed=(seed*1103515245+12345)%2147483648;b.push((seed>>16)&255);}
+  const rows=[];
+  for(let i=0;i<b.length;i+=16){const seg=b.slice(i,i+16);const hh=seg.map(x=>x.toString(16).toUpperCase().padStart(2,'0'));
+    const hl=Math.max(0,Math.min(16,head-i));
+    rows.push({off:hx(r.off+i),hHead:hh.slice(0,hl).join(' ')+(hl&&hl<seg.length?' ':''),hRest:hh.slice(hl).join(' '),ascii:seg.map(x=>x>=32&&x<127?String.fromCharCode(x):'·').join('')});}
+  const en=lang==='en', s=L[lang]||L.fr;
+  const pages=Math.max(1,Math.ceil(size/4096));
+  return {rows,pageTxt:s.page+' 1 '+s.on+' '+nf(pages,lang)+' · '+s.hexPer,note:size>b.length?s.hexNote:s.hexNoteFull};
+}
 class Component extends DCLogic {
   renderVals() {
-    const lang = this.props.lang ?? 'fr';
+    const lang = this.props.lang ?? 'fr', en = lang === 'en';
     const theme = this.props.theme ?? 'dark';
     const t = TH[theme] || TH.dark;
     const s = L[lang] || L.fr;
-    const init = (this.props.file ?? 'segment') === 'init';
-    const list = init ? INIT : SEG;
-    const sel = this.state.sel ?? (init ? 'avcC' : 'tfdt');
-    const boxes = list.map(b => {
-      const isSel = b[0] === sel;
-      return {type: b[2], note: s.notes[b[0]] || '', indent: b[1] * 14, off: nf(b[3], lang), size: nf(b[4], lang), evt: !!b[5], node: !!b[6], hasLed: !!b[7], led: b[7] || 'ok',
-        sel: isSel, bg: isSel ? t.sel : 'transparent', bar: isSel ? t.acc : 'transparent', tip: b[2] + ' @ ' + b[3] + ' · ' + b[4] + (lang === 'en' ? ' bytes' : ' octets'),
-        pick: () => this.setState({sel: b[0]})};
-    });
-    const raw = s[sel] || s.generic;
-    const fields = raw.map(f => ({k: f[0], v: f[1], i: f[2], hasLed: !!f[3], led: f[3] || 'ok', tip: f[0] + ' = ' + f[1] + (f[2] ? ' — ' + f[2] : ''),
-      bg: f[3] === 'err' ? t.errBg : 'transparent', bar: f[3] === 'err' ? t.err : 'transparent', color: f[3] === 'err' ? t.err : t.tx2, vColor: f[3] === 'err' ? t.err : t.tx, iColor: f[3] === 'err' ? t.err : t.tx2}));
-    const cur = list.find(b => b[0] === sel) || list[0];
+    const fileKey = this.props.file ?? 'segment';
+    const F = FILES[fileKey] || FILES.segment;
+    const group = this.props.group ?? 'count';
+    const states = this.props.states ?? 'a';
+    const compact = !!this.props.compact;
     const stack = (this.props.layout ?? 'row') === 'stack';
-    return {t, s, theme, boxes, fields, dir: stack ? 'column' : 'row', interpW: stack ? 150 : 240,
-      fileName: init ? 'init.mp4' : 'seg_0415.m4s', selType: cur[2], selNote: s.notes[cur[0]] || ''};
+    const alone = !!this.props.alone && fileKey === 'segment';
+    const strip = list => list.map(n => Object.assign({}, n, {o: Object.assign({}, n.o, {led: alone && ['tfdt', 'moof', 'traf'].indexOf(n.id) >= 0 ? undefined : n.o.led}), kids: n.kids ? strip(n.kids) : n.kids, nf: alone && n.id === 'tfdt' ? 'continuité non vérifiable (segment seul)' : n.nf, ne: alone && n.id === 'tfdt' ? 'continuity not checkable (segment alone)' : n.ne}));
+    const tree = alone ? strip(F.tree(group)) : F.tree(group);
+    const all = flat(tree);
+    const selId = this.props.sel && this.props.onPick ? this.props.sel : (this.state.sel || this.props.sel || F.def);
+    const pick = id => { if (this.props.onPick) this.props.onPick(id); this.setState({sel: id, mode: null}); };
+    const only = this.state.only ?? !!this.props.only;
+    const q = this.state.q ?? (this.props.search || '');
+    const selRow = all.find(r => r.n.id === selId) || all[0];
+    const ledIds = new Set(); all.forEach(r => { if (r.n.o.led) r.path.forEach(p => ledIds.add(p.id)); });
+    const rowsSrc = only ? all.filter(r => ledIds.has(r.n.id)) : all;
+    const famOf = n => n.o.grp ? 'frag' : (FAM[n.type] || 'none');
+    const rows = rowsSrc.map(r => {
+      const n = r.n, st = n.o.st || 'dec', isSel = n.id === selRow.n.id, hit = q && n.type === q;
+      const hasKids = !!(n.kids || n.o.closed), open = !!n.o.open;
+      const fam = t.fam[famOf(n)];
+      const chipA = states === 'a' && st !== 'dec';
+      const errSt = st === 'trunc' || st === 'over';
+      return {
+        type: n.o.grp ? (en ? n.ne : n.nf) : n.type, name: n.o.grp ? '' : (compact ? '' : n.name === '—' ? '' : n.name), note: n.o.grp ? '' : (en ? n.ne : n.nf),
+        weight: n.o.grp ? 500 : (st === 'unk' ? 400 : 600), typeColor: n.o.grp ? t.tx2 : (st === 'unk' ? t.tx3 : t.tx),
+        noteColor: t.tx3, indent: r.d * 14, lvl: r.d + 1, rot: open ? 90 : 0, caretV: hasKids ? 'visible' : 'hidden', exp: hasKids ? String(open) : null,
+        fam: st === 'unk' ? 'transparent' : (st === 'rec' && states === 'b' ? 'transparent' : fam), famLine: st === 'unk' ? 'dashed' : 'solid', famO: st === 'unk' ? t.tx3 : (st === 'rec' && states === 'b' ? fam : 'transparent'),
+        gRec: st === 'rec', gUnk: st === 'unk', gTrunc: st === 'trunc', gOver: st === 'over', stTip: s.stLong[st],
+        chip: chipA, chipTxt: s.st[st], chipLine: st === 'unk' ? 'dashed' : 'solid', chipBorder: errSt ? t.err : t.line2, chipColor: errSt ? t.err : t.tx3,
+        lock: !!n.o.lock, evt: !!n.o.evt, hasLed: !!n.o.led, led: n.o.led || 'ok',
+        off: n.o.grp ? hx(r.off, 10) : hx(r.off, fileKey === 'mp4' || fileKey === 'frag' ? 8 : 6), size: r.size == null ? '—' : nf(r.size, lang),
+        sel: isSel, bg: isSel ? t.sel : (hit ? t.hit : 'transparent'), bar: isSel ? t.acc : 'transparent',
+        tip: (n.o.grp ? (en ? n.ne : n.nf) : n.type + ' · ' + n.name) + ' @ ' + nf(r.off, lang) + (r.size != null ? ' · ' + nf(r.size, lang) + ' ' + s.octets : '') + (st !== 'dec' ? ' · ' + s.stLong[st] : ''),
+        pick: () => pick(n.id)
+      };
+    });
+    const selIdx = rows.findIndex(r => r.sel);
+    /* fil d'Ariane */
+    const crumbs = [{label: F.name, id: null}].concat(selRow.path.map(p => ({label: p.o.grp ? (en ? p.ne : p.nf).split(' · ')[0] : (p.type === 'trak' ? 'trak' + (p.id.match(/\d$/) ? '[' + p.id.slice(-1) + ']' : '') : p.type), id: p.id})))
+      .map((c, i, a) => ({label: c.label, sepD: i ? 'inline' : 'none', color: i === a.length - 1 ? t.tx : t.tx2, weight: i === a.length - 1 ? 600 : 400, tip: c.id ? c.label : F.name, pick: () => c.id && pick(c.id)}));
+    /* détail */
+    const n = selRow.n, st = n.o.st || 'dec';
+    const tblDef = tableFor(n.id, n.type, lang);
+    let fieldsRaw = FLD[n.id] || FLD[n.type] || (n.o.grp ? FLD.grp : []);
+    if (alone && n.id === 'tfdt') fieldsRaw = [['version',1,'64 bits','64-bit'],['baseMediaDecodeTime',37350000,'Pas de segment précédent ouvert : continuité non vérifiable','No previous segment open: continuity cannot be checked']];
+    if (alone && (n.id === 'moof' || n.id === 'traf')) fieldsRaw = fieldsRaw.filter(f => f[0] !== 'messages');
+    const defMode = st !== 'dec' ? 'hex' : (tblDef && tblDef.n > 1 ? 'table' : 'fields');
+    const pm = this.props.mode; let mode = this.state.mode || (pm && pm !== 'auto' ? pm : defMode); if (mode === 'table' && !tblDef) mode = defMode;
+    const vf = v => typeof v === 'number' ? nf(v, lang) : v;
+    const fields = [['size', selRow.size, '', '']].concat(fieldsRaw).map(f => {
+      const led = f[4] || ''; const bad = led === 'err', w = led === 'warn';
+      return {k: f[0], v: vf(f[1]), i: en ? (f[3] || f[2]) : f[2], hasLed: !!led, led: led || 'ok', tip: f[0] + ' = ' + vf(f[1]),
+        bg: bad ? t.errBg : (w ? t.warnBg : 'transparent'), bar: bad ? t.err : (w ? t.warn : 'transparent'), color: bad ? t.err : t.tx2, vColor: bad ? t.err : t.tx, iColor: bad ? t.err : t.tx2};
+    });
+    const isLarge = n.type === 'mdat' && fileKey === 'mp4';
+    const meta = [
+      {k: s.meta.off, v: hx(selRow.off), tip: nf(selRow.off, lang)},
+      {k: s.meta.size, v: selRow.size == null ? '—' : nf(selRow.size, lang), tip: s.octets},
+      {k: s.meta.hdr, v: isLarge ? '16 (largesize)' : (n.o.grp ? '—' : '8'), tip: ''}
+    ];
+    const verFlag = (FLD[n.id] || []).find(f => f[0] === 'version');
+    if (verFlag) meta.push({k: s.meta.ver, v: String(verFlag[1]), tip: ''});
+    const flg = (FLD[n.id] || []).find(f => f[0] === 'flags');
+    if (flg) meta.push({k: s.meta.flags, v: flg[1], tip: ''});
+    const cur = {type: n.o.grp ? (en ? n.ne : n.nf) : n.type, name: n.o.grp ? '' : n.name, norm: n.o.grp ? '' : (NORM[n.type] ? 'ISO/IEC ' + NORM[n.type] : (st === 'unk' ? (en ? 'not registered' : 'non enregistrée') : 'MP4RA')),
+      fam: t.fam[famOf(n)], stTxt: s.stHead[st], stLine: st === 'unk' ? 'dashed' : 'solid', stBorder: st === 'trunc' || st === 'over' ? t.err : t.line2, stColor: st === 'dec' ? t.tx3 : (st === 'trunc' || st === 'over' ? t.err : t.tx2),
+      hasMsg: !!n.o.led && !n.kids || n.id === 'moov' && fileKey === 'mp4', led: n.o.led || 'warn', meta};
+    const modes = [['fields', s.mFields, s.mFieldsTip, ''], ['table', s.mTable, s.mTableTip, tblDef ? nf(tblDef.n, lang) : ''], ['hex', s.mHex, s.mHexTip, '']].map(m => {
+      const dis = m[0] === 'table' && !tblDef || m[0] === 'fields' && st === 'unk';
+      return {label: m[1], tip: m[2], n: m[3], sel: m[0] === mode, dis: String(dis), bar: m[0] === mode ? t.acc : 'transparent', color: dis ? t.tx3 : (m[0] === mode ? t.tx : t.tx2), weight: m[0] === mode ? 600 : 400, pick: () => !dis && this.setState({mode: m[0]})};
+    });
+    let tbl = {rows: [], c0: '', c1: '', c2: '', c3: '', pageTxt: '', rangeTxt: '', label: '', jump: ''};
+    if (tblDef) {
+      const pages = Math.max(1, Math.ceil(tblDef.n / 200)), a = (tblDef.page - 1) * 200 + 1, b = Math.min(tblDef.page * 200, tblDef.n);
+      const list = [];
+      for (let i = tblDef.first; i < tblDef.first + tblDef.count && i <= tblDef.n; i++) {
+        const g = tblDef.gen(i);
+        list.push({n: nf(i, lang), c1: g.raw || typeof g.c1 !== 'number' ? g.c1 : nf(g.c1, lang), c2: g.c2, c3: g.c3, tip: (en ? 'Entry ' : 'Entrée ') + nf(i, lang),
+          linkTip: g.noLink ? '' : s.tbl.imgTip, bg: g.err ? t.errBg : (g.sel ? t.sel : 'transparent'), c1Color: g.err ? t.err : t.tx, c3Color: g.err ? t.err : t.tx2});
+      }
+      tbl = {rows: list, c0: tblDef.c0, c1: tblDef.c1, c2: tblDef.c2, c3: tblDef.c3, label: n.type,
+        pageTxt: s.page + ' ' + nf(tblDef.page, lang) + ' / ' + nf(pages, lang), rangeTxt: s.entries + ' ' + nf(a, lang) + ' – ' + nf(b, lang) + ' ' + s.on + ' ' + nf(tblDef.n, lang), jump: n.id === 'stsz1' ? '7 201' : ''};
+    }
+    const hex = hexFor(selRow, lang);
+    const hits = q ? ((HITS[fileKey] || {})[q] ?? all.filter(r => r.n.type === q).length) : null;
+    const legend = ['dec', 'rec', 'unk', 'trunc', 'over'].map(k => {
+      const errSt = k === 'trunc' || k === 'over';
+      if (states === 'a') return {isGlyph: false, isChip: k !== 'dec', chipTxt: s.st[k], chipLine: k === 'unk' ? 'dashed' : 'solid', chipBorder: errSt ? t.err : t.line2, chipColor: errSt ? t.err : t.tx3, label: k === 'dec' ? s.stHead.dec + (en ? ' (no mark)' : ' (sans marque)') : s.stHead[k], color: t.tx3, tip: s.stLong[k]};
+      return {isGlyph: true, isChip: false, glyph: {dec: '—', rec: '0x', unk: '?', trunc: '⌇', over: '⇥'}[k], gColor: errSt ? t.err : t.tx2, label: s.stHead[k], color: t.tx3, tip: s.stLong[k]};
+    });
+    return {t, s, theme, rows, crumbs, cur, fields, modes, tbl, hex, legend,
+      isFields: mode === 'fields', isTable: mode === 'table' && !!tblDef, isHex: mode === 'hex', isElst: n.id === 'elst1' && mode === 'fields',
+      famTrack: t.fam.track, glyphCol: states === 'b', nameD: compact ? 'none' : 'inline',
+      showTools: this.props.tools ?? true, q, only, hitTxt: hits == null ? '' : (hits ? '1 / ' + nf(hits, lang) : '0'),
+      onQ: e => this.setState({q: e.target.value}), toggleOnly: () => this.setState({only: !only}),
+      gotoVal: fileKey === 'frag' ? (group === 'time' ? '08:30:00' : '0x4A1F3B21C') : '', gotoW: compact ? 84 : 110, searchW: compact ? 170 : 230,
+      countTxt: compact ? '' : (en ? F.count[1] : F.count[0]), fileInfo: en ? F.info[1] : F.info[0],
+      dir: stack ? 'column' : 'row', treeFlex: stack ? '1 1 0' : '1 1 0', detFlex: stack ? '1.2 1 0' : '1.15 1 0', sizeW: fileKey === 'mp4' || fileKey === 'frag' ? 108 : 84,
+      treeRef: el => { if (el && selIdx > 8 && this._ts !== selId) { this._ts = selId; el.scrollTop = Math.max(0, (selIdx - 6) * 22); } },
+      tblRef: el => { if (el && this._tb !== selId && tblDef && tblDef.count > 10) { this._tb = selId; el.scrollTop = n.id === 'stss1' ? 9999 : 0; } }
+    };
   }
 }
 </script>

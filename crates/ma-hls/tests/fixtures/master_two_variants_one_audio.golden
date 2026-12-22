@@ -1,0 +1,4 @@
+master version=Some(4) independent_segments=true
+  variant l5 http://h/p/q/low/index.m3u8 bw=Some(1280000) avg=Some(1000000) codecs=Some("avc1.4d401e,mp4a.40.2") res=Some((640, 360)) fps=Some(25.0) audio=Some("aud") video=None subs=None cc=None
+  variant l7 http://h/p/q/high/index.m3u8 bw=Some(2560000) avg=None codecs=Some("avc1.4d401f,mp4a.40.2") res=Some((1280, 720)) fps=None audio=Some("aud") video=None subs=None cc=None
+  rendition l4 Audio group="aud" name="Français" lang=Some("fr") default=true autoselect=true uri=Some("http://h/p/q/audio/fr.m3u8")

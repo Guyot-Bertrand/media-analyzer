@@ -1,0 +1,361 @@
+# Manifestes HLS : lecture, contrôles, direct, chiffrement, reconstitution (lot M8, M8a)
+
+- id: HLS.PARSE.01
+  title: Lecture de la playlist maître
+  description: "La playlist maître est lue : variantes (EXT-X-STREAM-INF), variantes I-frame, rendus (EXT-X-MEDIA), clés de session, version et EXT-X-INDEPENDENT-SEGMENTS."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un maître à 2 variantes et 1 rendu audio fr donne 2 variantes (BANDWIDTH, RESOLUTION, CODECS) et 1 rendu.
+    - Chaque élément garde le numéro de la ligne d'où il vient.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.PARSE.02
+  title: Lecture de la playlist média
+  description: "La playlist média est lue : segments (numéro de séquence, durée, plage d'octets, discontinuité, EXT-X-MAP, clé, date), type, EXT-X-ENDLIST, balises d'événements."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une playlist VOD de 4 segments, séquence de 10 à 13, donne ces numéros de séquence.
+    - L'offset implicite d'un 2e EXT-X-BYTERANGE est résolu à partir de la fin du précédent.
+    - Un segment marqué EXT-X-DISCONTINUITY porte l'indicateur sur le bon segment.
+    - Une playlist média ouverte directement, sans maître, est acceptée.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.PARSE.03
+  title: Lecture tolérante d'un manifeste peu soigné
+  description: CRLF, BOM UTF-8, espaces de fin, lignes vides et balises inconnues n'empêchent pas la lecture ; seules les vraies fautes sont signalées.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un texte avec CRLF, BOM, espaces de fin, lignes vides et une balise EXT-X-FOO donne la même playlist que la version propre.
+    - Un seul message d'information hls-unknown-tag est produit pour la balise inconnue.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, point d'attention 5, Tâche 6
+  status: implemented
+
+- id: HLS.PARSE.04
+  title: Texte qui n'est pas du HLS
+  description: "Un texte sans #EXTM3U est refusé avec une erreur, sans panique, quelle que soit l'entrée."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un texte sans #EXTM3U donne une erreur HlsError."
+    - La cible de fuzz hls_parse ne panique jamais dans la porte de fuzz courte.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.CHECK.01
+  title: "Syntaxe du manifeste : attributs mal formés ou absents"
+  description: Le contrôle de syntaxe signale un attribut mal formé et un attribut obligatoire absent (BANDWIDTH, URI de EXT-X-MAP ou d'une clé autre que NONE, EXT-X-TARGETDURATION), à la ligne fautive.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un attribut mal formé produit un message d'erreur hls-malformed-attribute à la bonne ligne.
+    - Un EXT-X-STREAM-INF sans BANDWIDTH produit un message d'erreur hls-missing-attribute.
+    - Un manifeste conforme ne produit aucun message de ce type.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.CHECK.02
+  title: Version incompatible avec les balises utilisées
+  description: Une balise utilisée avec un EXT-X-VERSION trop bas est signalée, d'après la table de compatibilité de la RFC 8216 §7.
+  domain: F14
+  lot: M8
+  acceptance:
+    - EXT-X-VERSION:3 avec un EXT-X-BYTERANGE produit une erreur hls-version-too-low.
+    - "Les seuils suivent la RFC : BYTERANGE 4, MAP 6 (5 dans une playlist EXT-X-I-FRAMES-ONLY), IV 2, EXTINF décimal 3."
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.CHECK.03
+  title: EXTINF supérieure à EXT-X-TARGETDURATION
+  description: Un segment dont l'EXTINF arrondie dépasse EXT-X-TARGETDURATION est signalé.
+  domain: F14
+  lot: M8
+  acceptance:
+    - EXTINF:6.6 avec TARGETDURATION:6 produit une erreur hls-extinf-over-target à la bonne ligne.
+    - EXTINF:6.4 avec TARGETDURATION:6 ne produit aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.CHECK.04
+  title: Durée totale cohérente entre variantes
+  description: La durée totale de deux variantes vidéo ne diffère pas de plus d'un TARGETDURATION.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Deux variantes dont les durées totales diffèrent de plus d'un TARGETDURATION produisent l'avertissement hls-duration-mismatch.
+    - Deux variantes dont l'écart est d'au plus un TARGETDURATION n'en produisent pas.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.05
+  title: Nombre de segments cohérent entre variantes
+  description: Le nombre de segments ne diffère pas entre variantes vidéo dont les durées concordent.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un nombre de segments différent avec des durées concordantes produit l'avertissement hls-segment-count-mismatch.
+    - Un nombre égal ne produit aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.06
+  title: Segments injoignables
+  description: Chaque segment déclaré est sondé par une requête HEAD, ou par un GET de la plage du début si HEAD est refusé. Un statut en erreur produit un message qui cite le segment.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un segment en 404 produit l'erreur hls-segment-unreachable, citant l'URI et l'erreur, sur le bon segment et la bonne variante.
+    - Avec HEAD refusé, le sondage passe par un GET de plage du début.
+    - Un manifeste dont tous les segments répondent ne produit aucun message.
+    - Le sondage ne dépasse pas 4 connexions simultanées.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.07
+  title: Alignement des segments entre variantes
+  description: "Le début du segment k est comparé entre variantes vidéo différentes, par rapport à la variante de base (la 1re variante vidéo analysable). Ce contrôle n'a rien à voir avec l'alignement des pistes d'un programme sur une image (DATA.ALIGN.01) ni avec l'écart de multiplexage de 2 s : les libellés parlent d'« alignement des segments »."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le premier PTS du segment k de deux variantes vidéo séparé de plus d'une demi-durée d'image (20 ms par défaut) produit un message hls-segment-misaligned : erreur si EXT-X-INDEPENDENT-SEGMENTS, sinon avertissement."
+    - La tolérance se règle (ott.align_tolerance_ms ; 0 = demi-durée d'image mesurée) et n'a aucun effet sur l'alignement des pistes d'une image.
+    - Les écarts sont donnés par rapport à la variante de base.
+    - Le libellé du message dit « alignement des segments ».
+  levels: [unit]
+  source: spec M8 §3.3, §3.5 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.08
+  title: Point d'accès aléatoire en tête de segment
+  description: Quand EXT-X-INDEPENDENT-SEGMENTS l'annonce, la 1re unité vidéo de chaque segment est un point d'accès aléatoire.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Avec INDEPENDENT-SEGMENTS, un segment qui commence par une image P produit l'erreur hls-segment-not-rap.
+    - Sans INDEPENDENT-SEGMENTS, aucun message n'est produit.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.09
+  title: CODECS déclarés et tête du premier segment
+  description: La famille de codec, le profil et le niveau déclarés dans CODECS (avc1.PPCCLL, hvc1…) sont comparés à ce que la tête du 1er segment révèle.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un CODECS faux produit l'avertissement hls-codecs-mismatch.
+    - Un CODECS exact ne produit aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.10
+  title: RESOLUTION déclarée et tête du premier segment
+  description: La RESOLUTION déclarée est comparée à celle de la tête du 1er segment.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une RESOLUTION fausse produit l'avertissement hls-resolution-mismatch.
+    - Une RESOLUTION exacte ne produit aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.11
+  title: BANDWIDTH et AVERAGE-BANDWIDTH contre le débit mesuré
+  description: Le débit crête mesuré sur les segments sondés (taille × 8 / durée déclarée) est comparé à BANDWIDTH ; AVERAGE-BANDWIDTH est comparé au débit moyen mesuré. Les deux couvrent le flux de variante entier (RFC 8216 §4.3.4.2) ; le débit moyen du rendu audio séparé du groupe AUDIO (DEFAULT=YES, à défaut le premier) s'ajoute à celui de la vidéo. Chaque variante d'une playlist partagée est contrôlée.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un débit crête supérieur à BANDWIDTH × 1,10 produit l'avertissement hls-bandwidth-exceeded.
+    - Un écart de plus de 10 % avec AVERAGE-BANDWIDTH produit l'avertissement hls-average-bandwidth-off.
+    - Débit du rendu audio séparé inconnu, AVERAGE-BANDWIDTH n'est pas contrôlé et l'information hls-average-bandwidth-unchecked le dit.
+    - Un manifeste cohérent ne produit aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.CHECK.12
+  title: Groupes de rendus définis
+  description: Le groupe AUDIO ou SUBTITLES d'un EXT-X-STREAM-INF doit être défini par un EXT-X-MEDIA.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un STREAM-INF qui cite un groupe audio non défini produit l'erreur hls-group-missing.
+    - Un groupe défini ne produit aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.CHECK.13
+  title: EXT-X-DATERANGE mal formé
+  description: Un EXT-X-DATERANGE sans ID ou sans START-DATE, avec END-DATE avant START-DATE ou avec une DURATION négative est signalé.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chacun de ces cas produit l'erreur hls-daterange-invalid à la bonne ligne.
+    - Un EXT-X-DATERANGE correct ne produit aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.CHECK.14
+  title: CUE-OUT et SCTE35-OUT appariés
+  description: Un EXT-X-CUE-OUT sans EXT-X-CUE-IN, ou un SCTE35-OUT sans SCTE35-IN de même ID, est signalé.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un CUE-OUT sans CUE-IN produit l'avertissement hls-cue-unmatched.
+    - Un SCTE35-OUT sans SCTE35-IN de même ID produit le même avertissement.
+    - Des balises appariées ne produisent aucun message.
+  levels: [unit]
+  source: spec M8 §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.CHECK.15
+  title: "Contrôle des manifestes : tâche de fond annulable"
+  description: Le contrôle des manifestes est une analyse de fond, lancée une fois par ouverture de manifeste, avec progression, résultats partiels consultables et annulation en moins de 500 ms.
+  domain: F14
+  lot: M8
+  acceptance:
+    - La progression rendue est monotone, de 0 à 1.
+    - Avec un serveur qui fige tous les segments, l'annulation rend la main en moins de 500 ms.
+    - Les messages produits restent consultables après une annulation.
+    - Les segments reconstitués entrent dans le contrôle, avec le marqueur « reconstitué ».
+  levels: [unit]
+  source: spec M8 §3.3, §3.3 bis ; plan M8a, Tâche 12
+  status: implemented
+
+- id: HLS.LIVE.01
+  title: Manifeste en direct détecté et signalé
+  description: Un manifeste en direct (sans EXT-X-ENDLIST, ou avec EXT-X-PLAYLIST-TYPE:EVENT) lève un avertissement ; l'analyse porte sur ce qui est listé à la lecture, sans relecture du manifeste (direct complet en M14).
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une playlist sans EXT-X-ENDLIST donne un message d'avertissement hls-live-playlist et is_live vrai.
+    - Une playlist avec PLAYLIST-TYPE:EVENT donne le même résultat.
+    - Une playlist VOD avec EXT-X-ENDLIST ne produit aucun message.
+    - Le manifeste n'est jamais relu après l'ouverture.
+  levels: [unit]
+  source: spec M8 §2 (décision 3), §3.3 ; plan M8a, Tâche 6
+  status: implemented
+
+- id: HLS.ENC.01
+  title: Chiffrement signalé, jamais déchiffré ; AES-128 non indexé
+  description: Un contenu chiffré ou protégé est signalé en avertissement (méthode, URI de clé, KEYFORMAT, nom du DRM quand il est reconnu). Une variante en AES-128 garde sa table des segments et le contrôle de son manifeste, mais n'est pas indexée, et un message en explique la raison.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une clé SAMPLE-AES avec un KEYFORMAT FairPlay produit un avertissement hls-encrypted avec drm = FairPlay ; Widevine et PlayReady sont reconnus de même.
+    - "Une variante AES-128 : la table des segments existe, l'indexation n'est pas lancée, et un message explique pourquoi."
+    - Aucun octet n'est jamais déchiffré.
+    - Le nœud de la variante et l'en-tête portent une marque de contenu chiffré.
+  levels: [unit, ui]
+  source: spec M8 §2 (décision 10), §3.3 ; plan M8a, Tâches 6, 11 et 16
+  status: implemented
+
+- id: HLS.RECON.01
+  title: Motif de nommage des segments
+  description: On déduit des URI listées un motif préfixe + numéro (largeur, zéros) + suffixe, avec numéro = séquence + décalage constant, vérifié sur tous les segments listés.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Des noms seg_0041.ts à seg_0046.ts donnent le motif seg_ + 4 chiffres avec zéros + .ts.
+    - "Un décalage non constant, ou des noms horodatés ou à empreinte, ne donne aucun motif : pas de reconstitution, et un message d'information le dit."
+  levels: [unit]
+  source: spec M8 §3.3 bis (décision 12) ; plan M8a, Tâche 11b
+  status: implemented
+
+- id: HLS.RECON.02
+  title: Découverte des segments par listage
+  description: "Quand c'est possible, les segments non listés sont trouvés par listage : dossier local ou partage, ou page d'index HTML d'un serveur HTTP dont les liens suivent le motif."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Dans un dossier local contenant 3 segments avant et 2 après la fenêtre listée, ils sont tous retrouvés.
+    - Une page d'index HTML dont les liens suivent le motif donne le même résultat.
+    - Un segment qui ne suit pas le motif est ignoré.
+  levels: [unit]
+  source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
+  status: implemented
+
+- id: HLS.RECON.03
+  title: Découverte des segments par sondage
+  description: Sans listage possible, on sonde (HEAD) les numéros précédents puis suivants, tant que les numéros se suivent.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le sondage s'arrête après 3 absences de suite et ne dépasse pas 10 000 numéros par sens.
+    - Un trou de 1 ou 2 numéros dans la plage donne des lignes « absent », reconstituées aussi.
+    - Un trou de 3 numéros ou plus arrête le sondage dans ce sens.
+    - Le sondage est annulable en moins de 500 ms.
+  levels: [unit]
+  source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
+  status: implemented
+
+- id: HLS.RECON.04
+  title: Déclenchement de la reconstitution
+  description: La reconstitution est automatique pour une playlist média en direct (sauf si le réglage ott.reconstruct est désactivé) et à la demande pour une variante VOD ; elle est impossible avec EXT-X-BYTERANGE.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une playlist en direct est reconstituée à l'ouverture ; avec ott.reconstruct désactivé, elle ne l'est pas.
+    - Une variante VOD est reconstituée depuis son nœud, à la demande.
+    - Une variante en EXT-X-BYTERANGE n'est pas reconstituée, et un message d'information l'indique.
+  levels: [unit, ui]
+  source: spec M8 §3.3 bis ; plan M8a, Tâches 11b et 16
+  status: implemented
+
+- id: HLS.RECON.05
+  title: Propriétés d'un segment reconstitué
+  description: "Un segment reconstitué n'a ni durée déclarée, ni discontinuité, ni balise, ni clé propres : on prend la durée mesurée après indexation et la clé du premier segment listé si elle est la même tout le long, sinon l'inconnue est signalée."
+  domain: F14
+  lot: M8
+  acceptance:
+    - La durée d'un segment reconstitué est la durée mesurée après indexation.
+    - La clé du premier segment listé est reprise quand elle est identique pour tous ; sinon un message signale l'inconnue.
+    - Aucune discontinuité ni balise d'événement n'est supposée.
+  levels: [unit]
+  source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
+  status: implemented
+
+- id: HLS.RECON.06
+  title: Défauts à la limite d'un segment reconstitué rétrogradés
+  description: Un défaut de continuité (CC, PCR, PTS) à une limite qui touche un segment reconstitué est rétrogradé en avertissement, car une discontinuité a pu disparaître avec la fenêtre.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Un saut de CC à une limite touchant un segment reconstitué produit un avertissement, pas une erreur.
+    - "Le message porte la mention « discontinuité éventuellement non déclarée : segment reconstitué »."
+    - À une limite entre deux segments listés, le même défaut reste une erreur.
+  levels: [unit]
+  source: spec M8 §3.3 bis ; plan M8a, Tâche 11b
+  status: implemented
+
+- id: HLS.RECON.07
+  title: Éléments reconstitués distingués à l'affichage
+  description: Partout où le manifeste et ses segments sont affichés, ce qui est reconstitué est clairement distingué de ce que le manifeste liste.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le nœud de variante affiche « 1 min listée + 4 min 30 reconstituées » (durées d'exemple).
+    - Le tableau des segments a une colonne « origine » (manifeste ou reconstitué), un style distinct et une légende.
+    - La barre de position teinte la zone reconstituée.
+    - Les messages du rapport issus d'un segment reconstitué portent le marqueur « reconstitué ».
+  levels: [ui]
+  source: spec M8 §2 (décision 12), §3.3 bis ; plan M8a, Tâches 11b, 16, 17 et 18
+  status: implemented

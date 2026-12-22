@@ -133,6 +133,16 @@ pub(crate) const API_UNSUPPORTED_PATH_NOT_UTF8: MsgDef = MsgDef {
     id: "api-unsupported-path-not-utf8",
     params: &[],
 };
+/// Requête OTT sur un contenu qui n'est pas un manifeste (M8a).
+pub(crate) const API_UNSUPPORTED_NOT_OTT: MsgDef = MsgDef {
+    id: "api-unsupported-not-ott",
+    params: &[],
+};
+/// Image demandée sur une variante chiffrée (M8a).
+pub(crate) const API_UNSUPPORTED_ENCRYPTED: MsgDef = MsgDef {
+    id: "api-unsupported-encrypted",
+    params: &[],
+};
 /// Image non décodable : avant le premier point d'accès aléatoire.
 pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
     id: "api-not-decodable-before-first-rap",
@@ -337,6 +347,52 @@ pub(crate) const EXPORT_FILTER_TEXT: MsgDef = MsgDef {
     id: "export-filter-text",
     params: &["text"],
 };
+/// Critère du filtre : ligne d'une playlist de manifeste (`line` : numéro déjà groupé par
+/// milliers ; `playlist` : nom court de la playlist, celui de l'interface).
+pub(crate) const EXPORT_FILTER_MANIFEST: MsgDef = MsgDef {
+    id: "export-filter-manifest",
+    params: &["line", "playlist"],
+};
+/// Nom de la playlist maître.
+pub(crate) const EXPORT_PLAYLIST_MASTER: MsgDef = MsgDef {
+    id: "export-playlist-master",
+    params: &[],
+};
+/// Nom d'une variante dont le manifeste ne dit ni hauteur ni débit (rang `number`).
+pub(crate) const EXPORT_PLAYLIST_VARIANT: MsgDef = MsgDef {
+    id: "export-playlist-variant",
+    params: &["number"],
+};
+/// Nom d'un rendu inconnu du manifeste (rang `number`).
+pub(crate) const EXPORT_PLAYLIST_RENDITION: MsgDef = MsgDef {
+    id: "export-playlist-rendition",
+    params: &["number"],
+};
+/// Nature d'un rendu : audio.
+pub(crate) const EXPORT_RENDITION_AUDIO: MsgDef = MsgDef {
+    id: "export-rendition-audio",
+    params: &[],
+};
+/// Nature d'un rendu : vidéo.
+pub(crate) const EXPORT_RENDITION_VIDEO: MsgDef = MsgDef {
+    id: "export-rendition-video",
+    params: &[],
+};
+/// Nature d'un rendu : sous-titres.
+pub(crate) const EXPORT_RENDITION_SUBTITLES: MsgDef = MsgDef {
+    id: "export-rendition-subtitles",
+    params: &[],
+};
+/// Nature d'un rendu : sous-titres codés.
+pub(crate) const EXPORT_RENDITION_CLOSED_CAPTIONS: MsgDef = MsgDef {
+    id: "export-rendition-closed-captions",
+    params: &[],
+};
+/// Nom d'un rendu : nature et langue.
+pub(crate) const EXPORT_RENDITION_LANG: MsgDef = MsgDef {
+    id: "export-rendition-lang",
+    params: &["kind", "language"],
+};
 /// Titre de colonne : Type.
 pub(crate) const EXPORT_COL_TYPE: MsgDef = MsgDef {
     id: "export-col-type",
@@ -416,6 +472,11 @@ pub(crate) const EXPORT_FAMILY_TR101290: MsgDef = MsgDef {
 /// Famille : syntaxe.
 pub(crate) const EXPORT_FAMILY_SYNTAX: MsgDef = MsgDef {
     id: "export-family-syntax",
+    params: &[],
+};
+/// Famille : HLS.
+pub(crate) const EXPORT_FAMILY_HLS: MsgDef = MsgDef {
+    id: "export-family-hls",
     params: &[],
 };
 
@@ -796,6 +857,21 @@ pub(crate) const EXPORT_VIEW_KIND_OTHER: MsgDef = MsgDef {
     id: "export-view-kind-other",
     params: &[],
 };
+/// Export d'une vue : `export-view-kind-manifest` (M8a).
+pub(crate) const EXPORT_VIEW_KIND_MANIFEST: MsgDef = MsgDef {
+    id: "export-view-kind-manifest",
+    params: &[],
+};
+/// Export d'une vue : `export-view-kind-variant` (M8a).
+pub(crate) const EXPORT_VIEW_KIND_VARIANT: MsgDef = MsgDef {
+    id: "export-view-kind-variant",
+    params: &[],
+};
+/// Export d'une vue : `export-view-kind-rendition` (M8a).
+pub(crate) const EXPORT_VIEW_KIND_RENDITION: MsgDef = MsgDef {
+    id: "export-view-kind-rendition",
+    params: &[],
+};
 /// Export d'une vue : `export-view-kind-video`.
 pub(crate) const EXPORT_VIEW_KIND_VIDEO: MsgDef = MsgDef {
     id: "export-view-kind-video",
@@ -999,6 +1075,8 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_CODEC,
     API_UNSUPPORTED_NO_SYNTAX,
     API_UNSUPPORTED_PATH_NOT_UTF8,
+    API_UNSUPPORTED_NOT_OTT,
+    API_UNSUPPORTED_ENCRYPTED,
     API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,
@@ -1036,6 +1114,15 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FILTER_IDS,
     EXPORT_FILTER_SEPARATOR,
     EXPORT_FILTER_TEXT,
+    EXPORT_FILTER_MANIFEST,
+    EXPORT_PLAYLIST_MASTER,
+    EXPORT_PLAYLIST_VARIANT,
+    EXPORT_PLAYLIST_RENDITION,
+    EXPORT_RENDITION_AUDIO,
+    EXPORT_RENDITION_VIDEO,
+    EXPORT_RENDITION_SUBTITLES,
+    EXPORT_RENDITION_CLOSED_CAPTIONS,
+    EXPORT_RENDITION_LANG,
     EXPORT_COL_TYPE,
     EXPORT_COL_FAMILY,
     EXPORT_COL_SUB_FAMILY,
@@ -1052,6 +1139,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FAMILY_DECODE,
     EXPORT_FAMILY_TR101290,
     EXPORT_FAMILY_SYNTAX,
+    EXPORT_FAMILY_HLS,
     EXPORT_VIEW_TITLE_STRUCTURE,
     EXPORT_VIEW_TITLE_SYNTAX_TREE,
     EXPORT_VIEW_TITLE_FRAME_DATA,
@@ -1127,6 +1215,9 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_VIEW_KIND_PROGRAM,
     EXPORT_VIEW_KIND_RAW_ES,
     EXPORT_VIEW_KIND_OTHER,
+    EXPORT_VIEW_KIND_MANIFEST,
+    EXPORT_VIEW_KIND_VARIANT,
+    EXPORT_VIEW_KIND_RENDITION,
     EXPORT_VIEW_KIND_VIDEO,
     EXPORT_VIEW_KIND_AUDIO,
     EXPORT_VIEW_KIND_SUBTITLES,

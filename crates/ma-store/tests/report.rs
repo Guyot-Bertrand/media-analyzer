@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    FrameScope, MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind, RunScope, Store,
-    StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
+    FrameScope, ManifestSel, MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind,
+    RunScope, Store, StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
 };
 use ma_ts::testutil::packet;
 use ma_ts::{PesAssembler, ScannedPacket, parse_packet};
@@ -395,6 +395,7 @@ fn filters_combine() {
             pids: vec![PidSel::Pid(2)],
             ids: ids(&["ts-pcr-late"]),
             text: None,
+            manifest: None,
             runs: RunScope::Current,
         }),
         [5]
@@ -425,6 +426,142 @@ fn filters_combine() {
         ),
         (Severity::Error, Family::Video, "gop", None)
     );
+}
+
+const HLS_X: MsgDef = MsgDef {
+    id: "hls-x",
+    params: &[],
+};
+const HLS_Y: MsgDef = MsgDef {
+    id: "hls-y",
+    params: &[],
+};
+const HLS_Z: MsgDef = MsgDef {
+    id: "hls-z",
+    params: &[],
+};
+
+fn on_line(sel: &str, line: u32) -> MessageFilter {
+    MessageFilter {
+        manifest: Some(ManifestSel {
+            playlist: sel.to_owned(),
+            line,
+        }),
+        ..MessageFilter::default()
+    }
+}
+
+/// Filtre par ligne de manifeste (Tâche 17c) : seul ou combiné (gravité, famille, recherche),
+/// pages, compteurs et groupes ; playlist inconnue ou ligne sans message : rien ; les occurrences
+/// en sourdine sont comptées sur leur ligne (la clé de sourdine n'a pas de ligne : une ligne peut
+/// n'avoir que des occurrences en sourdine).
+#[test]
+#[ma_trace::covers("UI.MANIFEST.01", "RPT.POS.01")]
+fn manifest_line_filter_combines() {
+    let (_w, s) = store_with(StoreOptions {
+        mute_after: Some(4),
+        renderer: Some(renderer(false)),
+        ..StoreOptions::default()
+    });
+    let m = |def, sev, pl: &str, line| {
+        Message::new(def, sev, Family::Hls, "Parsing").at_manifest(pl, line)
+    };
+    push_all(
+        &s,
+        [
+            m(&HLS_X, Severity::Error, "variant:0", 7),   // 0
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 1
+            m(&HLS_X, Severity::Error, "variant:0", 8),   // 2
+            m(&HLS_X, Severity::Error, "variant:1", 7),   // 3
+            m(&HLS_X, Severity::Info, "master", 7),       // 4
+            cc(0x100, 188),                               // 5
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 6
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 7
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 8
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // en sourdine (5e de la clé)
+            m(&HLS_Y, Severity::Warning, "variant:0", 9), // en sourdine (6e de la clé)
+            Message::new(&HLS_Z, Severity::Error, Family::Hls, "Parsing")
+                .param("playlist", Param::Text("variant:0".into())), // 9 : sans ligne
+        ],
+    );
+    let q = |f: MessageFilter| seqs(&all(&s, &f));
+    assert_eq!(q(on_line("variant:0", 7)), [0, 1, 6, 7, 8]);
+    assert_eq!(q(on_line("variant:0", 8)), [2]);
+    assert_eq!(q(on_line("master", 7)), [4]);
+    assert!(q(on_line("variant:9", 7)).is_empty());
+    assert!(q(on_line("variant:0", 99)).is_empty());
+    assert_eq!(
+        q(MessageFilter {
+            severities: vec![Severity::Error],
+            ..on_line("variant:0", 7)
+        }),
+        [0]
+    );
+    assert!(
+        q(MessageFilter {
+            families: vec![Family::Transport],
+            ..on_line("variant:0", 7)
+        })
+        .is_empty()
+    );
+    assert_eq!(
+        q(MessageFilter {
+            families: vec![Family::Hls],
+            ids: ids(&["hls-y"]),
+            ..on_line("variant:0", 7)
+        }),
+        [1, 6, 7, 8]
+    );
+    // Recherche plein texte (rendu factice : « autre » pour ces identifiants).
+    assert_eq!(
+        q(MessageFilter {
+            text: Some("autre".into()),
+            ..on_line("variant:0", 7)
+        }),
+        [0, 1, 6, 7, 8]
+    );
+    let c = s.message_counts(&on_line("variant:0", 7)).unwrap();
+    assert_eq!((c.errors, c.warnings, c.infos, c.muted), (1, 4, 0, 1));
+    // Ligne 9 : aucune occurrence enregistrée, une en sourdine (jamais « aucun message » muet).
+    assert!(q(on_line("variant:0", 9)).is_empty());
+    let c = s.message_counts(&on_line("variant:0", 9)).unwrap();
+    assert_eq!((c.errors, c.warnings, c.infos, c.muted), (0, 0, 0, 1));
+    let g = s.message_groups(&on_line("variant:0", 9)).unwrap();
+    assert_eq!(
+        g.iter()
+            .map(|g| (g.id.as_str(), g.stored, g.total, g.first_seq))
+            .collect::<Vec<_>>(),
+        [("hls-y", 0, 1, None)]
+    );
+    let c = s
+        .message_counts(&MessageFilter {
+            severities: vec![Severity::Warning],
+            ..on_line("variant:0", 7)
+        })
+        .unwrap();
+    assert_eq!((c.errors, c.warnings, c.infos), (0, 4, 0));
+    assert_eq!(
+        s.message_counts(&on_line("variant:9", 7)).unwrap(),
+        ma_store::MessageCounts::default()
+    );
+    let g = s.message_groups(&on_line("variant:0", 7)).unwrap();
+    let g: Vec<_> = g
+        .iter()
+        .map(|g| (g.id.as_str(), g.severity, g.stored, g.total, g.first_seq))
+        .collect();
+    assert_eq!(
+        g,
+        [
+            ("hls-x", Severity::Error, 1, 1, Some(0)),
+            ("hls-y", Severity::Warning, 4, 5, Some(1))
+        ]
+    );
+    // Rang d'une ligne sous le filtre.
+    let at = s.messages_at(&on_line("variant:0", 7), 2, 10).unwrap();
+    assert_eq!(seqs(&at), [6, 7, 8]);
+    // Sans le filtre : la même sourdine, somme de celle des lignes.
+    let c = s.message_counts(&MessageFilter::default()).unwrap();
+    assert_eq!(c.muted, 2);
 }
 
 #[test]
@@ -1053,4 +1190,29 @@ fn messages_on_reads_the_same_page_on_the_given_lane() {
     assert_eq!(on, s.messages(&f, PageFrom::After(2), 4).unwrap());
     assert_eq!(on.len(), 4);
     assert!(on.iter().all(|m| m.seq > 2));
+}
+
+/// Revue finale de M8a (C1) : un paramètre texte qui cite une URL à identifiants est gardé sans
+/// eux, quel que soit le producteur du message.
+#[test]
+fn stored_text_params_lose_url_userinfo() {
+    const NET: MsgDef = MsgDef {
+        id: "net-status",
+        params: &["url", "detail"],
+    };
+    let (_w, s) = store();
+    push_all(
+        &s,
+        [Message::new(&NET, Severity::Error, Family::Hls, "net")
+            .param("url", Param::Text("https://user:s3cr3t@h.example/k".into()))
+            .param("detail", Param::Text("GET //user:s3cr3t@h/x".into()))],
+    );
+    let got = all(&s, &MessageFilter::default());
+    assert_eq!(got.len(), 1);
+    let shown = format!("{:?}", got[0]);
+    assert!(
+        !shown.contains("s3cr3t") && !shown.contains("user"),
+        "{shown}"
+    );
+    assert!(shown.contains("https://h.example/k"), "{shown}");
 }

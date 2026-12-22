@@ -358,7 +358,9 @@ fn es_index(args: &Args) -> Result<String, String> {
         .and_then(|mut f| f.read(&mut head))
         .map_err(|e| format!("lecture : {e}"))?;
     let codec = detect_es(&head[..n]).ok_or("ES brut non reconnu")?;
-    let file = FileSource::open(&args.file).map_err(|e| format!("ouverture : {e}"))?;
+    let file = FileSource::open(&args.file)
+        .map(ma_io::Source::File)
+        .map_err(|e| format!("ouverture : {e}"))?;
     let store = workspace(args)?
         .create_store(StoreOptions::default())
         .map_err(|e| format!("base : {e}"))?;

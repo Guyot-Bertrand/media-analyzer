@@ -1,4 +1,4 @@
-//! Indexation complète (AU, PCR, structure) d'une source en mémoire, sur une base de travail
+//! Indexation complète (AU, PCR, structure, événements) d'une source en mémoire, sur une base de travail
 //! neuve par entrée (un espace de travail temporaire partagé par les entrées).
 #![no_main]
 
@@ -9,7 +9,7 @@ use std::time::Duration;
 use libfuzzer_sys::fuzz_target;
 use ma_core::VecSink;
 use ma_io::testing::MemSource;
-use ma_store::{StoreOptions, Workspace};
+use ma_store::{MAX_EVENT_PAYLOAD, ReadLane, StoreOptions, Workspace};
 use ma_ts::{IndexOptions, PacketFormat, TsIndex, detect_format, index};
 
 fn workspace() -> &'static Arc<Workspace> {
@@ -51,6 +51,18 @@ fuzz_target!(|data: &[u8]| {
         );
         let _ = out.reference_video(t.program);
     }
+    // Événements relevés (ID3, SCTE-35) : charge bornée, rangs contigus.
+    let events = out
+        .store()
+        .events(ReadLane::Query, 0, u32::MAX, None)
+        .unwrap_or_default();
+    assert!(
+        events
+            .iter()
+            .enumerate()
+            .all(|(k, e)| e.seq == k as u64 + 1 && e.payload.len() <= MAX_EVENT_PAYLOAD),
+        "événements non contigus ou charge non bornée"
+    );
     for (pid, _codec) in out.videos() {
         let _ = out.store().pcrs(pid, 0, u64::MAX);
         let _ = out.segments(pid);

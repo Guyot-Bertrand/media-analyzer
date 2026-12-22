@@ -26,6 +26,7 @@ use ma_core::{Message, TrackHorizon, TrackSegment, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
+use crate::events::{self, EventRow};
 use crate::params::{self, ParamSetRow};
 use crate::report::ReportWriter;
 use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
@@ -61,7 +62,8 @@ pub const MAX_UNCOMMITTED_BATCHES: usize = WRITE_QUEUE + MAX_BATCHES_PER_COMMIT;
 /// Statistiques de l'écrivain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriterStats {
-    /// Lignes écrites (images, PCR, pistes, unités, messages, résultats TR et débits).
+    /// Lignes écrites (images, PCR, pistes, unités, événements, messages, résultats TR et
+    /// débits).
     pub rows: u64,
     /// Transactions validées.
     pub commits: u64,
@@ -69,6 +71,81 @@ pub struct WriterStats {
     pub max_queue: usize,
     /// Temps passé à écrire et valider (hors `commit_delay`).
     pub busy: Duration,
+    /// Troncatures du journal `-wal` réussies (fin d'indexation, [`crate::Store::index_done`]).
+    pub wal_truncations: u64,
+    /// Troncatures du journal remises à plus tard : un lecteur tenait un instantané (ou le point
+    /// de contrôle a échoué), l'écrivain n'a pas attendu.
+    pub wal_truncations_deferred: u64,
+}
+
+/// Attente au plus d'un lecteur par le point de contrôle qui tronque le journal : l'écrivain
+/// n'attend pas (un lecteur qui tient un instantané reporte la troncature).
+const TRUNCATE_BUSY_TIMEOUT: Duration = Duration::ZERO;
+/// Délai d'attente de l'écrivain de SQLite rétabli après le point de contrôle (celui que
+/// `rusqlite` pose à l'ouverture).
+const WRITER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Intervalle entre deux essais d'une troncature remise à plus tard (écrivain inoccupé).
+const TRUNCATE_RETRY: Duration = Duration::from_millis(500);
+/// Essais rapprochés d'une troncature remise à plus tard, après le premier (après chaque
+/// transaction, ou toutes les [`TRUNCATE_RETRY`] écrivain inoccupé).
+const TRUNCATE_RETRIES: u32 = 10;
+/// Ensuite, intervalle des essais espacés, écrivain inoccupé seulement, jusqu'à la réussite (la
+/// fermeture de la base supprime ses fichiers : rien à tronquer après).
+const TRUNCATE_SLOW_RETRY: Duration = Duration::from_secs(10);
+
+/// Troncature du journal remise à plus tard (un lecteur tenait un instantané).
+#[derive(Debug, Default)]
+struct Deferred {
+    /// Une troncature attend.
+    pending: bool,
+    /// Essais rapprochés restants (0 : essais espacés).
+    fast: u32,
+}
+
+impl Deferred {
+    /// Attente de la file : bloquante sans troncature en attente, sinon jusqu'au prochain essai.
+    fn wait(&self) -> Option<Duration> {
+        match (self.pending, self.fast) {
+            (false, _) => None,
+            (true, 0) => Some(TRUNCATE_SLOW_RETRY),
+            (true, _) => Some(TRUNCATE_RETRY),
+        }
+    }
+
+    /// Fin de l'indexation reçue : premier essai.
+    fn start(&mut self, conn: &Connection, shared: &Shared) {
+        if truncate_wal(conn, shared) {
+            *self = Deferred::default();
+        } else {
+            if !self.pending {
+                eprintln!(
+                    "ma-store : troncature du journal -wal remise à plus tard (un lecteur tient un instantané)"
+                );
+            }
+            self.pending = true;
+            self.fast = TRUNCATE_RETRIES;
+        }
+    }
+
+    /// Nouvel essai ; `idle` : écrivain inoccupé (les essais espacés ne se font qu'alors).
+    fn retry(&mut self, conn: &Connection, shared: &Shared, idle: bool) {
+        if !self.pending || (self.fast == 0 && !idle) {
+            return;
+        }
+        if truncate_wal(conn, shared) {
+            *self = Deferred::default();
+            return;
+        }
+        if self.fast > 0 {
+            self.fast -= 1;
+            if self.fast == 0 {
+                eprintln!(
+                    "ma-store : troncature du journal -wal toujours remise, essais espacés de {} s",
+                    TRUNCATE_SLOW_RETRY.as_secs()
+                );
+            }
+        }
+    }
 }
 
 /// Lot envoyé à l'écrivain.
@@ -84,12 +161,16 @@ pub(crate) enum Cmd {
     /// dépendent.
     ParamSets(Vec<ParamSetRow>),
     Tracks(Vec<TrackRow>),
-    /// Unités, segments de leurs pistes (remplacés) et horizons de pistes.
+    /// Unités, segments de leurs pistes (remplacés), horizons de pistes, et événements relevés
+    /// sur ces unités (joints à l'envoi de la publication, jamais un petit lot de plus).
     Units {
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
         horizons: Vec<(u16, TrackHorizon)>,
+        events: Vec<EventRow>,
     },
+    /// Événements seuls (lot de `MAX_BATCH_ROWS` lignes et `EVENT_BATCH_BYTES` octets au plus).
+    Events(Vec<EventRow>),
     /// Messages du rapport de l'analyse `run` (lot de `MESSAGE_BATCH` au plus).
     Messages {
         run: RunId,
@@ -124,6 +205,9 @@ pub(crate) enum Cmd {
     RebuildSearch(Arc<dyn TextRenderer>, Sender<()>),
     /// Répondre quand tout ce qui précède est validé.
     Flush(Sender<()>),
+    /// Fin de l'indexation : une fois validé ce qui précède, tronquer le journal `-wal`
+    /// (`wal_checkpoint(TRUNCATE)`), sans attendre un lecteur.
+    IndexDone,
     /// Crochet de test (`Store::hold_writer`, feature `test-hooks`) : l'écrivain attend ici
     /// que l'expéditeur soit lâché (ou l'arrêt), dans la transaction en cours.
     #[cfg(feature = "test-hooks")]
@@ -193,6 +277,8 @@ pub(crate) struct Shared {
     rows: AtomicU64,
     max_queue: AtomicUsize,
     busy_ns: AtomicU64,
+    wal_truncations: AtomicU64,
+    wal_deferred: AtomicU64,
     /// Erreur qui a arrêté l'écrivain (rendue par toute opération suivante).
     failure: Mutex<Option<Arc<rusqlite::Error>>>,
 }
@@ -301,6 +387,8 @@ impl Shared {
             commits: self.commit_seq(),
             max_queue: self.max_queue.load(Ordering::Relaxed),
             busy: Duration::from_nanos(self.busy_ns.load(Ordering::Relaxed)),
+            wal_truncations: self.wal_truncations.load(Ordering::Relaxed),
+            wal_truncations_deferred: self.wal_deferred.load(Ordering::Relaxed),
         }
     }
 
@@ -320,6 +408,8 @@ struct Pending {
     horizons: Vec<(u16, TrackHorizon)>,
     /// La transaction écrit des unités ou des segments de piste.
     units: bool,
+    /// Fin de l'indexation reçue : tronquer le journal après la validation.
+    truncate_wal: bool,
     flushes: Vec<Sender<()>>,
     rows: u64,
 }
@@ -333,7 +423,24 @@ pub(crate) fn run(
     mut report: ReportWriter,
 ) {
     let mut live = LiveRuns::default();
-    while let Ok(first) = rx.recv() {
+    // Essais restants d'une troncature du journal remise à plus tard.
+    let mut deferred = Deferred::default();
+    loop {
+        let first = match deferred.wait() {
+            None => match rx.recv() {
+                Ok(c) => c,
+                Err(_) => return,
+            },
+            Some(d) => match rx.recv_timeout(d) {
+                Ok(c) => c,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Inoccupé : nouvel essai.
+                    deferred.retry(&conn, shared, true);
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            },
+        };
         let mut cmds = vec![first];
         while cmds.len() < MAX_BATCHES_PER_COMMIT {
             match rx.try_recv() {
@@ -374,6 +481,12 @@ pub(crate) fn run(
             return;
         }
         publish(shared, &pending);
+        // Avant les réponses des `flush` : un `flush` après `index_done` voit la troncature faite.
+        if pending.truncate_wal {
+            deferred.start(&conn, shared);
+        } else {
+            deferred.retry(&conn, shared, false);
+        }
         for f in pending.flushes {
             let _ = f.send(());
         }
@@ -471,7 +584,10 @@ fn apply(
             mut rows,
             segments,
             horizons,
+            events,
         } => {
+            events::insert(tx, &events)?;
+            p.rows += events.len() as u64;
             // Par (PID, rang) : chaque piste remplit ses pages d'affilée (unités de plusieurs
             // pistes entrelacées dans l'ordre du fichier : pages moins pleines, base plus grosse).
             rows.sort_unstable_by_key(|u| (u.pid, u.seq));
@@ -480,6 +596,10 @@ fn apply(
             p.units |= !rows.is_empty() || !segments.is_empty();
             p.rows += (rows.len() + segments.len()) as u64;
             p.horizons.extend(horizons);
+        }
+        Cmd::Events(rows) => {
+            events::insert(tx, &rows)?;
+            p.rows += rows.len() as u64;
         }
         Cmd::Messages { run, msgs } => {
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
@@ -526,6 +646,7 @@ fn apply(
             p.flushes.push(reply);
         }
         Cmd::Flush(reply) => p.flushes.push(reply),
+        Cmd::IndexDone => p.truncate_wal = true,
         // Retenue : faite par `write`, dans la transaction en cours.
         #[cfg(feature = "test-hooks")]
         Cmd::Hold(_) => {}
@@ -533,6 +654,27 @@ fn apply(
         Cmd::Inspect(f) => f(tx),
     }
     Ok(())
+}
+
+/// Tronque le journal `-wal` (`wal_checkpoint(TRUNCATE)`) hors transaction, sans attendre de
+/// lecteur ; vrai si c'est fait. Remise à plus tard (faux, comptée dans
+/// `wal_truncations_deferred`) si un lecteur tient un instantané ou si le point de contrôle
+/// échoue : jamais une erreur de l'écrivain, l'indexation n'en dépend pas.
+fn truncate_wal(conn: &Connection, shared: &Shared) -> bool {
+    let done = conn.busy_timeout(TRUNCATE_BUSY_TIMEOUT).is_ok()
+        && conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .is_ok_and(|busy| busy == 0);
+    let _ = conn.busy_timeout(WRITER_BUSY_TIMEOUT);
+    let counter = if done {
+        &shared.wal_truncations
+    } else {
+        &shared.wal_deferred
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+    done
 }
 
 /// Publie les effets validés : les lignes de chaque piste (préfixe contigu, plages au-delà d'un

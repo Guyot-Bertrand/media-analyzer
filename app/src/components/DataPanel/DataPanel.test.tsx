@@ -7,7 +7,7 @@ import { syntheticFrameItem, type SyntheticNav } from "../../test/fixtures/synth
 import { renderWithApp } from "../../test/render";
 import type { RenderLocale } from "../../i18n/locale";
 import { formatInt } from "../../i18n/format";
-import type { AlignRuleName, TrackKindName, UnitKindName } from "@contract";
+import type { AlignRuleName, TrackKindName, TrackUnitsView, UnitKindName } from "@contract";
 import { makeBundles } from "../../i18n/bundles";
 import { DataPanel } from "./DataPanel";
 
@@ -263,6 +263,30 @@ describe("data panel", () => {
     );
     await waitFor(() => expect(value("data-track-audio")).toContain("0x0101"));
     expect(screen.queryAllByRole("alert")).toEqual([]);
+  });
+
+  // Revue finale de M8a (T20) : une piste ID3 (`stream_type` 0x15) est faite de PES ; sans unité
+  // dans l'image, elle dit « 0 PES », jamais « 0 section ».
+  test("an id3 data track counts pes units, never sections", async () => {
+    const nav = syntheticDataEngine();
+    nav.transport.on("alignment", (r) => {
+      const a = syntheticAlignment(r.video, r.pres_idx, { type: "complete" });
+      const id3: TrackUnitsView = {
+        pid: 0x01f5,
+        kind: { type: "data" },
+        unit: "pes",
+        rule: "starts_in",
+        status: { type: "complete" },
+        units: [],
+        unplaced: 0,
+      };
+      return { type: "ready", session: r.session, value: { ...a, tracks: [...a.tracks, id3] } };
+    });
+    renderPanel(nav);
+    await openTab(/Transport/);
+    await waitFor(() => expect(value("data-track-data")).toContain("0x01F5"));
+    expect(value("data-track-data")).toContain("0 PES");
+    expect(value("data-track-data")).not.toContain("section");
   });
 
   test("near discontinuity of a track is shown in its row", async () => {

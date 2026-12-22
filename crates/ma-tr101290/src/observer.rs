@@ -80,7 +80,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ma_core::{Indicator, Message, MessageSink};
+use ma_core::{Discontinuities, Indicator, Message, MessageSink};
 use ma_store::{
     HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS, OccurrencePos, ReadLane, RunId, RunKind, RunReporter,
     RunStatus, Store, StoreError, StoreSink, TrBatch, TrStateRow, TrSummaryRow,
@@ -279,6 +279,20 @@ impl TrObserver {
             probes: 0,
             state_rows: 0,
         }
+    }
+
+    /// Discontinuités déclarées hors bande : voir [`TrAnalyzer::set_discontinuities`].
+    #[must_use]
+    pub fn with_discontinuities(mut self, d: &Arc<Discontinuities>) -> TrObserver {
+        self.analyzer.set_discontinuities(d);
+        self
+    }
+
+    /// Limites reconstituées : voir [`TrAnalyzer::set_soft_boundaries`].
+    #[must_use]
+    pub fn with_soft_boundaries(mut self, b: &Arc<[u64]>) -> TrObserver {
+        self.analyzer.set_soft_boundaries(b);
+        self
     }
 
     #[must_use]

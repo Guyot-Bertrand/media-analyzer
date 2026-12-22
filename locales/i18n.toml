@@ -18,6 +18,8 @@ same_text = [
     "data-stat-intra",
     "data-track-scte35",
     "data-tref",
+    "export-rendition-audio",
+    "export-rendition-lang",
     "fmt-h264",
     "fmt-hevc",
     "fmt-mpeg2",
@@ -26,9 +28,13 @@ same_text = [
     "nav-mode-rap",
     "set-gops-unit",
     "set-grp-interface",
+    "set-sec-ott",
     "thumb-tip-pts",
     "tr-pid",
+    "tree-manifest-named",
     "tree-program-info",
+    "tree-rendition-audio",
+    "tree-rendition-lang",
     "video-mode-hardware",
     "video-slices",
     "video-tiles",
@@ -109,6 +115,37 @@ same_text = [
     "export-view-kind-audio",
     "export-view-multiplex",
 
+    # Onglets Segments et Variantes (M8a) : termes identiques dans les deux langues (« Segments »,
+    # « URI », « PID », « Type », « Version », « Codecs », « Action », « base »).
+    "al-base-mark",
+    "ev-col-segment",
+    "ev-col-type",
+    "seg-col-uri",
+    "seg-detail-col-pid",
+    "seg-detail-col-table",
+    "seg-detail-col-version",
+    "seg-detail-title",
+    "seg-event-source-segment",
+    "seg-sub-segments",
+    "seg-total",
+    "tab-segments",
+    "vs-align-base",
+    "vs-col-action",
+    "vs-col-codecs",
+    "vs-col-segments",
+    "vs-segments",
+    # Données et Transport d'une variante (M8a, Tâche 18) : « Segment », « URI », « URL », « Format »,
+    # « Type », « Codecs », « Playlist », « Index ».
+    "data-group-segment",
+    "data-man-format",
+    "data-man-type",
+    "data-man-url",
+    "data-seg-uri",
+    "data-var-access",
+    "data-var-codecs",
+    "tr-seg-index",
+    "tr-seg-label",
+
     # Gabarits sans mot à traduire (variables, ponctuation, symboles, touches).
     "analysis-kind-tr101290",
     "analysis-list-separator",
@@ -122,6 +159,8 @@ same_text = [
     "key-right",
     "recent-size-unknown",
     "report-family-tr101290",
+    "report-family-hls",
+    "export-family-hls",
     "report-group-count",
     "report-row-hover-tip",
     "report-total",
@@ -162,6 +201,11 @@ same_text = [
 [[dynamic_prefixes]]
 prefix = "analysis-kind-"
 file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
+
+[[dynamic_prefixes]]
+prefix = "tree-rendition-"
+file = "app/src/components/StructureTree/StructureTree.tsx"
+needle = "tree-rendition-${"
 
 [[dynamic_prefixes]]
 prefix = "rail-"
@@ -435,3 +479,7 @@ file = "app/src/components/Tabs/tabs.ts"
 suffix = "-tip"
 file = "app/src/components/AppShell/AppShell.tsx"
 
+
+[[dynamic_prefixes]]
+prefix = "open-url-err-"
+file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"

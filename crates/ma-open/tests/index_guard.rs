@@ -115,6 +115,22 @@ const ADDED_AFTER: &[(&str, &str)] = &[
         "ts_two_videos",
         "deux vidéos dans un programme, alignement de DATA.ALIGN.01 (M8-0, Tâche 4)",
     ),
+    (
+        "bars_vbr",
+        "mire à débit variable, arrivée extrapolée de RPT.ARRIVAL.02 (M8a, Tâche 9)",
+    ),
+    (
+        "hls_ts_ref",
+        "dossier HLS de référence, servi en HTTP aux tests e2e (M8a, Tâche 20)",
+    ),
+    (
+        "hls_ts_faults",
+        "dossier HLS à défauts, dérivé de hls_ts_ref (M8a, Tâche 20)",
+    ),
+    (
+        "hls_ts_window",
+        "dossier HLS dont la playlist ne liste qu'une fenêtre, reconstitution (M8a, Tâche 20)",
+    ),
 ];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].
@@ -237,8 +253,12 @@ fn es_codec(e: &CorpusEntry) -> Codec {
 }
 
 fn index_es(e: &CorpusEntry, path: &Path, level: SyntaxLevel) -> FileIndex {
-    let mut f =
-        EsFile::start_with_syntax(FileSource::open(path).unwrap(), es_codec(e), store(), level);
+    let mut f = EsFile::start_with_syntax(
+        ma_io::Source::File(FileSource::open(path).unwrap()),
+        es_codec(e),
+        store(),
+        level,
+    );
     f.join().unwrap();
     let idx = f.index();
     let t = track(idx.published(), |i, h| {

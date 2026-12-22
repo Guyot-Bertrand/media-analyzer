@@ -4,6 +4,7 @@
 
 mod cache;
 mod head;
+mod health;
 mod locality;
 mod source;
 #[cfg(any(test, feature = "testing"))]
@@ -12,7 +13,8 @@ pub mod testing;
 use std::io;
 
 pub use cache::{BlockCache, CacheConfig, IoStats};
-pub use head::{HeadError, PROBE_BYTES, Source, read_head};
+pub use head::{HeadError, PROBE_BYTES, Source, SourceImpl, read_head};
+pub use health::{REVALIDATE_EVERY, SourceHealth};
 pub use locality::{Locality, fs_locality, path_locality};
 pub use source::{FileIdentity, FileSource};
 
@@ -32,6 +34,31 @@ pub enum IoError {
     /// Erreur du système d'exploitation.
     #[error(transparent)]
     Os(#[from] io::Error),
+    /// Échec d'une requête réseau (source HTTP ou segmentée).
+    #[error("réseau : {kind:?} ({url})")]
+    Net { kind: NetErrorKind, url: String },
+}
+
+/// Genre d'échec d'une requête réseau ([`IoError::Net`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetErrorKind {
+    /// Hôte injoignable (résolution, connexion refusée ou coupée).
+    Unreachable,
+    /// Délai dépassé (connexion, en-têtes ou corps).
+    Timeout,
+    /// Statut HTTP d'échec.
+    Status(u16),
+    /// Certificat refusé (TLS).
+    Certificate,
+    /// Réponse non conforme au protocole.
+    Protocol,
+    /// Corps au-delà du plafond de l'appel.
+    TooLarge,
+    /// Requête annulée.
+    Cancelled,
+    /// URI refusée sans requête par la règle d'origine : un manifeste distant ne désigne que des
+    /// ressources HTTP(S), jamais un fichier local (`file://`).
+    Refused,
 }
 
 impl IoError {
@@ -53,7 +80,11 @@ impl From<IoError> for io::Error {
     fn from(e: IoError) -> Self {
         match e {
             IoError::Truncated { .. } => io::Error::new(io::ErrorKind::UnexpectedEof, e),
-            IoError::Modified => io::Error::other(e),
+            IoError::Net {
+                kind: NetErrorKind::Timeout,
+                ..
+            } => io::Error::new(io::ErrorKind::TimedOut, e),
+            IoError::Modified | IoError::Net { .. } => io::Error::other(e),
             IoError::InvalidData(_) => io::Error::new(io::ErrorKind::InvalidData, e),
             IoError::Os(inner) => inner,
         }
@@ -70,7 +101,28 @@ pub trait ReadAt: Send + Sync {
     }
 
     /// Lit à partir de `offset`. Une lecture courte signifie la fin du fichier.
+    ///
+    /// Un enveloppant (cache, barrière, compteur) doit aussi transmettre
+    /// [`ReadAt::resume_point`] et [`ReadAt::failure_start`] à la source qu'il enveloppe : sans
+    /// eux, une passe s'arrête au premier segment perdu au lieu de le sauter.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError>;
+
+    /// Après une lecture en échec qui commençait à `failed_offset` : octet où reprendre la
+    /// lecture séquentielle, ou `None` (arrêt). Défaut `None` ; [`Source`] y rend
+    /// [`Source::resume_after`] (une source segmentée y marque le segment perdu et déclare une
+    /// discontinuité).
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        let _ = failed_offset;
+        None
+    }
+
+    /// Début du premier segment en échec à partir de celui qui contient `offset` : une lecture
+    /// de `[offset, début)` ne touche que des segments sains. Défaut `None` ; [`Source`] y rend
+    /// [`Source::failed_segment_start`].
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        let _ = offset;
+        None
+    }
 }
 
 #[cfg(test)]
@@ -90,6 +142,12 @@ mod tests {
         );
         assert_eq!(k(IoError::Modified), ErrorKind::Other);
         assert_eq!(k(IoError::InvalidData("x")), ErrorKind::InvalidData);
+        let net = |kind| IoError::Net {
+            kind,
+            url: "http://h/".into(),
+        };
+        assert_eq!(k(net(NetErrorKind::Timeout)), ErrorKind::TimedOut);
+        assert_eq!(k(net(NetErrorKind::Status(500))), ErrorKind::Other);
         assert_eq!(
             k(IoError::Os(Error::from(ErrorKind::NotFound))),
             ErrorKind::NotFound

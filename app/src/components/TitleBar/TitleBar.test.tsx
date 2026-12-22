@@ -20,6 +20,7 @@ function renderBar(
       hidden={{ structure: false, report: false, data: false }}
       onTogglePanel={() => undefined}
       onOpen={() => undefined}
+      onOpenUrl={() => undefined}
       onOpenRecent={o.onOpenRecent ?? (() => undefined)}
       onCloseFile={() => undefined}
       onSettings={() => undefined}
@@ -43,17 +44,17 @@ function fileMenuEntries(): string[] {
 describe("quit entry of the file menu", () => {
   test.each(["foreground", "window"] as const)("present in %s mode", (mode) => {
     renderBar({ version: "0.6.0", mode, token: false });
-    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Quitter l’application"]);
+    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…", "Quitter l’application"]);
   });
 
   test.each(["serve", "dev"] as const)("absent in %s mode", (mode) => {
     renderBar({ version: "0.6.0", mode, token: false });
-    expect(fileMenuEntries()).toEqual(["Ouvrir…"]);
+    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…"]);
   });
 
   test("absent while the mode is unknown", () => {
     renderBar(null);
-    expect(fileMenuEntries()).toEqual(["Ouvrir…"]);
+    expect(fileMenuEntries()).toEqual(["Ouvrir…", "Ouvrir une URL…"]);
   });
 });
 

@@ -209,7 +209,7 @@ describe("open flow", () => {
     expect(screen.getByTestId("titlebar-opening").querySelector(".titlebar-opening-text")).not.toBeNull();
     // Pendant l'ouverture, le menu Fichier ne propose pas de fermer le fichier qui va être remplacé.
     fireEvent.click(screen.getByRole("button", { name: "Fichier" }));
-    expect(screen.getByRole("menuitem", { name: /Ouvrir/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /^Ouvrir…/ })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /Fermer le fichier/ })).toBeNull();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     // Ancien fichier fermé, nouveau en cours d'ouverture, puis prêt : même écran principal.

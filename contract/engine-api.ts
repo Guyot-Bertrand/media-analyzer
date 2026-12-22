@@ -95,6 +95,66 @@ export const MEAN_RATE_WINDOW_S_MIN = 1;
 export const MEAN_RATE_WINDOW_S_MAX = 600;
 
 /**
+ * Valeur minimale de `network.connect_timeout_ms` (ramenée à la borne).
+ */
+export const CONNECT_TIMEOUT_MS_MIN = 100;
+
+/**
+ * Valeur maximale de `network.connect_timeout_ms` (ramenée à la borne).
+ */
+export const CONNECT_TIMEOUT_MS_MAX = 60000;
+
+/**
+ * Valeur de `network.connect_timeout_ms` quand la section `network` est absente.
+ */
+export const CONNECT_TIMEOUT_MS_DEFAULT = 3000;
+
+/**
+ * Valeur minimale de `network.read_timeout_ms` (ramenée à la borne).
+ */
+export const READ_TIMEOUT_MS_MIN = 500;
+
+/**
+ * Valeur maximale de `network.read_timeout_ms` (ramenée à la borne).
+ */
+export const READ_TIMEOUT_MS_MAX = 120000;
+
+/**
+ * Valeur de `network.read_timeout_ms` quand la section `network` est absente.
+ */
+export const READ_TIMEOUT_MS_DEFAULT = 10000;
+
+/**
+ * Valeur maximale de `network.retries` (ramenée à la borne ; minimum 0).
+ */
+export const RETRIES_MAX = 5;
+
+/**
+ * Valeur de `network.retries` quand la section `network` est absente.
+ */
+export const RETRIES_DEFAULT = 2;
+
+/**
+ * Valeur minimale de `workspace.max_size_mib` (ramenée à la borne).
+ */
+export const MAX_SIZE_MIB_MIN = 1024;
+
+/**
+ * Valeur maximale de `workspace.max_size_mib` (ramenée à la borne).
+ */
+export const MAX_SIZE_MIB_MAX = 1048576;
+
+/**
+ * Valeur de `workspace.max_size_mib` quand la section `workspace` est absente.
+ */
+export const MAX_SIZE_MIB_DEFAULT = 20480;
+
+/**
+ * Valeur maximale de `ott.align_tolerance_ms` (ramenée à la borne ; 0 : automatique).
+ */
+export const ALIGN_TOLERANCE_MS_MAX = 1000;
+
+/**
  * Session du moteur : compteur du processus à partir de 1, jamais réutilisé.
  */
 export type SessionId = number;
@@ -138,7 +198,7 @@ export type NotReadyReason = "opening" | "not_published" | "not_committed" | "in
 /**
  * Raison d'un `ApiError::Unsupported` : ce que le fichier n'a pas pour l'opération demandée.
  */
-export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8";
+export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8" | "not_ott" | "encrypted";
 
 /**
  * Raison d'un `ApiError::NotDecodable`.
@@ -149,7 +209,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -159,7 +219,12 @@ export type FrameIndex = { "order": "pres", pres_idx: number, } | { "order": "de
 /**
  * Erreur d'une méthode du moteur.
  */
-export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, };
+export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind,
+/**
+ * Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
+ * playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
+ */
+net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -199,7 +264,7 @@ export type JobStep = "waiting_for_index" | "waiting_for_slot" | "reading" | "wr
 /**
  * Genre d'analyse enregistrée.
  */
-export type AnalysisKind = "tr101290" | "bitrate" | "syntax";
+export type AnalysisKind = "tr101290" | "bitrate" | "syntax" | "manifest";
 
 /**
  * Analyse enregistrée produite par une tâche.
@@ -226,7 +291,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -355,7 +420,7 @@ export type DecodeNotice = { "type": "fell_back_to_software", pres_idx: number |
 /**
  * Événement du canal unique du moteur.
  */
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "resync" };
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "tls_insecure", session: SessionId, host: string, } | { "type": "resync" };
 
 /**
  * Langue de l'interface.
@@ -412,7 +477,7 @@ export type AnalysisSettings = { launch: LaunchPolicy, };
 export type ReportSettings = {
 /**
  * Nombre de messages par code au-delà duquel les suivants sont mis en sourdine ; 0 : pas de
- * sourdine. Pris en compte à la prochaine ouverture.
+ * sourdine. Appliqué aussitôt, y compris à la session ouverte.
  */
 mute_after: number, };
 
@@ -464,7 +529,19 @@ export type Settings = { version: number, ui: UiSettings, video: VideoSettings, 
 /**
  * Réglages des journaux ; `None` : valeurs par défaut (section `[logs]` absente du fichier).
  */
-logs?: LogSettings | null, };
+logs?: LogSettings | null,
+/**
+ * Ajout v1 (M8a) : réseau ; `None` : valeurs par défaut.
+ */
+network?: NetworkSettings | null,
+/**
+ * Ajout v1 (M8a) : espace de travail ; `None` : valeurs par défaut.
+ */
+workspace?: WorkspaceSettings | null,
+/**
+ * Ajout v1 (M8a) : sources OTT ; `None` : valeurs par défaut.
+ */
+ott?: OttSettings | null, };
 
 /**
  * Codec d'une piste vidéo.
@@ -599,12 +676,42 @@ analyzed: boolean, video: number | null,
 /**
  * Ce que le moteur analyse du flux ([`StreamAnalysisName`]).
  */
-analysis: StreamAnalysisName, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
+analysis: StreamAnalysisName, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, } | { "type": "manifest", format: OttFormatName,
+/**
+ * Une playlist média au moins est en direct.
+ */
+live: boolean,
+/**
+ * Une clé d'une méthode autre que `NONE`.
+ */
+encrypted: boolean, } | { "type": "variant", variant: number, bandwidth: number | null, resolution: [number, number] | null, codecs: string | null,
+/**
+ * Variante de la session ouverte.
+ */
+analyzed: boolean, encrypted: boolean,
+/**
+ * Playlist injoignable (comme `SegmentView.error`).
+ */
+error: string | null,
+/**
+ * Durée listée (somme des `EXTINF`, s).
+ */
+listed_s: number | null,
+/**
+ * Segments reconstitués connus.
+ */
+reconstructed: number | null,
+/**
+ * Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas
+ * mesurée (jamais une estimation ; M8a ne la mesure pas encore).
+ */
+reconstructed_s: number | null, } | { "type": "rendition", rendition: number, kind: RenditionKindName, language: string | null, name: string, analyzed: boolean, };
 
 /**
  * Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
- * `video:0`, `file`), nature, état agrégé et compteurs des messages enregistrés des analyses
- * courantes qui le concernent, lui ou un descendant.
+ * `video:0`, `file` ; M8a : `manifest`, `variant:1`, `rendition:0`), nature, état agrégé et
+ * compteurs des messages enregistrés des analyses courantes qui le concernent, lui ou un
+ * descendant.
  */
 export type StructureNode = { id: string, kind: NodeKind, state: NodeState, errors: number, warnings: number, children: Array<StructureNode>, };
 
@@ -1092,7 +1199,18 @@ grids: Array<SliceGridView>,
 /**
  * HEVC : tiles de l'image.
  */
-tiles: TileGridView | null, };
+tiles: TileGridView | null,
+/**
+ * Ajout v1 (M8a) : segment de la variante où l'image commence (SEG.TABLE.03) ; absent
+ * hors OTT.
+ */
+segment?: SegmentBrief,
+/**
+ * Ajout v1 (M8a) : événements actifs pour l'image (SEG.EVENT.01, SEG.EVENT.02) : unités
+ * ID3 et SCTE-35 rendues par l'alignement de l'image, événements de manifeste de son
+ * segment ; absent sans événement.
+ */
+events?: Array<EventView>, };
 
 /**
  * Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).
@@ -1185,7 +1303,12 @@ seg_hint: number, damaged: boolean, };
 /**
  * Unités d'une piste rattachées à une image.
  */
-export type TrackUnitsView = { pid: number, kind: TrackKindName, rule: AlignRuleName, status: AlignStatusName, units: Array<UnitView>,
+export type TrackUnitsView = { pid: number, kind: TrackKindName,
+/**
+ * Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
+ * PES, pas de sections).
+ */
+unit: UnitKindName, rule: AlignRuleName, status: AlignStatusName, units: Array<UnitView>,
 /**
  * Unités sans instant qui peuvent tomber dans l'image.
  */
@@ -1508,7 +1631,7 @@ runs: Array<number>, };
 /**
  * Famille d'un message.
  */
-export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax";
+export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls";
 
 /**
  * PID retenu par un filtre.
@@ -1526,7 +1649,14 @@ export type ReportFilter = { severities?: Array<Severity>, families?: Array<Fami
 /**
  * Identifiants Fluent.
  */
-ids?: Array<string>, text?: string | null, };
+ids?: Array<string>, text?: string | null,
+/**
+ * Ajout v1 (M8a, Tâche 17c, UI.MANIFEST.01) : messages de cette ligne de cette playlist
+ * seulement (ceux dont `ReportRow::manifest` la désigne). Les compteurs gardent la sourdine
+ * de la ligne (`muted` : ses occurrences non enregistrées ; groupes : `total` les compte) :
+ * enregistrés plus en sourdine égalent le compteur de la ligne dans `ManifestLine`.
+ */
+manifest?: ManifestPos | null, };
 
 /**
  * Début d'une page.
@@ -1595,7 +1725,17 @@ arrival: number | null, cause: CauseRef | null,
  * verdict ne la lit pas) ; absent aussi d'un 2.6 confirmé sans aucune base de temps
  * (RPT.ARRIVAL.01, ajout v1).
  */
-arrival_source?: ArrivalSource, };
+arrival_source?: ArrivalSource,
+/**
+ * Ajout v1 (M8a, RPT.POS.01) : segment de la variante (rang dans la table) du message,
+ * d'après sa position ou son paramètre `segment` ; absent hors OTT.
+ */
+segment?: number,
+/**
+ * Ajout v1 (M8a, RPT.POS.01) : playlist et ligne d'un message de manifeste (paramètres
+ * `playlist` et `line`).
+ */
+manifest?: ManifestPos, };
 
 /**
  * Page du rapport.
@@ -1773,6 +1913,421 @@ lang?: Locale | null, };
  * progression, annulation ; `job_result` de la tâche finie : `JobResult::Unit`).
  */
 export type ExportView = { job: JobId, };
+
+/**
+ * Genre d'échec réseau (`ApiError::Io.net`).
+ */
+export type NetErrorName = "unreachable" | "timeout" | "status" | "certificate" | "protocol" | "too_large" | "cancelled" | "refused";
+
+/**
+ * Échec réseau d'une ouverture ou d'une lecture (`ApiError::Io.net`).
+ */
+export type NetFailure = { kind: NetErrorName,
+/**
+ * Statut HTTP pour `status`.
+ */
+status: number | null,
+/**
+ * URL, sans identifiants.
+ */
+url: string, };
+
+/**
+ * Réglages du réseau (NET.HTTP.04, NET.TLS.01, NET.TLS.02) : valent pour l'ouverture suivante
+ * (le client HTTP est reconstruit à chaque ouverture).
+ */
+export type NetworkSettings = {
+/**
+ * Délai de connexion, TLS compris (ms), de 100 à 60 000.
+ */
+connect_timeout_ms: number,
+/**
+ * Délai de chaque lecture (ms), de 500 à 120 000.
+ */
+read_timeout_ms: number,
+/**
+ * Reprises après une erreur réseau ou un 5xx, de 0 à 5.
+ */
+retries: number,
+/**
+ * Fichier PEM d'autorités ou de certificat de serveur, ajoutés à ceux du système.
+ */
+ca_file?: string | null,
+/**
+ * Ignorer les erreurs de certificat (désactivé par défaut) : chaque hôte ouvert malgré une
+ * erreur laisse `Event::TlsInsecure` et un avertissement `net-tls-insecure` au rapport.
+ */
+insecure_tls: boolean, };
+
+/**
+ * Réglages de l'espace de travail (WORK.MAX.01).
+ */
+export type WorkspaceSettings = {
+/**
+ * Taille maximale des bases et du cache des segments de l'instance (Mio), de 1 024 à
+ * 1 048 576 ; appliquée aussitôt.
+ */
+max_size_mib: number, };
+
+/**
+ * Réglages des sources OTT.
+ */
+export type OttSettings = {
+/**
+ * Reconstituer les segments non listés d'une playlist en direct (HLS.RECON.04).
+ */
+reconstruct: boolean,
+/**
+ * Tolérance de l'alignement des segments entre variantes (ms) ; 0 : automatique
+ * (demi-durée d'image). Ne touche pas l'alignement des pistes d'un programme sur une image.
+ */
+align_tolerance_ms: number, };
+
+/**
+ * Format d'un manifeste.
+ */
+export type OttFormatName = "hls";
+
+/**
+ * Genre d'un rendu (`EXT-X-MEDIA:TYPE`).
+ */
+export type RenditionKindName = "audio" | "video" | "subtitles" | "closed_captions";
+
+/**
+ * État d'un segment de la table (`SEG.TABLE.01`).
+ */
+export type SegmentStateName = "unread" | "cached" | "read" | "missing";
+
+/**
+ * Marque d'un segment.
+ */
+export type SegmentMarkName = "discontinuity" | "init_change" | "period_change" | "after_missing";
+
+/**
+ * Ligne de l'onglet Segments.
+ */
+export type SegmentView = {
+/**
+ * Rang dans la table (à partir de 0).
+ */
+index: number,
+/**
+ * Numéro de séquence (média séquence HLS).
+ */
+seq: number,
+/**
+ * URI résolue, sans identifiants.
+ */
+uri: string,
+/**
+ * Segment reconstitué (absent de la playlist, HLS.RECON.07).
+ */
+reconstructed: boolean,
+/**
+ * Début dans la variante (s) : déclaré (somme des `EXTINF`) ; `None` pour un segment
+ * reconstitué dont le début n'est pas encore connu.
+ */
+start_s: number | null,
+/**
+ * Durée (s) : `EXTINF` d'un segment listé ; mesurée (`measured`) pour un reconstitué
+ * indexé ; `None` sinon.
+ */
+duration_s: number | null,
+/**
+ * `duration_s` est mesurée (segment reconstitué), pas déclarée.
+ */
+measured: boolean,
+/**
+ * Taille (octets) ; `None` tant qu'elle n'est pas connue.
+ */
+size: number | null, state: SegmentStateName,
+/**
+ * Échec d'un segment `missing` : statut HTTP (« 404 ») ou genre (`timeout`,
+ * `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`).
+ */
+error: string | null,
+/**
+ * État agrégé du segment (messages qu'il porte).
+ */
+led: NodeState, errors: number, warnings: number,
+/**
+ * Événements du segment (d'octets et de manifeste).
+ */
+events: number,
+/**
+ * 1re image (ordre de décodage, piste montrée) qui commence dans le segment ; `None` tant
+ * qu'aucune n'est indexée.
+ */
+first_frame: number | null, marks: Array<SegmentMarkName>, };
+
+/**
+ * Page de la table des segments (`Engine::segments`).
+ */
+export type SegmentPage = {
+/**
+ * Segments de la table.
+ */
+total: number, rows: Array<SegmentView>, };
+
+/**
+ * Paquet marquant d'un segment TS (PAT et PMT en tête, paquets d'événements).
+ */
+export type PsiPacketView = {
+/**
+ * Octet du paquet dans la ressource virtuelle.
+ */
+offset: number,
+/**
+ * Rang du paquet dans la ressource virtuelle.
+ */
+packet: number, pid: number,
+/**
+ * Nom normatif : « PAT », « PMT », « SCTE-35 », « ID3 ».
+ */
+table: string,
+/**
+ * `version_number` d'une section ; `None` pour un PES.
+ */
+version: number | null, };
+
+/**
+ * Genre d'un événement (`SEG.EVENT`).
+ */
+export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_cue";
+
+/**
+ * Source d'un événement.
+ */
+export type EventSourceView = { "type": "bytes", offset: number, track: number, } | { "type": "manifest", line: number, };
+
+/**
+ * Événement relevé.
+ */
+export type EventView = {
+/**
+ * Rang (à partir de 1), ordre de relevé.
+ */
+seq: number, kind: EventKindName, source: EventSourceView,
+/**
+ * Segment de la table : par l'octet (événement d'octets), par la balise (manifeste) ;
+ * `None` hors de la table ou pour un événement non placé.
+ */
+segment: number | null,
+/**
+ * Image (ordre de décodage, piste montrée) qui commence au plus tard à l'octet de
+ * l'événement ; `None` pour un événement de manifeste.
+ */
+frame: number | null,
+/**
+ * Instant dans la variante (s) : événement de manifeste placé ; PTS de l'unité (s) pour
+ * un événement d'octets.
+ */
+time_s: number | null, duration_s: number | null, scheme: string | null, value: string | null, id: string | null,
+/**
+ * Charge utile en hexadécimal (coupée à `MAX_EVENT_PAYLOAD` octets).
+ */
+payload_hex: string,
+/**
+ * Placé dans le temps ; faux : gardé dans la liste, « non placé ».
+ */
+placed: boolean, };
+
+/**
+ * Page des événements (`Engine::events`).
+ */
+export type EventPage = {
+/**
+ * Événements sous le filtre.
+ */
+total: number, rows: Array<EventView>, };
+
+/**
+ * Détail d'un segment (`Engine::segment_detail`) : paquets marquants (les 64 premiers) et
+ * événements.
+ */
+export type SegmentDetail = { index: number, psi: Array<PsiPacketView>, events: Array<EventView>, };
+
+/**
+ * Segment d'une image (`FrameData.segment`, SEG.TABLE.03).
+ */
+export type SegmentBrief = { index: number, seq: number, uri: string, };
+
+/**
+ * Case de la barre de position qui porte des événements.
+ */
+export type OttEventBucket = {
+/**
+ * Position de la case (fraction de la ressource virtuelle, par octet).
+ */
+fraction: number, count: number,
+/**
+ * 1er événement de la case : cible du clic.
+ */
+seq: number,
+/**
+ * Au moins un événement de manifeste dans la case.
+ */
+manifest: boolean, };
+
+/**
+ * Marques de la barre de position d'une variante (`Engine::ott_marks`) : fractions de la
+ * ressource virtuelle (par octet), dans les mêmes cases que `markerBuckets`
+ * (`app/src/components/PositionBar/position.ts`).
+ */
+export type OttMarks = {
+/**
+ * Limites entre segments (une de moins que de segments).
+ */
+boundaries: Array<number>,
+/**
+ * Cases qui portent des événements, dans l'ordre.
+ */
+events: Array<OttEventBucket>,
+/**
+ * Zones `[début, fin)` des segments reconstitués, à teinter (HLS.RECON.07).
+ */
+reconstructed: Array<[number, number]>, };
+
+/**
+ * Playlist d'un manifeste.
+ */
+export type ManifestRef = { "type": "master" } | { "type": "variant", variant: number, } | { "type": "rendition", rendition: number, };
+
+/**
+ * Position d'un message de manifeste : playlist et ligne (à partir de 1).
+ */
+export type ManifestPos = { playlist: ManifestRef, line: number, };
+
+/**
+ * Nature d'une ligne de `ManifestText`.
+ */
+export type ManifestLineKind = { "type": "original", line: number, } | { "type": "reconstructed", segment: number, };
+
+/**
+ * Ligne du texte d'une playlist, avec les messages qui la citent : `errors`, `warnings` et
+ * `infos` comptent toutes les occurrences du contrôle, enregistrées au rapport ou en sourdine
+ * (le rapport filtré sur la ligne en montre la somme : lignes plus `muted`).
+ */
+export type ManifestLine = { kind: ManifestLineKind, text: string, errors: number, warnings: number, infos: number, };
+
+/**
+ * Texte d'une playlist (`Engine::manifest_text`) : texte d'origine intact, lignes
+ * reconstituées insérées à leur place (HLS.RECON.07).
+ */
+export type ManifestText = { uri: string, lines: Array<ManifestLine>, };
+
+/**
+ * Ligne d'une variante du résumé des variantes.
+ */
+export type VariantSummaryRow = { variant: number,
+/**
+ * Libellé technique (résolution, sinon débit ; jamais traduit).
+ */
+label: string, bandwidth: number | null, resolution: [number, number] | null, codecs: string | null,
+/**
+ * Segments listés.
+ */
+segments: number,
+/**
+ * Durée listée (somme des `EXTINF`, s).
+ */
+listed_s: number,
+/**
+ * Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas mesurée
+ * (jamais une estimation présentée comme mesure ; M8a ne la mesure pas encore).
+ */
+reconstructed_s?: number | null, led: NodeState, errors: number, warnings: number, encrypted: boolean,
+/**
+ * Playlist injoignable : comme `SegmentView.error`.
+ */
+error: string | null,
+/**
+ * Variante de la session ouverte.
+ */
+analyzed: boolean,
+/**
+ * Segments hors tolérance de l'alignement (contrôle de fond).
+ */
+misaligned: number, };
+
+/**
+ * Ligne d'un rendu du résumé.
+ */
+export type RenditionSummaryRow = { rendition: number, kind: RenditionKindName, name: string, language: string | null, group_id: string, led: NodeState, analyzed: boolean, };
+
+/**
+ * Résumé des variantes et rendus du manifeste (`Engine::variants`).
+ */
+export type VariantsSummary = { variants: Array<VariantSummaryRow>, renditions: Array<RenditionSummaryRow>,
+/**
+ * Tolérance de l'alignement des segments en vigueur (ms ; 0 : automatique).
+ */
+tolerance_ms: number, };
+
+/**
+ * Ligne de l'alignement des segments entre variantes : une séquence.
+ */
+export type AlignmentRow = { seq: number,
+/**
+ * Hors de la fenêtre listée par la variante de base.
+ */
+reconstructed: boolean,
+/**
+ * 1er PTS mesuré (s), par colonne (ordre de `AlignmentPage.variants`).
+ */
+starts_s: Array<number | null>,
+/**
+ * Écart au début du segment de la variante de base (ms), par colonne.
+ */
+offsets_ms: Array<number | null>, out_of_tolerance: Array<boolean>, };
+
+/**
+ * Page de l'alignement des segments entre variantes (`Engine::segment_alignment`,
+ * HLS.CHECK.07). N'a rien à voir avec l'alignement des pistes d'un programme sur une image.
+ */
+export type AlignmentPage = {
+/**
+ * Une colonne par playlist vidéo distincte : sa 1re variante.
+ */
+variants: Array<number>,
+/**
+ * Autres variantes de la playlist de chaque colonne (mêmes mesures).
+ */
+shared: Array<Array<number>>,
+/**
+ * Variante de base (1re variante vidéo analysable).
+ */
+base: number,
+/**
+ * Séquences mesurées.
+ */
+total: number, rows: Array<AlignmentRow>,
+/**
+ * Tolérance en vigueur (ms ; 0 : automatique, demi-durée d'image).
+ */
+tolerance_ms: number, };
+
+/**
+ * Occupation de l'espace de travail (`Engine::workspace_usage`).
+ */
+export type WorkspaceUsageView = {
+/**
+ * Octets des bases et caches du dossier, toutes instances comprises.
+ */
+used_bytes: number,
+/**
+ * Borne de l'instance (`workspace.max_size_mib`).
+ */
+max_bytes: number | null, free_disk_bytes: number | null,
+/**
+ * « Vider l'espace de travail » permis : aucun contenu ouvert (WORK.EMPTY.01).
+ */
+can_empty: boolean, };
+
+/**
+ * Bilan de `Engine::empty_workspace`.
+ */
+export type CleanupSummary = { removed_files: number, freed_bytes: number, };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
@@ -1975,6 +2530,82 @@ export type ExportReportRequest = { session: SessionId, export: ReportExport, };
 export type ExportViewRequest = { session: SessionId, export: ViewExport, };
 
 /**
+ * `open_url` (M8a) : ferme le contenu courant et ouvre l'URL `url` (`http`, `https` : manifeste
+ * HLS ou ressource TS ; `file` : comme `open`). Rend la nouvelle session sans attendre.
+ */
+export type OpenUrlRequest = { url: string, };
+
+/**
+ * `analyze_variant` (M8a) : analyse la variante `variant` du manifeste de la session (nouvelle
+ * session sur le même manifeste, contrôle de fond gardé). `variant` absent (`null`) : retour au
+ * manifeste seul, aucune variante analysée (même état de manifeste : contrôle, reconstitutions et
+ * client avec identifiants gardés) ; accepté aussi sur une session en ouverture, dont il annule
+ * l'attente.
+ */
+export type AnalyzeVariantRequest = { session: SessionId, variant: number | null, };
+
+/**
+ * `analyze_rendition` (M8a) : ouvre le rendu `rendition` du manifeste (table des segments ;
+ * rendu audio : analyse en M9).
+ */
+export type AnalyzeRenditionRequest = { session: SessionId, rendition: number, };
+
+/**
+ * `segments` (M8a) : page de la table des segments de la variante ouverte.
+ */
+export type SegmentsRequest = { session: SessionId, from: number, count: number, };
+
+/**
+ * `segment_detail` (M8a) : paquets marquants et événements du segment `segment`.
+ */
+export type SegmentDetailRequest = { session: SessionId, segment: number, };
+
+/**
+ * `events` (M8a) : page des événements à partir du rang `from` (à partir de 1), ceux du
+ * segment `segment` s'il est donné.
+ */
+export type EventsRequest = { session: SessionId, from: number, count: number, segment?: number | null, };
+
+/**
+ * `ott_marks` (M8a) : marques de la barre de position (limites des segments, événements en
+ * `buckets` cases, zones reconstituées).
+ */
+export type OttMarksRequest = { session: SessionId, buckets: number, };
+
+/**
+ * `reconstruct` (M8a) : reconstitue les segments de la variante `variant` (même VOD) puis la
+ * rouvre avec eux ; rend la nouvelle session.
+ */
+export type ReconstructRequest = { session: SessionId, variant: number, };
+
+/**
+ * `manifest_text` (M8a) : texte d'une playlist du manifeste, lignes reconstituées insérées.
+ */
+export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef, };
+
+/**
+ * `variants` (M8a) : résumé des variantes et rendus du manifeste.
+ */
+export type VariantsRequest = { session: SessionId, };
+
+/**
+ * `segment_alignment` (M8a) : page de l'alignement des segments entre variantes (HLS.CHECK.07),
+ * sans rapport avec `alignment` (pistes d'un programme sur une image).
+ */
+export type SegmentAlignmentRequest = { session: SessionId, from: number, count: number, };
+
+/**
+ * `workspace_usage` (M8a) : occupation de l'espace de travail (méthode globale).
+ */
+export type WorkspaceUsageRequest = Record<symbol, never>;
+
+/**
+ * `empty_workspace` (M8a) : vide l'espace de travail ; refusé tant qu'un contenu est ouvert
+ * (WORK.EMPTY.01).
+ */
+export type EmptyWorkspaceRequest = Record<symbol, never>;
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -2026,6 +2657,19 @@ export type EngineMethods = {
   bitrate_series: { request: BitrateSeriesRequest, response: Reply<BitrateSeries> },
   export_report: { request: ExportReportRequest, response: Answer<ExportReport> },
   export_view: { request: ExportViewRequest, response: Answer<ExportView> },
+  open_url: { request: OpenUrlRequest, response: SessionId },
+  analyze_variant: { request: AnalyzeVariantRequest, response: SessionId },
+  analyze_rendition: { request: AnalyzeRenditionRequest, response: SessionId },
+  segments: { request: SegmentsRequest, response: Reply<SegmentPage> },
+  segment_detail: { request: SegmentDetailRequest, response: Reply<SegmentDetail> },
+  events: { request: EventsRequest, response: Reply<EventPage> },
+  ott_marks: { request: OttMarksRequest, response: Reply<OttMarks> },
+  reconstruct: { request: ReconstructRequest, response: SessionId },
+  manifest_text: { request: ManifestTextRequest, response: Reply<ManifestText> },
+  variants: { request: VariantsRequest, response: Reply<VariantsSummary> },
+  segment_alignment: { request: SegmentAlignmentRequest, response: Reply<AlignmentPage> },
+  workspace_usage: { request: WorkspaceUsageRequest, response: WorkspaceUsageView },
+  empty_workspace: { request: EmptyWorkspaceRequest, response: CleanupSummary },
 };
 
 /**

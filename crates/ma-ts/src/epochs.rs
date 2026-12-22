@@ -9,8 +9,16 @@
 //! PCR. La première époque de chaque programme commence à l'offset 0 : les pistes y rattachent
 //! leurs premiers paquets, qui précèdent le premier PCR.
 //!
-//! Au plus [`MAX_EPOCHS_PER_PROGRAM`] époques par programme : au-delà (fichier hostile) plus
-//! aucune n'est ouverte, la dernière s'étend jusqu'à la fin.
+//! Une **discontinuité déclarée** hors bande (ressource segmentée : `EXT-X-DISCONTINUITY`,
+//! segment perdu) ouvre une époque **à l'offset du paquet** qui l'atteint ([`Epochs::declare`]),
+//! et non au PCR suivant : l'audio et les sections multiplexés avant ce PCR (cas courant en tête
+//! de segment HLS) appartiennent à la nouvelle époque. Une rupture, une époque : le PCR suivant
+//! du programme l'amorce sans en ouvrir une autre, même s'il porte `discontinuity_indicator`,
+//! recule ou saute.
+//!
+//! Au plus [`MAX_EPOCHS_PER_PROGRAM`] époques par programme : au-delà (fichier hostile, ou plus
+//! de 4 096 discontinuités déclarées) plus aucune n'est ouverte, la dernière s'étend jusqu'à la
+//! fin.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,13 +38,17 @@ pub struct Epoch {
     pub program: u16,
     /// Rang de l'époque dans le programme (0, 1, …).
     pub n: u32,
-    /// Offset du premier PCR de l'époque.
+    /// Offset du premier PCR de l'époque (0 pour la 1re) ; pour une époque ouverte par une
+    /// discontinuité déclarée, offset du paquet qui l'atteint.
     pub first_offset: u64,
     /// `None` : époque ouverte (la dernière, pendant l'indexation).
     pub end_offset: Option<u64>,
     /// Offset du dernier PCR de l'époque, connu quand elle se termine (`None` tant qu'elle est
     /// ouverte) : ce qui suit ce PCR et précède la fin peut déjà appartenir à la base suivante.
     pub last_pcr_offset: Option<u64>,
+    /// Ouverte par une discontinuité déclarée (`Epochs::declare`) : un segment de piste ouvert
+    /// avant elle n'y est jamais reporté (voir `tracks`).
+    pub declared: bool,
 }
 
 /// Dernier PCR vu et premier de l'époque ouverte d'un programme.
@@ -54,11 +66,25 @@ pub struct Epochs {
     /// Programmes modifiés depuis le dernier envoi, et nombre d'époques déjà envoyées.
     dirty: BTreeSet<u16>,
     sent: BTreeMap<u16, usize>,
+    /// Programmes dont l'époque a été ouverte par une discontinuité déclarée et attend son 1er
+    /// PCR : il l'amorce sans en ouvrir une autre.
+    armed: BTreeSet<u16>,
 }
 
 impl Epochs {
     /// PCR (27 MHz, déroulé) du programme vu à `offset`.
     pub fn see_pcr(&mut self, program: u16, offset: u64, pcr: i64, discontinuity: bool) {
+        if !self.armed.is_empty() && self.armed.remove(&program) {
+            // 1er PCR de l'époque déclarée : il l'amorce (une rupture, une époque).
+            self.open.insert(
+                program,
+                Track {
+                    first: (offset, pcr),
+                    last: (offset, pcr),
+                },
+            );
+            return;
+        }
         let new_epoch = match self.open.get(&program) {
             None => true,
             Some(t) => discontinuity || Self::breaks(t, offset, pcr),
@@ -78,6 +104,7 @@ impl Epochs {
                 first_offset: if list.is_empty() { 0 } else { offset },
                 end_offset: None,
                 last_pcr_offset: None,
+                declared: false,
             });
             self.open.insert(
                 program,
@@ -90,6 +117,54 @@ impl Epochs {
         } else if let Some(t) = self.open.get_mut(&program) {
             t.last = (offset, pcr);
         }
+    }
+
+    /// Discontinuité déclarée atteinte par le paquet d'offset `offset` : une époque du programme
+    /// s'ouvre à cet offset ; l'époque close a pour `last_pcr_offset` son dernier PCR. Le PCR
+    /// suivant du programme l'amorce sans en ouvrir une autre ([`Epochs::see_pcr`]). Un
+    /// programme sans PCR encore vu reçoit sa 1re époque, `[0, offset)`, puis celle-ci.
+    ///
+    /// Plafond : au plus [`MAX_EPOCHS_PER_PROGRAM`] époques par programme. Au-delà (plus de
+    /// 4 096 discontinuités déclarées dans un programme, contre 200 000 segments au plus dans une
+    /// playlist), rien n'est ouvert : la dernière époque s'étend jusqu'à la fin. Les vidéos
+    /// ouvrent encore un segment de PTS à chaque déclaration et les pistes sur un recul de plus
+    /// d'1 s : aucune image n'est alors rendue complète avec des unités des deux côtés d'une
+    /// jonction (une unité dont le segment est ambigu rend `NearDiscontinuity`).
+    pub(crate) fn declare(&mut self, program: u16, offset: u64) {
+        let list = self.by_program.entry(program).or_default();
+        if list.is_empty() {
+            if offset == 0 {
+                return;
+            }
+            list.push(Epoch {
+                program,
+                n: 0,
+                first_offset: 0,
+                end_offset: None,
+                last_pcr_offset: None,
+                declared: false,
+            });
+        }
+        if list.len() >= MAX_EPOCHS_PER_PROGRAM
+            || list.last().is_some_and(|l| l.first_offset >= offset)
+        {
+            return;
+        }
+        let last_pcr = self.open.remove(&program).map(|t| t.last.0);
+        if let Some(last) = list.last_mut() {
+            last.end_offset = Some(offset);
+            last.last_pcr_offset = last_pcr;
+        }
+        list.push(Epoch {
+            program,
+            n: u32::try_from(list.len()).unwrap_or(u32::MAX),
+            first_offset: offset,
+            end_offset: None,
+            last_pcr_offset: None,
+            declared: true,
+        });
+        self.armed.insert(program);
+        self.dirty.insert(program);
     }
 
     /// Le PCR recule, ou avance de plus d'1 s au-delà de l'avance attendue au débit de l'époque
@@ -237,6 +312,51 @@ mod tests {
         run(&mut e, 5);
         e.see_pcr(P, 5000, 5 * STEP + 54_000_000, false); // +2 s
         assert_eq!(e.of_program(P).len(), 2);
+    }
+
+    #[ma_trace::covers("SEG.DISC.01")]
+    #[test]
+    fn declared_epoch_opens_at_offset_and_next_pcr_primes_it() {
+        let mut e = Epochs::default();
+        run(&mut e, 5);
+        e.declare(P, 4500);
+        // Le PCR suivant recule, saute et porte `discontinuity_indicator` : une seule époque.
+        e.see_pcr(P, 5000, 0, true);
+        e.see_pcr(P, 6000, STEP, false);
+        let l = e.of_program(P);
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert_eq!((l[1].first_offset, l[1].declared), (4500, true));
+        assert_eq!(
+            (l[0].end_offset, l[0].last_pcr_offset),
+            (Some(4500), Some(4000))
+        );
+        // L'époque déclarée se comporte ensuite comme une autre (recul : nouvelle époque).
+        e.see_pcr(P, 7000, 0, false);
+        assert_eq!(e.of_program(P).len(), 3);
+        assert!(!e.of_program(P)[2].declared);
+        // Programme sans PCR encore vu : sa 1re époque, puis la déclarée.
+        let mut e = Epochs::default();
+        e.declare(P, 1000);
+        e.see_pcr(P, 1200, 0, false);
+        let l = e.of_program(P);
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert_eq!((l[0].first_offset, l[1].first_offset), (0, 1000));
+        e.declare(7, 0);
+        assert_eq!(e.of_program(7).len(), 0);
+    }
+
+    #[ma_trace::covers("SEG.DISC.01")]
+    #[test]
+    fn declared_epochs_are_capped() {
+        let mut e = Epochs::default();
+        e.see_pcr(P, 0, 0, false);
+        for i in 1..5000u64 {
+            e.declare(P, i * 188);
+            e.see_pcr(P, i * 188 + 1, 0, false);
+        }
+        let l = e.of_program(P);
+        assert_eq!(l.len(), MAX_EPOCHS_PER_PROGRAM);
+        assert_eq!(l.last().unwrap().end_offset, None);
     }
 
     #[ma_trace::covers("DATA.ALIGN.01")]

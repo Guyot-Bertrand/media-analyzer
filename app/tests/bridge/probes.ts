@@ -87,10 +87,10 @@ export function absent(selector: string): boolean {
 /** Écran d'accueil. */
 export const WELCOME = '[data-testid="welcome"]';
 
-/** Ferme le fichier (menu Fichier, 2e entrée) : accueil, avec le fichier dans les récents. */
+/** Ferme le fichier (menu Fichier, 3e entrée, après « Ouvrir une URL… ») : accueil, avec le fichier dans les récents. */
 export async function closeFile(d: SweepDriver): Promise<void> {
   await d.click(".titlebar-menus .menu:first-child .menu-button");
-  await d.click(".titlebar-menus .menu:first-child .menu-list > :nth-child(2)");
+  await d.click(".titlebar-menus .menu:first-child .menu-list > :nth-child(3)");
   await d.waitFor("accueil", exists, WELCOME);
   await d.waitFor("fichier récent", exists, '[data-testid="recent-row"]');
 }

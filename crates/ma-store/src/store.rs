@@ -25,6 +25,7 @@ use rusqlite::{Connection, InterruptHandle};
 
 use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
+use crate::events::{self, EventFilter, EventRow};
 use crate::params::{self, ParamSetRow, ParamSetsFor};
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageAt, PageFrom, ReportWriter,
@@ -230,10 +231,12 @@ pub struct Store {
     remove_failures: AtomicUsize,
     /// Un rendu existe : la recherche plein texte est possible.
     searchable: AtomicBool,
+    /// Seuil de sourdine partagé avec l'écrivain (`report::NO_MUTE` : aucune), lu à chaque message.
+    mute_after: Arc<AtomicU32>,
     /// Prochain identifiant d'analyse (à partir de 1).
     next_run: AtomicU32,
     /// Analyse courante de chaque genre (0 : aucune), par `RunKind::slot`.
-    current_runs: [AtomicU32; 3],
+    current_runs: [AtomicU32; 4],
 }
 
 impl std::fmt::Debug for Store {
@@ -425,7 +428,8 @@ impl Store {
         let (tx, rx) = mpsc::sync_channel(WRITE_QUEUE);
         let delay = opts.commit_delay;
         let searchable = AtomicBool::new(opts.renderer.is_some());
-        let report = ReportWriter::new(opts.mute_after, opts.renderer);
+        let mute_after = Arc::new(AtomicU32::new(opts.mute_after.unwrap_or(report::NO_MUTE)));
+        let report = ReportWriter::new(Arc::clone(&mute_after), opts.renderer);
         let spawned = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new()
@@ -447,9 +451,27 @@ impl Store {
             discarded: AtomicBool::new(false),
             remove_failures: AtomicUsize::new(0),
             searchable,
+            mute_after,
             next_run: AtomicU32::new(1),
-            current_runs: [const { AtomicU32::new(0) }; 3],
+            current_runs: [const { AtomicU32::new(0) }; 4],
         })
+    }
+
+    /// Règle la sourdine (`None` : aucune) : vaut dès le message suivant, sans passer par la file
+    /// de l'écrivain, donc sans attente même quand elle est pleine (RPT.MUTE.02). `u32::MAX`
+    /// vaut `None`.
+    pub fn set_mute_after(&self, mute_after: Option<u32>) {
+        self.mute_after
+            .store(mute_after.unwrap_or(report::NO_MUTE), Ordering::Relaxed);
+    }
+
+    /// Sourdine en vigueur (`None` : aucune).
+    #[must_use]
+    pub fn mute_after(&self) -> Option<u32> {
+        match self.mute_after.load(Ordering::Relaxed) {
+            report::NO_MUTE => None,
+            n => Some(n),
+        }
     }
 
     fn lane(&self, lane: ReadLane) -> &Lane {
@@ -712,29 +734,127 @@ impl Store {
         segments: Vec<TrackSegment>,
         horizons: Vec<(u16, TrackHorizon)>,
     ) -> Result<(), StoreError> {
+        self.put_units_with_events(rows, segments, horizons, Vec::new())
+    }
+
+    /// Comme [`Store::put_units_with_segments`], avec les événements relevés sur ces unités
+    /// ([`Store::put_events`]) : le dernier lot d'événements est joint au dernier lot d'unités
+    /// (un seul envoi par publication), les précédents (au-delà de `MAX_BATCH_ROWS` lignes ou
+    /// [`crate::EVENT_BATCH_BYTES`] octets) partent seuls avant lui.
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn put_units_with_events(
+        &self,
+        rows: Vec<Unit>,
+        segments: Vec<TrackSegment>,
+        horizons: Vec<(u16, TrackHorizon)>,
+        events: Vec<EventRow>,
+    ) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        let mut lots = events::split(events.into_iter().map(events::bounded).collect());
+        let events = lots.pop().unwrap_or_default();
+        for lot in lots {
+            self.send(Cmd::Events(lot))?;
+        }
         if rows.is_empty() {
-            // Segments et horizons seuls sont envoyés aussi.
+            // Segments, horizons et événements seuls sont envoyés aussi.
             return self.send(Cmd::Units {
                 rows,
                 segments,
                 horizons,
+                events,
             });
         }
-        // Segments et horizons accompagnent le dernier lot (publiés une fois toutes les unités
-        // validées).
+        // Segments, horizons et événements accompagnent le dernier lot (publiés une fois toutes
+        // les unités validées).
         self.send_split(
             rows,
             |rows| Cmd::Units {
                 rows,
                 segments: Vec::new(),
                 horizons: Vec::new(),
+                events: Vec::new(),
             },
             |rows| Cmd::Units {
                 rows,
                 segments,
                 horizons,
+                events,
             },
         )
+    }
+
+    /// Événements, ajoutés à la table `events` (rangs `seq` attribués dans l'ordre d'envoi) et
+    /// mis en file par lots de `MAX_BATCH_ROWS` lignes et [`crate::EVENT_BATCH_BYTES`] octets au
+    /// plus ; charge utile et textes bornés ([`crate::MAX_EVENT_PAYLOAD`],
+    /// [`crate::MAX_EVENT_TEXT`]).
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn put_events(&self, rows: Vec<EventRow>) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        for lot in events::split(rows.into_iter().map(events::bounded).collect()) {
+            self.send(Cmd::Events(lot))?;
+        }
+        Ok(())
+    }
+
+    /// Page d'au plus `count` événements de `seq ≥ from`, par `seq` croissant ; `filter` : ceux
+    /// d'un segment HLS ([`EventFilter`] : d'octets dans sa plage virtuelle, de manifeste du
+    /// segment).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events(
+        &self,
+        lane: ReadLane,
+        from: u64,
+        count: u32,
+        filter: Option<EventFilter>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        self.read(lane, move |c| events::page(c, from, count, filter.as_ref()))
+    }
+
+    /// Nombre d'événements (sous `filter`, comme [`Store::events`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn event_count(
+        &self,
+        lane: ReadLane,
+        filter: Option<EventFilter>,
+    ) -> Result<u64, StoreError> {
+        self.read(lane, move |c| events::count(c, filter.as_ref()))
+    }
+
+    /// Événements des unités `(piste, offset du paquet de début)` rendues par l'alignement d'une
+    /// image (jamais par comparaison d'instants bruts), par `seq` croissant, sans doublon.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_at(
+        &self,
+        lane: ReadLane,
+        units: &[(u32, u64)],
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if units.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read(lane, |c| events::at(c, units))
+    }
+
+    /// Positions (paquet de début) des événements d'octets de la piste `track`, croissantes
+    /// (contrôle de cohérence : bornées par le nombre d'événements relevés).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn event_offsets(&self, lane: ReadLane, track: u32) -> Result<Vec<u64>, StoreError> {
+        self.read(lane, |c| events::offsets(c, track))
     }
 
     /// Rend la main quand tout ce qui a été envoyé avant l'appel est validé.
@@ -745,6 +865,20 @@ impl Store {
         let (reply, done) = mpsc::channel();
         self.send(Cmd::Flush(reply))?;
         done.recv().map_err(|_| self.writer_error())
+    }
+
+    /// Fin de l'indexation : une fois validé ce qui précède, l'écrivain tronque le journal
+    /// `-wal` (`wal_checkpoint(TRUNCATE)`), pour que la place occupée retombe à la taille du
+    /// contenu (`WORK.MAX.01`). Sans attendre : si un lecteur tient un instantané, la troncature
+    /// est remise à plus tard (essais rapprochés, puis espacés écrivain inoccupé, jusqu'à la
+    /// réussite ; notée sur la sortie d'erreur et comptée dans
+    /// [`WriterStats::wal_truncations_deferred`]) ; jamais une erreur de l'indexation. Un
+    /// [`Store::flush`] qui suit rend la main après l'essai.
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn index_done(&self) -> Result<(), StoreError> {
+        self.send(Cmd::IndexDone)
     }
 
     /// Numéro de la dernière transaction validée par l'écrivain (nombre de transactions
@@ -1396,6 +1530,23 @@ impl Store {
         })
     }
 
+    /// Erreurs et avertissements des analyses courantes situés dans une zone du fichier
+    /// (segment d'une variante) : messages sans image dont la position est dans `offsets`, et
+    /// messages rattachés à une image de rang de décodage dans `frames`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn span_counts(
+        &self,
+        lane: ReadLane,
+        offsets: std::ops::Range<u64>,
+        frames: Option<std::ops::Range<u32>>,
+    ) -> Result<(u64, u64), StoreError> {
+        self.read(lane, move |c| {
+            report::span_counts(c, &offsets, frames.as_ref())
+        })
+    }
+
     /// Message de `seq` donné.
     ///
     /// # Errors
@@ -1520,6 +1671,7 @@ impl Store {
         }
         let failures = remove_files(&self.path);
         self.remove_failures.fetch_add(failures, Ordering::SeqCst);
+        self.workspace.forget_base(&self.path);
     }
 
     /// Nombre de suppressions de fichiers en échec lors de `discard` (jamais avalées).
@@ -1576,7 +1728,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text(schema::SCHEMA_VERSION.into()));
+        assert_eq!(version, Value::Text("16".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "16");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -1607,6 +1760,7 @@ mod tests {
                 "br_slices",
                 "br_timing",
                 "br_totals",
+                "events",
                 "frames",
                 "message_counts",
                 "message_marks",

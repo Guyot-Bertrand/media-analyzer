@@ -16,6 +16,7 @@ test-hooks = []
 
 [dependencies]
 ma-core = { path = "../ma-core" }
+ma-io = { path = "../ma-io" }
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint", "functions"] }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 thiserror = "2"

@@ -17,5 +17,7 @@ testing = []
 thiserror = "2"
 
 [dev-dependencies]
+# Sources de test (`testing`) pour les tests d'intégration.
+ma-io = { path = ".", features = ["testing"] }
 ma-trace = { path = "../ma-trace" }
 tempfile = "3"

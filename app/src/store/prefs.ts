@@ -1,6 +1,7 @@
 // Préférences propres à l'interface (spec §3.5), hors du contrat : fichiers récents, densité des
 // tableaux, thème « système », base des valeurs de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
 // (`localPrefs`), stockage de la coque Tauri en M6b.
+import { stripUserinfo } from "../components/OpenUrlDialog/url";
 
 /**
  * Fichier ouvert récemment, tel que l'hôte l'a vu à l'ouverture (`Host.stat`) : `size` et
@@ -12,6 +13,16 @@ export interface RecentFile {
   size: number | null;
   modifiedMs: number | null;
   openedAt: number;
+  /**
+   * `"url"` : URL ouverte (`path` est l'URL, sans identifiants : jamais mémorisés, la rouvrir demande de
+   * les ressaisir) ; `size` et `modifiedMs` valent `null`. Absent : fichier.
+   */
+  kind?: "file" | "url";
+  /**
+   * URL dont la dernière ouverture a ignoré une erreur de certificat (« Ignorer les erreurs de
+   * certificat », NET.TLS.02) : pastille « certificat ignoré » des récents d'URL. Absent : non.
+   */
+  insecureTls?: boolean;
 }
 
 /** Tailles des panneaux, en % de la fenêtre. */
@@ -86,7 +97,9 @@ function isPercent(v: unknown): v is number {
 export function capRecent(recent: readonly RecentFile[]): RecentFile[] {
   const seen = new Set<string>();
   const out: RecentFile[] = [];
-  for (const r of recent) {
+  for (const entry of recent) {
+    // Jamais d'identifiants d'URL dans ce qui est mémorisé.
+    const r = entry.kind === "url" ? { ...entry, path: stripUserinfo(entry.path) } : entry;
     if (seen.has(r.path)) continue;
     seen.add(r.path);
     out.push(r);
@@ -105,6 +118,7 @@ function readRecent(v: unknown): RecentFile[] {
   for (const r of v as unknown[]) {
     if (!isObject(r)) continue;
     const { path, size, openedAt } = r;
+    const url = r["kind"] === "url";
     // Date de modification absente (préférences antérieures à la Tâche 21) : inconnue.
     const modifiedMs = r["modifiedMs"] ?? null;
     if (
@@ -114,7 +128,9 @@ function readRecent(v: unknown): RecentFile[] {
       typeof openedAt === "number" &&
       Number.isFinite(openedAt)
     ) {
-      out.push({ path, size, modifiedMs, openedAt });
+      // Une URL relue des préférences perd d'éventuels identifiants (écrits par une version antérieure).
+      const insecure = url && r["insecureTls"] === true ? { insecureTls: true } : {};
+      out.push(url ? { path: stripUserinfo(path), size: null, modifiedMs: null, openedAt, kind: "url", ...insecure } : { path, size, modifiedMs, openedAt });
     }
   }
   return capRecent(out);

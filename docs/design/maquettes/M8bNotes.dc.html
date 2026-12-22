@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>M8b — décisions proposées</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; padding: 24px 28px; box-sizing: border-box; overflow: auto; background: #12161D; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 13px; line-height: 19px">
+  <h2 style="margin: 0 0 4px; font-size: 18px; font-weight: 600">Onglet Boîtes — propositions</h2>
+  <p style="margin: 0 0 16px; color: #8792A2">Brief 19 · M8b. Les planches de cette page montrent chaque variante ; la recommandation vient en premier.</p>
+  <sc-for list="{{items}}" as="it" hint-placeholder-count="8">
+    <div style="display: flex; gap: 14px; padding: 9px 0; border-top: 1px solid #262D39">
+      <span style="width: 44px; flex: none; font-family: IBM Plex Mono, monospace; font-weight: 600; color: #AEB7C4">{{it.k}}</span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-weight: 600">{{it.verdict}}</span>
+        <span style="color: #AEB7C4">{{it.why}}</span>
+        <span style="font-size: 11.5px; color: #8792A2">{{it.where}}</span>
+      </div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":760}}'>
+const I=[
+ ['G1','Retenue — carte des octets, pour un fichier et pour un segment seul.','Elle répond d’un coup d’œil à « où est quoi » : moov en tête ou en fin, free/skip, octets hors boîte, troncature. Le mdat est à échelle compressée (largeur fixe, cassure), les petites boîtes ont une largeur minimale.','Planches M8bMP4, M8bFragment, BoxCarte · composant BoxMap'],
+ ['G2','Retenue pour un MP4 non fragmenté, dans la carte.','Un mauvais entrelacement (toute la vidéo puis tout l’audio) ne se voit dans aucune table ; une bande par tranche de 30 s le montre aussitôt. Sans objet pour un fMP4 (un fragment = une piste).','Ligne « Entrelacement » du bandeau, zoom sur les premiers morceaux dans la carte complète'],
+ ['G3','Retenue dans l’onglet Segments d’une variante fMP4, en bandeau repliable au-dessus de la table.','C’est la continuité tfdt rendue visible : trou de 40 ms au segment 415, points d’accès, emsg, segments reconstitués hachurés comme ailleurs.','Planche M8bCMAF · composant FragmentTimeline'],
+ ['G4','Retenue en petit, dans le détail de elst seulement.','Deux axes et un trapèze suffisent à expliquer un décalage de début ; une vue à part serait vide pour la plupart des fichiers.','Planche BoxElst'],
+ ['G5','Écartée.','sgpd/sbgp se lisent mieux en table (quelques entrées) ; des bandes par groupe n’ont de sens que sous une frise d’échantillons, qui n’existe pas dans l’application.','—'],
+ ['Q1','**A — bandeau repliable au-dessus de l’arbre.** B — sous-onglet « Carte ».','A garde la carte et l’arbre visibles ensemble : clic sur la carte = sélection dans l’arbre, sans changer de vue. B donne la carte complète (tous les étages, zoom sur l’entrelacement) mais coupe ce lien.','A : M8bMP4, BoxPortable · B : BoxCarte'],
+ ['Q3','**A — états en mots** (pastilles « octets », « inconnue », « tronquée », « déborde »). B — pictos dans une colonne.','A se lit sans légende et ne ressemble à aucune LED. Dans les deux : décodée = sans marque ; tronquée et déborde en rouge avec LED d’erreur ; inconnue = 4CC grisé, filet pointillé. Sur la carte : plein / contour / neutre pointillé / contour rouge.','BoxQ3A, BoxQ3B'],
+ ['Q4','L’arbre ne montre jamais les entrées d’une table (elles sont dans le détail, par pages de 200). Pour 40 000 fragments : **B — groupes par heure puis par 10 min** quand le fichier a des tfdt ; A — groupes de 1 000 sinon.','B suit la frise et va avec « Aller à hh:mm:ss » ; A reste simple et prévisible par offset. Dans les deux : fil d’Ariane, « Aller à » (offset ou instant), recherche par type sur tout le fichier, filtre « seulement les boîtes avec un message ».','BoxQ4A, BoxQ4B, BoxStsz']
+];
+class Component extends DCLogic {
+  renderVals() { return {items: I.map(i => ({k: i[0], verdict: i[1].replace(/\*\*/g, ''), why: i[2], where: i[3]}))}; }
+}
+</script>
+</body>
+</html>

@@ -30,7 +30,7 @@ import type { PanelHidden, UiPrefs } from "../../store/prefs";
 import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
-import { tabsFor, type SelectionKind } from "../Tabs/tabs";
+import { MVP_TABS, tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { useTabLeds } from "../Tabs/useTabLeds";
 import { useOpenFlow } from "../OpenDialog/openFlow";
 import { ExportDialog, type ExportSource } from "../ExportDialog/ExportDialog";
@@ -46,12 +46,20 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
+import { LED_OF_STATE } from "../StructureTree/tree";
+import { SegmentsView } from "../SegmentsView/SegmentsView";
+import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
+import { ManifestView } from "../ManifestView/ManifestView";
+import { useReconstructed } from "../ManifestView/useReconstructed";
+import type { ReportOtt } from "../ReportTable/ReportTable";
+import { analysisPending } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
 import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
 import { StreamHead } from "./StreamHead";
 import { fedByTransport, transportRunning } from "./exportPartial";
+import { stripUserinfo } from "../OpenUrlDialog/url";
 import "./AppShell.css";
 
 /** Genre d'un flux de l'arbre, cherché par PID. */
@@ -222,9 +230,46 @@ export function AppShell(): JSX.Element {
     else if (selection.pid !== null) kind = (root === null ? null : streamKind(root, selection.pid)) ?? "ts";
     else kind = "ts";
   }
-  const tabs = tabsFor({ kind });
-  const leds = useTabLeds(ready ? sessionId : null);
+  // Manifeste (UI.SEG.TAB.01) : onglet Variantes, et Segments dès qu'une variante ou un rendu est
+  // analysé. Pendant l'attente d'une reconstitution, le moteur sert l'arbre du manifeste : la
+  // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante).
+  const waitingVariant = useApp((s) => analysisPending(s) && s.session?.state === "opening");
+  const manifest = root?.kind.type === "manifest" && (ready || waitingVariant) ? root : null;
+  const analyzedNode =
+    manifest === null || !ready
+      ? null
+      : (manifest.children.find(
+          (c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed,
+        ) ?? null);
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null });
+  const tabLeds = useTabLeds(ready ? sessionId : null);
+  const leds = {
+    ...tabLeds,
+    ...(manifest === null ? {} : { variants: LED_OF_STATE[manifest.state] }),
+    ...(analyzedNode === null ? {} : { segments: LED_OF_STATE[analyzedNode.state] }),
+  };
   const [chosenTab, setChosenTab] = useState<string | null>(null);
+  // Onglet demandé par une autre vue (losange de la barre de position, liens du panneau Données).
+  const viewRequest = useApp((s) => s.viewRequest);
+  const [seenView, setSeenView] = useState(() => store.getState().viewRequest?.nonce ?? null);
+  if (viewRequest !== null && viewRequest.nonce !== seenView) {
+    setSeenView(viewRequest.nonce);
+    setChosenTab(viewRequest.tab);
+  }
+  // Rapport d'un manifeste (RPT.POS.01, HLS.RECON.07) : un message de manifeste ouvre la vue
+  // Manifeste à sa ligne ; les messages des segments reconstitués sont marqués.
+  const reconstructed = useReconstructed(analyzedNode);
+  const reportOtt: ReportOtt | null =
+    manifest === null
+      ? null
+      : {
+          manifest,
+          reconstructed,
+          openManifest: (pos) => {
+            store.getState().showManifest(pos.playlist, pos.line);
+            setChosenTab("manifest");
+          },
+        };
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
     tabs.find((tab) => tab.available)?.id ??
@@ -337,11 +382,12 @@ export function AppShell(): JSX.Element {
         hidden={hidden}
         onTogglePanel={togglePanel}
         onOpen={() => flow.showOpenDialog()}
-        onOpenRecent={(path) => flow.open(path)}
+        onOpenUrl={() => flow.showUrlDialog()}
+        onOpenRecent={(path) => flow.openRecent(path)}
         onCloseFile={() => flow.closeFile()}
         onSettings={openSettings}
         exportMenu={{ items: exportItems, tip: exportTip }}
-        file={file === null ? null : { name: file.name, path: file.path }}
+        file={file === null ? null : { name: file.name, path: stripUserinfo(file.path) }}
         opening={flow.opening}
         navigation={
           ready && selection.video !== null
@@ -412,6 +458,9 @@ export function AppShell(): JSX.Element {
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
+                        {activeTab === "segments" && <SegmentsView compact={narrow} />}
+                        {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
+                        {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
                       </div>
                     </Tooltip>
                   </div>
@@ -420,7 +469,7 @@ export function AppShell(): JSX.Element {
                 <Panel id="data" className="shell-panel">
                   {!hidden.data && (
                     <Region id="panel-data" labelId="region-data">
-                      <DataPanel onHide={() => togglePanel("data")} />
+                      <DataPanel onHide={() => togglePanel("data")} manifest={manifest} analyzed={analyzedNode} />
                     </Region>
                   )}
                 </Panel>
@@ -428,14 +477,14 @@ export function AppShell(): JSX.Element {
               {hidden.data && <Rail id="data" onShow={() => togglePanel("data")} />}
             </div>
             <Region id="thumbnails" labelId="region-thumbnails" className="thumbnails">
-              <ThumbnailBar actionsRef={navActions} />
+              <ThumbnailBar actionsRef={navActions} ott={analyzedNode !== null} />
             </Region>
           </Panel>
           <PanelSeparator />
           <Panel id="report" className="shell-panel">
             {!hidden.report && (
               <Region id="panel-report" labelId="region-report">
-                <ReportTable onHide={() => togglePanel("report")} />
+                <ReportTable onHide={() => togglePanel("report")} ott={reportOtt} />
               </Region>
             )}
           </Panel>

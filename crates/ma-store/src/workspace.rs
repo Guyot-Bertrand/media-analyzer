@@ -18,18 +18,48 @@ use std::fs::{self, DirBuilder, File, TryLockError};
 use std::hash::{BuildHasher, Hasher};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use ma_core::{Family, Message, Param, Severity};
 
 use crate::error::StoreError;
-use crate::messages::{WORKDIR_FALLBACK_REMOTE, WORKDIR_REMOTE, WORKDIR_UNSAFE};
+use crate::messages::{
+    WORKDIR_FALLBACK_REMOTE, WORKDIR_REMOTE, WORKDIR_UNSAFE, WORKSPACE_LOW_DISK,
+};
+use crate::seg_cache::SegCache;
 use crate::store::{Store, StoreOptions};
 
 /// Variable d'environnement qui fixe le dossier de travail.
 pub const WORK_DIR_ENV: &str = "MA_WORK_DIR";
+
+/// Borne par défaut de l'espace de travail (réglage `workspace.max_size_mib`) : 20 Gio.
+pub const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+
+/// Valeur de [`Workspace::max_bytes`] pour « sans borne ».
+const NO_LIMIT: u64 = u64::MAX;
+
+const MIB: u64 = 1024 * 1024;
+
+/// Place occupée par l'espace de travail ([`Workspace::usage`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceUsage {
+    /// Octets des fichiers de l'espace dans le dossier de travail : bases (`.sqlite`, `-wal`,
+    /// `-shm`, `-journal`) et caches de segments de **toutes** les instances (celle-ci, les
+    /// autres instances vivantes, les restes d'instances arrêtées), verrous compris (vides).
+    /// C'est ce qu'occupe le dossier ; [`Workspace::empty`] en libère tout sauf la part des
+    /// instances vivantes.
+    pub used_bytes: u64,
+    /// Octets de cette instance seule : ses bases ouvertes (`.sqlite`, `-wal`, `-shm`) et ses
+    /// caches. C'est ce que la borne limite ([`Workspace::over_budget`] ne compte que cela).
+    pub instance_bytes: u64,
+    /// Borne de l'instance (`None` : sans borne).
+    pub max_bytes: Option<u64>,
+    /// Place libre sur le disque du dossier pour un utilisateur ordinaire (`statvfs`) ; `None`
+    /// si elle ne se lit pas.
+    pub free_disk_bytes: Option<u64>,
+}
 
 fn non_empty(v: Option<OsString>) -> Option<OsString> {
     v.filter(|s| !s.is_empty())
@@ -157,6 +187,17 @@ pub struct Workspace {
     startup_messages: Vec<Message>,
     /// Dossier créé par [`Workspace::temporary`], supprimé au `Drop`.
     owned_dir: bool,
+    /// Borne des bases et des caches de l'instance, en octets ([`NO_LIMIT`] : sans borne).
+    max_bytes: AtomicU64,
+    /// Chemins des bases ouvertes de l'instance (de [`Workspace::create_store`] à
+    /// [`Store::discard`]).
+    open_bases: Mutex<Vec<PathBuf>>,
+    /// Caches de segments ouverts de l'instance (de [`Workspace::create_seg_cache`] à leur `Drop`).
+    caches: Mutex<Vec<(PathBuf, Weak<SegCache>)>>,
+    /// Horloge des lectures de segments, commune aux caches (ordre « moins récemment lu »).
+    seg_clock: AtomicU64,
+    /// Sérialise les mises en cache et les libérations (compte de la place cohérent).
+    budget: Mutex<()>,
 }
 
 fn nonce() -> u64 {
@@ -201,6 +242,18 @@ enum Kind<'a> {
     LockNew(&'a str),
     /// `ma-<pid>-<nonce>-<n>.sqlite[-wal|-shm|-journal]`
     Db(&'a str),
+    /// `ma-<pid>-<nonce>-<n>.segs` : dossier d'un cache de segments ([`SegCache`]).
+    Segs(&'a str),
+}
+
+impl<'a> Kind<'a> {
+    /// Instance d'une base ou d'un cache (données de l'instance, pas son verrou).
+    fn data_of(&self) -> Option<&'a str> {
+        match *self {
+            Kind::Db(i) | Kind::Segs(i) => Some(i),
+            Kind::Lock(_) | Kind::LockNew(_) => None,
+        }
+    }
 }
 
 fn parse_name(name: &str) -> Option<Kind<'_>> {
@@ -220,6 +273,14 @@ fn parse_name(name: &str) -> Option<Kind<'_>> {
         let n = instance_of(inst)?;
         return Some(Kind::Lock(&name[..3 + n]));
     }
+    if let Some(base) = rest.strip_suffix(".segs") {
+        let (inst, n) = base.rsplit_once('-')?;
+        if !all(n, dec) {
+            return None;
+        }
+        let len = instance_of(inst)?;
+        return Some(Kind::Segs(&name[..3 + len]));
+    }
     // `-journal` : journal d'annulation que SQLite laisse si l'instance meurt pendant le passage
     // de la base en WAL (à sa création).
     let base = rest
@@ -236,10 +297,23 @@ fn parse_name(name: &str) -> Option<Kind<'_>> {
 }
 
 fn remove_logged(path: PathBuf, report: &mut CleanupReport) {
-    match fs::remove_file(&path) {
+    match remove_entry(&path) {
         Ok(()) => report.removed.push(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => report.failed.push(path),
+    }
+}
+
+/// Supprime `path` sans suivre de lien : un vrai dossier de cache de segments (`.segs`) avec
+/// son contenu (`remove_dir_all` ne suit aucun lien, à aucun niveau), tout le reste (fichier,
+/// lien) par `unlink` : un lien est retiré, sa cible n'est jamais touchée ; un dossier qui porte
+/// un nom de base ou de verrou n'est pas supprimé (échec rapporté).
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    let md = fs::symlink_metadata(path)?;
+    if md.is_dir() && path.extension().is_some_and(|e| e == "segs") {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
     }
 }
 
@@ -325,7 +399,7 @@ fn cleanup_listing(
         match probe_lock(&lock_path) {
             Probe::Dead(_held) => {
                 for n in &sorted {
-                    if matches!(parse_name(n), Some(Kind::Db(i)) if i == inst) {
+                    if parse_name(n).and_then(|k| k.data_of()) == Some(inst) {
                         remove_logged(dir.join(n.as_str()), report);
                     }
                 }
@@ -339,7 +413,7 @@ fn cleanup_listing(
     // Bases absentes de la liste des verrous : on ne décide pas sur la liste, on sonde le verrou
     // (une instance vivante a pu le renommer après notre lecture du dossier).
     for n in &sorted {
-        let Some(Kind::Db(inst)) = parse_name(n) else {
+        let Some(inst) = parse_name(n).and_then(|k| k.data_of()) else {
             continue;
         };
         if inst == own_instance || locks.contains(&inst) {
@@ -951,6 +1025,50 @@ fn cleanup_other(
     }
 }
 
+/// Taille de l'entrée `path` sans suivre de lien : un fichier, sa longueur ; un vrai dossier
+/// (cache de segments), la somme des fichiers qu'il contient ; un lien, 0.
+fn entry_bytes(path: &Path) -> u64 {
+    let Ok(md) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if md.is_file() {
+        return md.len();
+    }
+    if !md.is_dir() {
+        return 0;
+    }
+    fs::read_dir(path).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|e| e.metadata().ok())
+            .filter(fs::Metadata::is_file)
+            .map(|m| m.len())
+            .fold(0u64, u64::saturating_add)
+    })
+}
+
+/// Place libre du disque de `dir` pour un utilisateur ordinaire (`statvfs` : `f_bavail` blocs de
+/// `f_frsize` octets) ; `None` si elle ne se lit pas.
+fn free_disk_bytes(dir: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(dir).ok()?;
+    Some(s.f_bavail.saturating_mul(s.f_frsize))
+}
+
+/// `store-workspace-low-disk` si `free < max` (paramètres en Mio, arrondis vers le bas).
+fn low_disk_message(dir: &Path, free: u64, max: u64) -> Option<Message> {
+    (free < max).then(|| {
+        Message::new(
+            &WORKSPACE_LOW_DISK,
+            Severity::Warning,
+            Family::File,
+            "store",
+        )
+        .param("dir", Param::Text(dir.to_string_lossy().into_owned()))
+        .param("free", Param::UInt(free / MIB))
+        .param("max", Param::UInt(max / MIB))
+    })
+}
+
 impl Workspace {
     /// Ouvre l'espace dans `dir` (créé au besoin) : prend le verrou de l'instance, puis nettoie
     /// les fichiers des instances mortes, dans le dossier effectif **et** dans l'autre (le repli
@@ -990,8 +1108,17 @@ impl Workspace {
     ///
     /// Les dossiers absents sont créés en 0700 ; les droits d'un dossier existant ne sont jamais
     /// corrigés.
+    ///
+    /// Un disque qui a moins de place libre que la borne par défaut ([`DEFAULT_MAX_BYTES`]) est
+    /// signalé (`store-workspace-low-disk`, dans le rapport et [`Workspace::startup_messages`]),
+    /// sans échec.
     pub fn open(dir: &Path) -> Result<(Workspace, CleanupReport), StoreError> {
-        Self::open_with_fs(dir, &path_is_on_remote_fs, &fallback_dir())
+        let (mut ws, mut report) = Self::open_with_fs(dir, &path_is_on_remote_fs, &fallback_dir())?;
+        if let Some(m) = ws.low_disk() {
+            ws.startup_messages.push(m.clone());
+            report.messages.push(m);
+        }
+        Ok((ws, report))
     }
 
     /// Comme [`Workspace::open`], avec le test « système de fichiers réseau » et le dossier de
@@ -1072,6 +1199,11 @@ impl Workspace {
             next_db: AtomicU32::new(0),
             startup_messages: messages.clone(),
             owned_dir,
+            max_bytes: AtomicU64::new(DEFAULT_MAX_BYTES),
+            open_bases: Mutex::new(Vec::new()),
+            caches: Mutex::new(Vec::new()),
+            seg_clock: AtomicU64::new(0),
+            budget: Mutex::new(()),
         };
         let mut report = CleanupReport {
             messages,
@@ -1134,7 +1266,250 @@ impl Workspace {
         check_same_dir(&self.dir_handle, &self.dir)?;
         let n = self.next_db.fetch_add(1, Ordering::SeqCst);
         let path = self.dir.join(format!("{}-{n}.sqlite", self.instance));
-        Store::create(Arc::clone(self), path, opts).map(Arc::new)
+        // Inscrite avant d'exister : un vidage ([`Workspace::empty`]) qui croise la création
+        // est refusé (`Busy`) au lieu de supprimer ses fichiers.
+        self.open_bases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.clone());
+        match Store::create(Arc::clone(self), path.clone(), opts) {
+            Ok(store) => Ok(Arc::new(store)),
+            Err(e) => {
+                self.forget_base(&path);
+                Err(e)
+            }
+        }
+    }
+
+    /// Fixe la borne des bases et des caches de l'instance (`None` : sans borne) ; appliquée
+    /// aussitôt (les caches cèdent la place à la prochaine mise en cache ou au prochain
+    /// [`Workspace::over_budget`]). Par défaut : [`DEFAULT_MAX_BYTES`].
+    pub fn set_max_bytes(&self, max: Option<u64>) {
+        self.max_bytes.store(
+            max.map_or(NO_LIMIT, |m| m.min(NO_LIMIT - 1)),
+            Ordering::SeqCst,
+        );
+    }
+
+    /// Borne courante (`None` : sans borne).
+    #[must_use]
+    pub fn max_bytes(&self) -> Option<u64> {
+        let m = self.max_bytes.load(Ordering::SeqCst);
+        (m != NO_LIMIT).then_some(m)
+    }
+
+    /// Place occupée dans le dossier (voir [`WorkspaceUsage::used_bytes`]), borne et place libre
+    /// du disque. Les tailles se lisent sur les fichiers, sans suivre de lien.
+    ///
+    /// # Errors
+    /// Liste du dossier en échec (`Io`).
+    pub fn usage(&self) -> Result<WorkspaceUsage, StoreError> {
+        let mut used = 0u64;
+        for e in fs::read_dir(&self.dir)? {
+            let e = e?;
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if parse_name(&name).is_some() {
+                used = used.saturating_add(entry_bytes(&e.path()));
+            }
+        }
+        Ok(WorkspaceUsage {
+            used_bytes: used,
+            instance_bytes: self.bases_bytes().saturating_add(self.caches_bytes()),
+            max_bytes: self.max_bytes(),
+            free_disk_bytes: free_disk_bytes(&self.dir),
+        })
+    }
+
+    /// Message `store-workspace-low-disk` si le disque du dossier a moins de place libre que la
+    /// borne ; `None` sans borne, ou si la place libre ne se lit pas.
+    #[must_use]
+    pub fn low_disk(&self) -> Option<Message> {
+        low_disk_message(&self.dir, free_disk_bytes(&self.dir)?, self.max_bytes()?)
+    }
+
+    /// Vrai si les bases ouvertes **de l'instance** seules (`.sqlite`, `-wal`, `-shm`) dépassent
+    /// la borne : les caches, eux, cèdent toujours la place. Avant de conclure, les segments en
+    /// cache sont libérés (les moins récemment lus en premier) jusqu'à ce que bases, caches et
+    /// écritures de segments en cours tiennent dans la borne, ou que les caches soient vides.
+    /// Les écritures en cours (place réservée, non libérable) ne rendent jamais vrai : elles ne
+    /// peuvent pas arrêter l'indexation. Toujours faux sans borne. Quelques `stat` par base
+    /// ouverte : à appeler de loin en loin (l'indexeur le fait toutes les 4 096 entrées).
+    pub fn over_budget(&self) -> bool {
+        let Some(max) = self.max_bytes() else {
+            return false;
+        };
+        let bases = self.bases_bytes();
+        let _g = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+        let reserved = self.reserved_bytes();
+        self.shrink_caches(max.saturating_sub(bases.saturating_add(reserved)));
+        bases > max
+    }
+
+    /// Vide l'espace de travail : supprime les bases et caches laissés par l'instance elle-même
+    /// et par les instances arrêtées (avec leurs verrous), selon les règles du nettoyage du
+    /// démarrage. Le verrou de l'instance et ceux des instances vivantes, leurs fichiers, et tout
+    /// fichier dont le nom n'est pas celui d'une base, d'un cache ou d'un verrou restent. Aucun
+    /// lien symbolique n'est suivi.
+    ///
+    /// # Errors
+    /// [`StoreError::Busy`] (message `store-workspace-busy`) si une base ou un cache de
+    /// l'instance est ouvert ; [`StoreError::UnsafeWorkDir`] (motif `replaced`) si le dossier a
+    /// été remplacé depuis l'ouverture ; `Io` si la liste du dossier échoue.
+    pub fn empty(&self) -> Result<CleanupReport, StoreError> {
+        // Verrous tenus jusqu'au bout : aucune base ni aucun cache ne se crée pendant le vidage.
+        let bases = self
+            .open_bases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let caches = self.caches.lock().unwrap_or_else(PoisonError::into_inner);
+        if !bases.is_empty() || !caches.is_empty() {
+            return Err(StoreError::Busy);
+        }
+        check_same_dir(&self.dir_handle, &self.dir)?;
+        let mut report = CleanupReport::default();
+        let mut own: Vec<String> = fs::read_dir(&self.dir)?
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| parse_name(n).and_then(|k| k.data_of()) == Some(self.instance.as_str()))
+            .collect();
+        own.sort();
+        for n in own {
+            remove_logged(self.dir.join(n), &mut report);
+        }
+        cleanup(&self.dir, &self.instance, &mut report)?;
+        Ok(report)
+    }
+
+    /// Crée un cache de segments vide `<instance>-<n>.segs/` (0700) dans le dossier de l'espace ;
+    /// il est supprimé à son `Drop`.
+    ///
+    /// # Errors
+    /// Comme [`Workspace::create_store`] : dossier remplacé (`UnsafeWorkDir`), création (`Io`).
+    pub fn create_seg_cache(self: &Arc<Self>) -> Result<Arc<SegCache>, StoreError> {
+        let mut caches = self.caches.lock().unwrap_or_else(PoisonError::into_inner);
+        check_same_dir(&self.dir_handle, &self.dir)?;
+        let n = self.next_db.fetch_add(1, Ordering::SeqCst);
+        let path = self.dir.join(format!("{}-{n}.segs", self.instance));
+        // Création exclusive : échoue si le nom existe déjà (lien ou dossier posé par un tiers).
+        DirBuilder::new().mode(0o700).create(&path)?;
+        let cache = Arc::new(SegCache::new(Arc::clone(self), path.clone()));
+        caches.push((path, Arc::downgrade(&cache)));
+        Ok(cache)
+    }
+
+    /// Octets des bases ouvertes de l'instance (`.sqlite`, `-wal`, `-shm`).
+    fn bases_bytes(&self) -> u64 {
+        let bases = self
+            .open_bases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        bases
+            .iter()
+            .flat_map(|p| {
+                ["", "-wal", "-shm"].map(|suffix| {
+                    let mut name = p.clone().into_os_string();
+                    name.push(suffix);
+                    fs::symlink_metadata(PathBuf::from(name)).map_or(0, |m| m.len())
+                })
+            })
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// Caches ouverts de l'instance.
+    fn live_caches(&self) -> Vec<Arc<SegCache>> {
+        self.caches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|(_, w)| w.upgrade())
+            .collect()
+    }
+
+    /// Octets des caches ouverts de l'instance (écritures en cours comprises).
+    fn caches_bytes(&self) -> u64 {
+        self.live_caches()
+            .iter()
+            .map(|c| c.charged_bytes())
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// Libère les segments les moins récemment lus, tous caches confondus, jusqu'à ce que les
+    /// segments en cache (hors écritures en cours) tiennent dans `target` octets. À appeler sous
+    /// `budget`.
+    fn shrink_caches(&self, target: u64) {
+        let caches = self.live_caches();
+        loop {
+            let total = caches
+                .iter()
+                .map(|c| c.bytes())
+                .fold(0u64, u64::saturating_add);
+            if total <= target {
+                return;
+            }
+            let oldest = caches
+                .iter()
+                .filter_map(|c| c.oldest().map(|(key, t)| (t, key, c)))
+                .min_by_key(|&(t, key, _)| (t, key));
+            let Some((_, key, cache)) = oldest else {
+                return;
+            };
+            cache.evict(key);
+        }
+    }
+
+    /// Prochain instant de l'horloge des lectures de segments.
+    pub(crate) fn seg_tick(&self) -> u64 {
+        self.seg_clock.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Octets réservés par les écritures de segments en cours, tous caches de l'instance.
+    fn reserved_bytes(&self) -> u64 {
+        self.live_caches()
+            .iter()
+            .map(|c| c.reserved())
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// Fait la place d'un segment de `len` octets dans les caches : rend faux sans rien libérer
+    /// si le segment ne tient pas même caches vidés (bases, écritures en cours des caches et
+    /// `len` au-delà de la borne). À appeler sous la garde rendue par
+    /// [`Workspace::budget_guard`] ; l'appelant réserve `len` sous la même garde.
+    pub(crate) fn make_room(&self, len: u64) -> bool {
+        let Some(max) = self.max_bytes() else {
+            return true;
+        };
+        let fixed = self
+            .bases_bytes()
+            .saturating_add(self.reserved_bytes())
+            .saturating_add(len);
+        let Some(target) = max.checked_sub(fixed) else {
+            return false;
+        };
+        self.shrink_caches(target);
+        true
+    }
+
+    /// Garde des mises en cache et des libérations.
+    pub(crate) fn budget_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.budget.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// La base `path` est fermée ([`Store::discard`]). Idempotent.
+    pub(crate) fn forget_base(&self, path: &Path) {
+        self.open_bases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|p| p != path);
+    }
+
+    /// Le cache `path` est fermé (son `Drop`). Idempotent.
+    pub(crate) fn forget_cache(&self, path: &Path) {
+        self.caches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(p, _)| p != path);
     }
 
     /// Supprime le fichier de verrou (le verrou reste tenu jusqu'à la fermeture du processus).
@@ -1207,6 +1582,25 @@ mod tests {
         );
     }
 
+    #[ma_trace::covers("WORK.MAX.01")]
+    #[test]
+    fn low_disk_message_when_free_below_max() {
+        let dir = Path::new("/w");
+        let m = low_disk_message(dir, 10 * MIB, 20 * MIB).unwrap();
+        assert_eq!(m.id, "store-workspace-low-disk");
+        assert!(
+            m.params
+                .iter()
+                .any(|(k, v)| *k == "free" && *v == Param::UInt(10))
+        );
+        assert!(
+            m.params
+                .iter()
+                .any(|(k, v)| *k == "max" && *v == Param::UInt(20))
+        );
+        assert!(low_disk_message(dir, 20 * MIB, 20 * MIB).is_none());
+    }
+
     #[test]
     fn names_are_parsed_strictly() {
         assert_eq!(
@@ -1233,6 +1627,10 @@ mod tests {
             parse_name("ma-12-ab0f.lock.new"),
             Some(Kind::LockNew("ma-12-ab0f"))
         );
+        assert_eq!(
+            parse_name("ma-12-ab0f-4.segs"),
+            Some(Kind::Segs("ma-12-ab0f"))
+        );
         for bad in [
             "ma-foo.sqlite",
             "ma-12-AB.lock",
@@ -1244,6 +1642,9 @@ mod tests {
             "ma-12-.lock",
             "x-12-ab.lock",
             "ma-12-ab-3.sqlite-journals",
+            "ma-12-ab.segs",
+            "ma-12-ab-x.segs",
+            "ma-12-ab-3.segs.old",
         ] {
             assert_eq!(parse_name(bad), None, "{bad}");
         }

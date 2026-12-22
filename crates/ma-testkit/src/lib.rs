@@ -9,6 +9,9 @@
 //! - [`check_catalog`], [`check_syntax`], [`read_entries`] : cohérence des catalogues Fluent avec les messages déclarés,
 //!   et catalogues sans entrée illisible.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
+//! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
+//!   injectables ; binaire `test-http-server` pour les tests e2e.
+//! - [`shift_timestamps`] : décalage des PCR, PTS et DTS d'un TS (variantes HLS décalées).
 //! - [`vm_hwm`], [`reset_vm_hwm`] : pic de mémoire résidente (tests de mémoire bornée).
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
 //!   [`tsduck_pcrverify`], [`tsduck_pcrextract`], [`tsduck_pid_stats`]…).
@@ -24,17 +27,23 @@ mod conformance;
 mod corpus;
 mod corrupt;
 mod frame_code;
+#[cfg(feature = "http")]
+pub mod hls;
+#[cfg(feature = "http")]
+pub mod http;
 mod memory;
 mod oracle;
 mod trace;
+mod ts_time;
 
 pub use catalog::{CatalogEntry, check_catalog, check_syntax, read_entries};
 pub use conformance::{
     UnitFault, Verdict, compare_trace_file, for_each_public_stream, judge, stream_gaps,
 };
 pub use corpus::{
-    CorpusEntry, Expected, Gap, PublicStream, SyntaxExpected, Zone, all, corpus_dir, corpus_file,
-    corpus_file_if_present, manifest, public_file, public_streams, require_vaapi,
+    CorpusEntry, Expected, Gap, HlsFault, HlsLayout, HlsVariant, PublicStream, SyntaxExpected,
+    Zone, all, corpus_dir, corpus_file, corpus_file_if_present, manifest, public_file,
+    public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};
@@ -49,3 +58,4 @@ pub use trace::{
     TraceField, TraceGap, TraceReport, TraceUnit, annexb_units, compare_trace, parse_trace,
     trace_headers,
 };
+pub use ts_time::shift_timestamps;
