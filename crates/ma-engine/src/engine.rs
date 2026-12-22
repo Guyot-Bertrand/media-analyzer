@@ -1101,8 +1101,6 @@ impl Core {
             d.net.register(&state.control_client);
         }
         let reconstructed = match which {
-            // Manifeste seul : rien à attendre, rien de reconstitué à reprendre.
-            None => None,
             Some(VariantRef::Variant(v)) if reconstruct => {
                 // Ruling 14 : après la 1re phase du contrôle (ses reconstitutions comptées dans
                 // `already`, budget du manifeste jamais dépassé).
@@ -1140,7 +1138,8 @@ impl Core {
                 }
                 state.reconstructed_of(v)
             }
-            Some(VariantRef::Rendition(_)) => None,
+            // Manifeste seul (rien à attendre) ou rendu : rien de reconstitué à reprendre.
+            None | Some(VariantRef::Rendition(_)) => None,
         };
         self.open_ott(session, state, which, reconstructed, &client, remote);
     }
