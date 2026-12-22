@@ -39,8 +39,7 @@ export interface StripCell {
  * ses séquences l'est (son pire écart est gardé).
  */
 export function stripOf(page: AlignmentPage, c: number): StripCell[] {
-  const listed = page.rows.filter((r) => !r.reconstructed);
-  const rows = listed.length > 0 ? listed : page.rows;
+  const rows = stripRows(page);
   const per = Math.max(1, Math.ceil(rows.length / STRIP_CELLS));
   const out: StripCell[] = [];
   for (let i = 0; i < rows.length; i += per) {
@@ -57,6 +56,24 @@ export function stripOf(page: AlignmentPage, c: number): StripCell[] {
     if (a !== undefined && b !== undefined) out.push({ first: a.seq, last: b.seq, out: worst });
   }
   return out;
+}
+
+/** Séquences de la mini-frise : la fenêtre listée de la page lue, toutes s'il n'y en a pas. */
+function stripRows(page: AlignmentPage): AlignmentPage["rows"] {
+  const listed = page.rows.filter((r) => !r.reconstructed);
+  return listed.length > 0 ? listed : page.rows;
+}
+
+/**
+ * Séquences couvertes par la mini-frise quand elle ne les montre pas toutes (`null` : toutes) :
+ * l'état d'une ligne vient alors du total du moteur (`misaligned`), jamais de la frise seule.
+ */
+export function stripCoverage(page: AlignmentPage): { first: number; last: number; total: number } | null {
+  const rows = stripRows(page);
+  const a = rows[0];
+  const b = rows[rows.length - 1];
+  if (a === undefined || b === undefined || rows.length >= page.total) return null;
+  return { first: a.seq, last: b.seq, total: page.total };
 }
 
 /** Colonne de l'alignement d'une variante (elle, ou la playlist qu'elle partage) ; `null` sans mesure. */
@@ -78,21 +95,42 @@ function analyzedTarget(variants: readonly VariantSummaryRow[], renditions: read
   return r === undefined ? null : { kind: "rendition", index: r.rendition };
 }
 
-function MiniStrip({ cells, base, label }: { cells: StripCell[]; base: boolean; label: string }): JSX.Element {
+function MiniStrip({
+  cells,
+  base,
+  label,
+  misaligned,
+  partial,
+}: {
+  cells: StripCell[];
+  base: boolean;
+  label: string;
+  /** Segments hors tolérance de la variante, sur toute la table (total du moteur). */
+  misaligned: number;
+  /** Texte de la couverture partielle de la frise, `null` si elle montre toutes les séquences. */
+  partial: string | null;
+}): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const worst = cells.reduce<StripCell["out"]>((w, c) => (c.out !== null && (w === null || Math.abs(c.out.offset) > Math.abs(w.offset)) ? c.out : w), null);
-  const outs = cells.filter((c) => c.out !== null).length;
+  // État : le total du moteur ; la frise peut n'en montrer qu'une partie.
+  const total = Math.max(misaligned, cells.filter((c) => c.out !== null).length);
+  const bad = !base && total > 0;
   const text = base
     ? t("vs-align-base")
-    : worst === null
+    : total === 0
       ? t("vs-align-ok")
-      : `${signedMs(worst.offset, l)} · ${formatInt(worst.seq, l)}`;
-  const tip = base
+      : worst === null
+        ? t("vs-align-out", { count: formatInt(total, l) })
+        : `${signedMs(worst.offset, l)} · ${formatInt(worst.seq, l)}`;
+  const main = base
     ? t("vs-align-base-tip")
-    : worst === null
+    : total === 0
       ? t("vs-align-ok-tip", { variant: label })
-      : t("vs-align-out-tip", { variant: label, n: outs, seq: formatInt(worst.seq, l), offset: signedMs(worst.offset, l) });
+      : worst === null
+        ? t("vs-align-out-far-tip", { variant: label, n: total })
+        : t("vs-align-out-tip", { variant: label, n: total, seq: formatInt(worst.seq, l), offset: signedMs(worst.offset, l) });
+  const tip = partial === null ? main : `${main} — ${partial}`;
   return (
     <Tooltip content={tip}>
       <span className="vs-align" tabIndex={0} data-testid="vs-strip" aria-label={tip}>
@@ -101,13 +139,22 @@ function MiniStrip({ cells, base, label }: { cells: StripCell[]; base: boolean; 
             <span key={c.first} className={c.out === null ? "vs-strip-cell" : "vs-strip-cell vs-strip-out"} data-testid="vs-strip-cell" data-out={c.out !== null || undefined} data-seq={c.first} />
           ))}
         </span>
-        <span className={worst === null ? "vs-align-text" : "vs-align-text vs-align-bad"}>{text}</span>
+        <span className={bad ? "vs-align-text vs-align-bad" : "vs-align-text"} data-testid="vs-strip-text" data-bad={bad || undefined}>
+          {text}
+        </span>
       </span>
     </Tooltip>
   );
 }
 
-export function VariantsSummary({ compact = false }: { compact?: boolean }): JSX.Element {
+export function VariantsSummary({
+  compact = false,
+  onAnalyze,
+}: {
+  compact?: boolean;
+  /** Analyse lancée depuis la synthèse : la coque garde l'onglet Variantes actif (Ruling 29). */
+  onAnalyze?: () => void;
+}): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const store = useAppStore();
@@ -127,28 +174,63 @@ export function VariantsSummary({ compact = false }: { compact?: boolean }): JSX
   const file = useApp((s) => s.session?.file ?? null);
   const version = useOttVersion();
   const [attempt, setAttempt] = useState(0);
-  const q = useEngineQuery("variants", session === null ? null : { session }, { version, attempt });
+  // Relue au passage à prêt : la variante analysée n'est dite qu'une fois la session prête.
+  const q = useEngineQuery("variants", session === null ? null : { session }, { version: `${version}|${ready ? 1 : 0}`, attempt });
   const align = valueOf(useEngineQuery("segment_alignment", session === null ? null : { session, from: 0, count: PAGE }, { version }));
   const summary = valueOf(q);
   const [notice, setNotice] = useState<{ owner: number | null; text: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  /** Focus à rendre après une action, une fois la ligne redessinée. */
-  const focusWanted = useRef<{ what: "cancel" | "analyze"; variant: number } | null>(null);
+  /**
+   * Focus à rendre après une action, une fois la ligne redessinée : « Annuler » pendant l'attente ;
+   * l'attente finie (`settle`), la ligne de la variante analysée, sinon le bouton « Analyser » de la
+   * variante demandée, sinon la synthèse ; après un refus, le bouton « Analyser ».
+   */
+  const focusWanted = useRef<{ what: "cancel" | "settle" | "analyze"; variant: number } | null>(null);
+  const settled = q.status === "ready" && !busy;
+  // Remonté pendant une attente (la vue disparaît le temps que l'arbre de la session ouverte
+  // arrive) avec le focus perdu : l'intention est reprise de la demande en cours du store.
+  useEffect(() => {
+    const s = store.getState();
+    const r = waitingRequest(s);
+    if (r === null || focusWanted.current !== null) return;
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (!lost) return;
+    const variant = r.kind === "return" && r.previous?.kind === "variant" ? r.previous.index : r.variant;
+    if (variant !== null) focusWanted.current = { what: r.kind === "analysis" ? "cancel" : "settle", variant };
+  }, [store]);
   useEffect(() => {
     const want = focusWanted.current;
     const el = root.current;
     if (want === null || el === null) return;
-    const target = el.querySelector<HTMLElement>(
-      want.what === "cancel" ? '[data-testid="vs-cancel"]' : `[data-testid="vs-analyze"][data-variant="${want.variant}"]`,
-    );
-    if (target !== null) {
-      target.focus();
-      focusWanted.current = null;
-    } else if (!busy && want.what === "cancel") {
-      // Plus d'attente (variante prête, ou refus) : focus rendu à la synthèse.
-      el.focus();
-      focusWanted.current = null;
+    const button = `[data-testid="vs-analyze"][data-variant="${want.variant}"]`;
+    if (want.what === "analyze") {
+      const target = el.querySelector<HTMLElement>(button);
+      if (target !== null) {
+        target.focus();
+        focusWanted.current = null;
+      }
+      return;
     }
+    if (want.what === "cancel") {
+      const cancelButton = el.querySelector<HTMLElement>('[data-testid="vs-cancel"]');
+      if (cancelButton !== null) {
+        cancelButton.focus();
+        focusWanted.current = { what: "settle", variant: want.variant };
+        return;
+      }
+    }
+    if (!settled) {
+      // Attente en cours sans « Annuler » (retour à la variante d'avant) : focus gardé dans la synthèse.
+      if (!el.contains(document.activeElement)) el.focus();
+      return;
+    }
+    // La ligne de la variante attendue (gardée d'une lecture à l'autre), sinon l'analysée.
+    const target =
+      el.querySelector<HTMLElement>(`[data-testid="vs-variant"][data-variant="${want.variant}"]`) ??
+      el.querySelector<HTMLElement>('[data-testid="vs-variant"][aria-current="true"]') ??
+      el;
+    target.focus();
+    focusWanted.current = null;
   });
 
   if (summary === null) {
@@ -160,9 +242,15 @@ export function VariantsSummary({ compact = false }: { compact?: boolean }): JSX
   }
 
   const previous = analyzedTarget(summary.variants, summary.renditions);
+  const coverage = align === null ? null : stripCoverage(align);
+  const partial =
+    coverage === null
+      ? null
+      : t("vs-align-window", { first: formatInt(coverage.first, l), last: formatInt(coverage.last, l), total: formatInt(coverage.total, l) });
   const analyze = (variant: number): void => {
     setNotice(null);
     focusWanted.current = { what: "cancel", variant };
+    onAnalyze?.();
     store
       .getState()
       .analyzeVariant(variant, previous)
@@ -173,16 +261,14 @@ export function VariantsSummary({ compact = false }: { compact?: boolean }): JSX
   };
   const cancel = (): void => {
     setNotice(null);
-    const variant = pending;
+    // Le bouton disparaît : le focus ira, l'attente finie, à la ligne de la variante d'avant.
+    const back = store.getState().variantRequest?.previous;
+    const variant = back?.kind === "variant" ? back.index : pending;
+    if (variant !== null) focusWanted.current = { what: "settle", variant };
     store
       .getState()
       .cancelVariant()
-      .then(
-        () => {
-          if (variant !== null) focusWanted.current = { what: "analyze", variant };
-        },
-        (e: unknown) => setNotice({ owner, text: t("tree-cancel-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) }),
-      );
+      .catch((e: unknown) => setNotice({ owner, text: t("tree-cancel-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) }));
   };
 
   const n = (v: number): string => formatInt(v, l);
@@ -247,6 +333,7 @@ export function VariantsSummary({ compact = false }: { compact?: boolean }): JSX
         data-variant={v.variant}
         data-led={led}
         aria-current={v.analyzed && !busy ? "true" : undefined}
+        tabIndex={-1}
         aria-busy={isPending || undefined}
         onDoubleClick={() => {
           if (!busy && !v.analyzed && !unreachable) analyze(v.variant);
@@ -275,7 +362,13 @@ export function VariantsSummary({ compact = false }: { compact?: boolean }): JSX
           ) : align === null || c === null ? (
             <span className="vs-none">{t("vs-align-none")}</span>
           ) : (
-            <MiniStrip cells={stripOf(align, c)} base={align.variants[c] === align.base} label={label} />
+            <MiniStrip
+              cells={stripOf(align, c)}
+              base={align.variants[c] === align.base}
+              label={label}
+              misaligned={v.misaligned}
+              partial={partial}
+            />
           )}
         </td>
         <td>{v.encrypted ? t("vs-encrypted") : <span className="vs-none">{t("vs-clear")}</span>}</td>
@@ -363,6 +456,11 @@ export function VariantsSummary({ compact = false }: { compact?: boolean }): JSX
                 <Tooltip content={t("vs-col-align-tip")}>
                   <span tabIndex={0}>{t("vs-col-align")}</span>
                 </Tooltip>
+                {partial !== null && (
+                  <span className="vs-col-sub" data-testid="vs-align-window">
+                    {partial}
+                  </span>
+                )}
               </th>
               <th scope="col">{t("vs-col-encryption")}</th>
               <th scope="col">

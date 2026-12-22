@@ -1532,3 +1532,18 @@ vs-analyze-failed = Analysis refused: { $reason }
 vs-m9 = With M9
 vs-m9-tip = Audio analysis comes with M9
 vs-foot = Double-click on a row or “Analyze”: analyze the variant. Server segments are reconstructed only on analysis (Settings › OTT).
+vs-align-out = { $count } out of tolerance
+vs-align-out-far-tip = { $variant }: { $n ->
+    [one] 1 segment out of tolerance
+   *[other] { $n } segments out of tolerance
+}, beyond the strip’s sequences (details in Segments › Segment alignment)
+vs-align-window = Strip: sequences { $first }–{ $last } of { $total }
+al-out-count-page = { $n ->
+    [0] no offset out of tolerance on this page
+    [one] { $count } offset out of tolerance on this page
+   *[other] { $count } offsets out of tolerance on this page
+}
+al-out-elsewhere = { $n ->
+    [one] { $count } out of tolerance, on another page
+   *[other] { $count } out of tolerance, on other pages
+}

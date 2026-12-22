@@ -42,7 +42,7 @@ const READY = {
   selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
 };
 
-function engine(o: { segments?: number; missing?: number; events?: number } = {}) {
+function engine(o: { segments?: number; missing?: number; events?: number; alignmentTotal?: number; frameError?: boolean } = {}) {
   const total = o.segments ?? 450;
   const transport = new FakeTransport()
     .on("segments", (r) => ({
@@ -81,11 +81,26 @@ function engine(o: { segments?: number; missing?: number; events?: number } = {}
       };
     })
     .on("frame_data", (r) => {
+      if (o.frameError === true) {
+        return { type: "io", kind: "other", net: { kind: "status", status: 403, url: "https://user:secret@cdn.example/live/1080p/seg_402.ts" } } as never;
+      }
       const fd = syntheticFrameData(r.decode_idx, r.video);
       return { type: "ready", session: r.session, value: { ...fd, entry: { ...fd.entry, pres_idx: r.decode_idx + 2 } } };
     })
     .on("variants", (r) => ({ type: "ready", session: r.session, value: summary() }))
-    .on("segment_alignment", (r) => ({ type: "ready", session: r.session, value: alignment() }));
+    .on("segment_alignment", (r) => {
+      // Alignement de `alignmentTotal` séquences (pages de `count`) : la page lue, sans décalage.
+      if (o.alignmentTotal === undefined) return { type: "ready", session: r.session, value: alignment() };
+      const n = o.alignmentTotal;
+      const rows = Array.from({ length: Math.max(0, Math.min(r.count, n - r.from)) }, (_, k) => ({
+        seq: r.from + k,
+        reconstructed: false,
+        starts_s: [k * 6, k * 6, k * 6],
+        offsets_ms: [0, 0, 0],
+        out_of_tolerance: [false, false, false],
+      }));
+      return { type: "ready", session: r.session, value: { ...alignment(), total: n, rows } };
+    });
   return transport;
 }
 
@@ -200,6 +215,16 @@ describe("segments table", () => {
   });
 });
 
+test("a failure to reach the picture is told without the URL's credentials", async () => {
+  covers("UI.SEG.TAB.01");
+  renderWithApp(<SegmentsView />, { transport: engine({ frameError: true }), state: READY });
+  await waitFor(() => expect(segRow(2)).toBeInTheDocument());
+  fireEvent.doubleClick(segRow(2));
+  const notice = await screen.findByTestId("seg-notice");
+  expect(notice).toHaveTextContent("https://cdn.example/live/1080p/seg_402.ts");
+  expect(notice.textContent).not.toContain("secret");
+});
+
 describe("events sub-tab", () => {
   const evRow = (i: number): HTMLElement => {
     const r = screen.getAllByTestId("ev-table-row").find((x) => x.dataset["index"] === String(i));
@@ -228,6 +253,30 @@ describe("events sub-tab", () => {
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(221 * 15 + 2));
     // Données entières de l'événement actif, dessous.
     expect(screen.getByTestId("ev-data")).toHaveTextContent("49 44 33 04");
+  });
+
+  test("6 000 events scrolled to the end and back: a bounded number of reads, never a loop", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = engine({ events: 6000 });
+    renderWithApp(<SegmentsView />, { transport, state: READY });
+    fireEvent.click(screen.getByTestId("seg-sub-events"));
+    await waitFor(() => expect(evRow(0)).toBeInTheDocument());
+    const reads = (): number => transport.calls.filter((c) => c.method === "events").length;
+    const visit = async (row: number): Promise<void> => {
+      scrollTo("ev-table-scroller", row * 22);
+      await waitFor(() => expect(evRow(row)).not.toHaveAttribute("aria-busy"));
+    };
+    for (let row = 200; row < 6000; row += 200) await visit(row);
+    await visit(5990);
+    for (let row = 5800; row >= 0; row -= 200) await visit(row);
+    const settled = reads();
+    // Aller : 30 pages ; retour : les pages évincées (24 gardées au plus) relues une fois chacune.
+    expect(settled).toBeLessThanOrEqual(30 + 30);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(reads()).toBe(settled);
+    expect(evRow(0)).not.toHaveAttribute("aria-busy");
   });
 
   test("an event from the manifest goes to the first picture of its segment", async () => {
@@ -269,5 +318,28 @@ describe("alignment sub-tab", () => {
     expect(screen.getByTestId("al-summary")).toHaveTextContent("1 décalage hors tolérance");
     // Variante injoignable : sans frise, dite.
     expect(screen.getByTestId("al-other")).toHaveTextContent("360p — playlist injoignable");
+  });
+
+  test("the count and LEDs come from the engine's totals, and the pager keeps the focus at its ends", async () => {
+    covers("UI.SEG.TAB.01", "HLS.CHECK.07");
+    // 450 séquences sans décalage sur les pages lues ; le moteur compte 1 segment hors tolérance (720p).
+    renderWithApp(<SegmentsView />, { transport: engine({ alignmentTotal: 450 }), state: READY });
+    fireEvent.click(screen.getByTestId("seg-sub-alignment"));
+    await screen.findAllByTestId("al-track");
+    await waitFor(() => expect(screen.getByTestId("al-summary")).toHaveTextContent("1 décalage hors tolérance"));
+    const max = screen.getAllByTestId("al-max");
+    expect(max[1]).toHaveTextContent("1 hors tolérance, sur une autre page");
+    expect(max[1]).toHaveClass("al-max-out");
+    expect(max[2]).toHaveTextContent("aligné");
+    const next = screen.getByTestId("al-next");
+    const prev = screen.getByTestId("al-prev");
+    expect(prev).toHaveAttribute("aria-disabled", "true");
+    act(() => next.focus());
+    fireEvent.click(next);
+    fireEvent.click(next);
+    await waitFor(() => expect(screen.getByTestId("al-next")).toHaveAttribute("aria-disabled", "true"));
+    expect(screen.getByTestId("al-next")).toHaveFocus();
+    fireEvent.click(screen.getByTestId("al-next"));
+    expect(screen.getByTestId("al-next")).toHaveFocus();
   });
 });

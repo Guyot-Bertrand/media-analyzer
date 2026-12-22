@@ -55,7 +55,15 @@ export function AlignmentView({ session, onTotal }: { session: SessionId; onTota
   const tolerance = tolText(value.tolerance_ms);
   const rows = value.rows;
   const n = (v: number): string => formatInt(v, l);
-  const outCount = rows.reduce((acc, r) => acc + r.out_of_tolerance.filter(Boolean).length, 0);
+  const pageOut = rows.reduce((acc, r) => acc + r.out_of_tolerance.filter(Boolean).length, 0);
+  /** Segments hors tolérance de la colonne `c` sur toute la table (total du moteur, sinon la page). */
+  const misalignedOf = (c: number): number => {
+    const v = value.variants[c];
+    const total = summary?.variants.find((r) => r.variant === v)?.misaligned ?? 0;
+    return Math.max(total, rows.filter((r) => r.out_of_tolerance[c] === true).length);
+  };
+  // Total sur toute la table quand la synthèse est lue ; sinon, dit « sur cette page ».
+  const outCount = summary === null ? pageOut : value.variants.reduce((acc, _v, c) => acc + misalignedOf(c), 0);
   // Variantes sans colonne : injoignables, ou pas encore mesurées.
   const columned = new Set(value.variants.flatMap((v, c) => [v, ...(value.shared[c] ?? [])]));
   const others = variants.filter((v) => !columned.has(v.variant));
@@ -92,19 +100,30 @@ export function AlignmentView({ session, onTotal }: { session: SessionId; onTota
         <span className="sg-spacer" />
         <span className="al-fact" data-testid="al-summary">
           <Led state={outCount > 0 ? "err" : "ok"} size={11} label={t(LED_LABEL_IDS[outCount > 0 ? "err" : "ok"])} />
-          {t("al-out-count", { n: outCount, count: n(outCount) })}
+          {t(summary === null ? "al-out-count-page" : "al-out-count", { n: outCount, count: n(outCount) })}
         </span>
         {value.total > PAGE && (
           <span className="al-pager">
-            <button type="button" className="sg-button" disabled={from === 0} onClick={() => setPage({ session, from: Math.max(0, from - PAGE) })}>
+            <button
+              type="button"
+              className="sg-button"
+              data-testid="al-prev"
+              aria-disabled={from === 0 || undefined}
+              onClick={() => {
+                if (from > 0) setPage({ session, from: Math.max(0, from - PAGE) });
+              }}
+            >
               {t("al-prev")}
             </button>
             <span className="mono">{t("al-range", { first: n(from + 1), last: n(Math.min(value.total, from + PAGE)), total: n(value.total) })}</span>
             <button
               type="button"
               className="sg-button"
-              disabled={from + PAGE >= value.total}
-              onClick={() => setPage({ session, from: from + PAGE })}
+              data-testid="al-next"
+              aria-disabled={from + PAGE >= value.total || undefined}
+              onClick={() => {
+                if (from + PAGE < value.total) setPage({ session, from: from + PAGE });
+              }}
             >
               {t("al-next")}
             </button>
@@ -128,6 +147,7 @@ export function AlignmentView({ session, onTotal }: { session: SessionId; onTota
               const shared = (value.shared[c] ?? []).map((s) => name(variants, s));
               const isBase = v === value.base;
               const outs = rows.filter((r) => r.out_of_tolerance[c] === true);
+              const misaligned = isBase ? 0 : misalignedOf(c);
               const worst = outs.reduce<AlignmentRow | null>((w, r) => {
                 const o = Math.abs(r.offsets_ms[c] ?? 0);
                 return w === null || o > Math.abs(w.offsets_ms[c] ?? 0) ? r : w;
@@ -136,7 +156,7 @@ export function AlignmentView({ session, onTotal }: { session: SessionId; onTota
                 <span key={`l${v}`} className="al-label" data-testid="al-track" data-variant={v} data-base={isBase || undefined}>
                   <span className="al-label-name">
                     {variant}
-                    <Led state={outs.length > 0 ? "err" : "ok"} size={11} label={t(LED_LABEL_IDS[outs.length > 0 ? "err" : "ok"])} />
+                    <Led state={misaligned > 0 ? "err" : "ok"} size={11} label={t(LED_LABEL_IDS[misaligned > 0 ? "err" : "ok"])} />
                   </span>
                   <span className="al-label-sub">
                     {isBase && (
@@ -162,8 +182,14 @@ export function AlignmentView({ session, onTotal }: { session: SessionId; onTota
                     </Tooltip>
                   );
                 }),
-                <span key={`m${v}`} className={worst === null ? "al-max" : "al-max al-max-out"} data-testid="al-max">
-                  {isBase ? "—" : worst === null ? t("al-aligned") : `${signedMs(worst.offsets_ms[c] ?? 0, l)} · ${n(worst.seq)}`}
+                <span key={`m${v}`} className={misaligned === 0 ? "al-max" : "al-max al-max-out"} data-testid="al-max">
+                  {isBase
+                    ? "—"
+                    : worst !== null
+                      ? `${signedMs(worst.offsets_ms[c] ?? 0, l)} · ${n(worst.seq)}`
+                      : misaligned > 0
+                        ? t("al-out-elsewhere", { n: misaligned, count: n(misaligned) })
+                        : t("al-aligned")}
                 </span>,
               ];
             })}

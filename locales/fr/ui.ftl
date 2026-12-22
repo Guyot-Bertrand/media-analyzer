@@ -1532,3 +1532,18 @@ vs-analyze-failed = Analyse refusée : { $reason }
 vs-m9 = Avec M9
 vs-m9-tip = L’analyse audio arrive avec M9
 vs-foot = Double-clic sur une ligne ou « Analyser » : analyser la variante. Les segments du serveur ne sont reconstitués qu’à l’analyse (Réglages › OTT).
+vs-align-out = { $count } hors tolérance
+vs-align-out-far-tip = { $variant } : { $n ->
+    [one] 1 segment hors tolérance
+   *[other] { $n } segments hors tolérance
+}, au-delà des séquences de la frise (détail dans Segments › Alignement des segments)
+vs-align-window = Frise : séquences { $first }–{ $last } sur { $total }
+al-out-count-page = { $n ->
+    [0] aucun décalage hors tolérance sur cette page
+    [one] { $count } décalage hors tolérance sur cette page
+   *[other] { $count } décalages hors tolérance sur cette page
+}
+al-out-elsewhere = { $n ->
+    [one] { $count } hors tolérance, sur une autre page
+   *[other] { $count } hors tolérance, sur d’autres pages
+}

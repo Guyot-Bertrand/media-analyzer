@@ -152,11 +152,22 @@ test("a manifest opens on Variantes; the wait keeps it; an analyzed variant adds
   const id = await e.opening();
   await e.answer();
   expect(await screen.findByTestId("vs-cancel")).toBeInTheDocument();
+  // La vue remontée le temps que l'arbre de la session ouverte arrive : « Annuler » garde le focus.
+  await waitFor(() => expect(screen.getByTestId("vs-cancel")).toHaveFocus());
   expect(tabIds()).toEqual(["variants"]);
   expect(screen.queryByTestId("welcome")).toBeNull();
-  // Variante prête : onglets de la vidéo, puis Segments et Variantes, au raccourci de leur rang.
+  // Variante prête : onglets de la vidéo, puis Segments et Variantes, au raccourci de leur rang ;
+  // Variantes reste actif (l'analyse y a été lancée, Ruling 29) et le focus va à la ligne analysée.
   await e.finish(id);
   await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "segments", "variants"]));
+  expect(document.getElementById("tab-variants")).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByTestId("welcome")).toBeNull();
+  await waitFor(() => {
+    const focused = document.activeElement as HTMLElement | null;
+    expect(focused?.dataset["testid"]).toBe("vs-variant");
+    expect(focused?.dataset["variant"]).toBe("1");
+  });
+  expect(document.activeElement).toHaveAttribute("aria-current", "true");
   expect(tooltipOf("segments")).toContain("Alt+5");
   expect(tooltipOf("variants")).toContain("Alt+6");
   fireEvent.keyDown(window, { key: "5", code: "Digit5", altKey: true });
