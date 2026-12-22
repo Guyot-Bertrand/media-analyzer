@@ -1,4 +1,4 @@
-//! Modèle commun d'un manifeste OTT ouvert (HLS en M8a, DASH en M8c) : variantes, rendus et
+//! Modèle commun d'un manifeste OTT ouvert (HLS en M8a, DASH en M8d) : variantes, rendus et
 //! constats de lecture, tels que lus **une fois** à l'ouverture ([`crate::ott::open_manifest`]).
 //! Une variante s'ouvre ensuite depuis ce modèle, sans relire sa playlist (décision 3).
 
