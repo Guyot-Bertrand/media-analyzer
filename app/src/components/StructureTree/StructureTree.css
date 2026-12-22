@@ -382,3 +382,8 @@
 .st-action:hover {
   background: var(--bg-hover);
 }
+
+/* « Annuler » à l'autre bord de la ligne que « Analyser » (un double clic ne passe pas de l'un à l'autre). */
+.st-actionrow-end {
+  justify-content: flex-end;
+}

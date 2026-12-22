@@ -55,31 +55,65 @@ export const DEFAULT_BITRATE_WINDOW_MS = 1000;
 /** Nombre de replis gardés par session. */
 const FALLBACK_CAP = 64;
 
+/** Variante ou rendu d'un manifeste (cible d'une analyse). */
+export interface VariantTarget {
+  kind: "variant" | "rendition";
+  index: number;
+}
+
 /**
  * Analyse d'une variante demandée (UI.OTT.TREE.01) : le moteur rend tout de suite la session de la
  * variante, qui reste `opening` le temps de la reconstitution des segments. Propre à la demande,
  * pas à une session (elle survit au changement de session qui la suit).
  */
 export interface VariantRequest {
-  /** Session du manifeste d'où la variante est demandée. */
+  /** Session d'où la variante est demandée. */
   from: SessionId;
-  variant: number;
+  /** Variante attendue (`null` : retour à un rendu analysé avant la demande). */
+  variant: number | null;
   /** Session de la variante, une fois rendue par le moteur. */
   session: SessionId | null;
-  /** Adresse du manifeste (sans identifiants), pour y revenir si l'attente est abandonnée. */
+  /** Adresse du manifeste (sans identifiants), pour le rouvrir si rien n'était analysé avant. */
   manifest: string | null;
+  /** Ce qui était analysé avant la demande : l'annulation y revient, sans relire le manifeste. */
+  previous: VariantTarget | null;
+}
+
+/** Demande dont la session de la variante attend encore sa reconstitution, ou `null`. */
+export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest | null {
+  const r = s.variantRequest;
+  if (r === null || s.sessionId === null) return null;
+  // Demande envoyée, réponse pas encore vue : la session d'origine est encore là.
+  if (s.sessionId === r.from) return r;
+  const derived = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
+  return derived && s.session?.state === "opening" ? r : null;
 }
 
 /**
- * Variante dont l'analyse attend sa reconstitution, ou `null` : demande envoyée sans réponse, ou
- * session de la variante encore en ouverture. Jamais « analysée » avant que la session soit prête.
+ * Variante dont l'analyse attend sa reconstitution, ou `null`. Jamais « analysée » avant que la
+ * session soit prête.
  */
 export function pendingVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
+  return waitingRequest(s)?.variant ?? null;
+}
+
+/** Une analyse attend sa reconstitution (l'écran principal est gardé). */
+export function analysisPending(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
+  return waitingRequest(s) !== null;
+}
+
+/** L'attente peut être annulée : le moteur a rendu la session de la variante, et c'est la courante. */
+export function cancellable(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
+  const r = waitingRequest(s);
+  return r !== null && r.session !== null && s.sessionId === r.session;
+}
+
+/** Demande dont la session de la variante a échoué (sa reconstitution ou son ouverture), ou `null`. */
+export function failedVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest | null {
   const r = s.variantRequest;
-  if (r === null || s.sessionId === null) return null;
-  if (s.sessionId === r.from) return r.variant;
-  const derived = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
-  return derived && s.session?.state === "opening" ? r.variant : null;
+  if (r === null || s.sessionId === null || s.session?.state !== "failed" || s.session.error === null) return null;
+  const mine = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
+  return mine ? r : null;
 }
 
 export interface AppState {
@@ -144,12 +178,15 @@ export interface AppState {
    * Demande l'analyse de la variante `variant` du manifeste ouvert : se règle quand le moteur a
    * rendu la session de la variante (qui attend alors sa reconstitution) ; rejette son refus.
    */
-  analyzeVariant(variant: number): Promise<void>;
+  analyzeVariant(variant: number, previous: VariantTarget | null): Promise<void>;
   /**
-   * Abandonne l'attente : ferme la session de la variante et rouvre le manifeste (même adresse).
-   * Sans effet s'il n'y a pas d'attente.
+   * Abandonne l'attente. Une variante (ou un rendu) était analysée avant : `analyze_variant` (ou
+   * `analyze_rendition`) à la session en attente y revient, le moteur gardant manifeste, contrôle
+   * et identifiants. Sinon la session est fermée et l'adresse du manifeste est rendue (`reopen`)
+   * pour que l'appelant la rouvre. Sans effet sans attente, ou avant la réponse du moteur (jamais
+   * de fermeture avant d'avoir la session de la variante). Rejette le refus du moteur.
    */
-  cancelVariant(): Promise<void>;
+  cancelVariant(): Promise<{ reopen: string | null }>;
   setBitrateWindow(ms: number): void;
   applyEvent(e: Event): void;
   applySnapshot(s: Snapshot): void;
@@ -334,6 +371,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
   let early: Event[] | null = null;
   /** Fin de la dernière lecture ou écriture des réglages demandée (jamais rejetée). */
   let settingsTail: Promise<void> = Promise.resolve();
+  /** Annulation d'une attente de variante en cours d'envoi (une seule à la fois). */
+  let cancelling = false;
   /** Exécute `job` après les lectures et écritures des réglages demandées avant lui. */
   function inTurn(job: () => Promise<void>): Promise<void> {
     const run = settingsTail.then(job);
@@ -381,11 +420,11 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       set({ trFilter: f });
     },
 
-    analyzeVariant(variant) {
+    analyzeVariant(variant, previous) {
       const s = get();
       const from = s.sessionId;
-      if (from === null || pendingVariant(s) !== null) return Promise.resolve();
-      set({ variantRequest: { from, variant, session: null, manifest: s.session?.file?.path ?? null } });
+      if (from === null || waitingRequest(s) !== null) return Promise.resolve();
+      set({ variantRequest: { from, variant, session: null, manifest: s.session?.file?.path ?? null, previous } });
       return client.call("analyze_variant", { session: from, variant }).then(
         (id) => {
           set((cur) =>
@@ -399,20 +438,34 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       );
     },
 
-    cancelVariant() {
+    async cancelVariant() {
       const s = get();
-      const r = s.variantRequest;
-      if (r === null || pendingVariant(s) === null) return Promise.resolve();
-      const id = s.sessionId;
-      const closing = id === null ? Promise.resolve() : client.call("close", { session: id }).then(() => undefined, () => undefined);
-      return closing.then(() => {
+      const r = waitingRequest(s);
+      if (r === null || r.session === null || s.sessionId !== r.session || cancelling) return { reopen: null };
+      cancelling = true;
+      try {
+        if (r.previous !== null) {
+          const id =
+            r.previous.kind === "variant"
+              ? await client.call("analyze_variant", { session: r.session, variant: r.previous.index })
+              : await client.call("analyze_rendition", { session: r.session, rendition: r.previous.index });
+          set({
+            variantRequest: {
+              from: r.session,
+              variant: r.previous.kind === "variant" ? r.previous.index : null,
+              session: id,
+              manifest: r.manifest,
+              previous: null,
+            },
+          });
+          return { reopen: null };
+        }
+        await client.call("close", { session: r.session }).then(() => undefined, () => undefined);
         set({ variantRequest: null });
-        if (r.manifest === null) return undefined;
-        const reopen = /^https?:\/\//i.test(r.manifest)
-          ? client.call("open_url", { url: r.manifest })
-          : client.call("open", { path: r.manifest });
-        return reopen.then(() => undefined);
-      });
+        return { reopen: r.manifest };
+      } finally {
+        cancelling = false;
+      }
     },
 
     setBitrateWindow(ms) {
