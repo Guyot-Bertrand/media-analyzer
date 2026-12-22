@@ -1191,3 +1191,28 @@ fn messages_on_reads_the_same_page_on_the_given_lane() {
     assert_eq!(on.len(), 4);
     assert!(on.iter().all(|m| m.seq > 2));
 }
+
+/// Revue finale de M8a (C1) : un paramètre texte qui cite une URL à identifiants est gardé sans
+/// eux, quel que soit le producteur du message.
+#[test]
+fn stored_text_params_lose_url_userinfo() {
+    const NET: MsgDef = MsgDef {
+        id: "net-status",
+        params: &["url", "detail"],
+    };
+    let (_w, s) = store();
+    push_all(
+        &s,
+        [Message::new(&NET, Severity::Error, Family::Hls, "net")
+            .param("url", Param::Text("https://user:s3cr3t@h.example/k".into()))
+            .param("detail", Param::Text("GET //user:s3cr3t@h/x".into()))],
+    );
+    let got = all(&s, &MessageFilter::default());
+    assert_eq!(got.len(), 1);
+    let shown = format!("{:?}", got[0]);
+    assert!(
+        !shown.contains("s3cr3t") && !shown.contains("user"),
+        "{shown}"
+    );
+    assert!(shown.contains("https://h.example/k"), "{shown}");
+}

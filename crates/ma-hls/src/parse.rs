@@ -123,6 +123,14 @@ impl Sink {
             return;
         }
         c.0 += 1;
+        // Texte recopié du manifeste (URI illisible, attribut fautif) : sans identifiants d'URL.
+        let params = params
+            .into_iter()
+            .map(|(n, p)| match p {
+                Param::Text(t) => (n, Param::Text(ma_core::mask_userinfo(&t).into_owned())),
+                p => (n, p),
+            })
+            .collect();
         self.list.push(Finding {
             line,
             def,
@@ -755,12 +763,20 @@ impl<'a> Reader<'a> {
                     .find(|(k, _)| k.eq_ignore_ascii_case(kf))
                     .map(|(_, d)| *d)
             });
-            let shown_uri = resolved
-                .as_ref()
-                .map_or(uri_text.unwrap_or(NONE), Url::as_str);
+            // URI résolue sans les identifiants que la base lui transmet (URL saisie avec
+            // `user:pass@`, clé relative) : jamais montrés.
+            let shown_uri = resolved.as_ref().map_or_else(
+                || uri_text.unwrap_or(NONE).to_owned(),
+                |u| {
+                    let mut u = u.clone();
+                    let _ = u.set_username("");
+                    let _ = u.set_password(None);
+                    u.to_string()
+                },
+            );
             let params = vec![
                 ("method", text(method_text)),
-                ("key_uri", text(shown_uri)),
+                ("key_uri", text(&shown_uri)),
                 ("keyformat", text(keyformat.as_deref().unwrap_or(NONE))),
                 ("drm", text(drm.unwrap_or(NONE))),
             ];

@@ -107,7 +107,8 @@ pub(crate) fn param(p: &Param) -> ParamValue {
         Param::Int(v) => ParamValue::Int(*v),
         Param::UInt(v) => ParamValue::UInt(*v),
         Param::Pid(v) => ParamValue::Pid(*v),
-        Param::Text(v) => ParamValue::Text(v.clone()),
+        // Vers l'UI : jamais d'identifiants d'URL, quelle que soit l'origine du message.
+        Param::Text(v) => ParamValue::Text(ma_core::mask_userinfo(v).into_owned()),
     }
 }
 

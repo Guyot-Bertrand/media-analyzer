@@ -1099,21 +1099,158 @@ fn rewritten_media(fx: &HlsFixture, uri: impl Fn(usize, &str) -> String) -> Stri
     out
 }
 
-/// Revue de sécurité (tâche 14) : une URL à identifiants (`user:pass@`) n'en laisse rien
-/// paraître, ni dans les lignes reconstituées du texte des playlists, ni dans les segments,
-/// les variantes ou le chemin de la session.
+/// Comme [`wait_ready`], chaque événement reçu gardé (en `Debug`) dans `seen`.
+fn wait_ready_seen(rx: &EventReceiver, id: SessionId, seen: &mut Vec<String>) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let e = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|| panic!("session {id:?} pas prête en {WAIT:?}"));
+        seen.push(format!("{e:?}"));
+        if let Event::Session {
+            session: Some(s),
+            state,
+            error,
+        } = e
+            && s == id
+        {
+            assert_ne!(state, SessionState::Failed, "échec : {error:?}");
+            if state == SessionState::Ready {
+                return;
+            }
+        }
+    }
+}
+
+/// Export du rapport de `id` (tous les messages) au format `format`, en anglais.
+fn export_all(t: &common::TestEngine, id: SessionId, format: ExportFormat) -> String {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = dir.path().join("rapport");
+    let a = t
+        .export_report(
+            id,
+            ReportExport {
+                path: path.to_str().expect("UTF-8").to_owned(),
+                format,
+                filter: ReportFilter::default(),
+                lang: Some(Locale::En),
+            },
+        )
+        .expect("export");
+    let end = common::wait_job(&t.rx, a.value.job, WAIT);
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+    std::fs::read_to_string(&path).expect("export lu")
+}
+
+/// Aucune trace des identifiants `user:s3cr3t` dans `s`.
+fn assert_no_credentials(s: &str) {
+    assert!(
+        !s.contains("s3cr3t") && !s.contains("user@") && !s.contains("user:"),
+        "{s}"
+    );
+}
+
+/// Rapport de `id` tel qu'on le montre : page, compteurs, groupes, export texte et CSV,
+/// détail du segment 0, événements ; les trois messages qui citent une URI y sont.
+fn shown_in_report(t: &common::TestEngine, id: SessionId) -> Vec<String> {
+    let mut shown = Vec::new();
+    // Rapport : les trois messages qui citent une URI y sont, sans identifiants.
+    let page = value(
+        t,
+        t.report_page(id, ReportFilter::default(), ReportFrom::Start, 500),
+        JobResult::into_report_page,
+    );
+    let ids: Vec<&str> = page
+        .rows
+        .iter()
+        .map(|r| r.description.id.as_str())
+        .collect();
+    for want in [
+        "hls-encrypted",
+        "hls-invalid-uri",
+        "hls-malformed-attribute",
+    ] {
+        assert!(ids.contains(&want), "{want} absent : {ids:?}");
+    }
+    let encrypted = page
+        .rows
+        .iter()
+        .find(|r| r.description.id == "hls-encrypted")
+        .expect("hls-encrypted");
+    assert!(
+        format!("{encrypted:?}").contains("key.bin"),
+        "URI de clé gardée (sans identifiants) : {encrypted:?}"
+    );
+    shown.push(format!("{page:?}"));
+    shown.push(format!(
+        "{:?}",
+        value(
+            t,
+            t.report_counts(id, ReportFilter::default()),
+            JobResult::into_report_counts
+        )
+    ));
+    shown.push(format!(
+        "{:?}",
+        value(
+            t,
+            t.report_groups(id, ReportFilter::default()),
+            JobResult::into_report_groups
+        )
+    ));
+    let text_export = export_all(t, id, ExportFormat::Text);
+    assert!(text_export.contains("key.bin"), "{text_export}");
+    shown.push(text_export);
+    let csv_export = export_all(t, id, ExportFormat::Csv);
+    assert!(csv_export.contains("key.bin"), "{csv_export}");
+    shown.push(csv_export);
+    let detail = value(t, t.segment_detail(id, 0), JobResult::into_segment_detail);
+    shown.push(format!("{detail:?}"));
+    let ev = value(t, t.events(id, 0, 500, None), JobResult::into_events);
+    shown.push(format!("{ev:?}"));
+    shown
+}
+
+/// Revue de sécurité (tâche 14, revue finale C1) : une URL à identifiants (`user:pass@`) n'en
+/// laisse rien paraître, ni dans les lignes reconstituées du texte des playlists, ni dans les
+/// segments, les variantes ou le chemin de la session, ni dans le rapport (messages HLS dont les
+/// paramètres citent une URI : clé AES-128 relative résolue contre la base à identifiants, URI
+/// illisible, attribut fautif), ses compteurs, groupes, son export texte et CSV, le détail d'un
+/// segment ou les événements.
 #[test]
 fn credentials_never_shown() {
-    let fx = HlsFixture::build(&window_spec(true));
+    let mut spec = window_spec(true);
+    spec.variants[0].key = Some(ma_testkit::hls::HlsKeySpec {
+        method: "AES-128".to_owned(),
+        keyformat: None,
+    });
+    spec.tags = vec![
+        // URI illisible (hôte IPv6 non fermé) portant des identifiants : `hls-invalid-uri`.
+        (
+            6,
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"http://user:s3cr3t@[bad/k.bin\"".to_owned(),
+        ),
+        // Attribut répété : `hls-malformed-attribute` avec la valeur brute.
+        (
+            6,
+            "#EXT-X-DATERANGE:ID=\"d\",START-DATE=\"2026-01-01T00:00:00Z\",X-COM-URI=\"a\",\
+             X-COM-URI=\"https://user:s3cr3t@h.example/x\""
+                .to_owned(),
+        ),
+    ];
+    let fx = HlsFixture::build(&spec);
     let server = TestServer::start(fx.dir().to_owned());
     let t = engine_with_ffmpeg();
     let mut url = server.url(fx.master());
     url.set_username("user").expect("identifiant");
     url.set_password(Some("s3cr3t")).expect("mot de passe");
+    let mut events = Vec::new();
     let id = t.open_url(url.as_str()).expect("open_url");
-    wait_ready(&t.rx, id);
+    wait_ready_seen(&t.rx, id, &mut events);
     let id = t.reconstruct(id, 0).expect("reconstruct");
-    wait_ready(&t.rx, id);
+    wait_ready_seen(&t.rx, id, &mut events);
+    wait_control(&t, id);
     let text = value(
         &t,
         t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
@@ -1133,11 +1270,59 @@ fn credentials_never_shown() {
     let summary = value(&t, t.variants(id), JobResult::into_variants);
     shown.push(format!("{summary:?}"));
     shown.push(format!("{:?}", t.session()));
+    shown.extend(shown_in_report(&t, id));
+    while let Some(e) = t.rx.try_recv() {
+        events.push(format!("{e:?}"));
+    }
+    shown.extend(events);
     for s in &shown {
-        assert!(
-            !s.contains("s3cr3t") && !s.contains("user@") && !s.contains("user:"),
-            "{s}"
-        );
+        assert_no_credentials(s);
+    }
+}
+
+/// Revue finale (T15 M15) : l'échec d'ouverture d'une URL à identifiants (statut HTTP, hôte
+/// injoignable) est rendu par le moteur sans eux — erreur de l'événement de session et texte de
+/// l'erreur tel que l'UI l'affiche (clé et paramètres).
+#[test]
+fn credentials_never_shown_in_failures() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let server = TestServer::start(dir.path().to_owned());
+    let t = engine_with_ffmpeg();
+    // Port fermé : réservé puis libéré.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("port")
+        .local_addr()
+        .expect("adresse")
+        .port();
+    let urls = [
+        format!("http://user:s3cr3t@127.0.0.1:{}/absent.m3u8", server.port()),
+        format!("http://user:s3cr3t@127.0.0.1:{closed}/x.m3u8"),
+    ];
+    for u in &urls {
+        let id = t.open_url(u).expect("open_url");
+        let deadline = Instant::now() + WAIT;
+        let mut failed = None;
+        while failed.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let e =
+                t.rx.recv_timeout(left)
+                    .unwrap_or_else(|| panic!("pas d'échec en {WAIT:?}"));
+            assert_no_credentials(&format!("{e:?}"));
+            if let Event::Session {
+                session: Some(s),
+                state: SessionState::Failed,
+                error,
+            } = e
+                && s == id
+            {
+                failed = Some(error);
+            }
+        }
+        let error = failed.flatten().expect("erreur rendue");
+        let shown = format!("{error:?}");
+        assert!(shown.contains("127.0.0.1"), "{shown}");
+        assert_no_credentials(&shown);
+        assert_no_credentials(&format!("{:?}", t.session()));
     }
 }
 
