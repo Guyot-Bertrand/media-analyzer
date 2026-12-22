@@ -1099,18 +1099,21 @@ fn variants_sharing_a_playlist_each_checked() {
         assert_eq!(found.len(), 1, "{id} : {:?}", ids(&msgs));
         assert_eq!(uint(found[0], "variant"), Some(1), "{id}");
     }
-    for v in [0, 1] {
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| matches!(e, ControlEvent::Alignment { variant, .. } if *variant == v))
-                .count(),
-            3,
-            "variante {v}"
-        );
-    }
+    // Un alignement par segment de la playlist, sous sa 1re variante.
+    let aligned: Vec<u32> = events
+        .iter()
+        .filter_map(|e| match e {
+            ControlEvent::Alignment { variant, .. } => Some(*variant),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(aligned, vec![0, 0, 0]);
+    // Une colonne par playlist distincte, la variante 1 la partage.
     let table = AlignmentTable::from_manifest(&m).unwrap();
-    assert_eq!(table.variants, vec![0, 1]);
+    assert_eq!(table.variants, vec![0]);
+    assert_eq!(table.shared, vec![vec![1]]);
+    assert_eq!(table.column(1), Some(0));
+    assert_eq!(table.column(2), None);
     // Sondée une fois.
     let heads = e
         .server
@@ -1119,4 +1122,70 @@ fn variants_sharing_a_playlist_each_checked() {
         .filter(|(m, p, _)| m == "HEAD" && p == "/v0/seg0.ts")
         .count();
     assert_eq!(heads, 1);
+}
+
+/// Maître hostile : 10 001 variantes sur une même playlist média, chacune dans son groupe
+/// `AUDIO` dont le rendu partage une même playlist audio. Le lecteur garde 10 000 variantes
+/// (`hls-too-many-entries`) ; le contrôle reste linéaire : un alignement par segment (pas par
+/// variante), un contrôle déclaratif par variante, temps borné.
+#[test]
+fn many_variants_sharing_playlists_stay_linear() {
+    const N: usize = 10_001;
+    let mut spec = clean_spec(1);
+    spec.audio_rendition = Some("fr".into());
+    let e = env_spec(&spec);
+    let mut master = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
+    for k in 0..N {
+        master.push_str(&format!(
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g{k}\",NAME=\"a{k}\",DEFAULT=YES,URI=\"a/index.m3u8\"\n"
+        ));
+    }
+    for k in 0..N {
+        master.push_str(&format!(
+            "#EXT-X-STREAM-INF:BANDWIDTH=50000000,CODECS=\"{TS_REF_CODECS}\",AUDIO=\"g{k}\"\nv0/index.m3u8\n"
+        ));
+    }
+    std::fs::write(e.fx.dir().join(e.fx.master()), master).unwrap();
+    let m = e.manifest();
+    assert_eq!(m.variants.len(), ma_hls::MAX_VARIANTS_PER_PLAYLIST);
+    assert!(
+        m.finding_messages()
+            .iter()
+            .any(|f| f.id == "hls-too-many-entries")
+    );
+    let t0 = Instant::now();
+    let events = run_manifest(&e, &m);
+    let elapsed = t0.elapsed();
+    let aligned = events
+        .iter()
+        .filter(|e| matches!(e, ControlEvent::Alignment { .. }))
+        .count();
+    assert_eq!(aligned, 3);
+    assert!(events.len() < 1_000, "{} événements", events.len());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControlEvent::Progress(p) if *p >= 1.0))
+    );
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let table = AlignmentTable::from_manifest(&m).unwrap();
+    assert_eq!(table.variants.len(), 1);
+    assert_eq!(table.column(9_999), Some(0));
+
+    // Annulé en cours : rend la main en moins de 500 ms.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&cancel);
+    let flag = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        stop.store(true, Ordering::SeqCst);
+        Instant::now()
+    });
+    ManifestControl::run(&m, &default_opts(), &e.resolver, &cancel, &mut |_| {});
+    let returned = Instant::now();
+    let raised = flag.join().unwrap();
+    assert!(
+        returned.saturating_duration_since(raised) < Duration::from_millis(500),
+        "{:?}",
+        returned.saturating_duration_since(raised)
+    );
 }
