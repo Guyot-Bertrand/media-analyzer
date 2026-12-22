@@ -55,6 +55,33 @@ export const DEFAULT_BITRATE_WINDOW_MS = 1000;
 /** Nombre de replis gardés par session. */
 const FALLBACK_CAP = 64;
 
+/**
+ * Analyse d'une variante demandée (UI.OTT.TREE.01) : le moteur rend tout de suite la session de la
+ * variante, qui reste `opening` le temps de la reconstitution des segments. Propre à la demande,
+ * pas à une session (elle survit au changement de session qui la suit).
+ */
+export interface VariantRequest {
+  /** Session du manifeste d'où la variante est demandée. */
+  from: SessionId;
+  variant: number;
+  /** Session de la variante, une fois rendue par le moteur. */
+  session: SessionId | null;
+  /** Adresse du manifeste (sans identifiants), pour y revenir si l'attente est abandonnée. */
+  manifest: string | null;
+}
+
+/**
+ * Variante dont l'analyse attend sa reconstitution, ou `null` : demande envoyée sans réponse, ou
+ * session de la variante encore en ouverture. Jamais « analysée » avant que la session soit prête.
+ */
+export function pendingVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
+  const r = s.variantRequest;
+  if (r === null || s.sessionId === null) return null;
+  if (s.sessionId === r.from) return r.variant;
+  const derived = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
+  return derived && s.session?.state === "opening" ? r.variant : null;
+}
+
 export interface AppState {
   /**
    * `connecting` jusqu'au premier état appris du transport ; `taken-over` : un autre onglet a pris
@@ -70,6 +97,8 @@ export interface AppState {
   quitError: EngineFailure | TransportFailure | null;
   session: Session | null;
   sessionId: SessionId | null;
+  /** Analyse de variante demandée et pas encore ouverte ; `null` sinon. */
+  variantRequest: VariantRequest | null;
   index: IndexInfo | null;
   published: VideoFrames[];
   /** Génération de la structure ; comparée en égalité seulement (elle boucle modulo 2^32). */
@@ -111,6 +140,16 @@ export interface AppState {
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
   selectStream(pid: number | null, video: number | null): void;
   setTrFilter(f: TrFilter): void;
+  /**
+   * Demande l'analyse de la variante `variant` du manifeste ouvert : se règle quand le moteur a
+   * rendu la session de la variante (qui attend alors sa reconstitution) ; rejette son refus.
+   */
+  analyzeVariant(variant: number): Promise<void>;
+  /**
+   * Abandonne l'attente : ferme la session de la variante et rouvre le manifeste (même adresse).
+   * Sans effet s'il n'y a pas d'attente.
+   */
+  cancelVariant(): Promise<void>;
   setBitrateWindow(ms: number): void;
   applyEvent(e: Event): void;
   applySnapshot(s: Snapshot): void;
@@ -309,6 +348,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     quitError: null,
     session: null,
     sessionId: null,
+    variantRequest: null,
     ...sessionReset(),
     lifecycle: [],
     settings: null,
@@ -339,6 +379,40 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
     setTrFilter(f) {
       set({ trFilter: f });
+    },
+
+    analyzeVariant(variant) {
+      const s = get();
+      const from = s.sessionId;
+      if (from === null || pendingVariant(s) !== null) return Promise.resolve();
+      set({ variantRequest: { from, variant, session: null, manifest: s.session?.file?.path ?? null } });
+      return client.call("analyze_variant", { session: from, variant }).then(
+        (id) => {
+          set((cur) =>
+            cur.variantRequest?.from === from ? { variantRequest: { ...cur.variantRequest, session: id } } : {},
+          );
+        },
+        (e: unknown) => {
+          set((cur) => (cur.variantRequest?.from === from ? { variantRequest: null } : {}));
+          throw e;
+        },
+      );
+    },
+
+    cancelVariant() {
+      const s = get();
+      const r = s.variantRequest;
+      if (r === null || pendingVariant(s) === null) return Promise.resolve();
+      const id = s.sessionId;
+      const closing = id === null ? Promise.resolve() : client.call("close", { session: id }).then(() => undefined, () => undefined);
+      return closing.then(() => {
+        set({ variantRequest: null });
+        if (r.manifest === null) return undefined;
+        const reopen = /^https?:\/\//i.test(r.manifest)
+          ? client.call("open_url", { url: r.manifest })
+          : client.call("open", { path: r.manifest });
+        return reopen.then(() => undefined);
+      });
     },
 
     setBitrateWindow(ms) {

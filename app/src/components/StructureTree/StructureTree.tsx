@@ -9,16 +9,17 @@
 // et reconstituée, cadenas du contenu chiffré HLS.ENC.01, « Analyser cette variante ») et rendus ;
 // aucun nœud par segment. Aucune URL n'est montrée avec ses identifiants.
 import type { InterpView, RatioView, StructureNode } from "@contract";
-import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure } from "../../api/errors";
 import { formatHex, formatPid } from "../../format/pid";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { publishedOf } from "../../store/app";
-import { useApp, useAppStore, useClient } from "../../store/context";
+import { pendingVariant } from "../../store/app";
+import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
-import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { hideUserinfo } from "../OpenUrlDialog/url";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -370,7 +371,6 @@ function Row({
   action,
   onPick,
   onToggle,
-  onAnalyze,
 }: {
   row: TreeRow;
   programs: number;
@@ -383,7 +383,6 @@ function Row({
   action: VariantAction;
   onPick: () => void;
   onToggle: () => void;
-  onAnalyze: () => void;
 }): JSX.Element {
   const t = useT();
   const locale = useLocale();
@@ -393,7 +392,6 @@ function Row({
   const fileName = useApp((s) => s.session?.file?.name ?? null);
   const node = row.node;
   const kind = node?.kind;
-  const variant = kind?.type === "variant" ? kind : null;
   // Attente de la reconstitution : « en cours », jamais « analysée ».
   const led = action === "pending" ? "run" : action !== null ? "err" : rowLed(row);
   const encrypted = (kind?.type === "manifest" || kind?.type === "variant") && kind.encrypted;
@@ -475,20 +473,6 @@ function Row({
             <RowInfo row={row} programs={programs} t={t} l={l} action={action} />
           </span>
         </span>
-        {variant !== null && !variant.analyzed && action !== "pending" && (
-          <button
-            type="button"
-            className="st-action"
-            tabIndex={-1}
-            data-testid="tree-analyze-variant"
-            onClick={(e) => {
-              e.stopPropagation();
-              onAnalyze();
-            }}
-          >
-            {t("tree-analyze-variant")}
-          </button>
-        )}
         <span className="st-pid mono">
           {row.pid !== null && (
             <>
@@ -503,6 +487,54 @@ function Row({
         </span>
       </div>
     </Tooltip>
+  );
+}
+
+/**
+ * Ligne d'action sous la variante choisie (maquette) : « Analyser cette variante » (absente d'une
+ * variante analysée ou injoignable) ; pendant l'attente de la reconstitution, « Annuler ». Les
+ * boutons ne prennent pas la tabulation (un seul arrêt : l'arbre), Entrée sur la variante agit.
+ */
+function ActionRow({
+  row,
+  shown,
+  action,
+  onAnalyze,
+  onCancel,
+}: {
+  row: TreeRow;
+  shown: boolean;
+  action: VariantAction;
+  onAnalyze: () => void;
+  onCancel: () => void;
+}): JSX.Element | null {
+  const t = useT();
+  const k = row.node?.kind;
+  if (k?.type !== "variant" || !shown) return null;
+  const pending = action === "pending";
+  if (!pending && (k.analyzed || k.error !== null)) return null;
+  const icon = pending ? "M6 6l12 12M18 6L6 18" : "M7 5l12 7-12 7z";
+  return (
+    <div role="none" className="st-actionrow" style={{ paddingLeft: 8 + (row.depth + 1) * 14 }} data-testid="tree-action-row">
+      <Tooltip content={pending ? t("tree-analyze-cancel-tip") : t("tree-analyze-variant-tip")}>
+        <button
+          type="button"
+          className="st-action"
+          tabIndex={-1}
+          data-testid={pending ? "tree-analyze-cancel" : "tree-analyze-variant"}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (pending) onCancel();
+            else onAnalyze();
+          }}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill={pending ? "none" : "currentColor"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d={icon} />
+          </svg>
+          {pending ? t("tree-analyze-cancel") : t("tree-analyze-variant")}
+        </button>
+      </Tooltip>
+    </div>
   );
 }
 
@@ -533,29 +565,31 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   // Ouverture en cours : l'arbre arrive, ce n'est pas « aucun fichier ».
   const opening = useApp((s) => s.session?.state === "opening");
   const select = useSelect();
-  const client = useClient();
   const failureText = useFailureText();
   const treeRef = useRef<HTMLDivElement>(null);
-  // Analyse d'une variante demandée : attend (annulable côté moteur) la fin de la reconstitution des
-  // segments ; la variante n'est « analysée » que quand le moteur le dit (nouvelle session).
-  const [analysis, setAnalysis] = useState<{ session: number; variant: number; state: "sent" | Failure } | null>(null);
+  // Analyse d'une variante demandée (store) : la session de la variante reste en ouverture le temps
+  // de la reconstitution des segments (annulable) ; la variante n'est « analysée » que quand le
+  // moteur le dit. Refus de la demande : dit sur la variante, propre à la session.
+  const store = useAppStore();
+  const pending = useApp(pendingVariant);
+  const [refusal, setRefusal] = useState<{ session: number; variant: number; message: string } | null>(null);
   const analyzeVariant = (row: TreeRow): void => {
     const k = row.node?.kind;
-    if (sessionId === null || k?.type !== "variant" || k.analyzed) return;
-    if (analysis !== null && analysis.session === sessionId && analysis.state === "sent") return;
+    if (sessionId === null || k?.type !== "variant" || k.analyzed || k.error !== null || pending !== null) return;
     const session = sessionId;
     const variant = k.variant;
-    setAnalysis({ session, variant, state: "sent" });
-    client.call("analyze_variant", { session, variant }).then(
-      () => setAnalysis((a) => (a !== null && a.session === session && a.variant === variant ? null : a)),
-      (e: unknown) =>
-        setAnalysis((a) => (a !== null && a.session === session && a.variant === variant ? { session, variant, state: asFailure(e) } : a)),
-    );
+    setRefusal(null);
+    store
+      .getState()
+      .analyzeVariant(variant)
+      .catch((e: unknown) => setRefusal({ session, variant, message: hideUserinfo(failureText(asFailure(e)).message) }));
   };
   const actionOf = (row: TreeRow): VariantAction => {
     const k = row.node?.kind;
-    if (k?.type !== "variant" || analysis === null || analysis.session !== sessionId || analysis.variant !== k.variant) return null;
-    return analysis.state === "sent" ? "pending" : { failed: hideUserinfo(failureText(analysis.state).message) };
+    if (k?.type !== "variant") return null;
+    if (pending === k.variant) return "pending";
+    if (refusal !== null && refusal.session === sessionId && refusal.variant === k.variant) return { failed: refusal.message };
+    return null;
   };
   // Nœuds repliés et ligne active : propres à la session qui les a vus.
   const [collapsed, setCollapsed] = useState<{ owner: number | null; ids: ReadonlySet<string> }>({
@@ -636,11 +670,21 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
         break;
       }
       case "Enter":
-      case " ":
+      case " ": {
         if (row === undefined) return;
-        if (row.node?.kind.type === "variant") analyzeVariant(row);
-        else select(row);
+        const k = row.node?.kind;
+        if (e.key === "Enter" && k?.type === "variant") {
+          if (k.analyzed) {
+            // Variante analysée : sa première piste vidéo (sous-arbre déplié) est sélectionnée.
+            const sub = rows.slice(at + 1).find((r) => r.stream?.video != null && r.depth > row.depth);
+            if (sub !== undefined) {
+              setActive(sub.id);
+              select(sub);
+            }
+          } else analyzeVariant(row);
+        } else select(row);
         break;
+      }
       default:
         return;
     }
@@ -676,8 +720,8 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
             onBlur={() => setFocused(false)}
           >
             {rows.map((row) => (
+              <Fragment key={row.id}>
               <Row
-                key={row.id}
                 row={row}
                 programs={c.programs}
                 domId={domId(row.id)}
@@ -685,10 +729,6 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                 describedBy={row.id === activeId ? descId : undefined}
                 selected={isSelected(row, selection)}
                 action={actionOf(row)}
-                onAnalyze={() => {
-                  setActive(row.id);
-                  analyzeVariant(row);
-                }}
                 onPick={() => {
                   setActive(row.id);
                   treeRef.current?.focus({ preventScroll: true });
@@ -699,6 +739,21 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                   toggle(row);
                 }}
               />
+              <ActionRow
+                row={row}
+                shown={row.id === activeId || actionOf(row) !== null}
+                action={actionOf(row)}
+                onAnalyze={() => {
+                  setActive(row.id);
+                  treeRef.current?.focus({ preventScroll: true });
+                  analyzeVariant(row);
+                }}
+                onCancel={() => {
+                  treeRef.current?.focus({ preventScroll: true });
+                  void store.getState().cancelVariant();
+                }}
+              />
+              </Fragment>
             ))}
           </div>
         </Tooltip>

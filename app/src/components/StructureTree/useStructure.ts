@@ -14,6 +14,7 @@
 import type { Structure } from "@contract";
 import { useState } from "react";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { pendingVariant } from "../../store/app";
 import { useApp } from "../../store/context";
 
 export interface StructureQuery {
@@ -36,6 +37,8 @@ interface Wanted {
 export function useStructure(): StructureQuery {
   const sessionId = useApp((s) => s.sessionId);
   const ready = useApp((s) => s.session?.state === "ready");
+  // Session d'une variante qui attend sa reconstitution : le moteur sert l'arbre du manifeste.
+  const waiting = useApp((s) => pendingVariant(s) !== null && s.session?.state === "opening");
   const generation = useApp((s) => s.generation);
   const counts = useApp((s) => s.reportCounts);
   const indexed = useApp((s) => s.index?.complete === true);
@@ -52,8 +55,8 @@ export function useStructure(): StructureQuery {
   // Une autre session repart de zéro : rien de la précédente n'est gardé.
   const wanted: Wanted = stored.session === sessionId ? stored : { session: sessionId, base, seen: null, tick: 0 };
   if (wanted !== stored) setWanted(wanted);
-  const state = useEngineQuery("structure", ready && sessionId !== null ? { session: sessionId } : null, {
-    version: `${wanted.base}|${wanted.tick}`,
+  const state = useEngineQuery("structure", (ready || waiting) && sessionId !== null ? { session: sessionId } : null, {
+    version: `${wanted.base}|${wanted.tick}|${ready ? 1 : 0}`,
     attempt,
     refreshOn: (e) => e.type === "resync",
   });
