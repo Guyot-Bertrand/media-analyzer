@@ -383,6 +383,19 @@ impl<'a> Reader<'a> {
     }
 
     /// Liste pleine (`len` ≥ `limit`) : l'élément de la ligne `line` est écarté et compté.
+    /// Balise de coupure de la ligne `n` ; au plus [`MAX_SEGMENTS_PER_PLAYLIST`] (comme les
+    /// `EXT-X-DATERANGE`), au-delà `hls-too-many-entries` (`cues`).
+    fn push_cue(&mut self, n: u32, kind: CueKind) {
+        if !self.full("cues", self.cues.len(), MAX_SEGMENTS_PER_PLAYLIST, n) {
+            let segment = self.segment_index();
+            self.cues.push(Cue {
+                line: n,
+                kind,
+                segment,
+            });
+        }
+    }
+
     fn full(&mut self, kind: &'static str, len: usize, limit: usize, line: u32) -> bool {
         if len < limit {
             return false;
@@ -530,24 +543,12 @@ impl<'a> Reader<'a> {
                 if let Some(open) = self.open_cue_out.replace(n) {
                     self.cue_unmatched(open, "cue", NONE);
                 }
-                self.cues.push(Cue {
-                    line: n,
-                    kind: CueKind::Out { duration },
-                    segment: self.segment_index(),
-                });
+                self.push_cue(n, CueKind::Out { duration });
             }
-            "EXT-X-CUE-OUT-CONT" => self.cues.push(Cue {
-                line: n,
-                kind: CueKind::OutCont,
-                segment: self.segment_index(),
-            }),
+            "EXT-X-CUE-OUT-CONT" => self.push_cue(n, CueKind::OutCont),
             "EXT-X-CUE-IN" => {
                 self.open_cue_out = None;
-                self.cues.push(Cue {
-                    line: n,
-                    kind: CueKind::In,
-                    segment: self.segment_index(),
-                });
+                self.push_cue(n, CueKind::In);
             }
             _ if IGNORED_TAGS.contains(&name) => {}
             _ => self.sink.push(

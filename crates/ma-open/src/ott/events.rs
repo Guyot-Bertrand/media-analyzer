@@ -13,14 +13,16 @@
 //!   antérieur, prolongé par les `EXTINF`) se lisent : début du segment + `START-DATE` − date du
 //!   segment. Sans segment : « non placé » (`placed = false`), gardé dans la liste.
 //! - **Bornes** : au plus [`MAX_MANIFEST_EVENTS`] balises relevées par playlist (au-delà, un
-//!   message) ; textes et charges bornés par la base (`ma_store::MAX_EVENT_TEXT`,
-//!   `MAX_EVENT_PAYLOAD`).
+//!   message), borne appliquée avant toute copie ; le modèle lui-même garde au plus
+//!   `ma_hls::MAX_SEGMENTS_PER_PLAYLIST` balises de chaque genre (`hls-too-many-entries`) ;
+//!   charge SCTE-35 coupée à `MAX_EVENT_PAYLOAD` octets à la copie ; textes bornés par la base
+//!   (`ma_store::MAX_EVENT_TEXT`).
 
 use std::collections::BTreeSet;
 
 use ma_core::{Family, Message, Param, Severity};
-use ma_hls::{CueKind, MediaPlaylist, date_seconds};
-use ma_store::{EventKind, EventRow, EventSource};
+use ma_hls::{Cue, CueKind, DateRange, MediaPlaylist, date_seconds};
+use ma_store::{EventKind, EventRow, EventSource, MAX_EVENT_PAYLOAD};
 
 use super::table::SegmentOrigin;
 use super::{SegmentTable, VariantRef};
@@ -101,8 +103,38 @@ fn segment_dates(media: &MediaPlaylist) -> Vec<Option<f64>> {
         .collect()
 }
 
+/// Balise d'événement de la playlist, empruntée (aucune copie avant la borne).
+#[derive(Clone, Copy)]
+enum Tag<'a> {
+    Date(&'a DateRange),
+    Cue(&'a Cue),
+}
+
+impl Tag<'_> {
+    fn line(self) -> u32 {
+        match self {
+            Tag::Date(d) => d.line,
+            Tag::Cue(c) => c.line,
+        }
+    }
+}
+
+/// Balises de `media` dans l'ordre des lignes (les deux listes du modèle le sont déjà).
+fn tags_in_order(media: &MediaPlaylist) -> impl Iterator<Item = Tag<'_>> {
+    let mut dates = media.dateranges.iter().peekable();
+    let mut cues = media.cues.iter().peekable();
+    std::iter::from_fn(move || match (dates.peek(), cues.peek()) {
+        (Some(d), Some(c)) if c.line < d.line => cues.next().map(Tag::Cue),
+        (Some(_), _) => dates.next().map(Tag::Date),
+        (None, _) => cues.next().map(Tag::Cue),
+    })
+}
+
 /// Événements de la playlist `media` d'une variante dont la table est `table`, et le message
-/// de borne s'il y a lieu (voir le module).
+/// de borne s'il y a lieu (voir le module). La borne est appliquée avant toute copie : seules les
+/// [`MAX_MANIFEST_EVENTS`] premières balises (dans l'ordre des lignes) deviennent des lignes, et
+/// leur charge SCTE-35 est coupée à [`MAX_EVENT_PAYLOAD`] octets à la copie (taille d'origine
+/// gardée).
 pub(crate) fn manifest_events(
     media: &MediaPlaylist,
     table: &SegmentTable,
@@ -120,78 +152,10 @@ pub(crate) fn manifest_events(
         let k = table_index(media, base, rank);
         (k, k.and_then(start))
     };
-    let mut out = Vec::new();
-    for d in &media.dateranges {
-        let (segment, seg_start) = place(d.segment);
-        let date = dates.get(d.segment as usize).copied().flatten();
-        let start_date = date_seconds(&d.start_date);
-        let time_s = match (seg_start, start_date, date) {
-            (Some(s), Some(sd), Some(pdt)) => Some(s + (sd - pdt)),
-            (s, _, _) => s,
-        };
-        let duration_s = d.duration.or(d.planned_duration).or_else(|| {
-            let end = date_seconds(d.end_date.as_deref()?)?;
-            Some(end - start_date?).filter(|x| *x >= 0.0)
-        });
-        let (value, payload) = [
-            ("SCTE35-OUT", &d.scte35_out),
-            ("SCTE35-IN", &d.scte35_in),
-            ("SCTE35-CMD", &d.scte35_cmd),
-        ]
-        .into_iter()
-        .find_map(|(name, bytes)| Some((Some(name.to_string()), bytes.clone()?)))
-        .unwrap_or((None, Vec::new()));
-        out.push(EventRow {
-            seq: 0,
-            kind: EventKind::HlsDateRange,
-            source: EventSource::ManifestLine { line: d.line },
-            segment,
-            pts: None,
-            time_s,
-            duration_s,
-            scheme: d.class.clone(),
-            value,
-            id: (!d.id.is_empty()).then(|| d.id.clone()),
-            payload_len: u32::try_from(payload.len()).unwrap_or(u32::MAX),
-            payload,
-            placed: time_s.is_some(),
-        });
-    }
-    for c in &media.cues {
-        let (segment, time_s) = place(c.segment);
-        let (value, duration_s) = match c.kind {
-            CueKind::Out { duration } => ("CUE-OUT", duration),
-            CueKind::OutCont => ("CUE-OUT-CONT", None),
-            CueKind::In => ("CUE-IN", None),
-        };
-        out.push(EventRow {
-            seq: 0,
-            kind: EventKind::HlsCue,
-            source: EventSource::ManifestLine { line: c.line },
-            segment,
-            pts: None,
-            time_s,
-            duration_s,
-            scheme: None,
-            value: Some(value.to_string()),
-            id: None,
-            payload: Vec::new(),
-            payload_len: 0,
-            placed: time_s.is_some(),
-        });
-    }
-    // Ordre de la playlist.
-    out.sort_by_key(|e| match e.source {
-        EventSource::ManifestLine { line } => line,
-        EventSource::Bytes { .. } => u32::MAX,
-    });
+    let mut tags = tags_in_order(media);
+    let kept: Vec<Tag<'_>> = tags.by_ref().take(MAX_MANIFEST_EVENTS).collect();
     let mut msgs = Vec::new();
-    if out.len() > MAX_MANIFEST_EVENTS {
-        let line = match out[MAX_MANIFEST_EVENTS].source {
-            EventSource::ManifestLine { line } => line,
-            EventSource::Bytes { .. } => 0,
-        };
-        out.truncate(MAX_MANIFEST_EVENTS);
+    if let Some(first_dropped) = tags.next() {
         msgs.push(
             Message::new(
                 &HLS_EVENTS_CAPPED,
@@ -200,8 +164,72 @@ pub(crate) fn manifest_events(
                 EVENTS_SUB_FAMILY,
             )
             .param("max", Param::UInt(MAX_MANIFEST_EVENTS as u64))
-            .at_manifest(&playlist_name(which), line),
+            .at_manifest(&playlist_name(which), first_dropped.line()),
         );
     }
+    let out = kept
+        .into_iter()
+        .map(|tag| match tag {
+            Tag::Date(d) => {
+                let (segment, seg_start) = place(d.segment);
+                let date = dates.get(d.segment as usize).copied().flatten();
+                let start_date = date_seconds(&d.start_date);
+                let time_s = match (seg_start, start_date, date) {
+                    (Some(s), Some(sd), Some(pdt)) => Some(s + (sd - pdt)),
+                    (s, _, _) => s,
+                };
+                let duration_s = d.duration.or(d.planned_duration).or_else(|| {
+                    let end = date_seconds(d.end_date.as_deref()?)?;
+                    Some(end - start_date?).filter(|x| *x >= 0.0)
+                });
+                let (value, bytes) = [
+                    ("SCTE35-OUT", &d.scte35_out),
+                    ("SCTE35-IN", &d.scte35_in),
+                    ("SCTE35-CMD", &d.scte35_cmd),
+                ]
+                .into_iter()
+                .find_map(|(name, bytes)| Some((Some(name.to_string()), bytes.as_deref()?)))
+                .unwrap_or((None, &[]));
+                EventRow {
+                    seq: 0,
+                    kind: EventKind::HlsDateRange,
+                    source: EventSource::ManifestLine { line: d.line },
+                    segment,
+                    pts: None,
+                    time_s,
+                    duration_s,
+                    scheme: d.class.clone(),
+                    value,
+                    id: (!d.id.is_empty()).then(|| d.id.clone()),
+                    payload: bytes[..bytes.len().min(MAX_EVENT_PAYLOAD)].to_vec(),
+                    payload_len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+                    placed: time_s.is_some(),
+                }
+            }
+            Tag::Cue(c) => {
+                let (segment, time_s) = place(c.segment);
+                let (value, duration_s) = match c.kind {
+                    CueKind::Out { duration } => ("CUE-OUT", duration),
+                    CueKind::OutCont => ("CUE-OUT-CONT", None),
+                    CueKind::In => ("CUE-IN", None),
+                };
+                EventRow {
+                    seq: 0,
+                    kind: EventKind::HlsCue,
+                    source: EventSource::ManifestLine { line: c.line },
+                    segment,
+                    pts: None,
+                    time_s,
+                    duration_s,
+                    scheme: None,
+                    value: Some(value.to_string()),
+                    id: None,
+                    payload: Vec::new(),
+                    payload_len: 0,
+                    placed: time_s.is_some(),
+                }
+            }
+        })
+        .collect();
     (out, msgs)
 }
