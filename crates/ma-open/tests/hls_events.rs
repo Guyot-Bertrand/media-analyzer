@@ -345,3 +345,51 @@ fn cue_without_scte35_warns() {
     // Ses événements de manifeste sont relevés quand même.
     assert_eq!(events(v.as_ref()).len(), 1);
 }
+
+/// Playlist hostile : plus de balises d'événements que la borne, charge SCTE-35 plus longue que
+/// `MAX_EVENT_PAYLOAD` : lignes bornées, un seul message de borne, taille d'origine gardée.
+#[ma_trace::covers("SEG.EVENT.02")]
+#[test]
+fn manifest_events_are_bounded() {
+    let max = ma_open::ott::MAX_MANIFEST_EVENTS;
+    let long = ma_store::MAX_EVENT_PAYLOAD + 904;
+    let mut spec = HlsSpec::new("h264_720p_closed", 1, 3);
+    spec.tags = vec![(
+        0,
+        format!(
+            "#EXT-X-DATERANGE:ID=\"big\",START-DATE=\"2026-12-22T10:00:00Z\",SCTE35-CMD=0x{}",
+            "AB".repeat(long)
+        ),
+    )];
+    spec.tags
+        .extend((0..max + 5).map(|_| (1, "#EXT-X-CUE-OUT-CONT".to_string())));
+    let e = env(&spec);
+    let v = e.variant();
+    let all = manifest_events(v.as_ref());
+    assert_eq!(all.len(), max);
+    let big = &all[0];
+    assert_eq!(big.payload.len(), ma_store::MAX_EVENT_PAYLOAD);
+    assert_eq!(big.payload_len as usize, long);
+    let capped = messages(v.as_ref(), "hls-events-capped");
+    assert_eq!(capped.len(), 1, "{capped:?}");
+    // Ligne de la 1re balise écartée.
+    let first = e.line_of("#EXT-X-DATERANGE:ID=\"big\"");
+    let dropped = all
+        .iter()
+        .map(|r| match r.source {
+            EventSource::ManifestLine { line } => line,
+            EventSource::Bytes { .. } => 0,
+        })
+        .max()
+        .unwrap()
+        + 1;
+    assert!(dropped > first);
+    assert_eq!(
+        capped[0]
+            .params
+            .iter()
+            .find(|(n, _)| n == "line")
+            .map(|(_, v)| v.clone()),
+        Some(Param::UInt(u64::from(dropped)))
+    );
+}

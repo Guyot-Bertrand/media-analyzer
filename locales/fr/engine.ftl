@@ -516,6 +516,7 @@ hls-findings-capped = Message { $message } trop fréquent : { $omitted } occurr
 hls-too-many-entries = Playlist trop longue : { $omitted } { $kind ->
     [segments] segment(s)
     [dateranges] EXT-X-DATERANGE
+    [cues] balise(s) EXT-X-CUE
     [variants] variante(s)
     [iframe-variants] variante(s) I-frame
     [renditions] rendu(s)

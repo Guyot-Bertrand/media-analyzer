@@ -1067,6 +1067,30 @@ fn model_stays_proportional_to_the_text() {
     );
 }
 
+/// Balises `EXT-X-CUE-*` au-delà de [`ma_hls::MAX_SEGMENTS_PER_PLAYLIST`] : écartées comme les
+/// `EXT-X-DATERANGE`, un seul `hls-too-many-entries` (`cues`) à la ligne de la 1re écartée.
+#[covers("HLS.PARSE.04")]
+#[test]
+fn cues_are_capped() {
+    let max = ma_hls::MAX_SEGMENTS_PER_PLAYLIST;
+    let mut t = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na\n");
+    for _ in 0..max + 2 {
+        t.push_str("#EXT-X-CUE-OUT-CONT\n");
+    }
+    t.push_str("#EXT-X-ENDLIST\n");
+    let (p, f) = parse(&t, &Url::parse("http://h/p.m3u8").unwrap()).unwrap();
+    let Playlist::Media(m) = p else { panic!() };
+    assert_eq!(m.cues.len(), max);
+    let over: Vec<&Finding> = f
+        .iter()
+        .filter(|f| f.def.id == "hls-too-many-entries")
+        .collect();
+    assert_eq!(over.len(), 1, "{over:?}");
+    assert_eq!(param(over[0], "kind"), &text("cues"));
+    assert_eq!(param(over[0], "omitted"), &Param::UInt(2));
+    assert_eq!(over[0].line, 5 + u32::try_from(max).unwrap());
+}
+
 #[covers("HLS.PARSE.04")]
 #[test]
 fn variants_are_capped() {
