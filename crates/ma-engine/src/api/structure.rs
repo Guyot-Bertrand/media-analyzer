@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{AudioCodecName, CodecName};
+use super::{AudioCodecName, CodecName, OttFormatName, RenditionKindName};
 
 /// État agrégé d'un nœud (« Choix de conception ») : `Error` si un message d'erreur ou un
 /// indicateur en erreur concerne le nœud ou un descendant ; sinon `Warning` de même ; sinon
@@ -55,7 +55,7 @@ pub enum StreamAnalysisName {
 }
 
 /// Nature d'un nœud de l'arbre.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeKind {
     /// Racine d'un flux de transport ; `ts_id` de la PAT, paquets de `packet_size` octets.
@@ -99,12 +99,51 @@ pub enum NodeKind {
     Other {
         name: String,
     },
+    /// Ajout v1 (M8a) : racine d'une session de manifeste OTT (nœud `manifest`).
+    Manifest {
+        format: OttFormatName,
+        /// Une playlist média au moins est en direct.
+        live: bool,
+        /// Une clé d'une méthode autre que `NONE`.
+        encrypted: bool,
+    },
+    /// Ajout v1 (M8a) : variante du manifeste (nœud `variant:<n>`) ; la variante analysée porte
+    /// son sous-arbre TS (`ts`, programmes, PID). Compteurs : messages dont le paramètre
+    /// `variant` vaut `variant`.
+    Variant {
+        variant: u32,
+        #[ts(type = "number | null")]
+        bandwidth: Option<u64>,
+        resolution: Option<(u32, u32)>,
+        codecs: Option<String>,
+        /// Variante de la session ouverte.
+        analyzed: bool,
+        encrypted: bool,
+        /// Playlist injoignable (comme `SegmentView.error`).
+        error: Option<String>,
+        /// Durée listée (somme des `EXTINF`, s).
+        listed_s: Option<f64>,
+        /// Segments reconstitués connus.
+        reconstructed: Option<u32>,
+        /// Durée mesurée des segments reconstitués (s) ; `None` tant que la variante n'est pas
+        /// indexée.
+        reconstructed_s: Option<f64>,
+    },
+    /// Ajout v1 (M8a) : rendu du manifeste (`EXT-X-MEDIA`, nœud `rendition:<n>`).
+    Rendition {
+        rendition: u32,
+        kind: RenditionKindName,
+        language: Option<String>,
+        name: String,
+        analyzed: bool,
+    },
 }
 
 /// Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
-/// `video:0`, `file`), nature, état agrégé et compteurs des messages enregistrés des analyses
-/// courantes qui le concernent, lui ou un descendant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// `video:0`, `file` ; M8a : `manifest`, `variant:1`, `rendition:0`), nature, état agrégé et
+/// compteurs des messages enregistrés des analyses courantes qui le concernent, lui ou un
+/// descendant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct StructureNode {
     pub id: String,
     pub kind: NodeKind,
@@ -118,7 +157,7 @@ pub struct StructureNode {
 
 /// Arbre de structure du fichier ; `generation` avance à chaque changement de la structure
 /// (`Event::StructureChanged`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Structure {
     /// Se compare en égalité seulement (changée ou non) : elle boucle modulo 2^32, une
     /// génération plus petite n'est pas plus ancienne.

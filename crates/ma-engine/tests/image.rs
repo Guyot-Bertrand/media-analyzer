@@ -667,7 +667,8 @@ fn file_truncated_while_open_gives_a_typed_error_and_the_session_survives() {
     assert_eq!(
         failed(outcome_of(&t, far, &mut HashMap::new())),
         ApiError::Io {
-            kind: IoKind::Truncated
+            kind: IoKind::Truncated,
+            net: None
         }
     );
     let info = t.session();
@@ -704,7 +705,8 @@ fn file_truncated_while_open_gives_a_typed_error_and_the_session_survives() {
     assert_eq!(
         first_error,
         Some(ApiError::Io {
-            kind: IoKind::Modified
+            kind: IoKind::Modified,
+            net: None
         })
     );
     assert_eq!(t.session().state, SessionState::Ready);

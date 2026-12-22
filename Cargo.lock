@@ -2501,7 +2501,9 @@ dependencies = [
  "ma-engine",
  "ma-es",
  "ma-ffmpeg",
+ "ma-hls",
  "ma-io",
+ "ma-net",
  "ma-open",
  "ma-store",
  "ma-testkit",
@@ -2516,6 +2518,7 @@ dependencies = [
  "toml",
  "ts-rs",
  "unic-langid",
+ "url",
 ]
 
 [[package]]

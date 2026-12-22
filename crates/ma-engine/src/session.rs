@@ -10,6 +10,7 @@
 //! Verrous : moteur, puis session, puis ordonnanceur, puis canal (et journal, puis canal).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ma_open::{MediaFile, SyntaxAccess};
@@ -69,11 +70,18 @@ pub(crate) struct Data {
     pub frames: Option<Arc<Frames>>,
     /// Accès à la syntaxe de chaque piste déjà demandée (`syntax.rs`), un par piste.
     pub syntax: Vec<(u32, Arc<SyntaxAccess>)>,
+    /// Manifeste OTT de la session (M8a, `ott.rs`), dès qu'il est lu.
+    pub ott: Option<crate::ott::OttCtx>,
 }
 
 pub(crate) struct Session {
     pub id: SessionId,
     pub path: PathBuf,
+    /// Jeton d'annulation de la session (M8a) : levé à sa fermeture ; arrête ses lectures
+    /// réseau (manifeste, segments, reconstitution) en moins de 500 ms (NET.CANCEL.01).
+    pub cancel: Arc<AtomicBool>,
+    /// Fermée par un changement de variante (M8a) : le contrôle de fond du manifeste continue.
+    keep_control: AtomicBool,
     /// AU gardées pour `Engine::syntax_bytes` (`syntax.rs`), vidées à la fermeture ; à part du
     /// verrou de la session (remplies par les tâches de `syntax_frame`).
     pub aus: Arc<AuCache>,
@@ -89,6 +97,8 @@ impl Session {
         Session {
             id,
             path: path.to_owned(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            keep_control: AtomicBool::new(false),
             aus: Arc::new(AuCache::default()),
             report_read: Mutex::new(()),
             data: Mutex::new(Data {
@@ -108,8 +118,19 @@ impl Session {
                 nav_ends: Vec::new(),
                 frames: None,
                 syntax: Vec::new(),
+                ott: None,
             }),
         }
+    }
+
+    /// La fermeture qui vient est un changement de variante : le contrôle continue.
+    pub fn keep_control(&self) {
+        self.keep_control.store(true, Ordering::SeqCst);
+    }
+
+    /// Fermée (ou à fermer) par un changement de variante.
+    pub fn keeps_control(&self) -> bool {
+        self.keep_control.load(Ordering::SeqCst)
     }
 
     /// Section du relevé des compteurs du rapport (voir `report_read`).
@@ -157,6 +178,8 @@ impl Session {
     /// Fermeture : `Closed` émis ; rend ce qu'il reste à fermer. `None` si la session était déjà
     /// fermée.
     pub fn close(&self, hub: &EventHub) -> Option<Retired> {
+        // Avant tout verrou : une ouverture réseau en cours rend la main au plus tôt.
+        self.cancel.store(true, Ordering::SeqCst);
         let mut d = self.lock();
         // Avant `Closed` : `ma-frames` n'émet plus rien pour la session.
         if let Some(f) = &d.frames {
@@ -245,8 +268,24 @@ struct Kept {
 
 /// Images publiées de la piste `video` de `media` (0 si ce n'est pas, ou pas encore, une piste
 /// vidéo).
+/// Variante chiffrée en SAMPLE-AES (M8a) : sans source d'AU, les images publiées se comptent
+/// sur l'index du TS (navigation et vues d'index permises, décodage et syntaxe refusés).
 fn published(media: &dyn MediaFile, video: u32) -> u32 {
-    media.source(video).map_or(0, |s| s.len())
+    media.source(video).map_or_else(
+        || {
+            let encrypted = media.ott().is_some();
+            u16::try_from(video)
+                .ok()
+                .filter(|_| encrypted)
+                .and_then(|pid| {
+                    media
+                        .ts_index()?
+                        .with_video(pid, ma_ts::VideoIndex::published)
+                })
+                .unwrap_or(0)
+        },
+        |s| s.len(),
+    )
 }
 
 /// Images publiées de chaque piste vidéo de `media` (`Event::IndexProgress`, relevé par le

@@ -133,6 +133,11 @@ pub(crate) const API_UNSUPPORTED_PATH_NOT_UTF8: MsgDef = MsgDef {
     id: "api-unsupported-path-not-utf8",
     params: &[],
 };
+/// Requête OTT sur un contenu qui n'est pas un manifeste (M8a).
+pub(crate) const API_UNSUPPORTED_NOT_OTT: MsgDef = MsgDef {
+    id: "api-unsupported-not-ott",
+    params: &[],
+};
 /// Image non décodable : avant le premier point d'accès aléatoire.
 pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
     id: "api-not-decodable-before-first-rap",
@@ -801,6 +806,21 @@ pub(crate) const EXPORT_VIEW_KIND_OTHER: MsgDef = MsgDef {
     id: "export-view-kind-other",
     params: &[],
 };
+/// Export d'une vue : `export-view-kind-manifest` (M8a).
+pub(crate) const EXPORT_VIEW_KIND_MANIFEST: MsgDef = MsgDef {
+    id: "export-view-kind-manifest",
+    params: &[],
+};
+/// Export d'une vue : `export-view-kind-variant` (M8a).
+pub(crate) const EXPORT_VIEW_KIND_VARIANT: MsgDef = MsgDef {
+    id: "export-view-kind-variant",
+    params: &[],
+};
+/// Export d'une vue : `export-view-kind-rendition` (M8a).
+pub(crate) const EXPORT_VIEW_KIND_RENDITION: MsgDef = MsgDef {
+    id: "export-view-kind-rendition",
+    params: &[],
+};
 /// Export d'une vue : `export-view-kind-video`.
 pub(crate) const EXPORT_VIEW_KIND_VIDEO: MsgDef = MsgDef {
     id: "export-view-kind-video",
@@ -1004,6 +1024,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_CODEC,
     API_UNSUPPORTED_NO_SYNTAX,
     API_UNSUPPORTED_PATH_NOT_UTF8,
+    API_UNSUPPORTED_NOT_OTT,
     API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,
@@ -1133,6 +1154,9 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_VIEW_KIND_PROGRAM,
     EXPORT_VIEW_KIND_RAW_ES,
     EXPORT_VIEW_KIND_OTHER,
+    EXPORT_VIEW_KIND_MANIFEST,
+    EXPORT_VIEW_KIND_VARIANT,
+    EXPORT_VIEW_KIND_RENDITION,
     EXPORT_VIEW_KIND_VIDEO,
     EXPORT_VIEW_KIND_AUDIO,
     EXPORT_VIEW_KIND_SUBTITLES,

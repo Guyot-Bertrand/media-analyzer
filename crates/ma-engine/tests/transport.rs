@@ -1155,8 +1155,7 @@ fn raw_es_has_no_transport() {
             (AnalysisKind::Tr101290, false),
             (AnalysisKind::Bitrate, false),
             (AnalysisKind::Syntax, true),
-            // Contrôle du manifeste : jamais lancé par `start_analysis` (état de manifeste).
-            (AnalysisKind::Manifest, false),
+            // Pas d'entrée `manifest` : session sans manifeste (M8a, tâche 14).
         ]
     );
 }

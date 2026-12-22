@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ArrivalSource, MsgRef, Severity, TrIndicatorCode, TrPriority};
+use super::{ArrivalSource, ManifestPos, MsgRef, Severity, TrIndicatorCode, TrPriority};
 
 /// Lignes au plus par page (`report_page`, `report_of_frame`) : une page différée est gardée par
 /// sa tâche jusqu'à `job_result`, elle reste donc petite.
@@ -165,6 +165,16 @@ pub struct ReportRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub arrival_source: Option<ArrivalSource>,
+    /// Ajout v1 (M8a, RPT.POS.01) : segment de la variante (rang dans la table) du message,
+    /// d'après sa position ou son paramètre `segment` ; absent hors OTT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub segment: Option<u32>,
+    /// Ajout v1 (M8a, RPT.POS.01) : playlist et ligne d'un message de manifeste (paramètres
+    /// `playlist` et `line`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub manifest: Option<ManifestPos>,
 }
 
 /// Page du rapport.

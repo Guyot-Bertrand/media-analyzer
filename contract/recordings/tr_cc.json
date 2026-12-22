@@ -16,6 +16,8 @@
             "extensions": {}
           },
           "logs": null,
+          "network": null,
+          "ott": null,
           "report": {"mute_after": 1000},
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -32,7 +34,8 @@
           },
           "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
           "version": 1,
-          "video": {"hw_decode": "off", "jump_gops": 1}
+          "video": {"hw_decode": "off", "jump_gops": 1},
+          "workspace": null
         }
       },
       "response": {
@@ -41,6 +44,8 @@
           "extensions": {}
         },
         "logs": null,
+        "network": null,
+        "ott": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -57,7 +62,8 @@
         },
         "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
         "version": 1,
-        "video": {"hw_decode": "off", "jump_gops": 1}
+        "video": {"hw_decode": "off", "jump_gops": 1},
+        "workspace": null
       }
     },
     {
@@ -95,6 +101,8 @@
           "extensions": {}
         },
         "logs": null,
+        "network": null,
+        "ott": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -111,7 +119,8 @@
         },
         "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
         "version": 1,
-        "video": {"hw_decode": "off", "jump_gops": 1}
+        "video": {"hw_decode": "off", "jump_gops": 1},
+        "workspace": null
       }
     },
     {
@@ -187,8 +196,7 @@
               "available": true,
               "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
               "kind": "syntax"
-            },
-            {"auto": true, "available": false, "current": null, "kind": "manifest"}
+            }
           ]
         }
       }
@@ -9684,6 +9692,8 @@
             "extensions": {}
           },
           "logs": null,
+          "network": null,
+          "ott": null,
           "report": {"mute_after": 1000},
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -9700,7 +9710,8 @@
           },
           "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
           "version": 1,
-          "video": {"hw_decode": "off", "jump_gops": 1}
+          "video": {"hw_decode": "off", "jump_gops": 1},
+          "workspace": null
         },
         "settings": {
           "analysis": {"launch": "always"},
@@ -9708,6 +9719,8 @@
             "extensions": {}
           },
           "logs": null,
+          "network": null,
+          "ott": null,
           "report": {"mute_after": 1000},
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -9724,7 +9737,8 @@
           },
           "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
           "version": 1,
-          "video": {"hw_decode": "off", "jump_gops": 9}
+          "video": {"hw_decode": "off", "jump_gops": 9},
+          "workspace": null
         }
       },
       "response": {
@@ -9733,6 +9747,8 @@
           "extensions": {}
         },
         "logs": null,
+        "network": null,
+        "ott": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -9749,7 +9765,8 @@
         },
         "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
         "version": 1,
-        "video": {"hw_decode": "off", "jump_gops": 4}
+        "video": {"hw_decode": "off", "jump_gops": 4},
+        "workspace": null
       }
     },
     {

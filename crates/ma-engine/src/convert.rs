@@ -15,7 +15,7 @@ use ma_decode::{
     PixelLayout,
 };
 use ma_es::ParamSet;
-use ma_io::IoError;
+use ma_io::{IoError, NetErrorKind};
 use ma_open::{AlignError, CheckError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::{
     OccurrencePos, PcrInfoRow, PidRate, RunKind, RunStatus, SeriesPoint, StoreError, TrStateRow,
@@ -27,13 +27,13 @@ use crate::api::{
     AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, ArrivalSource,
     AudioCodecName, BlockRunView, ChromaName, CodecName, ColorMatrixName, DecodeModeName,
     DecodeNotice, FormatChoice, FrameEntryView, FrameIndex, FrameRef, IndicatorRow,
-    IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef, NotDecodableReason,
-    NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView, PicInfoView,
-    PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName, PtsOrderName, RapName,
-    RatioView, RequestField, RootInfo, RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView,
-    Severity, SliceAreaView, SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName,
-    TimecodeView, TrIndicatorCode, TrackKindName, TrackUnitsView, UnitKindName, UnitView,
-    UnsupportedReason,
+    IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef, NetErrorName, NetFailure,
+    NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView,
+    PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName,
+    PtsOrderName, RapName, RatioView, RequestField, RootInfo, RunState, ScanName, SeqInfoView,
+    SeqStats, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName, SummaryRow,
+    TileGridView, TimeKindName, TimecodeView, TrIndicatorCode, TrackKindName, TrackUnitsView,
+    UnitKindName, UnitView, UnsupportedReason,
 };
 use crate::messages;
 
@@ -188,11 +188,54 @@ pub(crate) fn io_error(e: &IoError) -> ApiError {
     let kind = match e {
         IoError::Truncated { .. } => IoKind::Truncated,
         IoError::Modified => IoKind::Modified,
-        // Pas de genre réseau dans le contrat (M8a, Tâche 2) : `Other`.
-        IoError::InvalidData(_) | IoError::Net { .. } => IoKind::Other,
+        IoError::Net { kind, url } => {
+            return ApiError::Io {
+                kind: IoKind::Other,
+                net: Some(net_failure(kind, url)),
+            };
+        }
+        IoError::InvalidData(_) => IoKind::Other,
         IoError::Os(e) => io_kind(e.kind()),
     };
-    ApiError::Io { kind }
+    ApiError::Io { kind, net: None }
+}
+
+/// Genre d'échec réseau du contrat.
+pub(crate) fn net_name(kind: &NetErrorKind) -> (NetErrorName, Option<u16>) {
+    match kind {
+        NetErrorKind::Unreachable => (NetErrorName::Unreachable, None),
+        NetErrorKind::Timeout => (NetErrorName::Timeout, None),
+        NetErrorKind::Status(n) => (NetErrorName::Status, Some(*n)),
+        NetErrorKind::Certificate => (NetErrorName::Certificate, None),
+        NetErrorKind::Protocol => (NetErrorName::Protocol, None),
+        NetErrorKind::TooLarge => (NetErrorName::TooLarge, None),
+        NetErrorKind::Cancelled => (NetErrorName::Cancelled, None),
+        NetErrorKind::Refused => (NetErrorName::Refused, None),
+    }
+}
+
+/// Échec réseau du contrat (`ApiError::Io.net`).
+pub(crate) fn net_failure(kind: &NetErrorKind, url: &str) -> NetFailure {
+    let (kind, status) = net_name(kind);
+    NetFailure {
+        kind,
+        status,
+        url: url.to_owned(),
+    }
+}
+
+/// Échec réseau en texte court (`SegmentView.error`) : statut HTTP (« 404 ») ou genre.
+pub(crate) fn net_short(kind: &NetErrorKind) -> String {
+    match kind {
+        NetErrorKind::Status(n) => n.to_string(),
+        NetErrorKind::Unreachable => "unreachable".into(),
+        NetErrorKind::Timeout => "timeout".into(),
+        NetErrorKind::Certificate => "certificate".into(),
+        NetErrorKind::Protocol => "protocol".into(),
+        NetErrorKind::TooLarge => "too_large".into(),
+        NetErrorKind::Cancelled => "cancelled".into(),
+        NetErrorKind::Refused => "refused".into(),
+    }
 }
 
 /// Échec de la lecture d'une AU (`AuSource::read_au`), par variante (son texte, en français,
@@ -207,7 +250,7 @@ pub(crate) fn au_read_error(e: &AuReadError) -> ApiError {
         AuReadError::Discarded => IoKind::Discarded,
         AuReadError::Other { kind, .. } => io_kind(*kind),
     };
-    ApiError::Io { kind }
+    ApiError::Io { kind, net: None }
 }
 
 /// Échec d'une requête de syntaxe sur l'image `decode_idx` de la piste `video`.
@@ -681,9 +724,11 @@ pub(crate) fn store_error(e: &StoreError) -> ApiError {
     match e {
         StoreError::Discarded => ApiError::Io {
             kind: IoKind::Discarded,
+            net: None,
         },
         StoreError::Io(e) => ApiError::Io {
             kind: io_kind(e.kind()),
+            net: None,
         },
         StoreError::UnsafeWorkDir(m) => ApiError::Workspace {
             message: message(m),
@@ -855,6 +900,7 @@ pub(crate) fn workspace_error(e: &StoreError) -> ApiError {
         },
         StoreError::Discarded => ApiError::Io {
             kind: IoKind::Discarded,
+            net: None,
         },
         _ => ApiError::Workspace {
             message: MsgRef {
@@ -877,9 +923,11 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
     match e {
         OpenError::NotFound => ApiError::Io {
             kind: IoKind::NotFound,
+            net: None,
         },
         OpenError::AccessDenied => ApiError::Io {
             kind: IoKind::AccessDenied,
+            net: None,
         },
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
         OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
@@ -907,12 +955,14 @@ mod tests {
                 OpenError::NotFound,
                 ApiError::Io {
                     kind: IoKind::NotFound,
+                    net: None,
                 },
             ),
             (
                 OpenError::AccessDenied,
                 ApiError::Io {
                     kind: IoKind::AccessDenied,
+                    net: None,
                 },
             ),
             (OpenError::Empty, unsupported(UnsupportedReason::EmptyFile)),
@@ -927,6 +977,7 @@ mod tests {
                 OpenError::Io(IoError::Modified),
                 ApiError::Io {
                     kind: IoKind::Modified,
+                    net: None,
                 },
             ),
             (
@@ -936,24 +987,28 @@ mod tests {
                 }),
                 ApiError::Io {
                     kind: IoKind::Truncated,
+                    net: None,
                 },
             ),
             (
                 os(std::io::ErrorKind::PermissionDenied),
                 ApiError::Io {
                     kind: IoKind::AccessDenied,
+                    net: None,
                 },
             ),
             (
                 os(std::io::ErrorKind::Interrupted),
                 ApiError::Io {
                     kind: IoKind::Other,
+                    net: None,
                 },
             ),
             (
                 OpenError::Workspace(StoreError::Discarded),
                 ApiError::Io {
                     kind: IoKind::Discarded,
+                    net: None,
                 },
             ),
         ];
@@ -980,14 +1035,15 @@ mod tests {
         assert_eq!(
             io_error(&IoError::InvalidData("block-short")),
             ApiError::Io {
-                kind: IoKind::Other
+                kind: IoKind::Other,
+                net: None
             }
         );
     }
 
     #[test]
     fn au_read_errors_are_typed_by_variant() {
-        let io = |kind| ApiError::Io { kind };
+        let io = |kind| ApiError::Io { kind, net: None };
         let other = |k| AuReadError::Other {
             kind: k,
             detail: "détail jamais repris".into(),
@@ -1025,6 +1081,7 @@ mod tests {
                 FrameError::Io(AuReadError::Modified),
                 ApiError::Io {
                     kind: IoKind::Modified,
+                    net: None,
                 },
             ),
             (
@@ -1176,12 +1233,14 @@ mod tests {
                 SyntaxError::Read(AuReadError::Modified),
                 ApiError::Io {
                     kind: IoKind::Modified,
+                    net: None,
                 },
             ),
             (
                 SyntaxError::Store(StoreError::Discarded),
                 ApiError::Io {
                     kind: IoKind::Discarded,
+                    net: None,
                 },
             ),
         ];
@@ -1277,7 +1336,8 @@ mod tests {
         assert_eq!(
             align_error(&AlignError::Store(StoreError::Discarded), 3),
             ApiError::Io {
-                kind: IoKind::Discarded
+                kind: IoKind::Discarded,
+                net: None
             }
         );
     }

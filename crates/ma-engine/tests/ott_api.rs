@@ -1,0 +1,744 @@
+//! API OTT du moteur (M8a, Tâche 14) : ouverture d'une URL, variantes, segments, événements,
+//! texte des manifestes, alignement des segments entre variantes, reconstitution, annulation,
+//! espace de travail, réglages réseau. Serveur HTTP local (`TestServer`), jamais Internet.
+
+mod common;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::{WAIT, engine_with_ffmpeg};
+use ma_engine::Engine;
+use ma_engine::api::{
+    AnalysisKind, ApiError, Event, JobResult, ManifestLineKind, ManifestPos, ManifestRef,
+    NetworkSettings, NodeKind, OttSettings, Reply, ReportFilter, ReportFrom, RunState, SessionId,
+    SessionState, Settings, StructureNode,
+};
+use ma_engine::events::EventReceiver;
+use ma_testkit::hls::{HlsFixture, HlsSpec};
+use ma_testkit::http::{Fault, TestServer};
+
+/// Fixture principale : 4 variantes vidéo (1080p, 720p, 360p, 180p) de `ts_ref` en 3 segments ;
+/// segment 1 du 180p décalé de 40 ms ; `EXT-X-DISCONTINUITY` avant le segment 2 ;
+/// `EXT-X-DATERANGE` avant le segment 1 ; un rendu audio déclaré.
+fn main_spec() -> HlsSpec {
+    let mut spec = HlsSpec::new("ts_ref", 4, 3);
+    for (v, res) in [(1920, 1080), (1280, 720), (640, 360), (320, 180)]
+        .into_iter()
+        .enumerate()
+    {
+        spec.variants[v].resolution = Some(res);
+    }
+    spec.pts_shift = vec![((3, 1), 3600)];
+    spec.discontinuities = vec![2];
+    spec.tags = vec![(
+        1,
+        "#EXT-X-DATERANGE:ID=\"ad-1\",START-DATE=\"2026-01-01T00:00:02Z\",DURATION=10".to_owned(),
+    )];
+    spec.audio_rendition = Some("fr".to_owned());
+    spec
+}
+
+/// Serveur de la fixture ; playlist du 360p en 404.
+fn serve(fx: &HlsFixture) -> TestServer {
+    let server = TestServer::start(fx.dir().to_owned());
+    server.fault(&fx.media(2), Fault::NotFound);
+    server
+}
+
+/// Attend `Ready` (ou `Failed`, qui fait échouer le test) de la session `id`.
+fn wait_ready(rx: &EventReceiver, id: SessionId) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let e = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|| panic!("session {id:?} pas prête en {WAIT:?}"));
+        if let Event::Session {
+            session: Some(s),
+            state,
+            error,
+        } = e
+            && s == id
+        {
+            assert_ne!(state, SessionState::Failed, "échec : {error:?}");
+            if state == SessionState::Ready {
+                return;
+            }
+        }
+    }
+}
+
+/// Valeur d'une réponse, attendue si elle est différée.
+fn value<T>(
+    engine: &Engine,
+    reply: Result<Reply<T>, ApiError>,
+    into: fn(JobResult) -> Option<T>,
+) -> T {
+    match reply.expect("réponse") {
+        Reply::Ready { value, .. } => value,
+        Reply::Deferred { session, job } => {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match engine.job_result(session, job) {
+                    Ok(a) => return into(a.value).expect("variante du résultat"),
+                    Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("résultat différé : {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// Attend la fin de l'indexation de la session courante.
+fn wait_index(engine: &Engine) {
+    let deadline = Instant::now() + WAIT;
+    while !engine.session().file.is_some_and(|f| f.index.complete) {
+        assert!(Instant::now() < deadline, "indexation non finie");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// État du contrôle du manifeste (`analyses`).
+fn control_state(engine: &Engine, id: SessionId) -> Option<RunState> {
+    engine
+        .analyses(id)
+        .ok()?
+        .value
+        .analyses
+        .into_iter()
+        .find(|a| a.kind == AnalysisKind::Manifest)?
+        .current
+        .map(|c| c.state)
+}
+
+/// Attend la fin du contrôle.
+fn wait_control(engine: &Engine, id: SessionId) -> RunState {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match control_state(engine, id) {
+            Some(RunState::Running) | None => {}
+            Some(s) => return s,
+        }
+        assert!(Instant::now() < deadline, "contrôle non fini");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn find<'a>(n: &'a StructureNode, id: &str) -> Option<&'a StructureNode> {
+    if n.id == id {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find(c, id))
+}
+
+/// Fils vivants du processus dont le nom est `name` (Linux).
+fn threads_named(name: &str) -> usize {
+    std::fs::read_dir("/proc/self/task").map_or(0, |d| {
+        d.filter_map(Result::ok)
+            .filter(|t| {
+                std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim_end() == name)
+            })
+            .count()
+    })
+}
+
+/// Ouvre la fixture principale par URL et attend la session du manifeste.
+fn open_main(t: &common::TestEngine, server: &TestServer, fx: &HlsFixture) -> SessionId {
+    let id = t
+        .engine
+        .open_url(server.url(fx.master()).as_str())
+        .expect("open_url");
+    wait_ready(&t.rx, id);
+    id
+}
+
+#[ma_trace::covers("PERF.OTT.OPEN.01")]
+#[test]
+fn open_url_then_structure_has_variants() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let start = Instant::now();
+    let id = open_main(&t, &server, &fx);
+    let s = value(&t, t.structure(id), JobResult::into_structure);
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_secs(2), "arbre en {elapsed:?}");
+    assert!(matches!(
+        s.root.kind,
+        NodeKind::Manifest { live: false, .. }
+    ));
+    for v in 0..4 {
+        let n = find(&s.root, &format!("variant:{v}")).expect("nœud de variante");
+        let NodeKind::Variant {
+            analyzed, error, ..
+        } = &n.kind
+        else {
+            panic!("nature {:?}", n.kind);
+        };
+        assert!(!analyzed, "aucune variante ouverte d'office (4 vidéos)");
+        assert_eq!(error.as_deref() == Some("404"), v == 2, "variante {v}");
+    }
+    assert!(find(&s.root, "rendition:0").is_some());
+}
+
+#[ma_trace::covers("SEG.TABLE.01")]
+#[test]
+fn analyze_variant_new_session_keeps_control() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let next = t.analyze_variant(id, 1).expect("analyze_variant");
+    assert_ne!(next, id);
+    wait_ready(&t.rx, next);
+    assert!(matches!(
+        t.structure(id),
+        Err(ApiError::SessionClosed { .. })
+    ));
+    let s = value(&t, t.structure(next), JobResult::into_structure);
+    let v1 = find(&s.root, "variant:1").expect("variante 1");
+    assert!(matches!(v1.kind, NodeKind::Variant { analyzed: true, .. }));
+    assert!(
+        v1.children
+            .iter()
+            .any(|c| matches!(c.kind, NodeKind::TransportStream { .. })),
+        "sous-arbre TS sous la variante analysée"
+    );
+    // Le contrôle du manifeste continue dans la nouvelle session.
+    assert!(control_state(&t, next).is_some());
+    assert_ne!(wait_control(&t, next), RunState::Cancelled);
+    assert!(matches!(
+        t.analyze_variant(next, 9),
+        Err(ApiError::InvalidRequest { .. })
+    ));
+}
+
+#[ma_trace::covers("SEG.TABLE.01")]
+#[test]
+fn segments_paged() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    wait_ready(&t.rx, id);
+    wait_index(&t);
+    let page = value(&t, t.segments(id, 1, 1), JobResult::into_segments);
+    assert_eq!(page.total, 3);
+    assert_eq!(page.rows.len(), 1);
+    let row = &page.rows[0];
+    assert_eq!((row.index, row.seq), (1, 1));
+    assert!(!row.reconstructed);
+    assert_eq!(row.duration_s, Some(2.0));
+    assert!(row.size.is_some());
+    let all = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
+    assert_eq!(all.rows.len(), 3);
+    assert!(
+        all.rows[2]
+            .marks
+            .contains(&ma_engine::api::SegmentMarkName::Discontinuity)
+    );
+}
+
+#[ma_trace::covers("SEG.TABLE.03")]
+#[test]
+fn frame_data_has_segment() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    wait_ready(&t.rx, id);
+    wait_index(&t);
+    let page = value(&t, t.segments(id, 0, 3), JobResult::into_segments);
+    let video = t
+        .session()
+        .file
+        .and_then(|f| f.video)
+        .expect("piste montrée");
+    let first = page.rows[1].first_frame.expect("1re image du segment 1");
+    let data = value(
+        &t,
+        t.frame_data(id, video, first),
+        JobResult::into_frame_data,
+    );
+    let seg = data.segment.expect("segment de l'image");
+    assert_eq!((seg.index, seg.seq), (1, 1));
+    assert!(seg.uri.ends_with("v0/seg1.ts"), "{}", seg.uri);
+}
+
+#[ma_trace::covers("SEG.EVENT.01", "SEG.EVENT.02")]
+#[test]
+fn events_and_marks() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    wait_ready(&t.rx, id);
+    wait_index(&t);
+    let marks = value(&t, t.ott_marks(id, 1000), JobResult::into_ott_marks);
+    assert_eq!(marks.boundaries.len(), 2);
+    assert_eq!(marks.reconstructed.len(), 0);
+    assert_ne!(marks.events.len(), 0);
+    let seg1 = value(&t, t.events(id, 1, 100, Some(1)), JobResult::into_events);
+    assert!(
+        seg1.rows
+            .iter()
+            .any(|e| e.kind == ma_engine::api::EventKindName::HlsDateRange
+                && e.id.as_deref() == Some("ad-1")
+                && e.segment == Some(1)),
+        "{:?}",
+        seg1.rows
+    );
+    let all = value(&t, t.events(id, 1, 500, None), JobResult::into_events);
+    assert!(all.total >= seg1.total);
+    assert!(matches!(
+        t.ott_marks(id, 0),
+        Err(ApiError::InvalidRequest { .. })
+    ));
+}
+
+#[ma_trace::covers("RPT.POS.01")]
+#[test]
+fn report_row_has_manifest_line() {
+    let fx = HlsFixture::build(&main_spec());
+    // `EXTINF` du segment 0 du 1080p au-delà de `EXT-X-TARGETDURATION` (2 s).
+    let playlist = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&playlist).expect("playlist");
+    let line = text
+        .lines()
+        .position(|l| l.starts_with("#EXTINF"))
+        .expect("1re ligne de segment")
+        + 1;
+    std::fs::write(
+        &playlist,
+        text.replacen("#EXTINF:2.000,", "#EXTINF:4.000,", 1),
+    )
+    .expect("playlist modifiée");
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    wait_ready(&t.rx, id);
+    wait_index(&t);
+    let filter = ReportFilter {
+        ids: vec!["hls-extinf-over-target".to_owned()],
+        ..ReportFilter::default()
+    };
+    let page = value(
+        &t,
+        t.report_page(id, filter, ReportFrom::Start, 10),
+        JobResult::into_report_page,
+    );
+    let row = page.rows.first().expect("message du manifeste");
+    assert_eq!(
+        row.manifest,
+        Some(ManifestPos {
+            playlist: ManifestRef::Variant { variant: 0 },
+            line: u32::try_from(line).unwrap(),
+        })
+    );
+}
+
+#[ma_trace::covers("HLS.CHECK.15")]
+#[test]
+fn analyze_variant_keeps_running_control() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    for v in [0, 1, 3] {
+        for k in 0..3 {
+            server.fault(
+                &fx.segment(v, k),
+                Fault::Latency(Duration::from_millis(100)),
+            );
+        }
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    assert_eq!(control_state(&t, id), Some(RunState::Running));
+    let next = t.analyze_variant(id, 0).expect("analyze_variant");
+    wait_ready(&t.rx, next);
+    // Jamais annulé par le changement de variante : il finit.
+    assert_eq!(wait_control(&t, next), RunState::Complete);
+}
+
+#[ma_trace::covers("SEG.TABLE.01")]
+#[test]
+fn analyze_variant_never_rereads_playlists() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let playlists = |s: &TestServer| {
+        s.requests()
+            .iter()
+            .filter(|(_, path, _)| Path::new(path).extension().is_some_and(|e| e == "m3u8"))
+            .count()
+    };
+    let before = playlists(&server);
+    let next = t.analyze_variant(id, 1).expect("analyze_variant");
+    wait_ready(&t.rx, next);
+    let next = t.analyze_variant(next, 0).expect("analyze_variant");
+    wait_ready(&t.rx, next);
+    assert_eq!(playlists(&server), before);
+}
+
+#[ma_trace::covers("HLS.CHECK.07")]
+#[test]
+fn variants_summary_and_alignment() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    assert_eq!(wait_control(&t, id), RunState::Complete);
+    let summary = value(&t, t.variants(id), JobResult::into_variants);
+    assert_eq!(summary.variants.len(), 4);
+    assert_eq!(summary.renditions.len(), 1);
+    assert_eq!(summary.variants[2].error.as_deref(), Some("404"));
+    assert_eq!(summary.variants[0].label, "1920x1080");
+    let page = value(
+        &t,
+        t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    assert_eq!(page.total, 3);
+    let col = page
+        .variants
+        .iter()
+        .position(|&v| v == 3)
+        .expect("colonne du 180p");
+    for row in &page.rows {
+        for (k, out) in row.out_of_tolerance.iter().enumerate() {
+            assert_eq!(
+                *out,
+                k == col && row.seq == 1,
+                "séquence {} colonne {k} : {:?}",
+                row.seq,
+                row.offsets_ms
+            );
+        }
+    }
+    let off = page.rows[1].offsets_ms[col].expect("écart mesuré");
+    assert!((off - 40.0).abs() < 1.0, "écart {off} ms");
+    assert_eq!(summary.variants[3].misaligned, 1);
+    // Tolérance de 50 ms : plus rien hors tolérance.
+    let mut s = t.settings();
+    s.ott = Some(OttSettings {
+        align_tolerance_ms: 50,
+        ..OttSettings::default()
+    });
+    t.set_settings(s).expect("réglages");
+    let page = value(
+        &t,
+        t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    assert!((page.tolerance_ms - 50.0).abs() < f64::EPSILON);
+    assert!(
+        page.rows
+            .iter()
+            .all(|r| r.out_of_tolerance.iter().all(|o| !o))
+    );
+}
+
+/// Variante unique de 10 segments dont la playlist ne liste que 4 à 6 ; segment 0 absent du
+/// serveur (la reconstitution s'arrête au 1).
+fn window_spec(live: bool) -> HlsSpec {
+    let mut spec = HlsSpec::new("ts_ref", 1, 10);
+    spec.variants[0].resolution = Some((1280, 720));
+    spec.window = Some((4, 6));
+    spec.removed = vec![(0, 0)];
+    spec.live = live;
+    spec
+}
+
+#[ma_trace::covers("HLS.RECON.07")]
+#[test]
+fn manifest_text_marks_reconstructed() {
+    let fx = HlsFixture::build(&window_spec(true));
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let id = t
+        .open_url(server.url(fx.master()).as_str())
+        .expect("open_url");
+    wait_ready(&t.rx, id);
+    let id = t.reconstruct(id, 0).expect("reconstruct");
+    wait_ready(&t.rx, id);
+    let text = value(
+        &t,
+        t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
+        JobResult::into_manifest_text,
+    );
+    let original = std::fs::read_to_string(fx.dir().join(fx.media(0))).expect("playlist");
+    let kept: Vec<&str> = text
+        .lines
+        .iter()
+        .filter(|l| matches!(l.kind, ManifestLineKind::Original { .. }))
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(kept, original.lines().collect::<Vec<_>>());
+    let recon = text
+        .lines
+        .iter()
+        .filter(|l| matches!(l.kind, ManifestLineKind::Reconstructed { .. }))
+        .count();
+    assert_eq!(recon, 12, "6 paires de lignes reconstituées");
+    let page = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
+    let flags: Vec<(u64, bool)> = page.rows.iter().map(|r| (r.seq, r.reconstructed)).collect();
+    let want: Vec<(u64, bool)> = (1..=9).map(|s| (s, !(4..=6).contains(&s))).collect();
+    assert_eq!(flags, want);
+    let marks = value(&t, t.ott_marks(id, 1000), JobResult::into_ott_marks);
+    assert_eq!(marks.reconstructed.len(), 2, "{:?}", marks.reconstructed);
+}
+
+#[ma_trace::covers("HLS.RECON.04")]
+#[test]
+fn reconstruct_on_demand_for_vod() {
+    let fx = HlsFixture::build(&window_spec(false));
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let id = t
+        .open_url(server.url(fx.master()).as_str())
+        .expect("open_url");
+    wait_ready(&t.rx, id);
+    let listed = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
+    assert_eq!(listed.total, 3);
+    let id = t.reconstruct(id, 0).expect("reconstruct");
+    wait_ready(&t.rx, id);
+    let page = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
+    assert!(page.total > 3, "{} segments", page.total);
+    assert!(page.rows.iter().any(|r| r.reconstructed));
+}
+
+#[test]
+fn open_url_plain_ts_segment() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = t
+        .open_url(server.url(&fx.segment(0, 0)).as_str())
+        .expect("open_url");
+    wait_ready(&t.rx, id);
+    let s = value(&t, t.structure(id), JobResult::into_structure);
+    assert!(matches!(s.root.kind, NodeKind::TransportStream { .. }));
+    assert!(matches!(
+        t.segments(id, 0, 10),
+        Err(ApiError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        t.open_url("ftp://example.invalid/x.m3u8"),
+        Err(ApiError::InvalidRequest { .. })
+    ));
+}
+
+#[test]
+fn open_local_manifest_is_a_manifest_session() {
+    let fx = HlsFixture::build(&main_spec());
+    let t = engine_with_ffmpeg();
+    let id = t.open(&fx.dir().join(fx.master()), None);
+    wait_ready(&t.rx, id);
+    let s = value(&t, t.structure(id), JobResult::into_structure);
+    assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));
+    let next = t.analyze_variant(id, 0).expect("analyze_variant");
+    wait_ready(&t.rx, next);
+    wait_index(&t);
+    // Messages de cohérence (écrits à la fin de l'indexation) gardés dans l'analyse `Manifest`
+    // ouverte avant l'indexation (H9).
+    let counts = value(
+        &t,
+        t.report_page(
+            next,
+            ReportFilter {
+                ids: vec!["hls-scte35-not-declared".to_owned()],
+                ..ReportFilter::default()
+            },
+            ReportFrom::Start,
+            10,
+        ),
+        JobResult::into_report_page,
+    );
+    assert!(counts.total > 0, "messages de cohérence visibles");
+    wait_control(&t, next);
+    let again = value(
+        &t,
+        t.report_page(
+            next,
+            ReportFilter {
+                ids: vec!["hls-scte35-not-declared".to_owned()],
+                ..ReportFilter::default()
+            },
+            ReportFrom::Start,
+            10,
+        ),
+        JobResult::into_report_page,
+    );
+    assert_eq!(
+        again.total, counts.total,
+        "toujours visibles après le contrôle"
+    );
+}
+
+#[ma_trace::covers("NET.CANCEL.01")]
+#[test]
+fn close_during_stall_under_500ms() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = TestServer::start(fx.dir().to_owned());
+    server.fault(&fx.media(1), Fault::Stall);
+    let t = engine_with_ffmpeg();
+    let id = t
+        .open_url(server.url(fx.master()).as_str())
+        .expect("open_url");
+    // La lecture du manifeste est figée sur la playlist du 720p.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(threads_named("ma-session"), 1);
+    let start = Instant::now();
+    t.close(id).expect("close");
+    while threads_named("ma-session") > 0 {
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "fil de la session encore en vie"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[ma_trace::covers("NET.CANCEL.01", "HLS.CHECK.15")]
+#[test]
+fn close_stops_control_under_500ms() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    for v in [0, 1, 3] {
+        for k in 0..3 {
+            server.fault(&fx.segment(v, k), Fault::Stall);
+        }
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    assert_eq!(threads_named("ma-manifest"), 1);
+    let start = Instant::now();
+    t.close(id).expect("close");
+    while threads_named("ma-manifest") > 0 {
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "contrôle encore en vie"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[ma_trace::covers("WORK.EMPTY.01")]
+#[test]
+fn workspace_usage_and_empty() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let usage = t.workspace_usage().expect("usage");
+    assert!(!usage.can_empty);
+    assert!(usage.used_bytes > 0);
+    assert_eq!(usage.max_bytes, Some(20_480 << 20));
+    assert!(matches!(
+        t.empty_workspace(),
+        Err(ApiError::Workspace { .. })
+    ));
+    t.close(id).expect("close");
+    assert!(t.workspace_usage().expect("usage").can_empty);
+    // La base de la session fermée est supprimée par `ma-reaper` : vidage permis ensuite.
+    let deadline = Instant::now() + WAIT;
+    let summary = loop {
+        match t.empty_workspace() {
+            Ok(s) => break s,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("vidage : {e:?}"),
+        }
+    };
+    let _ = summary;
+}
+
+#[ma_trace::covers("NET.HTTP.04", "WORK.MAX.01")]
+#[test]
+fn settings_bounds_network() {
+    let t = engine_with_ffmpeg();
+    let s = Settings {
+        network: Some(NetworkSettings {
+            connect_timeout_ms: 5,
+            ..NetworkSettings::default()
+        }),
+        workspace: Some(ma_engine::api::WorkspaceSettings { max_size_mib: 1 }),
+        ..t.settings()
+    };
+    let kept = t.set_settings(s).expect("réglages");
+    assert_eq!(kept.network.expect("réseau").connect_timeout_ms, 100);
+    assert_eq!(kept.workspace.expect("espace").max_size_mib, 1024);
+    assert!(
+        t.lifecycle()
+            .messages
+            .iter()
+            .any(|m| m.message.id == "settings-clamped")
+    );
+    // Borne appliquée tout de suite à l'espace de travail.
+    assert_eq!(
+        t.workspace_usage().expect("usage").max_bytes,
+        Some(1024 << 20)
+    );
+}
+
+#[ma_trace::covers("NET.TLS.02")]
+#[test]
+fn insecure_event_once() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.variants[0].resolution = Some((1280, 720));
+    let fx = HlsFixture::build(&spec);
+    let (server, _ca) = TestServer::start_tls(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let mut s = t.settings();
+    s.network = Some(NetworkSettings {
+        insecure_tls: true,
+        ..NetworkSettings::default()
+    });
+    t.set_settings(s).expect("réglages");
+    let id = t
+        .open_url(server.url(fx.master()).as_str())
+        .expect("open_url");
+    let deadline = Instant::now() + WAIT;
+    let mut tls = 0;
+    let mut ready = false;
+    while Instant::now() < deadline
+        && !(ready && t.session().file.is_some_and(|f| f.index.complete))
+    {
+        if let Some(e) = t.rx.recv_timeout(Duration::from_millis(50)) {
+            match e {
+                Event::TlsInsecure { session, .. } if session == id => tls += 1,
+                Event::Session {
+                    session: Some(s),
+                    state,
+                    error,
+                } if s == id => {
+                    assert_ne!(state, SessionState::Failed, "{error:?}");
+                    ready |= state == SessionState::Ready;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(ready);
+    assert_eq!(tls, 1, "un seul événement par hôte");
+    let page = value(
+        &t,
+        t.report_page(
+            id,
+            ReportFilter {
+                ids: vec!["net-tls-insecure".to_owned()],
+                ..ReportFilter::default()
+            },
+            ReportFrom::Start,
+            10,
+        ),
+        JobResult::into_report_page,
+    );
+    assert_eq!(page.total, 1);
+}

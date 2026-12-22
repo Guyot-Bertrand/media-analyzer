@@ -72,6 +72,7 @@ fn merge_key(e: &Event) -> Option<Key> {
         | Event::Frame { .. }
         | Event::Decode { .. }
         | Event::AnalysisAvailable { .. }
+        | Event::TlsInsecure { .. }
         | Event::Resync => None,
     }
 }

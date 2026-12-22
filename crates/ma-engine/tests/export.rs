@@ -542,7 +542,8 @@ fn failed_or_cancelled_export_leaves_the_path_untouched() {
     assert_eq!(
         end.error,
         Some(ApiError::Io {
-            kind: IoKind::NotFound
+            kind: IoKind::NotFound,
+            net: None
         })
     );
     assert!(!t.files.path().join("absent").exists());
@@ -556,7 +557,8 @@ fn failed_or_cancelled_export_leaves_the_path_untouched() {
     assert_eq!(
         end.error,
         Some(ApiError::Io {
-            kind: IoKind::IsDirectory
+            kind: IoKind::IsDirectory,
+            net: None
         })
     );
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
@@ -583,7 +585,8 @@ fn failed_or_cancelled_export_leaves_the_path_untouched() {
         assert_eq!(
             end.error,
             Some(ApiError::Io {
-                kind: IoKind::AccessDenied
+                kind: IoKind::AccessDenied,
+                net: None
             })
         );
         assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 0);
@@ -1568,7 +1571,8 @@ fn assert_view_exports_fail_modified(t: &TestEngine, s: SessionId, video: u32, n
         assert_eq!(
             end.error,
             Some(ApiError::Io {
-                kind: IoKind::Modified
+                kind: IoKind::Modified,
+                net: None
             }),
             "{name} {view:?}"
         );
@@ -1669,7 +1673,8 @@ fn view_export_requests_are_checked() {
     assert_eq!(
         end.error,
         Some(ApiError::Io {
-            kind: IoKind::NotFound
+            kind: IoKind::NotFound,
+            net: None
         })
     );
 }
