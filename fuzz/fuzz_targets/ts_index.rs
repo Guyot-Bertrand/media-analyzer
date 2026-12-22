@@ -57,8 +57,10 @@ fuzz_target!(|data: &[u8]| {
         .events(ReadLane::Query, 0, u32::MAX, None)
         .unwrap_or_default();
     assert!(
-        events.iter().enumerate().all(|(k, e)| e.seq == k as u64 + 1
-            && e.payload.len() <= MAX_EVENT_PAYLOAD),
+        events
+            .iter()
+            .enumerate()
+            .all(|(k, e)| e.seq == k as u64 + 1 && e.payload.len() <= MAX_EVENT_PAYLOAD),
         "événements non contigus ou charge non bornée"
     );
     for (pid, _codec) in out.videos() {
