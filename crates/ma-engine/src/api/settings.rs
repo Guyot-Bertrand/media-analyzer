@@ -28,6 +28,14 @@ pub(crate) const RETRIES: std::ops::RangeInclusive<u32> = 0..=5;
 pub(crate) const MAX_SIZE_MIB: std::ops::RangeInclusive<u32> = 1024..=1_048_576;
 /// Bornes de `ott.align_tolerance_ms` (0 : automatique).
 pub(crate) const ALIGN_TOLERANCE_MS: std::ops::RangeInclusive<u32> = 0..=1000;
+/// Défaut de `network.connect_timeout_ms`.
+pub(crate) const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 3000;
+/// Défaut de `network.read_timeout_ms`.
+pub(crate) const DEFAULT_READ_TIMEOUT_MS: u32 = 10_000;
+/// Défaut de `network.retries`.
+pub(crate) const DEFAULT_RETRIES: u8 = 2;
+/// Défaut de `workspace.max_size_mib` (20 Gio).
+pub(crate) const DEFAULT_MAX_SIZE_MIB: u32 = 20_480;
 
 /// Langue de l'interface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -322,9 +330,9 @@ pub struct NetworkSettings {
 impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
-            connect_timeout_ms: 3000,
-            read_timeout_ms: 10_000,
-            retries: 2,
+            connect_timeout_ms: DEFAULT_CONNECT_TIMEOUT_MS,
+            read_timeout_ms: DEFAULT_READ_TIMEOUT_MS,
+            retries: DEFAULT_RETRIES,
             ca_file: None,
             insecure_tls: false,
         }
@@ -343,7 +351,7 @@ pub struct WorkspaceSettings {
 impl Default for WorkspaceSettings {
     fn default() -> Self {
         Self {
-            max_size_mib: 20_480,
+            max_size_mib: DEFAULT_MAX_SIZE_MIB,
         }
     }
 }

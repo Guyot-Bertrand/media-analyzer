@@ -95,6 +95,66 @@ export const MEAN_RATE_WINDOW_S_MIN = 1;
 export const MEAN_RATE_WINDOW_S_MAX = 600;
 
 /**
+ * Valeur minimale de `network.connect_timeout_ms` (ramenée à la borne).
+ */
+export const CONNECT_TIMEOUT_MS_MIN = 100;
+
+/**
+ * Valeur maximale de `network.connect_timeout_ms` (ramenée à la borne).
+ */
+export const CONNECT_TIMEOUT_MS_MAX = 60000;
+
+/**
+ * Valeur de `network.connect_timeout_ms` quand la section `network` est absente.
+ */
+export const CONNECT_TIMEOUT_MS_DEFAULT = 3000;
+
+/**
+ * Valeur minimale de `network.read_timeout_ms` (ramenée à la borne).
+ */
+export const READ_TIMEOUT_MS_MIN = 500;
+
+/**
+ * Valeur maximale de `network.read_timeout_ms` (ramenée à la borne).
+ */
+export const READ_TIMEOUT_MS_MAX = 120000;
+
+/**
+ * Valeur de `network.read_timeout_ms` quand la section `network` est absente.
+ */
+export const READ_TIMEOUT_MS_DEFAULT = 10000;
+
+/**
+ * Valeur maximale de `network.retries` (ramenée à la borne ; minimum 0).
+ */
+export const RETRIES_MAX = 5;
+
+/**
+ * Valeur de `network.retries` quand la section `network` est absente.
+ */
+export const RETRIES_DEFAULT = 2;
+
+/**
+ * Valeur minimale de `workspace.max_size_mib` (ramenée à la borne).
+ */
+export const MAX_SIZE_MIB_MIN = 1024;
+
+/**
+ * Valeur maximale de `workspace.max_size_mib` (ramenée à la borne).
+ */
+export const MAX_SIZE_MIB_MAX = 1048576;
+
+/**
+ * Valeur de `workspace.max_size_mib` quand la section `workspace` est absente.
+ */
+export const MAX_SIZE_MIB_DEFAULT = 20480;
+
+/**
+ * Valeur maximale de `ott.align_tolerance_ms` (ramenée à la borne ; 0 : automatique).
+ */
+export const ALIGN_TOLERANCE_MS_MAX = 1000;
+
+/**
  * Session du moteur : compteur du processus à partir de 1, jamais réutilisé.
  */
 export type SessionId = number;

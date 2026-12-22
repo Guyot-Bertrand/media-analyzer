@@ -942,7 +942,7 @@ fn method_table_is_exact() {
 /// Bornes exportées : présentes dans le TypeScript avec la valeur des constantes du moteur.
 #[test]
 fn bounds_are_exported_with_their_values() {
-    let expected: [(&str, u64); 16] = [
+    let expected: [(&str, u64); 28] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -965,6 +965,18 @@ fn bounds_are_exported_with_their_values() {
         ("JUMP_GOPS_MAX", 4),
         ("MEAN_RATE_WINDOW_S_MIN", 1),
         ("MEAN_RATE_WINDOW_S_MAX", 600),
+        ("CONNECT_TIMEOUT_MS_MIN", 100),
+        ("CONNECT_TIMEOUT_MS_MAX", 60_000),
+        ("CONNECT_TIMEOUT_MS_DEFAULT", 3000),
+        ("READ_TIMEOUT_MS_MIN", 500),
+        ("READ_TIMEOUT_MS_MAX", 120_000),
+        ("READ_TIMEOUT_MS_DEFAULT", 10_000),
+        ("RETRIES_MAX", 5),
+        ("RETRIES_DEFAULT", 2),
+        ("MAX_SIZE_MIB_MIN", 1024),
+        ("MAX_SIZE_MIB_MAX", 1_048_576),
+        ("MAX_SIZE_MIB_DEFAULT", 20_480),
+        ("ALIGN_TOLERANCE_MS_MAX", 1000),
     ];
     let names: Vec<&str> = ts::BOUNDS.iter().map(|b| b.name).collect();
     assert_eq!(names, expected.map(|(n, _)| n));
@@ -983,4 +995,35 @@ fn bounds_are_exported_with_their_values() {
     let kept = t.set_settings(s).unwrap();
     assert_eq!(u64::from(kept.video.jump_gops), 4);
     assert_eq!(u64::from(kept.tr101290.mean_rate_window_s), 1);
+    // Défauts exportés : ceux des sections absentes du moteur.
+    let n = ma_engine::api::NetworkSettings::default();
+    assert_eq!(
+        (n.connect_timeout_ms, n.read_timeout_ms, n.retries),
+        (3000, 10_000, 2)
+    );
+    assert_eq!(
+        ma_engine::api::WorkspaceSettings::default().max_size_mib,
+        20_480
+    );
+    // Bornes du réseau, de l'espace de travail et de l'OTT appliquées par le moteur.
+    let mut s = ma_engine::api::Settings::default();
+    s.network = Some(ma_engine::api::NetworkSettings {
+        connect_timeout_ms: 1,
+        read_timeout_ms: 1_000_000,
+        retries: 9,
+        ..n
+    });
+    s.workspace = Some(ma_engine::api::WorkspaceSettings { max_size_mib: 1 });
+    s.ott = Some(ma_engine::api::OttSettings {
+        reconstruct: true,
+        align_tolerance_ms: 5000,
+    });
+    let kept = t.set_settings(s).unwrap();
+    let kn = kept.network.unwrap();
+    assert_eq!(
+        (kn.connect_timeout_ms, kn.read_timeout_ms, kn.retries),
+        (100, 120_000, 5)
+    );
+    assert_eq!(kept.workspace.unwrap().max_size_mib, 1024);
+    assert_eq!(kept.ott.unwrap().align_tolerance_ms, 1000);
 }
