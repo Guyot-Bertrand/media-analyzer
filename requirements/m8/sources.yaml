@@ -10,7 +10,7 @@
     - Le journal du serveur de test ne montre qu'une seule requête pour cette lecture.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, Tâche 4
-  status: validated
+  status: implemented
 
 - id: NET.HTTP.02
   title: Repli sans Range ni HEAD
@@ -23,7 +23,7 @@
     - La ressource lue d'un bloc est servie ensuite depuis le cache, sans nouvelle requête.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, point d'attention 1, Tâches 4 et 7
-  status: validated
+  status: implemented
 
 - id: NET.HTTP.03
   title: Redirections suivies
@@ -35,7 +35,7 @@
     - Au-delà de 5 redirections, la lecture échoue avec une erreur typée.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, Tâche 4
-  status: validated
+  status: implemented
 
 - id: NET.HTTP.08
   title: Identification du client HTTP
@@ -47,7 +47,7 @@
     - Il ne contient ni nom, ni adresse, ni nom de machine.
   levels: [unit]
   source: plan M8a, Contraintes globales, Tâche 4
-  status: validated
+  status: implemented
 
 - id: NET.HTTP.04
   title: Délais d'attente bornés
@@ -60,7 +60,7 @@
     - Les deux délais sont modifiables dans les réglages (section Réseau).
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, Tâche 4
-  status: validated
+  status: implemented
 
 - id: NET.HTTP.05
   title: Reprises après coupure ou erreur 5xx
@@ -73,7 +73,7 @@
     - Un 404 donne l'erreur en une seule requête, sans nouvel essai.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, Tâche 4
-  status: validated
+  status: implemented
 
 - id: NET.HTTP.06
   title: Erreurs réseau typées et traduisibles
@@ -86,7 +86,7 @@
     - Une réponse coupée à 1000 octets donne une erreur de protocole, ou une reprise qui réussit au 2e essai.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, Tâche 4 (lien STRUCT.OPEN.04)
-  status: validated
+  status: implemented
 
 - id: NET.HTTP.07
   title: Résolution des URI relatives et sources mixtes
@@ -101,7 +101,7 @@
     - Un manifeste sur un partage monté lit ses segments comme des fichiers, avec la configuration de cache de la localité Remote.
   levels: [unit]
   source: spec M8 §3.1 ; plan M8a, point d'attention 2, Tâches 6 et 11
-  status: validated
+  status: implemented
 
 - id: NET.TLS.01
   title: CA ou certificat de serveur configurable
@@ -115,7 +115,7 @@
     - Les certificats du système restent acceptés.
   levels: [unit, ui]
   source: spec M8 §3.1 (décision 9) ; plan M8a, Tâches 4 et 19
-  status: validated
+  status: implemented
 
 - id: NET.TLS.02
   title: Option « Ignorer les erreurs de certificat » avec trace
@@ -130,7 +130,7 @@
     - L'option vaut pour tout le client, pas pour un hôte précis.
   levels: [unit, ui]
   source: spec M8 §3.1 (décision 9), §12 ; plan M8a, Tâches 4, 18 et 19
-  status: validated
+  status: implemented
 
 - id: NET.CANCEL.01
   title: Annulation des requêtes réseau en moins de 500 ms

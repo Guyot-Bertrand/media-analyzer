@@ -12,7 +12,7 @@
     - Le glisser-déposer d'une URL n'est pas exigé.
   levels: [ui, e2e]
   source: spec M8 §3.5 ; plan M8a, Tâche 15
-  status: validated
+  status: implemented
 
 - id: UI.MANIFEST.01
   title: Vue Manifeste
@@ -26,7 +26,7 @@
     - Le texte d'origine n'est jamais modifié.
   levels: [ui]
   source: spec M8 §3.3 bis, §3.5, §12 ; plan M8a, Tâche 17b
-  status: validated
+  status: implemented
 
 - id: UI.OTT.TREE.01
   title: Arbre de structure d'un contenu OTT
@@ -40,7 +40,7 @@
     - Pour un rendu audio séparé, l'interface indique que l'analyse audio arrive avec M9.
   levels: [ui]
   source: spec M8 §3.5, §7 ; plan M8a, Tâche 16
-  status: validated
+  status: implemented
 
 - id: UI.SEG.TAB.01
   title: Onglets Variantes et Segments
@@ -56,7 +56,7 @@
     - "Le détail d'un segment TS montre ses paquets marquants : PAT et PMT en tête, puis les événements (ID3, SCTE-35)."
   levels: [ui]
   source: spec M8 §3.5 ; plan M8a, Tâche 17
-  status: validated
+  status: implemented
 
 - id: UI.SEG.MARKS.01
   title: Marques de segments et d'événements sur la barre de position
@@ -70,7 +70,7 @@
     - Un événement « non placé » n'a pas de marque.
   levels: [ui]
   source: spec M8 §3.5 ; plan M8a, Tâche 18
-  status: validated
+  status: implemented
 
 - id: DATA.SEG.01
   title: Segment et événements d'une image dans le panneau Données
@@ -83,7 +83,7 @@
     - Après une discontinuité déclarée, les événements de l'autre côté ne sont pas listés.
   levels: [ui]
   source: spec M8 §3.5 ; plan M8a, Tâche 18 ; liens DATA.ALIGN.01
-  status: validated
+  status: implemented
 
 - id: UI.SEG.TRANSPORT.01
   title: "Vue Transport : champs « segment » d'une variante"
@@ -97,7 +97,7 @@
     - Les vues TR 101 290 et débits sont inchangées pour une variante TS.
   levels: [ui]
   source: spec M8 §3.5 ; 01 (champs segment) ; plan M8a, Tâche 18
-  status: validated
+  status: implemented
 
 - id: UI.SET.01
   title: Réglages Réseau et Espace de travail
@@ -110,4 +110,4 @@
     - Les libellés existent en français et en anglais.
   levels: [ui]
   source: spec M8 §3.5 ; plan M8a, Tâche 19
-  status: validated
+  status: implemented
