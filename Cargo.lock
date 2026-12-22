@@ -2395,7 +2395,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "ma-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "clap",
  "futures-util",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "ma-bits"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-testkit",
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "ma-bridge"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2454,11 +2454,11 @@ dependencies = [
 
 [[package]]
 name = "ma-core"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "ma-decode"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "crossbeam-channel",
  "ma-core",
@@ -2469,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "ma-desktop"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bridge",
  "ma-core",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "ma-engine"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "crossbeam-channel",
  "fluent-bundle",
@@ -2523,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "ma-es"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "ma-ffmpeg"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-decode",
  "ma-es",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h264"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h265"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -2577,7 +2577,7 @@ dependencies = [
 
 [[package]]
 name = "ma-hls"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-testkit",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "ma-io"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-io",
  "ma-trace",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "ma-mpeg2v"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "ma-net"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "ma-open"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "ma-store"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "ma-testkit"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "fluent-syntax",
  "ma-bits",
@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "ma-tr101290"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "ma-trace"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "ma-ts"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -6051,7 +6051,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "clap",
