@@ -606,7 +606,18 @@ pub trait MediaFile: Send + Sync {
     fn videos(&self) -> Vec<VideoTrack>;
     /// Source d'AU de la piste `video` ; `None` si ce n'est pas (encore) une piste vidéo.
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>>;
+    /// Index des images de la piste `video` (navigation, fenêtres, piste montrée) : celui de
+    /// [`MediaFile::source`], ou, pour une variante chiffrée (SAMPLE-AES, M8a), l'index du TS
+    /// dont les AU ne se lisent pas (décodage et syntaxe refusés).
+    fn index_source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
+        self.source(video)
+    }
     fn progress(&self) -> Progress;
+    /// Octets bruts `offset..offset + buf.len()` du contenu (ressource virtuelle d'une
+    /// variante) ; `None` si le format ne les donne pas (détail d'un segment, M8a).
+    fn read_bytes(&self, _offset: u64, _buf: &mut [u8]) -> Option<Result<(), ma_io::IoError>> {
+        None
+    }
     /// Attend la piste à montrer : sa 1re image publiée, ou la fin de l'indexation. Un média
     /// fermé pendant l'attente rend `Abandoned`, quel que soit le résultat de l'attente.
     ///

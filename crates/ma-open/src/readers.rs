@@ -476,6 +476,15 @@ impl MediaFile for TsMedia {
             .map(|s| Arc::new(s) as Arc<dyn AuSource>)
     }
 
+    fn index_source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
+        let src = self.file.source(u16::try_from(video).ok()?)?;
+        Some(if self.encrypted {
+            Arc::new(IndexOnly(Arc::new(src))) as Arc<dyn AuSource>
+        } else {
+            Arc::new(src) as Arc<dyn AuSource>
+        })
+    }
+
     fn progress(&self) -> Progress {
         self.file.index().progress()
     }
@@ -654,6 +663,10 @@ impl MediaFile for TsMedia {
 
     fn ts_index(&self) -> Option<&Arc<TsIndex>> {
         Some(self.file.index())
+    }
+
+    fn read_bytes(&self, offset: u64, buf: &mut [u8]) -> Option<Result<(), ma_io::IoError>> {
+        Some(self.file.io().read_exact_at(offset, buf))
     }
 }
 
@@ -863,6 +876,39 @@ impl MediaFile for EsMedia {
 
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         Some(Arc::clone(&self.syntax))
+    }
+}
+
+/// Index d'une piste chiffrée (SAMPLE-AES) : images connues, AU jamais lues (leurs octets sont
+/// chiffrés ; aucune clé n'est récupérée).
+struct IndexOnly(Arc<dyn AuSource>);
+
+impl AuSource for IndexOnly {
+    fn codec(&self) -> ma_core::Codec {
+        self.0.codec()
+    }
+
+    fn len(&self) -> u32 {
+        self.0.len()
+    }
+
+    fn entry(&self, decode_idx: u32) -> Option<ma_core::FrameEntry> {
+        self.0.entry(decode_idx)
+    }
+
+    fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+        self.0.decode_idx_of(pres_idx)
+    }
+
+    fn read_au(&self, _decode_idx: u32, _buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
+        Err(ma_core::AuReadError::Other {
+            kind: std::io::ErrorKind::Unsupported,
+            detail: "variante chiffrée".to_owned(),
+        })
+    }
+
+    fn pts_order(&self) -> ma_core::PtsOrder {
+        self.0.pts_order()
     }
 }
 
