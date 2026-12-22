@@ -1,0 +1,273 @@
+// Onglet Segments (UI.SEG.TAB.01) : table des segments lue par pages au défilement, segment absent,
+// détail (paquets marquants, événements marqués « manifeste »), 1re image ; sous-onglets
+// Événements (pagination, origine, image) et « Alignement des segments » (HLS.CHECK.07).
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { covers } from "../../test/covers";
+import { FakeTransport } from "../../test/fakeTransport";
+import { syntheticFrameData } from "../../test/fixtures/syntheticData";
+import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
+import { syntheticEvent as event, syntheticSegment as seg, syntheticAlignmentPage as alignment, syntheticVariantsSummary as summary } from "../../test/fixtures/syntheticOtt";
+import { renderWithApp } from "../../test/render";
+import { SegmentsView } from "./SegmentsView";
+
+/** Hauteur visible simulée des listes (jsdom ne calcule aucune mise en page) : 10 lignes. */
+const VIEWPORT = 220;
+
+let restore: (() => void) | null = null;
+beforeEach(() => {
+  const proto = HTMLElement.prototype;
+  const saved = Object.getOwnPropertyDescriptor(proto, "clientHeight");
+  Object.defineProperty(proto, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return (this.dataset["testid"] ?? "").endsWith("-scroller") ? VIEWPORT : 0;
+    },
+  });
+  restore = () => {
+    if (saved === undefined) Reflect.deleteProperty(proto, "clientHeight");
+    else Object.defineProperty(proto, "clientHeight", saved);
+  };
+});
+afterEach(() => {
+  restore?.();
+  restore = null;
+});
+
+const READY = {
+  connection: "up" as const,
+  sessionId: 1,
+  session: syntheticReadySession(1),
+  current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+  selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+};
+
+function engine(o: { segments?: number; missing?: number; events?: number } = {}) {
+  const total = o.segments ?? 450;
+  const transport = new FakeTransport()
+    .on("segments", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: {
+        total,
+        rows: Array.from({ length: Math.max(0, Math.min(r.count, total - r.from)) }, (_, k) => {
+          const i = r.from + k;
+          return i === o.missing ? seg(i, { state: "missing", error: "404", size: null, led: "error", first_frame: null }) : seg(i);
+        }),
+      },
+    }))
+    .on("segment_detail", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: {
+        index: r.segment,
+        psi: [
+          { offset: 0, packet: 0, pid: 0, table: "PAT", version: 3 },
+          { offset: 188, packet: 1, pid: 0x1000, table: "PMT", version: 3 },
+          { offset: 2632, packet: 14, pid: 0x01f4, table: "SCTE-35", version: null },
+        ],
+        events: [event(1, true), event(2)],
+      },
+    }))
+    .on("events", (r) => {
+      const n = o.events ?? 300;
+      return {
+        type: "ready",
+        session: r.session,
+        value: {
+          total: n,
+          rows: Array.from({ length: Math.max(0, Math.min(r.count, n - r.from)) }, (_, k) => event(r.from + k + 1, r.from + k === 0)),
+        },
+      };
+    })
+    .on("frame_data", (r) => {
+      const fd = syntheticFrameData(r.decode_idx, r.video);
+      return { type: "ready", session: r.session, value: { ...fd, entry: { ...fd.entry, pres_idx: r.decode_idx + 2 } } };
+    })
+    .on("variants", (r) => ({ type: "ready", session: r.session, value: summary() }))
+    .on("segment_alignment", (r) => ({ type: "ready", session: r.session, value: alignment() }));
+  return transport;
+}
+
+const segmentCalls = (t: FakeTransport): { session: number; from: number; count: number }[] =>
+  t.calls.filter((c) => c.method === "segments").map((c) => c.request as { session: number; from: number; count: number });
+
+function scrollTo(testid: string, top: number): void {
+  const scroller = screen.getByTestId(testid);
+  scroller.scrollTop = top;
+  fireEvent.scroll(scroller);
+}
+
+const segRow = (i: number): HTMLElement => {
+  const r = screen.getAllByTestId("seg-table-row").find((x) => x.dataset["index"] === String(i));
+  if (r === undefined) throw new Error(`ligne ${i} absente`);
+  return r;
+};
+
+describe("segments table", () => {
+  test("pages of 200 rows: the next page is read when the table scrolls to it", async () => {
+    covers("UI.SEG.TAB.01", "SEG.TABLE.01");
+    const transport = engine();
+    renderWithApp(<SegmentsView />, { transport, state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    expect(segmentCalls(transport)).toEqual([{ session: 1, from: 0, count: 200 }]);
+    expect(screen.getByTestId("seg-table")).toHaveAttribute("aria-rowcount", "451");
+    scrollTo("seg-table-scroller", 250 * 22);
+    await waitFor(() => expect(segRow(250)).not.toHaveAttribute("aria-busy"));
+    expect(segmentCalls(transport)).toEqual([
+      { session: 1, from: 0, count: 200 },
+      { session: 1, from: 200, count: 200 },
+    ]);
+    // Colonnes : n°, séquence, origine, URI raccourcie (entière en infobulle), début, durée, taille, état, événements.
+    const cells = within(segRow(250)).getAllByRole("gridcell").map((c) => c.textContent);
+    expect(cells[0]).toBe("250");
+    expect(cells[1]).toBe("650");
+    expect(cells[3]).toBe("seg_650.ts");
+    expect(cells[4]).toBe("00:25:00.000");
+    expect(cells[5]).toBe("6,000\u00a0s");
+    expect(screen.getByTestId("seg-sub-segments")).toHaveTextContent("450");
+  });
+
+  test("a missing segment has a red LED and says « absent (404) »; no credential is ever shown", async () => {
+    covers("UI.SEG.TAB.01", "SEG.TABLE.01");
+    const { container } = renderWithApp(<SegmentsView />, { transport: engine({ missing: 3 }), state: READY });
+    await waitFor(() => expect(segRow(3)).toBeInTheDocument());
+    expect(segRow(3)).toHaveAttribute("data-led", "err");
+    expect(segRow(3)).toHaveAttribute("data-state", "missing");
+    expect(within(segRow(3)).getByTestId("seg-uri")).toHaveTextContent("seg_403.ts · absent (404)");
+    expect(segRow(2)).toHaveAttribute("data-led", "ok");
+    expect(segRow(2).parentElement?.innerHTML ?? "").not.toContain("secret");
+    expect(segRow(2)).toHaveAttribute("data-tip", expect.stringContaining("https://cdn.example/live/1080p/seg_402.ts") as string);
+    fireEvent.click(segRow(2));
+    await screen.findByTestId("seg-packets");
+    expect(container.innerHTML).not.toContain("secret");
+    expect(container.innerHTML).not.toContain("user:");
+  });
+
+  test("a click shows the segment detail below: notable packets, events, the manifest one marked", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = engine();
+    renderWithApp(<SegmentsView />, { transport, state: READY });
+    await waitFor(() => expect(segRow(2)).toBeInTheDocument());
+    fireEvent.click(segRow(2));
+    expect(segRow(2)).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("seg-table")).toHaveFocus();
+    await screen.findByTestId("seg-packets");
+    expect(transport.calls.filter((c) => c.method === "segment_detail").map((c) => c.request)).toEqual([{ session: 1, segment: 2 }]);
+    const packets = screen.getAllByTestId("seg-packet").map((r) => r.textContent);
+    expect(packets[0]).toContain("PAT");
+    expect(packets[1]).toContain("PMT");
+    const events = screen.getAllByTestId("seg-detail-event");
+    expect(within(events[0] as HTMLElement).getByTestId("seg-event-manifest")).toHaveTextContent("manifeste");
+    expect(events[0]).toHaveTextContent("EXT-X-DATERANGE");
+    expect(events[0]).toHaveTextContent("ligne 16");
+    expect(within(events[1] as HTMLElement).queryByTestId("seg-event-manifest")).toBeNull();
+    expect(events[1]).toHaveTextContent("segment · PID 0x0102");
+    expect(screen.getByTestId("seg-detail-uri")).toHaveTextContent("https://cdn.example/live/1080p/seg_402.ts");
+  });
+
+  test("double-click or Enter goes to the segment's first picture (frame_data, then the current picture)", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = engine();
+    const { store } = renderWithApp(<SegmentsView />, { transport, state: READY });
+    await waitFor(() => expect(segRow(2)).toBeInTheDocument());
+    fireEvent.doubleClick(segRow(2));
+    await waitFor(() => expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 302 }));
+    expect(transport.calls.filter((c) => c.method === "frame_data").map((c) => c.request)).toEqual([
+      { session: 1, video: SYNTHETIC_VIDEO, decode_idx: 300 },
+    ]);
+    // Clavier : la grille garde le focus, ↓ choisit la ligne suivante, Entrée va à sa 1re image.
+    const grid = screen.getByTestId("seg-table");
+    act(() => grid.focus());
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(segRow(3)).toHaveAttribute("aria-selected", "true");
+    expect(grid).toHaveAttribute("aria-activedescendant", segRow(3).id);
+    fireEvent.keyDown(grid, { key: "Enter" });
+    await waitFor(() => expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 452 }));
+    expect(grid).toHaveFocus();
+  });
+
+  test("a missing segment has no first picture: Enter says so", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = engine({ missing: 0 });
+    renderWithApp(<SegmentsView />, { transport, state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    const grid = screen.getByTestId("seg-table");
+    fireEvent.keyDown(grid, { key: "Home" });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(await screen.findByTestId("seg-notice")).toHaveTextContent("Aucune image indexée");
+    expect(transport.calls.filter((c) => c.method === "frame_data")).toEqual([]);
+  });
+});
+
+describe("events sub-tab", () => {
+  const evRow = (i: number): HTMLElement => {
+    const r = screen.getAllByTestId("ev-table-row").find((x) => x.dataset["index"] === String(i));
+    if (r === undefined) throw new Error(`ligne ${i} absente`);
+    return r;
+  };
+
+  test("the full list is paged, shows the origin (manifest or segment) and double-click goes to the picture", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = engine();
+    const { store } = renderWithApp(<SegmentsView />, { transport, state: READY });
+    fireEvent.click(screen.getByTestId("seg-sub-events"));
+    await waitFor(() => expect(evRow(0)).toBeInTheDocument());
+    expect(screen.getByTestId("seg-sub-events")).toHaveAttribute("aria-selected", "true");
+    // Origine : marqueur « manifeste » pour une balise de la playlist, PID pour une donnée du segment.
+    expect(within(evRow(0)).getByTestId("seg-event-manifest")).toHaveTextContent("manifeste");
+    expect(evRow(1)).toHaveTextContent("segment · PID 0x0102");
+    scrollTo("ev-table-scroller", 220 * 22);
+    await waitFor(() => expect(evRow(220)).not.toHaveAttribute("aria-busy"));
+    expect(transport.calls.filter((c) => c.method === "events").map((c) => c.request)).toEqual([
+      { session: 1, from: 0, count: 200 },
+      { session: 1, from: 200, count: 200 },
+    ]);
+    // Événement d'octets : son image.
+    fireEvent.doubleClick(evRow(220));
+    await waitFor(() => expect(store.getState().current?.presIdx).toBe(221 * 15 + 2));
+    // Données entières de l'événement actif, dessous.
+    expect(screen.getByTestId("ev-data")).toHaveTextContent("49 44 33 04");
+  });
+
+  test("an event from the manifest goes to the first picture of its segment", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = engine();
+    const { store } = renderWithApp(<SegmentsView />, { transport, state: READY });
+    fireEvent.click(screen.getByTestId("seg-sub-events"));
+    await waitFor(() => expect(evRow(0)).toBeInTheDocument());
+    const grid = screen.getByTestId("ev-table");
+    fireEvent.keyDown(grid, { key: "Home" });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    await waitFor(() => expect(store.getState().current?.presIdx).toBe(3 * 150 + 2));
+    expect(segmentCalls(transport)).toContainEqual({ session: 1, from: 3, count: 1 });
+  });
+});
+
+describe("alignment sub-tab", () => {
+  test("« Alignement des segments »: one strip per variant, the base marked, the out-of-tolerance cell red with its offset", async () => {
+    covers("UI.SEG.TAB.01", "HLS.CHECK.07");
+    renderWithApp(<SegmentsView />, { transport: engine(), state: READY });
+    const sub = screen.getByTestId("seg-sub-alignment");
+    expect(sub).toHaveTextContent("Alignement des segments");
+    // Clavier : Fin depuis Segments mène à Alignement, focus compris.
+    act(() => screen.getByTestId("seg-sub-segments").focus());
+    fireEvent.keyDown(screen.getByTestId("seg-sub-segments"), { key: "End" });
+    expect(sub).toHaveAttribute("aria-selected", "true");
+    expect(sub).toHaveFocus();
+    const tracks = await screen.findAllByTestId("al-track");
+    expect(tracks.map((t) => t.dataset["variant"])).toEqual(["0", "1", "2"]);
+    expect(within(tracks[0] as HTMLElement).getByTestId("al-base-mark")).toHaveTextContent("base");
+    expect(within(tracks[1] as HTMLElement).queryByTestId("al-base-mark")).toBeNull();
+    expect(screen.getByTestId("al-base")).toHaveTextContent("1080p");
+    const out = screen.getAllByTestId("al-cell").filter((c) => c.dataset["out"] === "true");
+    expect(out).toHaveLength(1);
+    expect(out[0]).toHaveAttribute("data-variant", "1");
+    expect(out[0]).toHaveAttribute("data-seq", "418");
+    expect(out[0]).toHaveClass("al-out");
+    expect(out[0]).toHaveAttribute("data-tip", expect.stringContaining("+40\u00a0ms par rapport à la variante de base (1080p)") as string);
+    expect(screen.getByTestId("al-summary")).toHaveTextContent("1 décalage hors tolérance");
+    // Variante injoignable : sans frise, dite.
+    expect(screen.getByTestId("al-other")).toHaveTextContent("360p — playlist injoignable");
+  });
+});

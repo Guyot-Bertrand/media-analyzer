@@ -1344,3 +1344,191 @@ err-net-protocol = Réponse du serveur invalide ou interrompue ({ $url }).
 err-net-too-large = Ressource trop grande pour être lue d’un bloc ({ $url }).
 err-net-cancelled = Requête annulée ({ $url }).
 err-net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu’une ressource HTTP ou HTTPS ({ $url }).
+
+## Onglets Segments et Variantes (UI.SEG.TAB.01)
+
+tab-segments = Segments
+tab-segments-tip = Table des segments de la variante analysée : origine, durée, messages, événements
+tab-variants = Variantes
+tab-variants-tip = Synthèse des variantes et rendus du manifeste, avec leur alignement
+seg-sub-label = Sous-vues de Segments
+seg-sub-segments = Segments
+seg-sub-segments-tip = Table des segments de la variante analysée
+seg-sub-events = Événements
+seg-sub-events-tip = Liste complète des événements de la variante : SCTE-35, ID3, EXT-X-DATERANGE
+seg-sub-alignment = Alignement des segments
+seg-sub-alignment-tip = Limites de segments de chaque variante, alignées sur la variante de base, avec les décalages
+seg-table = Table des segments de la variante
+seg-table-tip = Flèches pour parcourir, clic pour le détail du segment, Entrée ou double-clic pour aller à sa 1re image
+seg-col-n = N°
+seg-col-n-tip = Rang dans la variante
+seg-col-seq = Séquence
+seg-col-seq-tip = Numéro de séquence média (RFC 8216 §4.3.3.2)
+seg-col-origin = Origine
+seg-col-origin-tip = Listé : dans le manifeste ; reconstitué : trouvé sur le serveur
+seg-col-uri = URI
+seg-col-uri-tip = Nom de fichier ; URI entière en infobulle
+seg-col-start = Début
+seg-col-start-tip = Début dans la variante
+seg-col-duration = Durée
+seg-col-duration-tip = EXTINF déclarée, ou « ≈ » mesurée sur les PTS
+seg-col-size = Taille
+seg-col-size-tip = Taille du segment, une fois connue
+seg-col-state = État
+seg-col-state-tip = LED agrégée et nombre d’erreurs ● et d’avertissements ▲
+seg-col-events = Événements
+seg-col-events-tip = Nombre d’événements du segment (octets et manifeste)
+seg-origin-listed = listé
+seg-origin-reconstructed = reconstitué
+seg-state-unread = non lu
+seg-state-cached = en cache
+seg-state-read = lu
+seg-state-missing = absent ({ $reason })
+seg-error-timeout = délai dépassé
+seg-error-unreachable = serveur injoignable
+seg-error-certificate = certificat refusé
+seg-error-protocol = erreur de protocole
+seg-error-too-large = trop volumineux
+seg-error-cancelled = annulé
+seg-error-refused = refusé
+seg-row-tip = { $uri } — { $state } — double-clic ou Entrée : 1re image
+seg-none = Aucun segment
+seg-total = { $n ->
+    [one] { $count } segment
+   *[other] { $count } segments
+}
+seg-legend = Origine
+seg-legend-missing = absent
+seg-no-frame = Aucune image indexée dans ce segment pour l’instant
+seg-go-failed = Image inaccessible : { $reason }
+seg-detail-label = Détail du segment
+seg-detail-none = Choisissez un segment pour voir ses paquets marquants et ses événements
+seg-detail-title = Segment { $seq }
+seg-detail-go = Aller à la 1re image
+seg-detail-go-tip = Aller à la première image du segment (Entrée ou double-clic dans la table)
+seg-detail-copy = Copier l’URL
+seg-detail-copy-tip = Copier l’URL entière du segment (sans identifiants)
+seg-detail-copied = URL copiée
+seg-detail-copy-failed = Copie impossible
+seg-detail-packets = Paquets marquants
+seg-detail-no-packets = Aucun paquet marquant relevé
+seg-detail-col-packet = Paquet
+seg-detail-col-offset = Octet
+seg-detail-col-pid = PID
+seg-detail-col-table = Type
+seg-detail-col-version = Version
+seg-detail-events = Événements du segment
+seg-detail-no-events = Aucun événement dans ce segment
+seg-event-source-manifest = manifeste
+seg-event-line = ligne { $line }
+seg-event-source-segment = segment · PID { $pid }
+seg-event-unplaced = non placé
+
+ev-title = Événements
+ev-hint = Double-clic ou Entrée : aller à l’image
+ev-table = Événements de la variante
+ev-table-tip = Flèches pour parcourir, Entrée ou double-clic pour aller à l’image de l’événement
+ev-col-type = Type
+ev-col-type-tip = Genre de l’événement
+ev-col-origin = Origine
+ev-col-origin-tip = Manifeste : balise de la playlist ; segment : donnée dans le segment
+ev-col-time = Instant
+ev-col-time-tip = Instant dans la variante, ou « non placé »
+ev-col-segment = Segment
+ev-col-segment-tip = Rang du segment qui porte l’événement
+ev-col-frame = Image
+ev-col-frame-tip = Image (ordre de décodage) qui commence au plus tard à l’octet de l’événement
+ev-col-scheme = Schéma
+ev-col-scheme-tip = Schéma ou classe de l’événement
+ev-col-id = Identifiant
+ev-col-id-tip = Identifiant de l’événement
+ev-col-duration = Durée
+ev-col-duration-tip = Durée annoncée par l’événement
+ev-col-data = Données
+ev-col-data-tip = Charge utile en hexadécimal (entière sous la liste)
+ev-none = Aucun événement
+ev-row-tip = { $kind } · { $time } — double-clic ou Entrée : aller à l’image
+ev-total = { $n ->
+    [one] { $count } événement
+   *[other] { $count } événements
+}
+ev-data-label = Données de l’événement
+ev-data-none = Choisissez un événement pour voir ses données en hexadécimal
+ev-data-title = { $kind } n° { $seq }, données en hexadécimal
+
+al-title = Alignement des segments
+al-toolbar = Réglages de la comparaison
+al-base = Variante de base :
+al-base-tip = Variante dont les débuts de segment servent de référence (la 1re variante vidéo analysable)
+al-base-mark = base
+al-tolerance = Tolérance :
+al-tolerance-tip = Écart toléré entre débuts de segment (Réglages › OTT)
+al-tolerance-auto = automatique (demi-durée d’image)
+al-window = Séquences :
+al-out-count = { $n ->
+    [0] aucun décalage hors tolérance
+    [one] { $count } décalage hors tolérance
+   *[other] { $count } décalages hors tolérance
+}
+al-prev = Séquences précédentes
+al-next = Séquences suivantes
+al-range = { $first }–{ $last } sur { $total }
+al-none = Aucune séquence mesurée pour l’instant
+al-shared = même playlist : { $variants }
+al-aligned = aligné
+al-unreachable = playlist injoignable
+al-unmeasured = pas encore mesurée
+al-cell-tip = Séquence { $seq }, { $variant } : début { $start }, écart { $offset }
+al-cell-out-tip = Séquence { $seq }, { $variant } : { $offset } par rapport à la variante de base ({ $base }), hors de la tolérance ({ $tolerance })
+al-cell-none-tip = Séquence { $seq }, { $variant } : début non mesuré
+al-legend-boundary = début de segment
+al-legend-out = décalage hors tolérance
+al-legend-reconstructed = hors de la fenêtre listée
+
+vs-title = Synthèse des variantes et rendus
+vs-tolerance = Tolérance d’alignement :
+vs-counts = { $variants ->
+    [one] 1 variante
+   *[other] { $variants } variantes
+} · { $renditions ->
+    [0] aucun rendu
+    [one] 1 rendu
+   *[other] { $renditions } rendus
+}{ $unreachable ->
+    [0] {""}
+    [one] {" · 1 injoignable"}
+   *[other] {" · "}{ $unreachable } injoignables
+}
+vs-col-state = État
+vs-col-name = Variante / rendu
+vs-col-rate = Débit
+vs-col-resolution = Résolution
+vs-col-codecs = Codecs
+vs-col-segments = Segments
+vs-col-align = Alignement des segments
+vs-col-align-tip = Débuts de segment comparés à la variante de base ; le détail est dans Segments › Alignement des segments
+vs-col-encryption = Chiffrement
+vs-col-action = Action
+vs-segments = { $n ->
+    [one] { $count } segment · { $duration }
+   *[other] { $count } segments · { $duration }
+}
+vs-unreachable = injoignable ({ $reason })
+vs-align-base = base
+vs-align-base-tip = Variante de base de l’alignement des segments
+vs-align-ok = aligné
+vs-align-ok-tip = { $variant } : débuts de segment dans la tolérance
+vs-align-out-tip = { $variant } : { $n ->
+    [one] 1 segment hors tolérance
+   *[other] { $n } segments hors tolérance
+}, pire écart { $offset } (séquence { $seq })
+vs-align-none = non mesuré
+vs-encrypted = chiffré
+vs-clear = aucun
+vs-analyze = Analyser
+vs-analyze-tip = Analyser cette variante : vignettes, vues et rapport (double-clic sur la ligne)
+vs-analyzed = Analysée
+vs-analyze-failed = Analyse refusée : { $reason }
+vs-m9 = Avec M9
+vs-m9-tip = L’analyse audio arrive avec M9
+vs-foot = Double-clic sur une ligne ou « Analyser » : analyser la variante. Les segments du serveur ne sont reconstitués qu’à l’analyse (Réglages › OTT).

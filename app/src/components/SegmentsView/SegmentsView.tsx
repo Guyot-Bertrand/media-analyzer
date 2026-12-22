@@ -1,0 +1,96 @@
+// Onglet Segments (SegmentsView.dc.html, UI.SEG.TAB.01) : sous-onglets Segments (table et détail
+// du segment dessous), Événements (liste complète) et Alignement (« Alignement des segments »
+// entre variantes). Sous-onglets à tabulation itinérante (←, →, Début, Fin), nombre de lignes de
+// chacun une fois lu. N'existe que pour une variante ou un rendu analysé (session prête).
+import { useCallback, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { formatInt } from "../../i18n/format";
+import { useLocale, useT } from "../../i18n/I18nProvider";
+import { useApp } from "../../store/context";
+import { Tooltip } from "../Tooltip/Tooltip";
+import { AlignmentView } from "./AlignmentView";
+import { EventsList } from "./EventsList";
+import { SegmentTable } from "./SegmentTable";
+import "./SegmentsView.css";
+
+export type SegmentsSubtab = "segments" | "events" | "alignment";
+
+const SUBTABS: readonly { id: SegmentsSubtab; label: string; tip: string }[] = [
+  { id: "segments", label: "seg-sub-segments", tip: "seg-sub-segments-tip" },
+  { id: "events", label: "seg-sub-events", tip: "seg-sub-events-tip" },
+  { id: "alignment", label: "seg-sub-alignment", tip: "seg-sub-alignment-tip" },
+];
+
+export function SegmentsView({ compact = false }: { compact?: boolean }): JSX.Element | null {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const session = useApp((s) => (s.session?.state === "ready" ? s.sessionId : null));
+  const [chosen, setChosen] = useState<{ session: number | null; tab: SegmentsSubtab }>({ session, tab: "segments" });
+  const sub = chosen.session === session ? chosen.tab : "segments";
+  const [totals, setTotals] = useState<{ session: number | null; n: Partial<Record<SegmentsSubtab, number>> }>({ session, n: {} });
+  const counts = totals.session === session ? totals.n : {};
+  const refs = useRef(new Map<SegmentsSubtab, HTMLButtonElement>());
+  const report = useCallback(
+    (tab: SegmentsSubtab) => (n: number) =>
+      setTotals((cur) => {
+        const base = cur.session === session ? cur.n : {};
+        return base[tab] === n ? cur : { session, n: { ...base, [tab]: n } };
+      }),
+    [session],
+  );
+  const onSegments = useCallback((n: number) => report("segments")(n), [report]);
+  const onEvents = useCallback((n: number) => report("events")(n), [report]);
+  const onAlignment = useCallback((n: number) => report("alignment")(n), [report]);
+  if (session === null) return null;
+
+  const select = (tab: SegmentsSubtab): void => setChosen({ session, tab });
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, i: number): void => {
+    const k = SUBTABS.length;
+    const next =
+      e.key === "ArrowRight" ? (i + 1) % k : e.key === "ArrowLeft" ? (i - 1 + k) % k : e.key === "Home" ? 0 : e.key === "End" ? k - 1 : null;
+    if (next === null) return;
+    e.preventDefault();
+    const target = SUBTABS[next];
+    if (target === undefined) return;
+    select(target.id);
+    refs.current.get(target.id)?.focus();
+  };
+
+  return (
+    <div className={compact ? "sg compact" : "sg"} data-testid="segments-view" data-subtab={sub}>
+      <div role="tablist" aria-label={t("seg-sub-label")} className="sg-subtabs">
+        {SUBTABS.map((s, i) => {
+          const selected = s.id === sub;
+          const count = counts[s.id];
+          return (
+            <Tooltip key={s.id} content={t(s.tip)}>
+              <button
+                ref={(el) => {
+                  if (el === null) refs.current.delete(s.id);
+                  else refs.current.set(s.id, el);
+                }}
+                type="button"
+                role="tab"
+                id={`seg-sub-${s.id}`}
+                aria-selected={selected}
+                aria-controls={selected ? `seg-sub-${s.id}-panel` : undefined}
+                tabIndex={selected ? 0 : -1}
+                className="sg-subtab"
+                data-testid={`seg-sub-${s.id}`}
+                onClick={() => select(s.id)}
+                onKeyDown={(e) => onKeyDown(e, i)}
+              >
+                {t(s.label)}
+                {count !== undefined && <span className="sg-subtab-n mono">{formatInt(count, l)}</span>}
+              </button>
+            </Tooltip>
+          );
+        })}
+      </div>
+      <div role="tabpanel" id={`seg-sub-${sub}-panel`} aria-labelledby={`seg-sub-${sub}`} className="sg-panel">
+        {sub === "segments" && <SegmentTable session={session} compact={compact} onTotal={onSegments} />}
+        {sub === "events" && <EventsList session={session} compact={compact} onTotal={onEvents} />}
+        {sub === "alignment" && <AlignmentView session={session} onTotal={onAlignment} />}
+      </div>
+    </div>
+  );
+}
