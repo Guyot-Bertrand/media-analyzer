@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    FrameScope, MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind, RunScope, Store,
-    StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
+    FrameScope, ManifestSel, MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind,
+    RunScope, Store, StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
 };
 use ma_ts::testutil::packet;
 use ma_ts::{PesAssembler, ScannedPacket, parse_packet};
@@ -395,6 +395,7 @@ fn filters_combine() {
             pids: vec![PidSel::Pid(2)],
             ids: ids(&["ts-pcr-late"]),
             text: None,
+            manifest: None,
             runs: RunScope::Current,
         }),
         [5]
@@ -425,6 +426,129 @@ fn filters_combine() {
         ),
         (Severity::Error, Family::Video, "gop", None)
     );
+}
+
+const HLS_X: MsgDef = MsgDef {
+    id: "hls-x",
+    params: &[],
+};
+const HLS_Y: MsgDef = MsgDef {
+    id: "hls-y",
+    params: &[],
+};
+const HLS_Z: MsgDef = MsgDef {
+    id: "hls-z",
+    params: &[],
+};
+
+fn on_line(sel: &str, line: u32) -> MessageFilter {
+    MessageFilter {
+        manifest: Some(ManifestSel {
+            playlist: sel.to_owned(),
+            line,
+        }),
+        ..MessageFilter::default()
+    }
+}
+
+/// Filtre par ligne de manifeste (Tâche 17c) : seul ou combiné (gravité, famille, recherche),
+/// pages, compteurs et groupes ; playlist inconnue ou ligne sans message : rien ; la sourdine
+/// n'est pas comptée sous ce filtre (une occurrence non enregistrée n'a pas de ligne).
+#[test]
+#[ma_trace::covers("UI.MANIFEST.01", "RPT.POS.01")]
+fn manifest_line_filter_combines() {
+    let (_w, s) = store_with(StoreOptions {
+        mute_after: Some(4),
+        renderer: Some(renderer(false)),
+        ..StoreOptions::default()
+    });
+    let m = |def, sev, pl: &str, line| {
+        Message::new(def, sev, Family::Hls, "Parsing").at_manifest(pl, line)
+    };
+    push_all(
+        &s,
+        [
+            m(&HLS_X, Severity::Error, "variant:0", 7),   // 0
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 1
+            m(&HLS_X, Severity::Error, "variant:0", 8),   // 2
+            m(&HLS_X, Severity::Error, "variant:1", 7),   // 3
+            m(&HLS_X, Severity::Info, "master", 7),       // 4
+            cc(0x100, 188),                               // 5
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 6
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 7
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // 8
+            m(&HLS_Y, Severity::Warning, "variant:0", 7), // en sourdine (5e de la clé)
+            Message::new(&HLS_Z, Severity::Error, Family::Hls, "Parsing")
+                .param("playlist", Param::Text("variant:0".into())), // 9 : sans ligne
+        ],
+    );
+    let q = |f: MessageFilter| seqs(&all(&s, &f));
+    assert_eq!(q(on_line("variant:0", 7)), [0, 1, 6, 7, 8]);
+    assert_eq!(q(on_line("variant:0", 8)), [2]);
+    assert_eq!(q(on_line("master", 7)), [4]);
+    assert!(q(on_line("variant:9", 7)).is_empty());
+    assert!(q(on_line("variant:0", 99)).is_empty());
+    assert_eq!(
+        q(MessageFilter {
+            severities: vec![Severity::Error],
+            ..on_line("variant:0", 7)
+        }),
+        [0]
+    );
+    assert!(
+        q(MessageFilter {
+            families: vec![Family::Transport],
+            ..on_line("variant:0", 7)
+        })
+        .is_empty()
+    );
+    assert_eq!(
+        q(MessageFilter {
+            families: vec![Family::Hls],
+            ids: ids(&["hls-y"]),
+            ..on_line("variant:0", 7)
+        }),
+        [1, 6, 7, 8]
+    );
+    // Recherche plein texte (rendu factice : « autre » pour ces identifiants).
+    assert_eq!(
+        q(MessageFilter {
+            text: Some("autre".into()),
+            ..on_line("variant:0", 7)
+        }),
+        [0, 1, 6, 7, 8]
+    );
+    let c = s.message_counts(&on_line("variant:0", 7)).unwrap();
+    assert_eq!((c.errors, c.warnings, c.infos, c.muted), (1, 4, 0, 0));
+    let c = s
+        .message_counts(&MessageFilter {
+            severities: vec![Severity::Warning],
+            ..on_line("variant:0", 7)
+        })
+        .unwrap();
+    assert_eq!((c.errors, c.warnings, c.infos), (0, 4, 0));
+    assert_eq!(
+        s.message_counts(&on_line("variant:9", 7)).unwrap(),
+        ma_store::MessageCounts::default()
+    );
+    let g = s.message_groups(&on_line("variant:0", 7)).unwrap();
+    let g: Vec<_> = g
+        .iter()
+        .map(|g| (g.id.as_str(), g.severity, g.stored, g.total, g.first_seq))
+        .collect();
+    assert_eq!(
+        g,
+        [
+            ("hls-x", Severity::Error, 1, 1, Some(0)),
+            ("hls-y", Severity::Warning, 4, 4, Some(1))
+        ]
+    );
+    // Rang d'une ligne sous le filtre.
+    let at = s.messages_at(&on_line("variant:0", 7), 2, 10).unwrap();
+    assert_eq!(seqs(&at), [6, 7, 8]);
+    // Sans le filtre : la sourdine est comptée.
+    let c = s.message_counts(&MessageFilter::default()).unwrap();
+    assert_eq!(c.muted, 1);
 }
 
 #[test]

@@ -23,8 +23,8 @@ use std::sync::Arc;
 use ma_core::{AuSource, CauseKind, Family};
 use ma_open::{FrameAt, MediaFile};
 use ma_store::{
-    FrameScope, MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, ReadLane,
-    RunKind, RunScope, Store, StoredMessage,
+    FrameScope, ManifestSel, MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel,
+    ReadLane, RunKind, RunScope, Store, StoredMessage,
 };
 use ma_tr101290::indicator_of;
 use ma_ts::TsStructure;
@@ -94,6 +94,10 @@ pub(crate) fn message_filter(f: &ReportFilter) -> MessageFilter {
             .collect(),
         ids: f.ids.clone(),
         text: f.text.clone(),
+        manifest: f.manifest.map(|m| ManifestSel {
+            playlist: crate::ott::playlist_key(m.playlist),
+            line: m.line,
+        }),
         runs: RunScope::Current,
     }
 }
@@ -502,6 +506,10 @@ mod tests {
             pids: vec![PidFilter::Pid { pid: 0x101 }, PidFilter::None],
             ids: vec!["ts-cc-gap".to_owned()],
             text: Some("continuité".to_owned()),
+            manifest: Some(crate::api::ManifestPos {
+                playlist: crate::api::ManifestRef::Rendition { rendition: 3 },
+                line: 12,
+            }),
         });
         assert_eq!(
             f.severities,
@@ -514,6 +522,13 @@ mod tests {
         assert_eq!(f.families, vec![Family::Tr101290]);
         assert_eq!(f.pids, vec![PidSel::Pid(0x101), PidSel::None]);
         assert_eq!(f.runs, RunScope::Current);
+        assert_eq!(
+            f.manifest,
+            Some(ManifestSel {
+                playlist: "rendition:3".to_owned(),
+                line: 12
+            })
+        );
         assert!(message_filter(&ReportFilter::default()).is_plain());
     }
 

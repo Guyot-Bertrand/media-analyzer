@@ -7,6 +7,8 @@
 //!   sérialisés dans `params` (texte) ; position TR 101 290 (`packet`, `program`, `arrival`) et
 //!   cause (`cause_ind` : code de l'indicateur, `cause_packet`), toutes deux présentes ou absentes ;
 //!   `arrival_source` : origine de l'heure d'arrivée dont dépend le contrôle (1 : estimée) ;
+//!   `manifest_playlist`, `manifest_line` : position d'un message de manifeste, recopiée de ses
+//!   paramètres `playlist` (texte) et `line` (entier) quand il a les deux, `NULL` sinon ;
 //! - `message_counts` : compteurs par `(run, id, pid, severity, family, sub_family)` (en pratique
 //!   une ligne par clé de sourdine), « aucun PID » valant `-1` : `stored` (enregistrés), `total`
 //!   (toutes les occurrences), `first_seq` (`seq` du premier message **enregistré** de la ligne,
@@ -16,7 +18,9 @@
 //!   et les groupes restent exacts sous un filtre de gravité, de famille ou de sous-famille.
 //!
 //! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`, `(run, seq)`,
-//! `(decode_idx, pid)` partiel (messages d'une image). Un filtre de famille ou de sous-famille
+//! `(decode_idx, pid)` partiel (messages d'une image), `(manifest_playlist, manifest_line)` partiel
+//! (filtre par ligne de manifeste : une page, ses compteurs et ses groupes ne lisent que les
+//! entrées de l'index de cette ligne). Un filtre de famille ou de sous-famille
 //! **seul** n'a pas d'index : une page parcourt la table par `seq` jusqu'à trouver `limit`
 //! messages, donc toute la table si la (sous-)famille est rare ou absente. Les familles sont 5 et
 //! couvrent en pratique de grandes parts du rapport ; un index de sous-famille sera ajouté si
@@ -82,8 +86,19 @@ pub enum RunScope {
     Only(Vec<RunId>),
 }
 
+/// Ligne d'une playlist de manifeste : valeurs des paramètres `playlist` (`"master"`,
+/// `"variant:<n>"`, `"rendition:<n>"`) et `line` (à partir de 1) des messages retenus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestSel {
+    pub playlist: String,
+    pub line: u32,
+}
+
 /// Filtre du rapport : chaque liste vide ne filtre pas ; les critères se combinent par ET, les
 /// valeurs d'une même liste par OU. `text` : recherche plein texte (mots en préfixe, par ET).
+/// `manifest` : messages de cette ligne de manifeste seulement ; compteurs et groupes sont alors
+/// comptés sur les messages enregistrés (`muted` vaut 0 : une occurrence en sourdine n'a pas de
+/// position en base), comme sous une recherche.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MessageFilter {
     pub severities: Vec<Severity>,
@@ -92,6 +107,7 @@ pub struct MessageFilter {
     pub pids: Vec<PidSel>,
     pub ids: Vec<String>,
     pub text: Option<String>,
+    pub manifest: Option<ManifestSel>,
     /// Défaut : `Current`.
     pub runs: RunScope,
 }
@@ -106,6 +122,13 @@ impl MessageFilter {
             && self.pids.is_empty()
             && self.ids.is_empty()
             && self.text.is_none()
+            && self.manifest.is_none()
+    }
+
+    /// Compteurs et groupes lus sur `messages` (recherche `fts`, ou ligne de manifeste) et non
+    /// sur `message_counts`.
+    fn per_message(&self, fts: Option<&str>) -> bool {
+        fts.is_some() || self.manifest.is_some()
     }
 }
 
@@ -315,6 +338,23 @@ pub(crate) fn encode_params<'a>(params: impl IntoIterator<Item = (&'a str, &'a P
     out
 }
 
+/// Position de manifeste d'un message (paramètres `playlist`, texte, et `line`, entier de 1 à
+/// `u32::MAX`) : valeurs de `manifest_playlist` et `manifest_line` ; `None` s'il manque l'un des
+/// deux (même règle que la position `ReportRow::manifest` du moteur).
+fn manifest_of(m: &Message) -> Option<(&str, u32)> {
+    let mut playlist = None;
+    let mut line = None;
+    for (name, v) in &m.params {
+        match (*name, v) {
+            ("playlist", Param::Text(t)) => playlist = playlist.or(Some(t.as_str())),
+            ("line", Param::UInt(n)) => line = line.or_else(|| u32::try_from(*n).ok()),
+            ("line", Param::Int(n)) => line = line.or_else(|| u32::try_from(*n).ok()),
+            _ => {}
+        }
+    }
+    Some((playlist?, line?))
+}
+
 /// Lit `<longueur>:<texte>` en tête de `s` ; rend le texte et la suite.
 fn take_counted(s: &str) -> Option<(&str, &str)> {
     let (len, rest) = s.split_once(':')?;
@@ -489,8 +529,10 @@ impl ReportWriter {
     ) -> rusqlite::Result<u64> {
         let mut st = tx.prepare_cached(
             "INSERT INTO messages(seq, id, severity, family, sub_family, offset, pid, decode_idx,
-             params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source,
+             manifest_playlist, manifest_line)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+             ?18)",
         )?;
         let mut mark =
             tx.prepare_cached("INSERT INTO message_marks(run, k, seq) VALUES (?1, ?2, ?3)")?;
@@ -533,6 +575,7 @@ impl ReportWriter {
                 mark.execute(params![run, *rank / MARK_STEP, seq])?;
             }
             *rank += 1;
+            let manifest = manifest_of(m);
             st.execute(params![
                 seq,
                 m.id,
@@ -553,6 +596,8 @@ impl ReportWriter {
                 }),
                 m.cause.map(|c| c.packet),
                 m.arrival_source.map(arrival_source_code),
+                manifest.map(|(p, _)| p),
+                manifest.map(|(_, l)| l),
             ])?;
             if let Some(r) = &self.renderer {
                 search::index(tx, seq, &r.render(&to_stored(seq, run, m)))?;
@@ -640,17 +685,40 @@ impl Where {
             args: Vec::new(),
             fts: fts.is_some(),
         };
+        // Sous une ligne de manifeste, les autres critères ne sont pas cherchés dans leur index
+        // (`+colonne`) : la requête part toujours de `messages_manifest`, qui ne retient que les
+        // messages de la ligne (l'index de gravité, choisi sinon pour un `GROUP BY severity`,
+        // parcourrait toutes les erreurs du rapport).
+        let col = |c: &'static str| -> String {
+            if f.manifest.is_some() {
+                format!("+{c}")
+            } else {
+                c.to_owned()
+            }
+        };
         w.any(
-            "severity",
+            &col("severity"),
             f.severities.iter().map(|&s| severity_code(s).into()),
         );
-        w.any("family", f.families.iter().map(|&x| family_code(x).into()));
         w.any(
-            "sub_family",
+            &col("family"),
+            f.families.iter().map(|&x| family_code(x).into()),
+        );
+        w.any(
+            &col("sub_family"),
             f.sub_families.iter().map(|s| s.clone().into()),
         );
-        w.pids(&f.pids, counts);
-        w.any("id", f.ids.iter().map(|s| s.clone().into()));
+        w.pids(&col("pid"), &f.pids, counts);
+        w.any(&col("id"), f.ids.iter().map(|s| s.clone().into()));
+        if let Some(m) = &f.manifest {
+            // Colonnes de `messages` seulement : `counts` est alors toujours faux
+            // (`MessageFilter::per_message`).
+            debug_assert!(!counts, "ligne de manifeste sur message_counts");
+            w.clauses
+                .push("manifest_playlist = ? AND manifest_line = ?".to_owned());
+            w.args.push(m.playlist.clone().into());
+            w.args.push(i64::from(m.line).into());
+        }
         if let Some(q) = fts {
             w.push("messages_fts MATCH ?", q.to_owned().into());
         }
@@ -659,13 +727,13 @@ impl Where {
             if runs.is_empty() {
                 w.clauses.push("0".to_owned());
             }
-            w.any("run", runs.iter().map(|&r| i64::from(r).into()));
+            w.any(&col("run"), runs.iter().map(|&r| i64::from(r).into()));
         }
         Ok(w)
     }
 
     /// Critère de PID : « aucun PID » est `NULL` dans `messages`, -1 dans `message_counts`.
-    fn pids(&mut self, sel: &[PidSel], counts: bool) {
+    fn pids(&mut self, col: &str, sel: &[PidSel], counts: bool) {
         let some = sel.iter().filter_map(|s| match s {
             PidSel::Pid(p) => Some(i64::from(*p)),
             PidSel::None => None,
@@ -679,10 +747,10 @@ impl Where {
         let n = self.args.len() - before;
         let mut parts = Vec::new();
         if n > 0 {
-            parts.push(format!("pid IN ({})", vec!["?"; n].join(", ")));
+            parts.push(format!("{col} IN ({})", vec!["?"; n].join(", ")));
         }
         if none && !counts {
-            parts.push("pid IS NULL".to_owned());
+            parts.push(format!("{col} IS NULL"));
         }
         match parts.len() {
             0 => {}
@@ -788,6 +856,22 @@ pub(crate) fn messages(
     from: PageFrom,
     limit: u32,
 ) -> rusqlite::Result<Vec<StoredMessage>> {
+    let (sql, args, desc) = page_query(c, f, fts, from, limit)?;
+    let mut v = query_messages(c, &sql, &args)?;
+    if desc {
+        v.reverse();
+    }
+    Ok(v)
+}
+
+/// Requête de [`messages`], ses arguments et son sens (`true` : par `seq` décroissant).
+fn page_query(
+    c: &Connection,
+    f: &MessageFilter,
+    fts: Option<&str>,
+    from: PageFrom,
+    limit: u32,
+) -> rusqlite::Result<(String, Vec<Value>, bool)> {
     let mut w = Where::new(c, f, fts, false)?;
     let key = w.key();
     let desc = match from {
@@ -809,11 +893,7 @@ pub(crate) fn messages(
         w.sql()
     );
     w.args.push(limit.into());
-    let mut v = query_messages(c, &sql, &w.args)?;
-    if desc {
-        v.reverse();
-    }
-    Ok(v)
+    Ok((sql, w.args, desc))
 }
 
 /// `seq` de la ligne `row` (0 = première) sous `f` ; `None` au-delà de la dernière. Sous un filtre
@@ -1076,12 +1156,17 @@ pub(crate) fn message(c: &Connection, seq: u64) -> rusqlite::Result<Option<Store
 }
 
 /// Erreurs et avertissements enregistrés sous `f`, par `(pid, program)`, depuis
-/// `message_counts` ; la recherche plein texte de `f` n'est pas prise en compte.
+/// `message_counts` ; la recherche plein texte et la ligne de manifeste de `f` ne sont pas prises
+/// en compte.
 pub(crate) fn counts_by_node(
     c: &Connection,
     f: &MessageFilter,
 ) -> rusqlite::Result<Vec<NodeCounts>> {
-    let w = Where::new(c, f, None, true)?;
+    let f = MessageFilter {
+        manifest: None,
+        ..f.clone()
+    };
+    let w = Where::new(c, &f, None, true)?;
     let sql = format!(
         "SELECT pid, program, severity, sum(stored) FROM message_counts
          WHERE {} AND severity IN ({}, {}) GROUP BY pid, program, severity",
@@ -1114,30 +1199,17 @@ pub(crate) fn counts_by_node(
         .collect())
 }
 
-/// Compteurs sous le filtre : depuis `message_counts` sans recherche, depuis `messages` avec.
+/// Compteurs sous le filtre : depuis `message_counts` sans recherche ni ligne de manifeste,
+/// depuis `messages` avec.
 pub(crate) fn counts(
     c: &Connection,
     f: &MessageFilter,
     fts: Option<&str>,
 ) -> rusqlite::Result<MessageCounts> {
-    // Avec la recherche, la requête porte sur `messages` (« aucun PID » y est `NULL`).
-    let w = Where::new(c, f, fts, fts.is_none())?;
-    let sql = if fts.is_none() {
-        format!(
-            "SELECT severity, sum(stored), sum(total - stored) FROM message_counts WHERE {}
-             GROUP BY severity",
-            w.sql()
-        )
-    } else {
-        format!(
-            "SELECT severity, count(*), 0 FROM {} WHERE {} GROUP BY severity",
-            w.from(),
-            w.sql()
-        )
-    };
+    let (sql, args) = counts_query(c, f, fts)?;
     let mut out = MessageCounts::default();
     let mut st = c.prepare_cached(&sql)?;
-    let mut rows = st.query(params_from_iter(&w.args))?;
+    let mut rows = st.query(params_from_iter(&args))?;
     while let Some(r) = rows.next()? {
         let stored: u64 = r.get(1)?;
         out.muted += r.get::<_, u64>(2)?;
@@ -1149,6 +1221,32 @@ pub(crate) fn counts(
         }
     }
     Ok(out)
+}
+
+/// Requête de [`counts`] et ses arguments.
+fn counts_query(
+    c: &Connection,
+    f: &MessageFilter,
+    fts: Option<&str>,
+) -> rusqlite::Result<(String, Vec<Value>)> {
+    // Avec la recherche ou une ligne de manifeste, la requête porte sur `messages` (« aucun PID »
+    // y est `NULL`).
+    let per_message = f.per_message(fts);
+    let w = Where::new(c, f, fts, !per_message)?;
+    let sql = if per_message {
+        format!(
+            "SELECT severity, count(*), 0 FROM {} WHERE {} GROUP BY severity",
+            w.from(),
+            w.sql()
+        )
+    } else {
+        format!(
+            "SELECT severity, sum(stored), sum(total - stored) FROM message_counts WHERE {}
+             GROUP BY severity",
+            w.sql()
+        )
+    };
+    Ok((sql, w.args))
 }
 
 /// Erreurs et avertissements enregistrés des analyses courantes situés dans une zone du
@@ -1233,10 +1331,24 @@ pub(crate) fn groups(
     fts: Option<&str>,
     limit: Option<u32>,
 ) -> rusqlite::Result<Vec<MessageGroup>> {
-    let w = Where::new(conn, filter, fts, fts.is_none())?;
+    let (sql, args) = groups_query(conn, filter, fts, limit)?;
+    conn.prepare_cached(&sql)?
+        .query_map(params_from_iter(&args), group_row)?
+        .collect()
+}
+
+/// Requête de [`groups`] et ses arguments.
+fn groups_query(
+    conn: &Connection,
+    filter: &MessageFilter,
+    fts: Option<&str>,
+    limit: Option<u32>,
+) -> rusqlite::Result<(String, Vec<Value>)> {
+    let per_message = filter.per_message(fts);
+    let w = Where::new(conn, filter, fts, !per_message)?;
     let mut args = w.args.clone();
     args.push(Value::Integer(limit.map_or(-1, i64::from)));
-    let sql = if fts.is_some() {
+    let sql = if per_message {
         // Gravité et famille : celles de la ligne du `min(seq)` (colonnes nues, règle SQLite).
         format!(
             "SELECT id, pid, severity, family, count(*), count(*), min(seq) FROM {} WHERE {}
@@ -1259,9 +1371,7 @@ pub(crate) fn groups(
             w.sql()
         )
     };
-    conn.prepare_cached(&sql)?
-        .query_map(params_from_iter(&args), group_row)?
-        .collect()
+    Ok((sql, args))
 }
 
 #[cfg(test)]
@@ -1307,6 +1417,170 @@ mod tests {
         assert_eq!(at(1, 3_999), Some((1, 900)));
         assert_eq!(at(1, u64::MAX >> 1), Some((2, 4_000)));
         assert_eq!(at(2, 1_000), Some((0, 950)));
+    }
+
+    /// Plan d'une requête (colonne `detail` de `EXPLAIN QUERY PLAN`), étapes jointes par « ; ».
+    fn plan_of(c: &Connection, sql: &str, args: &[Value]) -> String {
+        c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params_from_iter(args), |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join(" ; ")
+    }
+
+    /// Base de 2 000 messages HLS, trois sur quatre sur une ligne de 1 à 50 de `variant:0`, et
+    /// deux analyses remplacées encore en base (le critère de `run` s'ajoute aux requêtes).
+    fn manifest_db() -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let def = ma_core::MsgDef {
+            id: "hls-x",
+            params: &[],
+        };
+        let mut w = ReportWriter::new(Arc::new(AtomicU32::new(NO_MUTE)), None);
+        let tx = c.transaction().unwrap();
+        let msgs: Vec<Message> = (0..2_000u32)
+            .map(|i| {
+                let m = Message::new(&def, Severity::Warning, Family::Hls, "Parsing");
+                if i % 4 == 0 {
+                    m
+                } else {
+                    m.at_manifest("variant:0", i % 50 + 1)
+                }
+            })
+            .collect();
+        w.insert(&tx, 0, &msgs).unwrap();
+        w.finish(&tx).unwrap();
+        tx.execute(
+            "INSERT INTO runs(run, kind, config, status, bytes_done, bytes_total)
+             VALUES (1, 4, '', 0, 0, 0), (2, 4, '', 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        c
+    }
+
+    /// Ligne 7 de `variant:0`, avec les autres critères de `extra`.
+    fn line_7(extra: MessageFilter) -> MessageFilter {
+        MessageFilter {
+            manifest: Some(ManifestSel {
+                playlist: "variant:0".to_owned(),
+                line: 7,
+            }),
+            ..extra
+        }
+    }
+
+    /// Filtre par ligne de manifeste (Tâche 17c) : page, curseurs, rang, compteurs et groupes
+    /// cherchent dans l'index `messages_manifest`, seul ou combiné à la gravité, à la famille, aux
+    /// PID, aux identifiants ou aux analyses, sans parcourir la table ni trier (un rapport de
+    /// centaines de milliers de messages ne lit que les entrées de la ligne).
+    #[test]
+    fn manifest_line_filter_searches_its_index() {
+        let c = manifest_db();
+        let line = line_7;
+        let filters = [
+            line(MessageFilter::default()),
+            line(MessageFilter {
+                severities: vec![Severity::Error, Severity::Warning],
+                ..MessageFilter::default()
+            }),
+            line(MessageFilter {
+                families: vec![Family::Hls],
+                sub_families: vec!["Parsing".to_owned()],
+                ..MessageFilter::default()
+            }),
+            line(MessageFilter {
+                runs: RunScope::Only(vec![0, 2]),
+                ..MessageFilter::default()
+            }),
+            line(MessageFilter {
+                pids: vec![PidSel::None, PidSel::Pid(0x100)],
+                ids: vec!["hls-x".to_owned()],
+                ..MessageFilter::default()
+            }),
+        ];
+        let uses_index = |what: &str, plan: &str| {
+            assert!(
+                plan.contains(
+                    "USING INDEX messages_manifest (manifest_playlist=? AND manifest_line=?"
+                ),
+                "{what} : {plan}"
+            );
+            assert!(!plan.contains("SCAN"), "{what} : {plan}");
+        };
+        for f in &filters {
+            for from in [
+                PageFrom::Start,
+                PageFrom::End,
+                PageFrom::After(10),
+                PageFrom::Before(1_000),
+            ] {
+                let (sql, args, _) = page_query(&c, f, None, from, 100).unwrap();
+                let plan = plan_of(&c, &sql, &args);
+                uses_index(&format!("page {from:?} {f:?}"), &plan);
+                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            }
+            let (sql, args) = counts_query(&c, f, None).unwrap();
+            uses_index(&format!("compteurs {f:?}"), &plan_of(&c, &sql, &args));
+            let (sql, args) = groups_query(&c, f, None, Some(10)).unwrap();
+            uses_index(&format!("groupes {f:?}"), &plan_of(&c, &sql, &args));
+            // Rang d'une ligne (barre de défilement) : `OFFSET` dans l'index de la ligne.
+            let w = Where::new(&c, f, None, false).unwrap();
+            let sql = format!(
+                "SELECT seq FROM messages WHERE {} ORDER BY seq LIMIT 1 OFFSET ?",
+                w.sql()
+            );
+            let mut args = w.args;
+            args.push(0.into());
+            uses_index(&format!("rang {f:?}"), &plan_of(&c, &sql, &args));
+        }
+    }
+
+    /// Résultats du filtre par ligne sur la même base : 20 messages sur la ligne 7 (i ≡ 6
+    /// mod 50, hors i ≡ 0 mod 4), tous en avertissement ; aucun sur une autre playlist.
+    #[test]
+    fn manifest_line_filter_reads_the_line_only() {
+        let c = manifest_db();
+        let f = &line_7(MessageFilter::default());
+        let page = messages(&c, f, None, PageFrom::Start, 500).unwrap();
+        assert_eq!(page.len(), 20);
+        assert!(page.windows(2).all(|p| p[0].seq < p[1].seq));
+        assert_eq!(
+            counts(&c, f, None).unwrap(),
+            MessageCounts {
+                errors: 0,
+                warnings: 20,
+                infos: 0,
+                muted: 0
+            }
+        );
+        let g = groups(&c, f, None, None).unwrap();
+        assert_eq!((g.len(), g[0].stored, g[0].total), (1, 20, 20));
+        assert_eq!(g[0].first_seq, Some(page[0].seq));
+        let other = MessageFilter {
+            manifest: Some(ManifestSel {
+                playlist: "variant:9".to_owned(),
+                line: 7,
+            }),
+            ..MessageFilter::default()
+        };
+        assert_eq!(
+            messages(&c, &other, None, PageFrom::Start, 10)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(counts(&c, &other, None).unwrap(), MessageCounts::default());
+        // Arbre de structure : la ligne n'y est pas prise en compte (une seule requête sur
+        // `message_counts`).
+        assert_eq!(
+            counts_by_node(&c, f).unwrap(),
+            counts_by_node(&c, &MessageFilter::default()).unwrap()
+        );
     }
 
     #[test]
