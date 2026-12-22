@@ -1006,18 +1006,20 @@ fn bounds_are_exported_with_their_values() {
         20_480
     );
     // Bornes du réseau, de l'espace de travail et de l'OTT appliquées par le moteur.
-    let mut s = ma_engine::api::Settings::default();
-    s.network = Some(ma_engine::api::NetworkSettings {
-        connect_timeout_ms: 1,
-        read_timeout_ms: 1_000_000,
-        retries: 9,
-        ..n
-    });
-    s.workspace = Some(ma_engine::api::WorkspaceSettings { max_size_mib: 1 });
-    s.ott = Some(ma_engine::api::OttSettings {
-        reconstruct: true,
-        align_tolerance_ms: 5000,
-    });
+    let s = ma_engine::api::Settings {
+        network: Some(ma_engine::api::NetworkSettings {
+            connect_timeout_ms: 1,
+            read_timeout_ms: 1_000_000,
+            retries: 9,
+            ..n
+        }),
+        workspace: Some(ma_engine::api::WorkspaceSettings { max_size_mib: 1 }),
+        ott: Some(ma_engine::api::OttSettings {
+            reconstruct: true,
+            align_tolerance_ms: 5000,
+        }),
+        ..Default::default()
+    };
     let kept = t.set_settings(s).unwrap();
     let kn = kept.network.unwrap();
     assert_eq!(
