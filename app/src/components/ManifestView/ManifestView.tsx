@@ -48,6 +48,9 @@ function marginLed(e: number, w: number): LedState {
   return e > 0 ? "err" : w > 0 ? "warn" : "info";
 }
 
+/** Pas du défilement horizontal au clavier (← et → sur une ligne de texte), en pixels. */
+const H_STEP = 64;
+
 /**
  * Messages du rapport (famille HLS) qui citent la ligne `line` de la playlist `playlist`, lus par
  * pages dans l'ordre d'arrivée ; le plus grave, puis le plus ancien, ou `null`.
@@ -230,10 +233,17 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
         focusRow(rows.length - 1);
         break;
       case "ArrowRight":
-      case "ArrowLeft":
-        if (r?.type !== "block") return;
-        toggleBlock(r.block, e.key === "ArrowRight");
+      case "ArrowLeft": {
+        if (r?.type === "block") {
+          toggleBlock(r.block, e.key === "ArrowRight");
+          break;
+        }
+        // Ligne de texte : défilement horizontal (fin d'une longue ligne lisible au clavier).
+        const el = scroller.current;
+        if (el === null) return;
+        el.scrollLeft = Math.max(0, el.scrollLeft + (e.key === "ArrowRight" ? H_STEP : -H_STEP));
         break;
+      }
       case "Enter":
       case " ":
         if (active === null) return;
