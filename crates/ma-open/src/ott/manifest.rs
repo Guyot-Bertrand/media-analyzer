@@ -2,6 +2,7 @@
 //! constats de lecture, tels que lus **une fois** à l'ouverture ([`crate::ott::open_manifest`]).
 //! Une variante s'ouvre ensuite depuis ce modèle, sans relire sa playlist (décision 3).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ma_hls::{Finding, MediaPlaylist, RenditionKind};
@@ -53,6 +54,9 @@ pub struct OttManifest {
     /// Groupe `AUDIO` de chaque variante (contrôle de `AVERAGE-BANDWIDTH`, flux de variante
     /// entier).
     pub(crate) variant_audio: Vec<Option<String>>,
+    /// Texte de chaque playlist lue (`"master"`, `"variant:<n>"`, `"rendition:<n>"`), tel que
+    /// reçu (`manifest_text` du moteur) ; borné par le budget de lecture du manifeste.
+    pub(crate) texts: HashMap<String, Arc<str>>,
 }
 
 impl OttManifest {
@@ -90,6 +94,39 @@ impl OttManifest {
     #[must_use]
     pub fn is_media_playlist(&self) -> bool {
         self.media_only
+    }
+
+    /// Texte d'une playlist lue à l'ouverture : `"master"`, `"variant:<n>"` ou
+    /// `"rendition:<n>"` ; `None` si elle n'a pas été lue (injoignable, hors budget, rendu sans
+    /// `URI`). Une playlist partagée par plusieurs variantes est rangée sous la 1re seulement.
+    #[must_use]
+    pub fn text(&self, playlist: &str) -> Option<&Arc<str>> {
+        self.texts.get(playlist)
+    }
+
+    /// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule
+    /// variante vidéo lisible d'un maître ; `None` sinon (choix laissé à l'utilisateur).
+    #[must_use]
+    pub fn auto_variant(&self) -> Option<VariantRef> {
+        super::hls::auto_variant(self)
+    }
+
+    /// Variante vidéo (une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS`).
+    #[must_use]
+    pub fn is_video_variant(&self, variant: u32) -> bool {
+        self.variants
+            .get(variant as usize)
+            .is_some_and(super::hls::is_video)
+    }
+
+    /// Playlist média (modèle lu) de la variante ou du rendu `which` ; `None` si elle n'a pas
+    /// été lue.
+    #[must_use]
+    pub fn playlist(&self, which: VariantRef) -> Option<Arc<MediaPlaylist>> {
+        match which {
+            VariantRef::Variant(n) => self.variant_playlists.get(n as usize).cloned().flatten(),
+            VariantRef::Rendition(n) => self.rendition_playlists.get(n as usize).cloned().flatten(),
+        }
     }
 }
 

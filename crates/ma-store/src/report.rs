@@ -1151,6 +1151,67 @@ pub(crate) fn counts(
     Ok(out)
 }
 
+/// Erreurs et avertissements enregistrés des analyses courantes situés dans une zone du
+/// fichier : messages sans image dont la position est dans `offsets`, et messages rattachés à
+/// une image de `frames` (rang de décodage). Deux requêtes indexées (`messages_span`,
+/// `messages_frame`).
+pub(crate) fn span_counts(
+    c: &Connection,
+    offsets: &std::ops::Range<u64>,
+    frames: Option<&std::ops::Range<u32>>,
+) -> rusqlite::Result<(u64, u64)> {
+    let runs = scoped_runs(c, &RunScope::Current)?;
+    let run_clause = runs
+        .as_ref()
+        .map_or_else(String::new, |r| format!(" AND run IN ({})", marks(r.len())));
+    let run_args = || {
+        runs.iter()
+            .flatten()
+            .map(|&r| Value::from(i64::from(r)))
+            .collect::<Vec<Value>>()
+    };
+    let mut queries: Vec<(String, Vec<Value>)> = vec![(
+        format!(
+            "SELECT severity, count(*) FROM messages WHERE decode_idx IS NULL AND offset >= ? \
+             AND offset < ?{run_clause} GROUP BY severity"
+        ),
+        [clamp_i64(offsets.start), clamp_i64(offsets.end)]
+            .into_iter()
+            .chain(run_args())
+            .collect(),
+    )];
+    if let Some(f) = frames.filter(|f| !f.is_empty()) {
+        queries.push((
+            format!(
+                "SELECT severity, count(*) FROM messages WHERE decode_idx >= ? AND decode_idx < ?\
+                 {run_clause} GROUP BY severity"
+            ),
+            [
+                Value::from(i64::from(f.start)),
+                Value::from(i64::from(f.end)),
+            ]
+            .into_iter()
+            .chain(run_args())
+            .collect(),
+        ));
+    }
+    let (mut errors, mut warnings) = (0u64, 0u64);
+    for (sql, args) in queries {
+        let mut st = c.prepare_cached(&sql)?;
+        let mut rows = st.query(params_from_iter(&args))?;
+        while let Some(r) = rows.next()? {
+            let n: u64 = r.get(1)?;
+            match severity_of(r.get(0)?) {
+                Some(Severity::Error) => errors += n,
+                Some(Severity::Warning) => warnings += n,
+                Some(Severity::Info) => {}
+                None => return Err(bad_column(0, "gravité")),
+            }
+        }
+    }
+    Ok((errors, warnings))
+}
+
 fn group_row(r: &Row<'_>) -> rusqlite::Result<MessageGroup> {
     let pid: Option<i64> = r.get(1)?;
     Ok(MessageGroup {

@@ -1530,6 +1530,23 @@ impl Store {
         })
     }
 
+    /// Erreurs et avertissements des analyses courantes situés dans une zone du fichier
+    /// (segment d'une variante) : messages sans image dont la position est dans `offsets`, et
+    /// messages rattachés à une image de rang de décodage dans `frames`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn span_counts(
+        &self,
+        lane: ReadLane,
+        offsets: std::ops::Range<u64>,
+        frames: Option<std::ops::Range<u32>>,
+    ) -> Result<(u64, u64), StoreError> {
+        self.read(lane, move |c| {
+            report::span_counts(c, &offsets, frames.as_ref())
+        })
+    }
+
     /// Message de `seq` donné.
     ///
     /// # Errors

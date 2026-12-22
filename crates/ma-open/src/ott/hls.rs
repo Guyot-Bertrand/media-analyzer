@@ -129,7 +129,7 @@ impl FormatReader for HlsReader {
 
 /// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule
 /// variante vidéo lisible d'un maître.
-fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
+pub(crate) fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
     let mut video = m.variants.iter().filter(|v| is_video(v));
     let first = video.next()?;
     (video.next().is_none() && first.error.is_none()).then_some(VariantRef::Variant(first.id))
@@ -233,10 +233,10 @@ fn open_error(e: IoError) -> OpenError {
 }
 
 /// Playlist média lue, avec ses constats, ou son échec.
-type Fetched = Result<(Arc<MediaPlaylist>, Vec<Finding>), NetErrorKind>;
+type Fetched = Result<(Arc<MediaPlaylist>, Vec<Finding>, Arc<str>), NetErrorKind>;
 
-/// Playlist média lue et la taille de son texte, ou son échec.
-type Raw = Result<(Arc<MediaPlaylist>, Vec<Finding>, usize), NetErrorKind>;
+/// Playlist média lue et son texte, ou son échec.
+type Raw = Result<(Arc<MediaPlaylist>, Vec<Finding>, Arc<str>), NetErrorKind>;
 
 /// Playlists médias lues au plus pour un manifeste (URL distinctes) : au-delà, les variantes et
 /// rendus restants ne sont pas lus (`NetErrorKind::TooLarge`, message `ott-manifest-budget`).
@@ -258,10 +258,18 @@ fn read_manifest(
     let base = base_url(loc)?;
     let text = read_text(loc, &redact(&base), opened, resolver).map_err(open_error)?;
     let (playlist, findings) = ma_hls::parse(&text, &base).map_err(|_| OpenError::Unrecognized)?;
+    let text: Arc<str> = Arc::from(text);
     let manifest = match playlist {
-        Playlist::Media(media) => media_only(loc, &base, media, findings),
+        Playlist::Media(media) => {
+            let mut m = media_only(loc, &base, media, findings);
+            m.texts.insert("variant:0".to_string(), text);
+            m
+        }
         Playlist::Master(master) => {
-            from_master(loc, &master, findings, resolver, cancel).ok_or(OpenError::Abandoned)?
+            let mut m = from_master(loc, &master, findings, resolver, cancel)
+                .ok_or(OpenError::Abandoned)?;
+            m.texts.insert("master".to_string(), text);
+            m
         }
     };
     Ok(Arc::new(manifest))
@@ -292,6 +300,7 @@ fn media_only(
         budget_skipped: 0,
         independent_segments: false,
         variant_audio: vec![None],
+        texts: HashMap::new(),
     }
 }
 
@@ -388,11 +397,13 @@ fn from_master(
         .session_keys
         .iter()
         .any(|k| k.method != KeyMethod::None);
+    let mut texts: HashMap<String, Arc<str>> = HashMap::new();
     let mut take =
         |slot: usize, name: &str, out: &mut Vec<Option<Arc<MediaPlaylist>>>| match fetched[slot]
             .take()
         {
-            Some(Ok((media, f))) => {
+            Some(Ok((media, f, text))) => {
+                texts.insert(name.to_string(), text);
                 playlists.extend(std::iter::repeat_n(name.to_string(), f.len()));
                 all_findings.extend(f);
                 out.push(Some(media));
@@ -469,6 +480,7 @@ fn from_master(
         budget_skipped: skipped,
         independent_segments: master.independent_segments,
         variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
+        texts,
     })
 }
 
@@ -477,7 +489,7 @@ fn fetch_one(resolver: &Arc<dyn Resolver>, url: &Url) -> Raw {
     let loc = Location::Url(url.clone());
     let text = read_text(&loc, &redact(url), None, resolver).map_err(|e| net_kind(&e))?;
     match ma_hls::parse(&text, url) {
-        Ok((Playlist::Media(m), f)) => Ok((Arc::new(m), f, text.len())),
+        Ok((Playlist::Media(m), f)) => Ok((Arc::new(m), f, Arc::from(text))),
         Ok((Playlist::Master(_), _)) | Err(_) => Err(NetErrorKind::Protocol),
     }
 }
@@ -497,15 +509,15 @@ impl Budget {
         if self.exceeded {
             return Err(NetErrorKind::TooLarge);
         }
-        let (media, findings, bytes) = r?;
-        let text = self.text.saturating_add(bytes as u64);
+        let (media, findings, body) = r?;
+        let text = self.text.saturating_add(body.len() as u64);
         let segments = self.segments.saturating_add(media.segments.len() as u64);
         if text > MAX_MANIFEST_TEXT_BYTES || segments > MAX_MANIFEST_SEGMENTS {
             self.exceeded = true;
             return Err(NetErrorKind::TooLarge);
         }
         (self.text, self.segments) = (text, segments);
-        Ok((media, findings))
+        Ok((media, findings, body))
     }
 }
 
@@ -643,7 +655,7 @@ fn fetch_all(
     }
     for (i, j) in copies {
         out[i] = out[j].as_ref().map(|r| match r {
-            Ok((media, _)) => Ok((Arc::clone(media), Vec::new())),
+            Ok((media, _, text)) => Ok((Arc::clone(media), Vec::new(), Arc::clone(text))),
             Err(k) => Err(k.clone()),
         });
         skipped[i] = skipped[j];
@@ -1031,6 +1043,26 @@ pub(crate) fn playlist_of(
 }
 
 // ------------------------------------------------------------------ média sans vidéo
+
+/// Média d'une session de manifeste sans variante ouverte (choix laissé à l'utilisateur) : le
+/// manifeste seul, sur `store` ; `cancel` est le jeton de la session, levé par `close`. Aucune
+/// indexation (`index_end` vaut tout de suite `Ok`).
+#[must_use]
+pub fn manifest_media(
+    manifest: &Arc<OttManifest>,
+    store: Arc<Store>,
+    cancel: Arc<AtomicBool>,
+) -> Box<dyn MediaFile> {
+    Box::new(OttOnly::new(
+        store,
+        OttMedia {
+            manifest: Arc::clone(manifest),
+            variant: None,
+            table: None,
+        },
+        cancel,
+    ))
+}
 
 /// Média OTT sans piste vidéo : manifeste seul, variante chiffrée (AES-128), rendu séparé ou
 /// variante refusée. Aucune indexation : `index_end` vaut tout de suite `Ok`.
