@@ -147,6 +147,28 @@ mod tests {
         );
     }
 
+    /// Paramètres de contexte (`ma_core::CONTEXT_PARAMS`) : absents de la phrase, ignorés au
+    /// rendu.
+    #[test]
+    fn context_params_do_not_change_the_text() {
+        let base = vec![
+            ("duration", ParamValue::Text("6.6".to_owned())),
+            ("target", ParamValue::UInt(6)),
+        ];
+        let mut with_context = base.clone();
+        with_context.push(("playlist", ParamValue::Text("variant:0".to_owned())));
+        with_context.push(("line", ParamValue::UInt(6)));
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            let plain = r.render(&msg("hls-extinf-over-target", base.clone()));
+            assert!(plain.contains("6.6") && !plain.contains("{$"), "{plain}");
+            assert_eq!(
+                r.render(&msg("hls-extinf-over-target", with_context.clone())),
+                plain
+            );
+        }
+    }
+
     #[test]
     fn missing_ids_and_variables_fall_back_visibly() {
         let r = Renderer::new(Locale::Fr);

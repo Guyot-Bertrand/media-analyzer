@@ -20,7 +20,8 @@
 //! `TsIndex::wait_pass_end`, par tranches de [`WAIT_SLICE`] pour consulter l'annulation), puis
 //! passe `ma_ts::observe` sur le lecteur
 //! attaché ([`TransportAnalysis::attach`] : lectures directes comptées, jamais le cache de
-//! navigation), avec `IndexOptions::default()` (annulation consultée à chaque bloc et tous les
+//! navigation), avec les discontinuités déclarées de [`AnalysisOptions::discontinuities`] (la
+//! liste partagée de l'index ; annulation consultée à chaque bloc et tous les
 //! `PUBLISH_CHECK_PACKETS` créneaux). Le code d'observation est celui de la passe d'indexation.
 //!
 //! # Une seule analyse courante par genre (Review Focus 2)
@@ -48,7 +49,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ma_core::Indicator;
+use ma_core::{Discontinuities, Indicator};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
     BitrateStats, PcrInfoRow, RunId, RunInfo, RunKind, RunStatus, SLICE_TICKS, SeriesPoint, Store,
@@ -84,6 +85,17 @@ pub struct AnalysisOptions {
     pub config: TrConfig,
     pub tr: Launch,
     pub bitrate: Launch,
+    /// Discontinuités déclarées hors bande (ressource segmentée) : le **même** `Arc` que celui
+    /// de l'index (`ma_ts::IndexOptions::discontinuities`). Au premier paquet d'offset ≥ chacune,
+    /// la continuité (1.4) de chaque PID repart sans erreur et le PCR suivant de chaque PID est
+    /// lu comme s'il portait `discontinuity_indicator` (2.3a, 2.3b, 2.4). Défaut : liste vide.
+    pub discontinuities: Arc<Discontinuities>,
+    /// Limites qui touchent un segment reconstitué (offsets triés ; `ma_open` : début de chaque
+    /// segment reconstitué et du 1er segment listé qui suit des segments reconstitués). Un
+    /// défaut de continuité (1.4) au 1er paquet de chaque PID qui suit l'une d'elles, ou de PCR
+    /// au 1er PCR de chaque PID, devient un avertissement marqué `reconstructed`
+    /// (HLS.RECON.06). Seule la gravité change. Défaut : vide.
+    pub soft_boundaries: Arc<[u64]>,
 }
 
 impl Default for AnalysisOptions {
@@ -93,6 +105,8 @@ impl Default for AnalysisOptions {
             config: TrConfig::default(),
             tr: DEFAULT_TR_LAUNCH,
             bitrate: DEFAULT_BITRATE_LAUNCH,
+            discontinuities: Discontinuities::empty(),
+            soft_boundaries: Arc::from([]),
         }
     }
 }
@@ -471,7 +485,7 @@ impl Current {
 
 struct Control {
     config: TrConfig,
-    current: [Option<Current>; 3],
+    current: [Option<Current>; 4],
 }
 
 /// Couloirs et observateurs enveloppés d'un lancement.
@@ -490,6 +504,11 @@ struct Shared {
     busy: Arc<Busy>,
     /// Réveils des attentes de l'index complet ([`TransportAnalysis::index_wakeups`]).
     wakeups: AtomicU64,
+    /// Discontinuités déclarées (`AnalysisOptions::discontinuities`) : analyses d'ouverture et
+    /// réanalyses.
+    discontinuities: Arc<Discontinuities>,
+    /// Limites reconstituées (`AnalysisOptions::soft_boundaries`).
+    soft_boundaries: Arc<[u64]>,
 }
 
 /// Analyse de transport d'un fichier ouvert (voir la documentation du module).
@@ -516,6 +535,7 @@ fn slot(kind: RunKind) -> usize {
         RunKind::Tr => 0,
         RunKind::Bitrate => 1,
         RunKind::Syntax => 2,
+        RunKind::Manifest => 3,
     }
 }
 
@@ -541,6 +561,8 @@ impl TransportAnalysis {
             config,
             tr,
             bitrate,
+            discontinuities,
+            soft_boundaries,
         } = opts;
         config.validate().map_err(AnalyzeError::Config)?;
         let shared = Arc::new(Shared {
@@ -550,6 +572,8 @@ impl TransportAnalysis {
             pass: Arc::new(AtomicU8::new(PASS_RUNNING)),
             busy: Arc::default(),
             wakeups: AtomicU64::new(0),
+            discontinuities,
+            soft_boundaries,
         });
         let ta = TransportAnalysis {
             shared,
@@ -558,7 +582,7 @@ impl TransportAnalysis {
             bytes_total,
             ctl: Mutex::new(Control {
                 config: TrConfig::default(),
-                current: [None, None, None],
+                current: [None, None, None, None],
             }),
         };
         let kinds: Vec<RunKind> = [(RunKind::Tr, tr), (RunKind::Bitrate, bitrate)]
@@ -599,11 +623,14 @@ impl TransportAnalysis {
                         cfg.clone(),
                         self.format,
                         self.span(),
-                    );
+                    )
+                    .with_discontinuities(&self.shared.discontinuities)
+                    .with_soft_boundaries(&self.shared.soft_boundaries);
                     (run, Box::new(obs))
                 }
-                // La syntaxe vidéo n'est pas un greffon de transport (lancée par l'indexeur).
-                RunKind::Syntax => continue,
+                // La syntaxe vidéo n'est pas un greffon de transport (lancée par l'indexeur), ni
+                // le contrôle du manifeste (tenu par le moteur).
+                RunKind::Syntax | RunKind::Manifest => continue,
                 RunKind::Bitrate => {
                     let run = store.begin_run(kind, String::new(), self.bytes_total)?;
                     (
@@ -911,7 +938,10 @@ fn run_job(
                 start,
                 &index,
                 &mut observers,
-                &IndexOptions::default(),
+                &IndexOptions {
+                    discontinuities: Arc::clone(&shared.discontinuities),
+                    ..IndexOptions::default()
+                },
                 &job.cancel,
                 &mut |_| {},
             );

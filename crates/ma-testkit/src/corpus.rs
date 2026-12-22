@@ -203,6 +203,52 @@ pub struct CorpusEntry {
     /// Mire : zones de référence de l'image 0 ; voir [`CorpusEntry::zones`].
     #[serde(default)]
     zone: Vec<Zone>,
+    /// HLS : découpe et fenêtre listée ; voir [`CorpusEntry::hls`].
+    #[serde(default)]
+    hls: Option<HlsLayout>,
+    /// HLS : variantes ; voir [`CorpusEntry::variants`].
+    #[serde(default)]
+    variant: Vec<HlsVariant>,
+    /// `hls_faults` : défauts appliqués à la source ; voir [`CorpusEntry::hls_faults`].
+    #[serde(default)]
+    hls_fault: Vec<HlsFault>,
+}
+
+/// Découpe d'une entrée HLS (`[file.hls]`) : dossier avec `master.m3u8` (le `file` de l'entrée),
+/// puis `v<n>/index.m3u8` et `v<n>/seg<k>.ts` par variante.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HlsLayout {
+    /// Segments écrits par variante.
+    pub segments: u32,
+    /// Durée de chaque segment, en secondes.
+    pub segment_s: u32,
+    /// Segments listés `[premier, dernier]` (inclus) ; absent : tous.
+    pub listed: Option<[u32; 2]>,
+    /// Playlists en direct (ni type, ni fin de liste).
+    #[serde(default)]
+    pub live: bool,
+}
+
+/// Variante d'une entrée HLS (`[[file.variant]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HlsVariant {
+    /// Taille de l'image, « `WxH` ».
+    pub size: String,
+    /// Débit vidéo visé, écrit comme pour `FFmpeg` (« 1M », « 400k »).
+    pub bitrate: String,
+}
+
+/// Défaut d'une entrée `hls_faults` (`[[file.hls_fault]]`) ; sens de `kind`, `segment` et `value` :
+/// voir `corpus/manifest.toml` et `xtask/src/corpus.rs`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HlsFault {
+    pub kind: String,
+    pub variant: u32,
+    pub segment: Option<u32>,
+    pub value: Option<f64>,
 }
 
 /// Zone de référence d'une mire (`[[file.zone]]`) : valeurs exactes de l'image 0.
@@ -341,6 +387,24 @@ impl CorpusEntry {
     #[must_use]
     pub fn zones(&self) -> &[Zone] {
         &self.zone
+    }
+
+    /// Découpe d'une entrée HLS ; `None` hors HLS.
+    #[must_use]
+    pub fn hls(&self) -> Option<&HlsLayout> {
+        self.hls.as_ref()
+    }
+
+    /// Variantes d'une entrée HLS, dans l'ordre de la playlist maître ; vide hors HLS.
+    #[must_use]
+    pub fn variants(&self) -> &[HlsVariant] {
+        &self.variant
+    }
+
+    /// Défauts d'une entrée `hls_faults`, dans l'ordre ; vide ailleurs.
+    #[must_use]
+    pub fn hls_faults(&self) -> &[HlsFault] {
+        &self.hls_fault
     }
 
     /// Débit du multiplex CBR, en bit/s.
@@ -508,8 +572,8 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 58);
-        assert_eq!(all().len(), 58);
+        assert_eq!(entries().len(), 62);
+        assert_eq!(all().len(), 62);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 4);
         let flood = manifest("tr_flood");
@@ -527,6 +591,44 @@ mod tests {
             manifest("hevc_720p_cut").derived_from.as_deref(),
             Some("hevc_720p_main10")
         );
+    }
+
+    #[test]
+    fn hls_entries_carry_their_layout_variants_and_faults() {
+        let r = manifest("hls_ts_ref");
+        assert_eq!(r.file, "hls_ts_ref/master.m3u8");
+        let h = r.hls().unwrap();
+        assert_eq!(
+            (h.segments, h.segment_s, h.listed, h.live),
+            (6, 2, None, false)
+        );
+        let sizes: Vec<&str> = r.variants().iter().map(|v| v.size.as_str()).collect();
+        assert_eq!(sizes, ["640x360", "320x180"]);
+        assert_eq!(r.hls_faults().len(), 0);
+        let w = manifest("hls_ts_window");
+        let h = w.hls().unwrap();
+        assert_eq!((h.segments, h.listed, h.live), (30, Some([12, 17]), true));
+        let f = manifest("hls_ts_faults");
+        assert_eq!(f.derived_from.as_deref(), Some("hls_ts_ref"));
+        let kinds: Vec<&str> = f.hls_faults().iter().map(|x| x.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "removed",
+                "extinf",
+                "no_endlist",
+                "daterange",
+                "cue_out",
+                "cue_in",
+                "shift",
+                "cc_jump",
+                "scte35",
+                "id3",
+                "pid_change"
+            ]
+        );
+        // Hors HLS : rien.
+        assert!(manifest("ts_ref").hls().is_none() && manifest("ts_ref").variants().is_empty());
     }
 
     #[test]

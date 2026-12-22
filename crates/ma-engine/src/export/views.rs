@@ -417,6 +417,27 @@ fn node_cells(kind: &NodeKind, program: Option<u16>) -> [Cell; 5] {
             Cell::Absent,
             Cell::Absent,
         ],
+        NodeKind::Manifest { .. } => [
+            Cell::Enum("manifest", msg::EXPORT_VIEW_KIND_MANIFEST),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ],
+        NodeKind::Variant { codecs, .. } => [
+            Cell::Enum("variant", msg::EXPORT_VIEW_KIND_VARIANT),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            codecs.clone().map_or(Cell::Absent, Cell::Plain),
+        ],
+        NodeKind::Rendition { .. } => [
+            Cell::Enum("rendition", msg::EXPORT_VIEW_KIND_RENDITION),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ],
     }
 }
 

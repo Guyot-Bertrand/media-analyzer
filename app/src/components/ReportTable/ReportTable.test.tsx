@@ -8,10 +8,12 @@ import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticReportEngine, syntheticReportRow } from "../../test/fixtures/syntheticReport";
+import { syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { useTheme } from "../../theme";
 import { renderWithApp } from "../../test/render";
 import { MAX_SCROLL_PX } from "./pages";
 import { ReportTable } from "./ReportTable";
+import { filterReportByLine } from "./reveal";
 
 /** Hauteur visible simulée de la liste (jsdom ne calcule aucune mise en page) : 20 lignes. */
 const VIEWPORT = 440;
@@ -355,6 +357,82 @@ describe("report table", () => {
     // Les compteurs des puces ignorent le filtre de gravité.
     const counts = transport.calls.filter((c) => c.method === "report_counts").at(-1)?.request as { filter: unknown };
     expect(counts.filter).toEqual({ text: "PCR" });
+  });
+
+  test("a manifest line filter clears the other filters, reaches every request and the export, and its pill removes it", async () => {
+    covers("UI.MANIFEST.01", "RPT.POS.01");
+    const at = { playlist: { type: "rendition" as const, rendition: 0 }, line: 12 };
+    const { transport } = syntheticReportEngine({
+      rowsOf: (f) => (f?.manifest != null ? { count: 2, row: (r) => syntheticReportRow(40 + r, { manifest: at }) } : { count: 30, row: (r) => syntheticReportRow(r) }),
+    });
+    transport.on("export_report", (r) => ({ session: r.session, value: { job: 9 } }));
+    // Nom du rendu tiré du manifeste : un identifiant d'URL n'y paraît jamais.
+    const manifest = syntheticOttTree().root;
+    const rendition = manifest.children.find((c) => c.kind.type === "rendition");
+    if (rendition?.kind.type !== "rendition") throw new Error("rendu absent");
+    rendition.kind.language = "https://user:secret@cdn.example/fra";
+    const ott = { manifest, reconstructed: new Set<number>(), openManifest: () => undefined };
+    const { store } = renderWithApp(<ReportTable ott={ott} />, { transport, state: ready, locale: "en" });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    fireEvent.click(screen.getByTestId("report-chip-error"));
+    fireEvent.change(screen.getByTestId("report-search"), { target: { value: "PCR" } });
+    act(() => store.setState({ reportLine: { pos: at, nonce: 1 } }));
+    await waitFor(() => expect(seqs()).toEqual([40, 41]));
+    expect(screen.getByTestId("report-chip-error")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("report-search")).toHaveValue("");
+    expect(pageRequests(transport).at(-1)?.filter).toEqual({ manifest: at });
+    const counts = transport.calls.filter((c) => c.method === "report_counts").at(-1)?.request as { filter: unknown };
+    expect(counts.filter).toEqual({ manifest: at });
+    const pill = screen.getByTestId("report-line-filter");
+    expect(pill.textContent).toMatch(/^line 12 of Audio /);
+    expect(pill.textContent).not.toContain("secret");
+    expect(pill.getAttribute("aria-label")).not.toContain("secret");
+    // Combinable : une gravité s'ajoute au critère de ligne.
+    fireEvent.click(screen.getByTestId("report-chip-error"));
+    await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ severities: ["error"], manifest: at }));
+    // L'export reçoit le filtre de l'écran, ligne comprise (le moteur la rappelle dans l'en-tête).
+    fireEvent.click(screen.getByTestId("report-export"));
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "export_report")).toBe(true));
+    const exp = transport.calls.find((c) => c.method === "export_report")?.request as { export: { filter: unknown } };
+    expect(exp.export.filter).toEqual({ severities: ["error"], manifest: at });
+    fireEvent.keyDown(screen.getByTestId("export-dialog"), { key: "Escape" });
+    // Retirée d'un clic (pastille focalisée) : le focus passe à la première pastille de gravité.
+    act(() => screen.getByTestId("report-line-filter").focus());
+    fireEvent.click(screen.getByTestId("report-line-filter"));
+    expect(store.getState().reportLine).toBeNull();
+    expect(screen.queryByTestId("report-line-filter")).toBeNull();
+    expect(screen.getByTestId("report-chip-error")).toHaveFocus();
+    await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ severities: ["error"] }));
+  });
+
+  test("each new line filter clears the other filters, even after the pill was removed", async () => {
+    covers("UI.MANIFEST.01");
+    const at = (line: number) => ({ playlist: { type: "variant" as const, variant: 1 }, line });
+    const { transport } = syntheticReportEngine({
+      rowsOf: (f) => (f?.manifest != null ? { count: 1, row: () => syntheticReportRow(f.manifest?.line ?? 0) } : { count: 30, row: (r) => syntheticReportRow(r) }),
+    });
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready, locale: "en" });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    // Ligne 5, pastille retirée, filtre Info, puis ligne 7 : le filtre Info est levé.
+    act(() => filterReportByLine(store, at(5)));
+    await waitFor(() => expect(seqs()).toEqual([5]));
+    fireEvent.click(screen.getByTestId("report-line-filter"));
+    expect(store.getState().reportLine).toBeNull();
+    fireEvent.click(screen.getByTestId("report-chip-info"));
+    expect(screen.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "true");
+    act(() => filterReportByLine(store, at(7)));
+    await waitFor(() => expect(seqs()).toEqual([7]));
+    expect(screen.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "false");
+    expect(pageRequests(transport).at(-1)?.filter).toEqual({ manifest: at(7) });
+    // Encore une fois : même ligne reposée après un retrait.
+    fireEvent.click(screen.getByTestId("report-line-filter"));
+    fireEvent.click(screen.getByTestId("report-chip-info"));
+    act(() => filterReportByLine(store, at(7)));
+    await waitFor(() => expect(screen.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "false"));
+    expect(seqs()).toEqual([7]);
   });
 
   test("a failed read is shown as a failure, never as no message", async () => {

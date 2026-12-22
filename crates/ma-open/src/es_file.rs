@@ -41,33 +41,39 @@
 //!
 //! Comme `ma_ts::TsFile` : la base fournie à [`EsFile::start`] appartient à l'appelant ; `Drop`
 //! annule l'indexation **sans attendre** son fil et ne supprime jamais la base ;
-//! [`EsFile::abandon`] la supprime tout de suite (`Store::discard`, qui arrête aussi le fil). Un
-//! `Arc<EsIndex>` ou une [`EsAuSource`] seuls ne gardent **pas** la base : après l'abandon, la
-//! table compacte reste lisible mais le détail validé ne l'est plus (`StoreError::Discarded`).
+//! [`EsFile::abandon`] la supprime tout de suite (`Store::discard`, qui arrête aussi le fil).
+//! Comme une `TsAuSource`, une [`EsAuSource`] garde la base vivante (référence à la base, par son
+//! index) : le fichier lâché, ses sources restent lisibles. Seul l'abandon explicite
+//! (`abandon`, `MediaFile::close`) la supprime sous elles : la table compacte reste lisible mais
+//! le détail validé ne l'est plus (`StoreError::Discarded`).
+//!
+//! # Source
+//!
+//! La ressource lue est toute [`Source`] (fichier, ressource HTTP, source segmentée), par un
+//! cache de blocs réglé selon sa localité. Son état constaté (modifiée, tronquée,
+//! [`SourceHealth`]) est partagé par le fichier, ses sources d'AU et le contrôle de fin de
+//! l'indexation.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ma_core::{
     AuReadError, AuSource, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param,
-    PictureType, Progress, PtsOrder, Severity,
+    PictureType, Progress, PtsOrder, Severity, Signal,
 };
 use ma_es::{
     AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
     SyntaxLevel, rap_kind,
 };
-use ma_io::{BlockCache, CacheConfig, FileSource, IoError, ReadAt};
+use ma_io::{BlockCache, CacheConfig, IoError, ReadAt, Source, SourceHealth};
 use ma_store::{
     Detail, FrameIndex, ReadLane, RunId, RunKind, RunReporter, RunStatus, Store, StoreError,
     StoreSink,
 };
-use ma_ts::{
-    BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents, io_read_error,
-    store_read_error,
-};
+use ma_ts::{BytePos, IndexError, MAX_AU_BYTES, SyntaxEvents, io_read_error, store_read_error};
 
 use crate::messages::RECOVERY_UNRESOLVED;
 use crate::syntax::SyntaxAccess;
@@ -95,15 +101,11 @@ const PUSH_BLOCK: usize = 512;
 const MAX_PENDING: usize = 4096;
 /// `recovery_frame_cnt` pris en compte au plus.
 const MAX_RECOVERY_FRAMES: u32 = 256;
-/// Attente entre deux consultations de l'index pendant [`EsFile::wait_first_frame`].
-const POLL: Duration = Duration::from_millis(1);
 const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 const OUT_OF_INDEX: &str = "au-out-of-index";
 pub(crate) const AU_TOO_LARGE: &str = "es-au-too-large";
 /// Sous-famille des messages de l'index d'un ES brut.
 const SUB_FAMILY: &str = "index";
-/// Aucune troncature constatée.
-const NO_LIMIT: u64 = u64::MAX;
 
 /// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
 const PARAM_BITS: [ParamSet; 8] = [
@@ -481,9 +483,9 @@ pub struct EsIndex {
     inner: RwLock<Shared>,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`EsIndex::pass_ended`]).
     ended: AtomicBool,
-    /// Fin de passe notifiée aux attentes ([`EsIndex::wait_pass_end`]) : `ended` est posé sous
-    /// ce verrou, puis la condition est notifiée.
-    pass_end: (Mutex<()>, Condvar),
+    /// Réveil des attentes ([`EsIndex::wait_pass_end`], [`EsFile::wait_first_frame`]),
+    /// notifié après chaque publication (verrou de l'index relâché) et à la fin de la passe.
+    changed: Signal,
 }
 
 impl EsIndex {
@@ -501,7 +503,7 @@ impl EsIndex {
                 es_bytes: 0,
             }),
             ended: AtomicBool::new(false),
-            pass_end: (Mutex::new(()), Condvar::new()),
+            changed: Signal::new(),
         }
     }
 
@@ -509,21 +511,13 @@ impl EsIndex {
     /// `timeout`, sans sondage : l'indexeur notifie la fin de passe. Vrai si la passe est finie.
     #[must_use]
     pub fn wait_pass_end(&self, timeout: Duration) -> bool {
-        let (lock, cv) = &self.pass_end;
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let _guard = cv
-            .wait_timeout_while(guard, timeout, |()| !self.pass_ended())
-            .unwrap_or_else(PoisonError::into_inner);
-        self.pass_ended()
+        self.changed.wait_while(timeout, || !self.pass_ended())
     }
 
     /// Marque la passe terminée et réveille les attentes.
     fn end_pass(&self) {
-        let (lock, cv) = &self.pass_end;
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.ended.store(true, Ordering::SeqCst);
-        drop(guard);
-        cv.notify_all();
+        self.changed.notify();
     }
 
     /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue (allée au bout,
@@ -654,6 +648,8 @@ impl EsIndex {
             sh.progress.bytes_done = done;
             out
         };
+        // Après le verrou de l'index : une attente réveillée le relit sans s'y bloquer.
+        self.changed.notify();
         match outgoing {
             Some((first, rows)) => self
                 .store
@@ -666,6 +662,8 @@ impl EsIndex {
     /// `complete` publié.
     fn complete(&self) -> Result<(), StoreError> {
         self.store.flush()?;
+        // Journal tronqué par l'écrivain, sans attendre (WORK.MAX.01).
+        self.store.index_done()?;
         let committed = self.store.committed_frames(ES_TRACK);
         let mut sh = self.write();
         sh.frames.release_committed(committed);
@@ -844,14 +842,15 @@ fn add_aus(
 /// `Store::message_sink()` (ceux de la syntaxe dans l'analyse `syntax_run`, close ici), validés
 /// avant que l'index soit publié complet (C9).
 fn run(
-    io: &BlockCache<FileSource>,
+    io: &BlockCache<Source>,
+    health: &SourceHealth,
     index: &EsIndex,
     cancel: &AtomicBool,
     syntax: SyntaxLevel,
     syntax_run: Result<Option<RunId>, StoreError>,
 ) -> Result<(), IndexError> {
     let mut sinks = Sinks::new(&index.store, syntax_run?);
-    let r = pass(io, index, cancel, syntax, &mut sinks);
+    let r = pass(io, health, index, cancel, syntax, &mut sinks);
     if let Err(e) = &r {
         let status = if matches!(e, IndexError::Cancelled) {
             RunStatus::Cancelled
@@ -865,7 +864,8 @@ fn run(
 }
 
 fn pass(
-    io: &BlockCache<FileSource>,
+    io: &BlockCache<Source>,
+    health: &SourceHealth,
     index: &EsIndex,
     cancel: &AtomicBool,
     syntax: SyntaxLevel,
@@ -917,7 +917,9 @@ fn pass(
     // File du découpeur débordée (événements retenus avant une 1re tranche) : signalé.
     builder.events.report_lost(framer.dropped_events());
     step(index, &mut builder, sinks, true, len)?;
-    src.check_unchanged()?;
+    // Contrôle de fin retenu dans l'état partagé : les sources d'AU voient `Modified` aussitôt.
+    health.revalidate(src)?;
+    health.gate(len)?;
     sinks.flush()?;
     sinks.end(RunStatus::Complete, len)?;
     index.complete()?;
@@ -980,31 +982,12 @@ impl Worker {
 /// ES brut en cours d'indexation sur sa base de travail (voir la documentation du module).
 pub struct EsFile {
     index: Arc<EsIndex>,
-    io: Arc<BlockCache<FileSource>>,
-    /// État constaté du fichier, partagé par ses sources ([`EsFile::source`]).
-    health: Arc<Health>,
+    io: Arc<BlockCache<Source>>,
+    /// État constaté de la source, partagé par ses sources d'AU ([`EsFile::source`]) et le
+    /// contrôle de fin de l'indexation.
+    health: Arc<SourceHealth>,
     cancel: Arc<AtomicBool>,
     worker: Mutex<Worker>,
-}
-
-/// État constaté d'un fichier ES, partagé par toutes ses sources (navigation, accès de fond),
-/// comme celui d'un TS (`ma_ts`) : lectures comptées pour la revalidation, `Modified` définitif,
-/// taille après troncature.
-struct Health {
-    reads: AtomicU32,
-    modified: AtomicBool,
-    /// Taille après troncature, `NO_LIMIT` sinon.
-    limit: AtomicU64,
-}
-
-impl Default for Health {
-    fn default() -> Self {
-        Health {
-            reads: AtomicU32::new(0),
-            modified: AtomicBool::new(false),
-            limit: AtomicU64::new(NO_LIMIT),
-        }
-    }
 }
 
 impl EsFile {
@@ -1019,7 +1002,7 @@ impl EsFile {
     /// comme le registre ([`crate::DEFAULT_SYNTAX_LAUNCH`] : contrôle à la demande). Le niveau se
     /// choisit par [`EsFile::start_with_syntax`].
     #[must_use]
-    pub fn start(file: FileSource, codec: Codec, store: Arc<Store>) -> EsFile {
+    pub fn start(file: Source, codec: Codec, store: Arc<Store>) -> EsFile {
         Self::start_with_syntax(file, codec, store, SyntaxLevel::default())
     }
 
@@ -1029,7 +1012,7 @@ impl EsFile {
     /// table `param_sets` (piste [`ES_TRACK`]) dans les deux cas.
     #[must_use]
     pub fn start_with_syntax(
-        file: FileSource,
+        file: Source,
         codec: Codec,
         store: Arc<Store>,
         syntax: SyntaxLevel,
@@ -1047,13 +1030,15 @@ impl EsFile {
         let io = Arc::new(BlockCache::new(file, cfg));
         let index = Arc::new(EsIndex::new(codec, len, store));
         let cancel = Arc::new(AtomicBool::new(false));
+        let health = Arc::new(SourceHealth::new());
         let (i, c, flag) = (Arc::clone(&io), Arc::clone(&index), Arc::clone(&cancel));
+        let h = Arc::clone(&health);
         let spawned = std::thread::Builder::new()
             .name("ma-index".into())
             .spawn(move || {
                 // Posé même si le fil panique.
                 let _ended = PassEnd(&c);
-                run(&i, &c, &flag, syntax, syntax_run)
+                run(&i, &h, &c, &flag, syntax, syntax_run)
             });
         let worker = match spawned {
             Ok(t) => Worker {
@@ -1071,7 +1056,7 @@ impl EsFile {
         EsFile {
             index,
             io,
-            health: Arc::default(),
+            health,
             cancel,
             worker: Mutex::new(worker),
         }
@@ -1095,7 +1080,7 @@ impl EsFile {
 
     /// Cache de blocs de la navigation.
     #[must_use]
-    pub fn io(&self) -> &Arc<BlockCache<FileSource>> {
+    pub fn io(&self) -> &Arc<BlockCache<Source>> {
         &self.io
     }
 
@@ -1132,26 +1117,33 @@ impl EsFile {
         self.worker.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Attend la 1re image publiée, ou la fin de l'indexation ; rend le nombre d'images publiées
-    /// (0 : indexation complète sans aucune image).
+    /// Attend, au plus `timeout`, la 1re image publiée ou la fin de l'indexation ; rend la piste
+    /// unique ([`ES_TRACK`]) dès qu'elle a une image. L'attente est réveillée par chaque
+    /// publication de l'index et par la fin de la passe (aucun sondage).
+    ///
+    /// `Ok(None)` : aucune image, délai écoulé ou indexation finie complète sans image
+    /// ([`EsFile::index_end`] les distingue : lu avant l'appel, une fin vue signifie qu'aucune
+    /// image ne viendra).
     ///
     /// # Errors
     /// Celle de l'indexation si elle a échoué (`Io`, `Cancelled`, `Store`), même après avoir
     /// publié des images (copie : `join` la rend aussi).
-    pub fn wait_first_frame(&self) -> Result<u32, IndexError> {
-        loop {
-            // Lu dans cet ordre : un fil fini a déjà publié son état final.
-            let finished = self.is_finished();
-            let complete = self.index.progress().complete;
-            if finished && !complete {
-                return Err(self.worker().settle().unwrap_or(IndexError::Io(PANICKED)));
-            }
-            let n = self.index.published();
-            if n > 0 || complete {
-                return Ok(n);
-            }
-            std::thread::sleep(POLL);
+    pub fn wait_first_frame(&self, timeout: Duration) -> Result<Option<u32>, IndexError> {
+        let index = &self.index;
+        index
+            .changed
+            .wait_while(timeout, || !index.pass_ended() && index.published() == 0);
+        // Lu dans cet ordre : une passe finie a déjà publié son état final.
+        let ended = index.pass_ended();
+        let complete = index.progress().complete;
+        if ended && !complete {
+            // La passe est finie : son fil rend aussitôt son issue (attente bornée à sa sortie).
+            return Err(match self.worker().wait() {
+                Err(e) => e,
+                Ok(()) => IndexError::Io(PANICKED),
+            });
         }
+        Ok((index.published() > 0).then_some(u32::from(ES_TRACK)))
     }
 
     /// Fin de l'indexation, sans attendre : `None` tant que son fil tourne ; ensuite `Ok(())`
@@ -1203,7 +1195,7 @@ impl Drop for EsFile {
 }
 
 /// Lecture directe de la source d'un cache de blocs ([`EsFile::reader`]).
-struct Direct(Arc<BlockCache<FileSource>>);
+struct Direct(Arc<BlockCache<Source>>);
 
 impl ReadAt for Direct {
     fn len(&self) -> u64 {
@@ -1213,20 +1205,29 @@ impl ReadAt for Direct {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         self.0.source().read_at(offset, buf)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.0.source().resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.0.source().failure_start(offset)
+    }
 }
 
 // ------------------------------------------------------------------ source d'AU
 
 /// Source d'AU d'un ES brut (`impl AuSource`, [`PtsOrder::Decode`]) : `read_au` lit
-/// `[start, end)` par le cache de blocs. L'identité du fichier est contrôlée toutes les
+/// `[start, end)` par le cache de blocs. L'identité de la source est contrôlée toutes les
 /// `REVALIDATE_EVERY` lectures et après une lecture en échec, comme pour un TS : `Modified` est
-/// définitif, une troncature borne les AU servies ; ce constat est partagé par les sources du
-/// même fichier. Elle ne garde pas la base (voir la documentation du module).
+/// définitif, une troncature borne les AU servies ; ce constat ([`SourceHealth`]) est partagé
+/// par le fichier et ses sources. Elle garde la base vivante (voir la documentation du module).
 pub struct EsAuSource {
+    /// Index, et par lui la base (`EsIndex::store`) : gardée tant que la source vit.
     index: Arc<EsIndex>,
-    io: Arc<BlockCache<FileSource>>,
-    /// État du fichier, partagé avec les autres sources du même fichier.
-    health: Arc<Health>,
+    io: Arc<BlockCache<Source>>,
+    /// État de la source, partagé avec le fichier et les autres sources du même fichier.
+    health: Arc<SourceHealth>,
 }
 
 impl EsAuSource {
@@ -1271,31 +1272,11 @@ impl EsAuSource {
     }
 
     fn revalidate(&self) -> Result<(), IoError> {
-        match self.io.source().check_unchanged() {
-            Err(IoError::Modified) => {
-                self.health.modified.store(true, Ordering::Relaxed);
-                Err(IoError::Modified)
-            }
-            Err(IoError::Truncated { actual_len, .. }) => {
-                self.health.limit.fetch_min(actual_len, Ordering::Relaxed);
-                Ok(())
-            }
-            other => other,
-        }
+        self.health.revalidate(self.io.source())
     }
 
     fn gate(&self, au: &EsAuInfo) -> Result<(), IoError> {
-        if self.health.modified.load(Ordering::Relaxed) {
-            return Err(IoError::Modified);
-        }
-        let limit = self.health.limit.load(Ordering::Relaxed);
-        if au.end > limit {
-            return Err(IoError::Truncated {
-                expected_len: self.io.len(),
-                actual_len: limit,
-            });
-        }
-        Ok(())
+        self.health.gate(au.end)
     }
 
     /// Octets de l'entrée dont `au` est le détail (lu par l'appelant, [`EsAuSource::au_info`]),
@@ -1320,9 +1301,7 @@ impl EsAuSource {
     }
 
     fn read_at(&self, au: &EsAuInfo, buf: &mut Vec<u8>) -> Result<(), IoError> {
-        if self.health.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY
-            == REVALIDATE_EVERY - 1
-        {
+        if self.health.tick() {
             self.revalidate()?;
         }
         self.gate(au)?;

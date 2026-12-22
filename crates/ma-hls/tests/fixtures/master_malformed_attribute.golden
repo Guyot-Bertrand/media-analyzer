@@ -1,0 +1,7 @@
+master version=None independent_segments=false
+  variant l2 http://h/p/q/a.m3u8 bw=None avg=None codecs=None res=Some((640, 360)) fps=None audio=None video=None subs=None cc=None
+  variant l4 http://h/p/q/b.m3u8 bw=None avg=None codecs=None res=Some((1280, 720)) fps=None audio=None video=None subs=None cc=None
+  variant l6 http://h/p/q/c.m3u8 bw=Some(900000) avg=None codecs=None res=None fps=None audio=Some("absent") video=None subs=None cc=None
+finding l2 Error hls-malformed-attribute [("tag", Text("EXT-X-STREAM-INF")), ("attribute", Text("BANDWIDTH")), ("value", Text("12x4"))]
+finding l4 Error hls-missing-attribute [("tag", Text("EXT-X-STREAM-INF")), ("attribute", Text("BANDWIDTH"))]
+finding l6 Error hls-group-missing [("attribute", Text("AUDIO")), ("group", Text("absent"))]

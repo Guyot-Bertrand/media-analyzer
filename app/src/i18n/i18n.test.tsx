@@ -14,7 +14,7 @@ import {
   errorDetail,
   errorMessage,
 } from "./errors";
-import { formatBytes, formatDate, formatDecimal, formatInt, formatRate } from "./format";
+import { formatBytes, formatDate, formatDecimal, formatIec, formatInt, formatRate } from "./format";
 import { I18nProvider, useMsg, useT } from "./I18nProvider";
 import { pseudoRequested, resolveLocale, systemLanguages } from "./locale";
 import { pseudoize } from "./pseudo";
@@ -210,6 +210,20 @@ describe("formats", () => {
     expect(formatBytes(188, "en")).toBe("188 B");
     expect(formatRate(640e3, "en")).toBe("640.0 kbit/s");
     expect(formatRate(900, "fr")).toBe("900 bit/s");
+  });
+
+  test("workspace sizes are in Mio or Gio, non-breaking space before the unit", () => {
+    covers("UI.SET.01", "WORK.MAX.01");
+    const MIB = 1024 * 1024;
+    expect(formatIec(Math.round(3.8 * 1024 * MIB), "fr")).toBe("3,8\u00a0Gio");
+    expect(formatIec(20 * 1024 * MIB, "fr")).toBe("20\u00a0Gio");
+    expect(formatIec(20 * 1024 * MIB, "en")).toBe("20\u00a0GiB");
+    expect(formatIec(612 * MIB, "fr")).toBe("612\u00a0Mio");
+    expect(formatIec(MIB / 4, "en")).toBe("0.25\u00a0MiB");
+    expect(formatIec(0, "fr")).toBe("0\u00a0Mio");
+    // Gio dès que l'arrondi atteint 1 024 Mio ; Tio jamais (1 Tio = 1 024 Gio).
+    expect(formatIec(1023.9 * MIB, "fr")).toBe("1\u00a0Gio");
+    expect(formatIec(1024 * 1024 * MIB, "fr").replace(/\u202f/g, " ")).toBe("1 024\u00a0Gio");
   });
 
   test("sizes and rates change unit after rounding", () => {

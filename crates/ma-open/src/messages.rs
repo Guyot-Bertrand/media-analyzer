@@ -58,6 +58,183 @@ pub(crate) const RECOVERY_UNRESOLVED: MsgDef = MsgDef {
     params: &["frames"],
 };
 
+/// Playlist de plus de `max` segments (`ma_open::ott::MAX_SEGMENTS`) : variante refusée
+/// (`count` : segments listés). Identifiant aussi porté par `IoError::InvalidData`.
+pub const OTT_TOO_MANY_SEGMENTS: MsgDef = MsgDef {
+    id: "ott-too-many-segments",
+    params: &["count", "max"],
+};
+
+/// Playlist dont une plage d'octets (`EXT-X-BYTERANGE`) ou la taille cumulée des segments
+/// dépasse les entiers sur 64 bits : variante refusée. Identifiant aussi porté par
+/// `IoError::InvalidData`.
+pub const OTT_PLAN_OVERFLOW: MsgDef = MsgDef {
+    id: "ott-plan-overflow",
+    params: &[],
+};
+
+/// Segment d'une variante absent (`segment` : rang, `uri` : son URI, paramètres de contexte) :
+/// injoignable au dimensionnement ou perdu pendant la lecture ; l'indexation a repris après lui
+/// (SEG.MISSING.01). `number` : rang du segment ; `error` : genre d'échec (`unreachable`,
+/// `timeout`, `status`, `certificate`, `protocol`, `too-large`, `cancelled`, `refused`) ;
+/// `status` : statut HTTP (0 hors `status`).
+pub const OTT_SEGMENT_LOST: MsgDef = MsgDef {
+    id: "ott-segment-lost",
+    params: &["number", "error", "status"],
+};
+
+/// Variante chiffrée en AES-128 (ou par une méthode inconnue) : table des segments seule, pas
+/// d'indexation (décision 10, HLS.ENC.01). `method` : `METHOD` de la clé.
+pub const OTT_ENCRYPTED_NOT_INDEXED: MsgDef = MsgDef {
+    id: "ott-encrypted-not-indexed",
+    params: &["method"],
+};
+
+/// Variante en SAMPLE-AES : conteneur indexé, décodage et syntaxe vidéo refusés (les tranches
+/// sont chiffrées). `method` : `METHOD` de la clé.
+pub const OTT_ENCRYPTED_NO_DECODE: MsgDef = MsgDef {
+    id: "ott-encrypted-no-decode",
+    params: &["method"],
+};
+
+/// Rendu audio séparé (`EXT-X-MEDIA`) : table des segments et événements seulement, l'analyse
+/// audio vient avec M9 (décision 6). `name` : `NAME` du rendu.
+pub const OTT_AUDIO_RENDITION_M9: MsgDef = MsgDef {
+    id: "ott-audio-rendition-m9",
+    params: &["name"],
+};
+
+/// Manifeste au-delà du budget de lecture de ses playlists médias (au plus `max` playlists,
+/// 64 Mio de texte et 1 000 000 de segments en tout) : `skipped` variantes ou rendus non lus,
+/// marqués injoignables.
+pub const OTT_MANIFEST_BUDGET: MsgDef = MsgDef {
+    id: "ott-manifest-budget",
+    params: &["skipped", "max"],
+};
+
+/// Segments non listés reconstitués (HLS.RECON.02, HLS.RECON.03) : `before` avant la fenêtre
+/// listée, `after` après (lignes absentes comprises), trouvés par `mode` (`listing` : dossier ou
+/// page d'index ; `probe` : sondage). Contexte : `variant` (ou `rendition`, rang dans
+/// `playlist`).
+pub const HLS_RECONSTRUCTED: MsgDef = MsgDef {
+    id: "hls-reconstructed",
+    params: &["before", "after", "mode"],
+};
+
+/// Aucun motif de nommage commun aux segments listés (noms horodatés, empreintes, décalage non
+/// constant) : pas de reconstitution (HLS.RECON.01).
+pub const HLS_RECONSTRUCT_NO_PATTERN: MsgDef = MsgDef {
+    id: "hls-reconstruct-no-pattern",
+    params: &[],
+};
+
+/// Variante en `EXT-X-BYTERANGE` (un seul fichier) : pas de reconstitution (HLS.RECON.04).
+pub const HLS_RECONSTRUCT_BYTERANGE: MsgDef = MsgDef {
+    id: "hls-reconstruct-byterange",
+    params: &[],
+};
+
+/// Les segments listés n'ont pas tous la même clé : celle des segments reconstitués est
+/// inconnue (HLS.RECON.05).
+pub const HLS_RECONSTRUCT_KEY_UNKNOWN: MsgDef = MsgDef {
+    id: "hls-reconstruct-key-unknown",
+    params: &[],
+};
+
+/// Durée totale d'une variante vidéo (`duration`, s) différente de celle de la variante de base
+/// (`base`, `base_duration`) de plus d'une durée cible (`target`, s) (HLS.CHECK.04).
+pub const HLS_DURATION_MISMATCH: MsgDef = MsgDef {
+    id: "hls-duration-mismatch",
+    params: &["duration", "base", "base_duration", "target"],
+};
+
+/// Nombre de segments (`count`) d'une variante vidéo différent de celui de la variante de base
+/// (`base`, `base_count`) alors que les durées concordent (HLS.CHECK.05).
+pub const HLS_SEGMENT_COUNT_MISMATCH: MsgDef = MsgDef {
+    id: "hls-segment-count-mismatch",
+    params: &["count", "base", "base_count"],
+};
+
+/// Segment `number` (séquence) injoignable au sondage (`HEAD`, ou `GET` du début) :
+/// `error` et `status` comme `ott-segment-lost` (HLS.CHECK.06). Contexte : `variant`,
+/// `segment`, `uri`.
+pub const HLS_SEGMENT_UNREACHABLE: MsgDef = MsgDef {
+    id: "hls-segment-unreachable",
+    params: &["number", "error", "status"],
+};
+
+/// Alignement des segments : le 1er PTS du segment `number` est à `offset_ms` ms de celui de la
+/// variante de base `base`, au-delà de la tolérance `tolerance_ms` en vigueur au contrôle
+/// (HLS.CHECK.07).
+pub const HLS_SEGMENT_MISALIGNED: MsgDef = MsgDef {
+    id: "hls-segment-misaligned",
+    params: &["number", "offset_ms", "base", "tolerance_ms"],
+};
+
+/// `EXT-X-INDEPENDENT-SEGMENTS` : le segment `number` ne commence pas par un point d'accès
+/// aléatoire (HLS.CHECK.08).
+pub const HLS_SEGMENT_NOT_RAP: MsgDef = MsgDef {
+    id: "hls-segment-not-rap",
+    params: &["number"],
+};
+
+/// `CODECS` déclaré (`declared`) contre la tête du 1er segment : `codec` (`avc1`, `hvc1`,
+/// `mp2v`), `profile` et `level` (`profile_idc`, `level_idc` ; 0 inconnu) (HLS.CHECK.09).
+pub const HLS_CODECS_MISMATCH: MsgDef = MsgDef {
+    id: "hls-codecs-mismatch",
+    params: &["declared", "codec", "profile", "level"],
+};
+
+/// `RESOLUTION` déclarée (`declared`) contre la tête du 1er segment (`measured`), `LxH`
+/// (HLS.CHECK.10).
+pub const HLS_RESOLUTION_MISMATCH: MsgDef = MsgDef {
+    id: "hls-resolution-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Débit crête mesuré (`measured`, b/s, au segment `number`) au-delà de `BANDWIDTH`
+/// (`declared`) + 10 % (HLS.CHECK.11).
+pub const HLS_BANDWIDTH_EXCEEDED: MsgDef = MsgDef {
+    id: "hls-bandwidth-exceeded",
+    params: &["measured", "declared", "number"],
+};
+
+/// Débit moyen mesuré (`measured`, b/s) à plus de 10 % de `AVERAGE-BANDWIDTH` (`declared`)
+/// (HLS.CHECK.11).
+pub const HLS_AVERAGE_BANDWIDTH_OFF: MsgDef = MsgDef {
+    id: "hls-average-bandwidth-off",
+    params: &["measured", "declared"],
+};
+
+/// Débit du rendu audio séparé `rendition` (groupe `AUDIO` de la variante) inconnu :
+/// `AVERAGE-BANDWIDTH` n'est pas contrôlé (HLS.CHECK.11).
+pub const HLS_AVERAGE_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
+    id: "hls-average-bandwidth-unchecked",
+    params: &["rendition"],
+};
+
+/// Plus de `max` balises d'événements (`EXT-X-DATERANGE`, `EXT-X-CUE-*`) dans la playlist de
+/// la variante : les suivantes ne sont pas relevées (SEG.EVENT.02).
+pub const HLS_EVENTS_CAPPED: MsgDef = MsgDef {
+    id: "hls-events-capped",
+    params: &["max"],
+};
+
+/// Coupure déclarée (`EXT-X-CUE-OUT`, `SCTE35-OUT`) sur le segment `number` sans section
+/// SCTE-35 dans ce segment ni le précédent, alors que la variante a un PID SCTE-35
+/// (SEG.EVENT.03).
+pub const HLS_CUE_WITHOUT_SCTE35: MsgDef = MsgDef {
+    id: "hls-cue-without-scte35",
+    params: &["number"],
+};
+
+/// Section SCTE-35 dans le segment `number` sans balise d'événement du manifeste dans ce
+/// segment ni le précédent (SEG.EVENT.03).
+pub const HLS_SCTE35_NOT_DECLARED: MsgDef = MsgDef {
+    id: "hls-scte35-not-declared",
+    params: &["number"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -70,6 +247,30 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_ABANDONED,
     OPEN_ANALYSIS_SETTINGS,
     RECOVERY_UNRESOLVED,
+    OTT_TOO_MANY_SEGMENTS,
+    OTT_PLAN_OVERFLOW,
+    OTT_SEGMENT_LOST,
+    OTT_ENCRYPTED_NOT_INDEXED,
+    OTT_ENCRYPTED_NO_DECODE,
+    OTT_AUDIO_RENDITION_M9,
+    OTT_MANIFEST_BUDGET,
+    HLS_RECONSTRUCTED,
+    HLS_RECONSTRUCT_NO_PATTERN,
+    HLS_RECONSTRUCT_BYTERANGE,
+    HLS_RECONSTRUCT_KEY_UNKNOWN,
+    HLS_DURATION_MISMATCH,
+    HLS_SEGMENT_COUNT_MISMATCH,
+    HLS_SEGMENT_UNREACHABLE,
+    HLS_SEGMENT_MISALIGNED,
+    HLS_SEGMENT_NOT_RAP,
+    HLS_CODECS_MISMATCH,
+    HLS_RESOLUTION_MISMATCH,
+    HLS_BANDWIDTH_EXCEEDED,
+    HLS_AVERAGE_BANDWIDTH_OFF,
+    HLS_AVERAGE_BANDWIDTH_UNCHECKED,
+    HLS_EVENTS_CAPPED,
+    HLS_CUE_WITHOUT_SCTE35,
+    HLS_SCTE35_NOT_DECLARED,
 ];
 
 #[cfg(test)]

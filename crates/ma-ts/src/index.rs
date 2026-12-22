@@ -105,17 +105,15 @@
 //!   qu'ensuite. Une erreur de la base arrête l'indexation (`IndexError::Store`).
 //! - **Messages** : jamais envoyés sous le verrou (l'envoi peut bloquer).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{
-    Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
-};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ma_core::{
-    Cause, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType, Progress,
-    RapKind, Severity, TsUnwrapper,
+    Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
+    Param, PictureType, Progress, RapKind, Severity, Signal, TsUnwrapper,
 };
 use ma_es::{
     AuBoundary, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
@@ -131,9 +129,11 @@ use crate::bad_sync::{BadSyncRun, HeldSlot, continues};
 use crate::clock::ArrivalClock;
 use crate::epochs::{Epoch, Epochs};
 use crate::file::{BaseGuard, WeakGuard};
-use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
+use crate::messages::{
+    AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CC_GAP, FORCED_PUBLISH, PTS_DISCONTINUITY,
+};
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
-use crate::packet::PacketFormat;
+use crate::packet::{AdaptationField, PacketFormat};
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::segmap::SegCache;
@@ -627,6 +627,144 @@ struct Shared {
     /// Débit TS médian d'après les PCR (bits par seconde, [`ArrivalClock::median_rate_bps`]) ;
     /// `None` tant qu'il n'est pas connu.
     ts_rate_bps: Option<u64>,
+    /// Historique des déclarations des programmes (PMT, PAT) : programme et pistes selon la
+    /// position (`TsIndex::program_of_video_at`, alignement).
+    declarations: Declarations,
+}
+
+/// Flux déclarés par une version de PMT (ou de PAT) appliquée, à partir du paquet qui la
+/// complète : (PID, analysé), triés par PID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Declaration {
+    offset: u64,
+    streams: Vec<(u16, bool)>,
+}
+
+impl Declaration {
+    fn has(&self, pid: u16) -> bool {
+        self.streams.binary_search_by_key(&pid, |s| s.0).is_ok()
+    }
+
+    fn analyses(&self, pid: u16) -> bool {
+        self.streams
+            .binary_search_by_key(&pid, |s| s.0)
+            .is_ok_and(|i| self.streams[i].1)
+    }
+}
+
+/// Plafond de l'historique des déclarations ([`Declarations`]), tous programmes confondus :
+/// une unité par entrée et une par flux déclaré (environ 4 Mio à la borne).
+const MAX_DECLARED: usize = 1 << 20;
+
+/// Historique des déclarations de chaque programme : une entrée à chaque changement des flux
+/// déclarés (programme retiré de la PAT : entrée vide). Ne grandit qu'aux changements de PMT ou
+/// de PAT ; chaque suivi coûte O(P log P + flux) pour P programmes de la structure.
+///
+/// Plafonds (fichier hostile, PAT et PMT changeant sans cesse) : au plus
+/// [`MAX_EPOCHS_PER_PROGRAM`] entrées par programme et [`MAX_DECLARED`] unités en tout. Au-delà,
+/// plus rien n'est noté pour le programme (ou pour aucun) : sa dernière entrée s'étend jusqu'à la
+/// fin, comme les époques. Une piste que la PMT redéclare ensuite reste vue comme retirée (pas
+/// d'unité rendue, jamais une unité d'un autre côté).
+#[derive(Debug, Default)]
+struct Declarations {
+    programs: BTreeMap<u16, Vec<Declaration>>,
+    /// Programmes de la dernière structure suivie.
+    present: BTreeSet<u16>,
+    /// Unités notées (entrées et flux), bornées par [`MAX_DECLARED`].
+    stored: usize,
+}
+
+impl Declarations {
+    /// Structure appliquée au paquet d'offset `offset`.
+    fn follow(&mut self, structure: &TsStructure, offset: u64) {
+        self.follow_programs(
+            structure.programs.iter().map(|p| {
+                (
+                    p.number,
+                    p.streams.iter().map(|e| (e.pid, e.analysed)).collect(),
+                )
+            }),
+            offset,
+        );
+    }
+
+    /// Programmes (numéro, flux (PID, analysé)) de la structure appliquée à `offset`.
+    fn follow_programs(
+        &mut self,
+        programs: impl Iterator<Item = (u16, Vec<(u16, bool)>)>,
+        offset: u64,
+    ) {
+        let mut now = BTreeSet::new();
+        for (number, mut streams) in programs {
+            streams.sort_unstable();
+            streams.dedup_by_key(|s| s.0);
+            now.insert(number);
+            self.push(number, offset, streams);
+        }
+        let gone: Vec<u16> = self.present.difference(&now).copied().collect();
+        self.present = now;
+        for n in gone {
+            self.push(n, offset, Vec::new());
+        }
+    }
+
+    fn push(&mut self, program: u16, offset: u64, streams: Vec<(u16, bool)>) {
+        let cost = 1 + streams.len();
+        if self.stored + cost > MAX_DECLARED {
+            return;
+        }
+        let list = match self.programs.entry(program) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                if streams.is_empty() {
+                    return;
+                }
+                e.insert(Vec::new())
+            }
+        };
+        if list.last().is_some_and(|d| d.streams == streams) || list.len() >= MAX_EPOCHS_PER_PROGRAM
+        {
+            return;
+        }
+        self.stored += cost;
+        list.push(Declaration { offset, streams });
+    }
+
+    /// Déclaration du programme en vigueur à `offset` (la dernière appliquée au plus tard là).
+    fn at(list: &[Declaration], offset: u64) -> Option<&Declaration> {
+        let i = list.partition_point(|d| d.offset <= offset);
+        list.get(i.checked_sub(1)?)
+    }
+
+    /// Voir [`TsIndex::program_of_video_at`].
+    fn program_of_video_at(&self, video: u16, offset: u64) -> Option<u16> {
+        if let Some((n, _)) = self
+            .programs
+            .iter()
+            .find(|(_, list)| Self::at(list, offset).is_some_and(|d| d.analyses(video)))
+        {
+            return Some(*n);
+        }
+        self.programs
+            .iter()
+            .filter_map(|(n, list)| Some((list.iter().find(|d| d.analyses(video))?.offset, *n)))
+            .min_by_key(|x| x.0)
+            .map(|x| x.1)
+    }
+
+    /// La piste `pid` du programme est retirée à `offset` : une déclaration antérieure ou en
+    /// vigueur l'a portée, celle en vigueur ne la porte plus. Une piste pas encore déclarée (à
+    /// venir) ne l'est pas : elle n'a aucune unité avant sa déclaration.
+    fn retired(&self, program: u16, pid: u16, offset: u64) -> bool {
+        let Some(list) = self.programs.get(&program) else {
+            return false;
+        };
+        let i = list.partition_point(|d| d.offset <= offset);
+        match i.checked_sub(1) {
+            None => false,
+            Some(k) => !list[k].has(pid) && list[..k].iter().any(|d| d.has(pid)),
+        }
+    }
 }
 
 /// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
@@ -670,9 +808,9 @@ pub struct TsIndex {
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
     cancelled: AtomicBool,
-    /// Fin de passe notifiée aux attentes ([`TsIndex::wait_pass_end`]) : `ended` est posé sous
-    /// ce verrou, puis la condition est notifiée.
-    pass_end: (Mutex<()>, Condvar),
+    /// Réveil des attentes ([`TsIndex::wait_pass_end`], `TsFile::wait_first_frame`), notifié
+    /// après chaque publication de l'index (verrou de l'index relâché) et à la fin de la passe.
+    changed: Signal,
 }
 
 /// Curseur de [`TsIndex::frame_at`] : l'image `k` de la vidéo `pid` est l'image courante de
@@ -708,7 +846,7 @@ impl TsIndex {
             seg_cache: SegCache::default(),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
-            pass_end: (Mutex::new(()), Condvar::new()),
+            changed: Signal::new(),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -727,6 +865,7 @@ impl TsIndex {
                 generations: IndexGenerations::default(),
                 epochs: Epochs::default(),
                 ts_rate_bps: None,
+                declarations: Declarations::default(),
             }),
         }
     }
@@ -872,20 +1011,19 @@ impl TsIndex {
     /// `timeout`, sans sondage : l'indexeur notifie la fin de passe. Vrai si la passe est finie.
     #[must_use]
     pub fn wait_pass_end(&self, timeout: Duration) -> bool {
-        let (lock, cv) = &self.pass_end;
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let _guard = cv
-            .wait_timeout_while(guard, timeout, |()| !self.pass_ended())
-            .unwrap_or_else(PoisonError::into_inner);
-        self.pass_ended()
+        self.changed.wait_while(timeout, || !self.pass_ended())
+    }
+
+    /// Attend, au plus `timeout`, que `pending` devienne faux ; `pending` est réévalué à chaque
+    /// publication de l'index et à la fin de la passe (sans sondage). Vrai si `pending` est
+    /// faux au retour. `pending` ne doit pas attendre l'indexeur.
+    pub(crate) fn wait_change(&self, timeout: Duration, pending: impl FnMut() -> bool) -> bool {
+        self.changed.wait_while(timeout, pending)
     }
 
     fn end_pass(&self) {
-        let (lock, cv) = &self.pass_end;
-        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.ended.store(true, Ordering::SeqCst);
-        drop(guard);
-        cv.notify_all();
+        self.changed.notify();
     }
 
     /// Pistes du fichier autres que les vidéos analysées (une par PID, 1er programme qui le
@@ -923,6 +1061,40 @@ impl TsIndex {
             .iter()
             .find(|p| p.streams.iter().any(|e| e.pid == video && e.analysed))
             .map(|p| p.number)
+    }
+
+    /// Programme qui déclare (et analyse) `video` d'après la PMT en vigueur à `offset` ;
+    /// à défaut (image antérieure à la 1re PMT qui la déclare), la 1re déclaration qui la déclare.
+    #[must_use]
+    pub fn program_of_video_at(&self, video: u16, offset: u64) -> Option<u16> {
+        let sh = self.read();
+        if sh.videos.iter().all(|v| v.pid != video) {
+            return None;
+        }
+        sh.declarations.program_of_video_at(video, offset)
+    }
+
+    /// Programme de la vidéo `video` à `offset` (voir [`TsIndex::program_of_video_at`]) et les
+    /// PID de pistes que ce programme ne déclarait plus à cet offset (retirés), sous un seul
+    /// verrou : l'alignement ne retient que les pistes déclarées à la position de l'image, et
+    /// celles qui ne le sont pas encore.
+    pub(crate) fn program_at(
+        &self,
+        video: u16,
+        offset: u64,
+        tracks: &[u16],
+    ) -> Option<(u16, Vec<u16>)> {
+        let sh = self.read();
+        if sh.videos.iter().all(|v| v.pid != video) {
+            return None;
+        }
+        let program = sh.declarations.program_of_video_at(video, offset)?;
+        let retired = tracks
+            .iter()
+            .copied()
+            .filter(|&pid| sh.declarations.retired(program, pid, offset))
+            .collect();
+        Some((program, retired))
     }
 
     /// Dernière structure vue et sa génération (`IndexGenerations::structure`), lues sous le
@@ -1182,6 +1354,26 @@ pub struct IndexOptions {
     /// le registre de `ma-open` ; `Full` rend les fautes en messages de famille `Syntax`. Les
     /// jeux de paramètres sont écrits en base dans les deux cas.
     pub syntax: SyntaxLevel,
+    /// Discontinuités déclarées hors bande (ressource segmentée : `EXT-X-DISCONTINUITY`,
+    /// segment perdu), partagées avec la source qui les complète et avec l'analyse TR 101 290 :
+    /// le premier paquet d'offset ≥ chacune est lu comme si chaque PID y portait un
+    /// `discontinuity_indicator` (voir le module `epochs`). Défaut : liste vide.
+    pub discontinuities: Arc<Discontinuities>,
+    /// Limites qui touchent un segment reconstitué (offsets triés ; HLS.RECON.06) : un
+    /// `ts-cc-gap` levé au 1er paquet de chaque PID qui suit l'une d'elles, ou un
+    /// `ts-pts-discontinuity` au 1er RAP daté de chaque piste qui la suit, porte
+    /// `reconstructed` (et une erreur y deviendrait un avertissement). Seuls les messages la
+    /// lisent : ni les époques ni les segments de piste (une limite reconstituée n'est pas une
+    /// discontinuité déclarée). Limite connue : une piste sans RAP daté dans le segment qui suit
+    /// la limite garde la marque jusqu'à son prochain RAP daté, si bien qu'un saut de PTS à la
+    /// limite listé → listé suivante est lui aussi marqué. Défaut : vide.
+    pub soft_boundaries: Arc<[u64]>,
+    /// Jeton d'annulation fourni par l'appelant, pris par la passe lancée en fond
+    /// ([`spawn_index_observed`], `TsFile`) à la place d'un jeton neuf : un observateur qui le
+    /// tient peut arrêter la passe dès son premier point de contrôle (borne de l'espace de
+    /// travail, `ma-open`). Défaut : `None` (jeton neuf). Sans effet sur [`index`], qui reçoit le
+    /// sien.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for IndexOptions {
@@ -1190,6 +1382,9 @@ impl Default for IndexOptions {
             chunk_size: 4 << 20,
             publish_every: Duration::from_millis(100),
             syntax: SyntaxLevel::default(),
+            discontinuities: Discontinuities::empty(),
+            soft_boundaries: Arc::from([]),
+            cancel: None,
         }
     }
 }
@@ -1451,6 +1646,13 @@ struct EntryBuilder {
     /// à partir de ce paquet : un RAP de l'ancienne base de temps, encore en cours à la
     /// discontinuité (terminé par un paquet suivant), n'ouvre pas le segment.
     discontinuity: Option<u64>,
+    /// La discontinuité attendue est déclarée hors bande (segment HLS marqué, segment perdu) :
+    /// le segment s'ouvre sans `ts-pts-discontinuity` (une jonction annoncée n'est pas un défaut).
+    declared: bool,
+    /// Offset de la dernière limite reconstituée pas encore suivie d'un RAP daté
+    /// (`IndexOptions::soft_boundaries`) : un `ts-pts-discontinuity` levé à ce RAP est marqué
+    /// `reconstructed`.
+    soft: Option<u64>,
     /// Segment de la dernière entrée décidée (avant la dernière coupe de `cuts`, ou publiée) et
     /// PTS (du flux) maximal décidé dans ce segment.
     decided_seg: u32,
@@ -1504,6 +1706,8 @@ impl EntryBuilder {
             seg: 0,
             seg_max: None,
             discontinuity: None,
+            declared: false,
+            soft: None,
             decided_seg: 0,
             decided_max: None,
             cuts: VecDeque::new(),
@@ -1718,11 +1922,32 @@ impl EntryBuilder {
         self.last_dts = Some(dts);
     }
 
-    /// Ouvre un segment de PTS à l'entrée `decode_idx` (`ts-pts-discontinuity`) : les points de
-    /// reprise non résolus du segment qui se termine sont fermés.
-    fn new_segment(&mut self, decode_idx: u32, offset: u64, sink: &mut dyn MessageSink) {
-        sink.push(
-            Message::new(
+    /// Discontinuité déclarée atteinte par le paquet d'offset `offset` : le 1er RAP commencé à
+    /// partir de ce paquet ouvre un segment de PTS, sans `ts-pts-discontinuity`.
+    fn declare(&mut self, offset: u64) {
+        self.discontinuity.get_or_insert(offset);
+        self.declared = true;
+    }
+
+    /// Limite reconstituée atteinte par le paquet d'offset `offset` : le 1er RAP daté commencé à
+    /// partir de ce paquet marque son éventuel `ts-pts-discontinuity` (seule la gravité et la
+    /// marque changent : aucun segment n'est ouvert pour elle).
+    fn soft(&mut self, offset: u64) {
+        self.soft = Some(offset);
+    }
+
+    /// Ouvre un segment de PTS à l'entrée `decode_idx` (`ts-pts-discontinuity`, sauf à une
+    /// discontinuité déclarée : `quiet` ; marqué `reconstructed` après une limite reconstituée :
+    /// `soft`) : les points de reprise non résolus du segment qui se termine sont fermés.
+    fn new_segment(
+        &mut self,
+        decode_idx: u32,
+        offset: u64,
+        (quiet, soft): (bool, bool),
+        sink: &mut dyn MessageSink,
+    ) {
+        if !quiet {
+            let m = Message::new(
                 &PTS_DISCONTINUITY,
                 Severity::Warning,
                 Family::Video,
@@ -1731,8 +1956,9 @@ impl EntryBuilder {
             .param("pid", Param::Pid(self.pid))
             .at(offset)
             .pid(self.pid)
-            .frame(decode_idx),
-        );
+            .frame(decode_idx);
+            sink.push(if soft { m.at_soft_boundary() } else { m });
+        }
         for d in std::mem::take(&mut self.unresolved) {
             if let Some(rc) = self
                 .pending
@@ -1785,12 +2011,20 @@ impl EntryBuilder {
             let discontinuity = self
                 .discontinuity
                 .is_some_and(|at| first.start.packet_offset >= at);
+            // 1er RAP daté après une limite reconstituée : seul endroit où le saut de PTS de la
+            // limite peut être vu.
+            let soft = raw.is_some() && self.soft.is_some_and(|at| first.start.packet_offset >= at);
+            if soft {
+                self.soft = None;
+            }
             if self.seg_max.is_some() && (discontinuity || backwards) {
-                self.new_segment(decode_idx, first.start.packet_offset, sink);
+                let quiet = discontinuity && self.declared;
+                self.new_segment(decode_idx, first.start.packet_offset, (quiet, soft), sink);
                 unwrapped = raw.map(|(p, _)| self.pts_unwrap.unwrap(p));
             }
             if discontinuity {
                 self.discontinuity = None;
+                self.declared = false;
             }
         }
         if let (Some((p, d)), Some(pts)) = (raw, unwrapped)
@@ -2707,6 +2941,9 @@ struct PcrTrack {
     videos: Vec<u16>,
     /// Programmes dont c'est le PID de PCR.
     programs: Vec<u16>,
+    /// Une discontinuité déclarée attend le PCR suivant de ce PID : il amorce la nouvelle base
+    /// sans rien ouvrir d'autre, même s'il porte `discontinuity_indicator`.
+    declared: bool,
 }
 
 /// Lot publié en mémoire, à envoyer à l'écrivain hors du verrou : (PID, 1re entrée, lignes).
@@ -2741,6 +2978,36 @@ struct Indexer<'o> {
     rows: Vec<ParamSetRow>,
     /// Par PID : compteur de continuité du dernier paquet lu ; [`NO_CC`] pour un PID jamais vu.
     last_cc: Vec<u8>,
+    /// Discontinuités déclarées hors bande (`IndexOptions::discontinuities`).
+    disc: DiscCursor,
+    /// Discontinuités déclarées atteintes, et par PID celles déjà vues par un de ses paquets :
+    /// le 1er paquet de chaque PID qui suit une jonction est lu avec `discontinuity_indicator`
+    /// (assembleurs de PES et de sections : aucun trou de compteur signalé). O(1) par paquet.
+    declared: u32,
+    pid_declared: Vec<u32>,
+    /// Limites reconstituées (`IndexOptions::soft_boundaries`), prochaine à atteindre, nombre
+    /// atteint, et par PID le nombre vu par son dernier paquet.
+    soft: Arc<[u64]>,
+    soft_next: usize,
+    soft_reached: u32,
+    pid_soft: Vec<u32>,
+}
+
+/// Puits du 1er paquet d'un PID après une limite reconstituée : son `ts-cc-gap` est marqué
+/// `reconstructed` ([`Message::at_soft_boundary`]).
+struct SoftSink<'s> {
+    inner: &'s mut dyn MessageSink,
+    pid: u16,
+}
+
+impl MessageSink for SoftSink<'_> {
+    fn push(&mut self, m: Message) {
+        if m.id == CC_GAP.id && m.pid == Some(self.pid) {
+            self.inner.push(m.at_soft_boundary());
+        } else {
+            self.inner.push(m);
+        }
+    }
 }
 
 /// `Indexer::last_cc` d'un PID jamais vu.
@@ -2764,7 +3031,7 @@ fn reference_videos(structure: &TsStructure, slot: &[u16]) -> Vec<(u16, Option<u
 }
 
 impl<'o> Indexer<'o> {
-    fn new(out: &'o TsIndex, syntax: SyntaxLevel) -> Self {
+    fn new(out: &'o TsIndex, syntax: SyntaxLevel, disc: &Arc<Discontinuities>) -> Self {
         Indexer {
             out,
             structure: StructureBuilder::new(out.format()),
@@ -2782,7 +3049,66 @@ impl<'o> Indexer<'o> {
             syntax_msgs: Vec::new(),
             rows: Vec::new(),
             last_cc: vec![NO_CC; PID_COUNT],
+            disc: disc.cursor(),
+            declared: 0,
+            pid_declared: vec![0; PID_COUNT],
+            soft: Arc::from([]),
+            soft_next: 0,
+            soft_reached: 0,
+            pid_soft: Vec::new(),
         }
+    }
+
+    /// Limites reconstituées (voir `IndexOptions::soft_boundaries`).
+    fn with_soft_boundaries(mut self, soft: &Arc<[u64]>) -> Self {
+        if !soft.is_empty() {
+            self.soft = Arc::clone(soft);
+            self.pid_soft = vec![0; PID_COUNT];
+        }
+        self
+    }
+
+    /// Limites reconstituées atteintes par le paquet d'offset `offset` (chaque piste marquera
+    /// son prochain RAP daté), puis `true` si c'est le 1er paquet de `pid` depuis la dernière.
+    fn soft_first(&mut self, offset: u64, pid: u16) -> bool {
+        if self.pid_soft.is_empty() {
+            return false;
+        }
+        while self.soft_next < self.soft.len() && self.soft[self.soft_next] <= offset {
+            self.soft_next += 1;
+            self.soft_reached = self.soft_reached.wrapping_add(1);
+            for track in self.tracks.iter_mut().flatten() {
+                track.builder.soft(offset);
+            }
+        }
+        let seen = &mut self.pid_soft[usize::from(pid)];
+        let first = *seen != self.soft_reached;
+        *seen = self.soft_reached;
+        first
+    }
+
+    /// Discontinuité déclarée atteinte par le paquet d'offset `offset` (voir le module
+    /// `epochs`) : chaque programme ouvre une époque à cet offset ; chaque vidéo ouvrira un
+    /// segment de PTS à son prochain RAP commencé à partir de ce paquet, sans
+    /// `ts-pts-discontinuity` ; le déroulement des PCR repart, la paire de PCR des unités aussi,
+    /// et l'horloge prendra le PCR suivant de chaque PID comme une discontinuité ; l'historique
+    /// des compteurs de continuité est oublié (`pid_declared` : un PID pas encore revu depuis la
+    /// déclaration n'a plus de dernier compteur). Coût indépendant du nombre de PID vus, hors
+    /// pistes et PID de PCR.
+    fn declare(&mut self, offset: u64) {
+        self.declared = self.declared.wrapping_add(1);
+        for t in self.pcr.values_mut() {
+            t.unwrap = TsUnwrapper::new(33);
+            t.declared = true;
+            for &prog in &t.programs {
+                self.epochs.declare(prog, offset);
+            }
+        }
+        for track in self.tracks.iter_mut().flatten() {
+            track.builder.declare(offset);
+        }
+        self.units.declare();
+        self.clock.declare(offset);
     }
 
     /// Créneau d'une suite `BadSync` lue (voir `BadSyncRun`) : lu comme un paquet si son
@@ -2794,7 +3120,10 @@ impl<'o> Indexer<'o> {
             return Ok(());
         };
         let h = &p.packet.header;
-        let last = Some(self.last_cc[usize::from(h.pid)]).filter(|&c| c != NO_CC);
+        let pid = usize::from(h.pid);
+        // PID pas encore revu depuis une discontinuité déclarée : pas de dernier compteur.
+        let last = Some(self.last_cc[pid])
+            .filter(|&c| c != NO_CC && self.pid_declared[pid] == self.declared);
         if !continues(last, *h) {
             return Ok(());
         }
@@ -2827,16 +3156,19 @@ impl<'o> Indexer<'o> {
             rows.extend(r);
             segs.extend(s);
         }
-        if rows.is_empty() && segs.is_empty() {
+        // Événements relevés joints au même envoi (un lot plein d'événements suffit à le
+        // déclencher).
+        let events = self.units.take_events();
+        if rows.is_empty() && segs.is_empty() && events.is_empty() {
             return Ok(());
         }
         self.out
             .store
-            .put_units_with_segments(rows, segs, Vec::new())
+            .put_units_with_events(rows, segs, Vec::new(), events)
     }
 
-    /// Envoie unités, segments de piste et horizons de tous les programmes ; `finished` :
-    /// l'indexation est allée au bout (tout est publié).
+    /// Envoie unités, segments de piste, horizons et événements relevés de tous les programmes ;
+    /// `finished` : l'indexation est allée au bout (tout est publié).
     fn publish_units(&mut self, finished: bool, position: u64) -> Result<(), StoreError> {
         if self.units.dirty() {
             self.drain_units()?;
@@ -2853,10 +3185,14 @@ impl<'o> Indexer<'o> {
             track_segs.extend(s);
             horizons.extend(h);
         }
-        if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() {
+        // Événements relevés depuis l'envoi précédent : joints au même envoi (aucun petit lot
+        // de plus par publication).
+        let events = self.units.take_events();
+        if !rows.is_empty() || !track_segs.is_empty() || !horizons.is_empty() || !events.is_empty()
+        {
             self.out
                 .store
-                .put_units_with_segments(rows, track_segs, horizons)?;
+                .put_units_with_events(rows, track_segs, horizons, events)?;
         }
         Ok(())
     }
@@ -2881,11 +3217,60 @@ impl<'o> Indexer<'o> {
         p: &ScannedPacket<'_>,
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
+        if self.disc.hit(p.offset) {
+            self.declare(p.offset);
+        }
+        if self.soft_first(p.offset, p.packet.header.pid) {
+            // 1er paquet du PID après une limite reconstituée : son trou de compteur est marqué.
+            let mut soft = SoftSink {
+                inner: sink,
+                pid: p.packet.header.pid,
+            };
+            return self.declared_packet(p, &mut soft);
+        }
+        self.declared_packet(p, sink)
+    }
+
+    /// Paquet lu, avec `discontinuity_indicator` si c'est le 1er de son PID après une
+    /// discontinuité déclarée.
+    fn declared_packet(
+        &mut self,
+        p: &ScannedPacket<'_>,
+        sink: &mut dyn MessageSink,
+    ) -> Result<(), StoreError> {
+        let seen = &mut self.pid_declared[usize::from(p.packet.header.pid)];
+        if *seen != self.declared {
+            // 1er paquet du PID après une jonction déclarée : lu avec `discontinuity_indicator`.
+            *seen = self.declared;
+            let mut packet = p.packet;
+            packet
+                .adaptation
+                .get_or_insert(AdaptationField {
+                    discontinuity: false,
+                    random_access: false,
+                    pcr: None,
+                })
+                .discontinuity = true;
+            let marked = ScannedPacket {
+                offset: p.offset,
+                index: p.index,
+                packet,
+            };
+            return self.read_packet(&marked, sink);
+        }
+        self.read_packet(p, sink)
+    }
+
+    fn read_packet(
+        &mut self,
+        p: &ScannedPacket<'_>,
+        sink: &mut dyn MessageSink,
+    ) -> Result<(), StoreError> {
         self.last_cc[usize::from(p.packet.header.pid)] = p.packet.header.cc;
         self.structure.push(p, sink);
         if self.structure.generation() != self.generation {
             self.generation = self.structure.generation();
-            self.follow_structure(sink)?;
+            self.follow_structure(p.offset, sink)?;
         }
         let pid = usize::from(p.packet.header.pid);
         if self.pcr_slot.get(pid) == Some(&true)
@@ -2893,7 +3278,10 @@ impl<'o> Indexer<'o> {
             && let Some(t) = self.pcr.get_mut(&p.packet.header.pid)
         {
             let (v, af) = pcr;
-            if af.discontinuity {
+            // 1er PCR après une discontinuité déclarée : il amorce la base qu'elle a ouverte
+            // (une rupture, une époque, un segment), même avec `discontinuity_indicator`.
+            let declared = std::mem::take(&mut t.declared);
+            if af.discontinuity && !declared {
                 // Nouvelle base de temps : le déroulement repart, le prochain RAP des vidéos
                 // du programme ouvre un segment de PTS.
                 t.unwrap = TsUnwrapper::new(33);
@@ -2960,7 +3348,11 @@ impl<'o> Indexer<'o> {
 
     /// Suit une nouvelle structure : PID vidéo retirés figés (fin de flux), nouveaux PID indexés,
     /// PID de PCR mis à jour. Les messages sont émis hors du verrou.
-    fn follow_structure(&mut self, sink: &mut dyn MessageSink) -> Result<(), StoreError> {
+    fn follow_structure(
+        &mut self,
+        offset: u64,
+        sink: &mut dyn MessageSink,
+    ) -> Result<(), StoreError> {
         let structure = self.structure.structure();
         let mut wanted: Vec<(u16, Codec)> = Vec::new();
         for st in structure.programs.iter().flat_map(|p| &p.streams) {
@@ -3024,6 +3416,7 @@ impl<'o> Indexer<'o> {
                     buf: Vec::new(),
                     videos: Vec::new(),
                     programs: Vec::new(),
+                    declared: false,
                 });
                 t.programs.push(prog.number);
                 t.videos
@@ -3037,6 +3430,7 @@ impl<'o> Indexer<'o> {
                 .iter()
                 .filter_map(|&(p, v)| Some((p, v?)))
                 .collect();
+            sh.declarations.follow(&structure, offset);
             sh.structure = structure.clone();
             sh.generations.structure += 1;
         }
@@ -3161,6 +3555,9 @@ impl<'o> Indexer<'o> {
             sh.generations.frames += 1;
         }
         also(&mut sh);
+        drop(sh);
+        // Après le verrou de l'index : une attente réveillée relit l'index sans s'y bloquer.
+        self.out.changed.notify();
         Ok(outgoing)
     }
 
@@ -3223,6 +3620,8 @@ impl<'o> Indexer<'o> {
         };
         sink.end_syntax(status, end)?;
         self.store().flush()?;
+        // Journal tronqué par l'écrivain, sans attendre (WORK.MAX.01).
+        self.store().index_done()?;
         let committed: Vec<(u16, u32)> = self
             .out
             .read()
@@ -3407,10 +3806,18 @@ impl IndexSink for OwnedSink {
 
 /// Source vue par l'indexeur : une lecture courte avant la taille d'ouverture est une
 /// troncature. Les octets lus avant sont rendus (le scanner les traite, puis s'arrête) et
-/// l'erreur est retenue : celle de la source à la relecture, sinon `Truncated`.
+/// l'erreur est retenue, avec l'offset de la lecture en échec : celle de la source à la
+/// relecture, sinon `Truncated`.
+///
+/// Lecture qui atteint un segment en échec d'une ressource segmentée (le contrat de [`ReadAt`]
+/// fait échouer toute la lecture) : ses octets sains, jusqu'au début de ce segment
+/// ([`ReadAt::failure_start`]), sont relus et rendus avant que l'erreur soit retenue ; sans quoi
+/// la fin du segment sain précédent serait perdue de l'index sans être marquée.
 pub(crate) struct Guarded<'s> {
     inner: &'s dyn ReadAt,
-    failure: Mutex<Option<IoError>>,
+    failure: Mutex<Option<(u64, IoError)>>,
+    /// Offset de la dernière lecture rendue en erreur (`u64::MAX` : aucune).
+    failed_at: AtomicU64,
 }
 
 impl<'s> Guarded<'s> {
@@ -3418,19 +3825,38 @@ impl<'s> Guarded<'s> {
         Guarded {
             inner,
             failure: Mutex::new(None),
+            failed_at: AtomicU64::new(u64::MAX),
         }
     }
 
-    fn fail(&self, e: IoError) {
+    fn fail(&self, at: u64, e: IoError) {
         let mut f = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
-        f.get_or_insert(e);
+        f.get_or_insert((at, e));
     }
 
-    pub(crate) fn take_failure(&self) -> Option<IoError> {
+    /// Erreur retenue et l'offset de la lecture en échec.
+    pub(crate) fn take_failure(&self) -> Option<(u64, IoError)> {
         self.failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    /// Offset de la dernière lecture rendue en erreur.
+    pub(crate) fn take_failed_at(&self) -> Option<u64> {
+        Some(self.failed_at.swap(u64::MAX, Ordering::Relaxed)).filter(|&a| a != u64::MAX)
+    }
+
+    /// Après une lecture en échec qui commençait à `at` (erreur `e`) : octet où reprendre, si
+    /// la source le permet (segment perdu d'une ressource segmentée, `Source::resume_after`, qui
+    /// y déclare une discontinuité) ; toujours au-delà de `at`.
+    pub(crate) fn resume(&self, at: u64, e: &IoError) -> Option<u64> {
+        if !matches!(e, IoError::Net { .. } | IoError::Truncated { .. }) {
+            return None;
+        }
+        self.inner
+            .resume_point(at)
+            .filter(|&r| r > at && r <= self.len())
     }
 }
 
@@ -3441,25 +3867,47 @@ impl ReadAt for Guarded<'_> {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         let avail = self.len().saturating_sub(offset);
-        let want = usize::try_from(avail).map_or(buf.len(), |a| a.min(buf.len()));
+        let mut want = usize::try_from(avail).map_or(buf.len(), |a| a.min(buf.len()));
         let mut done = 0;
+        // Segment en échec atteint par la lecture : (son début, l'erreur), retenue une fois ses
+        // octets sains relus.
+        let mut deferred = None;
         while done < want {
             let at = offset + done as u64;
             match self.inner.read_at(at, &mut buf[done..want]) {
                 Ok(0) => {
-                    self.fail(IoError::Truncated {
-                        expected_len: self.len(),
-                        actual_len: at,
-                    });
+                    self.fail(
+                        at,
+                        IoError::Truncated {
+                            expected_len: self.len(),
+                            actual_len: at,
+                        },
+                    );
                     break;
                 }
                 Ok(n) => done += n,
-                Err(e) if done == 0 => return Err(e),
                 Err(e) => {
-                    self.fail(e);
+                    let end = offset + want as u64;
+                    if deferred.is_none()
+                        && let Some(s) = self.inner.failure_start(at).filter(|&s| s > at && s < end)
+                    {
+                        want = usize::try_from(s - offset).unwrap_or(want);
+                        deferred = Some((s, e));
+                        continue;
+                    }
+                    if done == 0 && deferred.is_none() {
+                        self.failed_at.store(at, Ordering::Relaxed);
+                        return Err(e);
+                    }
+                    self.fail(at, e);
                     break;
                 }
             }
+        }
+        if let Some((s, e)) = deferred
+            && done == want
+        {
+            self.fail(s, e);
         }
         Ok(done)
     }
@@ -3528,7 +3976,7 @@ fn index_then(
         }
     }
     let _ended = Ended(out);
-    let mut obs = Observers::new(observers);
+    let mut obs = Observers::new(observers, opts);
     let r = index_pass(src, start, out, opts, sink, cancel, after, &mut obs);
     if let Err(e) = &r {
         let status = if matches!(e, IndexError::Cancelled) {
@@ -3573,7 +4021,8 @@ fn halt(
     e
 }
 
-#[allow(clippy::too_many_arguments)]
+// Boucle de la passe en un seul endroit (contrôles, lecture, reprise, fin).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn index_pass(
     src: &dyn ReadAt,
     start: u64,
@@ -3590,10 +4039,11 @@ fn index_pass(
     let guarded = Guarded::new(src);
     let format = out.format();
     let mut scanner = PacketScanner::new(&guarded, format, start, None).with_block(opts.chunk_size);
-    let mut ix = Indexer::new(out, opts.syntax);
+    let mut ix = Indexer::new(out, opts.syntax, &opts.discontinuities)
+        .with_soft_boundaries(&opts.soft_boundaries);
     let mut checks = Checks::new(start, opts);
     let mut done = start;
-    let observed = !obs.is_empty();
+    let observed = obs.wants_events();
     let mut held = BadSyncRun::new(format.size() as u64);
     #[cfg(feature = "test-hooks")]
     let mut first_check = true;
@@ -3657,17 +4107,29 @@ fn index_pass(
                 Ok::<(), StoreError>(())
             })
         });
-        match step_result {
+        // Lecture en échec (fin de données courte comprise) : reprise là où la source
+        // l'indique (segment perdu sauté, discontinuité déclarée à la reprise), sinon arrêt.
+        let failed = match step_result {
             Ok(Some(r)) => {
                 r?;
                 ix.flush_syntax(sink);
+                continue;
             }
-            Ok(None) => break,
-            Err(e) => return Err(halt(&mut ix, obs, sink, done, IndexError::Io(e))),
-        }
+            Ok(None) => guarded.take_failure(),
+            Err(e) => Some((guarded.take_failed_at().unwrap_or(done), e)),
+        };
+        let Some((at, e)) = failed else { break };
+        let Some(at) = guarded.resume(at, &e) else {
+            return Err(halt(&mut ix, obs, sink, done, IndexError::Io(e)));
+        };
+        held.clear();
+        scanner.restart(at);
     }
-    if let Some(e) = guarded.take_failure() {
-        return Err(halt(&mut ix, obs, sink, done, IndexError::Io(e)));
+    // Annulation demandée après le dernier point de contrôle (par un observateur qui y a vu la
+    // borne de l'espace de travail, ou pendant la fin du flux) : arrêt comme au cours de la
+    // passe, jamais un index complet.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(halt(&mut ix, obs, sink, done, IndexError::Cancelled));
     }
     ix.finish(sink);
     ix.flush_syntax(sink);
@@ -3748,7 +4210,10 @@ pub(crate) fn spawn_index_then(
     after: AfterIndex,
     observers: Vec<Box<dyn PacketObserver>>,
 ) -> IndexHandle {
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = opts
+        .cancel
+        .clone()
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let flag = cancel.clone();
     let index = Arc::clone(&out);
     // Fil qui ne démarre pas : la fermeture est lâchée, le garde prévient les observateurs.
@@ -3757,7 +4222,7 @@ pub(crate) fn spawn_index_then(
         .name("ma-index".into())
         .spawn(move || {
             let mut observers = pending.take();
-            index_then(
+            let r = index_then(
                 &*src,
                 start,
                 &out,
@@ -3766,7 +4231,15 @@ pub(crate) fn spawn_index_then(
                 &flag,
                 after,
                 &mut observers,
-            )
+            );
+            // Arrêt sur annulation (fermeture, borne de l'espace de travail) : une fois les
+            // messages du puits envoyés, le journal `-wal` est tronqué comme à la fin
+            // (WORK.MAX.01) ; sans effet sur une base supprimée.
+            if matches!(r, Err(IndexError::Cancelled)) {
+                drop(sink);
+                let _ = out.store().index_done();
+            }
+            r
         });
     let (thread, spawn_error) = match spawned {
         Ok(t) => (Some(t), None),
@@ -3801,6 +4274,10 @@ fn reissue(e: &IndexError) -> IndexError {
             IoError::Modified => IoError::Modified,
             IoError::InvalidData(s) => IoError::InvalidData(s),
             IoError::Os(e) => IoError::Os(os(e)),
+            IoError::Net { kind, url } => IoError::Net {
+                kind: kind.clone(),
+                url: url.clone(),
+            },
         }),
         IndexError::Store(s) => IndexError::Store(match s {
             StoreError::Sqlite(e) => StoreError::Io(std::io::Error::other(e.to_string())),
@@ -3819,6 +4296,8 @@ fn reissue(e: &IndexError) -> IndexError {
                 track: *track,
                 idx: *idx,
             },
+            StoreError::Busy => StoreError::Busy,
+            StoreError::WorkspaceFull => StoreError::WorkspaceFull,
         }),
     }
 }
@@ -3928,6 +4407,38 @@ mod tests {
     const SEQ_EXT: [u8; 7] = [0xB5, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00];
     const SLICE: [u8; 4] = [0x01, 0x2B, 0x7E, 0x7F];
     const PMT_PID: u16 = 0x1000;
+
+    /// Historique des déclarations sous une PAT hostile (10 000 programmes, deux jeux
+    /// disjoints alternés, flux changeant à chaque génération) : coût de chaque suivi en
+    /// O(P log P), mémoire bornée par `MAX_DECLARED`. Avant le correctif (recherche linéaire
+    /// par programme et différence quadratique), ce test durait des heures.
+    #[ma_trace::covers("SEG.DISC.02")]
+    #[test]
+    fn declarations_bounded_with_many_programs() {
+        const P: u16 = 10_000;
+        let t0 = std::time::Instant::now();
+        let mut d = Declarations::default();
+        for g in 0..300u16 {
+            let base = (g % 2) * P;
+            d.follow_programs(
+                (base..base + P).map(|n| (n, vec![(0x100 + g % 3, true), (0x200, false)])),
+                u64::from(g) * 188,
+            );
+        }
+        assert!(d.stored <= MAX_DECLARED, "{}", d.stored);
+        assert!(d.stored > MAX_DECLARED - 4, "{}", d.stored);
+        assert!(
+            d.programs
+                .values()
+                .all(|l| l.len() <= MAX_EPOCHS_PER_PROGRAM)
+        );
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        // Avant le plafond : programme 0 présent à la génération 0, retiré (entrée vide) à la 1.
+        assert_eq!(d.program_of_video_at(0x100, 0), Some(0));
+        assert!(d.retired(0, 0x100, 188));
+        assert!(!d.retired(0, 0x100, 0));
+        assert_eq!(d.program_of_video_at(0x101, 188), Some(P));
+    }
 
     fn unit(bytes: &[u8]) -> Vec<u8> {
         let mut v = vec![0, 0, 1];
@@ -6237,7 +6748,7 @@ mod tests {
             ts.packets.push(packet(PCR_PID, false, 0, Some(af), &[]));
         }
         let out = TsIndex::for_test(PacketFormat::Ts188, 0);
-        let mut ix = Indexer::new(&out, SyntaxLevel::Full);
+        let mut ix = Indexer::new(&out, SyntaxLevel::Full, &Discontinuities::empty());
         let mut sink = VecSink::default();
         for (i, raw) in ts.packets.iter().enumerate() {
             let sp = ScannedPacket {
@@ -6924,7 +7435,7 @@ mod tests {
         for level in [SyntaxLevel::Full, SyntaxLevel::IndexOnly] {
             let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
             let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
-            let file = ma_io::FileSource::open(&path).unwrap();
+            let file = ma_io::Source::File(ma_io::FileSource::open(&path).unwrap());
             let mut f = crate::TsFile::start_with_syntax(
                 file,
                 PacketFormat::Ts188,
@@ -7024,7 +7535,7 @@ mod tests {
             marks: Arc::clone(&marks),
         };
         let mut f = crate::TsFile::start_with_syntax(
-            ma_io::FileSource::open(&path).unwrap(),
+            ma_io::Source::File(ma_io::FileSource::open(&path).unwrap()),
             PacketFormat::Ts188,
             0,
             Arc::clone(&store),
@@ -7148,7 +7659,7 @@ mod tests {
         let path = dir.path().join("sps.ts");
         std::fs::write(&path, sps_in_third_packet(0).bytes()).unwrap();
         let mut f = crate::TsFile::start(
-            ma_io::FileSource::open(&path).unwrap(),
+            ma_io::Source::File(ma_io::FileSource::open(&path).unwrap()),
             PacketFormat::Ts188,
             0,
             Arc::clone(&store),

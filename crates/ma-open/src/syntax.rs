@@ -1019,7 +1019,7 @@ mod tests {
             .create_store(ma_store::StoreOptions::default())
             .unwrap();
         let mut f = crate::EsFile::start_with_syntax(
-            ma_io::FileSource::open(&path).unwrap(),
+            ma_io::Source::File(ma_io::FileSource::open(&path).unwrap()),
             Codec::H264,
             store,
             ma_es::SyntaxLevel::Full,

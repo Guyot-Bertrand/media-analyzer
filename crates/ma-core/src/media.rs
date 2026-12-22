@@ -91,6 +91,9 @@ pub enum AuReadError {
     Modified,
     /// Base de travail supprimée.
     Discarded,
+    /// Lecture annulée (requête réseau interrompue par la fermeture du média ou le changement de
+    /// variante) : un arrêt voulu, jamais un échec.
+    Cancelled,
     /// Autre erreur : genre d'entrée-sortie et détail (non traduit, pour le diagnostic).
     Other {
         kind: std::io::ErrorKind,
@@ -110,6 +113,7 @@ impl std::fmt::Display for AuReadError {
             ),
             AuReadError::Modified => f.write_str("fichier modifié depuis l'ouverture"),
             AuReadError::Discarded => f.write_str("base supprimée"),
+            AuReadError::Cancelled => f.write_str("lecture annulée"),
             AuReadError::Other { kind, detail } => write!(f, "lecture ({kind}) : {detail}"),
         }
     }

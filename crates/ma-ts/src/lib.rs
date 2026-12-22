@@ -14,6 +14,7 @@ mod bad_sync;
 mod clock;
 mod epochs;
 mod es_read;
+mod events;
 mod file;
 mod index;
 mod messages;
@@ -37,6 +38,7 @@ pub use align::{AlignError, MUX_SKEW_LIMIT_S};
 pub use clock::ArrivalClock;
 pub use epochs::{Epoch, Epochs};
 pub use es_read::{EsMap, read_entry, read_es};
+pub use events::{ID3_SCHEME, LONG_SECTION, MAX_TS_EVENTS, SCTE35_SCHEME, id3_frames};
 pub use file::TsFile;
 pub use index::{
     AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, RECORD_BYTES,
@@ -46,6 +48,7 @@ pub use index::{
 pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).
 pub use ma_es::SyntaxLevel;
+pub use ma_io::REVALIDATE_EVERY;
 pub use messages::MESSAGES;
 pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
@@ -56,12 +59,12 @@ pub use pes::{
     EsChunk, EsPos, MAX_AU_BYTES, PesAssembler, PesError, PesHeader, PesStart, parse_pes_header,
 };
 pub use psi::{Section, SectionAssembler, crc32_mpeg2};
-pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe};
-pub use source::{REVALIDATE_EVERY, TsAuSource, io_read_error, store_read_error};
+pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe, probe_source};
+pub use source::{TsAuSource, io_read_error, store_read_error};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
 pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{
-    AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, parse_pat,
-    parse_pmt, parse_sdt, stream_kind,
+    AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, is_id3,
+    parse_pat, parse_pmt, parse_sdt, stream_kind,
 };
 pub use tracks::{MARGIN_TICKS, MAX_SEGMENTS_PER_TRACK, stream_unit};

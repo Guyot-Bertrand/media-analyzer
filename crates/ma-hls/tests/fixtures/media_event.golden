@@ -1,0 +1,3 @@
+media version=Some(3) target=Some(4) seq=0 disc_seq=0 type=Some(Event) endlist=true independent_segments=false live=true
+  segment l5 #0 http://h/p/q/s0.ts dur=4 range=None disc=false pdt=None map=None
+finding l1 Warning hls-live-playlist []

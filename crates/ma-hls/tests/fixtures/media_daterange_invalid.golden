@@ -1,0 +1,11 @@
+media version=Some(3) target=Some(6) seq=0 disc_seq=0 type=None endlist=true independent_segments=false live=false
+  segment l9 #0 http://h/p/q/s0.ts dur=6 range=None disc=false pdt=None map=None
+  daterange l4 seg0 id="" class=None start="2026-12-19T10:00:00Z" end=None dur=None planned=None out=None in=None cmd=None end_on_next=false
+  daterange l5 seg0 id="b" class=None start="" end=None dur=None planned=None out=None in=None cmd=None end_on_next=false
+  daterange l6 seg0 id="c" class=None start="2026-12-19T10:00:10Z" end=Some("2026-12-19T10:00:05Z") dur=None planned=None out=None in=None cmd=None end_on_next=false
+  daterange l7 seg0 id="d" class=None start="2026-12-19T10:00:10Z" end=None dur=Some(-1.5) planned=None out=None in=None cmd=None end_on_next=false
+  daterange l8 seg0 id="e" class=None start="2026-12-19T10:00:10.5+01:00" end=Some("2026-12-19T09:00:11Z") dur=Some(0.5) planned=None out=None in=None cmd=None end_on_next=false
+finding l4 Error hls-daterange-invalid [("id", Text("none")), ("reason", Text("missing-id"))]
+finding l5 Error hls-daterange-invalid [("id", Text("b")), ("reason", Text("missing-start-date"))]
+finding l6 Error hls-daterange-invalid [("id", Text("c")), ("reason", Text("end-before-start"))]
+finding l7 Error hls-daterange-invalid [("id", Text("d")), ("reason", Text("negative-duration"))]

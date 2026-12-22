@@ -164,7 +164,11 @@ impl Core {
         let available = transport::available(media.as_ref());
         if let Some(k) = kinds.iter().find(|k| !available.contains(k)) {
             return Err(convert::unsupported(match k {
-                AnalysisKind::Tr101290 | AnalysisKind::Bitrate => UnsupportedReason::NoTransport,
+                // Le contrôle du manifeste n'est pas lancé par `start_analysis` : il tourne avec
+                // l'état de manifeste du moteur (Tâche 14), jamais « disponible » ici.
+                AnalysisKind::Tr101290 | AnalysisKind::Bitrate | AnalysisKind::Manifest => {
+                    UnsupportedReason::NoTransport
+                }
                 AnalysisKind::Syntax => UnsupportedReason::NoSyntax,
             }));
         }

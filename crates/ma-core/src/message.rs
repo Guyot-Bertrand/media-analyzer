@@ -21,6 +21,8 @@ pub enum Family {
     Tr101290,
     /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
     Syntax,
+    /// Manifestes HLS (sous-famille : « Parsing » pour la lecture et la syntaxe, `ma-hls`).
+    Hls,
 }
 
 /// Valeur de paramètre. `Text` ne porte que des noms normatifs ou des chemins, jamais de phrase.
@@ -40,6 +42,26 @@ pub enum ArrivalSource {
     /// Extrapolée d'après les PCR.
     Estimated,
 }
+
+/// Paramètres de contexte réservés : ils situent un message (renvoi vers une ligne de manifeste,
+/// une variante, un segment) sans faire partie de sa phrase. Tout message les accepte sans les
+/// déclarer dans [`MsgDef::params`] ; les catalogues ne les citent pas (`check_catalog` les
+/// ignore) et Fluent ignore une variable non citée.
+///
+/// - `playlist` : playlist du manifeste, `"master"`, `"variant:<n>"` ou `"rendition:<n>"` ;
+/// - `line` : ligne de cette playlist (à partir de 1) ;
+/// - `variant` : rang de la variante ;
+/// - `segment` : rang du segment dans la variante ;
+/// - `uri` : URI de la ressource en cause ;
+/// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste.
+pub const CONTEXT_PARAMS: &[&str] = &[
+    "playlist",
+    "line",
+    "variant",
+    "segment",
+    "uri",
+    "reconstructed",
+];
 
 /// Déclaration d'un message : identifiant Fluent (`[a-z][a-z0-9-]*`) et noms de variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,16 +121,44 @@ impl Message {
         }
     }
 
-    /// Ajoute un paramètre ; le nom doit être déclaré dans `MsgDef::params` (vérifié en debug).
+    /// Ajoute un paramètre ; le nom doit être déclaré dans `MsgDef::params` ou être un paramètre
+    /// de contexte ([`CONTEXT_PARAMS`]) (vérifié en debug).
     #[must_use]
     pub fn param(mut self, name: &'static str, v: Param) -> Message {
         debug_assert!(
-            self.declared.contains(&name),
+            self.declared.contains(&name) || CONTEXT_PARAMS.contains(&name),
             "paramètre `{name}` non déclaré pour le message `{}`",
             self.id
         );
         self.params.push((name, v));
         self
+    }
+
+    /// Ligne de manifeste (paramètres de contexte `playlist` et `line`) : renvoi vers la vue
+    /// Manifeste. `playlist` : `"master"`, `"variant:<n>"` ou `"rendition:<n>"`.
+    #[must_use]
+    pub fn at_manifest(self, playlist: &str, line: u32) -> Message {
+        self.param("playlist", Param::Text(playlist.to_owned()))
+            .param("line", Param::UInt(u64::from(line)))
+    }
+
+    /// L'élément vient d'une reconstitution (paramètre de contexte `reconstructed`, valeur
+    /// `"true"`), pas du manifeste.
+    #[must_use]
+    pub fn reconstructed(self) -> Message {
+        self.param("reconstructed", Param::Text("true".to_owned()))
+    }
+
+    /// Défaut de continuité (CC, PCR, PTS) levé à une limite qui touche un segment reconstitué
+    /// (`soft_boundaries`) : une discontinuité a pu disparaître avec la fenêtre du manifeste.
+    /// Une erreur devient un avertissement, et le message porte `reconstructed` (« discontinuité
+    /// éventuellement non déclarée : segment reconstitué »).
+    #[must_use]
+    pub fn at_soft_boundary(mut self) -> Message {
+        if self.severity == Severity::Error {
+            self.severity = Severity::Warning;
+        }
+        self.reconstructed()
     }
 
     /// Position (octet) dans le fichier.
@@ -237,6 +287,45 @@ mod tests {
             (m.packet, m.program, m.arrival, m.cause),
             (Some(1_010), Some(3), Some(-27_000_000), Some(cause))
         );
+    }
+
+    #[test]
+    fn context_params_need_no_declaration() {
+        let m = Message::new(&DEF, Severity::Error, Family::Hls, "Parsing")
+            .param("expected", Param::UInt(1))
+            .at_manifest("variant:2", 14)
+            .param("segment", Param::UInt(3));
+        assert_eq!(
+            m.params,
+            vec![
+                ("expected", Param::UInt(1)),
+                ("playlist", Param::Text("variant:2".into())),
+                ("line", Param::UInt(14)),
+                ("segment", Param::UInt(3)),
+            ]
+        );
+    }
+
+    #[test]
+    fn soft_boundary_downgrades_errors_only() {
+        let e = Message::new(&DEF, Severity::Error, Family::Tr101290, "p1").at_soft_boundary();
+        assert_eq!(e.severity, Severity::Warning);
+        assert_eq!(
+            e.params,
+            vec![("reconstructed", Param::Text("true".into()))]
+        );
+        let w = Message::new(&DEF, Severity::Warning, Family::Tr101290, "p2").at_soft_boundary();
+        assert_eq!(w.severity, Severity::Warning);
+        let i = Message::new(&DEF, Severity::Info, Family::Hls, "Variant").at_soft_boundary();
+        assert_eq!(i.severity, Severity::Info);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "non déclaré")]
+    fn undeclared_params_still_panic_in_debug() {
+        let _ = Message::new(&DEF, Severity::Error, Family::Hls, "Parsing")
+            .param("bogus", Param::UInt(1));
     }
 
     #[test]

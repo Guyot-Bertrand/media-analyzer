@@ -487,7 +487,8 @@ fn failed_open_carries_a_typed_error() {
     assert_eq!(
         e,
         ApiError::Io {
-            kind: IoKind::NotFound
+            kind: IoKind::NotFound,
+            net: None
         }
     );
     assert!(catalogued(&e), "{:?}", e.message());
@@ -1105,6 +1106,7 @@ fn index_failure_after_ready_fails_the_index_job() {
     let info = wait_job(&t.rx, job, WAIT);
     let modified = Some(ApiError::Io {
         kind: IoKind::Modified,
+        net: None,
     });
     assert_eq!(info.state, JobState::Failed);
     assert_eq!(info.error, modified);
@@ -1157,6 +1159,25 @@ fn mute_setting_is_applied_at_open() {
         let s = t.open(&path, None);
         assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
         assert_eq!(write_twenty(&t, s), expected, "mute_after = {mute}");
+    }
+}
+
+#[test]
+#[ma_trace::covers("RPT.MUTE.02")]
+fn mute_setting_change_reaches_the_open_session() {
+    let src = FakeSource::closed_gops(1, 5, 0);
+    let t = engine_with_fake(&src, true);
+    let path = fake_file(t.files.path(), &src);
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let media = t.test_media(s).expect("média");
+    let store = media.store();
+    assert_eq!(store.mute_after(), Some(1_000));
+    for (mute, expected) in [(5, Some(5)), (0, None)] {
+        let mut st = t.settings();
+        st.report.mute_after = mute;
+        t.set_settings(st).expect("réglages");
+        assert_eq!(store.mute_after(), expected, "mute_after = {mute}");
     }
 }
 

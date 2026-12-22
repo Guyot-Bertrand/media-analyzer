@@ -30,7 +30,6 @@ use crate::api::{
     RootInfo,
 };
 use crate::convert;
-use crate::fluent::Renderer;
 use crate::hooks::{ExportHook, ExportPoint};
 use crate::report::{self, Locator};
 use crate::sched::JobCtx;
@@ -226,7 +225,7 @@ pub(crate) fn run(
             Format::Csv
         }
         ExportFormat::Text => {
-            let t = text::TextExport::new(Renderer::new(job.locale));
+            let t = text::TextExport::new(job.locale);
             // Origine de l'heure d'arrivée, dite par la racine du fichier (TS seulement).
             let arrival = match convert::root(job.media.format()) {
                 RootInfo::TransportStream { arrival, .. } => Some(arrival),
@@ -238,6 +237,7 @@ pub(crate) fn run(
                 &job.export.filter,
                 &counts,
                 arrival,
+                job.media.ott().map(|o| o.manifest.as_ref()),
             );
             file.writer()
                 .write_all(header.as_bytes())

@@ -21,7 +21,7 @@ struct Chunk {
 
 /// Source du fichier du corpus, format, 1er offset, PID vidéo et chunks du PID vidéo.
 struct Loaded {
-    src: ma_io::FileSource,
+    src: ma_io::Source,
     format: PacketFormat,
     pid: u16,
     chunks: Vec<Chunk>,

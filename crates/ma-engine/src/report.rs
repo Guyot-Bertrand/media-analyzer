@@ -23,8 +23,8 @@ use std::sync::Arc;
 use ma_core::{AuSource, CauseKind, Family};
 use ma_open::{FrameAt, MediaFile};
 use ma_store::{
-    FrameScope, MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, ReadLane,
-    RunKind, RunScope, Store, StoredMessage,
+    FrameScope, ManifestSel, MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel,
+    ReadLane, RunKind, RunScope, Store, StoredMessage,
 };
 use ma_tr101290::indicator_of;
 use ma_ts::TsStructure;
@@ -54,6 +54,7 @@ pub(crate) fn family(f: Family) -> FamilyName {
         Family::Decode => FamilyName::Decode,
         Family::Tr101290 => FamilyName::Tr101290,
         Family::Syntax => FamilyName::Syntax,
+        Family::Hls => FamilyName::Hls,
     }
 }
 
@@ -65,6 +66,7 @@ fn store_family(f: FamilyName) -> Family {
         FamilyName::Decode => Family::Decode,
         FamilyName::Tr101290 => Family::Tr101290,
         FamilyName::Syntax => Family::Syntax,
+        FamilyName::Hls => Family::Hls,
     }
 }
 
@@ -92,6 +94,10 @@ pub(crate) fn message_filter(f: &ReportFilter) -> MessageFilter {
             .collect(),
         ids: f.ids.clone(),
         text: f.text.clone(),
+        manifest: f.manifest.map(|m| ManifestSel {
+            playlist: crate::ott::playlist_key(m.playlist),
+            line: m.line,
+        }),
         runs: RunScope::Current,
     }
 }
@@ -111,9 +117,14 @@ pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCounts {
 pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
     let mut runs: Vec<u32> = std::iter::once(0)
         .chain(
-            [RunKind::Tr, RunKind::Bitrate, RunKind::Syntax]
-                .into_iter()
-                .filter_map(|k| store.current_run(k)),
+            [
+                RunKind::Tr,
+                RunKind::Bitrate,
+                RunKind::Syntax,
+                RunKind::Manifest,
+            ]
+            .into_iter()
+            .filter_map(|k| store.current_run(k)),
         )
         .collect();
     runs.sort_unstable();
@@ -460,6 +471,8 @@ impl<'a> Locator<'a> {
                 CauseKind::TransportLoss => CauseRef::TransportLoss { packet: c.packet },
             }),
             arrival_source: m.arrival_source.map(convert::arrival_source),
+            segment: crate::ott::message_segment(self.media, &m.params, m.offset),
+            manifest: crate::ott::message_manifest_pos(&m.params),
         })
     }
 }
@@ -478,6 +491,7 @@ mod tests {
             Family::Decode,
             Family::Tr101290,
             Family::Syntax,
+            Family::Hls,
         ] {
             assert_eq!(store_family(family(f)), f);
         }
@@ -492,6 +506,10 @@ mod tests {
             pids: vec![PidFilter::Pid { pid: 0x101 }, PidFilter::None],
             ids: vec!["ts-cc-gap".to_owned()],
             text: Some("continuité".to_owned()),
+            manifest: Some(crate::api::ManifestPos {
+                playlist: crate::api::ManifestRef::Rendition { rendition: 3 },
+                line: 12,
+            }),
         });
         assert_eq!(
             f.severities,
@@ -504,6 +522,13 @@ mod tests {
         assert_eq!(f.families, vec![Family::Tr101290]);
         assert_eq!(f.pids, vec![PidSel::Pid(0x101), PidSel::None]);
         assert_eq!(f.runs, RunScope::Current);
+        assert_eq!(
+            f.manifest,
+            Some(ManifestSel {
+                playlist: "rendition:3".to_owned(),
+                line: 12
+            })
+        );
         assert!(message_filter(&ReportFilter::default()).is_plain());
     }
 

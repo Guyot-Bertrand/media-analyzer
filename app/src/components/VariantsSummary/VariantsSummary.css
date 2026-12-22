@@ -1,0 +1,240 @@
+/* Onglet Variantes (VariantsSummary.dc.html) : bandeau du manifeste, tableau des variantes et
+   rendus (cadre arrondi), mini-frise de l'alignement des segments, ligne injoignable teintée
+   d'erreur. Couleurs : jetons de tokens.css seulement. */
+.vs {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  outline-offset: -2px;
+}
+
+.vs-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--space-4);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.vs-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.vs-file {
+  font-size: var(--fs-mono);
+  color: var(--text-2);
+}
+
+.vs-fact {
+  color: var(--text-3);
+}
+
+.vs-fact strong {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.vs-spacer {
+  flex: 1;
+}
+
+.vs-notice {
+  flex: none;
+  padding: 6px 14px;
+  color: var(--err);
+  background: var(--err-bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.vs-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px;
+}
+
+.vs-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  overflow: clip;
+}
+
+.vs-table th,
+.vs-table td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.vs-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.vs-table thead th {
+  font-weight: 500;
+  font-size: var(--fs-small);
+  color: var(--text-3);
+  background: var(--bg-2);
+}
+
+.vs-table tbody th {
+  font-weight: 600;
+}
+
+.vs-num {
+  text-align: right;
+}
+
+.vs-table .vs-num {
+  text-align: right;
+}
+
+.vs-row[aria-current="true"] > * {
+  background: var(--bg-selected);
+}
+
+.vs-unreachable > * {
+  background: var(--err-bg);
+}
+
+.vs-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vs-state .mono {
+  font-size: var(--fs-small);
+  color: var(--text-2);
+}
+
+.vs-none {
+  color: var(--text-3);
+}
+
+.vs-error {
+  color: var(--err);
+}
+
+.vs-align {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vs-strip {
+  width: 120px;
+  height: 12px;
+  display: flex;
+}
+
+.vs-strip-cell {
+  flex: 1;
+  border-left: 2px solid var(--text-2);
+  background: var(--bg-3);
+}
+
+.vs-strip-cell.vs-strip-out {
+  border-left: 3px solid var(--err);
+  background: var(--err-bg);
+}
+
+.vs-align-text {
+  font-size: var(--fs-small);
+  color: var(--text-2);
+}
+
+.vs-align-bad {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--err);
+}
+
+.vs-action {
+  text-align: right;
+}
+
+.vs-table .vs-action {
+  text-align: right;
+}
+
+.vs-button {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-3);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vs-button[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.vs-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-2);
+}
+
+.vs-pending-text {
+  font-size: var(--fs-small);
+}
+
+.vs-analyzed {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.vs-m9 {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-control);
+  color: var(--text-disabled);
+}
+
+.vs-foot {
+  margin: 10px 2px 0;
+  font-size: var(--fs-small);
+  color: var(--text-3);
+}
+
+.vs-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.vs-col-sub {
+  display: block;
+  font-weight: 400;
+  color: var(--text-3);
+}

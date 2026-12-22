@@ -1,0 +1,113 @@
+# Interface : URL, arbre OTT, segments, manifeste (lot M8, M8a)
+
+- id: UI.URL.01
+  title: Ouvrir une URL
+  description: Une entrée du menu Fichier, avec raccourci, ouvre une boîte de saisie qui valide la forme de l'URL ; les URL entrent dans les fichiers récents.
+  domain: F14
+  lot: M8
+  acceptance:
+    - L'entrée « Ouvrir une URL » du menu Fichier a un raccourci.
+    - Une URL mal formée est refusée dans la boîte, avec un message ; une URL http ou https valide est acceptée.
+    - Une URL ouverte apparaît dans les fichiers récents et se rouvre depuis la liste.
+    - Le glisser-déposer d'une URL n'est pas exigé.
+  levels: [ui, e2e]
+  source: spec M8 §3.5 ; plan M8a, Tâche 15
+  status: implemented
+
+- id: UI.MANIFEST.01
+  title: Vue Manifeste
+  description: Un onglet montre le texte de la playlist maître ou de la playlist média choisie dans l'arbre, avec numéros de ligne et messages du rapport en marge. Les segments reconstitués y sont insérés comme lignes synthétiques.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le texte d'origine s'affiche tel quel, avec ses numéros de ligne.
+    - Cliquer sur un message du rapport qui porte une ligne y mène.
+    - Les lignes reconstituées sont d'un autre style, non numérotées comme le fichier, préfixées « reconstitué », et peuvent être masquées.
+    - Le texte d'origine n'est jamais modifié.
+  levels: [ui]
+  source: spec M8 §3.3 bis, §3.5, §12 ; plan M8a, Tâche 17b
+  status: implemented
+
+- id: UI.OTT.TREE.01
+  title: Arbre de structure d'un contenu OTT
+  description: L'arbre montre le manifeste, ses variantes et ses médias (LED et compteurs par nœud), puis la variante analysée. Les segments n'y figurent pas. « Analyser cette variante » se lance depuis son nœud, et la variante analysée est marquée.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Une VOD de 3 h (1 800 segments par variante, 5 variantes) donne un arbre sans aucun nœud de segment.
+    - « Analyser cette variante » est disponible sur le nœud de chaque variante.
+    - Un contenu chiffré est marqué sur le nœud de sa variante.
+    - Pour un rendu audio séparé, l'interface indique que l'analyse audio arrive avec M9.
+  levels: [ui]
+  source: spec M8 §3.5, §7 ; plan M8a, Tâche 16
+  status: implemented
+
+- id: UI.SEG.TAB.01
+  title: Onglets Variantes et Segments
+  description: L'onglet Segments montre un tableau paginé de la table des segments, avec les sous-onglets Segments, Événements et Alignement ; l'onglet Variantes en donne la synthèse.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le tableau montre n°, URI, début, durée, taille, état avec LED et événements, par pages.
+    - Les événements du manifeste apparaissent sur la ligne du segment où ils tombent, avec la source « manifeste ».
+    - "Un TS n'a pas de boîtes : le détail d'un segment montre ses paquets marquants."
+    - Le sous-onglet Alignement montre l'alignement des segments entre variantes, par rapport à la variante de base.
+    - Sans variante analysée, l'onglet Variantes est celui qui s'ouvre.
+    - "Le détail d'un segment TS montre ses paquets marquants : PAT et PMT en tête, puis les événements (ID3, SCTE-35)."
+  levels: [ui]
+  source: spec M8 §3.5 ; plan M8a, Tâche 17
+  status: implemented
+
+- id: UI.SEG.MARKS.01
+  title: Marques de segments et d'événements sur la barre de position
+  description: La barre de position marque les limites de segment et les événements ; les marques sont cliquables et mènent à l'image correspondante.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque limite de segment et chaque événement placé a sa marque.
+    - Un clic sur une marque va à l'image correspondante.
+    - La zone reconstituée est teintée.
+    - Un événement « non placé » n'a pas de marque.
+  levels: [ui]
+  source: spec M8 §3.5 ; plan M8a, Tâche 18
+  status: implemented
+
+- id: DATA.SEG.01
+  title: Segment et événements d'une image dans le panneau Données
+  description: Le panneau Données d'une image donne son segment (numéro, URI, copiable) et les événements actifs pour elle, trouvés par l'alignement.
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le groupe « Segment » affiche le numéro et l'URI du segment de l'image.
+    - Les événements actifs de l'image sont listés.
+    - Après une discontinuité déclarée, les événements de l'autre côté ne sont pas listés.
+  levels: [ui]
+  source: spec M8 §3.5 ; plan M8a, Tâche 18 ; liens DATA.ALIGN.01
+  status: implemented
+
+- id: UI.SEG.TRANSPORT.01
+  title: "Vue Transport : champs « segment » d'une variante"
+  description: "Pour une variante, la vue Transport montre les champs « segment » de la spécification fonctionnelle (01) : index, 1re image, début, durée, URI. Les vues TR 101 290 et débits restent celles du TS."
+  domain: F14
+  lot: M8
+  acceptance:
+    - Le bandeau segment de la vue Transport donne l'index, la 1re image, le début, la durée et l'URI du segment courant, avec son origine (manifeste ou reconstitué).
+    - Page précédente et page suivante changent de segment.
+    - Pour un fichier qui n'est pas une variante, le bandeau n'apparaît pas.
+    - Les vues TR 101 290 et débits sont inchangées pour une variante TS.
+  levels: [ui]
+  source: spec M8 §3.5 ; 01 (champs segment) ; plan M8a, Tâche 18
+  status: implemented
+
+- id: UI.SET.01
+  title: Réglages Réseau et Espace de travail
+  description: Les réglages ont une section Réseau (délais, fichier de CA ou de certificat, « Ignorer les erreurs de certificat ») et, pour l'espace de travail, la taille maximale, la place occupée et « Vider l'espace de travail ».
+  domain: F14
+  lot: M8
+  acceptance:
+    - Chaque réglage est présent, avec sa valeur par défaut (3 s, 10 s, option désactivée, 20 Gio).
+    - La place occupée est affichée.
+    - Les libellés existent en français et en anglais.
+  levels: [ui]
+  source: spec M8 §3.5 ; plan M8a, Tâche 19
+  status: implemented

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use ma_core::{Family, Message, MessageSink, Param, Severity};
-use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, read_head};
+use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
 
 use crate::messages::{ADAPTATION_LENGTH, RESYNC, TRUNCATED_PACKET};
 use crate::packet::{
@@ -117,6 +117,17 @@ impl<'s> PacketScanner<'s> {
     pub(crate) fn with_block(mut self, block: usize) -> Self {
         self.block = block.clamp(MIN_BLOCK, BLOCK);
         self
+    }
+
+    /// Reprend la lecture à `at` après des octets sautés (segment perdu d'une ressource
+    /// segmentée) : 0x47 attendu à `at`, resynchronisation sinon, comme au départ. La
+    /// numérotation des créneaux continue (les octets sautés n'en consomment pas).
+    pub(crate) fn restart(&mut self, at: u64) {
+        self.pos = at;
+        self.bad_until = 0;
+        self.buf.clear();
+        self.buf_start = at;
+        self.exhausted = false;
     }
 
     fn buf_end(&self) -> u64 {
@@ -434,17 +445,26 @@ fn open_error(e: IoError) -> OpenError {
     }
 }
 
-/// Ouvre `path` et détecte le format dans sa tête (`ma_io::PROBE_BYTES`, lue par
-/// `ma_io::read_head`, seule règle de lecture de tête du moteur, partagée avec le registre de
-/// `ma-open`). Renvoie la source, le format et l'offset du premier octet 0x47.
+/// Ouvre `path` et détecte le format dans sa tête ([`probe_source`] sur le fichier). Renvoie la
+/// source (`Source::File`), le format et l'offset du premier octet 0x47.
 ///
 /// # Errors
 /// `AccessDenied` (lecture refusée), `Empty`, `NotTs`, `Io`.
-pub fn probe(path: &Path) -> Result<(FileSource, PacketFormat, u64), OpenError> {
-    let src = FileSource::open(path).map_err(open_error)?;
-    let head = read_head(&src, PROBE_BYTES)?;
+pub fn probe(path: &Path) -> Result<(Source, PacketFormat, u64), OpenError> {
+    probe_source(Source::File(FileSource::open(path).map_err(open_error)?))
+}
+
+/// Détecte le format dans la tête de `file`, ressource déjà ouverte (fichier, HTTP, segmentée) :
+/// tête de `ma_io::PROBE_BYTES` au plus, lue par `ma_io::read_head`, seule règle de lecture de
+/// tête du moteur, partagée avec le registre de `ma-open`. Renvoie la source, le format et
+/// l'offset du premier octet 0x47.
+///
+/// # Errors
+/// `AccessDenied` (lecture refusée), `Empty`, `NotTs`, `Io`.
+pub fn probe_source(file: Source) -> Result<(Source, PacketFormat, u64), OpenError> {
+    let head = read_head(&file, PROBE_BYTES)?;
     let (format, offset) = detect_format(&head).ok_or(OpenError::NotTs)?;
-    Ok((src, format, offset as u64))
+    Ok((file, format, offset as u64))
 }
 
 #[cfg(test)]

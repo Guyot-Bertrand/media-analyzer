@@ -72,6 +72,8 @@ err-unsupported-not-reference-video = Alignment not possible: no program declare
 err-unsupported-no-reference-frame = No picture at the same instant in the reference video of the program: alignment not possible for this picture.
 err-unsupported-codec = Video codec or profile not supported by the decoder.
 err-unsupported-no-syntax = Syntax not available for this file format.
+err-unsupported-encrypted = Encrypted variant: pictures are indexed and navigable, never decoded.
+err-unsupported-not-ott = Operation only possible on OTT content (HLS manifest).
 err-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
 err-unsupported-other = Operation not supported for this file.
 err-workspace = The working database could not be created or used.
@@ -204,6 +206,8 @@ dlg-unsupported-title = Format not supported yet
 dlg-engine-title = The engine no longer responds
 dlg-failed-title = The operation did not complete
 dlg-choose-file = Choose another file…
+dlg-edit-url = Edit URL…
+dlg-edit-url-tip = Close this message and correct the URL you typed
 dlg-choose-file-tip = Close this message and type the path of another file
 dlg-close-tip = Close this message (Esc)
 dlg-retry-tip = Retry the connection to the engine
@@ -345,6 +349,17 @@ nav-issues-reading = Messages are still being read; try again in a moment.
 nav-issues-truncated = Nothing else among the first { $n } messages read; later ones are not searched.
 bar-markers-truncated = Markers of the first { $n } messages only
 bar-marker-more = { $message } (+{ $more } at the same place)
+bar-events = Variant events
+bar-event = { $n ->
+    [one] { $count } event: Enter to show it in Segments › Events and go to its picture
+   *[other] { $count } events at the same place: Enter to show the first one in Segments › Events and go to its picture
+}
+bar-event-manifest = { $n ->
+    [one] { $count } manifest event: Enter to show it in Segments › Events and go to its picture
+   *[other] { $count } events at the same place, some from the manifest: Enter to show the first one in Segments › Events and go to its picture
+}
+bar-ott-tip = Thin lines: segment boundaries (click to go to the start of the segment). Hatched areas: reconstructed segments. Diamonds above: events
+bar-ott-failed = Segment marks unavailable: { $reason }
 
 ## Panneau Données (DataPanel.dc.html)
 data-title = Data
@@ -367,6 +382,11 @@ data-group-stats = Prediction statistics
 data-group-ts = Transport
 data-group-pos = Position
 data-group-tracks = Other tracks of the picture
+data-group-segment = Segment
+data-group-events = Events active at this picture
+data-group-manifest = Master manifest
+data-group-variant = Selected variant
+data-group-rendition = Selected rendition
 data-codec = Codec
 data-codec-tip = Coding standard of the video stream
 data-profile = Profile
@@ -439,6 +459,77 @@ data-stat-intra = Intra
 data-stat-inter = Inter
 data-stat-skip = Skip / merge
 data-stat-tip = With instrumented decoders (later versions)
+data-tab-manifest = Manifest
+data-tab-manifest-tip = Properties of the master manifest and of the playlist selected in the tree
+data-seg-n = No.
+data-seg-n-tip = Segment rank in the variant (0 = first known segment), out of the number of segments
+data-seg-seq = Sequence
+data-seg-seq-tip = Media sequence number (EXT-X-MEDIA-SEQUENCE + rank, RFC 8216 §4.3.3.2)
+data-seg-uri = URI
+data-seg-uri-tip = Segment file name; click to copy the full URL, without credentials
+data-seg-origin = Origin
+data-seg-origin-tip = Listed: in the manifest. Reconstructed: found on the server, outside the manifest
+data-seg-start = Start
+data-seg-start-tip = Segment start within the variant
+data-seg-duration = Duration
+data-seg-duration-tip = Declared EXTINF duration, or “≈” measured on PTS for a reconstructed segment
+data-seg-duration-declared = { $value } · declared
+data-seg-duration-measured = { $value } · measured
+data-seg-show = Show in Segments
+data-seg-show-tip = Show this segment in the Segments tab table
+data-events-none = No event active at this picture
+data-event-unfold-tip = Unfold: hexadecimal data
+data-event-fold-tip = Fold the data
+data-event-time = Time
+data-event-duration = Duration
+data-event-show = Show in Events
+data-event-show-tip = Show this event in Segments › Events
+data-event-line = Manifest, line { $line }
+data-event-line-tip = Show this event’s tag in the Manifest view
+data-man-url = URL
+data-man-url-tip = Master manifest URL, without credentials
+data-man-format = Format
+data-man-format-tip = Manifest format
+data-man-type = Type
+data-man-type-tip = Live: at least one playlist has no EXT-X-ENDLIST
+data-man-live = Live (no EXT-X-ENDLIST)
+data-man-vod = VOD (closed list)
+data-man-variants = Variants
+data-man-variants-tip = EXT-X-STREAM-INF of the master manifest, including those whose playlist is unreachable
+data-man-variants-value = { $n ->
+    [one] { $count } variant
+   *[other] { $count } variants
+}{ $unreachable ->
+    [0] {""}
+    [one] {" · 1 unreachable"}
+   *[other] {" · "}{ $failed } unreachable
+}
+data-man-renditions = Renditions
+data-man-renditions-tip = EXT-X-MEDIA of the master manifest
+data-man-encryption = Encryption
+data-man-encryption-tip = EXT-X-KEY with a method other than NONE
+data-man-encrypted = encrypted (EXT-X-KEY)
+data-man-clear = none
+data-var-name = Variant
+data-var-name-tip = Variant selected in the tree
+data-var-bandwidth = Bitrate
+data-var-bandwidth-tip = Declared BANDWIDTH (EXT-X-STREAM-INF), in bits per second
+data-var-codecs = Codecs
+data-var-codecs-tip = Declared CODECS (EXT-X-STREAM-INF)
+data-var-listed = Listed duration
+data-var-listed-tip = Sum of the playlist’s EXTINF
+data-var-reconstructed = Reconstructed
+data-var-reconstructed-tip = Known reconstructed segments (found on the server, outside the manifest)
+data-var-access = Playlist
+data-var-access-tip = Reading of the variant playlist
+data-var-reachable = read
+data-var-unreachable = unreachable: { $reason }
+data-rend-name = Name
+data-rend-name-tip = Rendition NAME (EXT-X-MEDIA)
+data-rend-kind = Kind
+data-rend-kind-tip = Rendition TYPE (EXT-X-MEDIA)
+data-rend-language = Language
+data-rend-language-tip = Rendition LANGUAGE (EXT-X-MEDIA)
 data-pid = PID
 data-pid-tip = PID of the picture’s elementary stream
 data-pts = PTS
@@ -502,6 +593,7 @@ report-family-video = Video
 report-family-decode = Decoding
 report-family-tr101290 = TR 101 290
 report-family-syntax = Syntax
+report-family-hls = HLS
 report-subfamily = Subfamily
 report-subfamily-tip = Filter by subfamily, exact name (for example p1, continuity, h264)
 report-search = Search descriptions
@@ -557,6 +649,11 @@ report-empty = No message
 report-empty-body = No message recorded for this file.
 report-empty-filtered = No message matches the filters
 report-empty-filtered-body = Change the filters or the search.
+report-empty-muted = { $n ->
+    [one] { $count } muted occurrence
+   *[other] { $count } muted occurrences
+}
+report-empty-muted-body = They are counted but not listed: past the mute threshold of the settings, further occurrences of the same message are no longer recorded.
 report-empty-running = No message yet
 report-empty-running-body = Analysis running: messages arrive as the analysis proceeds.
 
@@ -647,6 +744,55 @@ tree-stream-audio = { $codec } audio
 # MPEG audio: the codec name already says "audio" ("MPEG audio audio" otherwise).
 tree-stream-audio-mpeg = MPEG audio
 tree-not-analysed = not analyzed
+tree-manifest = Manifest
+tree-variant = Variant { $number }
+tree-manifest-named = { $format } · { $name }
+tree-rendition-audio = Audio
+tree-rendition-video = Video
+tree-rendition-subtitles = Subtitles
+tree-rendition-closed_captions = Closed captions
+tree-rendition-lang = { $kind } { $language }
+tree-rendition-m9 = audio analysis with M9
+tree-live = live
+tree-live-badge = LIVE
+tree-encrypted = Encrypted
+tree-encrypted-tip = Encrypted content: pictures indexed and browsable, never decoded
+tree-analyze-variant = Analyze this variant
+tree-analyze-variant-tip = Index this variant and show it in the views (replaces the analyzed variant)
+tree-analyze-cancel = Cancel
+tree-analyze-cancel-tip = Give up waiting and go back to the manifest
+tree-cancel-failed = Could not go back to the previous analysis: { $reason }
+tree-variant-pending = Analysis waiting for the segments to be reconstructed…
+tree-variant-pending-tip = Analysis requested: it starts once the reconstruction of this variant’s segments is done
+tree-variant-analyzed-tip = Analyzed variant
+tree-variant-error = Playlist unreachable: { $reason }
+tree-variant-error-tip = Variant playlist unreachable: { $reason }
+tree-variant-failed = Analysis refused: { $reason }
+tree-variant-failed-tip = Variant analysis refused: { $reason }
+tree-variant-listed = { $listed } listed
+tree-variant-reconstructed = { $reconstructed } reconstructed
+tree-variant-listed-reconstructed = { $listed } listed + { $reconstructed } reconstructed
+tree-variant-listed-reconstructed-count = { $listed } listed + { $n ->
+    [one] { $count } segment reconstructed
+   *[other] { $count } segments reconstructed
+}
+tree-reconstruct = Reconstruct unlisted segments
+tree-reconstruct-tip = Look on the server for this VOD’s segments missing from the playlist, then analyze the variant with them (Settings › OTT)
+tree-reconstruct-cancel-tip = Give up the reconstruction and go back to the previous analysis
+tree-reconstruct-pending = Reconstructing unlisted segments…
+tree-reconstruct-pending-tip = Reconstruction requested: the variant is analyzed with the segments found once the search is done
+tree-segments-reconstructed = { $n ->
+    [one] { $count } segment reconstructed
+   *[other] { $count } segments reconstructed
+}
+tree-footer-variants = { $n ->
+    [one] { $count } variant
+   *[other] { $count } variants
+}
+tree-footer-renditions = { $n ->
+    [one] { $count } rendition
+   *[other] { $count } renditions
+}
 tree-raw-es = { $codec } elementary stream
 tree-video-info = { $width } × { $height } · { $fps } fps · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
@@ -788,6 +934,29 @@ hex-short = { $n ->
 
 ## Vue Transport (TransportView.dc.html)
 tr-toolbar = Transport view tools
+tr-seg-label = Segment
+tr-seg-prev = Previous segment
+tr-seg-prev-tip = Previous segment: its first picture (Page Up)
+tr-seg-next = Next segment
+tr-seg-next-tip = Next segment: its first picture (Page Down)
+tr-seg-none = { $dir ->
+    [1] No next segment with an indexed picture
+   *[other] No previous segment with an indexed picture
+}
+tr-seg-index = Index
+tr-seg-index-tip = Rank of the current picture’s segment in the variant, out of the number of segments
+tr-seg-of = { $index } of { $total }
+tr-seg-first = First picture
+tr-seg-first-tip = First indexed picture of the segment (decoding order)
+tr-seg-start = Start
+tr-seg-start-tip = Segment start within the variant
+tr-seg-duration = Duration
+tr-seg-duration-tip = Declared EXTINF duration
+tr-seg-duration-measured-tip = Duration measured on PTS (reconstructed segment)
+tr-seg-origin-listed-tip = Segment origin: listed in the manifest
+tr-seg-origin-reconstructed-tip = Segment origin: reconstructed (found on the server, outside the manifest)
+tr-seg-copy = Copy the URL of segment { $uri }
+tr-seg-copy-tip = Copy the segment’s full URL, without credentials
 tr-pid = PID
 tr-pid-tip = Limit indicators to one PID
 tr-program = Program
@@ -956,6 +1125,13 @@ br-frame-pending = Position not indexed yet: the frame at that time will be know
 
 ## Barre d'état (StatusBar.dc.html) et journal du moteur
 status-no-file = No file open
+status-encrypted = Encrypted
+status-encrypted-tip = Encrypted content: pictures indexed and browsable, never decoded
+status-cert-ignored = Certificate ignored
+status-cert-ignored-tip = { $n ->
+    [one] Host opened despite a certificate error (“Ignore certificate errors”, Settings › Network): { $hosts }
+   *[other] Hosts opened despite a certificate error (“Ignore certificate errors”, Settings › Network): { $hosts }
+}
 status-file-tip = Open file: { $path }
 status-size-tip = { $bytes } bytes
 status-format-packet = { $size } B
@@ -1170,7 +1346,7 @@ set-nav-note = Settings open on the section of the current analysis. Sections of
 set-sec-display = Display
 set-sec-display-desc = Language, theme and presentation of numeric values.
 set-sec-logs = Logs
-set-sec-logs-desc = Working folder, report volume and export format.
+set-sec-logs-desc = Report volume and export format.
 set-sec-tr101290 = TS / TR 101 290
 set-sec-tr101290-desc = Transport Stream conformance tests per ETSI TR 101 290. Each test can be disabled; thresholds apply to the next analysis.
 set-sec-video = Video
@@ -1196,7 +1372,6 @@ set-syntax-hex = Show syntax values in hexadecimal by default
 set-syntax-hex-tip = Switch also available in the Syntax view (Ctrl+H)
 set-hex-upper = Uppercase hexadecimal digits
 set-hex-upper-tip = PIDs and hexadecimal values: 0x01F4 rather than 0x01f4 (tree, syntax, transport)
-set-grp-folders = Folders
 set-work-dir = Working folder
 set-work-dir-tip = Working databases of the opened files; empty: default folder. Arrows: suggested folders
 set-work-dir-placeholder = Default folder
@@ -1267,3 +1442,362 @@ set-ovr-indicators = checked indicators
 set-unapplied = Changes made while saving were not applied
 set-invalid = Fix the flagged fields before applying
 set-clamped-title = Values brought back by the engine
+set-sec-network = Network
+set-sec-network-desc = HTTP and HTTPS access to playlists and segments. No request freezes the interface: every wait is visible and cancellable.
+set-sec-workspace = Workspace
+set-sec-workspace-desc = Folder holding the databases of open contents and the cache of downloaded or reconstructed segments.
+set-sec-ott = OTT
+set-sec-ott-desc = HLS sources: reconstruction of live segments and check of segment alignment across variants.
+set-net-grp-timeouts = Timeouts and retries
+set-net-connect = Connection timeout
+set-net-connect-tip = Maximum time to establish the TCP and TLS connection, from { $min } to { $max } ms
+set-net-read = Read timeout
+set-net-read-tip = Maximum time of each read without data, from { $min } to { $max } ms
+set-net-retries = Retries on failure
+set-net-retries-tip = New attempts on network error or HTTP 5xx, from 0 to { $max }
+set-net-grp-certs = Certificates
+set-net-ca = CA or certificate file
+set-net-ca-tip = PEM file added to the system authorities (lab CA, self-signed certificate); empty: system authorities only. Arrows: suggested folders and files
+set-net-ca-placeholder = System authorities only
+set-net-ca-suggestions = Suggested folders and files
+set-net-insecure = Ignore certificate errors
+set-net-insecure-tip = Off by default. For a test server only: the connection is no longer authenticated.
+set-net-insecure-warn = The HTTPS connection is no longer verified: a third party could impersonate the server. Prefer declaring the certificate above. A “Certificate ignored” mark stays visible in the status bar.
+set-net-note = Applies to the next URL opened; the open content is not re-read.
+set-ws-grp-folder = Folder
+set-ws-max = Maximum size
+set-ws-max-tip = Databases and segment cache, from { $min } to { $max } MiB; beyond, indexing stops and results stay partial. Applied at once
+set-ws-max-hint = i.e. { $size }
+set-ws-used = Space used
+set-ws-used-of = { $used } of { $max }
+set-ws-free = { $free } free on disk
+set-ws-used-loading = Reading the space used…
+set-ws-used-failed = Space used unavailable: { $reason }
+set-ws-grp-cleanup = Cleanup
+set-ws-empty = Empty the workspace…
+set-ws-empty-tip = Deletes the databases and the segment cache; asks for confirmation
+set-ws-empty-busy = Unavailable: a content is open. Close it first.
+set-ws-empty-confirm = Delete { $size } of databases and segments? This cannot be undone.
+set-ws-empty-confirm-label = Confirm emptying the workspace
+set-ws-empty-yes = Empty
+set-ws-empty-yes-tip = Delete the databases and the segment cache now
+set-ws-empty-no-tip = Keep the workspace as it is (Esc)
+set-ws-emptying = Emptying…
+set-ws-emptied = { $count ->
+    [0] Workspace emptied: no file to delete
+    [one] Workspace emptied: { $count } file deleted, { $size } freed
+   *[other] Workspace emptied: { $count } files deleted, { $size } freed
+}
+set-ws-empty-failed = Workspace not emptied: { $reason }
+set-ott-grp-recon = Reconstruction
+set-ott-recon = Reconstruct segments not listed in a live playlist
+set-ott-recon-tip = Probes the server for segments that left the playlist window; they are marked “R”. Applies at the next opening
+set-ott-grp-align = Segment alignment across variants
+set-ott-tolerance = Segment alignment tolerance
+set-ott-tolerance-tip = Allowed gap between the segment starts of each variant and those of the base variant, from 0 to { $max } ms; 0: automatic
+set-ott-tolerance-note = 0: automatic (half the duration of a picture). Compares the variants of a playlist with each other; unrelated to aligning the tracks of a program on a picture (Video view).
+set-unit-mib = MiB
+
+## Open URL (OpenUrlDialog.dc.html, UI.URL.01)
+menu-file-open-url = Open URL…
+menu-file-open-url-tip = Open an HLS playlist, a DASH manifest or a file over HTTP or HTTPS
+open-url-title = Open URL
+open-url-field = URL of an HLS playlist, a DASH manifest, a segment or a file
+open-url-err-empty = Type a URL
+open-url-err-scheme = Only http:// and https:// are accepted
+open-url-err-syntax = Malformed URL: scheme, "://", host and no spaces (encode them as %20)
+open-url-ok-m3u8 = Valid URL · HLS playlist (.m3u8)
+open-url-ok-mpd = Valid URL · DASH manifest (.mpd)
+open-url-ok-other = Valid URL · the type will be detected on read
+open-url-recent = Recent URLs
+open-url-recent-tip = Pick this URL; credentials are never remembered
+open-url-recent-cert = certificate ignored
+open-url-recent-cert-tip = Last opened with “Ignore certificate errors”
+open-url-hint = Enter: open · ↓: recent URLs
+open-url-close = Close
+open-url-close-tip = Close (Esc)
+open-url-cancel-tip = Esc
+open-url-open = Open
+open-url-open-tip = Open the URL (Enter)
+welcome-open-url = Open URL…
+welcome-open-url-tip = Open an HLS playlist, a DASH manifest or a file over HTTP or HTTPS
+recent-info-url = URL: state not checked before opening; credentials are not remembered
+err-net-unreachable = Server unreachable: { $url }.
+err-net-timeout = Timed out: the server no longer responds ({ $url }).
+err-net-status = The server refused the request: HTTP status { $status } ({ $url }).
+err-net-certificate = Certificate rejected: the secure connection could not be verified ({ $url }).
+err-net-protocol = Invalid or interrupted server response ({ $url }).
+err-net-too-large = Resource too large to be read in one piece ({ $url }).
+err-net-cancelled = Request cancelled ({ $url }).
+err-net-refused = Resource refused: a playlist read over the network can only point to an HTTP or HTTPS resource ({ $url }).
+
+## Segments and Variants tabs (UI.SEG.TAB.01)
+
+tab-segments = Segments
+tab-segments-tip = Segment table of the analyzed variant: origin, duration, messages, events
+tab-variants = Variants
+tab-variants-tip = Summary of the manifest’s variants and renditions, with their alignment
+seg-sub-label = Segments sub-views
+seg-sub-segments = Segments
+seg-sub-segments-tip = Segment table of the analyzed variant
+seg-sub-events = Events
+seg-sub-events-tip = Full list of the variant’s events: SCTE-35, ID3, EXT-X-DATERANGE
+seg-sub-alignment = Segment alignment
+seg-sub-alignment-tip = Segment boundaries of each variant, aligned on the base variant, with offsets
+seg-table = Segment table of the variant
+seg-table-tip = Arrows to browse, click for the segment detail, Enter or double-click to go to its first picture
+seg-col-n = No.
+seg-col-n-tip = Rank in the variant
+seg-col-seq = Sequence
+seg-col-seq-tip = Media sequence number (RFC 8216 §4.3.3.2)
+seg-col-origin = Origin
+seg-col-origin-tip = Listed: in the manifest; reconstructed: found on the server
+seg-col-uri = URI
+seg-col-uri-tip = File name; full URI in the tooltip
+seg-col-start = Start
+seg-col-start-tip = Start within the variant
+seg-col-duration = Duration
+seg-col-duration-tip = Declared EXTINF, or “≈” measured on the PTS
+seg-col-size = Size
+seg-col-size-tip = Segment size, once known
+seg-col-state = State
+seg-col-state-tip = Aggregated LED and number of errors ● and warnings ▲
+seg-col-events = Events
+seg-col-events-tip = Number of events in the segment (bytes and manifest)
+seg-origin-listed = listed
+seg-origin-reconstructed = reconstructed
+seg-state-unread = not read
+seg-state-cached = cached
+seg-state-read = read
+seg-state-missing = missing ({ $reason })
+seg-error-timeout = timed out
+seg-error-unreachable = server unreachable
+seg-error-certificate = certificate refused
+seg-error-protocol = protocol error
+seg-error-too-large = too large
+seg-error-cancelled = cancelled
+seg-error-refused = refused
+seg-row-tip = { $uri } — { $state } — double-click or Enter: first picture
+seg-none = No segment
+seg-total = { $n ->
+    [one] { $count } segment
+   *[other] { $count } segments
+}
+seg-legend = Origin
+seg-legend-missing = missing
+seg-no-frame = No picture indexed in this segment yet
+seg-go-failed = Picture unavailable: { $reason }
+seg-detail-label = Segment detail
+seg-detail-none = Choose a segment to see its notable packets and its events
+seg-detail-title = Segment { $seq }
+seg-detail-go = Go to first picture
+seg-detail-go-tip = Go to the segment’s first picture (Enter or double-click in the table)
+seg-detail-copy = Copy URL
+seg-detail-copy-tip = Copy the segment’s full URL (without credentials)
+seg-detail-copied = URL copied
+seg-detail-copy-failed = Copy failed
+seg-detail-packets = Notable packets
+seg-detail-no-packets = No notable packet found
+seg-detail-col-packet = Packet
+seg-detail-col-offset = Byte
+seg-detail-col-pid = PID
+seg-detail-col-table = Type
+seg-detail-col-version = Version
+seg-detail-events = Segment events
+seg-detail-no-events = No event in this segment
+seg-event-source-manifest = manifest
+seg-event-line = line { $line }
+seg-event-source-segment = segment · PID { $pid }
+seg-event-unplaced = not placed
+
+ev-title = Events
+ev-hint = Double-click or Enter: go to picture
+ev-table = Events of the variant
+ev-table-tip = Arrows to browse, Enter or double-click to go to the event’s picture
+ev-col-type = Type
+ev-col-type-tip = Kind of event
+ev-col-origin = Origin
+ev-col-origin-tip = Manifest: playlist tag; segment: data inside the segment
+ev-col-time = Time
+ev-col-time-tip = Time within the variant, or “not placed”
+ev-col-segment = Segment
+ev-col-segment-tip = Rank of the segment carrying the event
+ev-col-frame = Picture
+ev-col-frame-tip = Picture (decode order) starting at or before the event’s byte
+ev-col-scheme = Scheme
+ev-col-scheme-tip = Scheme or class of the event
+ev-col-id = Identifier
+ev-col-id-tip = Event identifier
+ev-col-duration = Duration
+ev-col-duration-tip = Duration announced by the event
+ev-col-data = Data
+ev-col-data-tip = Payload in hexadecimal (in full below the list)
+ev-none = No event
+ev-row-tip = { $kind } · { $time } — double-click or Enter: go to picture
+ev-total = { $n ->
+    [one] { $count } event
+   *[other] { $count } events
+}
+ev-data-label = Event data
+ev-data-none = Choose an event to see its data in hexadecimal
+ev-data-title = { $kind } no. { $seq }, data in hexadecimal
+
+al-title = Segment alignment
+al-toolbar = Comparison settings
+al-base = Base variant:
+al-base-tip = Variant whose segment starts are the reference (the first analyzable video variant)
+al-base-mark = base
+al-tolerance = Tolerance:
+al-tolerance-tip = Allowed gap between segment starts (Settings › OTT)
+al-tolerance-auto = automatic (half a picture duration)
+al-window = Sequences:
+al-out-count = { $n ->
+    [0] no offset out of tolerance
+    [one] { $count } offset out of tolerance
+   *[other] { $count } offsets out of tolerance
+}
+al-prev = Previous sequences
+al-next = Next sequences
+al-range = { $first }–{ $last } of { $total }
+al-none = No sequence measured yet
+al-shared = same playlist: { $variants }
+al-aligned = aligned
+al-unreachable = playlist unreachable
+al-unmeasured = not measured yet
+al-cell-tip = Sequence { $seq }, { $variant }: start { $start }, offset { $offset }
+al-cell-out-tip = Sequence { $seq }, { $variant }: { $offset } from the base variant ({ $base }), out of tolerance ({ $tolerance })
+al-cell-none-tip = Sequence { $seq }, { $variant }: start not measured
+al-legend-boundary = segment start
+al-legend-out = offset out of tolerance
+al-legend-reconstructed = outside the listed window
+
+vs-title = Variants and renditions summary
+vs-tolerance = Alignment tolerance:
+vs-counts = { $variants ->
+    [one] 1 variant
+   *[other] { $variants } variants
+} · { $renditions ->
+    [0] no rendition
+    [one] 1 rendition
+   *[other] { $renditions } renditions
+}{ $unreachable ->
+    [0] {""}
+    [one] {" · 1 unreachable"}
+   *[other] {" · "}{ $unreachable } unreachable
+}
+vs-col-state = State
+vs-col-name = Variant / rendition
+vs-col-rate = Bitrate
+vs-col-resolution = Resolution
+vs-col-codecs = Codecs
+vs-col-segments = Segments
+vs-col-align = Segment alignment
+vs-col-align-tip = Segment starts compared with the base variant; details in Segments › Segment alignment
+vs-col-encryption = Encryption
+vs-col-action = Action
+vs-segments = { $n ->
+    [one] { $count } segment · { $duration }
+   *[other] { $count } segments · { $duration }
+}
+vs-unreachable = unreachable ({ $reason })
+vs-align-base = base
+vs-align-base-tip = Base variant of the segment alignment
+vs-align-ok = aligned
+vs-align-ok-tip = { $variant }: segment starts within tolerance
+vs-align-out-tip = { $variant }: { $n ->
+    [one] 1 segment out of tolerance
+   *[other] { $n } segments out of tolerance
+}, worst offset { $offset } (sequence { $seq })
+vs-align-none = not measured
+vs-encrypted = encrypted
+vs-clear = none
+vs-analyze = Analyze
+vs-analyze-tip = Analyze this variant: thumbnails, views and report (double-click on the row)
+vs-analyzed = Analyzed
+vs-analyze-failed = Analysis refused: { $reason }
+vs-m9 = With M9
+vs-m9-tip = Audio analysis comes with M9
+vs-foot = Double-click on a row or “Analyze”: analyze the variant. Server segments are reconstructed only on analysis (Settings › OTT).
+vs-align-out = { $count } out of tolerance
+vs-align-out-far-tip = { $variant }: { $n ->
+    [one] 1 segment out of tolerance
+   *[other] { $n } segments out of tolerance
+}, beyond the strip’s sequences (details in Segments › Segment alignment)
+vs-align-window = Strip: sequences { $first }–{ $last } of { $total }
+al-out-count-page = { $n ->
+    [0] no offset out of tolerance on this page
+    [one] { $count } offset out of tolerance on this page
+   *[other] { $count } offsets out of tolerance on this page
+}
+al-out-elsewhere = { $n ->
+    [one] { $count } out of tolerance, on another page
+   *[other] { $count } out of tolerance, on other pages
+}
+
+## Manifest tab (UI.MANIFEST.01, HLS.RECON.07, RPT.POS.01)
+
+tab-manifest = Manifest
+tab-manifest-tip = Manifest text with messages in the margin and reconstructed segments
+manifest-toolbar = Manifest view tools
+manifest-playlist = Displayed playlist
+manifest-playlist-tip = Master, variant or rendition playlist; also follows the selection in the tree (arrows to change)
+manifest-playlist-item-tip = Show the { $playlist } playlist
+manifest-pl-master = Master
+manifest-pl-rendition = Rendition { $number }
+manifest-show-reconstructed = Show reconstructed lines
+manifest-show-reconstructed-tip = Inserts the segments found on the server at their place, as unnumbered synthetic lines. Unchecked: exact original text.
+manifest-readonly = Original text · read-only
+manifest-readonly-tip = The text received from the server is never modified; lines added by the analysis are marked and unnumbered, and URL credentials (user and password) are hidden
+manifest-lines = { $n ->
+    [one] { $count } line
+   *[other] { $count } lines
+}
+manifest-copy = Copy
+manifest-copy-tip = Copy the original text (without reconstructed lines or URL credentials)
+manifest-copied = Text copied
+manifest-copy-failed = Copy failed
+manifest-count-errors = { $n ->
+    [0] no errors
+    [one] { $count } error
+   *[other] { $count } errors
+} on the lines of this playlist
+manifest-count-warnings = { $n ->
+    [0] no warnings
+    [one] { $count } warning
+   *[other] { $count } warnings
+} on the lines of this playlist
+manifest-count-infos = { $n ->
+    [0] no information messages
+    [one] { $count } information message
+   *[other] { $count } information messages
+} on the lines of this playlist
+manifest-text = Text of the { $playlist } playlist
+manifest-text-tip = Arrows, Page Up/Down, Home and End to browse; Enter on a line with messages: see them in the report; ← and → on a line: scroll it sideways (long lines); Enter, ← or → on a reconstructed block: expand or collapse it
+manifest-reconstructed-mark = reconstructed
+manifest-reconstructed-tip = Synthetic line: segment found on the server, missing from the playlist (unnumbered)
+manifest-block = { $n ->
+    [one] { $count } reconstructed segment
+   *[other] { $count } reconstructed segments
+}
+manifest-margin-tip = Line { $line }: { $errors ->
+    [0] no errors
+    [one] 1 error
+   *[other] { $errors } errors
+}, { $warnings ->
+    [0] no warnings
+    [one] 1 warning
+   *[other] { $warnings } warnings
+}, { $infos ->
+    [0] no information messages
+    [one] 1 information message
+   *[other] { $infos } information messages
+}. Muted occurrences included. Click: filter the report on this line
+manifest-legend-line = file line number
+manifest-legend-margin = report messages on the line (click: filter the report on the line)
+report-line-filter = line { $line } of { $playlist }
+report-line-filter-tip = Report limited to the messages of this manifest line. Click, Enter or Delete: remove this filter
+report-line-filter-remove = Remove the filter “{ $filter }”
+report-pos-manifest = { $playlist } · line { $line }
+report-pos-manifest-tip = Open the Manifest view at this line
+report-reconstructed = reconstructed
+report-reconstructed-tip = Concerns a reconstructed segment (outside the manifest)

@@ -1,0 +1,288 @@
+// Analyse d'une variante au niveau de l'application (UI.OTT.TREE.01) : l'écran principal reste
+// affiché pendant la reconstitution (arbre du manifeste, variante en attente, « Annuler »), un
+// échec de la session de la variante est dit, et l'annulation rend la variante d'avant.
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App";
+import { TransportFailure } from "./api/errors";
+import { covers } from "./test/covers";
+import { FakeTransport } from "./test/fakeTransport";
+import { syntheticOpeningSession, syntheticReadySession } from "./test/fixtures/syntheticEngine";
+import { ottVariant, syntheticOttTree } from "./test/fixtures/syntheticTree";
+import { installPanelGeometry } from "./test/panelGeometry";
+import { renderWithApp } from "./test/render";
+
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("./video/gl", () => import("./test/fakeGl"));
+
+/** Transport dont les méthodes sans gestionnaire restent sans réponse (vues sans rapport avec le test). */
+class QuietTransport extends FakeTransport {
+  override async call<M extends Parameters<FakeTransport["call"]>[0]>(
+    method: M,
+    request: Parameters<FakeTransport["call"]>[1],
+  ): ReturnType<FakeTransport["call"]> {
+    try {
+      return await super.call(method, request as never);
+    } catch (e) {
+      if (e instanceof TransportFailure && e.kind === "unknown_method") return new Promise(() => undefined);
+      throw e;
+    }
+  }
+}
+
+/**
+ * Moteur simulé dans l'ordre réel : `analyze_variant` ouvre la session suivante (`opening` émis AVANT
+ * la réponse), qui reste en ouverture jusqu'à `finish`. Une session de retour (variante d'avant ou
+ * manifeste seul) est prête tout de suite. `previous` : la variante 0 est analysée dans la session 1.
+ */
+function engine(previous: boolean) {
+  const states = new Map<number, "opening" | "ready" | "failed">([[1, "ready"]]);
+  // Variante analysée par session (`null` : manifeste seul).
+  const which = new Map<number, number | null>([[1, previous ? 0 : null]]);
+  const holder: { current: number; next: number; waiting: { id: number; resolve: () => void } | null } = {
+    current: 1,
+    next: 2,
+    waiting: null,
+  };
+  const transport = new QuietTransport();
+  /** Évènement de session émis tout de suite (dans l'`act` de l'appel qui le provoque, ou celui du test). */
+  const announce = (session: number, state: "opening" | "ready" | "failed", error: unknown = null): void => {
+    states.set(session, state);
+    holder.current = session;
+    transport.emit({ type: "session", session, state, error: error as never });
+  };
+  transport
+    .on("structure", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: syntheticOttTree(
+        [0, 1].map((n) => ottVariant(n, { analyzed: states.get(r.session) === "ready" && which.get(r.session) === n })),
+      ),
+    }))
+    .on("session", () => {
+      const st = states.get(holder.current) ?? "opening";
+      return st === "ready" ? syntheticReadySession(holder.current) : syntheticOpeningSession(holder.current);
+    })
+    .on("analyze_variant", (r) => {
+      const id = holder.next++;
+      which.set(id, r.variant);
+      return new Promise<number>((resolve) => {
+        holder.waiting = { id, resolve: () => resolve(id) };
+      });
+    })
+    .on("analyze_rendition", () => 9)
+    .on("select_video", (r) => ({ session: r.session, value: null }));
+  const calls = (m: string): unknown[] => transport.calls.filter((c) => c.method === m).map((c) => c.request);
+  return {
+    transport,
+    calls,
+    /** `opening` de la session que la requête en cours ouvre : émis AVANT la réponse, comme le moteur. */
+    opening: async (): Promise<number> => {
+      for (let i = 0; i < 100 && holder.waiting === null; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      const id = holder.waiting?.id ?? 0;
+      await act(async () => {
+        announce(id, "opening");
+        await Promise.resolve();
+      });
+      return id;
+    },
+    /** Réponse de la requête en cours. */
+    answer: () =>
+      act(async () => {
+        holder.waiting?.resolve();
+        holder.waiting = null;
+        await Promise.resolve();
+      }),
+    finish: (session: number) =>
+      act(async () => {
+        announce(session, "ready");
+        await Promise.resolve();
+      }),
+    fail: (session: number) =>
+      act(async () => {
+        announce(session, "failed", { type: "io" });
+        await Promise.resolve();
+      }),
+  };
+}
+
+let restore: () => void = () => undefined;
+beforeEach(() => {
+  restore = installPanelGeometry();
+});
+afterEach(() => restore());
+
+const PREFS = { layout: { structure: 20, data: 25, report: 30 }, hidden: { structure: false, data: false, report: false } };
+const READY = { connection: "up" as const, sessionId: 1, session: syntheticReadySession(1) };
+
+
+const rowOf = (n: number): HTMLElement => {
+  const r = screen.getAllByTestId("tree-row").find((x) => x.dataset["node"] === `variant:${n}`);
+  if (r === undefined) throw new Error("ligne absente");
+  return r;
+};
+
+async function startAnalysis(e: ReturnType<typeof engine>, variant: number): Promise<void> {
+  await waitFor(() => expect(screen.getAllByTestId("tree-row")).toHaveLength(4));
+  fireEvent.click(rowOf(variant));
+  fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+  await e.opening();
+  await e.answer();
+  await screen.findByTestId("tree-analyze-cancel");
+}
+
+test("the main screen stays during the wait, shows the pending variant and cancel, then the analyzed variant", async () => {
+  covers("UI.OTT.TREE.01");
+  const e = engine(false);
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await startAnalysis(e, 1);
+  expect(screen.queryByTestId("welcome")).toBeNull();
+  expect(rowOf(1)).toHaveAttribute("aria-busy", "true");
+  expect(rowOf(1)).not.toHaveAttribute("aria-current");
+  await e.finish(2);
+  await waitFor(() => expect(rowOf(1)).toHaveAttribute("aria-current", "true"));
+  expect(screen.queryByTestId("tree-analyze-cancel")).toBeNull();
+});
+
+test("a failed variant session is told in an error dialog, and closing it returns to the manifest", async () => {
+  covers("UI.OTT.TREE.01");
+  const e = engine(false);
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await startAnalysis(e, 1);
+  await e.fail(2);
+  const dialog = await screen.findByRole("alertdialog");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await waitFor(() =>
+    expect(e.calls("analyze_variant")).toEqual([
+      { session: 1, variant: 1 },
+      { session: 2, variant: null },
+    ]),
+  );
+});
+
+test("cancelling returns to the manifest alone, on the same state, never as a cancellable wait", async () => {
+  covers("UI.OTT.TREE.01");
+  const e = engine(false);
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await startAnalysis(e, 1);
+  const cancel = screen.getByTestId("tree-analyze-cancel");
+  expect(cancel).toHaveAttribute("tabindex", "0");
+  expect(cancel).toHaveAttribute("aria-keyshortcuts", "Escape");
+  // Double clic, puis Échap : un seul retour, le moteur émet `opening` avant de répondre.
+  fireEvent.click(cancel);
+  fireEvent.click(cancel);
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Escape" });
+  // Session de retour en ouverture (`opening` avant la réponse) : ni attente ni « Annuler ».
+  await e.opening();
+  expect(screen.queryByTestId("tree-analyze-cancel")).toBeNull();
+  expect(rowOf(1)).not.toHaveAttribute("aria-busy");
+  expect(screen.queryByTestId("welcome")).toBeNull();
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Escape" });
+  await e.answer();
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Escape" });
+  await e.finish(3);
+  expect(e.calls("analyze_variant")).toEqual([
+    { session: 1, variant: 1 },
+    { session: 2, variant: null },
+  ]);
+  expect(e.calls("close")).toEqual([]);
+  expect(e.calls("open_url")).toEqual([]);
+  expect(screen.queryByTestId("welcome")).toBeNull();
+});
+
+test("cancelling returns to the variant analyzed before, and a rendition goes through analyze_rendition", async () => {
+  covers("UI.OTT.TREE.01");
+  const e = engine(true);
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await startAnalysis(e, 1);
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Escape" });
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Escape" });
+  await e.opening();
+  expect(screen.queryByTestId("tree-analyze-cancel")).toBeNull();
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Escape" });
+  await e.answer();
+  expect(e.calls("analyze_variant")).toEqual([
+    { session: 1, variant: 1 },
+    { session: 2, variant: 0 },
+  ]);
+  expect(rowOf(0)).not.toHaveAttribute("aria-busy");
+  await e.finish(3);
+  await waitFor(() => expect(rowOf(0)).toHaveAttribute("aria-current", "true"));
+  expect(rowOf(0)).not.toHaveAttribute("aria-busy");
+});
+
+test("Enter on the pending variant cancels the wait", async () => {
+  covers("UI.OTT.TREE.01");
+  const e = engine(false);
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await startAnalysis(e, 1);
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Enter" });
+  await e.opening();
+  await e.answer();
+  await e.finish(3);
+  expect(e.calls("analyze_variant")).toHaveLength(2);
+});
+
+test("a double click on Analyze never cancels, and Cancel only exists once the engine answered", async () => {
+  covers("UI.OTT.TREE.01");
+  let answer: (id: number) => void = () => undefined;
+  const e = engine(false);
+  e.transport.on("analyze_variant", () => new Promise<number>((resolve) => (answer = resolve)));
+  const { store } = renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await waitFor(() => expect(screen.getAllByTestId("tree-row")).toHaveLength(4));
+  fireEvent.click(rowOf(1));
+  const analyze = screen.getByTestId("tree-analyze-variant");
+  fireEvent.click(analyze);
+  fireEvent.click(analyze);
+  expect(screen.queryByTestId("tree-analyze-cancel")).toBeNull();
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Escape" });
+  await act(async () => {
+    await store.getState().cancelVariant();
+  });
+  expect(e.calls("analyze_variant")).toEqual([{ session: 1, variant: 1 }]);
+  await act(async () => {
+    answer(2);
+    await Promise.resolve();
+  });
+  act(() => store.setState({ sessionId: 2, session: syntheticOpeningSession(2) }));
+  await screen.findByTestId("tree-analyze-cancel");
+  expect(screen.getByTestId("tree-analyze-cancel").closest(".st-actionrow")).toHaveClass("st-actionrow-end");
+});
+
+test("the manifest tree and the tab bar stay rendered while the variant session's tree is read", async () => {
+  // Revue finale (T17) : pendant l'attente, l'arbre du manifeste reste affiché (ni l'arbre ni la
+  // barre d'onglets ne disparaissent le temps que la session de la variante rende le sien).
+  covers("UI.OTT.TREE.01");
+  const e = engine(false);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const tree = (analyzed: boolean) =>
+    syntheticOttTree([0, 1].map((n) => ottVariant(n, { analyzed: analyzed && n === 1 })));
+  e.transport.on("structure", async (r) => {
+    if (r.session !== 1) await gate;
+    return { type: "ready", session: r.session, value: tree(false) };
+  });
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await waitFor(() => expect(screen.getAllByTestId("tree-row")).toHaveLength(4));
+  const tabs = (): string[] => screen.queryAllByRole("tab").map((t) => t.id);
+  const before = tabs();
+  expect(before.length).toBeGreaterThan(0);
+  fireEvent.click(rowOf(1));
+  fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+  await e.opening();
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+  expect(tabs()).toEqual(before);
+  await e.answer();
+  // La lecture de l'arbre de la session 2 n'a pas encore répondu : l'arbre du manifeste reste.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+  expect(tabs()).toEqual(before);
+  expect(rowOf(1)).toHaveAttribute("aria-busy", "true");
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+});

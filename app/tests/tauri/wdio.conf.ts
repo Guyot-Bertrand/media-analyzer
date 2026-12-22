@@ -84,6 +84,8 @@ const SETUPS: Record<string, Setup> = {
   "sync.e2e.ts": { file: "tr_cc.ts", settings: ANALYSE_ALL },
   "layout.e2e.ts": { file: "ts_ref.ts" },
   "image.e2e.ts": { file: "bars_8bit.ts" },
+  // Corpus HLS servi par `test-http-server`, ouvert par son URL dans le test.
+  "hls.e2e.ts": {},
   "workspace.e2e.ts": { file: "ts_cbr25.ts" },
 };
 

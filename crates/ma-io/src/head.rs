@@ -3,21 +3,121 @@
 //! `ma_ts::probe`, qui ne peut pas appeler `ma-open` (`ma-open` dépend de `ma-ts`).
 
 use std::io;
+use std::sync::Arc;
 
-use crate::{FileSource, IoError, ReadAt};
+use crate::{FileSource, IoError, Locality, ReadAt};
 
-/// Ressource ouverte par un résolveur (`ma_open::Resolver`). MVP : un fichier lu par lectures
-/// positionnelles. M8 ajoute ses variantes (ressource HTTP, segment de playlist…) sans casser les
-/// appelants (`#[non_exhaustive]`) ; un lecteur qui ne sait pas lire une variante la refuse.
+/// Source autre qu'un fichier local (ressource HTTP de `ma-net`, source segmentée de `ma-open`),
+/// vue par le moteur derrière [`Source::Http`] ou [`Source::Segmented`]. Le trait évite le cycle
+/// de dépendances : `ma-net` et `ma-open` l'implémentent sans que `ma-io` dépende d'eux.
+pub trait SourceImpl: ReadAt + std::fmt::Debug {
+    /// Contrôle que la ressource n'a pas changé depuis l'ouverture (mêmes règles que
+    /// [`FileSource::check_unchanged`] : `Truncated`, `Modified`, ou l'erreur du transport).
+    fn check_unchanged(&self) -> Result<(), IoError>;
+
+    /// Localité de la ressource (lecture anticipée, cache).
+    fn locality(&self) -> Locality;
+
+    /// Après une lecture en échec (`IoError::Net`) à `failed_offset` : octet où reprendre, ou
+    /// `None` (arrêt).
+    /// Défaut `None`. La source segmentée (Tâche 7) y marque le segment perdu et déclare une
+    /// discontinuité.
+    fn resume_after(&self, failed_offset: u64) -> Option<u64> {
+        let _ = failed_offset;
+        None
+    }
+
+    /// Début du premier segment, à partir de celui qui contient `offset`, dont une lecture a
+    /// échoué ou qui est marqué absent : les octets de `[offset, début)` se lisent sans lui (une
+    /// lecture qui l'atteint échoue tout entière, contrat de [`ReadAt`]). Défaut `None`.
+    fn failed_segment_start(&self, offset: u64) -> Option<u64> {
+        let _ = offset;
+        None
+    }
+
+    /// La ressource est déjà entière en mémoire (serveur sans lecture partielle, lue d'un bloc
+    /// à l'ouverture) : la lire ne fait plus aucune requête. Défaut `false`. La source segmentée
+    /// (Tâche 7) met alors le segment en cache dès son dimensionnement.
+    fn is_in_memory(&self) -> bool {
+        false
+    }
+
+    /// Emplacement final de la ressource, après les redirections de l'ouverture (URL d'une
+    /// ressource HTTP) : base des URI relatives de son contenu (RFC 3986 §5.1.3). Texte interne,
+    /// jamais montré (il peut porter les identifiants de l'URL saisie). Défaut `None` : celui
+    /// qui a été demandé.
+    fn final_location(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Ressource ouverte par un résolveur (`ma_open::Resolver`) : un fichier lu par lectures
+/// positionnelles, une ressource HTTP, ou une source segmentée (playlist). D'autres variantes
+/// peuvent venir sans casser les appelants (`#[non_exhaustive]`) ; un lecteur qui ne sait pas
+/// lire une variante la refuse.
 #[non_exhaustive]
 pub enum Source {
     File(FileSource),
+    /// Ressource HTTP(S) unique (`ma-net`).
+    Http(Arc<dyn SourceImpl>),
+    /// Suite de segments vue comme un seul flux d'octets virtuels (`ma-open`).
+    Segmented(Arc<dyn SourceImpl>),
+}
+
+impl Source {
+    /// Voir [`SourceImpl::check_unchanged`].
+    ///
+    /// # Errors
+    /// `Truncated`, `Modified`, ou l'erreur du système ou du transport.
+    pub fn check_unchanged(&self) -> Result<(), IoError> {
+        match self {
+            Source::File(f) => f.check_unchanged(),
+            Source::Http(s) | Source::Segmented(s) => s.check_unchanged(),
+        }
+    }
+
+    #[must_use]
+    pub fn locality(&self) -> Locality {
+        match self {
+            Source::File(f) => f.locality(),
+            Source::Http(s) | Source::Segmented(s) => s.locality(),
+        }
+    }
+
+    /// Voir [`SourceImpl::resume_after`]. Un fichier ne reprend jamais (`None`).
+    #[must_use]
+    pub fn resume_after(&self, failed_offset: u64) -> Option<u64> {
+        match self {
+            Source::File(_) => None,
+            Source::Http(s) | Source::Segmented(s) => s.resume_after(failed_offset),
+        }
+    }
+
+    /// Voir [`SourceImpl::final_location`]. Un fichier : `None`.
+    #[must_use]
+    pub fn final_location(&self) -> Option<String> {
+        match self {
+            Source::File(_) => None,
+            Source::Http(s) | Source::Segmented(s) => s.final_location(),
+        }
+    }
+
+    /// Voir [`SourceImpl::failed_segment_start`]. Un fichier n'en a pas (`None`).
+    #[must_use]
+    pub fn failed_segment_start(&self, offset: u64) -> Option<u64> {
+        match self {
+            Source::File(_) => None,
+            Source::Http(s) | Source::Segmented(s) => s.failed_segment_start(offset),
+        }
+    }
 }
 
 impl std::fmt::Debug for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Source::File(s) => f.debug_tuple("File").field(&s.len()).finish(),
+            Source::Http(s) => f.debug_tuple("Http").field(s).finish(),
+            Source::Segmented(s) => f.debug_tuple("Segmented").field(s).finish(),
         }
     }
 }
@@ -26,13 +126,23 @@ impl ReadAt for Source {
     fn len(&self) -> u64 {
         match self {
             Source::File(f) => f.len(),
+            Source::Http(s) | Source::Segmented(s) => s.len(),
         }
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         match self {
             Source::File(f) => f.read_at(offset, buf),
+            Source::Http(s) | Source::Segmented(s) => s.read_at(offset, buf),
         }
+    }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.resume_after(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.failed_segment_start(offset)
     }
 }
 

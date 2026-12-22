@@ -11,14 +11,15 @@
 //!   rien et évincerait (LRU) les blocs du navigateur toutes les 64 Mio. Les deux trafics sont
 //!   comptés à part : [`TsAuSource::io_stats`] (cache) et [`TsAuSource::indexer_io_stats`].
 //!
-//! # Revalidation du fichier
+//! # Revalidation de la source
 //!
-//! Le cache ne revalide jamais ses blocs. `FileSource::check_unchanged` est donc appelé à
-//! l'ouverture, après toute lecture en échec, et toutes les [`REVALIDATE_EVERY`] lectures
-//! d'AU (avant la lecture) : un contenu remplacé est détecté au plus tard à ce contrôle.
+//! Le cache ne revalide jamais ses blocs. `Source::check_unchanged` est donc appelé après toute
+//! lecture en échec, toutes les [`REVALIDATE_EVERY`](ma_io::REVALIDATE_EVERY) lectures d'AU (avant la lecture), et à la
+//! fin de l'indexation : un contenu remplacé est détecté au plus tard à ce contrôle.
 //!
-//! L'état constaté (modifié, troncature) est celui **du fichier** : partagé par toutes les sources
-//! d'un même [`TsFile`] (une vidéo le voit dès qu'une autre l'a constaté).
+//! L'état constaté (modifié, troncature, [`SourceHealth`]) est celui **de la source** : partagé
+//! par toutes les sources d'AU d'un même [`TsFile`] et par son contrôle de fin d'indexation (une
+//! vidéo le voit dès qu'une autre, ou l'indexeur, l'a constaté).
 //!
 //! - `Modified` (date, inode ou taille changés sans réduction, fichier remplacé ou supprimé) :
 //!   définitif, toute lecture suivante échoue.
@@ -29,10 +30,9 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use ma_core::{AuReadError, AuSource, Codec, FrameEntry};
-use ma_io::{BlockCache, FileSource, IoError, IoStats, ReadAt};
+use ma_io::{BlockCache, IoError, IoStats, NetErrorKind, Source, SourceHealth};
 use ma_store::{Store, StoreError, StoreOptions, shared_workspace};
 
 use crate::es_read::read_es;
@@ -42,38 +42,19 @@ use crate::index::{AuInfo, IndexHandle, TsIndex};
 use crate::packet::PacketFormat;
 use crate::scan::{OpenError, probe};
 
-/// Lectures d'AU entre deux contrôles de l'identité du fichier (`check_unchanged` : `fstat` et
-/// `stat`, quelques microsecondes en local ; servis par le cache d'attributs en NFS). Une
-/// demande de navigation envoie de l'ordre d'un GOP d'AU : environ un contrôle par saut.
-pub const REVALIDATE_EVERY: u32 = 32;
 const OUT_OF_INDEX: &str = "au-out-of-index";
-/// Aucune troncature constatée.
-const NO_LIMIT: u64 = u64::MAX;
 
-/// État du fichier vu par ses sources (voir « Revalidation » dans la documentation du module),
-/// partagé par les sources d'un même [`TsFile`].
-pub(crate) struct Health {
-    reads: AtomicU32,
-    modified: AtomicBool,
-    /// Taille après troncature, `NO_LIMIT` sinon.
-    limit: AtomicU64,
-}
-
-impl Default for Health {
-    fn default() -> Self {
-        Health {
-            reads: AtomicU32::new(0),
-            modified: AtomicBool::new(false),
-            limit: AtomicU64::new(NO_LIMIT),
-        }
-    }
-}
-
-/// Erreur d'entrée-sortie d'une lecture d'AU, typée : `Truncated` et `Modified` gardés, le reste
-/// en [`AuReadError::Other`] (sources de `ma-ts` et des ES bruts de `ma-open`).
+/// Erreur d'entrée-sortie d'une lecture d'AU, typée : `Truncated` et `Modified` gardés, une
+/// requête réseau annulée (fermeture du média, changement de variante) en
+/// [`AuReadError::Cancelled`] (jamais un échec), le reste en [`AuReadError::Other`] (sources de
+/// `ma-ts` et des ES bruts de `ma-open`).
 #[must_use]
 pub fn io_read_error(e: IoError) -> AuReadError {
     match e {
+        IoError::Net {
+            kind: NetErrorKind::Cancelled,
+            ..
+        } => AuReadError::Cancelled,
         IoError::Truncated {
             expected_len,
             actual_len,
@@ -90,6 +71,13 @@ pub fn io_read_error(e: IoError) -> AuReadError {
             kind: e.kind(),
             detail: e.to_string(),
         },
+        e @ IoError::Net { .. } => {
+            let detail = e.to_string();
+            AuReadError::Other {
+                kind: std::io::Error::from(e).kind(),
+                detail,
+            }
+        }
     }
 }
 
@@ -125,10 +113,10 @@ pub struct TsAuSource {
     pid: u16,
     codec: Codec,
     format: PacketFormat,
-    io: Arc<BlockCache<FileSource>>,
+    io: Arc<BlockCache<Source>>,
     indexer: Option<Arc<Direct>>,
-    /// État du fichier, partagé avec les autres sources du même fichier.
-    health: Arc<Health>,
+    /// État de la source, partagé avec les autres sources du même fichier.
+    health: Arc<SourceHealth>,
     /// Jeton de la base (supprimée avec la dernière source si elle a été créée en interne).
     _guard: Option<Arc<BaseGuard>>,
 }
@@ -205,7 +193,7 @@ impl TsAuSource {
     /// C13 : `TsFile::start`, puis attente de la 1re image (seule boucle d'attente), puis source.
     /// `open*` non progressifs passent par `TsFile::finish` (choix sur l'index complet).
     fn progressive_probed(file: TsFile) -> Result<(TsAuSource, IndexHandle), OpenError> {
-        let pid = file.wait_first_frame()?;
+        let pid = file.wait_video()?;
         file.into_parts(pid).ok_or(OpenError::NoVideo)
     }
 
@@ -214,8 +202,8 @@ impl TsAuSource {
     /// jeton de la base tant qu'un [`TsFile`] ou une autre source le tient.
     pub(crate) fn build(
         index: Arc<TsIndex>,
-        io: Arc<BlockCache<FileSource>>,
-        health: Arc<Health>,
+        io: Arc<BlockCache<Source>>,
+        health: Arc<SourceHealth>,
         pid: u16,
         indexer: Option<Arc<Direct>>,
     ) -> Option<TsAuSource> {
@@ -271,40 +259,21 @@ impl TsAuSource {
             .map_or_else(IoStats::default, |d| d.stats())
     }
 
-    /// Contrôle l'identité du fichier et retient le résultat (`Modified` définitif, taille
-    /// tronquée en borne). Une erreur du système (métadonnées illisibles) est rendue telle quelle.
+    /// Contrôle l'identité de la source et retient le résultat dans l'état partagé
+    /// (`Modified` définitif, taille tronquée en borne). Une autre erreur (métadonnées
+    /// illisibles, réseau) est rendue telle quelle.
     fn revalidate(&self) -> Result<(), IoError> {
-        match self.io.source().check_unchanged() {
-            Err(IoError::Modified) => {
-                self.health.modified.store(true, Ordering::Relaxed);
-                Err(IoError::Modified)
-            }
-            Err(IoError::Truncated { actual_len, .. }) => {
-                self.health.limit.fetch_min(actual_len, Ordering::Relaxed);
-                Ok(())
-            }
-            other => other,
-        }
+        self.health.revalidate(self.io.source())
     }
 
-    /// Refuse sans lecture une AU d'un fichier modifié, ou qui dépasse la troncature connue.
+    /// Refuse sans lecture une AU d'une source modifiée, ou qui dépasse la troncature connue.
     fn gate(&self, au: &AuInfo) -> Result<(), IoError> {
-        if self.health.modified.load(Ordering::Relaxed) {
-            return Err(IoError::Modified);
-        }
-        let limit = self.health.limit.load(Ordering::Relaxed);
         let tail = if au.end.skip == 0 {
             0
         } else {
             self.format.tail() as u64
         };
-        if au.end.packet_offset + tail > limit {
-            return Err(IoError::Truncated {
-                expected_len: self.io.len(),
-                actual_len: limit,
-            });
-        }
-        Ok(())
+        self.health.gate(au.end.packet_offset + tail)
     }
 
     /// État constaté du fichier pour l'AU `au`, partagé par les sources du fichier : `Modified`
@@ -347,9 +316,7 @@ impl TsAuSource {
     }
 
     fn read_at(&self, au: &AuInfo, buf: &mut Vec<u8>) -> Result<(), IoError> {
-        if self.health.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY
-            == REVALIDATE_EVERY - 1
-        {
+        if self.health.tick() {
             self.revalidate()?;
         }
         self.gate(au)?;
@@ -421,6 +388,34 @@ mod tests {
         ));
     }
 
+    /// Requête réseau annulée (fermeture, changement de variante) : une annulation, jamais un
+    /// échec ; un autre échec réseau reste `Other`, avec son genre.
+    #[test]
+    fn net_cancelled_read_is_a_cancellation() {
+        let net = |kind| IoError::Net {
+            kind,
+            url: "http://h/s.ts".into(),
+        };
+        assert_eq!(
+            io_read_error(net(NetErrorKind::Cancelled)),
+            AuReadError::Cancelled
+        );
+        assert!(matches!(
+            io_read_error(net(NetErrorKind::Timeout)),
+            AuReadError::Other {
+                kind: std::io::ErrorKind::TimedOut,
+                ..
+            }
+        ));
+        assert!(matches!(
+            io_read_error(net(NetErrorKind::Unreachable)),
+            AuReadError::Other {
+                kind: std::io::ErrorKind::Other,
+                ..
+            }
+        ));
+    }
+
     /// Base interne (`open*`) : une seconde source du même fichier la garde ; supprimée à la
     /// dernière source (repris du test d'intégration, qui passait par l'ancien `for_video`).
     #[test]
@@ -428,7 +423,7 @@ mod tests {
         let (file, format, start) = probe(&ma_testkit::corpus_file("h264_720p_closed")).unwrap();
         let mut file = TsFile::start_owned(file, format, start, shared_store().unwrap());
         file.join().unwrap();
-        let pid = file.wait_first_frame().unwrap();
+        let pid = file.wait_video().unwrap();
         let (a, b) = (file.source(pid).unwrap(), file.source(pid).unwrap());
         let db = a.index().store().path().to_owned();
         drop(file);

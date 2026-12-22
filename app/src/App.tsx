@@ -9,6 +9,8 @@ import { UpdateBanner } from "./components/UpdateBanner/UpdateBanner";
 import { WelcomeScreen } from "./components/WelcomeScreen/WelcomeScreen";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { resolveLocale, windowSystemLanguages, type RenderLocale } from "./i18n/locale";
+import { EngineFailure } from "./api/errors";
+import { analysisPending, failedVariant } from "./store/app";
 import { useApp, useAppStore, useHostInfoLoader } from "./store/context";
 import { useTheme } from "./theme";
 
@@ -21,9 +23,34 @@ function Screens(): React.JSX.Element {
   const flow = useOpenFlow();
   const state = useApp((s) => s.session?.state ?? "idle");
   const [wasMain, setWasMain] = useState(false);
-  const main = state === "ready" || (wasMain && flow.opening !== null);
+  // Analyse d'une variante en attente de sa reconstitution : l'arbre du manifeste reste là.
+  const waiting = useApp(analysisPending);
+  const main = state === "ready" || (wasMain && (flow.opening !== null || waiting));
   if (main !== wasMain) setWasMain(main);
-  return main ? <AppShell /> : <WelcomeScreen />;
+  return (
+    <>
+      {main ? <AppShell /> : <WelcomeScreen />}
+      <VariantFailure />
+    </>
+  );
+}
+
+/**
+ * Échec de la session d'une variante demandée : dit dans un dialogue d'erreur ; « Fermer » revient à
+ * ce qui était analysé avant (le manifeste seul sinon), sur le même état de manifeste.
+ */
+function VariantFailure(): React.JSX.Element | null {
+  const store = useAppStore();
+  const request = useApp(failedVariant);
+  const error = useApp((s) => s.session?.error ?? null);
+  if (request === null || error === null) return null;
+  const back = (): void => {
+    store
+      .getState()
+      .leaveFailedVariant()
+      .catch((e: unknown) => console.error("leaving the failed variant failed", e));
+  };
+  return <ErrorDialog error={new EngineFailure(error)} onClose={back} />;
 }
 
 /**

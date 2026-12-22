@@ -1,6 +1,6 @@
 [package]
 name = "ma-fuzz"
-description = "Cibles cargo-fuzz des parseurs TS et ES, de l'analyseur TR 101 290 et des lecteurs de syntaxe vidéo (hors workspace, nightly)"
+description = "Cibles cargo-fuzz des parseurs TS et ES, de la lecture des playlists HLS, de l'analyseur TR 101 290 et des lecteurs de syntaxe vidéo (hors workspace, nightly)"
 edition = "2024"
 license = "GPL-3.0-or-later"
 version = "0.0.0"
@@ -16,6 +16,7 @@ ma-core = { path = "../crates/ma-core" }
 ma-es = { path = "../crates/ma-es" }
 ma-h264 = { path = "../crates/ma-h264" }
 ma-h265 = { path = "../crates/ma-h265" }
+ma-hls = { path = "../crates/ma-hls" }
 ma-mpeg2v = { path = "../crates/ma-mpeg2v" }
 ma-io = { path = "../crates/ma-io", features = ["testing"] }
 ma-store = { path = "../crates/ma-store" }
@@ -120,6 +121,13 @@ bench = false
 [[bin]]
 name = "es_syntax"
 path = "fuzz_targets/es_syntax.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hls_parse"
+path = "fuzz_targets/hls_parse.rs"
 test = false
 doc = false
 bench = false

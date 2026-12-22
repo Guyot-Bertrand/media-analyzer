@@ -19,8 +19,11 @@
 //! (`table_id`, embrouillage) ne lisent pas l'arrivée : non marqués.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use ma_core::{Indicator, IndicatorState, Message, MessageSink, Param};
+use ma_core::{
+    DiscCursor, Discontinuities, Indicator, IndicatorState, Message, MessageSink, Param,
+};
 use ma_store::{PcrInfoRow, TrStateRow};
 use ma_ts::{
     Packet, PacketFormat, PacketHeader, ScanEvent, ScannedPacket, Section, SectionAssembler,
@@ -119,6 +122,60 @@ enum SyncFault {
     OffGrid(u64),
 }
 
+/// Limites reconstituées parcourues avec le flux : nombre de limites atteintes, et par PID le
+/// nombre vu par son dernier paquet (et par son dernier PCR).
+#[derive(Default)]
+struct SoftBoundaries {
+    offsets: Option<Arc<[u64]>>,
+    next: usize,
+    reached: u32,
+    pid_seen: Vec<u32>,
+    pcr_seen: Vec<u32>,
+}
+
+impl SoftBoundaries {
+    fn new(offsets: Arc<[u64]>) -> SoftBoundaries {
+        if offsets.is_empty() {
+            return SoftBoundaries::default();
+        }
+        SoftBoundaries {
+            offsets: Some(offsets),
+            next: 0,
+            reached: 0,
+            pid_seen: vec![0; PIDS],
+            pcr_seen: vec![0; PIDS],
+        }
+    }
+
+    /// Paquet d'offset `offset` : les limites `<= offset` sont atteintes.
+    fn reach(&mut self, offset: u64) {
+        let Some(o) = &self.offsets else { return };
+        while self.next < o.len() && o[self.next] <= offset {
+            self.next += 1;
+            self.reached = self.reached.wrapping_add(1);
+        }
+    }
+
+    /// Le paquet courant est le 1er de `pid` depuis la dernière limite atteinte.
+    fn first_of(&mut self, pid: u16) -> bool {
+        Self::first(&mut self.pid_seen, self.reached, pid)
+    }
+
+    /// Le PCR du paquet courant est le 1er de `pid` depuis la dernière limite atteinte.
+    fn first_pcr_of(&mut self, pid: u16) -> bool {
+        Self::first(&mut self.pcr_seen, self.reached, pid)
+    }
+
+    fn first(seen: &mut [u32], reached: u32, pid: u16) -> bool {
+        let Some(s) = seen.get_mut(usize::from(pid) % PIDS) else {
+            return false;
+        };
+        let first = *s != reached;
+        *s = reached;
+        first
+    }
+}
+
 /// Analyseur TR 101 290 d'un flux.
 pub struct TrAnalyzer {
     cfg: TrConfig,
@@ -144,6 +201,10 @@ pub struct TrAnalyzer {
     /// d'une section sur plusieurs paquets est placée là, avec cette arrivée (C15).
     section_starts: BTreeMap<u16, (u64, Option<i64>)>,
     sections: Vec<Section>,
+    /// Discontinuités déclarées hors bande (ressource segmentée), parcourues avec le flux.
+    disc: Option<DiscCursor>,
+    /// Limites reconstituées (voir [`TrAnalyzer::set_soft_boundaries`]).
+    soft: SoftBoundaries,
     /// Assembleurs ajoutés ou retirés (PID de PMT apparus ou disparus).
     #[cfg(test)]
     assembler_syncs: u64,
@@ -172,9 +233,29 @@ impl TrAnalyzer {
             assemblers,
             section_starts: BTreeMap::new(),
             sections: Vec::new(),
+            disc: None,
+            soft: SoftBoundaries::default(),
             #[cfg(test)]
             assembler_syncs: 0,
         }
+    }
+
+    /// Discontinuités déclarées hors bande (ressource segmentée : `EXT-X-DISCONTINUITY`,
+    /// segment perdu ; le même `Arc` que l'index) : au premier créneau d'offset ≥ chacune, la
+    /// continuité (1.4) de chaque PID repart sans erreur et le PCR suivant de chaque PID est lu
+    /// comme s'il portait `discontinuity_indicator`. Ailleurs, un saut de CC ou de PCR entre deux
+    /// segments reste un défaut (SEG.CONT.01). O(1) par paquet.
+    pub fn set_discontinuities(&mut self, d: &Arc<Discontinuities>) {
+        self.disc = Some(d.cursor());
+    }
+
+    /// Limites qui touchent un segment reconstitué (offsets triés ; HLS.RECON.06) : un défaut de
+    /// continuité (1.4) levé au 1er paquet de chaque PID qui suit l'une d'elles, ou un défaut de
+    /// PCR (2.3, 2.4) levé au 1er PCR de chaque PID qui la suit, passe d'erreur à avertissement et
+    /// porte `reconstructed` ([`Message::at_soft_boundary`]). Seule la gravité change : rien
+    /// n'est réancré, contrairement aux discontinuités déclarées. O(1) par paquet.
+    pub fn set_soft_boundaries(&mut self, b: &Arc<[u64]>) {
+        self.soft = SoftBoundaries::new(Arc::clone(b));
     }
 
     /// Un événement du scanner, avec l'instant d'arrivée de son créneau (ticks de 27 MHz) ; les
@@ -183,6 +264,22 @@ impl TrAnalyzer {
         if self.unsupported {
             self.announce(out);
             return;
+        }
+        if let Some(c) = self.disc.as_mut() {
+            let at = match ev {
+                ScanEvent::Packet(p) => Some(p.offset),
+                ScanEvent::BadSync { offset, .. } | ScanEvent::BadAdaptation { offset, .. } => {
+                    Some(*offset)
+                }
+                ScanEvent::Resync { .. } => None,
+            };
+            if at.is_some_and(|o| c.hit(o)) {
+                self.cc.reanchor_all();
+                self.pcr.declare();
+            }
+        }
+        if let ScanEvent::Packet(p) = ev {
+            self.soft.reach(p.offset);
         }
         match ev {
             ScanEvent::Packet(p) => {
@@ -317,8 +414,14 @@ impl TrAnalyzer {
         }
         let cc = Indicator::Continuity;
         if self.cfg.is_enabled(cc) {
-            v.extend(self.cc.rows().map(|(pid, checks, errors)| {
-                row(cc, Some(pid), Counts { checks, errors }.state(cc), checks)
+            // Défauts aux seules limites reconstituées : avertissement (HLS.RECON.06).
+            v.extend(self.cc.rows().map(|(pid, checks, errors, soft)| {
+                let state = if errors == 0 && soft > 0 {
+                    IndicatorState::Warning
+                } else {
+                    Counts { checks, errors }.state(cc)
+                };
+                row(cc, Some(pid), state, checks)
             }));
         } else {
             v.push(disabled(cc));
@@ -444,6 +547,12 @@ impl TrAnalyzer {
             self.cc.reanchor(pid);
             return;
         }
+        // 1er paquet du PID (et 1er PCR du PID) depuis la dernière limite reconstituée.
+        let soft_cc = self.soft.first_of(pid);
+        let soft_pcr = pkt
+            .and_then(|p| p.adaptation)
+            .is_some_and(|a| a.pcr.is_some())
+            && self.soft.first_pcr_of(pid);
         let cc = Indicator::Continuity;
         if pid != NULL_PID && self.cfg.is_enabled(cc) {
             let discontinuity = pkt
@@ -469,6 +578,10 @@ impl TrAnalyzer {
                 if let Some(c) = cause {
                     m = m.cause(c);
                 }
+                if soft_cc {
+                    m = m.at_soft_boundary();
+                    self.cc.soften(pid);
+                }
                 out.push(TrOutput::Occurrence {
                     indicator: cc,
                     message: m,
@@ -476,6 +589,7 @@ impl TrAnalyzer {
             }
         }
         self.tables.packet(slot, header, &self.programs, out);
+        let from = out.len();
         self.pcr.packet(
             slot,
             pid,
@@ -483,6 +597,18 @@ impl TrAnalyzer {
             &self.programs,
             out,
         );
+        if soft_pcr {
+            for o in &mut out[from..] {
+                if let TrOutput::Occurrence {
+                    indicator: Indicator::PcrDiscontinuity | Indicator::PcrAccuracy,
+                    message,
+                } = o
+                    && message.pid == Some(pid)
+                {
+                    *message = message.clone().at_soft_boundary();
+                }
+            }
+        }
         self.pts.packet(slot, header, pkt.map(|p| p.payload));
         if let Some(p) = pkt {
             self.sections(slot, p, out);

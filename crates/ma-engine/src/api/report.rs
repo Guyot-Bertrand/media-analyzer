@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ArrivalSource, MsgRef, Severity, TrIndicatorCode, TrPriority};
+use super::{ArrivalSource, ManifestPos, MsgRef, Severity, TrIndicatorCode, TrPriority};
 
 /// Lignes au plus par page (`report_page`, `report_of_frame`) : une page différée est gardée par
 /// sa tâche jusqu'à `job_result`, elle reste donc petite.
@@ -32,6 +32,8 @@ pub enum FamilyName {
     Tr101290,
     /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
     Syntax,
+    /// Manifestes HLS (sous-famille : « Parsing » pour la lecture et la syntaxe).
+    Hls,
 }
 
 /// PID retenu par un filtre.
@@ -66,6 +68,13 @@ pub struct ReportFilter {
     pub ids: Vec<String>,
     #[ts(optional = nullable)]
     pub text: Option<String>,
+    /// Ajout v1 (M8a, Tâche 17c, UI.MANIFEST.01) : messages de cette ligne de cette playlist
+    /// seulement (ceux dont `ReportRow::manifest` la désigne). Les compteurs gardent la sourdine
+    /// de la ligne (`muted` : ses occurrences non enregistrées ; groupes : `total` les compte) :
+    /// enregistrés plus en sourdine égalent le compteur de la ligne dans `ManifestLine`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub manifest: Option<ManifestPos>,
 }
 
 /// Début d'une page.
@@ -163,6 +172,16 @@ pub struct ReportRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub arrival_source: Option<ArrivalSource>,
+    /// Ajout v1 (M8a, RPT.POS.01) : segment de la variante (rang dans la table) du message,
+    /// d'après sa position ou son paramètre `segment` ; absent hors OTT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub segment: Option<u32>,
+    /// Ajout v1 (M8a, RPT.POS.01) : playlist et ligne d'un message de manifeste (paramètres
+    /// `playlist` et `line`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub manifest: Option<ManifestPos>,
 }
 
 /// Page du rapport.

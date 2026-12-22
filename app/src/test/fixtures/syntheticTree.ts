@@ -89,3 +89,62 @@ export function syntheticTree(generation = 1, pcr = 0x01ff): Structure {
     },
   };
 }
+
+/** Variante OTT synthétique du manifeste (nœud `variant:<n>`). */
+export function ottVariant(
+  n: number,
+  over: Partial<Extract<StructureNode["kind"], { type: "variant" }>> = {},
+  state: NodeState = "ok",
+  children: StructureNode[] = [],
+): StructureNode {
+  return {
+    id: `variant:${n}`,
+    kind: {
+      type: "variant",
+      variant: n,
+      bandwidth: 6_000_000,
+      resolution: [1920, 1080],
+      codecs: "avc1.640028",
+      analyzed: false,
+      encrypted: false,
+      error: null,
+      listed_s: 60,
+      reconstructed: null,
+      reconstructed_s: null,
+      ...over,
+    },
+    state,
+    errors: 0,
+    warnings: 0,
+    children,
+  };
+}
+
+/** Arbre OTT synthétique : manifeste HLS, `variants` variantes (aucun nœud par segment) et un rendu audio. */
+export function syntheticOttTree(
+  variants: StructureNode[] = [ottVariant(1)],
+  manifest: Partial<Extract<StructureNode["kind"], { type: "manifest" }>> = {},
+  audioAnalyzed = false,
+): Structure {
+  return {
+    generation: 1,
+    root: {
+      id: "manifest",
+      kind: { type: "manifest", format: "hls", live: false, encrypted: false, ...manifest },
+      state: "ok",
+      errors: 0,
+      warnings: 0,
+      children: [
+        ...variants,
+        {
+          id: "rendition:0",
+          kind: { type: "rendition", rendition: 0, kind: "audio", language: "fra", name: "aud", analyzed: audioAnalyzed },
+          state: "ok",
+          errors: 0,
+          warnings: 0,
+          children: [],
+        },
+      ],
+    },
+  };
+}

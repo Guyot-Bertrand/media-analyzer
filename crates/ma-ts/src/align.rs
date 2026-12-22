@@ -11,11 +11,21 @@
 //!   publiée, sinon T − PTS de l'image N − 1, sinon 3600 ; **s** = segment de V de l'image (le
 //!   dernier dont la 1re image en décodage précède ou est l'image) ; **o** = position du paquet
 //!   où l'image commence ;
-//! - **programme** : celui de V (`TsIndex::program_of_video`, 1er programme qui la déclare) ; une
-//!   vidéo indexée qu'aucun programme ne déclare (plus) : `AlignError::NotReferenceVideo` ;
+//! - **programme** : celui de V **à la position o** (SEG.DISC.02) : le programme dont la PMT en
+//!   vigueur à o déclare V, sinon le 1er qui l'a déclarée ; sans changement de PMT, c'est
+//!   `TsIndex::program_of_video` (1er programme qui la déclare). Une vidéo indexée qu'aucun
+//!   programme n'a déclarée : `AlignError::NotReferenceVideo` ;
 //! - **pistes** : celles du programme de V (`TrackRow::program`, 1er programme qui déclare le
 //!   PID : un PID partagé par deux programmes n'est aligné que dans le premier), par PID
-//!   croissant ; jamais de partage entre programmes ;
+//!   croissant ; jamais de partage entre programmes. Sont écartées les pistes **retirées** à
+//!   o : absentes de la PMT en vigueur alors qu'une PMT antérieure les déclarait (jonction avec
+//!   changement de PID, SEG.DISC.02). Une piste déclarée seulement plus tard reste candidate :
+//!   la position la départage (une piste qui apparaît en cours de fichier n'a rien avant).
+//!   Limite (sans déclaration comme avec) : une piste retirée par la PMT garde ses unités
+//!   multiplexées juste avant le changement, dans l'écart de multiplexage ; une image d'après le
+//!   changement ne les rend pas (piste écartée), une image d'avant les rend. Le changement de
+//!   PMT n'étant pas un instant de présentation, quelques unités de bord peuvent manquer d'un
+//!   côté ; jamais une unité d'une autre base de temps n'est rendue ;
 //! - **écart de multiplexage** : [`MUX_SKEW_LIMIT_S`] (2 s) au débit TS médian du fichier
 //!   d'après les PCR (`TsIndex::ts_rate_bps`, [`crate::ArrivalClock`]), le même pour toutes les
 //!   vidéos ; tant que ce débit n'est pas connu (avant le 2e intervalle de PCR valide), toute
@@ -335,9 +345,6 @@ impl TsIndex {
             .with_video(video_pid, |v| frame_of(v, pres_idx))
             .ok_or(AlignError::UnknownVideo)?
             .ok_or(AlignError::NotPublished)?;
-        let program = self
-            .program_of_video(video_pid)
-            .ok_or(AlignError::NotReferenceVideo)?;
         // Avancement, débit, puis par piste horizon, segments et unités (voir le module).
         let complete = self.progress().complete;
         let rate = self.ts_rate_bps();
@@ -349,13 +356,22 @@ impl TsIndex {
             .au(video_pid, frame.decode_idx)?
             .ok_or(AlignError::NotPublished)?;
         let o = au.start.packet_offset;
+        // Programme et pistes selon la position de l'image (SEG.DISC.02).
+        let rows = self.tracks()?;
+        let pids: Vec<u16> = rows.iter().map(|r| r.pid).collect();
+        let (program, retired) = self
+            .program_at(video_pid, o, &pids)
+            .ok_or(AlignError::NotReferenceVideo)?;
         let (t, end) = (frame.time, frame.time.saturating_add(frame.duration));
         // Ruptures de PCR du programme (début de chaque époque après la 1re), lues seulement
         // si un candidat unique doit être vérifié.
         let breaks = std::cell::OnceCell::new();
         let breaks = || breaks.get_or_init(|| self.pcr_breaks(program)).as_slice();
         let mut tracks = Vec::new();
-        for row in self.tracks()?.into_iter().filter(|r| r.program == program) {
+        for row in rows
+            .into_iter()
+            .filter(|r| r.program == program && !retired.contains(&r.pid))
+        {
             let horizon = store.unit_horizon(row.pid);
             let track = self.seg_cache.get(store, row.pid)?;
             let rule = row.kind.rule(row.unit);
@@ -433,6 +449,7 @@ fn track_units(
     TrackUnits {
         pid: row.pid,
         kind: row.kind,
+        unit: row.unit,
         rule,
         status,
         units,

@@ -40,7 +40,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,6 +49,10 @@ use ma_core::AuSource;
 use ma_decode::DecoderFactory;
 #[cfg(feature = "test-hooks")]
 use ma_decode::{NavStats, Readiness};
+use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::{
+    NetResolver, VariantInput, VariantRef, manifest_media, open_manifest, reconstruct_variant,
+};
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
     Opener, Registry, Resolver,
@@ -69,6 +73,7 @@ use crate::api::{
     SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
     ViewExport,
 };
+use crate::api::{AnalysisRef, RunState};
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
 use crate::export;
@@ -81,7 +86,9 @@ use crate::hooks::{
 };
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
+use crate::manifest_state::{ControlEnd, ManifestState};
 use crate::messages;
+use crate::ott::{self, OttCtx};
 use crate::query::QUERY_BUDGET;
 use crate::report;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
@@ -95,7 +102,7 @@ use crate::transport::{self, TRACK_SLICE};
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
     "ts", "m2ts", "mts", "tts", "trp", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "mpv",
-    "es", "bin",
+    "es", "bin", "m3u8", "m3u",
 ];
 /// Tranche d'attente de l'ouverture par le fil `ma-session` (la fermeture est vue entre deux).
 pub const OPEN_SLICE: Duration = Duration::from_millis(100);
@@ -347,6 +354,7 @@ impl Core {
                 config: self.settings.get().tr101290.to_config(),
                 tr: Launch::OnDemand,
                 bitrate: Launch::OnDemand,
+                ..AnalysisOptions::default()
             },
             syntax: Launch::OnDemand,
             background_reader: Some(wrap),
@@ -448,6 +456,7 @@ impl Core {
         drop(custom);
         drop(old);
         self.journal.push_all(messages);
+        self.apply_workspace_max();
         Ok(ws)
     }
 
@@ -455,6 +464,13 @@ impl Core {
     /// `Failed`, ou jusqu'à sa fermeture.
     fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
         let registry = Arc::new(self.registry());
+        // Manifeste HLS (tête `#EXTM3U`) : session de manifeste, jamais par l'ouvreur de
+        // fichiers (H4).
+        let forced_none = matches!(plan, Plan::Ask | Plan::Open { forced: None, .. });
+        if forced_none && self.is_manifest(&session.path) {
+            let loc = Location::File(session.path.clone());
+            return self.follow_manifest(session, &loc, false);
+        }
         match plan {
             Plan::Ask => self.ask(session, &registry),
             Plan::Open { forced, remember } => {
@@ -546,7 +562,7 @@ impl Core {
             media
                 .videos()
                 .into_iter()
-                .find(|t| media.source(t.id).is_some_and(|s| !s.is_empty()))
+                .find(|t| media.index_source(t.id).is_some_and(|s| !s.is_empty()))
                 .map(|t| t.id)
         });
         if session.is_closed() {
@@ -711,6 +727,424 @@ impl Core {
     }
 }
 
+/// Piste `video` décodable : une variante chiffrée (index sans AU lisibles) est refusée
+/// (`Unsupported { Encrypted }`, M8a).
+fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiError> {
+    if media.source(video).is_none() && media.index_source(video).is_some() {
+        return Err(convert::unsupported(
+            crate::api::UnsupportedReason::Encrypted,
+        ));
+    }
+    Ok(())
+}
+
+/// La playlist de `which` est lue en HTTP(S) : ce qu'elle cite l'est aussi (décision 11).
+fn cites_web(m: &ma_open::ott::OttManifest, which: VariantRef) -> bool {
+    let uri = match which {
+        VariantRef::Variant(v) => m.variants.get(v as usize).map(|v| v.uri.as_str()),
+        VariantRef::Rendition(r) => m.renditions.get(r as usize).and_then(|r| r.uri.as_deref()),
+    };
+    uri.is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
+}
+
+/// Média d'une session OTT, son état de manifeste et la piste vidéo montrée.
+type OttMedia = (Arc<dyn MediaFile>, Option<Arc<ManifestState>>, Option<u32>);
+
+/// Ouverture d'un contenu OTT (M8a) : manifeste lu une fois, état de manifeste et contrôle de
+/// fond, puis session de la variante (ou du manifeste seul). Tout se fait sur le fil
+/// `ma-session` de la session, annulable par son jeton (levé à la fermeture).
+impl Core {
+    /// Borne de l'espace de travail (`workspace.max_size_mib`, WORK.MAX.01) appliquée aux
+    /// espaces ouverts ; changée, la place libre du disque est revue (`store-workspace-low-disk`
+    /// au journal). Section absente des réglages : borne de l'espace laissée telle quelle (par
+    /// défaut `ma_store::DEFAULT_MAX_BYTES`, égale au défaut du réglage ; ou celle d'un espace
+    /// fourni par l'appelant).
+    pub(crate) fn apply_workspace_max(&self) {
+        let Some(ws_settings) = self.settings.get().workspace else {
+            return;
+        };
+        let max = Some(u64::from(ws_settings.max_size_mib) << 20);
+        let custom = self
+            .custom_workspace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(_, ws)| Arc::clone(ws));
+        for ws in std::iter::once(Arc::clone(&self.workspace)).chain(custom) {
+            if ws.max_bytes() == max {
+                continue;
+            }
+            ws.set_max_bytes(max);
+            if let Some(m) = ws.low_disk() {
+                self.journal.push(crate::api::LifecycleMessage {
+                    seq: 0,
+                    severity: convert::severity(m.severity),
+                    message: convert::message(&m),
+                });
+            }
+        }
+    }
+
+    /// La tête de `path` est celle d'une playlist HLS (`#EXTM3U`, BOM UTF-8 permis).
+    fn is_manifest(&self, path: &Path) -> bool {
+        self.resolver
+            .read_head(&Location::File(path.to_owned()), 0..16)
+            .is_ok_and(|head| {
+                let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head);
+                head.starts_with(b"#EXTM3U")
+            })
+    }
+
+    /// Client réseau selon les réglages `[network]` courants (reconstruit à chaque ouverture).
+    fn http_client(&self) -> Result<Arc<HttpClient>, ApiError> {
+        let n = self.settings.get().network.unwrap_or_default();
+        HttpClient::new(HttpConfig {
+            connect_timeout: Duration::from_millis(u64::from(n.connect_timeout_ms)),
+            read_timeout: Duration::from_millis(u64::from(n.read_timeout_ms)),
+            retries: n.retries,
+            ca_file: n.ca_file.filter(|f| !f.is_empty()).map(PathBuf::from),
+            insecure: n.insecure_tls,
+        })
+        .map(Arc::new)
+        .map_err(|e| ApiError::Io {
+            kind: crate::api::IoKind::Other,
+            net: Some(convert::net_failure(&e.kind, &e.url)),
+        })
+    }
+
+    /// Résolveur d'une session (Ruling 2) : manifeste distant ⇒ HTTP(S) seulement ; local ⇒
+    /// fichiers aussi. `cancel` : jeton de la session (ou du contrôle).
+    fn net_resolver(
+        &self,
+        client: &Arc<HttpClient>,
+        cancel: &Arc<AtomicBool>,
+        remote: bool,
+    ) -> Arc<dyn Resolver> {
+        let (client, cancel, files) = (
+            Arc::clone(client),
+            Arc::clone(cancel),
+            Arc::clone(&self.resolver),
+        );
+        Arc::new(if remote {
+            NetResolver::remote(client, cancel, files)
+        } else {
+            NetResolver::local(client, cancel, files)
+        })
+    }
+
+    /// Manifeste `loc` : lu (annulable), état de manifeste créé, contrôle lancé, puis session de
+    /// la variante ouverte d'office (`OttManifest::auto_variant`) ou du manifeste seul.
+    fn follow_manifest(self: &Arc<Self>, session: &Arc<Session>, loc: &Location, remote: bool) {
+        let client = match self.http_client() {
+            Ok(c) => c,
+            Err(e) => return self.fail(session, e),
+        };
+        session.lock().net.register(&client);
+        let resolver = self.net_resolver(&client, &session.cancel, remote);
+        let manifest = match open_manifest(loc, &resolver, &session.cancel) {
+            Ok(m) => m,
+            Err(_) if session.is_closed() => return,
+            Err(e) => return self.fail(session, convert::open_error(&e)),
+        };
+        let ott = self.settings.get().ott.unwrap_or_default();
+        let state = ManifestState::new(
+            Arc::clone(&manifest),
+            f64::from(ott.align_tolerance_ms),
+            Arc::clone(&client),
+        );
+        // Client du contrôle : le même (connexions non vérifiées relevées une fois), jeton à lui.
+        let control = self.net_resolver(&client, &state.control_cancel, remote);
+        {
+            let mut d = session.lock();
+            if d.state == SessionState::Closed {
+                return;
+            }
+            d.ott = Some(OttCtx {
+                state: Arc::clone(&state),
+                which: None,
+            });
+        }
+        state.start_control(control, ott.reconstruct);
+        // Fermée entre-temps sans changement de variante : le contrôle s'arrête.
+        if session.is_closed() && !session.keeps_control() {
+            state.cancel_control();
+        }
+        let which = manifest.auto_variant();
+        {
+            let mut d = session.lock();
+            if let Some(ctx) = d.ott.as_mut() {
+                ctx.which = which;
+            }
+        }
+        // Spec §3.3 bis : la variante attend la 1re phase du contrôle pour elle (segments
+        // reconstitués repris) ; le manifeste répond pendant ce temps.
+        let reconstructed = match which {
+            Some(VariantRef::Variant(v)) => {
+                if !state.wait_settled(v, &session.cancel) {
+                    return;
+                }
+                state.reconstructed_of(v)
+            }
+            _ => None,
+        };
+        self.open_ott(session, &state, which, reconstructed, &client, remote);
+    }
+
+    /// Session d'une variante (ou du manifeste seul, `which` absent) du manifeste de `state` :
+    /// base créée, analyse `Manifest` ouverte et nourrie avant toute indexation (H9), variante
+    /// ouverte par `Registry::open_variant` sur le même manifeste (aucune relecture de playlist),
+    /// puis `Ready`.
+    fn open_ott(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        state: &Arc<ManifestState>,
+        which: Option<VariantRef>,
+        reconstructed: Option<Arc<ma_open::ott::Reconstructed>>,
+        client: &Arc<HttpClient>,
+        remote: bool,
+    ) {
+        let workspace = match self.session_workspace() {
+            Ok(ws) => ws,
+            Err(e) => return self.fail(session, e),
+        };
+        let locale = self.settings.get().ui.language.locale();
+        {
+            let mut d = session.lock();
+            if d.state == SessionState::Closed {
+                return;
+            }
+            d.search.created(locale);
+            d.net.register(client);
+            d.net.register(&state.control_client);
+            d.ott = Some(OttCtx {
+                state: Arc::clone(state),
+                which,
+            });
+        }
+        // Relevé TLS à chaque avancée du contrôle de fond, pour la dernière session ouverte sur
+        // ce manifeste (indépendant de l'indexation).
+        let (core, weak) = (Arc::downgrade(self), Arc::downgrade(session));
+        state.set_tick(Arc::new(move || {
+            if let (Some(core), Some(s)) = (core.upgrade(), weak.upgrade()) {
+                core.tls_check(&s);
+            }
+        }));
+        // Règle d'origine par playlist (décision 11) : variante dont la playlist est lue en
+        // HTTP(S) ⇒ résolveur distant, même sous un maître local.
+        let remote = remote || which.is_some_and(|w| cites_web(&state.manifest, w));
+        let store = match workspace.create_store(self.store_options(locale)) {
+            Ok(s) => s,
+            Err(e) => return self.fail(session, convert::workspace_error(&e)),
+        };
+        if let Err(e) = state.attach(&store) {
+            store.discard();
+            return self.fail(session, convert::store_error(&e));
+        }
+        let media: Result<Box<dyn MediaFile>, ApiError> = match which {
+            None => Ok(manifest_media(
+                &state.manifest,
+                store,
+                Arc::clone(&session.cancel),
+            )),
+            Some(w) => match workspace.create_seg_cache() {
+                Err(e) => {
+                    store.discard();
+                    Err(convert::workspace_error(&e))
+                }
+                Ok(cache) => {
+                    let input = VariantInput {
+                        resolver: self.net_resolver(client, &session.cancel, remote),
+                        cache,
+                        cancel: Arc::clone(&session.cancel),
+                        workspace,
+                        reconstructed,
+                    };
+                    self.registry()
+                        .open_variant(&state.manifest, w, input, store)
+                        .map_err(|e| convert::open_error(&e))
+                }
+            },
+        };
+        match media {
+            Ok(media) => {
+                self.ready(session, Arc::from(media), None);
+                self.tls_check(session);
+            }
+            Err(_) if session.is_closed() => {}
+            Err(e) => self.fail(session, e),
+        }
+    }
+
+    /// Connexions non vérifiées de la session (NET.TLS.02) : une fois par hôte et par session,
+    /// `Event::TlsInsecure` et un avertissement `net-tls-insecure` au rapport.
+    pub(crate) fn tls_check(&self, session: &Session) {
+        // Relevé sous le verrou de la session ; écriture et événement hors de lui (une file
+        // bornée qui attend ne bloque jamais `close`).
+        let (store, fresh) = {
+            let mut d = session.lock();
+            if d.state == SessionState::Closed {
+                return;
+            }
+            // Sans base (pas encore ouverte) : relevé plus tard, au prochain passage.
+            let Some(store) = d.media.as_ref().map(|m| Arc::clone(m.store())) else {
+                return;
+            };
+            let ctx = &mut d.net;
+            let mut fresh: Vec<(String, String)> = Vec::new();
+            for c in &ctx.clients {
+                for (host, reason) in c.insecure_events() {
+                    if !ctx.tls_seen.contains(&host) && !fresh.iter().any(|(h, _)| *h == host) {
+                        fresh.push((host, reason));
+                    }
+                }
+            }
+            for (host, _) in &fresh {
+                ctx.tls_seen.insert(host.clone());
+            }
+            (store, fresh)
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        let mut sink = store.message_sink();
+        for (host, reason) in fresh {
+            use ma_core::MessageSink as _;
+            sink.push(
+                ma_core::Message::new(
+                    &ma_net::messages::NET_TLS_INSECURE,
+                    ma_core::Severity::Warning,
+                    ma_core::Family::File,
+                    "Network",
+                )
+                .param("host", ma_core::Param::Text(host.clone()))
+                .param("detail", ma_core::Param::Text(reason)),
+            );
+            self.hub.emit(Event::TlsInsecure {
+                session: session.id,
+                host,
+            });
+        }
+    }
+
+    /// Ouverture d'une URL HTTP(S) : tête lue ; manifeste HLS ⇒ session de manifeste, sinon
+    /// ressource ouverte par l'ouvreur (lue par plages, résolveur réseau de la session).
+    fn follow_url(self: &Arc<Self>, session: &Arc<Session>, url: url::Url) {
+        let loc = Location::Url(url);
+        let client = match self.http_client() {
+            Ok(c) => c,
+            Err(e) => return self.fail(session, e),
+        };
+        session.lock().net.register(&client);
+        let resolver = self.net_resolver(&client, &session.cancel, true);
+        let head = match resolver.read_head(&loc, 0..16) {
+            Ok(h) => h,
+            Err(_) if session.is_closed() => return,
+            Err(e) => return self.fail(session, convert::io_error(&e)),
+        };
+        let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head);
+        if head.starts_with(b"#EXTM3U") {
+            return self.follow_manifest(session, &loc, true);
+        }
+        let workspace = match self.session_workspace() {
+            Ok(ws) => ws,
+            Err(e) => return self.fail(session, e),
+        };
+        let locale = self.settings.get().ui.language.locale();
+        {
+            let mut d = session.lock();
+            d.search.created(locale);
+        }
+        let opener = Opener::new(
+            Arc::new(self.registry()),
+            workspace,
+            resolver,
+            self.store_options(locale),
+        );
+        let task = opener.start_as(loc, None);
+        loop {
+            if session.is_closed() {
+                return;
+            }
+            if task.wait(OPEN_SLICE) != OpenStatus::Opening {
+                break;
+            }
+        }
+        match task.take_ready() {
+            Some(Ok(media)) => {
+                self.ready(session, media, None);
+                self.tls_check(session);
+            }
+            Some(Err(e)) => self.fail(session, convert::open_error(&e)),
+            None => self.fail(session, internal()),
+        }
+    }
+
+    /// Nouvelle session d'une variante du manifeste de `state` (`analyze_variant`,
+    /// `analyze_rendition`, `reconstruct`) : `reconstruct` d'abord reconstitue la variante
+    /// (1re phase du contrôle pour elle seule, annulable par le jeton de la session).
+    fn follow_variant(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        state: &Arc<ManifestState>,
+        which: Option<VariantRef>,
+        reconstruct: bool,
+    ) {
+        let remote = matches!(&state.manifest.location, Location::Url(u) if u.scheme() != "file")
+            || which.is_some_and(|w| cites_web(&state.manifest, w));
+        let client = match self.http_client() {
+            Ok(c) => c,
+            Err(e) => return self.fail(session, e),
+        };
+        {
+            let mut d = session.lock();
+            d.net.register(&client);
+            d.net.register(&state.control_client);
+        }
+        let reconstructed = match which {
+            Some(VariantRef::Variant(v)) if reconstruct => {
+                // Ruling 14 : après la 1re phase du contrôle (ses reconstitutions comptées dans
+                // `already`, budget du manifeste jamais dépassé).
+                if !state.wait_phase1(&session.cancel) {
+                    return;
+                }
+                // Déjà reconstituée (par le contrôle ou une demande précédente) : reprise telle
+                // quelle, une seule reconstitution par variante.
+                if let Some(r) = state.reconstructed_of(v) {
+                    return self.open_ott(session, state, which, Some(r), &client, remote);
+                }
+                let resolver = self.net_resolver(&client, &session.cancel, remote);
+                let already = state.reconstructed_elsewhere(v);
+                match reconstruct_variant(
+                    &state.manifest,
+                    VariantRef::Variant(v),
+                    &resolver,
+                    &session.cancel,
+                    already,
+                ) {
+                    Ok((r, msgs)) => {
+                        state.push(msgs);
+                        if let Some(r) = &r {
+                            state.set_reconstructed(v, Arc::clone(r));
+                        }
+                        r.or_else(|| state.reconstructed_of(v))
+                    }
+                    Err(_) if session.is_closed() => return,
+                    Err(e) => return self.fail(session, convert::io_error(&e)),
+                }
+            }
+            Some(VariantRef::Variant(v)) => {
+                if !state.wait_settled(v, &session.cancel) {
+                    return;
+                }
+                state.reconstructed_of(v)
+            }
+            // Manifeste seul (rien à attendre) ou rendu : rien de reconstitué à reprendre.
+            None | Some(VariantRef::Rendition(_)) => None,
+        };
+        self.open_ott(session, state, which, reconstructed, &client, remote);
+    }
+}
+
 /// Travail de la tâche `Index` : relève l'avancement (progression `bytes_done / bytes_total`,
 /// `Event::IndexProgress` avec les images publiées de chaque piste) et la génération de la
 /// structure d'un TS (`Event::StructureChanged` quand elle avance) jusqu'à la fin de
@@ -718,6 +1152,8 @@ impl Core {
 /// puis la décision de lancement est tentée, `launch.rs`), `Failed` (erreur typée de
 /// l'indexation : `Io`, `Workspace`…) si l'indexation s'arrête sur une erreur ; annulée, elle
 /// arrête l'indexation (`MediaFile::cancel_index`) sans fermer le fichier et finit `Cancelled`.
+/// Indexation arrêtée par la borne de l'espace de travail (`OpenError::WorkspaceFull`) : comme
+/// une annulation (index vu `cancelled`, tâche `Cancelled`, index partiel gardé).
 /// Arrêtée sans index complet, les analyses qui l'attendaient finissent `Cancelled`.
 fn index_work(
     core: Weak<Core>,
@@ -786,6 +1222,10 @@ fn index_work(
             }
             // Compteurs du rapport (messages de l'indexation) : par tranches, et à la fin.
             if p.complete || last_counts.is_none_or(|t| t.elapsed() >= TRACK_SLICE) {
+                // Connexions non vérifiées de la lecture des segments (NET.TLS.02).
+                if let Some(core) = core.upgrade() {
+                    core.tls_check(session);
+                }
                 transport::emit_report_counts(session, &store, &hub);
                 last_counts = Some(Instant::now());
             }
@@ -804,9 +1244,13 @@ fn index_work(
             }
             if let Some(end) = end {
                 transport::emit_report_counts(session, &store, &hub);
+                // Borne de l'espace de travail (WORK.MAX.01) : indexation arrêtée comme par une
+                // annulation, index partiel gardé ; jamais un échec.
+                let full = matches!(end, Err(OpenError::WorkspaceFull));
                 if let Some(core) = core.upgrade() {
-                    core.index_stopped(session, false);
+                    core.index_stopped(session, full);
                 }
+                // `WorkspaceFull` finit `Cancelled` (`convert::open_error`).
                 return Err(index_failure(end.err()));
             }
             ctx.progress(
@@ -853,7 +1297,8 @@ impl Drop for IndexGuard {
     }
 }
 
-/// Erreur d'une indexation finie sans index complet, sa tâche n'étant pas annulée. Arrêtée par
+/// Erreur d'une indexation finie sans index complet, sa tâche n'étant pas annulée : arrêtée par
+/// la borne de l'espace de travail (`WorkspaceFull`), `Cancelled`. Arrêtée par
 /// une annulation ou une fermeture (`Abandoned`), ou finie sans erreur ni index complet : seule
 /// la tâche arrête l'indexation, et la fermeture annule la tâche avant de fermer le média ; c'est
 /// donc une erreur interne (un ordre de fermeture rompu), jamais rapportée comme une annulation.
@@ -996,6 +1441,7 @@ impl Engine {
             nav_cache_frames: test.nav_cache_frames,
             reaper,
         });
+        core.apply_workspace_max();
         let engine = Engine {
             core,
             current: Mutex::new(Current::default()),
@@ -1007,12 +1453,68 @@ impl Engine {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ferme la session courante si elle ne l'est pas déjà.
-    fn close_current(&self, cur: &Current) {
-        if let Some(s) = &cur.session
-            && let Some(retired) = s.close(&self.core.hub)
-        {
+    /// Ferme la session courante si elle ne l'est pas déjà. `keep_control` : changement de
+    /// variante d'un manifeste, son contrôle de fond continue ; sinon il est arrêté.
+    fn close_current(&self, cur: &Current, keep_control: bool) {
+        let Some(s) = &cur.session else {
+            return;
+        };
+        if keep_control {
+            s.keep_control();
+        } else {
+            let state = s.lock().ott.as_ref().map(|c| Arc::clone(&c.state));
+            if let Some(state) = state {
+                state.cancel_control();
+            }
+        }
+        if let Some(retired) = s.close(&self.core.hub) {
             self.core.retire(s.id, retired.media, retired.frames);
+        }
+    }
+
+    /// Ferme le contenu courant (voir [`Engine::close_current`]) et crée la session suivante
+    /// (`Opening` émis).
+    fn new_session(&self, path: &Path, keep_control: bool) -> Arc<Session> {
+        self.new_session_with(path, keep_control, None)
+    }
+
+    /// [`Engine::new_session`] ; `ott` : manifeste de la session dès sa création (variante
+    /// d'un manifeste déjà ouvert) : sa fermeture arrête le contrôle de fond dès l'ouverture,
+    /// et les requêtes du manifeste répondent pendant l'ouverture.
+    fn new_session_with(
+        &self,
+        path: &Path,
+        keep_control: bool,
+        ott: Option<OttCtx>,
+    ) -> Arc<Session> {
+        let mut cur = self.lock();
+        self.close_current(&cur, keep_control);
+        cur.last_id += 1;
+        let id = SessionId(cur.last_id);
+        let session = Arc::new(Session::new(id, path));
+        session.lock().ott = ott;
+        self.core.hub.emit(Event::Session {
+            session: Some(id),
+            state: SessionState::Opening,
+            error: None,
+        });
+        cur.session = Some(Arc::clone(&session));
+        session
+    }
+
+    /// Lance le fil `ma-session` de `session` ; fil impossible à créer : `Failed`.
+    fn spawn_session(
+        &self,
+        session: &Arc<Session>,
+        f: impl FnOnce(&Arc<Core>, &Arc<Session>) + Send + 'static,
+    ) {
+        let core = Arc::clone(&self.core);
+        let follower = Arc::clone(session);
+        let spawned = thread::Builder::new()
+            .name("ma-session".into())
+            .spawn(move || f(&core, &follower));
+        if spawned.is_err() {
+            self.core.fail(session, internal());
         }
     }
 
@@ -1042,18 +1544,8 @@ impl Engine {
         format: Option<FormatChoice>,
         remember: bool,
     ) -> SessionId {
-        let mut cur = self.lock();
-        self.close_current(&cur);
-        cur.last_id += 1;
-        let id = SessionId(cur.last_id);
-        let session = Arc::new(Session::new(id, path));
-        self.core.hub.emit(Event::Session {
-            session: Some(id),
-            state: SessionState::Opening,
-            error: None,
-        });
-        cur.session = Some(Arc::clone(&session));
-        drop(cur);
+        let session = self.new_session(path, false);
+        let id = session.id;
         // Le chemin passe le contrat en chaîne (`FileInfo::path`) : sans perte, ou refusé.
         if path.to_str().is_none() {
             self.core.fail(
@@ -1063,14 +1555,7 @@ impl Engine {
             return id;
         }
         let plan = self.core.plan(path, format, remember);
-        let core = Arc::clone(&self.core);
-        let follower = Arc::clone(&session);
-        let spawned = thread::Builder::new()
-            .name("ma-session".into())
-            .spawn(move || core.follow(&follower, plan));
-        if spawned.is_err() {
-            self.core.fail(&session, internal());
-        }
+        self.spawn_session(&session, move |core, s| core.follow(s, plan));
         id
     }
 
@@ -1083,11 +1568,372 @@ impl Engine {
         match &cur.session {
             None => Err(ApiError::NoSession),
             Some(s) if s.id == session && !s.is_closed() => {
-                self.close_current(&cur);
+                self.close_current(&cur, false);
                 Ok(())
             }
             Some(_) => Err(ApiError::SessionClosed { session }),
         }
+    }
+
+    /// Ferme le contenu courant, puis ouvre l'URL `url` (M8a) : `http`/`https` (manifeste HLS
+    /// reconnu à sa tête `#EXTM3U`, sinon ressource ouverte comme un fichier, lue par plages),
+    /// `file` (comme [`Engine::open`]). Rend la nouvelle session sans attendre.
+    ///
+    /// # Errors
+    /// `InvalidRequest { url }` : URL illisible, ou d'un autre schéma (rien n'est fermé).
+    pub fn open_url(&self, url: &str) -> Result<SessionId, ApiError> {
+        let bad = || ApiError::InvalidRequest {
+            field: RequestField::Url,
+        };
+        let parsed = url::Url::parse(url).map_err(|_| bad())?;
+        match parsed.scheme() {
+            "file" => {
+                let path = parsed.to_file_path().map_err(|()| bad())?;
+                return Ok(self.open(&path, None));
+            }
+            "http" | "https" => {}
+            _ => return Err(bad()),
+        }
+        let shown = ma_open::ott::redact(&parsed);
+        let session = self.new_session(Path::new(&shown), false);
+        let id = session.id;
+        self.spawn_session(&session, move |core, s| core.follow_url(s, parsed));
+        Ok(id)
+    }
+
+    /// Manifeste de la session ouverte `session`.
+    fn ott_ctx(&self, session: SessionId) -> Result<(Arc<Session>, OttCtx), ApiError> {
+        let s = self.open_session(session)?;
+        let d = s.lock();
+        let ctx = match (&d.ott, d.state) {
+            (Some(ctx), _) => ctx.clone(),
+            // Manifeste pas encore lu : on ne sait pas encore si c'en est un.
+            (None, SessionState::Opening) => {
+                return Err(ApiError::NotReady {
+                    reason: NotReadyReason::Opening,
+                });
+            }
+            (None, _) => return Err(ott::not_ott()),
+        };
+        drop(d);
+        Ok((s, ctx))
+    }
+
+    /// Ouvre une variante ou un rendu du manifeste de la session dans une nouvelle session.
+    fn reopen(
+        &self,
+        session: SessionId,
+        which: Option<VariantRef>,
+        reconstruct: bool,
+    ) -> Result<SessionId, ApiError> {
+        let (s, ctx) = self.ott_ctx(session)?;
+        let m = &ctx.state.manifest;
+        match which {
+            Some(VariantRef::Variant(v)) if (v as usize) >= m.variants.len() => {
+                return Err(ApiError::InvalidRequest {
+                    field: RequestField::Variant,
+                });
+            }
+            Some(VariantRef::Rendition(r)) if (r as usize) >= m.renditions.len() => {
+                return Err(ApiError::InvalidRequest {
+                    field: RequestField::Rendition,
+                });
+            }
+            _ => {}
+        }
+        let state = ctx.state;
+        let next = self.new_session_with(
+            &s.path,
+            true,
+            Some(OttCtx {
+                state: Arc::clone(&state),
+                which,
+            }),
+        );
+        let id = next.id;
+        self.spawn_session(&next, move |core, n| {
+            core.follow_variant(n, &state, which, reconstruct);
+        });
+        Ok(id)
+    }
+
+    /// Analyse la variante `variant` du manifeste de la session (M8a) : la session est fermée
+    /// sans arrêter le contrôle de fond, une nouvelle s'ouvre sur le même manifeste (aucune
+    /// playlist relue) avec les segments reconstitués déjà connus de la variante.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { variant }`.
+    pub fn analyze_variant(
+        &self,
+        session: SessionId,
+        variant: Option<u32>,
+    ) -> Result<SessionId, ApiError> {
+        self.reopen(session, variant.map(VariantRef::Variant), false)
+    }
+
+    /// Ouvre le rendu `rendition` du manifeste (M8a) : sa table des segments ; un rendu audio
+    /// est analysé en M9.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { rendition }`.
+    pub fn analyze_rendition(
+        &self,
+        session: SessionId,
+        rendition: u32,
+    ) -> Result<SessionId, ApiError> {
+        self.reopen(session, Some(VariantRef::Rendition(rendition)), false)
+    }
+
+    /// Reconstitue les segments de la variante `variant` (même VOD ; 1re phase du contrôle pour
+    /// elle seule, annulable par la fermeture), puis la rouvre avec eux (M8a, HLS.RECON.04).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { variant }`.
+    pub fn reconstruct(&self, session: SessionId, variant: u32) -> Result<SessionId, ApiError> {
+        self.reopen(session, Some(VariantRef::Variant(variant)), true)
+    }
+
+    /// Session OTT ouverte, son média, son manifeste et la piste montrée.
+    fn ott_media(&self, session: SessionId) -> Result<OttMedia, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        let d = s.lock();
+        let state = d.ott.as_ref().map(|c| Arc::clone(&c.state));
+        let video = d.video;
+        drop(d);
+        if media.ott().is_none() {
+            return Err(ott::not_ott());
+        }
+        Ok((media, state, video))
+    }
+
+    /// Page de la table des segments de la variante ouverte (M8a, SEG.TABLE.01) : `count`
+    /// lignes au plus (500) à partir du rang `from`. Lit la base (compteurs,
+    /// événements, 1re image), donc différable (créneau `"segments"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }`, erreurs
+    /// de la base.
+    pub fn segments(
+        &self,
+        session: SessionId,
+        from: u32,
+        count: u32,
+    ) -> Result<Reply<crate::api::SegmentPage>, ApiError> {
+        let reply = self.ott_media(session).and_then(|(media, state, video)| {
+            self.core.sched.query_api(
+                session,
+                "segments",
+                |value| JobResult::Segments { value },
+                JobResult::into_segments,
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    ott::segments(
+                        media.as_ref(),
+                        state.as_deref(),
+                        video,
+                        from,
+                        count,
+                        &cancel,
+                    )
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Détail du segment `segment` (M8a) : paquets des événements d'octets et événements.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }`,
+    /// `InvalidRequest { segment }`, erreurs de la base.
+    pub fn segment_detail(
+        &self,
+        session: SessionId,
+        segment: u32,
+    ) -> Result<Reply<crate::api::SegmentDetail>, ApiError> {
+        let reply = self.ott_media(session).and_then(|(media, _, video)| {
+            self.core.sched.query_api(
+                session,
+                "segment_detail",
+                |value| JobResult::SegmentDetail { value },
+                JobResult::into_segment_detail,
+                move |_ctx| ott::segment_detail(media.as_ref(), video, segment),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Page des événements (M8a, SEG.EVENT.01, SEG.EVENT.02) à partir du rang `from`, ceux du
+    /// segment `segment` s'il est donné (octets du segment et balises de sa playlist).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }`,
+    /// `InvalidRequest { segment }`, erreurs de la base.
+    pub fn events(
+        &self,
+        session: SessionId,
+        from: u64,
+        count: u32,
+        segment: Option<u32>,
+    ) -> Result<Reply<crate::api::EventPage>, ApiError> {
+        let reply = self.ott_media(session).and_then(|(media, _, video)| {
+            self.core.sched.query_api(
+                session,
+                "events",
+                |value| JobResult::Events { value },
+                JobResult::into_events,
+                move |_ctx| ott::events(media.as_ref(), video, from, count, segment),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Marques de la barre de position de la variante (M8a) : limites des segments, événements
+    /// en `buckets` cases (1 à 10 000), zones reconstituées.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }`,
+    /// `InvalidRequest { buckets }`, erreurs de la base.
+    pub fn ott_marks(
+        &self,
+        session: SessionId,
+        buckets: u32,
+    ) -> Result<Reply<crate::api::OttMarks>, ApiError> {
+        let reply = self.ott_media(session).and_then(|(media, _, _)| {
+            self.core.sched.query_api(
+                session,
+                "ott_marks",
+                |value| JobResult::OttMarks { value },
+                JobResult::into_ott_marks,
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    ott::ott_marks(media.as_ref(), buckets, &cancel)
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Texte d'une playlist du manifeste (M8a) : texte d'origine intact, lignes des segments
+    /// reconstitués insérées à leur place (HLS.RECON.07), messages par ligne. En mémoire.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { playlist }`.
+    pub fn manifest_text(
+        &self,
+        session: SessionId,
+        playlist: crate::api::ManifestRef,
+    ) -> Result<Reply<crate::api::ManifestText>, ApiError> {
+        let value = self
+            .ott_ctx(session)
+            .and_then(|(_, ctx)| ott::manifest_text(&ctx.state, playlist));
+        self.still_open(session)?;
+        value.map(|value| Reply::Ready { session, value })
+    }
+
+    /// Tolérance de l'alignement des segments en vigueur (ms ; 0 : automatique).
+    fn align_tolerance(&self) -> f64 {
+        f64::from(
+            self.core
+                .settings
+                .get()
+                .ott
+                .unwrap_or_default()
+                .align_tolerance_ms,
+        )
+    }
+
+    /// Résumé des variantes et rendus du manifeste (M8a). En mémoire.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`.
+    pub fn variants(
+        &self,
+        session: SessionId,
+    ) -> Result<Reply<crate::api::VariantsSummary>, ApiError> {
+        let tolerance = self.align_tolerance();
+        let value = self
+            .ott_ctx(session)
+            .map(|(_, ctx)| ott::variants(&ctx.state, ctx.which, tolerance));
+        self.still_open(session)?;
+        value.map(|value| Reply::Ready { session, value })
+    }
+
+    /// Alignement des segments entre variantes (M8a, HLS.CHECK.07), sous la tolérance en
+    /// vigueur. En mémoire.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`.
+    pub fn segment_alignment(
+        &self,
+        session: SessionId,
+        from: u32,
+        count: u32,
+    ) -> Result<Reply<crate::api::AlignmentPage>, ApiError> {
+        let tolerance = self.align_tolerance();
+        let value = self
+            .ott_ctx(session)
+            .map(|(_, ctx)| ott::alignment_page(&ctx.state, from, count, tolerance));
+        self.still_open(session)?;
+        value.map(|value| Reply::Ready { session, value })
+    }
+
+    /// Espace de travail des ouvertures (celui de `logs.work_dir` s'il est ouvert, sinon celui
+    /// du démarrage).
+    fn current_workspace(&self) -> Arc<Workspace> {
+        self.custom_workspace()
+            .unwrap_or_else(|| Arc::clone(&self.core.workspace))
+    }
+
+    /// Occupation de l'espace de travail (M8a, méthode globale).
+    ///
+    /// # Errors
+    /// `Workspace` : dossier illisible.
+    pub fn workspace_usage(&self) -> Result<crate::api::WorkspaceUsageView, ApiError> {
+        let ws = self.current_workspace();
+        let u = ws.usage().map_err(|e| convert::workspace_error(&e))?;
+        let open = self.lock().session.as_ref().is_some_and(|s| !s.is_closed());
+        Ok(crate::api::WorkspaceUsageView {
+            used_bytes: u.used_bytes,
+            max_bytes: u.max_bytes,
+            free_disk_bytes: u.free_disk_bytes,
+            can_empty: !open,
+        })
+    }
+
+    /// Vide l'espace de travail (M8a, WORK.EMPTY.01, méthode globale) : bases et caches des
+    /// instances arrêtées et de celle-ci. Refusé tant qu'un contenu est ouvert.
+    ///
+    /// # Errors
+    /// `Workspace` (`store-workspace-busy` : contenu ouvert, ou base pas encore supprimée).
+    pub fn empty_workspace(&self) -> Result<crate::api::CleanupSummary, ApiError> {
+        let busy = || ApiError::Workspace {
+            message: MsgRef {
+                id: ma_store::WORKSPACE_BUSY.id.to_owned(),
+                params: Vec::new(),
+            },
+        };
+        if self.lock().session.as_ref().is_some_and(|s| !s.is_closed()) {
+            return Err(busy());
+        }
+        let ws = self.current_workspace();
+        let before = ws.usage().map_or(0, |u| u.used_bytes);
+        let report = ws.empty().map_err(|e| match e {
+            ma_store::StoreError::Busy => busy(),
+            e => convert::workspace_error(&e),
+        })?;
+        let after = ws.usage().map_or(0, |u| u.used_bytes);
+        Ok(crate::api::CleanupSummary {
+            removed_files: u32::try_from(report.removed.len()).unwrap_or(u32::MAX),
+            freed_bytes: before.saturating_sub(after),
+        })
     }
 
     /// Session courante, ou la dernière (fermée, ou en échec avec son erreur) jusqu'à
@@ -1222,6 +2068,8 @@ impl Engine {
                 .ok_or(ApiError::SettingsChanged)?,
         };
         self.core.journal.push_all(messages);
+        // Borne de l'espace de travail : tout de suite (WORK.MAX.01).
+        self.core.apply_workspace_max();
         // `ma-frames` compare aux réglages de son service et ne le reconstruit que s'ils
         // diffèrent.
         // Toujours : la comparaison se fait sous le verrou de la session (`launch.rs`).
@@ -1229,6 +2077,11 @@ impl Engine {
         if let Some(session) = &current {
             self.core.tr_settings_changed(session);
             self.core.language_changed(session);
+            // Sourdine du rapport : vaut tout de suite pour la base de la session ouverte.
+            if let Some(media) = session.media() {
+                let mute = kept.report.mute_after;
+                media.store().set_mute_after((mute != 0).then_some(mute));
+            }
         }
         let frames = current.and_then(|s| s.lock().frames.clone());
         if let Some(f) = frames {
@@ -1246,34 +2099,41 @@ impl Engine {
     /// de la base.
     pub fn structure(&self, session: SessionId) -> Result<Reply<Structure>, ApiError> {
         let s = self.open_session(session)?;
-        let media = s.media().ok_or(ApiError::NotReady {
-            reason: NotReadyReason::Opening,
-        })?;
+        let Some(media) = s.media() else {
+            // Manifeste lu, variante pas encore ouverte (attente de sa reconstitution) : arbre
+            // du manifeste tout de suite (PERF.OTT.OPEN.01).
+            let ott = s.lock().ott.clone();
+            return match ott {
+                Some(ctx) => Ok(Reply::Ready {
+                    session,
+                    value: ott::manifest_only_structure(&ctx.state, ctx.which),
+                }),
+                None => Err(ApiError::NotReady {
+                    reason: NotReadyReason::Opening,
+                }),
+            };
+        };
+        let ott = s
+            .lock()
+            .ott
+            .as_ref()
+            .map(|c| (Arc::clone(&c.state), c.which));
         drop(s);
         let reply = self.core.sched.query_api(
             session,
             "structure",
             |value| JobResult::Structure { value },
-            |r| match r {
-                JobResult::Structure { value } => Some(value),
-                JobResult::Unit
-                | JobResult::FramesWindow { .. }
-                | JobResult::SyntaxFrame { .. }
-                | JobResult::FrameData { .. }
-                | JobResult::Alignment { .. }
-                | JobResult::SeqStats { .. }
-                | JobResult::TrDashboard { .. }
-                | JobResult::TrHistogram { .. }
-                | JobResult::PcrInfo { .. }
-                | JobResult::BitrateStats { .. }
-                | JobResult::BitrateSeries { .. }
-                | JobResult::ReportPage { .. }
-                | JobResult::ReportCounts { .. }
-                | JobResult::ReportGroups { .. }
-                | JobResult::ReportOfFrame { .. }
-                | JobResult::ReportTarget { .. } => None,
+            JobResult::into_structure,
+            move |_ctx| {
+                let inner = structure::read(media.as_ref())?;
+                Ok(match ott {
+                    // Session de manifeste (M8a) : racine `manifest`, variantes et rendus.
+                    Some((state, which)) => {
+                        ott::manifest_structure(inner, &state, which, media.progress().complete)
+                    }
+                    None => inner,
+                })
             },
-            move |_ctx| structure::read(media.as_ref()),
         );
         self.still_open(session)?;
         reply
@@ -1286,8 +2146,9 @@ impl Engine {
         let media = s.media().ok_or(ApiError::NotReady {
             reason: NotReadyReason::Opening,
         })?;
+        // Variante chiffrée (SAMPLE-AES) : index du TS, AU jamais lues (M8a).
         let src = media
-            .source(video)
+            .index_source(video)
             .ok_or(ApiError::UnknownVideo { video })?;
         Ok((s, media, src))
     }
@@ -1302,7 +2163,7 @@ impl Engine {
             reason: NotReadyReason::Opening,
         })?;
         // Lu hors du verrou de la session (code de `ma-open`).
-        if media.source(video).is_none() {
+        if media.index_source(video).is_none() {
             return Err(ApiError::UnknownVideo { video });
         }
         let mut d = s.lock();
@@ -1338,25 +2199,7 @@ impl Engine {
             session,
             "frames_window",
             |value| JobResult::FramesWindow { value },
-            |r| match r {
-                JobResult::FramesWindow { value } => Some(value),
-                JobResult::Unit
-                | JobResult::Structure { .. }
-                | JobResult::SyntaxFrame { .. }
-                | JobResult::FrameData { .. }
-                | JobResult::Alignment { .. }
-                | JobResult::SeqStats { .. }
-                | JobResult::TrDashboard { .. }
-                | JobResult::TrHistogram { .. }
-                | JobResult::PcrInfo { .. }
-                | JobResult::BitrateStats { .. }
-                | JobResult::BitrateSeries { .. }
-                | JobResult::ReportPage { .. }
-                | JobResult::ReportCounts { .. }
-                | JobResult::ReportGroups { .. }
-                | JobResult::ReportOfFrame { .. }
-                | JobResult::ReportTarget { .. } => None,
-            },
+            JobResult::into_frames_window,
             move |ctx| {
                 frames::window(
                     media.as_ref(),
@@ -1464,6 +2307,7 @@ impl Engine {
         req: FrameRequest,
     ) -> Result<Answer<FrameTicket>, ApiError> {
         let (s, media, _) = self.video_source(session, req.video)?;
+        decodable(media.as_ref(), req.video)?;
         check_out(req.out_width, req.out_height)?;
         if req.region.is_some_and(|r| r.width == 0 || r.height == 0) {
             return Err(ApiError::InvalidRequest {
@@ -1497,6 +2341,7 @@ impl Engine {
         out_height: u32,
     ) -> Result<Answer<Thumbnails>, ApiError> {
         let (s, media, _) = self.video_source(session, video)?;
+        decodable(media.as_ref(), video)?;
         if pres_idx.len() > MAX_THUMBNAILS {
             return Err(ApiError::InvalidRequest {
                 field: RequestField::PresIdx,
@@ -1617,25 +2462,7 @@ impl Engine {
                     session,
                     "syntax_frame",
                     |value| JobResult::SyntaxFrame { value },
-                    |r| match r {
-                        JobResult::SyntaxFrame { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrDashboard { .. }
-                        | JobResult::TrHistogram { .. }
-                        | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. }
-                        | JobResult::ReportPage { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportOfFrame { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_syntax_frame,
                     move |ctx| job.run(&|| ctx.cancel.is_cancelled()),
                 )
             });
@@ -1657,37 +2484,30 @@ impl Engine {
         video: u32,
         decode_idx: u32,
     ) -> Result<Reply<FrameData>, ApiError> {
-        let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
-            self.core.sched.query_api(
-                session,
-                "frame_data",
-                |value| JobResult::FrameData { value },
-                |r| match r {
-                    JobResult::FrameData { value } => Some(value),
-                    JobResult::Unit
-                    | JobResult::Structure { .. }
-                    | JobResult::FramesWindow { .. }
-                    | JobResult::SyntaxFrame { .. }
-                    | JobResult::Alignment { .. }
-                    | JobResult::SeqStats { .. }
-                    | JobResult::TrDashboard { .. }
-                    | JobResult::TrHistogram { .. }
-                    | JobResult::PcrInfo { .. }
-                    | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. }
-                    | JobResult::ReportPage { .. }
-                    | JobResult::ReportCounts { .. }
-                    | JobResult::ReportGroups { .. }
-                    | JobResult::ReportOfFrame { .. }
-                    | JobResult::ReportTarget { .. } => None,
-                },
-                move |ctx| {
-                    syntax::data(&acc, video, decode_idx, ReadLane::Query, &|| {
-                        ctx.cancel.is_cancelled()
-                    })
-                },
-            )
-        });
+        let reply = self
+            .syntax_access(session, video)
+            .and_then(|(_, media, acc)| {
+                self.core.sched.query_api(
+                    session,
+                    "frame_data",
+                    |value| JobResult::FrameData { value },
+                    JobResult::into_frame_data,
+                    move |ctx| {
+                        let mut data =
+                            syntax::data(&acc, video, decode_idx, ReadLane::Query, &|| {
+                                ctx.cancel.is_cancelled()
+                            })?;
+                        // Variante OTT : segment de l'image et événements actifs (M8a).
+                        if media.ott().is_some() {
+                            data.segment = ott::frame_segment(media.as_ref(), video, decode_idx);
+                            let segment = data.segment.as_ref().map(|b| b.index);
+                            data.events =
+                                ott::frame_events(media.as_ref(), video, decode_idx, segment);
+                        }
+                        Ok(data)
+                    },
+                )
+            });
         self.still_open(session)?;
         reply
     }
@@ -1706,25 +2526,7 @@ impl Engine {
                 session,
                 "seq_stats",
                 |value| JobResult::SeqStats { value },
-                |r| match r {
-                    JobResult::SeqStats { value } => Some(value),
-                    JobResult::Unit
-                    | JobResult::Structure { .. }
-                    | JobResult::FramesWindow { .. }
-                    | JobResult::SyntaxFrame { .. }
-                    | JobResult::FrameData { .. }
-                    | JobResult::Alignment { .. }
-                    | JobResult::TrDashboard { .. }
-                    | JobResult::TrHistogram { .. }
-                    | JobResult::PcrInfo { .. }
-                    | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. }
-                    | JobResult::ReportPage { .. }
-                    | JobResult::ReportCounts { .. }
-                    | JobResult::ReportGroups { .. }
-                    | JobResult::ReportOfFrame { .. }
-                    | JobResult::ReportTarget { .. } => None,
-                },
+                JobResult::into_seq_stats,
                 move |_ctx| syntax::stats(&acc, video),
             )
         });
@@ -1757,25 +2559,7 @@ impl Engine {
                 session,
                 "alignment",
                 |value| JobResult::Alignment { value },
-                |r| match r {
-                    JobResult::Alignment { value } => Some(value),
-                    JobResult::Unit
-                    | JobResult::Structure { .. }
-                    | JobResult::FramesWindow { .. }
-                    | JobResult::SyntaxFrame { .. }
-                    | JobResult::FrameData { .. }
-                    | JobResult::SeqStats { .. }
-                    | JobResult::TrDashboard { .. }
-                    | JobResult::TrHistogram { .. }
-                    | JobResult::PcrInfo { .. }
-                    | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. }
-                    | JobResult::ReportPage { .. }
-                    | JobResult::ReportCounts { .. }
-                    | JobResult::ReportGroups { .. }
-                    | JobResult::ReportOfFrame { .. }
-                    | JobResult::ReportTarget { .. } => None,
-                },
+                JobResult::into_alignment,
                 move |ctx| syntax::alignment(media.as_ref(), video, pres_idx, &ctx.cancel),
             )
         });
@@ -1860,13 +2644,39 @@ impl Engine {
             })?;
             let available = transport::available(media.as_ref());
             let d = s.lock();
+            // Contrôle du manifeste (M8a) : seulement pour une session de manifeste, relevé
+            // sur son état (jamais lancé par `start_analysis`).
+            let manifest = d.ott.as_ref().map(|c| {
+                let p = c.state.progress();
+                AnalysisRef {
+                    kind: AnalysisKind::Manifest,
+                    run: media
+                        .store()
+                        .current_run(ma_store::RunKind::Manifest)
+                        .unwrap_or(0),
+                    state: match p.end {
+                        None => RunState::Running,
+                        Some(ControlEnd::Complete) => RunState::Complete,
+                        Some(ControlEnd::Cancelled) => RunState::Cancelled,
+                        Some(ControlEnd::Aborted) => RunState::Failed,
+                    },
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    bytes_done: (f64::from(p.fraction.clamp(0.0, 1.0)) * 1000.0).round() as u64,
+                    bytes_total: 1000,
+                    job: None,
+                }
+            });
             Ok(transport::KINDS
                 .iter()
+                .filter(|&&kind| kind != AnalysisKind::Manifest || manifest.is_some())
                 .map(|&kind| AnalysisStatus {
                     kind,
                     available: available.contains(&kind),
-                    current: transport::snapshot(&self.core.sched, &d, kind)
-                        .map(|snap| snap.memory()),
+                    current: if kind == AnalysisKind::Manifest {
+                        manifest
+                    } else {
+                        transport::snapshot(&self.core.sched, &d, kind).map(|snap| snap.memory())
+                    },
                     auto: d.auto,
                 })
                 .collect())
@@ -2096,25 +2906,7 @@ impl Engine {
                     session,
                     "report_page",
                     |value| JobResult::ReportPage { value },
-                    |r| match r {
-                        JobResult::ReportPage { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::SyntaxFrame { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrDashboard { .. }
-                        | JobResult::TrHistogram { .. }
-                        | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportOfFrame { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_report_page,
                     move |_ctx| report::page(media.as_ref(), &filter, from, limit),
                 )
             });
@@ -2142,25 +2934,7 @@ impl Engine {
                 session,
                 "report_counts",
                 |value| JobResult::ReportCounts { value },
-                |r| match r {
-                    JobResult::ReportCounts { value } => Some(value),
-                    JobResult::Unit
-                    | JobResult::Structure { .. }
-                    | JobResult::FramesWindow { .. }
-                    | JobResult::SyntaxFrame { .. }
-                    | JobResult::FrameData { .. }
-                    | JobResult::Alignment { .. }
-                    | JobResult::SeqStats { .. }
-                    | JobResult::TrDashboard { .. }
-                    | JobResult::TrHistogram { .. }
-                    | JobResult::PcrInfo { .. }
-                    | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. }
-                    | JobResult::ReportPage { .. }
-                    | JobResult::ReportGroups { .. }
-                    | JobResult::ReportOfFrame { .. }
-                    | JobResult::ReportTarget { .. } => None,
-                },
+                JobResult::into_report_counts,
                 move |_ctx| report::counts(media.store(), &filter),
             )
         });
@@ -2184,25 +2958,7 @@ impl Engine {
                 session,
                 "report_groups",
                 |value| JobResult::ReportGroups { value },
-                |r| match r {
-                    JobResult::ReportGroups { value } => Some(value),
-                    JobResult::Unit
-                    | JobResult::Structure { .. }
-                    | JobResult::FramesWindow { .. }
-                    | JobResult::SyntaxFrame { .. }
-                    | JobResult::FrameData { .. }
-                    | JobResult::Alignment { .. }
-                    | JobResult::SeqStats { .. }
-                    | JobResult::TrDashboard { .. }
-                    | JobResult::TrHistogram { .. }
-                    | JobResult::PcrInfo { .. }
-                    | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. }
-                    | JobResult::ReportPage { .. }
-                    | JobResult::ReportCounts { .. }
-                    | JobResult::ReportOfFrame { .. }
-                    | JobResult::ReportTarget { .. } => None,
-                },
+                JobResult::into_report_groups,
                 move |_ctx| report::groups(media.store(), &filter),
             )
         });
@@ -2232,25 +2988,7 @@ impl Engine {
                     session,
                     "report_of_frame",
                     |value| JobResult::ReportOfFrame { value },
-                    |r| match r {
-                        JobResult::ReportOfFrame { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::SyntaxFrame { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrDashboard { .. }
-                        | JobResult::TrHistogram { .. }
-                        | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. }
-                        | JobResult::ReportPage { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_report_of_frame,
                     move |_ctx| report::of_frame(media.as_ref(), video, decode_idx, limit),
                 )
             });
@@ -2274,25 +3012,7 @@ impl Engine {
                 session,
                 "report_target",
                 |value| JobResult::ReportTarget { value },
-                |r| match r {
-                    JobResult::ReportTarget { value } => Some(value),
-                    JobResult::Unit
-                    | JobResult::Structure { .. }
-                    | JobResult::FramesWindow { .. }
-                    | JobResult::SyntaxFrame { .. }
-                    | JobResult::FrameData { .. }
-                    | JobResult::Alignment { .. }
-                    | JobResult::SeqStats { .. }
-                    | JobResult::TrDashboard { .. }
-                    | JobResult::TrHistogram { .. }
-                    | JobResult::PcrInfo { .. }
-                    | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. }
-                    | JobResult::ReportPage { .. }
-                    | JobResult::ReportCounts { .. }
-                    | JobResult::ReportGroups { .. }
-                    | JobResult::ReportOfFrame { .. } => None,
-                },
+                JobResult::into_report_target,
                 move |_ctx| report::target(media.as_ref(), seq),
             )
         });
@@ -2339,25 +3059,7 @@ impl Engine {
                     session,
                     "tr_dashboard",
                     |value| JobResult::TrDashboard { value },
-                    |r| match r {
-                        JobResult::TrDashboard { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::SyntaxFrame { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrHistogram { .. }
-                        | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. }
-                        | JobResult::ReportPage { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportOfFrame { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_tr_dashboard,
                     move |_ctx| transport::dashboard(media.as_ref(), snap, &pids, ReadLane::Query),
                 )
             });
@@ -2389,25 +3091,7 @@ impl Engine {
                     session,
                     "tr_histogram",
                     |value| JobResult::TrHistogram { value },
-                    |r| match r {
-                        JobResult::TrHistogram { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::SyntaxFrame { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrDashboard { .. }
-                        | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. }
-                        | JobResult::ReportPage { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportOfFrame { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_tr_histogram,
                     move |_ctx| transport::histogram(media.as_ref(), snap, ind, pid, &pids, points),
                 )
             });
@@ -2435,25 +3119,7 @@ impl Engine {
                     session,
                     "pcr_info",
                     |value| JobResult::PcrInfo { value },
-                    |r| match r {
-                        JobResult::PcrInfo { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::SyntaxFrame { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrDashboard { .. }
-                        | JobResult::TrHistogram { .. }
-                        | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. }
-                        | JobResult::ReportPage { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportOfFrame { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_pcr_info,
                     move |_ctx| transport::pcr(media.store(), snap, pid, points),
                 )
             });
@@ -2481,25 +3147,7 @@ impl Engine {
                     session,
                     "bitrate_stats",
                     |value| JobResult::BitrateStats { value },
-                    |r| match r {
-                        JobResult::BitrateStats { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::SyntaxFrame { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrDashboard { .. }
-                        | JobResult::TrHistogram { .. }
-                        | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateSeries { .. }
-                        | JobResult::ReportPage { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportOfFrame { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_bitrate_stats,
                     move |_ctx| {
                         transport::bitrate_stats(media.store(), snap, window_ms, ReadLane::Query)
                     },
@@ -2531,25 +3179,7 @@ impl Engine {
                     session,
                     "bitrate_series",
                     |value| JobResult::BitrateSeries { value },
-                    |r| match r {
-                        JobResult::BitrateSeries { value } => Some(value),
-                        JobResult::Unit
-                        | JobResult::Structure { .. }
-                        | JobResult::FramesWindow { .. }
-                        | JobResult::SyntaxFrame { .. }
-                        | JobResult::FrameData { .. }
-                        | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. }
-                        | JobResult::TrDashboard { .. }
-                        | JobResult::TrHistogram { .. }
-                        | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateStats { .. }
-                        | JobResult::ReportPage { .. }
-                        | JobResult::ReportCounts { .. }
-                        | JobResult::ReportGroups { .. }
-                        | JobResult::ReportOfFrame { .. }
-                        | JobResult::ReportTarget { .. } => None,
-                    },
+                    JobResult::into_bitrate_series,
                     move |_ctx| transport::bitrate_series(&*media, snap, &pids, points, video),
                 )
             });
@@ -2635,7 +3265,7 @@ impl Drop for Engine {
     /// (`lifecycle-threads-stuck`, émis en `Event::Lifecycle` : le récepteur survit au moteur).
     fn drop(&mut self) {
         let cur = self.lock();
-        self.close_current(&cur);
+        self.close_current(&cur, false);
         drop(cur);
         if let Err(stuck) = self.core.sched.shutdown(SHUTDOWN_TIMEOUT) {
             self.core.journal.push(lifecycle::threads_stuck(&stuck));

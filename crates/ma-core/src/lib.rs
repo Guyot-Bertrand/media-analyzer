@@ -1,20 +1,28 @@
 //! Types partagés du moteur de Media Analyzer : codec et entrées d'index (`media`), horodatages
 //! et déroulement des compteurs 33 bits (`time`), messages identifiés par une clé Fluent
 //! (`message`), indicateurs TR 101 290 (`tr`), pistes et unités horodatées (`track`),
-//! interprétations des champs de syntaxe et code temporel (`syntax`). Aucune dépendance, aucun
+//! interprétations des champs de syntaxe et code temporel (`syntax`), discontinuités déclarées
+//! d'une ressource segmentée (`discontinuities`). Aucune dépendance, aucun
 //! `unsafe`, aucun texte en langue naturelle.
 
+mod discontinuities;
 mod media;
 mod message;
+mod signal;
 mod syntax;
 mod time;
 mod tr;
 mod track;
+mod userinfo;
 
+pub use discontinuities::{DiscCursor, Discontinuities};
 pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
 };
-pub use message::{ArrivalSource, Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
+pub use message::{
+    ArrivalSource, CONTEXT_PARAMS, Family, Message, MessageSink, MsgDef, Param, Severity, VecSink,
+};
+pub use signal::Signal;
 pub use syntax::{
     BlockRun, Chroma, Interp, Label, MAX_GRID_BLOCKS, ParamKind, PicInfo, PicStructure, PixelRect,
     Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape, TileGrid, Timecode,
@@ -25,6 +33,7 @@ pub use track::{
     AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment,
     TrackUnits, Unit, UnitKind,
 };
+pub use userinfo::mask_userinfo;
 
 /// Avancement de l'indexation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

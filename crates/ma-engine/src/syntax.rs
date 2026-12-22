@@ -455,6 +455,7 @@ impl FrameJob {
                     e @ (ApiError::Cancelled
                     | ApiError::Io {
                         kind: IoKind::Discarded,
+                        ..
                     }),
                 ) => return Err(e),
                 Err(e) => {
@@ -576,6 +577,8 @@ pub(crate) fn data(
         sequence: d.seq.as_ref().map(convert::seq_info),
         grids: d.grids.iter().map(convert::slice_grid).collect(),
         tiles: d.tiles.as_ref().map(convert::tile_grid),
+        segment: None,
+        events: None,
     })
 }
 

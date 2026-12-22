@@ -6,12 +6,12 @@ débits et rapport des défauts. L'application s'ouvre dans une fenêtre de bure
 WebKitGTK) ; le mode de la 0.6, servi en local sur `127.0.0.1` et affiché dans le navigateur,
 reste disponible (`media-analyzer --browser`).
 
-Version publiée : 0.8.0 (fenêtre de bureau), avant le MVP (`v1.0.0`). Pas de captures d'écran
-pour l'instant.
+Version publiée : 0.9.0 (fenêtre de bureau ; ouverture d'une URL et sources HLS sur TS), avant
+le MVP (`v1.0.0`). Pas de captures d'écran pour l'instant.
 
 - **Installer** (Ubuntu 22.04, 24.04 et 26.04, Fedora 44) : [docs/INSTALL.md](docs/INSTALL.md) ; nouveautés de la
-  version : [docs/versions/0.8.0.md](docs/versions/0.8.0.md) (en venant de la 0.7.0 : retirer
-  d'abord son service, voir la notice).
+  version : [docs/versions/0.9.0.md](docs/versions/0.9.0.md) (en venant de la 0.7.0 : retirer
+  d'abord son service, voir les notes de la [0.8.0](docs/versions/0.8.0.md)).
 - **Construire et tester** depuis les sources : [BUILD.md](BUILD.md).
 - **Feuille de route** : [docs/05-feuille-de-route-mvp.md](docs/05-feuille-de-route-mvp.md).
 

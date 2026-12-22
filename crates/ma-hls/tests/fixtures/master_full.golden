@@ -1,0 +1,10 @@
+master version=Some(6) independent_segments=false
+  variant l9 http://autre/v/low.m3u8 bw=Some(900000) avg=None codecs=None res=Some((480, 270)) fps=None audio=Some("aud") video=Some("cam") subs=Some("subs") cc=Some("cc")
+  variant l11 http://h/p/mid.m3u8?tok=x bw=Some(500000) avg=None codecs=None res=None fps=None audio=Some("aud") video=None subs=None cc=Some("NONE")
+  iframe l13 http://h/p/q/iframe/low.m3u8 bw=Some(86000) avg=None codecs=Some("avc1.42c015") res=Some((480, 270)) fps=None audio=None video=None subs=None cc=None
+  rendition l4 Subtitles group="subs" name="English" lang=Some("en") default=false autoselect=true uri=Some("http://h/p/q/subs/en.m3u8")
+  rendition l5 ClosedCaptions group="cc" name="CC1" lang=None default=false autoselect=false uri=None
+  rendition l6 Video group="cam" name="Angle 2" lang=None default=false autoselect=false uri=Some("http://h/p/q/cam2/index.m3u8")
+  rendition l7 Audio group="aud" name="Deutsch" lang=Some("de") default=false autoselect=false uri=Some("http://h/p/q/audio/de.m3u8")
+    key l3 SampleAes uri=Some("skd://key1") iv=None keyformat=Some("com.apple.streamingkeydelivery")
+finding l3 Warning hls-encrypted [("method", Text("SAMPLE-AES")), ("key_uri", Text("skd://key1")), ("keyformat", Text("com.apple.streamingkeydelivery")), ("drm", Text("FairPlay"))]

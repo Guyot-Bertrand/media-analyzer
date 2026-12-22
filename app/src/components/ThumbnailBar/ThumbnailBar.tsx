@@ -5,6 +5,10 @@
 // hachurée). Raccourcis : ←/→, Ctrl+←/→, Début/Fin, Ctrl+G, F8 / Maj+F8 (NAV.KEY.01). La molette
 // fait défiler la fenêtre sans changer d'image (NAV.THUMB.04, `useWindowScroll`).
 //
+// Variante OTT (UI.SEG.MARKS.01) : marques du moteur (`ott_marks`) sur la barre de position ; un
+// losange mène à l'image de son premier événement et le montre dans Segments › Événements ; une
+// limite de segment mène à la 1re image du segment qui y commence.
+//
 // Les cibles des boutons viennent du moteur (`nav_targets`) ; l'image courante est celle du store
 // (UI.SYNC.01). Les vignettes sont demandées par `request_thumbnails` (`useThumbnailRequests`), qui
 // remplace l'ensemble précédent (jamais par `request_frame`, réservé à la vue), 150 ms après la
@@ -13,7 +17,7 @@
 import type { FrameItem, NavMode, NavTarget, ReportRow } from "@contract";
 import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { asFailure } from "../../api/errors";
-import { useEngineQuery } from "../../hooks/useEngineQuery";
+import { errorOf, useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
@@ -26,7 +30,10 @@ import { useFailureText } from "../EmptyState/EmptyState";
 import { GotoField } from "../GotoField/GotoField";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { PositionBar } from "../PositionBar/PositionBar";
-import { markerBuckets, markerLabels } from "../PositionBar/position";
+import { MARK_BUCKETS, markerBuckets, markerLabels } from "../PositionBar/position";
+import { goToEvent, goToSegment } from "../SegmentsView/format";
+import { useOttVersion } from "../SegmentsView/paged";
+import { hideUserinfo } from "../OpenUrlDialog/url";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
 import { BUTTON_KEYS, GOTO_SHORTCUT, ICONS, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT, NavButton, type ButtonId } from "./NavButton";
@@ -50,11 +57,14 @@ const MODES: readonly NavMode[] = ["all", "rap", "intra"];
 export function ThumbnailBar({
   createRenderer = createSharedRenderer,
   actionsRef,
+  ott = false,
 }: {
   /** Rendu partagé des vignettes (simulé par les tests de composant). */
   createRenderer?: (events: ContextEvents) => SharedRenderer;
   /** Actions offertes à la barre d'outils de la coque (« Aller à », erreur suivante, précédente). */
   actionsRef?: RefObject<NavActions | null>;
+  /** Variante OTT analysée : marques des segments et des événements sur la barre de position. */
+  ott?: boolean;
 }): JSX.Element {
   const t = useT();
   const msg = useMsg();
@@ -286,6 +296,33 @@ export function ThumbnailBar({
   }
   const knownOffset = curItem?.offset ?? (curOffset?.key === curKey ? curOffset.offset : undefined);
   const cursorFraction = knownOffset !== undefined && size > 0 ? Math.min(1, knownOffset / size) : null;
+
+  // Marques OTT : relues quand les données de la variante changent (structure, compteurs, fin de
+  // l'indexation), jamais au fil de l'avancement.
+  const ottVersion = useOttVersion();
+  const marksQ = useEngineQuery("ott_marks", ott && session !== null ? { session, buckets: MARK_BUCKETS } : null, {
+    version: ottVersion,
+  });
+  const ottMarks = ott ? valueOf(marksQ) : null;
+  const marksError = ott ? errorOf(marksQ) : null;
+  const ottNote = marksError === null ? null : t("bar-ott-failed", { reason: hideUserinfo(failureText(marksError).message) });
+  /** Image d'une marque OTT (losange, limite), sinon ce qui l'empêche, dit sous la barre d'outils. */
+  const goToMark = (go: (s: number) => Promise<boolean>): void => {
+    if (session === null) return;
+    setNotice(null);
+    go(session).then(
+      (found) => {
+        if (!found) setNotice(t("seg-no-frame"));
+      },
+      (e: unknown) => setNotice(t("seg-go-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) })),
+    );
+  };
+  const onEvent = (seq: number): void => {
+    // L'événement dans la liste de Segments › Événements (rang = seq − 1), et son image.
+    store.getState().showSegments("events", seq - 1);
+    goToMark((s) => goToEvent(client, store, s, seq));
+  };
+  const onSegment = (index: number): void => goToMark((s) => goToSegment(client, store, s, index));
   const winError = win.status === "error" ? failureText(win.error).message : null;
   // « Recentrer » : fenêtre défilée dont l'étendue ne couvre plus l'image courante, du côté où
   // elle se trouve (dans les modes RAP et I, l'image courante peut être entre deux vignettes).
@@ -386,10 +423,13 @@ export function ThumbnailBar({
         presIdx={presIdx}
         markers={markers}
         markerLabels={markerTexts}
-        markersNote={markersNote}
+        markersNote={markersNote === null ? ottNote : ottNote === null ? markersNote : `${markersNote}\n${ottNote}`}
         cursorFraction={cursorFraction}
         onFrame={(p) => go(p)}
         onMarker={goToMessage}
+        ottMarks={ottMarks}
+        onEvent={onEvent}
+        onSegment={onSegment}
       />
     </div>
   );

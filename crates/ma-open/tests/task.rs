@@ -829,6 +829,7 @@ fn invalid_analysis_settings_fail_the_open() {
         config,
         tr: Launch::WithIndex,
         bitrate: Launch::OnDemand,
+        ..AnalysisOptions::default()
     });
     let task = Opener::new(
         Arc::new(reg),

@@ -11,6 +11,8 @@ import type {
   JobId,
   JobInfo,
   LifecycleMessage,
+  ManifestPos,
+  ManifestRef,
   MsgRef,
   ReportCounts,
   Session,
@@ -55,6 +57,118 @@ export const DEFAULT_BITRATE_WINDOW_MS = 1000;
 /** Nombre de replis gardés par session. */
 const FALLBACK_CAP = 64;
 
+/** Variante ou rendu d'un manifeste (cible d'une analyse). */
+export interface VariantTarget {
+  kind: "variant" | "rendition";
+  index: number;
+}
+
+/**
+ * Analyse d'une variante demandée (UI.OTT.TREE.01) : le moteur rend tout de suite la session de la
+ * variante, qui reste `opening` le temps de la reconstitution des segments. Propre à la demande,
+ * pas à une session (elle survit au changement de session qui la suit).
+ */
+export interface VariantRequest {
+  /** Session d'où la variante est demandée. */
+  from: SessionId;
+  /** Variante attendue (`null` : retour à un rendu analysé avant la demande). */
+  variant: number | null;
+  /** Session de la variante, une fois rendue par le moteur. */
+  session: SessionId | null;
+  /** Ce qui était analysé avant la demande (`null` : le manifeste seul) : l'annulation y revient. */
+  previous: VariantTarget | null;
+  /** `return` : retour à `previous` après une annulation, ni attente de reconstitution ni annulable. */
+  kind: "analysis" | "return";
+  /**
+   * Méthode demandée : `analyze` (`analyze_variant`, segments reconstitués déjà connus) ou
+   * `reconstruct` (« Reconstituer les segments non listés » d'une VOD, `reconstruct`).
+   */
+  action: "analyze" | "reconstruct";
+}
+
+/**
+ * Playlist montrée par la vue Manifeste (UI.MANIFEST.01) et ligne à y montrer : choisie dans l'arbre,
+ * dans la vue, ou par un message du rapport qui porte une ligne (RPT.POS.01). `nonce` change à chaque
+ * demande (deux clics sur le même message ramènent deux fois la ligne en vue).
+ */
+export interface ManifestTarget {
+  playlist: ManifestRef;
+  line: number | null;
+  nonce: number;
+}
+
+/**
+ * Filtre du rapport par ligne de manifeste (`ReportFilter.manifest`), posé par un compteur de la
+ * marge de la vue Manifeste ; `nonce` : chaque pose est une nouvelle demande (les autres filtres de
+ * l'écran sont alors levés).
+ */
+export interface ReportLine {
+  pos: ManifestPos;
+  nonce: number;
+}
+
+/**
+ * Ligne à montrer dans l'onglet Segments (UI.SEG.MARKS.01, DATA.SEG.01) : un segment de la table
+ * (`index`, rang à partir de 0) ou un événement de la liste (`seq`, rang à partir de 1), demandé par
+ * un losange de la barre de position ou un lien du panneau Données. `nonce` change à chaque demande.
+ */
+export interface SegmentsTarget {
+  sub: "segments" | "events";
+  /** Rang de la ligne dans sa liste (à partir de 0). */
+  row: number;
+  nonce: number;
+}
+
+/** Onglet de la vue centrale demandé par une autre vue (`nonce` : chaque demande compte). */
+export interface ViewRequest {
+  tab: string;
+  nonce: number;
+}
+
+/** Demande dont la session de la variante attend encore sa reconstitution, ou `null`. */
+export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest | null {
+  const r = s.variantRequest;
+  if (r === null || s.sessionId === null) return null;
+  // Demande envoyée, réponse pas encore vue : la session d'origine est encore là.
+  if (s.sessionId === r.from) return r;
+  const derived = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
+  return derived && s.session?.state === "opening" ? r : null;
+}
+
+/**
+ * Variante dont l'analyse attend sa reconstitution, ou `null`. Jamais « analysée » avant que la
+ * session soit prête.
+ */
+export function pendingVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
+  const r = waitingRequest(s);
+  return r !== null && r.kind === "analysis" ? r.variant : null;
+}
+
+/** Méthode de la demande en attente (`analyze`, `reconstruct`), ou `null` sans attente d'une variante. */
+export function pendingAction(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest["action"] | null {
+  const r = waitingRequest(s);
+  return r !== null && r.kind === "analysis" ? r.action : null;
+}
+
+/** Une analyse attend sa reconstitution (l'écran principal est gardé). */
+export function analysisPending(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
+  return waitingRequest(s) !== null;
+}
+
+/** L'attente peut être annulée : le moteur a rendu la session de la variante, et c'est la courante. */
+export function cancellable(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
+  const r = waitingRequest(s);
+  return r !== null && r.kind === "analysis" && r.session !== null && s.sessionId === r.session;
+}
+
+/** Demande dont la session de la variante a échoué (sa reconstitution ou son ouverture), ou `null`. */
+export function failedVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest | null {
+  const r = s.variantRequest;
+  if (r === null || s.sessionId === null || s.session?.state !== "failed" || s.session.error === null) return null;
+  const mine = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
+  return mine ? r : null;
+}
+
 export interface AppState {
   /**
    * `connecting` jusqu'au premier état appris du transport ; `taken-over` : un autre onglet a pris
@@ -70,6 +184,8 @@ export interface AppState {
   quitError: EngineFailure | TransportFailure | null;
   session: Session | null;
   sessionId: SessionId | null;
+  /** Analyse de variante demandée et pas encore ouverte ; `null` sinon. */
+  variantRequest: VariantRequest | null;
   index: IndexInfo | null;
   published: VideoFrames[];
   /** Génération de la structure ; comparée en égalité seulement (elle boucle modulo 2^32). */
@@ -106,11 +222,54 @@ export interface AppState {
    * (`gotoWait.ts`) ; propre à la session.
    */
   gotoPending: GotoPending | null;
+  /** Playlist et ligne de la vue Manifeste ; `null` : celle par défaut (variante analysée, sinon maître). */
+  manifestTarget: ManifestTarget | null;
+  /** Filtre du rapport par ligne de manifeste, ou `null` ; propre à la session (`ReportTable/reveal.ts`). */
+  reportLine: ReportLine | null;
+  /**
+   * Hôtes ouverts malgré une erreur de certificat (`Event::TlsInsecure`, NET.TLS.02), sans
+   * doublon, dans l'ordre d'arrivée ; propres à la session (le moteur les redit à chaque session).
+   */
+  insecureHosts: string[];
+  /** Ligne à montrer dans l'onglet Segments, ou `null` ; propre à la session. */
+  segmentsTarget: SegmentsTarget | null;
+  /** Onglet demandé à la vue centrale (losange de la barre, liens du panneau Données). */
+  viewRequest: ViewRequest | null;
+  /** Montre la ligne `row` de la liste `sub` de l'onglet Segments, et l'onglet. */
+  showSegments(sub: SegmentsTarget["sub"], row: number): void;
+  /** Demande l'onglet `tab` de la vue centrale. */
+  showView(tab: string): void;
+  /** Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne). */
+  showManifest(playlist: ManifestRef, line: number | null): void;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
   selectStream(pid: number | null, video: number | null): void;
   setTrFilter(f: TrFilter): void;
+  /**
+   * Demande l'analyse de la variante `variant` du manifeste ouvert : se règle quand le moteur a
+   * rendu la session de la variante (qui attend alors sa reconstitution) ; rejette son refus.
+   */
+  analyzeVariant(variant: number, previous: VariantTarget | null): Promise<void>;
+  /**
+   * « Reconstituer les segments non listés » d'une variante de VOD (`reconstruct`, HLS.RECON.04) :
+   * même attente que `analyzeVariant` (session de la variante en ouverture le temps de la
+   * reconstitution, annulable par `cancelVariant`), la variante rouverte avec ses segments.
+   */
+  reconstructVariant(variant: number, previous: VariantTarget | null): Promise<void>;
+  /**
+   * Abandonne l'attente : `analyze_variant` (variante d'avant, ou `null` : manifeste seul) ou
+   * `analyze_rendition` à la session en attente y revient, le moteur gardant manifeste, contrôle,
+   * reconstitutions et identifiants. Le retour n'est pas une attente annulable. Sans effet sans
+   * attente, avant la réponse du moteur à la demande, ou pendant un retour. Rejette le refus du
+   * moteur (l'attente reste alors annulable).
+   */
+  cancelVariant(): Promise<void>;
+  /**
+   * Revient à ce qui était analysé avant une demande dont la session a échoué (session `failed`, non
+   * fermée, acceptée par le moteur) ; rejette le refus du moteur.
+   */
+  leaveFailedVariant(): Promise<void>;
   setBitrateWindow(ms: number): void;
   applyEvent(e: Event): void;
   applySnapshot(s: Snapshot): void;
@@ -172,6 +331,10 @@ function sessionReset(): Pick<
   | "analysisAvailable"
   | "reportReveal"
   | "gotoPending"
+  | "manifestTarget"
+  | "reportLine"
+  | "insecureHosts"
+  | "segmentsTarget"
 > {
   return {
     index: null,
@@ -187,6 +350,10 @@ function sessionReset(): Pick<
     analysisAvailable: null,
     reportReveal: null,
     gotoPending: null,
+    manifestTarget: null,
+    reportLine: null,
+    insecureHosts: [],
+    segmentsTarget: null,
   };
 }
 
@@ -295,6 +462,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
   let early: Event[] | null = null;
   /** Fin de la dernière lecture ou écriture des réglages demandée (jamais rejetée). */
   let settingsTail: Promise<void> = Promise.resolve();
+
   /** Exécute `job` après les lectures et écritures des réglages demandées avant lui. */
   function inTurn(job: () => Promise<void>): Promise<void> {
     const run = settingsTail.then(job);
@@ -302,19 +470,60 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     return run;
   }
 
-  const store = createStore<AppState>()((set, get) => ({
+  const store = createStore<AppState>()((set, get) => {
+  /**
+   * Numéro des demandes de ligne de l'onglet Segments : propre au store, il ne repart jamais de
+   * zéro (la demande servie est remise à `null`, la suivante doit rester nouvelle).
+   */
+  let segmentsNonce = 0;
+  /** Demande d'analyse (`analyze_variant`) ou de reconstitution (`reconstruct`) d'une variante. */
+  const requestVariant = (variant: number, previous: VariantTarget | null, action: VariantRequest["action"]): Promise<void> => {
+    const s = get();
+    const from = s.sessionId;
+    if (from === null || waitingRequest(s) !== null) return Promise.resolve();
+    set({ variantRequest: { from, variant, session: null, previous, kind: "analysis", action } });
+    const sent =
+      action === "reconstruct"
+        ? client.call("reconstruct", { session: from, variant })
+        : client.call("analyze_variant", { session: from, variant });
+    return sent.then(
+      (id) => {
+        set((cur) =>
+          cur.variantRequest?.from === from ? { variantRequest: { ...cur.variantRequest, session: id } } : {},
+        );
+      },
+      (e: unknown) => {
+        set((cur) => (cur.variantRequest?.from === from ? { variantRequest: null } : {}));
+        throw e;
+      },
+    );
+  };
+  return {
     connection: "connecting",
     hostInfo: null,
     stopped: false,
     quitError: null,
     session: null,
     sessionId: null,
+    variantRequest: null,
     ...sessionReset(),
     lifecycle: [],
     settings: null,
     prefs: prefsStorage.load(),
     reportSearch: false,
     bitrateWindowMs: DEFAULT_BITRATE_WINDOW_MS,
+    viewRequest: null,
+
+    showSegments(sub, row) {
+      set((cur) => ({
+        segmentsTarget: { sub, row, nonce: ++segmentsNonce },
+        viewRequest: { tab: "segments", nonce: (cur.viewRequest?.nonce ?? 0) + 1 },
+      }));
+    },
+
+    showView(tab) {
+      set((cur) => ({ viewRequest: { tab, nonce: (cur.viewRequest?.nonce ?? 0) + 1 } }));
+    },
 
     setCurrent(presIdx, video) {
       const s = get();
@@ -339,6 +548,77 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
     setTrFilter(f) {
       set({ trFilter: f });
+    },
+
+    analyzeVariant(variant, previous) {
+      return requestVariant(variant, previous, "analyze");
+    },
+
+    reconstructVariant(variant, previous) {
+      return requestVariant(variant, previous, "reconstruct");
+    },
+
+    showManifest(playlist, line) {
+      set((cur) => ({ manifestTarget: { playlist, line, nonce: (cur.manifestTarget?.nonce ?? 0) + 1 } }));
+    },
+
+    async cancelVariant() {
+      const s = get();
+      const r = waitingRequest(s);
+      if (r === null || r.session === null || s.sessionId !== r.session || r.kind !== "analysis") return;
+      // Retour déclaré avant l'envoi : le moteur émet `opening` de la session de retour avant de
+      // répondre, et un second clic ou Échap n'a plus rien à annuler.
+      const back: VariantRequest = {
+        from: r.session,
+        variant: r.previous?.kind === "variant" ? r.previous.index : null,
+        session: null,
+        previous: null,
+        kind: "return",
+        action: "analyze",
+      };
+      set({ variantRequest: back });
+      try {
+        const id =
+          r.previous?.kind === "rendition"
+            ? await client.call("analyze_rendition", { session: r.session, rendition: r.previous.index })
+            : await client.call("analyze_variant", {
+                session: r.session,
+                variant: r.previous?.kind === "variant" ? r.previous.index : null,
+              });
+        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+      } catch (e) {
+        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        throw e;
+      }
+    },
+
+    async leaveFailedVariant() {
+      const s = get();
+      const r = failedVariant(s);
+      if (r === null || s.sessionId === null) return;
+      const session = s.sessionId;
+      const back: VariantRequest = {
+        from: session,
+        variant: r.previous?.kind === "variant" ? r.previous.index : null,
+        session: null,
+        previous: null,
+        kind: "return",
+        action: "analyze",
+      };
+      set({ variantRequest: back });
+      try {
+        const id =
+          r.previous?.kind === "rendition"
+            ? await client.call("analyze_rendition", { session, rendition: r.previous.index })
+            : await client.call("analyze_variant", {
+                session,
+                variant: r.previous?.kind === "variant" ? r.previous.index : null,
+              });
+        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+      } catch (e) {
+        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        throw e;
+      }
     },
 
     setBitrateWindow(ms) {
@@ -411,6 +691,10 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           return;
         case "report_counts":
           set({ reportCounts: e.counts });
+          return;
+        case "tls_insecure":
+          // Une marque par hôte, même si le moteur le redit (plusieurs raisons, autre client).
+          if (!s.insecureHosts.includes(e.host)) set({ insecureHosts: [...s.insecureHosts, e.host] });
           return;
         case "decode":
           if (e.notice.type === "fell_back_to_software") {
@@ -501,7 +785,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       if (get().connection === "connecting") set({ connection: ok ? "up" : "down" });
       return ok;
     },
-  }));
+  };
+  });
 
   /** Relit la session (fichier, format suggéré) ; son état reste celui des événements. */
   function refreshSession(id: SessionId): void {

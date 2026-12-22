@@ -145,19 +145,20 @@ function dashRows(){return [
   N('p1',1,'period','Period[1] · p1','Period[1] · p1','start PT5M48S · replié','start PT5M48S · folded','p1','','ok',{caret:true})
 ];}
 function mp4Rows(){return [
-  N('mp4',0,'box','MP4 · interview_1080p.mp4','MP4 · interview_1080p.mp4','ISO BMFF · isom, avc1 · 1,84 Go','ISO BMFF · isom, avc1 · 1.84 GB','','','ok',{caret:true,open:true,bold:true}),
+  N('mp4',0,'box','MP4 · film.mp4','MP4 · film.mp4','ISO BMFF · isom, avc1 · 1,79 Go','ISO BMFF · isom, avc1 · 1.79 GB','','','err',{caret:true,open:true,bold:true}),
   N('ftyp',1,'box','ftyp','ftyp','major_brand isom · 4 compatibles','major_brand isom · 4 compatible','','','ok'),
-  N('moov',1,'box','moov','moov','mvhd · 2 trak · durée 00:42:18.040','mvhd · 2 trak · duration 00:42:18.040','','','ok',{caret:true,open:true}),
-  N('trak1',2,'video','trak · vidéo','trak · video','avc1 · 1920 × 1080 · 25 i/s · 63 451 échantillons','avc1 · 1920 × 1080 · 25 fps · 63,451 samples','1','','ok',{sel:true}),
-  N('trak2',2,'audio','trak · audio','trak · audio','mp4a.40.2 · 2.0 · fra','mp4a.40.2 · 2.0 · fra','2','','off',{na:true}),
-  N('mdat',1,'box','mdat','mdat','1,84 Go · entrelacement 0,5 s','1.84 GB · 0.5 s interleave','','','ok')
+  N('mdat',1,'box','mdat','mdat','1,79 Go · entrelacement 1,0 s','1.79 GB · 1.0 s interleave','','','ok'),
+  N('moov',1,'box','moov · en fin de fichier','moov · at end of file','mvhd · 3 trak · durée 00:30:00.000','mvhd · 3 trak · duration 00:30:00.000','','','err',{caret:true,open:true}),
+  N('trak1',2,'video','trak · vidéo','trak · video','avc1 · 1920 × 1080 · 25 i/s · 45 000 échantillons','avc1 · 1920 × 1080 · 25 fps · 45,000 samples','1','','err',{sel:true}),
+  N('trak2',2,'audio','trak · audio fra','trak · audio fra','mp4a.40.2 · 2.0 · kind main','mp4a.40.2 · 2.0 · kind main','2','','off',{na:true}),
+  N('trak3',2,'audio','trak · audio eng','trak · audio eng','ac-3 · 2/0 · kind commentary','ac-3 · 2/0 · kind commentary','3','','off',{na:true})
 ];}
 function fragRows(){return [
   N('frag',0,'box','Fragment · seg_0415.m4s','Fragment · seg_0415.m4s','fMP4 / CMAF · sans segment d’initialisation','fMP4 / CMAF · no initialization segment','','','warn',{caret:true,open:true,bold:true}),
   N('ft1',1,'video','Piste 1','Track 1','codec inconnu : moov absent · 150 échantillons','codec unknown: no moov · 150 samples','1','','off',{na:true,sel:true}),
   N('fev',1,'event','emsg · 2 événements','emsg · 2 events','SCTE-35 · ID3','SCTE-35 · ID3','','','ok')
 ];}
-const FOOT={fr:{ts:'1 programme · 5 flux élémentaires · 4 tables',hls:'4 variantes · 2 rendus · 1 injoignable',cmaf:'4 variantes CMAF · 2 rendus · 1 injoignable',dash:'2 Period · 3 AdaptationSet · 4 Representation',mp4:'2 pistes · non fragmenté',fragment:'1 fragment · 2 événements emsg'},en:{ts:'1 program · 5 elementary streams · 4 tables',hls:'4 variants · 2 renditions · 1 unreachable',cmaf:'4 CMAF variants · 2 renditions · 1 unreachable',dash:'2 Periods · 3 AdaptationSets · 4 Representations',mp4:'2 tracks · not fragmented',fragment:'1 fragment · 2 emsg events'}};
+const FOOT={fr:{ts:'1 programme · 5 flux élémentaires · 4 tables',hls:'4 variantes · 2 rendus · 1 injoignable',cmaf:'4 variantes CMAF · 2 rendus · 1 injoignable',dash:'2 Period · 3 AdaptationSet · 4 Representation',mp4:'3 pistes · non fragmenté · moov en fin',fragment:'1 fragment · 2 événements emsg'},en:{ts:'1 program · 5 elementary streams · 4 tables',hls:'4 variants · 2 renditions · 1 unreachable',cmaf:'4 CMAF variants · 2 renditions · 1 unreachable',dash:'2 Periods · 3 AdaptationSets · 4 Representations',mp4:'3 tracks · not fragmented · moov at end',fragment:'1 fragment · 2 emsg events'}};
 class Component extends DCLogic {
   renderVals() {
     const theme = this.props.theme ?? 'dark';

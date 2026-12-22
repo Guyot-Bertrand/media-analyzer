@@ -223,13 +223,13 @@ class Component extends DCLogic {
     const en = lang === 'en';
     const mp4 = source === 'mp4';
     const tracks = [
-      {id: '1', kind: s.video, codec: mp4 ? 'avc1.640028' : 'avc1.640028', ts: '90 000', dur: mp4 ? '00:42:18.040' : '00:05:48.000', n: mp4 ? (en ? '63,451' : '63 451') : (en ? '8,700' : '8 700'), rate: en ? '5.82 Mbit/s' : '5,82 Mbit/s'},
-      {id: '2', kind: s.audio, codec: 'mp4a.40.2', ts: '48 000', dur: mp4 ? '00:42:18.067' : '00:05:48.011', n: mp4 ? (en ? '118,960' : '118 960') : (en ? '16,313' : '16 313'), rate: '128 kbit/s'}
-    ];
+      {id: '1', kind: s.video, codec: 'avc1.640028', ts: mp4 ? '12 800' : '90 000', dur: mp4 ? '00:30:00.000' : '00:05:48.000', n: mp4 ? (en ? '45,000' : '45 000') : (en ? '8,700' : '8 700'), rate: mp4 ? (en ? '7.46 Mbit/s' : '7,46 Mbit/s') : (en ? '5.82 Mbit/s' : '5,82 Mbit/s')},
+      {id: '2', kind: s.audio, codec: 'mp4a.40.2', ts: '48 000', dur: mp4 ? '00:30:00.000' : '00:05:48.011', n: mp4 ? (en ? '84,375' : '84 375') : (en ? '16,313' : '16 313'), rate: '192 kbit/s'}
+    ].concat(mp4 ? [{id: '3', kind: s.audio, codec: 'ac-3', ts: '48 000', dur: '00:30:00.000', n: en ? '56,250' : '56 250', rate: '192 kbit/s'}] : []);
     const fragKpis = mp4 ? [
       {k: s.noFrag, v: en ? 'none (moov + mdat)' : 'aucune (moov + mdat)', tip: 'mvex absent'},
-      {k: 'moov', v: en ? 'end of file' : 'fin de fichier', tip: 'Offset 0x6D9A0B20', hasLed: true, led: 'warn'},
-      {k: 'mdat', v: en ? '1.84 GB' : '1,84 Go', tip: 'mdat'},
+      {k: 'moov', v: en ? 'end of file' : 'fin de fichier', tip: 'Offset 0x6AC1E171', hasLed: true, led: 'warn'},
+      {k: 'mdat', v: en ? '1.79 GB' : '1,79 Go', tip: 'mdat'},
       {k: 'sidx', v: '—', tip: 'Segment index'},
       {k: 'edts / elst', v: en ? '1 entry' : '1 entrée', tip: 'Edit list'}
     ] : [

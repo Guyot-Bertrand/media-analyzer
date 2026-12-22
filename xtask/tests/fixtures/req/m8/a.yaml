@@ -1,0 +1,10 @@
+- id: NET.HTTP.01
+  title: Lecture par Range
+  description: Une lecture positionnelle HTTP demande la plage d'octets voulue.
+  domain: F14
+  lot: M8
+  acceptance:
+    - La lecture de 188 octets à l'offset 1000 envoie un en-tête Range.
+  levels: [unit]
+  source: spec M8 §3.1
+  status: draft

@@ -1,10 +1,12 @@
-//! Fuzzing des parseurs TS et ES et de l'analyseur TR 101 290 (`cargo xtask fuzz`).
+//! Fuzzing des parseurs TS et ES, de l'analyseur TR 101 290 et de la lecture des playlists HLS
+//! (`cargo xtask fuzz`).
 //!
 //! Les cibles `cargo-fuzz` vivent dans `fuzz/` (hors workspace, nightly). La commande prépare un
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
 //! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
 //! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
-//! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax`),
+//! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax`, les
+//! playlists de test de `ma-hls` pour `hls_parse`),
 //! lance `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
 //! plantage apparaît.
 
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 13] = [
+pub const TARGETS: [&str; 14] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -28,6 +30,7 @@ pub const TARGETS: [&str; 13] = [
     "syn_hevc",
     "syn_mpeg2",
     "es_syntax",
+    "hls_parse",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -337,6 +340,33 @@ fn seed_es_syntax(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     Ok(n)
 }
 
+/// Playlists de test de `ma-hls`, amorces de `hls_parse`.
+const HLS_FIXTURES: &str = "crates/ma-hls/tests/fixtures";
+
+/// Amorces de `hls_parse` : les playlists `*.m3u8` de `dir`. Renvoie le nombre de fichiers
+/// écrits.
+fn seed_hls(dir: &Path, dest: &Path) -> anyhow::Result<usize> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "m3u8"))
+        .collect();
+    files.sort();
+    let mut n = 0;
+    for p in files {
+        let name = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        write_seed(dest, &name, &std::fs::read(&p)?)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// Amorces de `es_audio` : (fichier du corpus, flux audio, format `ffmpeg`).
 const AUDIO_SEEDS: [(&str, &str, &str); 5] = [
     ("ts_tracks", "0:a:0", "mp2"),
@@ -403,6 +433,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     }
     if target == "es_syntax" {
         return seed_es_syntax(corpus, dest);
+    }
+    if target == "hls_parse" {
+        return seed_hls(&crate::repo_root().join(HLS_FIXTURES), dest);
     }
     if syn_source(target).is_some() {
         let public = crate::fetch::public_dir(None);
@@ -669,7 +702,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 13);
+        assert_eq!(TARGETS.len(), 14);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des

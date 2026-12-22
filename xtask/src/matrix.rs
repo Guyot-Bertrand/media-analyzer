@@ -232,6 +232,7 @@ fn verdict(c: &Coverage) -> &'static str {
 fn lot_name(l: Lot) -> &'static str {
     match l {
         Lot::Mvp => "MVP",
+        Lot::M8 => "M8",
         Lot::V1 => "V1",
         Lot::V2 => "V2",
         Lot::V3 => "V3",

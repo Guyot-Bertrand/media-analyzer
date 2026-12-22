@@ -142,3 +142,29 @@ export function expected(name: string, ind: string, pid?: number): Expect[] {
     .expect.filter((e) => e.ind === ind && (pid === undefined || e.pid === pid))
     .sort((a, b) => a.packet - b.packet);
 }
+
+/** Découpe d'une entrée HLS (`[file.hls]`) et ses variantes (`[[file.variant]]`), dans l'ordre de la playlist maître. */
+export interface HlsLayout {
+  segments: number;
+  /** Durée de chaque segment, en secondes. */
+  segment_s: number;
+  /** Segments listés `[premier, dernier]` (inclus) ; absent : tous. */
+  listed?: [number, number];
+  live: boolean;
+  variants: { size: string; bitrate: string }[];
+}
+
+/** Découpe HLS du fichier `name` ; absente (entrée hors HLS) ⇒ échec explicite. */
+export function hlsLayout(name: string): HlsLayout {
+  const f = manifestFile(name);
+  const h = f.lists["hls"]?.[0];
+  if (h === undefined) throw new Error(`${name} : [file.hls] absent de corpus/manifest.toml`);
+  const listed = h["listed"];
+  return {
+    segments: Number(h["segments"]),
+    segment_s: Number(h["segment_s"]),
+    ...(Array.isArray(listed) ? { listed: [Number(listed[0]), Number(listed[1])] as [number, number] } : {}),
+    live: h["live"] === true,
+    variants: (f.lists["variant"] ?? []).map((v) => ({ size: String(v["size"]), bitrate: String(v["bitrate"]) })),
+  };
+}

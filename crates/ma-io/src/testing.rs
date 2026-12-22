@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::{IoError, ReadAt};
+use crate::{IoError, Locality, ReadAt, SourceImpl};
 
 /// Source en mémoire qui compte les appels à `read_at`.
 pub struct MemSource {
@@ -23,6 +23,12 @@ impl MemSource {
     #[must_use]
     pub fn calls(&self) -> u64 {
         self.calls.load(Ordering::Relaxed)
+    }
+}
+
+impl std::fmt::Debug for MemSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MemSource").field(&self.data.len()).finish()
     }
 }
 
@@ -67,10 +73,19 @@ impl<S: ReadAt> ReadAt for LatencySource<S> {
         std::thread::sleep(self.latency);
         self.inner.read_at(offset, buf)
     }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.inner.resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.inner.failure_start(offset)
+    }
 }
 
 /// Simule un fichier tronqué : `len()` reste celui de l'ouverture, mais rien n'existe
 /// au-delà de `cut_at` (`Truncated`).
+#[derive(Debug)]
 pub struct TruncatingSource<S> {
     inner: S,
     cut_at: u64,
@@ -97,5 +112,27 @@ impl<S: ReadAt> ReadAt for TruncatingSource<S> {
         }
         let n = usize::try_from(self.cut_at - offset).map_or(buf.len(), |a| a.min(buf.len()));
         self.inner.read_at(offset, &mut buf[..n])
+    }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        self.inner.resume_point(failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        self.inner.failure_start(offset)
+    }
+}
+
+/// Le contrôle constate la troncature (`Truncated`), la source est locale.
+impl<S: ReadAt + std::fmt::Debug> SourceImpl for TruncatingSource<S> {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        Err(IoError::Truncated {
+            expected_len: self.inner.len(),
+            actual_len: self.cut_at,
+        })
+    }
+
+    fn locality(&self) -> Locality {
+        Locality::Local
     }
 }

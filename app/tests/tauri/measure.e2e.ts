@@ -37,10 +37,12 @@ import {
   pageReportEnd,
   pageReportShow,
   pageWatchProgress,
+  seeded,
   stats,
   stepActions,
   waitCalm,
 } from "../bridge/measure";
+import { startTestHttpServer, type TestHttpServer } from "../bridge/http-server";
 import { jumpSeries, jumpStart, navSeries, navWith, recorder, summary } from "../measure/common";
 import { pageCalls, pageInstrument, type Call } from "./calls";
 import { catalogue, guardConsole, instancePids, invoke, relaunch as restartSession, session, until, waitFilesReady, waitOpened } from "./harness";
@@ -465,6 +467,123 @@ async function restartApp(into: Record<string, unknown> = results): Promise<void
 /** Réglages de la session (`settings.toml` écrit par `wdio.conf.ts`, lu au démarrage du moteur). */
 function settingsFile(): string {
   return join(session().root, "config", "media-analyzer", "settings.toml");
+}
+
+// ── Banc OTT (M8a, Tâche 20) ────────────────────────────────────────────────────────────────
+
+/** Corpus de mesure OTT (`ott_fixtures` de `xtask/src/measure.rs`) : variantes et segments de `open/`. */
+const OTT_VARIANTS = 5;
+const OTT_OPEN_SEGMENTS = 1800;
+/** Ouvertures du gros manifeste (PERF.OTT.OPEN.01). */
+const OTT_OPENINGS = 5;
+/** Sauts vers des segments hors cache (PERF.OTT.SEEK.01). */
+const OTT_SEEKS = 50;
+/** Images d'un segment de 6 s à 25 i/s (`seek/`). */
+const OTT_SEGMENT_FRAMES = 150;
+/** Borne basse de l'espace de travail (Mio) : la variante de `seek/` n'y tient pas. */
+const OTT_WORKSPACE_MIB = 1024;
+/** Espacement minimal des segments visés : la lecture anticipée met en cache les 2 suivants. */
+const OTT_SPACING = 3;
+
+/** Ligne de la table des segments (`segments` du moteur), champs lus par le banc. */
+interface SegRow {
+  index: number;
+  state: string;
+  first_frame: number | null;
+}
+
+/** Table des segments de `session`, page par page (`engine_call`, réponses différées comprises). */
+async function segmentRows(session: number): Promise<SegRow[]> {
+  type Page = { total: number; rows: SegRow[] };
+  const out: SegRow[] = [];
+  for (let from = 0; ; ) {
+    const reply = await invoke<{ type: string; value?: Page; job?: number }>("engine_call", { method: "segments", request: { session, from, count: 200 } });
+    let page: Page | null = reply.type === "ready" && reply.value !== undefined ? reply.value : null;
+    const t0 = Date.now();
+    while (page === null) {
+      if (reply.job === undefined || Date.now() - t0 > 60_000) throw new Error(`segments : réponse sans page (${JSON.stringify(reply)})`);
+      try {
+        const answer = await invoke<{ value: { type: string; value: Page } }>("engine_call", { method: "job_result", request: { session, job: reply.job } });
+        page = answer.value.value;
+      } catch {
+        await browser.pause(100);
+      }
+    }
+    out.push(...page.rows.map((r) => ({ index: r.index, state: r.state, first_frame: r.first_frame })));
+    from += page.rows.length;
+    if (page.rows.length === 0 || from >= page.total) return out;
+  }
+}
+
+/**
+ * `count` segments hors cache (`unread` ou `read`), espacés d'au moins `OTT_SPACING`, dans un ordre
+ * tiré de la graine des sauts : moins s'il n'y en a pas assez (le critère compte alors manquant).
+ */
+function uncachedTargets(rows: SegRow[], count: number): SegRow[] {
+  const picked: SegRow[] = [];
+  for (const r of rows) {
+    if ((r.state === "unread" || r.state === "read") && (picked.at(-1)?.index ?? -OTT_SPACING) + OTT_SPACING <= r.index) picked.push(r);
+  }
+  const next = seeded(JUMP_SEED);
+  const pool = picked.slice(0, count);
+  const out: SegRow[] = [];
+  while (pool.length > 0) out.push(...pool.splice(next(pool.length), 1));
+  return out;
+}
+
+/**
+ * Dans la page : clique « Ouvrir » de la boîte « Ouvrir une URL », puis mesure jusqu'à l'animation
+ * qui suit l'arbre des `variants` variantes de la nouvelle session (numéro de session changé).
+ */
+async function pageOpenTree(a: { variants: number; timeoutMs: number }): Promise<{ ms: number; ok: boolean }> {
+  const marker = (): string | null => document.querySelector('[data-testid="session"]')?.getAttribute("data-session") ?? null;
+  const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+  const before = marker();
+  const button = document.querySelector<HTMLButtonElement>('[data-testid="open-url-open"]');
+  if (button === null) return { ms: NaN, ok: false };
+  const t0 = performance.now();
+  button.click();
+  for (;;) {
+    await frame();
+    const now = marker();
+    if (now !== null && now !== before && document.querySelectorAll('[data-testid="tree-row"][data-node^="variant:"]').length >= a.variants) {
+      await frame();
+      return { ms: performance.now() - t0, ok: true };
+    }
+    if (performance.now() - t0 > a.timeoutMs) return { ms: performance.now() - t0, ok: false };
+  }
+}
+
+/**
+ * Dans la page : `count` clics sur les variantes de l'arbre, à tour de rôle, un toutes les `paceMs` ;
+ * chacun mesuré jusqu'à l'animation qui suit la ligne devenue active (`st-active` ; une variante
+ * n'a pas de flux à sélectionner), `NaN` au-delà de `timeoutMs`.
+ */
+async function pageTreeRespond(a: { variants: number; count: number; paceMs: number; timeoutMs: number }): Promise<number[]> {
+  const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+  const out: number[] = [];
+  for (let i = 0; i < a.count; i++) {
+    const row = (): HTMLElement | null => document.querySelector(`[data-testid="tree-row"][data-node="variant:${(i + 1) % a.variants}"]`);
+    const el = row();
+    if (el === null) {
+      out.push(NaN);
+      continue;
+    }
+    const t0 = performance.now();
+    el.click();
+    let ms = NaN;
+    while (performance.now() - t0 < a.timeoutMs) {
+      await frame();
+      if (row()?.classList.contains("st-active") === true) {
+        await frame();
+        ms = performance.now() - t0;
+        break;
+      }
+    }
+    out.push(ms);
+    await new Promise((r) => setTimeout(r, a.paceMs));
+  }
+  return out;
 }
 
 /** Passe en décodage logiciel : ses séries, à part (`window-software.json`, lu par `cargo xtask measure`). */
@@ -1038,6 +1157,131 @@ describe("measure", function () {
       }
       return { fs: type, onNfs, tested: 1, failures: message !== null && usable ? 0 : 1, message, messageMs, usable, truncatedTo: Math.floor(size / 2) };
     });
+  });
+
+  // Banc OTT (M8a, Tâche 20 : PERF.OTT.OPEN.01, PERF.OTT.SEEK.01), corpus de mesure de
+  // `cargo xtask measure` (`MA_MEASURE_OTT_DIR`, `ott_fixtures` de `xtask/src/measure.rs`) servi en
+  // local par `test-http-server`. Application relancée avec l'espace de travail à sa borne basse
+  // (1 024 Mio) : la variante de `seek/` (500 segments de 6 s à 6 Mb/s) n'y tient pas, et la tête
+  // de la variante sort du cache pendant l'indexation et les analyses. Réglages d'origine remis à la
+  // fin, même en échec ; serveurs arrêtés de même.
+  // 1. `open/` (5 variantes de 1 800 segments) servi avec 1 ms de latence par requête : 5 ouvertures
+  //    par « Ouvrir une URL », du clic sur « Ouvrir » à l'arbre des 5 variantes de la nouvelle
+  //    session peint ; puis 20 clics sur les variantes de l'arbre (ligne active peinte), pendant le
+  //    contrôle de fond du manifeste.
+  // 2. `seek/` servi à 1 Gb/s (`rate:125000000`) : variante unique analysée d'office ; après
+  //    l'indexation et les analyses, l'état des segments est relu au moteur (`segments`) ; 50 sauts
+  //    (« Aller à », milieu du segment) vers des segments hors cache, espacés d'au moins 3 (lecture
+  //    anticipée de 2 segments), dans un ordre tiré d'une graine fixe, chacun mesuré à part (un saut
+  //    sans image compte en échec) ; puis, dans les segments ainsi mis en cache, 200 pas suivants et
+  //    100 sauts. Images sans numéro incrusté (`testsrc2`) : le banc attend l'image annoncée par la
+  //    vue (`data-pres`), sans contrôle des pixels.
+  it("ott manifest opening and seeks to uncached segments @measure @ott", async function () {
+    this.timeout(3_600_000);
+    const dir = process.env["MA_MEASURE_OTT_DIR"] ?? "";
+    if (dir === "" || !existsSync(join(dir, "open", ".complete")) || !existsSync(join(dir, "seek", ".complete"))) {
+      throw new Error(`corpus de mesure OTT absent (${dir || "MA_MEASURE_OTT_DIR non défini"}) : lancé par cargo xtask measure --only PERF.OTT.OPEN.01`);
+    }
+    const file = settingsFile();
+    const saved = readFileSync(file, "utf8");
+    if (/^\s*\[workspace\]/m.test(saved)) throw new Error(`${file} a déjà une section [workspace] : borne de l'espace non posée`);
+    writeFileSync(file, `${saved}[workspace]\nmax_size_mib = ${OTT_WORKSPACE_MIB}\n`);
+    let server: TestHttpServer | null = null;
+    try {
+      await restartApp();
+      results["ottSettings"] = `workspace.max_size_mib = ${OTT_WORKSPACE_MIB}`;
+      save();
+      // 1. Ouverture du gros manifeste.
+      server = await startTestHttpServer(join(dir, "open"), ["*=latency:1"]);
+      const openUrl = server.url("master.m3u8");
+      await record("ott:open-tree", async () => {
+        const tree: number[] = [];
+        let failures = 0;
+        for (let i = 0; i < OTT_OPENINGS; i++) {
+          await browser.keys(["Control", "u"]);
+          const field = $('[data-testid="open-url-field"]');
+          await field.waitForDisplayed({ timeout: 10_000 });
+          await field.setValue(openUrl);
+          await until("bouton Ouvrir actif", async () => (await $('[data-testid="open-url-open"]').getAttribute("disabled")) === null);
+          const r = await limited("pageOpenTree", 120_000, browser.execute(pageOpenTree, { variants: OTT_VARIANTS, timeoutMs: 60_000 }));
+          if (r.ok) tree.push(r.ms);
+          else failures += 1;
+        }
+        const respond = await limited("pageTreeRespond", 120_000, browser.execute(pageTreeRespond, { variants: OTT_VARIANTS, count: 20, paceMs: 150, timeoutMs: 3_000 }));
+        return {
+          variants: OTT_VARIANTS,
+          segmentsPerVariant: OTT_OPEN_SEGMENTS,
+          latencyMs: 1,
+          treeMs: stats(tree),
+          failures,
+          respond: stats(respond.filter((v) => Number.isFinite(v))),
+          respondFailures: respond.filter((v) => !Number.isFinite(v)).length,
+          raw: tree.map((v) => Math.round(v * 10) / 10),
+          respondRaw: respond.map((v) => Math.round(v * 10) / 10),
+        };
+      });
+      await server.stop();
+      server = null;
+      // 2. Sauts vers des segments hors cache.
+      server = await startTestHttpServer(join(dir, "seek"), ["*=rate:125000000"]);
+      await browser.keys(["Control", "u"]);
+      const field = $('[data-testid="open-url-field"]');
+      await field.waitForDisplayed({ timeout: 10_000 });
+      await field.setValue(server.url("master.m3u8"));
+      await until("bouton Ouvrir actif", async () => (await $('[data-testid="open-url-open"]').getAttribute("disabled")) === null);
+      await $('[data-testid="open-url-open"]').click();
+      await until("variante analysée", async () => (await $('[data-testid="tree-row"][data-node="variant:0"]').getAttribute("aria-current")) === "true", 120_000);
+      await indexed(1_800_000);
+      await analysesDone(true, 1_800_000);
+      await tab("video");
+      await until("image affichée", async () => (await decodeMode()) !== null, 60_000);
+      const sessionId = Number(await $('[data-testid="session"]').getAttribute("data-session"));
+      const before = await segmentRows(sessionId);
+      const states = (rows: SegRow[]): Record<string, number> =>
+        rows.reduce<Record<string, number>>((acc, r) => ({ ...acc, [r.state]: (acc[r.state] ?? 0) + 1 }), {});
+      results["ottSegmentsBefore"] = states(before);
+      const targets = uncachedTargets(before, OTT_SEEKS);
+      const frameOf = (r: SegRow): number => (r.first_frame ?? r.index * OTT_SEGMENT_FRAMES) + OTT_SEGMENT_FRAMES / 2;
+      await record("ott:seek-uncached", async () => {
+        const ms: number[] = [];
+        let failures = 0;
+        for (const [i, r] of targets.entries()) {
+          try {
+            const res = await nav({ label: `ott-seek-${i}`, actions: [{ type: "jump", to: frameOf(r), measure: true }], paceMs: 0, timeoutMs: 30_000, modulo: 65_536, check: false });
+            ms.push(...res.ms);
+          } catch {
+            failures += 1;
+          }
+        }
+        return { ...stats(ms), failures, uncachedTargets: targets.length, segments: before.length, raw: ms.map((v) => Math.round(v * 10) / 10), targets: targets.map((r) => r.index) };
+      });
+      const after = await segmentRows(sessionId);
+      const cached = targets.filter((t) => after.find((r) => r.index === t.index)?.state === "cached");
+      results["ottSegmentsAfter"] = states(after);
+      save();
+      await record("ott:step-cached", async () => {
+        const from = cached[0] === undefined ? 0 : frameOf(cached[0]);
+        const r = await nav({ label: "ott-step", actions: stepActions("ArrowRight", from, 200, true), paceMs: 0, timeoutMs: 30_000, modulo: 65_536, check: false });
+        return { ...summary(r), cachedTargets: cached.length };
+      });
+      await record("ott:seek-cached", async () => {
+        const next = seeded(JUMP_SEED);
+        const to: number[] = [];
+        while (cached.length > 0 && to.length < 100) {
+          const r = cached[next(cached.length)];
+          if (r === undefined) continue;
+          const t = (r.first_frame ?? r.index * OTT_SEGMENT_FRAMES) + next(OTT_SEGMENT_FRAMES);
+          if (t !== to.at(-1)) to.push(t);
+        }
+        const r = await nav({ label: "ott-seek-cached", actions: to.map((t) => ({ type: "jump", to: t, measure: true })), paceMs: 0, timeoutMs: 30_000, modulo: 65_536, check: false });
+        return { ...summary(r), cachedTargets: cached.length };
+      });
+      results["finishedOtt"] = new Date().toISOString();
+      save();
+    } finally {
+      await server?.stop();
+      writeFileSync(file, saved);
+    }
   });
 
   // Passe en décodage logiciel (Tâche 15a : PERF.SEEK.01, 2e critère ; PERF.JOB.01 en logiciel),
