@@ -52,12 +52,13 @@ use ma_io::{IoError, NetErrorKind};
 use ma_store::{ReadLane, RunKind, RunStatus, Store, StoreError};
 use url::Url;
 
-use super::events::{EVENTS_SUB_FAMILY, declared_tags, listed_base, playlist_name};
+use super::events::{EVENTS_SUB_FAMILY, declared_tags, playlist_name};
 use super::head_probe::{
     HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, probe_head, probe_head_final, ts_diff,
 };
 use super::hls::{SEGMENTS_SUB_FAMILY, error_code, is_video, net_kind, playlist_of};
 use super::reconstruct::{Reconstructed, reconstruct_variant};
+use super::table::SegmentState;
 use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, redact};
 use crate::messages::{
     HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
@@ -1398,6 +1399,26 @@ impl AlignmentTable {
 /// SCTE-35 par paquet).
 const MAX_COHERENCE_MESSAGES: usize = ma_hls::MAX_FINDINGS_PER_MESSAGE;
 
+/// Ajoute à `out` au plus [`MAX_COHERENCE_MESSAGES`] messages de `found`, puis, s'il en reste,
+/// un `hls-findings-capped` (information) pour `id` avec le nombre d'écartés.
+fn capped(out: &mut Vec<Message>, found: impl Iterator<Item = Message>, id: &str) {
+    let mut found = found;
+    out.extend(found.by_ref().take(MAX_COHERENCE_MESSAGES));
+    let omitted = found.count() as u64;
+    if omitted > 0 {
+        out.push(
+            Message::new(
+                &ma_hls::messages::HLS_FINDINGS_CAPPED,
+                Severity::Info,
+                Family::Hls,
+                EVENTS_SUB_FAMILY,
+            )
+            .param("message", Param::Text(id.to_owned()))
+            .param("omitted", Param::UInt(omitted)),
+        );
+    }
+}
+
 /// Cohérence entre les événements déclarés dans la playlist et les sections SCTE-35 des
 /// segments (décision 7, `SEG.EVENT.03`), faite à la fin de l'indexation de la variante (ou à
 /// son arrêt), sur le fil de l'index, par le lecteur TS de la variante : jamais pour une
@@ -1410,12 +1431,22 @@ const MAX_COHERENCE_MESSAGES: usize = ma_hls::MAX_FINDINGS_PER_MESSAGE;
 /// - `hls-scte35-not-declared` (information) : une section SCTE-35 dans le segment k sans balise
 ///   d'événement du manifeste dans k − 1 à k (un message par segment, à sa 1re section).
 ///
-/// Au plus [`MAX_COHERENCE_MESSAGES`] messages de chaque genre. Sections : positions relevées
-/// par l'indexation (`Store::event_offsets`), placées dans les segments par la table.
+/// Seuls comptent les segments **examinés** : lus (`Read` ou `Cached`, jamais `Missing` ni
+/// `Unread`) et entièrement avant `indexed`, la position atteinte par l'indexation (la fin de la
+/// ressource virtuelle à la fin de la passe, le dernier point de contrôle à son arrêt). Une
+/// coupure n'est signalée que si son segment et le précédent (s'il existe) l'ont été.
+///
+/// Au plus [`MAX_COHERENCE_MESSAGES`] messages de chaque genre ; au-delà, un
+/// `hls-findings-capped` (information) par genre, avec le nombre d'écartés. Sections : positions
+/// relevées par l'indexation (`Store::event_offsets`), placées dans les segments par la table.
 ///
 /// # Errors
 /// Celles de la base (`Discarded`, `WriterStopped`, `WriterFailed`, `Sqlite`).
-pub(crate) fn coherence(ott: &OttMedia, store: &Arc<Store>) -> Result<(), StoreError> {
+pub(crate) fn coherence(
+    ott: &OttMedia,
+    store: &Arc<Store>,
+    indexed: u64,
+) -> Result<(), StoreError> {
     let (Some(table), Some(which)) = (&ott.table, ott.variant) else {
         return Ok(());
     };
@@ -1442,7 +1473,15 @@ pub(crate) fn coherence(ott: &OttMedia, store: &Arc<Store>) -> Result<(), StoreE
             }
         }
     }
-    let declared = declared_tags(&media, listed_base(table));
+    let declared = declared_tags(&media, table);
+    let examined = |k: u32| {
+        k < table.len()
+            && matches!(
+                table.row(k).state,
+                SegmentState::Read | SegmentState::Cached
+            )
+            && table.fixed(k).virt.end <= indexed
+    };
     let near = |set: &dyn Fn(u32) -> bool, k: u32| set(k) || k.checked_sub(1).is_some_and(set);
     let playlist = playlist_name(which);
     let uri = |k: u32| Param::Text(redact(&table.fixed(k).url));
@@ -1455,29 +1494,30 @@ pub(crate) fn coherence(ott: &OttMedia, store: &Arc<Store>) -> Result<(), StoreE
     let mut msgs = Vec::new();
     if !scte.is_empty() {
         let has = |k: u32| sections.contains_key(&k);
-        msgs.extend(
-            declared
-                .outs
-                .iter()
-                .filter(|&&(k, _)| !near(&has, k))
-                .take(MAX_COHERENCE_MESSAGES)
-                .map(|&(k, line)| {
-                    message(&HLS_CUE_WITHOUT_SCTE35, Severity::Warning, k)
-                        .at_manifest(&playlist, line)
-                }),
+        let found = declared
+            .outs
+            .iter()
+            .filter(|&&(k, _)| examined(k) && (k == 0 || examined(k - 1)) && !near(&has, k));
+        capped(
+            &mut msgs,
+            found.map(|&(k, line)| {
+                message(&HLS_CUE_WITHOUT_SCTE35, Severity::Warning, k).at_manifest(&playlist, line)
+            }),
+            HLS_CUE_WITHOUT_SCTE35.id,
         );
     }
     let tagged = |k: u32| declared.any.contains(&k);
-    msgs.extend(
+    capped(
+        &mut msgs,
         sections
             .iter()
             .filter(|&(&k, _)| !near(&tagged, k))
-            .take(MAX_COHERENCE_MESSAGES)
             .map(|(&k, &(offset, pid))| {
                 message(&HLS_SCTE35_NOT_DECLARED, Severity::Info, k)
                     .at(offset)
                     .pid(pid)
             }),
+        HLS_SCTE35_NOT_DECLARED.id,
     );
     if msgs.is_empty() {
         return Ok(());
@@ -1523,6 +1563,32 @@ mod tests {
         assert_eq!(declared_video("mp4v.61"), Some((Codec::Mpeg2, None)));
         assert_eq!(declared_video("vp09.00.10.08,mp4a.40.2"), None);
         assert_eq!(fourcc(Codec::Mpeg2), "mp2v");
+    }
+
+    /// Au-delà de la borne de cohérence : un seul `hls-findings-capped` avec le nombre d'écartés.
+    #[test]
+    fn coherence_cap_is_reported() {
+        let one = || {
+            Message::new(
+                &HLS_SCTE35_NOT_DECLARED,
+                Severity::Info,
+                Family::Hls,
+                EVENTS_SUB_FAMILY,
+            )
+        };
+        let mut out = Vec::new();
+        capped(
+            &mut out,
+            (0..MAX_COHERENCE_MESSAGES + 7).map(|_| one()),
+            "x",
+        );
+        assert_eq!(out.len(), MAX_COHERENCE_MESSAGES + 1);
+        let last = out.last().unwrap();
+        assert_eq!(last.id, "hls-findings-capped");
+        assert!(last.params.contains(&("omitted", Param::UInt(7))));
+        let mut out = Vec::new();
+        capped(&mut out, (0..MAX_COHERENCE_MESSAGES).map(|_| one()), "x");
+        assert_eq!(out.len(), MAX_COHERENCE_MESSAGES);
     }
 
     #[test]

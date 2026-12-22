@@ -6,12 +6,17 @@
 //!
 //! - **Segment** : celui qui suit la balise (`DateRange::segment`, `Cue::segment`), ramené au
 //!   rang de la table des segments (les segments reconstitués avant les listés le décalent). Une
-//!   balise après le dernier segment n'a pas de segment.
+//!   balise après le dernier segment n'a pas de segment. Exception, l'`EXT-X-DATERANGE` datée
+//!   (ci-dessous) : le segment où tombe son instant.
 //! - **Instant** (`time_s`, secondes dans la variante) : début déclaré de son segment (somme des
-//!   `EXTINF` des listés qui le précèdent) ; pour un `EXT-X-DATERANGE`, si son `START-DATE` et
-//!   un `EXT-X-PROGRAM-DATE-TIME` en vigueur sur ce segment (posé sur lui ou sur un listé
-//!   antérieur, prolongé par les `EXTINF`) se lisent : début du segment + `START-DATE` − date du
-//!   segment. Sans segment : « non placé » (`placed = false`), gardé dans la liste.
+//!   `EXTINF` des listés qui le précèdent). Pour un `EXT-X-DATERANGE` dont le `START-DATE` et un
+//!   `EXT-X-PROGRAM-DATE-TIME` en vigueur sur le segment de la balise (posé sur lui ou sur un
+//!   listé antérieur, prolongé par les `EXTINF` ; le dernier segment pour une balise en fin de
+//!   playlist) se lisent : début de ce segment + `START-DATE` − sa date, et son segment est
+//!   celui de la table dont la durée déclarée contient cet instant (balises toutes en tête d'une
+//!   VOD, insertion publicitaire). Instant hors de la playlist : gardé, sans segment, « non
+//!   placé ». Sans segment ni instant : « non placé » (`placed = false`), gardé dans la liste.
+//!   Le contrôle de cohérence se sert des mêmes segments.
 //! - **Bornes** : au plus [`MAX_MANIFEST_EVENTS`] balises relevées par playlist (au-delà, un
 //!   message), borne appliquée avant toute copie ; le modèle lui-même garde au plus
 //!   `ma_hls::MAX_SEGMENTS_PER_PLAYLIST` balises de chaque genre (`hls-too-many-entries`) ;
@@ -54,18 +59,19 @@ fn table_index(media: &MediaPlaylist, base: u32, rank: u32) -> Option<u32> {
     ((rank as usize) < media.segments.len()).then(|| base.saturating_add(rank))
 }
 
-/// Segments de la table qui portent une balise d'événement du manifeste (`any`), et ceux qui
-/// portent une coupure (`EXT-X-CUE-OUT`, `SCTE35-OUT`) avec la ligne de sa 1re balise.
+/// Segments de la table qui portent une balise d'événement du manifeste (`any`, segment placé
+/// comme pour [`manifest_events`]), et ceux qui portent une coupure (`EXT-X-CUE-OUT`, `SCTE35-OUT`) avec la ligne de sa 1re balise.
 pub(crate) struct DeclaredTags {
     pub(crate) any: BTreeSet<u32>,
     pub(crate) outs: Vec<(u32, u32)>,
 }
 
-pub(crate) fn declared_tags(media: &MediaPlaylist, base: u32) -> DeclaredTags {
+pub(crate) fn declared_tags(media: &MediaPlaylist, table: &SegmentTable) -> DeclaredTags {
+    let placer = Placer::new(media, table);
     let mut any = BTreeSet::new();
     let mut outs = Vec::new();
     for d in &media.dateranges {
-        if let Some(k) = table_index(media, base, d.segment) {
+        if let Some(k) = placer.daterange(d).segment {
             any.insert(k);
             if d.scte35_out.is_some() {
                 outs.push((k, d.line));
@@ -73,7 +79,7 @@ pub(crate) fn declared_tags(media: &MediaPlaylist, base: u32) -> DeclaredTags {
         }
     }
     for c in &media.cues {
-        if let Some(k) = table_index(media, base, c.segment) {
+        if let Some(k) = placer.rank(c.segment).segment {
             any.insert(k);
             if matches!(c.kind, CueKind::Out { .. }) {
                 outs.push((k, c.line));
@@ -83,6 +89,94 @@ pub(crate) fn declared_tags(media: &MediaPlaylist, base: u32) -> DeclaredTags {
     outs.sort_unstable();
     outs.dedup_by_key(|o| o.0);
     DeclaredTags { any, outs }
+}
+
+/// Place d'une balise : segment de la table, instant (secondes dans la variante), placée.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Place {
+    pub(crate) segment: Option<u32>,
+    pub(crate) time_s: Option<f64>,
+    pub(crate) placed: bool,
+}
+
+/// Placement des balises d'une playlist dans la table de ses segments.
+pub(crate) struct Placer<'a> {
+    media: &'a MediaPlaylist,
+    table: &'a SegmentTable,
+    base: u32,
+    dates: Vec<Option<f64>>,
+    /// Segments listés de la table : (début déclaré, fin déclarée, rang), triés par début.
+    spans: Vec<(f64, f64, u32)>,
+}
+
+impl<'a> Placer<'a> {
+    pub(crate) fn new(media: &'a MediaPlaylist, table: &'a SegmentTable) -> Self {
+        let base = listed_base(table);
+        let spans = (0..media.segments.len())
+            .filter_map(|i| {
+                let k = base.saturating_add(u32::try_from(i).ok()?);
+                let f = (k < table.len()).then(|| table.fixed(k))?;
+                let start = f.declared_start?;
+                Some((start, start + f.declared_duration?, k))
+            })
+            .collect();
+        Placer {
+            media,
+            table,
+            base,
+            dates: segment_dates(media),
+            spans,
+        }
+    }
+
+    /// Début déclaré du segment de la table `k`.
+    fn start(&self, k: u32) -> Option<f64> {
+        (k < self.table.len())
+            .then(|| self.table.fixed(k).declared_start)
+            .flatten()
+    }
+
+    /// Balise qui précède le segment `rank` de la playlist : ce segment, à son début.
+    pub(crate) fn rank(&self, rank: u32) -> Place {
+        let segment = table_index(self.media, self.base, rank);
+        let time_s = segment.and_then(|k| self.start(k));
+        Place {
+            segment,
+            time_s,
+            placed: time_s.is_some(),
+        }
+    }
+
+    /// `EXT-X-DATERANGE` : avec son `START-DATE` et une date de programme en vigueur (sur le
+    /// segment de la balise, ou sur le dernier pour une balise en fin de playlist), le segment
+    /// où tombe cet instant ; hors de la playlist, instant gardé, sans segment, non placée.
+    /// Sinon, le segment qui suit la balise.
+    pub(crate) fn daterange(&self, d: &DateRange) -> Place {
+        let n = self.media.segments.len();
+        let dated = (n > 0)
+            .then(|| {
+                let r = (d.segment as usize).min(n - 1);
+                let sd = date_seconds(&d.start_date)?;
+                let pdt = self.dates.get(r).copied().flatten()?;
+                let k = self.base.saturating_add(u32::try_from(r).ok()?);
+                Some(self.start(k)? + (sd - pdt))
+            })
+            .flatten();
+        let Some(t) = dated else {
+            return self.rank(d.segment);
+        };
+        let i = self.spans.partition_point(|s| s.1 <= t);
+        let segment = self
+            .spans
+            .get(i)
+            .filter(|s| s.0 <= t && t < s.1)
+            .map(|s| s.2);
+        Place {
+            segment,
+            time_s: Some(t),
+            placed: segment.is_some(),
+        }
+    }
 }
 
 /// Date (`EXT-X-PROGRAM-DATE-TIME`, secondes Unix) en vigueur au début de chaque segment listé :
@@ -140,18 +234,7 @@ pub(crate) fn manifest_events(
     table: &SegmentTable,
     which: VariantRef,
 ) -> (Vec<EventRow>, Vec<Message>) {
-    let base = listed_base(table);
-    let dates = segment_dates(media);
-    // Début déclaré (secondes) du segment de la table `k`.
-    let start = |k: u32| {
-        (k < table.len())
-            .then(|| table.fixed(k).declared_start)
-            .flatten()
-    };
-    let place = |rank: u32| -> (Option<u32>, Option<f64>) {
-        let k = table_index(media, base, rank);
-        (k, k.and_then(start))
-    };
+    let placer = Placer::new(media, table);
     let mut tags = tags_in_order(media);
     let kept: Vec<Tag<'_>> = tags.by_ref().take(MAX_MANIFEST_EVENTS).collect();
     let mut msgs = Vec::new();
@@ -171,13 +254,12 @@ pub(crate) fn manifest_events(
         .into_iter()
         .map(|tag| match tag {
             Tag::Date(d) => {
-                let (segment, seg_start) = place(d.segment);
-                let date = dates.get(d.segment as usize).copied().flatten();
+                let Place {
+                    segment,
+                    time_s,
+                    placed,
+                } = placer.daterange(d);
                 let start_date = date_seconds(&d.start_date);
-                let time_s = match (seg_start, start_date, date) {
-                    (Some(s), Some(sd), Some(pdt)) => Some(s + (sd - pdt)),
-                    (s, _, _) => s,
-                };
                 let duration_s = d.duration.or(d.planned_duration).or_else(|| {
                     let end = date_seconds(d.end_date.as_deref()?)?;
                     Some(end - start_date?).filter(|x| *x >= 0.0)
@@ -203,11 +285,15 @@ pub(crate) fn manifest_events(
                     id: (!d.id.is_empty()).then(|| d.id.clone()),
                     payload: bytes[..bytes.len().min(MAX_EVENT_PAYLOAD)].to_vec(),
                     payload_len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
-                    placed: time_s.is_some(),
+                    placed,
                 }
             }
             Tag::Cue(c) => {
-                let (segment, time_s) = place(c.segment);
+                let Place {
+                    segment,
+                    time_s,
+                    placed,
+                } = placer.rank(c.segment);
                 let (value, duration_s) = match c.kind {
                     CueKind::Out { duration } => ("CUE-OUT", duration),
                     CueKind::OutCont => ("CUE-OUT-CONT", None),
@@ -226,7 +312,7 @@ pub(crate) fn manifest_events(
                     id: None,
                     payload: Vec::new(),
                     payload_len: 0,
-                    placed: time_s.is_some(),
+                    placed,
                 }
             }
         })

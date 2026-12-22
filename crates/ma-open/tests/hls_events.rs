@@ -4,7 +4,11 @@
 //! de l'indexation. Aucune requête ne sort de la machine.
 
 // Rangs et tailles de tests bornés par construction.
-#![allow(clippy::cast_possible_truncation, clippy::assert_is_empty)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::assert_is_empty
+)]
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -21,7 +25,7 @@ use ma_store::{
 };
 use ma_testkit::corpus_file;
 use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
-use ma_testkit::http::TestServer;
+use ma_testkit::http::{Fault, TestServer};
 
 /// PID SCTE-35 de `ts_tracks` (une section `splice_null` par seconde).
 const SCTE: u16 = 0x1F4;
@@ -70,6 +74,13 @@ impl Env {
 
     /// Variante 0 ouverte, indexation terminée.
     fn variant(&self) -> Box<dyn MediaFile> {
+        let v = self.open();
+        wait_end(v.as_ref()).unwrap();
+        v
+    }
+
+    /// Variante 0 ouverte, indexation lancée.
+    fn open(&self) -> Box<dyn MediaFile> {
         let m = self.manifest();
         let input = VariantInput {
             resolver: Arc::clone(&self.resolver),
@@ -79,12 +90,9 @@ impl Env {
             reconstructed: None,
         };
         let store = self.ws.create_store(StoreOptions::default()).unwrap();
-        let v = self
-            .registry
+        self.registry
             .open_variant(&m, VariantRef::Variant(0), input, store)
-            .unwrap();
-        wait_end(v.as_ref()).unwrap();
-        v
+            .unwrap()
     }
 
     /// Ligne (à partir de 1) de la playlist média de la variante 0 qui commence par `prefix`.
@@ -197,8 +205,9 @@ fn manifest_events_placed() {
     assert_eq!(cue.value.as_deref(), Some("CUE-OUT"));
     assert!(cue.placed);
     let late = manifest_event(&all, e.line_of("#EXT-X-DATERANGE:ID=\"late\""));
+    // Après la fin de la playlist (6 s) : instant gardé, sans segment.
     assert_eq!(late.segment, None);
-    assert_eq!(late.time_s, None);
+    assert_eq!(late.time_s, Some(9.0));
     assert!(!late.placed);
     // Sur la ligne du segment : filtre du segment 1 (plage d'octets vide : manifeste seul).
     let f = ma_store::EventFilter {
@@ -221,6 +230,58 @@ fn manifest_events_placed() {
     assert_eq!(all[0].segment, Some(1));
     assert_eq!(all[0].time_s, Some(2.0));
     assert!(all[0].placed);
+}
+
+/// Une `EXT-X-DATERANGE` va sur le segment où tombe son `START-DATE`, pas sur celui qui suit
+/// sa balise : balises toutes en tête (VOD, insertion publicitaire), balise après le dernier
+/// segment (date prolongée), et instant avant le début de la playlist.
+#[ma_trace::covers("SEG.EVENT.02")]
+#[test]
+fn daterange_lands_on_the_segment_of_its_date() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.tags = vec![
+        (
+            0,
+            "#EXT-X-PROGRAM-DATE-TIME:2026-12-22T10:00:00.000Z".into(),
+        ),
+        (
+            0,
+            "#EXT-X-DATERANGE:ID=\"top\",START-DATE=\"2026-12-22T10:00:05.000Z\"".into(),
+        ),
+        (
+            0,
+            "#EXT-X-DATERANGE:ID=\"before\",START-DATE=\"2026-12-22T09:59:00.000Z\"".into(),
+        ),
+        (
+            3,
+            "#EXT-X-DATERANGE:ID=\"tail\",START-DATE=\"2026-12-22T10:00:02.500Z\"".into(),
+        ),
+    ];
+    let e = env(&spec);
+    let v = e.variant();
+    let all = manifest_events(v.as_ref());
+    let top = manifest_event(&all, e.line_of("#EXT-X-DATERANGE:ID=\"top\""));
+    assert_eq!(
+        (top.segment, top.time_s, top.placed),
+        (Some(2), Some(5.0), true)
+    );
+    let tail = manifest_event(&all, e.line_of("#EXT-X-DATERANGE:ID=\"tail\""));
+    assert_eq!(
+        (tail.segment, tail.time_s, tail.placed),
+        (Some(1), Some(2.5), true)
+    );
+    let before = manifest_event(&all, e.line_of("#EXT-X-DATERANGE:ID=\"before\""));
+    assert_eq!(
+        (before.segment, before.time_s, before.placed),
+        (None, Some(-60.0), false)
+    );
+    // Filtre du segment 2 : la balise de tête y figure.
+    let f = ma_store::EventFilter {
+        segment: 2,
+        bytes: 0..0,
+    };
+    let seg2 = v.store().events(ReadLane::Query, 0, 100, Some(f)).unwrap();
+    assert_eq!(seg2, std::slice::from_ref(top));
 }
 
 /// Sections SCTE-35 de `ts_tracks` : segment (rang) de chaque section quand le fichier est
@@ -391,5 +452,101 @@ fn manifest_events_are_bounded() {
             .find(|(n, _)| n == "line")
             .map(|(_, v)| v.clone()),
         Some(Param::UInt(u64::from(dropped)))
+    );
+}
+
+/// Coupures sur des segments jamais examinés : passe arrêtée au segment 3 (serveur figé), ou
+/// segment absent. Aucun `hls-cue-without-scte35` : rien ne dit que la section manque.
+#[ma_trace::covers("SEG.EVENT.03")]
+#[test]
+fn cue_on_unexamined_segment_is_silent() {
+    let with: BTreeSet<u32> = sections_by_segment(SEGMENTS).iter().map(|s| s.0).collect();
+    let empty = (1..SEGMENTS as u32)
+        .find(|k| !with.contains(k) && !with.contains(&(k - 1)))
+        .unwrap();
+    // Passe arrêtée : segment 3 figé, coupures sur tous les suivants.
+    let mut spec = HlsSpec::new("ts_tracks", 1, SEGMENTS);
+    spec.tags = (4..SEGMENTS)
+        .map(|k| (k, "#EXT-X-CUE-OUT:DURATION=30".to_string()))
+        .collect();
+    let e = env(&spec);
+    let seg3 = format!("/{}", e.fx.segment(0, 3));
+    e.server.fault(&seg3, Fault::OnGet(Box::new(Fault::Stall)));
+    let v = e.open();
+    let t0 = Instant::now();
+    while !e
+        .server
+        .requests()
+        .iter()
+        .any(|(meth, p, _)| meth == "GET" && *p == seg3)
+    {
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "segment 3 jamais lu"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    e.cancel.store(true, Ordering::SeqCst);
+    assert!(wait_end(v.as_ref()).is_err());
+    assert_eq!(messages(v.as_ref(), CUE_WITHOUT), []);
+
+    // Segment absent (et le suivant, dont le précédent manque).
+    let mut spec = HlsSpec::new("ts_tracks", 1, SEGMENTS);
+    spec.removed.push((0, empty as usize));
+    spec.tags = vec![
+        (empty as usize, "#EXT-X-CUE-OUT:DURATION=30".into()),
+        (empty as usize + 1, "#EXT-X-CUE-OUT:DURATION=30".into()),
+    ];
+    let e = env(&spec);
+    let v = e.variant();
+    assert_eq!(messages(v.as_ref(), CUE_WITHOUT), []);
+}
+
+/// La cohérence place une `EXT-X-DATERANGE` datée sur le segment de son instant : une balise en
+/// tête dont la date tombe dans un segment à section SCTE-35 déclare cette section.
+#[ma_trace::covers("SEG.EVENT.03")]
+#[test]
+fn dated_tag_declares_the_section_of_its_segment() {
+    let want = sections_by_segment(SEGMENTS);
+    let &(s, _) = want
+        .iter()
+        .find(|w| w.0 >= 2)
+        .expect("section au-delà du segment 1");
+    // Début déclaré du segment `s` (fixture sans balise).
+    let e = env(&HlsSpec::new("ts_tracks", 1, SEGMENTS));
+    let v = e.variant();
+    let start = v.ott().unwrap().table.as_ref().unwrap().rows(s, 1)[0]
+        .declared_start
+        .unwrap();
+    assert!(
+        messages(v.as_ref(), NOT_DECLARED)
+            .iter()
+            .any(|m| number(m) == u64::from(s))
+    );
+    let ms = (start * 1000.0).round() as u64 + 100;
+    let mut spec = HlsSpec::new("ts_tracks", 1, SEGMENTS);
+    spec.tags = vec![
+        (
+            0,
+            "#EXT-X-PROGRAM-DATE-TIME:2026-12-22T10:00:00.000Z".into(),
+        ),
+        (
+            0,
+            format!(
+                "#EXT-X-DATERANGE:ID=\"x\",START-DATE=\"2026-12-22T10:{:02}:{:02}.{:03}Z\"",
+                ms / 60_000,
+                ms / 1000 % 60,
+                ms % 1000
+            ),
+        ),
+    ];
+    let e = env(&spec);
+    let v = e.variant();
+    assert_eq!(manifest_events(v.as_ref())[0].segment, Some(s));
+    assert!(
+        !messages(v.as_ref(), NOT_DECLARED)
+            .iter()
+            .any(|m| number(m) == u64::from(s))
     );
 }

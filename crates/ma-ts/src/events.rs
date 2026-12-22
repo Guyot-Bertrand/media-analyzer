@@ -18,7 +18,9 @@
 //!   ignorés et un message `ts-events-capped` est émis une fois.
 
 use ma_core::{Family, Message, MessageSink, Param, Severity, Unit};
-use ma_store::{EventKind, EventRow, EventSource, MAX_BATCH_ROWS, MAX_EVENT_TEXT};
+use ma_store::{
+    EVENT_BATCH_BYTES, EventKind, EventRow, EventSource, MAX_BATCH_ROWS, MAX_EVENT_TEXT,
+};
 
 use crate::messages::EVENTS_CAPPED;
 
@@ -100,6 +102,10 @@ pub fn id3_frames(payload: &[u8]) -> Option<String> {
     Some(out)
 }
 
+/// Valeur (`EventRow::value`) d'une section SCTE-35 en syntaxe longue : charge non gardée (la
+/// section brute n'est pas disponible), taille d'origine dans `payload_len`.
+pub const LONG_SECTION: &str = "long-section";
+
 /// Relevé des événements des pistes ID3 et SCTE-35 (voir le module).
 #[derive(Debug, Default)]
 pub(crate) struct EventTap {
@@ -109,6 +115,8 @@ pub(crate) struct EventTap {
     capped: bool,
     /// Prêts à envoyer avec la prochaine publication des unités.
     ready: Vec<EventRow>,
+    /// Octets de charge de `ready`.
+    bytes: usize,
 }
 
 impl EventTap {
@@ -139,10 +147,19 @@ impl EventTap {
             return;
         }
         self.count += 1;
+        let mut payload = payload;
         let (scheme, value) = match kind {
             EventKind::Id3 => (ID3_SCHEME, id3_frames(&payload)),
+            // Syntaxe longue (`section_syntax_indicator` à 1, hors SCTE 35) : l'assembleur n'en
+            // garde pas l'en-tête étendu ni le CRC, la charge n'est donc pas la section brute.
+            // Ligne marquée, sans charge, plutôt que présentée comme une `splice_info_section`.
+            _ if payload.get(1).is_some_and(|b| b & 0x80 != 0) => {
+                payload.clear();
+                (SCTE35_SCHEME, Some(LONG_SECTION.to_string()))
+            }
             _ => (SCTE35_SCHEME, None),
         };
+        self.bytes += payload.len();
         self.ready.push(EventRow {
             seq: 0,
             kind,
@@ -164,13 +181,15 @@ impl EventTap {
         });
     }
 
-    /// Un lot plein attend.
+    /// Un lot plein attend : [`MAX_BATCH_ROWS`] lignes ou [`EVENT_BATCH_BYTES`] octets de
+    /// charge (la mémoire retenue entre deux envois reste de quelques Mio).
     pub(crate) fn full(&self) -> bool {
-        self.ready.len() >= MAX_BATCH_ROWS
+        self.ready.len() >= MAX_BATCH_ROWS || self.bytes >= EVENT_BATCH_BYTES
     }
 
     /// Événements prêts, à joindre au prochain envoi des unités.
     pub(crate) fn take(&mut self) -> Vec<EventRow> {
+        self.bytes = 0;
         std::mem::take(&mut self.ready)
     }
 }
@@ -178,6 +197,90 @@ impl EventTap {
 #[cfg(test)]
 #[allow(clippy::cast_possible_truncation, reason = "octets de 7 bits, masqués")]
 mod tests {
+    /// Le lot est plein dès [`EVENT_BATCH_BYTES`] octets de charge, bien avant
+    /// [`MAX_BATCH_ROWS`] lignes ; `take` remet le compte à zéro.
+    #[test]
+    fn tap_is_full_on_payload_bytes() {
+        use ma_core::{TimeKind, UnitKind, VecSink};
+        use ma_store::MAX_EVENT_PAYLOAD;
+        let unit = Unit {
+            pid: 0x1F4,
+            seq: 0,
+            offset: 0,
+            size: 4096,
+            kind: UnitKind::Section,
+            time_kind: TimeKind::None,
+            pts33: None,
+            duration: None,
+            time: None,
+            seg: None,
+            seg_hint: 0,
+            damaged: false,
+        };
+        let mut sink = VecSink::default();
+        let mut tap = super::EventTap::default();
+        let per = EVENT_BATCH_BYTES / MAX_EVENT_PAYLOAD;
+        assert!(per < MAX_BATCH_ROWS);
+        for _ in 0..per - 1 {
+            tap.record(
+                EventKind::Scte35Section,
+                &unit,
+                vec![0; MAX_EVENT_PAYLOAD],
+                &mut sink,
+            );
+        }
+        assert!(!tap.full());
+        tap.record(
+            EventKind::Scte35Section,
+            &unit,
+            vec![0; MAX_EVENT_PAYLOAD],
+            &mut sink,
+        );
+        assert!(tap.full());
+        assert_eq!(tap.take().len(), per);
+        assert!(!tap.full());
+    }
+
+    /// Section SCTE-35 en syntaxe longue : marquée, sans charge ; syntaxe courte : brute.
+    #[test]
+    fn long_syntax_section_is_marked() {
+        use ma_core::{TimeKind, UnitKind, VecSink};
+        let unit = Unit {
+            pid: 0x1F4,
+            seq: 0,
+            offset: 0,
+            size: 20,
+            kind: UnitKind::Section,
+            time_kind: TimeKind::None,
+            pts33: None,
+            duration: None,
+            time: None,
+            seg: None,
+            seg_hint: 0,
+            damaged: false,
+        };
+        let mut sink = VecSink::default();
+        let mut tap = super::EventTap::default();
+        tap.record(
+            EventKind::Scte35Section,
+            &unit,
+            vec![0xFC, 0xB0, 0x11, 1, 2],
+            &mut sink,
+        );
+        tap.record(
+            EventKind::Scte35Section,
+            &unit,
+            vec![0xFC, 0x30, 0x11, 1, 2],
+            &mut sink,
+        );
+        let rows = tap.take();
+        assert_eq!(rows[0].value.as_deref(), Some(super::LONG_SECTION));
+        assert_eq!(rows[0].payload, Vec::<u8>::new());
+        assert_eq!(rows[0].payload_len, 20);
+        assert_eq!(rows[1].value, None);
+        assert_eq!(rows[1].payload, [0xFC, 0x30, 0x11, 1, 2]);
+    }
+
     use super::*;
     use proptest::prelude::*;
 

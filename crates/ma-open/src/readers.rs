@@ -228,6 +228,7 @@ impl TsReader {
                 workspace: extras.workspace.clone(),
                 lost: table.map(LostSegments::new),
                 // Variante analysée : cohérence de ses événements à la fin de l'indexation.
+                indexed: 0,
                 coherence: extras
                     .ott
                     .clone()
@@ -302,6 +303,9 @@ struct IndexGuard {
     /// Variante analysée (manifeste, variante et table) : contrôle de cohérence de ses
     /// événements à la fin de la passe.
     coherence: Option<OttMedia>,
+    /// Position (octets virtuels) atteinte par l'indexation au dernier point de contrôle ou à
+    /// la dernière publication : borne des segments examinés par la cohérence à l'arrêt.
+    indexed: u64,
     /// Jeton d'annulation de l'indexation (celui de la passe, donné à son lancement).
     stop: Arc<AtomicBool>,
     /// Borne atteinte (message émis) : partagé avec le média, dont la fin d'indexation devient
@@ -347,9 +351,9 @@ impl IndexGuard {
 
     /// Cohérence des événements de la variante (une fois, fin ou arrêt de la passe) ; une erreur
     /// de la base (base jetée, écrivain arrêté) n'a rien à signaler de plus.
-    fn check_coherence(&mut self) {
+    fn check_coherence(&mut self, indexed: u64) {
         if let Some(ott) = self.coherence.take() {
-            let _ = crate::ott::coherence(&ott, &self.store);
+            let _ = crate::ott::coherence(&ott, &self.store, indexed);
         }
     }
 }
@@ -362,6 +366,7 @@ impl PacketObserver for IndexGuard {
     }
 
     fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.indexed = self.indexed.max(done);
         if self.full.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -385,7 +390,8 @@ impl PacketObserver for IndexGuard {
         Ok(())
     }
 
-    fn publish(&mut self, _index: &TsIndex, _done: u64) -> Result<(), StoreError> {
+    fn publish(&mut self, _index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.indexed = self.indexed.max(done);
         if let Some(lost) = &self.lost {
             report(&self.store, lost.table_messages());
         }
@@ -394,13 +400,15 @@ impl PacketObserver for IndexGuard {
 
     fn finish(&mut self, _index: &TsIndex, _end: u64) -> Result<(), StoreError> {
         self.report_lost();
-        self.check_coherence();
+        // Passe allée au bout : toute la ressource est indexée.
+        self.check_coherence(u64::MAX);
         Ok(())
     }
 
     fn abort(&mut self, _status: RunStatus) {
         self.report_lost();
-        self.check_coherence();
+        let indexed = self.indexed;
+        self.check_coherence(indexed);
     }
 }
 
