@@ -394,3 +394,125 @@
 .tr-pcr-table td {
   font-size: var(--fs-mono);
 }
+
+/* Bandeau segment d'une variante (TransportView.dc.html) : encadré bg-2 au-dessus des indicateurs,
+   boutons de 24 px, champs clé (text-3, 11 px) / valeur (mono), origine en lettre L / R, URI copiable. */
+.tr-seg {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin: 10px 10px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--bg-2);
+}
+
+.tr-seg-navs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tr-seg-nav {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-1);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.tr-seg-nav[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.tr-seg-title {
+  font-weight: 600;
+}
+
+.tr-seg-field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.tr-seg-key {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.tr-seg-value {
+  font-size: var(--fs-mono);
+}
+
+.tr-seg-origin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}
+
+.tr-seg-chip {
+  min-width: 14px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-badge);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+}
+
+.tr-seg-origin-r {
+  color: var(--origin-reconstructed-text);
+}
+
+.tr-seg-origin-r .tr-seg-chip {
+  border-color: var(--origin-reconstructed);
+}
+
+.tr-seg-spacer {
+  flex: 1;
+}
+
+.tr-seg-notice {
+  color: var(--warn);
+}
+
+.tr-seg-uri {
+  height: 24px;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-mono);
+  cursor: copy;
+}
+
+.tr-seg-uri span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-seg-status {
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}

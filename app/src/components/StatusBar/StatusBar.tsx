@@ -18,7 +18,8 @@ import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LifecyclePanel } from "../LifecyclePanel/LifecyclePanel";
 import { Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { LOCK_PATH, isEncrypted } from "../StructureTree/tree";
+import { CERT_IGNORED_PATH, LOCK_PATH, isEncrypted } from "../StructureTree/tree";
+import { hideUserinfo } from "../OpenUrlDialog/url";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
 
@@ -66,6 +67,7 @@ export function StatusBar({
   const settings = useApp((s) => s.settings);
   const lifecycle = useApp((s) => s.lifecycle);
   const fallbacks = useApp((s) => s.fallbacks);
+  const insecureHosts = useApp((s) => s.insecureHosts);
   const mode = useApp((s) => {
     const video = s.current?.video ?? s.session?.file?.video ?? null;
     return video === null ? undefined : s.decodeMode[video];
@@ -227,6 +229,22 @@ export function StatusBar({
                   <path d={LOCK_PATH} />
                 </svg>
                 {t("status-encrypted")}
+              </span>
+            </Tooltip>
+          )}
+          {insecureHosts.length > 0 && (
+            // Certificat ignoré (NET.TLS.02) : une marque, les hôtes (sans doublon) en infobulle.
+            <Tooltip
+              content={t("status-cert-ignored-tip", {
+                n: insecureHosts.length,
+                hosts: insecureHosts.map((h) => hideUserinfo(h)).join(", "),
+              })}
+            >
+              <span className="sb-item sb-mark-cert" tabIndex={0} data-testid="status-cert-ignored" data-hosts={insecureHosts.length}>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={CERT_IGNORED_PATH} />
+                </svg>
+                {t("status-cert-ignored")}
               </span>
             </Tooltip>
           )}

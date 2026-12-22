@@ -139,6 +139,22 @@
   font-size: var(--fs-mono);
 }
 
+/* Pastille « certificat ignoré » d'une URL récente (OpenUrlDialog.dc.html) : avertissement, picto. */
+.open-url-recent-cert {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mark-cert-ignored);
+  font-size: var(--fs-small);
+}
+
+.open-url-recent-row .open-url-recent-cert svg {
+  color: inherit;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
 .open-url-foot {
   display: flex;
   align-items: center;

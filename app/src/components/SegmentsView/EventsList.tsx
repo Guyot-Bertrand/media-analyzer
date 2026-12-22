@@ -20,10 +20,15 @@ export function EventsList({
   session,
   compact,
   onTotal,
+  reveal = null,
+  onRevealed,
 }: {
   session: SessionId;
   compact: boolean;
   onTotal?: (n: number) => void;
+  /** Événement demandé ailleurs (rang dans la liste, à partir de 0). */
+  reveal?: { row: number; nonce: number } | null;
+  onRevealed?: () => void;
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
@@ -37,7 +42,9 @@ export function EventsList({
   const rows = usePagedRows<EventView>(
     owner,
     version,
-    (from, count, signal) => client.query("events", { session, from, count }, { signal }),
+    // `from` du moteur : rang de l'événement, à partir de 1 (`seq ≥ from`) ; la page de la ligne 0 lit
+    // donc à partir de 1.
+    (from, count, signal) => client.query("events", { session, from: from + 1, count }, { signal }),
     scroll.first,
     scroll.last,
   );
@@ -111,6 +118,8 @@ export function EventsList({
         onActive={(i) => setActiveState({ owner, index: i })}
         onOpen={open}
         empty={t("ev-none")}
+        reveal={reveal}
+        {...(onRevealed === undefined ? {} : { onRevealed })}
         renderRow={(i) => {
           const e = rows.row(i);
           if (e === undefined) return null;

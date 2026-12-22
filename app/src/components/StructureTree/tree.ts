@@ -35,6 +35,9 @@ export const TREE_ICONS = {
 /** Cadenas du contenu chiffré (tracé 24 × 24) : anse puis corps. */
 export const LOCK_PATH = "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z";
 
+/** Écusson barré de la marque « certificat ignoré » (tracé 24 × 24, Systeme.dc.html). */
+export const CERT_IGNORED_PATH = "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM4 4l16 16";
+
 export type TreeIcon = keyof typeof TREE_ICONS;
 
 export interface TreeRow {

@@ -167,3 +167,134 @@
 .dp-copy-status.dp-error {
   color: var(--err);
 }
+
+/* Compte d'une rubrique (événements actifs). */
+.dp-count {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+/* Liens vers les vues Segments et Manifeste : texte souligné, jamais l'accent (focus unique). */
+.dp-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 2px var(--space-3);
+}
+
+.dp-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* Origine du segment : lettre L (listé) ou R (reconstitué, style d'origine « reconstitué »). */
+.dp-origin {
+  min-width: 14px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-badge);
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+}
+
+.dp-origin-r {
+  border-color: var(--origin-reconstructed);
+  color: var(--origin-reconstructed-text);
+}
+
+/* Événements actifs (DataPanel.dc.html) : cartes à en-tête bg-2, losange neutre, hexadécimal dessous. */
+.dp-event {
+  margin: 4px 8px 4px var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+.dp-event-head {
+  width: 100%;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 0;
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dp-event-mark {
+  flex: none;
+  fill: var(--event);
+}
+
+.dp-event-kind {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dp-event-id {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dp-event-head .sg-src {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.dp-event-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 6px;
+  font-size: var(--fs-small);
+}
+
+.dp-event-row {
+  display: flex;
+  gap: 6px;
+}
+
+.dp-event-key {
+  width: 64px;
+  flex: none;
+  color: var(--text-3);
+}
+
+.dp-event-hex {
+  display: block;
+  margin-top: 3px;
+  padding: 4px 6px;
+  border-radius: var(--radius-badge);
+  background: var(--bg-field);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+}
+
+.dp-event-body .dp-links {
+  padding: 2px 0 0;
+}

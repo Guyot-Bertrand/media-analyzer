@@ -68,10 +68,15 @@ export function SegmentTable({
   session,
   compact,
   onTotal,
+  reveal = null,
+  onRevealed,
 }: {
   session: SessionId;
   compact: boolean;
   onTotal?: (n: number) => void;
+  /** Segment demandé ailleurs (rang dans la table, à partir de 0). */
+  reveal?: { row: number; nonce: number } | null;
+  onRevealed?: () => void;
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
@@ -141,6 +146,8 @@ export function SegmentTable({
         onActive={(i) => setActiveState({ owner, index: i })}
         onOpen={open}
         empty={t("seg-none")}
+        reveal={reveal}
+        {...(onRevealed === undefined ? {} : { onRevealed })}
         renderRow={(i) => {
           const r = rows.row(i);
           if (r === undefined) return null;

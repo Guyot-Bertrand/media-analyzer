@@ -107,6 +107,24 @@ export interface ReportLine {
   nonce: number;
 }
 
+/**
+ * Ligne à montrer dans l'onglet Segments (UI.SEG.MARKS.01, DATA.SEG.01) : un segment de la table
+ * (`index`, rang à partir de 0) ou un événement de la liste (`seq`, rang à partir de 1), demandé par
+ * un losange de la barre de position ou un lien du panneau Données. `nonce` change à chaque demande.
+ */
+export interface SegmentsTarget {
+  sub: "segments" | "events";
+  /** Rang de la ligne dans sa liste (à partir de 0). */
+  row: number;
+  nonce: number;
+}
+
+/** Onglet de la vue centrale demandé par une autre vue (`nonce` : chaque demande compte). */
+export interface ViewRequest {
+  tab: string;
+  nonce: number;
+}
+
 /** Demande dont la session de la variante attend encore sa reconstitution, ou `null`. */
 export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest | null {
   const r = s.variantRequest;
@@ -208,6 +226,19 @@ export interface AppState {
   manifestTarget: ManifestTarget | null;
   /** Filtre du rapport par ligne de manifeste, ou `null` ; propre à la session (`ReportTable/reveal.ts`). */
   reportLine: ReportLine | null;
+  /**
+   * Hôtes ouverts malgré une erreur de certificat (`Event::TlsInsecure`, NET.TLS.02), sans
+   * doublon, dans l'ordre d'arrivée ; propres à la session (le moteur les redit à chaque session).
+   */
+  insecureHosts: string[];
+  /** Ligne à montrer dans l'onglet Segments, ou `null` ; propre à la session. */
+  segmentsTarget: SegmentsTarget | null;
+  /** Onglet demandé à la vue centrale (losange de la barre, liens du panneau Données). */
+  viewRequest: ViewRequest | null;
+  /** Montre la ligne `row` de la liste `sub` de l'onglet Segments, et l'onglet. */
+  showSegments(sub: SegmentsTarget["sub"], row: number): void;
+  /** Demande l'onglet `tab` de la vue centrale. */
+  showView(tab: string): void;
   /** Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne). */
   showManifest(playlist: ManifestRef, line: number | null): void;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
@@ -302,6 +333,8 @@ function sessionReset(): Pick<
   | "gotoPending"
   | "manifestTarget"
   | "reportLine"
+  | "insecureHosts"
+  | "segmentsTarget"
 > {
   return {
     index: null,
@@ -319,6 +352,8 @@ function sessionReset(): Pick<
     gotoPending: null,
     manifestTarget: null,
     reportLine: null,
+    insecureHosts: [],
+    segmentsTarget: null,
   };
 }
 
@@ -472,6 +507,18 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     prefs: prefsStorage.load(),
     reportSearch: false,
     bitrateWindowMs: DEFAULT_BITRATE_WINDOW_MS,
+    viewRequest: null,
+
+    showSegments(sub, row) {
+      set((cur) => ({
+        segmentsTarget: { sub, row, nonce: (cur.segmentsTarget?.nonce ?? 0) + 1 },
+        viewRequest: { tab: "segments", nonce: (cur.viewRequest?.nonce ?? 0) + 1 },
+      }));
+    },
+
+    showView(tab) {
+      set((cur) => ({ viewRequest: { tab, nonce: (cur.viewRequest?.nonce ?? 0) + 1 } }));
+    },
 
     setCurrent(presIdx, video) {
       const s = get();
@@ -639,6 +686,10 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           return;
         case "report_counts":
           set({ reportCounts: e.counts });
+          return;
+        case "tls_insecure":
+          // Une marque par hôte, même si le moteur le redit (plusieurs raisons, autre client).
+          if (!s.insecureHosts.includes(e.host)) set({ insecureHosts: [...s.insecureHosts, e.host] });
           return;
         case "decode":
           if (e.notice.type === "fell_back_to_software") {

@@ -50,6 +50,9 @@ export interface MarkerBucket {
 /** Repères par 1/2000 de la barre (moins d'un pixel en 1920 px) : un par endroit. */
 const BUCKETS = 2000;
 
+/** Cases des marques OTT demandées au moteur (`ott_marks`) : celles des repères des messages. */
+export const MARK_BUCKETS = BUCKETS;
+
 /** Repères des messages d'un fichier de `size` octets, par position croissante. */
 export function markerBuckets(rows: readonly MarkerSource[], size: number): MarkerBucket[] {
   if (size <= 0) return [];
@@ -96,4 +99,37 @@ export function markerLabels<R extends { seq: number }>(
     out.set(m.seq, row === undefined ? "" : label(row, m.count));
   }
   return out;
+}
+
+/**
+ * Cases (sur `MARK_BUCKETS`) des limites de segment à dessiner, sans doublon et croissantes : le
+ * dessin reste borné quel que soit le nombre de segments (deux limites dans la même case n'en font
+ * qu'un trait).
+ */
+export function boundaryCases(boundaries: readonly number[]): number[] {
+  const out: number[] = [];
+  for (const b of boundaries) {
+    const key = Math.round(Math.min(1, Math.max(0, b)) * BUCKETS);
+    if (out.at(-1) !== key) out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Limite la plus proche de la position `f` (fraction de la barre) dans `boundaries` (croissantes),
+ * par dichotomie ; `null` sans limite. Rend son rang dans la liste et sa position.
+ */
+export function nearestBoundary(boundaries: readonly number[], f: number): { index: number; fraction: number } | null {
+  if (boundaries.length === 0) return null;
+  let lo = 0;
+  let hi = boundaries.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((boundaries[mid] ?? 0) < f) lo = mid + 1;
+    else hi = mid;
+  }
+  const after = boundaries[lo] ?? 0;
+  const before = lo > 0 ? (boundaries[lo - 1] ?? 0) : null;
+  if (before !== null && Math.abs(f - before) <= Math.abs(after - f)) return { index: lo - 1, fraction: before };
+  return { index: lo, fraction: after };
 }

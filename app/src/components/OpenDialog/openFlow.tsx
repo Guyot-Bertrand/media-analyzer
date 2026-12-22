@@ -312,6 +312,17 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     );
   }, [readyFile, mine, host, store, url]);
 
+  // URL ouverte malgré une erreur de certificat (NET.TLS.02) : son récent porte la pastille
+  // « certificat ignoré » (relevé du moteur pour la session ouverte, arrivé avant ou après son ajout).
+  const insecure = useApp((s) => mine !== null && s.sessionId === mine.session && s.insecureHosts.length > 0);
+  useEffect(() => {
+    if (!insecure || url === undefined || readyFile === null) return;
+    const s = store.getState();
+    const entry = s.prefs.recent.find((r) => r.path === url);
+    if (entry === undefined || entry.insecureTls === true) return;
+    s.updatePrefs({ recent: s.prefs.recent.map((r) => (r === entry ? { ...r, insecureTls: true } : r)) });
+  }, [insecure, url, readyFile, store]);
+
   // Format mémorisé par le moteur à l'ouverture : les réglages du store, devenus périmés, sont
   // relus (ce qu'ils affichent, et la base de la prochaine écriture).
   const rememberedReady = mine?.state === "ready" && opened?.remember === true ? mine.session : null;

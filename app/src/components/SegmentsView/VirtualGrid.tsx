@@ -3,7 +3,7 @@
 // liste. Focus unique sur la grille (`aria-activedescendant`), lignes sans élément interactif ;
 // clavier : ↑ ↓, Page préc./suiv., Début, Fin pour la ligne active, Entrée pour l'ouvrir. Un clic
 // rend la ligne active et le focus à la grille ; un double-clic l'ouvre.
-import { useId, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useViewport } from "../../hooks/useViewport";
 import { useRootData } from "../../theme";
 import { scrollTopFor, windowFor } from "../ReportTable/pages";
@@ -80,6 +80,8 @@ export function VirtualGrid({
   onOpen,
   renderRow,
   empty,
+  reveal = null,
+  onRevealed,
 }: {
   scroll: GridScroll;
   count: number;
@@ -97,6 +99,12 @@ export function VirtualGrid({
   renderRow: (i: number) => GridRow | null;
   /** Texte d'une liste vide. */
   empty: string;
+  /**
+   * Ligne demandée par une autre vue (losange de la barre de position, panneau Données) : rendue
+   * active et ramenée dans la vue, sans prendre le focus ; `onRevealed` dit qu'elle est servie.
+   */
+  reveal?: { row: number; nonce: number } | null;
+  onRevealed?: () => void;
 }): JSX.Element {
   const baseId = useId();
   const rowId = (i: number): string => `${baseId}-row-${i}`;
@@ -116,6 +124,21 @@ export function VirtualGrid({
     if (el.scrollTop !== st) el.scrollTop = st;
     setTop(st);
   };
+
+  const served = useRef<number | null>(null);
+  const revealRef = useRef({ focusRow, onRevealed });
+  useEffect(() => {
+    revealRef.current = { focusRow, onRevealed };
+  });
+  const revealRow = reveal?.row ?? null;
+  const revealNonce = reveal?.nonce ?? null;
+  // Servie une fois la hauteur visible mesurée : avant, la ligne serait ramenée hors de la vue.
+  useEffect(() => {
+    if (revealRow === null || revealNonce === null || served.current === revealNonce || count === 0 || viewport === 0) return;
+    served.current = revealNonce;
+    revealRef.current.focusRow(revealRow);
+    revealRef.current.onRevealed?.();
+  }, [revealRow, revealNonce, count, viewport]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (count === 0) return;

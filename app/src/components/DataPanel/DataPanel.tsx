@@ -8,7 +8,7 @@
 // l'index (`entry.time`) : seul le PTS du flux est affiché.
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
-import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
+import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, StructureNode, TrackUnitsView, UnitKindName, UnitView } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
@@ -19,6 +19,8 @@ import { EmptyState, LoadingState, useFailureText, type Failure } from "../Empty
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { CopyContext, KeyValue, useCopyState } from "./KeyValue";
+import { Group, Pending } from "./Group";
+import { EventsGroup, ManifestGroups, SegmentGroup, playlistOf } from "./OttGroups";
 import {
   AUDIO_CODEC_NAMES,
   CODEC_NAMES,
@@ -32,8 +34,10 @@ import {
 } from "./labels";
 import "./DataPanel.css";
 
-type TabId = "seq" | "ts";
+type TabId = "seq" | "ts" | "manifest";
 const TABS: readonly TabId[] = ["seq", "ts"];
+/** Manifeste sans variante analysée (DataPanel.dc.html) : un seul onglet, « Manifeste ». */
+const MANIFEST_TABS: readonly TabId[] = ["manifest"];
 
 
 
@@ -52,50 +56,6 @@ function unitKindOf(track: TrackUnitsView): UnitKindName {
     default:
       return "pes";
   }
-}
-
-/** Rubrique : titre (et « bientôt »), échec de sa requête, lignes. */
-function Group({
-  id,
-  titleId,
-  soon = false,
-  error = null,
-  children,
-}: {
-  id: string;
-  titleId: string;
-  soon?: boolean;
-  error?: Failure | null;
-  children?: ReactNode;
-}): JSX.Element {
-  const t = useT();
-  const failureText = useFailureText();
-  const failure = error === null ? null : failureText(error);
-  return (
-    <section className="dp-group" data-testid={`data-group-${id}`} aria-label={t(titleId)}>
-      <div className="dp-group-head">
-        <span>{t(titleId)}</span>
-        {soon && (
-          <span className="dp-soon" data-testid="data-soon">
-            {t("data-soon")}
-          </span>
-        )}
-        <div className="dp-group-line" />
-      </div>
-      {failure !== null && (
-        <p className="dp-note dp-error" role="alert">
-          {failure.detail === null ? failure.message : `${failure.message} ${failure.detail}`}
-        </p>
-      )}
-      {children}
-    </section>
-  );
-}
-
-/** Ligne d'attente d'une rubrique dont la donnée n'est pas encore arrivée. */
-function Pending(): JSX.Element {
-  const t = useT();
-  return <p className="dp-note">{t("state-loading")}</p>;
 }
 
 /** Valeurs propres à une image, montrées ensemble : celles de l'onglet `tab`, `null` si pas encore lues. */
@@ -131,7 +91,17 @@ function samePicture(a: Picture, b: Picture): boolean {
   );
 }
 
-export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
+export function DataPanel({
+  onHide,
+  manifest = null,
+  analyzed = null,
+}: {
+  onHide?: () => void;
+  /** Racine d'un manifeste ouvert (OTT), sinon `null`. */
+  manifest?: StructureNode | null;
+  /** Variante ou rendu analysé du manifeste, sinon `null`. */
+  analyzed?: StructureNode | null;
+}): JSX.Element {
   const t = useT();
   const msg = useMsg();
   const locale = useLocale();
@@ -147,7 +117,11 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const session = ready ? sessionId : null;
   const video = current?.video ?? null;
   const presIdx = current?.presIdx ?? null;
-  const [tab, setTab] = useState<TabId>("seq");
+  const [chosenTab, setTab] = useState<TabId>("seq");
+  // Manifeste sans variante analysée : l'onglet Manifeste seul.
+  const manifestOnly = manifest !== null && analyzed === null;
+  const tabs = manifestOnly ? MANIFEST_TABS : TABS;
+  const tab: TabId = manifestOnly ? "manifest" : chosenTab === "manifest" ? "seq" : chosenTab;
   const tabRefs = useRef(new Map<TabId, HTMLButtonElement>());
   const copyState = useCopyState();
   const copyStatus = copyState.outcome;
@@ -253,8 +227,8 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const first = lastFirst?.video === video ? (lastFirst.items[0] ?? null) : null;
 
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
-    const i = TABS.indexOf(tab);
-    const next = e.key === "ArrowRight" || e.key === "ArrowLeft" ? TABS[(i + 1) % TABS.length] : e.key === "Home" ? TABS[0] : e.key === "End" ? TABS[TABS.length - 1] : undefined;
+    const i = tabs.indexOf(tab);
+    const next = e.key === "ArrowRight" || e.key === "ArrowLeft" ? tabs[(i + 1) % tabs.length] : e.key === "Home" ? tabs[0] : e.key === "End" ? tabs[tabs.length - 1] : undefined;
     if (next === undefined) return;
     e.preventDefault();
     setTab(next);
@@ -262,7 +236,9 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   };
 
   let body: ReactNode;
-  if (session === null || current === null) {
+  if (manifestOnly && manifest !== null) {
+    body = <ManifestGroups manifest={manifest} />;
+  } else if (session === null || current === null) {
     body = <EmptyState led="off" title={t("data-empty")} body={t("data-empty-body")} />;
   } else if (picture === null) {
     const error = errorOf(itemQ);
@@ -279,11 +255,20 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
       <>
         <SequenceGroup frame={picture.frame} stats={stats} error={errorOf(frameQ) ?? errorOf(statsQ)} interp={interp} n={n} />
         <PictureGroup frame={picture.frame} error={errorOf(frameQ)} n={n} />
-        <Group id="stats" titleId="data-group-stats" soon>
-          {(["intra", "inter", "skip"] as const).map((k) => (
-            <KeyValue key={k} keyId={`data-stat-${k}`} tipId="data-stat-tip" value="—" copyable={false} dim />
-          ))}
-        </Group>
+        {picture.frame?.segment !== undefined ? (
+          // Image d'une variante (DataPanel.dc.html) : segment et événements actifs à la place des
+          // statistiques de prédiction.
+          <>
+            <SegmentGroup session={picture.session} frame={picture.frame} />
+            <EventsGroup frame={picture.frame} playlist={playlistOf(analyzed)} />
+          </>
+        ) : (
+          <Group id="stats" titleId="data-group-stats" soon>
+            {(["intra", "inter", "skip"] as const).map((k) => (
+              <KeyValue key={k} keyId={`data-stat-${k}`} tipId="data-stat-tip" value="—" copyable={false} dim />
+            ))}
+          </Group>
+        )}
       </>
     );
   } else {
@@ -334,7 +319,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
         )}
       </div>
       <div role="tablist" aria-label={t("data-tabs")} className="dp-tabs">
-        {TABS.map((id) => (
+        {tabs.map((id) => (
           <Tooltip key={id} content={t(`data-tab-${id}-tip`)}>
             <button
               ref={(el) => {
