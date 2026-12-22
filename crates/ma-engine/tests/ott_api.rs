@@ -486,10 +486,7 @@ fn analyze_variant_none_on_opening_session_cancels_only_the_wait() {
         .analyze_variant(next, None)
         .expect("retour au manifeste en ouverture");
     wait_ready(&t.rx, back);
-    assert!(matches!(
-        t.close(next),
-        Err(ApiError::SessionClosed { .. })
-    ));
+    assert!(matches!(t.close(next), Err(ApiError::SessionClosed { .. })));
     let s = value(&t, t.structure(back), JobResult::into_structure);
     assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));
     assert_ne!(control_state(&t, back), Some(RunState::Cancelled));
