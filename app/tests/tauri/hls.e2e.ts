@@ -75,7 +75,12 @@ describe("hls", () => {
       async () => (await $('[data-testid="posbar-cursor"]').getAttribute("data-pres")) === String(first),
       OTT_TIMEOUT_MS,
     );
-    expect(await textOf('[data-testid="kv"][data-key="data-seg-uri"] [data-testid="kv-value"]')).toContain("seg3.ts");
+    // Le panneau Données suit l'image affichée un peu après le curseur : attente bornée.
+    await until(
+      "segment 3 dans Données",
+      async () => (await textOf('[data-testid="kv"][data-key="data-seg-uri"] [data-testid="kv-value"]')).includes("seg3.ts"),
+      OTT_TIMEOUT_MS,
+    );
     // Vue Vidéo : l'image décodée porte son numéro sur ses pixels.
     await $("#tab-video").click();
     await waitFrame(first, OTT_TIMEOUT_MS);
