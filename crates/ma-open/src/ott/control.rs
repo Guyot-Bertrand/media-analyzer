@@ -130,6 +130,9 @@ pub enum ControlEvent {
     },
     /// Croissante, de 0 à 1 (1 : contrôle fini).
     Progress(f32),
+    /// Fin de la phase 1 (reconstitutions) : toute variante qui devait l'être l'est (ou ne
+    /// peut pas l'être) ; rendu une fois, avant tout sondage.
+    ReconstructionDone,
 }
 
 /// Réglages d'un contrôle.
@@ -1018,6 +1021,7 @@ impl ManifestControl {
         if !c.reconstruct(&recon, resolver, cancel, share) {
             return;
         }
+        (c.sink)(ControlEvent::ReconstructionDone);
         c.base = c.targets.iter().position(|t| t.heads);
         if opts.only.is_none() {
             c.compare_variants();

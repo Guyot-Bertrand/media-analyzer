@@ -380,6 +380,11 @@ pub fn cited(u: &ma_hls::Uri) -> Result<Url, url::ParseError> {
 /// URL sans identifiants (`user:pass@`), pour la table et les erreurs.
 #[must_use]
 pub fn redact(url: &url::Url) -> String {
+    // Ressource refusée par la règle d'origine : sa désignation d'origine (déjà sans
+    // identifiants), jamais le schéma interne.
+    if url.scheme() == REFUSED_SCHEME {
+        return url.path().to_string();
+    }
     if url.username().is_empty() && url.password().is_none() {
         return url.as_str().to_string();
     }
