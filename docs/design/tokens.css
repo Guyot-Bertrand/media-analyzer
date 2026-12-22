@@ -30,6 +30,7 @@
   /* M8 — origine des segments (jamais une couleur d'état ni l'accent) */
   --origin-reconstructed: #8FA3B5;                 /* texte, lettre « R », filet B — 6,9:1 sur --bg-1 */
   --origin-reconstructed-hatch: rgba(143, 163, 181, 0.20); /* variante A : hachures 135°, 1 px tous les 6 px */
+  --origin-reconstructed-text: #A3B4C4;            /* texte d'une ligne reconstituée (Manifeste, Segments) — AA sur les hachures, même sur --bg-3 et --bg-selected */
   --origin-computed: #A9B4C2;                      /* DASH SegmentTemplate, lettre « C » */
   --origin-computed-dot: rgba(169, 180, 194, 0.28);       /* variante A : trame de points 6 px */
   --event: #C3CAD6;                                /* losange d'événement, couleur neutre */
@@ -80,6 +81,7 @@
   /* M8 — origine des segments */
   --origin-reconstructed: #5E7487;                 /* 4,9:1 sur blanc */
   --origin-reconstructed-hatch: rgba(94, 116, 135, 0.16);
+  --origin-reconstructed-text: #4A5D6E;            /* texte reconstitué : AA sur les hachures, même sur --bg-3 et --bg-selected */
   --origin-computed: #66707E;
   --origin-computed-dot: rgba(102, 112, 126, 0.25);
   --event: #4A5568;

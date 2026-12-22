@@ -1,0 +1,328 @@
+/* Onglet Manifeste (ManifestView.dc.html) : barre d'outils (playlists, lignes reconstituées, lecture
+   seule, copie), barre de l'URL et des compteurs, texte en chasse fixe virtualisé (lignes de
+   `--row-h`), légende. Couleurs : jetons de tokens.css seulement. Reconstitué (décision Q4) :
+   hachures 135°, italique, marque « R » ; texte en `--origin-reconstructed-text` (AA sur les
+   hachures, thèmes sombre et clair) ; jamais une couleur d'état. Focus : règle globale. */
+.mf {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.mf-toolbar {
+  min-height: 36px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mf-playlists {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+}
+
+.mf-pl {
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mf-pl[aria-checked="true"] {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.mf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mf-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.mf-spacer {
+  flex: 1;
+}
+
+.mf-ro {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-small);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.mf-meta {
+  font-size: var(--fs-small);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.mf-icon-button {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  cursor: copy;
+}
+
+.mf-icon-button[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.mf-urlbar {
+  height: 24px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+  font-size: var(--fs-small);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.mf-url {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.mf-status {
+  color: var(--text-2);
+}
+
+.mf-total {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mf-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mf-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline-offset: -2px;
+}
+
+.mf-alert {
+  flex: none;
+}
+
+.mf-scroller {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+}
+
+.mf-sizer {
+  position: relative;
+  min-width: 100%;
+}
+
+.mf-row {
+  position: absolute;
+  left: 0;
+  min-width: 100%;
+  width: max-content;
+  height: var(--row-h);
+  display: flex;
+  align-items: stretch;
+  box-sizing: border-box;
+  cursor: default;
+}
+
+.mf-row.mf-has-err:not(.mf-active) {
+  background: var(--err-bg);
+}
+
+.mf-row.mf-active {
+  background: var(--bg-selected);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.mf-no {
+  width: 48px;
+  flex: none;
+  box-sizing: border-box;
+  padding-right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  color: var(--text-3);
+  user-select: none;
+  border-right: 1px solid var(--line);
+}
+
+.mf-mark {
+  width: 48px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-right: 1px solid var(--line);
+  user-select: none;
+}
+
+.mf-text {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 12px 0 6px;
+  white-space: pre;
+}
+
+.mf-tok-tag {
+  color: var(--code-tag);
+}
+
+.mf-tok-attr {
+  color: var(--text-2);
+}
+
+.mf-tok-punct,
+.mf-tok-comment {
+  color: var(--text-3);
+}
+
+.mf-count {
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  border-radius: var(--radius-badge);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.mf-count-err {
+  background: var(--err-bg);
+}
+
+.mf-count-warn {
+  background: var(--warn-bg);
+}
+
+.mf-chip {
+  min-width: 14px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border: 1px solid var(--origin-reconstructed);
+  border-radius: var(--radius-badge);
+  color: var(--origin-reconstructed-text);
+  font-size: 10px;
+  font-weight: 600;
+  font-style: normal;
+  line-height: 13px;
+  text-align: center;
+}
+
+/* Ligne reconstituée et en-tête de bloc : hachures, italique, couleur « reconstitué ». */
+.mf-row.mf-recon:not(.mf-active) {
+  background: repeating-linear-gradient(135deg, var(--origin-reconstructed-hatch) 0 1px, transparent 1px 6px);
+}
+
+.mf-row.mf-recon .mf-text {
+  font-style: italic;
+  color: var(--origin-reconstructed-text);
+}
+
+.mf-row.mf-recon .mf-text span {
+  color: inherit;
+}
+
+.mf-block .mf-block-label {
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: var(--fs-small);
+  font-style: normal;
+  cursor: pointer;
+}
+
+.mf-legend {
+  height: 24px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  font-size: var(--fs-small);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.mf-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mf-legend-no {
+  color: var(--text-3);
+}
+
+.mf-recon-sample {
+  font-style: italic;
+  color: var(--origin-reconstructed-text);
+}
+
+.mf.compact .mf-no,
+.mf.compact .mf-mark {
+  width: 40px;
+}

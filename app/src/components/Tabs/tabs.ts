@@ -3,7 +3,7 @@
 // sous-titres…, HANDOFF §6) s'ajoutent au registre sans toucher à la barre.
 
 export interface TabSpec {
-  id: "video" | "syntax" | "transport" | "bitrate" | "segments" | "variants" | (string & {});
+  id: "video" | "syntax" | "transport" | "bitrate" | "segments" | "manifest" | "variants" | (string & {});
   /** Identifiant Fluent du libellé ; l'infobulle est `<labelId>-tip`. */
   labelId: string;
   available: boolean;
@@ -28,9 +28,13 @@ export const MVP_TABS: readonly TabRule[] = [
   { spec: { id: "bitrate", labelId: "tab-bitrate", available: true }, kinds: EVERY },
 ];
 
-/** Onglets d'un manifeste (UI.SEG.TAB.01, HANDOFF §M8) : table des segments et synthèse des variantes. */
-export const OTT_TABS: { segments: TabSpec; variants: TabSpec } = {
+/**
+ * Onglets d'un manifeste (UI.SEG.TAB.01, UI.MANIFEST.01, HANDOFF §M8) : table des segments, texte
+ * du manifeste et synthèse des variantes.
+ */
+export const OTT_TABS: { segments: TabSpec; manifest: TabSpec; variants: TabSpec } = {
   segments: { id: "segments", labelId: "tab-segments", available: true },
+  manifest: { id: "manifest", labelId: "tab-manifest", available: true },
   variants: { id: "variants", labelId: "tab-variants", available: true },
 };
 
@@ -44,9 +48,10 @@ export interface OttTabs {
 
 /**
  * Onglets montrés pour la sélection, dans l'ordre du registre. Sans fichier ouvert : les onglets
- * du MVP, tous indisponibles. Manifeste sans variante analysée : Variantes seul (ouvert par
- * défaut) ; avec une variante ou un rendu analysé : ceux de la sélection, puis Segments et
- * Variantes (l'ordre de `Main.dc.html` ; Manifeste viendra entre les deux).
+ * du MVP, tous indisponibles. Manifeste sans variante analysée : Variantes (ouvert par défaut)
+ * puis Manifeste (`M8Variantes`) ; avec une variante ou un rendu analysé : ceux de la sélection,
+ * puis Segments, Manifeste (l'ordre de `Main.dc.html`) et Variantes (Ruling 28 : gardé après
+ * l'analyse).
  */
 export function tabsFor(
   selection: { kind: SelectionKind },
@@ -55,9 +60,9 @@ export function tabsFor(
 ): TabSpec[] {
   const kind = selection.kind;
   if (ott !== null) {
-    if (!ott.analyzed || kind === null) return [{ ...OTT_TABS.variants }];
+    if (!ott.analyzed || kind === null) return [{ ...OTT_TABS.variants }, { ...OTT_TABS.manifest }];
     const base = rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
-    return [...base, { ...OTT_TABS.segments }, { ...OTT_TABS.variants }];
+    return [...base, { ...OTT_TABS.segments }, { ...OTT_TABS.manifest }, { ...OTT_TABS.variants }];
   }
   if (kind === null) return MVP_TABS.map((r) => ({ ...r.spec, available: false }));
   return rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));

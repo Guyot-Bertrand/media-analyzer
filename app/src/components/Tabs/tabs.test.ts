@@ -27,20 +27,22 @@ test("a tab rule added to the registry extends the bar", () => {
   expect(ids(tabsFor({ kind: "video" }, rules))).toEqual(["video", "syntax", "transport", "bitrate"]);
 });
 
-test("a manifest shows Variantes alone until a variant is analyzed, then Segments and Variantes after the stream tabs", () => {
-  covers("UI.SEG.TAB.01");
-  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, { analyzed: false }))).toEqual(["variants"]);
-  expect(ids(tabsFor({ kind: null }, MVP_TABS, { analyzed: false }))).toEqual(["variants"]);
+test("a manifest shows Variantes and Manifeste until a variant is analyzed, then Segments, Manifeste and Variantes after the stream tabs", () => {
+  covers("UI.SEG.TAB.01", "UI.MANIFEST.01");
+  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, { analyzed: false }))).toEqual(["variants", "manifest"]);
+  expect(ids(tabsFor({ kind: null }, MVP_TABS, { analyzed: false }))).toEqual(["variants", "manifest"]);
   expect(ids(tabsFor({ kind: "video" }, MVP_TABS, { analyzed: true }))).toEqual([
     "video",
     "syntax",
     "transport",
     "bitrate",
     "segments",
+    "manifest",
     "variants",
   ]);
-  expect(ids(tabsFor({ kind: "audio" }, MVP_TABS, { analyzed: true }))).toEqual(["transport", "bitrate", "segments", "variants"]);
+  expect(ids(tabsFor({ kind: "audio" }, MVP_TABS, { analyzed: true }))).toEqual(["transport", "bitrate", "segments", "manifest", "variants"]);
   expect(tabsFor({ kind: "video" }, MVP_TABS, { analyzed: true }).every((t) => t.available)).toBe(true);
-  // Fichier local : jamais Segments ni Variantes.
+  // Fichier local : jamais Segments, Manifeste ni Variantes.
   expect(ids(tabsFor({ kind: "video" }))).not.toContain("segments");
+  expect(ids(tabsFor({ kind: "video" }))).not.toContain("manifest");
 });

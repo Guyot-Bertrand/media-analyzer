@@ -359,7 +359,9 @@
 
 .st-actionrow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 4px;
   padding-top: 2px;
   padding-bottom: 4px;
   padding-right: 8px;

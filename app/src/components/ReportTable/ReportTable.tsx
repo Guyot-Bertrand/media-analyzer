@@ -8,11 +8,14 @@
 // du rapport filtré par `ExportDialog` (RPT.EXPORT.01). Un message demandé par une autre vue
 // (« Voir dans le rapport ») y est sélectionné (`useReveal`). Un message dont le contrôle lit l'heure
 // d'arrivée (estimée d'après les PCR) porte « ≈ » devant sa description (RPT.ARRIVAL.01).
+// Contenu OTT (RPT.POS.01, HLS.RECON.07) : la position d'un message de manifeste est « playlist ·
+// ligne N », lien vers la vue Manifeste à cette ligne (clic, double-clic ou Entrée sur le message) ;
+// un message d'un segment reconstitué porte la marque « R ».
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
 import { useViewport } from "../../hooks/useViewport";
-import { MAX_PAGE, type Event, type FamilyName, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
+import { MAX_PAGE, type Event, type FamilyName, type ManifestPos, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
 import {
   useCallback,
   useEffect,
@@ -36,6 +39,8 @@ import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptySta
 import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import { playlistName } from "../ManifestView/manifest";
+import type { StructureNode } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
 import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
@@ -71,7 +76,17 @@ function rowHeightOf(el: HTMLElement | null): number {
   return Number.isFinite(v) && v > 0 ? v : ROW_H;
 }
 
-export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
+/** Contenu OTT du rapport (fourni par la coque) ; absent hors manifeste. */
+export interface ReportOtt {
+  /** Nœud du manifeste : noms des playlists de la colonne Position. */
+  manifest: StructureNode;
+  /** Segments reconstitués (rangs dans la table) de la variante analysée. */
+  reconstructed: ReadonlySet<number>;
+  /** Ouvre la vue Manifeste à la position d'un message. */
+  openManifest: (pos: ManifestPos) => void;
+}
+
+export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?: ReportOtt | null }): JSX.Element {
   const t = useT();
   const msg = useMsg();
   const locale = useLocale();
@@ -348,7 +363,15 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     return rows.row(it.seg, it.row)?.seq ?? null;
   };
   const openItem = (i: number): void => {
-    const seq = seqOf(itemAt(i));
+    const it = itemAt(i);
+    // Message de manifeste (RPT.POS.01) : vue Manifeste à sa ligne, et son image s'il en a une.
+    const r = it.kind === "head" ? undefined : rows.row(it.seg, it.row);
+    if (r?.manifest !== undefined && ott !== null) {
+      ott.openManifest(r.manifest);
+      if (r.frame !== null) navigate(r.seq);
+      return;
+    }
+    const seq = seqOf(it);
     if (seq !== null) navigate(seq);
   };
 
@@ -490,7 +513,17 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
             {r === undefined ? "" : pres === null ? "—" : n(pres)}
           </span>
           <span role="gridcell" className="rp-c-num rp-c-pos mono">
-            {r === undefined ? "" : r.offset === null ? "—" : n(r.offset)}
+            {r === undefined ? "" : r.manifest !== undefined ? (
+              <ManifestPosition
+                pos={r.manifest}
+                ott={ott}
+                onOpen={(el) => {
+                  setActiveState({ owner: listOwner, index: i });
+                  el.closest<HTMLElement>('[role="treegrid"]')?.focus();
+                  if (ott !== null && r.manifest !== undefined) ott.openManifest(r.manifest);
+                }}
+              />
+            ) : r.offset === null ? "—" : n(r.offset)}
           </span>
           <span role="gridcell" className="rp-c-desc">
             {r?.arrival_source === "estimated" && (
@@ -504,6 +537,14 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
                   aria-label={t("report-arrival-estimated-tip")}
                 >
                   ≈
+                </span>
+              </Tooltip>
+            )}
+            {r?.segment !== undefined && ott !== null && ott.reconstructed.has(r.segment) && (
+              // Message d'un segment reconstitué (HLS.RECON.07) : marque d'origine, jamais une couleur d'état.
+              <Tooltip content={t("report-reconstructed-tip")}>
+                <span className="rp-recon mono" role="img" aria-label={t("report-reconstructed")} data-testid="report-recon">
+                  R
                 </span>
               </Tooltip>
             )}
@@ -772,5 +813,45 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Position d'un message de manifeste : « 1080p · ligne 37 », lien vers la vue Manifeste (pas un arrêt
+ * de tabulation : Entrée sur le message fait de même).
+ */
+function ManifestPosition({
+  pos,
+  ott,
+  onOpen,
+}: {
+  pos: ManifestPos;
+  ott: ReportOtt | null;
+  /** Lien actionné (`el` : le lien, dans la ligne du rapport). */
+  onOpen: (el: HTMLElement) => void;
+}): JSX.Element {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const label = t("report-pos-manifest", {
+    playlist: playlistName(pos.playlist, ott?.manifest ?? null, t, l),
+    line: formatInt(pos.line, l),
+  });
+  if (ott === null) return <span data-testid="report-pos-manifest">{label}</span>;
+  return (
+    <Tooltip content={t("report-pos-manifest-tip")}>
+      <button
+        type="button"
+        tabIndex={-1}
+        className="rp-pos-link"
+        data-testid="report-pos-manifest"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen(e.currentTarget);
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        {label}
+      </button>
+    </Tooltip>
   );
 }

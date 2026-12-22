@@ -11,6 +11,7 @@ import type {
   JobId,
   JobInfo,
   LifecycleMessage,
+  ManifestRef,
   MsgRef,
   ReportCounts,
   Session,
@@ -77,6 +78,22 @@ export interface VariantRequest {
   previous: VariantTarget | null;
   /** `return` : retour à `previous` après une annulation, ni attente de reconstitution ni annulable. */
   kind: "analysis" | "return";
+  /**
+   * Méthode demandée : `analyze` (`analyze_variant`, segments reconstitués déjà connus) ou
+   * `reconstruct` (« Reconstituer les segments non listés » d'une VOD, `reconstruct`).
+   */
+  action: "analyze" | "reconstruct";
+}
+
+/**
+ * Playlist montrée par la vue Manifeste (UI.MANIFEST.01) et ligne à y montrer : choisie dans l'arbre,
+ * dans la vue, ou par un message du rapport qui porte une ligne (RPT.POS.01). `nonce` change à chaque
+ * demande (deux clics sur le même message ramènent deux fois la ligne en vue).
+ */
+export interface ManifestTarget {
+  playlist: ManifestRef;
+  line: number | null;
+  nonce: number;
 }
 
 /** Demande dont la session de la variante attend encore sa reconstitution, ou `null`. */
@@ -96,6 +113,12 @@ export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" 
 export function pendingVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
   const r = waitingRequest(s);
   return r !== null && r.kind === "analysis" ? r.variant : null;
+}
+
+/** Méthode de la demande en attente (`analyze`, `reconstruct`), ou `null` sans attente d'une variante. */
+export function pendingAction(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest["action"] | null {
+  const r = waitingRequest(s);
+  return r !== null && r.kind === "analysis" ? r.action : null;
 }
 
 /** Une analyse attend sa reconstitution (l'écran principal est gardé). */
@@ -170,6 +193,10 @@ export interface AppState {
    * (`gotoWait.ts`) ; propre à la session.
    */
   gotoPending: GotoPending | null;
+  /** Playlist et ligne de la vue Manifeste ; `null` : celle par défaut (variante analysée, sinon maître). */
+  manifestTarget: ManifestTarget | null;
+  /** Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne). */
+  showManifest(playlist: ManifestRef, line: number | null): void;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
@@ -180,6 +207,12 @@ export interface AppState {
    * rendu la session de la variante (qui attend alors sa reconstitution) ; rejette son refus.
    */
   analyzeVariant(variant: number, previous: VariantTarget | null): Promise<void>;
+  /**
+   * « Reconstituer les segments non listés » d'une variante de VOD (`reconstruct`, HLS.RECON.04) :
+   * même attente que `analyzeVariant` (session de la variante en ouverture le temps de la
+   * reconstitution, annulable par `cancelVariant`), la variante rouverte avec ses segments.
+   */
+  reconstructVariant(variant: number, previous: VariantTarget | null): Promise<void>;
   /**
    * Abandonne l'attente : `analyze_variant` (variante d'avant, ou `null` : manifeste seul) ou
    * `analyze_rendition` à la session en attente y revient, le moteur gardant manifeste, contrôle,
@@ -254,6 +287,7 @@ function sessionReset(): Pick<
   | "analysisAvailable"
   | "reportReveal"
   | "gotoPending"
+  | "manifestTarget"
 > {
   return {
     index: null,
@@ -269,6 +303,7 @@ function sessionReset(): Pick<
     analysisAvailable: null,
     reportReveal: null,
     gotoPending: null,
+    manifestTarget: null,
   };
 }
 
@@ -385,7 +420,30 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     return run;
   }
 
-  const store = createStore<AppState>()((set, get) => ({
+  const store = createStore<AppState>()((set, get) => {
+  /** Demande d'analyse (`analyze_variant`) ou de reconstitution (`reconstruct`) d'une variante. */
+  const requestVariant = (variant: number, previous: VariantTarget | null, action: VariantRequest["action"]): Promise<void> => {
+    const s = get();
+    const from = s.sessionId;
+    if (from === null || waitingRequest(s) !== null) return Promise.resolve();
+    set({ variantRequest: { from, variant, session: null, previous, kind: "analysis", action } });
+    const sent =
+      action === "reconstruct"
+        ? client.call("reconstruct", { session: from, variant })
+        : client.call("analyze_variant", { session: from, variant });
+    return sent.then(
+      (id) => {
+        set((cur) =>
+          cur.variantRequest?.from === from ? { variantRequest: { ...cur.variantRequest, session: id } } : {},
+        );
+      },
+      (e: unknown) => {
+        set((cur) => (cur.variantRequest?.from === from ? { variantRequest: null } : {}));
+        throw e;
+      },
+    );
+  };
+  return {
     connection: "connecting",
     hostInfo: null,
     stopped: false,
@@ -426,21 +484,15 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     },
 
     analyzeVariant(variant, previous) {
-      const s = get();
-      const from = s.sessionId;
-      if (from === null || waitingRequest(s) !== null) return Promise.resolve();
-      set({ variantRequest: { from, variant, session: null, previous, kind: "analysis" } });
-      return client.call("analyze_variant", { session: from, variant }).then(
-        (id) => {
-          set((cur) =>
-            cur.variantRequest?.from === from ? { variantRequest: { ...cur.variantRequest, session: id } } : {},
-          );
-        },
-        (e: unknown) => {
-          set((cur) => (cur.variantRequest?.from === from ? { variantRequest: null } : {}));
-          throw e;
-        },
-      );
+      return requestVariant(variant, previous, "analyze");
+    },
+
+    reconstructVariant(variant, previous) {
+      return requestVariant(variant, previous, "reconstruct");
+    },
+
+    showManifest(playlist, line) {
+      set((cur) => ({ manifestTarget: { playlist, line, nonce: (cur.manifestTarget?.nonce ?? 0) + 1 } }));
     },
 
     async cancelVariant() {
@@ -455,6 +507,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         session: null,
         previous: null,
         kind: "return",
+        action: "analyze",
       };
       set({ variantRequest: back });
       try {
@@ -483,6 +536,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         session: null,
         previous: null,
         kind: "return",
+        action: "analyze",
       };
       set({ variantRequest: back });
       try {
@@ -660,7 +714,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       if (get().connection === "connecting") set({ connection: ok ? "up" : "down" });
       return ok;
     },
-  }));
+  };
+  });
 
   /** Relit la session (fichier, format suggéré) ; son état reste celui des événements. */
   function refreshSession(id: SessionId): void {

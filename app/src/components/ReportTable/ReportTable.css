@@ -319,6 +319,38 @@
   color: var(--text-2);
 }
 
+/* Position d'un message de manifeste : lien vers la vue Manifeste (Report.dc.html). */
+.rp-pos-link {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+/* Message d'un segment reconstitué : marque « R » d'origine (jamais une couleur d'état). */
+.rp-recon {
+  flex: none;
+  min-width: 14px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border: 1px solid var(--origin-reconstructed);
+  border-radius: var(--radius-badge);
+  color: var(--origin-reconstructed-text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+}
+
 .rp-desc-text {
   min-width: 0;
   white-space: nowrap;

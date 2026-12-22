@@ -677,8 +677,18 @@ tree-variant-error = Playlist unreachable: { $reason }
 tree-variant-error-tip = Variant playlist unreachable: { $reason }
 tree-variant-failed = Analysis refused: { $reason }
 tree-variant-failed-tip = Variant analysis refused: { $reason }
-tree-dur-listed = listed duration: { $duration }
-tree-dur-reconstructed = reconstructed: { $duration }
+tree-variant-listed = { $listed } listed
+tree-variant-reconstructed = { $reconstructed } reconstructed
+tree-variant-listed-reconstructed = { $listed } listed + { $reconstructed } reconstructed
+tree-variant-listed-reconstructed-count = { $listed } listed + { $n ->
+    [one] { $count } segment reconstructed
+   *[other] { $count } segments reconstructed
+}
+tree-reconstruct = Reconstruct unlisted segments
+tree-reconstruct-tip = Look on the server for this VOD’s segments missing from the playlist, then analyze the variant with them (Settings › OTT)
+tree-reconstruct-cancel-tip = Give up the reconstruction and go back to the previous analysis
+tree-reconstruct-pending = Reconstructing unlisted segments…
+tree-reconstruct-pending-tip = Reconstruction requested: the variant is analyzed with the segments found once the search is done
 tree-segments-reconstructed = { $n ->
     [one] { $count } segment reconstructed
    *[other] { $count } segments reconstructed
@@ -1547,3 +1557,69 @@ al-out-elsewhere = { $n ->
     [one] { $count } out of tolerance, on another page
    *[other] { $count } out of tolerance, on other pages
 }
+
+## Manifest tab (UI.MANIFEST.01, HLS.RECON.07, RPT.POS.01)
+
+tab-manifest = Manifest
+tab-manifest-tip = Manifest text with messages in the margin and reconstructed segments
+manifest-toolbar = Manifest view tools
+manifest-playlist = Displayed playlist
+manifest-playlist-tip = Master, variant or rendition playlist; also follows the selection in the tree (arrows to change)
+manifest-playlist-item-tip = Show the { $playlist } playlist
+manifest-pl-master = Master
+manifest-pl-rendition = Rendition { $number }
+manifest-show-reconstructed = Show reconstructed lines
+manifest-show-reconstructed-tip = Inserts the segments found on the server at their place, as unnumbered synthetic lines. Unchecked: exact original text.
+manifest-readonly = Original text · read-only
+manifest-readonly-tip = The text received from the server is never modified; lines added by the analysis are marked and unnumbered, and URL credentials (user and password) are hidden
+manifest-lines = { $n ->
+    [one] { $count } line
+   *[other] { $count } lines
+}
+manifest-copy = Copy
+manifest-copy-tip = Copy the original text (without reconstructed lines or URL credentials)
+manifest-copied = Text copied
+manifest-copy-failed = Copy failed
+manifest-count-errors = { $n ->
+    [0] no errors
+    [one] { $count } error
+   *[other] { $count } errors
+} on the lines of this playlist
+manifest-count-warnings = { $n ->
+    [0] no warnings
+    [one] { $count } warning
+   *[other] { $count } warnings
+} on the lines of this playlist
+manifest-count-infos = { $n ->
+    [0] no information messages
+    [one] { $count } information message
+   *[other] { $count } information messages
+} on the lines of this playlist
+manifest-text = Text of the { $playlist } playlist
+manifest-text-tip = Arrows, Page Up/Down, Home and End to browse; Enter on a line with messages: see them in the report; Enter, ← or → on a reconstructed block: expand or collapse it
+manifest-reconstructed-mark = reconstructed
+manifest-reconstructed-tip = Synthetic line: segment found on the server, missing from the playlist (unnumbered)
+manifest-block = { $n ->
+    [one] { $count } reconstructed segment
+   *[other] { $count } reconstructed segments
+}
+manifest-margin-tip = Line { $line }: { $errors ->
+    [0] no errors
+    [one] 1 error
+   *[other] { $errors } errors
+}, { $warnings ->
+    [0] no warnings
+    [one] 1 warning
+   *[other] { $warnings } warnings
+}, { $infos ->
+    [0] no information messages
+    [one] 1 information message
+   *[other] { $infos } information messages
+}. Click: the line’s most severe message in the report
+manifest-reveal-none = No message for line { $line } in the report
+manifest-legend-line = file line number
+manifest-legend-margin = report messages on the line (click: see them in the report)
+report-pos-manifest = { $playlist } · line { $line }
+report-pos-manifest-tip = Open the Manifest view at this line
+report-reconstructed = reconstructed
+report-reconstructed-tip = Concerns a reconstructed segment (outside the manifest)
