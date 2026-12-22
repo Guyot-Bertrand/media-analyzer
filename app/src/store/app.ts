@@ -73,10 +73,10 @@ export interface VariantRequest {
   variant: number | null;
   /** Session de la variante, une fois rendue par le moteur. */
   session: SessionId | null;
-  /** Adresse du manifeste (sans identifiants), pour le rouvrir si rien n'était analysé avant. */
-  manifest: string | null;
-  /** Ce qui était analysé avant la demande : l'annulation y revient, sans relire le manifeste. */
+  /** Ce qui était analysé avant la demande (`null` : le manifeste seul) : l'annulation y revient. */
   previous: VariantTarget | null;
+  /** `return` : retour à `previous` après une annulation, ni attente de reconstitution ni annulable. */
+  kind: "analysis" | "return";
 }
 
 /** Demande dont la session de la variante attend encore sa reconstitution, ou `null`. */
@@ -94,7 +94,8 @@ export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" 
  * session soit prête.
  */
 export function pendingVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
-  return waitingRequest(s)?.variant ?? null;
+  const r = waitingRequest(s);
+  return r !== null && r.kind === "analysis" ? r.variant : null;
 }
 
 /** Une analyse attend sa reconstitution (l'écran principal est gardé). */
@@ -105,7 +106,7 @@ export function analysisPending(s: Pick<AppState, "variantRequest" | "sessionId"
 /** L'attente peut être annulée : le moteur a rendu la session de la variante, et c'est la courante. */
 export function cancellable(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
   const r = waitingRequest(s);
-  return r !== null && r.session !== null && s.sessionId === r.session;
+  return r !== null && r.kind === "analysis" && r.session !== null && s.sessionId === r.session;
 }
 
 /** Demande dont la session de la variante a échoué (sa reconstitution ou son ouverture), ou `null`. */
@@ -180,13 +181,18 @@ export interface AppState {
    */
   analyzeVariant(variant: number, previous: VariantTarget | null): Promise<void>;
   /**
-   * Abandonne l'attente. Une variante (ou un rendu) était analysée avant : `analyze_variant` (ou
-   * `analyze_rendition`) à la session en attente y revient, le moteur gardant manifeste, contrôle
-   * et identifiants. Sinon la session est fermée et l'adresse du manifeste est rendue (`reopen`)
-   * pour que l'appelant la rouvre. Sans effet sans attente, ou avant la réponse du moteur (jamais
-   * de fermeture avant d'avoir la session de la variante). Rejette le refus du moteur.
+   * Abandonne l'attente : `analyze_variant` (variante d'avant, ou `null` : manifeste seul) ou
+   * `analyze_rendition` à la session en attente y revient, le moteur gardant manifeste, contrôle,
+   * reconstitutions et identifiants. Le retour n'est pas une attente annulable. Sans effet sans
+   * attente, avant la réponse du moteur à la demande, ou pendant un retour. Rejette le refus du
+   * moteur (l'attente reste alors annulable).
    */
-  cancelVariant(): Promise<{ reopen: string | null }>;
+  cancelVariant(): Promise<void>;
+  /**
+   * Revient à ce qui était analysé avant une demande dont la session a échoué (session `failed`, non
+   * fermée, acceptée par le moteur) ; rejette le refus du moteur.
+   */
+  leaveFailedVariant(): Promise<void>;
   setBitrateWindow(ms: number): void;
   applyEvent(e: Event): void;
   applySnapshot(s: Snapshot): void;
@@ -371,8 +377,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
   let early: Event[] | null = null;
   /** Fin de la dernière lecture ou écriture des réglages demandée (jamais rejetée). */
   let settingsTail: Promise<void> = Promise.resolve();
-  /** Annulation d'une attente de variante en cours d'envoi (une seule à la fois). */
-  let cancelling = false;
+
   /** Exécute `job` après les lectures et écritures des réglages demandées avant lui. */
   function inTurn(job: () => Promise<void>): Promise<void> {
     const run = settingsTail.then(job);
@@ -424,7 +429,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       const s = get();
       const from = s.sessionId;
       if (from === null || waitingRequest(s) !== null) return Promise.resolve();
-      set({ variantRequest: { from, variant, session: null, manifest: s.session?.file?.path ?? null, previous } });
+      set({ variantRequest: { from, variant, session: null, previous, kind: "analysis" } });
       return client.call("analyze_variant", { session: from, variant }).then(
         (id) => {
           set((cur) =>
@@ -441,30 +446,57 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     async cancelVariant() {
       const s = get();
       const r = waitingRequest(s);
-      if (r === null || r.session === null || s.sessionId !== r.session || cancelling) return { reopen: null };
-      cancelling = true;
+      if (r === null || r.session === null || s.sessionId !== r.session || r.kind !== "analysis") return;
+      // Retour déclaré avant l'envoi : le moteur émet `opening` de la session de retour avant de
+      // répondre, et un second clic ou Échap n'a plus rien à annuler.
+      const back: VariantRequest = {
+        from: r.session,
+        variant: r.previous?.kind === "variant" ? r.previous.index : null,
+        session: null,
+        previous: null,
+        kind: "return",
+      };
+      set({ variantRequest: back });
       try {
-        if (r.previous !== null) {
-          const id =
-            r.previous.kind === "variant"
-              ? await client.call("analyze_variant", { session: r.session, variant: r.previous.index })
-              : await client.call("analyze_rendition", { session: r.session, rendition: r.previous.index });
-          set({
-            variantRequest: {
-              from: r.session,
-              variant: r.previous.kind === "variant" ? r.previous.index : null,
-              session: id,
-              manifest: r.manifest,
-              previous: null,
-            },
-          });
-          return { reopen: null };
-        }
-        await client.call("close", { session: r.session }).then(() => undefined, () => undefined);
-        set({ variantRequest: null });
-        return { reopen: r.manifest };
-      } finally {
-        cancelling = false;
+        const id =
+          r.previous?.kind === "rendition"
+            ? await client.call("analyze_rendition", { session: r.session, rendition: r.previous.index })
+            : await client.call("analyze_variant", {
+                session: r.session,
+                variant: r.previous?.kind === "variant" ? r.previous.index : null,
+              });
+        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+      } catch (e) {
+        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        throw e;
+      }
+    },
+
+    async leaveFailedVariant() {
+      const s = get();
+      const r = failedVariant(s);
+      if (r === null || s.sessionId === null) return;
+      const session = s.sessionId;
+      const back: VariantRequest = {
+        from: session,
+        variant: r.previous?.kind === "variant" ? r.previous.index : null,
+        session: null,
+        previous: null,
+        kind: "return",
+      };
+      set({ variantRequest: back });
+      try {
+        const id =
+          r.previous?.kind === "rendition"
+            ? await client.call("analyze_rendition", { session, rendition: r.previous.index })
+            : await client.call("analyze_variant", {
+                session,
+                variant: r.previous?.kind === "variant" ? r.previous.index : null,
+              });
+        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+      } catch (e) {
+        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        throw e;
       }
     },
 

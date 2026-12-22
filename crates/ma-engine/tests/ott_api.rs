@@ -191,7 +191,7 @@ fn analyze_variant_new_session_keeps_control() {
     let server = serve(&fx);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
-    let next = t.analyze_variant(id, 1).expect("analyze_variant");
+    let next = t.analyze_variant(id, Some(1)).expect("analyze_variant");
     assert_ne!(next, id);
     wait_ready(&t.rx, next);
     assert!(matches!(
@@ -252,7 +252,7 @@ fn analyze_variant_new_session_keeps_control() {
         ts.warnings
     );
     assert!(matches!(
-        t.analyze_variant(next, 9),
+        t.analyze_variant(next, Some(9)),
         Err(ApiError::InvalidRequest { .. })
     ));
 }
@@ -264,7 +264,7 @@ fn segments_paged() {
     let server = serve(&fx);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
-    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    let id = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, id);
     wait_index(&t);
     let page = value(&t, t.segments(id, 1, 1), JobResult::into_segments);
@@ -291,7 +291,7 @@ fn frame_data_has_segment() {
     let server = serve(&fx);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
-    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    let id = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, id);
     wait_index(&t);
     let page = value(&t, t.segments(id, 0, 3), JobResult::into_segments);
@@ -318,7 +318,7 @@ fn events_and_marks() {
     let server = serve(&fx);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
-    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    let id = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, id);
     wait_index(&t);
     let marks = value(&t, t.ott_marks(id, 1000), JobResult::into_ott_marks);
@@ -363,7 +363,7 @@ fn report_row_has_manifest_line() {
     let server = serve(&fx);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
-    let id = t.analyze_variant(id, 0).expect("analyze_variant");
+    let id = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, id);
     wait_index(&t);
     let filter = ReportFilter {
@@ -401,7 +401,7 @@ fn analyze_variant_keeps_running_control() {
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
     assert_eq!(control_state(&t, id), Some(RunState::Running));
-    let next = t.analyze_variant(id, 0).expect("analyze_variant");
+    let next = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, next);
     // Jamais annulé par le changement de variante : il finit.
     assert_eq!(wait_control(&t, next), RunState::Complete);
@@ -421,11 +421,79 @@ fn analyze_variant_never_rereads_playlists() {
             .count()
     };
     let before = playlists(&server);
-    let next = t.analyze_variant(id, 1).expect("analyze_variant");
+    let next = t.analyze_variant(id, Some(1)).expect("analyze_variant");
     wait_ready(&t.rx, next);
-    let next = t.analyze_variant(next, 0).expect("analyze_variant");
+    let next = t.analyze_variant(next, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, next);
     assert_eq!(playlists(&server), before);
+}
+
+/// Revue de la tâche 16 (N6, Ruling 27) : `analyze_variant` sans variante revient au manifeste seul
+/// sur le même état : aucune variante analysée, aucune playlist relue, contrôle de fond gardé.
+#[test]
+fn analyze_variant_none_returns_to_the_manifest_keeping_control() {
+    let fx = HlsFixture::build(&main_spec());
+    let server = serve(&fx);
+    for v in [0, 1, 3] {
+        for k in 0..3 {
+            server.fault(
+                &fx.segment(v, k),
+                Fault::Latency(Duration::from_millis(100)),
+            );
+        }
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let playlists = |s: &TestServer| {
+        s.requests()
+            .iter()
+            .filter(|(_, path, _)| Path::new(path).extension().is_some_and(|e| e == "m3u8"))
+            .count()
+    };
+    let before = playlists(&server);
+    let next = t.analyze_variant(id, Some(0)).expect("variante");
+    wait_ready(&t.rx, next);
+    let back = t.analyze_variant(next, None).expect("retour au manifeste");
+    wait_ready(&t.rx, back);
+    let s = value(&t, t.structure(back), JobResult::into_structure);
+    assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));
+    assert!(
+        s.root
+            .children
+            .iter()
+            .all(|c| !matches!(c.kind, NodeKind::Variant { analyzed: true, .. })),
+        "aucune variante analysée"
+    );
+    assert_eq!(playlists(&server), before, "aucune playlist relue");
+    // Contrôle de fond jamais annulé par les changements de session.
+    assert_eq!(wait_control(&t, back), RunState::Complete);
+}
+
+/// Idem sur une session dérivée encore en ouverture : l'attente est annulée, la reconstitution du
+/// contrôle n'est pas arrêtée.
+#[test]
+fn analyze_variant_none_on_opening_session_cancels_only_the_wait() {
+    let fx = HlsFixture::build(&two_window_spec());
+    let server = TestServer::start(fx.dir().to_owned());
+    for k in (0..4).chain(7..10) {
+        server.fault(&fx.segment(0, k), Fault::Stall);
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let next = t.reconstruct(id, 0).expect("reconstruct");
+    std::thread::sleep(Duration::from_millis(100));
+    let back = t
+        .analyze_variant(next, None)
+        .expect("retour au manifeste en ouverture");
+    wait_ready(&t.rx, back);
+    assert!(matches!(
+        t.close(next),
+        Err(ApiError::SessionClosed { .. })
+    ));
+    let s = value(&t, t.structure(back), JobResult::into_structure);
+    assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));
+    assert_ne!(control_state(&t, back), Some(RunState::Cancelled));
+    t.close(back).expect("close");
 }
 
 #[ma_trace::covers("HLS.CHECK.07")]
@@ -584,7 +652,7 @@ fn open_local_manifest_is_a_manifest_session() {
     wait_ready(&t.rx, id);
     let s = value(&t, t.structure(id), JobResult::into_structure);
     assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));
-    let next = t.analyze_variant(id, 0).expect("analyze_variant");
+    let next = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, next);
     wait_index(&t);
     // Messages de cohérence (écrits à la fin de l'indexation) gardés dans l'analyse `Manifest`
@@ -1158,7 +1226,7 @@ fn analyze_variant_on_opening_derived_session_cancels_the_wait() {
     let next = t.reconstruct(id, 0).expect("reconstruct");
     std::thread::sleep(Duration::from_millis(100));
     let back = t
-        .analyze_variant(next, 0)
+        .analyze_variant(next, Some(0))
         .expect("analyze_variant sur la session en ouverture");
     assert_ne!(back, next);
     wait_ready(&t.rx, back);
@@ -1291,7 +1359,7 @@ fn segment_detail_starts_with_pat_and_pmt() {
     let server = serve(&fx);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
-    let next = t.analyze_variant(id, 0).expect("analyze_variant");
+    let next = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, next);
     wait_index(&t);
     let d = value(

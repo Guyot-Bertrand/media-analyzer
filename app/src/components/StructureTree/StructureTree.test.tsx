@@ -495,12 +495,10 @@ describe("OTT nodes", () => {
     expect(screen.queryByTestId("tree-analyze-cancel")).toBeNull();
   });
 
-  test("cancelling the wait closes the derived session and reopens the manifest", async () => {
+  test("cancelling the wait returns to the manifest alone on the same session state, focus on the tree", async () => {
     covers("UI.OTT.TREE.01");
     const e = variantEngine();
-    const base = syntheticReadySession(1);
-    const session = { ...base, file: base.file === null ? null : { ...base.file, path: "https://cdn.test/master.m3u8" } };
-    renderWithApp(<Harness />, { transport: e.transport, state: { sessionId: 1, session } });
+    renderWithApp(<Harness />, { transport: e.transport, state: READY });
     await waitFor(() => expect(rows()).toHaveLength(4));
     pickVariant(2);
     fireEvent.click(screen.getByTestId("tree-analyze-variant"));
@@ -508,8 +506,14 @@ describe("OTT nodes", () => {
     await waitFor(() => expect(screen.getByTestId("tree-analyze-cancel")).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("tree-analyze-cancel"));
     expect(screen.getByTestId("tree")).toHaveFocus();
-    await waitFor(() => expect(e.calls("open_url")).toEqual([{ url: "https://cdn.test/master.m3u8" }]));
-    expect(e.calls("close")).toEqual([{ session: 2 }]);
+    await waitFor(() =>
+      expect(e.calls("analyze_variant")).toEqual([
+        { session: 1, variant: 2 },
+        { session: 2, variant: null },
+      ]),
+    );
+    expect(e.calls("close")).toEqual([]);
+    expect(e.calls("open_url")).toEqual([]);
   });
 
   test("Enter analyzes the focused variant, Space only selects, an analyzed variant selects its video", async () => {

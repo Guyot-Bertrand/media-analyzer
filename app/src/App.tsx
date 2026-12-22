@@ -36,24 +36,21 @@ function Screens(): React.JSX.Element {
 }
 
 /**
- * Échec de la session d'une variante demandée : dit dans un dialogue d'erreur ; « Fermer » rouvre
- * le manifeste (même adresse, sans identifiants), « Modifier l'URL » et les erreurs de cette
- * réouverture passent par le flux d'ouverture.
+ * Échec de la session d'une variante demandée : dit dans un dialogue d'erreur ; « Fermer » revient à
+ * ce qui était analysé avant (le manifeste seul sinon), sur le même état de manifeste.
  */
 function VariantFailure(): React.JSX.Element | null {
-  const flow = useOpenFlow();
   const store = useAppStore();
   const request = useApp(failedVariant);
   const error = useApp((s) => s.session?.error ?? null);
   if (request === null || error === null) return null;
   const back = (): void => {
-    store.setState({ variantRequest: null });
-    const manifest = request.manifest;
-    if (manifest === null) return;
-    if (/^https?:\/\//i.test(manifest)) flow.openUrl(manifest);
-    else flow.open(manifest);
+    store
+      .getState()
+      .leaveFailedVariant()
+      .catch((e: unknown) => console.error("leaving the failed variant failed", e));
   };
-  return <ErrorDialog error={new EngineFailure(error)} {...(request.manifest === null ? {} : { path: request.manifest })} onClose={back} />;
+  return <ErrorDialog error={new EngineFailure(error)} onClose={back} />;
 }
 
 /**

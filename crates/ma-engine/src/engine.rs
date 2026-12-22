@@ -1086,11 +1086,11 @@ impl Core {
         self: &Arc<Self>,
         session: &Arc<Session>,
         state: &Arc<ManifestState>,
-        which: VariantRef,
+        which: Option<VariantRef>,
         reconstruct: bool,
     ) {
         let remote = matches!(&state.manifest.location, Location::Url(u) if u.scheme() != "file")
-            || cites_web(&state.manifest, which);
+            || which.is_some_and(|w| cites_web(&state.manifest, w));
         let client = match self.http_client() {
             Ok(c) => c,
             Err(e) => return self.fail(session, e),
@@ -1101,7 +1101,9 @@ impl Core {
             d.net.register(&state.control_client);
         }
         let reconstructed = match which {
-            VariantRef::Variant(v) if reconstruct => {
+            // Manifeste seul : rien à attendre, rien de reconstitué à reprendre.
+            None => None,
+            Some(VariantRef::Variant(v)) if reconstruct => {
                 // Ruling 14 : après la 1re phase du contrôle (ses reconstitutions comptées dans
                 // `already`, budget du manifeste jamais dépassé).
                 if !state.wait_phase1(&session.cancel) {
@@ -1110,13 +1112,13 @@ impl Core {
                 // Déjà reconstituée (par le contrôle ou une demande précédente) : reprise telle
                 // quelle, une seule reconstitution par variante.
                 if let Some(r) = state.reconstructed_of(v) {
-                    return self.open_ott(session, state, Some(which), Some(r), &client, remote);
+                    return self.open_ott(session, state, which, Some(r), &client, remote);
                 }
                 let resolver = self.net_resolver(&client, &session.cancel, remote);
                 let already = state.reconstructed_elsewhere(v);
                 match reconstruct_variant(
                     &state.manifest,
-                    which,
+                    VariantRef::Variant(v),
                     &resolver,
                     &session.cancel,
                     already,
@@ -1132,15 +1134,15 @@ impl Core {
                     Err(e) => return self.fail(session, convert::io_error(&e)),
                 }
             }
-            VariantRef::Variant(v) => {
+            Some(VariantRef::Variant(v)) => {
                 if !state.wait_settled(v, &session.cancel) {
                     return;
                 }
                 state.reconstructed_of(v)
             }
-            VariantRef::Rendition(_) => None,
+            Some(VariantRef::Rendition(_)) => None,
         };
-        self.open_ott(session, state, Some(which), reconstructed, &client, remote);
+        self.open_ott(session, state, which, reconstructed, &client, remote);
     }
 }
 
@@ -1622,18 +1624,18 @@ impl Engine {
     fn reopen(
         &self,
         session: SessionId,
-        which: VariantRef,
+        which: Option<VariantRef>,
         reconstruct: bool,
     ) -> Result<SessionId, ApiError> {
         let (s, ctx) = self.ott_ctx(session)?;
         let m = &ctx.state.manifest;
         match which {
-            VariantRef::Variant(v) if (v as usize) >= m.variants.len() => {
+            Some(VariantRef::Variant(v)) if (v as usize) >= m.variants.len() => {
                 return Err(ApiError::InvalidRequest {
                     field: RequestField::Variant,
                 });
             }
-            VariantRef::Rendition(r) if (r as usize) >= m.renditions.len() => {
+            Some(VariantRef::Rendition(r)) if (r as usize) >= m.renditions.len() => {
                 return Err(ApiError::InvalidRequest {
                     field: RequestField::Rendition,
                 });
@@ -1646,7 +1648,7 @@ impl Engine {
             true,
             Some(OttCtx {
                 state: Arc::clone(&state),
-                which: Some(which),
+                which,
             }),
         );
         let id = next.id;
@@ -1662,8 +1664,12 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { variant }`.
-    pub fn analyze_variant(&self, session: SessionId, variant: u32) -> Result<SessionId, ApiError> {
-        self.reopen(session, VariantRef::Variant(variant), false)
+    pub fn analyze_variant(
+        &self,
+        session: SessionId,
+        variant: Option<u32>,
+    ) -> Result<SessionId, ApiError> {
+        self.reopen(session, variant.map(VariantRef::Variant), false)
     }
 
     /// Ouvre le rendu `rendition` du manifeste (M8a) : sa table des segments ; un rendu audio
@@ -1676,7 +1682,7 @@ impl Engine {
         session: SessionId,
         rendition: u32,
     ) -> Result<SessionId, ApiError> {
-        self.reopen(session, VariantRef::Rendition(rendition), false)
+        self.reopen(session, Some(VariantRef::Rendition(rendition)), false)
     }
 
     /// Reconstitue les segments de la variante `variant` (même VOD ; 1re phase du contrôle pour
@@ -1685,7 +1691,7 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { variant }`.
     pub fn reconstruct(&self, session: SessionId, variant: u32) -> Result<SessionId, ApiError> {
-        self.reopen(session, VariantRef::Variant(variant), true)
+        self.reopen(session, Some(VariantRef::Variant(variant)), true)
     }
 
     /// Session OTT ouverte, son média, son manifeste et la piste montrée.

@@ -80,11 +80,6 @@ export function useOpenFlow(): OpenFlow {
   return flow;
 }
 
-/** Flux d'ouverture s'il existe (vue montée sans lui : tests de vue), sinon `null`. */
-export function useOpenFlowIfAny(): OpenFlow | null {
-  return useContext(OpenFlowContext);
-}
-
 function asFailure(e: unknown): Failure {
   // Exception inattendue (ni moteur ni transport) : journalisée avant d'être montrée.
   if (!(e instanceof EngineFailure || e instanceof TransportFailure)) console.error("open failed", e);

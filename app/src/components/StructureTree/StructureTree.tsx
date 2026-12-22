@@ -17,11 +17,10 @@ import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { publishedOf } from "../../store/app";
 import { analysisPending, cancellable, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
-import { useApp, useAppStore, useClient } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
-import { useOpenFlowIfAny } from "../OpenDialog/openFlow";
 import { hideUserinfo } from "../OpenUrlDialog/url";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
@@ -582,8 +581,6 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   // de la reconstitution des segments (annulable) ; la variante n'est « analysée » que quand le
   // moteur le dit. Refus de la demande : dit sur la variante, propre à la session.
   const store = useAppStore();
-  const client = useClient();
-  const flow = useOpenFlowIfAny();
   const pending = useApp(pendingVariant);
   const busy = useApp(analysisPending);
   const canCancel = useApp(cancellable);
@@ -608,26 +605,14 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
       .catch((e: unknown) => setRefusal({ session, variant, message: hideUserinfo(failureText(asFailure(e)).message) }));
   };
   // Abandon de l'attente (Échap, Entrée sur la variante, « Annuler ») : retour à l'analyse d'avant, ou
-  // fermeture puis réouverture du manifeste par le flux d'ouverture (qui dit son échec).
+  // au manifeste seul, sur le même état de manifeste (le moteur garde contrôle et identifiants).
   const cancelWait = (): void => {
     const session = sessionId;
     setCancelFailure(null);
     store
       .getState()
       .cancelVariant()
-      .then(
-        ({ reopen }) => {
-          if (reopen === null) return;
-          const http = /^https?:\/\//i.test(reopen);
-          if (flow !== null) {
-            if (http) flow.openUrl(reopen);
-            else flow.open(reopen);
-          } else {
-            (http ? client.call("open_url", { url: reopen }) : client.call("open", { path: reopen })).catch(() => undefined);
-          }
-        },
-        (e: unknown) => setCancelFailure({ session, message: hideUserinfo(failureText(asFailure(e)).message) }),
-      );
+      .catch((e: unknown) => setCancelFailure({ session, message: hideUserinfo(failureText(asFailure(e)).message) }));
   };
   const actionOf = (row: TreeRow): VariantAction => {
     const k = row.node?.kind;
