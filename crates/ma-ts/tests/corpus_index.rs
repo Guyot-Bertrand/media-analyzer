@@ -134,6 +134,9 @@ fn corpus_names() -> Vec<String> {
         // Les fichiers fautifs par construction (`syntax_error`, M4) ont leurs messages attendus
         // au manifeste (`ma-open`, `corrupted_corpus_messages_equal_the_manifest`).
         .filter(|block| !block.contains("\"syntax_error\""))
+        // Les sources HLS (feature `hls`, M8a) sont des dossiers de segments servis par HTTP :
+        // leurs segments sont indexés par le moteur OTT (`ma-engine`, e2e `hls.spec.ts`).
+        .filter(|block| !block.contains("\"hls\""))
         .filter_map(|block| {
             let line = block
                 .lines()
