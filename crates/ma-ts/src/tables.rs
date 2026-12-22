@@ -304,6 +304,33 @@ const TAG_EXTENSION: u8 = 0x7F;
 /// `descriptor_tag_extension` de l'AC-4.
 const EXT_AC4: u8 = 0x15;
 
+/// `metadata_descriptor` (ISO/IEC 13818-1 §2.6.60).
+const TAG_METADATA: u8 = 0x26;
+/// `stream_type` des métadonnées portées par des PES (ISO/IEC 13818-1 §2.4.4.10).
+const METADATA_IN_PES: u8 = 0x15;
+
+/// Flux de métadonnées temporisées ID3 (spécification Apple « Timed Metadata for HTTP Live
+/// Streaming ») : `stream_type` 0x15 et un `metadata_descriptor` dont le format est
+/// `0xFF` suivi de l'identifiant `ID3 `. Lecture bornée par le descripteur (jamais de panique).
+#[must_use]
+pub fn is_id3(stream_type: u8, descriptors: &[Descriptor]) -> bool {
+    stream_type == METADATA_IN_PES
+        && descriptors.iter().any(|d| {
+            if d.tag != TAG_METADATA {
+                return false;
+            }
+            let b = &d.data;
+            // metadata_application_format (16), identifiant (32) s'il vaut 0xFFFF.
+            let at = match b.get(..2) {
+                Some([0xFF, 0xFF]) => 6,
+                Some(_) => 2,
+                None => return false,
+            };
+            // metadata_format (8), identifiant (32) s'il vaut 0xFF.
+            b.get(at) == Some(&0xFF) && b.get(at + 1..at + 5) == Some(b"ID3 ")
+        })
+}
+
 /// Classe un flux élémentaire. Seuls H.264, HEVC et MPEG-2 sont des vidéos analysées.
 #[must_use]
 pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {

@@ -184,7 +184,7 @@ pub(crate) fn yes_no(s: &str) -> Option<bool> {
 /// Date ISO 8601 de HLS (`YYYY-MM-DDThh:mm:ss[.fff][Z|±hh:mm|±hhmm|±hh]`) en secondes depuis
 /// l'époque Unix (pour comparer `START-DATE` et `END-DATE`).
 #[allow(clippy::many_single_char_names)]
-pub(crate) fn date_seconds(s: &str) -> Option<f64> {
+pub fn date_seconds(s: &str) -> Option<f64> {
     let b = s.as_bytes();
     let num = |from: usize, len: usize| -> Option<i64> {
         let part = b.get(from..from + len)?;

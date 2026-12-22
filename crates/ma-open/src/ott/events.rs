@@ -1,0 +1,207 @@
+//! Événements déclarés dans le manifeste (spec M8 décision 7, §3.4, `SEG.EVENT.02`) :
+//! `EXT-X-DATERANGE` (dont `SCTE35-OUT`/`IN`/`CMD`) et `EXT-X-CUE-OUT`, `EXT-X-CUE-OUT-CONT`,
+//! `EXT-X-CUE-IN` de la playlist d'une variante ouverte. Leur source est la ligne de la balise ;
+//! ils rejoignent la table des événements de la base (`Store::put_events`), avec ceux que
+//! relève l'indexation dans les segments (ID3, SCTE-35).
+//!
+//! - **Segment** : celui qui suit la balise (`DateRange::segment`, `Cue::segment`), ramené au
+//!   rang de la table des segments (les segments reconstitués avant les listés le décalent). Une
+//!   balise après le dernier segment n'a pas de segment.
+//! - **Instant** (`time_s`, secondes dans la variante) : début déclaré de son segment (somme des
+//!   `EXTINF` des listés qui le précèdent) ; pour un `EXT-X-DATERANGE`, si son `START-DATE` et
+//!   un `EXT-X-PROGRAM-DATE-TIME` en vigueur sur ce segment (posé sur lui ou sur un listé
+//!   antérieur, prolongé par les `EXTINF`) se lisent : début du segment + `START-DATE` − date du
+//!   segment. Sans segment : « non placé » (`placed = false`), gardé dans la liste.
+//! - **Bornes** : au plus [`MAX_MANIFEST_EVENTS`] balises relevées par playlist (au-delà, un
+//!   message) ; textes et charges bornés par la base (`ma_store::MAX_EVENT_TEXT`,
+//!   `MAX_EVENT_PAYLOAD`).
+
+use std::collections::BTreeSet;
+
+use ma_core::{Family, Message, Param, Severity};
+use ma_hls::{CueKind, MediaPlaylist, date_seconds};
+use ma_store::{EventKind, EventRow, EventSource};
+
+use super::table::SegmentOrigin;
+use super::{SegmentTable, VariantRef};
+use crate::messages::HLS_EVENTS_CAPPED;
+
+/// Balises d'événements relevées au plus par playlist.
+pub const MAX_MANIFEST_EVENTS: usize = 10_000;
+
+/// Sous-famille (famille `Hls`) des messages d'événements et de cohérence.
+pub const EVENTS_SUB_FAMILY: &str = "Events";
+
+/// Nom de la playlist d'une variante ou d'un rendu dans les messages (`playlist`).
+pub(crate) fn playlist_name(which: VariantRef) -> String {
+    match which {
+        VariantRef::Variant(n) => format!("variant:{n}"),
+        VariantRef::Rendition(n) => format!("rendition:{n}"),
+    }
+}
+
+/// Segments reconstitués avant le 1er listé dans `table` : décalage des rangs de la playlist.
+pub(crate) fn listed_base(table: &SegmentTable) -> u32 {
+    (0..table.len())
+        .find(|&i| matches!(table.fixed(i).origin, SegmentOrigin::Listed { .. }))
+        .unwrap_or(0)
+}
+
+/// Rang dans la table du segment `rank` de la playlist (`None` : après le dernier).
+fn table_index(media: &MediaPlaylist, base: u32, rank: u32) -> Option<u32> {
+    ((rank as usize) < media.segments.len()).then(|| base.saturating_add(rank))
+}
+
+/// Segments de la table qui portent une balise d'événement du manifeste (`any`), et ceux qui
+/// portent une coupure (`EXT-X-CUE-OUT`, `SCTE35-OUT`) avec la ligne de sa 1re balise.
+pub(crate) struct DeclaredTags {
+    pub(crate) any: BTreeSet<u32>,
+    pub(crate) outs: Vec<(u32, u32)>,
+}
+
+pub(crate) fn declared_tags(media: &MediaPlaylist, base: u32) -> DeclaredTags {
+    let mut any = BTreeSet::new();
+    let mut outs = Vec::new();
+    for d in &media.dateranges {
+        if let Some(k) = table_index(media, base, d.segment) {
+            any.insert(k);
+            if d.scte35_out.is_some() {
+                outs.push((k, d.line));
+            }
+        }
+    }
+    for c in &media.cues {
+        if let Some(k) = table_index(media, base, c.segment) {
+            any.insert(k);
+            if matches!(c.kind, CueKind::Out { .. }) {
+                outs.push((k, c.line));
+            }
+        }
+    }
+    outs.sort_unstable();
+    outs.dedup_by_key(|o| o.0);
+    DeclaredTags { any, outs }
+}
+
+/// Date (`EXT-X-PROGRAM-DATE-TIME`, secondes Unix) en vigueur au début de chaque segment listé :
+/// celle posée sur lui, sinon celle du dernier listé qui en a une, prolongée par les `EXTINF`.
+fn segment_dates(media: &MediaPlaylist) -> Vec<Option<f64>> {
+    let mut at: Option<f64> = None;
+    media
+        .segments
+        .iter()
+        .map(|s| {
+            if let Some(d) = s.program_date_time.as_deref().and_then(date_seconds) {
+                at = Some(d);
+            }
+            let here = at;
+            at = at.map(|d| d + s.duration);
+            here
+        })
+        .collect()
+}
+
+/// Événements de la playlist `media` d'une variante dont la table est `table`, et le message
+/// de borne s'il y a lieu (voir le module).
+pub(crate) fn manifest_events(
+    media: &MediaPlaylist,
+    table: &SegmentTable,
+    which: VariantRef,
+) -> (Vec<EventRow>, Vec<Message>) {
+    let base = listed_base(table);
+    let dates = segment_dates(media);
+    // Début déclaré (secondes) du segment de la table `k`.
+    let start = |k: u32| {
+        (k < table.len())
+            .then(|| table.fixed(k).declared_start)
+            .flatten()
+    };
+    let place = |rank: u32| -> (Option<u32>, Option<f64>) {
+        let k = table_index(media, base, rank);
+        (k, k.and_then(start))
+    };
+    let mut out = Vec::new();
+    for d in &media.dateranges {
+        let (segment, seg_start) = place(d.segment);
+        let date = dates.get(d.segment as usize).copied().flatten();
+        let start_date = date_seconds(&d.start_date);
+        let time_s = match (seg_start, start_date, date) {
+            (Some(s), Some(sd), Some(pdt)) => Some(s + (sd - pdt)),
+            (s, _, _) => s,
+        };
+        let duration_s = d.duration.or(d.planned_duration).or_else(|| {
+            let end = date_seconds(d.end_date.as_deref()?)?;
+            Some(end - start_date?).filter(|x| *x >= 0.0)
+        });
+        let (value, payload) = [
+            ("SCTE35-OUT", &d.scte35_out),
+            ("SCTE35-IN", &d.scte35_in),
+            ("SCTE35-CMD", &d.scte35_cmd),
+        ]
+        .into_iter()
+        .find_map(|(name, bytes)| Some((Some(name.to_string()), bytes.clone()?)))
+        .unwrap_or((None, Vec::new()));
+        out.push(EventRow {
+            seq: 0,
+            kind: EventKind::HlsDateRange,
+            source: EventSource::ManifestLine { line: d.line },
+            segment,
+            pts: None,
+            time_s,
+            duration_s,
+            scheme: d.class.clone(),
+            value,
+            id: (!d.id.is_empty()).then(|| d.id.clone()),
+            payload_len: u32::try_from(payload.len()).unwrap_or(u32::MAX),
+            payload,
+            placed: time_s.is_some(),
+        });
+    }
+    for c in &media.cues {
+        let (segment, time_s) = place(c.segment);
+        let (value, duration_s) = match c.kind {
+            CueKind::Out { duration } => ("CUE-OUT", duration),
+            CueKind::OutCont => ("CUE-OUT-CONT", None),
+            CueKind::In => ("CUE-IN", None),
+        };
+        out.push(EventRow {
+            seq: 0,
+            kind: EventKind::HlsCue,
+            source: EventSource::ManifestLine { line: c.line },
+            segment,
+            pts: None,
+            time_s,
+            duration_s,
+            scheme: None,
+            value: Some(value.to_string()),
+            id: None,
+            payload: Vec::new(),
+            payload_len: 0,
+            placed: time_s.is_some(),
+        });
+    }
+    // Ordre de la playlist.
+    out.sort_by_key(|e| match e.source {
+        EventSource::ManifestLine { line } => line,
+        EventSource::Bytes { .. } => u32::MAX,
+    });
+    let mut msgs = Vec::new();
+    if out.len() > MAX_MANIFEST_EVENTS {
+        let line = match out[MAX_MANIFEST_EVENTS].source {
+            EventSource::ManifestLine { line } => line,
+            EventSource::Bytes { .. } => 0,
+        };
+        out.truncate(MAX_MANIFEST_EVENTS);
+        msgs.push(
+            Message::new(
+                &HLS_EVENTS_CAPPED,
+                Severity::Warning,
+                Family::Hls,
+                EVENTS_SUB_FAMILY,
+            )
+            .param("max", Param::UInt(MAX_MANIFEST_EVENTS as u64))
+            .at_manifest(&playlist_name(which), line),
+        );
+    }
+    (out, msgs)
+}

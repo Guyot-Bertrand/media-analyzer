@@ -109,6 +109,12 @@ pub(crate) const AUDIO_RESYNC: MsgDef = MsgDef {
     params: &["pid", "skipped"],
 };
 
+/// Plus de `max` événements (ID3, SCTE-35) dans le fichier : les suivants ne sont pas relevés.
+pub(crate) const EVENTS_CAPPED: MsgDef = MsgDef {
+    id: "ts-events-capped",
+    params: &["max"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     RESYNC,
@@ -130,6 +136,7 @@ pub const MESSAGES: &[MsgDef] = &[
     PTS_DISCONTINUITY,
     FORCED_PUBLISH,
     AUDIO_RESYNC,
+    EVENTS_CAPPED,
 ];
 
 #[cfg(test)]

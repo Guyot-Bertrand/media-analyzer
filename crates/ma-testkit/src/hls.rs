@@ -60,7 +60,8 @@ pub struct HlsSpec {
     /// Playlists en direct : ni `EXT-X-PLAYLIST-TYPE:VOD`, ni `EXT-X-ENDLIST`.
     pub live: bool,
     /// Lignes ajoutées telles quelles avant le segment donné de chaque playlist média
-    /// (`EXT-X-DATERANGE`, `EXT-X-CUE-OUT`…).
+    /// (`EXT-X-DATERANGE`, `EXT-X-CUE-OUT`, `EXT-X-PROGRAM-DATE-TIME`…) ; un rang au-delà du
+    /// dernier segment : après tous les segments.
     pub tags: Vec<(usize, String)>,
     /// Rendu audio séparé (`EXT-X-MEDIA:TYPE=AUDIO`, groupe `aud`) de ce `NAME`, référencé par
     /// chaque variante : playlist `a/index.m3u8` qui liste les segments de la variante 0.
@@ -252,6 +253,11 @@ fn media_playlist_at(spec: &HlsSpec, key: Option<&HlsKeySpec>, prefix: &str) -> 
             "#EXTINF:{:.3},\n{prefix}seg{k}.ts\n",
             spec.segment_duration
         );
+    }
+    // Balises « avant » un segment au-delà du dernier : après tous les segments.
+    for (_, tag) in spec.tags.iter().filter(|(at, _)| *at >= spec.segments) {
+        s.push_str(tag);
+        s.push('\n');
     }
     if !spec.live {
         s.push_str("#EXT-X-ENDLIST\n");

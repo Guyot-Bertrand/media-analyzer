@@ -29,6 +29,7 @@ use ma_store::{Store, StoreError};
 use ma_ts::detect_format;
 use url::Url;
 
+use super::events::manifest_events;
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 use super::table::{SegmentOrigin, SegmentPlan};
 use super::{
@@ -835,6 +836,12 @@ pub(crate) fn open_variant(
         Err(_) if input.cancel.load(Ordering::SeqCst) => return Err(OpenError::Abandoned),
         Err(e) => return Err(open_error(e)),
     };
+    // Événements déclarés dans la playlist (SEG.EVENT.02), pour toute variante qui a sa table
+    // (rendu audio et variante chiffrée compris). Erreur de la base : rien à relever (base
+    // jetée).
+    let (events, msgs) = manifest_events(&playlist, &table, which);
+    let _ = store.put_events(events);
+    report(&store, msgs);
     if let Some(r) = rendition {
         let mut msgs = LostSegments::new(Arc::clone(&table)).drain();
         if r.kind == RenditionKind::Audio {

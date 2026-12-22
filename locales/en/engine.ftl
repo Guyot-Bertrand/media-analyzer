@@ -31,6 +31,7 @@ syn-events-lost = Incomplete syntax report: { $count } events (faults or paramet
 
 # Tracks other than video (ma-ts)
 ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any frame skipped (resynchronization).
+ts-events-capped = More than { $max } events (ID3, SCTE-35) in the file: the following ones are not recorded.
 
 # Work space (ma-store)
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
@@ -96,6 +97,9 @@ hls-resolution-mismatch = Declared RESOLUTION { $declared }, but the head of the
 hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
 hls-average-bandwidth-off = Measured average bitrate of { $measured } b/s, more than 10% away from AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Bitrate of audio rendition { $rendition } unknown: AVERAGE-BANDWIDTH, which covers video and audio, not checked.
+hls-events-capped = More than { $max } event tags in the variant playlist: the following ones are not recorded.
+hls-cue-without-scte35 = Break declared on segment { $number } without any SCTE-35 section in this segment or the previous one, although the variant carries an SCTE-35 PID.
+hls-scte35-not-declared = SCTE-35 section in segment { $number } without any manifest event tag in this segment or the previous one.
 
 # TR 101 290 checks (ma-tr101290)
 tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.
