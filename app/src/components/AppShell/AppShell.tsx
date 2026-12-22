@@ -30,7 +30,7 @@ import type { PanelHidden, UiPrefs } from "../../store/prefs";
 import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
-import { tabsFor, type SelectionKind } from "../Tabs/tabs";
+import { MVP_TABS, tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { useTabLeds } from "../Tabs/useTabLeds";
 import { useOpenFlow } from "../OpenDialog/openFlow";
 import { ExportDialog, type ExportSource } from "../ExportDialog/ExportDialog";
@@ -46,6 +46,10 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
+import { LED_OF_STATE } from "../StructureTree/tree";
+import { SegmentsView } from "../SegmentsView/SegmentsView";
+import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
+import { analysisPending } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
@@ -223,8 +227,24 @@ export function AppShell(): JSX.Element {
     else if (selection.pid !== null) kind = (root === null ? null : streamKind(root, selection.pid)) ?? "ts";
     else kind = "ts";
   }
-  const tabs = tabsFor({ kind });
-  const leds = useTabLeds(ready ? sessionId : null);
+  // Manifeste (UI.SEG.TAB.01) : onglet Variantes, et Segments dès qu'une variante ou un rendu est
+  // analysé. Pendant l'attente d'une reconstitution, le moteur sert l'arbre du manifeste : la
+  // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante).
+  const waitingVariant = useApp((s) => analysisPending(s) && s.session?.state === "opening");
+  const manifest = root?.kind.type === "manifest" && (ready || waitingVariant) ? root : null;
+  const analyzedNode =
+    manifest === null || !ready
+      ? null
+      : (manifest.children.find(
+          (c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed,
+        ) ?? null);
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null });
+  const tabLeds = useTabLeds(ready ? sessionId : null);
+  const leds = {
+    ...tabLeds,
+    ...(manifest === null ? {} : { variants: LED_OF_STATE[manifest.state] }),
+    ...(analyzedNode === null ? {} : { segments: LED_OF_STATE[analyzedNode.state] }),
+  };
   const [chosenTab, setChosenTab] = useState<string | null>(null);
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
@@ -414,6 +434,8 @@ export function AppShell(): JSX.Element {
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
+                        {activeTab === "segments" && <SegmentsView compact={narrow} />}
+                        {activeTab === "variants" && <VariantsSummary compact={narrow} />}
                       </div>
                     </Tooltip>
                   </div>

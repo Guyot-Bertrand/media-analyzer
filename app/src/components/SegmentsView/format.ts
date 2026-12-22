@@ -1,0 +1,67 @@
+// Formats et navigation partagés par l'onglet Segments et la synthèse des variantes.
+import type { EventKindName, SessionId } from "@contract";
+import type { EngineClient } from "../../api/client";
+import { formatDecimal } from "../../i18n/format";
+import type { StoreApi } from "zustand";
+import type { AppState } from "../../store/app";
+import { beginNavigation, goToFrame } from "../../store/goto";
+import { stripUserinfo, urlParts } from "../OpenUrlDialog/url";
+
+/** Espace insécable entre une valeur et son unité. */
+export const NBSP = "\u00a0";
+
+/** Instant dans la variante : « 00:04:48.000 » (heures, minutes, secondes, millisecondes). */
+export function timecode(seconds: number): string {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  const two = (v: number): string => String(v).padStart(2, "0");
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const s = Math.floor((ms % 60_000) / 1000);
+  return `${two(h)}:${two(m)}:${two(s)}.${String(ms % 1000).padStart(3, "0")}`;
+}
+
+/** Durée en secondes à trois décimales : « 6,000 s » (fr), « 6.000 s » (en). */
+export function seconds(v: number, l: "fr" | "en"): string {
+  return `${formatDecimal(v, 3, l)}${NBSP}s`;
+}
+
+/** Écart signé en millisecondes : « +40 ms », « −12 ms ». */
+export function signedMs(v: number, l: "fr" | "en"): string {
+  const r = Math.round(v);
+  const sign = r > 0 ? "+" : r < 0 ? "\u2212" : "±";
+  return `${sign}${formatDecimal(Math.abs(r), 0, l)}${NBSP}ms`;
+}
+
+/** Nom normatif d'un genre d'événement (jamais traduit). */
+export const EVENT_KIND_NAME: Record<EventKindName, string> = {
+  id3: "ID3",
+  scte35_section: "SCTE-35",
+  hls_date_range: "EXT-X-DATERANGE",
+  hls_cue: "EXT-X-CUE",
+};
+
+/** URI montrée : sans identifiants, raccourcie au dernier élément de chemin ; entière à part. */
+export function uriParts(uri: string): { short: string; full: string } {
+  const full = stripUserinfo(uri);
+  return { short: urlParts(full).name, full };
+}
+
+/**
+ * Amène l'image courante sur l'image `decodeIdx` (ordre de décodage) de la piste montrée : son rang
+ * de présentation est lu au moteur (`frame_data`). La dernière navigation gagne ; une réponse
+ * arrivée après une autre navigation ou un autre pas est ignorée. Rejette l'échec de la lecture.
+ */
+export async function goToDecode(
+  client: EngineClient,
+  store: StoreApi<AppState>,
+  session: SessionId,
+  decodeIdx: number,
+): Promise<void> {
+  const s = store.getState();
+  const video = s.current?.video ?? s.session?.file?.video ?? s.selection.video;
+  if (video === null || video === undefined) return;
+  const holds = beginNavigation(store);
+  const data = await client.query("frame_data", { session, video, decode_idx: decodeIdx });
+  if (!holds()) return;
+  goToFrame(store.getState(), data.entry.pres_idx, data.video);
+}

@@ -1344,3 +1344,191 @@ err-net-protocol = Invalid or interrupted server response ({ $url }).
 err-net-too-large = Resource too large to be read in one piece ({ $url }).
 err-net-cancelled = Request cancelled ({ $url }).
 err-net-refused = Resource refused: a playlist read over the network can only point to an HTTP or HTTPS resource ({ $url }).
+
+## Segments and Variants tabs (UI.SEG.TAB.01)
+
+tab-segments = Segments
+tab-segments-tip = Segment table of the analyzed variant: origin, duration, messages, events
+tab-variants = Variants
+tab-variants-tip = Summary of the manifest’s variants and renditions, with their alignment
+seg-sub-label = Segments sub-views
+seg-sub-segments = Segments
+seg-sub-segments-tip = Segment table of the analyzed variant
+seg-sub-events = Events
+seg-sub-events-tip = Full list of the variant’s events: SCTE-35, ID3, EXT-X-DATERANGE
+seg-sub-alignment = Segment alignment
+seg-sub-alignment-tip = Segment boundaries of each variant, aligned on the base variant, with offsets
+seg-table = Segment table of the variant
+seg-table-tip = Arrows to browse, click for the segment detail, Enter or double-click to go to its first picture
+seg-col-n = No.
+seg-col-n-tip = Rank in the variant
+seg-col-seq = Sequence
+seg-col-seq-tip = Media sequence number (RFC 8216 §4.3.3.2)
+seg-col-origin = Origin
+seg-col-origin-tip = Listed: in the manifest; reconstructed: found on the server
+seg-col-uri = URI
+seg-col-uri-tip = File name; full URI in the tooltip
+seg-col-start = Start
+seg-col-start-tip = Start within the variant
+seg-col-duration = Duration
+seg-col-duration-tip = Declared EXTINF, or “≈” measured on the PTS
+seg-col-size = Size
+seg-col-size-tip = Segment size, once known
+seg-col-state = State
+seg-col-state-tip = Aggregated LED and number of errors ● and warnings ▲
+seg-col-events = Events
+seg-col-events-tip = Number of events in the segment (bytes and manifest)
+seg-origin-listed = listed
+seg-origin-reconstructed = reconstructed
+seg-state-unread = not read
+seg-state-cached = cached
+seg-state-read = read
+seg-state-missing = missing ({ $reason })
+seg-error-timeout = timed out
+seg-error-unreachable = server unreachable
+seg-error-certificate = certificate refused
+seg-error-protocol = protocol error
+seg-error-too-large = too large
+seg-error-cancelled = cancelled
+seg-error-refused = refused
+seg-row-tip = { $uri } — { $state } — double-click or Enter: first picture
+seg-none = No segment
+seg-total = { $n ->
+    [one] { $count } segment
+   *[other] { $count } segments
+}
+seg-legend = Origin
+seg-legend-missing = missing
+seg-no-frame = No picture indexed in this segment yet
+seg-go-failed = Picture unavailable: { $reason }
+seg-detail-label = Segment detail
+seg-detail-none = Choose a segment to see its notable packets and its events
+seg-detail-title = Segment { $seq }
+seg-detail-go = Go to first picture
+seg-detail-go-tip = Go to the segment’s first picture (Enter or double-click in the table)
+seg-detail-copy = Copy URL
+seg-detail-copy-tip = Copy the segment’s full URL (without credentials)
+seg-detail-copied = URL copied
+seg-detail-copy-failed = Copy failed
+seg-detail-packets = Notable packets
+seg-detail-no-packets = No notable packet found
+seg-detail-col-packet = Packet
+seg-detail-col-offset = Byte
+seg-detail-col-pid = PID
+seg-detail-col-table = Type
+seg-detail-col-version = Version
+seg-detail-events = Segment events
+seg-detail-no-events = No event in this segment
+seg-event-source-manifest = manifest
+seg-event-line = line { $line }
+seg-event-source-segment = segment · PID { $pid }
+seg-event-unplaced = not placed
+
+ev-title = Events
+ev-hint = Double-click or Enter: go to picture
+ev-table = Events of the variant
+ev-table-tip = Arrows to browse, Enter or double-click to go to the event’s picture
+ev-col-type = Type
+ev-col-type-tip = Kind of event
+ev-col-origin = Origin
+ev-col-origin-tip = Manifest: playlist tag; segment: data inside the segment
+ev-col-time = Time
+ev-col-time-tip = Time within the variant, or “not placed”
+ev-col-segment = Segment
+ev-col-segment-tip = Rank of the segment carrying the event
+ev-col-frame = Picture
+ev-col-frame-tip = Picture (decode order) starting at or before the event’s byte
+ev-col-scheme = Scheme
+ev-col-scheme-tip = Scheme or class of the event
+ev-col-id = Identifier
+ev-col-id-tip = Event identifier
+ev-col-duration = Duration
+ev-col-duration-tip = Duration announced by the event
+ev-col-data = Data
+ev-col-data-tip = Payload in hexadecimal (in full below the list)
+ev-none = No event
+ev-row-tip = { $kind } · { $time } — double-click or Enter: go to picture
+ev-total = { $n ->
+    [one] { $count } event
+   *[other] { $count } events
+}
+ev-data-label = Event data
+ev-data-none = Choose an event to see its data in hexadecimal
+ev-data-title = { $kind } no. { $seq }, data in hexadecimal
+
+al-title = Segment alignment
+al-toolbar = Comparison settings
+al-base = Base variant:
+al-base-tip = Variant whose segment starts are the reference (the first analyzable video variant)
+al-base-mark = base
+al-tolerance = Tolerance:
+al-tolerance-tip = Allowed gap between segment starts (Settings › OTT)
+al-tolerance-auto = automatic (half a picture duration)
+al-window = Sequences:
+al-out-count = { $n ->
+    [0] no offset out of tolerance
+    [one] { $count } offset out of tolerance
+   *[other] { $count } offsets out of tolerance
+}
+al-prev = Previous sequences
+al-next = Next sequences
+al-range = { $first }–{ $last } of { $total }
+al-none = No sequence measured yet
+al-shared = same playlist: { $variants }
+al-aligned = aligned
+al-unreachable = playlist unreachable
+al-unmeasured = not measured yet
+al-cell-tip = Sequence { $seq }, { $variant }: start { $start }, offset { $offset }
+al-cell-out-tip = Sequence { $seq }, { $variant }: { $offset } from the base variant ({ $base }), out of tolerance ({ $tolerance })
+al-cell-none-tip = Sequence { $seq }, { $variant }: start not measured
+al-legend-boundary = segment start
+al-legend-out = offset out of tolerance
+al-legend-reconstructed = outside the listed window
+
+vs-title = Variants and renditions summary
+vs-tolerance = Alignment tolerance:
+vs-counts = { $variants ->
+    [one] 1 variant
+   *[other] { $variants } variants
+} · { $renditions ->
+    [0] no rendition
+    [one] 1 rendition
+   *[other] { $renditions } renditions
+}{ $unreachable ->
+    [0] {""}
+    [one] {" · 1 unreachable"}
+   *[other] {" · "}{ $unreachable } unreachable
+}
+vs-col-state = State
+vs-col-name = Variant / rendition
+vs-col-rate = Bitrate
+vs-col-resolution = Resolution
+vs-col-codecs = Codecs
+vs-col-segments = Segments
+vs-col-align = Segment alignment
+vs-col-align-tip = Segment starts compared with the base variant; details in Segments › Segment alignment
+vs-col-encryption = Encryption
+vs-col-action = Action
+vs-segments = { $n ->
+    [one] { $count } segment · { $duration }
+   *[other] { $count } segments · { $duration }
+}
+vs-unreachable = unreachable ({ $reason })
+vs-align-base = base
+vs-align-base-tip = Base variant of the segment alignment
+vs-align-ok = aligned
+vs-align-ok-tip = { $variant }: segment starts within tolerance
+vs-align-out-tip = { $variant }: { $n ->
+    [one] 1 segment out of tolerance
+   *[other] { $n } segments out of tolerance
+}, worst offset { $offset } (sequence { $seq })
+vs-align-none = not measured
+vs-encrypted = encrypted
+vs-clear = none
+vs-analyze = Analyze
+vs-analyze-tip = Analyze this variant: thumbnails, views and report (double-click on the row)
+vs-analyzed = Analyzed
+vs-analyze-failed = Analysis refused: { $reason }
+vs-m9 = With M9
+vs-m9-tip = Audio analysis comes with M9
+vs-foot = Double-click on a row or “Analyze”: analyze the variant. Server segments are reconstructed only on analysis (Settings › OTT).

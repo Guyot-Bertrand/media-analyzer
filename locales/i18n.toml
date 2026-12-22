@@ -112,6 +112,26 @@ same_text = [
     "export-view-kind-audio",
     "export-view-multiplex",
 
+    # Onglets Segments et Variantes (M8a) : termes identiques dans les deux langues (« Segments »,
+    # « URI », « PID », « Type », « Version », « Codecs », « Action », « base »).
+    "al-base-mark",
+    "ev-col-segment",
+    "ev-col-type",
+    "seg-col-uri",
+    "seg-detail-col-pid",
+    "seg-detail-col-table",
+    "seg-detail-col-version",
+    "seg-detail-title",
+    "seg-event-source-segment",
+    "seg-sub-segments",
+    "seg-total",
+    "tab-segments",
+    "vs-align-base",
+    "vs-col-action",
+    "vs-col-codecs",
+    "vs-col-segments",
+    "vs-segments",
+
     # Gabarits sans mot à traduire (variables, ponctuation, symboles, touches).
     "analysis-kind-tr101290",
     "analysis-list-separator",
