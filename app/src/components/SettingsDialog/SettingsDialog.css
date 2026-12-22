@@ -407,3 +407,75 @@
   opacity: 0.5;
   cursor: default;
 }
+
+.set-button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Avertissement en ligne (« Ignorer les erreurs de certificat », Reglages.dc.html). */
+.set-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 8px 25px;
+  padding: 7px 10px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-control);
+  background: var(--warn-bg);
+  color: var(--text);
+  line-height: 17px;
+}
+
+/* Place occupée de l'espace de travail : jauge, texte, place libre. */
+.set-ws-usage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+}
+
+.set-ws-usage .mono {
+  font-size: var(--fs-mono);
+}
+
+.set-ws-free {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.set-meter {
+  position: relative;
+  width: 160px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.set-meter-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--text-2);
+}
+
+/* Confirmation en ligne du vidage de l'espace de travail. */
+.set-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 7px 10px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-control);
+  background: var(--warn-bg);
+  color: var(--text);
+}
+
+.set-button-danger {
+  border-color: var(--err);
+  color: var(--err);
+}

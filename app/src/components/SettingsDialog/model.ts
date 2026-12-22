@@ -1,8 +1,23 @@
 // Modèle du dialogue des réglages : sections, champs numériques et leurs bornes de type, brouillon
 // (`Draft`) tiré des réglages relus, réglages rebâtis depuis le brouillon, cases de « Tout cocher »
 // par section. Bornes des champs : celles du contrat (`JUMP_GOPS_MIN/MAX`,
-// `MEAN_RATE_WINDOW_S_MIN/MAX`, dites dans les infobulles) ; au-delà du type, refusé à la saisie.
-import type { ExportFormat, FormatChoice, Settings, TrIndicatorCode } from "@contract";
+// `MEAN_RATE_WINDOW_S_MIN/MAX`, `CONNECT_TIMEOUT_MS_MIN/MAX`…, dites dans les infobulles) ; au-delà
+// du type, refusé à la saisie. Sections facultatives `network`, `workspace` et `ott` (ajouts M8a) :
+// absentes, elles valent les défauts du moteur (`…_DEFAULT` du contrat) ; laissées absentes à
+// l'écriture tant que le dialogue n'y change rien.
+import {
+  CONNECT_TIMEOUT_MS_DEFAULT,
+  MAX_SIZE_MIB_DEFAULT,
+  READ_TIMEOUT_MS_DEFAULT,
+  RETRIES_DEFAULT,
+  type ExportFormat,
+  type FormatChoice,
+  type NetworkSettings,
+  type OttSettings,
+  type Settings,
+  type TrIndicatorCode,
+  type WorkspaceSettings,
+} from "@contract";
 import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../api/errors";
 import { normalizeExtension, normalizeExtensions } from "../../settings/extensions";
 import type { UiPrefs } from "../../store/prefs";
@@ -10,9 +25,38 @@ import type { Failure } from "../EmptyState/EmptyState";
 import { INDICATOR_NAMES } from "../TransportView/indicators";
 
 /** Section des réglages. */
-export type SettingsSection = "display" | "logs" | "tr101290" | "video";
+export type SettingsSection = "display" | "logs" | "tr101290" | "video" | "network" | "workspace" | "ott";
 
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video"];
+/** Ordre des sections (Reglages.dc.html). */
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video", "network", "workspace", "ott"];
+
+/**
+ * Réseau quand la section est absente : `NetworkSettings::default()` du moteur (nombres tirés du
+ * contrat) ; certificats toujours vérifiés par défaut (NET.TLS.02).
+ */
+export const NETWORK_DEFAULTS: NetworkSettings = {
+  connect_timeout_ms: CONNECT_TIMEOUT_MS_DEFAULT,
+  read_timeout_ms: READ_TIMEOUT_MS_DEFAULT,
+  retries: RETRIES_DEFAULT,
+  ca_file: null,
+  insecure_tls: false,
+};
+
+/** Espace de travail quand la section est absente (`WorkspaceSettings::default()`). */
+export const WORKSPACE_DEFAULTS: WorkspaceSettings = { max_size_mib: MAX_SIZE_MIB_DEFAULT };
+
+/**
+ * OTT quand la section est absente (`OttSettings::default()`) : reconstitution cochée
+ * (HLS.RECON.04), tolérance automatique (0).
+ */
+export const OTT_DEFAULTS: OttSettings = { reconstruct: true, align_tolerance_ms: 0 };
+
+/** Réseau en vigueur (défauts si la section est absente). */
+export const networkOf = (s: Settings): NetworkSettings => s.network ?? NETWORK_DEFAULTS;
+/** Espace de travail en vigueur. */
+export const workspaceOf = (s: Settings): WorkspaceSettings => s.workspace ?? WORKSPACE_DEFAULTS;
+/** OTT en vigueur. */
+export const ottOf = (s: Settings): OttSettings => s.ott ?? OTT_DEFAULTS;
 
 /** Format d'export quand la section `[logs]` est absente (`ExportFormat::default()` du moteur). */
 const DEFAULT_EXPORT_FORMAT: ExportFormat = "csv";
@@ -28,7 +72,12 @@ export type NumField =
   | "pcr_interval_ms"
   | "pcr_discontinuity_ms"
   | "pcr_accuracy_ns"
-  | "pts_interval_ms";
+  | "pts_interval_ms"
+  | "connect_timeout_ms"
+  | "read_timeout_ms"
+  | "retries"
+  | "max_size_mib"
+  | "align_tolerance_ms";
 
 /** Plus grande valeur que le type du contrat accepte (u8 ou u32) : au-delà, refusée à la saisie. */
 const U8_MAX = 255;
@@ -45,9 +94,30 @@ const NUMBERS: Record<NumField, { get: (s: Settings) => number; set: (s: Setting
   pcr_discontinuity_ms: tr("pcr_discontinuity_ms"),
   pcr_accuracy_ns: tr("pcr_accuracy_ns"),
   pts_interval_ms: tr("pts_interval_ms"),
+  connect_timeout_ms: {
+    get: (s) => networkOf(s).connect_timeout_ms,
+    set: (s, v) => ({ ...s, network: { ...networkOf(s), connect_timeout_ms: v } }),
+    max: U32_MAX,
+  },
+  read_timeout_ms: {
+    get: (s) => networkOf(s).read_timeout_ms,
+    set: (s, v) => ({ ...s, network: { ...networkOf(s), read_timeout_ms: v } }),
+    max: U32_MAX,
+  },
+  retries: { get: (s) => networkOf(s).retries, set: (s, v) => ({ ...s, network: { ...networkOf(s), retries: v } }), max: U8_MAX },
+  max_size_mib: {
+    get: (s) => workspaceOf(s).max_size_mib,
+    set: (s, v) => ({ ...s, workspace: { ...workspaceOf(s), max_size_mib: v } }),
+    max: U32_MAX,
+  },
+  align_tolerance_ms: {
+    get: (s) => ottOf(s).align_tolerance_ms,
+    set: (s, v) => ({ ...s, ott: { ...ottOf(s), align_tolerance_ms: v } }),
+    max: U32_MAX,
+  },
 };
 
-type TrNumber = Exclude<NumField, "jump_gops" | "mute_after">;
+type TrNumber = Exclude<NumField, "jump_gops" | "mute_after" | "connect_timeout_ms" | "read_timeout_ms" | "retries" | "max_size_mib" | "align_tolerance_ms">;
 
 function tr(k: TrNumber): { get: (s: Settings) => number; set: (s: Settings, v: number) => Settings; max: number } {
   return {
@@ -151,7 +221,37 @@ export function buildSettings(d: Draft, base: Settings): Settings | null {
   // Section `[logs]` absente et rien saisi : laissée absente.
   const untouched = base.logs == null && logs.work_dir === null && logs.export_format === DEFAULT_EXPORT_FORMAT;
   if (!untouched) s = { ...s, logs };
+  // Réseau : fichier de CA saisi sans blancs autour ; vide ⇒ aucun.
+  const net = s.network;
+  if (net != null && typeof net.ca_file === "string") {
+    const ca = net.ca_file.trim();
+    if (ca !== net.ca_file || ca === "") s = { ...s, network: { ...net, ca_file: ca === "" ? null : ca } };
+  }
+  for (const k of OPTIONAL_SECTIONS) s = keepAbsent(s, base, k);
   return s;
+}
+
+/** Sections facultatives des réglages, valant leurs défauts quand elles sont absentes. */
+const OPTIONAL_SECTIONS = ["network", "workspace", "ott"] as const;
+const SECTION_DEFAULTS = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS } as const;
+
+/**
+ * Section `k` absente des réglages relus et laissée à ses défauts dans le dialogue : rendue telle
+ * qu'elle était (absente ou `null`), pour ne rien écrire que le dialogue n'a pas changé.
+ */
+function keepAbsent(s: Settings, base: Settings, k: (typeof OPTIONAL_SECTIONS)[number]): Settings {
+  if (base[k] != null || !sameSection(s[k], SECTION_DEFAULTS[k])) return s;
+  const out: Settings = { ...s };
+  if (Object.hasOwn(base, k)) out[k] = null;
+  else delete out[k];
+  return out;
+}
+
+function sameSection(a: object | null | undefined, b: object): boolean {
+  if (a == null) return true;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  return Object.keys({ ...x, ...y }).every((k) => (x[k] ?? null) === (y[k] ?? null));
 }
 
 /** Erreurs des extensions saisies, par ligne. */
@@ -194,6 +294,15 @@ export function checksOf(section: SettingsSection, d: Draft): { on: boolean[]; s
         on: [d.settings.video.hw_decode === "auto"],
         set: (v) => (x) => ({ ...x, settings: { ...x.settings, video: { ...x.settings.video, hw_decode: v ? "auto" : "off" } } }),
       };
+    // Réseau : « Ignorer les erreurs de certificat » ne se coche jamais en bloc (NET.TLS.02).
+    case "network":
+    case "workspace":
+      return { on: [], set: () => (x) => x };
+    case "ott":
+      return {
+        on: [ottOf(d.settings).reconstruct],
+        set: (v) => (x) => ({ ...x, settings: { ...x.settings, ott: { ...ottOf(x.settings), reconstruct: v } } }),
+      };
   }
 }
 
@@ -207,6 +316,16 @@ export interface SectionProps {
 /** Modification des réglages du brouillon. */
 export function editSettings(edit: SectionProps["edit"], f: (s: Settings) => Settings): void {
   edit((d) => ({ ...d, settings: f(d.settings) }));
+}
+
+/** Modification de la section Réseau du brouillon (défauts si elle est absente). */
+export function editNetwork(edit: SectionProps["edit"], f: (n: NetworkSettings) => NetworkSettings): void {
+  editSettings(edit, (s) => ({ ...s, network: f(networkOf(s)) }));
+}
+
+/** Modification de la section OTT du brouillon (défauts si elle est absente). */
+export function editOtt(edit: SectionProps["edit"], f: (o: OttSettings) => OttSettings): void {
+  editSettings(edit, (s) => ({ ...s, ott: f(ottOf(s)) }));
 }
 
 /** Modification d'un champ numérique saisi. */

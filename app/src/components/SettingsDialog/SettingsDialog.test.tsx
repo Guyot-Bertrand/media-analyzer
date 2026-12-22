@@ -186,16 +186,16 @@ describe("settings dialog", () => {
     renderWithApp(<Harness />, { transport: t });
     const d = await dialog();
     const tabs = within(d).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Affichage", "Journaux", "TS / TR 101 290", "Vidéo"]);
-    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Affichage", "Journaux", "TS / TR 101 290", "Vidéo", "Réseau", "Espace de travail", "OTT"]);
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1]);
     tabs[0]?.focus();
     fireEvent.keyDown(tabs[0] as HTMLElement, { key: "ArrowDown" });
     expect(tabs[1]).toHaveFocus();
     expect(tabs[1]).toHaveAttribute("aria-selected", "true");
     expect(within(d).getByRole("tabpanel")).toHaveAccessibleName("Journaux");
     fireEvent.keyDown(tabs[1] as HTMLElement, { key: "End" });
-    expect(tabs[3]).toHaveFocus();
-    fireEvent.keyDown(tabs[3] as HTMLElement, { key: "ArrowDown" });
+    expect(tabs[6]).toHaveFocus();
+    fireEvent.keyDown(tabs[6] as HTMLElement, { key: "ArrowDown" });
     expect(tabs[0]).toHaveFocus();
   });
 
@@ -292,8 +292,9 @@ describe("settings dialog", () => {
     expect(within(d).queryByText(/fichier journal|Dossier des journaux|réouverture|messages d’information/iu)).toBeNull();
     expect(within(d).queryByTestId("set-soon")).toBeNull();
     expect(d.querySelectorAll('[aria-disabled="true"]')).toHaveLength(0);
-    // Ce qui existe : dossier de travail, seuil de sourdine, format d'export.
-    expect(within(d).getByRole("group", { name: "Dossiers" })).toBeInTheDocument();
+    // Ce qui existe : seuil de sourdine, format d'export ; le dossier de travail est passé dans
+    // Espace de travail.
+    expect(within(d).queryByRole("combobox", { name: "Dossier de travail" })).toBeNull();
     expect(within(d).getByRole("group", { name: "Volume" })).toBeInTheDocument();
     expect(within(d).getByRole("group", { name: "Export" })).toBeInTheDocument();
     expect(within(d).queryByRole("group", { name: "Fichier journal" })).toBeNull();
@@ -314,7 +315,7 @@ describe("settings dialog", () => {
     expect(w?.expected).toEqual({ ...syntheticSettings(), formats: { extensions: { xyz: "ts" } } });
   });
 
-  test("mute threshold and work dir are written in the logs section", async () => {
+  test("mute threshold and work dir (workspace section) are written in the logs settings", async () => {
     const { t } = settingsEngine();
     const host: Host = {
       ...fakeHost,
@@ -335,6 +336,7 @@ describe("settings dialog", () => {
     const n = within(d).getByRole("textbox", { name: /sourdine.*N =/ });
     expect(n).toHaveValue("1000");
     fireEvent.change(n, { target: { value: "50" } });
+    fireEvent.click(within(d).getByRole("tab", { name: "Espace de travail" }));
     const dir = within(d).getByRole("combobox", { name: "Dossier de travail" });
     fireEvent.change(dir, { target: { value: "/tmp/w" } });
     // Dossiers seulement.

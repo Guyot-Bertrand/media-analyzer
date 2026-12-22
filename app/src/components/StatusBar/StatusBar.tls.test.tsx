@@ -25,7 +25,7 @@ test("a TlsInsecure event shows one « certificate ignored » mark, hosts in its
   });
   const mark = screen.getByTestId("status-cert-ignored");
   expect(mark).toHaveTextContent("Certificat ignoré");
-  expect(mark).toHaveAttribute("tabindex", "0");
+  expect(mark.tagName).toBe("BUTTON");
   expect(plain(mark.getAttribute("data-tip"))).toBe(
     "Hôte ouvert malgré une erreur de certificat (« Ignorer les erreurs de certificat », Réglages › Réseau) : packager-lab.local",
   );
