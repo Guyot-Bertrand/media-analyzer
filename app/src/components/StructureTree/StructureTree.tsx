@@ -16,12 +16,14 @@ import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { publishedOf } from "../../store/app";
-import { analysisPending, cancellable, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
+import { analysisPending, cancellable, pendingAction, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { hideUserinfo } from "../OpenUrlDialog/url";
+import { NBSP } from "../SegmentsView/format";
+import type { ManifestRef } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import {
@@ -167,7 +169,13 @@ function stateSummary(node: StructureNode, t: T, n: (v: number) => string): stri
 export type VariantAction = "pending" | { failed: string } | null;
 
 /** Infobulle d'une ligne (une seule, qui dit aussi ce que signale le badge PCR). */
-function rowTip(row: TreeRow, t: T, n: (v: number) => string, action: VariantAction = null): string {
+function rowTip(
+  row: TreeRow,
+  t: T,
+  n: (v: number) => string,
+  action: VariantAction = null,
+  reconstructing = false,
+): string {
   const node = row.node;
   if (node === null) return t("tree-pcr-row-tip");
   const k = node.kind;
@@ -177,7 +185,7 @@ function rowTip(row: TreeRow, t: T, n: (v: number) => string, action: VariantAct
   else if (node.children.length > 0) tip = t("tree-tip-agg", { summary });
   if (k.type === "variant") {
     if (k.error !== null) tip = t("tree-variant-error-tip", { reason: hideUserinfo(k.error) });
-    if (action === "pending") tip = `${t("tree-variant-pending-tip")} — ${tip}`;
+    if (action === "pending") tip = `${t(reconstructing ? "tree-reconstruct-pending-tip" : "tree-variant-pending-tip")} — ${tip}`;
     else if (action !== null) tip = `${t("tree-variant-failed-tip", { reason: action.failed })} — ${tip}`;
     else if (k.analyzed) tip = `${t("tree-variant-analyzed-tip")} — ${tip}`;
   }
@@ -265,6 +273,7 @@ function RowInfo({
   const node = row.node;
   const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
   const index = useApp((s) => s.index);
+  const reconstructing = useApp((s) => pendingAction(s) === "reconstruct");
   if (node === null) return <>{t("tree-pcr-row-info")}</>;
   const k = node.kind;
   const n = (v: number): string => formatInt(v, l);
@@ -322,7 +331,12 @@ function RowInfo({
       return <>{k.live ? `${variants} · ${t("tree-live")}` : variants}</>;
     }
     case "variant": {
-      if (action === "pending") return <span data-testid="tree-variant-state" data-state="pending">{t("tree-variant-pending")}</span>;
+      if (action === "pending")
+        return (
+          <span data-testid="tree-variant-state" data-state="pending">
+            {t(reconstructing ? "tree-reconstruct-pending" : "tree-variant-pending")}
+          </span>
+        );
       if (action !== null)
         return (
           <span className="st-error" data-testid="tree-variant-state" data-state="failed">
@@ -335,18 +349,19 @@ function RowInfo({
             {t("tree-variant-error", { reason: hideUserinfo(k.error) })}
           </span>
         );
-      const parts: string[] = [];
+      // Durées listée et reconstituée (HLS.RECON.07) : la reconstituée seulement une fois mesurée,
+      // sinon le nombre de segments reconstitués (jamais une estimation).
+      const dur = (s: number): string => durationLabel(s).text.replace(/ /g, NBSP);
+      const recon = k.reconstructed ?? 0;
       if (k.listed_s !== null) {
-        const d = durationLabel(k.listed_s);
-        parts.push(t("tree-dur-listed", { duration: d.text }));
+        const listed = dur(k.listed_s);
+        if (k.reconstructed_s !== null) return <>{t("tree-variant-listed-reconstructed", { listed, reconstructed: dur(k.reconstructed_s) })}</>;
+        if (recon > 0) return <>{t("tree-variant-listed-reconstructed-count", { listed, n: recon, count: n(recon) })}</>;
+        return <>{t("tree-variant-listed", { listed })}</>;
       }
-      if (k.reconstructed_s !== null) {
-        const d = durationLabel(k.reconstructed_s);
-        parts.push(t("tree-dur-reconstructed", { duration: d.text }));
-      } else if (k.reconstructed !== null && k.reconstructed > 0) {
-        parts.push(t("tree-segments-reconstructed", { n: k.reconstructed, count: n(k.reconstructed) }));
-      }
-      return parts.length === 0 ? null : <>{parts.join(" + ")}</>;
+      if (k.reconstructed_s !== null) return <>{t("tree-variant-reconstructed", { reconstructed: dur(k.reconstructed_s) })}</>;
+      if (recon > 0) return <>{t("tree-segments-reconstructed", { n: recon, count: n(recon) })}</>;
+      return null;
     }
     case "rendition":
       // Rendu audio analysé : le contenu audio est l'objet de M9.
@@ -390,6 +405,7 @@ function Row({
   const n = (v: number): string => formatInt(v, l);
   const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
   const fileName = useApp((s) => s.session?.file?.name ?? null);
+  const reconstructing = useApp((s) => pendingAction(s) === "reconstruct");
   const node = row.node;
   const kind = node?.kind;
   // Attente de la reconstitution : « en cours », jamais « analysée ».
@@ -403,7 +419,7 @@ function Row({
   if (row.depth < 2 && row.hasChildren) classes.push("st-strong");
   if (analyzed) classes.push("st-analyzed");
   return (
-    <Tooltip content={rowTip(row, t, n, action)}>
+    <Tooltip content={rowTip(row, t, n, action, reconstructing)}>
       <div
         id={domId}
         role="treeitem"
@@ -491,16 +507,40 @@ function Row({
 }
 
 /**
+ * Variante d'une VOD dont les segments non listés ne sont pas encore reconstitués (`reconstructed`
+ * absent) et dont la playlist a été lue : « Reconstituer les segments non listés » lui est proposé
+ * (HLS.RECON.04). Un direct les reconstitue au contrôle, selon le réglage.
+ */
+function canReconstruct(root: StructureNode | null, row: TreeRow): boolean {
+  const k = row.node?.kind;
+  return root?.kind.type === "manifest" && !root.kind.live && k?.type === "variant" && k.error === null && k.reconstructed === null;
+}
+
+/** Playlist d'une ligne de l'arbre d'un manifeste (maître, variante, rendu), ou `null`. */
+function playlistOf(row: TreeRow): ManifestRef | null {
+  const k = row.node?.kind;
+  if (k?.type === "manifest") return { type: "master" };
+  if (k?.type === "variant") return { type: "variant", variant: k.variant };
+  if (k?.type === "rendition" && k.kind !== "closed_captions") return { type: "rendition", rendition: k.rendition };
+  return null;
+}
+
+/**
  * Ligne d'action sous la variante choisie (maquette) : « Analyser cette variante » (absente d'une
- * variante analysée ou injoignable) ; pendant l'attente de la reconstitution, « Annuler ». Les
- * boutons ne prennent pas la tabulation (un seul arrêt : l'arbre), Entrée sur la variante agit.
+ * variante analysée ou injoignable) et, sur une VOD, « Reconstituer les segments non listés » ;
+ * pendant l'attente de la reconstitution, « Annuler ». « Analyser » ne prend pas la tabulation
+ * (Entrée sur la variante l'actionne) ; « Reconstituer » et « Annuler » la prennent.
  */
 function ActionRow({
   row,
   shown,
   action,
   canCancel,
+  busy,
+  canReconstruct: reconstructable,
+  reconstructing,
   onAnalyze,
+  onReconstruct,
   onCancel,
 }: {
   row: TreeRow;
@@ -508,42 +548,87 @@ function ActionRow({
   action: VariantAction;
   /** Le moteur a rendu la session de la variante : seule l'attente qui l'a reçue s'annule. */
   canCancel: boolean;
+  /** Une demande attend déjà (analyse ou reconstitution) : aucune autre ne se lance. */
+  busy: boolean;
+  canReconstruct: boolean;
+  /** L'attente en cours est celle d'une reconstitution demandée. */
+  reconstructing: boolean;
   onAnalyze: () => void;
+  onReconstruct: () => void;
   onCancel: () => void;
 }): JSX.Element | null {
   const t = useT();
   const k = row.node?.kind;
   if (k?.type !== "variant" || !shown) return null;
   const pending = action === "pending";
-  if (!pending && (k.analyzed || k.error !== null)) return null;
-  // « Annuler » n'existe qu'une fois la session de la variante rendue, et à l'autre bord de la ligne :
-  // un double clic sur « Analyser » ne peut pas l'atteindre.
-  if (pending && !canCancel) return null;
-  const icon = pending ? "M6 6l12 12M18 6L6 18" : "M7 5l12 7-12 7z";
+  if (pending) {
+    // « Annuler » n'existe qu'une fois la session de la variante rendue, et à l'autre bord de la
+    // ligne : un double clic sur « Analyser » ne peut pas l'atteindre.
+    if (!canCancel) return null;
+    return (
+      <div role="none" className="st-actionrow st-actionrow-end" style={{ paddingLeft: 8 + (row.depth + 1) * 14 }} data-testid="tree-action-row">
+        <Tooltip content={t(reconstructing ? "tree-reconstruct-cancel-tip" : "tree-analyze-cancel-tip")} shortcut="Esc">
+          <button
+            type="button"
+            className="st-action"
+            tabIndex={0}
+            aria-keyshortcuts="Escape"
+            data-testid="tree-analyze-cancel"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancel();
+            }}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+            {t("tree-analyze-cancel")}
+          </button>
+        </Tooltip>
+      </div>
+    );
+  }
+  const analyzable = !busy && !k.analyzed && k.error === null;
+  if (!analyzable && !reconstructable) return null;
   return (
-    <div role="none" className={pending ? "st-actionrow st-actionrow-end" : "st-actionrow"} style={{ paddingLeft: 8 + (row.depth + 1) * 14 }} data-testid="tree-action-row">
-      <Tooltip
-        content={pending ? t("tree-analyze-cancel-tip") : t("tree-analyze-variant-tip")}
-        {...(pending ? { shortcut: "Esc" } : {})}
-      >
-        <button
-          type="button"
-          className="st-action"
-          tabIndex={pending ? 0 : -1}
-          aria-keyshortcuts={pending ? "Escape" : undefined}
-          data-testid={pending ? "tree-analyze-cancel" : "tree-analyze-variant"}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (pending) onCancel();
-            else onAnalyze();
-          }}
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill={pending ? "none" : "currentColor"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d={icon} />
-          </svg>
-          {pending ? t("tree-analyze-cancel") : t("tree-analyze-variant")}
-        </button>
-      </Tooltip>
+    <div role="none" className="st-actionrow" style={{ paddingLeft: 8 + (row.depth + 1) * 14 }} data-testid="tree-action-row">
+      {analyzable && (
+        <Tooltip content={t("tree-analyze-variant-tip")}>
+          <button
+            type="button"
+            className="st-action"
+            tabIndex={-1}
+            data-testid="tree-analyze-variant"
+            onClick={(e) => {
+              e.stopPropagation();
+              onAnalyze();
+            }}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M7 5l12 7-12 7z" />
+            </svg>
+            {t("tree-analyze-variant")}
+          </button>
+        </Tooltip>
+      )}
+      {reconstructable && (
+        <Tooltip content={t("tree-reconstruct-tip")}>
+          <button
+            type="button"
+            className="st-action"
+            data-testid="tree-reconstruct"
+            onClick={(e) => {
+              e.stopPropagation();
+              onReconstruct();
+            }}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 4v6h6M20 20v-6h-6M5.5 15a7 7 0 0 0 12 2.5M18.5 9a7 7 0 0 0-12-2.5" />
+            </svg>
+            {t("tree-reconstruct")}
+          </button>
+        </Tooltip>
+      )}
     </div>
   );
 }
@@ -574,7 +659,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const searching = useApp((s) => s.reportSearch);
   // Ouverture en cours : l'arbre arrive, ce n'est pas « aucun fichier ».
   const opening = useApp((s) => s.session?.state === "opening");
-  const select = useSelect();
+  const selectStream = useSelect();
   const failureText = useFailureText();
   const treeRef = useRef<HTMLDivElement>(null);
   // Analyse d'une variante demandée (store) : la session de la variante reste en ouverture le temps
@@ -584,11 +669,18 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const pending = useApp(pendingVariant);
   const busy = useApp(analysisPending);
   const canCancel = useApp(cancellable);
+  const reconstructing = useApp((s) => pendingAction(s) === "reconstruct");
   const [cancelFailure, setCancelFailure] = useState<{ session: number | null; message: string } | null>(null);
   const [refusal, setRefusal] = useState<{ session: number; variant: number; message: string } | null>(null);
-  const analyzeVariant = (row: TreeRow): void => {
+  /**
+   * Analyse (`analyze`) ou « Reconstituer les segments non listés » (`reconstruct`, VOD) de la
+   * variante de `row` : même attente, annulable, et même refus dit sur la variante.
+   */
+  const requestVariant = (row: TreeRow, how: "analyze" | "reconstruct"): void => {
     const k = row.node?.kind;
-    if (sessionId === null || k?.type !== "variant" || k.analyzed || k.error !== null || busy) return;
+    if (sessionId === null || k?.type !== "variant" || k.error !== null || busy) return;
+    if (how === "analyze" && k.analyzed) return;
+    if (how === "reconstruct" && !canReconstruct(root, row)) return;
     const session = sessionId;
     const variant = k.variant;
     setRefusal(null);
@@ -599,11 +691,12 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
       if (c.kind.type === "variant" && c.kind.analyzed) previous = { kind: "variant", index: c.kind.variant };
       else if (c.kind.type === "rendition" && c.kind.analyzed) previous = { kind: "rendition", index: c.kind.rendition };
     }
-    store
-      .getState()
-      .analyzeVariant(variant, previous)
-      .catch((e: unknown) => setRefusal({ session, variant, message: hideUserinfo(failureText(asFailure(e)).message) }));
+    const st = store.getState();
+    (how === "reconstruct" ? st.reconstructVariant(variant, previous) : st.analyzeVariant(variant, previous)).catch((e: unknown) =>
+      setRefusal({ session, variant, message: hideUserinfo(failureText(asFailure(e)).message) }),
+    );
   };
+  const analyzeVariant = (row: TreeRow): void => requestVariant(row, "analyze");
   // Abandon de l'attente (Échap, Entrée sur la variante, « Annuler ») : retour à l'analyse d'avant, ou
   // au manifeste seul, sur le même état de manifeste (le moteur garde contrôle et identifiants).
   const cancelWait = (): void => {
@@ -660,6 +753,13 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   }, [activeId, baseId]);
 
   const setActive = (id: string): void => setActiveState({ owner: treeOwner, id });
+  // Choix d'une ligne : un flux devient la sélection ; le manifeste, une variante ou un rendu, la
+  // playlist de la vue Manifeste (UI.MANIFEST.01).
+  const select = (row: TreeRow): void => {
+    const ref = playlistOf(row);
+    if (ref !== null) store.getState().showManifest(ref, null);
+    selectStream(row);
+  };
   const toggle = (row: TreeRow, open?: boolean): void => {
     const ids = new Set(collapsedIds);
     const willOpen = open ?? !row.expanded;
@@ -784,10 +884,19 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                 shown={row.id === activeId || actionOf(row) !== null}
                 action={actionOf(row)}
                 canCancel={canCancel}
+                busy={busy}
+                canReconstruct={!busy && canReconstruct(root, row)}
+                reconstructing={reconstructing}
                 onAnalyze={() => {
                   setActive(row.id);
                   treeRef.current?.focus({ preventScroll: true });
                   analyzeVariant(row);
+                }}
+                onReconstruct={() => {
+                  setActive(row.id);
+                  // Focus rendu à l'arbre ; « Annuler » le prend dès que l'attente est annulable.
+                  treeRef.current?.focus({ preventScroll: true });
+                  requestVariant(row, "reconstruct");
                 }}
                 onCancel={() => {
                   treeRef.current?.focus({ preventScroll: true });
@@ -799,7 +908,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
           </div>
         </Tooltip>
         <div id={descId} className="st-active-desc" data-testid="tree-active-desc" hidden={!focused}>
-          {activeRow === undefined ? "" : rowTip(activeRow, t, n, actionOf(activeRow))}
+          {activeRow === undefined ? "" : rowTip(activeRow, t, n, actionOf(activeRow), reconstructing)}
         </div>
         {cancelFailure !== null && cancelFailure.session === sessionId && (
           <div className="st-alert" role="alert" data-testid="tree-cancel-error">

@@ -1,6 +1,6 @@
 // Données OTT synthétiques des vues Segments et Variantes : segments, événements, synthèse des
 // variantes (4 variantes dont une injoignable, 2 rendus audio) et alignement des segments.
-import type { AlignmentPage, EventView, SegmentView, VariantsSummary } from "@contract";
+import type { AlignmentPage, EventView, ManifestLine, ManifestText, SegmentView, VariantsSummary } from "@contract";
 
 /** Segment synthétique de rang `i` (URI avec identifiants : ils ne doivent jamais apparaître). */
 export function syntheticSegment(i: number, over: Partial<SegmentView> = {}): SegmentView {
@@ -106,4 +106,40 @@ export function syntheticAlignmentPage(): AlignmentPage {
     };
   });
   return { variants: [0, 1, 2], shared: [[], [], []], base: 0, total: rows.length, rows, tolerance_ms: 0 };
+}
+
+/** Ligne d'origine `line` du texte d'une playlist (aucun message, sauf `over`). */
+export function manifestLine(line: number, text: string, over: Partial<ManifestLine> = {}): ManifestLine {
+  return { kind: { type: "original", line }, text, errors: 0, warnings: 0, infos: 0, ...over };
+}
+
+/** Ligne reconstituée du segment `segment` (rang dans la table). */
+export function reconstructedLine(segment: number, text: string): ManifestLine {
+  return { kind: { type: "reconstructed", segment }, text, errors: 0, warnings: 0, infos: 0 };
+}
+
+/**
+ * Texte synthétique d'une playlist de variante : 8 lignes d'origine (une erreur sur la ligne 5),
+ * deux segments reconstitués avant la fenêtre (rangs 0 et 1) et un après (rang 4).
+ */
+export function syntheticManifestText(uri = "https://cdn.example/live/1080p/index.m3u8"): ManifestText {
+  return {
+    uri,
+    lines: [
+      manifestLine(1, "#EXTM3U"),
+      manifestLine(2, "#EXT-X-VERSION:6"),
+      manifestLine(3, "#EXT-X-TARGETDURATION:6"),
+      manifestLine(4, "#EXT-X-MEDIA-SEQUENCE:412"),
+      reconstructedLine(0, "#EXTINF:6.000,"),
+      reconstructedLine(0, "seg_0410.ts"),
+      reconstructedLine(1, "#EXTINF:6.000,"),
+      reconstructedLine(1, "seg_0411.ts"),
+      manifestLine(5, "#EXTINF:6.600,", { errors: 1, warnings: 1 }),
+      manifestLine(6, "seg_0412.ts"),
+      manifestLine(7, "#EXTINF:6.000,"),
+      manifestLine(8, "seg_0413.ts"),
+      reconstructedLine(4, "#EXTINF:6.000,"),
+      reconstructedLine(4, "seg_0414.ts"),
+    ],
+  };
 }

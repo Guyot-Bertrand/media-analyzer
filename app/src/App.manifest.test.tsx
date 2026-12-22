@@ -1,0 +1,207 @@
+// Onglet Manifeste au niveau de l'application (UI.MANIFEST.01, RPT.POS.01, HLS.RECON.07) : à côté de
+// Variantes pour un manifeste seul (Alt+2) ; il suit la playlist choisie dans l'arbre ; un message du
+// rapport qui porte une ligne de manifeste (« 1080p · ligne 5 ») y mène, onglet et ligne ; avec une
+// variante analysée, les messages de ses segments reconstitués portent « R ». L'application suit la
+// langue des réglages : anglais ici (aucun réglage lu).
+import type { ReportRow, Structure } from "@contract";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { App } from "./App";
+import { TransportFailure } from "./api/errors";
+import { covers } from "./test/covers";
+import { FakeTransport } from "./test/fakeTransport";
+import { syntheticReadySession, syntheticStructure } from "./test/fixtures/syntheticEngine";
+import { syntheticAlignmentPage, syntheticManifestText, syntheticVariantsSummary } from "./test/fixtures/syntheticOtt";
+import { syntheticReportRow } from "./test/fixtures/syntheticReport";
+import { ottVariant, syntheticOttTree } from "./test/fixtures/syntheticTree";
+import { installPanelGeometry } from "./test/panelGeometry";
+import { renderWithApp } from "./test/render";
+import { playlistKey } from "./components/ManifestView/manifest";
+
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("./video/gl", () => import("./test/fakeGl"));
+
+/** Transport dont les méthodes sans gestionnaire restent sans réponse (vues sans rapport avec le test). */
+class QuietTransport extends FakeTransport {
+  override async call<M extends Parameters<FakeTransport["call"]>[0]>(
+    method: M,
+    request: Parameters<FakeTransport["call"]>[1],
+  ): ReturnType<FakeTransport["call"]> {
+    try {
+      return await super.call(method, request as never);
+    } catch (e) {
+      if (e instanceof TransportFailure && e.kind === "unknown_method") return new Promise(() => undefined);
+      throw e;
+    }
+  }
+}
+
+const MASTER = {
+  uri: "https://cdn.example/live/master.m3u8",
+  lines: [
+    { kind: { type: "original" as const, line: 1 }, text: "#EXTM3U", errors: 0, warnings: 0, infos: 0 },
+    { kind: { type: "original" as const, line: 2 }, text: "#EXT-X-STREAM-INF:BANDWIDTH=6000000", errors: 0, warnings: 0, infos: 0 },
+    { kind: { type: "original" as const, line: 3 }, text: "1080p/index.m3u8", errors: 0, warnings: 0, infos: 0 },
+  ],
+};
+
+/** Message HLS de manifeste (playlist de la variante 1, ligne 5), ou d'un segment `segment`. */
+function hlsRow(seq: number, over: Partial<ReportRow>): ReportRow {
+  return syntheticReportRow(seq, {
+    family: "hls",
+    sub_family: "Playlist",
+    indicator: null,
+    tr_priority: null,
+    frame: null,
+    offset: null,
+    description: { id: "hls-unknown-tag", params: [["tag", { type: "text", value: "#EXT-X-FOO" }]] },
+    ...over,
+  });
+}
+
+/** Moteur d'un manifeste ouvert (session 1 prête) : arbre, textes, synthèse et rapport donnés. */
+function engine(structure: Structure, report: ReportRow[]): QuietTransport {
+  const transport = new QuietTransport();
+  transport
+    .on("structure", (r) => ({ type: "ready", session: r.session, value: structure }))
+    .on("session", () => syntheticReadySession(1))
+    .on("variants", (r) => ({ type: "ready", session: r.session, value: syntheticVariantsSummary() }))
+    .on("segment_alignment", (r) => ({ type: "ready", session: r.session, value: syntheticAlignmentPage() }))
+    .on("manifest_text", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: playlistKey(r.playlist) === "master" ? MASTER : syntheticManifestText(),
+    }))
+    .on("report_counts", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { errors: report.length, warnings: 0, infos: 0, muted: 0, runs: [0, 1] },
+    }))
+    .on("report_groups", (r) => ({ type: "ready", session: r.session, value: { groups: [], truncated: false, runs: [0, 1] } }))
+    .on("report_page", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { rows: r.from.type === "row" || r.from.type === "start" ? report : [], total: report.length, first_row: 0, runs: [0, 1] },
+    }))
+    .on("select_video", (r) => ({ session: r.session, value: null }));
+  return transport;
+}
+
+let restoreGeometry: () => void = () => undefined;
+let restoreHeight: () => void = () => undefined;
+beforeEach(() => {
+  restoreGeometry = installPanelGeometry();
+  const proto = HTMLElement.prototype;
+  const saved = Object.getOwnPropertyDescriptor(proto, "clientHeight");
+  // Listes virtualisées (rapport, texte du manifeste) : 20 lignes visibles.
+  Object.defineProperty(proto, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return (this.dataset["testid"] ?? "").endsWith("-scroller") ? 440 : 0;
+    },
+  });
+  restoreHeight = () => {
+    if (saved === undefined) Reflect.deleteProperty(proto, "clientHeight");
+    else Object.defineProperty(proto, "clientHeight", saved);
+  };
+});
+afterEach(() => {
+  restoreGeometry();
+  restoreHeight();
+});
+
+const PREFS = { layout: { structure: 20, data: 25, report: 30 }, hidden: { structure: false, data: false, report: false } };
+const READY = { connection: "up" as const, sessionId: 1, session: syntheticReadySession(1) };
+
+const tabIds = (): string[] =>
+  screen
+    .getAllByRole("tab")
+    .filter((t) => t.closest(".tabbar") !== null)
+    .map((t) => t.id.replace(/^tab-/, ""));
+const activeLine = (): HTMLElement | null =>
+  document.getElementById(screen.getByTestId("mf-text-area").getAttribute("aria-activedescendant") ?? "");
+
+test("a manifest has Manifeste next to Variantes; it follows the tree, and a report message with a line leads to it", async () => {
+  covers("UI.MANIFEST.01", "RPT.POS.01");
+  const structure = syntheticOttTree([ottVariant(1), ottVariant(2, { resolution: [1280, 720] })]);
+  const report = [hlsRow(10, { manifest: { playlist: { type: "variant", variant: 1 }, line: 5 } }), hlsRow(11, {})];
+  renderWithApp(<App />, { transport: engine(structure, report), state: READY, prefs: PREFS });
+  await screen.findByTestId("variants-summary");
+  expect(tabIds()).toEqual(["variants", "manifest"]);
+  // Alt+2 : Manifeste, la playlist maître par défaut (aucune variante analysée).
+  fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+  const view = await screen.findByTestId("manifest-view");
+  expect(view).toHaveAttribute("data-playlist", "master");
+  await waitFor(() => expect(screen.getAllByTestId("mf-line")).toHaveLength(3));
+  // Variante choisie dans l'arbre : la vue la montre.
+  const variantRow = screen.getAllByTestId("tree-row").find((r) => r.dataset["node"] === "variant:1");
+  if (variantRow === undefined) throw new Error("variante absente de l'arbre");
+  fireEvent.click(variantRow);
+  await waitFor(() => expect(screen.getByTestId("manifest-view")).toHaveAttribute("data-playlist", "variant:1"));
+  await waitFor(() => expect(screen.getAllByTestId("mf-line")).toHaveLength(14));
+  // Retour à Variantes, puis message du rapport à ligne de manifeste : « 1080p · ligne 5 ».
+  fireEvent.click(document.getElementById("tab-variants") as HTMLElement);
+  await screen.findByTestId("variants-summary");
+  fireEvent.click(screen.getByTestId("report-group"));
+  const row = await waitFor(() => {
+    const r = screen.getAllByTestId("report-row").find((x) => x.dataset["seq"] === "10");
+    if (r === undefined) throw new Error("message absent");
+    return r;
+  });
+  const position = within(row).getByTestId("report-pos-manifest");
+  // L'application suit la langue des réglages (anglais sans réglage lu, comme ici).
+  expect(position).toHaveTextContent("1080p · line 5");
+  expect(position).toHaveAttribute("tabindex", "-1");
+  // Un message sans position de manifeste n'a pas de lien.
+  const other = screen.getAllByTestId("report-row").find((x) => x.dataset["seq"] === "11") as HTMLElement;
+  expect(within(other).queryByTestId("report-pos-manifest")).toBeNull();
+  // Entrée sur le message (clavier du rapport) : onglet Manifeste, ligne 5 active, focus gardé au rapport.
+  const grid = screen.getByTestId("report-table");
+  act(() => grid.focus());
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  fireEvent.keyDown(grid, { key: "Enter" });
+  await waitFor(() => expect(document.getElementById("tab-manifest")).toHaveAttribute("aria-selected", "true"));
+  await waitFor(() => expect(activeLine()).toHaveAttribute("data-line", "5"));
+  expect(screen.getByTestId("manifest-view")).toHaveAttribute("data-playlist", "variant:1");
+  expect(grid).toHaveFocus();
+  // Le lien fait de même depuis un autre onglet ; le focus revient au rapport, jamais sur body.
+  fireEvent.click(document.getElementById("tab-variants") as HTMLElement);
+  await screen.findByTestId("variants-summary");
+  fireEvent.click(within(screen.getAllByTestId("report-row").find((x) => x.dataset["seq"] === "10") as HTMLElement).getByTestId("report-pos-manifest"));
+  await waitFor(() => expect(document.getElementById("tab-manifest")).toHaveAttribute("aria-selected", "true"));
+  await waitFor(() => expect(activeLine()).toHaveAttribute("data-line", "5"));
+  expect(document.activeElement).not.toBe(document.body);
+  expect(screen.getByTestId("report-table")).toHaveFocus();
+});
+
+test("with an analyzed variant, Manifeste is Alt+6 and messages of reconstructed segments carry R", async () => {
+  covers("HLS.RECON.07", "UI.MANIFEST.01", "RPT.POS.01");
+  const structure = syntheticOttTree([
+    ottVariant(1, { analyzed: true, reconstructed: 3 }, "ok", syntheticStructure().root.children),
+    ottVariant(2, { resolution: [1280, 720] }),
+  ]);
+  // Rangs 0, 1 et 4 reconstitués (texte synthétique), 2 listé.
+  const report = [hlsRow(20, { segment: 0 }), hlsRow(21, { segment: 2 }), hlsRow(22, { segment: 4 }), hlsRow(23, {})];
+  const transport = engine(structure, report);
+  renderWithApp(<App />, { transport, state: READY, prefs: PREFS });
+  // Session prête annoncée : sa première vidéo est sélectionnée.
+  await act(async () => {
+    transport.emit({ type: "session", session: 1, state: "ready", error: null });
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "segments", "manifest", "variants"]));
+  fireEvent.click(screen.getByTestId("report-group"));
+  await waitFor(() => expect(screen.getAllByTestId("report-row")).toHaveLength(4));
+  const marked = (seq: number): boolean =>
+    within(screen.getAllByTestId("report-row").find((x) => x.dataset["seq"] === String(seq)) as HTMLElement).queryByTestId("report-recon") !== null;
+  await waitFor(() => expect(marked(20)).toBe(true));
+  expect(marked(22)).toBe(true);
+  expect(marked(21)).toBe(false);
+  expect(marked(23)).toBe(false);
+  const mark = within(screen.getAllByTestId("report-row").find((x) => x.dataset["seq"] === "20") as HTMLElement).getByTestId("report-recon");
+  expect(mark).toHaveAccessibleName("reconstructed");
+  expect(mark.getAttribute("data-tip")).toContain("reconstructed segment");
+  // Alt+6 : Manifeste, la variante analysée par défaut.
+  fireEvent.keyDown(window, { key: "6", code: "Digit6", altKey: true });
+  await waitFor(() => expect(screen.getByTestId("manifest-view")).toHaveAttribute("data-playlist", "variant:1"));
+});

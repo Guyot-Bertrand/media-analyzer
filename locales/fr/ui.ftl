@@ -677,8 +677,18 @@ tree-variant-error = Playlist injoignable : { $reason }
 tree-variant-error-tip = Playlist de la variante injoignable : { $reason }
 tree-variant-failed = Analyse refusée : { $reason }
 tree-variant-failed-tip = Analyse de la variante refusée : { $reason }
-tree-dur-listed = durée listée : { $duration }
-tree-dur-reconstructed = reconstituée : { $duration }
+tree-variant-listed = { $listed } listée
+tree-variant-reconstructed = { $reconstructed } reconstituées
+tree-variant-listed-reconstructed = { $listed } listée + { $reconstructed } reconstituées
+tree-variant-listed-reconstructed-count = { $listed } listée + { $n ->
+    [one] { $count } segment reconstitué
+   *[other] { $count } segments reconstitués
+}
+tree-reconstruct = Reconstituer les segments non listés
+tree-reconstruct-tip = Chercher sur le serveur les segments de cette VOD absents de la playlist, puis analyser la variante avec eux (Réglages › OTT)
+tree-reconstruct-cancel-tip = Abandonner la reconstitution et revenir à l’analyse précédente
+tree-reconstruct-pending = Reconstitution des segments non listés…
+tree-reconstruct-pending-tip = Reconstitution demandée : la variante est analysée avec les segments retrouvés une fois la recherche finie
 tree-segments-reconstructed = { $n ->
     [one] { $count } segment reconstitué
    *[other] { $count } segments reconstitués
@@ -1547,3 +1557,69 @@ al-out-elsewhere = { $n ->
     [one] { $count } hors tolérance, sur une autre page
    *[other] { $count } hors tolérance, sur d’autres pages
 }
+
+## Onglet Manifeste (UI.MANIFEST.01, HLS.RECON.07, RPT.POS.01)
+
+tab-manifest = Manifeste
+tab-manifest-tip = Texte du manifeste avec les messages en marge et les segments reconstitués
+manifest-toolbar = Outils de la vue Manifeste
+manifest-playlist = Playlist affichée
+manifest-playlist-tip = Playlist maître, variante ou rendu ; le choix suit aussi la sélection dans l’arbre (flèches pour changer)
+manifest-playlist-item-tip = Afficher la playlist { $playlist }
+manifest-pl-master = Maître
+manifest-pl-rendition = Rendu { $number }
+manifest-show-reconstructed = Afficher les lignes reconstituées
+manifest-show-reconstructed-tip = Insère à leur place les segments trouvés sur le serveur, en lignes synthétiques non numérotées. Décoché : texte d’origine exact.
+manifest-readonly = Texte d’origine · lecture seule
+manifest-readonly-tip = Le texte reçu du serveur n’est jamais modifié ; les lignes ajoutées par l’analyse sont marquées et non numérotées, et les identifiants des URL (utilisateur et mot de passe) sont masqués
+manifest-lines = { $n ->
+    [one] { $count } ligne
+   *[other] { $count } lignes
+}
+manifest-copy = Copier
+manifest-copy-tip = Copier le texte d’origine (sans les lignes reconstituées ni les identifiants des URL)
+manifest-copied = Texte copié
+manifest-copy-failed = Copie impossible
+manifest-count-errors = { $n ->
+    [0] aucune erreur
+    [one] { $count } erreur
+   *[other] { $count } erreurs
+} sur les lignes de cette playlist
+manifest-count-warnings = { $n ->
+    [0] aucun avertissement
+    [one] { $count } avertissement
+   *[other] { $count } avertissements
+} sur les lignes de cette playlist
+manifest-count-infos = { $n ->
+    [0] aucune information
+    [one] { $count } information
+   *[other] { $count } informations
+} sur les lignes de cette playlist
+manifest-text = Texte de la playlist { $playlist }
+manifest-text-tip = Flèches, Page préc./suiv., Début et Fin pour parcourir ; Entrée sur une ligne à messages : les voir dans le rapport ; Entrée, ← ou → sur un bloc reconstitué : le déplier ou le replier
+manifest-reconstructed-mark = reconstitué
+manifest-reconstructed-tip = Ligne synthétique : segment trouvé sur le serveur, absent de la playlist (non numérotée)
+manifest-block = { $n ->
+    [one] { $count } segment reconstitué
+   *[other] { $count } segments reconstitués
+}
+manifest-margin-tip = Ligne { $line } : { $errors ->
+    [0] aucune erreur
+    [one] 1 erreur
+   *[other] { $errors } erreurs
+}, { $warnings ->
+    [0] aucun avertissement
+    [one] 1 avertissement
+   *[other] { $warnings } avertissements
+}, { $infos ->
+    [0] aucune information
+    [one] 1 information
+   *[other] { $infos } informations
+}. Clic : le message le plus grave de la ligne dans le rapport
+manifest-reveal-none = Aucun message de la ligne { $line } dans le rapport
+manifest-legend-line = n° de ligne du fichier
+manifest-legend-margin = messages du rapport sur la ligne (clic : les voir dans le rapport)
+report-pos-manifest = { $playlist } · ligne { $line }
+report-pos-manifest-tip = Ouvrir la vue Manifeste sur cette ligne
+report-reconstructed = reconstitué
+report-reconstructed-tip = Concerne un segment reconstitué (hors du manifeste)

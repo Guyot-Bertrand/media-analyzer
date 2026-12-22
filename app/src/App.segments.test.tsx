@@ -136,14 +136,15 @@ function tooltipOf(id: string): string {
 }
 
 test("a manifest opens on Variantes; the wait keeps it; an analyzed variant adds Segments, each with the Alt+n of its rank", async () => {
-  covers("UI.SEG.TAB.01");
+  covers("UI.SEG.TAB.01", "UI.MANIFEST.01");
   const e = engine();
   renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
-  // Manifeste seul : Variantes, seul et ouvert.
+  // Manifeste seul : Variantes ouvert, puis Manifeste.
   await screen.findByTestId("variants-summary");
-  expect(tabIds()).toEqual(["variants"]);
+  expect(tabIds()).toEqual(["variants", "manifest"]);
   expect(document.getElementById("tab-variants")).toHaveAttribute("aria-selected", "true");
   expect(tooltipOf("variants")).toContain("Alt+1");
+  expect(tooltipOf("manifest")).toContain("Alt+2");
   await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(4));
   // Analyse depuis la synthèse : l'attente garde l'onglet et montre « Annuler » sur la ligne.
   const analyze = screen.getAllByTestId("vs-analyze").find((b) => b.dataset["variant"] === "1");
@@ -154,12 +155,12 @@ test("a manifest opens on Variantes; the wait keeps it; an analyzed variant adds
   expect(await screen.findByTestId("vs-cancel")).toBeInTheDocument();
   // La vue remontée le temps que l'arbre de la session ouverte arrive : « Annuler » garde le focus.
   await waitFor(() => expect(screen.getByTestId("vs-cancel")).toHaveFocus());
-  expect(tabIds()).toEqual(["variants"]);
+  expect(tabIds()).toEqual(["variants", "manifest"]);
   expect(screen.queryByTestId("welcome")).toBeNull();
-  // Variante prête : onglets de la vidéo, puis Segments et Variantes, au raccourci de leur rang ;
+  // Variante prête : onglets de la vidéo, puis Segments, Manifeste et Variantes, au raccourci de leur rang ;
   // Variantes reste actif (l'analyse y a été lancée, Ruling 29) et le focus va à la ligne analysée.
   await e.finish(id);
-  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "segments", "variants"]));
+  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "segments", "manifest", "variants"]));
   expect(document.getElementById("tab-variants")).toHaveAttribute("aria-selected", "true");
   expect(screen.queryByTestId("welcome")).toBeNull();
   await waitFor(() => {
@@ -169,13 +170,14 @@ test("a manifest opens on Variantes; the wait keeps it; an analyzed variant adds
   });
   expect(document.activeElement).toHaveAttribute("aria-current", "true");
   expect(tooltipOf("segments")).toContain("Alt+5");
-  expect(tooltipOf("variants")).toContain("Alt+6");
+  expect(tooltipOf("manifest")).toContain("Alt+6");
+  expect(tooltipOf("variants")).toContain("Alt+7");
   fireEvent.keyDown(window, { key: "5", code: "Digit5", altKey: true });
   await screen.findByTestId("segments-view");
   expect(document.getElementById("tab-segments")).toHaveAttribute("aria-selected", "true");
 });
 
-test("a local TS has neither Segments nor Variantes", async () => {
+test("a local TS has neither Segments, Manifeste nor Variantes", async () => {
   covers("UI.SEG.TAB.01");
   const transport = new QuietTransport()
     .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
@@ -190,4 +192,5 @@ test("a local TS has neither Segments nor Variantes", async () => {
   await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate"]));
   expect(screen.queryByTestId("variants-summary")).toBeNull();
   expect(screen.queryByTestId("segments-view")).toBeNull();
+  expect(screen.queryByTestId("manifest-view")).toBeNull();
 });

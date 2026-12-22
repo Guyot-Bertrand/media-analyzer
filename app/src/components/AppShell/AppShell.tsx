@@ -49,6 +49,9 @@ import { useStructure } from "../StructureTree/useStructure";
 import { LED_OF_STATE } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
 import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
+import { ManifestView } from "../ManifestView/ManifestView";
+import { useReconstructed } from "../ManifestView/useReconstructed";
+import type { ReportOtt } from "../ReportTable/ReportTable";
 import { analysisPending } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -246,6 +249,20 @@ export function AppShell(): JSX.Element {
     ...(analyzedNode === null ? {} : { segments: LED_OF_STATE[analyzedNode.state] }),
   };
   const [chosenTab, setChosenTab] = useState<string | null>(null);
+  // Rapport d'un manifeste (RPT.POS.01, HLS.RECON.07) : un message de manifeste ouvre la vue
+  // Manifeste à sa ligne ; les messages des segments reconstitués sont marqués.
+  const reconstructed = useReconstructed(analyzedNode);
+  const reportOtt: ReportOtt | null =
+    manifest === null
+      ? null
+      : {
+          manifest,
+          reconstructed,
+          openManifest: (pos) => {
+            store.getState().showManifest(pos.playlist, pos.line);
+            setChosenTab("manifest");
+          },
+        };
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
     tabs.find((tab) => tab.available)?.id ??
@@ -435,6 +452,7 @@ export function AppShell(): JSX.Element {
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
                         {activeTab === "segments" && <SegmentsView compact={narrow} />}
+                        {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
                         {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
                       </div>
                     </Tooltip>
@@ -459,7 +477,7 @@ export function AppShell(): JSX.Element {
           <Panel id="report" className="shell-panel">
             {!hidden.report && (
               <Region id="panel-report" labelId="region-report">
-                <ReportTable onHide={() => togglePanel("report")} />
+                <ReportTable onHide={() => togglePanel("report")} ott={reportOtt} />
               </Region>
             )}
           </Panel>

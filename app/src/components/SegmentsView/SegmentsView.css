@@ -173,7 +173,7 @@
 .sg-row.sg-reconstructed .sg-c-uri,
 .sg-row.sg-reconstructed .sg-origin {
   font-style: italic;
-  color: var(--origin-reconstructed);
+  color: var(--origin-reconstructed-text);
 }
 
 .sg-none {
@@ -230,7 +230,7 @@
 .sg-row.sg-reconstructed .sg-origin-chip,
 .sg-reconstructed-sample .sg-origin-chip {
   border-color: var(--origin-reconstructed);
-  color: var(--origin-reconstructed);
+  color: var(--origin-reconstructed-text);
 }
 
 .sg-state,
@@ -274,7 +274,7 @@
   padding: 0 4px;
   font-style: italic;
   background: repeating-linear-gradient(135deg, var(--origin-reconstructed-hatch) 0 1px, transparent 1px 6px);
-  color: var(--origin-reconstructed);
+  color: var(--origin-reconstructed-text);
 }
 
 .sg-link {

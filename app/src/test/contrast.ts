@@ -26,6 +26,22 @@ export function contrast(fg: string, bg: string): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
+/**
+ * Couleur `rgba(r, g, b, a)` posée sur le fond opaque `bg` (`#rrggbb`) : couleur obtenue, en
+ * hexadécimal (fond hachuré ou teinté d'un jeton translucide).
+ */
+export function over(color: string, bg: string): string {
+  const m = /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)$/.exec(color.trim());
+  if (m === null) throw new Error(`couleur non rgba : ${color}`);
+  const a = Number(m[4]);
+  const base = channels(bg);
+  const hex = [1, 2, 3]
+    .map((k, i) => Math.round(a * Number(m[k]) + (1 - a) * (base[i] ?? 0) * 255))
+    .map((v) => v.toString(16).padStart(2, "0"))
+    .join("");
+  return `#${hex}`;
+}
+
 export type ThemeName = "dark" | "light";
 
 /**

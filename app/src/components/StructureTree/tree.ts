@@ -271,7 +271,7 @@ export function rowLed(row: TreeRow): LedState | null {
 type Variant = Extract<NodeKind, { type: "variant" }>;
 
 /** Débit d'une variante : « 6 Mb/s », « 800 kb/s » (unités normatives, jamais traduites). */
-function bandwidthLabel(bits: number, l: "fr" | "en"): string {
+export function bandwidthLabel(bits: number, l: "fr" | "en"): string {
   return bits >= 1_000_000 ? `${formatTrimmed(bits / 1_000_000, l)} Mb/s` : `${formatInt(Math.round(bits / 1000), l)} kb/s`;
 }
 

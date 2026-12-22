@@ -42,7 +42,9 @@ const READY = {
   selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
 };
 
-function engine(o: { segments?: number; missing?: number; events?: number; alignmentTotal?: number; frameError?: boolean } = {}) {
+function engine(
+  o: { segments?: number; missing?: number; reconstructed?: number[]; events?: number; alignmentTotal?: number; frameError?: boolean } = {},
+) {
   const total = o.segments ?? 450;
   const transport = new FakeTransport()
     .on("segments", (r) => ({
@@ -52,7 +54,10 @@ function engine(o: { segments?: number; missing?: number; events?: number; align
         total,
         rows: Array.from({ length: Math.max(0, Math.min(r.count, total - r.from)) }, (_, k) => {
           const i = r.from + k;
-          return i === o.missing ? seg(i, { state: "missing", error: "404", size: null, led: "error", first_frame: null }) : seg(i);
+          if (i === o.missing) return seg(i, { state: "missing", error: "404", size: null, led: "error", first_frame: null });
+          // Segment reconstitué indexé : durée mesurée, début inconnu.
+          if (o.reconstructed?.includes(i) === true) return seg(i, { reconstructed: true, measured: true, duration_s: 5.96, start_s: null });
+          return seg(i);
         }),
       },
     }))
@@ -120,6 +125,25 @@ const segRow = (i: number): HTMLElement => {
 };
 
 describe("segments table", () => {
+  test("the origin column tells listed from reconstructed segments, with their style, a measured duration after ≈ and a legend", async () => {
+    covers("HLS.RECON.07", "UI.SEG.TAB.01");
+    renderWithApp(<SegmentsView />, { transport: engine({ reconstructed: [0, 1] }), state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    const heads = within(screen.getByTestId("seg-table")).getAllByRole("columnheader").map((h) => h.textContent);
+    expect(heads[2]).toBe("Origine");
+    const cells = (i: number): (string | null)[] => within(segRow(i)).getAllByRole("gridcell").map((c) => c.textContent);
+    expect(segRow(0)).toHaveAttribute("data-origin", "reconstructed");
+    expect(segRow(0)).toHaveClass("sg-reconstructed");
+    expect(cells(0)[2]).toBe("Rreconstitué");
+    expect(cells(0)[5]).toBe("≈\u00a05,960\u00a0s");
+    expect(segRow(2)).toHaveAttribute("data-origin", "listed");
+    expect(segRow(2)).not.toHaveClass("sg-reconstructed");
+    expect(cells(2)[2]).toBe("Llisté");
+    expect(cells(2)[5]).toBe("6,000\u00a0s");
+    expect(screen.getByTestId("seg-segments")).toHaveTextContent("reconstitué");
+    expect(screen.getByTestId("seg-segments").querySelector(".sg-reconstructed-sample")).not.toBeNull();
+  });
+
   test("pages of 200 rows: the next page is read when the table scrolls to it", async () => {
     covers("UI.SEG.TAB.01", "SEG.TABLE.01");
     const transport = engine();
