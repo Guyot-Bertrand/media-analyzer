@@ -89,6 +89,13 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null): string {
       return t("tree-raw-es", { codec: VIDEO_SHORT[k.codec] });
     case "other":
       return fileName ?? k.name;
+    // Contenu OTT (M8a) : libellés provisoires, la vue dédiée vient avec l'interface de M8a.
+    case "manifest":
+      return t("tree-manifest");
+    case "variant":
+      return t("tree-variant", { number: k.variant });
+    case "rendition":
+      return k.name;
     case "stream": {
       // Transport seul (dit par le moteur) : libellé générique, mention sur la ligne d'information.
       if (isNotAnalysed(node)) return kindName(node, t);
