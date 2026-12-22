@@ -25,7 +25,12 @@ pub struct UiStep {
 }
 
 /// Étapes du pont : « sans objet » tant que `app/tests/bridge/` n'a aucun test (Tâche 5).
-const BRIDGE_STEPS: [&str; 3] = ["build ma-bridge", "build app", "playwright bridge"];
+const BRIDGE_STEPS: [&str; 4] = [
+    "build ma-bridge",
+    "build test-http-server",
+    "build app",
+    "playwright bridge",
+];
 
 /// Étapes de la fenêtre Tauri : « sans objet » tant que `app/tests/tauri/` n'a aucun `*.e2e.ts`.
 const TAURI_STEPS: [&str; 2] = ["build media-analyzer", "bout en bout Tauri"];
@@ -81,6 +86,7 @@ pub type Produced = Option<Vec<(Level, PathBuf)>>;
 /// tests de la fenêtre avec le binaire `media-analyzer` du banc (`MA_E2E_BIN`) et `dist/`
 /// (`MA_E2E_STATIC`) ; leur pseudo-langue (`pseudo.e2e.ts`) sert `dist-mock/`, à côté de `dist/`,
 /// construit plus tôt par l'étape « build mock ».
+#[allow(clippy::too_many_lines)]
 pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
     let app = root.join("app");
     let npm = |name: &'static str, args: &[&str]| UiStep {
@@ -112,6 +118,28 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
             cwd: root.to_path_buf(),
             env: Vec::new(),
         },
+        // Serveur HTTP local des parcours OTT (`hls.spec.ts`, `hls.e2e.ts`) : corpus HLS servi en
+        // local, aucune requête vers Internet.
+        UiStep {
+            name: "build test-http-server",
+            program: "cargo",
+            args: [
+                "build",
+                "-p",
+                "ma-testkit",
+                "--features",
+                "http",
+                "--bin",
+                "test-http-server",
+                "--target-dir",
+            ]
+            .iter()
+            .map(|a| (*a).to_owned())
+            .chain([e2e_target(root).to_string_lossy().into_owned()])
+            .collect(),
+            cwd: root.to_path_buf(),
+            env: Vec::new(),
+        },
         npm("build app", &["run", "build"]),
         UiStep {
             env: vec![
@@ -122,6 +150,10 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
                 (
                     "MA_CORPUS_DIR".to_owned(),
                     corpus.to_string_lossy().into_owned(),
+                ),
+                (
+                    "MA_TEST_HTTP_SERVER".to_owned(),
+                    e2e_http_server_bin(root).to_string_lossy().into_owned(),
                 ),
             ],
             ..npm("playwright bridge", &["run", "e2e:bridge"])
@@ -153,6 +185,10 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
                 (
                     "MA_CORPUS_DIR".to_owned(),
                     corpus.to_string_lossy().into_owned(),
+                ),
+                (
+                    "MA_TEST_HTTP_SERVER".to_owned(),
+                    e2e_http_server_bin(root).to_string_lossy().into_owned(),
                 ),
             ],
             ..npm("bout en bout Tauri", &["run", "e2e:tauri"])
@@ -570,6 +606,12 @@ fn bridge_bin(root: &Path, release: bool) -> PathBuf {
     target_dir(root)
         .join(if release { "release" } else { "debug" })
         .join("ma-bridge")
+}
+
+/// Serveur HTTP de test des parcours OTT (`test-http-server` de `ma-testkit`, feature `http`),
+/// construit à côté du pont du banc.
+pub fn e2e_http_server_bin(root: &Path) -> PathBuf {
+    e2e_target(root).join("debug").join("test-http-server")
 }
 
 /// Dossier de construction à part du pont du banc (`<target>/e2e`) : son binaire porte le crochet
@@ -1009,6 +1051,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn ui_steps_run_in_order() {
         let root = Path::new("/repo");
         let steps = ci_steps(root, Path::new("/corpus"));
@@ -1023,6 +1066,7 @@ mod tests {
                 "build mock",
                 "playwright mock",
                 "build ma-bridge",
+                "build test-http-server",
                 "build app",
                 "playwright bridge",
                 "build media-analyzer",
@@ -1031,11 +1075,12 @@ mod tests {
         );
         let app = root.join("app");
         for s in &steps {
-            let expected_cwd = if s.name == "build ma-bridge" || s.name == "build media-analyzer" {
-                root
-            } else {
-                &app
-            };
+            let expected_cwd =
+                if s.name.starts_with("build ") && !matches!(s.name, "build mock" | "build app") {
+                    root
+                } else {
+                    &app
+                };
             assert_eq!(s.cwd, expected_cwd, "{}", s.name);
         }
         let args = |n: &str| steps.iter().find(|s| s.name == n).unwrap().args.clone();
@@ -1064,8 +1109,27 @@ mod tests {
                     e2e_bridge_bin(root).to_string_lossy().into_owned()
                 ),
                 ("MA_CORPUS_DIR".to_owned(), "/corpus".to_owned()),
+                (
+                    "MA_TEST_HTTP_SERVER".to_owned(),
+                    e2e_http_server_bin(root).to_string_lossy().into_owned()
+                ),
             ]
         );
+        assert_eq!(
+            args("build test-http-server"),
+            [
+                "build",
+                "-p",
+                "ma-testkit",
+                "--features",
+                "http",
+                "--bin",
+                "test-http-server",
+                "--target-dir",
+                &e2e_target(root).to_string_lossy()
+            ]
+        );
+        assert!(e2e_http_server_bin(root).ends_with("e2e/debug/test-http-server"));
         assert_eq!(env("playwright mock"), Vec::<(String, String)>::new());
         // Fenêtre Tauri : binaire du banc à part (`<target>/e2e`), `dist/`, corpus.
         assert_eq!(
@@ -1089,6 +1153,10 @@ mod tests {
                 ),
                 ("MA_E2E_STATIC".to_owned(), "/repo/app/dist".to_owned()),
                 ("MA_CORPUS_DIR".to_owned(), "/corpus".to_owned()),
+                (
+                    "MA_TEST_HTTP_SERVER".to_owned(),
+                    e2e_http_server_bin(root).to_string_lossy().into_owned()
+                ),
             ]
         );
         assert!(TAURI_STEPS.iter().all(|b| names(&steps).contains(b)));
@@ -1135,7 +1203,7 @@ mod tests {
         .unwrap();
         let ran = ran.into_inner();
         let names: Vec<&str> = ran.iter().map(|(n, _)| *n).collect();
-        assert_eq!(&names[names.len() - 3..], BRIDGE_STEPS);
+        assert_eq!(&names[names.len() - 4..], BRIDGE_STEPS);
         let extra = |n: &str| ran.iter().find(|(m, _)| *m == n).unwrap().1.clone();
         assert_eq!(
             extra("build ma-bridge"),

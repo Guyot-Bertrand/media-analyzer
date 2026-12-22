@@ -79,3 +79,32 @@ fn binary_tls_announces_ca() {
     assert!(status.success());
     assert!(!ca.exists(), "PEM de l'autorité supprimé à l'arrêt");
 }
+
+/// Une faute posée sur `*` vaut pour toutes les requêtes, en plus de celles du chemin.
+#[test]
+fn fault_on_every_path() {
+    use ma_testkit::http::{Fault, TestServer};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), b"0123456789").unwrap();
+    std::fs::write(dir.path().join("b.ts"), b"0123456789").unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    server.fault("*", Fault::Status(503));
+    server.fault("/b.ts", Fault::NoHead);
+    let status = |method: &str, path: &str| {
+        let mut s = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            s,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        resp.lines().next().unwrap_or_default().to_owned()
+    };
+    assert_eq!(status("GET", "/a.ts"), "HTTP/1.1 503 Service Unavailable");
+    assert_eq!(status("GET", "/b.ts"), "HTTP/1.1 503 Service Unavailable");
+    server.clear_faults("*");
+    assert_eq!(status("GET", "/a.ts").split(' ').nth(1), Some("200"));
+    assert_eq!(status("HEAD", "/b.ts").split(' ').nth(1), Some("405"));
+}

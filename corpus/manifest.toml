@@ -2134,3 +2134,136 @@ afd = 10
 [[file.tr_gap]]
 ind = "2.3a"
 reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# M8a, Tâche 20 : corpus HLS (dossiers servis par `test-http-server` dans les tests e2e et les mesures).
+# `hls_ts_ref` : 2 variantes (640×360 à 1 Mb/s, 320×180 à 400 kb/s) de `testsrc2` numéroté (même numéro
+# d'image dans les deux), 6 segments de 2 s coupés sur des IDR par le muxeur `hls` de FFmpeg
+# (`-var_stream_map`, VOD), piste AAC multiplexée dans chaque variante. Dossier `hls_ts_ref/` :
+# `master.m3u8`, `v<n>/index.m3u8`, `v<n>/seg<k>.ts`. La génération vérifie les playlists, une image
+# clé en tête de chaque segment, codec, taille, piste AAC et nombre d'images par variante.
+[[file]]
+name = "hls_ts_ref"
+file = "hls_ts_ref/master.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["hls", "audio"]
+big = false
+bitrate = "1M"
+
+[file.hls]
+segments = 6
+segment_s = 2
+
+[[file.variant]]
+size = "640x360"
+bitrate = "1M"
+
+[[file.variant]]
+size = "320x180"
+bitrate = "400k"
+
+# `hls_ts_faults` : `hls_ts_ref` dont les playlists et les segments sont réécrits (défauts dans l'ordre) :
+# segment 3 de la variante 0 retiré du dossier (toujours listé), `EXTINF` du segment 1 de la variante 0
+# porté à 3,5 s (durée cible 2 s), `EXT-X-ENDLIST` retiré de la variante 1 (toujours `VOD`), date de
+# programme et `EXT-X-DATERANGE` de 4 s au segment 2 de la variante 0, `EXT-X-CUE-OUT` de 4 s au segment 4
+# et `EXT-X-CUE-IN` après le dernier, variante 1 décalée d'une demi-seconde (PCR, PTS et DTS + 45 000).
+[[file]]
+name = "hls_ts_faults"
+file = "hls_ts_faults/master.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["hls", "audio", "hls_faults"]
+big = false
+derived_from = "hls_ts_ref"
+
+[file.hls]
+segments = 6
+segment_s = 2
+
+[[file.variant]]
+size = "640x360"
+bitrate = "1M"
+
+[[file.variant]]
+size = "320x180"
+bitrate = "400k"
+
+[[file.hls_fault]]
+kind = "removed"
+variant = 0
+segment = 3
+
+[[file.hls_fault]]
+kind = "extinf"
+variant = 0
+segment = 1
+value = 3.5
+
+[[file.hls_fault]]
+kind = "no_endlist"
+variant = 1
+
+[[file.hls_fault]]
+kind = "daterange"
+variant = 0
+segment = 2
+value = 4.0
+
+[[file.hls_fault]]
+kind = "cue_out"
+variant = 0
+segment = 4
+value = 4.0
+
+[[file.hls_fault]]
+kind = "cue_in"
+variant = 0
+segment = 6
+
+[[file.hls_fault]]
+kind = "shift"
+variant = 1
+value = 45000
+
+# `hls_ts_window` : cas de reconstitution du porteur. Une variante (640×360 à 1 Mb/s, piste AAC) de 30
+# segments de 2 s sur le disque ; la playlist média, en direct (ni type, ni fin de liste), n'en liste que
+# 6 au milieu (12 à 17, `EXT-X-MEDIA-SEQUENCE:12`) : 12 segments avant et 12 après sont à reconstituer.
+[[file]]
+name = "hls_ts_window"
+file = "hls_ts_window/master.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 1500
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["hls", "audio", "hls_window"]
+big = false
+bitrate = "1M"
+
+[file.hls]
+segments = 30
+segment_s = 2
+listed = [12, 17]
+live = true
+
+[[file.variant]]
+size = "640x360"
+bitrate = "1M"
