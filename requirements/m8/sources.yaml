@@ -143,4 +143,4 @@
     - Les reprises du client sont elles aussi interrompues dans ce délai.
   levels: [unit, e2e]
   source: spec M8 §3.1 (PERF.JOB.01) ; plan M8a, Tâche 4, point d'attention 3
-  status: validated
+  status: implemented
