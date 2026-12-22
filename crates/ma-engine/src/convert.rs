@@ -581,6 +581,7 @@ fn track_units(t: &TrackUnits) -> TrackUnitsView {
     TrackUnitsView {
         pid: t.pid,
         kind: track_kind(t.kind),
+        unit: unit_kind(t.unit),
         rule: align_rule(t.rule),
         status: align_status(&t.status),
         units: t.units.iter().map(unit).collect(),
@@ -1393,6 +1394,7 @@ mod tests {
         let track = |kind, status| TrackUnits {
             pid: 0x101,
             kind,
+            unit: UnitKind::Section,
             rule: AlignRule::StartsIn,
             status,
             units: vec![unit(UnitKind::Section, TimeKind::Arrival)],
@@ -1446,6 +1448,7 @@ mod tests {
             AlignStatusName::NearDiscontinuity { unaligned: 3 }
         );
         assert_eq!(v.tracks[1].status, AlignStatusName::Partial);
+        assert!(v.tracks.iter().all(|t| t.unit == UnitKindName::Section));
         let u = v.tracks[0].units[0];
         assert_eq!(
             (u.kind, u.time_kind, u.pts33, u.seg_hint, u.damaged),

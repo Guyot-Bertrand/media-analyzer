@@ -75,6 +75,7 @@ export function syntheticAlignment(video: number, pres_idx: number, audioStatus:
       {
         pid: 0x0101,
         kind: { type: "audio", codec: "ac3" },
+        unit: "audio_frame",
         rule: "overlap",
         status: audioStatus,
         units: [0, 1].map((i) => ({
@@ -96,6 +97,7 @@ export function syntheticAlignment(video: number, pres_idx: number, audioStatus:
       {
         pid: 0x01f4,
         kind: { type: "scte35" },
+        unit: "section",
         rule: "starts_in",
         status: { type: "complete" },
         units: [

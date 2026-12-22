@@ -2255,3 +2255,28 @@ fn trailing_untimed_unit_bounds_partial_by_position() {
 fn last_time(units: &[Unit]) -> i64 {
     units.iter().rev().find_map(|u| u.time).unwrap()
 }
+
+/// Revue finale de M8a (T20) : la piste ID3 (`stream_type` 0x15, métadonnées en PES) de
+/// `hls_ts_faults` (segment 4 de la variante 0) dit des unités PES, jamais des sections ; son PES
+/// unique (PTS : 1re image du segment + 1 s) tombe sur une seule image, comptée une fois.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn id3_track_counts_pes_units() {
+    let seg = corpus_file("hls_ts_faults")
+        .parent()
+        .unwrap()
+        .join("v0/seg4.ts");
+    let idx = index_bytes(std::fs::read(seg).unwrap());
+    let id3 = units(&idx, 0x1F5);
+    assert_eq!(id3.len(), 1, "{id3:?}");
+    assert_eq!(id3[0].kind, ma_core::UnitKind::Pes);
+    let mut seen = 0;
+    for pres in 0..published(&idx, 0x100) {
+        let al = idx.aligned(0x100, pres).unwrap();
+        let t = track(&al, 0x1F5);
+        assert_eq!(t.unit, ma_core::UnitKind::Pes, "image {pres}");
+        assert_eq!(t.rule, AlignRule::StartsIn);
+        seen += t.units.len();
+    }
+    assert_eq!(seen, 1);
+}

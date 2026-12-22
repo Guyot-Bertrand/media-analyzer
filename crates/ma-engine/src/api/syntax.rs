@@ -510,6 +510,9 @@ pub struct UnitView {
 pub struct TrackUnitsView {
     pub pid: u16,
     pub kind: TrackKindName,
+    /// Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
+    /// PES, pas de sections).
+    pub unit: UnitKindName,
     pub rule: AlignRuleName,
     pub status: AlignStatusName,
     pub units: Vec<UnitView>,
