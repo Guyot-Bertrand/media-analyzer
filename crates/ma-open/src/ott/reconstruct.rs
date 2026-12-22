@@ -178,7 +178,7 @@ fn digit_runs(s: &str) -> Vec<(usize, usize)> {
 pub fn infer_pattern(segments: &[MediaSegment]) -> Option<UriPattern> {
     let entries: Vec<(u64, Url)> = segments
         .iter()
-        .map(|s| s.uri.url().ok().map(|u| (s.seq, u)))
+        .map(|s| super::cited(&s.uri).ok().map(|u| (s.seq, u)))
         .collect::<Option<_>>()?;
     infer_from(&entries)
 }

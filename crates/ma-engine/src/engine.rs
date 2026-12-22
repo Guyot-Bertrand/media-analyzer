@@ -38,7 +38,6 @@
 //! prend la file de l'écrivain (`Writer::state`) ; le puits du fil `ma-settings` est appelé sous
 //! son verrou (`Writer::sink`), puis prend le journal, puis le canal.
 
-use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -728,6 +727,15 @@ impl Core {
     }
 }
 
+/// La playlist de `which` est lue en HTTP(S) : ce qu'elle cite l'est aussi (décision 11).
+fn cites_web(m: &ma_open::ott::OttManifest, which: VariantRef) -> bool {
+    let uri = match which {
+        VariantRef::Variant(v) => m.variants.get(v as usize).map(|v| v.uri.as_str()),
+        VariantRef::Rendition(r) => m.renditions.get(r as usize).and_then(|r| r.uri.as_deref()),
+    };
+    uri.is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
+}
+
 /// Média d'une session OTT, son état de manifeste et la piste vidéo montrée.
 type OttMedia = (Arc<dyn MediaFile>, Option<Arc<ManifestState>>, Option<u32>);
 
@@ -820,6 +828,7 @@ impl Core {
             Ok(c) => c,
             Err(e) => return self.fail(session, e),
         };
+        session.lock().net.register(&client);
         let resolver = self.net_resolver(&client, &session.cancel, remote);
         let manifest = match open_manifest(loc, &resolver, &session.cancel) {
             Ok(m) => m,
@@ -827,7 +836,11 @@ impl Core {
             Err(e) => return self.fail(session, convert::open_error(&e)),
         };
         let ott = self.settings.get().ott.unwrap_or_default();
-        let state = ManifestState::new(Arc::clone(&manifest), f64::from(ott.align_tolerance_ms));
+        let state = ManifestState::new(
+            Arc::clone(&manifest),
+            f64::from(ott.align_tolerance_ms),
+            Arc::clone(&client),
+        );
         // Client du contrôle : le même (connexions non vérifiées relevées une fois), jeton à lui.
         let control = self.net_resolver(&client, &state.control_cancel, remote);
         {
@@ -838,8 +851,6 @@ impl Core {
             d.ott = Some(OttCtx {
                 state: Arc::clone(&state),
                 which: None,
-                clients: vec![Arc::clone(&client)],
-                tls_seen: BTreeSet::new(),
             });
         }
         state.start_control(control, ott.reconstruct);
@@ -879,17 +890,24 @@ impl Core {
                 return;
             }
             d.search.created(locale);
-            let mut clients = vec![Arc::clone(client)];
-            if let Some(old) = d.ott.take() {
-                clients.extend(old.clients.into_iter().filter(|c| !Arc::ptr_eq(c, client)));
-            }
+            d.net.register(client);
+            d.net.register(&state.control_client);
             d.ott = Some(OttCtx {
                 state: Arc::clone(state),
                 which,
-                clients,
-                tls_seen: BTreeSet::new(),
             });
         }
+        // Relevé TLS à chaque avancée du contrôle de fond, pour la dernière session ouverte sur
+        // ce manifeste (indépendant de l'indexation).
+        let (core, weak) = (Arc::downgrade(self), Arc::downgrade(session));
+        state.set_tick(Arc::new(move || {
+            if let (Some(core), Some(s)) = (core.upgrade(), weak.upgrade()) {
+                core.tls_check(&s);
+            }
+        }));
+        // Règle d'origine par playlist (décision 11) : variante dont la playlist est lue en
+        // HTTP(S) ⇒ résolveur distant, même sous un maître local.
+        let remote = remote || which.is_some_and(|w| cites_web(&state.manifest, w));
         let store = match workspace.create_store(self.store_options(locale)) {
             Ok(s) => s,
             Err(e) => return self.fail(session, convert::workspace_error(&e)),
@@ -923,9 +941,11 @@ impl Core {
                 }
             },
         };
-        self.tls_check(session);
         match media {
-            Ok(media) => self.ready(session, Arc::from(media), None),
+            Ok(media) => {
+                self.ready(session, Arc::from(media), None);
+                self.tls_check(session);
+            }
             Err(_) if session.is_closed() => {}
             Err(e) => self.fail(session, e),
         }
@@ -939,9 +959,7 @@ impl Core {
             return;
         }
         let store = d.media.as_ref().map(|m| Arc::clone(m.store()));
-        let Some(ctx) = d.ott.as_mut() else {
-            return;
-        };
+        let ctx = &mut d.net;
         let mut fresh: Vec<(String, String)> = Vec::new();
         for c in &ctx.clients {
             for (host, reason) in c.insecure_events() {
@@ -983,6 +1001,7 @@ impl Core {
             Ok(c) => c,
             Err(e) => return self.fail(session, e),
         };
+        session.lock().net.register(&client);
         let resolver = self.net_resolver(&client, &session.cancel, true);
         let head = match resolver.read_head(&loc, 0..16) {
             Ok(h) => h,
@@ -1018,7 +1037,10 @@ impl Core {
             }
         }
         match task.take_ready() {
-            Some(Ok(media)) => self.ready(session, media, None),
+            Some(Ok(media)) => {
+                self.ready(session, media, None);
+                self.tls_check(session);
+            }
             Some(Err(e)) => self.fail(session, convert::open_error(&e)),
             None => self.fail(session, internal()),
         }
@@ -1034,11 +1056,17 @@ impl Core {
         which: VariantRef,
         reconstruct: bool,
     ) {
-        let remote = matches!(&state.manifest.location, Location::Url(u) if u.scheme() != "file");
+        let remote = matches!(&state.manifest.location, Location::Url(u) if u.scheme() != "file")
+            || cites_web(&state.manifest, which);
         let client = match self.http_client() {
             Ok(c) => c,
             Err(e) => return self.fail(session, e),
         };
+        {
+            let mut d = session.lock();
+            d.net.register(&client);
+            d.net.register(&state.control_client);
+        }
         let reconstructed = match which {
             VariantRef::Variant(v) if reconstruct => {
                 let resolver = self.net_resolver(&client, &session.cancel, remote);
@@ -1504,10 +1532,8 @@ impl Engine {
             "http" | "https" => {}
             _ => return Err(bad()),
         }
-        let mut shown = parsed.clone();
-        let _ = shown.set_username("");
-        let _ = shown.set_password(None);
-        let session = self.new_session(Path::new(shown.as_str()), false);
+        let shown = ma_open::ott::redact(&parsed);
+        let session = self.new_session(Path::new(&shown), false);
         let id = session.id;
         self.spawn_session(&session, move |core, s| core.follow_url(s, parsed));
         Ok(id)
@@ -1600,7 +1626,7 @@ impl Engine {
     }
 
     /// Page de la table des segments de la variante ouverte (M8a, SEG.TABLE.01) : `count`
-    /// lignes au plus ([`ott::MAX_OTT_PAGE`]) à partir du rang `from`. Lit la base (compteurs,
+    /// lignes au plus (500) à partir du rang `from`. Lit la base (compteurs,
     /// événements, 1re image), donc différable (créneau `"segments"`).
     ///
     /// # Errors
@@ -1675,7 +1701,7 @@ impl Engine {
     }
 
     /// Marques de la barre de position de la variante (M8a) : limites des segments, événements
-    /// en `buckets` cases (1 à [`ott::MAX_BUCKETS`]), zones reconstituées.
+    /// en `buckets` cases (1 à 10 000), zones reconstituées.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }`,
