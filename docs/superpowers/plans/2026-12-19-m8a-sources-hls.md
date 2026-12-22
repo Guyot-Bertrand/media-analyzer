@@ -1105,6 +1105,7 @@ Exigences couvertes : `UI.SEG.MARKS.01`, `DATA.SEG.01`, `UI.SEG.TRANSPORT.01`, `
   - Cocher « Ignorer les erreurs de certificat » affiche un avertissement en ligne.
   - « Vider l'espace de travail » est grisé quand `can_empty` est faux et demande une confirmation sinon ; après le vidage, la place occupée est relue (`workspace_usage`).
   - La place occupée s'affiche en Mio ou Gio.
+  - La marque « Certificat ignoré » de la barre d'état (Tâche 18, aujourd'hui un `span`) devient un bouton qui ouvre Réglages › Réseau (HANDOFF l. 114), focus rendu à la marque à la fermeture.
   - Chacun porte `covers("UI.SET.01", …)` et l'ID du réglage : `WORK.EMPTY.01`, `WORK.MAX.01`, `NET.TLS.01`, `NET.TLS.02` (option « ignorer »), `NET.HTTP.04` (délais), `HLS.RECON.04` (reconstitution), `HLS.CHECK.07` (tolérance). Tests Vitest (jsdom).
 - [ ] **Étape 2 :** lancer. Attendu : ÉCHEC.
 - [ ] **Étape 3 :** implémenter. Libellés `set-sec-network`, `set-sec-workspace`, `set-sec-ott` et leurs descriptions, `set-net-*`, `set-ws-*`, `set-ott-*`.
