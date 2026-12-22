@@ -38,7 +38,7 @@ pub use align::{AlignError, MUX_SKEW_LIMIT_S};
 pub use clock::ArrivalClock;
 pub use epochs::{Epoch, Epochs};
 pub use es_read::{EsMap, read_entry, read_es};
-pub use events::{ID3_SCHEME, MAX_TS_EVENTS, SCTE35_SCHEME, id3_frames};
+pub use events::{ID3_SCHEME, LONG_SECTION, MAX_TS_EVENTS, SCTE35_SCHEME, id3_frames};
 pub use file::TsFile;
 pub use index::{
     AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, RECORD_BYTES,

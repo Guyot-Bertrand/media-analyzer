@@ -382,7 +382,6 @@ impl<'a> Reader<'a> {
         self.check(line, uri, base).map(|_| Uri::new(uri, base))
     }
 
-    /// Liste pleine (`len` ≥ `limit`) : l'élément de la ligne `line` est écarté et compté.
     /// Balise de coupure de la ligne `n` ; au plus [`MAX_SEGMENTS_PER_PLAYLIST`] (comme les
     /// `EXT-X-DATERANGE`), au-delà `hls-too-many-entries` (`cues`).
     fn push_cue(&mut self, n: u32, kind: CueKind) {
@@ -396,6 +395,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Liste pleine (`len` ≥ `limit`) : l'élément de la ligne `line` est écarté et compté.
     fn full(&mut self, kind: &'static str, len: usize, limit: usize, line: u32) -> bool {
         if len < limit {
             return false;
