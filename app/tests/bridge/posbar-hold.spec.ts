@@ -4,14 +4,16 @@
 // mesure de l'avancement annoncé par le moteur (`bytes_done` / `bytes_total` de `index_progress`, lu
 // sur le WebSocket de la page) et un clic dans les hachures est sans effet. La retenue est levée par
 // la création d'un fichier (`holdReleaseFile`) : l'indexation va au bout, les hachures disparaissent.
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
 
-const dir = mkdtempSync(join(tmpdir(), "ma-posbar-hold-"));
+// Dossier de la levée : nommé ici, créé seulement au moment d'y écrire. Playwright évalue ce module
+// aussi pour lister les tests (sans `afterAll`) : un dossier créé au chargement y resterait.
+const dir = join(tmpdir(), `ma-posbar-hold-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 const release = join(dir, "release");
 
 bridgePerFile({
@@ -91,6 +93,7 @@ test("unindexed part is hatched as announced and not clickable until indexing en
   await expect(page.getByTestId("posbar-cursor")).not.toHaveAttribute("data-pres", "0");
 
   // Retenue levée : l'index va au bout, plus de hachures.
+  mkdirSync(dir, { recursive: true });
   writeFileSync(release, "");
   await expect(page.getByTestId("status-index")).toHaveAttribute("data-state", "complete", { timeout: 30_000 });
   await expect(hatched).toHaveCount(0);
