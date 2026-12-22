@@ -270,7 +270,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "ma-bits"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "thiserror",
@@ -278,11 +278,11 @@ dependencies = [
 
 [[package]]
 name = "ma-core"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "ma-es"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h264"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "ma-h265"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "ma-hls"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "thiserror",
@@ -337,14 +337,14 @@ dependencies = [
 
 [[package]]
 name = "ma-io"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "ma-mpeg2v"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-bits",
  "ma-core",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "ma-store"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "ma-tr101290"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-io",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "ma-ts"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ma-core",
  "ma-es",
