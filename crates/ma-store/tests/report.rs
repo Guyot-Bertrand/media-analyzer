@@ -452,8 +452,9 @@ fn on_line(sel: &str, line: u32) -> MessageFilter {
 }
 
 /// Filtre par ligne de manifeste (Tâche 17c) : seul ou combiné (gravité, famille, recherche),
-/// pages, compteurs et groupes ; playlist inconnue ou ligne sans message : rien ; la sourdine
-/// n'est pas comptée sous ce filtre (une occurrence non enregistrée n'a pas de ligne).
+/// pages, compteurs et groupes ; playlist inconnue ou ligne sans message : rien ; les occurrences
+/// en sourdine sont comptées sur leur ligne (la clé de sourdine n'a pas de ligne : une ligne peut
+/// n'avoir que des occurrences en sourdine).
 #[test]
 #[ma_trace::covers("UI.MANIFEST.01", "RPT.POS.01")]
 fn manifest_line_filter_combines() {
@@ -478,6 +479,7 @@ fn manifest_line_filter_combines() {
             m(&HLS_Y, Severity::Warning, "variant:0", 7), // 7
             m(&HLS_Y, Severity::Warning, "variant:0", 7), // 8
             m(&HLS_Y, Severity::Warning, "variant:0", 7), // en sourdine (5e de la clé)
+            m(&HLS_Y, Severity::Warning, "variant:0", 9), // en sourdine (6e de la clé)
             Message::new(&HLS_Z, Severity::Error, Family::Hls, "Parsing")
                 .param("playlist", Param::Text("variant:0".into())), // 9 : sans ligne
         ],
@@ -519,7 +521,18 @@ fn manifest_line_filter_combines() {
         [0, 1, 6, 7, 8]
     );
     let c = s.message_counts(&on_line("variant:0", 7)).unwrap();
-    assert_eq!((c.errors, c.warnings, c.infos, c.muted), (1, 4, 0, 0));
+    assert_eq!((c.errors, c.warnings, c.infos, c.muted), (1, 4, 0, 1));
+    // Ligne 9 : aucune occurrence enregistrée, une en sourdine (jamais « aucun message » muet).
+    assert!(q(on_line("variant:0", 9)).is_empty());
+    let c = s.message_counts(&on_line("variant:0", 9)).unwrap();
+    assert_eq!((c.errors, c.warnings, c.infos, c.muted), (0, 0, 0, 1));
+    let g = s.message_groups(&on_line("variant:0", 9)).unwrap();
+    assert_eq!(
+        g.iter()
+            .map(|g| (g.id.as_str(), g.stored, g.total, g.first_seq))
+            .collect::<Vec<_>>(),
+        [("hls-y", 0, 1, None)]
+    );
     let c = s
         .message_counts(&MessageFilter {
             severities: vec![Severity::Warning],
@@ -540,15 +553,15 @@ fn manifest_line_filter_combines() {
         g,
         [
             ("hls-x", Severity::Error, 1, 1, Some(0)),
-            ("hls-y", Severity::Warning, 4, 4, Some(1))
+            ("hls-y", Severity::Warning, 4, 5, Some(1))
         ]
     );
     // Rang d'une ligne sous le filtre.
     let at = s.messages_at(&on_line("variant:0", 7), 2, 10).unwrap();
     assert_eq!(seqs(&at), [6, 7, 8]);
-    // Sans le filtre : la sourdine est comptée.
+    // Sans le filtre : la même sourdine, somme de celle des lignes.
     let c = s.message_counts(&MessageFilter::default()).unwrap();
-    assert_eq!(c.muted, 1);
+    assert_eq!(c.muted, 2);
 }
 
 #[test]

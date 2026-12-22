@@ -269,3 +269,64 @@ test("a margin counter filters the report on its line, past 20 000 messages of a
   await waitFor(() => expect(screen.getAllByTestId("report-row")[0]).toHaveAttribute("data-seq", "0"));
   expect(screen.getByTestId("report-chip-info")).toHaveTextContent("24,998");
 });
+
+test("the report filtered on a line names its muted occurrences, as many as the margin counts", async () => {
+  covers("UI.MANIFEST.01", "RPT.MUTE.01");
+  const structure = syntheticOttTree([ottVariant(1), ottVariant(2, { resolution: [1280, 720] })]);
+  // Comme le moteur : la sourdine (clé identifiant et PID, sans ligne) a gardé 1 000 occurrences
+  // d'un avertissement ; celles des lignes 5 (une sur deux) et 7 (toutes) sont en sourdine. La marge
+  // compte toutes les occurrences, le rapport filtré les enregistrées plus `muted`.
+  const at = (line: number) => ({ playlist: { type: "variant" as const, variant: 1 }, line });
+  const lineCounts: Record<number, { stored: ReportRow[]; muted: number }> = {
+    5: { stored: [hlsRow(400, { severity: "error", manifest: at(5) })], muted: 1 },
+    7: { stored: [], muted: 3 },
+  };
+  const text = syntheticManifestText();
+  text.lines = text.lines.map((l) => (l.kind.type === "original" && l.kind.line === 7 ? { ...l, warnings: 3 } : l));
+  const transport = engine(structure, []);
+  transport
+    .on("manifest_text", (r) => ({ type: "ready", session: r.session, value: playlistKey(r.playlist) === "master" ? MASTER : text }))
+    .on("report_counts", (r) => {
+      const c = r.filter?.manifest != null ? lineCounts[r.filter.manifest.line] : undefined;
+      const value =
+        c === undefined
+          ? { errors: 1, warnings: 999, infos: 0, muted: 4, runs: [0, 1] }
+          : {
+              errors: c.stored.filter((x) => x.severity === "error").length,
+              warnings: c.stored.filter((x) => x.severity === "warning").length,
+              infos: 0,
+              muted: c.muted,
+              runs: [0, 1],
+            };
+      return { type: "ready", session: r.session, value };
+    })
+    .on("report_page", (r) => {
+      const c = r.filter?.manifest != null ? lineCounts[r.filter.manifest.line] : undefined;
+      const rows = c?.stored ?? [];
+      return { type: "ready", session: r.session, value: { rows, total: rows.length, first_row: 0, runs: [0, 1] } };
+    });
+  renderWithApp(<App />, { transport, state: READY, prefs: PREFS });
+  await screen.findByTestId("variants-summary");
+  fireEvent.click(screen.getByTestId("report-group"));
+  fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+  await screen.findByTestId("manifest-view");
+  const variantRow = screen.getAllByTestId("tree-row").find((r) => r.dataset["node"] === "variant:1");
+  if (variantRow === undefined) throw new Error("variante absente de l'arbre");
+  fireEvent.click(variantRow);
+  await waitFor(() => expect(screen.getAllByTestId("mf-line")).toHaveLength(14));
+  const lineEl = (n: number): HTMLElement => screen.getAllByTestId("mf-line").find((l) => l.dataset["line"] === String(n)) as HTMLElement;
+  // Ligne 5 : la marge dit 2 ; le rapport montre 1 message et 1 en sourdine.
+  expect(within(lineEl(5)).getByTestId("mf-count")).toHaveTextContent("2");
+  expect(within(lineEl(5)).getByTestId("mf-count").getAttribute("data-tip")).toContain("Muted occurrences included");
+  fireEvent.click(within(lineEl(5)).getByTestId("mf-count"));
+  await waitFor(() => expect(screen.getAllByTestId("report-row").map((r) => r.dataset["seq"])).toEqual(["400"]));
+  expect(screen.getByTestId("report-total")).toHaveTextContent("1 message · 1 muted");
+  // Ligne 7 : la marge dit 3, toutes en sourdine ; jamais « aucun message ».
+  expect(within(lineEl(7)).getByTestId("mf-count")).toHaveTextContent("3");
+  fireEvent.click(within(lineEl(7)).getByTestId("mf-count"));
+  const empty = await screen.findByTestId("report-empty");
+  await waitFor(() => expect(empty).toHaveTextContent("3 muted occurrences"));
+  expect(empty).not.toHaveTextContent("No message");
+  expect(screen.getByTestId("report-total")).toHaveTextContent("0 messages · 3 muted");
+  expect(screen.getByTestId("report-line-filter")).toHaveTextContent("line 7 of 1080p");
+});

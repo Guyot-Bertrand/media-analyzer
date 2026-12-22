@@ -14,7 +14,9 @@
 // Manifeste filtre le rapport sur sa ligne (critère `manifest` du moteur, `reportLine` du store) : les
 // autres filtres de l'écran sont levés, une pastille « ligne N de <playlist> » le montre et le retire
 // (clic, Entrée, Espace, Suppr ou Retour arrière ; le focus passe alors à la première pastille de
-// gravité).
+// gravité). Le texte de la pastille est celui que l'export rappelle (numéro groupé, nom court de la
+// playlist). Le compteur de la marge compte aussi les occurrences en sourdine : le rapport filtré les
+// dit (« N en sourdine », ou un état vide qui les nomme), jamais « aucun message ».
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
@@ -601,11 +603,17 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     body = groupsError !== null ? <ViewError error={groupsError} onRetry={retry} /> : <LoadingState />;
   } else if (total === 0) {
     const filtered = severities.length > 0 || Object.keys(base).length > 0;
-    const [title, text2, led]: [string, string, LedState] = filtered
-      ? [t("report-empty-filtered"), t("report-empty-filtered-body"), "info"]
-      : running
-        ? [t("report-empty-running"), t("report-empty-running-body"), "run"]
-        : [t("report-empty"), t("report-empty-body"), "ok"];
+    // Occurrences toutes en sourdine (une ligne de manifeste d'un long direct, par exemple) : jamais
+    // « aucun message ».
+    const mutedOnly = counts.muted;
+    const [title, text2, led]: [string, string, LedState] =
+      mutedOnly > 0
+        ? [t("report-empty-muted", { n: mutedOnly, count: n(mutedOnly) }), t("report-empty-muted-body"), "warn"]
+        : filtered
+          ? [t("report-empty-filtered"), t("report-empty-filtered-body"), "info"]
+          : running
+            ? [t("report-empty-running"), t("report-empty-running-body"), "run"]
+            : [t("report-empty"), t("report-empty-body"), "ok"];
     body = (
       <div className="rp-empty" data-testid="report-empty">
         <EmptyState led={led} title={title} body={text2} live="status" />

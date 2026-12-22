@@ -230,7 +230,9 @@ pub enum ManifestLineKind {
     Reconstructed { segment: u32 },
 }
 
-/// Ligne du texte d'une playlist, avec les messages qui la citent.
+/// Ligne du texte d'une playlist, avec les messages qui la citent : `errors`, `warnings` et
+/// `infos` comptent toutes les occurrences du contrôle, enregistrées au rapport ou en sourdine
+/// (le rapport filtré sur la ligne en montre la somme : lignes plus `muted`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ManifestLine {
     pub kind: ManifestLineKind,
