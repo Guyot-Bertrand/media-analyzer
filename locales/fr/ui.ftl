@@ -669,6 +669,7 @@ tree-analyze-variant = Analyser cette variante
 tree-analyze-variant-tip = Indexer cette variante et l’afficher dans les vues (remplace la variante analysée)
 tree-analyze-cancel = Annuler
 tree-analyze-cancel-tip = Abandonner l’attente et revenir au manifeste
+tree-cancel-failed = Retour à l’analyse précédente impossible : { $reason }
 tree-variant-pending = Analyse en attente de la reconstitution des segments…
 tree-variant-pending-tip = Analyse demandée : elle commence quand la reconstitution des segments de cette variante est finie
 tree-variant-analyzed-tip = Variante analysée

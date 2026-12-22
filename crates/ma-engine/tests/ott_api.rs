@@ -1143,6 +1143,35 @@ fn derived_session_answers_manifest_requests_while_opening() {
     t.close(next).expect("close");
 }
 
+/// Revue de la tâche 16 (N2) : annuler l'attente d'une variante = `analyze_variant` sur la session
+/// dérivée encore en ouverture : accepté, il règle l'attente précédente (session fermée) et rouvre
+/// la variante d'avant sur le même manifeste (contrôle de fond gardé).
+#[test]
+fn analyze_variant_on_opening_derived_session_cancels_the_wait() {
+    let fx = HlsFixture::build(&two_window_spec());
+    let server = TestServer::start(fx.dir().to_owned());
+    for k in (0..4).chain(7..10) {
+        server.fault(&fx.segment(0, k), Fault::Stall);
+    }
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let next = t.reconstruct(id, 0).expect("reconstruct");
+    std::thread::sleep(Duration::from_millis(100));
+    let back = t
+        .analyze_variant(next, 0)
+        .expect("analyze_variant sur la session en ouverture");
+    assert_ne!(back, next);
+    wait_ready(&t.rx, back);
+    assert!(
+        matches!(t.close(next), Err(ApiError::SessionClosed { .. })),
+        "la session en attente est fermée"
+    );
+    let s = value(&t, t.structure(back), JobResult::into_structure);
+    let v0 = find(&s.root, "variant:0").expect("variante 0");
+    assert!(matches!(v0.kind, NodeKind::Variant { analyzed: true, .. }));
+    t.close(back).expect("close");
+}
+
 /// Revue de la tâche 14 (I1) : variante SAMPLE-AES : piste montrée, fenêtre d'images et choix
 /// de piste permis (index du TS) ; image et syntaxe refusées.
 #[ma_trace::covers("HLS.ENC.01")]

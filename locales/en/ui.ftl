@@ -669,6 +669,7 @@ tree-analyze-variant = Analyze this variant
 tree-analyze-variant-tip = Index this variant and show it in the views (replaces the analyzed variant)
 tree-analyze-cancel = Cancel
 tree-analyze-cancel-tip = Give up waiting and go back to the manifest
+tree-cancel-failed = Could not go back to the previous analysis: { $reason }
 tree-variant-pending = Analysis waiting for the segments to be reconstructed…
 tree-variant-pending-tip = Analysis requested: it starts once the reconstruction of this variant’s segments is done
 tree-variant-analyzed-tip = Analyzed variant
