@@ -71,7 +71,12 @@ function iconOf(node: StructureNode): TreeIcon {
   switch (k.type) {
     case "transport_stream":
     case "other":
+    case "manifest":
       return "ts";
+    case "variant":
+      return "video";
+    case "rendition":
+      return k.kind === "audio" ? "audio" : k.kind === "video" ? "video" : "sub";
     case "pat":
     case "cat":
     case "sdt":

@@ -72,6 +72,7 @@ err-unsupported-not-reference-video = Alignment not possible: no program declare
 err-unsupported-no-reference-frame = No picture at the same instant in the reference video of the program: alignment not possible for this picture.
 err-unsupported-codec = Video codec or profile not supported by the decoder.
 err-unsupported-no-syntax = Syntax not available for this file format.
+err-unsupported-not-ott = Operation only possible on OTT content (HLS manifest).
 err-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
 err-unsupported-other = Operation not supported for this file.
 err-workspace = The working database could not be created or used.
@@ -648,6 +649,8 @@ tree-stream-audio = { $codec } audio
 # MPEG audio: the codec name already says "audio" ("MPEG audio audio" otherwise).
 tree-stream-audio-mpeg = MPEG audio
 tree-not-analysed = not analyzed
+tree-manifest = Manifest
+tree-variant = Variant { $number }
 tree-raw-es = { $codec } elementary stream
 tree-video-info = { $width } × { $height } · { $fps } fps · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
