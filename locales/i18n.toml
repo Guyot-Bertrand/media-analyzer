@@ -133,6 +133,17 @@ same_text = [
     "vs-col-codecs",
     "vs-col-segments",
     "vs-segments",
+    # Données et Transport d'une variante (M8a, Tâche 18) : « Segment », « URI », « URL », « Format »,
+    # « Type », « Codecs », « Playlist », « Index ».
+    "data-group-segment",
+    "data-man-format",
+    "data-man-type",
+    "data-man-url",
+    "data-seg-uri",
+    "data-var-access",
+    "data-var-codecs",
+    "tr-seg-index",
+    "tr-seg-label",
 
     # Gabarits sans mot à traduire (variables, ponctuation, symboles, touches).
     "analysis-kind-tr101290",

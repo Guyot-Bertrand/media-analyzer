@@ -65,3 +65,40 @@ export async function goToDecode(
   if (!holds()) return;
   goToFrame(store.getState(), data.entry.pres_idx, data.video);
 }
+
+/**
+ * Amène l'image courante sur la 1re image indexée du segment `index` (rang à partir de 0) ; rend
+ * faux si le segment n'en a pas (encore). Rejette l'échec d'une lecture.
+ */
+export async function goToSegment(
+  client: EngineClient,
+  store: StoreApi<AppState>,
+  session: SessionId,
+  index: number,
+): Promise<boolean> {
+  const page = await client.query("segments", { session, from: index, count: 1 });
+  const first = page.rows[0]?.index === index ? page.rows[0].first_frame : null;
+  if (first === null) return false;
+  await goToDecode(client, store, session, first);
+  return true;
+}
+
+/**
+ * Amène l'image courante sur celle de l'événement `seq` : la sienne, sinon la 1re de son segment
+ * (événement de manifeste) ; rend faux sans image. Rejette l'échec d'une lecture.
+ */
+export async function goToEvent(
+  client: EngineClient,
+  store: StoreApi<AppState>,
+  session: SessionId,
+  seq: number,
+): Promise<boolean> {
+  const page = await client.query("events", { session, from: seq, count: 1 });
+  const e = page.rows[0];
+  if (e === undefined || e.seq !== seq) return false;
+  if (e.frame !== null) {
+    await goToDecode(client, store, session, e.frame);
+    return true;
+  }
+  return e.segment === null ? false : goToSegment(client, store, session, e.segment);
+}

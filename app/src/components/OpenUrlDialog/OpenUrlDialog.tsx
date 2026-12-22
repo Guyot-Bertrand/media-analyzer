@@ -11,6 +11,7 @@ import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { CERT_IGNORED_PATH } from "../StructureTree/tree";
 import { stripUserinfo, urlParts, validateUrl } from "./url";
 import "../ErrorDialog/ErrorDialog.css";
 import "./OpenUrlDialog.css";
@@ -147,7 +148,7 @@ export function OpenUrlDialog({
                 const { name, host } = urlParts(url);
                 return (
                   <li key={url}>
-                    <Tooltip content={t("open-url-recent-tip")}>
+                    <Tooltip content={r.insecureTls === true ? `${t("open-url-recent-tip")}\n${t("open-url-recent-cert-tip")}` : t("open-url-recent-tip")}>
                       <button
                         type="button"
                         className="open-url-recent-row"
@@ -164,6 +165,14 @@ export function OpenUrlDialog({
                         <span className="open-url-recent-host mono" translate="no">
                           {host}
                         </span>
+                        {r.insecureTls === true && (
+                          <span className="open-url-recent-cert" data-testid="open-url-recent-cert">
+                            <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
+                              <path d={CERT_IGNORED_PATH} />
+                            </svg>
+                            {t("open-url-recent-cert")}
+                          </span>
+                        )}
                       </button>
                     </Tooltip>
                   </li>

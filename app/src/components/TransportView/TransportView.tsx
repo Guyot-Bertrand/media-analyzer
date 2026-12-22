@@ -26,6 +26,7 @@ import { isTts } from "../StructureTree/tree";
 import { Histogram } from "./Histogram";
 import { INDICATOR_NAMES, formatArrival, pidsOf, stateLabelId, stateLed, trFilterPids } from "./indicators";
 import { PcrPanel } from "./PcrPanel";
+import { SegmentBanner } from "./SegmentBanner";
 import "./TransportView.css";
 
 /** Genres lancés par la vue : TR 101 290 et débits, une seule passe sur le fichier. */
@@ -324,6 +325,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
   return (
     <div className={compact ? "tr compact" : "tr"} data-testid="transport-view">
       {toolbar}
+      {session !== null && <SegmentBanner session={session} />}
       {isTts(root) && <TtsNotice />}
       <div className="tr-body">{body}</div>
     </div>

@@ -39,7 +39,7 @@ export function useCopyState(): CopyState & { outcome: CopyOutcome | null } {
 }
 
 /** Copie dans le presse-papiers ; rejet ⇒ raison lisible. */
-async function copyText(value: string): Promise<CopyOutcome> {
+export async function copyText(value: string): Promise<CopyOutcome> {
   try {
     if (typeof navigator === "undefined" || navigator.clipboard === undefined) {
       throw new Error("navigator.clipboard");
@@ -67,6 +67,8 @@ export const KeyValue = memo(function KeyValue(p: {
    * traduisible (`translate="no"`), jamais pseudo-localisée.
    */
   raw?: boolean;
+  /** Texte copié, s'il diffère de la valeur montrée (URI raccourcie : URL entière, sans identifiants). */
+  copyValue?: string;
 }): JSX.Element {
   const t = useT();
   const shared = useContext(CopyContext);
@@ -77,7 +79,7 @@ export const KeyValue = memo(function KeyValue(p: {
   const copyable = p.copyable ?? true;
   const keyText = t(p.keyId);
   const tip = t(p.tipId);
-  const copied = copyState.copied?.row === domId && copyState.copied.value === p.value;
+  const copied = copyState.copied?.row === domId && copyState.copied.value === (p.copyValue ?? p.value);
   const valueClass = `kv-value${mono ? " mono" : ""}${p.dim === true ? " kv-dim" : ""}`;
   const body = (
     <>
@@ -88,7 +90,7 @@ export const KeyValue = memo(function KeyValue(p: {
     </>
   );
   const copy = (): void => {
-    void copyText(p.value).then((o) => copyState.report(domId, o));
+    void copyText(p.copyValue ?? p.value).then((o) => copyState.report(domId, o));
   };
   return (
     <div className="kv" data-testid="kv" data-key={p.keyId} data-copied={copied}>

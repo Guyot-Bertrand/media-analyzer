@@ -5,7 +5,7 @@
 import { useCallback, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { useApp } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { AlignmentView } from "./AlignmentView";
 import { EventsList } from "./EventsList";
@@ -29,6 +29,18 @@ export function SegmentsView({ compact = false }: { compact?: boolean }): JSX.El
   const [totals, setTotals] = useState<{ session: number | null; n: Partial<Record<SegmentsSubtab, number>> }>({ session, n: {} });
   const counts = totals.session === session ? totals.n : {};
   const refs = useRef(new Map<SegmentsSubtab, HTMLButtonElement>());
+  // Ligne demandée par une autre vue (losange de la barre, panneau Données) : son sous-onglet,
+  // puis la ligne rendue active par la liste, qui la dit servie.
+  const store = useAppStore();
+  const target = useApp((s) => s.segmentsTarget);
+  const [seenTarget, setSeenTarget] = useState<number | null>(null);
+  if (session !== null && target !== null && target.nonce !== seenTarget) {
+    setSeenTarget(target.nonce);
+    setChosen({ session, tab: target.sub });
+  }
+  const served = useCallback(() => {
+    if (store.getState().segmentsTarget === target) store.setState({ segmentsTarget: null });
+  }, [store, target]);
   const report = useCallback(
     (tab: SegmentsSubtab) => (n: number) =>
       setTotals((cur) => {
@@ -87,8 +99,18 @@ export function SegmentsView({ compact = false }: { compact?: boolean }): JSX.El
         })}
       </div>
       <div role="tabpanel" id={`seg-sub-${sub}-panel`} aria-labelledby={`seg-sub-${sub}`} className="sg-panel">
-        {sub === "segments" && <SegmentTable session={session} compact={compact} onTotal={onSegments} />}
-        {sub === "events" && <EventsList session={session} compact={compact} onTotal={onEvents} />}
+        {sub === "segments" && (
+          <SegmentTable
+            session={session}
+            compact={compact}
+            onTotal={onSegments}
+            reveal={target?.sub === "segments" ? target : null}
+            onRevealed={served}
+          />
+        )}
+        {sub === "events" && (
+          <EventsList session={session} compact={compact} onTotal={onEvents} reveal={target?.sub === "events" ? target : null} onRevealed={served} />
+        )}
         {sub === "alignment" && <AlignmentView session={session} onTotal={onAlignment} />}
       </div>
     </div>

@@ -81,7 +81,11 @@ function engine(
         session: r.session,
         value: {
           total: n,
-          rows: Array.from({ length: Math.max(0, Math.min(r.count, n - r.from)) }, (_, k) => event(r.from + k + 1, r.from + k === 0)),
+          // Contrat réel : `from` est le rang (à partir de 1) du premier événement rendu (`seq ≥ from`).
+          rows: Array.from({ length: Math.max(0, Math.min(r.count, n - Math.max(1, r.from) + 1)) }, (_, k) => {
+            const seq = Math.max(1, r.from) + k;
+            return event(seq, seq === 1);
+          }),
         },
       };
     })
@@ -269,8 +273,8 @@ describe("events sub-tab", () => {
     scrollTo("ev-table-scroller", 220 * 22);
     await waitFor(() => expect(evRow(220)).not.toHaveAttribute("aria-busy"));
     expect(transport.calls.filter((c) => c.method === "events").map((c) => c.request)).toEqual([
-      { session: 1, from: 0, count: 200 },
-      { session: 1, from: 200, count: 200 },
+      { session: 1, from: 1, count: 200 },
+      { session: 1, from: 201, count: 200 },
     ]);
     // Événement d'octets : son image.
     fireEvent.doubleClick(evRow(220));

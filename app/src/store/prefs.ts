@@ -18,6 +18,11 @@ export interface RecentFile {
    * les ressaisir) ; `size` et `modifiedMs` valent `null`. Absent : fichier.
    */
   kind?: "file" | "url";
+  /**
+   * URL dont la dernière ouverture a ignoré une erreur de certificat (« Ignorer les erreurs de
+   * certificat », NET.TLS.02) : pastille « certificat ignoré » des récents d'URL. Absent : non.
+   */
+  insecureTls?: boolean;
 }
 
 /** Tailles des panneaux, en % de la fenêtre. */
@@ -124,7 +129,8 @@ function readRecent(v: unknown): RecentFile[] {
       Number.isFinite(openedAt)
     ) {
       // Une URL relue des préférences perd d'éventuels identifiants (écrits par une version antérieure).
-      out.push(url ? { path: stripUserinfo(path), size: null, modifiedMs: null, openedAt, kind: "url" } : { path, size, modifiedMs, openedAt });
+      const insecure = url && r["insecureTls"] === true ? { insecureTls: true } : {};
+      out.push(url ? { path: stripUserinfo(path), size: null, modifiedMs: null, openedAt, kind: "url", ...insecure } : { path, size, modifiedMs, openedAt });
     }
   }
   return capRecent(out);

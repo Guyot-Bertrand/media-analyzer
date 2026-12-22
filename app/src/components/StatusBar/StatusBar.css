@@ -118,3 +118,16 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Marque « certificat ignoré » (StatusBar.dc.html, Systeme.dc.html) : avertissement encadré, écusson barré. */
+.sb-mark-cert {
+  height: 18px;
+  box-sizing: border-box;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--mark-cert-ignored);
+  border-radius: var(--radius-badge);
+  color: var(--mark-cert-ignored);
+  font-weight: 600;
+  white-space: nowrap;
+}

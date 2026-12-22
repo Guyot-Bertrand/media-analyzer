@@ -249,6 +249,13 @@ export function AppShell(): JSX.Element {
     ...(analyzedNode === null ? {} : { segments: LED_OF_STATE[analyzedNode.state] }),
   };
   const [chosenTab, setChosenTab] = useState<string | null>(null);
+  // Onglet demandé par une autre vue (losange de la barre de position, liens du panneau Données).
+  const viewRequest = useApp((s) => s.viewRequest);
+  const [seenView, setSeenView] = useState(() => store.getState().viewRequest?.nonce ?? null);
+  if (viewRequest !== null && viewRequest.nonce !== seenView) {
+    setSeenView(viewRequest.nonce);
+    setChosenTab(viewRequest.tab);
+  }
   // Rapport d'un manifeste (RPT.POS.01, HLS.RECON.07) : un message de manifeste ouvre la vue
   // Manifeste à sa ligne ; les messages des segments reconstitués sont marqués.
   const reconstructed = useReconstructed(analyzedNode);
@@ -462,7 +469,7 @@ export function AppShell(): JSX.Element {
                 <Panel id="data" className="shell-panel">
                   {!hidden.data && (
                     <Region id="panel-data" labelId="region-data">
-                      <DataPanel onHide={() => togglePanel("data")} />
+                      <DataPanel onHide={() => togglePanel("data")} manifest={manifest} analyzed={analyzedNode} />
                     </Region>
                   )}
                 </Panel>
@@ -470,7 +477,7 @@ export function AppShell(): JSX.Element {
               {hidden.data && <Rail id="data" onShow={() => togglePanel("data")} />}
             </div>
             <Region id="thumbnails" labelId="region-thumbnails" className="thumbnails">
-              <ThumbnailBar actionsRef={navActions} />
+              <ThumbnailBar actionsRef={navActions} ott={analyzedNode !== null} />
             </Region>
           </Panel>
           <PanelSeparator />

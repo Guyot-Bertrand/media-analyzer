@@ -349,6 +349,17 @@ nav-issues-reading = Messages are still being read; try again in a moment.
 nav-issues-truncated = Nothing else among the first { $n } messages read; later ones are not searched.
 bar-markers-truncated = Markers of the first { $n } messages only
 bar-marker-more = { $message } (+{ $more } at the same place)
+bar-events = Variant events
+bar-event = { $n ->
+    [one] { $count } event: Enter to show it in Segments › Events and go to its picture
+   *[other] { $count } events at the same place: Enter to show the first one in Segments › Events and go to its picture
+}
+bar-event-manifest = { $n ->
+    [one] { $count } manifest event: Enter to show it in Segments › Events and go to its picture
+   *[other] { $count } events at the same place, some from the manifest: Enter to show the first one in Segments › Events and go to its picture
+}
+bar-ott-tip = Thin lines: segment boundaries (click to go to the start of the segment). Hatched areas: reconstructed segments. Diamonds above: events
+bar-ott-failed = Segment marks unavailable: { $reason }
 
 ## Panneau Données (DataPanel.dc.html)
 data-title = Data
@@ -371,6 +382,11 @@ data-group-stats = Prediction statistics
 data-group-ts = Transport
 data-group-pos = Position
 data-group-tracks = Other tracks of the picture
+data-group-segment = Segment
+data-group-events = Events active at this picture
+data-group-manifest = Master manifest
+data-group-variant = Selected variant
+data-group-rendition = Selected rendition
 data-codec = Codec
 data-codec-tip = Coding standard of the video stream
 data-profile = Profile
@@ -443,6 +459,77 @@ data-stat-intra = Intra
 data-stat-inter = Inter
 data-stat-skip = Skip / merge
 data-stat-tip = With instrumented decoders (later versions)
+data-tab-manifest = Manifest
+data-tab-manifest-tip = Properties of the master manifest and of the playlist selected in the tree
+data-seg-n = No.
+data-seg-n-tip = Segment rank in the variant (0 = first known segment), out of the number of segments
+data-seg-seq = Sequence
+data-seg-seq-tip = Media sequence number (EXT-X-MEDIA-SEQUENCE + rank, RFC 8216 §4.3.3.2)
+data-seg-uri = URI
+data-seg-uri-tip = Segment file name; click to copy the full URL, without credentials
+data-seg-origin = Origin
+data-seg-origin-tip = Listed: in the manifest. Reconstructed: found on the server, outside the manifest
+data-seg-start = Start
+data-seg-start-tip = Segment start within the variant
+data-seg-duration = Duration
+data-seg-duration-tip = Declared EXTINF duration, or “≈” measured on PTS for a reconstructed segment
+data-seg-duration-declared = { $value } · declared
+data-seg-duration-measured = { $value } · measured
+data-seg-show = Show in Segments
+data-seg-show-tip = Show this segment in the Segments tab table
+data-events-none = No event active at this picture
+data-event-unfold-tip = Unfold: hexadecimal data
+data-event-fold-tip = Fold the data
+data-event-time = Time
+data-event-duration = Duration
+data-event-show = Show in Events
+data-event-show-tip = Show this event in Segments › Events
+data-event-line = Manifest, line { $line }
+data-event-line-tip = Show this event’s tag in the Manifest view
+data-man-url = URL
+data-man-url-tip = Master manifest URL, without credentials
+data-man-format = Format
+data-man-format-tip = Manifest format
+data-man-type = Type
+data-man-type-tip = Live: at least one playlist has no EXT-X-ENDLIST
+data-man-live = Live (no EXT-X-ENDLIST)
+data-man-vod = VOD (closed list)
+data-man-variants = Variants
+data-man-variants-tip = EXT-X-STREAM-INF of the master manifest, including those whose playlist is unreachable
+data-man-variants-value = { $n ->
+    [one] { $count } variant
+   *[other] { $count } variants
+}{ $unreachable ->
+    [0] {""}
+    [one] {" · 1 unreachable"}
+   *[other] {" · "}{ $failed } unreachable
+}
+data-man-renditions = Renditions
+data-man-renditions-tip = EXT-X-MEDIA of the master manifest
+data-man-encryption = Encryption
+data-man-encryption-tip = EXT-X-KEY with a method other than NONE
+data-man-encrypted = encrypted (EXT-X-KEY)
+data-man-clear = none
+data-var-name = Variant
+data-var-name-tip = Variant selected in the tree
+data-var-bandwidth = Bitrate
+data-var-bandwidth-tip = Declared BANDWIDTH (EXT-X-STREAM-INF), in bits per second
+data-var-codecs = Codecs
+data-var-codecs-tip = Declared CODECS (EXT-X-STREAM-INF)
+data-var-listed = Listed duration
+data-var-listed-tip = Sum of the playlist’s EXTINF
+data-var-reconstructed = Reconstructed
+data-var-reconstructed-tip = Known reconstructed segments (found on the server, outside the manifest)
+data-var-access = Playlist
+data-var-access-tip = Reading of the variant playlist
+data-var-reachable = read
+data-var-unreachable = unreachable: { $reason }
+data-rend-name = Name
+data-rend-name-tip = Rendition NAME (EXT-X-MEDIA)
+data-rend-kind = Kind
+data-rend-kind-tip = Rendition TYPE (EXT-X-MEDIA)
+data-rend-language = Language
+data-rend-language-tip = Rendition LANGUAGE (EXT-X-MEDIA)
 data-pid = PID
 data-pid-tip = PID of the picture’s elementary stream
 data-pts = PTS
@@ -847,6 +934,29 @@ hex-short = { $n ->
 
 ## Vue Transport (TransportView.dc.html)
 tr-toolbar = Transport view tools
+tr-seg-label = Segment
+tr-seg-prev = Previous segment
+tr-seg-prev-tip = Previous segment: its first picture (Page Up)
+tr-seg-next = Next segment
+tr-seg-next-tip = Next segment: its first picture (Page Down)
+tr-seg-none = { $dir ->
+    [1] No next segment with an indexed picture
+   *[other] No previous segment with an indexed picture
+}
+tr-seg-index = Index
+tr-seg-index-tip = Rank of the current picture’s segment in the variant, out of the number of segments
+tr-seg-of = { $index } of { $total }
+tr-seg-first = First picture
+tr-seg-first-tip = First indexed picture of the segment (decoding order)
+tr-seg-start = Start
+tr-seg-start-tip = Segment start within the variant
+tr-seg-duration = Duration
+tr-seg-duration-tip = Declared EXTINF duration
+tr-seg-duration-measured-tip = Duration measured on PTS (reconstructed segment)
+tr-seg-origin-listed-tip = Segment origin: listed in the manifest
+tr-seg-origin-reconstructed-tip = Segment origin: reconstructed (found on the server, outside the manifest)
+tr-seg-copy = Copy the URL of segment { $uri }
+tr-seg-copy-tip = Copy the segment’s full URL, without credentials
 tr-pid = PID
 tr-pid-tip = Limit indicators to one PID
 tr-program = Program
@@ -1017,6 +1127,11 @@ br-frame-pending = Position not indexed yet: the frame at that time will be know
 status-no-file = No file open
 status-encrypted = Encrypted
 status-encrypted-tip = Encrypted content: pictures indexed and browsable, never decoded
+status-cert-ignored = Certificate ignored
+status-cert-ignored-tip = { $n ->
+    [one] Host opened despite a certificate error (“Ignore certificate errors”, Settings › Network): { $hosts }
+   *[other] Hosts opened despite a certificate error (“Ignore certificate errors”, Settings › Network): { $hosts }
+}
 status-file-tip = Open file: { $path }
 status-size-tip = { $bytes } bytes
 status-format-packet = { $size } B
@@ -1342,6 +1457,8 @@ open-url-ok-mpd = Valid URL · DASH manifest (.mpd)
 open-url-ok-other = Valid URL · the type will be detected on read
 open-url-recent = Recent URLs
 open-url-recent-tip = Pick this URL; credentials are never remembered
+open-url-recent-cert = certificate ignored
+open-url-recent-cert-tip = Last opened with “Ignore certificate errors”
 open-url-hint = Enter: open · ↓: recent URLs
 open-url-close = Close
 open-url-close-tip = Close (Esc)
