@@ -6,7 +6,9 @@
 // Rang du message dans la liste du rapport : les lignes sont rangées par `seq` croissant sous un
 // filtre ; le rang est cherché par dichotomie sur des lectures d'une ligne (`report_page`,
 // `from: row`), une seule page quand la liste tient dans une page.
-import { MAX_PAGE, type ReportFilter, type ReportRow, type SessionId } from "@contract";
+//
+// Filtre par ligne de manifeste (`filterReportByLine`) : posé par la vue Manifeste, lu par le rapport.
+import { MAX_PAGE, type ManifestPos, type ReportFilter, type ReportRow, type SessionId } from "@contract";
 import type { StoreApi } from "zustand";
 import type { EngineClient } from "../../api/client";
 import type { AppState } from "../../store/app";
@@ -26,14 +28,32 @@ export function messageToReveal(rows: readonly ReportRow[]): ReportRow | null {
   return best;
 }
 
+/** Rouvre le rapport s'il est replié. */
+function showReport(store: StoreApi<AppState>): void {
+  const s = store.getState();
+  const hidden = s.prefs.hidden ?? defaultHidden(window.innerWidth < NARROW_WIDTH);
+  if (hidden.report) s.updatePrefs({ hidden: { ...hidden, report: false } });
+}
+
+/**
+ * Filtre le rapport sur la ligne `pos` d'une playlist du manifeste (compteur de la marge de la vue
+ * Manifeste, UI.MANIFEST.01) : critère `manifest` du moteur, pastille retirable dans le rapport, les
+ * autres filtres de l'écran levés ; le rapport replié est rouvert.
+ */
+export function filterReportByLine(store: StoreApi<AppState>, pos: ManifestPos): void {
+  const s = store.getState();
+  if (s.sessionId === null) return;
+  store.setState({ reportLine: { pos, nonce: (s.reportLine?.nonce ?? 0) + 1 } });
+  showReport(store);
+}
+
 /** Demande au rapport de sélectionner `row` ; le rapport replié est rouvert. */
 export function revealInReport(store: StoreApi<AppState>, row: ReportRow): void {
   const s = store.getState();
   if (s.sessionId === null) return;
   const holds = beginNavigation(store);
   store.setState({ reportReveal: { session: s.sessionId, seq: row.seq, id: row.description.id, pid: row.pid, holds } });
-  const hidden = s.prefs.hidden ?? defaultHidden(window.innerWidth < NARROW_WIDTH);
-  if (hidden.report) s.updatePrefs({ hidden: { ...hidden, report: false } });
+  showReport(store);
 }
 
 /**

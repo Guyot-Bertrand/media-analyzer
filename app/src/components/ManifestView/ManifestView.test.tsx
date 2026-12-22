@@ -2,14 +2,13 @@
 // sans numéro et marquées « R », texte d'origine exact une fois les reconstituées masquées,
 // identifiants d'URL masqués, liste virtualisée d'une longue playlist, choix de la playlist, saut à
 // une ligne demandée, marge des messages vers le rapport, blocs repliables.
-import type { ManifestRef, ManifestText, ReportPageRequest, ReportRow } from "@contract";
+import type { ManifestRef, ManifestText } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { manifestLine, reconstructedLine, syntheticManifestText } from "../../test/fixtures/syntheticOtt";
-import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
 import { ottVariant, syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { ManifestView } from "./ManifestView";
@@ -266,34 +265,33 @@ describe("manifest view", () => {
     expect(grid.getAttribute("data-tip")).toContain("← et → sur une ligne");
   });
 
-  test("the margin counter selects the line's most severe message in the report", async () => {
+  test("the margin counter filters the report on its line, with no page read by the view", async () => {
     covers("UI.MANIFEST.01", "RPT.POS.01");
-    const pos = (line: number) => ({ manifest: { playlist: { type: "variant" as const, variant: 1 }, line } });
-    const hls = (seq: number, over: Partial<ReportRow>): ReportRow =>
-      syntheticReportRow(seq, { family: "hls", sub_family: "Playlist", indicator: null, tr_priority: null, frame: null, ...over });
-    // 700 messages HLS : deux pages (de 500 au plus), lues dans l'ordre réel (`after`).
-    const all: ReportRow[] = Array.from({ length: 700 }, (_, k) => hls(k, k === 650 ? { severity: "error", ...pos(5) } : k === 3 ? { severity: "warning", ...pos(5) } : pos(7)));
-    const transport = engine().on("report_page", (r: ReportPageRequest) => {
-      const start = r.from.type === "after" ? all.findIndex((x) => x.seq > (r.from as { seq: number }).seq) : 0;
-      const rows = start < 0 ? [] : all.slice(start, start + r.limit);
-      return { type: "ready", session: r.session, value: { rows, total: all.length, first_row: Math.max(0, start), runs: [0, 1] } };
+    const transport = engine();
+    const { store } = renderWithApp(<ManifestView manifest={tree()} />, {
+      transport,
+      state: READY,
+      prefs: { hidden: { structure: false, data: false, report: true } },
     });
-    const { store } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
     await waitFor(() => expect(lines()).toHaveLength(14));
     const five = lines().find((l) => l.dataset["line"] === "5") as HTMLElement;
     fireEvent.click(within(five).getByTestId("mf-count"));
-    await waitFor(() => expect(store.getState().reportReveal?.seq).toBe(650));
-    const pages = transport.calls.filter((c) => c.method === "report_page").map((c) => c.request as ReportPageRequest);
-    expect(pages.map((p) => p.from)).toEqual([{ type: "start" }, { type: "after", seq: 499 }]);
-    expect(pages.every((p) => p.filter?.families?.[0] === "hls" && p.limit <= 500)).toBe(true);
+    expect(store.getState().reportLine?.pos).toEqual({ playlist: { type: "variant", variant: 1 }, line: 5 });
+    // Rapport replié : rouvert. La vue ne lit aucune page du rapport (le moteur filtre).
+    expect(store.getState().prefs.hidden?.report).toBe(false);
+    expect(transport.calls.filter((c) => c.method === "report_page")).toHaveLength(0);
     expect(screen.getByTestId("mf-text-area")).toHaveFocus();
     expect(activeRow()).toBe(five);
-    // Au clavier : Entrée sur une ligne sans message ne demande rien au rapport.
-    act(() => store.setState({ reportReveal: null }));
+    // Chaque pose est une nouvelle demande.
+    const nonce = store.getState().reportLine?.nonce ?? 0;
+    fireEvent.keyDown(screen.getByTestId("mf-text-area"), { key: "Enter" });
+    expect(store.getState().reportLine?.nonce).toBe(nonce + 1);
+    // Au clavier : Entrée sur une ligne sans message ne pose aucun filtre.
+    act(() => store.setState({ reportLine: null }));
     const eight = lines().find((l) => l.dataset["line"] === "8") as HTMLElement;
     fireEvent.click(eight);
     fireEvent.keyDown(screen.getByTestId("mf-text-area"), { key: "Enter" });
-    expect(store.getState().reportReveal).toBeNull();
+    expect(store.getState().reportLine).toBeNull();
   });
 
   test("second defense: credentials are hidden in every form a URL parser reads", async () => {

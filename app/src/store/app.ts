@@ -11,6 +11,7 @@ import type {
   JobId,
   JobInfo,
   LifecycleMessage,
+  ManifestPos,
   ManifestRef,
   MsgRef,
   ReportCounts,
@@ -93,6 +94,16 @@ export interface VariantRequest {
 export interface ManifestTarget {
   playlist: ManifestRef;
   line: number | null;
+  nonce: number;
+}
+
+/**
+ * Filtre du rapport par ligne de manifeste (`ReportFilter.manifest`), posé par un compteur de la
+ * marge de la vue Manifeste ; `nonce` : chaque pose est une nouvelle demande (les autres filtres de
+ * l'écran sont alors levés).
+ */
+export interface ReportLine {
+  pos: ManifestPos;
   nonce: number;
 }
 
@@ -195,6 +206,8 @@ export interface AppState {
   gotoPending: GotoPending | null;
   /** Playlist et ligne de la vue Manifeste ; `null` : celle par défaut (variante analysée, sinon maître). */
   manifestTarget: ManifestTarget | null;
+  /** Filtre du rapport par ligne de manifeste, ou `null` ; propre à la session (`ReportTable/reveal.ts`). */
+  reportLine: ReportLine | null;
   /** Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne). */
   showManifest(playlist: ManifestRef, line: number | null): void;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
@@ -288,6 +301,7 @@ function sessionReset(): Pick<
   | "reportReveal"
   | "gotoPending"
   | "manifestTarget"
+  | "reportLine"
 > {
   return {
     index: null,
@@ -304,6 +318,7 @@ function sessionReset(): Pick<
     reportReveal: null,
     gotoPending: null,
     manifestTarget: null,
+    reportLine: null,
   };
 }
 
