@@ -297,7 +297,8 @@ désinstallation (`/usr/share/media-analyzer/`, `app/`, `app/assets/`,
 `/usr/share/doc/media-analyzer/` : `post_uninstall_script`, les entrées `dir = true` de
 cargo-generate-rpm 0.21.1 échouant).
 Dépendances : bibliothèques détectées (`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm :
-FFmpeg, VA-API, WebKitGTK 4.1, GTK 3) et `xdg-utils` (`--browser`) ; le `.rpm` exige aussi
+FFmpeg, VA-API, WebKitGTK 4.1, GTK 3), `xdg-utils` (`--browser`) et `ca-certificates`
+(autorités du système, lues par rustls pour les URL HTTPS) ; le `.rpm` exige aussi
 `ffmpeg-libs` de RPM Fusion. Recommandé (facultatif) : `libnotify-bin` (`.deb`) ou `libnotify`
 (`.rpm`), dont `notify-send` montre en notification les erreurs d'un lancement depuis le menu
 des applications. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
