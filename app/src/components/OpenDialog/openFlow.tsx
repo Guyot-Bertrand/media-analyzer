@@ -59,7 +59,7 @@ export interface OpenFlow {
   /** Ouvre l'URL `url` (`open_url`) ; mal formée : rien. */
   openUrl: (url: string) => void;
   /** Affiche la boîte « Ouvrir une URL ». */
-  showUrlDialog: () => void;
+  showUrlDialog: (initial?: string) => void;
   /** Rouvre un récent : l'URL par `open_url`, le fichier par `open`. */
   openRecent: (path: string) => void;
   /** Ferme le fichier ouvert (retour à l'accueil). */
@@ -113,13 +113,15 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     remember: boolean;
     /** URL ouverte, sans identifiants (`path` en est alors la forme montrée). */
     url?: string;
+    /** URL telle que le moteur l'a reçue (identifiants compris), en mémoire seulement : pré-remplit « Modifier l'URL ». */
+    typed?: string;
   } | null>(null);
   /** Boîte « Ouvrir une URL » affichée. */
-  const [urlDialog, setUrlDialog] = useState(false);
+  const [urlDialog, setUrlDialog] = useState<{ initial: string } | null>(null);
   /** Chemin dont la réponse de `open` est attendue. */
   const [asking, setAsking] = useState<string | null>(null);
   /** Rejet de `open` (la session n'existe pas). */
-  const [rejected, setRejected] = useState<{ error: Failure; path: string } | null>(null);
+  const [rejected, setRejected] = useState<{ error: Failure; path: string; typed?: string } | null>(null);
   /** Fichiers au-dessus de la fenêtre. */
   const [dragging, setDragging] = useState(false);
   /** Message sur un dépôt (fichiers ignorés, dossier refusé). */
@@ -136,10 +138,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const reloaded = useRef<SessionId | null>(null);
 
   /** Ouverture de `shown` (ce qui est dit à l'utilisateur) par `call` ; `url` pour une URL. */
-  const begin = (shown: string, call: () => Promise<SessionId>, remember: boolean, url?: string): void => {
+  const begin = (shown: string, call: () => Promise<SessionId>, remember: boolean, url?: { shown: string; typed: string }): void => {
     const asked = ++attempt.current;
     setDialog(null);
-    setUrlDialog(false);
+    setUrlDialog(null);
     setRejected(null);
     setOpened(null);
     setAsking(shown);
@@ -150,12 +152,12 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         // Une session plus récente est déjà apparue : cette réponse ne vaut plus.
         const current = store.getState().sessionId;
         if (current !== null && current > id) return;
-        setOpened({ id, path: shown, remember, ...(url === undefined ? {} : { url }) });
+        setOpened({ id, path: shown, remember, ...(url === undefined ? {} : { url: url.shown, typed: url.typed }) });
       },
       (e: unknown) => {
         if (asked !== attempt.current) return;
         setAsking(null);
-        setRejected({ error: asFailure(e), path: shown });
+        setRejected({ error: asFailure(e), path: shown, ...(url === undefined ? {} : { typed: url.typed }) });
       },
     );
   };
@@ -173,7 +175,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     if (!checked.ok) return;
     // Le moteur reçoit l'URL telle que saisie ; l'interface n'en montre ni n'en garde les identifiants.
     const shown = stripUserinfo(checked.url);
-    begin(shown, () => client.call("open_url", { url: checked.url }), false, shown);
+    begin(shown, () => client.call("open_url", { url: checked.url }), false, { shown, typed: checked.url });
   };
 
   const openRecent = (path: string): void => {
@@ -276,10 +278,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
 
   // Ce que devient la session ouverte par cette page.
   const mine = opened !== null && session?.session === opened.id ? session : null;
-  const failure: { error: Failure; path: string } | null =
+  const failure: { error: Failure; path: string; typed?: string } | null =
     rejected ??
     (mine?.state === "failed" && mine.error !== null && opened !== null
-      ? { error: new EngineFailure(mine.error), path: opened.path }
+      ? { error: new EngineFailure(mine.error), path: opened.path, ...(opened.typed === undefined ? {} : { typed: opened.typed }) }
       : null);
   const needsFormat = mine?.state === "needs_format" && opened !== null ? opened : null;
 
@@ -334,11 +336,11 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     if (native) pickNative();
     else setDialog({ path });
   };
-  const showUrlDialog = (): void => setUrlDialog(true);
-  const modal = dialog !== null || urlDialog || failure !== null || needsFormat !== null;
+  const showUrlDialog = (initial = ""): void => setUrlDialog({ initial });
+  const modal = dialog !== null || urlDialog !== null || failure !== null || needsFormat !== null;
   useShortcuts([
     { keys: OPEN_SHORTCUT, run: () => showOpenDialog() },
-    { keys: OPEN_URL_SHORTCUT, run: showUrlDialog },
+    { keys: OPEN_URL_SHORTCUT, run: () => showUrlDialog() },
   ]);
 
   // Dialogue fermé sans autre cible du focus (l'élément d'origine a disparu avec l'écran) : bouton
@@ -365,8 +367,13 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       {dialog !== null && (
         <FileBrowser initialPath={dialog.path} onOpen={(p) => open(p)} onClose={() => setDialog(null)} />
       )}
-      {urlDialog && dialog === null && (
-        <OpenUrlDialog recents={recents} onOpen={openUrl} onClose={() => setUrlDialog(false)} />
+      {urlDialog !== null && dialog === null && (
+        <OpenUrlDialog
+          recents={recents}
+          initial={urlDialog.initial}
+          onOpen={openUrl}
+          onClose={() => setUrlDialog(null)}
+        />
       )}
       {dialog === null && failure === null && needsFormat !== null && mine !== null && (
         <FormatChoiceDialog
@@ -382,9 +389,12 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
           error={failure.error}
           {...(failure.path === "" ? {} : { path: failure.path })}
           onClose={closeFailure}
+          // Échec d'une URL : la boîte « Ouvrir une URL » revient, pré-remplie de la saisie (gardée en mémoire).
+          {...(failure.typed === undefined ? {} : { chooseUrl: true })}
           onChooseFile={() => {
             closeFailure();
-            showOpenDialog(failure.path);
+            if (failure.typed === undefined) showOpenDialog(failure.path);
+            else showUrlDialog(failure.typed);
           }}
           onRetry={() => {
             closeFailure();

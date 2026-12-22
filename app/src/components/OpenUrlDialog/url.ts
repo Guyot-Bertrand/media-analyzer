@@ -8,7 +8,9 @@ const SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
 
 /**
  * Forme de `raw` : espaces de tête et de fin retirés ; `http` ou `https` seulement (autre schéma :
- * `scheme`) ; `syntax` sans « :// », avec un espace intérieur ou sans hôte.
+ * `scheme`) ; `syntax` sans « :// », avec un espace, sans hôte, ou si l'analyseur WHATWG (celui de
+ * la crate `url` du moteur) la refuse. `url` rendue est la forme normalisée (schéma et hôte en
+ * minuscules), identifiants compris : le moteur les reçoit, l'interface ne les montre jamais.
  */
 export function validateUrl(raw: string): UrlCheck {
   const url = raw.trim();
@@ -18,15 +20,29 @@ export function validateUrl(raw: string): UrlCheck {
   const scheme = (m[1] ?? "").toLowerCase();
   if (scheme !== "http" && scheme !== "https") return { ok: false, reason: "scheme" };
   if (/\s/.test(url) || !url.startsWith("//", m[0].length)) return { ok: false, reason: "syntax" };
-  const authority = /^[^/?#]*/.exec(url.slice(m[0].length + 2))?.[0] ?? "";
-  const host = authority.slice(authority.lastIndexOf("@") + 1);
-  if (host === "" || host.startsWith(":")) return { ok: false, reason: "syntax" };
-  return { ok: true, url };
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname === "") return { ok: false, reason: "syntax" };
+    return { ok: true, url: parsed.href };
+  } catch {
+    return { ok: false, reason: "syntax" };
+  }
 }
 
-/** `url` sans identifiants (`user:password@` après `://`) ; inchangée sans identifiants. */
+/**
+ * `url` normalisée sans identifiants (`user:password@`) ; inchangée si elle ne s'analyse pas (repli :
+ * retrait de ce qui précède le dernier `@` de l'autorité).
+ */
 export function stripUserinfo(url: string): string {
-  return url.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#]*@/, "$1");
+  try {
+    const parsed = new URL(url);
+    if (parsed.username === "" && parsed.password === "") return url;
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.href;
+  } catch {
+    return url.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/?#]*@/, "$1");
+  }
 }
 
 /** Nom et hôte d'une URL pour une liste : dernier segment du chemin (sans requête), hôte (port compris). */
