@@ -13,7 +13,8 @@
   levels: [measure]
   source: spec M8 §10 ; plan M8a, Tâche 20
   # 2026-12-22 (M8a, Tâche 20, correction) : rendue à validated ; pas suivant en cache au p95 de 159 ms (seuil 100 ms) à la campagne du commit 35c822b, non relancée (docs/15-mesures-m8a.md, docs/05 « Reports de M8a »).
-  status: validated
+  # 2026-12-22 (M8a, vague de correction finale) : campagne du commit 006ca92, les quatre critères tenus (pas suivant en cache au p95 : 63 ms) ; passée à implemented.
+  status: implemented
 
 - id: PERF.OTT.OPEN.01
   title: Arbre des variantes affiché en moins de 2 s
