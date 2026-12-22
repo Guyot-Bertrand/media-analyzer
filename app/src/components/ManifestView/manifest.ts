@@ -158,29 +158,75 @@ export interface Token {
  * concaténation des morceaux rend toujours la ligne exacte.
  */
 export function tokensOf(line: string): Token[] {
-  if (!line.startsWith("#")) return line === "" ? [] : [{ text: line, kind: "text" }];
-  const m = /^(#EXT[A-Z0-9-]*)(:?)(.*)$/.exec(line);
-  if (m === null) return [{ text: line, kind: "comment" }];
-  const out: Token[] = [{ text: m[1] ?? "", kind: "tag" }];
-  if (m[2] !== "") out.push({ text: m[2] ?? "", kind: "punct" });
-  const rest = m[3] ?? "";
-  const re = /([A-Z0-9-]+)=("[^"]*"|[^,]*)(,?)/g;
-  let last = 0;
+  const hit = TOKEN_CACHE.get(line);
+  if (hit !== undefined) return hit;
+  const out = scanTokens(line);
+  if (TOKEN_CACHE.size >= TOKEN_CACHE_MAX) TOKEN_CACHE.clear();
+  TOKEN_CACHE.set(line, out);
+  return out;
+}
+
+/** Au-delà de cette longueur, une ligne n'est pas colorée (un seul jeton). */
+export const TOKENS_MAX_LEN = 8 * 1024;
+/** Jetons mémorisés par texte de ligne (lignes visibles, relues à chaque rendu). */
+const TOKEN_CACHE = new Map<string, Token[]>();
+const TOKEN_CACHE_MAX = 2000;
+
+const isNameChar = (c: number): boolean => (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 45;
+
+/**
+ * Découpage d'une ligne, en un seul passage (aucune expression à retour arrière : une ligne
+ * hostile, longue, reste en temps linéaire).
+ */
+function scanTokens(line: string): Token[] {
+  if (line === "") return [];
+  if (line.length > TOKENS_MAX_LEN) return [{ text: line, kind: line.startsWith("#") ? "comment" : "text" }];
+  if (!line.startsWith("#")) return [{ text: line, kind: "text" }];
+  // Balise : `#EXT` suivi de [A-Z0-9-]*.
+  if (!line.startsWith("#EXT")) return [{ text: line, kind: "comment" }];
+  let i = 4;
+  while (i < line.length && isNameChar(line.charCodeAt(i))) i++;
+  const out: Token[] = [{ text: line.slice(0, i), kind: "tag" }];
+  if (line[i] === ":") {
+    out.push({ text: ":", kind: "punct" });
+    i++;
+  }
+  if (i === line.length) return out;
+  const rest = line.slice(i);
+  // Attributs `NOM=valeur` (valeur entre guillemets, ou jusqu'à la virgule), virgule à virgule ;
+  // le reste, en valeur.
+  let pending = 0;
   let any = false;
-  for (let mm = re.exec(rest); mm !== null; mm = re.exec(rest)) {
-    if (mm[0] === "") {
-      re.lastIndex++;
+  let p = 0;
+  while (p < rest.length) {
+    let q = p;
+    while (q < rest.length && isNameChar(rest.charCodeAt(q))) q++;
+    if (q === p || rest[q] !== "=") {
+      // Aucun nom ne commence dans [p, q] avec un `=` derrière : reprise après.
+      p = q === p ? p + 1 : q;
       continue;
     }
+    let v = q + 1;
+    if (rest[v] === '"') {
+      const close = rest.indexOf('"', v + 1);
+      v = close < 0 ? rest.indexOf(",", v) : close + 1;
+      if (v < 0) v = rest.length;
+    } else {
+      const comma = rest.indexOf(",", v);
+      v = comma < 0 ? rest.length : comma;
+    }
     any = true;
-    if (mm.index > last) out.push({ text: rest.slice(last, mm.index), kind: "value" });
-    out.push({ text: mm[1] ?? "", kind: "attr" }, { text: "=", kind: "punct" });
-    if ((mm[2] ?? "") !== "") out.push({ text: mm[2] ?? "", kind: "value" });
-    if ((mm[3] ?? "") !== "") out.push({ text: mm[3] ?? "", kind: "punct" });
-    last = re.lastIndex;
+    if (p > pending) out.push({ text: rest.slice(pending, p), kind: "value" });
+    out.push({ text: rest.slice(p, q), kind: "attr" }, { text: "=", kind: "punct" });
+    if (v > q + 1) out.push({ text: rest.slice(q + 1, v), kind: "value" });
+    if (rest[v] === ",") {
+      out.push({ text: ",", kind: "punct" });
+      v++;
+    }
+    pending = v;
+    p = v;
   }
-  if (!any) {
-    if (rest !== "") out.push({ text: rest, kind: "value" });
-  } else if (last < rest.length) out.push({ text: rest.slice(last), kind: "value" });
+  if (!any) out.push({ text: rest, kind: "value" });
+  else if (pending < rest.length) out.push({ text: rest.slice(pending), kind: "value" });
   return out;
 }

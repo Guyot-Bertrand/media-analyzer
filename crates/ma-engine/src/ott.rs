@@ -739,6 +739,15 @@ pub(crate) fn manifest_text(
         }
     };
     let text = text.ok_or_else(bad)?;
+    // Base de résolution des références de la playlist (celle du moteur pour la lire).
+    let base = match playlist {
+        ManifestRef::Master => match &m.location {
+            ma_open::Location::Url(u) => Some(u.clone()),
+            ma_open::Location::File(p) => url::Url::from_file_path(p).ok(),
+            _ => None,
+        },
+        _ => url::Url::parse(&uri).ok(),
+    };
     let per_line = line_counts(state, playlist);
     let original: Vec<&str> = text.lines().collect();
     let recon = match playlist {
@@ -750,7 +759,8 @@ pub(crate) fn manifest_text(
         let (errors, warnings, infos) = per_line.get(&n).copied().unwrap_or_default();
         ManifestLine {
             kind: ManifestLineKind::Original { line: n },
-            text: t.to_owned(),
+            // Identifiants des références masqués, par l'analyseur qui les résout.
+            text: mask_credentials(t, base.as_ref()).into_owned(),
             errors,
             warnings,
             infos,
@@ -805,6 +815,68 @@ pub(crate) fn manifest_text(
         }
     }
     Ok(ManifestText { uri, lines })
+}
+
+/// Base de repli pour reconnaître des identifiants : schéma « spécial » (`\\` vaut `/`, une
+/// autorité sans `//` est lue), comme une playlist lue en HTTP.
+const FALLBACK_BASE: &str = "http://base.invalid/";
+
+/// Référence `r` résolue par `Url::join` (l'analyseur du moteur) sur `base`, puis sur la base de
+/// repli : l'URL obtenue si elle porte des identifiants, sinon `None`.
+fn with_credentials(r: &str, base: Option<&url::Url>) -> Option<url::Url> {
+    let fallback = url::Url::parse(FALLBACK_BASE).ok();
+    [base, fallback.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.join(r).ok())
+        .find(|u| !u.username().is_empty() || u.password().is_some())
+}
+
+/// Ligne de playlist sans les identifiants (`user:pass@`) de ses références : ligne d'URI, et
+/// attributs `URI="…"` d'une balise. Une référence qui en porte, d'après l'analyseur qui la résout
+/// (forme sans schéma `//…`, `\`, tabulations…), est remplacée par sa forme résolue sans eux ;
+/// toute autre ligne reste intacte (texte d'origine).
+pub(crate) fn mask_credentials<'a>(
+    line: &'a str,
+    base: Option<&url::Url>,
+) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Cow::Borrowed(line);
+    }
+    if !trimmed.starts_with('#') {
+        return match with_credentials(trimmed, base) {
+            Some(u) => Cow::Owned(ma_open::ott::redact(&u)),
+            None => Cow::Borrowed(line),
+        };
+    }
+    // Attributs `URI="…"` (nom précédé de `:` ou `,`), parcourus une fois.
+    let mut out = String::new();
+    let mut last = 0;
+    let mut from = 0;
+    while let Some(k) = line[from..].find("URI=\"") {
+        let at = from + k;
+        let start = at + "URI=\"".len();
+        let end = line[start..].find('"').map_or(line.len(), |e| start + e);
+        from = end.min(line.len());
+        let named = at == 0 || matches!(line.as_bytes()[at - 1], b':' | b',');
+        if named && let Some(u) = with_credentials(&line[start..end], base) {
+            out.push_str(&line[last..start]);
+            out.push_str(&ma_open::ott::redact(&u));
+            last = end;
+        }
+        if from >= line.len() {
+            break;
+        }
+        from += 1;
+    }
+    if last == 0 {
+        Cow::Borrowed(line)
+    } else {
+        out.push_str(&line[last..]);
+        Cow::Owned(out)
+    }
 }
 
 /// Emplacement du manifeste en texte (URL sans identifiants, ou chemin).
@@ -1097,6 +1169,76 @@ pub(crate) fn manifest_structure(
 
 #[cfg(test)]
 mod tests {
+
+    /// Identifiants des références d'une playlist masqués par l'analyseur qui les résout, sous
+    /// toutes leurs formes (revue de sécurité de la Tâche 17b).
+    #[test]
+    #[ma_trace::covers("UI.MANIFEST.01")]
+    fn manifest_text_masks_credentials_as_the_resolver_reads_them() {
+        let base = url::Url::parse("https://cdn.example/live/1080p/index.m3u8").unwrap();
+        let m = |l: &str| mask_credentials(l, Some(&base)).into_owned();
+        assert_eq!(
+            m("https://user:pass@cdn.example/a.ts"),
+            "https://cdn.example/a.ts"
+        );
+        assert_eq!(
+            m("//user:pass@other.example/a.ts"),
+            "https://other.example/a.ts"
+        );
+        assert_eq!(
+            m("\\\\user:pass@other.example\\a.ts"),
+            "https://other.example/a.ts"
+        );
+        assert_eq!(
+            m("ht\ttps://us\ter:pa\nss@other.example/a.ts"),
+            "https://other.example/a.ts"
+        );
+        assert_eq!(
+            m("http:user:pass@other.example/a.ts"),
+            "http://other.example/a.ts"
+        );
+        assert_eq!(
+            m("https://user@other.example/a.ts"),
+            "https://other.example/a.ts"
+        );
+        assert_eq!(
+            m("#EXT-X-KEY:METHOD=AES-128,URI=\"//u:p@keys.example/k1\",IV=0x01"),
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/k1\",IV=0x01"
+        );
+        assert_eq!(
+            m("#EXT-X-MAP:URI=\"https://u:p@cdn.example/init.mp4\",BYTERANGE=\"1@0\""),
+            "#EXT-X-MAP:URI=\"https://cdn.example/init.mp4\",BYTERANGE=\"1@0\""
+        );
+        // Sans base (chemin illisible) : la base de repli reconnaît encore les identifiants.
+        assert_eq!(
+            mask_credentials("//u:p@h.example/x.ts", None),
+            "http://h.example/x.ts"
+        );
+        // Rien à masquer : la ligne d'origine, telle quelle (sans copie).
+        for l in [
+            "seg_0412.ts",
+            "#EXTINF:6.000,",
+            "#EXT-X-MAP:URI=\"init.mp4\"",
+            "",
+            "  ",
+            "#EXT-X-KEYFORMATURI=\"//u:p@h/\"",
+            "../a@b.ts",
+        ] {
+            assert!(
+                matches!(
+                    mask_credentials(l, Some(&base)),
+                    std::borrow::Cow::Borrowed(_)
+                ),
+                "{l}"
+            );
+        }
+        // Ligne hostile de 1 Mio : parcours linéaire.
+        let long = format!("#EXT-X-FOO:{}", "URI=\"a\",".repeat(150_000));
+        let t = std::time::Instant::now();
+        assert_eq!(mask_credentials(&long, Some(&base)), long.as_str());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    }
+
     use super::*;
 
     /// Revue de la tâche 14 (I4) : la page de segments et les marques vérifient l'annulation de
