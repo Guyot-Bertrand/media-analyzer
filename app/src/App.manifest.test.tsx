@@ -3,7 +3,7 @@
 // rapport qui porte une ligne de manifeste (« 1080p · ligne 5 ») y mène, onglet et ligne ; avec une
 // variante analysée, les messages de ses segments reconstitués portent « R ». L'application suit la
 // langue des réglages : anglais ici (aucun réglage lu).
-import type { ReportRow, Structure } from "@contract";
+import type { ReportPageRequest, ReportRow, Structure } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
@@ -204,4 +204,68 @@ test("with an analyzed variant, Manifeste is Alt+6 and messages of reconstructed
   // Alt+6 : Manifeste, la variante analysée par défaut.
   fireEvent.keyDown(window, { key: "6", code: "Digit6", altKey: true });
   await waitFor(() => expect(screen.getByTestId("manifest-view")).toHaveAttribute("data-playlist", "variant:1"));
+});
+
+test("a margin counter filters the report on its line, past 20 000 messages of a long live, and the pill removes it", async () => {
+  covers("UI.MANIFEST.01", "RPT.POS.01");
+  const structure = syntheticOttTree([ottVariant(1), ottVariant(2, { resolution: [1280, 720] })]);
+  // Direct surveillé longtemps : 25 000 messages HLS, ceux de la ligne 5 de la variante 1 au-delà
+  // des 20 000 premiers (la sélection plafonnée d'avant les manquait).
+  const TOTAL = 25_000;
+  const at5 = { playlist: { type: "variant" as const, variant: 1 }, line: 5 };
+  const onLine = [hlsRow(21_000, { severity: "error", manifest: at5 }), hlsRow(24_500, { severity: "warning", manifest: at5 })];
+  const rowAt = (k: number): ReportRow => onLine.find((r) => r.seq === k) ?? hlsRow(k, { severity: "info", manifest: { ...at5, line: 7 } });
+  const transport = engine(structure, []);
+  transport
+    .on("report_counts", (r) => ({
+      type: "ready",
+      session: r.session,
+      value:
+        r.filter?.manifest != null
+          ? { errors: 1, warnings: 1, infos: 0, muted: 0, runs: [0, 1] }
+          : { errors: 1, warnings: 1, infos: TOTAL - 2, muted: 0, runs: [0, 1] },
+    }))
+    .on("report_page", (r) => {
+      const m = r.filter?.manifest;
+      if (m != null) {
+        const rows = m.line === 5 && playlistKey(m.playlist) === "variant:1" ? onLine : [];
+        return { type: "ready", session: r.session, value: { rows, total: rows.length, first_row: 0, runs: [0, 1] } };
+      }
+      const first = r.from.type === "row" ? r.from.row : 0;
+      const rows = Array.from({ length: Math.max(0, Math.min(r.limit, TOTAL - first)) }, (_, i) => rowAt(first + i));
+      return { type: "ready", session: r.session, value: { rows, total: TOTAL, first_row: first, runs: [0, 1] } };
+    });
+  renderWithApp(<App />, { transport, state: READY, prefs: PREFS });
+  await screen.findByTestId("variants-summary");
+  fireEvent.click(screen.getByTestId("report-group"));
+  await waitFor(() => expect(screen.getAllByTestId("report-row").length).toBeGreaterThan(2));
+  // Manifeste, playlist de la variante 1 choisie dans l'arbre.
+  fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+  await screen.findByTestId("manifest-view");
+  const variantRow = screen.getAllByTestId("tree-row").find((r) => r.dataset["node"] === "variant:1");
+  if (variantRow === undefined) throw new Error("variante absente de l'arbre");
+  fireEvent.click(variantRow);
+  await waitFor(() => expect(screen.getAllByTestId("mf-line")).toHaveLength(14));
+  // Clic sur le compteur de la ligne 5 : le moteur filtre le rapport sur la ligne.
+  const five = screen.getAllByTestId("mf-line").find((l) => l.dataset["line"] === "5") as HTMLElement;
+  fireEvent.click(within(five).getByTestId("mf-count"));
+  await waitFor(() => expect(screen.getAllByTestId("report-row").map((r) => r.dataset["seq"])).toEqual(["21000", "24500"]));
+  const pages = transport.calls.filter((c) => c.method === "report_page").map((c) => c.request as ReportPageRequest);
+  expect(pages.some((p) => p.filter?.manifest?.line === 5 && playlistKey(p.filter.manifest.playlist) === "variant:1")).toBe(true);
+  // Aucune lecture plafonnée de la famille HLS par la vue.
+  expect(pages.every((p) => p.filter?.manifest != null || p.filter?.families === undefined)).toBe(true);
+  expect(screen.queryByTestId("report-empty")).toBeNull();
+  expect(screen.getByTestId("report-chip-error")).toHaveTextContent("1");
+  // Pastille : « line 5 of 1080p », un seul arrêt de tabulation, nom accessible du retrait.
+  const pill = screen.getByTestId("report-line-filter");
+  expect(pill).toHaveTextContent("line 5 of 1080p");
+  expect(pill).toHaveAccessibleName("Remove the filter “line 5 of 1080p”");
+  expect(pill.getAttribute("data-tip")).toContain("Delete");
+  // Retirée au clavier : le rapport entier revient, le focus passe à la première pastille de gravité.
+  act(() => pill.focus());
+  fireEvent.keyDown(pill, { key: "Delete" });
+  await waitFor(() => expect(screen.queryByTestId("report-line-filter")).toBeNull());
+  expect(screen.getByTestId("report-chip-error")).toHaveFocus();
+  await waitFor(() => expect(screen.getAllByTestId("report-row")[0]).toHaveAttribute("data-seq", "0"));
+  expect(screen.getByTestId("report-chip-info")).toHaveTextContent("24,998");
 });

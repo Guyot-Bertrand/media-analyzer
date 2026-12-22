@@ -1615,10 +1615,12 @@ manifest-margin-tip = Line { $line }: { $errors ->
     [0] no information messages
     [one] 1 information message
    *[other] { $infos } information messages
-}. Click: the line’s most severe message in the report
-manifest-reveal-none = No message for line { $line } in the report
+}. Click: filter the report on this line
 manifest-legend-line = file line number
-manifest-legend-margin = report messages on the line (click: see them in the report)
+manifest-legend-margin = report messages on the line (click: filter the report on the line)
+report-line-filter = line { $line } of { $playlist }
+report-line-filter-tip = Report limited to the messages of this manifest line. Click, Enter or Delete: remove this filter
+report-line-filter-remove = Remove the filter “{ $filter }”
 report-pos-manifest = { $playlist } · line { $line }
 report-pos-manifest-tip = Open the Manifest view at this line
 report-reconstructed = reconstructed

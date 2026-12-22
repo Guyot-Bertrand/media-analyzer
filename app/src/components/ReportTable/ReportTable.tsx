@@ -10,7 +10,11 @@
 // d'arrivée (estimée d'après les PCR) porte « ≈ » devant sa description (RPT.ARRIVAL.01).
 // Contenu OTT (RPT.POS.01, HLS.RECON.07) : la position d'un message de manifeste est « playlist ·
 // ligne N », lien vers la vue Manifeste à cette ligne (clic, double-clic ou Entrée sur le message) ;
-// un message d'un segment reconstitué porte la marque « R ».
+// un message d'un segment reconstitué porte la marque « R ». Un compteur de la marge de la vue
+// Manifeste filtre le rapport sur sa ligne (critère `manifest` du moteur, `reportLine` du store) : les
+// autres filtres de l'écran sont levés, une pastille « ligne N de <playlist> » le montre et le retire
+// (clic, Entrée, Espace, Suppr ou Retour arrière ; le focus passe alors à la première pastille de
+// gravité).
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
@@ -40,6 +44,7 @@ import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { playlistName } from "../ManifestView/manifest";
+import { hideUserinfo } from "../OpenUrlDialog/url";
 import type { StructureNode } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
@@ -126,16 +131,36 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   } | null>(null);
   const [notice, setNotice] = useState<{ session: number; text: string } | null>(null);
 
+  // Filtre par ligne de manifeste (vue Manifeste) : une nouvelle pose lève les autres filtres.
+  const reportLine = useApp((s) => s.reportLine);
+  const line = session === null ? null : (reportLine?.pos ?? null);
+  const [seenLine, setSeenLine] = useState<number | null>(null);
+  if (reportLine !== null && reportLine.nonce !== seenLine) {
+    setSeenLine(reportLine.nonce);
+    setSeverities([]);
+    setFamily("");
+    setSubFamily("");
+    setText("");
+  }
+  const chipsRef = useRef<HTMLDivElement | null>(null);
+  /** Retire le filtre par ligne ; le focus, s'il était sur la pastille, passe à la première pastille de gravité. */
+  const removeLine = (pill: HTMLElement | null): void => {
+    const had = pill !== null && pill.contains(document.activeElement);
+    store.setState({ reportLine: null });
+    if (had) chipsRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  };
+
   /** Filtre sans les gravités : celui des compteurs des puces. */
   const base = useMemo<ReportFilter>(() => {
     const f: ReportFilter = {};
+    if (line !== null) f.manifest = line;
     if (family !== "") f.families = [family];
     const sub = subFamily.trim();
     if (sub !== "") f.sub_families = [sub];
     const q = text.trim();
     if (q !== "") f.text = q;
     return f;
-  }, [family, subFamily, text]);
+  }, [line, family, subFamily, text]);
   const filter = useMemo<ReportFilter>(
     () => (severities.length === 0 ? base : { severities: [...severities], ...base }),
     [severities, base],
@@ -313,6 +338,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     expandedKeys,
     filtered: severities.length > 0 || Object.keys(base).length > 0,
     clearFilters: () => {
+      store.setState({ reportLine: null });
       setSeverities([]);
       setFamily("");
       setSubFamily("");
@@ -657,7 +683,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     <div className="rp" data-testid="report-view" data-running={session !== null && running}>
       <div className="rp-head">
         <span className="rp-title">{t("report-title")}</span>
-        <div role="group" aria-label={t("report-quick")} className="rp-chips">
+        <div ref={chipsRef} role="group" aria-label={t("report-quick")} className="rp-chips">
           {SEVERITIES.map((s) => {
             const on = severities.includes(s);
             return (
@@ -678,6 +704,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
             );
           })}
         </div>
+        {line !== null && <LinePill pos={line} ott={ott} onRemove={removeLine} />}
         <label className="rp-field">
           <span>{t("report-family")}</span>
           <Tooltip content={t("report-family-tip")}>
@@ -813,6 +840,48 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Pastille du filtre par ligne de manifeste : « ligne 37 de 1080p » (jamais d'identifiant d'URL), un
+ * seul arrêt de tabulation ; clic, Entrée, Espace, Suppr ou Retour arrière la retirent.
+ */
+function LinePill({
+  pos,
+  ott,
+  onRemove,
+}: {
+  pos: ManifestPos;
+  ott: ReportOtt | null;
+  onRemove: (pill: HTMLElement) => void;
+}): JSX.Element {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const label = t("report-line-filter", {
+    line: formatInt(pos.line, l),
+    playlist: hideUserinfo(playlistName(pos.playlist, ott?.manifest ?? null, t, l)),
+  });
+  return (
+    <Tooltip content={t("report-line-filter-tip")}>
+      <button
+        type="button"
+        className="rp-line"
+        data-testid="report-line-filter"
+        aria-label={t("report-line-filter-remove", { filter: label })}
+        onClick={(e) => onRemove(e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key !== "Delete" && e.key !== "Backspace") return;
+          e.preventDefault();
+          onRemove(e.currentTarget);
+        }}
+      >
+        <span className="rp-line-label">{label}</span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" />
+        </svg>
+      </button>
+    </Tooltip>
   );
 }
 

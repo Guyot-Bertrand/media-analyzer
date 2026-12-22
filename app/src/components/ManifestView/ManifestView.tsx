@@ -2,7 +2,8 @@
 // texte d'une playlist du manifeste (maître, variante ou rendu : celle choisie dans l'arbre, dans le
 // sélecteur de la vue, ou celle d'un message du rapport), en chasse fixe et jamais modifiable.
 // Gouttière des numéros de ligne du fichier ; marge des messages du rapport (LED de la gravité et
-// nombre ; clic ou Entrée : le message le plus grave de la ligne est sélectionné dans le rapport).
+// nombre, comptés par le moteur sans plafond ; clic ou Entrée : le rapport est filtré sur la ligne,
+// critère `manifest` du moteur, pastille retirable dans le rapport).
 // Les segments reconstitués sont des lignes synthétiques insérées à leur place : sans numéro, avec
 // la marque « R », en italique sur fond hachuré (jeton `--origin-reconstructed-text`), groupées en
 // blocs repliables ; « Afficher les lignes reconstituées » (coché par défaut) les retire toutes et
@@ -11,17 +12,16 @@
 //
 // Identifiants d'URL : le moteur rend le texte reçu tel quel ; l'affichage et la copie masquent
 // l'`user:pass@` des URI qu'il contient (`hideUserinfo`), seule différence avec le fichier.
-import { MAX_PAGE, type ManifestRef, type ManifestText, type ReportFrom, type ReportPage, type ReportRow, type StructureNode } from "@contract";
+import type { ManifestRef, ManifestText, StructureNode } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent } from "react";
-import { asFailure } from "../../api/errors";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { useApp, useAppStore, useClient } from "../../store/context";
-import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
+import { useApp, useAppStore } from "../../store/context";
+import { LoadingState, ViewError } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { hideUserinfo, stripUserinfo } from "../OpenUrlDialog/url";
-import { messageToReveal, revealInReport } from "../ReportTable/reveal";
+import { filterReportByLine } from "../ReportTable/reveal";
 import { scrollTopFor, windowFor } from "../ReportTable/pages";
 import { useGridScroll } from "../SegmentsView/VirtualGrid";
 import { useOttVersion } from "../SegmentsView/paged";
@@ -40,9 +40,6 @@ import {
 } from "./manifest";
 import "./ManifestView.css";
 
-/** Pages du rapport (famille HLS) parcourues au plus pour trouver les messages d'une ligne. */
-const MAX_SCAN_PAGES = 40;
-
 /** LED de la marge : la gravité la plus haute des messages de la ligne. */
 function marginLed(e: number, w: number): LedState {
   return e > 0 ? "err" : w > 0 ? "warn" : "info";
@@ -51,39 +48,11 @@ function marginLed(e: number, w: number): LedState {
 /** Pas du défilement horizontal au clavier (← et → sur une ligne de texte), en pixels. */
 const H_STEP = 64;
 
-/**
- * Messages du rapport (famille HLS) qui citent la ligne `line` de la playlist `playlist`, lus par
- * pages dans l'ordre d'arrivée ; le plus grave, puis le plus ancien, ou `null`.
- */
-async function lineMessage(
-  query: ReturnType<typeof useClient>["query"],
-  session: number,
-  playlist: ManifestRef,
-  line: number,
-  signal: AbortSignal,
-): Promise<ReportRow | null> {
-  const key = playlistKey(playlist);
-  const found: ReportRow[] = [];
-  let from: ReportFrom = { type: "start" };
-  for (let page = 0; page < MAX_SCAN_PAGES; page++) {
-    const p: ReportPage = await query("report_page", { session, filter: { families: ["hls"] }, from, limit: MAX_PAGE }, { signal });
-    for (const r of p.rows) {
-      if (r.manifest !== undefined && r.manifest.line === line && playlistKey(r.manifest.playlist) === key) found.push(r);
-    }
-    const last = p.rows[p.rows.length - 1];
-    if (last === undefined || p.rows.length < MAX_PAGE) break;
-    from = { type: "after", seq: last.seq };
-  }
-  return messageToReveal(found);
-}
-
 export function ManifestView({ manifest, compact = false }: { manifest: StructureNode; compact?: boolean }): JSX.Element | null {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const n = (v: number): string => formatInt(v, l);
-  const client = useClient();
   const store = useAppStore();
-  const failureText = useFailureText();
   const session = useApp((s) => s.sessionId);
   const target = useApp((s) => s.manifestTarget);
   const version = useOttVersion();
@@ -127,10 +96,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
   const scroller = useRef<HTMLDivElement | null>(null);
   const { rowH, viewport } = scroll;
   const win = windowFor(rows.length, rowH, scroll.top, viewport);
-  const [notice, setNotice] = useState<{ owner: string; text: string } | null>(null);
   const [copied, setCopied] = useState<{ owner: string; ok: boolean } | null>(null);
-  // Lecture en cours des messages d'une ligne (abandonnée par la suivante).
-  const revealRef = useRef<AbortController | null>(null);
   const radios = useRef(new Map<string, HTMLButtonElement>());
 
   /** Ligne `i` active et ramenée dans la vue (`center` : au milieu, pour un saut depuis le rapport). */
@@ -172,24 +138,8 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
     else next.add(b);
     setCollapsed({ owner, blocks: next });
   };
-  /** Message le plus grave de la ligne, sélectionné dans le rapport (rouvert s'il est replié). */
-  const revealLine = (line: number): void => {
-    revealRef.current?.abort();
-    const ctrl = new AbortController();
-    revealRef.current = ctrl;
-    setNotice(null);
-    lineMessage(client.query.bind(client), session, playlist, line, ctrl.signal).then(
-      (row) => {
-        if (ctrl.signal.aborted) return;
-        if (row === null) setNotice({ owner, text: t("manifest-reveal-none", { line: n(line) }) });
-        else revealInReport(store, row);
-      },
-      (e: unknown) => {
-        if (ctrl.signal.aborted) return;
-        setNotice({ owner, text: hideUserinfo(failureText(asFailure(e)).message) });
-      },
-    );
-  };
+  /** Rapport filtré sur la ligne `line` de la playlist affichée (rouvert s'il est replié). */
+  const revealLine = (line: number): void => filterReportByLine(store, { playlist, line });
   const open = (i: number): void => {
     const r = rows[i];
     if (r === undefined) return;
@@ -426,7 +376,6 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
   };
 
   const hasRecon = blocks.length > 0;
-  const shownNotice = notice !== null && notice.owner === owner ? notice.text : null;
   const copyState = copied !== null && copied.owner === owner ? copied : null;
   const counters: [LedState, number, string][] = [
     ["err", totals.errors, "manifest-count-errors"],
@@ -519,7 +468,6 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
         </span>
         <span className="mf-status" role="status">
           {copyState !== null ? t(copyState.ok ? "manifest-copied" : "manifest-copy-failed") : ""}
-          {shownNotice ?? ""}
         </span>
         <div className="mf-spacer" />
         {text !== null &&
