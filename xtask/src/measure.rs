@@ -30,6 +30,10 @@ const RAW: &str = "target/measure/raw";
 const SOFTWARE_WINDOW: &str = "window-software.json";
 /// Dossier de construction du binaire de mesure (release, crochets de test).
 const TARGET: &str = "target/measure";
+/// Corpus de mesure du banc OTT ([`ott_fixtures`]), régénérable, ignoré par git.
+const OTT_DIR: &str = "target/measure/ott";
+/// `ffmpeg` du corpus de mesure OTT (50 min de vidéo 720p).
+const OTT_FFMPEG_LIMIT: Duration = Duration::from_mins(30);
 /// Limites de durée des étapes (délai tenu par [`crate::proc`], groupe arrêté à l'expiration).
 /// Banc de la fenêtre : somme des limites de ses tests `@measure` (parcours de `uhd_big` 90 min ;
 /// 2e test `@uhd`, rapport à 5 M, partage NFS et passe logicielle `@software` 60 min chacun :
@@ -310,6 +314,7 @@ fn bench_grep(wanted: &[String]) -> &'static str {
     match wanted {
         [one] if one == "RPT.SCALE.01" => "@scale",
         [one] if one == "PERF.NET.01" => "@nfs",
+        [one] if one.starts_with("PERF.OTT.") => "@ott",
         [one] if !software_values(one).is_empty() => "@uhd|@software",
         [_] => "@uhd",
         _ => "@measure",
@@ -344,6 +349,12 @@ fn bench_cmd(
         ),
         ("MA_E2E_STATIC".to_owned(), path(&root.join("app/dist"))),
         ("MA_CORPUS_DIR".to_owned(), path(corpus)),
+        // Banc OTT (`@ott`) : corpus de mesure ([`ott_fixtures`]) et serveur HTTP local.
+        ("MA_MEASURE_OTT_DIR".to_owned(), path(&root.join(OTT_DIR))),
+        (
+            "MA_TEST_HTTP_SERVER".to_owned(),
+            path(&root.join(TARGET).join("release/test-http-server")),
+        ),
     ];
     let mut remove = Vec::new();
     if screen == Screen::Real {
@@ -635,6 +646,9 @@ fn run_window(
         crate::proc::run_limited("cargo build", &mut build, CARGO_BUILD_LIMIT)?,
         "échec de la construction du binaire de mesure"
     );
+    if wanted.iter().any(|r| r.starts_with("PERF.OTT.")) {
+        ott_prepare(root, &corpus)?;
+    }
     let raw = root.join(RAW);
     if raw.exists() {
         std::fs::remove_dir_all(&raw)?;
@@ -687,6 +701,150 @@ fn run_window(
             .and_then(|t| serde_json::from_str(&t).ok())
     };
     Ok((read("window.json"), read(SOFTWARE_WINDOW)))
+}
+
+/// Banc OTT : serveur HTTP de test (release, dans [`TARGET`]) et corpus de mesure
+/// ([`ott_fixtures`]).
+fn ott_prepare(root: &Path, corpus: &Path) -> anyhow::Result<()> {
+    println!("==> serveur HTTP de test (release) et corpus de mesure OTT");
+    let mut server = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    server
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "ma-testkit",
+            "--features",
+            "http",
+        ])
+        .args(["--bin", "test-http-server", "--target-dir"])
+        .arg(root.join(TARGET))
+        .current_dir(root);
+    anyhow::ensure!(
+        crate::proc::run_limited(
+            "cargo build test-http-server",
+            &mut server,
+            CARGO_BUILD_LIMIT
+        )?,
+        "échec de la construction de test-http-server"
+    );
+    ott_fixtures(root, corpus)
+}
+
+/// Variantes et segments du gros manifeste de PERF.OTT.OPEN.01 (VOD de 3 h en segments de 6 s).
+const OTT_OPEN_VARIANTS: u32 = 5;
+const OTT_OPEN_SEGMENTS: u32 = 1800;
+/// Segments de 6 s de la variante de PERF.OTT.SEEK.01 : plus que la borne basse de l'espace de
+/// travail (1 024 Mio) n'en garde à 6 Mb/s, pour que la tête de la variante sorte du cache.
+const OTT_SEEK_SEGMENTS: u32 = 500;
+
+/// Corpus de mesure OTT dans [`OTT_DIR`], créé s'il manque (le gros fichier seulement une fois,
+/// marqué complet par `.complete`) :
+/// - `open/` : `master.m3u8` de [`OTT_OPEN_VARIANTS`] variantes, chacune de [`OTT_OPEN_SEGMENTS`]
+///   segments de 6 s déclarés (`v<n>/seg<k>.ts`, liens vers un même segment de `hls_ts_ref`) ;
+/// - `seek/` : une variante 1280×720 à 25 i/s, H.264 à 6 Mb/s constants, sans B, image IDR toutes
+///   les 6 s, [`OTT_SEEK_SEGMENTS`] segments de 6 s (`-f hls`, VOD) et sa playlist maître.
+fn ott_fixtures(root: &Path, corpus: &Path) -> anyhow::Result<()> {
+    use std::fmt::Write as _;
+    let dir = root.join(OTT_DIR);
+    let open = dir.join("open");
+    if !open.join(".complete").is_file() {
+        if open.exists() {
+            std::fs::remove_dir_all(&open)?;
+        }
+        std::fs::create_dir_all(&open)?;
+        let seg = corpus.join("hls_ts_ref/v0/seg0.ts");
+        anyhow::ensure!(
+            seg.is_file(),
+            "{} absent : lancer cargo xtask corpus gen",
+            seg.display()
+        );
+        std::fs::copy(&seg, open.join("seg.ts"))?;
+        let sizes = ["640x360", "960x540", "1280x720", "1600x900", "1920x1080"];
+        let mut master = String::from("#EXTM3U\n#EXT-X-VERSION:3\n");
+        for v in 0..OTT_OPEN_VARIANTS {
+            let size = sizes[v as usize % sizes.len()];
+            let _ = write!(
+                master,
+                "#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION={size},CODECS=\"avc1.64001f,mp4a.40.2\"\nv{v}/index.m3u8\n",
+                (v + 1) * 1_000_000
+            );
+            let vdir = open.join(format!("v{v}"));
+            std::fs::create_dir_all(&vdir)?;
+            let mut media = String::from(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                 #EXT-X-PLAYLIST-TYPE:VOD\n",
+            );
+            for k in 0..OTT_OPEN_SEGMENTS {
+                let _ = write!(media, "#EXTINF:6.000,\nseg{k}.ts\n");
+                std::os::unix::fs::symlink("../seg.ts", vdir.join(format!("seg{k}.ts")))?;
+            }
+            media.push_str("#EXT-X-ENDLIST\n");
+            std::fs::write(vdir.join("index.m3u8"), media)?;
+        }
+        std::fs::write(open.join("master.m3u8"), master)?;
+        std::fs::write(open.join(".complete"), "")?;
+    }
+    let seek = dir.join("seek");
+    if !seek.join(".complete").is_file() {
+        if seek.exists() {
+            std::fs::remove_dir_all(&seek)?;
+        }
+        std::fs::create_dir_all(&seek)?;
+        let secs = OTT_SEEK_SEGMENTS * 6;
+        let mut ffmpeg = Command::new("ffmpeg");
+        ffmpeg
+            .current_dir(&seek)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=size=1280x720:rate=25:duration={secs}"))
+            .args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-profile:v",
+                "high",
+            ])
+            .args([
+                "-pix_fmt",
+                "yuv420p",
+                "-bf",
+                "0",
+                "-g",
+                "150",
+                "-keyint_min",
+                "150",
+            ])
+            .args([
+                "-sc_threshold",
+                "0",
+                "-b:v",
+                "6M",
+                "-minrate",
+                "6M",
+                "-maxrate",
+                "6M",
+            ])
+            .args(["-bufsize", "6M", "-x264-params", "nal-hrd=cbr"])
+            .args(["-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod"])
+            .args([
+                "-hls_segment_filename",
+                "seg%d.ts",
+                "-master_pl_name",
+                "master.m3u8",
+            ])
+            .arg("index.m3u8");
+        println!(
+            "==> corpus de mesure OTT : {OTT_SEEK_SEGMENTS} segments de 6 s à 6 Mb/s (limite {} s)",
+            OTT_FFMPEG_LIMIT.as_secs()
+        );
+        anyhow::ensure!(
+            crate::proc::run_limited("ffmpeg (corpus OTT)", &mut ffmpeg, OTT_FFMPEG_LIMIT)?,
+            "échec de la génération du corpus de mesure OTT"
+        );
+        std::fs::write(seek.join(".complete"), "")?;
+    }
+    Ok(())
 }
 
 /// Script du partage NFS (serveur en conteneur, latence de 5 ms, montage en lecture seule).
@@ -1109,6 +1267,87 @@ fn task14_values(req: &str) -> Vec<Value> {
     }
 }
 
+/// Critères du banc OTT (M8a, Tâche 20 ; test `@ott` de `measure.e2e.ts`), corpus de mesure de
+/// [`ott_fixtures`] servi en local par `test-http-server` :
+/// - PERF.OTT.OPEN.01 : manifeste de 5 variantes de 1 800 segments de 6 s, latence de 1 ms par
+///   requête ; arbre des 5 variantes affiché (chaque ouverture : le maximum) ; réponse de l'arbre à
+///   un clic pendant le contrôle de fond, publiée.
+/// - PERF.OTT.SEEK.01 : variante de segments de 6 s à 6 Mb/s, débit du serveur bridé à 1 Gb/s,
+///   espace de travail à sa borne basse (1 024 Mio) : après l'indexation et les analyses, la tête
+///   de la variante n'est plus en cache. 50 sauts vers des segments hors cache (état relu au
+///   moteur avant la série), p95 sous 1 s ; puis, dans les segments mis en cache par ces sauts,
+///   les seuils du MVP : pas suivants (PERF.STEP.01, p95 sous 100 ms) et sauts (PERF.SEEK.01, p95
+///   sous 500 ms).
+fn ott_values(req: &str) -> Vec<Value> {
+    const BIG_VOD: &[Gate] = &[
+        Gate::AtLeast("variants", 5.0),
+        Gate::AtLeast("segmentsPerVariant", 1800.0),
+    ];
+    const UNCACHED: &[Gate] = &[Gate::AtLeast("uncachedTargets", 50.0)];
+    const CACHED: &[Gate] = &[Gate::AtLeast("cachedTargets", 1.0)];
+    match req {
+        "PERF.OTT.OPEN.01" => vec![
+            Value::new(
+                "ott:open-tree",
+                "treeMs.max",
+                "ott:open-tree arbre des variantes max (5 × 1 800 segments, 1 ms)",
+                "ms",
+                Some(2000.0),
+            )
+            .count("treeMs.n", 5)
+            .gates(BIG_VOD),
+            Value::new(
+                "ott:open-tree",
+                "respond.p95",
+                "ott:open-tree réponse de l'arbre p95 pendant le contrôle de fond",
+                "ms",
+                None,
+            )
+            .count("respond.n", 20)
+            .gates(BIG_VOD),
+        ],
+        "PERF.OTT.SEEK.01" => vec![
+            Value::new(
+                "ott:seek-uncached",
+                "p95",
+                "ott:seek-uncached saut vers un segment hors cache p95 (6 s à 6 Mb/s, 1 Gb/s)",
+                "ms",
+                Some(1000.0),
+            )
+            .count("n", 50)
+            .gates(UNCACHED),
+            Value::new(
+                "ott:seek-uncached",
+                "failures",
+                "ott:seek-uncached sauts sans image",
+                "sauts",
+                Some(1.0),
+            )
+            .count("n", 50)
+            .gates(UNCACHED),
+            Value::new(
+                "ott:step-cached",
+                "p95",
+                "ott:step-cached pas suivant p95 dans un segment en cache (PERF.STEP.01)",
+                "ms",
+                Some(100.0),
+            )
+            .count("n", 200)
+            .gates(CACHED),
+            Value::new(
+                "ott:seek-cached",
+                "p95",
+                "ott:seek-cached saut p95 dans un segment en cache (PERF.SEEK.01)",
+                "ms",
+                Some(500.0),
+            )
+            .count("n", 100)
+            .gates(CACHED),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// Critères de la passe en décodage logiciel (Tâche 15a), lus dans `window-software.json` : même
 /// fichier `uhd_big`, mêmes séries que la passe matérielle, instance relancée avec
 /// `video.hw_decode = off`. PERF.SEEK.01 (2e critère) : 100 sauts, même graine, p95 publié sans
@@ -1211,7 +1450,11 @@ fn probes(req: &str) -> Vec<Probe> {
             series: "memory-run",
             threshold_mo: 2000.0,
         }],
-        _ => task14_values(req).into_iter().map(Probe::Value).collect(),
+        _ => task14_values(req)
+            .into_iter()
+            .chain(ott_values(req))
+            .map(Probe::Value)
+            .collect(),
     };
     out.extend(software_values(req).into_iter().map(Probe::Value));
     out
@@ -2218,6 +2461,8 @@ mod tests {
         let one = |r: &str| bench_grep(&[r.to_owned()]);
         assert_eq!(one("RPT.SCALE.01"), "@scale");
         assert_eq!(one("PERF.NET.01"), "@nfs");
+        assert_eq!(one("PERF.OTT.OPEN.01"), "@ott");
+        assert_eq!(one("PERF.OTT.SEEK.01"), "@ott");
         for r in [
             "PERF.OPEN.01",
             "PERF.STEP.01",
@@ -2809,6 +3054,65 @@ mod tests {
         assert_eq!(missing(&w, "PERF.NET.01", 2).1, Verdict::Failed);
     }
 
+    /// Séries du banc OTT (`@ott`) aux valeurs tenues.
+    fn window_ott() -> serde_json::Value {
+        serde_json::json!({ "series": [
+            { "name": "ott:open-tree", "variants": 5, "segmentsPerVariant": 1800,
+              "treeMs": { "n": 5, "max": 640.0 }, "respond": { "n": 20, "p95": 18.0 } },
+            { "name": "ott:seek-uncached", "n": 50, "p95": 420.0, "failures": 0,
+              "uncachedTargets": 50 },
+            { "name": "ott:step-cached", "n": 200, "p95": 30.0, "cachedTargets": 50 },
+            { "name": "ott:seek-cached", "n": 100, "p95": 90.0, "cachedTargets": 50 },
+        ]})
+    }
+
+    #[test]
+    fn ott_series_become_results_against_thresholds() {
+        let got = |w: &serde_json::Value, req: &str| -> Vec<(Option<f64>, Option<f64>, Verdict)> {
+            window_results(Some(w), None, req)
+                .into_iter()
+                .map(|r| (r.value, r.threshold, r.verdict))
+                .collect()
+        };
+        let w = window_ott();
+        assert_eq!(
+            got(&w, "PERF.OTT.OPEN.01"),
+            [
+                (Some(640.0), Some(2000.0), Verdict::Passed),
+                (Some(18.0), None, Verdict::Published),
+            ]
+        );
+        assert_eq!(
+            got(&w, "PERF.OTT.SEEK.01"),
+            [
+                (Some(420.0), Some(1000.0), Verdict::Passed),
+                (Some(0.0), Some(1.0), Verdict::Passed),
+                (Some(30.0), Some(100.0), Verdict::Passed),
+                (Some(90.0), Some(500.0), Verdict::Passed),
+            ]
+        );
+        // Manifeste plus petit que celui du critère, sauts vers des segments déjà en cache, série
+        // courte : critères manquants, jamais tenus.
+        let mut small = window_ott();
+        small["series"][0]["segmentsPerVariant"] = 100.into();
+        small["series"][1]["uncachedTargets"] = 49.into();
+        small["series"][2]["n"] = 199.into();
+        assert!(
+            got(&small, "PERF.OTT.OPEN.01")
+                .iter()
+                .all(|r| r.2 == Verdict::Missing)
+        );
+        let seek = got(&small, "PERF.OTT.SEEK.01");
+        assert_eq!(seek[0].2, Verdict::Missing);
+        assert_eq!(seek[1].2, Verdict::Missing);
+        assert_eq!(seek[2].2, Verdict::Missing);
+        assert_eq!(seek[3].2, Verdict::Passed);
+        // Seuil dépassé : échec.
+        let mut slow = window_ott();
+        slow["series"][1]["p95"] = 1000.into();
+        assert_eq!(got(&slow, "PERF.OTT.SEEK.01")[0].2, Verdict::Failed);
+    }
+
     #[test]
     fn measured_requirements_are_the_nine() {
         let reqs = measured_reqs(&crate::repo_root()).unwrap();
@@ -2827,6 +3131,9 @@ mod tests {
                 "PERF.NET.01",
                 "PERF.JOB.01",
                 "RPT.SCALE.01",
+                // M8a, Tâche 20 : banc `@ott`.
+                "PERF.OTT.OPEN.01",
+                "PERF.OTT.SEEK.01",
             ]
             .into_iter()
             .collect()

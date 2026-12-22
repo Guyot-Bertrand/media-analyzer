@@ -1,5 +1,5 @@
 # Performances OTT (lot M8, M8a)
-# Niveau e2e provisoire : la Tâche 20 (banc de mesure de xtask measure) le remplace par measure, comme PERF.OPEN.01 au MVP.
+# Niveau e2e provisoire jusqu'à la Tâche 20, qui le remplace par measure (banc `@ott` de cargo xtask measure), comme PERF.OPEN.01 au MVP.
 
 - id: PERF.OTT.SEEK.01
   title: Saut vers un segment pas en cache
@@ -9,7 +9,8 @@
   acceptance:
     - Pour des segments de 6 s à 6 Mb/s, le saut vers un segment pas en cache prend moins de 1 s au p95.
     - Dans un segment en cache, les seuils de navigation du MVP (PERF.STEP, PERF.SEEK) s'appliquent tels quels.
-  levels: [e2e]
+  # 2026-12-22 (M8a, Tâche 20) : niveau e2e remplacé par measure (banc `@ott`, docs/15-mesures-m8a.md).
+  levels: [measure]
   source: spec M8 §10 ; plan M8a, Tâche 20
   status: validated
 
@@ -21,6 +22,7 @@
   acceptance:
     - Sur réseau local, l'arbre des variantes d'une VOD de 3 h (5 variantes de 1 800 segments) est affiché en moins de 2 s.
     - Le sondage de tous les segments se poursuit en tâche de fond, sans bloquer l'interface.
-  levels: [e2e]
+  # 2026-12-22 (M8a, Tâche 20) : niveau e2e remplacé par measure (banc `@ott`, docs/15-mesures-m8a.md).
+  levels: [measure]
   source: spec M8 §10 ; plan M8a, Tâche 20
   status: validated
