@@ -58,7 +58,7 @@ impl BmffAuSource {
         self.conf
             .entries
             .iter()
-            .filter(|e| !e.params.is_empty())
+            .filter(|e| e.usable && !e.params.is_empty())
             .map(|e| e.config_offset)
     }
 
@@ -134,7 +134,9 @@ impl BmffAuSource {
         self.convert(s, &raw, buf)
     }
 
-    /// Échantillon `raw` en AU (voir le module).
+    /// Échantillon `raw` en AU (voir le module). Entrée d'échantillon absente ou d'un autre
+    /// codec : refus ([`SAMPLE_INVALID`]), jamais l'échantillon brut au décodeur ; AU convertie
+    /// au-delà de `MAX_AU_BYTES` : refus avant allocation ([`AU_TOO_LARGE`]).
     pub(crate) fn convert(
         &self,
         s: &BmffSample,
@@ -142,13 +144,25 @@ impl BmffAuSource {
         buf: &mut Vec<u8>,
     ) -> Result<Option<Range<usize>>, IoError> {
         buf.clear();
-        let entry = self.conf.entry(s.entry());
-        let length_size = entry.map_or(0, |e| e.length_size);
-        let params = entry.filter(|_| s.inserted()).map(|e| e.params.as_slice());
-        to_annex_b_with(self.conf.codec, raw, length_size, params, buf).map_err(|e: AnnexBError| {
+        let entry = self
+            .conf
+            .entry(s.entry())
+            .ok_or(IoError::InvalidData(SAMPLE_INVALID))?;
+        let params = s.inserted().then_some(entry.params.as_slice());
+        to_annex_b_with(
+            self.conf.codec,
+            raw,
+            entry.length_size,
+            params,
+            buf,
+            MAX_AU_BYTES,
+        )
+        .map_err(|e| {
             buf.clear();
-            let _ = e;
-            IoError::InvalidData(SAMPLE_INVALID)
+            IoError::InvalidData(match e {
+                AnnexBError::TooLarge { .. } => AU_TOO_LARGE,
+                AnnexBError::BadLength { .. } | AnnexBError::BadLengthSize(_) => SAMPLE_INVALID,
+            })
         })
     }
 

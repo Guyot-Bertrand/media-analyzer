@@ -33,8 +33,11 @@ pub(crate) const SLICE_HEAD_BYTES: usize = 1024;
 pub(crate) const MAX_HEAD_UNITS: usize = 64;
 /// Série lue en une fois, au plus (source locale).
 const LOCAL_RUN_BYTES: u64 = 1 << 20;
-/// Série lue en une fois, au plus (ressource distante : un morceau entier, une requête).
-const REMOTE_RUN_BYTES: u64 = 8 << 20;
+/// Série lue en une fois, au plus (ressource distante ; aussi le grain de l'annulation).
+const REMOTE_RUN_BYTES: u64 = 2 << 20;
+/// Écart au plus entre deux têtes voisines d'une même série distante (Ruling 18 de M8b) : au-delà,
+/// une requête de plus coûte moins que les octets sautés.
+pub(crate) const REMOTE_MAX_GAP: u64 = 64 << 10;
 
 /// Configuration d'une entrée d'échantillon vidéo, pour la conversion en Annex B.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,6 +50,9 @@ pub(crate) struct EntryConf {
     pub(crate) config_offset: u64,
     /// Entrée chiffrée (`sinf`).
     pub(crate) encrypted: bool,
+    /// Entrée du codec de la piste : sinon (autre codec, entrée non vidéo), ses échantillons ne
+    /// sont ni analysés ni rendus.
+    pub(crate) usable: bool,
 }
 
 /// Morceau de la tête convertie rapporté au fichier.
@@ -69,12 +75,18 @@ pub(crate) struct Head {
     pub(crate) spans: Vec<Span>,
     /// Jeux de l'entrée insérés.
     pub(crate) inserted: bool,
+    /// Jeux de paramètres lus dans l'échantillon (ils remplacent ceux de l'entrée).
+    pub(crate) inband: bool,
+    /// Tête coupée à [`MAX_HEAD_UNITS`] unités avant sa 1re tranche.
+    pub(crate) units_cut: bool,
 }
 
 /// Fin (exclusive) de la série de lecture qui commence à `samples[from]` : échantillons contigus
 /// du même morceau ; en local, seulement tant que chaque échantillon tient dans la fenêtre (une
-/// lecture n'y couvre jamais plus que les têtes), en distant tout le morceau (une requête par
-/// morceau), dans la limite des octets d'une série.
+/// lecture n'y couvre jamais plus que les têtes) ; en distant, tant que l'écart entre deux
+/// têtes voisines reste sous [`REMOTE_MAX_GAP`] (une requête par morceau de petits
+/// échantillons, une par tête pour de gros échantillons) ; dans la limite des octets d'une
+/// série.
 pub(crate) fn run_end(samples: &[Sample], from: usize, remote: bool) -> usize {
     let Some(first) = samples.get(from) else {
         return from;
@@ -87,7 +99,12 @@ pub(crate) fn run_end(samples: &[Sample], from: usize, remote: bool) -> usize {
     let mut end = from + 1;
     while let (Some(cur), Some(next)) = (samples.get(end - 1), samples.get(end)) {
         let contiguous = cur.offset.checked_add(u64::from(cur.size)) == Some(next.offset);
-        let fits = remote || cur.size as usize <= HEAD_BYTES;
+        let gap = next.offset.saturating_sub(window_end(cur));
+        let fits = if remote {
+            gap <= REMOTE_MAX_GAP
+        } else {
+            gap == 0
+        };
         let span = window_end(next).saturating_sub(first.offset);
         if !(contiguous && fits && next.chunk == cur.chunk && span <= cap) {
             break;
@@ -162,6 +179,7 @@ fn trim_zeros(mut b: Vec<u8>) -> Vec<u8> {
 ///
 /// # Errors
 /// Celle d'une lecture faite hors de la fenêtre.
+#[allow(clippy::too_many_lines)] // Un seul parcours des unités, lu d'un tenant.
 pub(crate) fn head_of(
     codec: Codec,
     s: &Sample,
@@ -228,10 +246,14 @@ pub(crate) fn head_of(
             b = trim_zeros(b);
         }
         units.push((start, b));
+        head.inband |= kind == UnitKind::Param;
         if kind == UnitKind::Slice {
             break;
         }
         pos = start + n;
+        if units.len() == MAX_HEAD_UNITS && pos + l <= size {
+            head.units_cut = true;
+        }
     }
     let skip = usize::from(
         units
@@ -311,6 +333,13 @@ mod tests {
         // Non contigus : séparés.
         let t = [sample(0, 10, 1), sample(20, 10, 1)];
         assert_eq!(run_end(&t, 0, true), 1);
+        // Distant, gros échantillons : écart entre têtes au-delà de 64 Kio, une série par tête.
+        let big = 200 << 10;
+        let u = [sample(0, big, 1), sample(u64::from(big), big, 1)];
+        assert_eq!(run_end(&u, 0, true), 1);
+        let small = u32::try_from(REMOTE_MAX_GAP).unwrap() + 4096;
+        let v = [sample(0, small, 1), sample(u64::from(small), small, 1)];
+        assert_eq!(run_end(&v, 0, true), 2);
     }
 
     #[test]
@@ -326,6 +355,7 @@ mod tests {
             params: vec![vec![0x67, 7], vec![0x68, 8]],
             config_offset: 50,
             encrypted: false,
+            usable: true,
         };
         let h = head_of(Codec::H264, &s, &entry, &data, true, &mut no_fetch()).unwrap();
         assert!(h.inserted);

@@ -884,7 +884,7 @@ impl MediaFile for EsMedia {
 
 /// Index d'une piste chiffrée (SAMPLE-AES) : images connues, AU jamais lues (leurs octets sont
 /// chiffrés ; aucune clé n'est récupérée).
-struct IndexOnly(Arc<dyn AuSource>);
+pub(crate) struct IndexOnly(pub(crate) Arc<dyn AuSource>);
 
 impl AuSource for IndexOnly {
     fn codec(&self) -> ma_core::Codec {
@@ -906,7 +906,7 @@ impl AuSource for IndexOnly {
     fn read_au(&self, _decode_idx: u32, _buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
         Err(ma_core::AuReadError::Other {
             kind: std::io::ErrorKind::Unsupported,
-            detail: "variante chiffrée".to_owned(),
+            detail: "contenu chiffré".to_owned(),
         })
     }
 

@@ -283,6 +283,11 @@ impl SourceImpl for Counted {
 
 /// Ouverture directe par le lecteur BMFF, tête de `head` octets.
 fn open_counted(src: &Arc<Counted>, head: usize) -> Box<dyn MediaFile> {
+    open_counted_with(src, head, &BmffReader::default())
+}
+
+/// [`open_counted`] par le lecteur `reader` (bornes de lecture choisies).
+fn open_counted_with(src: &Arc<Counted>, head: usize, reader: &BmffReader) -> Box<dyn MediaFile> {
     let input = Input {
         location: Location::File("counted.mp4".into()),
         source: Source::Http(Arc::clone(src) as Arc<dyn SourceImpl>),
@@ -290,7 +295,6 @@ fn open_counted(src: &Arc<Counted>, head: usize) -> Box<dyn MediaFile> {
         resolver: Arc::new(FsResolver),
         workspace: None,
     };
-    let reader = BmffReader::default();
     let kind = reader.detect(&input.head).unwrap();
     reader.open(input, kind, store()).unwrap()
 }
@@ -666,4 +670,281 @@ fn remote_index_reads_by_chunk() {
         asked.len(),
         chunks.len()
     );
+}
+
+// ------------------------------------------------------------------ tour de correction 1
+
+/// Messages d'identifiant `id`.
+fn with_id<'a>(msgs: &'a [StoredMessage], id: &str) -> Vec<&'a StoredMessage> {
+    msgs.iter().filter(|m| m.id == id).collect()
+}
+
+/// MP4 de `es_h264`, `moov` en tête.
+fn h264_faststart() -> Vec<u8> {
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, Codec::H264, 4, 3600);
+    video_mp4(vec![avc(config)], samples, 4)
+}
+
+/// I1 : un MP4 coupé (moov en tête, `mdat` coupé ; ou fin du `moov` coupée) s'ouvre : images
+/// lisibles indexées et publiées, constat d'avertissement de troncature.
+#[ma_trace::covers("MP4.OPEN.01")]
+#[test]
+fn truncated_mp4_opens_with_readable_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let full = h264_faststart();
+    let cut = &full[..full.len() * 6 / 10];
+    let m = open_built_unchecked(cut, dir.path(), "cut.mp4");
+    m.wait_first_frame().unwrap();
+    wait_end(&*m).unwrap();
+    let n = source(&*m).len();
+    assert!((100..250).contains(&n), "{n} images");
+    let msgs = messages(&*m);
+    let cut_msgs = with_id(&msgs, "mp4-samples-beyond-file");
+    assert_eq!(
+        cut_msgs.len(),
+        1,
+        "{:?}",
+        msgs.iter().map(|m| &m.id).collect::<Vec<_>>()
+    );
+    assert_eq!(cut_msgs[0].severity, ma_core::Severity::Warning);
+    // Les images publiées se lisent.
+    let mut au = Vec::new();
+    source(&*m).read_au(n - 1, &mut au).unwrap();
+    // `moov` en fin, coupé de ses derniers octets : la vidéo reste lisible.
+    let data = std::fs::read(corpus_file("mp4_h264_aac")).unwrap();
+    let m = open_built_unchecked(&data[..data.len() - 40], dir.path(), "tail.mp4");
+    m.wait_first_frame().unwrap();
+    let _ = wait_end(&*m);
+    assert!(!source(&*m).is_empty());
+}
+
+/// [`open_built`] sans attendre une indexation sans erreur.
+fn open_built_unchecked(bytes: &[u8], dir: &Path, name: &str) -> Box<dyn MediaFile> {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    open_file(&path)
+}
+
+/// I2 (Ruling 18) : MP4 distant à gros échantillons (128 Kio) : l'indexation lit les têtes, pas
+/// les échantillons (au plus 25 % du `mdat`, tête de sonde comprise).
+#[ma_trace::covers("PERF.MP4.OPEN.01")]
+#[test]
+fn remote_big_samples_read_heads_only() {
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    samples.truncate(100);
+    // Données de bourrage (NAL 12) jusqu'à 128 Kio par échantillon.
+    for s in &mut samples {
+        let pad = (128usize << 10).saturating_sub(s.data.len() + 4).max(16);
+        s.data
+            .extend_from_slice(&u32::try_from(pad).unwrap().to_be_bytes());
+        s.data.push(0x0C);
+        s.data.resize(s.data.len() + pad - 1, 0xFF);
+    }
+    let data = video_mp4(vec![avc(config)], samples, 4);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("big.mp4"), &data).unwrap();
+    let mdat = ma_testkit::bmff::top_level(&data)
+        .into_iter()
+        .find(|t| &t.1 == b"mdat")
+        .unwrap()
+        .2 as u64;
+    let server = TestServer::start(dir.path().to_path_buf());
+    let m = remote_open(&server, "big.mp4");
+    wait_end(&*m).unwrap();
+    assert_eq!(source(&*m).len(), 100);
+    let asked = ranges(&server, "big.mp4");
+    let total: u64 = asked.iter().map(|(a, b)| b - a).sum();
+    assert!(
+        total * 4 <= mdat,
+        "{total} octets demandés pour un mdat de {mdat} : {asked:?}"
+    );
+}
+
+/// Annex B de toutes les AU d'une piste vidéo d'un TS du corpus.
+fn es_of_ts(name: &str) -> Vec<u8> {
+    let src = ma_ts::TsAuSource::open(&corpus_file(name)).unwrap();
+    let mut es = Vec::new();
+    let mut au = Vec::new();
+    for d in 0..src.len() {
+        src.read_au(d, &mut au).unwrap();
+        es.extend_from_slice(&au);
+    }
+    es
+}
+
+/// MP4 HEVC à GOP ouverts (CRA hors de `stss`, qui ne liste que l'IDR initiale).
+fn hevc_open_gop_mp4() -> Vec<u8> {
+    let (config, samples) = es_samples(&es_of_ts("hevc_720p_open_gop"), Codec::Hevc, 4, 3600);
+    assert_eq!(samples.iter().filter(|s| s.sync).count(), 1);
+    build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"hvc1"])),
+        movie_timescale: 1000,
+        tracks: vec![TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Hvc {
+                config,
+                width: 1280,
+                height: 720,
+            }],
+            samples,
+            edits: Vec::new(),
+            length_size: 4,
+        }],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    })
+}
+
+/// I3 : jeux de l'entrée devant tout point d'accès de l'index, CRA hors de `stss` compris.
+#[ma_trace::covers("MP4.DEMUX.01")]
+#[test]
+fn stream_rap_outside_stss_gets_param_sets() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = open_built(&hevc_open_gop_mp4(), dir.path(), "cra.mp4");
+    let src = source(&*m);
+    let mut au = Vec::new();
+    let mut cra = 0;
+    for d in 0..src.len() {
+        let e = src.entry(d).unwrap();
+        src.read_au(d, &mut au).unwrap();
+        let types: Vec<u8> = units(&au).iter().map(|u| (u[0] >> 1) & 0x3F).collect();
+        let sets = [32u8, 33, 34].iter().all(|t| types.contains(t));
+        assert_eq!(sets, e.rap != RapKind::None, "AU {d} : {types:?}");
+        cra += usize::from(e.rap != RapKind::None && d > 0);
+        let info = m.frame_info(video(&*m), d).unwrap().unwrap();
+        assert_eq!(info.params.contains(ma_es::ParamSet::SPS), sets, "AU {d}");
+    }
+    assert!(cra > 0, "aucun CRA");
+}
+
+/// I4 : coupes par limite transmises au flux de messages (avertissements).
+#[test]
+fn limit_findings_reach_messages() {
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    // Échantillon 5 : 70 SEI vides devant sa tranche (coupe à 64 unités en tête).
+    let mut many = Vec::new();
+    for _ in 0..70 {
+        many.extend_from_slice(&[0, 0, 0, 2, 0x06, 0x80]);
+    }
+    many.extend_from_slice(&samples[5].data);
+    samples[5].data = many;
+    let data = video_mp4(vec![avc(config)], samples, 4);
+    let reader = BmffReader {
+        limits: ma_bmff::Limits {
+            max_samples: 100,
+            ..ma_bmff::Limits::default()
+        },
+        ..BmffReader::default()
+    };
+    let m = open_counted_with(&Counted::new(data.clone()), 64 << 10, &reader);
+    wait_end(&*m).unwrap();
+    assert_eq!(source(&*m).len(), 100);
+    let msgs = messages(&*m);
+    let ids: Vec<&str> = msgs.iter().map(|m| m.id.as_str()).collect();
+    for id in ["mp4-sample-limit", "mp4-head-units-limit"] {
+        let found = with_id(&msgs, id);
+        assert_eq!(found.len(), 1, "{id} : {ids:?}");
+        assert_eq!(found[0].severity, ma_core::Severity::Warning, "{id}");
+    }
+    // `moov` plus grand que la borne de lecture d'une boîte.
+    let reader = BmffReader {
+        limits: ma_bmff::Limits {
+            max_box_bytes: 1024,
+            ..ma_bmff::Limits::default()
+        },
+        ..BmffReader::default()
+    };
+    let m = open_counted_with(&Counted::new(data), 64 << 10, &reader);
+    let _ = wait_end(&*m);
+    let msgs = messages(&*m);
+    assert!(
+        !with_id(&msgs, "mp4-box-read-limit").is_empty(),
+        "{:?}",
+        msgs.iter().map(|m| &m.id).collect::<Vec<_>>()
+    );
+}
+
+/// Garde CENC provisoire : piste chiffrée indexée, ni décodée ni lue en syntaxe ; constat.
+#[test]
+fn encrypted_track_is_refused_explicitly() {
+    let m = open_file(&corpus_file("mp4_cenc"));
+    let _ = wait_end(&*m);
+    let v = video(&*m);
+    assert!(m.source(v).is_none());
+    assert!(m.syntax(v).is_none());
+    let idx = m.index_source(v).unwrap();
+    assert!(!idx.is_empty());
+    let mut au = Vec::new();
+    assert!(idx.read_au(0, &mut au).is_err());
+    let msgs = messages(&*m);
+    assert_eq!(with_id(&msgs, "mp4-track-encrypted").len(), 1);
+}
+
+/// Index d'entrée d'échantillon hors des entrées : constat, AU refusée (jamais passée brute au
+/// décodeur).
+#[test]
+fn bad_sample_entry_index_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    // Morceaux 2 et suivants (échantillons 8 et plus) : entrée 3, absente.
+    for s in &mut samples[8..] {
+        s.entry = 3;
+    }
+    let m = open_built(
+        &video_mp4(vec![avc(config)], samples, 4),
+        dir.path(),
+        "e.mp4",
+    );
+    let src = source(&*m);
+    let mut au = Vec::new();
+    src.read_au(0, &mut au).unwrap();
+    assert!(src.read_au(8, &mut au).is_err());
+    let msgs = messages(&*m);
+    assert_eq!(with_id(&msgs, "mp4-sample-entry-invalid").len(), 1);
+}
+
+/// PTS de l'index (liste d'édition comprise) contre `ffprobe` (`best_effort_timestamp`).
+#[ma_trace::covers("MP4.PARSE.04")]
+#[test]
+fn pts_match_ffprobe() {
+    for name in ["mp4_h264_aac", "mov_h264"] {
+        let m = open_file(&corpus_file(name));
+        wait_end(&*m).unwrap();
+        let src = source(&*m);
+        // Timescale de la piste vidéo (ffprobe rend ses PTS dans cette base).
+        let data = std::fs::read(corpus_file(name)).unwrap();
+        let never = AtomicBool::new(false);
+        let limits = ma_bmff::Limits::default();
+        let tree = ma_bmff::read_tree(&data, 0..data.len() as u64, &limits, &never).unwrap();
+        let movie = ma_bmff::parse_movie(&data, &tree, &limits, &never).unwrap();
+        let ts = movie
+            .tracks
+            .iter()
+            .find(|t| &t.handler == b"vide")
+            .unwrap()
+            .timescale;
+        let mut want: Vec<i64> = ma_testkit::ffprobe_frames(&corpus_file(name))
+            .iter()
+            .map(|f| ma_bmff::to_90k(i128::from(f.pts), u64::from(ts)))
+            .collect();
+        want.sort_unstable();
+        assert_eq!(want.len(), src.len() as usize, "{name}");
+        for (p, w) in (0..src.len()).zip(&want) {
+            let got = src.entry(src.decode_idx_of(p).unwrap()).unwrap().pts;
+            assert!(
+                (got - w).abs() <= 1,
+                "{name} : image {p} : {got} contre ffprobe {w}"
+            );
+        }
+    }
 }

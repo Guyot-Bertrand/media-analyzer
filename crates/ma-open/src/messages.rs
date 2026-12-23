@@ -243,6 +243,51 @@ pub(crate) const MP4_CODEC_UNSUPPORTED: MsgDef = MsgDef {
     params: &["track", "format"],
 };
 
+/// Avertissement : piste vidéo d'un MP4/MOV coupée là où ses échantillons dépassent la fin du
+/// fichier (fichier coupé) ; les images d'avant restent. `track` : `track_ID`, `sample` : 1er
+/// échantillon absent (à partir de 1), `announced` : échantillons annoncés par les tables.
+pub(crate) const MP4_SAMPLES_BEYOND_FILE: MsgDef = MsgDef {
+    id: "mp4-samples-beyond-file",
+    params: &["track", "sample", "announced"],
+};
+
+/// Avertissement : tête d'un échantillon vidéo coupée à `limit` unités avant sa 1re tranche
+/// (son type d'image et son point d'accès restent inconnus). `track`, `sample` (1er échantillon
+/// concerné, à partir de 1).
+pub(crate) const MP4_HEAD_UNITS_LIMIT: MsgDef = MsgDef {
+    id: "mp4-head-units-limit",
+    params: &["track", "sample", "limit"],
+};
+
+/// Avertissement : jeux de paramètres de la piste au-delà de la limite de l'analyseur
+/// (`limit` : lignes gardées) ; les suivants ne sont pas gardés.
+pub(crate) const MP4_PARAM_SETS_LIMIT: MsgDef = MsgDef {
+    id: "mp4-param-sets-limit",
+    params: &["track", "limit"],
+};
+
+/// Avertissement : réordonnancement des images au-delà de la fenêtre de l'analyseur (`window`
+/// échantillons) : à partir de l'image signalée, l'ordre de présentation n'est plus celui des
+/// instants.
+pub(crate) const MP4_PRESENTATION_ORDER: MsgDef = MsgDef {
+    id: "mp4-presentation-order",
+    params: &["track", "window"],
+};
+
+/// Avertissement : échantillon d'index d'entrée (`entry`) absent de la piste ou d'un autre codec ;
+/// ses AU ne sont ni analysées ni décodées. `sample` : 1er concerné (à partir de 1).
+pub(crate) const MP4_SAMPLE_ENTRY_INVALID: MsgDef = MsgDef {
+    id: "mp4-sample-entry-invalid",
+    params: &["track", "sample", "entry"],
+};
+
+/// Avertissement : piste vidéo chiffrée (`scheme` : `cenc`, `cbcs`…) : indexée, ni décodée ni lue
+/// en syntaxe (aucun octet n'est déchiffré).
+pub(crate) const MP4_TRACK_ENCRYPTED: MsgDef = MsgDef {
+    id: "mp4-track-encrypted",
+    params: &["track", "scheme"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -280,6 +325,12 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_CUE_WITHOUT_SCTE35,
     HLS_SCTE35_NOT_DECLARED,
     MP4_CODEC_UNSUPPORTED,
+    MP4_SAMPLES_BEYOND_FILE,
+    MP4_HEAD_UNITS_LIMIT,
+    MP4_PARAM_SETS_LIMIT,
+    MP4_PRESENTATION_ORDER,
+    MP4_SAMPLE_ENTRY_INVALID,
+    MP4_TRACK_ENCRYPTED,
 ];
 
 #[cfg(test)]

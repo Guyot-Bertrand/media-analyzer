@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 
 use ma_bmff::{
     BoxTree, CodecConfig, Limits, Movie, Sample, SampleBudget, SampleList, Timeline, Track,
-    Truncation, parse_movie, read_tree, samples, to_90k,
+    Truncation, parse_movie, read_tree, sample_tables, samples, to_90k,
 };
 use ma_testkit::bmff::{
     BoxBuf, EditSpec, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
@@ -527,6 +527,59 @@ fn per_sample_sizes_capped_by_budget_and_box_bytes() {
     assert_eq!(list.truncated, Some(Truncation::TableBytes));
     assert!(ids(&list.findings).contains(&"mp4-box-read-limit"));
     assert_eq!(list.samples.len(), 5);
+}
+
+/// PERF.INDEX.02 (Ruling 19 de M8b) : à 8 M échantillons (tailles par échantillon, `ctts` à
+/// runs de 2, 30 échantillons par morceau : un `moov` sous `max_box_bytes`), les tables tenues
+/// en mémoire restent sous 100 Mo et sous deux fois les octets des boîtes ; elles ne consomment
+/// pas le budget (la passe le fait, piste par piste).
+#[test]
+fn tables_at_max_samples_stay_bounded() {
+    let n: u32 = 8_000_000;
+    let per_chunk = 30;
+    let chunks = n.div_ceil(per_chunk);
+    let mut stts = BoxBuf::full(*b"stts", 0, 0);
+    stts.u32(1).u32(n).u32(1);
+    let mut ctts = BoxBuf::full(*b"ctts", 0, 0);
+    ctts.u32(n / 2);
+    for k in 0..n / 2 {
+        ctts.u32(2).u32(k % 3);
+    }
+    let mut stsc = BoxBuf::full(*b"stsc", 0, 0);
+    stsc.u32(1).u32(1).u32(per_chunk).u32(1);
+    let mut stsz = BoxBuf::full(*b"stsz", 0, 0);
+    stsz.u32(0).u32(n);
+    for k in 0..n {
+        stsz.u32(1 + k % 7);
+    }
+    let mut stco = BoxBuf::full(*b"stco", 0, 0);
+    stco.u32(chunks);
+    for k in 0..chunks {
+        stco.u32(k);
+    }
+    let bytes = hand_moov(vec![stts, ctts, stsc, stsz, stco], None);
+    let limits = Limits::default();
+    assert!(bytes.len() as u64 <= limits.max_box_bytes);
+    let (tree, movie) = open(&bytes);
+    let budget = SampleBudget::new(&limits);
+    let tables = sample_tables(
+        &bytes.as_slice(),
+        &tree,
+        &movie.tracks[0],
+        &limits,
+        &budget,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(tables.bound(), u64::from(n));
+    assert_eq!(budget.remaining(), limits.max_samples);
+    let heap = tables.heap_bytes();
+    assert!(heap <= 100 << 20, "{heap} octets");
+    assert!(
+        heap <= 2 * bytes.len(),
+        "{heap} octets pour {}",
+        bytes.len()
+    );
 }
 
 #[test]

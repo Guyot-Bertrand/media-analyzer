@@ -61,7 +61,9 @@ pub use registry::{BoxInfo, Family, box_info, registry_len};
 pub use sample_entry::SampleEntry;
 pub use sidx::{Sidx, SidxRef};
 pub use source::{ByteSource, ReadError};
-pub use tables::{Sample, SampleBudget, SampleList, Truncation, samples};
+pub use tables::{
+    Sample, SampleBudget, SampleIter, SampleList, SampleTables, Truncation, sample_tables, samples,
+};
 pub use timeline::{Timeline, to_90k};
 pub use tree::{
     BoxNode, BoxState, BoxTree, Container, Limits, NO_KIND, children, container, read_tree,

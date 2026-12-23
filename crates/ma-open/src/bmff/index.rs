@@ -4,8 +4,9 @@
 //!
 //! - **Ordres** : ordre de décodage = ordre des échantillons ; `FrameEntry::pts` est l'instant de
 //!   présentation dans l'horloge commune (`Timeline::common`, liste d'édition comprise), connu
-//!   de tous les échantillons dès la lecture des tables : le rang de présentation est le rang du
-//!   PTS (à égalité, l'ordre de décodage). Aucune entrée n'est sans instant.
+//!   de chaque échantillon dès la lecture des tables : le rang de présentation est le rang du
+//!   PTS (à égalité, l'ordre de décodage), établi par segments sur une fenêtre de lecture
+//!   anticipée ([`EntryBuilder`]). Aucune entrée n'est sans instant.
 //! - **Publication** : un préfixe de l'ordre de décodage fermé en présentation (ses rangs de
 //!   présentation sont exactement `[0, n)`, comme l'index TS), jamais au-delà d'un point de
 //!   reprise non résolu.
@@ -18,6 +19,8 @@
 //!   ([`MAX_PENDING`] entrées) fenêtre non résolue (`u32::MAX`) et message
 //!   `es-recovery-unresolved`.
 
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
@@ -183,6 +186,12 @@ impl TrackConf {
     pub(crate) fn entry(&self, index: u32) -> Option<&EntryConf> {
         self.entries
             .get(usize::try_from(index.checked_sub(1)?).ok()?)
+            .filter(|e| e.usable)
+    }
+
+    /// Piste chiffrée : une de ses entrées l'est (`sinf`).
+    pub(crate) fn encrypted(&self) -> bool {
+        self.entries.iter().any(|e| e.encrypted)
     }
 }
 
@@ -433,134 +442,154 @@ pub(crate) struct Batch {
 /// Point de reprise en attente de son image R.
 #[derive(Debug, Clone, Copy)]
 struct Recovery {
-    frame_cnt: u32,
+    /// `recovery_frame_cnt` au-delà de [`MAX_RECOVERY_FRAMES`] : fenêtre non résolue.
     capped: bool,
-    refs: u32,
     /// `decode_idx` de R une fois vue.
     r: Option<u32>,
+    /// `pres_span` forcé (fenêtre non résolue au plafond, ou fin de piste sans R).
+    forced: Option<u32>,
 }
 
 /// Entrée résolue (type d'image lu), en attente de publication.
 #[derive(Debug, Clone, Copy)]
-struct Ready {
+struct Pending {
     sample: BmffSample,
     pts: i64,
-    pres: u32,
+    /// Rang de présentation, posé à la fermeture de son segment.
+    pres: Option<u32>,
     picture: PictureType,
     rap: RapClass,
     leading: Leading,
     recovery: Option<Recovery>,
-    /// `pres_span` forcé (fenêtre non résolue au plafond).
-    forced: Option<u32>,
 }
 
-/// Construction des entrées d'une piste vidéo (voir le module). Les échantillons sont donnés
-/// d'avance avec leur PTS ; les métadonnées d'AU arrivent dans l'ordre de décodage.
+/// Construction des entrées d'une piste vidéo, en flux (Ruling 19 de M8b : état par
+/// échantillon seulement dans la fenêtre en attente, au plus [`MAX_PENDING`] entrées).
+///
+/// - **Rangs de présentation** par segments : un segment de l'ordre de décodage se ferme après
+///   l'image `d` quand le plus grand PTS vu jusque-là est inférieur au plus petit PTS des
+///   échantillons qui suivent dans la fenêtre de lecture anticipée (`ahead_min`, fourni par
+///   l'appelant ; `None` en fin de piste) ; ses images prennent les rangs `[début, d + 1)`
+///   dans l'ordre de leur PTS (à égalité, de décodage). Un segment qui atteint
+///   [`MAX_PENDING`] images est fermé d'office ; une image dont le PTS précède celui d'un
+///   segment déjà fermé (réordonnancement au-delà de la fenêtre, fichier anormal) garde son
+///   rang dans son segment : l'ordre de présentation n'est alors plus celui des PTS
+///   ([`Self::reorder`], constat).
+/// - **Points de reprise** : R suivi par compte de références cumulé (tas des cibles, jamais
+///   de parcours des entrées en attente).
 pub(crate) struct EntryBuilder {
     codec: Codec,
-    /// PTS (horloge commune) et rang de présentation de chaque échantillon.
-    pts: Vec<i64>,
-    pres: Vec<u32>,
-    /// `decode_idx` de chaque rang de présentation.
-    dec_of_pres: Vec<u32>,
-    /// Entrées résolues non publiées, à partir de `base`.
-    ready: Vec<Ready>,
+    /// Entrées résolues non publiées, `decode_idx` à partir de `base`.
+    pending: VecDeque<Pending>,
     base: u32,
-    /// Rangs de présentation déjà publiés.
-    pres_published: u32,
-    /// Plus grand rang de présentation des entrées résolues.
-    max_pres: Option<u32>,
-    /// Fins de préfixes fermés en présentation (`n` : `{0..n}` en décodage = `{0..n}` en
-    /// présentation), croissantes, au-delà de `base`.
-    closed: Vec<u32>,
+    /// Début du segment ouvert.
+    seg_start: u32,
+    /// Plus grand PTS des entrées résolues ; plus grand PTS des segments fermés.
+    max_pts: Option<i64>,
+    closed_max: Option<i64>,
+    /// Fins de segments fermés au-delà de `base`, croissantes.
+    closed: VecDeque<u32>,
+    /// `decode_idx` des rangs de présentation `[base, dernière fin fermée)`, dans l'ordre.
+    pres_order: VecDeque<u32>,
+    /// Images de référence résolues (compte cumulé).
+    refs: u64,
+    /// Points de reprise sans R : `(cible du compte de références, decode_idx)`.
+    waiting: BinaryHeap<Reverse<(u64, u32)>>,
     /// Dernier RAP (PTS, images de tête décodables).
     last_rap: Option<(i64, bool)>,
     /// Points de reprise coupés par le plafond, à signaler : `(decode_idx, frames)`.
     pub(crate) cut: Vec<(u32, u32)>,
+    /// 1re image présentée hors de l'ordre des PTS (constat, une fois).
+    pub(crate) reorder: Option<u32>,
 }
 
 impl EntryBuilder {
-    pub(crate) fn new(codec: Codec, pts: Vec<i64>) -> EntryBuilder {
-        let n = pts.len();
-        let mut order: Vec<u32> = (0..u32::try_from(n).unwrap_or(u32::MAX)).collect();
-        order.sort_by_key(|&d| (pts[d as usize], d));
-        let mut pres = vec![0u32; n];
-        for (p, &d) in (0u32..).zip(&order) {
-            pres[d as usize] = p;
-        }
+    pub(crate) fn new(codec: Codec) -> EntryBuilder {
         EntryBuilder {
             codec,
-            pts,
-            pres,
-            dec_of_pres: order,
-            ready: Vec::new(),
+            pending: VecDeque::new(),
             base: 0,
-            pres_published: 0,
-            max_pres: None,
-            closed: Vec::new(),
+            seg_start: 0,
+            max_pts: None,
+            closed_max: None,
+            closed: VecDeque::new(),
+            pres_order: VecDeque::new(),
+            refs: 0,
+            waiting: BinaryHeap::new(),
             last_rap: None,
             cut: Vec::new(),
+            reorder: None,
         }
-    }
-
-    /// Échantillons de la piste.
-    pub(crate) fn len(&self) -> usize {
-        self.pts.len()
     }
 
     /// Entrées résolues jusqu'ici (rang de la prochaine).
     pub(crate) fn resolved(&self) -> u32 {
         self.base
-            .saturating_add(u32::try_from(self.ready.len()).unwrap_or(u32::MAX))
+            .saturating_add(u32::try_from(self.pending.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Entrées en attente de publication.
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Octets tenus par l'état en attente (borne de la mémoire de l'index).
+    #[cfg(test)]
+    fn state_bytes(&self) -> usize {
+        self.pending.capacity() * std::mem::size_of::<Pending>()
+            + self.closed.capacity() * 4
+            + self.pres_order.capacity() * 4
+            + self.waiting.capacity() * 16
     }
 
     /// Résout l'échantillon suivant (`decode_idx = resolved()`), de détail `sample` (drapeaux de
-    /// l'index posés ici) et de métadonnées d'AU `meta` (`None` : aucune AU ne commence dans
-    /// sa tête, image P non RAP). `params_available` : l'entrée a des jeux, insérés devant un
-    /// échantillon synchrone.
+    /// l'index posés ici), de PTS `pts` et de métadonnées d'AU `meta` (`None` : aucune AU ne
+    /// commence dans sa tête, image P non RAP). `params_available` : l'entrée a des jeux,
+    /// insérés devant tout point d'accès (synchrone `stss` ou point d'accès du flux).
+    /// `ahead_min` : plus petit PTS des échantillons suivants de la fenêtre (`None` : aucun).
     pub(crate) fn resolve(
         &mut self,
         mut sample: BmffSample,
+        pts: i64,
         meta: Option<&AuMeta>,
         params_available: bool,
+        ahead_min: Option<i64>,
     ) {
         let d = self.resolved();
-        let i = d as usize;
         let meta = meta.copied().unwrap_or_default();
-        let pts = self.pts[i];
-        let pres = self.pres[i];
-        let reference = meta.reference;
-        // Points de reprise en attente : celui-ci compte s'il n'a pas encore son R.
-        for r in &mut self.ready {
-            if let Some(rc) = r.recovery.as_mut()
+        // Points de reprise dont le compte de références est atteint avant cette image : R = d.
+        while let Some(&Reverse((target, rap))) = self.waiting.peek() {
+            if target > self.refs {
+                break;
+            }
+            self.waiting.pop();
+            if let Some(p) = rap
+                .checked_sub(self.base)
+                .and_then(|k| self.pending.get_mut(k as usize))
+                && let Some(rc) = p.recovery.as_mut()
                 && rc.r.is_none()
             {
-                if rc.refs >= rc.frame_cnt {
-                    rc.r = Some(d);
-                } else {
-                    rc.refs += u32::from(reference);
-                }
+                rc.r = Some(d);
             }
         }
         let recovery = match meta.rap {
             RapClass::Recovery { frame_cnt, .. } => {
-                let mut rc = Recovery {
-                    frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
-                    capped: frame_cnt > MAX_RECOVERY_FRAMES,
-                    refs: 0,
-                    r: None,
-                };
-                if rc.frame_cnt == 0 {
-                    rc.r = Some(d);
-                } else {
-                    rc.refs = u32::from(reference);
+                let cnt = frame_cnt.min(MAX_RECOVERY_FRAMES);
+                let r = (cnt == 0).then_some(d);
+                if r.is_none() {
+                    self.waiting.push(Reverse((self.refs + u64::from(cnt), d)));
                 }
-                Some(rc)
+                Some(Recovery {
+                    capped: frame_cnt > MAX_RECOVERY_FRAMES,
+                    r,
+                    forced: None,
+                })
             }
             _ => None,
         };
+        self.refs += u64::from(meta.reference);
         let leading = self.leading(&meta, pts);
-        if sample.sync() && params_available {
+        if (sample.sync() || meta.rap != RapClass::None) && params_available {
             sample.flags |= BmffSample::INSERTED;
         }
         let mut params = meta.params;
@@ -575,21 +604,47 @@ impl EntryBuilder {
         if meta.captions {
             sample.flags |= BmffSample::CAPTIONS;
         }
-        self.ready.push(Ready {
+        self.pending.push_back(Pending {
             sample,
             pts,
-            pres,
+            pres: None,
             picture: meta.picture,
             rap: meta.rap,
             leading,
             recovery,
-            forced: None,
         });
-        let max = self.max_pres.map_or(pres, |m| m.max(pres));
-        self.max_pres = Some(max);
-        if max == d {
-            self.closed.push(d + 1);
+        if self.reorder.is_none() && self.closed_max.is_some_and(|m| pts < m) {
+            self.reorder = Some(d);
         }
+        let max = self.max_pts.map_or(pts, |m| m.max(pts));
+        self.max_pts = Some(max);
+        let natural = ahead_min.is_none_or(|m| max < m);
+        let full = (d + 1 - self.seg_start) as usize >= MAX_PENDING;
+        if natural || full {
+            if !natural && self.reorder.is_none() {
+                self.reorder = Some(d);
+            }
+            self.close_segment(d + 1);
+        }
+    }
+
+    /// Ferme le segment ouvert à `end` (exclu) : rangs de présentation de ses images.
+    fn close_segment(&mut self, end: u32) {
+        if end <= self.seg_start {
+            return;
+        }
+        let from = (self.seg_start - self.base) as usize;
+        let to = (end - self.base) as usize;
+        let mut order: Vec<u32> = (self.seg_start..end).collect();
+        order.sort_by_key(|&d| (self.pending[(d - self.base) as usize].pts, d));
+        for (rank, &d) in (self.seg_start..).zip(&order) {
+            self.pending[(d - self.base) as usize].pres = Some(rank);
+        }
+        let seg_max = self.pending.range(from..to).map(|p| p.pts).max();
+        self.closed_max = self.closed_max.max(seg_max);
+        self.pres_order.extend(order);
+        self.closed.push_back(end);
+        self.seg_start = end;
     }
 
     fn leading(&mut self, meta: &AuMeta, pts: i64) -> Leading {
@@ -618,45 +673,62 @@ impl EntryBuilder {
         leading
     }
 
+    /// `pres_span` connu de l'entrée `k` de l'attente (`None` : R pas vue, ou son rang pas
+    /// encore posé).
+    fn span(&self, k: usize) -> Option<u32> {
+        let p = &self.pending[k];
+        let Some(rc) = p.recovery else {
+            return Some(0);
+        };
+        if let Some(f) = rc.forced {
+            return Some(f);
+        }
+        if rc.capped {
+            return rc.r.map(|_| u32::MAX);
+        }
+        let r = rc.r?;
+        let r_pres = self.pending.get((r - self.base) as usize)?.pres?;
+        Some(r_pres.saturating_sub(p.pres?))
+    }
+
     /// Nombre d'entrées publiables : préfixe fermé en présentation, avant le 1er point de
-    /// reprise non résolu ; tout en fin de piste (`all`). Au plafond de l'attente, les points de
-    /// reprise non résolus sont forcés (`cut`).
+    /// reprise dont la fenêtre n'est pas connue ; tout en fin de piste (`all`). Au plafond de
+    /// l'attente, les points de reprise non résolus sont forcés (`cut`).
     fn publishable(&mut self, all: bool) -> usize {
         if all {
-            let total = self.pres.len();
-            for r in &mut self.ready {
-                if let Some(rc) = r.recovery
-                    && rc.r.is_none()
-                {
-                    // Sans R : jusqu'à la dernière image présentée.
-                    let last = u32::try_from(total.saturating_sub(1)).unwrap_or(u32::MAX);
-                    r.forced = Some(if rc.capped {
-                        u32::MAX
-                    } else {
-                        last.saturating_sub(r.pres)
-                    });
+            self.close_segment(self.resolved());
+            let last = self.resolved().saturating_sub(1);
+            for k in 0..self.pending.len() {
+                if self.span(k).is_none() {
+                    let p = &mut self.pending[k];
+                    let capped = p.recovery.is_some_and(|rc| rc.capped);
+                    let own = p.pres.unwrap_or(last);
+                    if let Some(rc) = p.recovery.as_mut() {
+                        // Sans R : jusqu'à la dernière image présentée.
+                        rc.forced = Some(if capped {
+                            u32::MAX
+                        } else {
+                            last.saturating_sub(own)
+                        });
+                    }
                 }
             }
-            return self.ready.len();
+            return self.pending.len();
         }
-        if self.ready.len() >= MAX_PENDING {
-            for k in 0..self.ready.len() {
-                let r = &mut self.ready[k];
-                if let Some(rc) = r.recovery
-                    && rc.r.is_none()
-                    && r.forced.is_none()
-                {
-                    r.forced = Some(u32::MAX);
-                    let frames = u32::try_from(self.ready.len() - k).unwrap_or(u32::MAX);
-                    self.cut
-                        .push((self.base + u32::try_from(k).unwrap_or(u32::MAX), frames));
+        if self.pending.len() >= MAX_PENDING {
+            for k in 0..self.pending.len() {
+                if self.pending[k].recovery.is_some() && self.span(k).is_none() {
+                    let frames = u32::try_from(self.pending.len() - k).unwrap_or(u32::MAX);
+                    let d = self.base + u32::try_from(k).unwrap_or(u32::MAX);
+                    if let Some(rc) = self.pending[k].recovery.as_mut() {
+                        rc.forced = Some(u32::MAX);
+                    }
+                    self.cut.push((d, frames));
                 }
             }
         }
-        let blocked = self
-            .ready
-            .iter()
-            .position(|r| r.recovery.is_some_and(|rc| rc.r.is_none()) && r.forced.is_none())
+        let blocked = (0..self.pending.len())
+            .find(|&k| self.span(k).is_none())
             .map_or(self.resolved(), |k| {
                 self.base + u32::try_from(k).unwrap_or(u32::MAX)
             });
@@ -676,44 +748,30 @@ impl EntryBuilder {
         if k == 0 {
             return None;
         }
+        let spans: Vec<u32> = (0..k).map(|i| self.span(i).unwrap_or(0)).collect();
         let mut batch = Batch {
             entries: Vec::with_capacity(k),
-            by_pres: Vec::new(),
+            by_pres: self.pres_order.drain(..k).collect(),
             rows: Vec::with_capacity(k * BMFF_RECORD_BYTES),
             es_bytes: 0,
         };
         let base = self.base;
-        let drained: Vec<Ready> = self.ready.drain(..k).collect();
-        for (d, r) in (base..).zip(&drained) {
-            let span = match (r.forced, r.recovery) {
-                (Some(f), _) => f,
-                (None, Some(rc)) if rc.capped => u32::MAX,
-                (None, Some(rc)) => {
-                    rc.r.map_or(0, |rr| self.pres[rr as usize].saturating_sub(r.pres))
-                }
-                (None, None) => 0,
-            };
+        for ((d, p), span) in (base..).zip(self.pending.drain(..k)).zip(spans) {
             batch.entries.push(FrameEntry {
                 decode_idx: d,
-                pres_idx: r.pres,
-                pts: r.pts,
-                picture: r.picture,
-                rap: rap_kind(r.rap, span),
-                leading: r.leading,
+                pres_idx: p.pres.unwrap_or(d),
+                pts: p.pts,
+                picture: p.picture,
+                rap: rap_kind(p.rap, span),
+                leading: p.leading,
             });
-            batch.es_bytes += u64::from(r.sample.size);
-            r.sample.to_bytes(&mut batch.rows);
+            batch.es_bytes += u64::from(p.sample.size);
+            p.sample.to_bytes(&mut batch.rows);
         }
         self.base = base + u32::try_from(k).unwrap_or(u32::MAX);
-        // Le lot finit sur un préfixe fermé (ou à la fin) : les rangs de présentation
-        // `[pres_published, base)` sont complets.
-        let upto = self.base;
-        let from = self.pres_published;
-        batch
-            .by_pres
-            .extend_from_slice(&self.dec_of_pres[from as usize..upto as usize]);
-        self.pres_published = upto;
-        self.closed.retain(|&c| c > self.base);
+        while self.closed.front().is_some_and(|&c| c <= self.base) {
+            self.closed.pop_front();
+        }
         Some(batch)
     }
 }
@@ -762,46 +820,63 @@ mod tests {
         assert_eq!(BmffSample::from_bytes(&row[1..]), None);
     }
 
+    /// Plus petit PTS de `pts[from..]` dans une fenêtre de `window` échantillons.
+    fn ahead(pts: &[i64], from: usize, window: usize) -> Option<i64> {
+        pts.get(from..pts.len().min(from + window))?
+            .iter()
+            .copied()
+            .min()
+    }
+
+    /// Résout `pts.len()` échantillons de types `kinds`, fenêtre anticipée de `window`.
+    fn feed(b: &mut EntryBuilder, pts: &[i64], kinds: &[(PictureType, RapClass)], window: usize) {
+        for (i, (&p, &(pic, rap))) in pts.iter().zip(kinds).enumerate() {
+            let i32_ = u32::try_from(i).unwrap();
+            b.resolve(
+                sample(i32_, i == 0),
+                p,
+                Some(&meta(pic, rap)),
+                true,
+                ahead(pts, i + 1, window),
+            );
+        }
+    }
+
     #[test]
     fn publication_waits_for_a_prefix_closed_in_presentation() {
         // I P B B (présentation : I B B P).
-        let pts = vec![0, 3, 1, 2];
-        let mut b = EntryBuilder::new(Codec::H264, pts);
-        b.resolve(
-            sample(0, true),
-            Some(&meta(PictureType::I, RapClass::Idr)),
-            true,
-        );
-        assert_eq!(b.take(false).unwrap().entries.len(), 1);
-        b.resolve(
-            sample(1, false),
-            Some(&meta(PictureType::P, RapClass::None)),
-            true,
-        );
-        assert!(b.take(false).is_none());
-        b.resolve(
-            sample(2, false),
-            Some(&meta(PictureType::B, RapClass::None)),
-            true,
-        );
-        assert!(b.take(false).is_none());
-        b.resolve(
-            sample(3, false),
-            Some(&meta(PictureType::B, RapClass::None)),
-            true,
-        );
+        let pts = [0, 3, 1, 2];
+        let kinds = [
+            (PictureType::I, RapClass::Idr),
+            (PictureType::P, RapClass::None),
+            (PictureType::B, RapClass::None),
+            (PictureType::B, RapClass::None),
+        ];
+        let mut b = EntryBuilder::new(Codec::H264);
+        for i in 0..4 {
+            let (pic, rap) = kinds[i];
+            b.resolve(
+                sample(u32::try_from(i).unwrap(), i == 0),
+                pts[i],
+                Some(&meta(pic, rap)),
+                true,
+                ahead(&pts, i + 1, 16),
+            );
+            let got = b.take(false).map(|x| x.entries.len());
+            assert_eq!(got, [Some(1), None, None, Some(3)][i], "après {i}");
+        }
+        let mut b = EntryBuilder::new(Codec::H264);
+        feed(&mut b, &pts, &kinds, 16);
         let batch = b.take(false).unwrap();
-        assert_eq!(batch.entries.len(), 3);
-        assert_eq!(batch.by_pres, [2, 3, 1]);
+        assert_eq!(batch.by_pres, [0, 2, 3, 1]);
         let pres: Vec<u32> = batch.entries.iter().map(|e| e.pres_idx).collect();
-        assert_eq!(pres, [3, 1, 2]);
+        assert_eq!(pres, [0, 3, 1, 2]);
     }
 
     #[test]
     fn leading_pictures_follow_the_presentation_time() {
         // IDR, P, B présentée avant l'IDR suivante… : I(0) P(3) B(1) B(2) I(6) B(4) B(5).
-        let pts = vec![0, 3, 1, 2, 6, 4, 5];
-        let mut b = EntryBuilder::new(Codec::H264, pts);
+        let pts = [0, 3, 1, 2, 6, 4, 5];
         let open = RapClass::Recovery {
             frame_cnt: 0,
             broken_link: false,
@@ -815,9 +890,8 @@ mod tests {
             (PictureType::B, RapClass::None),
             (PictureType::B, RapClass::None),
         ];
-        for (i, (p, r)) in (0u32..).zip(kinds) {
-            b.resolve(sample(i, i == 0), Some(&meta(p, r)), true);
-        }
+        let mut b = EntryBuilder::new(Codec::H264);
+        feed(&mut b, &pts, &kinds, 16);
         let e = b.take(true).unwrap().entries;
         let leading: Vec<Leading> = e.iter().map(|e| e.leading).collect();
         let (n, s) = (Leading::None, Leading::Skippable);
@@ -832,23 +906,54 @@ mod tests {
     }
 
     #[test]
-    fn inserted_flag_on_sync_samples_with_params_only() {
-        let mut b = EntryBuilder::new(Codec::H264, vec![0, 1, 2]);
-        b.resolve(
-            sample(0, true),
-            Some(&meta(PictureType::I, RapClass::Idr)),
-            true,
+    fn recovery_span_counts_reference_frames() {
+        // I(recovery 2) P P P : R = 3e image (deux images de référence avant elle).
+        let pts = [0, 1, 2, 3];
+        let rec = RapClass::Recovery {
+            frame_cnt: 2,
+            broken_link: false,
+        };
+        let kinds = [
+            (PictureType::I, rec),
+            (PictureType::P, RapClass::None),
+            (PictureType::P, RapClass::None),
+            (PictureType::P, RapClass::None),
+        ];
+        let mut b = EntryBuilder::new(Codec::H264);
+        feed(&mut b, &pts, &kinds, 16);
+        let e = b.take(false).unwrap().entries;
+        assert_eq!(
+            e[0].rap,
+            RapKind::Recovery {
+                pres_span: 2,
+                broken_link: false
+            }
         );
+    }
+
+    #[test]
+    fn inserted_flag_on_every_rap_with_params() {
+        let mut b = EntryBuilder::new(Codec::H264);
+        let i = |b: &mut EntryBuilder, n: u32, sync, rap, params| {
+            b.resolve(
+                sample(n, sync),
+                i64::from(n),
+                Some(&meta(PictureType::I, rap)),
+                params,
+                Some(i64::from(n) + 1),
+            );
+        };
+        i(&mut b, 0, true, RapClass::Idr, true);
         b.resolve(
             sample(1, false),
+            1,
             Some(&meta(PictureType::P, RapClass::None)),
             true,
+            Some(2),
         );
-        b.resolve(
-            sample(2, false),
-            Some(&meta(PictureType::I, RapClass::Idr)),
-            false,
-        );
+        // Point d'accès du flux absent de `stss` : jeux insérés aussi.
+        i(&mut b, 2, false, RapClass::Idr, true);
+        i(&mut b, 3, true, RapClass::Idr, false);
         let batch = b.take(true).unwrap();
         let rows: Vec<BmffSample> = batch
             .rows
@@ -857,6 +962,74 @@ mod tests {
             .collect();
         assert!(rows[0].inserted() && rows[0].params().contains(ParamSet::SPS));
         assert!(!rows[1].inserted());
-        assert!(!rows[2].inserted());
+        assert!(rows[2].inserted());
+        assert!(!rows[3].inserted());
+    }
+
+    /// Ruling 19 : l'état en attente reste borné, quel que soit le nombre d'échantillons (flux à
+    /// images B, et fichier anormal dont la 1re image a le plus grand PTS).
+    #[test]
+    fn pending_state_is_bounded() {
+        let n = 200_000usize;
+        let gop = [0i64, 3, 1, 2];
+        let kinds_of = |i: usize| match i % 4 {
+            0 => (
+                PictureType::I,
+                if i.is_multiple_of(64) {
+                    RapClass::Idr
+                } else {
+                    RapClass::None
+                },
+            ),
+            1 => (PictureType::P, RapClass::None),
+            _ => (PictureType::B, RapClass::None),
+        };
+        let pts: Vec<i64> = (0..n)
+            .map(|i| i64::try_from(i / 4 * 4).unwrap() + gop[i % 4])
+            .collect();
+        let mut b = EntryBuilder::new(Codec::H264);
+        let mut peak = 0;
+        let mut published = 0;
+        for i in 0..n {
+            let (pic, rap) = kinds_of(i);
+            b.resolve(
+                sample(u32::try_from(i).unwrap(), false),
+                pts[i],
+                Some(&meta(pic, rap)),
+                true,
+                ahead(&pts, i + 1, 64),
+            );
+            if i.is_multiple_of(1000)
+                && let Some(x) = b.take(false)
+            {
+                published += x.entries.len();
+            }
+            peak = peak.max(b.state_bytes());
+        }
+        published += b.take(true).map_or(0, |x| x.entries.len());
+        assert_eq!(published, n);
+        assert!(peak < 1 << 20, "{peak} octets en attente");
+        assert!(b.reorder.is_none());
+        // 1re image au PTS le plus grand : segment fermé d'office à MAX_PENDING, constat.
+        let mut pts = pts;
+        pts[0] = i64::MAX;
+        let mut b = EntryBuilder::new(Codec::H264);
+        let mut peak = 0;
+        for i in 0..20_000 {
+            let (pic, rap) = kinds_of(i);
+            b.resolve(
+                sample(u32::try_from(i).unwrap(), false),
+                pts[i],
+                Some(&meta(pic, rap)),
+                true,
+                ahead(&pts, i + 1, 64),
+            );
+            if i.is_multiple_of(1000) {
+                let _ = b.take(false);
+            }
+            peak = peak.max(b.pending());
+        }
+        assert!(peak <= MAX_PENDING + 1000, "{peak} entrées en attente");
+        assert_eq!(b.reorder, Some(u32::try_from(MAX_PENDING - 1).unwrap()));
     }
 }

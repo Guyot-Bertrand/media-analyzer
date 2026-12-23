@@ -50,6 +50,11 @@ impl SampleBudget {
     pub fn remaining(&self) -> u64 {
         self.remaining
     }
+
+    /// Décompte `n` échantillons listés (parcours de [`SampleTables`]).
+    pub fn consume(&mut self, n: u64) {
+        self.remaining = self.remaining.saturating_sub(n);
+    }
 }
 
 /// Cause d'une liste d'échantillons plus courte que le compte annoncé.
@@ -112,14 +117,15 @@ pub(crate) fn runs(b: &[u8]) -> Vec<(u32, u32)> {
 }
 
 /// Parcours d'une table de suites `(compte, valeur)` : valeur de l'élément suivant.
-struct RunIter {
-    runs: Vec<(u32, u32)>,
+#[derive(Debug, Clone)]
+struct RunIter<'a> {
+    runs: &'a [(u32, u32)],
     at: usize,
     used: u32,
 }
 
-impl RunIter {
-    fn new(runs: Vec<(u32, u32)>) -> RunIter {
+impl RunIter<'_> {
+    fn new(runs: &[(u32, u32)]) -> RunIter<'_> {
         RunIter {
             runs,
             at: 0,
@@ -142,6 +148,7 @@ impl RunIter {
 
 /// Tailles des échantillons : constante (avec compte annoncé) ou une par échantillon (au plus
 /// le plafond demandé).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Sizes {
     Constant { size: u32, count: u32 },
     Each { sizes: Vec<u32>, count: u32 },
@@ -338,13 +345,302 @@ fn bound(
     total
 }
 
+/// Tables d'échantillons d'une piste non fragmentée, lues et bornées une fois, parcourues sans
+/// former la liste ([`SampleTables::iter`]) : mémoire de l'ordre des octets des tables (tailles,
+/// suites `stts`/`ctts`, `stss`, morceaux), jamais un état par échantillon en plus (Ruling 19 de
+/// M8b : l'index d'un MP4 ne garde que la fenêtre en attente).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleTables {
+    sizes: Sizes,
+    offsets: Vec<u64>,
+    chunks: Vec<(u32, u32, u32)>,
+    durations: Vec<(u32, u32)>,
+    cts: Vec<(u32, u32)>,
+    sync: Option<Vec<u32>>,
+    /// Taille d'une trame PCM `QuickTime` par entrée (rang = index − 1).
+    pcm: Vec<Option<u32>>,
+    /// Échantillons à lister au plus (compte annoncé borné, voir le module).
+    total: u64,
+    /// Compte annoncé par `stsz`/`stz2` (0 sans table de tailles).
+    pub announced: u64,
+    /// Liste coupée par une limite.
+    pub truncated: Option<Truncation>,
+    /// Constats des coupes (`mp4-sample-limit`, `mp4-box-read-limit`).
+    pub findings: Vec<Finding>,
+}
+
+impl<'a> IntoIterator for &'a SampleTables {
+    type Item = Sample;
+    type IntoIter = SampleIter<'a>;
+
+    fn into_iter(self) -> SampleIter<'a> {
+        self.iter()
+    }
+}
+
+impl SampleTables {
+    fn empty() -> SampleTables {
+        SampleTables {
+            sizes: Sizes::Each {
+                sizes: Vec::new(),
+                count: 0,
+            },
+            offsets: Vec::new(),
+            chunks: Vec::new(),
+            durations: Vec::new(),
+            cts: Vec::new(),
+            sync: None,
+            pcm: Vec::new(),
+            total: 0,
+            announced: 0,
+            truncated: None,
+            findings: Vec::new(),
+        }
+    }
+
+    /// Échantillons listés au plus (le parcours peut en rendre moins si `stsc`/`stco` ne donnent
+    /// plus de morceau).
+    #[must_use]
+    pub fn bound(&self) -> u64 {
+        self.total
+    }
+
+    /// Octets tenus en mémoire par les tables (borne de l'index, PERF.INDEX.02).
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        let sizes = match &self.sizes {
+            Sizes::Constant { .. } => 0,
+            Sizes::Each { sizes, .. } => sizes.capacity() * 4,
+        };
+        sizes
+            + self.offsets.capacity() * 8
+            + self.chunks.capacity() * 12
+            + (self.durations.capacity() + self.cts.capacity()) * 8
+            + self.sync.as_ref().map_or(0, |v| v.capacity() * 4)
+            + self.pcm.capacity() * 8
+    }
+
+    /// Parcours des échantillons, ordre de décodage.
+    #[must_use]
+    pub fn iter(&self) -> SampleIter<'_> {
+        SampleIter {
+            t: self,
+            durations: RunIter::new(&self.durations),
+            cts: RunIter::new(&self.cts),
+            chunk_at: 0,
+            stsc_at: 0,
+            in_chunk: 0,
+            per_chunk: 0,
+            entry: 0,
+            offset: 0,
+            frame_bytes: None,
+            produced: 0,
+            dts: 0,
+            next_sync: 0,
+        }
+    }
+}
+
+/// Parcours des échantillons de [`SampleTables`] (copiable : un second curseur peut lire en
+/// avance).
+#[derive(Debug, Clone)]
+pub struct SampleIter<'a> {
+    t: &'a SampleTables,
+    durations: RunIter<'a>,
+    cts: RunIter<'a>,
+    /// Morceau suivant à ouvrir (rang dans `offsets`).
+    chunk_at: usize,
+    stsc_at: usize,
+    /// Échantillons déjà rendus du morceau ouvert, sur `per_chunk`.
+    in_chunk: u32,
+    per_chunk: u32,
+    entry: u32,
+    offset: u64,
+    frame_bytes: Option<u32>,
+    produced: u64,
+    dts: u64,
+    next_sync: usize,
+}
+
+impl SampleIter<'_> {
+    /// Échantillons déjà rendus.
+    #[must_use]
+    pub fn produced(&self) -> u64 {
+        self.produced
+    }
+
+    /// Ouvre le morceau suivant qui porte des échantillons ; faux s'il n'y en a plus.
+    fn open_chunk(&mut self) -> bool {
+        let t = self.t;
+        while let Some(&chunk_offset) = t.offsets.get(self.chunk_at) {
+            let chunk = u32::try_from(self.chunk_at + 1).unwrap_or(u32::MAX);
+            self.chunk_at += 1;
+            while self.stsc_at + 1 < t.chunks.len() && t.chunks[self.stsc_at + 1].0 <= chunk {
+                self.stsc_at += 1;
+            }
+            let Some(&(first, per_chunk, entry)) = t.chunks.get(self.stsc_at) else {
+                return false;
+            };
+            if first > chunk || per_chunk == 0 {
+                continue;
+            }
+            self.per_chunk = per_chunk;
+            self.in_chunk = 0;
+            self.entry = entry;
+            self.offset = chunk_offset;
+            self.frame_bytes = match t.sizes {
+                Sizes::Constant { size: 1, .. } => usize::try_from(entry)
+                    .ok()
+                    .and_then(|e| e.checked_sub(1))
+                    .and_then(|e| t.pcm.get(e).copied().flatten()),
+                _ => None,
+            };
+            return true;
+        }
+        false
+    }
+}
+
+impl Iterator for SampleIter<'_> {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Sample> {
+        let t = self.t;
+        if self.produced >= t.total {
+            return None;
+        }
+        if self.in_chunk >= self.per_chunk && !self.open_chunk() {
+            // Plus de morceau : le parcours s'arrête là.
+            self.produced = t.total;
+            return None;
+        }
+        let i = usize::try_from(self.produced).ok()?;
+        let number = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let size = self.frame_bytes.unwrap_or_else(|| t.sizes.get(i));
+        let duration = self.durations.next_value().unwrap_or(0);
+        let sync = match &t.sync {
+            None => true,
+            Some(list) => {
+                while list.get(self.next_sync).is_some_and(|&s| s < number) {
+                    self.next_sync += 1;
+                }
+                list.get(self.next_sync) == Some(&number)
+            }
+        };
+        let sample = Sample {
+            offset: self.offset,
+            size,
+            dts: self.dts,
+            cts_offset: self
+                .cts
+                .next_value()
+                .map_or(0, |v| i32::from_be_bytes(v.to_be_bytes())),
+            duration,
+            sync,
+            entry: self.entry,
+            chunk: u32::try_from(self.chunk_at).unwrap_or(u32::MAX),
+        };
+        self.in_chunk += 1;
+        self.produced += 1;
+        self.offset = self.offset.saturating_add(u64::from(size));
+        self.dts = self.dts.saturating_add(u64::from(duration));
+        Some(sample)
+    }
+}
+
+/// Tables d'échantillons d'une piste non fragmentée (voir [`samples`] pour les tables lues et
+/// les bornes). Le budget n'est pas décompté ici : l'appelant le fait pour les échantillons
+/// rendus ([`SampleBudget::consume`]).
+///
+/// # Errors
+/// `Cancelled`, ou l'erreur de lecture d'une table.
+pub fn sample_tables(
+    src: &dyn ByteSource,
+    tree: &BoxTree,
+    track: &Track,
+    limits: &Limits,
+    budget: &SampleBudget,
+    cancel: &AtomicBool,
+) -> Result<SampleTables, ReadError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ReadError::Cancelled);
+    }
+    let mut out = SampleTables::empty();
+    let Some(stbl) = child(tree, track.node, *b"mdia")
+        .and_then(|m| child(tree, m, *b"minf"))
+        .and_then(|m| child(tree, m, *b"stbl"))
+    else {
+        return Ok(out);
+    };
+    let id = Some(track.track_id);
+    let mut cut = false;
+    let mut findings = Vec::new();
+    let mut table =
+        |kind: [u8; 4], findings: &mut Vec<Finding>| -> Result<Option<Vec<u8>>, ReadError> {
+            let Some(n) = child(tree, stbl, kind) else {
+                return Ok(None);
+            };
+            let before = findings.len();
+            let b = read_payload(src, tree, n, limits.max_box_bytes, id, findings)?;
+            cut |= findings.len() > before;
+            Ok(Some(b))
+        };
+    // Une taille de plus que le budget : de quoi savoir qu'il est dépassé.
+    let cap = budget.remaining.saturating_add(1);
+    let sizes = match (
+        table(*b"stsz", &mut findings)?,
+        table(*b"stz2", &mut findings)?,
+    ) {
+        (Some(b), _) => parse_stsz(&b, cap),
+        (None, Some(b)) => parse_stz2(&b, cap),
+        (None, None) => {
+            out.findings = findings;
+            return Ok(out);
+        }
+    };
+    out.offsets = match (
+        table(*b"stco", &mut findings)?,
+        table(*b"co64", &mut findings)?,
+    ) {
+        (Some(b), _) => chunk_offsets(&b, false),
+        (None, Some(b)) => chunk_offsets(&b, true),
+        (None, None) => Vec::new(),
+    };
+    out.chunks = stsc(&table(*b"stsc", &mut findings)?.unwrap_or_default());
+    out.durations = runs(&table(*b"stts", &mut findings)?.unwrap_or_default());
+    out.cts = runs(&table(*b"ctts", &mut findings)?.unwrap_or_default());
+    out.sync = table(*b"stss", &mut findings)?.map(|b| stss(&b));
+    if cut {
+        out.truncated = Some(Truncation::TableBytes);
+    }
+    out.pcm = (1..=u32::try_from(track.entries.len()).unwrap_or(u32::MAX))
+        .map(|e| pcm_frame(track, &sizes, e))
+        .collect();
+    let mut list = SampleList {
+        findings,
+        truncated: out.truncated,
+        ..SampleList::default()
+    };
+    out.total = bound(src, tree, stbl, track, &sizes, budget.remaining, &mut list);
+    out.announced = list.announced;
+    out.truncated = list.truncated;
+    out.findings = list.findings;
+    out.sizes = sizes;
+    out.offsets.shrink_to_fit();
+    Ok(out)
+}
+
 /// Échantillons d'une piste non fragmentée, ordre de décodage : `stts`, `ctts`, `stss` (absent :
 /// tous synchrones), `stsc`, `stsz`|`stz2`, `stco`|`co64`. Mémoire bornée par les octets
 /// présents des tables, la taille de la source et `budget` (commun aux pistes du film), jamais
 /// par un compte annoncé ; coupes marquées et constatées (voir le module). PCM `QuickTime`
 /// (`SampleEntry::pcm_frame_bytes`) : un `stsz` de taille 1 compte des trames, la taille d'un
 /// échantillon est celle d'une trame. Piste sans `stbl` ou sans tailles : liste vide.
-/// L'annulation est vue au début puis tous les 4 096 échantillons.
+/// L'annulation est vue au début puis tous les 4 096 échantillons. Sans former la liste :
+/// [`sample_tables`].
+///
+/// # Errors
+/// `Cancelled`, ou l'erreur de lecture d'une table.
 pub fn samples(
     src: &dyn ByteSource,
     tree: &BoxTree,
@@ -353,103 +649,20 @@ pub fn samples(
     budget: &mut SampleBudget,
     cancel: &AtomicBool,
 ) -> Result<SampleList, ReadError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ReadError::Cancelled);
-    }
-    let mut list = SampleList::default();
-    let Some(stbl) = child(tree, track.node, *b"mdia")
-        .and_then(|m| child(tree, m, *b"minf"))
-        .and_then(|m| child(tree, m, *b"stbl"))
-    else {
-        return Ok(list);
+    let tables = sample_tables(src, tree, track, limits, budget, cancel)?;
+    let mut list = SampleList {
+        samples: Vec::new(),
+        announced: tables.announced,
+        truncated: tables.truncated,
+        findings: tables.findings.clone(),
     };
-    let id = Some(track.track_id);
-    let mut cut = false;
-    let mut table = |kind: [u8; 4], list: &mut SampleList| -> Result<Option<Vec<u8>>, ReadError> {
-        let Some(n) = child(tree, stbl, kind) else {
-            return Ok(None);
-        };
-        let before = list.findings.len();
-        let b = read_payload(src, tree, n, limits.max_box_bytes, id, &mut list.findings)?;
-        cut |= list.findings.len() > before;
-        Ok(Some(b))
-    };
-    // Une taille de plus que le budget : de quoi savoir qu'il est dépassé.
-    let cap = budget.remaining.saturating_add(1);
-    let sizes = match (table(*b"stsz", &mut list)?, table(*b"stz2", &mut list)?) {
-        (Some(b), _) => parse_stsz(&b, cap),
-        (None, Some(b)) => parse_stz2(&b, cap),
-        (None, None) => return Ok(list),
-    };
-    let offsets = match (table(*b"stco", &mut list)?, table(*b"co64", &mut list)?) {
-        (Some(b), _) => chunk_offsets(&b, false),
-        (None, Some(b)) => chunk_offsets(&b, true),
-        (None, None) => Vec::new(),
-    };
-    let chunks = stsc(&table(*b"stsc", &mut list)?.unwrap_or_default());
-    let mut durations = RunIter::new(runs(&table(*b"stts", &mut list)?.unwrap_or_default()));
-    let mut cts = RunIter::new(runs(&table(*b"ctts", &mut list)?.unwrap_or_default()));
-    let sync = table(*b"stss", &mut list)?.map(|b| stss(&b));
-    if cut {
-        list.truncated = Some(Truncation::TableBytes);
-    }
-
-    let total = bound(src, tree, stbl, track, &sizes, budget.remaining, &mut list);
-
-    let out = &mut list.samples;
-    let mut dts = 0u64;
-    let mut next_sync = 0usize;
-    let mut stsc_at = 0usize;
-    'chunks: for (k, &chunk_offset) in offsets.iter().enumerate() {
-        let chunk = u32::try_from(k + 1).unwrap_or(u32::MAX);
-        while stsc_at + 1 < chunks.len() && chunks[stsc_at + 1].0 <= chunk {
-            stsc_at += 1;
+    for (i, s) in tables.iter().enumerate() {
+        if i % 4096 == 4095 && cancel.load(Ordering::Relaxed) {
+            return Err(ReadError::Cancelled);
         }
-        let Some(&(first, per_chunk, entry)) = chunks.get(stsc_at) else {
-            break;
-        };
-        if first > chunk {
-            continue;
-        }
-        let frame_bytes = pcm_frame(track, &sizes, entry);
-        let mut offset = chunk_offset;
-        for _ in 0..per_chunk {
-            if out.len() as u64 >= total {
-                break 'chunks;
-            }
-            let i = out.len();
-            if i % 4096 == 4095 && cancel.load(Ordering::Relaxed) {
-                return Err(ReadError::Cancelled);
-            }
-            let number = u32::try_from(i + 1).unwrap_or(u32::MAX);
-            let size = frame_bytes.unwrap_or_else(|| sizes.get(i));
-            let duration = durations.next_value().unwrap_or(0);
-            let is_sync = match &sync {
-                None => true,
-                Some(list) => {
-                    while list.get(next_sync).is_some_and(|&s| s < number) {
-                        next_sync += 1;
-                    }
-                    list.get(next_sync) == Some(&number)
-                }
-            };
-            out.push(Sample {
-                offset,
-                size,
-                dts,
-                cts_offset: cts
-                    .next_value()
-                    .map_or(0, |v| i32::from_be_bytes(v.to_be_bytes())),
-                duration,
-                sync: is_sync,
-                entry,
-                chunk,
-            });
-            offset = offset.saturating_add(u64::from(size));
-            dts = dts.saturating_add(u64::from(duration));
-        }
+        list.samples.push(s);
     }
-    budget.remaining -= out.len() as u64;
+    budget.consume(list.samples.len() as u64);
     Ok(list)
 }
 
