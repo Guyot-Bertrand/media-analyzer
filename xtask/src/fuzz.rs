@@ -1,12 +1,13 @@
-//! Fuzzing des parseurs TS et ES, de l'analyseur TR 101 290 et de la lecture des playlists HLS
-//! (`cargo xtask fuzz`).
+//! Fuzzing des parseurs TS et ES, de l'analyseur TR 101 290, de la lecture des playlists HLS et
+//! de l'arbre des boîtes ISO BMFF (`cargo xtask fuzz`).
 //!
 //! Les cibles `cargo-fuzz` vivent dans `fuzz/` (hors workspace, nightly). La commande prépare un
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
 //! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
 //! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
 //! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax`, les
-//! playlists de test de `ma-hls` pour `hls_parse`),
+//! playlists de test de `ma-hls` pour `hls_parse`, la tête des MP4, MOV et fragments du corpus
+//! pour `bmff_parse`),
 //! lance `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
 //! plantage apparaît.
 
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 14] = [
+pub const TARGETS: [&str; 15] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -31,6 +32,7 @@ pub const TARGETS: [&str; 14] = [
     "syn_mpeg2",
     "es_syntax",
     "hls_parse",
+    "bmff_parse",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -437,6 +439,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     if target == "hls_parse" {
         return seed_hls(&crate::repo_root().join(HLS_FIXTURES), dest);
     }
+    if target == "bmff_parse" {
+        return seed_bmff(corpus, dest);
+    }
     if syn_source(target).is_some() {
         let public = crate::fetch::public_dir(None);
         return seed_syn(target, corpus, Some(&public), dest);
@@ -485,6 +490,35 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
         }
     }
     Ok(n)
+}
+
+/// Extensions des fichiers ISO BMFF du corpus (amorces de `bmff_parse`).
+const BMFF_EXTENSIONS: [&str; 4] = ["mp4", "mov", "m4s", "m4a"];
+
+/// Amorces de `bmff_parse` : les `SEED_BYTES` premiers octets de chaque MP4, MOV ou fragment du
+/// corpus (le `moov` d'un fichier sans `+faststart` n'y est pas : les fichiers fragmentés et
+/// `faststart` le couvrent).
+fn seed_bmff(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(corpus)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| BMFF_EXTENSIONS.iter().any(|x| e == *x))
+        })
+        .collect();
+    files.sort();
+    for p in &files {
+        let mut head = Vec::new();
+        std::fs::File::open(p)?
+            .take(SEED_BYTES as u64)
+            .read_to_end(&mut head)?;
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        write_seed(dest, &name, &head)?;
+    }
+    Ok(files.len())
 }
 
 /// Préfixes des artefacts de plantage de libFuzzer (`-artifact_prefix` : `fuzz/artifacts/<cible>/`).
@@ -702,7 +736,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 14);
+        assert_eq!(TARGETS.len(), 15);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des

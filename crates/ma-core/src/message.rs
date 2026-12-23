@@ -53,7 +53,9 @@ pub enum ArrivalSource {
 /// - `variant` : rang de la variante ;
 /// - `segment` : rang du segment dans la variante ;
 /// - `uri` : URI de la ressource en cause ;
-/// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste.
+/// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste ;
+/// - `box` : chemin de la boîte ISO BMFF en cause (« moov/trak[1]/mdia », `ma_bmff::BoxPath`),
+///   renvoi vers l'arbre des boîtes.
 pub const CONTEXT_PARAMS: &[&str] = &[
     "playlist",
     "line",
@@ -61,6 +63,7 @@ pub const CONTEXT_PARAMS: &[&str] = &[
     "segment",
     "uri",
     "reconstructed",
+    "box",
 ];
 
 /// Déclaration d'un message : identifiant Fluent (`[a-z][a-z0-9-]*`) et noms de variables.

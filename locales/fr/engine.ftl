@@ -536,3 +536,12 @@ hls-too-many-entries = Playlist trop longue : { $omitted } { $kind ->
     [renditions] rendu(s)
    *[session-keys] clé(s) de session
 } écarté(s) au-delà de { $limit } ; les premiers restent analysés.
+
+# Lecture ISO BMFF : arbre des boîtes (ma-bmff)
+mp4-box-truncated = Boîte tronquée : { $size } octets annoncés, { $available } présents avant la fin du fichier.
+mp4-box-overflow = Boîte débordant de son parent ({ $parent }) ; la lecture reprend au parent.
+mp4-box-size-invalid = Taille de boîte invalide ({ $size } octets, moins que son en-tête) ; la suite du parent n'est pas lue.
+mp4-box-limit = Limite de lecture atteinte ({ $kind ->
+    [depth] profondeur
+   *[boxes] nombre de boîtes
+} : { $limit }) ; la suite de la branche n'est pas lue.

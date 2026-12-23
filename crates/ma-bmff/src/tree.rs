@@ -1,0 +1,665 @@
+//! Arbre des boîtes : en-têtes et positions de toutes les boîtes d'une plage, conteneurs connus
+//! descendus, charges des feuilles jamais lues (un `mdat` n'est lu que par son en-tête).
+//!
+//! # Fautes et reprise
+//!
+//! - Une boîte qui dépasse la plage lue au premier niveau est **tronquée**
+//!   ([`BoxState::Truncated`], `mp4-box-truncated`) ; une boîte qui dépasse son parent
+//!   **déborde** ([`BoxState::Overflow`], `mp4-box-overflow`). Ce qui en est lisible (jusqu'à la
+//!   fin de la plage ou du parent) est lu, ses filles comprises, puis la lecture reprend au
+//!   parent. Les filles d'une boîte en faute qui en franchissent la fin lisible ont le même état,
+//!   sans message : un seul message par faute.
+//! - Une taille inférieure à l'en-tête (`mp4-box-size-invalid`), ou moins de 8 octets en fin de
+//!   parent, arrête la lecture de ce parent (la boîte n'est pas dans l'arbre, impossible de
+//!   savoir où est la suivante) ; la lecture reprend au niveau du dessus.
+//! - Limites ([`Limits`]) : au-delà de `max_depth`, un conteneur n'est pas descendu
+//!   ([`BoxState::LimitReached`], un message par branche) ; au-delà de `max_boxes` boîtes, la
+//!   lecture s'arrête (un message, le conteneur coupé en [`BoxState::LimitReached`]).
+//!
+//! Une boîte ni conteneur ni feuille connue est [`BoxState::Opaque`] (type, offset, taille),
+//! sans message.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ma_core::{MsgDef, Param, Severity};
+
+use crate::finding::{Finding, SubFamily};
+use crate::header::{BoxHeader, FourCc, HeaderRead, be_u32, parse_header};
+use crate::messages::{MP4_BOX_LIMIT, MP4_BOX_OVERFLOW, MP4_BOX_SIZE_INVALID, MP4_BOX_TRUNCATED};
+use crate::path::BoxPath;
+use crate::source::{ByteSource, ReadError};
+
+/// Bornes de la lecture d'un fichier hostile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// Profondeur maximale (premier niveau : 1) ; un conteneur à cette profondeur n'est pas
+    /// descendu.
+    pub max_depth: u8,
+    /// Boîtes gardées au plus dans un arbre (ou une liste de filles).
+    pub max_boxes: u32,
+    /// Taille maximale d'une boîte feuille lue en entier (champs des boîtes connues).
+    pub max_box_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_depth: 16,
+            max_boxes: 1_000_000,
+            max_box_bytes: 64 << 20,
+        }
+    }
+}
+
+/// État d'une boîte dans l'arbre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoxState {
+    Ok,
+    /// Dépasse la fin de la plage lue : `available` octets présents à partir de son offset.
+    Truncated {
+        available: u64,
+    },
+    /// Dépasse son parent, qui finit à `parent_end`.
+    Overflow {
+        parent_end: u64,
+    },
+    /// Type inconnu : type, offset et taille seulement.
+    Opaque,
+    /// Conteneur non descendu (ou descendu en partie) : limite de profondeur ou de nombre.
+    LimitReached,
+}
+
+impl BoxState {
+    /// Tronquée ou débordante.
+    #[must_use]
+    pub fn is_fault(&self) -> bool {
+        matches!(self, BoxState::Truncated { .. } | BoxState::Overflow { .. })
+    }
+}
+
+/// Boîte de l'arbre : en-tête, parent, filles (indices dans [`BoxTree::nodes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoxNode {
+    pub header: BoxHeader,
+    pub parent: Option<u32>,
+    pub children: Vec<u32>,
+    pub state: BoxState,
+}
+
+/// Arbre des boîtes d'une plage, dans l'ordre du fichier, et constats de la lecture.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoxTree {
+    pub nodes: Vec<BoxNode>,
+    pub roots: Vec<u32>,
+    pub findings: Vec<Finding>,
+}
+
+impl BoxTree {
+    /// Boîtes dont les types, depuis le premier niveau, sont exactement `path`, dans l'ordre du
+    /// fichier.
+    #[must_use]
+    pub fn find(&self, path: &[FourCc]) -> Vec<u32> {
+        let Some((first, rest)) = path.split_first() else {
+            return Vec::new();
+        };
+        let mut level: Vec<u32> = self
+            .roots
+            .iter()
+            .copied()
+            .filter(|&n| self.kind(n) == *first)
+            .collect();
+        for k in rest {
+            level = level
+                .iter()
+                .flat_map(|&n| self.nodes[n as usize].children.iter().copied())
+                .filter(|&c| self.kind(c) == *k)
+                .collect();
+        }
+        level
+    }
+
+    /// Chemin de la boîte `node` (types et rangs parmi les sœurs de même type).
+    ///
+    /// # Panics
+    /// `node` hors de l'arbre.
+    #[must_use]
+    pub fn path_of(&self, node: u32) -> BoxPath {
+        let mut out = Vec::new();
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            let kind = self.kind(n);
+            let parent = self.nodes[n as usize].parent;
+            let siblings = match parent {
+                Some(p) => &self.nodes[p as usize].children,
+                None => &self.roots,
+            };
+            let rank = siblings
+                .iter()
+                .take_while(|&&s| s != n)
+                .filter(|&&s| self.kind(s) == kind)
+                .count();
+            out.push((kind, u32::try_from(rank).unwrap_or(u32::MAX)));
+            cur = parent;
+        }
+        out.reverse();
+        BoxPath(out)
+    }
+
+    fn kind(&self, n: u32) -> FourCc {
+        self.nodes[n as usize].header.kind
+    }
+}
+
+/// Façon de descendre dans une boîte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Container {
+    /// Feuille.
+    No,
+    /// Filles dès le début de la charge.
+    Plain,
+    /// Version et drapeaux (4 octets) avant les filles.
+    Full,
+    /// Boîte complète et nombre d'entrées (`stsd`, `dref` : 8 octets) avant les entrées.
+    Entries { skip: u8 },
+    /// Entrée d'échantillon : champs fixes avant les boîtes filles (visuelle 78, audio 28, plus
+    /// 16 ou 36 pour une description de son `QuickTime` v1 ou v2, décidé à la lecture).
+    SampleEntry { skip: u16 },
+    /// `meta` : boîte complète ISO ou boîte simple `QuickTime`, décidé en regardant les 4 premiers
+    /// octets (nuls : version et drapeaux).
+    Meta,
+}
+
+/// Champs fixes d'une entrée d'échantillon audio (`AudioSampleEntry`).
+const AUDIO_SKIP: u16 = 28;
+
+/// Façon de descendre dans une boîte de type `kind` dont le parent est `parent`.
+#[must_use]
+pub fn container(kind: FourCc, parent: Option<FourCc>) -> Container {
+    match parent.as_ref() {
+        Some(b"stsd") => return sample_entry(kind),
+        // Éléments d'une liste de métadonnées : boîtes de `data`.
+        Some(b"ilst") => return Container::Plain,
+        // Atomes de `wave` (QuickTime) : feuilles, y compris le `mp4a` de 12 octets.
+        Some(b"wave") => return Container::No,
+        _ => {}
+    }
+    match &kind {
+        b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"dinf" | b"edts" | b"mvex" | b"moof"
+        | b"traf" | b"mfra" | b"udta" | b"tref" | b"sinf" | b"schi" | b"wave" | b"ilst" => {
+            Container::Plain
+        }
+        b"meta" => Container::Meta,
+        b"stsd" | b"dref" => Container::Entries { skip: 8 },
+        _ => Container::No,
+    }
+}
+
+fn sample_entry(kind: FourCc) -> Container {
+    match &kind {
+        b"avc1" | b"avc2" | b"avc3" | b"avc4" | b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"dva1"
+        | b"dvav" | b"vvc1" | b"vvi1" | b"mp4v" | b"encv" | b"vp08" | b"vp09" | b"av01"
+        | b"s263" | b"mjp2" | b"jpeg" | b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" => {
+            Container::SampleEntry { skip: 78 }
+        }
+        b"mp4a" | b"ac-3" | b"ec-3" | b"ac-4" | b"enca" | b"lpcm" | b"Opus" | b"fLaC" | b"alac"
+        | b"sowt" | b"twos" | b"ipcm" | b"fpcm" | b"mha1" | b"mhm1" | b".mp3" | b"samr"
+        | b"sawb" => Container::SampleEntry { skip: AUDIO_SKIP },
+        b"evte" | b"wvtt" => Container::SampleEntry { skip: 8 },
+        _ => Container::No,
+    }
+}
+
+/// Feuilles connues (les champs de certaines sont lus par les tâches suivantes).
+const KNOWN_LEAVES: &[&FourCc] = &[
+    b"ftyp", b"styp", b"mvhd", b"tkhd", b"mdhd", b"hdlr", b"vmhd", b"smhd", b"nmhd", b"sthd",
+    b"hmhd", b"elst", b"stts", b"ctts", b"cslg", b"stss", b"stps", b"sdtp", b"stsc", b"stsz",
+    b"stz2", b"stco", b"co64", b"sbgp", b"sgpd", b"subs", b"saiz", b"saio", b"senc", b"tenc",
+    b"frma", b"schm", b"pssh", b"mdat", b"free", b"skip", b"wide", b"pdin", b"iods", b"emsg",
+    b"emib", b"prft", b"sidx", b"ssix", b"mehd", b"trex", b"trep", b"leva", b"mfhd", b"tfhd",
+    b"tfdt", b"trun", b"tfra", b"mfro", b"avcC", b"hvcC", b"esds", b"dac3", b"dec3", b"dac4",
+    b"btrt", b"pasp", b"colr", b"clap", b"fiel", b"chan", b"dOps", b"dfLa", b"av1C", b"vpcC",
+    b"dvcC", b"dvvC", b"lhvC", b"vvcC", b"url ", b"urn ", b"data", b"keys", b"elng", b"iloc",
+    b"iinf", b"pitm", b"idat", b"iref", b"ID32", b"vttC", b"vlab", b"kind", b"cprt", b"silb",
+    b"evti", b"emeb",
+];
+
+fn known(kind: FourCc, parent: Option<FourCc>) -> bool {
+    container(kind, parent) != Container::No
+        || matches!(parent.as_ref(), Some(b"tref" | b"wave"))
+        || KNOWN_LEAVES.contains(&&kind)
+}
+
+/// Partie lisible d'une boîte (ou de la plage lue) où chercher des boîtes.
+#[derive(Debug, Clone, Copy)]
+struct Region {
+    start: u64,
+    /// Fin lisible : jamais au-delà de la source.
+    end: u64,
+    /// La boîte propriétaire est en faute : les filles qui franchissent `end` prennent son état
+    /// sans message.
+    faulty: bool,
+    /// Plage du premier niveau.
+    top: bool,
+    /// Type de la boîte propriétaire.
+    owner: Option<FourCc>,
+    /// Profondeur des boîtes de la région (premier niveau : 1).
+    depth: usize,
+}
+
+/// Boîte lue dans une région.
+struct Entry {
+    header: BoxHeader,
+    state: BoxState,
+    /// Conteneur non descendu à cause de `max_depth`.
+    depth_limited: bool,
+    inner: Option<Region>,
+}
+
+enum Step {
+    Done,
+    /// En-tête coupé par la fin de la source.
+    Short {
+        needed: u8,
+        available: u64,
+    },
+    /// Moins de 8 octets avant la fin de la région (qui est dans la source).
+    Slack {
+        room: u64,
+    },
+    SizeInvalid(BoxHeader),
+    Box(Entry),
+}
+
+fn read_bytes<const N: usize>(
+    src: &dyn ByteSource,
+    at: u64,
+    end: u64,
+) -> Result<Option<[u8; N]>, ReadError> {
+    if at.saturating_add(N as u64) > end {
+        return Ok(None);
+    }
+    let mut b = [0u8; N];
+    src.read_at(at, &mut b)?;
+    Ok(Some(b))
+}
+
+/// Boîte plausible à `at` : vide (fin de l'entrée), ou en-tête dont la taille tient dans
+/// l'entrée et dont le type est imprimable.
+fn plausible(src: &dyn ByteSource, at: u64, end: u64) -> Result<bool, ReadError> {
+    if at == end {
+        return Ok(true);
+    }
+    let Some(h) = read_bytes::<8>(src, at, end)? else {
+        return Ok(false);
+    };
+    let size = u64::from(be_u32(&h));
+    Ok(size >= 8 && at + size <= end && h[4..].iter().all(|b| (0x20..0x7f).contains(b)))
+}
+
+/// Début des filles d'un conteneur dont la charge commence à `payload` et la partie lisible
+/// finit à `end` ; `None` si la charge est trop courte pour ses champs fixes.
+fn children_start(
+    src: &dyn ByteSource,
+    c: Container,
+    payload: u64,
+    end: u64,
+) -> Result<Option<u64>, ReadError> {
+    let skip = match c {
+        Container::No => return Ok(None),
+        Container::Plain => 0,
+        Container::Full => 4,
+        Container::Entries { skip } => u64::from(skip),
+        Container::Meta => match read_bytes::<4>(src, payload, end)? {
+            Some([0, 0, 0, 0]) => 4,
+            Some(_) => 0,
+            None => return Ok(None),
+        },
+        Container::SampleEntry { skip } if skip == AUDIO_SKIP => {
+            // Description de son QuickTime : version (2 octets après le data_reference_index),
+            // 16 (v1) ou 36 (v2) octets de plus quand les filles y sont plausibles.
+            let base = u64::from(AUDIO_SKIP);
+            let extra = match read_bytes::<2>(src, payload + 8, end)? {
+                Some([0, 1]) => 16,
+                Some([0, 2]) => 36,
+                _ => 0,
+            };
+            if extra > 0 && plausible(src, payload + base + extra, end)? {
+                base + extra
+            } else {
+                base
+            }
+        }
+        Container::SampleEntry { skip } => u64::from(skip),
+    };
+    let start = payload.saturating_add(skip);
+    Ok((start <= end).then_some(start))
+}
+
+fn step(src: &dyn ByteSource, pos: u64, r: &Region, limits: &Limits) -> Result<Step, ReadError> {
+    let len = src.len();
+    if pos >= r.end {
+        return Ok(Step::Done);
+    }
+    let room = r.end - pos;
+    if room < 8 && !(r.top && r.end >= len) {
+        return Ok(Step::Slack { room });
+    }
+    let h = match parse_header(src, pos, r.end)? {
+        HeaderRead::End => return Ok(Step::Done),
+        HeaderRead::Short { needed, available } => {
+            return Ok(Step::Short { needed, available });
+        }
+        HeaderRead::Header(h) => h,
+    };
+    if h.size_invalid() {
+        return Ok(Step::SizeInvalid(h));
+    }
+    let end = h.end();
+    let (mut state, inner_end) = if end > r.end {
+        let state = if r.top || (r.faulty && end > len) {
+            BoxState::Truncated {
+                available: r.end - h.offset,
+            }
+        } else {
+            BoxState::Overflow { parent_end: r.end }
+        };
+        (state, r.end)
+    } else {
+        (BoxState::Ok, end)
+    };
+    let c = container(h.kind, r.owner);
+    let mut depth_limited = false;
+    let mut inner = None;
+    if let Some(start) = children_start(src, c, h.payload().start, inner_end)? {
+        if r.depth >= usize::from(limits.max_depth) {
+            depth_limited = start < inner_end;
+            if depth_limited && state == BoxState::Ok {
+                state = BoxState::LimitReached;
+            }
+        } else {
+            inner = Some(Region {
+                start,
+                end: inner_end,
+                faulty: state.is_fault(),
+                top: false,
+                owner: Some(h.kind),
+                depth: r.depth + 1,
+            });
+        }
+    }
+    if state == BoxState::Ok && !known(h.kind, r.owner) {
+        state = BoxState::Opaque;
+    }
+    Ok(Step::Box(Entry {
+        header: h,
+        state,
+        depth_limited,
+        inner,
+    }))
+}
+
+struct Builder<'a> {
+    src: &'a dyn ByteSource,
+    limits: &'a Limits,
+    cancel: &'a AtomicBool,
+    tree: BoxTree,
+    /// Chemin de la boîte dont on lit les filles.
+    path: BoxPath,
+    stopped: bool,
+}
+
+impl Builder<'_> {
+    fn emit(
+        &mut self,
+        def: &'static MsgDef,
+        offset: u64,
+        path: BoxPath,
+        params: Vec<(&'static str, Param)>,
+    ) {
+        let f = params.into_iter().fold(
+            Finding::new(def, Severity::Error, SubFamily::Structure, offset, path),
+            |f, (name, v)| f.param(name, v),
+        );
+        self.tree.findings.push(f);
+    }
+
+    fn with_child(&self, kind: FourCc, rank: u32) -> BoxPath {
+        let mut p = self.path.clone();
+        p.0.push((kind, rank));
+        p
+    }
+
+    fn walk(&mut self, r: Region, parent: Option<u32>) -> Result<(), ReadError> {
+        let mut pos = r.start;
+        let mut ranks: HashMap<FourCc, u32> = HashMap::new();
+        while !self.stopped {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(ReadError::Cancelled);
+            }
+            match step(self.src, pos, &r, self.limits)? {
+                Step::Done => break,
+                Step::Short { needed, available } => {
+                    if !r.faulty {
+                        let path = self.path.clone();
+                        self.emit(
+                            &MP4_BOX_TRUNCATED,
+                            pos,
+                            path,
+                            vec![
+                                ("size", Param::UInt(u64::from(needed))),
+                                ("available", Param::UInt(available)),
+                            ],
+                        );
+                    }
+                    break;
+                }
+                Step::Slack { room } => {
+                    if !r.faulty {
+                        let path = self.path.clone();
+                        self.emit(
+                            &MP4_BOX_SIZE_INVALID,
+                            pos,
+                            path,
+                            vec![("size", Param::UInt(room))],
+                        );
+                    }
+                    break;
+                }
+                Step::SizeInvalid(h) => {
+                    if !r.faulty {
+                        let rank = ranks.get(&h.kind).copied().unwrap_or(0);
+                        let path = self.with_child(h.kind, rank);
+                        self.emit(
+                            &MP4_BOX_SIZE_INVALID,
+                            h.offset,
+                            path,
+                            vec![("size", Param::UInt(h.size))],
+                        );
+                    }
+                    break;
+                }
+                Step::Box(e) => {
+                    if self.tree.nodes.len() >= self.limits.max_boxes as usize {
+                        let path = self.path.clone();
+                        let limit = u64::from(self.limits.max_boxes);
+                        self.emit(
+                            &MP4_BOX_LIMIT,
+                            e.header.offset,
+                            path,
+                            vec![
+                                ("kind", Param::Text("boxes".into())),
+                                ("limit", Param::UInt(limit)),
+                            ],
+                        );
+                        if let Some(p) = parent {
+                            let node = &mut self.tree.nodes[p as usize];
+                            if node.state == BoxState::Ok {
+                                node.state = BoxState::LimitReached;
+                            }
+                        }
+                        self.stopped = true;
+                        break;
+                    }
+                    // Fin de la boîte : la suivante commence là (au moins 8 octets plus loin).
+                    pos = e.header.end();
+                    self.add(e, &r, parent, &mut ranks)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add(
+        &mut self,
+        e: Entry,
+        r: &Region,
+        parent: Option<u32>,
+        ranks: &mut HashMap<FourCc, u32>,
+    ) -> Result<(), ReadError> {
+        let id = u32::try_from(self.tree.nodes.len()).unwrap_or(u32::MAX);
+        let kind = e.header.kind;
+        let rank = ranks.entry(kind).or_insert(0);
+        let my_rank = *rank;
+        *rank += 1;
+        let (offset, size) = (e.header.offset, e.header.size);
+        self.tree.nodes.push(BoxNode {
+            header: e.header,
+            parent,
+            children: Vec::new(),
+            state: e.state.clone(),
+        });
+        match parent {
+            Some(p) => self.tree.nodes[p as usize].children.push(id),
+            None => self.tree.roots.push(id),
+        }
+        let path = self.with_child(kind, my_rank);
+        if !r.faulty {
+            match e.state {
+                BoxState::Truncated { available } => {
+                    self.emit(
+                        &MP4_BOX_TRUNCATED,
+                        offset,
+                        path.clone(),
+                        vec![
+                            ("size", Param::UInt(size)),
+                            ("available", Param::UInt(available)),
+                        ],
+                    );
+                }
+                BoxState::Overflow { .. } => {
+                    let parent_text = self.path.to_string();
+                    self.emit(
+                        &MP4_BOX_OVERFLOW,
+                        offset,
+                        path.clone(),
+                        vec![("parent", Param::Text(parent_text))],
+                    );
+                }
+                _ => {}
+            }
+        }
+        if e.depth_limited {
+            let limit = u64::from(self.limits.max_depth);
+            self.emit(
+                &MP4_BOX_LIMIT,
+                offset,
+                path.clone(),
+                vec![
+                    ("kind", Param::Text("depth".into())),
+                    ("limit", Param::UInt(limit)),
+                ],
+            );
+        }
+        if let Some(inner) = e.inner {
+            let saved = std::mem::replace(&mut self.path, path);
+            let res = self.walk(inner, Some(id));
+            self.path = saved;
+            res?;
+        }
+        Ok(())
+    }
+}
+
+/// Arbre de `range` : en-têtes de toutes les boîtes, conteneurs connus descendus, jamais la
+/// charge d'un `mdat`. `range` est bornée à la source ; une boîte qui en dépasse la fin est
+/// tronquée. Seule une erreur de la source (ou l'annulation, vue avant chaque boîte) fait
+/// échouer la lecture ; les fautes de structure sont des constats.
+pub fn read_tree(
+    src: &dyn ByteSource,
+    range: Range<u64>,
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<BoxTree, ReadError> {
+    let end = range.end.min(src.len());
+    let start = range.start.min(end);
+    let mut b = Builder {
+        src,
+        limits,
+        cancel,
+        tree: BoxTree::default(),
+        path: BoxPath::default(),
+        stopped: false,
+    };
+    b.walk(
+        Region {
+            start,
+            end,
+            faulty: false,
+            top: true,
+            owner: None,
+            depth: 1,
+        },
+        None,
+    )?;
+    Ok(b.tree)
+}
+
+/// Filles directes de `parent` (lecture paresseuse de l'interface, UI.BOX.01), avec leur état,
+/// sans constat. `parent_kind_path` : types depuis le premier niveau jusqu'à `parent` compris
+/// (ils décident de la façon de descendre et de la profondeur). Égales aux filles du même nœud
+/// de [`read_tree`] sur toute la source, sauf sous une boîte qui déborde de son parent : seul
+/// l'arbre connaît la fin de ce parent (`BoxState::Overflow`), ici la partie lisible s'arrête à
+/// la fin de `parent` ou de la source. Au plus `limits.max_boxes` filles.
+pub fn children(
+    src: &dyn ByteSource,
+    parent: &BoxHeader,
+    parent_kind_path: &[FourCc],
+    limits: &Limits,
+) -> Result<Vec<(BoxHeader, BoxState)>, ReadError> {
+    let len = src.len();
+    let depth = parent_kind_path.len().max(1);
+    let grand = parent_kind_path
+        .len()
+        .checked_sub(2)
+        .map(|i| parent_kind_path[i]);
+    if depth >= usize::from(limits.max_depth) {
+        return Ok(Vec::new());
+    }
+    let end = parent.end().min(len);
+    let c = container(parent.kind, grand);
+    let Some(start) = children_start(src, c, parent.payload().start.min(end), end)? else {
+        return Ok(Vec::new());
+    };
+    let r = Region {
+        start,
+        end,
+        faulty: parent.end() > len,
+        top: false,
+        owner: Some(parent.kind),
+        depth: depth + 1,
+    };
+    let mut out = Vec::new();
+    let mut pos = start;
+    while out.len() < limits.max_boxes as usize {
+        match step(src, pos, &r, limits)? {
+            Step::Box(e) => {
+                pos = e.header.end();
+                out.push((e.header, e.state));
+            }
+            _ => break,
+        }
+    }
+    Ok(out)
+}

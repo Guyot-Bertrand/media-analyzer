@@ -2427,6 +2427,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-bmff"
+version = "0.9.0"
+dependencies = [
+ "ma-core",
+ "ma-testkit",
+ "ma-trace",
+]
+
+[[package]]
 name = "ma-bridge"
 version = "0.9.0"
 dependencies = [

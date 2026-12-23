@@ -536,3 +536,12 @@ hls-too-many-entries = Playlist too long: { $omitted } { $kind ->
     [renditions] rendition(s)
    *[session-keys] session key(s)
 } dropped beyond { $limit }; the first ones are still analyzed.
+
+# ISO BMFF reading: box tree (ma-bmff)
+mp4-box-truncated = Truncated box: { $size } bytes declared, { $available } present before the end of the file.
+mp4-box-overflow = Box overflowing its parent ({ $parent }); reading resumes at the parent.
+mp4-box-size-invalid = Invalid box size ({ $size } bytes, less than its header); the rest of the parent is not read.
+mp4-box-limit = Reading limit reached ({ $kind ->
+    [depth] depth
+   *[boxes] number of boxes
+}: { $limit }); the rest of the branch is not read.

@@ -277,6 +277,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-bmff"
+version = "0.9.0"
+dependencies = [
+ "ma-core",
+]
+
+[[package]]
 name = "ma-core"
 version = "0.9.0"
 
@@ -298,6 +305,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "ma-bits",
+ "ma-bmff",
  "ma-core",
  "ma-es",
  "ma-h264",

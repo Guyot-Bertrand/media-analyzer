@@ -1,0 +1,27 @@
+//! Lecture ISO BMFF (MP4, MOV, fMP4, CMAF) : arbre des boîtes avec leurs positions, lecture
+//! bornée d'un fichier hostile, constats typés (clés de messages, jamais de phrase).
+//!
+//! - **Source** : [`ByteSource`], accès direct par offset (fichier, mémoire, plages HTTP).
+//! - **Arbre** : [`read_tree`] lit les en-têtes de toutes les boîtes d'une plage et descend les
+//!   conteneurs connus ([`container`]) ; la charge d'une feuille (un `mdat`) n'est jamais lue.
+//!   [`children`] lit les filles d'une boîte à la demande (interface). Les fautes de structure
+//!   (boîte tronquée, débordant de son parent, taille invalide, limite atteinte) sont des
+//!   [`Finding`] (voir [`messages`]), et la lecture continue avec ce qui est lisible.
+//! - **Bornes** : [`Limits`] (profondeur, nombre de boîtes, taille d'une feuille lue) ; aucune
+//!   taille annoncée n'est allouée ; arithmétique saturée sur les tailles 64 bits.
+//!
+//! Sans `unsafe`, sans dépendance externe (`ma-core` seulement).
+
+mod finding;
+mod header;
+pub mod messages;
+mod path;
+mod source;
+mod tree;
+
+pub use finding::{Finding, SubFamily};
+pub use header::{BoxHeader, FourCc, read_header};
+pub use messages::MESSAGES;
+pub use path::{BoxPath, fourcc_text, write_fourcc};
+pub use source::{ByteSource, ReadError};
+pub use tree::{BoxNode, BoxState, BoxTree, Container, Limits, children, container, read_tree};
