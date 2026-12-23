@@ -581,3 +581,56 @@ fn cancel_and_sidx_read_bound() {
     assert_eq!(cut.len(), 1);
     assert_eq!(cut[0].offset, 0);
 }
+
+/// Revue T10 I1 : au plus `max_fragment_samples` échantillons par fragment (toutes pistes),
+/// coupe en constat ; le budget du lecteur ne décompte que les échantillons gardés.
+#[test]
+fn fragment_sample_cap_is_a_finding() {
+    let bytes = build(&fragmented(DefaultsIn::Trun));
+    let (_, m) = open(&bytes);
+    let limits = Limits {
+        max_fragment_samples: 6,
+        ..Limits::default()
+    };
+    let frags = read_all(&bytes, Some(&m), 0, &limits);
+    // 4 + 4 échantillons par fragment, 1 dans le dernier.
+    assert_eq!(frags.len(), 4);
+    for f in &frags[..3] {
+        let n: usize = f.trafs.iter().map(|t| t.samples.len()).sum();
+        assert_eq!(n, 6, "fragment {}", f.index);
+        assert!(f.findings.iter().any(|x| x.def.id == "mp4-sample-limit"
+            && x.severity == ma_core::Severity::Warning));
+    }
+    assert_eq!(frags[3].trafs[0].samples.len(), 1);
+    assert!(frags[3].findings.is_empty());
+}
+
+/// Revue T10 I2 : sans `tfdt`, le 1er `traf` d'une piste continue la fin de ses tables du `moov`
+/// ([`FragmentReader::seed_dts`]).
+#[test]
+fn seeded_dts_continue_the_moov_tables() {
+    let mut spec = fragmented(DefaultsIn::Trun);
+    if let Layout::Fragmented { tfdt, .. } = &mut spec.layout {
+        *tfdt = false;
+    }
+    let bytes = build(&spec);
+    let (_, m) = open(&bytes);
+    let limits = Limits::default();
+    let mut r = FragmentReader::new(Some(&m));
+    r.seed_dts(1, 1200, &limits);
+    let f = r
+        .next(
+            &bytes,
+            0,
+            bytes.len() as u64,
+            &limits,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+    let video = f.trafs.iter().find(|t| t.track_id == 1).unwrap();
+    assert_eq!(video.tfdt, None);
+    assert_eq!(video.samples[0].dts, 1200);
+    let audio = f.trafs.iter().find(|t| t.track_id == 2).unwrap();
+    assert_eq!(audio.samples[0].dts, 0);
+}

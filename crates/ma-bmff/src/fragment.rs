@@ -15,7 +15,7 @@
 //! des données du `traf` précédent pour les suivants. Un `trun` à `data_offset` commence à
 //! `base + data_offset` ; sans, à la fin des données du `trun` précédent (ou à la base pour le
 //! 1er). Temps de décodage : `tfdt`, sinon la suite de la piste (fragment ou `traf`
-//! précédent), sinon 0.
+//! précédent, ou fin des tables du `moov` donnée par [`FragmentReader::seed_dts`]), sinon 0.
 //!
 //! # Bornes
 //!
@@ -25,8 +25,11 @@
 //! - `emsg` et `sidx` d'un fragment : au plus `Limits::max_side_boxes` chacun
 //!   (`mp4-count-limit`, `emsg` ou `sidx`).
 //! - Échantillons : un budget `Limits::max_samples` pour tout ce que lit le lecteur (comme les
-//!   tables d'un film, [`crate::SampleBudget`]) ; un `trun` sans champ par échantillon est en
-//!   outre borné par la source (`len / taille + 1`). Coupe : `mp4-sample-limit`.
+//!   tables d'un film, [`crate::SampleBudget`]) et au plus `Limits::max_fragment_samples` par
+//!   fragment (un `trun` sans champ par échantillon, de taille par défaut 0 ou 1, en annonce des
+//!   millions pour quelques octets : mémoire bornée par fragment) ; un `trun` sans champ par
+//!   échantillon est en outre borné par la source (`len / taille + 1`). Coupe :
+//!   `mp4-sample-limit`.
 //! - `sidx` lu au plus sur `32 + 12 × 65 535` octets (`reference_count` sur 16 bits) et
 //!   `max_box_bytes` (`mp4-box-read-limit`).
 //! - Boîtes parcourues avant un `moof` en un appel : au plus `Limits::max_boxes` ; au-delà, la
@@ -142,6 +145,8 @@ struct Ctx<'a> {
     src_len: u64,
     index: u32,
     findings: Vec<Finding>,
+    /// Échantillons encore permis dans ce fragment (`Limits::max_fragment_samples`).
+    fragment_left: u64,
 }
 
 impl Ctx<'_> {
@@ -463,6 +468,16 @@ impl FragmentReader {
             .collect();
     }
 
+    /// Temps de décodage de fin des tables du `moov` de la piste `track` : un `traf` sans `tfdt`
+    /// de cette piste avant tout autre la continue (ISO 14496-12 : somme des durées de tous les
+    /// échantillons précédents, ceux du `moov` compris). Sans effet au-delà de
+    /// `Limits::max_tracks` pistes suivies.
+    pub fn seed_dts(&mut self, track: u32, dts: u64, limits: &Limits) {
+        if self.next_dts.len() < limits.max_tracks as usize || self.next_dts.contains_key(&track) {
+            self.next_dts.insert(track, dts);
+        }
+    }
+
     /// Boîtes lues après le dernier fragment par le dernier appel de [`Self::next`] qui a rendu
     /// `Ok(None)` (voir le module), retirées ; `None` s'il n'y en avait pas.
     pub fn take_trailing(&mut self) -> Option<Trailing> {
@@ -663,6 +678,7 @@ impl FragmentReader {
             src_len: src.len(),
             index: self.index,
             findings: Vec::new(),
+            fragment_left: limits.max_fragment_samples,
         };
         let Some((mut side, moof, moof_rank)) = self.scan(&mut cx, src, from, end, cancel)? else {
             return Ok(None);
@@ -764,13 +780,16 @@ impl FragmentReader {
         let mut out = Vec::new();
         let mut announced = 0u64;
         let mut capped = false;
+        // Budget du lecteur, borné par ce qui reste au fragment.
+        let reader_left = self.budget.get_or_insert(cx.limits.max_samples);
+        let mut allowed = (*reader_left).min(cx.fragment_left);
         let mut run = Run {
             base,
             cursor: base,
             dts,
             defaults: d,
             entry,
-            budget: self.budget.get_or_insert(cx.limits.max_samples),
+            budget: &mut allowed,
             src_len: cx.src_len,
         };
         for (j, b) in children
@@ -785,6 +804,11 @@ impl FragmentReader {
             capped |= cut;
         }
         let (cursor, dts) = (run.cursor, run.dts);
+        let used = out.len() as u64;
+        if let Some(left) = self.budget.as_mut() {
+            *left = left.saturating_sub(used);
+        }
+        cx.fragment_left = cx.fragment_left.saturating_sub(used);
         *prev_end = Some(cursor);
         if capped {
             let f = Finding::new(

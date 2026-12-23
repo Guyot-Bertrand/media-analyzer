@@ -56,6 +56,8 @@ pub struct Limits {
     /// `SampleBudget`) : le compte d'un `stsz` à taille constante n'est borné par aucun octet
     /// présent.
     pub max_samples: u64,
+    /// Échantillons gardés au plus par fragment (`moof`), dans le budget `max_samples`.
+    pub max_fragment_samples: u64,
     /// Pistes lues au plus dans un `moov`.
     pub max_tracks: u32,
     /// Entrées d'échantillon lues au plus par piste (`stsd`).
@@ -75,6 +77,7 @@ impl Default for Limits {
             max_box_bytes: 64 << 20,
             max_config_bytes: 64 << 10,
             max_samples: 8_000_000,
+            max_fragment_samples: 1_000_000,
             max_tracks: 1024,
             max_sample_entries: 256,
             max_parameter_sets: 256,

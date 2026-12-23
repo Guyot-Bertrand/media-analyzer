@@ -405,6 +405,24 @@ impl SampleTables {
         self.total
     }
 
+    /// Temps de décodage qui suit le dernier échantillon listé (somme des durées de `stts` des
+    /// [`Self::bound`] premiers échantillons) : début d'un fragment sans `tfdt` qui suit ces
+    /// tables.
+    #[must_use]
+    pub fn end_dts(&self) -> u64 {
+        let mut left = self.total;
+        let mut acc = 0u64;
+        for &(count, delta) in &self.durations {
+            let n = u64::from(count).min(left);
+            acc = acc.saturating_add(n.saturating_mul(u64::from(delta)));
+            left -= n;
+            if left == 0 {
+                break;
+            }
+        }
+        acc
+    }
+
     /// Octets tenus en mémoire par les tables (borne de l'index, PERF.INDEX.02).
     #[must_use]
     pub fn heap_bytes(&self) -> usize {

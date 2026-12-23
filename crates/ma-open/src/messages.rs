@@ -317,6 +317,13 @@ pub(crate) const MP4_TOO_MANY_FRAGMENTS: MsgDef = MsgDef {
     params: &["limit"],
 };
 
+/// Avertissement : `moof` de premier niveau (`fragments` : leur nombre) dans un film sans
+/// `mvex` (non conforme) ; seules les tables du `moov` sont indexées, les fragments sont ignorés.
+pub(crate) const MP4_FRAGMENTS_WITHOUT_MVEX: MsgDef = MsgDef {
+    id: "mp4-fragments-without-mvex",
+    params: &["fragments"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -364,6 +371,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_NO_VIDEO,
     MP4_TRACK_ORDER,
     MP4_TOO_MANY_FRAGMENTS,
+    MP4_FRAGMENTS_WITHOUT_MVEX,
 ];
 
 #[cfg(test)]

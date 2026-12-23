@@ -30,8 +30,8 @@ pub struct FragmentRow {
     pub tracks: Vec<u32>,
     /// Instant de présentation de son 1er échantillon (le plus petit), en secondes dans
     /// l'horloge commune (listes d'édition comprises), et somme des durées de ses échantillons,
-    /// pour la piste de référence : la 1re vidéo lue qu'il porte, sinon sa 1re piste connue ;
-    /// `None` sans échantillon de cette piste.
+    /// pour la piste de référence (toutes ses `traf` du `moof`) : la 1re vidéo lue qu'il porte,
+    /// sinon sa 1re piste connue ; `None` sans échantillon de cette piste.
     pub start_s: Option<f64>,
     pub duration_s: Option<f64>,
     /// Échantillons de toutes ses pistes.

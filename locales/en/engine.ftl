@@ -558,6 +558,7 @@ mp4-track-id-duplicate = Two tracks share ID { $track }: only the first is read,
 mp4-no-video = No video track the analyzer reads: the file is opened without pictures; its { $tracks } other track(s) are listed with their units.
 mp4-track-order = Track { $track }: sample { $sample } goes back in time beyond the analyzer window ({ $window } samples); alignments shown as complete before the end of indexing may have missed it.
 mp4-too-many-fragments = Analyzer limit reached: the fragment list stops at { $limit } fragments; the following fragments are indexed but not listed.
+mp4-fragments-without-mvex = Non-conforming file: { $fragments } fragment(s) (moof) without a fragmented-movie declaration (mvex) in the moov; only the moov samples are read, the fragments are ignored.
 mp4-sample-limit = Analyzer limit reached on track { $track }: { $limit } samples read out of { $announced } announced; the rest is not read.
 mp4-box-read-limit = Box too large to be read whole ({ $size } bytes): only the first { $limit } bytes are used.
 mp4-count-limit = Analyzer limit reached ({ $kind ->

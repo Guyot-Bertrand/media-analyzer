@@ -415,7 +415,7 @@ mod tests {
                 chunk: 9,
             })
             .collect();
-        f.ahead.push_fragment(&frag, 1, 1);
+        f.ahead.push_fragment(frag, 1, 1);
         assert_eq!(f.ahead.pushed, 3);
         let units = f.take(None, 100);
         // Tables (2) puis fragment sans son dernier échantillon.

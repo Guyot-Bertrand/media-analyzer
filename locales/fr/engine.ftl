@@ -558,6 +558,7 @@ mp4-track-id-duplicate = Deux pistes portent l'identifiant { $track } : seule l
 mp4-no-video = Aucune piste vidéo lue par l'analyseur : le fichier s'ouvre sans images ; ses { $tracks } autre(s) piste(s) sont listées avec leurs unités.
 mp4-track-order = Piste { $track } : l'échantillon { $sample } recule dans le temps au-delà de la fenêtre de l'analyseur ({ $window } échantillons) ; des alignements donnés complets avant la fin de l'indexation ont pu l'omettre.
 mp4-too-many-fragments = Limite de l'analyseur atteinte : la liste des fragments s'arrête à { $limit } fragments ; les fragments suivants sont indexés mais pas listés.
+mp4-fragments-without-mvex = Fichier non conforme : { $fragments } fragment(s) (moof) sans déclaration de film fragmenté (mvex) dans le moov ; seuls les échantillons du moov sont lus, les fragments sont ignorés.
 mp4-sample-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } échantillons lus sur { $announced } annoncés ; la suite n'est pas lue.
 mp4-box-read-limit = Boîte trop grande pour être lue en entier ({ $size } octets) : seuls les { $limit } premiers octets sont exploités.
 mp4-count-limit = Limite de l'analyseur atteinte ({ $kind ->

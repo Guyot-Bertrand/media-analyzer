@@ -18,7 +18,7 @@ use ma_open::{
 };
 use ma_store::{MessageFilter, PageFrom, Store, StoreOptions, StoredMessage, Workspace};
 use ma_testkit::bmff::{
-    DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
+    BoxBuf, DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
     es_samples, top_level,
 };
 use ma_testkit::{annexb_units, corpus_file};
@@ -142,6 +142,11 @@ fn short_h264() -> Vec<u8> {
 /// (piste 2, 48 kHz, une trame de 1 920 ticks, 40 ms, par image),
 /// `per_fragment` échantillons de chaque piste par fragment, `styp` devant chaque fragment.
 fn fmp4(frames: usize, per_fragment: u32, audio: bool) -> Vec<u8> {
+    build(&fmp4_spec(frames, per_fragment, audio))
+}
+
+/// Description de [`fmp4`].
+fn fmp4_spec(frames: usize, per_fragment: u32, audio: bool) -> Mp4Spec {
     let es = short_h264();
     let (config, base) = es_samples(&es, Codec::H264, 4, 3600);
     // Images répétées par cycles entiers de `es_h264` (GOP fermés).
@@ -186,7 +191,7 @@ fn fmp4(frames: usize, per_fragment: u32, audio: bool) -> Vec<u8> {
             length_size: 0,
         });
     }
-    build(&Mp4Spec {
+    Mp4Spec {
         ftyp: Some((*b"iso6", vec![*b"iso6", *b"cmfc"])),
         movie_timescale: 1000,
         tracks,
@@ -202,7 +207,7 @@ fn fmp4(frames: usize, per_fragment: u32, audio: bool) -> Vec<u8> {
         stz2: false,
         emsg: Vec::new(),
         pssh: Vec::new(),
-    })
+    }
 }
 
 fn video(m: &dyn MediaFile) -> u32 {
@@ -526,4 +531,190 @@ fn mvex_beyond_the_head_is_still_fragmented() {
     wait_end(&m).unwrap();
     assert_eq!(m.source(1).unwrap().len(), 100);
     assert_eq!(m.fragments().len(), 10);
+}
+
+/// Fichier `spec` écrit en entier par le registre (`name` dans `dir`), indexé.
+fn indexed_bytes(bytes: &[u8], dir: &Path, name: &str) -> Box<dyn MediaFile> {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    indexed(&path)
+}
+
+/// `(pts, pres_idx, type)` de chaque image, ordre de décodage.
+fn frames_of(m: &dyn MediaFile) -> Vec<(i64, u32, ma_core::PictureType)> {
+    let src = m.source(video(m)).unwrap();
+    (0..src.len())
+        .map(|d| {
+            let e = src.entry(d).unwrap();
+            (e.pts, e.pres_idx, e.picture)
+        })
+        .collect()
+}
+
+/// Revue m2 : fragments coupés au milieu des GOP à images B (1, 2, 3, 7 échantillons par
+/// fragment) : mêmes images que le MP4 plat, aucun constat d'ordre.
+#[ma_trace::covers("MP4.PARSE.03")]
+#[test]
+fn mid_gop_fragments_equal_plain_mp4() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut plain = fmp4_spec(250, 1, false);
+    plain.layout = Layout::MoovFirst;
+    let reference = frames_of(&*indexed_bytes(&build(&plain), dir.path(), "plain.mp4"));
+    assert_eq!(reference.len(), 250);
+    for n in [1u32, 2, 3, 7] {
+        let m = indexed_bytes(&fmp4(250, n, false), dir.path(), &format!("f{n}.mp4"));
+        assert_eq!(frames_of(&*m), reference, "{n} par fragment");
+        assert!(
+            messages(&*m)
+                .iter()
+                .all(|x| x.id != "mp4-presentation-order"),
+            "{n} par fragment"
+        );
+    }
+}
+
+/// Revue I2 : `moov` à échantillons puis fragments sans `tfdt` : les temps de décodage des
+/// fragments suivent ceux des tables (ISO 14496-12), PTS égaux au MP4 plat.
+#[ma_trace::covers("MP4.PARSE.03")]
+#[test]
+fn fragments_without_tfdt_continue_the_moov_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut all = fmp4_spec(100, 10, false);
+    all.layout = Layout::MoovFirst;
+    let reference = frames_of(&*indexed_bytes(&build(&all), dir.path(), "plain.mp4"));
+    // 1er GOP (25 images) dans les tables, le reste en fragments sans `tfdt`.
+    let mut head = all.clone();
+    head.tracks[0].samples.truncate(25);
+    let mut bytes = build(&head);
+    let mut mvex = BoxBuf::new(*b"mvex");
+    let mut trex = BoxBuf::full(*b"trex", 0, 0);
+    trex.u32(1).u32(1).u32(0).u32(0).u32(0);
+    mvex.child(trex);
+    ma_testkit::bmff::append_to_moov(&mut bytes, &mvex.finish());
+    let mut tail = fmp4_spec(100, 10, false);
+    tail.tracks[0].samples.drain(..25);
+    if let Layout::Fragmented { tfdt, .. } = &mut tail.layout {
+        *tfdt = false;
+    }
+    let frags = build(&tail);
+    let moov = top_level(&frags)
+        .into_iter()
+        .find(|b| &b.1 == b"moov")
+        .unwrap();
+    bytes.extend_from_slice(&frags[moov.0 + moov.2..]);
+    let m = indexed_bytes(&bytes, dir.path(), "mixed.mp4");
+    assert_eq!(frames_of(&*m), reference);
+    assert!(
+        messages(&*m)
+            .iter()
+            .all(|x| x.id != "mp4-presentation-order")
+    );
+}
+
+/// Revue m4 : `moof` sans `mvex` dans le `moov` (fichier non conforme) : index des tables seules
+/// et constat, au lieu de fragments ignorés en silence.
+#[test]
+fn moof_without_mvex_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut plain = fmp4_spec(50, 10, false);
+    plain.layout = Layout::MoovFirst;
+    let mut bytes = build(&plain);
+    let frags = fmp4(20, 10, false);
+    let moov = top_level(&frags)
+        .into_iter()
+        .find(|b| &b.1 == b"moov")
+        .unwrap();
+    bytes.extend_from_slice(&frags[moov.0 + moov.2..]);
+    let m = indexed_bytes(&bytes, dir.path(), "nomvex.mp4");
+    assert_eq!(m.source(1).unwrap().len(), 50);
+    let found: Vec<_> = messages(&*m)
+        .into_iter()
+        .filter(|x| x.id == "mp4-fragments-without-mvex")
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].severity, ma_core::Severity::Warning);
+}
+
+/// `VmHWM` du processus, en octets.
+fn vm_hwm() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        .unwrap()
+        * 1024
+}
+
+/// Revue I1 : fragment hostile d'environ 1 Mo dont huit `trun` sans champ par échantillon
+/// (taille par défaut 1) annoncent un million d'échantillons chacun : plafond par fragment
+/// (`mp4-sample-limit`), mémoire de l'indexation bornée (PERF.INDEX.02, 200 Mo).
+#[ma_trace::covers("PERF.INDEX.02")]
+#[test]
+fn hostile_fragment_memory_bounded() {
+    let mut bytes = fmp4(20, 10, true);
+    let mut moof = BoxBuf::new(*b"moof");
+    let mut mfhd = BoxBuf::full(*b"mfhd", 0, 0);
+    mfhd.u32(3);
+    moof.child(mfhd);
+    let mut traf = BoxBuf::new(*b"traf");
+    // `default-base-is-moof`, durée, taille et drapeaux par défaut.
+    let mut tfhd = BoxBuf::full(*b"tfhd", 0, 0x02_0038);
+    tfhd.u32(2).u32(1024).u32(1).u32(0x0200_0000);
+    traf.child(tfhd);
+    for _ in 0..8 {
+        let mut trun = BoxBuf::full(*b"trun", 0, 0x01);
+        trun.u32(1_000_000).i32(0);
+        traf.child(trun);
+    }
+    moof.child(traf);
+    bytes.extend(moof.finish());
+    let mut mdat = BoxBuf::new(*b"mdat");
+    mdat.zeros(1 << 20);
+    bytes.extend(mdat.finish());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hostile.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    drop(bytes);
+    let before = vm_hwm();
+    let m = open_file(&path);
+    wait_end(&*m).unwrap();
+    let grown = vm_hwm().saturating_sub(before);
+    assert!(grown < 200 << 20, "VmHWM +{} Mio", grown >> 20);
+    let msgs = messages(&*m);
+    assert!(
+        msgs.iter()
+            .any(|x| x.id == "mp4-sample-limit" && x.severity == ma_core::Severity::Warning),
+        "{:?}",
+        msgs.iter().map(|x| &x.id).collect::<Vec<_>>()
+    );
+    assert_eq!(m.source(1).unwrap().len(), 20);
+}
+
+/// Revue m1 : réordonnancement que l'échantillon suivant ne trahit pas (motif `M, X ≥ M,
+/// Y < M` coupé après X) : constat d'ordre, fenêtre réellement vue (pas 4 096).
+#[test]
+fn hidden_reorder_reports_the_real_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = fmp4_spec(12, 3, false);
+    // Présentation 0, 2, 3, 1 par groupe de quatre (décalage de 2 images pour rester positif).
+    for (k, s) in spec.tracks[0].samples.iter_mut().enumerate() {
+        s.cts = [2, 3, 3, 0][k % 4] * 3600;
+    }
+    let m = indexed_bytes(&build(&spec), dir.path(), "hidden.mp4");
+    let msgs = messages(&*m);
+    let order: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-presentation-order")
+        .collect();
+    assert_eq!(order.len(), 1);
+    let window = order[0]
+        .params
+        .iter()
+        .find(|(k, _)| k == "window")
+        .map(|(_, v)| v.clone());
+    assert!(
+        matches!(window, Some(ma_core::Param::UInt(w)) if w < 4),
+        "{window:?}"
+    );
 }
