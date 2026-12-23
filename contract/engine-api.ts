@@ -894,7 +894,14 @@ severity: Severity | null,
  * Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
  * une feuille).
  */
-children: [number, number], };
+children: [number, number],
+/**
+ * `Some(true)` : nœud d'un jeu de paramètres **inséré** par la conversion d'un échantillon
+ * MP4/MOV en Annex B (jeu de l'entrée d'échantillon, `avcC`/`hvcC`, pas lu dans le flux à
+ * cette place) ; `None` partout ailleurs (TS, ES brut, unités lues dans l'échantillon),
+ * alors omis (un champ par nœud : les réponses des autres formats restent inchangées).
+ */
+inserted?: boolean | null, };
 
 /**
  * Fin de la lecture d'une unité.
@@ -949,7 +956,8 @@ kind: ParamSetName, id: number,
  */
 decode_idx: number,
 /**
- * Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu.
+ * Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu ;
+ * MP4/MOV : celui de la boîte `avcC`/`hvcC` pour un jeu inséré (nœuds `inserted`).
  */
 offset: number,
 /**

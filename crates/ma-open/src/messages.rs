@@ -235,6 +235,14 @@ pub const HLS_SCTE35_NOT_DECLARED: MsgDef = MsgDef {
     params: &["number"],
 };
 
+/// Piste vidéo d'un fichier MP4/MOV d'un codec que l'analyseur ne lit pas (`av01`, `vp09`…) :
+/// listée, sans piste vidéo à montrer (information ; `track` : `track_ID`, `format` : type de
+/// l'entrée d'échantillon).
+pub(crate) const MP4_CODEC_UNSUPPORTED: MsgDef = MsgDef {
+    id: "mp4-codec-unsupported",
+    params: &["track", "format"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -271,6 +279,7 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_EVENTS_CAPPED,
     HLS_CUE_WITHOUT_SCTE35,
     HLS_SCTE35_NOT_DECLARED,
+    MP4_CODEC_UNSUPPORTED,
 ];
 
 #[cfg(test)]

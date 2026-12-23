@@ -21,6 +21,7 @@ use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
 use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, TransportAnalysis};
 use ma_ts::{PacketFormat, TsStructure, detect_format};
 
+use crate::bmff::{BmffKind, BmffReader};
 use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
     OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO,
@@ -380,6 +381,8 @@ pub enum FormatKind {
     Ts { format: PacketFormat, start: u64 },
     /// Flux élémentaire vidéo brut (STRUCT.OPEN.03).
     RawEs(Codec),
+    /// Fichier ISO BMFF (MP4, MOV, MP4 fragmenté, fragment seul ; MP4.OPEN.01).
+    Bmff(BmffKind),
     /// Format d'un autre lecteur, nommé par lui.
     Other(&'static str),
 }
@@ -396,6 +399,10 @@ pub enum RootKind {
     RawEs {
         codec: Codec,
     },
+    /// Fichier MP4, MOV, MP4 fragmenté ou fragment seul.
+    Bmff {
+        kind: BmffKind,
+    },
     Other(&'static str),
 }
 
@@ -406,6 +413,7 @@ impl FormatKind {
         match *self {
             FormatKind::Ts { format, .. } => RootKind::TransportStream { format },
             FormatKind::RawEs(codec) => RootKind::RawEs { codec },
+            FormatKind::Bmff(kind) => RootKind::Bmff { kind },
             FormatKind::Other(name) => RootKind::Other(name),
         }
     }
@@ -780,10 +788,13 @@ pub trait FormatReader: Send + Sync {
 
 /// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte. Les variantes
 /// d'un manifeste ([`Registry::open_variant`]) sont lues par le lecteur TS du registre (réglages
-/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]).
+/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]) ; le lecteur BMFF du
+/// registre (`bmff`) lira celles en fMP4/CMAF (Tâche 15).
 pub struct Registry {
     readers: Vec<Box<dyn FormatReader>>,
     ts: TsReader,
+    #[allow(dead_code)]
+    bmff: BmffReader,
 }
 
 impl std::fmt::Debug for Registry {
@@ -795,8 +806,8 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), TS, puis ES bruts (à compléter
-    /// sans refonte : [`Registry::with`]).
+    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), BMFF (MP4, MOV), TS, puis ES bruts
+    /// (à compléter sans refonte : [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
         Self::mvp_readers_with(OpenOptions::default())
@@ -810,9 +821,18 @@ impl Registry {
         }
     }
 
+    fn bmff_reader(o: &OpenOptions) -> BmffReader {
+        BmffReader {
+            syntax: o.syntax,
+            background_reader: o.background_reader.clone(),
+            ..BmffReader::default()
+        }
+    }
+
     fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
         vec![
             Box::new(HlsReader::new(Self::ts_reader(&o))),
+            Box::new(Self::bmff_reader(&o)),
             Box::new(Self::ts_reader(&o)),
             Box::new(EsReader {
                 syntax: o.syntax,
@@ -821,7 +841,7 @@ impl Registry {
         ]
     }
 
-    /// Registre du MVP : TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
+    /// Registre du MVP : HLS, BMFF, TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
     #[must_use]
     pub fn mvp() -> Registry {
         Registry::mvp_with(AnalysisOptions::default())
@@ -842,6 +862,7 @@ impl Registry {
     pub fn mvp_opts(o: OpenOptions) -> Registry {
         Registry {
             ts: Self::ts_reader(&o),
+            bmff: Self::bmff_reader(&o),
             readers: Self::mvp_readers_with(o),
         }
     }
@@ -851,6 +872,7 @@ impl Registry {
         Registry {
             readers,
             ts: TsReader::default(),
+            bmff: BmffReader::default(),
         }
     }
 

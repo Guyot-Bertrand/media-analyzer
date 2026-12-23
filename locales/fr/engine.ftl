@@ -547,6 +547,7 @@ mp4-box-limit = Limite de lecture atteinte ({ $kind ->
     [depth] profondeur
    *[boxes] nombre de boîtes
 } : { $limit }) ; la suite de la branche n'est pas lue.
+mp4-codec-unsupported = Piste vidéo { $track } au format { $format }, que l'analyseur ne lit pas : elle est listée sans images.
 mp4-sample-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } échantillons lus sur { $announced } annoncés ; la suite n'est pas lue.
 mp4-box-read-limit = Boîte trop grande pour être lue en entier ({ $size } octets) : seuls les { $limit } premiers octets sont exploités.
 mp4-count-limit = Limite de l'analyseur atteinte ({ $kind ->

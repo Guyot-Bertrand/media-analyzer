@@ -1041,3 +1041,83 @@ fn unit_view_track_above_u16() {
     let back: ma_engine::api::UnitView = serde_json::from_value(json).unwrap();
     assert_eq!(back, u);
 }
+
+/// MP4 construit à partir de `es_h264` (longueurs sur 4 octets, jeux dans `avcC` seulement) :
+/// à l'image 0, les jeux insérés devant l'IDR ont leurs nœuds marqués `inserted`, dans les jeux
+/// en vigueur (offset : boîte `avcC`) comme dans les unités de l'image ; l'en-tête de tranche,
+/// lu dans l'échantillon, ne l'est pas. Une image sans jeux insérés n'a aucun nœud d'unité
+/// marqué.
+#[ma_trace::covers("MP4.DEMUX.01")]
+#[test]
+fn inserted_param_sets_marked() {
+    use ma_testkit::bmff::{Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples};
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, ma_core::Codec::H264, 4, 3600);
+    let bytes = build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"avc1"])),
+        movie_timescale: 1000,
+        tracks: vec![TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Avc {
+                config,
+                width: 1280,
+                height: 720,
+            }],
+            samples,
+            edits: Vec::new(),
+            length_size: 4,
+        }],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    let avcc = bytes.windows(4).position(|w| w == b"avcC").unwrap() as u64 - 4;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("es_h264.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &path);
+    let f = syntax_frame(&t, s, video, 0);
+    let kinds: Vec<_> = f.active.iter().map(|a| a.kind).collect();
+    assert_eq!(kinds, [ParamSetName::Sps, ParamSetName::Pps]);
+    for a in &f.active {
+        assert_eq!(a.offset, avcc, "{:?}", a.kind);
+        for u in &a.trees {
+            assert!(u.offset.is_some(), "{:?} situé dans l'AU", a.kind);
+            assert!(
+                u.tree.nodes.iter().all(|n| n.inserted == Some(true)),
+                "{:?}",
+                a.kind
+            );
+        }
+    }
+    // Unités de l'image : AUD, SPS, PPS (insérés), SEI, IDR.
+    let types: Vec<u8> = f.units.iter().map(|u| u.unit_type).collect();
+    assert_eq!(types[..3], [9, 7, 8]);
+    for u in &f.units {
+        let marked = matches!(u.unit_type, 7 | 8);
+        assert!(
+            u.tree
+                .nodes
+                .iter()
+                .all(|n| n.inserted == marked.then_some(true)),
+            "unité de type {}",
+            u.unit_type
+        );
+    }
+    let slice = f.units.iter().find(|u| u.unit_type == 5).unwrap();
+    assert!(find(&slice.tree.nodes, "first_mb_in_slice").is_some());
+    // Image 1 : aucune unité insérée ; ses jeux en vigueur restent ceux de `avcC`.
+    let g = syntax_frame(&t, s, video, 1);
+    assert!(
+        g.units
+            .iter()
+            .all(|u| u.tree.nodes.iter().all(|n| n.inserted.is_none()))
+    );
+    assert!(g.active.iter().all(|a| a.offset == avcc));
+}

@@ -2645,7 +2645,9 @@ dependencies = [
 name = "ma-open"
 version = "0.9.0"
 dependencies = [
+ "ma-align",
  "ma-bits",
+ "ma-bmff",
  "ma-core",
  "ma-es",
  "ma-hls",

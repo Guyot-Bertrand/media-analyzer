@@ -101,7 +101,7 @@ const PUSH_BLOCK: usize = 512;
 const MAX_PENDING: usize = 4096;
 /// `recovery_frame_cnt` pris en compte au plus.
 const MAX_RECOVERY_FRAMES: u32 = 256;
-const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
+pub(crate) const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 const OUT_OF_INDEX: &str = "au-out-of-index";
 pub(crate) const AU_TOO_LARGE: &str = "es-au-too-large";
 /// Sous-famille des messages de l'index d'un ES brut.
@@ -699,13 +699,13 @@ pub(crate) fn read_full(src: &dyn ReadAt, offset: u64, buf: &mut [u8]) -> Result
 
 /// Puits de l'indexation : messages de l'index dans l'analyse 0 ; ceux de la syntaxe dans
 /// l'analyse `Syntax` ouverte au lancement (F8), sinon avec les autres.
-struct Sinks {
-    main: StoreSink,
-    syntax: Option<(StoreSink, RunReporter)>,
+pub(crate) struct Sinks {
+    pub(crate) main: StoreSink,
+    pub(crate) syntax: Option<(StoreSink, RunReporter)>,
 }
 
 impl Sinks {
-    fn new(store: &Arc<Store>, run: Option<RunId>) -> Sinks {
+    pub(crate) fn new(store: &Arc<Store>, run: Option<RunId>) -> Sinks {
         Sinks {
             main: store.message_sink(),
             syntax: run.map(|r| {
@@ -719,13 +719,13 @@ impl Sinks {
 
     /// Avancement de l'analyse `Syntax` (comme `syntax_progress` de l'index TS) ; une erreur de
     /// la base revient au prochain envoi de l'indexation.
-    fn progress(&mut self, done: u64) {
+    pub(crate) fn progress(&mut self, done: u64) {
         if let Some((_, run)) = &self.syntax {
             let _ = run.progress(done);
         }
     }
 
-    fn flush(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn flush(&mut self) -> Result<(), StoreError> {
         self.main.flush()?;
         match &mut self.syntax {
             Some((s, _)) => s.flush(),
@@ -735,7 +735,7 @@ impl Sinks {
 
     /// Fin de l'analyse `Syntax` : `Complete` (avancement `end`, validation attendue) ou
     /// interruption (erreurs ignorées).
-    fn end(&mut self, status: RunStatus, end: u64) -> Result<(), StoreError> {
+    pub(crate) fn end(&mut self, status: RunStatus, end: u64) -> Result<(), StoreError> {
         match &mut self.syntax {
             Some((_, run)) if status == RunStatus::Complete => run.complete(end),
             Some((_, run)) => {
@@ -936,14 +936,14 @@ impl Drop for PassEnd<'_> {
 }
 
 /// Fil d'indexation et son issue.
-struct Worker {
-    thread: Option<JoinHandle<Result<(), IndexError>>>,
+pub(crate) struct Worker {
+    pub(crate) thread: Option<JoinHandle<Result<(), IndexError>>>,
     /// Issue relevée (une copie y reste après `wait`).
-    outcome: Option<Result<(), IndexError>>,
+    pub(crate) outcome: Option<Result<(), IndexError>>,
 }
 
 impl Worker {
-    fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> bool {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
@@ -955,7 +955,7 @@ impl Worker {
     }
 
     /// Issue d'un fil fini (sans bloquer) : copie de son erreur.
-    fn settle(&mut self) -> Option<IndexError> {
+    pub(crate) fn settle(&mut self) -> Option<IndexError> {
         if self.outcome.is_none() && self.is_finished() {
             self.outcome = Some(self.reap());
         }
@@ -966,7 +966,7 @@ impl Worker {
     }
 
     /// Issue du fil, attendue s'il le faut ; une copie reste pour les appels suivants.
-    fn wait(&mut self) -> Result<(), IndexError> {
+    pub(crate) fn wait(&mut self) -> Result<(), IndexError> {
         let r = match self.outcome.take() {
             Some(r) => r,
             None => self.reap(),
@@ -1195,7 +1195,7 @@ impl Drop for EsFile {
 }
 
 /// Lecture directe de la source d'un cache de blocs ([`EsFile::reader`]).
-struct Direct(Arc<BlockCache<Source>>);
+pub(crate) struct Direct(pub(crate) Arc<BlockCache<Source>>);
 
 impl ReadAt for Direct {
     fn len(&self) -> u64 {

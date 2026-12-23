@@ -102,7 +102,7 @@ use crate::transport::{self, TRACK_SLICE};
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
     "ts", "m2ts", "mts", "tts", "trp", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "mpv",
-    "es", "bin", "m3u8", "m3u",
+    "es", "bin", "m3u8", "m3u", "mp4", "m4v", "mov",
 ];
 /// Tranche d'attente de l'ouverture par le fil `ma-session` (la fermeture est vue entre deux).
 pub const OPEN_SLICE: Duration = Duration::from_millis(100);

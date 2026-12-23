@@ -48,7 +48,10 @@ pub(crate) const TS_READER: &str = "ts";
 pub(crate) const RAW_ES_READER: &str = "raw-es";
 
 /// Lecteur des passes de fond : `direct`, enveloppé par `wrap` s'il est donné.
-fn background(wrap: Option<&BackgroundReader>, direct: Arc<dyn ReadAt>) -> Arc<dyn ReadAt> {
+pub(crate) fn background(
+    wrap: Option<&BackgroundReader>,
+    direct: Arc<dyn ReadAt>,
+) -> Arc<dyn ReadAt> {
     match wrap {
         Some(w) => w(direct),
         None => direct,
@@ -63,7 +66,7 @@ const CLOSE_CHECK: Duration = Duration::from_millis(100);
 /// `Some(piste)`, ou `None` à l'échéance ou à la fin sans image) et `ended` (fin de la passe
 /// d'indexation, lue **avant** chaque attente : vue, aucune image ne viendra plus ⇒ `NoVideo`).
 /// Le média fermé pendant l'attente rend `Abandoned` au plus une tranche plus tard.
-fn first_frame(
+pub(crate) fn first_frame(
     closed: &AtomicBool,
     ended: impl Fn() -> bool,
     wait: impl Fn(Duration) -> Result<Option<u32>, IndexError>,
@@ -83,7 +86,7 @@ fn first_frame(
 
 /// Issue d'une attente : un média fermé pendant l'attente rend `Abandoned`, quel que soit le
 /// résultat (course entre `close` et `wait_first_frame`).
-fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, OpenError> {
+pub(crate) fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, OpenError> {
     if closed.load(Ordering::SeqCst) {
         Err(OpenError::Abandoned)
     } else {
@@ -92,7 +95,7 @@ fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, Open
 }
 
 /// Niveau de syntaxe de l'indexation pour le lancement `launch` du contrôle.
-fn syntax_level(launch: Launch) -> SyntaxLevel {
+pub(crate) fn syntax_level(launch: Launch) -> SyntaxLevel {
     match launch {
         Launch::WithIndex => SyntaxLevel::Full,
         Launch::OnDemand => SyntaxLevel::IndexOnly,

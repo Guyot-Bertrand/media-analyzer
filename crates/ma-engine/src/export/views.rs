@@ -1419,6 +1419,7 @@ mod tests {
             more_faults: Vec::new(),
             severity: None,
             children,
+            inserted: None,
         }
     }
 
@@ -1741,6 +1742,7 @@ mod tests {
                 more_faults: Vec::new(),
                 severity: None,
                 children: if i == 0 { (1, n) } else { (i + 1, i + 1) },
+                inserted: None,
             })
             .collect();
         SyntaxFrame {

@@ -74,6 +74,13 @@ pub struct SyntaxNodeView {
     /// Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
     /// une feuille).
     pub children: (u32, u32),
+    /// `Some(true)` : nœud d'un jeu de paramètres **inséré** par la conversion d'un échantillon
+    /// MP4/MOV en Annex B (jeu de l'entrée d'échantillon, `avcC`/`hvcC`, pas lu dans le flux à
+    /// cette place) ; `None` partout ailleurs (TS, ES brut, unités lues dans l'échantillon),
+    /// alors omis (un champ par nœud : les réponses des autres formats restent inchangées).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub inserted: Option<bool>,
 }
 
 /// Fin de la lecture d'une unité.
@@ -125,7 +132,8 @@ pub struct ActiveParamView {
     pub id: u8,
     /// Image qui porte le jeu.
     pub decode_idx: u32,
-    /// Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu.
+    /// Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu ;
+    /// MP4/MOV : celui de la boîte `avcC`/`hvcC` pour un jeu inséré (nœuds `inserted`).
     #[ts(type = "number")]
     pub offset: u64,
     /// Faux : les unités du jeu n'ont pas pu être situées dans l'AU qui le porte (lecture de

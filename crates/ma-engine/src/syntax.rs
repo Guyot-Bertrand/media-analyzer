@@ -270,7 +270,16 @@ fn node_in(i: u32, n: &SyntaxNode, faults: &[Fault], groups: &GroupRules) -> Syn
         more_faults: others.iter().map(|&r| fault(r, n, faults)).collect(),
         severity: severity(n, &others),
         children: (n.children.start, n.children.end),
+        inserted: None,
     }
+}
+
+/// Marque tous les nœuds de `tree` insérés (jeu de l'entrée d'un échantillon MP4).
+fn mark_inserted(mut tree: UnitTreeView) -> UnitTreeView {
+    for n in &mut tree.nodes {
+        n.inserted = Some(true);
+    }
+    tree
 }
 
 /// Autres règles du nœud que la sienne (`error`), une par règle, dans l'ordre où elles ont été
@@ -352,8 +361,9 @@ pub(crate) fn unit_tree(t: &UnitTree) -> UnitTreeView {
 }
 
 /// Jeu en vigueur `a` ; `offsets` : 1er octet de chacune de ses unités dans l'AU qui le porte,
-/// `None` si leur place n'a pas pu être lue (`offset_known` faux, unités non situées).
-fn active(a: &ActiveParam, offsets: Option<&[Option<u32>]>) -> ActiveParamView {
+/// `None` si leur place n'a pas pu être lue (`offset_known` faux, unités non situées) ;
+/// `inserted` : jeu inséré par la conversion d'un échantillon MP4 (nœuds marqués).
+fn active(a: &ActiveParam, offsets: Option<&[Option<u32>]>, inserted: bool) -> ActiveParamView {
     ActiveParamView {
         kind: convert::param_kind(a.kind),
         id: a.id,
@@ -366,7 +376,11 @@ fn active(a: &ActiveParam, offsets: Option<&[Option<u32>]>) -> ActiveParamView {
             .enumerate()
             .map(|(k, t)| ParamUnitView {
                 offset: offsets.and_then(|o| o.get(k).copied().flatten()),
-                tree: unit_tree(t),
+                tree: if inserted {
+                    mark_inserted(unit_tree(t))
+                } else {
+                    unit_tree(t)
+                },
             })
             .collect(),
     }
@@ -399,11 +413,18 @@ fn set_offsets(codec: Codec, carrier: &[u8], set: &[u8], count: usize) -> Vec<Op
         .collect()
 }
 
-fn au_unit(u: &AuUnit) -> AuUnitView {
+/// Unité `u` de l'image ; `inserted` : octets de l'AU insérés par la conversion d'un échantillon
+/// MP4 (ses unités qui y commencent sont marquées).
+fn au_unit(u: &AuUnit, inserted: Option<&std::ops::Range<u32>>) -> AuUnitView {
+    let tree = unit_tree(&u.tree);
     AuUnitView {
         offset: u.offset,
         unit_type: u.unit_type,
-        tree: unit_tree(&u.tree),
+        tree: if inserted.is_some_and(|r| r.contains(&u.offset)) {
+            mark_inserted(tree)
+        } else {
+            tree
+        },
     }
 }
 
@@ -464,7 +485,11 @@ impl FrameJob {
                     None
                 }
             };
-            views.push(active(a, offsets.as_deref()));
+            views.push(active(
+                a,
+                offsets.as_deref(),
+                self.acc.is_inserted_set(a.offset),
+            ));
         }
         // L'image en dernier : la plus récente du cache.
         if let Some(aus) = &self.aus {
@@ -479,7 +504,12 @@ impl FrameJob {
             damaged: f.damaged,
             interpretable: f.syntax.interpretable,
             active: views,
-            units: f.syntax.units.iter().map(au_unit).collect(),
+            units: f
+                .syntax
+                .units
+                .iter()
+                .map(|u| au_unit(u, f.inserted.as_ref()))
+                .collect(),
             omitted: f.syntax.omitted,
             size: u32::try_from(au.len()).unwrap_or(u32::MAX),
         })
