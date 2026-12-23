@@ -619,7 +619,7 @@ fn frame(
     loop {
         if let Some(d) = e
             .wait_frame(sid, ticket, QUERY_BUDGET)
-            .map_err(api("wait_frame"))?
+            .map_err(|err| format!("image {} : {}", req.pres_idx, api("wait_frame")(err)))?
             .value
         {
             return Ok((t.elapsed(), ticket, d));
@@ -988,8 +988,25 @@ fn nav_for<'a>(
         video: o.video,
         full,
         vp: Viewport::fit(full, area),
-        modulo: manifest(&name).code_modulo,
+        modulo: code_period(&name),
     })
+}
+
+/// Période du numéro incrusté d'une entrée du corpus : `code_modulo`, ou le nombre d'images de la
+/// source d'une répétition (feature `loop`, `ts_cbr25_loop` : `ts_cbr25` répété, numéros de 0 à
+/// 249 à chaque tour), elle-même ou en amont (`mp4_long`, remultiplexé de `ts_cbr25_loop`).
+fn code_period(name: &str) -> u32 {
+    let m = manifest(name);
+    let mut at = Some(m.clone());
+    while let Some(e) = at {
+        if e.features.iter().any(|f| f == "loop")
+            && let Some(src) = e.derived_from.as_deref()
+        {
+            return manifest(src).frames.min(m.code_modulo);
+        }
+        at = e.derived_from.as_deref().map(manifest);
+    }
+    m.code_modulo
 }
 
 fn launch_for(a: Analysis) -> LaunchPolicy {
