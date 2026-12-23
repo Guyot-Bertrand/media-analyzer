@@ -1565,7 +1565,7 @@ set-net-insecure-tip = Désactivé par défaut. À réserver à un serveur de te
 set-net-insecure-warn = La connexion HTTPS n’est plus vérifiée : un intermédiaire pourrait se faire passer pour le serveur. Préférez déclarer le certificat ci-dessus. Une marque « Certificat ignoré » reste visible dans la barre d’état.
 set-net-grp-recent = URL récentes
 set-net-forget-credentials = Ne pas mémoriser les identifiants dans les récents
-set-net-forget-credentials-tip = Décoché par défaut : une URL ouverte est gardée entière dans les récents, identifiants (utilisateur et mot de passe) et chaîne de requête compris, et se rouvre sans ressaisie. Coché : utilisateur et mot de passe sont retirés des récents, ceux déjà gardés compris ; la chaîne de requête est gardée. Préférence de cette interface
+set-net-forget-credentials-tip = Décoché par défaut : une URL ouverte est gardée entière dans les récents, identifiants (utilisateur et mot de passe) et chaîne de requête compris, et se rouvre sans ressaisie. Coché : utilisateur et mot de passe sont retirés des récents et des segments d’initialisation mémorisés pour les fragments, ceux déjà gardés compris ; la chaîne de requête est gardée. Préférence de cette interface
 set-net-note = S’applique à la prochaine ouverture d’une URL ; le contenu ouvert n’est pas relu.
 set-ws-grp-folder = Dossier
 set-ws-max = Taille maximale
@@ -2436,3 +2436,42 @@ frag-timeline-undated = { $count ->
 frag-timeline-none = Aucun fragment daté
 frag-timeline-loading = Lecture de la frise…
 frag-timeline-error = Frise indisponible : { $reason }
+
+## Fragment fMP4 ouvert seul (M8b, UI.MP4.FRAG.01, FragmentInit.dc.html)
+frag-init-title = Pas d’image : segment d’initialisation manquant
+frag-init-body = { $name } est un fragment fMP4 sans moov. Le codec et ses paramètres (stsd, avcC) sont dans le segment d’initialisation de la variante : sans lui, les images ne peuvent pas être décodées.
+frag-init-still = Déjà disponible
+frag-init-still-boxes = Arbre des boîtes et champs (onglet Boîtes)
+frag-init-still-events = { $count ->
+    [0] Aucun événement emsg
+    [one] 1 événement emsg
+   *[other] { $n } événements emsg
+}
+frag-init-still-events-any = Événements emsg et emib (onglet Boîtes)
+frag-init-still-samples = { $count ->
+    [one] Horodatage tfdt et { $n } échantillon (trun)
+   *[other] Horodatage tfdt et { $n } échantillons (trun)
+}
+frag-init-still-samples-any = Horodatage tfdt et échantillons (trun)
+frag-init-not-yet = Images, syntaxe et débits : après désignation
+frag-init-found = Segment d’initialisation trouvé dans le même dossier
+frag-init-remembered = Mémorisé pour les fragments de ce dossier
+frag-init-none = Aucun segment d’initialisation trouvé dans le dossier du fragment
+frag-init-searching = Recherche d’un segment d’initialisation dans le dossier…
+frag-init-use = Utiliser { $name }
+frag-init-use-tip = Associer ce segment d’initialisation et décoder le fragment (Entrée)
+frag-init-pick = Choisir un fichier ou une URL…
+frag-init-pick-tip = Désigner un autre segment d’initialisation (Ctrl+I)
+frag-init-field = Chemin ou URL du segment d’initialisation
+frag-init-field-placeholder = /home/demo/init.mp4 ou https://…/init.mp4
+frag-init-browse = Parcourir…
+frag-init-browse-tip = Choisir le fichier du segment d’initialisation
+frag-init-submit = Utiliser ce segment
+frag-init-submit-tip = Désigner ce chemin ou cette URL comme segment d’initialisation (Entrée dans le champ)
+frag-init-remote-refused = Un fragment lu sur le réseau ne peut désigner qu’un segment d’initialisation HTTP ou HTTPS ({ $url }) : le fragment reste ouvert.
+frag-init-hint = Désigner le segment d’initialisation : Ctrl+I · le choix est mémorisé pour les fragments de ce dossier
+frag-init-thumbs-sub = Ce fragment n’a pas de moov : le décodeur ne connaît ni le codec ni ses paramètres.
+frag-init-designate = Désigner le segment d’initialisation…
+frag-init-designate-tip = Choisir un fichier ou une URL ; le segment trouvé dans le même dossier est proposé s’il existe
+shortcuts-frag-init = Désigner le segment d’initialisation d’un fragment ouvert seul
+shortcuts-frag-init-use = Utiliser le segment d’initialisation proposé (fragment ouvert seul)

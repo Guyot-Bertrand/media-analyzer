@@ -194,6 +194,42 @@
   color: var(--text-2);
 }
 
+/* Fragment sans segment d'initialisation (Thumbnails.dc.html, état « fragment sans init »). */
+.thumbs-noinit {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-2);
+}
+
+.thumbs-noinit-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.thumbs-noinit-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.thumbs-noinit-button {
+  flex: none;
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg-3);
+  color: var(--text);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 .thumbbar-side {
   position: relative;
   flex: none;

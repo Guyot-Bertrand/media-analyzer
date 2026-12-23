@@ -1,5 +1,6 @@
 // Préférences propres à l'interface (spec §3.5), hors du contrat : fichiers récents (et « Ne pas
-// mémoriser les identifiants dans les récents », Réglages › Réseau), densité des tableaux, thème
+// mémoriser les identifiants dans les récents », Réglages › Réseau), segment d'initialisation
+// désigné pour les fragments d'un dossier (M8b, sous le même réglage), densité des tableaux, thème
 // « système », base des valeurs de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
 // (`localPrefs`), stockage de la coque Tauri en M6b.
 import { stripUserinfo } from "../components/OpenUrlDialog/url";
@@ -25,6 +26,17 @@ export interface RecentFile {
    * certificat », NET.TLS.02) : pastille « certificat ignoré » des récents d'URL. Absent : non.
    */
   insecureTls?: boolean;
+}
+
+/**
+ * Segment d'initialisation désigné pour les fragments fMP4 d'un dossier (M8b, UI.MP4.FRAG.01) :
+ * `folder` est le dossier du fragment (chemin terminé par « / », ou URL sans identifiants, sans
+ * requête ni nom), `init` le chemin ou l'URL désigné, entière (identifiants compris) sauf si
+ * `forgetUrlCredentials`.
+ */
+export interface FragmentInitPref {
+  folder: string;
+  init: string;
 }
 
 /** Tailles des panneaux, en % de la fenêtre. */
@@ -60,6 +72,8 @@ export interface UiPrefs {
   boxMapFolded: boolean;
   /** Frise des fragments de l'onglet Segments repliée (M8b). */
   timelineFolded: boolean;
+  /** Segments d'initialisation désignés par dossier, le plus récent en tête (M8b). */
+  fragmentInits: FragmentInitPref[];
 }
 
 /** Panneaux masqués (réduits à leur rail). */
@@ -78,6 +92,8 @@ export interface PrefsStorage {
 const PREFS_KEY = "ma.prefs.v1";
 /** Nombre de fichiers récents gardés. */
 export const MAX_RECENT = 10;
+/** Nombre de dossiers dont le segment d'initialisation est gardé. */
+export const MAX_FRAGMENT_INITS = 20;
 
 /**
  * Valeurs par défaut : densité compacte (premier choix de la maquette Réglages) ; panneaux aux
@@ -96,6 +112,7 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   hidden: null,
   boxMapFolded: false,
   timelineFolded: false,
+  fragmentInits: Object.freeze([]) as unknown as FragmentInitPref[],
 });
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -127,6 +144,49 @@ export function capRecent(recent: readonly RecentFile[], forgetCredentials = fal
     if (out.length === MAX_RECENT) break;
   }
   return out;
+}
+
+/**
+ * Dossier d'un fragment : chemin jusqu'au dernier « / » compris ; d'une URL, sans identifiants,
+ * chaîne de requête ni fragment (la clé de la mémorisation ne garde jamais de secret).
+ */
+export function folderOf(path: string): string {
+  const url = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(path);
+  const bare = url ? (/^[^?#]*/.exec(stripUserinfo(path))?.[0] ?? path) : path;
+  return bare.slice(0, bare.lastIndexOf("/") + 1);
+}
+
+/** Segment d'initialisation mémorisé pour le dossier du fragment `path`, ou `null`. */
+export function rememberedInit(list: readonly FragmentInitPref[], path: string): string | null {
+  const folder = folderOf(path);
+  return list.find((e) => e.folder === folder)?.init ?? null;
+}
+
+/**
+ * Inits gardés : un par dossier (le premier, le plus récent), `MAX_FRAGMENT_INITS` au plus ; URL
+ * sans `user:pass@` si `forgetCredentials` (même réglage que les récents, F18).
+ */
+export function capFragmentInits(list: readonly FragmentInitPref[], forgetCredentials = false): FragmentInitPref[] {
+  const seen = new Set<string>();
+  const out: FragmentInitPref[] = [];
+  for (const entry of list) {
+    if (seen.has(entry.folder)) continue;
+    seen.add(entry.folder);
+    out.push(forgetCredentials ? { folder: entry.folder, init: stripUserinfo(entry.init) } : entry);
+    if (out.length === MAX_FRAGMENT_INITS) break;
+  }
+  return out;
+}
+
+function readFragmentInits(v: unknown, forgetCredentials: boolean): FragmentInitPref[] {
+  if (!Array.isArray(v)) return DEFAULT_PREFS.fragmentInits;
+  const out: FragmentInitPref[] = [];
+  for (const e of v as unknown[]) {
+    if (isObject(e) && typeof e["folder"] === "string" && typeof e["init"] === "string" && e["init"] !== "") {
+      out.push({ folder: e["folder"], init: e["init"] });
+    }
+  }
+  return capFragmentInits(out, forgetCredentials);
 }
 
 function isFiniteOrNull(v: unknown): v is number | null {
@@ -199,13 +259,14 @@ export function readPrefs(v: unknown): UiPrefs {
     hidden: readHidden(v["hidden"]),
     boxMapFolded: typeof mapFolded === "boolean" ? mapFolded : DEFAULT_PREFS.boxMapFolded,
     timelineFolded: typeof timelineFolded === "boolean" ? timelineFolded : DEFAULT_PREFS.timelineFolded,
+    fragmentInits: readFragmentInits(v["fragmentInits"], forgetUrlCredentials),
   };
 }
 
 /**
  * Préférences dans `storage` (clé « ma.prefs.v1 ») ; valeur absente ou illisible, ou stockage
- * inaccessible ⇒ `DEFAULT_PREFS` ; 10 fichiers récents au plus, un par chemin (URL sans
- * `user:pass@` si `forgetUrlCredentials`).
+ * inaccessible ⇒ `DEFAULT_PREFS` ; 10 fichiers récents au plus, un par chemin, 20 inits de
+ * fragments au plus, un par dossier (URL sans `user:pass@` si `forgetUrlCredentials`).
  */
 export function localPrefs(storage: Storage): PrefsStorage {
   return {
@@ -219,7 +280,14 @@ export function localPrefs(storage: Storage): PrefsStorage {
     },
     save(p: UiPrefs): void {
       try {
-        storage.setItem(PREFS_KEY, JSON.stringify({ ...p, recent: capRecent(p.recent, p.forgetUrlCredentials) }));
+        storage.setItem(
+          PREFS_KEY,
+          JSON.stringify({
+            ...p,
+            recent: capRecent(p.recent, p.forgetUrlCredentials),
+            fragmentInits: capFragmentInits(p.fragmentInits, p.forgetUrlCredentials),
+          }),
+        );
       } catch (e) {
         // Stockage plein ou refusé : les préférences valent pour la session de l'onglet.
         console.error("ui prefs not saved", e);

@@ -21,6 +21,13 @@
 // le réglage « Ne pas mémoriser les identifiants dans les récents » retire `user:password@` des
 // récents (la rouvrir demande alors de les ressaisir, par Ctrl+U, si le serveur en exige).
 //
+// Fragment fMP4 ouvert seul (M8b, UI.MP4.FRAG.01) : `setInitSegment` désigne son segment
+// d'initialisation (`set_init_segment`, chemin ou URL) ; le moteur rouvre le fragment dans une
+// nouvelle session, suivie comme toute session. Accepté, le choix est mémorisé pour le dossier du
+// fragment (`prefs.fragmentInits`, URL entière sauf réglage « Ne pas mémoriser les identifiants
+// dans les récents », F18) ; refusé, l'échec est rendu à l'appelant (la carte du fragment le dit).
+// `pickFile` choisit un fichier par la fenêtre d'ouverture (ou le dialogue natif) sans l'ouvrir.
+//
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
 import type { FormatChoice, OpenRequest, SessionId } from "@contract";
 import {
@@ -37,7 +44,7 @@ import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../a
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient, useHost } from "../../store/context";
-import { recentUrlPath, type RecentFile } from "../../store/prefs";
+import { folderOf, recentUrlPath, type RecentFile } from "../../store/prefs";
 import type { Failure } from "../EmptyState/EmptyState";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { FileBrowser } from "../FileBrowser/FileBrowser";
@@ -66,6 +73,14 @@ export interface OpenFlow {
   openRecent: (path: string) => void;
   /** Ferme le fichier ouvert (retour à l'accueil). */
   closeFile: () => void;
+  /**
+   * Désigne le segment d'initialisation `init` (chemin ou URL) du fragment ouvert seul : se règle
+   * quand le moteur a rendu la nouvelle session (choix alors mémorisé pour le dossier du fragment),
+   * rejette son refus (le fragment reste ouvert).
+   */
+  setInitSegment: (init: string) => Promise<void>;
+  /** Choisit un fichier sans l'ouvrir (fenêtre d'ouverture partant de `start`, ou dialogue natif). */
+  pickFile: (onPick: (path: string) => void, start?: string) => void;
   /** Un dialogue de l'ouverture est affiché : l'écran derrière est inerte. */
   modal: boolean;
   /** Chemin dont l'ouverture est en cours (réponse de `open` attendue, ou session `opening`). */
@@ -106,8 +121,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const native = host.kind === "tauri";
   const session = useApp((s) => s.session);
   const recents = useApp((s) => s.prefs.recent);
-  /** Dialogue d'ouverture affiché, avec sa saisie de départ. */
-  const [dialog, setDialog] = useState<{ path: string } | null>(null);
+  /** Dialogue d'ouverture affiché, avec sa saisie de départ ; `pick` : choix d'un fichier sans l'ouvrir. */
+  const [dialog, setDialog] = useState<{ path: string; pick?: (path: string) => void } | null>(null);
   /** Session ouverte par cette page, le chemin demandé, et si le moteur mémorise son format. */
   const [opened, setOpened] = useState<{
     id: SessionId;
@@ -216,15 +231,17 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     );
   };
 
-  /** Dialogue d'ouverture natif ; le fichier choisi est ouvert, annulé : rien. */
-  const pickNative = (): void => {
+  /** Dialogue d'ouverture natif ; le fichier choisi est ouvert (ou rendu à `pick`), annulé : rien. */
+  const pickNative = (pick?: (path: string) => void): void => {
     if (picking.current) return;
     picking.current = true;
     import("../../api/tauri")
       .then(({ pickFile }) => pickFile({ known: t("open-native-known"), all: t("open-show-all") }))
       .then(
         (path) => {
-          if (path !== null) latest.current.open(path);
+          if (path === null) return;
+          if (pick === undefined) latest.current.open(path);
+          else pick(path);
         },
         (e: unknown) => setRejected({ error: asFailure(e), path: "" }),
       )
@@ -353,6 +370,21 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     else setDialog({ path });
   };
   const showUrlDialog = (initial = ""): void => setUrlDialog({ initial });
+  const pickFile = (onPick: (path: string) => void, start = ""): void => {
+    if (native) pickNative(onPick);
+    else setDialog({ path: start, pick: onPick });
+  };
+  const setInitSegment = async (init: string): Promise<void> => {
+    const s = store.getState();
+    const session = s.sessionId;
+    const fragment = s.session?.file?.path ?? null;
+    if (session === null || fragment === null) return;
+    await client.call("set_init_segment", { session, init });
+    // Accepté : proposé en premier aux fragments du même dossier (identifiants retirés à
+    // l'écriture si le réglage le demande, `updatePrefs`).
+    const p = store.getState();
+    p.updatePrefs({ fragmentInits: [{ folder: folderOf(fragment), init }, ...p.prefs.fragmentInits] });
+  };
   const modal = dialog !== null || urlDialog !== null || failure !== null || needsFormat !== null;
   useShortcuts([
     { keys: OPEN_SHORTCUT, run: () => showOpenDialog() },
@@ -375,13 +407,36 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const waiting =
     opened !== null && (seen === null || seen < opened.id || (mine !== null && mine.state === "opening"));
   const opening = asking ?? (waiting ? opened.path : null);
-  const value: OpenFlow = { open, showOpenDialog, openUrl, showUrlDialog, openRecent, closeFile, modal, opening, dragging };
+  const value: OpenFlow = {
+    open,
+    showOpenDialog,
+    openUrl,
+    showUrlDialog,
+    openRecent,
+    closeFile,
+    setInitSegment,
+    pickFile,
+    modal,
+    opening,
+    dragging,
+  };
   return (
     <OpenFlowContext.Provider value={value}>
       {children}
       {notice !== null && <DropNotice notice={notice} onClose={() => setNotice(null)} />}
       {dialog !== null && (
-        <FileBrowser initialPath={dialog.path} onOpen={(p) => open(p)} onClose={() => setDialog(null)} />
+        <FileBrowser
+          initialPath={dialog.path}
+          onOpen={(p) => {
+            const pick = dialog.pick;
+            if (pick === undefined) open(p);
+            else {
+              setDialog(null);
+              pick(p);
+            }
+          }}
+          onClose={() => setDialog(null)}
+        />
       )}
       {urlDialog !== null && dialog === null && (
         <OpenUrlDialog

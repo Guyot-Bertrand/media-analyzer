@@ -1565,7 +1565,7 @@ set-net-insecure-tip = Off by default. For a test server only: the connection is
 set-net-insecure-warn = The HTTPS connection is no longer verified: a third party could impersonate the server. Prefer declaring the certificate above. A “Certificate ignored” mark stays visible in the status bar.
 set-net-grp-recent = Recent URLs
 set-net-forget-credentials = Don’t remember credentials in the recents
-set-net-forget-credentials-tip = Off by default: an opened URL is kept whole in the recents, credentials (user and password) and query string included, and reopens without retyping. On: user and password are removed from the recents, including those already kept; the query string is kept. Preference of this interface
+set-net-forget-credentials-tip = Off by default: an opened URL is kept whole in the recents, credentials (user and password) and query string included, and reopens without retyping. On: user and password are removed from the recents and from the initialization segments remembered for fragments, including those already kept; the query string is kept. Preference of this interface
 set-net-note = Applies to the next URL opened; the open content is not re-read.
 set-ws-grp-folder = Folder
 set-ws-max = Maximum size
@@ -2436,3 +2436,42 @@ frag-timeline-undated = { $count ->
 frag-timeline-none = No dated fragment
 frag-timeline-loading = Reading the timeline…
 frag-timeline-error = Timeline unavailable: { $reason }
+
+## Lone fMP4 fragment (M8b, UI.MP4.FRAG.01, FragmentInit.dc.html)
+frag-init-title = No picture: initialization segment missing
+frag-init-body = { $name } is an fMP4 fragment without moov. The codec and its parameters (stsd, avcC) live in the variant’s initialization segment: without it, pictures cannot be decoded.
+frag-init-still = Already available
+frag-init-still-boxes = Box tree and fields (Boxes tab)
+frag-init-still-events = { $count ->
+    [0] No emsg event
+    [one] 1 emsg event
+   *[other] { $n } emsg events
+}
+frag-init-still-events-any = emsg and emib events (Boxes tab)
+frag-init-still-samples = { $count ->
+    [one] tfdt timestamp and 1 sample (trun)
+   *[other] tfdt timestamp and { $n } samples (trun)
+}
+frag-init-still-samples-any = tfdt timestamp and samples (trun)
+frag-init-not-yet = Pictures, syntax and bitrates: once it is set
+frag-init-found = Initialization segment found in the same folder
+frag-init-remembered = Remembered for fragments in this folder
+frag-init-none = No initialization segment found in the fragment’s folder
+frag-init-searching = Looking for an initialization segment in the folder…
+frag-init-use = Use { $name }
+frag-init-use-tip = Associate this initialization segment and decode the fragment (Enter)
+frag-init-pick = Choose a file or a URL…
+frag-init-pick-tip = Set another initialization segment (Ctrl+I)
+frag-init-field = Path or URL of the initialization segment
+frag-init-field-placeholder = /home/demo/init.mp4 or https://…/init.mp4
+frag-init-browse = Browse…
+frag-init-browse-tip = Choose the initialization segment file
+frag-init-submit = Use this segment
+frag-init-submit-tip = Set this path or URL as the initialization segment (Enter in the field)
+frag-init-remote-refused = A fragment read over the network can only use an HTTP or HTTPS initialization segment ({ $url }): the fragment stays open.
+frag-init-hint = Set initialization segment: Ctrl+I · the choice is remembered for fragments in this folder
+frag-init-thumbs-sub = This fragment has no moov: the decoder knows neither the codec nor its parameters.
+frag-init-designate = Set initialization segment…
+frag-init-designate-tip = Choose a file or a URL; the segment found in the same folder is suggested when present
+shortcuts-frag-init = Set the initialization segment of a lone fragment
+shortcuts-frag-init-use = Use the suggested initialization segment (lone fragment)

@@ -12,7 +12,7 @@
 // inactif, avec sa raison, sur la vue Vidéo (une image décodée n'a pas de contenu exportable).
 import { useAnyModal } from "../Dialog/modal";
 import type { ExportedView, SessionId, StructureNode } from "@contract";
-import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   Group,
   Panel,
@@ -49,6 +49,7 @@ import { useStructure } from "../StructureTree/useStructure";
 import { LED_OF_STATE, bmffSource } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
 import { BoxesView } from "../BoxesView/BoxesView";
+import { FragmentInitPrompt, INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
 import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
 import { ManifestView } from "../ManifestView/ManifestView";
 import { useReconstructed } from "../ManifestView/useReconstructed";
@@ -273,6 +274,18 @@ export function AppShell(): JSX.Element {
             setChosenTab("manifest");
           },
         };
+  // Fragment ouvert seul sans segment d'initialisation (M8b, UI.MP4.FRAG.01) : la carte remplace la
+  // vue Vidéo ; Ctrl+I (ou le bouton de la barre des vignettes) y ouvre le choix. La suggestion du
+  // moteur n'est connue qu'à la fin de la passe : structure relue après l'indexation.
+  const noInit = ready && root?.kind.type === "bmff" && root.kind.init_missing ? root.kind : null;
+  const indexed = useApp((s) => s.index?.complete === true);
+  const initSettled = indexed && tree.status === "ready";
+  const [initAsk, setInitAsk] = useState(0);
+  const askInit = (): void => {
+    setChosenTab("video");
+    setInitAsk((k) => k + 1);
+  };
+  const initAsked = useCallback((): void => setInitAsk(0), []);
   const preferred = defaultTabFor(source);
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
@@ -366,6 +379,7 @@ export function AppShell(): JSX.Element {
   const openSettings = (): void => settings.openSettings(sectionOfTab(activeTab));
   const shortcuts: Shortcut[] = [
     { keys: SETTINGS_SHORTCUT, run: openSettings },
+    { keys: INIT_SHORTCUT, enabled: () => noInit !== null, run: askInit },
     ...PANEL_IDS.map((id) => ({ keys: PANEL_SHORTCUTS[id], run: () => togglePanel(id) })),
     ...Array.from({ length: ALT_TABS }, (_, i) => ({
       keys: `Alt+${i + 1}`,
@@ -459,7 +473,19 @@ export function AppShell(): JSX.Element {
                         className="view"
                         tabIndex={0}
                       >
-                        {activeTab === "video" && <VideoView compact={narrow} />}
+                        {activeTab === "video" &&
+                          (noInit === null ? (
+                            <VideoView compact={narrow} />
+                          ) : (
+                            <FragmentInitPrompt
+                              key={sessionId}
+                              node={noInit}
+                              settled={initSettled}
+                              ask={initAsk}
+                              onAsked={initAsked}
+                              compact={narrow}
+                            />
+                          ))}
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
@@ -483,7 +509,7 @@ export function AppShell(): JSX.Element {
               {hidden.data && <Rail id="data" onShow={() => togglePanel("data")} />}
             </div>
             <Region id="thumbnails" labelId="region-thumbnails" className="thumbnails">
-              <ThumbnailBar actionsRef={navActions} ott={analyzedNode !== null} />
+              <ThumbnailBar actionsRef={navActions} ott={analyzedNode !== null} {...(noInit === null ? {} : { onDesignateInit: askInit })} />
             </Region>
           </Panel>
           <PanelSeparator />

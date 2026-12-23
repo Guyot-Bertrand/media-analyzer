@@ -10,6 +10,7 @@ import { EXPORT_SHORTCUT } from "../ReportTable/ReportTable";
 import { SYNTAX_SHORTCUTS } from "../SyntaxView/SyntaxView";
 import { VIDEO_SHORTCUTS } from "../VideoView/VideoView";
 import { BOX_SHORTCUTS } from "../BoxTree/BoxTree";
+import { INIT_SHORTCUT, USE_INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
 
 /** Une ligne : identifiant du libellé et toutes les notations liées (`useShortcuts`, alias compris). */
 export interface ShortcutRow {
@@ -73,6 +74,9 @@ export function shortcutGroups(): ShortcutGroup[] {
           keys: Array.from({ length: ALT_TABS }, (_, i) => `Alt+${i + 1}`),
           shown: `Alt+1…${ALT_TABS}`,
         },
+        // Fragment ouvert seul sans segment d'initialisation (M8b) : Entrée hors d'un bouton.
+        { labelId: "shortcuts-frag-init", keys: [INIT_SHORTCUT] },
+        { labelId: "shortcuts-frag-init-use", keys: [USE_INIT_SHORTCUT], keysLabelId: "key-enter" },
       ],
     },
     {

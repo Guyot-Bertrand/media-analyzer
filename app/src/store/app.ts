@@ -28,7 +28,7 @@ import { EngineFailure, type TransportFailure } from "../api/errors";
 import type { HostInfo } from "../api/types";
 import { markAutomaticCurrent } from "./goto";
 import type { GotoPending } from "./gotoWait";
-import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
+import { capFragmentInits, capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
 export interface Current {
@@ -807,7 +807,11 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
     updatePrefs(p) {
       const merged = { ...get().prefs, ...p };
-      const prefs = { ...merged, recent: capRecent(merged.recent, merged.forgetUrlCredentials) };
+      const prefs = {
+        ...merged,
+        recent: capRecent(merged.recent, merged.forgetUrlCredentials),
+        fragmentInits: capFragmentInits(merged.fragmentInits, merged.forgetUrlCredentials),
+      };
       prefsStorage.save(prefs);
       set({ prefs });
     },

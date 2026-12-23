@@ -27,6 +27,7 @@ import { useApp, useAppStore, useClient } from "../../store/context";
 import { createSharedRenderer, type ContextEvents, type SharedRenderer } from "../../video/gl";
 import { NARROW_WIDTH } from "../AppShell/layout";
 import { useFailureText } from "../EmptyState/EmptyState";
+import { INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
 import { GotoField } from "../GotoField/GotoField";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { PositionBar } from "../PositionBar/PositionBar";
@@ -57,6 +58,7 @@ export function ThumbnailBar({
   createRenderer = createSharedRenderer,
   actionsRef,
   ott = false,
+  onDesignateInit,
 }: {
   /** Rendu partagé des vignettes (simulé par les tests de composant). */
   createRenderer?: (events: ContextEvents) => SharedRenderer;
@@ -64,6 +66,11 @@ export function ThumbnailBar({
   actionsRef?: RefObject<NavActions | null>;
   /** Variante OTT analysée : marques des segments et des événements sur la barre de position. */
   ott?: boolean;
+  /**
+   * Fragment ouvert seul sans segment d'initialisation (M8b, `Thumbnails.dc.html`) : aucune
+   * vignette, l'état le dit et son bouton ouvre le choix du segment.
+   */
+  onDesignateInit?: () => void;
 }): JSX.Element {
   const t = useT();
   const msg = useMsg();
@@ -359,6 +366,20 @@ export function ThumbnailBar({
               </div>
             )}
           </div>
+          {onDesignateInit !== undefined && (
+            <div className="thumbs-noinit" role="status" data-testid="thumbs-noinit">
+              <Led state="warn" size={16} label={t(LED_LABEL_IDS.warn)} />
+              <span className="thumbs-noinit-text">
+                <span className="thumbs-noinit-title">{t("frag-init-title")}</span>
+                <span>{t("frag-init-thumbs-sub")}</span>
+              </span>
+              <Tooltip content={t("frag-init-designate-tip")} shortcut={INIT_SHORTCUT}>
+                <button type="button" className="thumbs-noinit-button" onClick={onDesignateInit}>
+                  {t("frag-init-designate")}
+                </button>
+              </Tooltip>
+            </div>
+          )}
           {recenterSide !== null && (
             <Tooltip content={t("thumb-recenter-tip")}>
               <button

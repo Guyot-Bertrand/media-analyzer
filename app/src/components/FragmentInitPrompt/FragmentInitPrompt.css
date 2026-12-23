@@ -1,0 +1,187 @@
+/* Carte « fragment sans segment d'initialisation » (FragmentInit.dc.html) : centrée sur le fond de
+   la vue Vidéo, 620 px au plus, fond bg-2, filet line-strong, rayon 10 px ; « Déjà disponible » sur
+   bg-1 ; bloc de la proposition encadré, de hauteur stable entre « recherche », « trouvé » et
+   « aucun » (la carte ne saute pas quand la suggestion arrive). */
+.fi {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  box-sizing: border-box;
+  overflow: auto;
+  background: var(--video-bg);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.fi.compact {
+  padding: var(--space-3);
+}
+
+.fi-card {
+  width: 100%;
+  max-width: 620px;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px 24px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+
+.fi-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.fi-icon {
+  flex: none;
+  color: var(--text-2);
+}
+
+.fi-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fi-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.fi-body {
+  color: var(--text-2);
+  line-height: 18px;
+}
+
+.fi-still {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: 10px var(--space-3);
+  border-radius: 6px;
+  background: var(--bg-1);
+}
+
+.fi-label {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.fi-still-row,
+.fi-searching,
+.fi-refusal {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.fi-not-yet,
+.fi-searching {
+  color: var(--text-3);
+}
+
+.fi-found {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 70px;
+  padding: var(--space-3);
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+
+.fi-path {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.fi-actions,
+.fi-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.fi-button {
+  height: 30px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.fi-primary {
+  padding: 0 14px;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.fi-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.fi-choose {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fi-field-label {
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}
+
+.fi-field {
+  flex: 1;
+  min-width: 200px;
+  height: 30px;
+  padding: 0 var(--space-2);
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.fi-field[aria-invalid="true"] {
+  border-color: var(--err);
+}
+
+.fi-reason {
+  color: var(--err);
+  font-size: var(--fs-small);
+}
+
+.fi-refusal {
+  align-items: flex-start;
+  color: var(--err);
+}
+
+.fi-refusal > span {
+  color: var(--text);
+}
+
+.fi-hint {
+  font-size: var(--fs-small);
+  color: var(--text-3);
+}
