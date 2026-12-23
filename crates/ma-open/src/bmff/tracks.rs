@@ -35,7 +35,8 @@
 //! sien), ancré à sa 1re unité : `anchor` = son instant, `anchor_raw33 = 0`, sans objet hors TS ; `lo`/`hi` bornes des instants ;
 //! `first_offset` = offset de la 1re unité ; `end_offset` ouvert, aucune époque PCR), renvoyé
 //! quand il change. L'horizon (`TrackHorizon`) est le plus petit instant des échantillons lus
-//! d'avance (fenêtre de [`super::media::AHEAD`] échantillons, comme l'ordre de présentation d'une
+//! d'avance (fenêtre de [`super::media::AHEAD`] échantillons au plus, part d'un budget commun à
+//! toutes les pistes non vidéo quand elles sont nombreuses ; comme l'ordre de présentation d'une
 //! vidéo) ; il ne recule jamais ; fin de piste : `(période, i64::MAX, u64::MAX)`. Une piste
 //! dont les instants reculent de plus que la fenêtre voit une unité arriver sous l'horizon déjà
 //! publié (des réponses `Complete` données avant ne la comptaient pas) : c'est signalé une fois
@@ -118,11 +119,17 @@ pub(crate) struct Follower<'t> {
 }
 
 impl<'t> Follower<'t> {
-    pub(crate) fn new(plan: &'t OtherPlan, movie_timescale: u32, len: u64) -> Follower<'t> {
+    /// Piste `plan`, anticipation de `ahead` échantillons au plus.
+    pub(crate) fn new(
+        plan: &'t OtherPlan,
+        movie_timescale: u32,
+        len: u64,
+        ahead: usize,
+    ) -> Follower<'t> {
         Follower {
             row: plan.row.clone(),
             timeline: Timeline::of(&plan.track, movie_timescale),
-            ahead: Ahead::new(&plan.tables),
+            ahead: Ahead::new(&plan.tables).with_cap(ahead),
             announced: plan.tables.announced,
             len,
             next_seq: 0,
@@ -219,6 +226,7 @@ impl<'t> Follower<'t> {
             self.note(&unit, time);
             out.push(unit);
         }
+        self.ahead.trim();
         out
     }
 
@@ -286,6 +294,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::bmff::media::AHEAD;
 
     /// MP4 d'une piste AAC de `n` trames de 1 024 à 48 kHz, `elst` à `media_time` 1 024.
     fn aac_plan(n: usize) -> (OtherPlan, u32, u64) {
@@ -356,7 +365,7 @@ mod tests {
     fn follower_horizon_never_passes_a_later_unit() {
         let n = 10_000;
         let (plan, ts, len) = aac_plan(n);
-        let mut f = Follower::new(&plan, ts, len);
+        let mut f = Follower::new(&plan, ts, len, AHEAD);
         let mut units: Vec<Unit> = Vec::new();
         let mut horizons: Vec<(usize, i64)> = Vec::new();
         let mut seg = None;
@@ -402,7 +411,7 @@ mod tests {
     #[test]
     fn fragment_samples_hold_back_the_last_and_split_periods() {
         let (plan, ts, len) = aac_plan(2);
-        let mut f = Follower::new(&plan, ts, len).fragmented();
+        let mut f = Follower::new(&plan, ts, len, AHEAD).fragmented();
         let frag: Vec<ma_bmff::Sample> = (0..3u64)
             .map(|k| ma_bmff::Sample {
                 offset: 0,

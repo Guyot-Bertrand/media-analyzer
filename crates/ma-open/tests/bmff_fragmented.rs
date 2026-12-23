@@ -19,7 +19,7 @@ use ma_open::{
 use ma_store::{MessageFilter, PageFrom, Store, StoreOptions, StoredMessage, Workspace};
 use ma_testkit::bmff::{
     BoxBuf, DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
-    es_samples, top_level,
+    es_samples, find_boxes, patch_u32, top_level,
 };
 use ma_testkit::{annexb_units, corpus_file};
 
@@ -778,4 +778,101 @@ fn many_tracks_backlog_memory_bounded() {
     // Toutes les unités publiées.
     let units = m.store().units(TRACKS + 1, 0..u64::MAX).unwrap();
     assert_eq!(units.len(), 20 + 65_000);
+}
+
+/// Pistes AAC ajoutées à `spec` (identifiants 3 et suivants, copies de la piste 2) jusqu'à
+/// `tracks` pistes non vidéo.
+fn with_audio_tracks(spec: &mut Mp4Spec, tracks: u32) {
+    let audio = spec.tracks[1].clone();
+    for id in 3..=tracks + 1 {
+        let mut t = audio.clone();
+        t.track_id = id;
+        spec.tracks.push(t);
+    }
+}
+
+/// Ruling 23 : mille pistes non vidéo de 4 100 échantillons chacune (tables à taille constante,
+/// fichier de quelques Mo) : l'anticipation de toutes ces pistes est bornée en commun
+/// (PERF.INDEX.02, 200 Mo).
+#[ma_trace::covers("PERF.INDEX.02")]
+#[test]
+fn thousand_tracks_lookahead_bounded_plain() {
+    const TRACKS: u32 = 1000;
+    const SAMPLES: u32 = 4100;
+    let mut spec = fmp4_spec(20, 10, true);
+    spec.layout = Layout::MoovFirst;
+    spec.tracks[1].samples.truncate(1);
+    spec.tracks[1].samples[0].data = vec![0];
+    with_audio_tracks(&mut spec, TRACKS);
+    let mut bytes = build(&spec);
+    // Chaque piste audio : un échantillon écrit, annoncé `SAMPLES` fois (taille constante 1).
+    let stbl = |k: &[u8; 4]| {
+        find_boxes(
+            &bytes,
+            &[*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *k],
+        )
+    };
+    let (times, chunks, sizes) = (stbl(b"stts"), stbl(b"stsc"), stbl(b"stsz"));
+    for t in 1..=TRACKS as usize {
+        patch_u32(&mut bytes, times[t].0 + 16, SAMPLES);
+        patch_u32(&mut bytes, chunks[t].0 + 20, SAMPLES);
+        patch_u32(&mut bytes, sizes[t].0 + 12, 1);
+        patch_u32(&mut bytes, sizes[t].0 + 16, SAMPLES);
+    }
+    // Octets des échantillons annoncés présents dans le fichier.
+    let mut pad = BoxBuf::new(*b"free");
+    pad.zeros(SAMPLES as usize + 16);
+    bytes.extend(pad.finish());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    drop(bytes);
+    let before = vm_hwm();
+    let m = open_file(&path);
+    wait_end(&*m).unwrap();
+    let grown = vm_hwm().saturating_sub(before);
+    assert!(grown < 200 << 20, "VmHWM +{} Mio", grown >> 20);
+    assert_eq!(m.source(1).unwrap().len(), 20);
+    let units = m.store().units(TRACKS + 1, 0..u64::MAX).unwrap();
+    assert_eq!(units.len(), SAMPLES as usize);
+}
+
+/// Ruling 23, fMP4 : mille pistes non vidéo d'un `moof` de 4 100 échantillons chacune.
+#[ma_trace::covers("PERF.INDEX.02")]
+#[test]
+fn thousand_tracks_lookahead_bounded_fragmented() {
+    const TRACKS: u32 = 1000;
+    const SAMPLES: u32 = 4100;
+    let mut spec = fmp4_spec(20, 10, true);
+    with_audio_tracks(&mut spec, TRACKS);
+    let mut bytes = build(&spec);
+    for id in 2..=TRACKS + 1 {
+        let mut moof = BoxBuf::new(*b"moof");
+        let mut mfhd = BoxBuf::full(*b"mfhd", 0, 0);
+        mfhd.u32(id + 10);
+        moof.child(mfhd);
+        let mut traf = BoxBuf::new(*b"traf");
+        let mut tfhd = BoxBuf::full(*b"tfhd", 0, 0x02_0038);
+        tfhd.u32(id).u32(1024).u32(0).u32(0x0200_0000);
+        traf.child(tfhd);
+        let mut trun = BoxBuf::full(*b"trun", 0, 0x01);
+        trun.u32(SAMPLES).i32(0);
+        traf.child(trun);
+        moof.child(traf);
+        bytes.extend(moof.finish());
+        let mut mdat = BoxBuf::new(*b"mdat");
+        mdat.zeros(16);
+        bytes.extend(mdat.finish());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frag.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    drop(bytes);
+    let before = vm_hwm();
+    let m = open_file(&path);
+    wait_end(&*m).unwrap();
+    let grown = vm_hwm().saturating_sub(before);
+    assert!(grown < 200 << 20, "VmHWM +{} Mio", grown >> 20);
+    let units = m.store().units(TRACKS + 1, 0..u64::MAX).unwrap();
+    assert_eq!(units.len(), 20 + SAMPLES as usize);
 }

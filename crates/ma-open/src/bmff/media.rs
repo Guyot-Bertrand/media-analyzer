@@ -20,8 +20,9 @@
 //!    n'est lu. Les jeux de l'entrée ne sont donnés au découpeur que quand l'entrée active change
 //!    ou que des jeux lus dans le flux les ont remplacés (le type d'image et le point d'accès
 //!    n'en dépendent pas) ; la lecture d'une AU les insère devant tout point d'accès.
-//! 4. **Fenêtre** : seuls les échantillons de la lecture anticipée ([`AHEAD`]) et les entrées en
-//!    attente de publication sont en mémoire (Ruling 19).
+//! 4. **Fenêtre** : seuls les échantillons de la lecture anticipée ([`AHEAD`] pour la vidéo ;
+//!    pour les pistes non vidéo, part égale d'un budget commun, [`others_ahead`], mémoire rendue
+//!    après vidage) et les entrées en attente de publication sont en mémoire (Rulings 19, 23).
 //! 5. **Fin de fichier** : un échantillon qui dépasse la fin de la ressource (fichier coupé)
 //!    arrête la piste là, constat `mp4-samples-beyond-file` ; les images qui précèdent restent.
 //! 6. **Publication progressive** : un 1er lot dès 64 images ([`FIRST_BATCH`]), ensuite toutes
@@ -64,8 +65,9 @@
 //!   échantillons, et les plus chargées quand la somme des arriérés de toutes les pistes non
 //!   vidéo dépasse [`FOLLOW_TOTAL_BACKLOG`], sont publiées sans attendre la vidéo, sans effet sur
 //!   les statuts d'alignement (l'horizon d'une piste reste le minimum de sa fenêtre).
-//! - **Forme affichée** : celle de la tête, corrigée par le `moov` (`mvex` seul fait un film
-//!   fragmenté : `mvex` hors de la tête, ou `moof` vu dans la tête sans `mvex`).
+//! - **Forme affichée** : juste seulement une fois le `moov` lu (`mvex` seul fait un film
+//!   fragmenté : `mvex` hors de la tête, ou `moof` vu dans la tête sans `mvex`) ; avant, forme vue
+//!   dans la tête.
 //!
 //! # Fermeture
 //!
@@ -132,6 +134,12 @@ const FOLLOW_BACKLOG: usize = 16 * AHEAD;
 /// Somme des arriérés de toutes les pistes non vidéo d'un fMP4 au plus (au-delà, les plus chargées
 /// sont vidées sans attendre la vidéo).
 const FOLLOW_TOTAL_BACKLOG: usize = 1 << 20;
+/// Échantillons d'anticipation de toutes les pistes non vidéo ensemble (partagés à parts égales,
+/// au plus [`AHEAD`] et au moins [`OTHER_AHEAD_MIN`] chacune) : mémoire bornée quel que soit le
+/// nombre de pistes (PERF.INDEX.02).
+const OTHERS_AHEAD: usize = 1 << 18;
+/// Anticipation d'une piste non vidéo au moins.
+const OTHER_AHEAD_MIN: usize = 256;
 /// Lecture anticipée des en-têtes de fragments d'une ressource distante (une requête par
 /// fragment en général).
 const FRAGMENT_READ_AHEAD: usize = 64 << 10;
@@ -287,7 +295,8 @@ fn file_offset(spans: &VecDeque<Span>, conv: u64) -> u64 {
     }
 }
 
-/// Lecture anticipée des échantillons d'une piste : au plus [`AHEAD`] échantillons, avec leur
+/// Lecture anticipée des échantillons d'une piste : au plus `cap` échantillons ([`AHEAD`] pour
+/// une vidéo, part de [`OTHERS_AHEAD`] pour une autre piste, voir [`others_ahead`]), avec leur
 /// PTS et leur période, et le plus petit de ces PTS (file monotone). Sert aussi aux pistes non
 /// vidéo ([`super::tracks::Follower`]).
 ///
@@ -299,8 +308,9 @@ pub(super) struct Ahead<'t> {
     /// Tables du `moov` ; `None` une fois épuisées.
     iter: Option<ma_bmff::SampleIter<'t>>,
     /// Échantillons des fragments pas encore dans la fenêtre (déplacés, jamais copiés) : par
-    /// `traf`, avec la période et le numéro du fragment ; `queued` en compte le reste.
-    queue: VecDeque<(std::vec::IntoIter<Sample>, u32, u32)>,
+    /// `traf`, avec la période, le numéro du fragment et la taille du tampon ; `queued` en compte
+    /// le reste.
+    queue: VecDeque<(std::vec::IntoIter<Sample>, u32, u32, usize)>,
     queued: usize,
     /// D'autres fragments peuvent encore en verser.
     open: bool,
@@ -317,6 +327,8 @@ pub(super) struct Ahead<'t> {
     pub(super) ended: bool,
     /// Échantillons versés par les fragments.
     pub(super) pushed: u64,
+    /// Échantillons de la fenêtre au plus.
+    pub(super) cap: usize,
 }
 
 impl<'t> Ahead<'t> {
@@ -334,6 +346,31 @@ impl<'t> Ahead<'t> {
             beyond: None,
             ended: false,
             pushed: 0,
+            cap: AHEAD,
+        }
+    }
+
+    /// Fenêtre de `cap` échantillons au plus (au moins 1).
+    pub(super) fn with_cap(mut self, cap: usize) -> Ahead<'t> {
+        self.cap = cap.clamp(1, AHEAD);
+        self
+    }
+
+    /// Rend la mémoire inutile : tampon d'un `traf` presque vidé recopié à sa taille (le dernier
+    /// échantillon retenu ne garde pas tout le fragment), fenêtre d'une piste finie lâchée.
+    pub(super) fn trim(&mut self) {
+        for (it, _, _, size) in &mut self.queue {
+            if it.len() * 4 < *size {
+                *it = it.as_slice().to_vec().into_iter();
+                *size = it.len();
+            }
+        }
+        if self.ended && self.samples.is_empty() {
+            self.samples = VecDeque::new();
+            self.pts = VecDeque::new();
+            self.periods = VecDeque::new();
+            self.mins = VecDeque::new();
+            self.queue = VecDeque::new();
         }
     }
 
@@ -356,12 +393,14 @@ impl<'t> Ahead<'t> {
         }
         self.pushed += samples.len() as u64;
         self.queued += samples.len();
-        self.queue.push_back((samples.into_iter(), period, chunk));
+        let size = samples.len();
+        self.queue
+            .push_back((samples.into_iter(), period, chunk, size));
     }
 
     /// Échantillon suivant de la file : lui (numéro de fragment en morceau), sa période.
     fn pop_queued(&mut self) -> Option<(Sample, u32)> {
-        while let Some((it, period, chunk)) = self.queue.front_mut() {
+        while let Some((it, period, chunk, _)) = self.queue.front_mut() {
             if let Some(s) = it.next() {
                 self.queued -= 1;
                 return Some((Sample { chunk: *chunk, ..s }, *period));
@@ -378,7 +417,7 @@ impl<'t> Ahead<'t> {
 
     /// Complète la fenêtre ; un échantillon qui dépasse `len` arrête la piste.
     pub(super) fn fill(&mut self, timeline: &Timeline, len: u64) {
-        while !self.ended && self.samples.len() < AHEAD {
+        while !self.ended && self.samples.len() < self.cap {
             let next = if let Some(s) = self.iter.as_mut().and_then(Iterator::next) {
                 Some((s, 0))
             } else {
@@ -946,7 +985,7 @@ impl Pass<'_> {
                     )
                     .param("track", Param::UInt(u64::from(f.row.pid)))
                     .param("sample", Param::UInt(k + 1))
-                    .param("window", Param::UInt(AHEAD as u64));
+                    .param("window", Param::UInt(f.ahead.cap as u64));
                     self.warn(m);
                 }
                 // Coupe notée avant l'horizon final : aucune image d'après n'est jamais
@@ -1171,6 +1210,12 @@ impl Pass<'_> {
         tp.trim_spans();
         Ok(())
     }
+}
+
+/// Anticipation de chacune de `n` pistes non vidéo : part égale de [`OTHERS_AHEAD`], entre
+/// [`OTHER_AHEAD_MIN`] et [`AHEAD`] (une ou deux pistes : [`AHEAD`], comme avant).
+pub(super) fn others_ahead(n: usize) -> usize {
+    (OTHERS_AHEAD / n.max(1)).clamp(OTHER_AHEAD_MIN, AHEAD)
 }
 
 /// Rangs des pistes non vidéo à vider sans attendre la vidéo pour que la somme des arriérés
@@ -1572,7 +1617,7 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
     let mut followers: Vec<Follower<'_>> = others
         .iter()
         .map(|o| {
-            let f = Follower::new(o, timescale, len);
+            let f = Follower::new(o, timescale, len, others_ahead(others.len()));
             if fragmented { f.fragmented() } else { f }
         })
         .collect();
@@ -1787,7 +1832,8 @@ impl Drop for BmffMedia {
 }
 
 impl MediaFile for BmffMedia {
-    /// Forme de la tête, corrigée par la lecture du `moov` (`mvex` seul fait un film fragmenté).
+    /// Forme du film, juste seulement une fois le `moov` lu (`mvex` seul fait un film fragmenté) ;
+    /// avant, forme vue dans la tête (des `moof` font alors dire « fragmenté » même sans `mvex`).
     fn format(&self) -> FormatKind {
         FormatKind::Bmff(self.index.decided_kind().unwrap_or(self.kind))
     }
