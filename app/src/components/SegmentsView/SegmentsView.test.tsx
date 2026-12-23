@@ -356,7 +356,10 @@ describe("events sub-tab", () => {
     });
     expect(reads()).toBe(settled);
     expect(evRow(0)).not.toHaveAttribute("aria-busy");
-  });
+    // 60 visites de page : 1,2 s seul, plus de 5 s dans la passe complète sur la machine chargée.
+    // Le critère est le nombre de lectures, pas la durée ; un dépassement laissait le test tourner
+    // sous les suivants, qui échouaient à leur tour.
+  }, 20_000);
 
   test("an event from the manifest goes to the first picture of its segment", async () => {
     covers("UI.SEG.TAB.01");
