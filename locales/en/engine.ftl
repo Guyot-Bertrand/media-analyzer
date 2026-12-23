@@ -590,6 +590,7 @@ mp4-init-incompatible = Initialization segment refused: { $reason ->
         [unknown-track] track { $track } of the fragment is not declared in it.
         [codec] the video codec of track { $track } is not supported.
         [codec-mismatch] the codec it declares for track { $track } does not match the samples of the fragment.
+        [fragment-too-large] the fragment is { $size } bytes long; reread with an init, a fragment is read whole, at most { $limit } bytes.
        *[unreadable] it could not be read (too large, cut or unreadable).
     } The fragment stays open.
 mp4-sample-limit = Analyzer limit reached on track { $track }: { $limit } samples read out of { $announced } announced; the rest is not read.

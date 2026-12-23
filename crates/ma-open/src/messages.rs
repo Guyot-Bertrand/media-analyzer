@@ -406,11 +406,12 @@ pub(crate) const MP4_FRAGMENT_NO_INIT: MsgDef = MsgDef {
 };
 
 /// Segment d'initialisation désigné refusé (`OpenError::InitIncompatible`) : `reason` vaut
-/// `not-init`, `unknown-track`, `codec`, `codec-mismatch` ou `unreadable` (`InitMismatch::reason`) ;
-/// `track` : piste du fragment en cause (`unknown-track`, `codec`, `codec-mismatch`).
+/// `not-init`, `unknown-track`, `codec`, `codec-mismatch`, `unreadable` ou `fragment-too-large`
+/// (`InitMismatch::reason`) ; `track` : piste du fragment en cause (`unknown-track`, `codec`,
+/// `codec-mismatch`) ; `size` et `limit` : octets du fragment et limite (`fragment-too-large`).
 pub const MP4_INIT_INCOMPATIBLE: MsgDef = MsgDef {
     id: "mp4-init-incompatible",
-    params: &["reason", "track"],
+    params: &["reason", "track", "size", "limit"],
 };
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).

@@ -415,3 +415,70 @@ fn suggest_init_prefers_covering_then_prefix() {
     .unwrap();
     assert_eq!(suggest_init(&seg), Some(d.join("z_init.mp4")));
 }
+
+/// Revue finale (open I1) : un fragment seul de plus de `MAX_SEGMENT_BYTES` ne peut être relu
+/// avec son init (segment lu entier) : refus typé avant toute ouverture, sans rien lire de
+/// l'init, au lieu d'une session sans image.
+#[ma_trace::covers("MP4.FRAG.01")]
+#[test]
+fn oversized_fragment_refused_before_opening() {
+    let limit = ma_open::ott::MAX_SEGMENT_BYTES;
+    // `frag_lone` suivi d'une `free` qui porte le fichier au-delà de la limite (fichier creux).
+    let dir = tempfile::tempdir().unwrap();
+    let frag = dir.path().join("big.m4s");
+    let mut bytes = std::fs::read(corpus_file("frag_lone")).unwrap();
+    let total = limit + 4096;
+    let free = total - bytes.len() as u64;
+    bytes.extend((free as u32).to_be_bytes());
+    bytes.extend(b"free");
+    std::fs::write(&frag, &bytes).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&frag)
+        .unwrap()
+        .set_len(total)
+        .unwrap();
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let store = ws.create_store(StoreOptions::default()).unwrap();
+    let r = Registry::mvp().open_with_init(
+        &Location::File(frag.clone()),
+        &Location::File(corpus_annex("frag_lone", "frag_lone_init.mp4")),
+        input(&ws, Arc::new(FsResolver)),
+        store,
+    );
+    let e = r.err().expect("refusé");
+    assert!(
+        matches!(
+            &e,
+            OpenError::InitIncompatible(InitMismatch::FragmentTooLarge { size, limit: l })
+                if *size == total && *l == limit
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.message_id(), "mp4-init-incompatible");
+    // Juste sous la limite, le même fichier passe le contrôle de taille (refus éventuel pour
+    // une autre raison, jamais celle-ci).
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&frag)
+        .unwrap()
+        .set_len(limit)
+        .unwrap();
+    let store = ws.create_store(StoreOptions::default()).unwrap();
+    let r = Registry::mvp().open_with_init(
+        &Location::File(frag),
+        &Location::File(corpus_annex("frag_lone", "frag_lone_init.mp4")),
+        input(&ws, Arc::new(FsResolver)),
+        store,
+    );
+    assert!(
+        !matches!(
+            r,
+            Err(OpenError::InitIncompatible(
+                InitMismatch::FragmentTooLarge { .. }
+            ))
+        ),
+        "{:?}",
+        r.err()
+    );
+}

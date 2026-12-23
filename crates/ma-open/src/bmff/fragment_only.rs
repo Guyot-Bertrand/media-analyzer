@@ -66,6 +66,9 @@ pub enum InitMismatch {
     CodecMismatch { track: u32 },
     /// Init trop grand, coupé ou illisible.
     Unreadable,
+    /// Fragment de `size` octets, au-delà de `limit` ([`crate::ott::MAX_SEGMENT_BYTES`]) : il
+    /// ne peut être relu avec un init (segment lu entier). Le fragment reste ouvert seul.
+    FragmentTooLarge { size: u64, limit: u64 },
 }
 
 impl InitMismatch {
@@ -78,6 +81,17 @@ impl InitMismatch {
             InitMismatch::Codec { .. } => "codec",
             InitMismatch::CodecMismatch { .. } => "codec-mismatch",
             InitMismatch::Unreadable => "unreadable",
+            InitMismatch::FragmentTooLarge { .. } => "fragment-too-large",
+        }
+    }
+
+    /// Paramètres `size` et `limit` de `mp4-init-incompatible` (octets du fragment et limite,
+    /// `fragment-too-large`).
+    #[must_use]
+    pub fn size_limit(&self) -> Option<(u64, u64)> {
+        match self {
+            InitMismatch::FragmentTooLarge { size, limit } => Some((*size, *limit)),
+            _ => None,
         }
     }
 
@@ -88,7 +102,9 @@ impl InitMismatch {
             InitMismatch::UnknownTrack { track }
             | InitMismatch::Codec { track }
             | InitMismatch::CodecMismatch { track } => Some(*track),
-            InitMismatch::NotInit | InitMismatch::Unreadable => None,
+            InitMismatch::NotInit
+            | InitMismatch::Unreadable
+            | InitMismatch::FragmentTooLarge { .. } => None,
         }
     }
 }
@@ -662,10 +678,19 @@ mod tests {
                 Some(3),
             ),
             (InitMismatch::Unreadable, "unreadable", None),
+            (
+                InitMismatch::FragmentTooLarge { size: 9, limit: 8 },
+                "fragment-too-large",
+                None,
+            ),
         ];
         for (m, reason, track) in all {
             assert_eq!(m.reason(), reason);
             assert_eq!(m.track(), track);
+            assert_eq!(
+                m.size_limit(),
+                (reason == "fragment-too-large").then_some((9, 8))
+            );
         }
     }
 

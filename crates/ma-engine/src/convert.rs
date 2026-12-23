@@ -505,8 +505,8 @@ fn pts_order(o: PtsOrder) -> PtsOrderName {
     }
 }
 
-/// Refus d'un segment d'initialisation désigné : `mp4-init-incompatible`, raison et piste (0
-/// si la raison n'en cite pas).
+/// Refus d'un segment d'initialisation désigné : `mp4-init-incompatible`, raison, piste, taille
+/// et limite (0 si la raison n'en cite pas).
 pub(crate) fn init_incompatible(m: &ma_open::InitMismatch) -> ApiError {
     ApiError::InitIncompatible {
         message: MsgRef::with(
@@ -514,6 +514,8 @@ pub(crate) fn init_incompatible(m: &ma_open::InitMismatch) -> ApiError {
             vec![
                 ("reason", ParamValue::Text(m.reason().to_owned())),
                 ("track", ParamValue::UInt(u64::from(m.track().unwrap_or(0)))),
+                ("size", ParamValue::UInt(m.size_limit().map_or(0, |s| s.0))),
+                ("limit", ParamValue::UInt(m.size_limit().map_or(0, |s| s.1))),
             ],
         ),
     }

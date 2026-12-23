@@ -1088,6 +1088,18 @@ impl Registry {
             .open(fragment)
             .map_err(HeadError::from)
             .map_err(OpenError::from)?;
+        // Le fragment est relu comme le segment entier d'une variante, borné par
+        // `MAX_SEGMENT_BYTES` : au-delà, il serait absent et la nouvelle session vide. Refus
+        // avant toute ouverture : la session du fragment seul reste ouverte.
+        let limit = crate::ott::MAX_SEGMENT_BYTES;
+        if src.len() > limit {
+            return Err(OpenError::InitIncompatible(
+                InitMismatch::FragmentTooLarge {
+                    size: src.len(),
+                    limit,
+                },
+            ));
+        }
         let tracks = fragment_tracks(&src, limits, &cancel)?;
         check_init(&*input.resolver, init, (&src, &tracks), limits, &cancel)?;
         drop(src);
