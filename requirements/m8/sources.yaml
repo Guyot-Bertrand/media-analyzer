@@ -90,17 +90,17 @@
 
 - id: NET.HTTP.07
   title: Résolution des URI relatives et sources mixtes
-  description: Les URI d'un manifeste sont résolues contre l'emplacement du manifeste (RFC 3986), fichier ou URL, chaîne de requête conservée ; un manifeste local qui désigne des segments HTTP, ou l'inverse, est accepté.
+  description: "Les URI d'un manifeste sont résolues contre l'emplacement du manifeste (RFC 3986), fichier ou URL, chaîne de requête conservée. Un manifeste local peut désigner des segments HTTP(S) ou des fichiers ; un manifeste chargé en HTTP(S) ne peut désigner que des URI http(s) (segments, clés, EXT-X-MAP, playlists), même après redirection : une URI file:// y est refusée (sécurité, Ruling 11 de M8a)."
   domain: F14
   lot: M8
   acceptance:
     - ../a/seg%201.ts?tok=x contre http://h/p/q/master.m3u8 donne http://h/p/a/seg%201.ts?tok=x.
     - Une URI absolue vers un autre hôte est gardée telle quelle.
     - Contre une base file:///, le résultat est une URI file:///.
-    - Un manifeste local qui désigne des segments HTTP s'ouvre ; un manifeste HTTP qui désigne des segments en file:// aussi.
+    - "Un manifeste local qui désigne des segments HTTP s'ouvre ; un manifeste HTTP qui désigne une URI file:// (segment, clé, EXT-X-MAP ou playlist), directement ou par redirection, est refusé avec une erreur, sans lire le fichier local."
     - Un manifeste sur un partage monté lit ses segments comme des fichiers, avec la configuration de cache de la localité Remote.
   levels: [unit]
-  source: spec M8 §3.1 ; plan M8a, point d'attention 2, Tâches 6 et 11
+  source: spec M8 §3.1 ; plan M8a, point d'attention 2, Tâches 6 et 11 ; M8a Rulings 11 et 36
   status: implemented
 
 - id: NET.TLS.01

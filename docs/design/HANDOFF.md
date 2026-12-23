@@ -198,7 +198,7 @@ AAC `fra` kind `main`, AC-3 `eng` kind `commentary` ; `stss` cite l'échantillon
 | Fichier | Changement | Cible React |
 |---|---|---|
 | `BoxTree.dc.html` | Réécrit. Barre d'outils (recherche par type sur tout le fichier avec suivant / précédent et compteur, filtre « seulement les boîtes avec un message », « Aller à » offset ou `hh:mm:ss`), fil d'Ariane, arbre (pastille de famille, 4CC, nom du registre, note, état, cadenas, losange, LED, offset hexa, taille), détail : en-tête (offset, taille, en-tête 8/16 largesize, version, flags, norme § MP4RA, état, « Voir le message »), modes **Champs** / **Table** (pages de 200, fenêtre virtualisée, « Aller à l'entrée », lien vers l'image) / **Octets** (pages de 4 Kio, en-tête surligné). `elst` : schéma **G4** sous les champs. Props `file` (mp4, segment, init, frag), `states` (a, b), `group` (count, time), `alone`, `sel`/`onPick` | `BoxTree.tsx`, `BoxDetail.tsx`, `PagedTable.tsx`, `HexView.tsx` |
-| `Main.dc.html` | Onglet **Boîtes** (`tab="boxes"`, Alt+7) pour `source="mp4"` et `"fragment"` ; props `boxmap` (band, tab), `boxsub` (tree, map) | `AppShell.tsx` |
+| `Main.dc.html` | Onglet **Boîtes** (`tab="boxes"`, Alt+*n* selon son rang parmi les onglets montrés : Alt+5 pour un MP4, Alt+6 pour un fMP4 local, Alt+3 pour un fragment seul) pour `source="mp4"` et `"fragment"` ; props `boxmap` (band, tab), `boxsub` (tree, map) | `AppShell.tsx` |
 | `SegmentsView.dc.html` | Variante fMP4 : `FragmentTimeline` au-dessus de la table ; détail = `BoxTree` du segment, sans barre d'outils | `SegmentsView.tsx` |
 | `StructureTree`, `StatusBar`, `TitleBar`, `Report`, `TransportView`, `DataPanel`, `Thumbnails` | Jeu d'exemple MP4 passé à `film.mp4` (3 pistes, 00:30:00, moov en fin, message `stss`) ; fragment seul : 3 fragments, `tfdt` 37 350 000 | — |
 
@@ -218,7 +218,7 @@ AAC `fra` kind `main`, AC-3 `eng` kind `commentary` ; `stss` cite l'échantillon
 - **Chiffré** : cadenas neutre sur `encv`, `traf`, `pssh`… jamais une erreur.
 - **Liens** : ligne d'une table d'échantillons (`stsz`, `stss`, `trun`) → image correspondante ; boîte fautive → « Voir le message » ; position `moov/trak[1]/…/stss @ 0x…` d'un message du Rapport → onglet Boîtes, boîte sélectionnée et dépliée.
 - **Familles de boîtes** : même couleur dans l'arbre (pastille) et sur la carte (remplissage), `--box-*` ; jamais vert, orange, rouge ni violet (réservés aux états et à la sélection).
-- **Clavier** : Alt+7 (onglet Boîtes), Ctrl+F (recherche de type), F3 / Maj+F3 (occurrence suivante / précédente), Ctrl+G (Aller à), ← → (replier / déplier), Page préc. / suiv. (page de table), Alt+M (replier la carte), Entrée sur une ligne de table (aller à l'image).
+- **Clavier** : Alt+*n* (onglet Boîtes ; comme tout onglet, Alt+1 à Alt+9 suivent le rang des onglets montrés : Alt+5 pour un MP4, Alt+6 pour un fMP4 local, Alt+3 pour un fragment seul), Ctrl+F (recherche de type), F3 / Maj+F3 (occurrence suivante / précédente), Ctrl+G (Aller à), ← → (replier / déplier), Page préc. / suiv. (page de table), Alt+M (replier la carte), Entrée sur une ligne de table (aller à l'image).
 - **Portable 1366 × 768** : nom du registre masqué dans l'arbre, carte réduite (sans G2), « Aller à » raccourci.
 
 ### Tokens ajoutés (`tokens.css`)
