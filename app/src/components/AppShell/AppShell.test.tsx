@@ -17,6 +17,7 @@ import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
+import { syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
 import type { Shortcut } from "../../hooks/useShortcuts";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
@@ -173,6 +174,28 @@ describe("app shell", () => {
     expect(viewTabs().getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
     expect(viewTabs().getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("an mp4 opens on Transport without Segments, a local fMP4 has Segments", async () => {
+    for (const [kind, fragments, expected] of [
+      ["mp4", null, ["Vidéo", "Syntaxe", "Transport", "Débits"]],
+      ["fragmented", 500, ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments"]],
+    ] as const) {
+      const transport = new FakeTransport()
+        .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticMp4Tree({ kind, fragments }) }))
+        .on("mp4_summary", (r) => ({ type: "ready", session: r.session, value: { kind, tracks: [], fragments: null, untracked: null } }));
+      const base = syntheticReadySession(1);
+      const session = { ...base, file: base.file === null ? null : { ...base.file, root: { type: "bmff" as const, kind } } };
+      const { unmount } = renderWithApp(<Shell />, {
+        transport,
+        prefs: { hidden: SHOWN },
+        state: { sessionId: 1, session, selection: { video: 1, pid: 1 } },
+      });
+      await waitFor(() => expect(screen.getByTestId("view")).toHaveAttribute("data-tab", "transport"));
+      expect(viewTabs().getAllByRole("tab").map((t) => t.textContent)).toEqual(expected);
+      expect(viewTabs().getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
+      unmount();
+    }
   });
 
   test("settings open on the section of the current tab over an inert shell", async () => {

@@ -206,6 +206,29 @@ same_text = [
     "box-field-offset",
     "box-field-version",
     "box-field-volume",
+
+    # MP4 dans l'arbre, la vue Transport et le panneau Données (Tâche 18) : noms des maquettes
+    # (Track ID, Sample ID, Chunk…), noms normatifs (track_ID, sidx) et mots identiques.
+    "data-mp4-chunk",
+    "data-mp4-fragment",
+    "data-mp4-position",
+    "data-mp4-sample",
+    "data-mp4-timestamp",
+    "data-mp4-track",
+    "data-mp4-track-tip",
+    "data-unit-raw",
+    "transport-mp4-absent",
+    "transport-mp4-col-codec",
+    "transport-mp4-col-id-tip",
+    "transport-mp4-col-kind",
+    "transport-mp4-fragmentation",
+    "transport-mp4-fragments",
+    "transport-mp4-sidx-tip",
+    "tree-bmff-fragment",
+    "tree-bmff-fragments",
+    "tree-track-id-tip",
+    "tree-track-kind-audio",
+    "tree-track-kind-scte35",
 ]
 
 # Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
@@ -219,6 +242,16 @@ file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
 prefix = "tree-rendition-"
 file = "app/src/components/StructureTree/StructureTree.tsx"
 needle = "tree-rendition-${"
+
+[[dynamic_prefixes]]
+prefix = "tree-track-kind-"
+file = "app/src/components/StructureTree/StructureTree.tsx"
+needle = "tree-track-kind-${"
+
+[[dynamic_prefixes]]
+prefix = "transport-mp4-col-"
+file = "app/src/components/TransportView/Mp4Summary.tsx"
+needle = "transport-mp4-col-${"
 
 [[dynamic_prefixes]]
 prefix = "rail-"

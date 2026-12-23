@@ -5,7 +5,7 @@ import type { Structure } from "@contract";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
-import { ottVariant, syntheticOttTree, syntheticTree } from "../../test/fixtures/syntheticTree";
+import { ottVariant, syntheticCmafTree, syntheticMp4Tree, syntheticOttTree, syntheticTree } from "../../test/fixtures/syntheticTree";
 import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
 import { AppShell } from "../AppShell/AppShell";
@@ -38,6 +38,8 @@ const row = (node: string): HTMLElement => {
   if (r === undefined) throw new Error(`ligne ${node} absente`);
   return r;
 };
+/** Texte rendu, espaces insécables ramenées à l'espace simple. */
+const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
 const structureCalls = (t: FakeTransport): number => t.calls.filter((c) => c.method === "structure").length;
 
 describe("structure tree", () => {
@@ -794,5 +796,82 @@ describe("OTT nodes", () => {
     expect(within(row("manifest")).getByTestId("tree-live")).toHaveTextContent(
       "DIRECT",
     );
+  });
+});
+
+describe("MP4 nodes", () => {
+  const mp4 = (structure: Structure): FakeTransport =>
+    new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: structure }))
+      .on("select_video", (r) => ({ session: r.session, value: null }));
+  const label = (node: string): string => within(row(node)).getByTestId("tree-label").textContent ?? "";
+  const named = (name: string) => {
+    const base = syntheticReadySession(1);
+    return { sessionId: 1, session: { ...base, file: base.file === null ? null : { ...base.file, name } } };
+  };
+
+  test("a track row reads track_ID · kind · codec · language, with its track_ID tip, lock, counters and LED", async () => {
+    covers("UI.MP4.TREE.01");
+    renderWithApp(<Harness />, { transport: mp4(syntheticMp4Tree({ encrypted: true })), state: named("film.mp4") });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(rows().map((r) => r.dataset["node"])).toEqual(["bmff", "moov", "track:1", "track:2"]);
+    expect(label("bmff")).toBe("MP4 · film.mp4");
+    expect(label("moov")).toBe("moov");
+    expect(label("track:1")).toBe("1 · vidéo · avc1 · und");
+    expect(label("track:2")).toBe("2 · audio · mp4a · fra");
+    // track_ID dans la colonne d'identifiant, avec son infobulle.
+    const id = within(row("track:1")).getByTestId("tree-track-id");
+    expect(id).toHaveTextContent("1");
+    expect(id.getAttribute("data-tip")).toContain("track_ID");
+    // Cadenas sur la piste chiffrée seulement, jamais une erreur.
+    expect(within(row("track:2")).getByTestId("tree-lock")).toHaveAccessibleName("Chiffré");
+    expect(within(row("track:1")).queryByTestId("tree-lock")).toBeNull();
+    expect(row("track:2")).toHaveAttribute("data-led", "ok");
+    // Compteurs des messages et LED de l'état agrégé du moteur.
+    expect(plain(within(row("track:1")).getByTestId("tree-count").textContent)).toBe("2 ● 1 ▲");
+    expect(within(row("track:2")).queryByTestId("tree-count")).toBeNull();
+    expect(row("track:1")).toHaveAttribute("data-led", "err");
+    expect(row("bmff")).toHaveAttribute("data-led", "err");
+    expect(plain(within(row("track:2")).getByTestId("tree-info").textContent)).toContain("1 406 échantillons");
+    expect(plain(screen.getByTestId("tree-footer").textContent)).toBe("2 pistes · non fragmenté");
+  });
+
+  test("a track row is in english too", async () => {
+    renderWithApp(<Harness />, { transport: mp4(syntheticMp4Tree()), state: named("film.mp4"), locale: "en" });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(label("track:1")).toBe("1 · video · avc1 · und");
+    expect(plain(screen.getByTestId("tree-footer").textContent)).toBe("2 tracks · not fragmented");
+  });
+
+  test("an fMP4 of 500 fragments has only the bmff, moov and track nodes", async () => {
+    covers("UI.MP4.TREE.01");
+    renderWithApp(<Harness />, {
+      transport: mp4(syntheticMp4Tree({ kind: "fragmented", fragments: 500 })),
+      state: named("live.mp4"),
+    });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(rows().map((r) => r.dataset["node"])).toEqual(["bmff", "moov", "track:1", "track:2"]);
+    expect(label("bmff")).toBe("fMP4 · live.mp4");
+    expect(plain(within(row("bmff")).getByTestId("tree-info").textContent)).toContain("500 fragments");
+    expect(plain(screen.getByTestId("tree-footer").textContent)).toBe("2 pistes · 500 fragments");
+  });
+
+  test("an fMP4 variant has its init segment under it and the tracks below", async () => {
+    covers("UI.MP4.TREE.01");
+    renderWithApp(<Harness />, { transport: mp4(syntheticCmafTree()), state: READY });
+    await waitFor(() => expect(rows()).toHaveLength(6));
+    expect(rows().map((r) => r.dataset["node"])).toEqual(["manifest", "variant:1", "init:0", "track:1", "track:2", "rendition:0"]);
+    expect(row("init:0").getAttribute("aria-level")).toBe("3");
+    expect(row("track:1").getAttribute("aria-level")).toBe("4");
+    expect(label("init:0")).toBe("init.mp4");
+    expect(label("track:1")).toBe("1 · vidéo · avc1 · und");
+  });
+
+  test("selecting a track selects its video", async () => {
+    const { store } = renderWithApp(<Harness />, { transport: mp4(syntheticMp4Tree()), state: named("film.mp4") });
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    fireEvent.click(row("track:1"));
+    expect(store.getState().selection).toEqual({ pid: 1, video: 1 });
+    expect(row("track:1")).toHaveAttribute("aria-selected", "true");
   });
 });

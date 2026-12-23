@@ -30,7 +30,7 @@ import type { PanelHidden, UiPrefs } from "../../store/prefs";
 import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
-import { MVP_TABS, tabsFor, type SelectionKind } from "../Tabs/tabs";
+import { MVP_TABS, defaultTabFor, tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { useTabLeds } from "../Tabs/useTabLeds";
 import { useOpenFlow } from "../OpenDialog/openFlow";
 import { ExportDialog, type ExportSource } from "../ExportDialog/ExportDialog";
@@ -46,7 +46,7 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
-import { LED_OF_STATE } from "../StructureTree/tree";
+import { LED_OF_STATE, bmffSource } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
 import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
 import { ManifestView } from "../ManifestView/ManifestView";
@@ -64,7 +64,8 @@ import "./AppShell.css";
 /** Genre d'un flux de l'arbre, cherché par PID. */
 function streamKind(node: StructureNode, pid: number): SelectionKind {
   const k = node.kind;
-  if (k.type === "stream" && k.pid === pid) {
+  // Piste MP4 (M8b) : cherchée par son track_ID.
+  if ((k.type === "stream" && k.pid === pid) || (k.type === "track" && k.track_id === pid)) {
     if (k.kind.type === "video") return "video";
     return k.kind.type === "audio" ? "audio" : "data";
   }
@@ -240,7 +241,9 @@ export function AppShell(): JSX.Element {
       : (manifest.children.find(
           (c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed,
         ) ?? null);
-  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null });
+  // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
+  const source = bmffSource(root);
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null }, source);
   const tabLeds = useTabLeds(ready ? sessionId : null);
   const leds = {
     ...tabLeds,
@@ -269,8 +272,10 @@ export function AppShell(): JSX.Element {
             setChosenTab("manifest");
           },
         };
+  const preferred = defaultTabFor(source);
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
+    tabs.find((tab) => tab.id === preferred && tab.available)?.id ??
     tabs.find((tab) => tab.available)?.id ??
     null;
 

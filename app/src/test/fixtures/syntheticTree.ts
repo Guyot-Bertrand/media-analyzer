@@ -148,3 +148,102 @@ export function syntheticOttTree(
     },
   };
 }
+
+type TrackKind = Extract<StructureNode["kind"], { type: "track" }>;
+
+/** Piste MP4 synthétique (nœud `track:<id>`). */
+export function mp4Track(
+  id: number,
+  over: Partial<TrackKind> = {},
+  state: NodeState = "ok",
+  counts: { errors?: number; warnings?: number } = {},
+): StructureNode {
+  return {
+    id: `track:${id}`,
+    kind: {
+      type: "track",
+      track_id: id,
+      handler: "vide",
+      codec: "avc1",
+      language: "und",
+      kind: { type: "video" },
+      video: id,
+      encrypted: false,
+      samples: 750,
+      duration_s: 30,
+      ...over,
+    },
+    state,
+    errors: counts.errors ?? 0,
+    warnings: counts.warnings ?? 0,
+    children: [],
+  };
+}
+
+/** Pistes MP4 synthétiques : vidéo 1 (2 erreurs, 1 avertissement), audio 2 (`fra`, chiffrée si `encrypted`). */
+export function mp4Tracks(encrypted = false): StructureNode[] {
+  return [
+    mp4Track(1, {}, "error", { errors: 2, warnings: 1 }),
+    mp4Track(2, {
+      handler: "soun",
+      codec: "mp4a",
+      language: "fra",
+      kind: { type: "audio", codec: "aac" },
+      video: null,
+      encrypted,
+      samples: 1_406,
+    }),
+  ];
+}
+
+/**
+ * Arbre MP4 synthétique : racine `bmff`, `moov`, deux pistes ([`mp4Tracks`]) ; `fragments` : nombre
+ * de fragments d'un fMP4 (aucun nœud par fragment).
+ */
+export function syntheticMp4Tree(
+  o: { kind?: Extract<StructureNode["kind"], { type: "bmff" }>["kind"]; fragments?: number | null; encrypted?: boolean } = {},
+): Structure {
+  const tracks = mp4Tracks(o.encrypted ?? false);
+  return {
+    generation: 1,
+    root: {
+      id: "bmff",
+      kind: {
+        type: "bmff",
+        kind: o.kind ?? "mp4",
+        major_brand: "isom",
+        compatible: ["isom", "avc1"],
+        cmaf: false,
+        fragments: o.fragments ?? null,
+        init_missing: false,
+        suggested_init: null,
+      },
+      state: "error",
+      errors: 2,
+      warnings: 1,
+      children: [
+        {
+          id: "moov",
+          kind: { type: "movie", timescale: 1000, duration_s: 30 },
+          state: "error",
+          errors: 2,
+          warnings: 1,
+          children: tracks,
+        },
+      ],
+    },
+  };
+}
+
+/** Manifeste dont la variante 1, analysée, est en fMP4 : `init:0` et ses pistes sous la variante. */
+export function syntheticCmafTree(encrypted = false): Structure {
+  const init: StructureNode = {
+    id: "init:0",
+    kind: { type: "init_segment", index: 0, uri: "init.mp4" },
+    state: "error",
+    errors: 2,
+    warnings: 1,
+    children: mp4Tracks(encrypted),
+  };
+  return syntheticOttTree([ottVariant(1, { analyzed: true }, "ok", [init])]);
+}

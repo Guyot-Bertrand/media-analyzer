@@ -22,8 +22,9 @@ import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptySta
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { TtsNotice } from "../StructureTree/TtsNotice";
-import { isTts } from "../StructureTree/tree";
+import { bmffSource, isTts } from "../StructureTree/tree";
 import { Histogram } from "./Histogram";
+import { Mp4Summary } from "./Mp4Summary";
 import { INDICATOR_NAMES, formatArrival, pidsOf, stateLabelId, stateLed, trFilterPids } from "./indicators";
 import { PcrPanel } from "./PcrPanel";
 import { SegmentBanner } from "./SegmentBanner";
@@ -62,7 +63,17 @@ function runState(
   }
 }
 
+/**
+ * Vue Transport : tableau de bord TR 101 290 d'un TS ; pour un MP4 (fichier, fragment seul ou
+ * variante fMP4), l'état « sans objet » et le résumé des pistes ([`Mp4Summary`]).
+ */
 export function TransportView({ root, compact = false }: { root: StructureNode | null; compact?: boolean }): JSX.Element {
+  const source = bmffSource(root);
+  if (source !== null) return <Mp4Summary variant={source === "cmaf"} compact={compact} />;
+  return <TsTransportView root={root} compact={compact} />;
+}
+
+function TsTransportView({ root, compact }: { root: StructureNode | null; compact: boolean }): JSX.Element {
   const t = useT();
   const locale = useLocale();
   const l = locale === "en" ? "en" : "fr";

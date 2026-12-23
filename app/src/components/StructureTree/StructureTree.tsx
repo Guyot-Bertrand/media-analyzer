@@ -8,6 +8,9 @@
 // Contenu OTT (UI.OTT.TREE.01) : manifeste, variantes (« 1080p · 6 Mb/s · avc1.640028 », durées listée
 // et reconstituée, cadenas du contenu chiffré HLS.ENC.01, « Analyser cette variante ») et rendus ;
 // aucun nœud par segment. Les URL sont montrées entières, identifiants compris (diagnostic).
+// MP4 (UI.MP4.TREE.01) : racine `bmff`, `moov` ou segment d'initialisation d'une variante, pistes
+// « 1 · vidéo · avc1 · und » (track_ID dans la colonne d'identifiant, cadenas d'une piste chiffrée,
+// compteurs des messages) ; aucun nœud par fragment.
 import type { InterpView, RatioView, StructureNode } from "@contract";
 import { Fragment, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure } from "../../api/errors";
@@ -29,7 +32,9 @@ import {
   LOCK_PATH,
   NULL_PID,
   TREE_ICONS,
+  clockLabel,
   durationLabel,
+  isMp4Node,
   isNotAnalysed,
   isTts,
   rowLed,
@@ -88,6 +93,9 @@ function kindName(node: StructureNode, t: T): string {
   }
 }
 
+/** Forme d'un MP4 dans le libellé de la racine (noms normatifs). */
+const BMFF_FORM = { mp4: "MP4", mov: "MOV", fragmented: "fMP4" } as const;
+
 /** Libellé d'une ligne. */
 export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | "en" = "fr"): string {
   const node = row.node;
@@ -120,15 +128,20 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | 
       const head = k.language === null ? kind : t("tree-rendition-lang", { kind, language: k.language });
       return `${head} · ${k.name}`;
     }
-    // MP4 (M8b) : noms normatifs, segment d'initialisation par son URL, piste par son numéro.
-    case "bmff":
-      return fileName ?? "ISO BMFF";
+    // MP4 (M8b) : forme et nom du fichier, noms normatifs, segment d'initialisation par son URL,
+    // piste « track_ID · nature · codec · langue » (ce que le fichier ne dit pas est omis).
+    case "bmff": {
+      const name = fileName ?? "ISO BMFF";
+      return k.kind === "fragment" ? t("tree-bmff-fragment", { name }) : `${BMFF_FORM[k.kind]} · ${name}`;
+    }
     case "movie":
       return "moov";
     case "init_segment":
       return k.uri;
     case "track":
-      return t("tree-mp4-track", { id: k.track_id, handler: k.handler });
+      return [String(k.track_id), t(`tree-track-kind-${k.kind.type}`), k.codec ?? k.handler, k.language]
+        .filter((x): x is string => x !== null && x !== "")
+        .join(" · ");
     case "stream": {
       // Transport seul (dit par le moteur) : libellé générique, mention sur la ligne d'information.
       if (isNotAnalysed(node)) return kindName(node, t);
@@ -157,7 +170,9 @@ export function rawLabel(row: TreeRow): boolean {
     type === "other" ||
     type === "manifest" ||
     type === "variant" ||
-    type === "rendition"
+    type === "rendition" ||
+    type === "movie" ||
+    type === "init_segment"
   );
 }
 
@@ -197,7 +212,7 @@ function rowTip(
     else if (action !== null) tip = `${t("tree-variant-failed-tip", { reason: action.failed })} — ${tip}`;
     else if (k.analyzed) tip = `${t("tree-variant-analyzed-tip")} — ${tip}`;
   }
-  if ((k.type === "manifest" || k.type === "variant") && k.encrypted) tip = `${tip} — ${t("tree-encrypted-tip")}`;
+  if ((k.type === "manifest" || k.type === "variant" || k.type === "track") && k.encrypted) tip = `${tip} — ${t("tree-encrypted-tip")}`;
   if (!row.pcr) return tip;
   return `${tip} — ${t(row.pcrPlace?.type === "pmt" ? "tree-pcr-pmt-tip" : "tree-pcr-tip")}`;
 }
@@ -378,6 +393,38 @@ function RowInfo({
       ) : (
         <span translate="no">{k.language ?? ""}</span>
       );
+    case "bmff": {
+      if (k.init_missing) return <>{t("tree-bmff-no-init")}</>;
+      const brands = [k.major_brand, ...k.compatible].filter((b, i, all): b is string => b !== null && all.indexOf(b) === i);
+      const parts = ["ISO BMFF"];
+      if (brands.length > 0) parts.push(brands.join(", "));
+      if (k.cmaf) parts.push("CMAF");
+      if (k.fragments !== null) parts.push(t("tree-bmff-fragments", { n: k.fragments, count: n(k.fragments) }));
+      return <>{parts.join(" · ")}</>;
+    }
+    case "movie": {
+      const count = node.children.length;
+      const tracks = t("tree-footer-tracks", { n: count, count: n(count) });
+      return <>{k.duration_s === null ? tracks : t("tree-bmff-movie-info", { tracks, duration: clockLabel(k.duration_s) })}</>;
+    }
+    case "init_segment": {
+      const count = node.children.length;
+      return <>{t("tree-footer-tracks", { n: count, count: n(count) })}</>;
+    }
+    case "track": {
+      const samples = t("tree-track-samples", { n: k.samples, count: n(k.samples) });
+      const tail = k.duration_s === null ? samples : `${samples} · ${clockLabel(k.duration_s)}`;
+      // Piste vidéo indexée : définition, fréquence et profil, comme un flux du TS.
+      if (k.video !== null) {
+        return (
+          <>
+            <VideoInfo video={k.video} />
+            {` · ${tail}`}
+          </>
+        );
+      }
+      return <>{tail}</>;
+    }
     default:
       return null;
   }
@@ -418,7 +465,14 @@ function Row({
   const kind = node?.kind;
   // Attente de la reconstitution : « en cours », jamais « analysée ».
   const led = action === "pending" ? "run" : action !== null ? "err" : rowLed(row);
-  const encrypted = (kind?.type === "manifest" || kind?.type === "variant") && kind.encrypted;
+  const encrypted = (kind?.type === "manifest" || kind?.type === "variant" || kind?.type === "track") && kind.encrypted;
+  // Compteurs des messages d'un nœud MP4 (StructureTree.dc.html : « 2 ● 1 ▲ »).
+  const counts =
+    node === null || !isMp4Node(node)
+      ? []
+      : [node.errors > 0 ? `${n(node.errors)} ●` : null, node.warnings > 0 ? `${n(node.warnings)} ▲` : null].filter(
+          (x): x is string => x !== null,
+        );
   const analyzed = (kind?.type === "variant" || kind?.type === "rendition") && kind.analyzed;
   const classes = ["st-row"];
   if (active) classes.push("st-active");
@@ -492,12 +546,26 @@ function Row({
               </span>
             )}
             {led !== null && <Led state={led} size={11} label={t(LED_LABEL_IDS[led])} />}
+            {counts.length > 0 && (
+              <Tooltip content={t("tree-count-tip")}>
+                <span className="st-count mono" data-testid="tree-count" translate="no">
+                  {counts.join(" ")}
+                </span>
+              </Tooltip>
+            )}
           </span>
           <span className="st-info" data-testid="tree-info">
             <RowInfo row={row} programs={programs} t={t} l={l} action={action} />
           </span>
         </span>
         <span className="st-pid mono">
+          {kind?.type === "track" && (
+            <Tooltip content={t("tree-track-id-tip")}>
+              <span className="st-hex" data-testid="tree-track-id">
+                {kind.track_id}
+              </span>
+            </Tooltip>
+          )}
           {row.pid !== null && (
             <>
               <span className="st-hex" data-testid="tree-pid-hex">
@@ -845,7 +913,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
     else if (state.status === "loading" || opening) body = <LoadingState />;
     else body = <EmptyState led="off" title={t("tree-empty")} body={t("tree-empty-body")} />;
   } else {
-    const c = counts ?? { programs: 0, streams: 0, tables: 0, variants: 0, renditions: 0 };
+    const c = counts ?? { programs: 0, streams: 0, tables: 0, variants: 0, renditions: 0, tracks: 0 };
     body = (
       <>
         {state.status === "error" && (
@@ -933,7 +1001,16 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
           </Tooltip>
         )}
         <div className="st-footer" data-testid="tree-footer">
-          {(root.kind.type === "manifest"
+          {(root.kind.type === "bmff"
+            ? [
+                t("tree-footer-tracks", { n: c.tracks, count: n(c.tracks) }),
+                root.kind.fragments !== null
+                  ? t("tree-bmff-fragments", { n: root.kind.fragments, count: n(root.kind.fragments) })
+                  : root.kind.kind === "mp4" || root.kind.kind === "mov"
+                    ? t("tree-bmff-not-fragmented")
+                    : null,
+              ].filter((x): x is string => x !== null)
+            : root.kind.type === "manifest"
             ? [
                 t("tree-footer-variants", { n: c.variants, count: n(c.variants) }),
                 t("tree-footer-renditions", { n: c.renditions, count: n(c.renditions) }),

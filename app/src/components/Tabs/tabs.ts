@@ -47,16 +47,30 @@ export interface OttTabs {
 }
 
 /**
+ * Source ISO BMFF (M8b, `Main.dc.html`) : `mp4` (MP4/MOV non fragmenté), `fmp4` (MP4 fragmenté
+ * local : onglet Segments, un fragment par ligne), `fragment` (`.m4s` ouvert seul : Vidéo et Syntaxe),
+ * `cmaf` (variante fMP4 d'un manifeste : onglets du manifeste, ordre de M8a). `null` : un TS.
+ */
+export type TabSource = "mp4" | "fmp4" | "fragment" | "cmaf";
+
+/** Onglet ouvert par défaut d'une source (`Main.dc.html` : Transport pour un MP4) ; `null` : le premier. */
+export function defaultTabFor(source: TabSource | null): TabSpec["id"] | null {
+  return source === "mp4" || source === "fmp4" ? "transport" : null;
+}
+
+/**
  * Onglets montrés pour la sélection, dans l'ordre du registre. Sans fichier ouvert : les onglets
  * du MVP, tous indisponibles. Manifeste sans variante analysée : Variantes (ouvert par défaut)
  * puis Manifeste (`M8Variantes`) ; avec une variante ou un rendu analysé : ceux de la sélection,
  * puis Segments, Manifeste (l'ordre de `Main.dc.html`) et Variantes (Ruling 28 : gardé après
- * l'analyse).
+ * l'analyse). Source ISO BMFF (`source`) : Segments après ceux de la sélection pour un fMP4 local,
+ * Vidéo et Syntaxe seules pour un fragment seul ; une variante fMP4 suit le manifeste.
  */
 export function tabsFor(
   selection: { kind: SelectionKind },
   rules: readonly TabRule[] = MVP_TABS,
   ott: OttTabs | null = null,
+  source: TabSource | null = null,
 ): TabSpec[] {
   const kind = selection.kind;
   if (ott !== null) {
@@ -65,5 +79,9 @@ export function tabsFor(
     return [...base, { ...OTT_TABS.segments }, { ...OTT_TABS.manifest }, { ...OTT_TABS.variants }];
   }
   if (kind === null) return MVP_TABS.map((r) => ({ ...r.spec, available: false }));
-  return rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
+  // Fragment seul : Vidéo et Syntaxe, quelle que soit la sélection (sans segment d'initialisation,
+  // la vue Vidéo dit ce qui manque).
+  if (source === "fragment") return MVP_TABS.filter((r) => r.spec.id === "video" || r.spec.id === "syntax").map((r) => ({ ...r.spec }));
+  const base = rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
+  return source === "fmp4" ? [...base, { ...OTT_TABS.segments }] : base;
 }

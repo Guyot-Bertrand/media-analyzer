@@ -192,6 +192,8 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
     // Piste vidéo du moteur seulement pour un flux qu'il dit indexé.
     if (k.type === "stream") stream = { pid: k.pid, video: k.analysis === "indexed" ? k.video : null };
     else if (k.type === "raw_es") stream = { pid: null, video: k.video };
+    // Piste MP4 (M8b) : son track_ID tient lieu de PID.
+    else if (k.type === "track") stream = { pid: k.track_id, video: k.video };
     rows.push({
       id: node.id,
       depth,
@@ -231,15 +233,16 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
   return rows;
 }
 
-/** Programmes, flux élémentaires, tables PSI/SI, variantes et rendus de l'arbre (pied du panneau). */
+/** Programmes, flux élémentaires, tables PSI/SI, variantes, rendus et pistes MP4 de l'arbre (pied du panneau). */
 export function treeCounts(root: StructureNode): {
   programs: number;
   streams: number;
   tables: number;
   variants: number;
   renditions: number;
+  tracks: number;
 } {
-  const out = { programs: 0, streams: 0, tables: 0, variants: 0, renditions: 0 };
+  const out = { programs: 0, streams: 0, tables: 0, variants: 0, renditions: 0, tracks: 0 };
   const visit = (node: StructureNode): void => {
     switch (node.kind.type) {
       case "program":
@@ -258,6 +261,9 @@ export function treeCounts(root: StructureNode): {
         break;
       case "rendition":
         out.renditions += 1;
+        break;
+      case "track":
+        out.tracks += 1;
         break;
       default:
         break;
@@ -320,13 +326,17 @@ export function durationLabel(seconds: number): { text: string } {
   return { text: m === 0 ? `${h} h` : `${h} h ${two(m)}` };
 }
 
-/** Contenu chiffré du fichier ouvert : manifeste à clé, ou variante analysée chiffrée (marque de la barre d'état). */
+/**
+ * Contenu chiffré du fichier ouvert : manifeste à clé, variante analysée chiffrée, ou piste MP4
+ * chiffrée (M8b, F32 ; un MP4 ou une variante fMP4) : marque de la barre d'état.
+ */
 export function isEncrypted(root: StructureNode | null): boolean {
   if (root === null) return false;
   const visit = (node: StructureNode): boolean => {
     const k = node.kind;
     if (k.type === "manifest" && k.encrypted) return true;
     if (k.type === "variant" && k.analyzed && k.encrypted) return true;
+    if (k.type === "track" && k.encrypted) return true;
     return node.children.some(visit);
   };
   return visit(root);
@@ -335,4 +345,34 @@ export function isEncrypted(root: StructureNode | null): boolean {
 /** Flux de l'arbre pour le rail replié (STRUCT.TREE.08) : toutes les lignes de flux, repliées ou non. */
 export function streamRows(root: StructureNode): TreeRow[] {
   return treeRows(root, new Set()).filter((r) => r.stream !== null);
+}
+
+/** Nœuds MP4 de l'arbre (M8b) : racine `bmff`, film, segment d'initialisation, piste. */
+export function isMp4Node(node: StructureNode): boolean {
+  const type = node.kind.type;
+  return type === "bmff" || type === "movie" || type === "init_segment" || type === "track";
+}
+
+/**
+ * Source ISO BMFF de l'arbre (onglets, vue Transport, panneau Données) : `mp4`, `fmp4` (fragmenté
+ * local), `fragment` (fragment seul), `cmaf` (variante analysée d'un manifeste dont les segments
+ * sont en fMP4 : un segment d'initialisation sous elle) ; `null` : ni l'un ni l'autre.
+ */
+export function bmffSource(root: StructureNode | null): "mp4" | "fmp4" | "fragment" | "cmaf" | null {
+  if (root === null) return null;
+  const k = root.kind;
+  if (k.type === "bmff") return k.kind === "fragment" ? "fragment" : k.kind === "fragmented" ? "fmp4" : "mp4";
+  if (k.type !== "manifest") return null;
+  const analyzed = root.children.find((c) => c.kind.type === "variant" && c.kind.analyzed);
+  return analyzed?.children.some((c) => c.kind.type === "init_segment") === true ? "cmaf" : null;
+}
+
+/** Durée en secondes sous la forme « 00:30:00.000 » (heures sur deux chiffres au moins). */
+export function clockLabel(seconds: number): string {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  const two = (v: number): string => String(v).padStart(2, "0");
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor(ms / 60_000) % 60;
+  const s = Math.floor(ms / 1000) % 60;
+  return `${two(h)}:${two(m)}:${two(s)}.${String(ms % 1000).padStart(3, "0")}`;
 }

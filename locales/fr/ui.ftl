@@ -385,6 +385,20 @@ data-group-stats = Statistiques de prédiction
 data-group-ts = Transport
 data-group-pos = Position
 data-group-tracks = Autres pistes de l’image
+data-group-mp4 = Piste
+data-mp4-track = Track ID
+data-mp4-track-tip = track_ID (tkhd)
+data-mp4-sample = Sample ID
+data-mp4-sample-tip = Numéro d’échantillon dans la piste, à partir de 1
+data-mp4-timestamp = Timestamp
+data-mp4-timestamp-tip = Temps de décodage, dans la timescale de la piste (mdhd)
+data-mp4-cts = Décalage CTS
+data-mp4-cts-tip = composition_time_offset (ctts ou trun)
+data-mp4-position = Position
+data-mp4-position-tip = Offset de l’échantillon dans le fichier (stco / trun data_offset)
+data-mp4-chunk = Chunk
+data-mp4-chunk-tip = Chunk contenant l’échantillon (stsc), ou fragment d’un MP4 fragmenté
+data-mp4-fragment = fragment { $n }
 data-group-segment = Segment
 data-group-events = Événements actifs à cette image
 data-group-manifest = Manifeste maître
@@ -567,6 +581,7 @@ data-units-section = { $n ->
    *[other] { $n } sections
 }
 data-unit-arrival = arrivée { $time }
+data-unit-raw = t { $time }
 data-unit-derived = PTS { $time } (dérivé)
 data-unplaced = { $n } sans instant
 data-align-complete = complet
@@ -802,7 +817,30 @@ tree-footer-renditions = { $n ->
    *[other] { $count } rendus
 }
 tree-raw-es = Flux élémentaire { $codec }
-tree-mp4-track = Piste { $id } ({ $handler })
+tree-bmff-fragment = Fragment · { $name }
+tree-bmff-no-init = fMP4 / CMAF · sans segment d’initialisation
+tree-bmff-fragments = { $n ->
+    [one] { $count } fragment
+   *[other] { $count } fragments
+}
+tree-bmff-not-fragmented = non fragmenté
+tree-bmff-movie-info = mvhd · { $tracks } · durée { $duration }
+tree-track-kind-video = vidéo
+tree-track-kind-audio = audio
+tree-track-kind-subtitles = sous-titres
+tree-track-kind-teletext = télétexte
+tree-track-kind-scte35 = SCTE-35
+tree-track-kind-data = données
+tree-track-id-tip = track_ID (tkhd)
+tree-track-samples = { $n ->
+    [one] { $count } échantillon
+   *[other] { $count } échantillons
+}
+tree-footer-tracks = { $n ->
+    [one] { $count } piste
+   *[other] { $count } pistes
+}
+tree-count-tip = Messages : erreurs ●, avertissements ▲
 tree-video-info = { $width } × { $height } · { $fps } im/s · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
 tree-video-loading = Définition en cours de lecture…
@@ -973,6 +1011,38 @@ tr-program-tip = Limiter les indicateurs aux PID d’un programme (PMT, flux, PC
 tr-program-option = Programme { $program }
 tr-all = Tous
 tr-no-file = Aucun fichier prêt
+
+## Vue Transport d'un MP4 (M8b, TransportView.dc.html)
+transport-na-state = Pas d’analyse TR 101 290 : conteneur ISO BMFF
+transport-na-title = TR 101 290 sans objet pour ce conteneur
+transport-na-mp4 = Les indicateurs TR 101 290 s’appliquent au MPEG-2 TS. Ce fichier est un conteneur MP4 (ISO/IEC 14496-12) : voici à la place le résumé de ses pistes.
+transport-na-fragmented = Les segments de cette variante sont en MP4 fragmenté (CMAF) : TR 101 290 ne s’applique pas. Voici le résumé des pistes et des fragments.
+transport-mp4-tracks = Pistes
+transport-mp4-col-id-tip = track_ID (tkhd)
+transport-mp4-col-kind = Type
+transport-mp4-col-kind-tip = Nature de la piste (handler_type de hdlr)
+transport-mp4-col-codec = Codec
+transport-mp4-col-codec-tip = Type de l’entrée d’échantillon (stsd)
+transport-mp4-col-duration = Durée
+transport-mp4-col-duration-tip = Durée des échantillons de la piste
+transport-mp4-col-samples = Échantillons
+transport-mp4-col-samples-tip = Nombre d’échantillons indexés de la piste
+transport-mp4-col-rate = Débit moyen
+transport-mp4-col-rate-tip = Octets des échantillons sur la durée de la piste
+transport-mp4-untracked = { $trafs } traf hors des pistes déclarées : { $samples }, { $size }
+transport-mp4-fragments = Fragments
+transport-mp4-fragments-tip = Paires moof + mdat
+transport-mp4-fragmentation = Fragmentation
+transport-mp4-fragmentation-tip = Fichier fragmenté s’il a des boîtes moof (mvex dans moov)
+transport-mp4-fragmentation-none = aucune (moov + mdat)
+transport-mp4-durations = Durées
+transport-mp4-durations-tip = Durée la plus courte et la plus longue d’un fragment (trun)
+transport-mp4-sidx-tip = Segment index (sidx)
+transport-mp4-cmaf-tip = Marque CMAF (ftyp ou styp)
+transport-mp4-present = présent
+transport-mp4-absent = absent
+transport-mp4-yes = oui
+transport-mp4-no = non
 tr-state-none = Aucune analyse TR 101 290 lancée
 tr-none-body = L’analyse TR 101 290 et les débits se font en une passe sur le fichier, en arrière-plan.
 tr-state-waiting = Analyse en attente (fin de l’indexation ou passe en cours)

@@ -23,6 +23,7 @@ import {
   syntheticSettings,
   syntheticStructure,
 } from "../../test/fixtures/syntheticEngine";
+import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { StatusBar } from "./StatusBar";
 
@@ -710,6 +711,19 @@ describe("encrypted mark", () => {
     unmount();
     renderBar({ root: manifest(false) });
     expect(screen.queryByTestId("status-encrypted")).toBeNull();
+  });
+
+  test("an mp4 or an fMP4 variant with an encrypted track has the mark, never without one", () => {
+    for (const root of [syntheticMp4Tree({ encrypted: true }).root, syntheticCmafTree(true).root]) {
+      const { unmount } = renderBar({ root });
+      expect(screen.getByTestId("status-encrypted")).toHaveTextContent("Chiffré");
+      unmount();
+    }
+    for (const root of [syntheticMp4Tree().root, syntheticCmafTree().root]) {
+      const { unmount } = renderBar({ root });
+      expect(screen.queryByTestId("status-encrypted")).toBeNull();
+      unmount();
+    }
   });
 });
 
