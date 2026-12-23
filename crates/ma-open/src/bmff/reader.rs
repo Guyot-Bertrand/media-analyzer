@@ -180,6 +180,17 @@ impl Default for BmffReader {
     }
 }
 
+impl BmffReader {
+    /// Ouvre `input` en [`BmffMedia`] (type concret : sources d'AU de [`BmffMedia::bmff_source`]).
+    ///
+    /// # Errors
+    /// `Unrecognized` si la tête n'est pas celle d'un fichier ISO BMFF.
+    pub fn open_media(&self, input: Input, store: Arc<Store>) -> Result<BmffMedia, OpenError> {
+        let kind = detect_bmff(&input.head).ok_or(OpenError::Unrecognized)?;
+        Ok(BmffMedia::start(input, kind, store, self))
+    }
+}
+
 impl FormatReader for BmffReader {
     fn name(&self) -> &'static str {
         BMFF_READER

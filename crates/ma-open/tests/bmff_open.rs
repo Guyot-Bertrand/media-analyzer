@@ -948,3 +948,84 @@ fn pts_match_ffprobe() {
         }
     }
 }
+
+/// S4 : une longue suite d'échantillons à entrée inutilisable ne s'accumule pas en attente
+/// d'AU (assertion de borne de la passe, active en debug) ; tout est indexé.
+#[test]
+fn many_bad_entries_stay_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    samples.truncate(8);
+    let filler = SampleSpec {
+        data: vec![0, 0, 0, 2, 0x01, 0x22],
+        duration: 3600,
+        cts: 0,
+        sync: false,
+        entry: 3,
+    };
+    samples.extend(std::iter::repeat_n(filler, 10_000));
+    let m = open_built(
+        &video_mp4(vec![avc(config)], samples, 4),
+        dir.path(),
+        "bad.mp4",
+    );
+    assert_eq!(source(&*m).len(), 10_008);
+    assert_eq!(with_id(&messages(&*m), "mp4-sample-entry-invalid").len(), 1);
+}
+
+/// S5 : deux pistes vidéo de même `track_ID` : la 2e est écartée, constat.
+#[test]
+fn duplicate_track_id_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, Codec::H264, 4, 3600);
+    let track = |samples: Vec<SampleSpec>| TrackSpec {
+        track_id: 1,
+        handler: *b"vide",
+        timescale: 90_000,
+        language: *b"und",
+        entries: vec![avc(config.clone())],
+        samples,
+        edits: Vec::new(),
+        length_size: 4,
+    };
+    let bytes = build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"avc1"])),
+        movie_timescale: 1000,
+        tracks: vec![track(samples.clone()), track(samples[..10].to_vec())],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    let m = open_built(&bytes, dir.path(), "dup.mp4");
+    assert_eq!(m.videos().len(), 1);
+    assert_eq!(source(&*m).len(), samples.len() as u32);
+    assert_eq!(with_id(&messages(&*m), "mp4-track-id-duplicate").len(), 1);
+}
+
+/// S5, défense en profondeur : la source d'AU elle-même refuse un échantillon chiffré.
+#[test]
+fn encrypted_samples_refused_by_the_au_source() {
+    let path = corpus_file("mp4_cenc");
+    let reader = BmffReader::default();
+    let data = std::fs::read(&path).unwrap();
+    let input = Input {
+        location: Location::File(path.clone()),
+        source: Source::File(FileSource::open(&path).unwrap()),
+        head: data[..data.len().min(64 << 10)].to_vec(),
+        resolver: Arc::new(FsResolver),
+        workspace: None,
+    };
+    let media = reader.open_media(input, store()).unwrap();
+    let t = media.wait_first_frame().unwrap();
+    let src = media.bmff_source(t).unwrap();
+    let mut au = Vec::new();
+    assert!(src.read_au(0, &mut au).is_err());
+    let s = src.sample(0).unwrap().unwrap();
+    assert!(s.encrypted());
+    assert!(src.read_sample_at(&s, &mut au).is_err());
+    assert_eq!(au, Vec::<u8>::new());
+}

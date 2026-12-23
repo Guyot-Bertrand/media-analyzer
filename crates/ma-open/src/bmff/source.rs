@@ -20,6 +20,9 @@ use crate::es_file::{AU_TOO_LARGE, read_full};
 
 /// Identifiant (`IoError::InvalidData`) d'un échantillon que la conversion refuse.
 pub(crate) const SAMPLE_INVALID: &str = "mp4-sample-invalid";
+/// Identifiant (`IoError::InvalidData`) d'un échantillon chiffré : jamais lu (garde provisoire
+/// jusqu'à la Tâche 14 ; défense en profondeur derrière le refus des sources de la piste).
+pub(crate) const SAMPLE_ENCRYPTED: &str = "mp4-sample-encrypted";
 const OUT_OF_INDEX: &str = "au-out-of-index";
 
 /// Source d'AU d'une piste vidéo BMFF (voir le module).
@@ -94,13 +97,25 @@ impl BmffAuSource {
         s: &BmffSample,
         buf: &mut Vec<u8>,
     ) -> Result<Option<Range<usize>>, AuReadError> {
+        buf.clear();
         let mut raw = Vec::new();
         self.read_raw(s, &mut raw).map_err(io_read_error)?;
         self.convert(s, &raw, buf).map_err(io_read_error)
     }
 
+    /// Échantillon lisible : ni marqué chiffré, ni d'une entrée chiffrée.
+    fn readable(&self, s: &BmffSample) -> Result<(), IoError> {
+        let entry_encrypted = self.conf.entry(s.entry()).is_some_and(|e| e.encrypted);
+        if s.encrypted() || entry_encrypted {
+            return Err(IoError::InvalidData(SAMPLE_ENCRYPTED));
+        }
+        Ok(())
+    }
+
     /// Octets bruts de l'échantillon par le cache de navigation, état du fichier contrôlé.
     fn read_raw(&self, s: &BmffSample, raw: &mut Vec<u8>) -> Result<(), IoError> {
+        raw.clear();
+        self.readable(s)?;
         if self.health.tick() {
             self.check_file()?;
         }
@@ -124,6 +139,8 @@ impl BmffAuSource {
         s: &BmffSample,
         buf: &mut Vec<u8>,
     ) -> Result<Option<Range<usize>>, IoError> {
+        buf.clear();
+        self.readable(s)?;
         self.check_sample(s)?;
         let mut raw = vec![0u8; sample_bytes(s)?];
         read_full(reader, s.offset, &mut raw).or_else(|e| {

@@ -618,7 +618,8 @@ impl EntryBuilder {
         }
         let max = self.max_pts.map_or(pts, |m| m.max(pts));
         self.max_pts = Some(max);
-        let natural = ahead_min.is_none_or(|m| max < m);
+        // À égalité, l'ordre de décodage : les suivantes de même PTS viennent après.
+        let natural = ahead_min.is_none_or(|m| max <= m);
         let full = (d + 1 - self.seg_start) as usize >= MAX_PENDING;
         if natural || full {
             if !natural && self.reorder.is_none() {
@@ -716,8 +717,13 @@ impl EntryBuilder {
             return self.pending.len();
         }
         if self.pending.len() >= MAX_PENDING {
+            // Seuls les points de reprise sans R sont coupés : R vue, le rang de R viendra avec la
+            // fermeture de son segment (au plus MAX_PENDING images plus loin).
             for k in 0..self.pending.len() {
-                if self.pending[k].recovery.is_some() && self.span(k).is_none() {
+                if self.pending[k]
+                    .recovery
+                    .is_some_and(|rc| rc.r.is_none() && rc.forced.is_none())
+                {
                     let frames = u32::try_from(self.pending.len() - k).unwrap_or(u32::MAX);
                     let d = self.base + u32::try_from(k).unwrap_or(u32::MAX);
                     if let Some(rc) = self.pending[k].recovery.as_mut() {
@@ -769,6 +775,9 @@ impl EntryBuilder {
             p.sample.to_bytes(&mut batch.rows);
         }
         self.base = base + u32::try_from(k).unwrap_or(u32::MAX);
+        // Cibles des points de reprise publiés : plus rien à résoudre (tas borné par l'attente).
+        let first = self.base;
+        self.waiting.retain(|&Reverse((_, d))| d >= first);
         while self.closed.front().is_some_and(|&c| c <= self.base) {
             self.closed.pop_front();
         }
@@ -1031,5 +1040,85 @@ mod tests {
         }
         assert!(peak <= MAX_PENDING + 1000, "{peak} entrées en attente");
         assert_eq!(b.reorder, Some(u32::try_from(MAX_PENDING - 1).unwrap()));
+    }
+
+    /// I-new-1 : un point de reprise sur chaque image non de référence (R jamais atteinte) ne
+    /// fait pas croître le tas des cibles au-delà de l'attente.
+    #[test]
+    fn recovery_heap_is_pruned() {
+        let rec = RapClass::Recovery {
+            frame_cnt: 1,
+            broken_link: false,
+        };
+        let mut b = EntryBuilder::new(Codec::H264);
+        let mut peak = 0;
+        let n = 200_000u32;
+        for i in 0..n {
+            b.resolve(
+                sample(i, false),
+                i64::from(i),
+                Some(&meta(PictureType::B, rec)),
+                true,
+                Some(i64::from(i) + 1),
+            );
+            if i.is_multiple_of(1000) {
+                let _ = b.take(false);
+            }
+            peak = peak.max(b.state_bytes());
+        }
+        assert!(peak < 1 << 20, "{peak} octets en attente");
+    }
+
+    /// M-new-1 : PTS tous égaux : segments fermés au fil de l'eau, sans constat d'ordre.
+    #[test]
+    fn equal_pts_close_segments() {
+        let mut b = EntryBuilder::new(Codec::H264);
+        for i in 0..10u32 {
+            b.resolve(
+                sample(i, i == 0),
+                0,
+                Some(&meta(PictureType::P, RapClass::None)),
+                true,
+                Some(0),
+            );
+        }
+        let batch = b.take(false).expect("lot avant la fin");
+        assert_eq!(batch.entries.len(), 10);
+        let pres: Vec<u32> = batch.entries.iter().map(|e| e.pres_idx).collect();
+        assert_eq!(pres, (0..10).collect::<Vec<u32>>());
+        assert!(b.reorder.is_none());
+    }
+
+    /// M-new-3 : au plafond, un point de reprise dont R est vue (segment de R pas encore fermé)
+    /// n'est pas compté comme coupé.
+    #[test]
+    fn known_recovery_not_cut_at_cap() {
+        let rec = RapClass::Recovery {
+            frame_cnt: 1,
+            broken_link: false,
+        };
+        let mut b = EntryBuilder::new(Codec::H264);
+        let cap = u32::try_from(MAX_PENDING).unwrap();
+        // d0 : point de reprise (PTS 0, référence : R = d1), d1 : P de PTS énorme (son segment
+        // reste ouvert jusqu'au plafond).
+        for i in 0..cap {
+            let (pic, rap, pts) = match i {
+                0 => (PictureType::I, rec, 0),
+                1 => (PictureType::P, RapClass::None, 1_000_000_000),
+                _ => (PictureType::P, RapClass::None, i64::from(i)),
+            };
+            b.resolve(
+                sample(i, false),
+                pts,
+                Some(&meta(pic, rap)),
+                true,
+                Some(i64::from(i) + 1),
+            );
+        }
+        assert_eq!(b.pending(), MAX_PENDING);
+        let _ = b.take(false);
+        assert!(b.cut.is_empty(), "{:?}", b.cut);
+        let e = b.take(true).unwrap().entries;
+        assert!(matches!(e[0].rap, RapKind::Recovery { pres_span, .. } if pres_span == cap - 1));
     }
 }

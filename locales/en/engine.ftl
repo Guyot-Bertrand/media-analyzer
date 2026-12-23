@@ -554,6 +554,7 @@ mp4-param-sets-limit = Analyzer limit reached on track { $track }: { $limit } pa
 mp4-presentation-order = Track { $track }: pictures reordered beyond the analyzer window ({ $window } samples); from here on, presentation order no longer follows the timestamps.
 mp4-sample-entry-invalid = Track { $track }: sample { $sample } refers to entry { $entry }, which is missing or of another codec; its pictures are neither analyzed nor decoded.
 mp4-track-encrypted = Track { $track } is encrypted ({ $scheme }): it is indexed, but neither decoded nor analyzed for syntax.
+mp4-track-id-duplicate = Two video tracks share ID { $track }: only the first is read, the other is set aside.
 mp4-sample-limit = Analyzer limit reached on track { $track }: { $limit } samples read out of { $announced } announced; the rest is not read.
 mp4-box-read-limit = Box too large to be read whole ({ $size } bytes): only the first { $limit } bytes are used.
 mp4-count-limit = Analyzer limit reached ({ $kind ->

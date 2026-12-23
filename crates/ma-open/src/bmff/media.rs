@@ -63,7 +63,8 @@ use super::source::BmffAuSource;
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
     MP4_CODEC_UNSUPPORTED, MP4_HEAD_UNITS_LIMIT, MP4_PARAM_SETS_LIMIT, MP4_PRESENTATION_ORDER,
-    MP4_SAMPLE_ENTRY_INVALID, MP4_SAMPLES_BEYOND_FILE, MP4_TRACK_ENCRYPTED, RECOVERY_UNRESOLVED,
+    MP4_SAMPLE_ENTRY_INVALID, MP4_SAMPLES_BEYOND_FILE, MP4_TRACK_ENCRYPTED, MP4_TRACK_ID_DUPLICATE,
+    RECOVERY_UNRESOLVED,
 };
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
 use crate::registry::{AlignError, FormatKind, FrameInfo, Input, MediaFile, OpenError, VideoTrack};
@@ -661,8 +662,13 @@ impl Pass<'_> {
         framer.finish(&mut aus);
         take_events(framer.as_mut(), &mut tp.events, &tp.spans, &mut evs);
         tp.add_aus(&mut aus);
+        let mut resolved = 0usize;
         while !tp.starts.is_empty() {
             tp.resolve_next(None);
+            resolved += 1;
+            if resolved.is_multiple_of(MAX_PENDING) {
+                self.step(&mut tp, false)?;
+            }
         }
         let added = tp.builder.resolved();
         tp.events.finish(added);
@@ -688,6 +694,13 @@ impl Pass<'_> {
         let sample = tp.sample(k, s);
         let entry = tp.conf.entry(s.entry).filter(|_| s.entry <= 0xFFFF);
         let params = entry.is_some_and(|e| !e.params.is_empty());
+        // Attente bornée (S4) : au plafond, les plus anciens sont résolus sans AU.
+        if tp.starts.len() >= MAX_PENDING {
+            while tp.starts.len() >= MAX_PENDING / 2 {
+                tp.resolve_next(None);
+            }
+            self.step(tp, false)?;
+        }
         tp.starts.push_back(Pushed {
             conv: tp.conv,
             sample,
@@ -695,9 +708,18 @@ impl Pass<'_> {
             ahead_min,
             params,
         });
+        debug_assert!(
+            tp.starts.len() <= MAX_PENDING,
+            "{} en attente",
+            tp.starts.len()
+        );
         self.done += 1;
         let Some(entry) = entry else {
-            // Entrée absente : rien n'est analysé, l'AU sera refusée à la lecture.
+            // Entrée absente : rien n'est analysé, l'AU sera refusée à la lecture ; résolu tout de
+            // suite s'il est seul en attente (aucune AU du découpeur à attendre).
+            if tp.starts.len() == 1 {
+                tp.resolve_next(None);
+            }
             self.bad_entry(tp, k, s.entry);
             return Ok(());
         };
@@ -829,8 +851,22 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<(u32, Vec<VideoPlan>),
         pass.warn(finding_message(f));
     }
     let mut budget = SampleBudget::new(&limits);
-    let mut plans = Vec::new();
+    let mut plans: Vec<VideoPlan> = Vec::new();
     for track in movie.tracks.iter().filter(|t| &t.handler == b"vide") {
+        // Identifiant déjà pris (S5) : la piste en double est écartée (l'index, les sources et
+        // la garde des pistes chiffrées sont par identifiant).
+        if plans.iter().any(|p| p.0.track_id == track.track_id) {
+            pass.warn(
+                Message::new(
+                    &MP4_TRACK_ID_DUPLICATE,
+                    Severity::Warning,
+                    Family::File,
+                    SUB_FAMILY,
+                )
+                .param("track", Param::UInt(u64::from(track.track_id))),
+            );
+            continue;
+        }
         match video_conf(track) {
             Ok(conf) => {
                 let tables = sample_tables(&bytes, &tree, track, &limits, &budget, pass.cancel)

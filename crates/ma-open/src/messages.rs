@@ -288,6 +288,13 @@ pub(crate) const MP4_TRACK_ENCRYPTED: MsgDef = MsgDef {
     params: &["track", "scheme"],
 };
 
+/// Avertissement : 2e piste vidéo de même `track_ID` (`track`) dans le film : écartée (ni indexée
+/// ni lue), la 1re seule est gardée.
+pub(crate) const MP4_TRACK_ID_DUPLICATE: MsgDef = MsgDef {
+    id: "mp4-track-id-duplicate",
+    params: &["track"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -331,6 +338,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_PRESENTATION_ORDER,
     MP4_SAMPLE_ENTRY_INVALID,
     MP4_TRACK_ENCRYPTED,
+    MP4_TRACK_ID_DUPLICATE,
 ];
 
 #[cfg(test)]
