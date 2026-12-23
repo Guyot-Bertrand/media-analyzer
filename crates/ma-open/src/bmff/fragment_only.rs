@@ -23,10 +23,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use ma_bmff::{FragmentReader, Limits, ReadError, parse_movie, read_header, read_tree};
+use ma_bmff::{
+    ByteSource, FragmentReader, Limits, Movie, ReadError, parse_movie, read_header, read_tree,
+};
+use ma_core::Codec;
 use ma_io::{HeadError, IoError, Locality, PROBE_BYTES, ReadAt, Source, read_head};
 
 use super::bytes::BmffBytes;
+use super::index::TrackConf;
 use super::media::video_conf;
 use super::reader::{BmffKind, detect_bmff};
 use crate::registry::{Location, OpenError, Resolver};
@@ -57,6 +61,9 @@ pub enum InitMismatch {
     UnknownTrack { track: u32 },
     /// Vidéo `track` d'un codec non pris en charge.
     Codec { track: u32 },
+    /// Vidéo `track` dont le 1er échantillon synchrone du fragment n'est pas plausible pour le
+    /// codec et la taille de préfixe de longueur de l'init (Ruling 33).
+    CodecMismatch { track: u32 },
     /// Init trop grand, coupé ou illisible.
     Unreadable,
 }
@@ -69,6 +76,7 @@ impl InitMismatch {
             InitMismatch::NotInit => "not-init",
             InitMismatch::UnknownTrack { .. } => "unknown-track",
             InitMismatch::Codec { .. } => "codec",
+            InitMismatch::CodecMismatch { .. } => "codec-mismatch",
             InitMismatch::Unreadable => "unreadable",
         }
     }
@@ -77,16 +85,34 @@ impl InitMismatch {
     #[must_use]
     pub fn track(&self) -> Option<u32> {
         match self {
-            InitMismatch::UnknownTrack { track } | InitMismatch::Codec { track } => Some(*track),
+            InitMismatch::UnknownTrack { track }
+            | InitMismatch::Codec { track }
+            | InitMismatch::CodecMismatch { track } => Some(*track),
             InitMismatch::NotInit | InitMismatch::Unreadable => None,
         }
     }
 }
 
-/// Init candidat dans le dossier d'un fragment local : `init.mp4`, `init.m4s`, puis
-/// `*init*.mp4|m4s` (ordre alphabétique des noms ; casse ignorée pour la comparaison), au plus
-/// [`MAX_LISTED`] entrées lues ; fichiers seulement, le fragment exclu. `None` : dossier
-/// illisible ou aucun candidat.
+/// Candidats vérifiés au plus par [`suggest_init`] (lecture de leur `moov`).
+pub const MAX_SUGGEST_CHECKS: usize = 16;
+/// Fragments lus au plus par [`suggest_init`] pour connaître les pistes du fragment.
+const SUGGEST_FRAGMENTS: u32 = 16;
+
+/// Longueur du plus long préfixe commun de `a` et `b` (octets, casse ignorée).
+fn common_prefix(a: &str, b: &str) -> usize {
+    a.bytes()
+        .zip(b.bytes())
+        .take_while(|(x, y)| x.eq_ignore_ascii_case(y))
+        .count()
+}
+
+/// Init candidat dans le dossier d'un fragment local (au plus [`MAX_LISTED`] entrées lues ;
+/// fichiers seulement, le fragment exclu) : noms `init.mp4`, `init.m4s` et `*init*.mp4|m4s`
+/// (casse ignorée). Ordre (Ruling 33) : d'abord un init qui déclare les pistes du fragment
+/// (`tkhd` et `trex`, en-têtes et `moov` seuls ; au plus [`MAX_SUGGEST_CHECKS`] candidats
+/// vérifiés, pistes lues dans au plus 16 fragments), puis le plus long préfixe de nom commun
+/// avec le fragment, puis `init.mp4`, `init.m4s`, les autres, puis l'ordre alphabétique.
+/// `None` : dossier illisible ou aucun candidat.
 #[must_use]
 pub fn suggest_init(fragment: &Path) -> Option<PathBuf> {
     let dir = fragment.parent()?;
@@ -96,7 +122,9 @@ pub fn suggest_init(fragment: &Path) -> Option<PathBuf> {
         dir
     };
     let own = fragment.file_name();
-    let mut best: Option<(u8, String, PathBuf)> = None;
+    let own_name = own.and_then(|n| n.to_str()).unwrap_or_default();
+    // (préfixe commun, rang du nom, nom, chemin)
+    let mut found: Vec<(usize, u8, String, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.take(MAX_LISTED) {
         let Ok(entry) = entry else {
             continue;
@@ -121,15 +149,34 @@ pub fn suggest_init(fragment: &Path) -> Option<PathBuf> {
             }
             _ => continue,
         };
-        let better = best
-            .as_ref()
-            .is_none_or(|(r, n, _)| (rank, name) < (*r, n.as_str()));
         // Fichier (lien suivi) seulement : un dossier nommé comme un init n'en est pas un.
-        if better && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
-            best = Some((rank, name.to_owned(), entry.path()));
+        if std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file()) {
+            found.push((
+                common_prefix(name, own_name),
+                rank,
+                name.to_owned(),
+                entry.path(),
+            ));
         }
     }
-    best.map(|(_, _, p)| p)
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let limits = Limits::default();
+    let cancel = AtomicBool::new(false);
+    let tracks = ma_io::FileSource::open(fragment)
+        .ok()
+        .and_then(|f| {
+            fragment_tracks_in(&Source::File(f), &limits, &cancel, SUGGEST_FRAGMENTS).ok()
+        })
+        .filter(|t| !t.is_empty());
+    if let Some(tracks) = &tracks
+        && let Some(k) = found
+            .iter()
+            .take(MAX_SUGGEST_CHECKS)
+            .position(|c| covers(&c.3, tracks, &limits, &cancel))
+    {
+        return Some(found.swap_remove(k).3);
+    }
+    found.into_iter().next().map(|c| c.3)
 }
 
 /// Erreur de lecture vue par la vérification : annulation ⇒ `Abandoned`, erreur de la source ⇒
@@ -157,6 +204,16 @@ pub(crate) fn fragment_tracks(
     limits: &Limits,
     cancel: &AtomicBool,
 ) -> Result<Vec<u32>, OpenError> {
+    fragment_tracks_in(src, limits, cancel, MAX_CHECKED_FRAGMENTS)
+}
+
+/// [`fragment_tracks`], au plus `max` fragments lus.
+fn fragment_tracks_in(
+    src: &Source,
+    limits: &Limits,
+    cancel: &AtomicBool,
+    max: u32,
+) -> Result<Vec<u32>, OpenError> {
     let head = read_head(src, PROBE_BYTES)?;
     if detect_bmff(&head) != Some(BmffKind::Fragment) {
         return Err(OpenError::Unrecognized);
@@ -171,7 +228,7 @@ pub(crate) fn fragment_tracks(
     let mut tracks: Vec<u32> = Vec::new();
     let mut from = 0u64;
     let mut seen = 0u32;
-    while seen < MAX_CHECKED_FRAGMENTS && from < len {
+    while seen < max && from < len {
         let Some(f) = reader
             .next(&bytes, from, len, limits, cancel)
             .map_err(|e| read_failure(&bytes, &e))?
@@ -192,23 +249,16 @@ pub(crate) fn fragment_tracks(
     Ok(tracks)
 }
 
-/// Vérifie que `init` (ouvert par `resolver`) est un segment d'initialisation compatible avec
-/// les pistes `tracks` d'un fragment (voir le module). Seul le `moov` est lu.
-///
-/// # Errors
-/// `InitIncompatible` (raison), `NotFound`, `AccessDenied`, `Io` (refus du résolveur compris),
-/// `Abandoned`.
-pub(crate) fn check_init(
-    resolver: &dyn Resolver,
-    init: &Location,
-    tracks: &[u32],
-    limits: &Limits,
-    cancel: &AtomicBool,
-) -> Result<(), OpenError> {
+/// Film d'un segment d'initialisation lu sur `src` (Ruling 33) : tête BMFF, `moov` en tête
+/// (derrière `ftyp`, `free`, `skip`) avec un `mvex` qui a au moins un `trex`, et aucun `moof` ni
+/// `mdat` non vide après lui (autres boîtes tolérées : `ftyp`, `styp`, `free`, `skip`, `sidx`,
+/// `uuid`…, en-têtes seuls, au plus `Limits::max_boxes`) ; sinon `NotInit`. Seul le `moov` est
+/// lu (au plus `Limits::max_box_bytes`) ; ressource au-delà de
+/// [`crate::ott::MAX_SEGMENT_BYTES`], `moov` coupé ou illisible : `Unreadable`.
+fn read_init_movie(src: &Source, limits: &Limits, cancel: &AtomicBool) -> Result<Movie, OpenError> {
     let incompatible = |m| Err(OpenError::InitIncompatible(m));
-    let src = resolver.open(init).map_err(HeadError::from)?;
     let len = src.len();
-    let head = match read_head(&src, PROBE_BYTES) {
+    let head = match read_head(src, PROBE_BYTES) {
         Ok(h) => h,
         Err(HeadError::Empty) => return incompatible(InitMismatch::NotInit),
         Err(e) => return Err(e.into()),
@@ -219,22 +269,23 @@ pub(crate) fn check_init(
     if len > crate::ott::MAX_SEGMENT_BYTES {
         return incompatible(InitMismatch::Unreadable);
     }
-    let mut bytes = BmffBytes::new(&src, cancel);
+    let mut bytes = BmffBytes::new(src, cancel);
+    if src.locality() == Locality::Remote {
+        bytes = bytes.read_ahead(64 << 10);
+    }
     bytes.keep(0, head);
+    let header = |at: u64| match read_header(&bytes, at, len) {
+        Ok(Some(h)) if !h.size_invalid() && h.size >= u64::from(h.header_len) => Ok(Some(h)),
+        Ok(_) | Err(ReadError::Eof | ReadError::Invalid) => Ok(None),
+        Err(e) => Err(read_failure(&bytes, &e)),
+    };
     // `moov` en tête, derrière `ftyp`, `free`, `skip`.
     let mut at = 0u64;
     let mut moov = None;
     for _ in 0..=INIT_LEAD_BOXES {
-        let h = match read_header(&bytes, at, len) {
-            Ok(Some(h)) => h,
-            Ok(None) | Err(ReadError::Eof | ReadError::Invalid) => break,
-            Err(e @ (ReadError::Cancelled | ReadError::Io { .. })) => {
-                return Err(read_failure(&bytes, &e));
-            }
-        };
-        if h.size_invalid() || h.size < u64::from(h.header_len) {
+        let Some(h) = header(at)? else {
             break;
-        }
+        };
         match &h.kind {
             b"moov" => {
                 moov = Some(h);
@@ -250,6 +301,23 @@ pub(crate) fn check_init(
     if moov.size > limits.max_box_bytes || moov.end() > len {
         return incompatible(InitMismatch::Unreadable);
     }
+    // Rien d'un fichier complet après le `moov` : ni `moof`, ni `mdat` à échantillons.
+    let mut at = moov.end();
+    for _ in 0..limits.max_boxes {
+        let Some(h) = header(at)? else {
+            break;
+        };
+        let payload = h.size.saturating_sub(u64::from(h.header_len));
+        match &h.kind {
+            b"moof" => return incompatible(InitMismatch::NotInit),
+            b"mdat" if payload > 0 => return incompatible(InitMismatch::NotInit),
+            _ => {}
+        }
+        if h.end() <= at {
+            break;
+        }
+        at = h.end();
+    }
     let parsed = (|| {
         bytes.fetch(0, moov.end())?;
         let tree = read_tree(&bytes, 0..moov.end(), limits, cancel)?;
@@ -263,20 +331,202 @@ pub(crate) fn check_init(
     if movie.moov.is_none() {
         return incompatible(InitMismatch::Unreadable);
     }
+    if movie.extends.as_ref().is_none_or(|e| e.trex.is_empty()) {
+        return incompatible(InitMismatch::NotInit);
+    }
+    Ok(movie)
+}
+
+/// Pistes `tracks` du fragment déclarées par l'init `movie` (`tkhd` et `trex`), vidéo d'un codec
+/// pris en charge ; rend la configuration des pistes vidéo à contrôler.
+fn declared_tracks(movie: &Movie, tracks: &[u32]) -> Result<Vec<TrackConf>, InitMismatch> {
+    let trex = |id: u32| {
+        movie
+            .extends
+            .iter()
+            .flat_map(|e| &e.trex)
+            .any(|t| t.track_id == id)
+    };
+    let mut videos = Vec::new();
     for &track in tracks {
         let Some(t) = movie.tracks.iter().find(|t| t.track_id == track) else {
-            return incompatible(InitMismatch::UnknownTrack { track });
+            return Err(InitMismatch::UnknownTrack { track });
         };
-        if &t.handler == b"vide" && video_conf(t).is_err() {
-            return incompatible(InitMismatch::Codec { track });
+        if !trex(track) {
+            return Err(InitMismatch::UnknownTrack { track });
+        }
+        if &t.handler == b"vide" {
+            videos.push(video_conf(t).map_err(|_| InitMismatch::Codec { track })?);
         }
     }
+    Ok(videos)
+}
+
+/// En-tête de la 1re unité d'un échantillon de `size` octets (tête `bytes`, préfixe de longueur
+/// `length_size`)
+/// plausible pour `codec` (Ruling 33) : bit interdit nul, longueur dans l'échantillon ; H.264 :
+/// IDR, tranche non IDR, SEI, SPS, PPS ou AUD ; HEVC : `nuh_layer_id` 0, `TemporalId` ≥ 1, IRAP
+/// (16 à 23), VPS, SPS, PPS, AUD ou SEI préfixe ; MPEG-2 (sans préfixe) : code de début.
+fn plausible(codec: Codec, length_size: u8, bytes: &[u8], size: u32) -> bool {
+    let n = usize::from(length_size);
+    if n == 0 {
+        return codec == Codec::Mpeg2 && bytes.starts_with(&[0, 0, 1]);
+    }
+    let Some(prefix) = bytes.get(..n) else {
+        return false;
+    };
+    let len = prefix.iter().fold(0u64, |a, &b| (a << 8) | u64::from(b));
+    let room = u64::from(size).saturating_sub(n as u64);
+    match codec {
+        Codec::H264 => {
+            let Some(&h) = bytes.get(n) else {
+                return false;
+            };
+            len >= 1 && len <= room && h & 0x80 == 0 && matches!(h & 0x1f, 1 | 5..=9)
+        }
+        Codec::Hevc => {
+            let (Some(&h0), Some(&h1)) = (bytes.get(n), bytes.get(n + 1)) else {
+                return false;
+            };
+            let kind = (h0 >> 1) & 0x3f;
+            let layer = ((h0 & 1) << 5) | (h1 >> 3);
+            len >= 2
+                && len <= room
+                && h0 & 0x80 == 0
+                && layer == 0
+                && h1 & 7 != 0
+                && matches!(kind, 16..=23 | 32..=35 | 39)
+        }
+        Codec::Mpeg2 => false,
+    }
+}
+
+/// Octets lus au plus en tête d'un échantillon pour le contrôle du codec.
+const CODEC_PROBE_BYTES: u32 = 16;
+
+/// Contrôle léger du codec (Ruling 33) : le 1er échantillon synchrone de chaque vidéo `videos`
+/// dans les fragments de `fragment` (lus avec les `trex` de `movie`, au plus
+/// [`MAX_CHECKED_FRAGMENTS`]) a un en-tête d'unité plausible pour le codec et la taille de
+/// préfixe de son entrée dans l'init. Une entrée chiffrée n'est pas lue (MP4.ENC.01) ; une
+/// vidéo sans échantillon synchrone n'est pas contrôlée.
+fn check_codecs(
+    fragment: &Source,
+    movie: &Movie,
+    videos: &[TrackConf],
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<(), OpenError> {
+    let len = fragment.len();
+    let mut bytes = BmffBytes::new(fragment, cancel);
+    if fragment.locality() == Locality::Remote {
+        bytes = bytes.read_ahead(64 << 10);
+    }
+    let mut reader = FragmentReader::new(Some(movie));
+    let mut left: Vec<&TrackConf> = videos.iter().collect();
+    let mut from = 0u64;
+    let mut seen = 0u32;
+    while !left.is_empty() && seen < MAX_CHECKED_FRAGMENTS && from < len {
+        let Some(frag) = reader
+            .next(&bytes, from, len, limits, cancel)
+            .map_err(|e| read_failure(&bytes, &e))?
+        else {
+            break;
+        };
+        seen += 1;
+        for traf in &frag.trafs {
+            let Some(pos) = left.iter().position(|c| c.track_id == traf.track_id) else {
+                continue;
+            };
+            let Some(sample) = traf.samples.iter().find(|s| s.sync) else {
+                continue;
+            };
+            let conf = left.remove(pos);
+            let Some(entry) = conf.entry(sample.entry) else {
+                return Err(OpenError::InitIncompatible(InitMismatch::CodecMismatch {
+                    track: traf.track_id,
+                }));
+            };
+            if entry.encrypted {
+                continue;
+            }
+            let n = sample.size.min(CODEC_PROBE_BYTES) as usize;
+            let mut head = vec![0u8; n];
+            match bytes.read_at(sample.offset, &mut head) {
+                Ok(()) => {}
+                // Échantillon hors du fichier (fragment coupé) : rien à juger.
+                Err(ReadError::Eof) => continue,
+                Err(e) => return Err(read_failure(&bytes, &e)),
+            }
+            // Longueur annoncée comparée à la taille de l'échantillon, pas à la tête lue.
+            if !plausible(conf.codec, entry.length_size, &head, sample.size) {
+                return Err(OpenError::InitIncompatible(InitMismatch::CodecMismatch {
+                    track: traf.track_id,
+                }));
+            }
+        }
+        from = frag.range.end.max(from.saturating_add(1));
+    }
     Ok(())
+}
+
+/// Vérifie que `init` (ouvert par `resolver`) est un segment d'initialisation compatible avec
+/// le fragment `fragment` de pistes `tracks` (voir le module) : init lu par
+/// [`read_init_movie`], pistes déclarées, codec contrôlé par [`check_codecs`].
+///
+/// # Errors
+/// `InitIncompatible` (raison), `NotFound`, `AccessDenied`, `Io` (refus du résolveur compris),
+/// `Abandoned`.
+pub(crate) fn check_init(
+    resolver: &dyn Resolver,
+    init: &Location,
+    (fragment, tracks): (&Source, &[u32]),
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<(), OpenError> {
+    let src = resolver.open(init).map_err(HeadError::from)?;
+    let movie = read_init_movie(&src, limits, cancel)?;
+    let videos = declared_tracks(&movie, tracks).map_err(OpenError::InitIncompatible)?;
+    check_codecs(fragment, &movie, &videos, limits, cancel)
+}
+
+/// L'init du fichier `path` déclare toutes les pistes `tracks` (lecture bornée comme
+/// [`check_init`], sans contrôle du codec).
+fn covers(path: &Path, tracks: &[u32], limits: &Limits, cancel: &AtomicBool) -> bool {
+    let Ok(file) = ma_io::FileSource::open(path) else {
+        return false;
+    };
+    read_init_movie(&Source::File(file), limits, cancel)
+        .is_ok_and(|m| declared_tracks(&m, tracks).is_ok())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nal_headers_checked_against_codec() {
+        // H.264 : IDR (0x65) de 10 octets dans un échantillon de 14.
+        let avc = [0, 0, 0, 10, 0x65, 0x88];
+        assert!(plausible(Codec::H264, 4, &avc, 14));
+        // Longueur au-delà de l'échantillon ; bit interdit ; type 0.
+        assert!(!plausible(Codec::H264, 4, &avc, 13));
+        assert!(!plausible(Codec::H264, 4, &[0, 0, 0, 1, 0xE5], 5));
+        assert!(!plausible(Codec::H264, 4, &[0, 0, 0, 1, 0x60], 5));
+        // Préfixe de 2 octets lu comme 4 : longueur démesurée.
+        assert!(!plausible(Codec::H264, 4, &[0, 10, 0x65, 0x88, 0, 0], 12));
+        // HEVC : IDR_W_RADL (19) couche 0, TemporalId 1 ; AUD (35) ; tranche TRAIL (1) refusée.
+        assert!(plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x26, 0x01], 7));
+        assert!(plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x46, 0x01], 7));
+        assert!(!plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x02, 0x01], 7));
+        // `nuh_layer_id` non nul, TemporalId nul.
+        assert!(!plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x26, 0x09], 7));
+        assert!(!plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x26, 0x00], 7));
+        // Une IDR H.264 lue comme HEVC (type 50) : refusée.
+        assert!(!plausible(Codec::Hevc, 4, &avc, 14));
+        // MPEG-2 : code de début.
+        assert!(plausible(Codec::Mpeg2, 0, &[0, 0, 1, 0xB3], 4));
+        assert!(!plausible(Codec::Mpeg2, 0, &[0, 0, 2, 0xB3], 4));
+    }
 
     #[test]
     fn mismatch_params() {
@@ -288,6 +538,11 @@ mod tests {
                 Some(7),
             ),
             (InitMismatch::Codec { track: 2 }, "codec", Some(2)),
+            (
+                InitMismatch::CodecMismatch { track: 3 },
+                "codec-mismatch",
+                Some(3),
+            ),
             (InitMismatch::Unreadable, "unreadable", None),
         ];
         for (m, reason, track) in all {

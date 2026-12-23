@@ -584,9 +584,10 @@ mp4-event-sample-invalid = Piste d'événements { $track } : l'échantillon { $s
 mp4-event-sample-too-large = Limite de l'analyseur atteinte : l'échantillon { $sample } de la piste d'événements { $track } fait { $size } octets, au-delà de { $limit } octets lus au plus ; ses événements ne sont pas relevés.
 mp4-fragment-no-init = Fragment ouvert sans son segment d'initialisation : ses boîtes, ses fragments et ses événements sont lus, mais aucune image ne peut l'être sans lui (piste(s) { $tracks }). Désignez son segment d'initialisation pour voir les images.
 mp4-init-incompatible = Segment d'initialisation refusé : { $reason ->
-        [not-init] ce n'est pas un segment d'initialisation (aucun moov en tête).
+        [not-init] ce n'est pas un segment d'initialisation (un moov de film fragmenté en tête, sans échantillons à sa suite, est attendu).
         [unknown-track] la piste { $track } du fragment n'y est pas déclarée.
         [codec] le codec vidéo de la piste { $track } n'est pas pris en charge.
+        [codec-mismatch] le codec qu'il déclare pour la piste { $track } ne correspond pas aux échantillons du fragment.
        *[unreadable] il n'a pas pu être lu (trop grand, coupé ou illisible).
     } Le fragment reste ouvert.
 mp4-sample-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } échantillons lus sur { $announced } annoncés ; la suite n'est pas lue.

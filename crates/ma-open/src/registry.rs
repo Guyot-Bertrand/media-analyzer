@@ -1084,8 +1084,8 @@ impl Registry {
             .map_err(HeadError::from)
             .map_err(OpenError::from)?;
         let tracks = fragment_tracks(&src, limits, &cancel)?;
+        check_init(&*input.resolver, init, (&src, &tracks), limits, &cancel)?;
         drop(src);
-        check_init(&*input.resolver, init, &tracks, limits, &cancel)?;
         crate::ott::open_single_fmp4(&self.bmff, frag_url, init_url, input, store)
     }
 }

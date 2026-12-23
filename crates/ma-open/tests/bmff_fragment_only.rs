@@ -227,6 +227,61 @@ fn incompatible_init_refused() {
     m.close();
 }
 
+/// Ruling 33 (I1) : un fichier complet (fMP4 à fragments, MP4 plat `faststart`) n'est pas un
+/// init, même avec un `moov` en tête qui déclare la piste du fragment.
+#[ma_trace::covers("MP4.FRAG.01")]
+#[test]
+fn full_file_as_init_refused() {
+    for name in ["fmp4_ref", "mp4_h264_aac"] {
+        let r = with_init(&corpus_file(name));
+        assert!(
+            matches!(r, Err(OpenError::InitIncompatible(InitMismatch::NotInit))),
+            "{name} : {:?}",
+            r.err()
+        );
+    }
+}
+
+/// `bytes` avec chaque `track_ID` de `tkhd` (v0) et de `trex` passé de `from` à `to`.
+fn renumber(mut bytes: Vec<u8>, from: u32, to: u32) -> Vec<u8> {
+    let mut patched = 0;
+    for k in 0..bytes.len().saturating_sub(24) {
+        let at = match &bytes[k..k + 4] {
+            b"tkhd" if bytes[k + 4] == 0 => k + 16,
+            b"tkhd" => k + 24,
+            b"trex" => k + 8,
+            _ => continue,
+        };
+        if bytes[at..at + 4] == from.to_be_bytes() {
+            bytes[at..at + 4].copy_from_slice(&to.to_be_bytes());
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 2, "tkhd et trex");
+    bytes
+}
+
+/// Ruling 33 (I2) : init HEVC de même `track_ID` pour un fragment H.264 : refusé.
+#[ma_trace::covers("MP4.FRAG.01")]
+#[test]
+fn other_codec_init_refused() {
+    let bad = std::fs::read(corpus_annex("frag_lone", "frag_lone_bad_init.mp4")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hevc = dir.path().join("hevc_init.mp4");
+    std::fs::write(&hevc, renumber(bad, 2, 1)).unwrap();
+    let r = with_init(&hevc);
+    assert!(
+        matches!(
+            r,
+            Err(OpenError::InitIncompatible(InitMismatch::CodecMismatch {
+                track: 1
+            }))
+        ),
+        "{:?}",
+        r.err()
+    );
+}
+
 /// Fragment par URL (serveur de test local), init par chemin : refus typé du résolveur, même
 /// avec un résolveur qui ouvre les fichiers (règle d'origine, Ruling 11 de M8a).
 #[test]
@@ -306,4 +361,38 @@ fn suggest_init_in_same_folder() {
     assert_eq!(suggest_init(&frag), Some(d.join("init.mp4")));
     // Dossier absent : rien.
     assert_eq!(suggest_init(&d.join("absent").join("x.m4s")), None);
+}
+
+/// Ruling 33 : d'abord un init qui déclare les pistes du fragment, puis le plus long préfixe de
+/// nom commun avec le fragment, puis l'ordre alphabétique.
+#[test]
+fn suggest_init_prefers_covering_then_prefix() {
+    // Corpus : `frag_lone_init.mp4`, pas `frag_lone_bad_init.mp4` (alphabétiquement avant).
+    let frag = corpus_file("frag_lone");
+    let good = corpus_annex("frag_lone", "frag_lone_init.mp4");
+    assert_eq!(suggest_init(&frag), Some(good.clone()));
+    let m = lone();
+    wait_end(&m).unwrap();
+    assert_eq!(
+        m.fragment_only().unwrap().suggested_init.as_ref(),
+        Some(&good)
+    );
+    m.close();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let seg = d.join("v1_seg3.m4s");
+    std::fs::copy(&frag, &seg).unwrap();
+    // Préfixe seul (aucun candidat ne déclare la piste) : `v1_` l'emporte.
+    std::fs::write(d.join("a_init.mp4"), b"x").unwrap();
+    std::fs::write(d.join("v1_init.mp4"), b"x").unwrap();
+    std::fs::write(d.join("init.mp4"), b"x").unwrap();
+    assert_eq!(suggest_init(&seg), Some(d.join("v1_init.mp4")));
+    // Un init qui déclare la piste passe devant, quel que soit son nom.
+    std::fs::copy(&good, d.join("z_init.mp4")).unwrap();
+    std::fs::copy(
+        corpus_annex("frag_lone", "frag_lone_bad_init.mp4"),
+        d.join("v1_seg_init.mp4"),
+    )
+    .unwrap();
+    assert_eq!(suggest_init(&seg), Some(d.join("z_init.mp4")));
 }

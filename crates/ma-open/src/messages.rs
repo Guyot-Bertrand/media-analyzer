@@ -406,8 +406,8 @@ pub(crate) const MP4_FRAGMENT_NO_INIT: MsgDef = MsgDef {
 };
 
 /// Segment d'initialisation désigné refusé (`OpenError::InitIncompatible`) : `reason` vaut
-/// `not-init`, `unknown-track`, `codec` ou `unreadable` (`InitMismatch::reason`) ; `track` : piste
-/// du fragment en cause (`unknown-track`, `codec`).
+/// `not-init`, `unknown-track`, `codec`, `codec-mismatch` ou `unreadable` (`InitMismatch::reason`) ;
+/// `track` : piste du fragment en cause (`unknown-track`, `codec`, `codec-mismatch`).
 pub(crate) const MP4_INIT_INCOMPATIBLE: MsgDef = MsgDef {
     id: "mp4-init-incompatible",
     params: &["reason", "track"],
