@@ -108,6 +108,7 @@ pub use ott::{
 pub use report::{
     BoxPosView, CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter,
     ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
+    SegmentUnit, SegmentUnitKind,
 };
 pub use session::{
     Answer, ArrivalSource, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState,

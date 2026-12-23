@@ -1747,16 +1747,34 @@ export type FrameRef = { video: number, decode_idx: number, pres_idx: number | n
 export type CauseRef = { "type": "indicator", indicator: TrIndicatorCode, packet: number, } | { "type": "transport_loss", packet: number, };
 
 /**
+ * Nature d'un [`SegmentUnit`].
+ */
+export type SegmentUnitKind = "segment" | "fragment";
+
+/**
+ * Segment d'une position MP4 : segment d'une variante (numéro de séquence de sa table) ou
+ * fragment d'un fMP4 local (`sequence_number` de son `mfhd`, sinon son rang), comme dans la
+ * table des segments.
+ */
+export type SegmentUnit = { kind: SegmentUnitKind, number: number, };
+
+/**
  * Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
  * cause (« moov/trak[1]/mdia/minf/stbl/stsz », rangs entre crochets quand ils sont non nuls)
- * et son offset. Le segment éventuel est celui de `ReportRow::segment`, jamais répété ici.
+ * et son offset. Le segment éventuel est celui de `ReportRow::segment` (son rang), jamais répété
+ * ici ; `unit` en donne le numéro à montrer.
  */
 export type BoxPosView = { path: string,
 /**
  * Offset de la boîte : relatif au début du segment de `ReportRow::segment` s'il y en a un,
  * absolu sinon.
  */
-offset: number, };
+offset: number,
+/**
+ * Ajout v1 (M8b, Tâche 19) : segment de `ReportRow::segment` tel qu'il se montre
+ * (« seg. 392 + 0x9C », « fragment 4 + 0x9C ») ; absent avec `ReportRow::segment`.
+ */
+unit?: SegmentUnit, };
 
 /**
  * Ligne du rapport.

@@ -67,8 +67,8 @@ use super::{
     EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
     ManifestText, NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName,
     OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
-    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow,
-    VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
+    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind,
+    SegmentView, VariantSummaryRow, VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -265,6 +265,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ReportFrom,
     FrameRef,
     CauseRef,
+    SegmentUnitKind,
+    SegmentUnit,
     BoxPosView,
     ReportRow,
     ReportPage,

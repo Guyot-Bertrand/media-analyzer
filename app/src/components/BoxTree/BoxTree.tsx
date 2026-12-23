@@ -16,6 +16,7 @@
 // sur une ligne de table (`useShortcuts` sur le détail).
 import {
   SEARCH_PAGE,
+  type BoxDetail as BoxDetailValue,
   type BoxGroupView,
   type BoxPage,
   type BoxScopeRef,
@@ -35,8 +36,8 @@ import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { Led, LED_LABEL_IDS } from "../Led/Led";
 import { scrollTopFor, windowFor } from "../ReportTable/pages";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { BoxDetail, GroupDetail, type FrameLink, type TableApi } from "./BoxDetail";
-import { LED_OF_SEVERITY, crumbOf, familyOf, isEventBox, isFaultWord, noteInt, parseGoto, pathKey, stateWord } from "./boxes";
+import { BoxDetail, GroupDetail, type EditTimes, type FrameLink, type TableApi } from "./BoxDetail";
+import { LED_OF_SEVERITY, crumbOf, familyOf, intOf, isEventBox, isFaultWord, noteInt, parseGoto, pathKey, stateWord } from "./boxes";
 import "./BoxTree.css";
 
 /** Raccourcis de la vue Boîtes (maquette, F21) ; l'onglet garde `Alt+n` d'après son rang. */
@@ -93,7 +94,8 @@ export interface BoxTreeProps {
   fragmented?: boolean;
   /** Vidéo (identifiant des requêtes d'image) d'une piste, par son track_ID ; liens des tables. */
   trackVideo?: (trackId: number) => number | null;
-  /** 1re image (ordre de décodage) du segment de la portée : liens d'un `trun`. */
+  /** 1re image (ordre de décodage) du segment de la portée, ou 0 pour un fragment ouvert seul :
+   * liens des `trun` du 1er `moof`. */
   firstFrame?: number | null;
   /** Boîte à montrer (rapport), par son offset dans la portée. */
   target?: { offset: number; nonce: number } | null;
@@ -177,15 +179,20 @@ export function BoxTree({
 
   // Groupes (Q4 · B) : `null` tant qu'ils ne sont pas lus ou sans groupement (liste à plat).
   const [groups, setGroups] = useState<BoxGroupView[] | null>(null);
+  // Groupes tels que lus, et leur lecture : toute boîte à montrer (rapport, recherche, « Aller à »)
+  // attend la réponse de `box_groups`, sans quoi elle parcourrait la liste à plat des fragments.
+  const groupsRef = useRef<BoxGroupView[] | null>(null);
+  const groupsReady = useRef<Promise<void>>(Promise.resolve());
   const subs = useRef(new Map<number, BoxGroupView[] | "loading">());
   useEffect(() => {
     if (initial === undefined) void load("", [], 0);
     if (!grouped) return;
     const signal = alive.current.signal;
-    client.query("box_groups", { session, scope }, { signal }).then(
+    groupsReady.current = client.query("box_groups", { session, scope }, { signal }).then(
       (g) => {
         // Un groupe sans rang (boîte irrégulière) : liste à plat (m-b de la Tâche 17b).
         if (g.groups.length === 0 || g.groups.some((x) => x.first_rank === null || x.end_rank === null)) return;
+        groupsRef.current = g.groups;
         setGroups(g.groups);
         const end = g.groups.at(-1)?.end_rank ?? null;
         if (end !== null) void load(AFTER, [], end);
@@ -194,6 +201,17 @@ export function BoxTree({
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- une fois par portée (la vue est remontée par sa clé)
   }, []);
+
+  /** 1er rang d'un niveau de la portée : groupe (`g:3`) ou sous-groupe (`g:3.2`), suite des groupes. */
+  const levelStart = (key: string): number => {
+    if (key === AFTER) return groupsRef.current?.at(-1)?.end_rank ?? 0;
+    const m = /^g:(\d+)(?:\.(\d+))?$/.exec(key);
+    if (m === null) return 0;
+    const g = groupsRef.current?.find((x) => x.index === Number(m[1]));
+    if (m[2] === undefined) return g?.first_rank ?? 0;
+    const list = subs.current.get(Number(m[1]));
+    return (Array.isArray(list) ? list.find((x) => x.index === Number(m[2]))?.first_rank : null) ?? 0;
+  };
 
   const loadSubs = useCallback(
     async (g: BoxGroupView): Promise<BoxGroupView[]> => {
@@ -425,9 +443,12 @@ export function BoxTree({
 
   // Montrer une boîte : ses parents lus et ouverts (groupe compris), elle sélectionnée.
   const reveal = useCallback(
-    async (path: number[], fragment: number | null): Promise<boolean> => {
+    async (path: number[], fragment: number | null, signal: AbortSignal, unfold = false): Promise<boolean> => {
       const top = path[0];
       if (top === undefined) return false;
+      await groupsReady.current;
+      if (signal.aborted) return false;
+      const groups = groupsRef.current;
       const opened: string[] = [];
       let ok: boolean;
       if (groups !== null) {
@@ -461,22 +482,27 @@ export function BoxTree({
         opened.push(pathKey(parent));
         ok = await ensure(pathKey(parent), parent, path[k] ?? 0, 0);
       }
-      if (!ok || alive.current.signal.aborted) return false;
+      if (!ok || signal.aborted || alive.current.signal.aborted) return false;
+      const found = boxAt(path);
+      if (found === null) return false;
+      const key = pathKey(path);
+      // Boîte du rapport : sélectionnée et dépliée (HANDOFF).
+      if (unfold && found.box.has_children) {
+        opened.push(key);
+        if (!levels.current.has(key)) void load(key, path, 0);
+      }
       setExpanded((cur) => {
         const next = new Set(cur);
         for (const k of opened) next.add(k);
         return next;
       });
-      const found = boxAt(path);
-      if (found === null) return false;
-      const key = pathKey(path);
       setActive(key);
       setActiveBox(found.box);
       setActiveGroup(null);
       pendingScroll.current = key;
       return true;
     },
-    [groups, ensure, loadSubs, boxAt],
+    [ensure, loadSubs, boxAt, load],
   );
 
   // Notice de la barre d'outils (« Aller à », recherche).
@@ -496,7 +522,7 @@ export function BoxTree({
       }
       const hit = pageOf.hits[i - p * SEARCH_PAGE];
       const place = pageOf.places[i - p * SEARCH_PAGE];
-      if (hit !== undefined) await reveal(hit, place?.fragment ?? null);
+      if (hit !== undefined) await reveal(hit, place?.fragment ?? null, alive.current.signal);
     },
     [client, session, scope, reveal],
   );
@@ -546,7 +572,7 @@ export function BoxTree({
       }
       try {
         const loc = await client.query("box_goto", { session, scope, target: at }, { signal: alive.current.signal });
-        if (loc === null || !(await reveal(loc.path, loc.fragment))) setNotice(t("box-goto-none"));
+        if (loc === null || !(await reveal(loc.path, loc.fragment, alive.current.signal))) setNotice(t("box-goto-none"));
       } catch (e) {
         if (!isAbort(e)) setNotice(failureText(asFailure(e)).message);
       }
@@ -555,25 +581,32 @@ export function BoxTree({
   );
 
   // Boîte demandée par le rapport : cherchée par son offset.
+  // Servie une seule fois, une fois finie : une lecture interrompue (démontage) est reprise.
   const servedTarget = useRef<number | null>(null);
   useEffect(() => {
     if (target === null || servedTarget.current === target.nonce) return;
-    servedTarget.current = target.nonce;
-    const signal = alive.current.signal;
+    const ctrl = new AbortController();
+    const signal = ctrl.signal;
+    const done = (): void => {
+      servedTarget.current = target.nonce;
+      onTargetServed?.();
+    };
     client
       .query("box_goto", { session, scope, target: { type: "offset", offset: target.offset } }, { signal })
-      .then((loc) => (loc === null ? false : reveal(loc.path, loc.fragment)))
+      .then((loc) => (loc === null ? false : reveal(loc.path, loc.fragment, signal, true)))
       .then(
         (ok) => {
-          if (!ok && !signal.aborted) setNotice(t("box-goto-none"));
-          onTargetServed?.();
+          if (signal.aborted) return;
+          if (!ok) setNotice(t("box-goto-none"));
+          done();
         },
         (e: unknown) => {
-          if (isAbort(e)) return;
+          if (isAbort(e) || signal.aborted) return;
           setNotice(failureText(asFailure(e)).message);
-          onTargetServed?.();
+          done();
         },
       );
+    return () => ctrl.abort();
   }, [target, client, session, scope, reveal, onTargetServed, t, failureText]);
 
   // Raccourcis de la barre d'outils : seulement le focus dans la vue (F21).
@@ -605,6 +638,34 @@ export function BoxTree({
     detailRef,
   );
 
+  // Échelles d'une liste d'édition (G4) : `mvhd` du film, `mdhd` et `stts` de sa piste, lus dans
+  // l'arbre (niveaux lus au besoin, sans les ouvrir).
+  const editTimes = useCallback(
+    async (box: BoxView, signal: AbortSignal): Promise<EditTimes> => {
+      const childOf = async (path: number[] | null, kind: string): Promise<BoxView | null> => {
+        if (path === null || signal.aborted) return null;
+        const key = pathKey(path);
+        if (levels.current.get(key)?.status !== "ready") await load(key, path, 0);
+        return levels.current.get(key)?.boxes.find((b) => b.kind === kind) ?? null;
+      };
+      const detailOf = (b: BoxView | null): Promise<BoxDetailValue | null> =>
+        b === null || signal.aborted ? Promise.resolve(null) : client.query("box_detail", { session, scope, path: b.path, from: 0, count: 1 }, { signal }).catch(() => null);
+      const field = (d: BoxDetailValue | null, name: string): number | null => intOf(d?.fields.find((f) => f.name === name)?.value);
+      const trak = box.path.length >= 3 ? box.path.slice(0, -2) : null;
+      const moov = trak !== null && trak.length >= 2 ? trak.slice(0, -1) : null;
+      const movie = field(await detailOf(await childOf(moov, "mvhd")), "timescale");
+      const mdia = await childOf(trak, "mdia");
+      const media = field(await detailOf(await childOf(mdia?.path ?? null, "mdhd")), "timescale");
+      const minf = await childOf(mdia?.path ?? null, "minf");
+      const stbl = await childOf(minf?.path ?? null, "stbl");
+      const stts = await detailOf(await childOf(stbl?.path ?? null, "stts"));
+      const col = stts?.entries?.columns.indexOf("sample_delta") ?? -1;
+      const delta = col < 0 ? null : intOf(stts?.entries?.rows[0]?.[col]);
+      return { movie, media, delta };
+    },
+    [client, session, scope, load],
+  );
+
   // Lien d'une ligne de table vers son image (`stsz`, `stss` d'un MP4 ; `trun` du 1er fragment d'un segment).
   const linkOf = (box: BoxView): FrameLink | null => {
     if (trackVideo === undefined || !["stsz", "stz2", "stss", "trun"].includes(box.kind)) return null;
@@ -616,7 +677,8 @@ export function BoxTree({
     const video = trackId === null ? null : trackVideo(trackId);
     if (video === null) return null;
     if (box.kind !== "trun") return scope.type === "file" ? { video, base: 0, by: box.kind === "stss" ? "value" : "index" } : null;
-    if (scope.type !== "segment" || firstFrame === null) return null;
+    // `trun` : dans un segment, ou dans un fragment ouvert seul (portée du fichier, 1re image 0).
+    if (firstFrame === null) return null;
     const firstMoof = levels.current.get("")?.boxes.find((b) => b.kind === "moof");
     if (firstMoof === undefined || firstMoof.path[0] !== box.path[0]) return null;
     let base = firstFrame;
@@ -675,8 +737,8 @@ export function BoxTree({
           if (r.type !== "status") return;
           const lv = levels.current.get(r.level);
           const last = lv?.boxes.at(-1)?.path.at(-1);
-          const g = groups?.find((x) => groupKey(x, null) === r.level);
-          void load(r.level, r.level.startsWith("g:") || r.level === AFTER || r.level === "" ? [] : r.level.split("/").map(Number), last === undefined ? (g?.first_rank ?? 0) : last + 1);
+          const top = r.level.startsWith("g:") || r.level === AFTER || r.level === "";
+          void load(r.level, top ? [] : r.level.split("/").map(Number), last === undefined ? levelStart(r.level) : last + 1);
         }}
         msg={msg}
         failureText={failureText}
@@ -839,6 +901,7 @@ export function BoxTree({
               link={linkOf(activeBox)}
               digits={digits}
               tableApi={tableApi}
+              editTimes={editTimes}
             />
           ) : activeGroup !== null ? (
             <GroupDetail label={groupLabel(activeGroup, t, l)} group={activeGroup} />

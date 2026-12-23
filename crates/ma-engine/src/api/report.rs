@@ -41,7 +41,8 @@ pub enum FamilyName {
 
 /// Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
 /// cause (« moov/trak[1]/mdia/minf/stbl/stsz », rangs entre crochets quand ils sont non nuls)
-/// et son offset. Le segment éventuel est celui de `ReportRow::segment`, jamais répété ici.
+/// et son offset. Le segment éventuel est celui de `ReportRow::segment` (son rang), jamais répété
+/// ici ; `unit` en donne le numéro à montrer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BoxPosView {
     pub path: String,
@@ -49,6 +50,29 @@ pub struct BoxPosView {
     /// absolu sinon.
     #[ts(type = "number")]
     pub offset: u64,
+    /// Ajout v1 (M8b, Tâche 19) : segment de `ReportRow::segment` tel qu'il se montre
+    /// (« seg. 392 + 0x9C », « fragment 4 + 0x9C ») ; absent avec `ReportRow::segment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unit: Option<SegmentUnit>,
+}
+
+/// Segment d'une position MP4 : segment d'une variante (numéro de séquence de sa table) ou
+/// fragment d'un fMP4 local (`sequence_number` de son `mfhd`, sinon son rang), comme dans la
+/// table des segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SegmentUnit {
+    pub kind: SegmentUnitKind,
+    #[ts(type = "number")]
+    pub number: u64,
+}
+
+/// Nature d'un [`SegmentUnit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentUnitKind {
+    Segment,
+    Fragment,
 }
 
 /// PID retenu par un filtre.

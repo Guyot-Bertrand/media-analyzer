@@ -42,6 +42,7 @@ export function BoxesView({ root, compact = false }: { root: StructureNode | nul
         grouped={source === "fmp4"}
         fragmented={source === "fmp4" || source === "fragment"}
         trackVideo={trackVideo}
+        firstFrame={source === "fragment" ? 0 : null}
         target={target}
         onTargetServed={served}
       />

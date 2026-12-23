@@ -18,7 +18,7 @@ import {
 import { useEffect, useId, useState, type JSX, type MutableRefObject } from "react";
 import { asFailure, isAbort } from "../../api/errors";
 import { formatHex } from "../../format/pid";
-import { formatInt } from "../../i18n/format";
+import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { beginNavigation, goToFrame } from "../../store/goto";
 import { useApp, useAppStore, useClient } from "../../store/context";
@@ -51,6 +51,7 @@ export function BoxDetail({
   link,
   digits,
   tableApi,
+  editTimes,
 }: {
   session: SessionId;
   scope: BoxScopeRef;
@@ -58,6 +59,8 @@ export function BoxDetail({
   link: FrameLink | null;
   digits: number;
   tableApi: MutableRefObject<TableApi | null>;
+  /** Échelles de temps d'une liste d'édition (`elst`), lues dans sa piste. */
+  editTimes?: (box: BoxView, signal: AbortSignal) => Promise<EditTimes>;
 }): JSX.Element {
   const t = useT();
   const msg = useMsg();
@@ -74,6 +77,18 @@ export function BoxDetail({
   const [mode, setMode] = useState<Mode | null>(null);
   const [bytesPage, setBytesPage] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  const [times, setTimes] = useState<EditTimes | null>(null);
+  useEffect(() => {
+    if (box.kind !== "elst" || editTimes === undefined) return;
+    const ctrl = new AbortController();
+    editTimes(box, ctrl.signal).then(
+      (v) => {
+        if (!ctrl.signal.aborted) setTimes(v);
+      },
+      () => undefined,
+    );
+    return () => ctrl.abort();
+  }, [box, editTimes]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -91,7 +106,8 @@ export function BoxDetail({
   const failure = state !== null && state.from === from ? state.error : null;
   const decoded = (d?.known ?? box.known) === "decoded";
   const hasTable = d?.entries !== null && d?.entries !== undefined;
-  const autoMode: Mode = !decoded ? "bytes" : hasTable && (d?.entries?.total ?? 0) > 1 ? "table" : "fields";
+  // Liste d'édition : toujours ses champs et son schéma G4 (D8), même à plusieurs entrées.
+  const autoMode: Mode = !decoded ? "bytes" : box.kind !== "elst" && hasTable && (d?.entries?.total ?? 0) > 1 ? "table" : "fields";
   const shown: Mode = mode ?? autoMode;
 
   const goImage = (decodeIdx: number): void => {
@@ -263,7 +279,7 @@ export function BoxDetail({
                 ))}
               </div>
             )}
-            {box.kind === "elst" && d.entries !== null && d.entries.rows.length > 0 && <EditList rows={d.entries.rows} columns={d.entries.columns} />}
+            {box.kind === "elst" && d.entries !== null && d.entries.rows.length > 0 && <EditList rows={d.entries.rows} columns={d.entries.columns} times={times} />}
           </>
         )}
       </div>
@@ -340,31 +356,112 @@ function BoxBytesView({
   );
 }
 
-/** Schéma de la liste d'édition (G4) : temps du média → temps de présentation, entrée par entrée. */
-function EditList({ rows, columns }: { rows: ParamValue[][]; columns: string[] }): JSX.Element {
+/** Échelles de temps d'une liste d'édition : film (`mvhd`), média (`mdhd`), durée d'une image (`stts`). */
+export interface EditTimes {
+  movie: number | null;
+  media: number | null;
+  delta: number | null;
+}
+
+/** Instant en secondes : « 0 », « 0,08 s », « 30:00,08 », « 1:30:00,08 ». */
+export function clockOf(s: number, l: "fr" | "en"): string {
+  if (s === 0) return "0";
+  if (Math.abs(s) < 60) return `${formatDecimal(s, 2, l)}\u00a0s`;
+  const cs = Math.round(s * 100);
+  const two = (n: number): string => String(n).padStart(2, "0");
+  const h = Math.floor(cs / 360_000);
+  const m = Math.floor(cs / 6_000) % 60;
+  const sec = Math.floor(cs / 100) % 60;
+  const head = h > 0 ? `${h}:${two(m)}` : String(m);
+  return `${head}:${two(sec)}${l === "fr" ? "," : "."}${two(cs % 100)}`;
+}
+
+/** Largeur du schéma (unités du `viewBox`). */
+const G4_W = 560;
+
+/**
+ * Schéma de la liste d'édition (G4, BoxTree.dc.html) : temps du média (échelle `mdhd`) en haut,
+ * temps de présentation (échelle du film) en bas, chaque édition reliée de l'un à l'autre, en
+ * secondes ; le début du média sauté (`media_time` de la 1re édition) dit en images décodées et non
+ * présentées (durée d'une image : `stts`). Sans échelle connue, les valeurs brutes.
+ */
+function EditList({ rows, columns, times }: { rows: ParamValue[][]; columns: string[]; times: EditTimes | null }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const dur = columns.indexOf("segment_duration");
-  const media = columns.indexOf("media_time");
-  const spans = rows.map((r) => ({ duration: intOf(r[dur]) ?? 0, media: intOf(r[media]) }));
-  const total = spans.reduce((a, s) => a + s.duration, 0);
+  const mediaCol = columns.indexOf("media_time");
+  const movieTs = times?.movie ?? null;
+  const mediaTs = times?.media ?? null;
+  const known = movieTs !== null && movieTs > 0 && mediaTs !== null && mediaTs > 0;
+  // Éditions en secondes (ou en unités brutes sans échelle) sur les deux axes.
+  const edits: { start: number; end: number; media: number | null; raw: number | null }[] = [];
+  for (const r of rows) {
+    const d = intOf(r[dur]) ?? 0;
+    const m = intOf(r[mediaCol]);
+    const length = known ? d / (movieTs ?? 1) : d;
+    const start = edits.at(-1)?.end ?? 0;
+    edits.push({ start, end: start + length, media: m === null || m < 0 ? null : known ? m / (mediaTs ?? 1) : m, raw: m });
+  }
+  const at = edits.at(-1)?.end ?? 0;
+  const shown = edits.filter((e) => e.media !== null);
+  const span = Math.max(at, ...shown.map((e) => (e.media ?? 0) + (e.end - e.start)), 1e-9);
+  const x = (v: number): number => (v / span) * G4_W;
+  const label = (from: number, to: number): string => (known ? t("box-g4-span", { from: clockOf(from, l), to: clockOf(to, l) }) : t("box-g4-span", { from: formatInt(from, l), to: formatInt(to, l) }));
+  const first = shown[0];
+  const skipRaw = first?.raw ?? 0;
+  const skipS = known && first !== undefined ? (first.media ?? 0) : null;
+  const pictures = times?.delta != null && times.delta > 0 && skipRaw > 0 ? Math.round(skipRaw / times.delta) : null;
+  const ms = skipS === null ? null : formatInt(Math.round(skipS * 1000), l);
+  const skipText =
+    skipRaw <= 0
+      ? null
+      : pictures !== null
+        ? t("box-g4-skip", { time: formatInt(skipRaw, l), n: pictures, count: formatInt(pictures, l) })
+        : ms !== null
+          ? t("box-g4-skip-time", { time: formatInt(skipRaw, l), ms })
+          : null;
+  const alt =
+    skipRaw > 0 && ms !== null && pictures !== null
+      ? t("box-g4-alt", { ms, n: pictures, count: formatInt(pictures, l) })
+      : t("box-g4-alt-plain", { n: rows.length, count: formatInt(rows.length, l) });
   return (
     <figure className="bx-g4" aria-label={t("box-g4")}>
       <figcaption>
         <b>{t("box-g4")}</b> <span>{t("box-g4-sub")}</span>
       </figcaption>
-      <div className="bx-g4-bar">
-        {spans.map((s, i) => (
-          <span
-            key={i}
-            className={s.media === -1 ? "bx-g4-seg bx-g4-seg--empty" : "bx-g4-seg"}
-            style={{ flexGrow: total === 0 ? 1 : Math.max(s.duration / total, 0.02) }}
-            title={s.media === -1 ? t("box-g4-empty", { duration: formatInt(s.duration, l) }) : t("box-g4-edit", { duration: formatInt(s.duration, l), media: formatInt(s.media ?? 0, l) })}
-          >
-            {s.media === -1 ? t("box-g4-empty-short") : formatInt(s.media ?? 0, l)}
-          </span>
-        ))}
-      </div>
+      <svg role="img" aria-label={alt} width="100%" height="104" viewBox={`0 0 ${G4_W} 104`} preserveAspectRatio="none" className="bx-g4-svg">
+        <text x="0" y="12" className="bx-g4-axis">
+          {mediaTs !== null ? t("box-g4-media", { timescale: formatInt(mediaTs, l) }) : t("box-g4-media-plain")}
+        </text>
+        <rect x="0" y="18" width={G4_W} height="14" rx="2" className="bx-g4-track" />
+        {first !== undefined && (first.media ?? 0) > 0 && <rect x="0" y="18" width={x(first.media ?? 0)} height="14" rx="2" className="bx-g4-skipped" />}
+        {edits.map((e, i) =>
+          e.media === null ? (
+            <rect key={`p${i}`} x={x(e.start)} y="72" width={Math.max(x(e.end) - x(e.start), 1)} height="14" rx="2" className="bx-g4-track" />
+          ) : (
+            <g key={`e${i}`}>
+              <rect x={x(e.media)} y="18" width={Math.max(x(e.end - e.start), 1)} height="14" rx="2" className="bx-g4-edit" />
+              <polygon points={`${x(e.media)},32 ${x(e.media + e.end - e.start)},32 ${x(e.end)},72 ${x(e.start)},72`} className="bx-g4-link" />
+              <line x1={x(e.media)} y1="32" x2={x(e.start)} y2="72" className="bx-g4-line" />
+              <rect x={x(e.start)} y="72" width={Math.max(x(e.end) - x(e.start), 1)} height="14" rx="2" className="bx-g4-edit" />
+              <text x={x(e.media) + 4} y="29" className="bx-g4-label">
+                {label(e.media, e.media + e.end - e.start)}
+              </text>
+              <text x={x(e.start) + 4} y="83" className="bx-g4-label">
+                {label(e.start, e.end)}
+              </text>
+            </g>
+          ),
+        )}
+        <text x="0" y="100" className="bx-g4-axis">
+          {t("box-g4-pres")}
+        </text>
+        {skipText !== null && first !== undefined && (
+          <text x={x(first.media ?? 0) + 4} y="48" className="bx-g4-skip">
+            {skipText}
+          </text>
+        )}
+      </svg>
     </figure>
   );
 }

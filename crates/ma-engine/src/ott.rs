@@ -26,8 +26,8 @@ use crate::api::{
     EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText, NodeKind,
     NodeState, OttEventBucket, OttFormatName, OttMarks, PsiPacketView, RenditionKindName,
     RenditionSummaryRow, RequestField, SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage,
-    SegmentStateName, SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow,
-    VariantsSummary,
+    SegmentStateName, SegmentUnit, SegmentUnitKind, SegmentView, Structure, StructureNode,
+    UnsupportedReason, VariantSummaryRow, VariantsSummary,
 };
 use crate::convert;
 use crate::manifest_state::{ManifestState, segment_of, variant_of};
@@ -120,8 +120,12 @@ pub(crate) fn message_segment(
     params: &[(String, Param)],
     offset: Option<u64>,
 ) -> Option<u32> {
-    // fMP4 local (M8b) : le fragment qui contient la position.
+    // fMP4 local (M8b) : le fragment qui contient la position. Fragment ouvert seul (Tâche 19) :
+    // aucun segment (pas de table des segments à l'écran), position absolue.
     if let Some(b) = crate::bmff::local_fragments(media) {
+        if matches!(crate::bmff::kind_of(media), ma_open::BmffKind::Fragment) {
+            return None;
+        }
         return b.fragments().locate(offset?);
     }
     let ott = media.ott()?;
@@ -153,21 +157,38 @@ pub(crate) fn message_box_pos(
 ) -> Option<BoxPosView> {
     let path = text_param(params, "box").filter(|p| !p.is_empty())?;
     let offset = offset?;
-    let start = match segment {
-        // fMP4 local (M8b) : relatif au début du fragment.
+    let (start, unit) = match segment {
+        // fMP4 local (M8b) : relatif au début du fragment ; son numéro comme dans la table des
+        // segments (`fragment_segments`).
         Some(s) => {
             if let Some(b) = crate::bmff::local_fragments(media) {
-                b.fragment_row(s)?.range.start
+                let r = b.fragment_row(s)?;
+                let number = r.sequence.map_or(u64::from(r.index), u64::from);
+                (
+                    r.range.start,
+                    Some(SegmentUnit {
+                        kind: SegmentUnitKind::Fragment,
+                        number,
+                    }),
+                )
             } else {
                 let ott = media.ott()?;
-                ott.table.as_ref()?.rows(s, 1).first()?.virt.start
+                let row = ott.table.as_ref()?.rows(s, 1).first()?.clone();
+                (
+                    row.virt.start,
+                    Some(SegmentUnit {
+                        kind: SegmentUnitKind::Segment,
+                        number: row.seq,
+                    }),
+                )
             }
         }
-        None => 0,
+        None => (0, None),
     };
     Some(BoxPosView {
         path: path.to_owned(),
         offset: offset.saturating_sub(start),
+        unit,
     })
 }
 

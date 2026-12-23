@@ -242,6 +242,93 @@ describe("boxes view", () => {
     expect(paths[0]?.dataset["path"]).toBe(String(3602 + 3 * 600));
   });
 
+  test("retry on a ten-minute group reads again from its first rank", async () => {
+    covers("UI.BOX.01");
+    const hour: BoxGroupView = { index: 0, kind: "hour", start_s: 0, first: 0, count: 1800, led: null, first_rank: 2, end_rank: 3602 };
+    const tens: BoxGroupView[] = Array.from({ length: 6 }, (_, k) => ({
+      index: k,
+      kind: "ten_minutes",
+      start_s: k * 600,
+      first: k * 300,
+      count: 300,
+      led: null,
+      first_rank: 2 + k * 600,
+      end_rank: 2 + (k + 1) * 600,
+    }));
+    let fail = true;
+    const transport = new FakeTransport()
+      .on("box_groups", (r) => ({ type: "ready", session: r.session, value: { groups: r.group === 0 ? tens : r.group == null ? [hour] : [] } }))
+      .on("boxes", (r) => {
+        const from = r.from ?? 0;
+        if (from === 0) return { type: "ready", session: r.session, value: page([box("ftyp", [0], 0, 28), box("moov", [1], 28, 900)], true) };
+        if (from === 1202 && fail) {
+          fail = false;
+          return { type: "internal", message: { id: "err-internal-x", params: [] } };
+        }
+        if (from >= 3602) return { type: "ready", session: r.session, value: page([]) };
+        return { type: "ready", session: r.session, value: page(Array.from({ length: 600 }, (_, k) => box(k % 2 === 0 ? "moof" : "mdat", [from + k], from * 1_000 + k, 1_000)), true) };
+      })
+      .on("box_detail", (r) => ({ type: "ready", session: r.session, value: detail("moof", 0, 1_000) }));
+    const root = syntheticMp4Tree({ kind: "fragmented", fragments: 1800 }).root;
+    renderWithApp(<BoxesView root={root} />, { transport, state: READY });
+    await waitFor(() => expect(screen.getAllByTestId("box-group")).toHaveLength(1));
+    fireEvent.click(within(screen.getAllByTestId("box-group")[0] as HTMLElement).getByTestId("box-caret"));
+    await waitFor(() => expect(screen.getAllByTestId("box-group")).toHaveLength(7));
+    fireEvent.click(within(screen.getAllByTestId("box-group")[3] as HTMLElement).getByTestId("box-caret"));
+    fireEvent.click(await screen.findByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(kinds()).toContain("moof"));
+    expect(calls<BoxesRequest>(transport, "boxes").map((r) => r.from ?? 0)).toEqual([0, 3602, 1202, 1202]);
+    expect(rows().find((r) => r.dataset["kind"] === "moof")?.dataset["path"]).toBe("1202");
+  });
+
+  test("a target served before the groups arrive waits for them: never the flat list of fragments", async () => {
+    covers("UI.BOX.01");
+    const groups: BoxGroupView[] = [0, 1].map((i) => ({
+      index: i,
+      kind: "hour",
+      start_s: i * 3600,
+      first: i * 1800,
+      count: 1800,
+      led: null,
+      first_rank: 2 + i * 3600,
+      end_rank: 2 + (i + 1) * 3600,
+    }));
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const transport = new FakeTransport()
+      .on("box_groups", async (r) => {
+        await held;
+        return { type: "ready", session: r.session, value: { groups: r.group == null ? groups : [] } };
+      })
+      .on("boxes", (r) => {
+        const from = r.from ?? 0;
+        if (from >= 7202) return { type: "ready", session: r.session, value: page([box("mfra", [7202], 9_000_000, 100)]) };
+        const boxes = Array.from({ length: 2000 }, (_, k) => {
+          const rank = from + k;
+          return rank === 0 ? box("ftyp", [0], 0, 28) : rank === 1 ? box("moov", [1], 28, 900) : box(rank % 2 === 0 ? "moof" : "mdat", [rank], 1_000 + rank * 1_000, 1_000);
+        });
+        return { type: "ready", session: r.session, value: page(boxes, true) };
+      })
+      .on("box_detail", (r) => ({ type: "ready", session: r.session, value: detail("mfra", 9_000_000, 100) }))
+      .on("box_goto", (r) => ({ type: "ready", session: r.session, value: { path: [7202], offset: 9_000_000, fragment: null } }));
+    const root = syntheticMp4Tree({ kind: "fragmented", fragments: 3600 }).root;
+    const { store } = renderWithApp(<BoxesView root={root} />, { transport, state: READY });
+    act(() => store.getState().showBox(FILE, 9_000_000));
+    await waitFor(() => expect(calls(transport, "box_goto")).toHaveLength(1));
+    // Les groupes ne sont pas là : aucune page lue au-delà de la 1re.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls<BoxesRequest>(transport, "boxes").map((r) => r.from ?? 0)).toEqual([0]);
+    await act(async () => {
+      release();
+      await held;
+    });
+    await waitFor(() => expect(selectedPath()).toBe("7202"));
+    expect(calls<BoxesRequest>(transport, "boxes").every((r) => (r.from ?? 0) === 0 || (r.from ?? 0) === 7202)).toBe(true);
+    expect(screen.queryByTestId("box-notice")).toBeNull();
+  });
+
   test("a box asked for by the report is found by its offset and selected", async () => {
     covers("MP4.CHECK.01");
     const transport = mp4Engine();

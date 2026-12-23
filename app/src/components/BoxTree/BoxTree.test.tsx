@@ -1,7 +1,7 @@
 // Arbre des boîtes (BoxTree.dc.html, UI.BOX.01) : filles lues à l'ouverture d'un nœud, détail en
 // modes Champs / Table / Octets, tables paginées par 200, octets par 4 Kio, états en mots (Q3 · A),
 // LED d'un champ fautif, clavier (← → replient et déplient, Page préc. / suiv., Entrée → image).
-import type { BoxBytesRequest, BoxDetailRequest, BoxesRequest, MsgRef } from "@contract";
+import type { BoxBytesRequest, BoxDetail as BoxDetailValue, BoxDetailRequest, BoxesRequest, MsgRef } from "@contract";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
@@ -274,6 +274,92 @@ describe("box tree", () => {
     await waitFor(() => expect(screen.getByTestId("box-warning")).toHaveAttribute("data-led", "error"));
     expect(screen.getByTestId("box-warning")).toHaveTextContent("Nombre d'entrées");
     expect(screen.queryAllByTestId("box-field")).toEqual([]);
+  });
+
+  test("a lone fragment's first trun leads to its pictures from picture 0; a later moof's does not", async () => {
+    covers("UI.BOX.01");
+    const trak: MsgRef = { id: "box-note-track", params: [["id", { type: "uint", value: 1 }]] };
+    const samples: MsgRef = { id: "box-note-samples", params: [["count", { type: "uint", value: 450 }]] };
+    const levels: Record<string, ReturnType<typeof page>> = {
+      "": page([box("moof", [0], 0, 1_000), box("mdat", [1], 1_000, 50_000), box("moof", [2], 51_000, 1_000)]),
+      "0": page([box("traf", [0, 0], 8, 900, { note: trak })]),
+      "0/0": page([box("trun", [0, 0, 0], 16, 800, { note: samples })]),
+      "2": page([box("traf", [2, 0], 51_008, 900, { note: trak })]),
+      "2/0": page([box("trun", [2, 0, 0], 51_016, 800, { note: samples })]),
+    };
+    const transport = new FakeTransport()
+      .on("boxes", (r) => ({ type: "ready", session: r.session, value: levels[r.path.join("/")] ?? page([]) }))
+      .on("box_detail", (r) => ({ type: "ready", session: r.session, value: trunDetail(r.from, r.count) }));
+    renderWithApp(
+      <BoxTree session={1} scope={{ type: "file" }} rootLabel="lone.m4s" firstFrame={0} trackVideo={(id) => (id === 1 ? SYNTHETIC_VIDEO : null)} />,
+      { transport, state: READY },
+    );
+    await waitFor(() => expect(kinds()).toEqual(["moof", "mdat", "moof"]));
+    const open = async (path: string): Promise<void> => {
+      const r = rows().find((x) => x.dataset["path"] === path) as HTMLElement;
+      fireEvent.click(within(r).getByTestId("box-caret"));
+      await waitFor(() => expect(rows().some((x) => x.dataset["path"] === `${path}/0`)).toBe(true));
+    };
+    await open("0");
+    await open("0/0");
+    fireEvent.click(rows().find((x) => x.dataset["path"] === "0/0/0") as HTMLElement);
+    const table = await screen.findByRole("table", { name: "trun" });
+    expect(within(table).getAllByRole("button", { name: /Aller à cette image/ })[3]).toHaveTextContent("3");
+    await open("2");
+    await open("2/0");
+    fireEvent.click(rows().find((x) => x.dataset["path"] === "2/0/0") as HTMLElement);
+    await waitFor(() => expect(screen.getByRole("table", { name: "trun" })).not.toBe(table));
+    expect(within(screen.getByRole("table", { name: "trun" })).queryAllByRole("button", { name: /Aller à cette image/ })).toEqual([]);
+  });
+
+  test("elst opens on its fields with the G4 diagram: media and presentation times in seconds, pictures skipped", async () => {
+    covers("UI.BOX.01");
+    const levels: Record<string, ReturnType<typeof page>> = {
+      "": page([box("ftyp", [0], 0, 32), box("moov", [1], 32, 5_000)]),
+      "1": page([box("mvhd", [1, 0], 40, 108), box("trak", [1, 1], 148, 4_000)]),
+      "1/1": page([box("tkhd", [1, 1, 0], 156, 92), box("edts", [1, 1, 1], 248, 36, { has_children: true }), box("mdia", [1, 1, 2], 284, 3_000)]),
+      "1/1/1": page([box("elst", [1, 1, 1, 0], 256, 28)]),
+      "1/1/2": page([box("mdhd", [1, 1, 2, 0], 292, 32), box("minf", [1, 1, 2, 1], 324, 2_000)]),
+      "1/1/2/1": page([box("stbl", [1, 1, 2, 1, 0], 332, 1_900)]),
+      "1/1/2/1/0": page([box("stts", [1, 1, 2, 1, 0, 0], 340, 24)]),
+    };
+    const uint = (value: number) => ({ type: "uint", value }) as const;
+    const details: Record<string, BoxDetailValue> = {
+      mvhd: detail("mvhd", 40, 108, { fields: [{ name: "timescale", value: uint(1000), note: null, led: null }] }),
+      mdhd: detail("mdhd", 292, 32, { fields: [{ name: "timescale", value: uint(12_800), note: null, led: null }] }),
+      stts: detail("stts", 340, 24, { entries: { total: 1, from: 0, columns: ["sample_count", "sample_delta"], rows: [[uint(45_000), uint(512)]] } }),
+      elst: detail("elst", 256, 28, {
+        fields: [{ name: "entry_count", value: uint(2), note: null, led: null }],
+        entries: { total: 2, from: 0, columns: ["segment_duration", "media_time", "media_rate"], rows: [[uint(0), { type: "int", value: -1 }, uint(1)], [uint(1_800_000), uint(1_024), uint(1)]] },
+      }),
+    };
+    const kindAt = (path: number[]): string => {
+      const parent = levels[path.slice(0, -1).join("/")];
+      return parent?.boxes.find((b) => b.path.join("/") === path.join("/"))?.kind ?? "";
+    };
+    const transport = new FakeTransport()
+      .on("boxes", (r) => ({ type: "ready", session: r.session, value: levels[r.path.join("/")] ?? page([]) }))
+      .on("box_detail", (r) => ({ type: "ready", session: r.session, value: details[kindAt(r.path)] ?? detail("ftyp", 0, 32) }));
+    renderWithApp(<BoxTree session={1} scope={{ type: "file" }} rootLabel="film.mp4" />, { transport, state: READY });
+    await waitFor(() => expect(kinds()).toEqual(["ftyp", "moov"]));
+    for (const k of ["moov", "trak", "edts"]) {
+      fireEvent.click(within(row(k)).getByTestId("box-caret"));
+      await waitFor(() => expect(rows().length).toBeGreaterThan(kinds().indexOf(k) + 1));
+    }
+    await waitFor(() => expect(kinds()).toContain("elst"));
+    fireEvent.click(row("elst"));
+    // Deux entrées, mais la liste d'édition s'ouvre sur ses champs et son schéma.
+    const figure = await screen.findByRole("figure", { name: "Liste d’édition" });
+    expect(screen.getByRole("tab", { name: /Champs/ })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(plain(figure.textContent)).toContain("Temps du média (mdhd, 12 800)"));
+    const text = plain(figure.textContent);
+    expect(text).toContain("Temps de présentation (film)");
+    expect(text).toContain("0,08 s → 30:00,08");
+    expect(text).toContain("0 → 30:00,00");
+    expect(text).toContain("media_time 1 024 : 2 images décodées, non présentées");
+    expect(plain(within(figure).getByRole("img").getAttribute("aria-label"))).toBe(
+      "Le média commence 80 ms avant la présentation : les 2 premières images sont décodées mais pas montrées.",
+    );
   });
 
   test("a stsz row goes to its picture, by click or Enter on the active row", async () => {

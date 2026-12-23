@@ -620,7 +620,10 @@
 }
 
 .bx-g4 {
-  margin: var(--space-2);
+  margin: 10px;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
 }
 
 .bx-g4 figcaption {
@@ -629,28 +632,49 @@
   margin-bottom: 4px;
 }
 
-.bx-g4-bar {
-  display: flex;
-  gap: 2px;
-  height: 22px;
+.bx-g4-svg {
+  display: block;
+  font-family: var(--font-ui);
 }
 
-.bx-g4-seg {
-  min-width: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 2px;
-  background: var(--box-track);
-  color: var(--box-on-fill);
-  font-family: var(--font-mono);
-  font-size: var(--fs-small);
-  overflow: hidden;
+.bx-g4-axis {
+  font-size: 10.5px;
+  fill: var(--text-3);
 }
 
-.bx-g4-seg--empty {
-  background: var(--bg-3);
-  color: var(--text-2);
+.bx-g4-track {
+  fill: var(--bg-3);
+}
+
+.bx-g4-skipped {
+  fill: var(--bg-1);
+  stroke: var(--text-3);
+  stroke-dasharray: 3 2;
+}
+
+.bx-g4-edit {
+  fill: var(--box-track);
+  opacity: 0.85;
+}
+
+.bx-g4-link {
+  fill: var(--box-track);
+  opacity: 0.18;
+}
+
+.bx-g4-line {
+  stroke: var(--box-track);
+  stroke-width: 1.4;
+}
+
+.bx-g4-label {
+  font-size: 10px;
+  fill: var(--box-on-fill);
+}
+
+.bx-g4-skip {
+  font-size: 10.5px;
+  fill: var(--text-2);
 }
 
 .bx-bytes .hx {

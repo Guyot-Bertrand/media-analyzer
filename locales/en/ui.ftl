@@ -2216,9 +2216,11 @@ stream-head-track = track { $id }
 transport-mp4-events = Events
 transport-mp4-events-variant-tip = Events found (emsg, emib) and those of the variant's manifest
 report-pos-box = { $path } @ { $offset }
-report-pos-box-segment = seg. { $segment } + { $offset }
+report-pos-box-segment = seg. { $number } + { $offset }
+report-pos-box-fragment = fragment { $number } + { $offset }
 report-pos-box-tip = Open box { $path } (offset { $offset })
-report-pos-box-segment-tip = Open box { $path } of segment { $segment } (offset { $offset } in the segment)
+report-pos-box-segment-tip = Open box { $path } of segment { $number } (offset { $offset } in the segment)
+report-pos-box-fragment-tip = Open box { $path } of fragment { $number } (offset { $offset } in the fragment)
 shortcuts-group-boxes = Boxes view
 shortcuts-boxes-goto = Go to an offset or a time
 shortcuts-boxes-fold = Collapse the box, or go to its parent
@@ -2323,9 +2325,23 @@ box-bytes-summary = from { $first } · { $header }-byte header highlighted
 box-bytes-legend = Addresses: offsets in the file or the segment
 box-g4 = Edit list
 box-g4-sub = elst · media time → presentation time
-box-g4-edit = Duration { $duration } · media time { $media }
-box-g4-empty = Duration { $duration } · empty (no media presented)
-box-g4-empty-short = empty
+box-g4-span = { $from } → { $to }
+box-g4-media = Media time (mdhd, { $timescale })
+box-g4-media-plain = Media time
+box-g4-pres = Presentation time (movie)
+box-g4-skip = media_time { $time }: { $n ->
+    [one] { $count } picture decoded, not presented
+   *[other] { $count } pictures decoded, not presented
+}
+box-g4-skip-time = media_time { $time }: { $ms } ms not presented
+box-g4-alt = Media starts { $ms } ms before presentation: { $n ->
+    [one] the first picture is decoded but not shown.
+   *[other] the first { $count } pictures are decoded but not shown.
+}
+box-g4-alt-plain = Edit list: { $n ->
+    [one] { $count } entry
+   *[other] { $count } entries
+}
 box-group-time = { $from } – { $to } · fragments { $first } – { $last }
 box-group-count = fragments { $first } – { $last }
 box-group-tip = Group of fragments: its boxes are read on opening

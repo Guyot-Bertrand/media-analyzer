@@ -918,10 +918,14 @@ function BoxPosition({ pos, segment, onOpen }: { pos: BoxPosView; segment: numbe
   const l = useLocale() === "en" ? "en" : "fr";
   const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
   const offset = formatHex(pos.offset, 1, upper);
+  // Numéro montré : celui de la table des segments (séquence ; fragment d'un fMP4 local), rendu
+  // par le moteur (`unit`) ; à défaut, le rang compté à partir de 1.
+  const unit = segment === null ? null : (pos.unit ?? { kind: "segment" as const, number: segment + 1 });
+  const number = unit === null ? "" : formatInt(unit.number, l);
   const label =
-    segment === null ? t("report-pos-box", { path: shortBoxPath(pos.path), offset }) : t("report-pos-box-segment", { segment: formatInt(segment, l), offset });
+    unit === null ? t("report-pos-box", { path: shortBoxPath(pos.path), offset }) : t(`report-pos-box-${unit.kind}`, { number, offset });
   const tip =
-    segment === null ? t("report-pos-box-tip", { path: pos.path, offset }) : t("report-pos-box-segment-tip", { path: pos.path, segment: formatInt(segment, l), offset });
+    unit === null ? t("report-pos-box-tip", { path: pos.path, offset }) : t(`report-pos-box-${unit.kind}-tip`, { path: pos.path, number, offset });
   return (
     <Tooltip content={tip}>
       <button

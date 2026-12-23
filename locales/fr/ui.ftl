@@ -2216,9 +2216,11 @@ stream-head-track = track { $id }
 transport-mp4-events = Événements
 transport-mp4-events-variant-tip = Événements relevés (emsg, emib) et ceux du manifeste de la variante
 report-pos-box = { $path } @ { $offset }
-report-pos-box-segment = seg. { $segment } + { $offset }
+report-pos-box-segment = seg. { $number } + { $offset }
+report-pos-box-fragment = fragment { $number } + { $offset }
 report-pos-box-tip = Ouvrir la boîte { $path } (offset { $offset })
-report-pos-box-segment-tip = Ouvrir la boîte { $path } du segment { $segment } (offset { $offset } dans le segment)
+report-pos-box-segment-tip = Ouvrir la boîte { $path } du segment { $number } (offset { $offset } dans le segment)
+report-pos-box-fragment-tip = Ouvrir la boîte { $path } du fragment { $number } (offset { $offset } dans le fragment)
 shortcuts-group-boxes = Vue Boîtes
 shortcuts-boxes-goto = Aller à un offset ou un instant
 shortcuts-boxes-fold = Replier la boîte, ou aller à sa parente
@@ -2323,9 +2325,23 @@ box-bytes-summary = à partir de { $first } · en-tête de { $header } octets su
 box-bytes-legend = Adresses : offsets dans le fichier ou le segment
 box-g4 = Liste d’édition
 box-g4-sub = elst · temps du média → temps de présentation
-box-g4-edit = Durée { $duration } · temps du média { $media }
-box-g4-empty = Durée { $duration } · vide (aucun média présenté)
-box-g4-empty-short = vide
+box-g4-span = { $from } → { $to }
+box-g4-media = Temps du média (mdhd, { $timescale })
+box-g4-media-plain = Temps du média
+box-g4-pres = Temps de présentation (film)
+box-g4-skip = media_time { $time } : { $n ->
+    [one] { $count } image décodée, non présentée
+   *[other] { $count } images décodées, non présentées
+}
+box-g4-skip-time = media_time { $time } : { $ms } ms non présentées
+box-g4-alt = Le média commence { $ms } ms avant la présentation : { $n ->
+    [one] la première image est décodée mais pas montrée.
+   *[other] les { $count } premières images sont décodées mais pas montrées.
+}
+box-g4-alt-plain = Liste d’édition : { $n ->
+    [one] { $count } entrée
+   *[other] { $count } entrées
+}
 box-group-time = { $from } – { $to } · fragments { $first } – { $last }
 box-group-count = fragments { $first } – { $last }
 box-group-tip = Groupe de fragments : ses boîtes sont lues à l’ouverture

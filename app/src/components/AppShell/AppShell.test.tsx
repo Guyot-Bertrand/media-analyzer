@@ -18,6 +18,7 @@ import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
+import { syntheticBox, syntheticDetail } from "../../test/fixtures/syntheticBoxes";
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
 import { AppShell, viewToExport } from "./AppShell";
@@ -643,6 +644,33 @@ describe("view export", () => {
     const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
     expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
     expect([...listed].filter((k) => !bound.has(k))).toEqual([]);
+  });
+
+  test("a lone fragment's report position opens the Boxes tab on the box (file scope, no Segments tab)", async () => {
+    covers("MP4.CHECK.01");
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticMp4Tree({ kind: "fragment" }) }))
+      .on("boxes", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: { boxes: r.path.length === 0 ? [syntheticBox("moof", [0], 0, 400), syntheticBox("mdat", [1], 400, 9_000)] : [], truncated: false },
+      }))
+      .on("box_detail", (r) => ({ type: "ready", session: r.session, value: syntheticDetail("moof", 0, 400) }))
+      .on("box_goto", (r) => ({ type: "ready", session: r.session, value: { path: [0], offset: 0, fragment: 0 } }));
+    const base = syntheticReadySession(1);
+    const session = { ...base, file: base.file === null ? null : { ...base.file, root: { type: "bmff" as const, kind: "fragment" as const } } };
+    const { store } = renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: { sessionId: 1, session, selection: { video: 1, pid: 1 } },
+    });
+    await waitFor(() => expect(viewTabs().getAllByRole("tab").map((t) => t.textContent)).toEqual(["Vidéo", "Syntaxe", "Boîtes"]));
+    act(() => store.getState().showBox({ type: "file" }, 0x10));
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveAttribute("data-tab", "boxes"));
+    // Boîte trouvée et montrée dans le détail (jsdom ne mesure pas l'arbre : pas de test de ligne).
+    await waitFor(() => expect(screen.getByTestId("box-detail-head")).toHaveTextContent("moof"));
+    expect(transport.calls.filter((c) => c.method === "box_goto").at(-1)?.request).toMatchObject({ scope: { type: "file" }, target: { type: "offset", offset: 0x10 } });
+    expect(store.getState().boxTarget).toBeNull();
   });
 
   test("tab leds show the state and the counters the engine renders", async () => {

@@ -435,23 +435,28 @@ describe("report table", () => {
     expect(seqs()).toEqual([7]);
   });
 
-  test("an mp4 message: MP4 family filter, Position « path @ 0x… » or « seg. n + 0x… », a click opens the box", async () => {
+  test("an mp4 message: MP4 family filter, Position « path @ 0x… », « seg. n + 0x… » or « fragment n + 0x… », a click opens the box", async () => {
     covers("MP4.CHECK.01");
     const mp4 = (r: number) =>
       r === 0
         ? syntheticReportRow(0, { family: "mp4", sub_family: "stsz", indicator: null, tr_priority: null, frame: null, offset: 0x6ac7_621d, box_pos: { path: "moov/trak[1]/mdia/minf/stbl/stsz", offset: 0x6ac7_621d } })
         : r === 1
-          ? syntheticReportRow(1, { family: "mp4", sub_family: "tfdt", indicator: null, tr_priority: null, frame: null, offset: 0x9c, segment: 3, box_pos: { path: "moof/traf/tfdt", offset: 0x9c } })
-          : syntheticReportRow(2, { family: "mp4", sub_family: "moov", indicator: null, tr_priority: null, offset: 0x20, box_pos: { path: "moov", offset: 0x20 } });
-    const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 3, row: mp4 }) });
+          ? syntheticReportRow(1, { family: "mp4", sub_family: "tfdt", indicator: null, tr_priority: null, frame: null, offset: 0x9c, segment: 3, box_pos: { path: "moof/traf/tfdt", offset: 0x9c, unit: { kind: "segment", number: 392 } } })
+          : r === 2
+            ? syntheticReportRow(2, { family: "mp4", sub_family: "moov", indicator: null, tr_priority: null, offset: 0x20, box_pos: { path: "moov", offset: 0x20 } })
+            : syntheticReportRow(3, { family: "mp4", sub_family: "mfhd", indicator: null, tr_priority: null, frame: null, offset: 0x8, segment: 0, box_pos: { path: "moof/mfhd", offset: 0x8, unit: { kind: "fragment", number: 1 } } });
+    const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 4, row: mp4 }) });
     transport.on("select_video", (r) => ({ session: r.session, value: null }));
     const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
     ungroup();
-    await waitFor(() => expect(seqs()).toEqual([0, 1, 2]));
+    await waitFor(() => expect(seqs()).toEqual([0, 1, 2, 3]));
     const pos = (seq: number): HTMLElement => within(rows().find((r) => r.dataset["seq"] === String(seq)) as HTMLElement).getByTestId("report-pos-box");
     expect(pos(0)).toHaveTextContent("moov/trak[1]/…/stsz @ 0x6AC7621D");
     expect(pos(0)).toHaveAttribute("data-path", "moov/trak[1]/mdia/minf/stbl/stsz");
-    expect(pos(1)).toHaveTextContent("seg. 3 + 0x9C");
+    // Numéro du segment tel que la table des segments le montre (séquence), pas son rang ;
+    // « fragment n » pour un fMP4 local.
+    expect(pos(1)).toHaveTextContent("seg. 392 + 0x9C");
+    expect(pos(3)).toHaveTextContent("fragment 1 + 0x8");
     // Famille MP4 filtrable.
     fireEvent.change(screen.getByTestId("report-family"), { target: { value: "mp4" } });
     await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ families: ["mp4"] }));

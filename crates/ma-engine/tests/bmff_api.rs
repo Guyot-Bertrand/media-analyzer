@@ -16,15 +16,15 @@ use ma_engine::TestHooks;
 use ma_engine::api::{
     ApiError, AudioCodecName, BmffKindName, BoxKnownName, BoxPage, BoxScopeRef, BoxStateName,
     BoxView, FamilyName, JobResult, JobState, MAX_BOX_ENTRIES, MAX_BOX_PAGE, NodeKind, ParamValue,
-    Reply, ReportFilter, ReportFrom, RequestField, SessionId, SessionState, StreamKindName,
-    StructureNode, UnsupportedReason,
+    Reply, ReportFilter, ReportFrom, RequestField, SegmentUnit, SegmentUnitKind, SessionId,
+    SessionState, StreamKindName, StructureNode, UnsupportedReason,
 };
 use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
 use ma_open::{FsResolver, Location, Resolver};
 use ma_store::MessageFilter;
 use ma_testkit::bmff::{
     DefaultsIn, EditSpec, Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples,
-    find_boxes, shift_tfdt, top_level,
+    find_boxes, patch_u32, shift_tfdt, top_level,
 };
 use ma_testkit::{corpus_annex, corpus_dir, corpus_file};
 
@@ -850,6 +850,15 @@ fn report_box_pos_round_trip() {
     let segs = value(&t, t.segments(s, segment, 1), JobResult::into_segments);
     let size = segs.rows[0].size.expect("taille du fragment");
     assert!(pos.offset < size, "offset relatif au fragment : {pos:?}");
+    // Numéro montré (« fragment n ») : celui de la table des segments, pas le rang (Tâche 19).
+    assert_eq!(
+        pos.unit,
+        Some(SegmentUnit {
+            kind: SegmentUnitKind::Fragment,
+            number: segs.rows[0].seq,
+        }),
+        "{pos:?}"
+    );
     // Le chemin du message mène à sa boîte, niveau par niveau, dans le fragment : le 1er
     // niveau contient la position du message (son `moof`), les suivants sont pris par type et
     // rang (`traf[1]` : 2e `traf`).
@@ -1023,4 +1032,42 @@ fn invalid_region_state_differs_from_unknown_type() {
     assert_eq!(zzzz.state, BoxStateName::Opaque, "{top:?}");
     let last = top.boxes.last().expect("reste");
     assert_eq!(last.state, BoxStateName::Invalid, "{top:?}");
+}
+
+/// Fragment ouvert seul (Tâche 19, MP4.CHECK.01) : pas d'onglet Segments, donc pas de segment au
+/// message ; la position de sa boîte est absolue, dans la portée du fichier.
+#[ma_trace::covers("MP4.CHECK.01")]
+#[test]
+fn lone_fragment_box_pos_is_absolute() {
+    let t = engine_with_ffmpeg();
+    let mut bytes = fmp4(60, 6);
+    // `mfhd` du 5e fragment ramené à 1 : suite des numéros rompue (contrôle sans init).
+    let (mfhd, _) = find_boxes(&bytes, &[*b"moof", *b"mfhd"])[4];
+    patch_u32(&mut bytes, mfhd + 12, 1);
+    // Sans `ftyp` ni `moov` : un fragment seul (plusieurs `moof`).
+    let start = top_level(&bytes)
+        .into_iter()
+        .find(|(_, k, _)| k == b"styp" || k == b"moof")
+        .map(|(o, _, _)| o)
+        .unwrap();
+    let path = write(&t, "lone.m4s", &bytes[start..]);
+    let s = indexed_in(&t, &path);
+    let filter = ReportFilter {
+        families: vec![FamilyName::Mp4],
+        ..ReportFilter::default()
+    };
+    let page = value(
+        &t,
+        t.report_page(s, filter, ReportFrom::Start, 100),
+        JobResult::into_report_page,
+    );
+    let row = page
+        .rows
+        .iter()
+        .find(|r| r.box_pos.is_some() && r.offset.is_some())
+        .unwrap_or_else(|| panic!("message situé : {:#?}", page.rows));
+    let pos = row.box_pos.clone().unwrap();
+    assert_eq!(row.segment, None, "{row:#?}");
+    assert_eq!(pos.unit, None, "{pos:?}");
+    assert_eq!(Some(pos.offset), row.offset, "offset absolu : {pos:?}");
 }

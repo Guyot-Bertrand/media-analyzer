@@ -244,6 +244,8 @@ same_text = [
     "box-meta-version",
     "box-mode-table",
     "report-pos-box",
+    "report-pos-box-fragment",
+    "box-g4-span",
     "stream-head-track",
 ]
 
@@ -558,6 +560,13 @@ file = "crates/ma-bmff/src/fields/mod.rs"
 prefix = "box-state-"
 file = "app/src/components/BoxTree/BoxTree.tsx"
 needle = "box-state-${"
+
+# Position MP4 d'un message dans un segment ou un fragment (Tâche 19) : `report-pos-box-` suivi de
+# `segment` ou `fragment` (`SegmentUnitKind`), puis `-tip` pour l'infobulle.
+[[dynamic_prefixes]]
+prefix = "report-pos-box-"
+file = "app/src/components/ReportTable/ReportTable.tsx"
+needle = "report-pos-box-${"
 
 # Libellés des sous-familles MP4 : `report-sub-mp4-` suivi du nom de `ma_bmff::SubFamily` en
 # minuscules, composé par l'interface (Tâche 19).
