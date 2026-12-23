@@ -152,12 +152,12 @@ pub(crate) struct TrackFacts {
 }
 
 /// Pistes lues, par PID.
-type ByPid = HashMap<u16, TrackFacts>;
+type ByPid = HashMap<u32, TrackFacts>;
 
 impl SegCache {
     /// Segments validés de la piste `pid` et son décompte d'unités sans `time`, au moins ceux de
     /// la génération lue à l'appel (à appeler **après** la lecture de l'horizon de la piste).
-    pub(crate) fn get(&self, store: &Store, pid: u16) -> Result<TrackFacts, StoreError> {
+    pub(crate) fn get(&self, store: &Store, pid: u32) -> Result<TrackFacts, StoreError> {
         let g = store.track_units_generation();
         {
             let c = self.inner.lock().unwrap_or_else(PoisonError::into_inner);

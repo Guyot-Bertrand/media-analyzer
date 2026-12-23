@@ -12,7 +12,8 @@ pub const MAX_UNIT_TICKS: i64 = 45_000;
 /// Piste d'un programme (autre qu'une vidéo analysée).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrackRow {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     pub program: u16,
     pub stream_type: u8,
     pub kind: TrackKind,
@@ -205,7 +206,7 @@ pub(crate) fn insert_track_segments(
 }
 
 /// Segments de la piste `pid`, par numéro croissant.
-pub(crate) fn track_segments(c: &Connection, pid: u16) -> rusqlite::Result<Vec<TrackSegment>> {
+pub(crate) fn track_segments(c: &Connection, pid: u32) -> rusqlite::Result<Vec<TrackSegment>> {
     let mut st = c.prepare_cached(
         "SELECT pid, seg, anchor_raw33, anchor, lo, hi, first_offset, end_offset \
          FROM track_segments WHERE pid = ?1 ORDER BY seg",
@@ -283,7 +284,7 @@ fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
 /// nulle : un tick, pour qu'une unité au début exact d'une image tombe dans cette image).
 pub(crate) fn units_overlapping(
     c: &Connection,
-    pid: u16,
+    pid: u32,
     from: i64,
     to: i64,
 ) -> rusqlite::Result<Vec<Unit>> {
@@ -318,7 +319,7 @@ fn overlapping_in_seg_sql() -> String {
 /// Comme [`units_overlapping`], dans le segment `seg` de la piste seulement.
 pub(crate) fn units_overlapping_in_seg(
     c: &Connection,
-    pid: u16,
+    pid: u32,
     seg: u32,
     from: i64,
     to: i64,
@@ -350,7 +351,7 @@ fn starting_in_seg_sql() -> String {
 /// Comme [`units_starting_in`], dans le segment `seg` de la piste seulement.
 pub(crate) fn units_starting_in_seg(
     c: &Connection,
-    pid: u16,
+    pid: u32,
     seg: u32,
     from: i64,
     to: i64,
@@ -370,7 +371,7 @@ fn last_sql() -> String {
 
 pub(crate) fn last_unit_at_or_before(
     c: &Connection,
-    pid: u16,
+    pid: u32,
     seg: u32,
     t: i64,
     max_offset: u64,
@@ -383,7 +384,7 @@ pub(crate) fn last_unit_at_or_before(
 /// Unités du PID de rang dans `[from, to)`, par rang (alignées ou non, avec ou sans instant).
 pub(crate) fn units_by_seq(
     c: &Connection,
-    pid: u16,
+    pid: u32,
     from: u64,
     to: u64,
 ) -> rusqlite::Result<Vec<Unit>> {
@@ -397,7 +398,7 @@ pub(crate) fn units_by_seq(
 /// `from <= time < to`.
 pub(crate) fn units_starting_in(
     c: &Connection,
-    pid: u16,
+    pid: u32,
     from: i64,
     to: i64,
 ) -> rusqlite::Result<Vec<Unit>> {
@@ -436,7 +437,7 @@ const UNTIMED_SQL: &str = "SELECT coalesce(sum(pts33 IS NULL), 0), \
 /// `(i64::MIN, i64::MAX)` : tous les rangs, sans les rechercher.
 pub(crate) fn untimed_between(
     c: &Connection,
-    pid: u16,
+    pid: u32,
     from: i64,
     to: i64,
     offsets: RangeInclusive<u64>,

@@ -151,7 +151,7 @@ impl Deferred {
 /// Lot envoyé à l'écrivain.
 pub(crate) enum Cmd {
     Frames {
-        track: u16,
+        track: u32,
         first: u32,
         row_len: usize,
         rows: Vec<u8>,
@@ -166,7 +166,7 @@ pub(crate) enum Cmd {
     Units {
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
-        horizons: Vec<(u16, TrackHorizon)>,
+        horizons: Vec<(u32, TrackHorizon)>,
         events: Vec<EventRow>,
     },
     /// Événements seuls (lot de `MAX_BATCH_ROWS` lignes et `EVENT_BATCH_BYTES` octets au plus).
@@ -256,9 +256,9 @@ impl TrackCommit {
 #[derive(Debug, Default)]
 struct Committed {
     /// Lignes validées par piste.
-    frames: HashMap<u16, TrackCommit>,
+    frames: HashMap<u32, TrackCommit>,
     /// Horizon validé des unités par piste (ne recule jamais).
-    horizons: HashMap<u16, TrackHorizon>,
+    horizons: HashMap<u32, TrackHorizon>,
     /// Transactions validées qui ont écrit des unités ou des segments de piste
     /// ([`crate::Store::track_units_generation`]).
     units_gen: u64,
@@ -350,7 +350,7 @@ impl Shared {
         *g
     }
 
-    pub(crate) fn committed_frames(&self, track: u16) -> u32 {
+    pub(crate) fn committed_frames(&self, track: u32) -> u32 {
         let c = self
             .committed
             .lock()
@@ -358,7 +358,7 @@ impl Shared {
         c.frames.get(&track).map_or(0, |t| t.prefix)
     }
 
-    pub(crate) fn frame_gaps(&self, track: u16) -> usize {
+    pub(crate) fn frame_gaps(&self, track: u32) -> usize {
         let c = self
             .committed
             .lock()
@@ -366,7 +366,7 @@ impl Shared {
         c.frames.get(&track).map_or(0, |t| t.ahead.len())
     }
 
-    pub(crate) fn unit_horizon(&self, pid: u16) -> Option<TrackHorizon> {
+    pub(crate) fn unit_horizon(&self, pid: u32) -> Option<TrackHorizon> {
         let c = self
             .committed
             .lock()
@@ -404,8 +404,8 @@ impl Shared {
 #[derive(Default)]
 struct Pending {
     /// `(piste, premier, nombre)` dans l'ordre d'envoi.
-    frames: Vec<(u16, u32, u32)>,
-    horizons: Vec<(u16, TrackHorizon)>,
+    frames: Vec<(u32, u32, u32)>,
+    horizons: Vec<(u32, TrackHorizon)>,
     /// La transaction écrit des unités ou des segments de piste.
     units: bool,
     /// Fin de l'indexation reçue : tronquer le journal après la validation.

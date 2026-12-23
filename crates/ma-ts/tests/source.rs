@@ -832,19 +832,19 @@ fn published_detail_is_readable_before_commit() {
     // Moitié du délai de validation : marge pour une machine chargée (tests en parallèle), sans
     // jamais pouvoir attendre une validation.
     assert!(took < Duration::from_secs(1), "{took:?}");
-    assert_eq!(store.committed_frames(src.pid()), 0);
+    assert_eq!(store.committed_frames(u32::from(src.pid())), 0);
     let au = src.au_info(0).unwrap().expect("image 0 publiée");
     let mut buf = Vec::new();
     src.read_au(0, &mut buf).unwrap();
     assert_eq!(buf.len(), au.size as usize);
     assert_eq!(
-        store.committed_frames(src.pid()),
+        store.committed_frames(u32::from(src.pid())),
         0,
         "lu avant toute validation"
     );
     handle.join().unwrap();
     assert!(src.index().progress().complete);
-    assert_eq!(store.committed_frames(src.pid()), src.len());
+    assert_eq!(store.committed_frames(u32::from(src.pid())), src.len());
     // Après validation, le même détail vient de la base.
     assert_eq!(src.au_info(0).unwrap(), Some(au));
 }

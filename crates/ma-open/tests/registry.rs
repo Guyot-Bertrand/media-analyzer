@@ -189,13 +189,13 @@ fn raw_es_open_as_raw_es() {
         assert_eq!(
             f.videos(),
             vec![VideoTrack {
-                id: u32::from(ES_TRACK),
+                id: ES_TRACK,
                 codec,
                 program: None
             }],
             "{name}"
         );
-        let es = u32::from(ES_TRACK);
+        let es = ES_TRACK;
         assert_eq!(f.wait_first_frame().unwrap(), es, "{name}");
         let src = f.source(es).unwrap();
         assert!(!src.is_empty(), "{name}");

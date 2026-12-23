@@ -279,7 +279,10 @@ fn variant_opens_like_ts() {
         1 + declared,
         "époques"
     );
-    let audio = media.store().track_segments(audio_pid(&*media)).unwrap();
+    let audio = media
+        .store()
+        .track_segments(u32::from(audio_pid(&*media)))
+        .unwrap();
     assert_eq!(audio.len(), 1 + declared, "segments de l'audio");
     // Chaque image se rattache au segment qui contient son 1er octet (SEG.TABLE.03).
     let rows = table.rows(0, 3);
@@ -760,12 +763,12 @@ fn workspace_full_stops_index() {
     // `Complete` rend les unités de l'index complet du même contenu.
     let audio = audio_pid(&*media);
     media.store().flush().unwrap();
-    let horizon = media.store().unit_horizon(audio);
+    let horizon = media.store().unit_horizon(u32::from(audio));
     std::thread::sleep(Duration::from_millis(100));
     media.store().flush().unwrap();
     assert_eq!(
         horizon,
-        media.store().unit_horizon(audio),
+        media.store().unit_horizon(u32::from(audio)),
         "horizon qui bouge"
     );
     let full = full_index("ts_tr");
@@ -773,13 +776,21 @@ fn workspace_full_stops_index() {
     for pres in 0..n {
         let al = media.alignment(v, pres).unwrap();
         let fin = full.alignment(v, pres).unwrap();
-        let t = al.tracks.iter().find(|t| t.pid == audio).unwrap();
+        let t = al
+            .tracks
+            .iter()
+            .find(|t| t.pid == u32::from(audio))
+            .unwrap();
         let covered = horizon.is_some_and(|h| h.seg > 0 || h.time >= al.time + al.duration);
         if !covered {
             assert_eq!(t.status, AlignStatus::Partial, "image {pres} {t:?}");
             beyond += 1;
         } else if t.status == AlignStatus::Complete {
-            let f = fin.tracks.iter().find(|t| t.pid == audio).unwrap();
+            let f = fin
+                .tracks
+                .iter()
+                .find(|t| t.pid == u32::from(audio))
+                .unwrap();
             assert_eq!(t.units, f.units, "image {pres}");
             complete += 1;
         }

@@ -814,7 +814,7 @@ fn unknown_frame_is_an_error() {
         syn.frame(u32::MAX, &|| false),
         Err(SyntaxError::UnknownFrame)
     ));
-    assert_eq!(u32::from(ES_TRACK), 0);
+    assert_eq!(ES_TRACK, 0);
 }
 
 /// ES brut `path` en cours d'indexation, sur une base dont l'écrivain est retenu dès sa
@@ -1918,7 +1918,7 @@ fn ts_sets_follow_their_position_in_the_stream() {
     // La ligne du PPS B est rattachée à l'entrée 1 et située avant ses octets.
     let own = media
         .store()
-        .param_sets_for(ReadLane::Query, TS_PID, 1)
+        .param_sets_for(ReadLane::Query, u32::from(TS_PID), 1)
         .unwrap()
         .own;
     let rows: Vec<_> = own.iter().map(|r| (r.kind, r.offset < entry1_at)).collect();
@@ -2119,7 +2119,7 @@ fn on_demand_open_has_no_syntax_message_until_check() {
     let store = media.store();
     assert_eq!(media.source(u32::from(TS_PID)).unwrap().len(), 7);
     assert_eq!(syntax_messages(store).len(), 0);
-    assert_ne!(store.param_sets_at(TS_PID, 0).unwrap().len(), 0);
+    assert_ne!(store.param_sets_at(u32::from(TS_PID), 0).unwrap().len(), 0);
     let sa = media.syntax_analysis().unwrap();
     assert_eq!(sa.launch(), Launch::OnDemand);
     assert_eq!(sa.info().unwrap(), None);

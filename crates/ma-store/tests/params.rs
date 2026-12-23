@@ -14,7 +14,7 @@ fn store() -> (Arc<Workspace>, Arc<Store>) {
 }
 
 fn row(
-    track: u16,
+    track: u32,
     serial: u32,
     kind: ParamKind,
     id: u8,
@@ -39,7 +39,7 @@ fn serials(rows: &[ParamSetRow]) -> Vec<u32> {
 
 /// SPS 0 (image 0), PPS 0 (image 0, dépend du SPS 0), SPS 0 redéfini (image 50), PPS 1 (image 60,
 /// dépend du SPS redéfini).
-fn history(t: u16) -> Vec<ParamSetRow> {
+fn history(t: u32) -> Vec<ParamSetRow> {
     vec![
         row(t, 0, ParamKind::Sps, 0, None, 0),
         row(t, 1, ParamKind::Pps, 0, Some(0), 0),

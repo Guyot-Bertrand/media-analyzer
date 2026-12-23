@@ -769,14 +769,14 @@ impl MediaFile for EsMedia {
 
     fn videos(&self) -> Vec<VideoTrack> {
         vec![VideoTrack {
-            id: u32::from(ES_TRACK),
+            id: ES_TRACK,
             codec: self.file.codec(),
             program: None,
         }]
     }
 
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
-        (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.source()) as Arc<dyn AuSource>)
+        (video == ES_TRACK).then(|| Arc::new(self.file.source()) as Arc<dyn AuSource>)
     }
 
     fn progress(&self) -> Progress {
@@ -797,7 +797,7 @@ impl MediaFile for EsMedia {
     /// clé interne de l'image (`decode_idx × ES_PTS_STEP`, jamais un horodatage : spec M2b §10.2,
     /// C25) et `duration` son pas.
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
-        if video != u32::from(ES_TRACK) {
+        if video != ES_TRACK {
             return Err(AlignError::UnknownVideo);
         }
         let index = self.file.index();
@@ -832,7 +832,7 @@ impl MediaFile for EsMedia {
 
     /// `offset` : début de l'entrée ; ni paquet, ni horodatage (ordre de décodage seul).
     fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
-        if video != u32::from(ES_TRACK) {
+        if video != ES_TRACK {
             return Ok(None);
         }
         let index = self.file.index();
@@ -866,11 +866,11 @@ impl MediaFile for EsMedia {
     }
 
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
-        (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.syntax()))
+        (video == ES_TRACK).then(|| Arc::new(self.file.syntax()))
     }
 
     fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
-        (video == u32::from(ES_TRACK))
+        (video == ES_TRACK)
             .then(|| Arc::new(self.file.syntax().background(Arc::clone(&self.background))))
     }
 
@@ -1005,7 +1005,7 @@ mod tests {
         );
         assert!(matches!(media.wait_first_frame(), Err(OpenError::NoVideo)));
         assert!(matches!(
-            media.alignment(u32::from(ES_TRACK), 0),
+            media.alignment(ES_TRACK, 0),
             Err(AlignError::NotPublished)
         ));
         media.close();

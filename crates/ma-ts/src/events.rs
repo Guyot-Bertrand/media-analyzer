@@ -23,6 +23,7 @@ use ma_store::{
 };
 
 use crate::messages::EVENTS_CAPPED;
+use crate::tracks::ts_pid;
 
 /// Schéma d'un événement ID3 (celui de l'`emsg` ID3 de CMAF, pour une liste commune avec M8b).
 pub const ID3_SCHEME: &str = "https://aomedia.org/emsg/ID3";
@@ -141,7 +142,7 @@ impl EventTap {
                     )
                     .param("max", Param::UInt(MAX_TS_EVENTS))
                     .at(unit.offset)
-                    .pid(unit.pid),
+                    .pid(ts_pid(unit.pid)),
                 );
             }
             return;
@@ -165,7 +166,7 @@ impl EventTap {
             kind,
             source: EventSource::Bytes {
                 offset: unit.offset,
-                track: u32::from(unit.pid),
+                track: unit.pid,
                 seg: unit.seg_hint,
             },
             segment: None,

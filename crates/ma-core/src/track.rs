@@ -105,7 +105,8 @@ impl TrackKind {
 /// l'extraction : l'ambiguïté près d'une jonction se calcule à la requête d'alignement.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unit {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     /// Rang de l'unité dans sa piste (clé avec `pid`).
     pub seq: u64,
     /// Offset du paquet où elle commence.
@@ -149,7 +150,8 @@ pub struct TrackHorizon {
 /// en unité).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrackSegment {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     /// Numéro du segment dans la piste (0, 1, …).
     pub seg: u32,
     /// PTS brut (33 bits) de l'unité qui ancre le segment, et son instant dans le repère.
@@ -181,7 +183,8 @@ pub enum AlignStatus {
 /// Unités d'une piste rattachées à une image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackUnits {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     pub kind: TrackKind,
     /// Unité de la piste (celle de ses lignes, même sans unité dans l'image) : `Pes` pour des
     /// données ID3 (`stream_type` 0x15), `Section` pour des sections.
@@ -197,7 +200,8 @@ pub struct TrackUnits {
 /// « Une image et tout ce qui l'accompagne » : unités des autres pistes du programme.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alignment {
-    pub video_pid: u16,
+    /// Identifiant de la piste vidéo : PID d'un TS, `track_ID` d'un MP4.
+    pub video_pid: u32,
     pub pres_idx: u32,
     /// Sens de `time` et `duration` : `Presentation` ⇒ instant et durée de l'image dans le
     /// repère de l'index (ticks de 90 kHz) ; `Decode` (ES brut, sans horodatage) ⇒ **clé

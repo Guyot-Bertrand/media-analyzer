@@ -657,7 +657,7 @@ pub(crate) fn frame_events(
         let units: Vec<(u32, u64)> = a
             .tracks
             .iter()
-            .flat_map(|t| t.units.iter().map(|u| (u32::from(u.pid), u.offset)))
+            .flat_map(|t| t.units.iter().map(|u| (u.pid, u.offset)))
             .collect();
         if let Ok(rows) = store.events_at(ReadLane::Query, &units) {
             out.extend(

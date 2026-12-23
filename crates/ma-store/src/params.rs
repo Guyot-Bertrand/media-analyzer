@@ -12,7 +12,7 @@ use rusqlite::{Connection, Row, Transaction, params};
 /// Ligne de `param_sets`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamSetRow {
-    pub track: u16,
+    pub track: u32,
     /// Rang d'apparition du changement, croissant avec l'image sur une piste.
     pub serial: u32,
     pub kind: ParamKind,
@@ -67,7 +67,7 @@ fn read_row(r: &Row<'_>) -> rusqlite::Result<ParamSetRow> {
 /// Jeux en vigueur à l'image `decode_idx` de la piste `track`, triés par `serial`.
 pub(crate) fn at(
     c: &Connection,
-    track: u16,
+    track: u32,
     decode_idx: u32,
 ) -> rusqlite::Result<Vec<ParamSetRow>> {
     let mut st = c.prepare_cached(&format!(
@@ -107,7 +107,7 @@ pub struct ParamSetsFor {
 /// Jeux de l'entrée `decode_idx` de la piste `track` ([`ParamSetsFor`]).
 pub(crate) fn split_at(
     c: &Connection,
-    track: u16,
+    track: u32,
     decode_idx: u32,
 ) -> rusqlite::Result<ParamSetsFor> {
     let before = match decode_idx.checked_sub(1) {

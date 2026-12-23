@@ -221,7 +221,7 @@ fn tap_finds_id3_and_scte35() {
     // Instant de l'unité dans le repère de sa piste (ID3 : son PTS) ; placé.
     let unit = idx
         .store()
-        .units(ID3, 0..u64::MAX)
+        .units(u32::from(ID3), 0..u64::MAX)
         .unwrap()
         .into_iter()
         .find(|u| u.offset == id3_at)
@@ -230,8 +230,20 @@ fn tap_finds_id3_and_scte35() {
     assert_eq!(unit.pts33, Some(P0 + EVENT_FRAME * STEP));
     assert!(id3.placed && scte.placed);
     // Les deux pistes restent des pistes de M8-0 (aucun second assemblage).
-    assert_eq!(idx.store().units(SCTE, 0..u64::MAX).unwrap().len(), 1);
-    assert_eq!(idx.store().units(OTHER, 0..u64::MAX).unwrap().len(), 1);
+    assert_eq!(
+        idx.store()
+            .units(u32::from(SCTE), 0..u64::MAX)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        idx.store()
+            .units(u32::from(OTHER), 0..u64::MAX)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[ma_trace::covers("SEG.EVENT.01", "DATA.ALIGN.01")]
@@ -252,7 +264,7 @@ fn events_follow_alignment_across_discontinuity() {
     // PTS bruts identiques des deux côtés.
     let raw = |offset: u64| {
         idx.store()
-            .units(ID3, 0..u64::MAX)
+            .units(u32::from(ID3), 0..u64::MAX)
             .unwrap()
             .into_iter()
             .find(|u| u.offset == offset)
@@ -280,7 +292,7 @@ fn events_follow_alignment_across_discontinuity() {
         let units: Vec<(u32, u64)> = al
             .tracks
             .iter()
-            .flat_map(|t| t.units.iter().map(|u| (u32::from(u.pid), u.offset)))
+            .flat_map(|t| t.units.iter().map(|u| (u.pid, u.offset)))
             .collect();
         let got = idx.store().events_at(ReadLane::Nav, &units).unwrap();
         for e in &got {

@@ -79,7 +79,7 @@ use crate::messages::RECOVERY_UNRESOLVED;
 use crate::syntax::SyntaxAccess;
 
 /// Identifiant de la piste vidéo d'un ES brut (piste unique ; dans la base, `frames.track`).
-pub const ES_TRACK: u16 = 0;
+pub const ES_TRACK: u32 = 0;
 
 /// Pas de la clé interne [`FrameEntry::pts`] d'un ES brut : `pts = decode_idx × ES_PTS_STEP`
 /// (voir la documentation du module : jamais un horodatage).
@@ -1143,7 +1143,7 @@ impl EsFile {
                 Ok(()) => IndexError::Io(PANICKED),
             });
         }
-        Ok((index.published() > 0).then_some(u32::from(ES_TRACK)))
+        Ok((index.published() > 0).then_some(ES_TRACK))
     }
 
     /// Fin de l'indexation, sans attendre : `None` tant que son fil tourne ; ensuite `Ok(())`

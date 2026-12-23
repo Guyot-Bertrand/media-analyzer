@@ -1016,3 +1016,28 @@ fn syntax_replies_have_no_text() {
 fn is_token(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
+
+/// Identifiant de piste sur 32 bits (`track_ID` d'un MP4) : un `UnitView` de piste 70 000 se
+/// sérialise avec `"pid": 70000`, sans troncature.
+#[test]
+#[ma_trace::covers("MP4.TRACKID.01")]
+fn unit_view_track_above_u16() {
+    let u = ma_engine::api::UnitView {
+        pid: 70_000,
+        unit_idx: 3,
+        offset: 4096,
+        size: 768,
+        kind: ma_engine::api::UnitKindName::AudioFrame,
+        time_kind: ma_engine::api::TimeKindName::Pts,
+        pts33: Some(126_000),
+        duration: Some(1024),
+        time: Some(0),
+        seg: Some(0),
+        seg_hint: 0,
+        damaged: false,
+    };
+    let json = serde_json::to_value(u).unwrap();
+    assert_eq!(json["pid"], serde_json::json!(70_000));
+    let back: ma_engine::api::UnitView = serde_json::from_value(json).unwrap();
+    assert_eq!(back, u);
+}

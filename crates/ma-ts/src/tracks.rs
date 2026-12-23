@@ -704,6 +704,13 @@ enum Extractor {
     Undecided,
 }
 
+/// PID d'une piste de ce TS. Les pistes d'un TS sont désignées par leur PID (13 bits) : la
+/// conversion de leur identifiant de piste (`u32`, pour le `track_ID` d'un MP4) ne peut pas
+/// échouer.
+pub(crate) fn ts_pid(track: u32) -> u16 {
+    u16::try_from(track).expect("piste d'un TS : son identifiant est un PID sur 13 bits")
+}
+
 /// Extraction d'une piste en cours.
 struct TrackState {
     pid: u16,
@@ -717,14 +724,16 @@ impl TrackState {
     fn new(row: &TrackRow, decided: bool, capture: bool) -> Self {
         let ex = match (row.kind, row.unit) {
             (TrackKind::Audio(Some(codec)), UnitKind::AudioFrame) => {
-                Extractor::Audio(Box::new(AudioUnits::new(row.pid, codec)))
+                Extractor::Audio(Box::new(AudioUnits::new(ts_pid(row.pid), codec)))
             }
-            (_, UnitKind::Section) => Extractor::Section(SectionUnits::new(row.pid, capture)),
+            (_, UnitKind::Section) => {
+                Extractor::Section(SectionUnits::new(ts_pid(row.pid), capture))
+            }
             _ if !decided => Extractor::Undecided,
-            _ => Extractor::Pes(PesUnits::new(row.pid, capture)),
+            _ => Extractor::Pes(PesUnits::new(ts_pid(row.pid), capture)),
         };
         TrackState {
-            pid: row.pid,
+            pid: ts_pid(row.pid),
             program: row.program,
             ex,
             capture,
@@ -936,7 +945,7 @@ impl TrackSegs {
                 (a, b) => a.or(b),
             };
             let row = TrackSegment {
-                pid,
+                pid: u32::from(pid),
                 seg: s.seg,
                 anchor_raw33: raw,
                 anchor,
@@ -1210,7 +1219,7 @@ impl Units {
                 let kind = track_kind(kind);
                 let unit = unit_kind(kind, stream_type);
                 let row = TrackRow {
-                    pid,
+                    pid: u32::from(pid),
                     program,
                     stream_type,
                     kind,
@@ -1333,7 +1342,7 @@ impl Units {
             }
             let (time, seg) = info.segs.place(&f, epoch_of(eps, f.offset), eps);
             let unit = Unit {
-                pid,
+                pid: u32::from(pid),
                 seq: info.next,
                 offset: f.offset,
                 size: u32::try_from(f.size).unwrap_or(u32::MAX),
@@ -1413,7 +1422,7 @@ impl Units {
         finished: bool,
         position: u64,
         epochs: &Epochs,
-    ) -> (Vec<Unit>, Vec<TrackSegment>, Vec<(u16, TrackHorizon)>) {
+    ) -> (Vec<Unit>, Vec<TrackSegment>, Vec<(u32, TrackHorizon)>) {
         let rate = self.rate(program);
         let segs = self.take_segments(program, epochs);
         let eps = epochs.of_program(program);
@@ -1478,7 +1487,7 @@ impl Units {
             };
             if info.horizon != Some(h) {
                 info.horizon = Some(h);
-                horizons.push((pid, h));
+                horizons.push((u32::from(pid), h));
             }
         }
         (std::mem::take(&mut p.ready), segs, horizons)
@@ -1559,7 +1568,7 @@ mod tests {
             pid,
             TrackInfo {
                 row: TrackRow {
-                    pid,
+                    pid: u32::from(pid),
                     program: 1,
                     stream_type: 0x06,
                     kind,
@@ -2091,7 +2100,7 @@ mod tests {
         epochs: &Epochs,
     ) -> Option<TrackHorizon> {
         let (_, _, hs) = units.publish(1, finished, position, epochs);
-        hs.into_iter().find(|x| x.0 == pid).map(|x| x.1)
+        hs.into_iter().find(|x| x.0 == u32::from(pid)).map(|x| x.1)
     }
 
     /// PCR (instant en ticks de 90 kHz) vu par l'horloge du PID 0x100 et par les époques.
@@ -2160,7 +2169,7 @@ mod tests {
         see_pcr(&mut units, &mut epochs, 12_000, pcr, false);
         let (_, _, hs) = units.publish(1, false, 12_000, &epochs);
         let hs: Vec<_> = hs.into_iter().map(|(p, x)| (p, st(x))).collect();
-        assert_eq!(hs, [(0x101, h(0, end)), (SUB, h(0, pcr))]);
+        assert_eq!(hs, [(0x101, h(0, end)), (u32::from(SUB), h(0, pcr))]);
         assert_eq!(pcr - end, 270_000);
     }
 

@@ -12,7 +12,7 @@ fn store() -> (Arc<Workspace>, Arc<Store>) {
     (w, s)
 }
 
-fn frame(pid: u16, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32) -> Unit {
+fn frame(pid: u32, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32) -> Unit {
     Unit {
         pid,
         seq,
@@ -43,7 +43,7 @@ fn times(v: &[Unit]) -> Vec<i64> {
 
 #[test]
 fn unit_queries_follow_the_rules() {
-    const PID: u16 = 0x101;
+    const PID: u32 = 0x101;
     let (_w, s) = store();
     // Trames toutes les 2160 de 0 à 21 600, durée 2160, segment 0.
     let mut rows: Vec<Unit> = (0..=10u64)
@@ -240,7 +240,7 @@ fn tracks_roundtrip() {
         .iter()
         .enumerate()
         .map(|(i, &kind)| TrackRow {
-            pid: 0x1FFF - u16::try_from(i).unwrap(),
+            pid: 0x1FFF - u32::try_from(i).unwrap(),
             program: u16::try_from(i).unwrap() * 1000,
             stream_type: u8::try_from(i).unwrap() * 20,
             kind,
@@ -293,7 +293,7 @@ fn large_unit_and_pcr_batches_are_split() {
 
 #[test]
 fn units_by_seq_include_unplaced_ones() {
-    const PID: u16 = 0x101;
+    const PID: u32 = 0x101;
     let (_w, s) = store();
     // Alignées, non alignées et sans instant, envoyées dans le désordre des rangs.
     let mut rows: Vec<Unit> = (0..6u64)
@@ -336,7 +336,7 @@ fn units_by_seq_include_unplaced_ones() {
 /// chaque borne avec son voisin.
 #[test]
 fn untimed_units_between_two_instants() {
-    const PID: u16 = 0x101;
+    const PID: u32 = 0x101;
     let (_w, s) = store();
     // Rangs 0 à 10 : instants 0 à 21 600 ; 11 et 12 sans instant ; 13 à 30 000 ; 14 non
     // alignée ; 15 à 40 000.

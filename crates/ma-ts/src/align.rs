@@ -135,6 +135,7 @@ use ma_store::{MAX_UNIT_TICKS, Store, StoreError, TrackRow, Untimed};
 
 use crate::index::{Segment, TsIndex, VideoIndex};
 use crate::segmap::{Candidate, candidates, skew_bytes};
+use crate::tracks::ts_pid;
 
 /// Écart de multiplexage entre une image et les unités qui l'accompagnent, en secondes de
 /// paquets au débit TS médian : le T-STD MPEG-2 borne à 1 s le séjour d'une unité en tampon,
@@ -278,7 +279,7 @@ fn status(f: &Facts) -> AlignStatus {
 /// l'image plus l'écart de multiplexage) comptent.
 fn query(
     store: &Store,
-    pid: u16,
+    pid: u32,
     rule: AlignRule,
     c: &Candidate,
     (t, end): (i64, i64),
@@ -358,7 +359,7 @@ impl TsIndex {
         let o = au.start.packet_offset;
         // Programme et pistes selon la position de l'image (SEG.DISC.02).
         let rows = self.tracks()?;
-        let pids: Vec<u16> = rows.iter().map(|r| r.pid).collect();
+        let pids: Vec<u16> = rows.iter().map(|r| ts_pid(r.pid)).collect();
         let (program, retired) = self
             .program_at(video_pid, o, &pids)
             .ok_or(AlignError::NotReferenceVideo)?;
@@ -370,7 +371,7 @@ impl TsIndex {
         let mut tracks = Vec::new();
         for row in rows
             .into_iter()
-            .filter(|r| r.program == program && !retired.contains(&r.pid))
+            .filter(|r| r.program == program && !retired.contains(&ts_pid(r.pid)))
         {
             let horizon = store.unit_horizon(row.pid);
             let track = self.seg_cache.get(store, row.pid)?;
@@ -428,7 +429,7 @@ impl TsIndex {
             tracks.push(track_units(&row, rule, status(&facts), units, untimed));
         }
         Ok(Alignment {
-            video_pid,
+            video_pid: u32::from(video_pid),
             pres_idx,
             order: PtsOrder::Presentation,
             time: t,

@@ -265,7 +265,7 @@ fn index_es(e: &CorpusEntry, path: &Path, level: SyntaxLevel) -> FileIndex {
         frame(h, &idx.entry(i).unwrap());
         es_au(h, &idx.au(i).unwrap().unwrap());
     });
-    BTreeMap::from([(u32::from(ES_TRACK), t)])
+    BTreeMap::from([(ES_TRACK, t)])
 }
 
 fn index_ts(path: &Path, level: SyntaxLevel) -> FileIndex {

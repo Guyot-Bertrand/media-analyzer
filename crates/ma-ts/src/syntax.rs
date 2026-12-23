@@ -65,7 +65,7 @@ impl Waiting {
 #[derive(Debug)]
 pub struct SyntaxEvents {
     codec: Codec,
-    track: u16,
+    track: u32,
     pid: Option<u16>,
     serial_base: u32,
     /// Plus grand `serial` (décalé) rendu, plus 1.
@@ -77,10 +77,10 @@ pub struct SyntaxEvents {
 }
 
 impl SyntaxEvents {
-    /// File de la piste `track` (PID en TS, `ES_TRACK` en ES brut) ; `pid` est posé sur les
-    /// messages (TS seulement).
+    /// File de la piste `track` (identifiant de piste : PID en TS, `track_ID` en MP4, `ES_TRACK`
+    /// en ES brut) ; `pid` est posé sur les messages (TS seulement).
     #[must_use]
-    pub fn new(codec: Codec, track: u16, pid: Option<u16>) -> SyntaxEvents {
+    pub fn new(codec: Codec, track: u32, pid: Option<u16>) -> SyntaxEvents {
         SyntaxEvents {
             codec,
             track,

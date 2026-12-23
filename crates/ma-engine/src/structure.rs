@@ -377,10 +377,7 @@ pub(crate) fn build(inputs: &Inputs) -> Structure {
             // liste n'est jamais vide pour un média ouvert. Le repli sur `ES_TRACK` (et non sur
             // une valeur inventée) garde l'identifiant de cette piste si un autre lecteur d'ES
             // n'en déclarait pas.
-            let video = inputs
-                .videos
-                .first()
-                .map_or(u32::from(ma_open::ES_TRACK), |v| v.id);
+            let video = inputs.videos.first().map_or(ma_open::ES_TRACK, |v| v.id);
             node(
                 format!("video:{video}"),
                 NodeKind::RawEs { codec, video },

@@ -534,9 +534,7 @@ impl FrameJob {
     /// `param_sets` ; `None` si la ligne n'est pas trouvée ou pas dans l'AU ; erreur si la base
     /// des jeux n'a pas pu être lue (ou crochet `offset_read`).
     fn offsets(&self, a: &ActiveParam, carrier: &[u8]) -> Result<Vec<Option<u32>>, ApiError> {
-        let Ok(track) = u16::try_from(self.video) else {
-            return Ok(vec![None; a.trees.len()]);
-        };
+        let track = self.video;
         if let Some(e) = self
             .offset_read
             .as_ref()

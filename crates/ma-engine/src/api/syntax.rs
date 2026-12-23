@@ -478,7 +478,8 @@ pub enum AlignStatusName {
 /// Unité horodatée d'une piste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UnitView {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     /// Rang de l'unité dans sa piste. `unit_idx` et `offset` sont des `number` en TypeScript :
     /// exacts sous 2^53 (au-delà de tout fichier réel).
     #[ts(type = "number")]
@@ -508,7 +509,8 @@ pub struct UnitView {
 /// Unités d'une piste rattachées à une image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TrackUnitsView {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     pub kind: TrackKindName,
     /// Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
     /// PES, pas de sections).

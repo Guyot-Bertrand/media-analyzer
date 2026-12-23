@@ -600,7 +600,7 @@ impl Store {
     /// `first + n` dépasse `u32::MAX` ; `Discarded`, `WriterStopped`, `WriterFailed`.
     pub fn put_frames(
         &self,
-        track: u16,
+        track: u32,
         first: u32,
         row_len: usize,
         rows: Vec<u8>,
@@ -662,7 +662,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn param_sets_at(
         &self,
-        track: u16,
+        track: u32,
         decode_idx: u32,
     ) -> Result<Vec<ParamSetRow>, StoreError> {
         self.param_sets_on(ReadLane::Query, track, decode_idx)
@@ -675,7 +675,7 @@ impl Store {
     pub fn param_sets_on(
         &self,
         lane: ReadLane,
-        track: u16,
+        track: u32,
         decode_idx: u32,
     ) -> Result<Vec<ParamSetRow>, StoreError> {
         self.read(lane, |c| params::at(c, track, decode_idx))
@@ -692,7 +692,7 @@ impl Store {
     pub fn param_sets_for(
         &self,
         lane: ReadLane,
-        track: u16,
+        track: u32,
         decode_idx: u32,
     ) -> Result<ParamSetsFor, StoreError> {
         self.read(lane, |c| params::split_at(c, track, decode_idx))
@@ -717,7 +717,7 @@ impl Store {
     pub fn put_units(
         &self,
         rows: Vec<Unit>,
-        horizons: Vec<(u16, TrackHorizon)>,
+        horizons: Vec<(u32, TrackHorizon)>,
     ) -> Result<(), StoreError> {
         self.put_units_with_segments(rows, Vec::new(), horizons)
     }
@@ -732,7 +732,7 @@ impl Store {
         &self,
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
-        horizons: Vec<(u16, TrackHorizon)>,
+        horizons: Vec<(u32, TrackHorizon)>,
     ) -> Result<(), StoreError> {
         self.put_units_with_events(rows, segments, horizons, Vec::new())
     }
@@ -748,7 +748,7 @@ impl Store {
         &self,
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
-        horizons: Vec<(u16, TrackHorizon)>,
+        horizons: Vec<(u32, TrackHorizon)>,
         events: Vec<EventRow>,
     ) -> Result<(), StoreError> {
         if self.is_discarded() {
@@ -932,7 +932,7 @@ impl Store {
 
     /// Lignes de détail validées `[0, n)` de la piste `track`.
     #[must_use]
-    pub fn committed_frames(&self, track: u16) -> u32 {
+    pub fn committed_frames(&self, track: u32) -> u32 {
         self.shared.committed_frames(track)
     }
 
@@ -940,14 +940,14 @@ impl Store {
     /// lot jamais envoyé) : 0 en régime normal ; elles rejoignent `committed_frames` quand le
     /// trou se comble.
     #[must_use]
-    pub fn frame_gaps(&self, track: u16) -> usize {
+    pub fn frame_gaps(&self, track: u32) -> usize {
         self.shared.frame_gaps(track)
     }
 
     /// Horizon validé des unités de la piste `pid`, dans son repère ([`TrackHorizon`]) ; `None`
     /// : aucun encore.
     #[must_use]
-    pub fn unit_horizon(&self, pid: u16) -> Option<TrackHorizon> {
+    pub fn unit_horizon(&self, pid: u32) -> Option<TrackHorizon> {
         self.shared.unit_horizon(pid)
     }
 
@@ -970,7 +970,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn frame_row(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
+    pub fn frame_row(&self, track: u32, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
         self.frame_row_on(ReadLane::Nav, track, idx)
     }
 
@@ -983,7 +983,7 @@ impl Store {
     pub fn frame_row_on(
         &self,
         lane: ReadLane,
-        track: u16,
+        track: u32,
         idx: u32,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         use rusqlite::OptionalExtension;
@@ -1022,7 +1022,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn units_overlapping(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
+    pub fn units_overlapping(&self, pid: u32, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::units_overlapping(c, pid, from, to)
         })
@@ -1035,7 +1035,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn last_unit_at_or_before(
         &self,
-        pid: u16,
+        pid: u32,
         seg: u32,
         t: i64,
         max_offset: u64,
@@ -1049,7 +1049,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn units_starting_in(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
+    pub fn units_starting_in(&self, pid: u32, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::units_starting_in(c, pid, from, to)
         })
@@ -1060,7 +1060,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn units(&self, pid: u16, seqs: Range<u64>) -> Result<Vec<Unit>, StoreError> {
+    pub fn units(&self, pid: u32, seqs: Range<u64>) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::units_by_seq(c, pid, seqs.start, seqs.end)
         })
@@ -1078,7 +1078,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn untimed_between(
         &self,
-        pid: u16,
+        pid: u32,
         from: i64,
         to: i64,
         offsets: RangeInclusive<u64>,
@@ -1092,7 +1092,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn untimed_total(&self, pid: u16) -> Result<Untimed, StoreError> {
+    pub fn untimed_total(&self, pid: u32) -> Result<Untimed, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::untimed_between(c, pid, i64::MIN, i64::MAX, 0..=u64::MAX)
         })
@@ -1103,7 +1103,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn track_segments(&self, pid: u16) -> Result<Vec<TrackSegment>, StoreError> {
+    pub fn track_segments(&self, pid: u32) -> Result<Vec<TrackSegment>, StoreError> {
         self.read(ReadLane::Query, |c| units::track_segments(c, pid))
     }
 
@@ -1114,7 +1114,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn units_overlapping_in_seg(
         &self,
-        pid: u16,
+        pid: u32,
         seg: u32,
         from: i64,
         to: i64,
@@ -1130,7 +1130,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn units_starting_in_seg(
         &self,
-        pid: u16,
+        pid: u32,
         seg: u32,
         from: i64,
         to: i64,

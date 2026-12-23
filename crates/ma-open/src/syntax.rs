@@ -363,7 +363,8 @@ impl Place {
 /// Accès à la syntaxe d'une piste vidéo : codec, piste de la base, source d'AU, base.
 pub struct SyntaxAccess {
     codec: Codec,
-    track: u16,
+    /// Identifiant de piste de la base : PID d'un TS, `track_ID` d'un MP4, `ES_TRACK` d'un ES.
+    track: u32,
     source: Source,
     bytes: Bytes,
     store: Arc<Store>,
@@ -378,7 +379,7 @@ pub struct SyntaxAccess {
 }
 
 impl SyntaxAccess {
-    fn new(codec: Codec, track: u16, source: Source, store: Arc<Store>) -> SyntaxAccess {
+    fn new(codec: Codec, track: u32, source: Source, store: Arc<Store>) -> SyntaxAccess {
         SyntaxAccess {
             codec,
             track,
@@ -394,12 +395,12 @@ impl SyntaxAccess {
 
     /// Piste vidéo `source` d'un TS (piste de la base : son PID).
     pub(crate) fn ts(source: TsAuSource, store: Arc<Store>) -> SyntaxAccess {
-        let (codec, track) = (source.codec(), source.pid());
+        let (codec, track) = (source.codec(), u32::from(source.pid()));
         SyntaxAccess::new(codec, track, Source::Ts(source), store)
     }
 
     /// Piste `track` d'un ES brut.
-    pub(crate) fn es(source: EsAuSource, track: u16, store: Arc<Store>) -> SyntaxAccess {
+    pub(crate) fn es(source: EsAuSource, track: u32, store: Arc<Store>) -> SyntaxAccess {
         let codec = source.codec();
         SyntaxAccess::new(codec, track, Source::Es(source), store)
     }

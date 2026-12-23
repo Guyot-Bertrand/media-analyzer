@@ -1463,7 +1463,8 @@ pub(crate) fn coherence(
         .tracks()?
         .into_iter()
         .filter(|t| t.kind == TrackKind::Scte35)
-        .map(|t| t.pid)
+        // Variante en TS : ses pistes sont des PID (13 bits), la conversion ne peut pas échouer.
+        .map(|t| u16::try_from(t.pid).expect("piste d'un TS : PID sur 13 bits"))
         .collect();
     // Segment → 1re section (position, PID).
     let mut sections: BTreeMap<u32, (u64, u16)> = BTreeMap::new();

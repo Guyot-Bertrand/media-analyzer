@@ -665,7 +665,7 @@ fn frame_info_gives_stream_pts_and_packet() {
         .open(loc("es_h264"), fs(), &ws, StoreOptions::default())
         .unwrap();
     let video = f.wait_first_frame().unwrap();
-    assert_eq!(video, u32::from(ES_TRACK));
+    assert_eq!(video, ES_TRACK);
     let info = f.frame_info(video, 1).unwrap().unwrap();
     assert_eq!((info.packet, info.pts, info.dts), (None, None, None));
     let first = f.frame_info(video, 0).unwrap().unwrap();

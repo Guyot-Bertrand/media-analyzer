@@ -251,7 +251,7 @@ fn frame_index_overflow_is_an_error() {
 /// comble, et la traîne est alors libérée.
 #[test]
 fn out_of_order_batches_join_the_prefix() {
-    const T: u16 = 0x100;
+    const T: u32 = 0x100;
     let (_w, s) = store(StoreOptions::default());
     let mut fi = FrameIndex::new(T, 8);
     let (e, p) = simple_entries(0, 30);
@@ -318,7 +318,7 @@ fn simple_entries(first: u32, n: u32) -> (Vec<FrameEntry>, Vec<u32>) {
 
 #[test]
 fn detail_comes_from_tail_until_committed() {
-    const T: u16 = 0x100;
+    const T: u32 = 0x100;
     const LEN: usize = 80;
     let (_w, s) = store(StoreOptions::default());
     let mut fi = FrameIndex::new(T, LEN);
@@ -432,7 +432,7 @@ fn settle(counter: &AtomicUsize, deadline: Duration) -> usize {
 /// rend la première erreur.
 fn spawn_sender(
     s: &Arc<Store>,
-    track: u16,
+    track: u32,
     total: u32,
 ) -> (
     Arc<AtomicUsize>,
@@ -485,7 +485,7 @@ fn queue_is_bounded() {
 /// suite (la navigation n'attend jamais l'écrivain).
 #[test]
 fn reads_do_not_wait_for_the_writer() {
-    const T: u16 = 0x100;
+    const T: u32 = 0x100;
     let (_w, s) = store(StoreOptions {
         commit_delay: Duration::from_millis(1500),
         ..StoreOptions::default()

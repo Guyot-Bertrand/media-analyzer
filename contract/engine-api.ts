@@ -1268,7 +1268,11 @@ export type AlignStatusName = { "type": "complete" } | { "type": "partial" } | {
 /**
  * Unité horodatée d'une piste.
  */
-export type UnitView = { pid: number,
+export type UnitView = {
+/**
+ * Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+ */
+pid: number,
 /**
  * Rang de l'unité dans sa piste. `unit_idx` et `offset` sont des `number` en TypeScript :
  * exacts sous 2^53 (au-delà de tout fichier réel).
@@ -1303,7 +1307,11 @@ seg_hint: number, damaged: boolean, };
 /**
  * Unités d'une piste rattachées à une image.
  */
-export type TrackUnitsView = { pid: number, kind: TrackKindName,
+export type TrackUnitsView = {
+/**
+ * Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+ */
+pid: number, kind: TrackKindName,
 /**
  * Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
  * PES, pas de sections).

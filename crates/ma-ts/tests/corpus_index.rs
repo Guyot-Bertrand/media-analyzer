@@ -970,8 +970,8 @@ fn final_flush_leaves_no_gap_and_no_tail() {
                 .with_video(pid, |v| (v.published(), v.pending_bytes()))
                 .unwrap();
             assert!(n > 0, "{name} {pid:#x}");
-            assert_eq!(store.frame_gaps(pid), 0, "{name} {pid:#x}");
-            assert_eq!(store.committed_frames(pid), n, "{name} {pid:#x}");
+            assert_eq!(store.frame_gaps(u32::from(pid)), 0, "{name} {pid:#x}");
+            assert_eq!(store.committed_frames(u32::from(pid)), n, "{name} {pid:#x}");
             assert_eq!(pending, 0, "{name} {pid:#x}");
         }
     }
@@ -1010,8 +1010,12 @@ fn mpts_long_memory_is_bounded() {
             .unwrap();
         assert!(n >= 89_000, "{pid:#x} : {n} images");
         assert!(heap / n as usize <= 16, "{pid:#x} : {heap} / {n}");
-        assert_eq!((pending, out.store().frame_gaps(pid)), (0, 0), "{pid:#x}");
-        assert_eq!(out.store().committed_frames(pid), n, "{pid:#x}");
+        assert_eq!(
+            (pending, out.store().frame_gaps(u32::from(pid))),
+            (0, 0),
+            "{pid:#x}"
+        );
+        assert_eq!(out.store().committed_frames(u32::from(pid)), n, "{pid:#x}");
     }
     eprintln!(
         "mpts_long : VmHWM {} → {} Mio (+{} Mio)",
@@ -1056,8 +1060,8 @@ fn param_sets_are_stored_with_their_frame() {
     let pid = main_video(&r.index);
     assert_eq!(entries(&r.index, pid).len(), 250);
     let store = r.index.store();
-    let first = store.param_sets_at(pid, 0).unwrap();
-    assert_eq!(first, store.param_sets_at(pid, 249).unwrap());
+    let first = store.param_sets_at(u32::from(pid), 0).unwrap();
+    assert_eq!(first, store.param_sets_at(u32::from(pid), 249).unwrap());
     let kinds: Vec<_> = first.iter().map(|p| (p.kind, p.id, p.decode_idx)).collect();
     assert_eq!(
         kinds,
