@@ -512,16 +512,12 @@ fn seed_bmff(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     files.sort();
     let mut n = 0;
     for p in &files {
-        let bytes = std::fs::read(p)?;
+        let (head, tail) = head_and_tail(p)?;
         let name = p.file_name().unwrap_or_default().to_string_lossy();
-        write_seed(dest, &name, &bytes)?;
+        write_seed(dest, &name, &head)?;
         n += 1;
-        if bytes.len() > SEED_BYTES {
-            write_seed(
-                dest,
-                &format!("{name}.tail"),
-                &bytes[bytes.len() - SEED_BYTES..],
-            )?;
+        if let Some(tail) = tail {
+            write_seed(dest, &format!("{name}.tail"), &tail)?;
             n += 1;
         }
     }
@@ -530,6 +526,23 @@ fn seed_bmff(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
         n += 1;
     }
     Ok(n)
+}
+
+/// Les `SEED_BYTES` premiers octets de `path` et, s'il est plus long, ses `SEED_BYTES` derniers ;
+/// le reste du fichier n'est pas lu (un fichier du corpus peut peser des centaines de Mo).
+fn head_and_tail(path: &Path) -> std::io::Result<(Vec<u8>, Option<Vec<u8>>)> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut head = Vec::new();
+    (&mut f).take(SEED_BYTES as u64).read_to_end(&mut head)?;
+    if len <= SEED_BYTES as u64 {
+        return Ok((head, None));
+    }
+    f.seek(SeekFrom::Start(len - SEED_BYTES as u64))?;
+    let mut tail = Vec::with_capacity(SEED_BYTES);
+    f.take(SEED_BYTES as u64).read_to_end(&mut tail)?;
+    Ok((head, Some(tail)))
 }
 
 /// Boîtes construites que le corpus n'a pas : descriptions de son `QuickTime` v1 et v2, `meta`
@@ -904,6 +917,33 @@ mod tests {
         assert_eq!(n, 4);
         assert_eq!(files.len(), 4);
         assert!(files.contains(&vec![SYN_SELECTOR, 0, 0, 1, 0x68, 0xEE]));
+    }
+
+    #[test]
+    fn bmff_seeds_read_head_and_tail_only() {
+        let dir = std::env::temp_dir().join(format!("ma-xtask-bmff-{}", std::process::id()));
+        let (corpus, dest) = (dir.join("c"), dir.join("d"));
+        std::fs::create_dir_all(&corpus).unwrap();
+        // Fichier de 2 × SEED_BYTES + 1000 octets, octet i = i mod 251.
+        let big: Vec<u8> = (0..2 * SEED_BYTES + 1000)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        std::fs::write(corpus.join("big.mp4"), &big).unwrap();
+        std::fs::write(corpus.join("small.m4s"), [1, 2, 3]).unwrap();
+        std::fs::write(corpus.join("other.ts"), [0x47]).unwrap();
+        let (head, tail) = head_and_tail(&corpus.join("big.mp4")).unwrap();
+        let n = seed("bmff_parse", &corpus, &dest).unwrap();
+        let read = |name: &str| std::fs::read(dest.join(name)).unwrap();
+        let (h, t, small) = (read("big.mp4"), read("big.mp4.tail"), read("small.m4s"));
+        let small_tail = dest.join("small.m4s.tail").exists();
+        let ts = dest.join("other.ts").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(head, big[..SEED_BYTES]);
+        assert_eq!(tail.as_deref(), Some(&big[big.len() - SEED_BYTES..]));
+        assert_eq!((h, t), (head, tail.unwrap()));
+        assert_eq!(small, [1, 2, 3]);
+        assert!(!small_tail && !ts);
+        assert_eq!(n, 3 + bmff_built_seeds().len());
     }
 
     #[test]
