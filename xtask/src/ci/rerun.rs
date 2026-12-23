@@ -269,10 +269,7 @@ pub(super) fn vitest_failed(v: &Value) -> VitestFailed {
             let status = a["status"].as_str().unwrap_or_default();
             if status != "passed" && !vitest_not_run(status) {
                 any = true;
-                out.tests.push((
-                    name.clone(),
-                    a["fullName"].as_str().unwrap_or_default().to_owned(),
-                ));
+                out.tests.push((name.clone(), vitest_filter_name(a)));
             }
         }
         if !any && file["status"].as_str() == Some("failed") {
@@ -280,6 +277,24 @@ pub(super) fn vitest_failed(v: &Value) -> VitestFailed {
         }
     }
     out
+}
+
+/// Nom qu'attend le `-t` de Vitest : les titres des `describe` puis celui du test, joints par
+/// « > » (Vitest 5). Le `fullName` du rapport JSON les joint par une espace : un `-t` construit sur
+/// lui ne retient aucun test placé dans un `describe`.
+fn vitest_filter_name(a: &Value) -> String {
+    let ancestors: Vec<&str> = a["ancestorTitles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if ancestors.is_empty() {
+        return a["fullName"].as_str().unwrap_or_default().to_owned();
+    }
+    let mut parts = ancestors;
+    parts.push(a["title"].as_str().unwrap_or_default());
+    parts.join(" > ")
 }
 
 /// Motif `-t` de Vitest qui désigne les noms complets `names` (expression régulière, chaque nom
@@ -1052,6 +1067,22 @@ mod tests {
         assert_eq!(
             relative("/r/app/src/A.test.tsx", Path::new("/r/app")),
             "src/A.test.tsx"
+        );
+    }
+
+    #[test]
+    fn vitest_failures_inside_a_describe_are_named_as_vitest_filters_them() {
+        let v = json!({"testResults": [
+            {"name": "/r/app/src/D.test.tsx", "status": "failed", "assertionResults": [
+                {"ancestorTitles": ["outer", "inner"], "fullName": "outer inner t (1)",
+                 "title": "t (1)", "status": "failed"},
+                {"ancestorTitles": [], "fullName": "top", "title": "top", "status": "failed"}]}]});
+        let f = vitest_failed(&v);
+        let names: Vec<&str> = f.tests.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["outer > inner > t (1)", "top"]);
+        assert_eq!(
+            vitest_pattern(&["outer > inner > t (1)".to_owned()]),
+            r"outer > inner > t \(1\)$"
         );
     }
 
