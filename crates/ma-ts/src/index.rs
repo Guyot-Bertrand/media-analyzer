@@ -136,7 +136,6 @@ use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObse
 use crate::packet::{AdaptationField, PacketFormat};
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
-use crate::segmap::SegCache;
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
@@ -803,7 +802,7 @@ pub struct TsIndex {
     /// Lectures en base faites par [`TsIndex::frame_at`] (diagnostic du coût).
     frame_reads: AtomicU64,
     /// Segments des pistes lus en base pour l'alignement, gardés par publication.
-    pub(crate) seg_cache: SegCache,
+    pub(crate) facts_cache: ma_align::FactsCache,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`TsIndex::pass_ended`]).
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
@@ -843,7 +842,7 @@ impl TsIndex {
             guard: Mutex::new(Weak::new()),
             cursors: Mutex::new(Vec::new()),
             frame_reads: AtomicU64::new(0),
-            seg_cache: SegCache::default(),
+            facts_cache: ma_align::FactsCache::default(),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             changed: Signal::new(),

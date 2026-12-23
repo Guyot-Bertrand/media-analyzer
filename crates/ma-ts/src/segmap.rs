@@ -1,7 +1,10 @@
 //! Table de correspondance entre les segments d'une vidéo et ceux d'une piste de son programme
 //! (spec M8-0 §6.2). Elle n'est pas stockée : [`candidates`] la calcule à la requête, à partir
 //! des segments de la vidéo (index en mémoire) et de ceux de la piste
-//! ([`ma_store::Store::track_segments`], gardés en cache par publication : [`SegCache`]).
+//! ([`ma_store::Store::track_segments`], gardés en cache par publication :
+//! [`ma_align::FactsCache`]). Le candidat ([`ma_align::Candidate`]) est celui du cœur commun ;
+//! ce qui ne vaut que pour le TS (rupture de PCR, départage par le temps) est dans
+//! [`TsCandidate`].
 //!
 //! - **Décalage** entre les deux repères : les deux segments sont tirés de la même horloge de
 //!   33 bits du programme ; pour un PTS brut `u`, `t_piste(u) − t_vidéo(u) = delta`, avec
@@ -13,14 +16,11 @@
 //!   fin du fichier ; une image publiée ne la dépasse jamais, la borne est donc ouverte).
 //! - **Écart de multiplexage** ([`skew_bytes`]) : [`MUX_SKEW_LIMIT_S`] secondes au débit TS
 //!   médian du fichier.
-//! - **Départage par le temps** ([`Candidate::in_time`]) : la fenêtre de l'image traduite dans
+//! - **Départage par le temps** ([`TsCandidate::in_time`]) : la fenêtre de l'image traduite dans
 //!   le repère de k tombe dans `[lo − 2 s, hi + 2 s]`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
-
+use ma_align::Candidate;
 use ma_core::TrackSegment;
-use ma_store::{Store, StoreError, Untimed};
 
 use crate::align::MUX_SKEW_LIMIT_S;
 use crate::index::{Segment, wrap_diff};
@@ -28,20 +28,24 @@ use crate::index::{Segment, wrap_diff};
 /// Marge en temps du départage : 2 s (ticks de 90 kHz).
 pub const TIME_SLACK_TICKS: i64 = 2 * 90_000;
 
-/// Segment d'une piste candidat pour une image, et décalage entre les deux repères.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Candidate {
-    pub track_seg: TrackSegment,
-    /// `t_piste = t_vidéo + delta`
-    pub delta: i64,
-}
-
-impl Candidate {
+/// Ce qu'un candidat est pour un TS : rupture de PCR et départage par le temps.
+pub(crate) trait TsCandidate {
     /// Une rupture de PCR du programme (début d'une époque, `boundaries` croissants) sépare la
     /// position `o` de l'étendue du segment : candidat retenu grâce à l'écart seulement, de
     /// l'autre côté d'une rupture ; son repère n'est peut-être pas celui de l'image.
-    #[must_use]
-    pub fn across_epoch(&self, o: u64, boundaries: &[u64]) -> bool {
+    fn across_epoch(&self, o: u64, boundaries: &[u64]) -> bool;
+
+    /// La fenêtre `[from, to)` (repère de la vidéo), traduite dans celui de la piste, recoupe
+    /// `[lo − 2 s, hi + 2 s]`.
+    fn in_time(&self, from: i64, to: i64) -> bool;
+
+    /// La fenêtre qui finit à `to` (repère de la vidéo), traduite dans celui de la piste, tombe
+    /// sous `lo − 2 s` : écartée par le bas (définitif, `lo` ne bouge plus qu'à la marge près).
+    fn below(&self, to: i64) -> bool;
+}
+
+impl TsCandidate for Candidate {
+    fn across_epoch(&self, o: u64, boundaries: &[u64]) -> bool {
         let k = &self.track_seg;
         // Une rupture dans `(lo, hi]`.
         let between = |lo: u64, hi: u64| {
@@ -56,19 +60,13 @@ impl Candidate {
         }
     }
 
-    /// La fenêtre `[from, to)` (repère de la vidéo), traduite dans celui de la piste, recoupe
-    /// `[lo − 2 s, hi + 2 s]`.
-    #[must_use]
-    pub fn in_time(&self, from: i64, to: i64) -> bool {
+    fn in_time(&self, from: i64, to: i64) -> bool {
         let k = &self.track_seg;
         from.saturating_add(self.delta) <= k.hi.saturating_add(TIME_SLACK_TICKS)
             && to.saturating_add(self.delta) > k.lo.saturating_sub(TIME_SLACK_TICKS)
     }
 
-    /// La fenêtre qui finit à `to` (repère de la vidéo), traduite dans celui de la piste, tombe
-    /// sous `lo − 2 s` : écartée par le bas (définitif, `lo` ne bouge plus qu'à la marge près).
-    #[must_use]
-    pub fn below(&self, to: i64) -> bool {
+    fn below(&self, to: i64) -> bool {
         to.saturating_add(self.delta) <= self.track_seg.lo.saturating_sub(TIME_SLACK_TICKS)
     }
 }
@@ -94,8 +92,8 @@ pub fn candidates(
 ) -> Vec<Candidate> {
     // Segments par position croissante (début et fin) : ceux qui commencent au plus tard à
     // o + écart, en remontant tant que leur fin (plus l'écart) atteint o. Suppose les débuts et
-    // les fins croissants avec le numéro ([`in_position_order`], vérifié à la lecture en
-    // `SegCache`).
+    // les fins croissants avec le numéro ([`in_position_order`], vérifié par le choix TS en
+    // version de débogage).
     let upto = track.partition_point(|k| k.first_offset.saturating_sub(skew_bytes) <= frame_offset);
     let mut out: Vec<Candidate> = track[..upto]
         .iter()
@@ -116,7 +114,7 @@ pub fn candidates(
 /// Débuts et fins des segments croissants avec leur numéro, seul le dernier sans fin : vrai par
 /// construction (fin = min(début du suivant, fin de l'époque), `tracks.rs`), supposé par
 /// [`candidates`].
-fn in_position_order(track: &[TrackSegment]) -> bool {
+pub(crate) fn in_position_order(track: &[TrackSegment]) -> bool {
     track.windows(2).all(|w| {
         w[0].first_offset <= w[1].first_offset
             && w[0]
@@ -130,62 +128,6 @@ fn in_position_order(track: &[TrackSegment]) -> bool {
 #[must_use]
 pub fn skew_bytes(median_rate_bps: u64) -> u64 {
     median_rate_bps.saturating_mul(MUX_SKEW_LIMIT_S) / 8
-}
-
-/// Segments et décompte des unités sans `time` de chaque piste lus en base, gardés tant que la
-/// génération des unités validées ([`Store::track_units_generation`]) ne change pas : une
-/// lecture par piste et par publication qui en écrit, jamais à chaque requête.
-#[derive(Debug, Default)]
-pub(crate) struct SegCache {
-    /// Génération lue et pistes lues depuis.
-    inner: Mutex<(u64, ByPid)>,
-}
-
-/// Ce qu'une requête d'alignement lit d'une piste en dehors de ses unités.
-#[derive(Debug, Clone)]
-pub(crate) struct TrackFacts {
-    /// Segments validés, par numéro croissant.
-    pub segs: Arc<Vec<TrackSegment>>,
-    /// Toutes les unités sans `time` de la piste (`untimed_between` inutile s'il n'y en a
-    /// aucune, cas courant).
-    pub untimed: Untimed,
-}
-
-/// Pistes lues, par PID.
-type ByPid = HashMap<u32, TrackFacts>;
-
-impl SegCache {
-    /// Segments validés de la piste `pid` et son décompte d'unités sans `time`, au moins ceux de
-    /// la génération lue à l'appel (à appeler **après** la lecture de l'horizon de la piste).
-    pub(crate) fn get(&self, store: &Store, pid: u32) -> Result<TrackFacts, StoreError> {
-        let g = store.track_units_generation();
-        {
-            let c = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if c.0 == g
-                && let Some(v) = c.1.get(&pid)
-            {
-                return Ok(v.clone());
-            }
-        }
-        // Lu hors du verrou : les requêtes d'alignement ne s'attendent pas.
-        let v = TrackFacts {
-            segs: Arc::new(store.track_segments(pid)?),
-            untimed: store.untimed_total(pid)?,
-        };
-        debug_assert!(
-            in_position_order(&v.segs),
-            "segments de la piste {pid:#x} non croissants en position : {:?}",
-            v.segs
-        );
-        let mut c = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if g > c.0 {
-            *c = (g, HashMap::new());
-        }
-        if c.0 == g {
-            c.1.insert(pid, v.clone());
-        }
-        Ok(v)
-    }
 }
 
 #[cfg(test)]

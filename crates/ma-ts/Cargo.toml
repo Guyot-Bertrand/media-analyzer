@@ -16,6 +16,7 @@ testutil = []
 test-hooks = []
 
 [dependencies]
+ma-align = { path = "../ma-align" }
 ma-core = { path = "../ma-core" }
 ma-es = { path = "../ma-es" }
 ma-io = { path = "../ma-io" }

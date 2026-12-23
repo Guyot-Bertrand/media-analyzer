@@ -41,21 +41,15 @@
 //!      piste clairsemée garde sa dernière unité (`LastAtOrBefore`) loin de son `hi` ;
 //!   3. **aucun candidat** : la piste n'a rien pour cette image ;
 //!   4. **un candidat k**, dont l'étendue est du même côté que o de toute rupture de PCR du
-//!      programme (début d'une époque) : les requêtes de la piste sur `(pid, seg = k, time)`, fenêtre
-//!      traduite :
-//!      - `Overlap` (trames audio) : `units_overlapping_in_seg(pid, k, T + delta, T + D +
-//!        delta)` ;
-//!      - `LastAtOrBefore` (sous-titres, Teletext, audio en PES) : `last_unit_at_or_before(pid,
-//!        k, T + delta)` ;
-//!      - `StartsIn` (SCTE-35, données, sections) : `units_starting_in_seg(pid, k, T + delta,
-//!        T + D + delta)` ;
+//!      programme (début d'une époque) : rendu par le cœur commun ([`ma_align::align`] :
+//!      requêtes par règle sur `(pid, seg = k, time)`, fenêtre traduite) ;
 //!   5. **plusieurs candidats** (près d'une jonction : fichiers mis bout à bout, PTS qui se
 //!      recouvrent), ou un seul retenu grâce à l'écart **de l'autre côté d'une rupture de PCR**
 //!      (son repère n'est peut-être pas celui de l'image : boucle courte dont les mêmes PTS
 //!      reviennent, débit médian qui fait couvrir à l'écart toute une copie) : aucune unité
-//!      n'est rendue ; celles de chaque candidat qui tombent dans
-//!      sa fenêtre traduite (règle 4) sont comptées **non alignées**, jamais rattachées au
-//!      hasard (spec §6.2). *Choix du constructeur (Tâche 8)* : le brief rendait les unités du
+//!      n'est rendue ; celles de chaque candidat qui tombent dans sa fenêtre traduite (règle 4)
+//!      sont comptées **non alignées** par le cœur, jamais rattachées au hasard (spec §6.2).
+//!      *Choix du constructeur (Tâche 8)* : le brief rendait les unités du
 //!      candidat qui contient o sans écart ; une image de la nouvelle copie dont les paquets
 //!      précèdent la rupture de PCR (vidéo multiplexée avant le paquet qui porte le PCR) tombe
 //!      dans le segment de l'ancienne copie et en recevrait les unités : c'est l'erreur que la
@@ -63,50 +57,27 @@
 //!      échoue aussi : l'écart, 2 s au débit médian du fichier, peut couvrir toute une copie
 //!      courte quand le débit varie d'une portion à l'autre ;
 //!   - `LastAtOrBefore` ne rend ni ne compte jamais une unité dont le paquet de début est
-//!     après o + écart : elle n'est pas encore arrivée quand l'image l'est (un segment de piste
-//!     clairsemée peut couvrir deux copies sans rupture de PCR ni recul de PTS d'1 s : la
-//!     dernière unité d'instant ≤ T y est alors celle de la copie suivante) ;
-//! - **valeurs rendues** dans le repère de V : `time − delta` et `seg = s` ; `seg_hint` reste le
-//!   segment de la piste qui contient le paquet de début de l'unité ;
-//! - **statut** de chaque piste, dans cet ordre :
-//!   1. `Partial` si l'indexation n'est pas `complete` et que la piste n'est pas **couverte** :
-//!      débit médian inconnu, ou position de l'horizon validé de la piste
-//!      (`Store::unit_horizon`) `≤ o + écart` (l'ensemble des candidats n'est pas encore
-//!      connu), ou, pour un candidat k, (segment, instant) de l'horizon avant
-//!      `(k, T + D + delta + MAX_UNIT_TICKS)`, ou un candidat en position écarté par le temps
-//!      **par le haut** (fenêtre traduite au-delà de `hi + 2 s`) dont l'horizon n'a pas dépassé
-//!      le segment (encore ouvert, son `hi` peut monter et le faire entrer dans la fenêtre : une
-//!      image d'une copie, près de la jonction, deviendrait ambiguë quand la copie suivante
-//!      atteint ses PTS bruts ; revue finale de M8-0, I1) ; une indexation arrêtée
-//!      (annulation, erreur de lecture ou de base) n'est jamais `complete` et son horizon reste
-//!      figé : tout ce qui est au-delà reste `Partial` ;
-//!   2. `Partial` si des unités **sans instant** (`pts33` absent, C20) peuvent tomber dans
-//!      l'image : `unplaced` > 0 (fenêtre ci-dessous, dans le repère de la piste : celle du
-//!      candidat rendu ; rien de rendu, la plus grande de celles des candidats ; sans candidat,
-//!      la position seule, et rien n'est lu si la piste n'est pas couverte) ; avant
-//!      `NearDiscontinuity` : une image ambiguë avec des unités sans instant est `Partial` ;
-//!   3. `NearDiscontinuity { unaligned }` si des unités d'autres candidats sont comptées non
-//!      alignées (règle 5), ou si des unités non alignées (`pts33` présent, `time` absent)
-//!      peuvent tomber dans l'image (filet de sécurité : le modèle par piste n'en produit plus) ;
-//!   4. `Complete` sinon (une piste sans candidat et couverte : `Complete`, sans unité).
-//! - **fenêtre des unités sans instant** (`Store::untimed_between`) : unités `time IS NULL` de
-//!   rang strictement compris entre la dernière unité d'instant `< from` et la première
-//!   d'instant `≥ to`, avec `[from, to) = [T + delta, T + D + delta)` (`Overlap`, `StartsIn`) ou
-//!   `[instant de l'unité rendue + 1, T + delta + 1)` (`LastAtOrBefore` ; sans unité rendue,
-//!   depuis le début de la piste) ; dans tous les cas, seules comptent les unités dont le
-//!   paquet de début est à moins de l'écart de o (`[o − écart, o + écart]` : une unité sans
-//!   instant laissée en fin de piste ne rend pas `Partial` toutes les images qui suivent) ; une
-//!   piste sans aucune unité sans `time` (décompte gardé par publication, `SegCache`) n'est pas
-//!   lue ;
+//!     après o + écart (borne de position donnée au cœur, `Picked::position`) : elle n'est pas
+//!     encore arrivée quand l'image l'est (un segment de piste clairsemée peut couvrir deux
+//!     copies sans rupture de PCR ni recul de PTS d'1 s : la dernière unité d'instant ≤ T y
+//!     est alors celle de la copie suivante) ;
+//! - **piste couverte** (`Picked::covered`, statut 1 du cœur hors index complet) : débit médian
+//!   connu, position de l'horizon validé de la piste (`Store::unit_horizon`) `> o + écart`
+//!   (l'ensemble des candidats est alors connu), pour chaque candidat k, (segment, instant) de
+//!   l'horizon au moins `(k, T + D + delta + MAX_UNIT_TICKS)`, et chaque candidat en position
+//!   écarté par le temps **par le haut** (fenêtre traduite au-delà de `hi + 2 s`) refermé :
+//!   horizon dans un segment suivant (encore ouvert, son `hi` peut monter et le faire entrer
+//!   dans la fenêtre : une image d'une copie, près de la jonction, deviendrait ambiguë quand la
+//!   copie suivante atteint ses PTS bruts ; revue finale de M8-0, I1) ;
+//! - **borne en position** des unités sans instant comptées (`Picked::position`) :
+//!   `[o − écart, o + écart]` ;
+//! - **valeurs rendues, statuts, fenêtre des unités sans instant** : ceux du cœur commun
+//!   ([`ma_align`], module `core`), avec **s** = segment de V de l'image ;
 //! - `captions` = `AuInfo::captions` de l'image de V.
 //!
-//! # Limites (prudence large des pistes clairsemées)
+//! # Limites
 //!
-//! La fenêtre des unités sans instant va d'une unité alignée à la suivante : sur une piste
-//! clairsemée (SCTE-35, données en sections, sous-titres), elle couvre plusieurs secondes. Une
-//! section lue **avant le 2e PCR** (arrivée non calculable, `pts33` absent) rend la piste
-//! `Partial` pour toutes les images jusqu'à la section suivante. C'est voulu (« inconnu plutôt
-//! que faux », spec M2b §5).
+//! Prudence large des pistes clairsemées : voir le cœur commun ([`ma_align`]).
 //!
 //! Le débit médian peut évoluer pendant l'indexation : l'écart change, ce qui ne change le
 //! résultat que près d'une jonction.
@@ -124,17 +95,21 @@
 //!
 //! # Lectures
 //!
-//! L'avancement (`complete`) est lu avant le débit, le débit avant l'horizon de chaque piste,
-//! l'horizon avant ses segments (`SegCache` : relus une fois par publication qui en écrit), et
-//! les segments avant les unités : une unité couverte par l'horizon lu est déjà validée quand
-//! les requêtes la lisent, et ses segments aussi. Les pistes viennent de la mémoire (C18) : une
-//! piste annoncée avant toute validation est rendue, vide et `Partial`.
+//! L'avancement (`complete`) est lu avant le débit, le débit avant l'horizon de chaque piste ;
+//! le cœur lit ensuite, par piste, l'horizon avant ses segments ([`ma_align::FactsCache`] :
+//! relus une fois par publication qui en écrit), et les segments avant les unités. Les ruptures
+//! de PCR du programme ne sont lues que si un candidat unique doit être vérifié. Les pistes
+//! viennent de la mémoire (C18) : une piste annoncée avant toute validation est rendue, vide et
+//! `Partial`.
 
-use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackHorizon, TrackUnits, Unit};
-use ma_store::{MAX_UNIT_TICKS, Store, StoreError, TrackRow, Untimed};
+use std::cell::OnceCell;
+
+use ma_align::{Candidate, FrameSpan, Picked, SegmentPicker, TrackFacts};
+use ma_core::{Alignment, PtsOrder, TrackHorizon};
+use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow};
 
 use crate::index::{Segment, TsIndex, VideoIndex};
-use crate::segmap::{Candidate, candidates, skew_bytes};
+use crate::segmap::{TsCandidate, candidates, in_position_order, skew_bytes};
 use crate::tracks::ts_pid;
 
 /// Écart de multiplexage entre une image et les unités qui l'accompagnent, en secondes de
@@ -245,90 +220,58 @@ fn covered(
         && above.iter().all(|c| h.seg > c.track_seg.seg)
 }
 
-/// Ce que le statut d'une piste prend en compte.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Facts {
-    /// Indexation complète, ou piste couverte par son horizon.
-    covered: bool,
-    /// Unités d'autres candidats qui tombent dans l'image (règle 5).
-    ambiguous: u32,
-    /// Unités sans instant ou non alignées qui peuvent tomber dans l'image.
-    untimed: Untimed,
+/// Choix TS des segments d'une piste pour une image de la vidéo V (règles 1 à 3 et 5 du
+/// module) : candidats en position, départage par le temps, couverture par l'horizon, rupture
+/// de PCR.
+struct TsPicker<'a> {
+    index: &'a TsIndex,
+    /// Programme de V à la position de l'image.
+    program: u16,
+    /// Segment de V de l'image.
+    vseg: Segment,
+    /// Écart de multiplexage ; `None` : débit médian inconnu.
+    skew: Option<u64>,
+    /// Ruptures de PCR du programme (début de chaque époque après la 1re), lues seulement si un
+    /// candidat unique doit être vérifié.
+    breaks: OnceCell<Vec<u64>>,
 }
 
-/// Statut d'une piste (voir le module).
-fn status(f: &Facts) -> AlignStatus {
-    if !f.covered || f.untimed.unplaced > 0 {
-        AlignStatus::Partial
-    } else if f.ambiguous > 0 {
-        AlignStatus::NearDiscontinuity {
-            unaligned: f.ambiguous,
+impl SegmentPicker for TsPicker<'_> {
+    fn pick(
+        &self,
+        _track: &TrackRow,
+        facts: &TrackFacts,
+        horizon: Option<TrackHorizon>,
+        frame: &FrameSpan,
+    ) -> Picked {
+        debug_assert!(
+            in_position_order(&facts.segs),
+            "segments de piste non croissants en position : {:?}",
+            facts.segs
+        );
+        let o = frame.offset;
+        let (t, end) = (frame.time, frame.time.saturating_add(frame.duration));
+        let skew_or_all = self.skew.unwrap_or(u64::MAX);
+        let pos = candidates(&self.vseg, o, &facts.segs, skew_or_all);
+        let (chosen, above) = retained(pos, t, end);
+        let covered = covered(horizon, self.skew, o, end, (&chosen, &above));
+        // Règle 5 : un candidat unique de l'autre côté d'une rupture de PCR (plusieurs : le cœur
+        // les compte toujours non alignés).
+        let ambiguous = match chosen.as_slice() {
+            [c] => c.across_epoch(
+                o,
+                self.breaks
+                    .get_or_init(|| self.index.pcr_breaks(self.program)),
+            ),
+            _ => false,
+        };
+        Picked {
+            candidates: chosen,
+            ambiguous,
+            covered,
+            position: Some((o.saturating_sub(skew_or_all), o.saturating_add(skew_or_all))),
         }
-    } else if f.untimed.unaligned > 0 {
-        AlignStatus::NearDiscontinuity {
-            unaligned: f.untimed.unaligned,
-        }
-    } else {
-        AlignStatus::Complete
     }
-}
-
-/// Unités d'une piste dans le segment `c` pour la fenêtre `[t, end)` de l'image (repère de la
-/// vidéo), selon `rule`, dans le repère de la piste ; et la fenêtre des unités sans instant.
-/// `LastAtOrBefore` : seules les unités envoyées au plus tard à `max_offset` (position de
-/// l'image plus l'écart de multiplexage) comptent.
-fn query(
-    store: &Store,
-    pid: u32,
-    rule: AlignRule,
-    c: &Candidate,
-    (t, end): (i64, i64),
-    max_offset: u64,
-) -> Result<(Vec<Unit>, i64, i64), StoreError> {
-    let k = c.track_seg.seg;
-    let (from, to) = (t.saturating_add(c.delta), end.saturating_add(c.delta));
-    Ok(match rule {
-        AlignRule::Overlap => (store.units_overlapping_in_seg(pid, k, from, to)?, from, to),
-        AlignRule::StartsIn => (store.units_starting_in_seg(pid, k, from, to)?, from, to),
-        AlignRule::LastAtOrBefore => {
-            let last = store.last_unit_at_or_before(pid, k, from, max_offset)?;
-            let lo = last
-                .as_ref()
-                .and_then(|u| u.time)
-                .map_or(i64::MIN, |x| x.saturating_add(1));
-            (last.into_iter().collect(), lo, from.saturating_add(1))
-        }
-    })
-}
-
-/// Unités sans instant de plusieurs fenêtres : le plus grand décompte de chaque sorte (une
-/// unité peut tomber dans plusieurs fenêtres, elle n'est pas comptée deux fois).
-fn merge(a: Untimed, b: Untimed) -> Untimed {
-    Untimed {
-        unplaced: a.unplaced.max(b.unplaced),
-        unaligned: a.unaligned.max(b.unaligned),
-    }
-}
-
-/// Unités d'un candidat et leur fenêtre des unités sans instant (repère de la piste).
-type Found = (Vec<Unit>, i64, i64);
-
-/// Rang du candidat dont les unités sont rendues, et nombre d'unités comptées non alignées (règle 5 du
-/// module) : un seul candidat, du même côté de toute rupture de PCR que l'image, est rendu tel
-/// quel ; sinon aucun n'est rendu et toutes les unités des candidats (chacune dans sa fenêtre
-/// traduite) sont comptées non alignées.
-fn pick<'a>(
-    found: &[(Candidate, Found)],
-    o: u64,
-    breaks: impl FnOnce() -> &'a [u64],
-) -> (Option<usize>, u32) {
-    if let [(c, _)] = found
-        && !c.across_epoch(o, breaks())
-    {
-        return (Some(0), 0);
-    }
-    let n: usize = found.iter().map(|(_, f)| f.0.len()).sum();
-    (None, u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 impl TsIndex {
@@ -348,9 +291,7 @@ impl TsIndex {
             .ok_or(AlignError::NotPublished)?;
         // Avancement, débit, puis par piste horizon, segments et unités (voir le module).
         let complete = self.progress().complete;
-        let rate = self.ts_rate_bps();
-        let skew = rate.map(skew_bytes);
-        let store = self.store();
+        let skew = self.ts_rate_bps().map(skew_bytes);
         let segs = self.segments(video_pid);
         let vseg = segs[segment_index(&segs, frame.decode_idx).ok_or(AlignError::NotPublished)?];
         let au = self
@@ -363,98 +304,35 @@ impl TsIndex {
         let (program, retired) = self
             .program_at(video_pid, o, &pids)
             .ok_or(AlignError::NotReferenceVideo)?;
-        let (t, end) = (frame.time, frame.time.saturating_add(frame.duration));
-        // Ruptures de PCR du programme (début de chaque époque après la 1re), lues seulement
-        // si un candidat unique doit être vérifié.
-        let breaks = std::cell::OnceCell::new();
-        let breaks = || breaks.get_or_init(|| self.pcr_breaks(program)).as_slice();
-        let mut tracks = Vec::new();
-        for row in rows
+        let tracks: Vec<TrackRow> = rows
             .into_iter()
             .filter(|r| r.program == program && !retired.contains(&ts_pid(r.pid)))
-        {
-            let horizon = store.unit_horizon(row.pid);
-            let track = self.seg_cache.get(store, row.pid)?;
-            let rule = row.kind.rule(row.unit);
-            let skew_or_all = skew.unwrap_or(u64::MAX);
-            let pos = candidates(&vseg, o, &track.segs, skew_or_all);
-            let (chosen, above) = retained(pos, t, end);
-            let max_offset = o.saturating_add(skew_or_all);
-            let mut found = Vec::with_capacity(chosen.len());
-            for c in &chosen {
-                found.push((*c, query(store, row.pid, rule, c, (t, end), max_offset)?));
-            }
-            let covered = complete || covered(horizon, skew, o, end, (&chosen, &above));
-            // Unités sans instant à moins de l'écart de l'image, dans une fenêtre en temps ;
-            // aucune lecture si la piste n'en a aucune (cas courant).
-            let offsets = o.saturating_sub(skew_or_all)..=max_offset;
-            let untimed_in = |from: i64, to: i64| -> Result<Untimed, StoreError> {
-                if track.untimed == Untimed::default() {
-                    Ok(Untimed::default())
-                } else {
-                    store.untimed_between(row.pid, from, to, offsets.clone())
-                }
-            };
-            let (shown, ambiguous) = pick(&found, o, breaks);
-            let (units, untimed) = if let Some(i) = shown {
-                let (c, (mut units, from, to)) = found.swap_remove(i);
-                // Repère de la vidéo (spec M8-0 §6.3, « Repère des valeurs rendues »).
-                for u in &mut units {
-                    u.time = u.time.map(|x| x.saturating_sub(c.delta));
-                    u.seg = Some(vseg.seg);
-                }
-                (units, untimed_in(from, to)?)
-            } else if found.is_empty() {
-                // Sans candidat : la position seule borne la fenêtre ; piste non couverte :
-                // `Partial` de toute façon, rien à lire.
-                let untimed = if covered {
-                    untimed_in(i64::MIN, i64::MAX)?
-                } else {
-                    Untimed::default()
-                };
-                (Vec::new(), untimed)
-            } else {
-                // Rien de rendu : la fenêtre de chaque candidat.
-                let mut untimed = Untimed::default();
-                for (_, (_, from, to)) in &found {
-                    untimed = merge(untimed, untimed_in(*from, *to)?);
-                }
-                (Vec::new(), untimed)
-            };
-            let facts = Facts {
-                covered,
-                ambiguous,
-                untimed,
-            };
-            tracks.push(track_units(&row, rule, status(&facts), units, untimed));
-        }
-        Ok(Alignment {
-            video_pid: u32::from(video_pid),
+            .collect();
+        let span = FrameSpan {
+            video: u32::from(video_pid),
             pres_idx,
             order: PtsOrder::Presentation,
-            time: t,
+            time: frame.time,
             duration: frame.duration,
+            seg: vseg.seg,
+            offset: o,
             captions: au.captions,
-            tracks,
-        })
-    }
-}
-
-fn track_units(
-    row: &TrackRow,
-    rule: AlignRule,
-    status: AlignStatus,
-    units: Vec<Unit>,
-    untimed: Untimed,
-) -> TrackUnits {
-    TrackUnits {
-        pid: row.pid,
-        kind: row.kind,
-        unit: row.unit,
-        rule,
-        status,
-        units,
-        unplaced: untimed.unplaced,
+        };
+        let picker = TsPicker {
+            index: self,
+            program,
+            vseg,
+            skew,
+            breaks: OnceCell::new(),
+        };
+        Ok(ma_align::align(
+            self.store(),
+            &span,
+            &tracks,
+            &picker,
+            &self.facts_cache,
+            complete,
+        )?)
     }
 }
 
@@ -607,65 +485,6 @@ mod tests {
             i64::MAX,
             (&c, &[])
         ));
-    }
-
-    #[ma_trace::covers("DATA.ALIGN.01")]
-    /// Fenêtres de plusieurs candidats : le plus grand décompte de chaque sorte.
-    #[test]
-    fn merged_untimed_keeps_the_largest_counts() {
-        let u = |unplaced, unaligned| Untimed {
-            unplaced,
-            unaligned,
-        };
-        assert_eq!(merge(u(2, 0), u(1, 3)), u(2, 3));
-        assert_eq!(merge(Untimed::default(), u(0, 0)), Untimed::default());
-    }
-
-    #[test]
-    fn unplaced_units_are_never_complete() {
-        // C20 : une unité sans instant possible rend `Partial`, même couverte et ambiguë ; zéro :
-        // rien ne change.
-        let f = Facts {
-            covered: true,
-            ambiguous: 3,
-            untimed: Untimed {
-                unplaced: 1,
-                unaligned: 2,
-            },
-        };
-        assert_eq!(status(&f), AlignStatus::Partial);
-        let f = Facts {
-            covered: true,
-            ambiguous: 0,
-            untimed: Untimed::default(),
-        };
-        assert_eq!(status(&f), AlignStatus::Complete);
-        let f = Facts {
-            covered: false,
-            ..f
-        };
-        assert_eq!(status(&f), AlignStatus::Partial);
-    }
-
-    #[ma_trace::covers("DATA.ALIGN.01")]
-    #[test]
-    fn ambiguous_units_make_a_near_discontinuity() {
-        let f = Facts {
-            covered: true,
-            ambiguous: 3,
-            untimed: Untimed::default(),
-        };
-        assert_eq!(status(&f), AlignStatus::NearDiscontinuity { unaligned: 3 });
-        // Filet de sécurité : une unité non alignée peut tomber dans l'image.
-        let f = Facts {
-            ambiguous: 0,
-            untimed: Untimed {
-                unplaced: 0,
-                unaligned: 1,
-            },
-            ..f
-        };
-        assert_eq!(status(&f), AlignStatus::NearDiscontinuity { unaligned: 1 });
     }
 
     #[ma_trace::covers("DATA.ALIGN.01")]

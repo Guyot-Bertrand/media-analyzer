@@ -1,0 +1,17 @@
+[package]
+name = "ma-align"
+description = "Cœur d'alignement commun aux conteneurs : unités des autres pistes rattachées à une image, statuts, unités sans instant"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+ma-store = { path = "../ma-store" }
+
+[dev-dependencies]
+ma-trace = { path = "../ma-trace" }

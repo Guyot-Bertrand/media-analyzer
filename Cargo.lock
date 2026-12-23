@@ -2394,6 +2394,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "ma-align"
+version = "0.9.0"
+dependencies = [
+ "ma-core",
+ "ma-store",
+ "ma-trace",
+]
+
+[[package]]
 name = "ma-app"
 version = "0.9.0"
 dependencies = [
@@ -2717,6 +2726,7 @@ dependencies = [
 name = "ma-ts"
 version = "0.9.0"
 dependencies = [
+ "ma-align",
  "ma-bits",
  "ma-core",
  "ma-decode",
