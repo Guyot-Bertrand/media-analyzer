@@ -14,6 +14,7 @@
 //!   `stsz`|`stz2`, `stco`|`co64` ; `mvex` › `trex` en fragmenté), puis `mdat` ou les fragments.
 //! - [`es_samples`] : un flux élémentaire Annex B (ou MPEG-2) en échantillons et enregistrement de
 //!   configuration (`avcC`, `hvcC`).
+//! - [`emsg_box`], [`pssh_box`] : une boîte seule, telle que [`build`] l'écrit, à insérer.
 //! - Réécriture : [`top_level`], [`find_boxes`], [`insert_top`], [`patch_u32`], [`set_track_id`],
 //!   [`shift_tfdt`], [`append_to_moov`], [`set_compatible_brand`]. Seules les boîtes conteneurs
 //!   connues sont parcourues ; les tailles sont relues dans les octets à chaque appel.
@@ -846,6 +847,12 @@ fn pssh(p: &PsshSpec) -> BoxBuf {
     b
 }
 
+/// Boîte `pssh` seule (octets), écrite comme par [`build`] (pour [`append_to_moov`]).
+#[must_use]
+pub fn pssh_box(p: &PsshSpec) -> Vec<u8> {
+    pssh(p).finish()
+}
+
 fn moov(spec: &Mp4Spec, chunks: &[Vec<ChunkRow>], frag: Option<DefaultsIn>) -> Vec<u8> {
     let fragmented = frag.is_some();
     let mut moov = BoxBuf::new(*b"moov");
@@ -866,7 +873,10 @@ fn moov(spec: &Mp4Spec, chunks: &[Vec<ChunkRow>], frag: Option<DefaultsIn>) -> V
     moov.finish()
 }
 
-fn emsg_box(e: &EmsgSpec) -> Vec<u8> {
+/// Boîte `emsg` seule (octets, en-tête compris), écrite comme par [`build`] ; `before_fragment`
+/// ignoré (recettes qui l'insèrent par [`insert_top`]).
+#[must_use]
+pub fn emsg_box(e: &EmsgSpec) -> Vec<u8> {
     let mut b = BoxBuf::full(*b"emsg", e.version, 0);
     if e.version == 1 {
         b.u32(e.timescale).u64(e.time).u32(e.duration).u32(e.id);

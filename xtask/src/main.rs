@@ -147,7 +147,21 @@ enum CorpusCmd {
         /// Génère aussi les fichiers volumineux (`uhd_big`, ≥ 4 Go).
         #[arg(long)]
         big: bool,
+        /// Seulement ces entrées (noms du manifeste, `big` compris ; répétable) : leurs sources
+        /// doivent être présentes.
+        #[arg(long)]
+        only: Vec<String>,
         /// Dossier de sortie (défaut : `$MA_CORPUS_DIR` ou `corpus/generated` du dépôt).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Revérifie les fichiers présents du corpus comme à la génération (empreintes, pistes,
+    /// structure) ; échoue au premier écart signalé.
+    Check {
+        /// Seulement ces entrées (noms du manifeste ; répétable) : absentes, elles échouent.
+        #[arg(long)]
+        only: Vec<String>,
+        /// Dossier du corpus (défaut : `$MA_CORPUS_DIR` ou `corpus/generated` du dépôt).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -298,9 +312,15 @@ fn main() -> anyhow::Result<ExitCode> {
     let ok = match Cli::parse().cmd {
         Cmd::Trace(args) => trace(&args)?,
         Cmd::Corpus {
-            cmd: CorpusCmd::Gen { big, out },
+            cmd: CorpusCmd::Gen { big, only, out },
         } => {
-            corpus::generate(&repo_root(), big, out)?;
+            corpus::generate(&repo_root(), big, &only, out)?;
+            true
+        }
+        Cmd::Corpus {
+            cmd: CorpusCmd::Check { only, out },
+        } => {
+            corpus::check_present(&repo_root(), &only, out)?;
             true
         }
         Cmd::Corpus {

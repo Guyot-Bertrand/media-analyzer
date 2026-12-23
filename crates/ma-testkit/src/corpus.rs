@@ -212,6 +212,112 @@ pub struct CorpusEntry {
     /// `hls_faults` : défauts appliqués à la source ; voir [`CorpusEntry::hls_faults`].
     #[serde(default)]
     hls_fault: Vec<HlsFault>,
+    /// ISO BMFF : pistes attendues ; voir [`CorpusEntry::tracks`].
+    #[serde(default)]
+    track: Vec<TrackExpected>,
+    /// ISO BMFF : boîtes `emsg` insérées ; voir [`CorpusEntry::emsgs`].
+    #[serde(default)]
+    emsg: Vec<EmsgExpected>,
+    /// ISO BMFF : chiffrement ; voir [`CorpusEntry::cenc`].
+    #[serde(default)]
+    cenc: Option<CencInfo>,
+    /// Fragment seul et ses annexes ; voir [`CorpusEntry::fragment`].
+    #[serde(default)]
+    fragment: Option<FragmentFiles>,
+}
+
+/// Piste attendue d'une entrée ISO BMFF (`[[file.track]]`), dans l'ordre du `moov`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrackExpected {
+    /// `track_ID` du `tkhd`.
+    pub track_id: u32,
+    /// `handler_type` du `hdlr` (« vide », « soun », « meta »).
+    pub handler: String,
+    /// Nom `ffprobe` du codec, ou format de l'entrée `stsd` (« evte »).
+    pub codec: String,
+    /// Nombre d'échantillons.
+    pub samples: u32,
+}
+
+/// Boîte `emsg` insérée par la recette (`[[file.emsg]]`) ; position : voir `corpus/manifest.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmsgExpected {
+    /// fMP4 : rang (à partir de 0) du `moof` devant lequel la boîte est insérée.
+    pub fragment: Option<u32>,
+    /// HLS CMAF : variante et segment (rang à partir de 0) dont le `styp` précède la boîte.
+    pub variant: Option<u32>,
+    pub segment: Option<u32>,
+    pub version: u8,
+    pub scheme: String,
+    pub value: String,
+    pub timescale: u32,
+    /// `presentation_time` (version 1) ou `presentation_time_delta` (version 0).
+    pub time: u64,
+    pub duration: u32,
+    pub id: u32,
+    /// `message_data` en hexadécimal ; voir [`EmsgExpected::data_bytes`].
+    pub data: String,
+}
+
+impl EmsgExpected {
+    /// Octets de `message_data`.
+    ///
+    /// # Panics
+    /// Si `data` n'est pas de l'hexadécimal (le manifeste est vérifié par `xtask`).
+    #[must_use]
+    pub fn data_bytes(&self) -> Vec<u8> {
+        hex_bytes(&self.data)
+    }
+}
+
+/// Chiffrement d'une entrée (`[file.cenc]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CencInfo {
+    /// `scheme_type` du `schm` (« cenc »).
+    pub scheme: String,
+    /// KID et clé de test, en hexadécimal.
+    pub kid: String,
+    pub key: String,
+    /// Systèmes des `pssh`, dans l'ordre du `moov`.
+    pub systems: Vec<String>,
+}
+
+impl CencInfo {
+    /// KID par défaut du `tenc` (16 octets).
+    ///
+    /// # Panics
+    /// Si `kid` n'est pas de l'hexadécimal.
+    #[must_use]
+    pub fn kid_bytes(&self) -> Vec<u8> {
+        hex_bytes(&self.kid)
+    }
+}
+
+/// Fragment seul (`[file.fragment]`) : le segment (`file` de l'entrée) et ses annexes, chemins
+/// relatifs au dossier du corpus.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FragmentFiles {
+    pub segment: String,
+    /// Init de la même représentation.
+    pub init: String,
+    /// Init incompatible (autre codec, autre `track_ID`).
+    pub bad_init: String,
+}
+
+/// Octets d'une chaîne hexadécimale.
+fn hex_bytes(s: &str) -> Vec<u8> {
+    assert!(
+        s.len().is_multiple_of(2),
+        "hexadécimal de longueur impaire : {s}"
+    );
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hexadécimal attendu"))
+        .collect()
 }
 
 /// Découpe d'une entrée HLS (`[file.hls]`) : dossier avec `master.m3u8` (le `file` de l'entrée),
@@ -238,6 +344,9 @@ pub struct HlsVariant {
     pub size: String,
     /// Débit vidéo visé, écrit comme pour `FFmpeg` (« 1M », « 400k »).
     pub bitrate: String,
+    /// HLS CMAF : segment d'initialisation, relatif au dossier de l'entrée.
+    #[serde(default)]
+    pub init: Option<String>,
 }
 
 /// Défaut d'une entrée `hls_faults` (`[[file.hls_fault]]`) ; sens de `kind`, `segment` et `value` :
@@ -407,6 +516,47 @@ impl CorpusEntry {
         &self.hls_fault
     }
 
+    /// Pistes attendues d'une entrée ISO BMFF, dans l'ordre du `moov` ; vide ailleurs.
+    #[must_use]
+    pub fn tracks(&self) -> &[TrackExpected] {
+        &self.track
+    }
+
+    /// Boîtes `emsg` insérées par la recette, dans l'ordre du fichier ; vide ailleurs.
+    #[must_use]
+    pub fn emsgs(&self) -> &[EmsgExpected] {
+        &self.emsg
+    }
+
+    /// Chiffrement ; `None` pour un fichier en clair.
+    #[must_use]
+    pub fn cenc(&self) -> Option<&CencInfo> {
+        self.cenc.as_ref()
+    }
+
+    /// Fichiers d'un fragment seul ; `None` ailleurs.
+    #[must_use]
+    pub fn fragment(&self) -> Option<&FragmentFiles> {
+        self.fragment.as_ref()
+    }
+
+    /// Fichiers annexes (relatifs au dossier du corpus) : init et init incompatible d'un fragment
+    /// seul, init de chaque variante HLS CMAF ; vide ailleurs. Voir [`corpus_annex`].
+    #[must_use]
+    pub fn annexes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(f) = &self.fragment {
+            out.extend([f.init.clone(), f.bad_init.clone()]);
+        }
+        let dir = Path::new(&self.file).parent().unwrap_or(Path::new(""));
+        for v in &self.variant {
+            if let Some(init) = &v.init {
+                out.push(dir.join(init).to_string_lossy().into_owned());
+            }
+        }
+        out
+    }
+
     /// Débit du multiplex CBR, en bit/s.
     #[must_use]
     pub fn muxrate(&self) -> Option<u64> {
@@ -515,6 +665,29 @@ pub fn corpus_file(name: &str) -> PathBuf {
     corpus_file_in(&corpus_dir(), name)
 }
 
+fn annex_in(dir: &Path, name: &str, annex: &str) -> PathBuf {
+    let e = manifest(name);
+    assert!(
+        e.annexes().iter().any(|a| a == annex),
+        "{annex} n'est pas une annexe de {name} (voir corpus/manifest.toml)"
+    );
+    let path = dir.join(annex);
+    if !path.is_file() {
+        absent(dir, name);
+    }
+    path
+}
+
+/// Chemin du fichier annexe `annex` de l'entrée `name` (voir [`CorpusEntry::annexes`]).
+///
+/// # Panics
+/// Si `name` est inconnu, si `annex` n'est pas une de ses annexes, ou si le fichier est absent
+/// (« corpus absent : lancer cargo xtask corpus gen »).
+#[must_use]
+pub fn corpus_annex(name: &str, annex: &str) -> PathBuf {
+    annex_in(&corpus_dir(), name, annex)
+}
+
 fn if_present_in(dir: &Path, name: &str) -> Option<PathBuf> {
     assert!(
         manifest(name).big,
@@ -572,8 +745,8 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 62);
-        assert_eq!(all().len(), 62);
+        assert_eq!(entries().len(), 75);
+        assert_eq!(all().len(), 75);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 4);
         let flood = manifest("tr_flood");
@@ -629,6 +802,121 @@ mod tests {
         );
         // Hors HLS : rien.
         assert!(manifest("ts_ref").hls().is_none() && manifest("ts_ref").variants().is_empty());
+    }
+
+    #[test]
+    fn bmff_entries_carry_tracks_events_and_annexes() {
+        let names = [
+            "mp4_h264_aac",
+            "mp4_hevc",
+            "mp4_aac_ac3",
+            "mov_h264",
+            "mov_noftyp",
+            "fmp4_ref",
+            "fmp4_emsg",
+            "fmp4_evte",
+            "mp4_cenc",
+            "mp4_trackid_big",
+            "hls_cmaf",
+            "frag_lone",
+            "mp4_long",
+        ];
+        let bmff: Vec<&str> = all()
+            .iter()
+            .filter(|e| e.has("bmff"))
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(bmff, names);
+        for n in names {
+            assert!(!manifest(n).tracks().is_empty(), "{n} : pistes attendues");
+        }
+        let ac3 = manifest("mp4_aac_ac3");
+        let codecs: Vec<(u32, &str, &str)> = ac3
+            .tracks()
+            .iter()
+            .map(|x| (x.track_id, x.handler.as_str(), x.codec.as_str()))
+            .collect();
+        assert_eq!(
+            codecs,
+            [(1, "vide", "h264"), (2, "soun", "aac"), (3, "soun", "ac3")]
+        );
+        assert_eq!(manifest("mp4_trackid_big").tracks()[1].track_id, 70_000);
+        assert_eq!(manifest("fmp4_evte").tracks()[1].handler, "meta");
+        assert!(manifest("mp4_long").big);
+        // Événements insérés : rangs, versions, schémas.
+        let ev = manifest("fmp4_emsg");
+        let placed: Vec<(Option<u32>, u8, &str)> = ev
+            .emsgs()
+            .iter()
+            .map(|x| (x.fragment, x.version, x.scheme.as_str()))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (Some(2), 1, "urn:scte:scte35:2013:bin"),
+                (Some(3), 0, "https://aomedia.org/emsg/ID3"),
+                (Some(4), 1, "urn:scte:scte35:2013:bin"),
+            ]
+        );
+        assert_eq!(ev.emsgs()[0].data_bytes()[0], 0xFC);
+        assert_eq!(&ev.emsgs()[1].data_bytes()[..3], b"ID3");
+        // Chiffrement.
+        let c = manifest("mp4_cenc");
+        let cenc = c.cenc().unwrap();
+        assert_eq!(cenc.scheme, "cenc");
+        assert_eq!(cenc.kid_bytes().len(), 16);
+        assert_eq!(cenc.systems, ["Widevine", "PlayReady", "FairPlay"]);
+        assert!(manifest("mp4_h264_aac").cenc().is_none());
+        // Fragment seul et annexes.
+        let f = manifest("frag_lone");
+        let frag = f.fragment().unwrap();
+        assert_eq!(frag.segment, f.file);
+        assert_eq!(
+            (frag.init.as_str(), frag.bad_init.as_str()),
+            ("frag_lone_init.mp4", "frag_lone_bad_init.mp4")
+        );
+        assert_eq!(
+            f.annexes(),
+            ["frag_lone_init.mp4", "frag_lone_bad_init.mp4"]
+        );
+        // HLS CMAF : variantes avec leur init, emsg au segment 3 de la variante 0.
+        let h = manifest("hls_cmaf");
+        assert_eq!(h.hls().unwrap().segments, 5);
+        let inits: Vec<Option<&str>> = h.variants().iter().map(|v| v.init.as_deref()).collect();
+        assert_eq!(inits, [Some("v0/init_0.mp4"), Some("v1/init_1.mp4")]);
+        assert_eq!(
+            h.annexes(),
+            ["hls_cmaf/v0/init_0.mp4", "hls_cmaf/v1/init_1.mp4"]
+        );
+        assert!(
+            h.emsgs()
+                .iter()
+                .all(|x| x.variant == Some(0) && x.segment == Some(3))
+        );
+        // Hors BMFF : rien.
+        let r = manifest("ts_ref");
+        assert!(r.tracks().is_empty() && r.emsgs().is_empty() && r.fragment().is_none());
+        assert_eq!(r.annexes(), Vec::<String>::new());
+        assert!(manifest("hls_ts_ref").variants()[0].init.is_none());
+    }
+
+    #[test]
+    fn annex_paths_are_checked_against_the_entry() {
+        let dir = std::env::temp_dir().join(format!("ma-annex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("frag_lone_init.mp4"), b"x").unwrap();
+        assert_eq!(
+            annex_in(&dir, "frag_lone", "frag_lone_init.mp4"),
+            dir.join("frag_lone_init.mp4")
+        );
+        let absent =
+            std::panic::catch_unwind(|| annex_in(&dir, "frag_lone", "frag_lone_bad_init.mp4"));
+        let msg = *absent.unwrap_err().downcast::<String>().unwrap();
+        assert!(msg.contains("corpus absent"), "{msg}");
+        let unknown = std::panic::catch_unwind(|| annex_in(&dir, "frag_lone", "autre.mp4"));
+        let msg = *unknown.unwrap_err().downcast::<String>().unwrap();
+        assert!(msg.contains("pas une annexe"), "{msg}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

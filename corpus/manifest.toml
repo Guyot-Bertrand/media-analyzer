@@ -2294,3 +2294,519 @@ live = true
 [[file.variant]]
 size = "640x360"
 bitrate = "1M"
+
+# MP4, MOV, fMP4, CMAF (M8b, Tâche 3). Feature `bmff` : fichiers ISO BMFF, lus par leur propre chemin (hors
+# de la garde d'index de M8-0 et des boucles sur le corpus TS). Recettes : `xtask/src/corpus/mp4.rs`.
+# Sorties déterministes : `-fflags +bitexact -map_metadata -1` (et `-flags +bitexact` par flux), fils
+# d'encodage fixés ; sources `testsrc2` numérotées (bande du haut) et `sine` comme le reste du corpus.
+# - [[file.track]] : pistes attendues, dans l'ordre du `moov` (`track_id` du `tkhd`, `handler` du `hdlr`,
+#   `codec` = nom `ffprobe` ou, pour un codec qu'il ne connaît pas (`unknown`), format de l'entrée `stsd`,
+#   `samples` = échantillons comptés par `ffprobe -count_packets`, ou par les tables de la piste).
+#   Vérifiées à la génération et par `cargo xtask corpus check`.
+# - fingerprint : empreinte FNV-1a 64 bits du fichier construit (`check` échoue si une recette la change).
+# - [[file.emsg]] : boîtes `emsg` insérées par la recette (`insert_top`), dans l'ordre du fichier : version,
+#   scheme, value, timescale, time (`presentation_time` en version 1, `presentation_time_delta` en version 0),
+#   duration, id, data (octets en hexadécimal) ; `fragment` = rang (à partir de 0) du `moof` devant lequel
+#   elle est insérée (fMP4) ; `variant` et `segment` (rang à partir de 0, fichier `seg<segment>.m4s`) : boîte
+#   insérée juste après le `styp` de ce segment (HLS CMAF) ; ni l'un ni l'autre : après le `styp` du
+#   fragment seul (`frag_lone`). Données : SCTE-35 = section `splice_null` (CRC compris), ID3 = balise ID3v2.4.
+# - [file.cenc] : chiffrement (`scheme`, `kid` et `key` de test en hexadécimal, `systems` des `pssh` ajoutés).
+# - [file.fragment] : fragment seul (`segment` = `file`) et ses fichiers annexes (`init`, `bad_init`), dans le
+#   dossier du corpus.
+# - [[file.variant]] `init` (HLS CMAF) : segment d'initialisation de la variante, relatif au dossier de
+#   l'entrée.
+
+# `mp4_h264_aac` : H.264 High à 2 B, AAC 48 kHz, `moov` en fin (FFmpeg sans `+faststart`) ; liste d'édition
+# écrite par FFmpeg (retard des B en vidéo, amorce en audio).
+[[file]]
+name = "mp4_h264_aac"
+file = "mp4_h264_aac.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "closed_gop", "audio"]
+big = false
+bitrate = "1M"
+fingerprint = "fnv1a64:94742e9e73fc52b2"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+# `mp4_hevc` : HEVC Main (`hvc1`), GOP fermé, AAC.
+[[file]]
+name = "mp4_hevc"
+file = "mp4_hevc.mp4"
+codec = "hevc"
+profile = "Main"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "closed_gop", "audio"]
+big = false
+bitrate = "1M"
+fingerprint = "fnv1a64:5be310833cf105ea"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "hevc"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+# `mp4_aac_ac3` : H.264, AAC et AC-3 (deux pistes audio de la même source).
+[[file]]
+name = "mp4_aac_ac3"
+file = "mp4_aac_ac3.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "closed_gop", "audio"]
+big = false
+bitrate = "1M"
+fingerprint = "fnv1a64:9da5e1b394ee1b5b"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+[[file.track]]
+track_id = 3
+handler = "soun"
+codec = "ac3"
+samples = 313
+
+# `mov_h264` : muxeur `mov` (`ftyp` `qt  `), H.264 et AAC.
+[[file]]
+name = "mov_h264"
+file = "mov_h264.mov"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mov", "closed_gop", "audio"]
+big = false
+bitrate = "1M"
+fingerprint = "fnv1a64:f77426ec8cbdc27b"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+# `mov_noftyp` : `mov_h264` dont la boîte `ftyp` devient `free` (même taille : rien ne bouge).
+[[file]]
+name = "mov_noftyp"
+file = "mov_noftyp.mov"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mov", "no_ftyp", "closed_gop", "audio"]
+big = false
+derived_from = "mov_h264"
+fingerprint = "fnv1a64:20c35659a5af343a"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+# `fmp4_ref` : `mp4_h264_aac` refragmenté sans réencodage (un `moof` par image-clé, `default-base-is-moof`,
+# `sidx` global en tête : un par piste), `mfra` en fin.
+[[file]]
+name = "fmp4_ref"
+file = "fmp4_ref.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "fragmented", "closed_gop", "audio"]
+big = false
+derived_from = "mp4_h264_aac"
+fingerprint = "fnv1a64:5d5d6eb401d7de99"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+# `fmp4_emsg` : comme `fmp4_ref` sans `sidx` ni `mfra` (`skip_trailer` : leurs offsets ne suivraient pas
+# les insertions), puis trois `emsg` : SCTE-35 en version 1 devant le fragment 2 (2,5 s), ID3 en version 0
+# devant le fragment 3 (0,2 s après son début), SCTE-35 en version 1 hors de la durée (60 s) devant le
+# fragment 4. Fragments d'une seconde (une image-clé par seconde), rangs à partir de 0.
+[[file]]
+name = "fmp4_emsg"
+file = "fmp4_emsg.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "fragmented", "emsg", "closed_gop", "audio"]
+big = false
+derived_from = "mp4_h264_aac"
+fingerprint = "fnv1a64:947fe705ced8c280"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+[[file.emsg]]
+fragment = 2
+version = 1
+scheme = "urn:scte:scte35:2013:bin"
+value = ""
+timescale = 90000
+time = 225000
+duration = 0
+id = 1
+data = "fc301100000000000000fff0000000007a4fbfff"
+
+[[file.emsg]]
+fragment = 3
+version = 0
+scheme = "https://aomedia.org/emsg/ID3"
+value = ""
+timescale = 1000
+time = 200
+duration = 0
+id = 2
+data = "4944330400000000003f50524956000000350000636f6d2e6170706c652e73747265616d696e672e7472616e73706f727453747265616d54696d657374616d70000000000000000001"
+
+[[file.emsg]]
+fragment = 4
+version = 1
+scheme = "urn:scte:scte35:2013:bin"
+value = ""
+timescale = 90000
+time = 5400000
+duration = 0
+id = 3
+data = "fc301100000000000000fff0000000007a4fbfff"
+
+# `fmp4_evte` : construit par `ma_testkit::bmff::build` : vidéo de `es_h264` (piste 1, timescale 12 800,
+# fragments de 25 images) et piste d'événements (piste 2, `meta`, entrée `evte`, timescale 1 000) de
+# 10 échantillons d'une seconde : un `emib` SCTE-35 (`splice_null`, durée 1 s, `id` = rang de l'événement à
+# partir de 1) toutes les 2 s (0, 2, 4, 6, 8 s), un `emeb` entre deux. La piste d'événements est entière
+# dans le 1er fragment.
+[[file]]
+name = "fmp4_evte"
+file = "fmp4_evte.mp4"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "fragmented", "evte", "closed_gop"]
+big = false
+derived_from = "es_h264"
+fingerprint = "fnv1a64:0ffcd1d31c3245d5"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "meta"
+codec = "evte"
+samples = 10
+
+# `mp4_cenc` : `mp4_h264_aac` chiffré par FFmpeg (`cenc-aes-ctr`, clé et KID de test fixes, IV nul en
+# `bitexact`), `moov` en fin, puis trois `pssh` version 1 (KID du fichier) ajoutés au `moov`.
+[[file]]
+name = "mp4_cenc"
+file = "mp4_cenc.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "encrypted", "closed_gop", "audio"]
+big = false
+derived_from = "mp4_h264_aac"
+fingerprint = "fnv1a64:74992e8fbfea8e86"
+
+[file.cenc]
+scheme = "cenc"
+kid = "0123456789abcdef0123456789abcdef"
+key = "00112233445566778899aabbccddeeff"
+systems = ["Widevine", "PlayReady", "FairPlay"]
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 470
+
+# `mp4_trackid_big` : `mp4_h264_aac` dont la piste audio passe au `track_ID` 70 000 (`set_track_id`).
+[[file]]
+name = "mp4_trackid_big"
+file = "mp4_trackid_big.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "closed_gop", "audio"]
+big = false
+derived_from = "mp4_h264_aac"
+fingerprint = "fnv1a64:d7d78e418133f4da"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.track]]
+track_id = 70000
+handler = "soun"
+codec = "aac"
+samples = 470
+
+# `hls_cmaf` : HLS en fMP4 (`-hls_segment_type fmp4`), deux variantes vidéo seule de la même source, images-clés
+# forcées toutes les 2 s ; `master.m3u8`, `v<n>/index.m3u8`, `v<n>/init_<n>.mp4`, `v<n>/seg<k>.m4s`. Marque
+# `cmfc` ajoutée au `ftyp` de chaque init ; `styp` de chaque segment : marques `msdh`, `cmfs` (posé en tête
+# s'il manque) ; `emsg` SCTE-35 (v1) et ID3 (v0) insérés après le `styp` du segment 3 de la variante 0
+# (6 à 8 s), avant son `sidx`.
+[[file]]
+name = "hls_cmaf"
+file = "hls_cmaf/master.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "hls", "cmaf", "closed_gop"]
+big = false
+bitrate = "1M"
+
+[file.hls]
+segments = 5
+segment_s = 2
+
+[[file.variant]]
+size = "640x360"
+bitrate = "1M"
+init = "v0/init_0.mp4"
+
+[[file.variant]]
+size = "320x180"
+bitrate = "400k"
+init = "v1/init_1.mp4"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250
+
+[[file.emsg]]
+variant = 0
+segment = 3
+version = 1
+scheme = "urn:scte:scte35:2013:bin"
+value = ""
+timescale = 90000
+time = 585000
+duration = 0
+id = 1
+data = "fc301100000000000000fff0000000007a4fbfff"
+
+[[file.emsg]]
+variant = 0
+segment = 3
+version = 0
+scheme = "https://aomedia.org/emsg/ID3"
+value = ""
+timescale = 1000
+time = 0
+duration = 0
+id = 2
+data = "4944330400000000003f50524956000000350000636f6d2e6170706c652e73747265616d696e672e7472616e73706f727453747265616d54696d657374616d70000000000000000001"
+
+# `frag_lone` : 3e segment (4 à 6 s, `styp` + `sidx` + `moof` + `mdat`) de la vidéo de `mp4_h264_aac` découpée
+# par le muxeur `dash` (`-seg_duration 2 -single_file 0`, sans réencodage), `emsg` SCTE-35 (v1) et ID3 (v0)
+# insérés après le `styp` ; annexes : son init (`frag_lone_init.mp4`) et l'init de la vidéo de `mp4_hevc`
+# dont la piste passe au `track_ID` 2 (`frag_lone_bad_init.mp4`). `samples` : comptés sur init + segment.
+[[file]]
+name = "frag_lone"
+file = "frag_lone.m4s"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "fragment", "closed_gop"]
+big = false
+derived_from = "mp4_h264_aac"
+fingerprint = "fnv1a64:2926849934e29c52"
+
+[file.fragment]
+segment = "frag_lone.m4s"
+init = "frag_lone_init.mp4"
+bad_init = "frag_lone_bad_init.mp4"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 50
+
+[[file.emsg]]
+version = 1
+scheme = "urn:scte:scte35:2013:bin"
+value = ""
+timescale = 90000
+time = 405000
+duration = 0
+id = 1
+data = "fc301100000000000000fff0000000007a4fbfff"
+
+[[file.emsg]]
+version = 0
+scheme = "https://aomedia.org/emsg/ID3"
+value = ""
+timescale = 1000
+time = 0
+duration = 0
+id = 2
+data = "4944330400000000003f50524956000000350000636f6d2e6170706c652e73747265616d696e672e7472616e73706f727453747265616d54696d657374616d70000000000000000001"
+
+# `mp4_long` (`big`) : `ts_cbr25_loop` remultiplexé en MP4 sans réencodage (même contenu que le TS).
+[[file]]
+name = "mp4_long"
+file = "mp4_long.mp4"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 5750
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "closed_gop", "long_mp4"]
+big = true
+derived_from = "ts_cbr25_loop"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 5750

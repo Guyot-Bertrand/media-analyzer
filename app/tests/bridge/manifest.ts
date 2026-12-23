@@ -151,7 +151,8 @@ export interface HlsLayout {
   /** Segments listés `[premier, dernier]` (inclus) ; absent : tous. */
   listed?: [number, number];
   live: boolean;
-  variants: { size: string; bitrate: string }[];
+  /** `init` : segment d'initialisation d'une variante fMP4/CMAF (`hls_cmaf`), relatif au dossier de l'entrée. */
+  variants: { size: string; bitrate: string; init?: string }[];
 }
 
 /** Découpe HLS du fichier `name` ; absente (entrée hors HLS) ⇒ échec explicite. */
@@ -165,6 +166,44 @@ export function hlsLayout(name: string): HlsLayout {
     segment_s: Number(h["segment_s"]),
     ...(Array.isArray(listed) ? { listed: [Number(listed[0]), Number(listed[1])] as [number, number] } : {}),
     live: h["live"] === true,
-    variants: (f.lists["variant"] ?? []).map((v) => ({ size: String(v["size"]), bitrate: String(v["bitrate"]) })),
+    variants: (f.lists["variant"] ?? []).map((v) => ({
+      size: String(v["size"]),
+      bitrate: String(v["bitrate"]),
+      ...(v["init"] === undefined ? {} : { init: String(v["init"]) }),
+    })),
   };
+}
+
+/** Piste attendue d'une entrée ISO BMFF (`[[file.track]]`), dans l'ordre du `moov`. */
+export interface TrackExpected {
+  track_id: number;
+  /** `handler_type` du `hdlr` (« vide », « soun », « meta »). */
+  handler: string;
+  /** Nom `ffprobe` du codec, ou format de l'entrée `stsd` (« evte »). */
+  codec: string;
+  samples: number;
+}
+
+/** Pistes attendues du fichier `name` (vide hors ISO BMFF). */
+export function tracks(name: string): TrackExpected[] {
+  return (manifestFile(name).lists["track"] ?? []).map((t) => ({
+    track_id: Number(t["track_id"]),
+    handler: String(t["handler"]),
+    codec: String(t["codec"]),
+    samples: Number(t["samples"]),
+  }));
+}
+
+/** Fragment seul (`[file.fragment]`) : le segment et ses annexes, relatifs au dossier du corpus. */
+export interface FragmentFiles {
+  segment: string;
+  init: string;
+  bad_init: string;
+}
+
+/** Fichiers du fragment seul `name` ; absents (entrée d'une autre sorte) ⇒ échec explicite. */
+export function fragmentFiles(name: string): FragmentFiles {
+  const f = manifestFile(name).lists["fragment"]?.[0];
+  if (f === undefined) throw new Error(`${name} : [file.fragment] absent de corpus/manifest.toml`);
+  return { segment: String(f["segment"]), init: String(f["init"]), bad_init: String(f["bad_init"]) };
 }
