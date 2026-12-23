@@ -11,17 +11,22 @@
 //!    parcourues sans former la liste ; budget d'échantillons commun au film) ; les octets du
 //!    `moov` sont alors lâchés. Constats de `ma-bmff` (arbre, film, tables) versés au flux de
 //!    messages. Une vidéo de codec non pris en charge (`av01`, `vp09`…) est listée sans piste
-//!    vidéo, message `mp4-codec-unsupported` (information) ; une piste chiffrée est indexée,
-//!    jamais décodée (`mp4-track-encrypted`, garde provisoire jusqu'à la Tâche 14). Au plus
-//!    [`MAX_VIDEO_TRACKS`] vidéos sont indexées ; les suivantes sont listées de même
-//!    (`mp4-video-tracks-limit`, avertissement).
-//! 3. **Têtes des échantillons vidéo** ([`super::head`]) : séries d'échantillons voisins d'un même
-//!    morceau lues en une lecture (en distant, têtes séparées de plus de 64 Kio lues à part,
-//!    Ruling 18), converties en Annex B et passées au découpeur de `ma-es` ; chaque frontière
-//!    d'AU est rapportée à l'échantillon où elle commence. Aucun octet d'un échantillon audio
-//!    n'est lu. Les jeux de l'entrée ne sont donnés au découpeur que quand l'entrée active change
-//!    ou que des jeux lus dans le flux les ont remplacés (le type d'image et le point d'accès
-//!    n'en dépendent pas) ; la lecture d'une AU les insère devant tout point d'accès.
+//!    vidéo, message `mp4-codec-unsupported` (information) ; chaque piste chiffrée, quelle qu'elle
+//!    soit, donne un avertissement `mp4-encrypted` (schéma, KID par défaut, systèmes des `pssh`
+//!    du `moov` ; MP4.ENC.01). Au plus [`MAX_VIDEO_TRACKS`] vidéos sont indexées, celles en
+//!    clair d'abord ; les suivantes sont listées de même (`mp4-video-tracks-limit`,
+//!    avertissement).
+//! 3. **Têtes des échantillons vidéo** ([`super::head`]) ; une vidéo **chiffrée** n'en a aucune
+//!    lue : ses images viennent des tables seules (point d'accès d'après `stss` ou les drapeaux
+//!    du fragment, type d'image non lu), elle n'a ni source d'AU ni accès à la syntaxe. Sinon :
+//!    séries d'échantillons voisins d'un même morceau lues en une lecture (en distant, têtes
+//!    séparées de plus de 64 Kio lues à part, Ruling 18), converties en Annex B et passées au
+//!    découpeur de `ma-es` ; chaque frontière d'AU est rapportée à l'échantillon où elle
+//!    commence. Aucun octet d'un échantillon audio n'est lu. Les jeux de l'entrée ne sont donnés
+//!    au découpeur que quand l'entrée active change ou que des jeux lus dans le flux les ont
+//!    remplacés (le type d'image et le point d'accès n'en dépendent pas) ; la lecture d'une AU
+//!    les insère devant tout point d'accès. Une vidéo dont une entrée est chiffrée est traitée
+//!    tout entière comme chiffrée.
 //! 4. **Fenêtre** : seuls les échantillons de la lecture anticipée ([`AHEAD`] pour la vidéo ;
 //!    pour les pistes non vidéo, part égale d'un budget commun, [`others_ahead`], mémoire rendue
 //!    après vidage) et les entrées en attente de publication sont en mémoire (Rulings 19, 23).
@@ -91,10 +96,10 @@ use ma_bmff::{
     parse_movie, read_tree, sample_tables, to_90k,
 };
 use ma_core::{
-    Alignment, AuSource, Codec, Discontinuities, Family, Message, MessageSink, Param, Progress,
-    Severity, Unit,
+    Alignment, AuSource, Codec, Discontinuities, Family, Message, MessageSink, Param, PictureType,
+    Progress, Severity, Unit,
 };
-use ma_es::{AuBoundary, AuFramer, EsEvent, FramerOptions, SyntaxLevel};
+use ma_es::{AuBoundary, AuFramer, AuMeta, EsEvent, FramerOptions, RapClass, SyntaxLevel};
 use ma_io::{BlockCache, CacheConfig, IoError, Locality, ReadAt, Source, SourceHealth};
 use ma_store::{MAX_UNIT_TICKS, ReadLane, RunId, RunKind, RunStatus, Store, StoreError, TrackRow};
 use ma_ts::{BytePos, IndexError, SyntaxEvents};
@@ -114,12 +119,12 @@ use super::source::BmffAuSource;
 use super::tracks::{EventTrack, Follower, OtherPlan, classify};
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
-    MP4_CODEC_UNSUPPORTED, MP4_EVENT_BYTES_CAPPED, MP4_EVENT_SAMPLE_INVALID,
+    MP4_CODEC_UNSUPPORTED, MP4_ENCRYPTED, MP4_EVENT_BYTES_CAPPED, MP4_EVENT_SAMPLE_INVALID,
     MP4_EVENT_SAMPLE_TOO_LARGE, MP4_EVENTS_CAPPED, MP4_EVENTS_UNSETTLED,
     MP4_FRAGMENTS_WITHOUT_MVEX, MP4_HEAD_UNITS_LIMIT, MP4_NO_VIDEO, MP4_PARAM_SETS_LIMIT,
     MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID, MP4_SAMPLES_BEYOND_FILE,
-    MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ENCRYPTED, MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER,
-    MP4_VIDEO_TRACKS_LIMIT, RECOVERY_UNRESOLVED,
+    MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER, MP4_VIDEO_TRACKS_LIMIT,
+    RECOVERY_UNRESOLVED,
 };
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
 use crate::registry::{AlignError, FormatKind, FrameInfo, Input, MediaFile, OpenError, VideoTrack};
@@ -913,12 +918,16 @@ impl Pass<'_> {
             }
             vr.ahead.fill(&vr.timeline, len);
             let base = run[0].0.offset;
-            let last = &run[run.len() - 1].0;
-            let n = usize::try_from(window_end(last).saturating_sub(base)).unwrap_or(0);
+            // Piste chiffrée : tables seules, aucun octet de ses échantillons n'est lu.
+            let tables_only = vr.tp.conf.encrypted();
             window.clear();
-            window.resize(n, 0);
-            ma_bmff::ByteSource::read_at(head, base, &mut window)
-                .map_err(|e| read_error(head, &e))?;
+            if !tables_only {
+                let last = &run[run.len() - 1].0;
+                let n = usize::try_from(window_end(last).saturating_sub(base)).unwrap_or(0);
+                window.resize(n, 0);
+                ma_bmff::ByteSource::read_at(head, base, &mut window)
+                    .map_err(|e| read_error(head, &e))?;
+            }
             // Plus petit PTS après chaque échantillon de la série : suite de la série, puis
             // fenêtre restante.
             let mut after = vec![vr.ahead.min(); run.len()];
@@ -939,7 +948,11 @@ impl Pass<'_> {
                     ahead_min,
                     base,
                 };
-                self.sample_head(&mut vr.tp, vr.framer.as_mut(), &at, &window)?;
+                if tables_only {
+                    self.table_sample(&mut vr.tp, &at);
+                } else {
+                    self.sample_head(&mut vr.tp, vr.framer.as_mut(), &at, &window)?;
+                }
                 if self.done.is_multiple_of(CHECK_EVERY) {
                     self.check()?;
                     self.drain(&mut vr.tp)?;
@@ -1341,6 +1354,46 @@ impl Pass<'_> {
         Ok(())
     }
 
+    /// Échantillon `at.s` d'une piste chiffrée, résolu d'après les tables seules (MP4.ENC.01 :
+    /// aucun octet lu) : point d'accès d'après `stss` (ou les drapeaux du fragment), image I
+    /// (un échantillon synchrone est intra), point d'accès `Intra` (le type de NAL n'est pas lu) ;
+    /// sinon image P, sans point d'accès (« P si inconnu », comme `AuMeta` de `ma-es`).
+    fn table_sample(&mut self, tp: &mut TrackPass<'_>, at: &HeadAt<'_>) {
+        let HeadAt {
+            s,
+            pts,
+            period,
+            ahead_min,
+            ..
+        } = *at;
+        let k = tp.next_rank();
+        let sample = tp.sample(k, s, period);
+        let entry = tp.conf.entry(s.entry).filter(|_| s.entry <= 0xFFFF);
+        let params = entry.is_some_and(|e| !e.params.is_empty());
+        let meta = AuMeta {
+            picture: if s.sync {
+                PictureType::I
+            } else {
+                PictureType::P
+            },
+            rap: if s.sync {
+                RapClass::Intra {
+                    closed_gop: true,
+                    broken_link: false,
+                }
+            } else {
+                RapClass::None
+            },
+            ..AuMeta::default()
+        };
+        tp.builder
+            .resolve(sample, pts, Some(&meta), params, ahead_min);
+        self.done += 1;
+        if entry.is_none() {
+            self.bad_entry(tp, k, s.entry);
+        }
+    }
+
     /// Tête de l'échantillon `at.s` lue dans `window` (octets à partir de `at.base`), poussée
     /// au découpeur ; AU rendues résolues.
     fn sample_head(
@@ -1704,22 +1757,54 @@ fn has_mvex(
     Ok(false)
 }
 
-/// Avertissement d'une piste vidéo chiffrée (schéma de sa 1re entrée protégée).
-fn encrypted_message(track: &Track) -> Message {
-    let scheme = track
-        .entries
-        .iter()
-        .find_map(|e| e.protection.as_ref())
-        .map_or_else(String::new, |p| ma_bmff::fourcc_text(p.scheme));
-    Message::new(
-        &MP4_TRACK_ENCRYPTED,
-        Severity::Warning,
-        Family::Mp4,
-        STRUCTURE_SUB,
+/// Systèmes DRM des `pssh` du film (MP4.ENC.01) : noms des systèmes reconnus, chacun une fois,
+/// dans l'ordre des boîtes, joints par « , » ; nombre de `SystemID` inconnus distincts. Borné
+/// par les `pssh` lues (au plus `Limits::max_side_boxes`).
+fn drm_systems(pssh: &[ma_bmff::Pssh]) -> (String, u64) {
+    let mut names: Vec<&'static str> = Vec::new();
+    let mut unknown: HashSet<[u8; 16]> = HashSet::new();
+    for p in pssh {
+        match ma_bmff::drm_system(&p.system).name() {
+            Some(n) if !names.contains(&n) => names.push(n),
+            Some(_) => {}
+            None => {
+                unknown.insert(p.system);
+            }
+        }
+    }
+    (names.join(", "), unknown.len() as u64)
+}
+
+/// Chiffres hexadécimaux (minuscules) d'un identifiant de clé.
+fn hex(id: &[u8; 16]) -> String {
+    use std::fmt::Write as _;
+    id.iter().fold(String::with_capacity(32), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// Avertissement `mp4-encrypted` d'une piste chiffrée (1re entrée protégée : schéma, KID par
+/// défaut) ; `systems` : [`drm_systems`] du film. `None` pour une piste en clair.
+fn encrypted_message(track: &Track, systems: &(String, u64)) -> Option<Message> {
+    let p = track.entries.iter().find_map(|e| e.protection.as_ref())?;
+    Some(
+        Message::new(
+            &MP4_ENCRYPTED,
+            Severity::Warning,
+            Family::Mp4,
+            STRUCTURE_SUB,
+        )
+        .param("track", Param::UInt(u64::from(track.track_id)))
+        .on_track(track.track_id)
+        .param("scheme", Param::Text(ma_bmff::fourcc_text(p.scheme)))
+        .param(
+            "kid",
+            Param::Text(p.default_kid.as_ref().map_or_else(String::new, hex)),
+        )
+        .param("systems", Param::Text(systems.0.clone()))
+        .param("unknown_systems", Param::UInt(systems.1)),
     )
-    .param("track", Param::UInt(u64::from(track.track_id)))
-    .on_track(track.track_id)
-    .param("scheme", Param::Text(scheme))
 }
 
 /// Piste vidéo à indexer : piste, configuration, tables.
@@ -1835,9 +1920,11 @@ fn check_film(
     Ok(())
 }
 
-/// Au-delà de [`MAX_VIDEO_TRACKS`] vidéos lisibles, les suivantes perdent leur configuration :
+/// Au-delà de [`MAX_VIDEO_TRACKS`] vidéos lisibles, les autres perdent leur configuration :
 /// listées sans index d'images (`VideoOther`, unités suivies sous le budget commun des pistes non
-/// vidéo), constat `mp4-video-tracks-limit`.
+/// vidéo), constat `mp4-video-tracks-limit`. Les vidéos en clair passent avant les chiffrées
+/// (qui ne donnent que l'index de leurs tables), chacune dans l'ordre du `moov` : une vidéo en
+/// clair derrière seize chiffrées garde ses images.
 fn cap_videos(pass: &mut Pass<'_>, chosen: &mut [(&Track, Option<TrackConf>)]) {
     let readable = chosen.iter().filter(|(_, c)| c.is_some()).count();
     if readable > MAX_VIDEO_TRACKS {
@@ -1851,12 +1938,13 @@ fn cap_videos(pass: &mut Pass<'_>, chosen: &mut [(&Track, Option<TrackConf>)]) {
             .param("tracks", Param::UInt(readable as u64))
             .param("limit", Param::UInt(MAX_VIDEO_TRACKS as u64)),
         );
-        for (_, conf) in chosen
-            .iter_mut()
-            .filter(|(_, c)| c.is_some())
-            .skip(MAX_VIDEO_TRACKS)
-        {
-            *conf = None;
+        let mut readable: Vec<usize> = (0..chosen.len())
+            .filter(|&k| chosen[k].1.is_some())
+            .collect();
+        // Tri stable : en clair d'abord, ordre du `moov` gardé dans chaque groupe.
+        readable.sort_by_key(|&k| chosen[k].1.as_ref().is_some_and(TrackConf::encrypted));
+        for &k in readable.iter().skip(MAX_VIDEO_TRACKS) {
+            chosen[k].1 = None;
         }
     }
 }
@@ -1897,6 +1985,7 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
     let mut plans: Vec<VideoPlan> = Vec::new();
     let mut others: Vec<OtherPlan> = Vec::new();
     let mut seen = HashSet::new();
+    let systems = drm_systems(&movie.pssh);
     // Pistes gardées, dans l'ordre du `moov` ; configuration des vidéos lues.
     let mut chosen: Vec<(&Track, Option<TrackConf>)> = Vec::new();
     for track in &movie.tracks {
@@ -1914,6 +2003,11 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
                 .on_track(track.track_id),
             );
             continue;
+        }
+        // Piste chiffrée, quelle qu'elle soit (vidéo, audio `enca`…, au-delà du plafond des
+        // vidéos) : un avertissement.
+        if let Some(m) = encrypted_message(track, &systems) {
+            pass.warn(m);
         }
         let conf = if &track.handler == b"vide" {
             video_conf(track)
@@ -1953,9 +2047,6 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
             continue;
         };
         let tables = tables_of(pass, track)?;
-        if conf.encrypted() {
-            pass.warn(encrypted_message(track));
-        }
         plans.push(((*track).clone(), Arc::new(conf), tables));
     }
     for (track, _) in chosen
@@ -2267,14 +2358,14 @@ impl MediaFile for BmffMedia {
             .collect()
     }
 
-    /// `None` pour une piste chiffrée (garde provisoire jusqu'à la Tâche 14 : jamais d'octets
-    /// chiffrés au décodeur).
+    /// `None` pour une piste chiffrée (MP4.ENC.01 : le moteur ne décode jamais un échantillon
+    /// chiffré, même règle que le SAMPLE-AES de M8a).
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
         self.clear_source(video)
             .map(|s| Arc::new(s) as Arc<dyn AuSource>)
     }
 
-    /// Piste chiffrée : l'index seul, AU refusées.
+    /// Piste chiffrée : l'index des tables seul, AU refusées.
     fn index_source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
         let s = Arc::new(self.bmff_source(video)?) as Arc<dyn AuSource>;
         Some(if self.index.conf(video)?.encrypted() {

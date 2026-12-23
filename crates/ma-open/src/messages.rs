@@ -283,11 +283,15 @@ pub(crate) const MP4_SAMPLE_ENTRY_INVALID: MsgDef = MsgDef {
     params: &["track", "sample", "entry"],
 };
 
-/// Avertissement : piste vidéo chiffrée (`scheme` : `cenc`, `cbcs`…) : indexée, ni décodée ni lue
-/// en syntaxe (aucun octet n'est déchiffré).
-pub(crate) const MP4_TRACK_ENCRYPTED: MsgDef = MsgDef {
-    id: "mp4-track-encrypted",
-    params: &["track", "scheme"],
+/// Avertissement (MP4.ENC.01) : piste chiffrée (entrée `encv`, `enca`… à `sinf`), une fois par
+/// piste. `scheme` : `scheme_type` de `schm` (`cenc`, `cbcs`…) ; `kid` : `default_KID` de `tenc`
+/// en hexadécimal (32 chiffres, vide sans `tenc`) ; `systems` : systèmes DRM reconnus des `pssh`
+/// du `moov`, chacun une fois, dans l'ordre, joints par « , » (noms normatifs, vide s'il n'y en
+/// a pas) ; `unknown_systems` : nombre de `SystemID` inconnus distincts. Rien n'est déchiffré :
+/// une vidéo chiffrée est indexée d'après ses tables seules, ni décodée ni lue en syntaxe.
+pub(crate) const MP4_ENCRYPTED: MsgDef = MsgDef {
+    id: "mp4-encrypted",
+    params: &["track", "scheme", "kid", "systems", "unknown_systems"],
 };
 
 /// Avertissement : 2e piste de même `track_ID` (`track`) dans le film, quelle qu'elle soit :
@@ -413,7 +417,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_PARAM_SETS_LIMIT,
     MP4_PRESENTATION_ORDER,
     MP4_SAMPLE_ENTRY_INVALID,
-    MP4_TRACK_ENCRYPTED,
+    MP4_ENCRYPTED,
     MP4_TRACK_ID_DUPLICATE,
     MP4_NO_VIDEO,
     MP4_TRACK_ORDER,

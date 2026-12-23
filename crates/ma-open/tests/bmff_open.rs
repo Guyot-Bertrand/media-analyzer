@@ -876,7 +876,8 @@ fn limit_findings_reach_messages() {
     );
 }
 
-/// Garde CENC provisoire : piste chiffrée indexée, ni décodée ni lue en syntaxe ; constat.
+/// Piste chiffrée indexée d'après ses tables, ni décodée ni lue en syntaxe ; constat
+/// (`mp4-encrypted`, une fois par piste chiffrée : vidéo et audio ; Tâche 14).
 #[test]
 fn encrypted_track_is_refused_explicitly() {
     let m = open_file(&corpus_file("mp4_cenc"));
@@ -889,7 +890,7 @@ fn encrypted_track_is_refused_explicitly() {
     let mut au = Vec::new();
     assert!(idx.read_au(0, &mut au).is_err());
     let msgs = messages(&*m);
-    assert_eq!(with_id(&msgs, "mp4-track-encrypted").len(), 1);
+    assert_eq!(with_id(&msgs, "mp4-encrypted").len(), 2);
 }
 
 /// Index d'entrée d'échantillon hors des entrées : constat, AU refusée (jamais passée brute au

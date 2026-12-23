@@ -20,8 +20,8 @@ use crate::es_file::{AU_TOO_LARGE, read_full};
 
 /// Identifiant (`IoError::InvalidData`) d'un échantillon que la conversion refuse.
 pub(crate) const SAMPLE_INVALID: &str = "mp4-sample-invalid";
-/// Identifiant (`IoError::InvalidData`) d'un échantillon chiffré : jamais lu (garde provisoire
-/// jusqu'à la Tâche 14 ; défense en profondeur derrière le refus des sources de la piste).
+/// Identifiant (`IoError::InvalidData`) d'un échantillon chiffré : jamais lu (MP4.ENC.01 ;
+/// défense en profondeur derrière le refus des sources de la piste).
 pub(crate) const SAMPLE_ENCRYPTED: &str = "mp4-sample-encrypted";
 const OUT_OF_INDEX: &str = "au-out-of-index";
 
