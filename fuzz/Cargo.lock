@@ -355,6 +355,7 @@ dependencies = [
 name = "ma-io"
 version = "0.9.0"
 dependencies = [
+ "ma-core",
  "thiserror",
 ]
 
