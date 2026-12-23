@@ -22,12 +22,12 @@ use ma_open::ott::{
 use ma_store::{EventFilter, EventKind, EventRow, EventSource, ReadLane};
 
 use crate::api::{
-    AlignmentPage, AlignmentRow, ApiError, BoxPosView, EventKindName, EventPage, EventSourceView,
-    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText, NodeKind,
-    NodeState, OttEventBucket, OttFormatName, OttMarks, PsiPacketView, RenditionKindName,
-    RenditionSummaryRow, RequestField, SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage,
-    SegmentStateName, SegmentUnit, SegmentUnitKind, SegmentView, Structure, StructureNode,
-    UnsupportedReason, VariantSummaryRow, VariantsSummary,
+    AlignmentPage, AlignmentRow, ApiError, BoxPosView, EventKindName, EventOrder, EventPage,
+    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
+    ManifestText, NodeKind, NodeState, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
+    RenditionKindName, RenditionSummaryRow, RequestField, SegmentBrief, SegmentDetail,
+    SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind, SegmentView,
+    Structure, StructureNode, UnsupportedReason, VariantSummaryRow, VariantsSummary,
 };
 use crate::convert;
 use crate::manifest_state::{ManifestState, segment_of, variant_of};
@@ -490,9 +490,9 @@ fn event_view(
 pub(crate) fn events(
     media: &dyn MediaFile,
     video: Option<u32>,
-    from: u64,
-    count: u32,
+    (from, count): (u64, u32),
     segment: Option<u32>,
+    (order, at_seq): (EventOrder, Option<u64>),
 ) -> Result<EventPage, ApiError> {
     let table = media.ott().and_then(|o| o.table.clone());
     let filter = match segment {
@@ -527,13 +527,42 @@ pub(crate) fn events(
         .event_count(ReadLane::Query, filter.clone())
         .map_err(se)?;
     let shown = Shown::of(media, video);
-    let rows = store
-        .events(ReadLane::Query, from, count.min(MAX_OTT_PAGE), filter)
-        .map_err(se)?
+    let count = count.min(MAX_OTT_PAGE);
+    let (rows, first) = match order {
+        EventOrder::Seq => (
+            store
+                .events(ReadLane::Query, from, count, filter)
+                .map_err(se)?,
+            None,
+        ),
+        // Par temps (Tâche 19) : `from` est un rang ; `at_seq`, la page de cet événement.
+        EventOrder::Time => {
+            let start = match at_seq {
+                Some(seq) => store
+                    .event_time_rank(ReadLane::Query, seq, filter.clone())
+                    .map_err(se)?,
+                None => Some(from.max(1)),
+            };
+            match start {
+                Some(rank) => (
+                    store
+                        .events_by_time(ReadLane::Query, rank, count, filter)
+                        .map_err(se)?,
+                    at_seq.map(|_| rank),
+                ),
+                None => (Vec::new(), None),
+            }
+        }
+    };
+    let rows = rows
         .into_iter()
         .map(|e| event_view(media, table.as_deref(), shown, e))
         .collect();
-    Ok(EventPage { total, rows })
+    Ok(EventPage {
+        total,
+        rows,
+        from: first,
+    })
 }
 
 /// Événements d'octets placés dans `bytes` (ressource), `limit` au plus (boîte `emsg` d'un MP4,
@@ -575,7 +604,13 @@ pub(crate) fn segment_detail(
 ) -> Result<SegmentDetail, ApiError> {
     // fMP4 local (M8b) : un fragment, sans paquet ; ses boîtes de premier niveau.
     if crate::bmff::local_fragments(media).is_some() {
-        let page = events(media, video, 1, MAX_DETAIL_EVENTS, Some(segment))?;
+        let page = events(
+            media,
+            video,
+            (1, MAX_DETAIL_EVENTS),
+            Some(segment),
+            (EventOrder::Seq, None),
+        )?;
         let boxes = crate::bmff::segment_boxes(media, segment, cancel)?;
         return Ok(SegmentDetail {
             index: segment,
@@ -585,7 +620,13 @@ pub(crate) fn segment_detail(
         });
     }
     let table = table_of(media)?;
-    let page = events(media, video, 1, MAX_DETAIL_EVENTS, Some(segment))?;
+    let page = events(
+        media,
+        video,
+        (1, MAX_DETAIL_EVENTS),
+        Some(segment),
+        (EventOrder::Seq, None),
+    )?;
     // PAT et PMT en tête du segment d'abord (brief : « PAT/PMT en tête »), puis les paquets
     // des événements ; 64 paquets marquants au plus.
     let mut psi = table

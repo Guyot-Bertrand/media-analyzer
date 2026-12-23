@@ -36,9 +36,11 @@
 //!   `(track, serial)`, index `(track, kind, id, decode_idx)` (voir `params.rs`) ;
 //! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`) ;
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
-//!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)` (voir `events.rs`).
+//!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
+//!   (ordre par instant affiché, voir `events.rs`).
 //!
-//! Version 20 (M8b, Tâche 17) : index partiel `messages_mp4` des messages MP4 par position
+//! Version 21 (M8b, Tâche 19) : index `events_time` (liste des événements par temps, rang d'un
+//! événement dans cet ordre). Version 20 (M8b, Tâche 17) : index partiel `messages_mp4` des messages MP4 par position
 //! (LED des boîtes, une requête par boîte). Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
 //! index partiel `(unit)`). Version 18 (M8b, Tâche 11) : colonne `track` de `messages` et de `message_counts` (dans la
 //! clé). Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
@@ -52,7 +54,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "20";
+pub const SCHEMA_VERSION: &str = "21";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -105,7 +107,9 @@ const EVENTS_SCHEMA: &str = "CREATE TABLE events(
      CREATE INDEX events_unit ON events(track, offset) WHERE offset IS NOT NULL;
      CREATE INDEX events_mp4_unit ON events(unit) WHERE unit IS NOT NULL;
      CREATE INDEX events_bytes ON events(offset) WHERE offset IS NOT NULL;
-     CREATE INDEX events_segment ON events(segment) WHERE segment IS NOT NULL;";
+     CREATE INDEX events_segment ON events(segment) WHERE segment IS NOT NULL;
+     CREATE INDEX events_time ON events((CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END) IS NULL,
+         (CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END), seq);";
 
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {

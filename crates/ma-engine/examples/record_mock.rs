@@ -922,6 +922,8 @@ impl Recorder {
             from: 1,
             count: 50,
             segment: None,
+            order: None,
+            at_seq: None,
         });
         let _ = self.reply(OttMarksRequest {
             session,

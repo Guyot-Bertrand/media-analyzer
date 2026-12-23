@@ -84,6 +84,27 @@ export async function goToSegment(
   return true;
 }
 
+/** Dernière demande d'ouverture d'un événement, par magasin : une réponse dépassée est ignorée. */
+const lastShown = new WeakMap<StoreApi<AppState>, number>();
+
+/**
+ * Ouvre Segments › Événements sur l'événement `seq` : la liste est par temps, son rang y est
+ * demandé au moteur (`at_seq`). Une demande suivie d'une autre avant sa réponse est sans effet ;
+ * un événement absent de la liste n'ouvre rien. Rejette l'échec de la lecture.
+ */
+export async function showEvent(
+  client: EngineClient,
+  store: StoreApi<AppState>,
+  session: SessionId,
+  seq: number,
+): Promise<void> {
+  const ticket = (lastShown.get(store) ?? 0) + 1;
+  lastShown.set(store, ticket);
+  const page = await client.query("events", { session, from: 1, count: 1, order: "time", at_seq: seq });
+  if (lastShown.get(store) !== ticket || page.from === undefined) return;
+  store.getState().showSegments("events", page.from - 1);
+}
+
 /**
  * Amène l'image courante sur celle de l'événement `seq` : la sienne, sinon la 1re de son segment
  * (événement de manifeste) ; rend faux sans image. Rejette l'échec d'une lecture.

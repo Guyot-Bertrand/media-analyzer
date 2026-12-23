@@ -31,7 +31,7 @@ import { GotoField } from "../GotoField/GotoField";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { PositionBar } from "../PositionBar/PositionBar";
 import { MARK_BUCKETS, markerBuckets, markerLabels } from "../PositionBar/position";
-import { goToEvent, goToSegment } from "../SegmentsView/format";
+import { goToEvent, goToSegment, showEvent } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
@@ -317,8 +317,9 @@ export function ThumbnailBar({
     );
   };
   const onEvent = (seq: number): void => {
-    // L'événement dans la liste de Segments › Événements (rang = seq − 1), et son image.
-    store.getState().showSegments("events", seq - 1);
+    // L'événement dans la liste de Segments › Événements (par temps : rang demandé au moteur), et
+    // son image (l'échec d'une lecture est dit par celle de l'image).
+    if (session !== null) showEvent(client, store, session, seq).catch(() => undefined);
     goToMark((s) => goToEvent(client, store, s, seq));
   };
   const onSegment = (index: number): void => goToMark((s) => goToSegment(client, store, s, index));

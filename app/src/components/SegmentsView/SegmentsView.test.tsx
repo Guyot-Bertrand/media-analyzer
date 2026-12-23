@@ -297,8 +297,8 @@ describe("events sub-tab", () => {
     scrollTo("ev-table-scroller", 220 * 22);
     await waitFor(() => expect(evRow(220)).not.toHaveAttribute("aria-busy"));
     expect(transport.calls.filter((c) => c.method === "events").map((c) => c.request)).toEqual([
-      { session: 1, from: 1, count: 200 },
-      { session: 1, from: 201, count: 200 },
+      { session: 1, from: 1, count: 200, order: "time" },
+      { session: 1, from: 201, count: 200, order: "time" },
     ]);
     // Événement d'octets : son image.
     fireEvent.doubleClick(evRow(220));

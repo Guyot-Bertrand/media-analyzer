@@ -188,6 +188,24 @@ pub struct EventPage {
     #[ts(type = "number")]
     pub total: u64,
     pub rows: Vec<EventView>,
+    /// Ajout v1 (M8b, Tâche 19) : rang (à partir de 1, dans l'ordre demandé) de la 1re ligne,
+    /// rendu pour une page demandée par `EventsRequest::at_seq` ; absent si l'événement n'est
+    /// pas dans la liste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub from: Option<u64>,
+}
+
+/// Ajout v1 (M8b, Tâche 19) : ordre de la liste des événements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum EventOrder {
+    /// Ordre de relevé (`seq`) : `from` est un `seq`.
+    #[default]
+    Seq,
+    /// Instant affiché croissant (`EventView::time_s`), ceux sans instant en dernier, `seq` à
+    /// égalité : `from` est un rang (à partir de 1).
+    Time,
 }
 
 /// Case de la barre de position qui porte des événements.

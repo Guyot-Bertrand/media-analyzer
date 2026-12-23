@@ -43,7 +43,13 @@ function engine() {
         value: { ...fd, segment: { index: seg.index, seq: seg.seq, uri: seg.uri }, ...(r.decode_idx === 12 ? { events: ACTIVE } : {}) },
       };
     })
-    .on("segments", (r) => ({ type: "ready", session: r.session, value: { total: 3, rows: [segmentOf(r.from * 10)] } }));
+    .on("segments", (r) => ({ type: "ready", session: r.session, value: { total: 3, rows: [segmentOf(r.from * 10)] } }))
+    // Liste par temps : l'événement 5 y est au rang 9 (pas `seq`).
+    .on("events", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { total: 20, rows: r.at_seq === 5 ? [syntheticEvent(5)] : [], ...(r.at_seq === 5 ? { from: 9 } : {}) },
+    }));
   return nav;
 }
 
@@ -101,11 +107,12 @@ describe("data panel of a variant", () => {
     fireEvent.click(head);
     expect(within(cards[0] as HTMLElement).getByTestId("data-event-hex")).toHaveTextContent("49 44 33 04");
     expect(head).toHaveAttribute("aria-expanded", "true");
-    // Événement d'octets : Segments › Événements, à son rang (seq − 1), le focus gardé sur le lien.
+    // Événement d'octets : Segments › Événements, à son rang dans la liste par temps (demandé au
+    // moteur), le focus gardé sur le lien.
     const show = within(cards[0] as HTMLElement).getByTestId("data-event-show");
     show.focus();
     fireEvent.click(show);
-    expect(store.getState().segmentsTarget).toMatchObject({ sub: "events", row: 4 });
+    await waitFor(() => expect(store.getState().segmentsTarget).toMatchObject({ sub: "events", row: 8 }));
     expect(store.getState().viewRequest?.tab).toBe("segments");
     expect(show).toHaveFocus();
     // Événement de manifeste : la vue Manifeste à sa ligne, sur la playlist de la variante analysée.

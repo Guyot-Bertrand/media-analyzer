@@ -818,7 +818,11 @@ fn bad_init_refused_session_kept() {
             ..
         }
     ));
-    value(&t, t.events(s, 1, 10, None), JobResult::into_events);
+    value(
+        &t,
+        t.events(s, 1, 10, None, None, None),
+        JobResult::into_events,
+    );
 }
 
 #[ma_trace::covers("MP4.CHECK.01")]
@@ -1009,7 +1013,11 @@ fn track_counts_and_no_track_zero() {
     let sum = value(&t, t.mp4_summary(s), JobResult::into_mp4_summary);
     assert!(sum.tracks.iter().all(|r| r.track_id != 0));
     assert!(sum.fragments.is_some_and(|f| f.count > 0));
-    let events = value(&t, t.events(s, 1, 10, None), JobResult::into_events);
+    let events = value(
+        &t,
+        t.events(s, 1, 10, None, None, None),
+        JobResult::into_events,
+    );
     assert_eq!(events.total, 3);
 }
 

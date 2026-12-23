@@ -98,9 +98,9 @@ pub use methods::{
     InterleaveRequest,
 };
 pub use ott::{
-    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
-    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
-    NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
+    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventOrder, EventPage,
+    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
+    ManifestText, NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
     RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName,
     SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow, VariantsSummary,
     WorkspaceUsageView,

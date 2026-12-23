@@ -41,9 +41,9 @@ export function EventsList({
   const rows = usePagedRows<EventView>(
     owner,
     version,
-    // `from` du moteur : rang de l'événement, à partir de 1 (`seq ≥ from`) ; la page de la ligne 0 lit
-    // donc à partir de 1.
-    (from, count, signal) => client.query("events", { session, from: from + 1, count }, { signal }),
+    // Liste par temps (instant affiché, puis `seq`) : `from` du moteur est le rang, à partir de 1 ;
+    // la page de la ligne 0 lit donc à partir de 1.
+    (from, count, signal) => client.query("events", { session, from: from + 1, count, order: "time" }, { signal }),
     scroll.first,
     scroll.last,
   );

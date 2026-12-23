@@ -2227,7 +2227,8 @@ impl Engine {
     /// Page des événements (M8a, SEG.EVENT.01, SEG.EVENT.02) à partir du rang `from`, ceux du
     /// segment `segment` s'il est donné (octets du segment et balises de sa playlist) ; aussi
     /// ceux d'un fichier MP4 seul (`emsg`, `emib`, MP4.EVENT.01 ; sans table, `segment` donné :
-    /// `Unsupported { NotOtt }`).
+    /// `Unsupported { NotOtt }`). Ordre `order` (Tâche 19) : par temps, `from` est un rang ;
+    /// `at_seq` (par temps) : page qui commence à cet événement, son rang dans `EventPage::from`.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }` (ni
@@ -2238,6 +2239,8 @@ impl Engine {
         from: u64,
         count: u32,
         segment: Option<u32>,
+        order: Option<crate::api::EventOrder>,
+        at_seq: Option<u64>,
     ) -> Result<Reply<crate::api::EventPage>, ApiError> {
         let reply = self.event_media(session).and_then(|(media, _, video)| {
             self.core.sched.query_api(
@@ -2245,7 +2248,15 @@ impl Engine {
                 "events",
                 |value| JobResult::Events { value },
                 JobResult::into_events,
-                move |_ctx| ott::events(media.as_ref(), video, from, count, segment),
+                move |_ctx| {
+                    ott::events(
+                        media.as_ref(),
+                        video,
+                        (from, count),
+                        segment,
+                        (order.unwrap_or_default(), at_seq),
+                    )
+                },
             )
         });
         self.still_open(session)?;

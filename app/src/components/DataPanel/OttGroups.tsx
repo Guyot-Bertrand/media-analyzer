@@ -9,9 +9,9 @@ import { useState, type JSX } from "react";
 import { useEngineQuery, errorOf, valueOf } from "../../hooks/useEngineQuery";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { useApp, useAppStore } from "../../store/context";
+import { useApp, useAppStore, useClient } from "../../store/context";
 import { EventSource, eventSummary } from "../SegmentsView/SegmentDetail";
-import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "../SegmentsView/format";
+import { EVENT_KIND_NAME, NBSP, seconds, showEvent, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
 import { bandwidthLabel, durationLabel, variantLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -98,6 +98,7 @@ function EventCard({ e, playlist }: { e: EventView; playlist: ManifestRef | null
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const store = useAppStore();
+  const client = useClient();
   const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
   const [open, setOpen] = useState(false);
   const kind = EVENT_KIND_NAME[e.kind];
@@ -138,7 +139,11 @@ function EventCard({ e, playlist }: { e: EventView; playlist: ManifestRef | null
             id="data-event-show"
             label={t("data-event-show")}
             tip={t("data-event-show-tip")}
-            onGo={() => store.getState().showSegments("events", e.seq - 1)}
+            onGo={() => {
+              // Liste par temps : rang de l'événement demandé au moteur.
+              const session = store.getState().sessionId;
+              if (session !== null) showEvent(client, store, session, e.seq).catch(() => undefined);
+            }}
           />
           {line !== null && playlist !== null && (
             <ViewLink

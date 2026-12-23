@@ -2257,7 +2257,18 @@ export type EventPage = {
 /**
  * Événements sous le filtre.
  */
-total: number, rows: Array<EventView>, };
+total: number, rows: Array<EventView>,
+/**
+ * Ajout v1 (M8b, Tâche 19) : rang (à partir de 1, dans l'ordre demandé) de la 1re ligne,
+ * rendu pour une page demandée par `EventsRequest::at_seq` ; absent si l'événement n'est
+ * pas dans la liste.
+ */
+from?: number, };
+
+/**
+ * Ajout v1 (M8b, Tâche 19) : ordre de la liste des événements.
+ */
+export type EventOrder = "seq" | "time";
 
 /**
  * Détail d'un segment (`Engine::segment_detail`) : paquets marquants (les 64 premiers) et
@@ -3020,7 +3031,17 @@ export type SegmentDetailRequest = { session: SessionId, segment: number, };
  * `events` (M8a) : page des événements à partir du rang `from` (à partir de 1), ceux du
  * segment `segment` s'il est donné.
  */
-export type EventsRequest = { session: SessionId, from: number, count: number, segment?: number | null, };
+export type EventsRequest = { session: SessionId, from: number, count: number, segment?: number | null,
+/**
+ * Ajout v1 (M8b, Tâche 19) : ordre de la liste (`seq` par défaut).
+ */
+order?: EventOrder | null,
+/**
+ * Ajout v1 (M8b, Tâche 19) : avec `order: time`, page qui commence à l'événement de ce
+ * `seq` (`from` ignoré), son rang rendu dans `EventPage::from` ; sans effet dans l'ordre
+ * des `seq` (le rang d'un événement de la liste entière y est son `seq`).
+ */
+at_seq?: number, };
 
 /**
  * `ott_marks` (M8a) : marques de la barre de position (limites des segments, événements en

@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use common::{WAIT, engine_with_ffmpeg};
 use ma_engine::Engine;
 use ma_engine::api::{
-    AnalysisKind, ApiError, Event, ExportFormat, FamilyName, JobResult, JobState, Locale,
-    ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings, Reply,
-    ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId, SessionState,
-    Settings, StructureNode,
+    AnalysisKind, ApiError, Event, EventOrder, ExportFormat, FamilyName, JobResult, JobState,
+    Locale, ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings,
+    Reply, ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId,
+    SessionState, Settings, StructureNode,
 };
 use ma_engine::events::EventReceiver;
 use ma_testkit::hls::{HlsFixture, HlsSpec};
@@ -326,7 +326,11 @@ fn events_and_marks() {
     assert_eq!(marks.boundaries.len(), 2);
     assert_eq!(marks.reconstructed.len(), 0);
     assert_ne!(marks.events.len(), 0);
-    let seg1 = value(&t, t.events(id, 1, 100, Some(1)), JobResult::into_events);
+    let seg1 = value(
+        &t,
+        t.events(id, 1, 100, Some(1), None, None),
+        JobResult::into_events,
+    );
     assert!(
         seg1.rows
             .iter()
@@ -336,8 +340,55 @@ fn events_and_marks() {
         "{:?}",
         seg1.rows
     );
-    let all = value(&t, t.events(id, 1, 500, None), JobResult::into_events);
+    let all = value(
+        &t,
+        t.events(id, 1, 500, None, None, None),
+        JobResult::into_events,
+    );
     assert!(all.total >= seg1.total);
+    // Par temps (Tâche 19) : mêmes événements, instant croissant (sans instant en dernier, `seq`
+    // à égalité) ; `at_seq` rend la page qui commence à l'événement, et son rang.
+    let timed = value(
+        &t,
+        t.events(id, 1, 500, None, Some(EventOrder::Time), None),
+        JobResult::into_events,
+    );
+    assert_eq!(timed.total, all.total);
+    let mut seqs: Vec<u64> = timed.rows.iter().map(|e| e.seq).collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, all.rows.iter().map(|e| e.seq).collect::<Vec<_>>());
+    assert!(
+        timed
+            .rows
+            .windows(2)
+            .all(|w| match (w[0].time_s, w[1].time_s) {
+                (Some(a), Some(b)) => a.total_cmp(&b).then(w[0].seq.cmp(&w[1].seq)).is_lt(),
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => w[0].seq < w[1].seq,
+            }),
+        "{:?}",
+        timed
+            .rows
+            .iter()
+            .map(|e| (e.seq, e.time_s))
+            .collect::<Vec<_>>()
+    );
+    for (i, e) in timed.rows.iter().enumerate().take(12) {
+        let at = value(
+            &t,
+            t.events(id, 1, 2, None, Some(EventOrder::Time), Some(e.seq)),
+            JobResult::into_events,
+        );
+        assert_eq!(at.from, Some(i as u64 + 1), "{e:?}");
+        assert_eq!(at.rows[0].seq, e.seq);
+    }
+    let none = value(
+        &t,
+        t.events(id, 1, 2, None, Some(EventOrder::Time), Some(all.total + 1)),
+        JobResult::into_events,
+    );
+    assert_eq!((none.from, none.rows.len()), (None, 0));
     assert!(matches!(
         t.ott_marks(id, 0),
         Err(ApiError::InvalidRequest { .. })
@@ -1271,7 +1322,11 @@ fn credentials_shown_as_entered() {
     }
     assert_credentials(&format!("{:?}", t.session()));
     check_report_shows_credentials(&t, id);
-    let ev = value(&t, t.events(id, 0, 500, None), JobResult::into_events);
+    let ev = value(
+        &t,
+        t.events(id, 0, 500, None, None, None),
+        JobResult::into_events,
+    );
     let ad = ev
         .rows
         .iter()
@@ -1812,7 +1867,11 @@ fn emsg_event_view_frame_and_kind() {
         .file
         .and_then(|f| f.video)
         .expect("piste montrée");
-    let page = value(&t, t.events(id, 1, 100, None), JobResult::into_events);
+    let page = value(
+        &t,
+        t.events(id, 1, 100, None, None, None),
+        JobResult::into_events,
+    );
     assert_eq!(page.total, 3, "{:#?}", page.rows);
     for e in &page.rows {
         assert_eq!(e.kind, EventKindName::Emsg);

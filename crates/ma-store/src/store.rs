@@ -820,6 +820,39 @@ impl Store {
         self.read(lane, move |c| events::page(c, from, count, filter.as_ref()))
     }
 
+    /// Page d'au plus `count` événements par temps à partir du rang `from` (1er = 1) : instant
+    /// affiché croissant (PTS d'un événement d'octets, instant de la variante d'un événement de
+    /// manifeste), ceux sans instant en dernier, `seq` à égalité ; `filter` comme
+    /// [`Store::events`].
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_by_time(
+        &self,
+        lane: ReadLane,
+        from: u64,
+        count: u32,
+        filter: Option<EventFilter>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        self.read(lane, move |c| {
+            events::page_by_time(c, from, count, filter.as_ref())
+        })
+    }
+
+    /// Rang (1er = 1) de l'événement `seq` dans l'ordre de [`Store::events_by_time`] sous
+    /// `filter` ; `None` s'il n'y est pas.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn event_time_rank(
+        &self,
+        lane: ReadLane,
+        seq: u64,
+        filter: Option<EventFilter>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.read(lane, move |c| events::time_rank(c, seq, filter.as_ref()))
+    }
+
     /// Nombre d'événements (sous `filter`, comme [`Store::events`]).
     ///
     /// # Errors
@@ -1807,8 +1840,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("20".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "20");
+        assert_eq!(version, Value::Text("21".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "21");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

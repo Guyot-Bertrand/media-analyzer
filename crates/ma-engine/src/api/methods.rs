@@ -31,8 +31,8 @@ use super::{
     ViewExport,
 };
 use super::{
-    AlignmentPage, CleanupSummary, EventPage, ManifestRef, ManifestText, OttMarks, SegmentDetail,
-    SegmentPage, VariantsSummary, WorkspaceUsageView,
+    AlignmentPage, CleanupSummary, EventOrder, EventPage, ManifestRef, ManifestText, OttMarks,
+    SegmentDetail, SegmentPage, VariantsSummary, WorkspaceUsageView,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use super::{
@@ -561,11 +561,21 @@ pub struct EventsRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub segment: Option<u32>,
+    /// Ajout v1 (M8b, Tâche 19) : ordre de la liste (`seq` par défaut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub order: Option<EventOrder>,
+    /// Ajout v1 (M8b, Tâche 19) : avec `order: time`, page qui commence à l'événement de ce
+    /// `seq` (`from` ignoré), son rang rendu dans `EventPage::from` ; sans effet dans l'ordre
+    /// des `seq` (le rang d'un événement de la liste entière y est son `seq`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable, type = "number")]
+    pub at_seq: Option<u64>,
 }
 request!(
     EventsRequest,
     events -> Reply<EventPage>,
-    |r| (r.session, r.from, r.count, r.segment)
+    |r| (r.session, r.from, r.count, r.segment, r.order, r.at_seq)
 );
 
 /// `ott_marks` (M8a) : marques de la barre de position (limites des segments, événements en

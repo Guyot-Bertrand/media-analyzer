@@ -330,6 +330,107 @@ pub(crate) fn page(
     }
 }
 
+/// Instant affiché d'un événement (clé de l'index `events_time`, même texte exigé) : PTS (90 kHz)
+/// d'un événement d'octets, instant de la variante d'un événement de manifeste.
+const TIME_KEY: &str = "(CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END)";
+
+/// Événements retenus : tous, ou ceux d'un segment (comme [`segment_page_sql`], `?1` à `?3`).
+fn scope_sql(filtered: bool) -> String {
+    if filtered {
+        "(SELECT * FROM events INDEXED BY events_bytes WHERE offset >= ?1 AND offset < ?2 \
+         UNION ALL SELECT * FROM events INDEXED BY events_segment WHERE segment = ?3)"
+            .to_owned()
+    } else {
+        "events".to_owned()
+    }
+}
+
+/// Page par temps (index `events_time` sans filtre) : `?4` lignes sautées, `?5` lignes. Sans
+/// filtre, `?1` à `?3` ne servent pas (liés quand même : numérotation commune).
+fn time_page_sql(filtered: bool) -> String {
+    let from = scope_sql(filtered);
+    format!(
+        "SELECT {COLUMNS} FROM {from} \
+         ORDER BY {TIME_KEY} IS NULL, {TIME_KEY}, seq LIMIT ?5 OFFSET ?4"
+    )
+}
+
+/// Instant de l'événement `?4` (une ligne, `NULL` sans instant ; aucune s'il n'est pas retenu).
+fn time_key_sql(filtered: bool) -> String {
+    format!(
+        "SELECT {TIME_KEY} FROM {} WHERE seq = ?4",
+        scope_sql(filtered)
+    )
+}
+
+/// Événements avant un instant `?4` et un `seq` `?5` dans l'ordre par temps (index
+/// `events_time` sans filtre) : instant plus petit, ou égal et `seq` plus petit.
+fn time_before_sql(filtered: bool) -> String {
+    let from = scope_sql(filtered);
+    format!(
+        "SELECT (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 0 AND {TIME_KEY} < ?4) \
+         + (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 0 AND {TIME_KEY} = ?4 AND seq < ?5)"
+    )
+}
+
+/// Événements avant un événement sans instant de `seq` `?4` : tous ceux qui ont un instant,
+/// puis ceux sans instant de `seq` plus petit.
+fn untimed_before_sql(filtered: bool) -> String {
+    let from = scope_sql(filtered);
+    format!(
+        "SELECT (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 0) \
+         + (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 1 AND {TIME_KEY} IS NULL AND seq < ?4)"
+    )
+}
+
+/// Paramètres positionnels d'un filtre (`?1` à `?3`), neutres sans filtre.
+fn scope_params(filter: Option<&EventFilter>) -> (i64, i64, Option<u32>) {
+    filter.map_or((0, 0, None), |f| {
+        let (lo, hi) = range_sql(&f.bytes);
+        (lo, hi, Some(f.segment))
+    })
+}
+
+pub(crate) fn page_by_time(
+    c: &Connection,
+    from: u64,
+    count: u32,
+    filter: Option<&EventFilter>,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let (lo, hi, seg) = scope_params(filter);
+    let skip = sql_offset(from.saturating_sub(1));
+    c.prepare_cached(&time_page_sql(filter.is_some()))?
+        .query_map(params![lo, hi, seg, skip, count], row_of)?
+        .collect()
+}
+
+pub(crate) fn time_rank(
+    c: &Connection,
+    seq: u64,
+    filter: Option<&EventFilter>,
+) -> rusqlite::Result<Option<u64>> {
+    use rusqlite::OptionalExtension as _;
+    let (lo, hi, seg) = scope_params(filter);
+    let filtered = filter.is_some();
+    let seq = sql_offset(seq);
+    let Some(key) = c
+        .prepare_cached(&time_key_sql(filtered))?
+        .query_row(params![lo, hi, seg, seq], |r| r.get::<_, Option<f64>>(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let before: u64 = match key {
+        Some(k) => c
+            .prepare_cached(&time_before_sql(filtered))?
+            .query_row(params![lo, hi, seg, k, seq], |r| r.get(0))?,
+        None => c
+            .prepare_cached(&untimed_before_sql(filtered))?
+            .query_row(params![lo, hi, seg, seq], |r| r.get(0))?,
+    };
+    Ok(Some(before + 1))
+}
+
 pub(crate) fn count(c: &Connection, filter: Option<&EventFilter>) -> rusqlite::Result<u64> {
     match filter {
         None => c.prepare_cached(COUNT_SQL)?.query_row([], |r| r.get(0)),
@@ -488,6 +589,24 @@ mod tests {
                 OFFSETS_SQL.to_owned(),
                 "SEARCH events USING COVERING INDEX events_unit (track=? AND offset>?)",
             ),
+            // Page par rang : parcours ordonné de l'index (sans tri), borné par le rang demandé.
+            (time_page_sql(false), "SCAN events USING INDEX events_time"),
+            (
+                time_key_sql(false),
+                "SEARCH events USING INTEGER PRIMARY KEY (rowid=?)",
+            ),
+            (
+                time_before_sql(false),
+                "SCAN CONSTANT ROW ; SCALAR SUBQUERY 1 ; SEARCH events USING COVERING INDEX \
+                 events_time (<expr>=? AND <expr><?) ; SCALAR SUBQUERY 2 ; SEARCH events USING \
+                 COVERING INDEX events_time (<expr>=? AND <expr>=? AND seq<?)",
+            ),
+            (
+                untimed_before_sql(false),
+                "SCAN CONSTANT ROW ; SCALAR SUBQUERY 1 ; SEARCH events USING COVERING INDEX \
+                 events_time (<expr>=?) ; SCALAR SUBQUERY 2 ; SEARCH events USING COVERING INDEX \
+                 events_time (<expr>=? AND <expr>=? AND seq<?)",
+            ),
         ];
         for analyzed in [false, true] {
             if analyzed {
@@ -496,7 +615,7 @@ mod tests {
             for (sql, want) in &expected {
                 let got = plan(&c, sql);
                 assert!(
-                    !got.contains("SCAN events"),
+                    !got.contains("SCAN events") || got == "SCAN events USING INDEX events_time",
                     "ANALYZE {analyzed} : {sql} : {got}"
                 );
                 assert_eq!(got, *want, "ANALYZE {analyzed} : {sql}");
