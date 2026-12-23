@@ -825,6 +825,78 @@ fn bad_init_refused_session_kept() {
     );
 }
 
+/// Revue finale (engine I1) : un fragment local peut désigner un init servi en HTTP ; le
+/// résolveur est choisi d'après le fragment seul.
+#[ma_trace::covers("MP4.FRAG.01", "UI.MP4.FRAG.01")]
+#[test]
+fn local_fragment_with_remote_init() {
+    let init = corpus_annex("frag_lone", "frag_lone_init.mp4");
+    let server = ma_testkit::http::TestServer::start(init.parent().unwrap().to_owned());
+    let (t, s) = lone();
+    let url = server.url("/frag_lone_init.mp4");
+    let next = t
+        .set_init_segment(s, url.as_str())
+        .expect("init distant accepté");
+    assert_ne!(next, s);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(next));
+    wait_index(&t, &t.rx);
+    let file = t.session().file.expect("fichier");
+    assert!(file.videos.iter().any(|v| v.published > 0), "{file:?}");
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|r| r.1.contains("frag_lone_init.mp4")),
+        "init lu par HTTP"
+    );
+}
+
+/// Revue finale (open I1) : un fragment seul au-delà de `MAX_SEGMENT_BYTES` ne peut être relu
+/// avec son init ; refus typé (`fragment-too-large`, taille et limite), session gardée.
+#[ma_trace::covers("MP4.FRAG.01", "UI.MP4.FRAG.01")]
+#[test]
+fn oversized_fragment_refused_session_kept() {
+    let t = engine_with_ffmpeg();
+    let limit = ma_open::ott::MAX_SEGMENT_BYTES;
+    let mut bytes = std::fs::read(corpus_file("frag_lone")).unwrap();
+    let total = limit + 4096;
+    let free = total - bytes.len() as u64;
+    bytes.extend(u32::try_from(free).unwrap().to_be_bytes());
+    bytes.extend(b"free");
+    let path = write(&t, "big.m4s", &bytes);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(total)
+        .unwrap();
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let init = corpus_annex("frag_lone", "frag_lone_init.mp4");
+    let err = t
+        .set_init_segment(s, init.to_str().unwrap())
+        .expect_err("fragment trop grand");
+    let msg = err.message();
+    assert_eq!(msg.id, "mp4-init-incompatible", "{err:?}");
+    let get = |name: &str| msg.params.iter().find(|(k, _)| k == name).map(|p| p.1.clone());
+    assert_eq!(
+        get("reason"),
+        Some(ParamValue::Text("fragment-too-large".into()))
+    );
+    assert_eq!(get("size"), Some(ParamValue::UInt(total)));
+    assert_eq!(get("limit"), Some(ParamValue::UInt(limit)));
+    assert_eq!(t.session().session, Some(s));
+    let st = value(&t, t.structure(s), JobResult::into_structure);
+    assert!(matches!(
+        st.root.kind,
+        NodeKind::Bmff {
+            init_missing: true,
+            ..
+        }
+    ));
+}
+
 #[ma_trace::covers("MP4.CHECK.01")]
 #[test]
 fn report_box_pos_round_trip() {

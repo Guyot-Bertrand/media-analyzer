@@ -2172,9 +2172,10 @@ impl Engine {
         };
         let fragment = location_of(&s.path.to_string_lossy()).ok_or_else(bad)?;
         let init = location_of(init).ok_or_else(bad)?;
-        let remote = [&fragment, &init]
-            .iter()
-            .any(|l| matches!(l, Location::Url(u) if u.scheme() != "file"));
+        // Résolveur choisi d'après le fragment seul : un fragment local peut désigner un init
+        // local ou distant ; la règle d'origine (fragment distant ⇒ pas d'init local, Ruling 11
+        // de M8a) est appliquée par `Registry::open_with_init`.
+        let remote = matches!(&fragment, Location::Url(u) if u.scheme() != "file");
         let core = &self.core;
         let workspace = core.session_workspace()?;
         let locale = core.settings.get().ui.language.locale();
