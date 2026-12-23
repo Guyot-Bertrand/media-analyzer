@@ -6,7 +6,11 @@
 //!   présentation dans l'horloge commune (`Timeline::common`, liste d'édition comprise), connu
 //!   de chaque échantillon dès la lecture des tables : le rang de présentation est le rang du
 //!   PTS (à égalité, l'ordre de décodage), établi par segments sur une fenêtre de lecture
-//!   anticipée ([`EntryBuilder`]). Aucune entrée n'est sans instant.
+//!   anticipée ([`EntryBuilder`]). Aucune entrée n'est sans instant. PTS répétés (fichier
+//!   remultiplexé d'une concaténation, par exemple) : `FrameEntry::pts` est départagé, comme
+//!   l'index TS (R20 : clé unique et croissante avec le rang de présentation) ; une image dont le
+//!   PTS égale celui de la précédente en présentation, ou tombe entre ce PTS et la clé de la
+//!   précédente, prend cette clé + 1 (un tick de 90 kHz). Le PTS affiché reste celui des tables.
 //! - **Publication** : un préfixe de l'ordre de décodage fermé en présentation (ses rangs de
 //!   présentation sont exactement `[0, n)`, comme l'index TS), jamais au-delà d'un point de
 //!   reprise non résolu.
@@ -604,6 +608,9 @@ pub(crate) struct EntryBuilder {
     pub(crate) reorder: Option<u32>,
     /// Période de la dernière entrée résolue.
     period: Option<u32>,
+    /// Dernière image rangée en présentation (segments fermés) : `(PTS des tables, clé)` ; la
+    /// clé (`FrameEntry::pts`) départage les PTS répétés (R20).
+    last_key: Option<(i64, i64)>,
 }
 
 impl EntryBuilder {
@@ -623,6 +630,7 @@ impl EntryBuilder {
             cut: Vec::new(),
             reorder: None,
             period: None,
+            last_key: None,
         }
     }
 
@@ -666,6 +674,7 @@ impl EntryBuilder {
             self.max_pts = None;
             self.closed_max = None;
             self.last_rap = None;
+            self.last_key = None;
         }
         self.period = Some(sample.period);
         let meta = meta.copied().unwrap_or_default();
@@ -750,10 +759,21 @@ impl EntryBuilder {
         let to = (end - self.base) as usize;
         let mut order: Vec<u32> = (self.seg_start..end).collect();
         order.sort_by_key(|&d| (self.pending[(d - self.base) as usize].pts, d));
-        for (rank, &d) in (self.seg_start..).zip(&order) {
-            self.pending[(d - self.base) as usize].pres = Some(rank);
-        }
         let seg_max = self.pending.range(from..to).map(|p| p.pts).max();
+        for (rank, &d) in (self.seg_start..).zip(&order) {
+            let p = &mut self.pending[(d - self.base) as usize];
+            p.pres = Some(rank);
+            // R20 : PTS répété (ou rattrapé par une clé déjà départagée) → clé précédente + 1.
+            // Un PTS en recul (ordre anormal, constat `reorder`) reste tel quel.
+            let raw = p.pts;
+            if let Some((last_raw, key)) = self.last_key
+                && raw >= last_raw
+                && raw <= key
+            {
+                p.pts = key.saturating_add(1);
+            }
+            self.last_key = Some((raw, p.pts));
+        }
         self.closed_max = self.closed_max.max(seg_max);
         self.pres_order.extend(order);
         self.closed.push_back(end);
@@ -1230,6 +1250,57 @@ mod tests {
         let pres: Vec<u32> = batch.entries.iter().map(|e| e.pres_idx).collect();
         assert_eq!(pres, (0..10).collect::<Vec<u32>>());
         assert!(b.reorder.is_none());
+    }
+
+    /// PTS répétés en présentation (raccord d'une concaténation : dernière image d'un tour et 1re
+    /// du suivant au même instant ; `mp4_long`) : clés uniques et croissantes (R20), ordre de
+    /// décodage à égalité ; un PTS en recul n'est pas touché.
+    #[test]
+    fn repeated_pts_get_unique_increasing_keys() {
+        // I(0) P(3) B(1) B(2) | I(3) P(6) B(4) B(5) : 3 répété au raccord.
+        let pts = [0, 3, 1, 2, 3, 6, 4, 5];
+        let kinds = [
+            (PictureType::I, RapClass::Idr),
+            (PictureType::P, RapClass::None),
+            (PictureType::B, RapClass::None),
+            (PictureType::B, RapClass::None),
+            (PictureType::I, RapClass::Idr),
+            (PictureType::P, RapClass::None),
+            (PictureType::B, RapClass::None),
+            (PictureType::B, RapClass::None),
+        ];
+        for window in [2, 16] {
+            let mut b = EntryBuilder::new(Codec::H264);
+            feed(&mut b, &pts, &kinds, window);
+            let e = b.take(true).unwrap().entries;
+            let mut by_pres: Vec<(u32, i64)> = e.iter().map(|e| (e.pres_idx, e.pts)).collect();
+            by_pres.sort_unstable();
+            let keys: Vec<i64> = by_pres.iter().map(|&(_, k)| k).collect();
+            assert_eq!(keys, [0, 1, 2, 3, 4, 5, 6, 7], "fenêtre {window}");
+            // Décodage 1 (P, PTS 3) avant décodage 4 (I, PTS 3).
+            assert_eq!((e[1].pres_idx, e[4].pres_idx), (3, 4));
+            assert_eq!(b.reorder, None);
+        }
+        // Trois PTS égaux de suite, puis un PTS que la dernière clé a rattrapé.
+        let mut b = EntryBuilder::new(Codec::H264);
+        for (i, p) in [0i64, 0, 0, 2, 10].into_iter().enumerate() {
+            let next = [0i64, 0, 0, 2, 10].get(i + 1).copied();
+            b.resolve(
+                sample(u32::try_from(i).unwrap(), i == 0),
+                p,
+                Some(&meta(PictureType::P, RapClass::None)),
+                true,
+                next,
+            );
+        }
+        let keys: Vec<i64> = b
+            .take(true)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| e.pts)
+            .collect();
+        assert_eq!(keys, [0, 1, 2, 3, 10]);
     }
 
     /// M-new-3 : au plafond, un point de reprise dont R est vue (segment de R pas encore fermé)
