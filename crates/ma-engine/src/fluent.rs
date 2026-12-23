@@ -169,6 +169,58 @@ mod tests {
         }
     }
 
+    /// `mp4-encrypted` (Ruling 30 de M8b) : texte propre quand le KID ou les systèmes manquent.
+    #[test]
+    fn mp4_encrypted_renders_with_and_without_kid_and_systems() {
+        let m = |kid: &str, systems: &str, known: u64, unknown: u64| {
+            msg(
+                "mp4-encrypted",
+                vec![
+                    ("track", ParamValue::UInt(1)),
+                    ("scheme", ParamValue::Text("cenc".to_owned())),
+                    ("kid", ParamValue::Text(kid.to_owned())),
+                    ("kid_known", ParamValue::UInt(u64::from(!kid.is_empty()))),
+                    ("systems", ParamValue::Text(systems.to_owned())),
+                    ("known_systems", ParamValue::UInt(known)),
+                    ("unknown_systems", ParamValue::UInt(unknown)),
+                ],
+            )
+        };
+        let full = m("00ff", "Widevine, PlayReady", 2, 1);
+        let bare = m("", "", 0, 0);
+        for (lang, kid, none, unknown) in [
+            (
+                Locale::Fr,
+                "sans KID par défaut",
+                "aucun système DRM",
+                "1 système(s) inconnu(s)",
+            ),
+            (
+                Locale::En,
+                "no default KID",
+                "no DRM system",
+                "1 unknown system(s)",
+            ),
+        ] {
+            let r = Renderer::new(lang);
+            let f = r.render(&full);
+            assert!(!f.contains(kid) && f.contains("00ff"), "{f}");
+            assert!(
+                f.contains("Widevine, PlayReady") && f.contains(unknown),
+                "{f}"
+            );
+            let b = r.render(&bare);
+            assert!(b.contains(kid) && b.contains(none), "{b}");
+            assert!(!b.contains("inconnu") && !b.contains("unknown"), "{b}");
+            for t in [&f, &b] {
+                assert!(
+                    !t.contains("{$") && !t.contains(", .") && !t.contains("  "),
+                    "{t}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn missing_ids_and_variables_fall_back_visibly() {
         let r = Renderer::new(Locale::Fr);

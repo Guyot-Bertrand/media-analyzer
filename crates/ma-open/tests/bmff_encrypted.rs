@@ -234,6 +234,8 @@ fn cenc_warning_cites_scheme_kid_systems() {
         assert_eq!(param(&w, "kid"), text(&cenc.kid));
         assert_eq!(param(&w, "systems"), text("Widevine, PlayReady, FairPlay"));
         assert_eq!(param(&w, "unknown_systems"), Some(Param::UInt(0)));
+        assert_eq!(param(&w, "kid_known"), Some(Param::UInt(1)));
+        assert_eq!(param(&w, "known_systems"), Some(Param::UInt(3)));
     }
 }
 
@@ -289,7 +291,13 @@ fn encrypted_structure_still_readable() {
     for d in 0..idx.len() {
         let e = idx.entry(d).unwrap();
         let sync = d % 25 == 0;
-        assert_eq!(e.rap != RapKind::None, sync, "image {d}");
+        // GOP non lu : jamais dit fermé (Ruling 30).
+        let rap = if sync {
+            RapKind::Intra { closed_gop: false }
+        } else {
+            RapKind::None
+        };
+        assert_eq!(e.rap, rap, "image {d}");
         let want = if sync { PictureType::I } else { PictureType::P };
         assert_eq!(e.picture, want, "image {d}");
     }
@@ -408,7 +416,36 @@ fn clear_video_kept_behind_encrypted_ones() {
     for id in 1..=16 {
         let w = encrypted_of(&msgs, id);
         assert_eq!(param(&w, "systems"), text(""));
+        assert_eq!(param(&w, "known_systems"), Some(Param::UInt(0)));
         assert_eq!(param(&w, "unknown_systems"), Some(Param::UInt(0)));
     }
     assert_eq!(with_id(&msgs, "mp4-video-tracks-limit").len(), 1);
+}
+
+/// Ruling 30 : vidéo par défaut (1re image attendue) : la vidéo en clair, même placée après une
+/// vidéo chiffrée dans le `moov` (la chiffrée, indexée sans lecture, publie plus tôt).
+#[test]
+fn default_video_is_the_clear_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, Codec::H264, 4, 3600);
+    let tracks = vec![
+        video_track(
+            1,
+            encrypted(avc_entry(config.clone()), [1; 16]),
+            samples.clone(),
+        ),
+        video_track(2, avc_entry(config), samples),
+    ];
+    let bytes = build(&spec(tracks, Layout::MoovFirst, Vec::new()));
+    let path = dir.path().join("two.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    for _ in 0..5 {
+        let m = open_file(&path);
+        assert_eq!(m.wait_first_frame().unwrap(), 2);
+        wait_end(&*m).unwrap();
+    }
+    // Sans vidéo en clair : la chiffrée.
+    let m = open_file(&corpus_file("mp4_cenc"));
+    assert_eq!(m.wait_first_frame().unwrap(), 1);
 }

@@ -554,13 +554,22 @@ mp4-head-units-limit = Limite de l'analyseur atteinte sur la piste { $track } :
 mp4-param-sets-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } jeux de paramètres gardés ; les suivants ne sont pas gardés.
 mp4-presentation-order = Piste { $track } : images réordonnées au-delà de la fenêtre de l'analyseur ({ $window } échantillons) ; à partir d'ici, l'ordre de présentation n'est plus celui des instants.
 mp4-sample-entry-invalid = Piste { $track } : l'échantillon { $sample } cite l'entrée { $entry }, absente ou d'un autre codec ; ses images ne sont ni analysées ni décodées.
-mp4-encrypted = Piste { $track } chiffrée (schéma { $scheme }, KID par défaut { $kid }) ; systèmes DRM reconnus dans les pssh : { $systems } ; systèmes inconnus : { $unknown_systems }. Rien n'est déchiffré : la piste n'est ni décodée ni analysée en syntaxe ; une vidéo chiffrée est indexée d'après ses tables seules (points d'accès d'après stss, types d'image non lus).
+mp4-encrypted = Piste { $track } chiffrée (schéma { $scheme }, { $kid_known ->
+    [0] sans KID par défaut
+   *[other] KID par défaut { $kid }
+}) ; { $known_systems ->
+    [0] aucun système DRM reconnu dans les pssh
+   *[other] systèmes DRM reconnus dans les pssh : { $systems }
+}{ $unknown_systems ->
+    [0] {""}
+   *[other] , plus { $unknown_systems } système(s) inconnu(s)
+}. Rien n'est déchiffré : la piste n'est ni décodée ni analysée en syntaxe ; une vidéo chiffrée est indexée d'après ses tables seules (points d'accès d'après stss ; types d'image et GOP non lus).
 mp4-track-id-duplicate = Deux pistes portent l'identifiant { $track } : seule la première est lue, l'autre est écartée.
 mp4-no-video = Aucune piste vidéo lue par l'analyseur : le fichier s'ouvre sans images ; ses { $tracks } autre(s) piste(s) sont listées avec leurs unités.
 mp4-track-order = Piste { $track } : l'échantillon { $sample } recule dans le temps au-delà de la fenêtre de l'analyseur ({ $window } échantillons) ; des alignements donnés complets avant la fin de l'indexation ont pu l'omettre.
 mp4-too-many-fragments = Limite de l'analyseur atteinte : la liste des fragments s'arrête à { $limit } fragments ; les fragments suivants sont indexés mais pas listés.
 mp4-fragments-without-mvex = Fichier non conforme : { $fragments } fragment(s) (moof) sans déclaration de film fragmenté (mvex) dans le moov ; seuls les échantillons du moov sont lus, les fragments sont ignorés.
-mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vidéo ; seules les { $limit } premières sont indexées image par image, les suivantes sont listées sans index d'images.
+mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vidéo ; { $limit } sont indexées image par image (en clair d'abord, puis chiffrées, dans l'ordre du fichier), les autres sont listées sans index d'images.
 mp4-events-capped = Limite de l'analyseur atteinte : plus de { $max } événements MP4 (emsg, emib) dans le fichier ; les suivants ne sont pas relevés.
 mp4-events-unsettled = Limite de l'analyseur atteinte : plus de { $limit } événements MP4 attendent d'être situés par rapport aux images ; les plus anciens sont dits non placés sans attendre la fin de l'indexation, à tort s'ils tombent sur une image lue ensuite.
 mp4-event-bytes-capped = Limite de l'analyseur atteinte : plus de { $limit } octets d'échantillons de pistes d'événements lus dans le fichier ; les échantillons suivants ne sont pas lus, leurs événements pas relevés.

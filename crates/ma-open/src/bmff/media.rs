@@ -1356,7 +1356,7 @@ impl Pass<'_> {
 
     /// Échantillon `at.s` d'une piste chiffrée, résolu d'après les tables seules (MP4.ENC.01 :
     /// aucun octet lu) : point d'accès d'après `stss` (ou les drapeaux du fragment), image I
-    /// (un échantillon synchrone est intra), point d'accès `Intra` (le type de NAL n'est pas lu) ;
+    /// (un échantillon synchrone est intra), point d'accès `Intra` à GOP non dit fermé (ni le type de NAL ni le GOP ne sont lus) ;
     /// sinon image P, sans point d'accès (« P si inconnu », comme `AuMeta` de `ma-es`).
     fn table_sample(&mut self, tp: &mut TrackPass<'_>, at: &HeadAt<'_>) {
         let HeadAt {
@@ -1377,8 +1377,9 @@ impl Pass<'_> {
                 PictureType::P
             },
             rap: if s.sync {
+                // GOP non lu : jamais affirmé fermé (une image `stss` HEVC peut être un CRA).
                 RapClass::Intra {
-                    closed_gop: true,
+                    closed_gop: false,
                     broken_link: false,
                 }
             } else {
@@ -1760,7 +1761,7 @@ fn has_mvex(
 /// Systèmes DRM des `pssh` du film (MP4.ENC.01) : noms des systèmes reconnus, chacun une fois,
 /// dans l'ordre des boîtes, joints par « , » ; nombre de `SystemID` inconnus distincts. Borné
 /// par les `pssh` lues (au plus `Limits::max_side_boxes`).
-fn drm_systems(pssh: &[ma_bmff::Pssh]) -> (String, u64) {
+fn drm_systems(pssh: &[ma_bmff::Pssh]) -> DrmSystems {
     let mut names: Vec<&'static str> = Vec::new();
     let mut unknown: HashSet<[u8; 16]> = HashSet::new();
     for p in pssh {
@@ -1772,7 +1773,20 @@ fn drm_systems(pssh: &[ma_bmff::Pssh]) -> (String, u64) {
             }
         }
     }
-    (names.join(", "), unknown.len() as u64)
+    DrmSystems {
+        known: names.len() as u64,
+        names: names.join(", "),
+        unknown: unknown.len() as u64,
+    }
+}
+
+/// Systèmes DRM des `pssh` du film ([`drm_systems`]).
+struct DrmSystems {
+    /// Noms reconnus joints par « , », et leur nombre.
+    names: String,
+    known: u64,
+    /// `SystemID` inconnus distincts.
+    unknown: u64,
 }
 
 /// Chiffres hexadécimaux (minuscules) d'un identifiant de clé.
@@ -1786,7 +1800,7 @@ fn hex(id: &[u8; 16]) -> String {
 
 /// Avertissement `mp4-encrypted` d'une piste chiffrée (1re entrée protégée : schéma, KID par
 /// défaut) ; `systems` : [`drm_systems`] du film. `None` pour une piste en clair.
-fn encrypted_message(track: &Track, systems: &(String, u64)) -> Option<Message> {
+fn encrypted_message(track: &Track, systems: &DrmSystems) -> Option<Message> {
     let p = track.entries.iter().find_map(|e| e.protection.as_ref())?;
     Some(
         Message::new(
@@ -1802,8 +1816,10 @@ fn encrypted_message(track: &Track, systems: &(String, u64)) -> Option<Message> 
             "kid",
             Param::Text(p.default_kid.as_ref().map_or_else(String::new, hex)),
         )
-        .param("systems", Param::Text(systems.0.clone()))
-        .param("unknown_systems", Param::UInt(systems.1)),
+        .param("kid_known", Param::UInt(u64::from(p.default_kid.is_some())))
+        .param("systems", Param::Text(systems.names.clone()))
+        .param("known_systems", Param::UInt(systems.known))
+        .param("unknown_systems", Param::UInt(systems.unknown)),
     )
 }
 
@@ -2309,11 +2325,21 @@ impl BmffMedia {
     }
 
     /// Attend, au plus `timeout`, une 1re image publiée ou la fin de la passe ; rend la 1re
-    /// piste vidéo qui a une image.
+    /// piste vidéo qui a une image, une vidéo en clair avant une chiffrée (vidéo par défaut :
+    /// celle qui se décode). S'il existe une vidéo en clair, l'attente dure jusqu'à sa 1re image
+    /// (ou la fin de la passe), même si une chiffrée en a déjà.
     fn wait_frame(&self, timeout: Duration) -> Result<Option<u32>, IndexError> {
         let index = &self.index;
+        let clear = |t: u32| index.conf(t).is_some_and(|c| !c.encrypted());
+        // Pistes relues à chaque réveil : elles sont déclarées après la lecture du `moov`.
         index.changed.wait_while(timeout, || {
-            !index.pass_ended() && index.published_total() == 0
+            let ids: Vec<u32> = index.videos().into_iter().map(|(t, _)| t).collect();
+            let ready = if ids.iter().any(|&t| clear(t)) {
+                ids.iter().any(|&t| clear(t) && index.published(t) > 0)
+            } else {
+                index.published_total() > 0
+            };
+            !index.pass_ended() && !ready
         });
         let ended = index.pass_ended();
         let complete = index.progress().complete;
@@ -2325,11 +2351,17 @@ impl BmffMedia {
                 Ok(()) => IndexError::Io(PANICKED),
             });
         }
-        Ok(index
+        let published: Vec<u32> = index
             .videos()
             .into_iter()
             .map(|(t, _)| t)
-            .find(|&t| index.published(t) > 0))
+            .filter(|&t| index.published(t) > 0)
+            .collect();
+        Ok(published
+            .iter()
+            .copied()
+            .find(|&t| clear(t))
+            .or_else(|| published.first().copied()))
     }
 }
 

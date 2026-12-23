@@ -287,11 +287,21 @@ pub(crate) const MP4_SAMPLE_ENTRY_INVALID: MsgDef = MsgDef {
 /// piste. `scheme` : `scheme_type` de `schm` (`cenc`, `cbcs`…) ; `kid` : `default_KID` de `tenc`
 /// en hexadécimal (32 chiffres, vide sans `tenc`) ; `systems` : systèmes DRM reconnus des `pssh`
 /// du `moov`, chacun une fois, dans l'ordre, joints par « , » (noms normatifs, vide s'il n'y en
-/// a pas) ; `unknown_systems` : nombre de `SystemID` inconnus distincts. Rien n'est déchiffré :
-/// une vidéo chiffrée est indexée d'après ses tables seules, ni décodée ni lue en syntaxe.
+/// a pas) ; `unknown_systems` : nombre de `SystemID` inconnus distincts. `kid_known` (0 ou 1) et
+/// `known_systems` (nombre de noms de `systems`) choisissent le texte quand `kid` ou `systems`
+/// est vide (Ruling 30). Rien n'est déchiffré : une vidéo chiffrée est indexée d'après ses tables
+/// seules, ni décodée ni lue en syntaxe.
 pub(crate) const MP4_ENCRYPTED: MsgDef = MsgDef {
     id: "mp4-encrypted",
-    params: &["track", "scheme", "kid", "systems", "unknown_systems"],
+    params: &[
+        "track",
+        "scheme",
+        "kid",
+        "kid_known",
+        "systems",
+        "known_systems",
+        "unknown_systems",
+    ],
 };
 
 /// Avertissement : 2e piste de même `track_ID` (`track`) dans le film, quelle qu'elle soit :
@@ -323,8 +333,9 @@ pub(crate) const MP4_TOO_MANY_FRAGMENTS: MsgDef = MsgDef {
     params: &["limit"],
 };
 
-/// Avertissement : film à `tracks` pistes vidéo lisibles ; seules les `limit` premières (ordre du
-/// `moov`) sont indexées image par image, les suivantes sont listées sans index d'images.
+/// Avertissement : film à `tracks` pistes vidéo lisibles ; `limit` sont indexées image par image
+/// (en clair d'abord, puis chiffrées, chacune dans l'ordre du `moov`), les autres sont listées
+/// sans index d'images.
 pub(crate) const MP4_VIDEO_TRACKS_LIMIT: MsgDef = MsgDef {
     id: "mp4-video-tracks-limit",
     params: &["tracks", "limit"],

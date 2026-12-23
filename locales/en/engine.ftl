@@ -554,13 +554,22 @@ mp4-head-units-limit = Analyzer limit reached on track { $track }: more than { $
 mp4-param-sets-limit = Analyzer limit reached on track { $track }: { $limit } parameter sets kept; the following ones are not kept.
 mp4-presentation-order = Track { $track }: pictures reordered beyond the analyzer window ({ $window } samples); from here on, presentation order no longer follows the timestamps.
 mp4-sample-entry-invalid = Track { $track }: sample { $sample } refers to entry { $entry }, which is missing or of another codec; its pictures are neither analyzed nor decoded.
-mp4-encrypted = Track { $track } is encrypted (scheme { $scheme }, default KID { $kid }); DRM systems recognized in the pssh boxes: { $systems }; unknown systems: { $unknown_systems }. Nothing is decrypted: the track is neither decoded nor analyzed for syntax; an encrypted video is indexed from its tables only (access points from stss, picture types not read).
+mp4-encrypted = Track { $track } is encrypted (scheme { $scheme }, { $kid_known ->
+    [0] no default KID
+   *[other] default KID { $kid }
+}); { $known_systems ->
+    [0] no DRM system recognized in the pssh boxes
+   *[other] DRM systems recognized in the pssh boxes: { $systems }
+}{ $unknown_systems ->
+    [0] {""}
+   *[other] , plus { $unknown_systems } unknown system(s)
+}. Nothing is decrypted: the track is neither decoded nor analyzed for syntax; an encrypted video is indexed from its tables only (access points from stss; picture types and GOPs not read).
 mp4-track-id-duplicate = Two tracks share ID { $track }: only the first is read, the other is set aside.
 mp4-no-video = No video track the analyzer reads: the file is opened without pictures; its { $tracks } other track(s) are listed with their units.
 mp4-track-order = Track { $track }: sample { $sample } goes back in time beyond the analyzer window ({ $window } samples); alignments shown as complete before the end of indexing may have missed it.
 mp4-too-many-fragments = Analyzer limit reached: the fragment list stops at { $limit } fragments; the following fragments are indexed but not listed.
 mp4-fragments-without-mvex = Non-conforming file: { $fragments } fragment(s) (moof) without a fragmented-movie declaration (mvex) in the moov; only the moov samples are read, the fragments are ignored.
-mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; only the first { $limit } are indexed frame by frame, the following ones are listed without a frame index.
+mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; { $limit } are indexed frame by frame (clear ones first, then encrypted ones, in file order), the others are listed without a frame index.
 mp4-events-capped = Analyzer limit reached: more than { $max } MP4 events (emsg, emib) in the file; the following ones are not recorded.
 mp4-events-unsettled = Analyzer limit reached: more than { $limit } MP4 events are waiting to be placed against the frames; the oldest ones are marked unplaced without waiting for the end of indexing, wrongly if they fall on a frame read later.
 mp4-event-bytes-capped = Analyzer limit reached: more than { $limit } bytes of event track samples read in the file; the following samples are not read and their events are not recorded.
