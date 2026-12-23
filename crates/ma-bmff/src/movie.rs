@@ -6,8 +6,14 @@
 //! sans version) sont pris en charge par l'arbre ; les champs lus ici sont communs aux deux.
 //! Lecture tolérante : un champ coupé garde sa valeur par défaut (0, vide, `None`).
 
-use crate::cursor::{Cur, payload};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ma_core::{Param, Severity};
+
+use crate::cursor::{Cur, read_head, read_payload};
+use crate::finding::{Finding, SubFamily};
 use crate::header::FourCc;
+use crate::messages::MP4_COUNT_LIMIT;
 use crate::path::BoxPath;
 use crate::sample_entry::{SampleEntry, child, parse_entry};
 use crate::source::{ByteSource, ReadError};
@@ -106,7 +112,7 @@ pub struct Track {
     pub media_duration: u64,
     /// Durée de `tkhd` (timescale du film).
     pub tkhd_duration: u64,
-    /// Langue ISO 639-2/T de `mdhd` ; `None` pour un code de langue Macintosh (MOV) ou illisible.
+    /// Langue ISO 639-2/T de `mdhd` (code Macintosh des MOV traduit) ; `None` si inconnue.
     pub language: Option<String>,
     /// Largeur et hauteur de `tkhd`, en pixels (partie entière du 16.16).
     pub width: u32,
@@ -132,6 +138,8 @@ pub struct Movie {
     pub pssh: Vec<Pssh>,
     /// Nœud du 1er `moov` de premier niveau.
     pub moov: Option<u32>,
+    /// Coupes dues aux limites de l'analyseur (`mp4-count-limit`, `mp4-box-read-limit`).
+    pub findings: Vec<Finding>,
 }
 
 /// `(timescale, durée)` d'un `mvhd` ou d'un `mdhd` : champs de dates sur 32 ou 64 bits.
@@ -145,20 +153,47 @@ fn timescale_duration(c: &mut Cur<'_>, version: u8) -> Option<(u32, u64)> {
     }
 }
 
-fn read_leaf(
+/// Début de la charge d'une boîte (au plus `n` octets), sans constat : champs fixes.
+fn head(
     src: &dyn ByteSource,
     tree: &BoxTree,
     node: Option<u32>,
-    limits: &Limits,
+    n: u64,
 ) -> Result<Option<Vec<u8>>, ReadError> {
-    node.map(|n| payload(src, &tree.nodes[n as usize], limits))
-        .transpose()
+    node.map(|x| read_head(src, tree, x, n)).transpose()
 }
 
-/// Langue tassée de `mdhd` (trois lettres de 5 bits) ; `None` sous 0x400 (code Macintosh).
+/// Codes de langue Macintosh 0 à 94 (`QuickTime`, `mdhd` des MOV), en ISO 639-2/T.
+const MAC_LANGUAGES: [&[u8; 3]; 95] = [
+    b"eng", b"fra", b"deu", b"ita", b"nld", b"swe", b"spa", b"dan", b"por", b"nor", b"heb", b"jpn",
+    b"ara", b"fin", b"ell", b"isl", b"mlt", b"tur", b"hrv", b"zho", b"urd", b"hin", b"tha", b"kor",
+    b"lit", b"pol", b"hun", b"est", b"lav", b"sme", b"fao", b"fas", b"rus", b"zho", b"nld", b"gle",
+    b"sqi", b"ron", b"ces", b"slk", b"slv", b"yid", b"srp", b"mkd", b"bul", b"ukr", b"bel", b"uzb",
+    b"kaz", b"aze", b"aze", b"hye", b"kat", b"ron", b"kir", b"tgk", b"tuk", b"mon", b"mon", b"pus",
+    b"kur", b"kas", b"snd", b"bod", b"nep", b"san", b"mar", b"ben", b"asm", b"guj", b"pan", b"ori",
+    b"mal", b"kan", b"tam", b"tel", b"sin", b"mya", b"khm", b"lao", b"vie", b"ind", b"tgl", b"msa",
+    b"msa", b"amh", b"tir", b"orm", b"som", b"swa", b"kin", b"run", b"nya", b"mlg", b"epo",
+];
+
+/// Codes de langue Macintosh 128 à 150.
+const MAC_LANGUAGES_128: [&[u8; 3]; 23] = [
+    b"cym", b"eus", b"cat", b"lat", b"que", b"grn", b"aym", b"tat", b"uig", b"dzo", b"jav", b"sun",
+    b"glg", b"afr", b"bre", b"iku", b"gla", b"glv", b"gle", b"ton", b"ell", b"kal", b"aze",
+];
+
+fn three(code: [u8; 3]) -> String {
+    code.iter().map(|&b| char::from(b)).collect()
+}
+
+/// Langue de `mdhd` : trois lettres tassées sur 5 bits (ISO 639-2/T) à partir de 0x400, code
+/// de langue Macintosh en dessous (traduit) ; `None` pour un code inconnu ou non spécifié.
 fn language(code: u16) -> Option<String> {
     if code < 0x400 {
-        return None;
+        let i = usize::from(code);
+        return MAC_LANGUAGES
+            .get(i)
+            .or_else(|| MAC_LANGUAGES_128.get(i.checked_sub(128)?))
+            .map(|c| three(**c));
     }
     let s: Option<String> = [10u16, 5, 0]
         .iter()
@@ -202,88 +237,126 @@ fn parse_elst(b: &[u8]) -> Vec<Edit> {
     }
 }
 
-fn parse_track(
-    src: &dyn ByteSource,
-    tree: &BoxTree,
-    trak: u32,
-    limits: &Limits,
-) -> Result<Track, ReadError> {
-    let mut t = Track {
-        track_id: 0,
-        handler: [0; 4],
-        timescale: 0,
-        media_duration: 0,
-        tkhd_duration: 0,
-        language: None,
-        width: 0,
-        height: 0,
-        entries: Vec::new(),
-        edits: Vec::new(),
-        node: trak,
-        path: tree.path_of(trak),
-    };
-    if let Some(b) = read_leaf(src, tree, child(tree, trak, *b"tkhd"), limits)? {
-        let mut c = Cur::new(&b);
-        let _ = (|| {
-            let (version, _) = c.full()?;
-            if version == 1 {
-                c.skip(16)?;
-                t.track_id = c.u32()?;
-                c.skip(4)?;
-                t.tkhd_duration = c.u64()?;
-            } else {
-                c.skip(8)?;
-                t.track_id = c.u32()?;
-                c.skip(4)?;
-                t.tkhd_duration = u64::from(c.u32()?);
+/// Lecture du film : source, arbre, limites, constats.
+struct Ctx<'a> {
+    src: &'a dyn ByteSource,
+    tree: &'a BoxTree,
+    limits: &'a Limits,
+    findings: Vec<Finding>,
+}
+
+impl Ctx<'_> {
+    fn limit(&mut self, node: u32, track: Option<u32>, kind: &str, limit: u32) {
+        let n = &self.tree.nodes[node as usize];
+        let mut f = Finding::new(
+            &MP4_COUNT_LIMIT,
+            Severity::Warning,
+            SubFamily::Structure,
+            n.header.offset,
+            self.tree.path_of(node),
+        )
+        .param("kind", Param::Text(kind.into()))
+        .param("limit", Param::UInt(u64::from(limit)));
+        f.track = track;
+        self.findings.push(f);
+    }
+
+    fn track(&mut self, trak: u32, path: BoxPath) -> Result<Track, ReadError> {
+        let (src, tree) = (self.src, self.tree);
+        let mut t = Track {
+            track_id: 0,
+            handler: [0; 4],
+            timescale: 0,
+            media_duration: 0,
+            tkhd_duration: 0,
+            language: None,
+            width: 0,
+            height: 0,
+            entries: Vec::new(),
+            edits: Vec::new(),
+            node: trak,
+            path,
+        };
+        if let Some(b) = head(src, tree, child(tree, trak, *b"tkhd"), 96)? {
+            let mut c = Cur::new(&b);
+            let _ = (|| {
+                let (version, _) = c.full()?;
+                if version == 1 {
+                    c.skip(16)?;
+                    t.track_id = c.u32()?;
+                    c.skip(4)?;
+                    t.tkhd_duration = c.u64()?;
+                } else {
+                    c.skip(8)?;
+                    t.track_id = c.u32()?;
+                    c.skip(4)?;
+                    t.tkhd_duration = u64::from(c.u32()?);
+                }
+                c.skip(8 + 8 + 36)?;
+                t.width = c.u32()? >> 16;
+                t.height = c.u32()? >> 16;
+                Some(())
+            })();
+        }
+        let id = Some(t.track_id);
+        if let Some(elst) = child(tree, trak, *b"edts").and_then(|e| child(tree, e, *b"elst")) {
+            let b = read_payload(
+                src,
+                tree,
+                elst,
+                self.limits.max_box_bytes,
+                id,
+                &mut self.findings,
+            )?;
+            t.edits = parse_elst(&b);
+        }
+        let Some(mdia) = child(tree, trak, *b"mdia") else {
+            return Ok(t);
+        };
+        if let Some(b) = head(src, tree, child(tree, mdia, *b"mdhd"), 40)? {
+            let mut c = Cur::new(&b);
+            let _ = (|| {
+                let (version, _) = c.full()?;
+                (t.timescale, t.media_duration) = timescale_duration(&mut c, version)?;
+                t.language = language(c.u16()?);
+                Some(())
+            })();
+        }
+        if let Some(b) = head(src, tree, child(tree, mdia, *b"hdlr"), 12)? {
+            let mut c = Cur::new(&b);
+            if let Some(h) = c.skip(8).and_then(|()| c.fourcc()) {
+                t.handler = h;
             }
-            c.skip(8 + 8 + 36)?;
-            t.width = c.u32()? >> 16;
-            t.height = c.u32()? >> 16;
-            Some(())
-        })();
-    }
-    let elst = child(tree, trak, *b"edts").and_then(|e| child(tree, e, *b"elst"));
-    if let Some(b) = read_leaf(src, tree, elst, limits)? {
-        t.edits = parse_elst(&b);
-    }
-    let Some(mdia) = child(tree, trak, *b"mdia") else {
-        return Ok(t);
-    };
-    if let Some(b) = read_leaf(src, tree, child(tree, mdia, *b"mdhd"), limits)? {
-        let mut c = Cur::new(&b);
-        let _ = (|| {
-            let (version, _) = c.full()?;
-            (t.timescale, t.media_duration) = timescale_duration(&mut c, version)?;
-            t.language = language(c.u16()?);
-            Some(())
-        })();
-    }
-    if let Some(b) = read_leaf(src, tree, child(tree, mdia, *b"hdlr"), limits)? {
-        let mut c = Cur::new(&b);
-        if let Some(h) = c.skip(8).and_then(|()| c.fourcc()) {
-            t.handler = h;
         }
-    }
-    let stsd = child(tree, mdia, *b"minf")
-        .and_then(|m| child(tree, m, *b"stbl"))
-        .and_then(|s| child(tree, s, *b"stsd"));
-    if let Some(stsd) = stsd {
-        for &e in &tree.nodes[stsd as usize].children {
-            t.entries.push(parse_entry(src, tree, e, limits)?);
+        let stsd = child(tree, mdia, *b"minf")
+            .and_then(|m| child(tree, m, *b"stbl"))
+            .and_then(|s| child(tree, s, *b"stsd"));
+        if let Some(stsd) = stsd {
+            let max = self.limits.max_sample_entries;
+            let entries = &tree.nodes[stsd as usize].children;
+            for &e in entries.iter().take(max as usize) {
+                let entry = parse_entry(src, tree, e, self.limits, t.track_id, &mut self.findings)?;
+                t.entries.push(entry);
+            }
+            if entries.len() > max as usize {
+                self.limit(stsd, id, "sample-entries", max);
+            }
         }
+        Ok(t)
     }
-    Ok(t)
 }
 
 /// Film de l'arbre `tree` lu sur `src` : marques du 1er `ftyp`, 1er `moov` de premier niveau
-/// (`mvhd`, pistes dans l'ordre). Sans `moov` (fragment seul) : aucune piste, timescale 0.
-/// Seule une erreur de la source fait échouer la lecture. `extends`, `pssh` et
-/// `SampleEntry::protection` sont lus par la Tâche 6 (vides ici).
+/// (`mvhd`, pistes dans l'ordre, au plus `Limits::max_tracks`). Sans `moov` (fragment seul) :
+/// aucune piste, timescale 0. Les coupes dues aux limites de l'analyseur sont des constats
+/// ([`Movie::findings`]). Seule une erreur de la source (ou l'annulation, vue avant chaque
+/// piste) fait échouer la lecture. `extends`, `pssh` et `SampleEntry::protection` sont lus par
+/// la Tâche 6 (vides ici).
 pub fn parse_movie(
     src: &dyn ByteSource,
     tree: &BoxTree,
     limits: &Limits,
+    cancel: &AtomicBool,
 ) -> Result<Movie, ReadError> {
     let root = |kind: &FourCc| {
         tree.roots
@@ -291,7 +364,8 @@ pub fn parse_movie(
             .copied()
             .find(|&r| tree.nodes[r as usize].header.kind == *kind)
     };
-    let ftyp = read_leaf(src, tree, root(b"ftyp"), limits)?.and_then(|b| Brands::parse(&b));
+    let ftyp =
+        head(src, tree, root(b"ftyp"), limits.max_config_bytes)?.and_then(|b| Brands::parse(&b));
     let quicktime = ftyp.as_ref().is_none_or(Brands::is_qt);
     let moov_node = root(b"moov");
     let mut movie = Movie {
@@ -303,21 +377,42 @@ pub fn parse_movie(
         extends: None,
         pssh: Vec::new(),
         moov: moov_node,
+        findings: Vec::new(),
     };
     let Some(moov) = moov_node else {
         return Ok(movie);
     };
-    if let Some(b) = read_leaf(src, tree, child(tree, moov, *b"mvhd"), limits)? {
+    if let Some(b) = head(src, tree, child(tree, moov, *b"mvhd"), 32)? {
         let mut c = Cur::new(&b);
         if let Some((ts, d)) = c.full().and_then(|(v, _)| timescale_duration(&mut c, v)) {
             (movie.timescale, movie.duration) = (ts, d);
         }
     }
+    let mut ctx = Ctx {
+        src,
+        tree,
+        limits,
+        findings: Vec::new(),
+    };
+    let moov_path = tree.path_of(moov);
+    let mut rank = 0u32;
     for &n in &tree.nodes[moov as usize].children {
-        if &tree.nodes[n as usize].header.kind == b"trak" {
-            movie.tracks.push(parse_track(src, tree, n, limits)?);
+        if &tree.nodes[n as usize].header.kind != b"trak" {
+            continue;
         }
+        if rank >= limits.max_tracks {
+            ctx.limit(moov, None, "tracks", limits.max_tracks);
+            break;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ReadError::Cancelled);
+        }
+        let mut path = moov_path.clone();
+        path.0.push((*b"trak", rank));
+        rank += 1;
+        movie.tracks.push(ctx.track(n, path)?);
     }
+    movie.findings = ctx.findings;
     Ok(movie)
 }
 
@@ -328,7 +423,11 @@ mod tests {
     #[test]
     fn packed_language() {
         assert_eq!(language(0x55C4).as_deref(), Some("und"));
-        assert_eq!(language(0), None);
+        assert_eq!(language(0).as_deref(), Some("eng"));
+        assert_eq!(language(1).as_deref(), Some("fra"));
+        assert_eq!(language(130).as_deref(), Some("cat"));
+        assert_eq!(language(100), None);
+        assert_eq!(language(0x3FF), None);
         assert_eq!(language(0x7FFF), None);
     }
 

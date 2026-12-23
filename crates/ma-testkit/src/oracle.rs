@@ -255,6 +255,32 @@ pub fn ffprobe_packets(path: &Path) -> Vec<ProbePacket> {
         .collect()
 }
 
+/// Fréquence d'échantillonnage du 1er flux audio selon `ffprobe` (`stream=sample_rate`),
+/// `None` s'il n'y en a pas.
+///
+/// # Panics
+/// Si `ffprobe` est absent, échoue ou produit une sortie inattendue.
+#[must_use]
+pub fn ffprobe_audio_rate(path: &Path) -> Option<u32> {
+    let out = run_tool(
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=sample_rate",
+            "-of",
+            "json",
+        ],
+        path,
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).expect("sortie JSON de ffprobe invalide");
+    let rate = int(&json["streams"][0]["sample_rate"])?;
+    Some(u32::try_from(rate).expect("ffprobe : fréquence hors plage"))
+}
+
 /// Paquets du flux de PID `pid` (`-select_streams i:<pid>`), dans l'ordre du fichier.
 ///
 /// # Panics

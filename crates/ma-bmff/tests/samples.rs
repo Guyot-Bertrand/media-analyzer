@@ -11,8 +11,8 @@
 use std::sync::atomic::AtomicBool;
 
 use ma_bmff::{
-    BoxTree, CodecConfig, Limits, Movie, Sample, Timeline, Track, parse_movie, read_tree, samples,
-    to_90k,
+    BoxTree, CodecConfig, Limits, Movie, Sample, SampleBudget, SampleList, Timeline, Track,
+    Truncation, parse_movie, read_tree, samples, to_90k,
 };
 use ma_testkit::bmff::{
     BoxBuf, EditSpec, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
@@ -32,12 +32,26 @@ fn open_with(bytes: &[u8], limits: &Limits) -> (BoxTree, Movie) {
         &AtomicBool::new(false),
     )
     .unwrap();
-    let movie = parse_movie(&bytes, &tree, limits).unwrap();
+    let movie = parse_movie(&bytes, &tree, limits, &AtomicBool::new(false)).unwrap();
     (tree, movie)
 }
 
+fn list_with(
+    bytes: &[u8],
+    tree: &BoxTree,
+    track: &Track,
+    limits: &Limits,
+    budget: &mut SampleBudget,
+) -> SampleList {
+    samples(&bytes, tree, track, limits, budget, &AtomicBool::new(false)).unwrap()
+}
+
 fn track_samples(bytes: &[u8], tree: &BoxTree, track: &Track) -> Vec<Sample> {
-    samples(&bytes, tree, track, &Limits::default()).unwrap()
+    let limits = Limits::default();
+    let list = list_with(bytes, tree, track, &limits, &mut SampleBudget::new(&limits));
+    assert_eq!(list.truncated, None);
+    assert!(list.findings.is_empty(), "{:?}", list.findings);
+    list.samples
 }
 
 fn handler<'a>(m: &'a Movie, h: &[u8; 4]) -> &'a Track {
@@ -204,6 +218,7 @@ fn edit_list_shift_applied() {
     for edits in [
         vec![edit(200, 1024, 0x0001_0000), edit(200, 4096, 0x0001_0000)],
         vec![edit(400, 1024, 0x0002_0000)],
+        vec![edit(400, 1024, 0x0001_0000), edit(100, -1, 0x0001_0000)],
     ] {
         let bytes = build(&spec(vec![video_track(edits)], Layout::MoovFirst));
         let (_, movie) = open(&bytes);
@@ -211,6 +226,13 @@ fn edit_list_shift_applied() {
         assert!(!tl.supported());
         assert_eq!(tl.raw_presentation(1024, 0), 0);
     }
+    // Liste faite d'entrées vides seulement : rien n'est présenté, non pris en charge.
+    let bytes = build(&spec(
+        vec![video_track(vec![edit(400, -1, 0x0001_0000)])],
+        Layout::MoovFirst,
+    ));
+    let (_, movie) = open(&bytes);
+    assert!(!Timeline::of(&movie.tracks[0], movie.timescale).supported());
 }
 
 #[test]
@@ -309,7 +331,7 @@ fn codec_configs_parsed() {
     assert_eq!(a.pps[0][0] & 0x1F, 8);
 
     let bytes = std::fs::read(corpus_file("mp4_aac_ac3")).unwrap();
-    let (_, movie) = open(&bytes);
+    let (tree, movie) = open(&bytes);
     let configs: Vec<&CodecConfig> = movie.tracks.iter().map(|t| &t.entries[0].config).collect();
     assert!(matches!(configs[0], CodecConfig::Avc(_)));
     assert_eq!(
@@ -321,22 +343,42 @@ fn codec_configs_parsed() {
         }
     );
     assert_eq!(*configs[2], CodecConfig::Ac3);
+    let dac3 = tree.find(&[
+        *b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd", *b"ac-3", *b"dac3",
+    ]);
+    assert_eq!(
+        movie.tracks[2].entries[0].config_offset,
+        Some(tree.nodes[dac3[0] as usize].header.offset)
+    );
     assert_eq!(&movie.tracks[2].entries[0].format, b"ac-3");
     assert_eq!(movie.tracks[1].entries[0].original, *b"mp4a");
 }
 
-/// `moov` › `mvhd`, `trak` › `tkhd`, `edts` éventuel, `mdia` › `mdhd`, `hdlr`, `minf` › `stbl` › `stbl_children`.
-fn hand_moov(stbl_children: Vec<BoxBuf>, edts: Option<BoxBuf>) -> Vec<u8> {
+fn mvhd() -> BoxBuf {
     let mut mvhd = BoxBuf::full(*b"mvhd", 0, 0);
     mvhd.u32(0).u32(0).u32(1000).u32(0).zeros(80);
+    mvhd
+}
+
+/// `trak` › `tkhd`, `edts` éventuel, `mdia` › `mdhd`, `hdlr`, `minf` › `stbl` › `stsd` (entrées
+/// `entries`), `stbl_children`.
+fn hand_trak(
+    id: u32,
+    entries: Vec<BoxBuf>,
+    stbl_children: Vec<BoxBuf>,
+    edts: Option<BoxBuf>,
+) -> BoxBuf {
     let mut tkhd = BoxBuf::full(*b"tkhd", 0, 3);
-    tkhd.u32(0).u32(0).u32(1).u32(0).u32(0).zeros(60);
+    tkhd.u32(0).u32(0).u32(id).u32(0).u32(0).zeros(60);
     let mut mdhd = BoxBuf::full(*b"mdhd", 0, 0);
     mdhd.u32(0).u32(0).u32(1000).u32(0).u16(0x55C4).u16(0);
     let mut hdlr = BoxBuf::full(*b"hdlr", 0, 0);
     hdlr.u32(0).fourcc(*b"vide").zeros(13);
     let mut stsd = BoxBuf::full(*b"stsd", 0, 0);
-    stsd.u32(0);
+    stsd.u32(entries.len() as u32);
+    for e in entries {
+        stsd.child(e);
+    }
     let mut stbl = BoxBuf::new(*b"stbl");
     stbl.child(stsd);
     for c in stbl_children {
@@ -352,8 +394,14 @@ fn hand_moov(stbl_children: Vec<BoxBuf>, edts: Option<BoxBuf>) -> Vec<u8> {
         trak.child(e);
     }
     trak.child(mdia);
+    trak
+}
+
+/// `moov` › `mvhd` et une piste (voir [`hand_trak`]) sans entrée.
+fn hand_moov(stbl_children: Vec<BoxBuf>, edts: Option<BoxBuf>) -> Vec<u8> {
     let mut moov = BoxBuf::new(*b"moov");
-    moov.child(mvhd).child(trak);
+    moov.child(mvhd())
+        .child(hand_trak(1, Vec::new(), stbl_children, edts));
     moov.finish()
 }
 
@@ -369,6 +417,10 @@ fn huge_tables(sample_size: u32) -> Vec<BoxBuf> {
     vec![stts, stsc, stsz, stco]
 }
 
+fn ids(findings: &[ma_bmff::Finding]) -> Vec<&'static str> {
+    findings.iter().map(|f| f.def.id).collect()
+}
+
 #[test]
 fn announced_counts_bounded_by_box() {
     // 2³¹ tailles annoncées dans un `stsz` de 20 octets : aucune présente.
@@ -377,19 +429,7 @@ fn announced_counts_bounded_by_box() {
     let got = track_samples(&bytes, &tree, &movie.tracks[0]);
     assert!(got.is_empty());
     assert!(got.capacity() <= 20 / 4);
-    // Taille constante : seul `max_samples` borne la liste.
-    let bytes = hand_moov(huge_tables(1), None);
-    let limits = Limits {
-        max_samples: 1000,
-        ..Limits::default()
-    };
-    let (tree, movie) = open_with(&bytes, &limits);
-    let got = samples(&bytes.as_slice(), &tree, &movie.tracks[0], &limits).unwrap();
-    assert_eq!(got.len(), 1000);
-    assert!(got.capacity() <= 1000);
-    assert_eq!(got[999].offset, 999);
-    assert_eq!(got[999].dts, 999);
-    // Comptes d'entrées annoncés dans `elst`, `stsd`, `stts`… : rien d'alloué au-delà des octets.
+    // Comptes d'entrées annoncés dans `elst` : rien d'alloué au-delà des octets.
     let mut elst = BoxBuf::full(*b"elst", 0, 0);
     elst.u32(u32::MAX);
     let mut edts = BoxBuf::new(*b"edts");
@@ -398,6 +438,235 @@ fn announced_counts_bounded_by_box() {
     let (_, movie) = open(&bytes);
     assert!(movie.tracks[0].edits.is_empty());
     assert_eq!(movie.tracks[0].language.as_deref(), Some("und"));
+}
+
+#[test]
+fn constant_size_bounded_by_source_and_budget() {
+    // Taille constante 1, 2³¹ annoncés : borné par la source (len + 1), marqué.
+    let bytes = hand_moov(huge_tables(1), None);
+    let (tree, movie) = open(&bytes);
+    let limits = Limits::default();
+    let mut budget = SampleBudget::new(&limits);
+    let list = list_with(&bytes, &tree, &movie.tracks[0], &limits, &mut budget);
+    assert_eq!(list.samples.len(), bytes.len() + 1);
+    assert_eq!(list.announced, 1 << 31);
+    assert_eq!(list.truncated, Some(Truncation::Source));
+    assert_eq!(
+        budget.remaining(),
+        limits.max_samples - list.samples.len() as u64
+    );
+
+    // Budget commun à tout le film : 8 pistes hostiles, 1 000 échantillons en tout.
+    let mut moov = BoxBuf::new(*b"moov");
+    moov.child(mvhd());
+    for id in 1..=8 {
+        moov.child(hand_trak(id, Vec::new(), huge_tables(1), None));
+    }
+    let bytes = moov.finish();
+    let limits = Limits {
+        max_samples: 1000,
+        ..Limits::default()
+    };
+    let (tree, movie) = open_with(&bytes, &limits);
+    let mut budget = SampleBudget::new(&limits);
+    let lists: Vec<SampleList> = movie
+        .tracks
+        .iter()
+        .map(|t| list_with(&bytes, &tree, t, &limits, &mut budget))
+        .collect();
+    let total: usize = lists.iter().map(|l| l.samples.len()).sum();
+    assert_eq!(total, 1000);
+    assert_eq!(budget.remaining(), 0);
+    let last = &lists[7];
+    assert!(last.samples.is_empty());
+    assert_eq!(last.truncated, Some(Truncation::Budget));
+    assert_eq!(ids(&last.findings), ["mp4-sample-limit"]);
+    assert_eq!(last.findings[0].track, Some(8));
+    let first = &lists[0];
+    assert_eq!(first.samples[999].offset, 999);
+    assert_eq!(first.samples[999].dts, 999);
+    assert_eq!(first.truncated, Some(Truncation::Budget));
+    assert_eq!(ids(&first.findings), ["mp4-sample-limit"]);
+}
+
+#[test]
+fn per_sample_sizes_capped_by_budget_and_box_bytes() {
+    let bytes = build(&spec(vec![audio_track()], Layout::MoovFirst));
+    let limits = Limits {
+        max_samples: 10,
+        ..Limits::default()
+    };
+    let (tree, movie) = open_with(&bytes, &limits);
+    let list = list_with(
+        &bytes,
+        &tree,
+        &movie.tracks[0],
+        &limits,
+        &mut SampleBudget::new(&limits),
+    );
+    assert_eq!(list.samples.len(), 10);
+    assert_eq!(
+        (list.announced, list.truncated),
+        (23, Some(Truncation::Budget))
+    );
+    assert_eq!(ids(&list.findings), ["mp4-sample-limit"]);
+
+    // `stsz` coupé par `max_box_bytes` (20 + 4·5 octets lus) : 5 tailles, coupe constatée.
+    let limits = Limits {
+        max_box_bytes: 32,
+        ..Limits::default()
+    };
+    let (tree, movie) = open_with(&bytes, &limits);
+    let list = list_with(
+        &bytes,
+        &tree,
+        &movie.tracks[0],
+        &limits,
+        &mut SampleBudget::new(&limits),
+    );
+    assert_eq!(list.truncated, Some(Truncation::TableBytes));
+    assert!(ids(&list.findings).contains(&"mp4-box-read-limit"));
+    assert_eq!(list.samples.len(), 5);
+}
+
+#[test]
+fn cancel_stops_samples() {
+    let bytes = hand_moov(huge_tables(1), None);
+    let (tree, movie) = open(&bytes);
+    let limits = Limits::default();
+    let res = samples(
+        &bytes.as_slice(),
+        &tree,
+        &movie.tracks[0],
+        &limits,
+        &mut SampleBudget::new(&limits),
+        &AtomicBool::new(true),
+    );
+    assert_eq!(res, Err(ma_bmff::ReadError::Cancelled));
+    let tree = read_tree(
+        &bytes.as_slice(),
+        0..bytes.len() as u64,
+        &limits,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(
+        parse_movie(&bytes.as_slice(), &tree, &limits, &AtomicBool::new(true)),
+        Err(ma_bmff::ReadError::Cancelled)
+    );
+}
+
+#[test]
+fn track_and_entry_counts_capped() {
+    let mut moov = BoxBuf::new(*b"moov");
+    moov.child(mvhd());
+    for id in 1..=5 {
+        let entries = (0..4).map(|_| BoxBuf::new(*b"evte")).collect();
+        moov.child(hand_trak(id, entries, Vec::new(), None));
+    }
+    let bytes = moov.finish();
+    let limits = Limits {
+        max_tracks: 3,
+        max_sample_entries: 2,
+        ..Limits::default()
+    };
+    let (tree, movie) = open_with(&bytes, &limits);
+    assert_eq!(movie.tracks.len(), 3);
+    assert_eq!(movie.tracks[2].path.to_string(), "moov/trak[2]");
+    assert_eq!(movie.tracks[2].path, tree.path_of(movie.tracks[2].node));
+    assert!(movie.tracks.iter().all(|t| t.entries.len() == 2));
+    let found = ids(&movie.findings);
+    assert_eq!(found.iter().filter(|i| **i == "mp4-count-limit").count(), 4);
+}
+
+/// `stsc` à plusieurs séries, `stz2` à champs de 4 bits, `ctts` v0 lu signé.
+#[test]
+#[covers("MP4.PARSE.02")]
+fn hand_built_tables() {
+    let mut stts = BoxBuf::full(*b"stts", 0, 0);
+    stts.u32(2).u32(4).u32(10).u32(3).u32(20);
+    // ctts version 0, valeurs « non signées » 0xFFFF_FFF6 = −10.
+    let mut ctts = BoxBuf::full(*b"ctts", 0, 0);
+    ctts.u32(2).u32(2).u32(30).u32(5).u32(0xFFFF_FFF6);
+    // Morceaux 1-2 : 2 échantillons, entrée 1 ; 3-4 : 1, entrée 2 ; 5 et suivants : 3, entrée 1.
+    let mut stsc = BoxBuf::full(*b"stsc", 0, 0);
+    stsc.u32(3)
+        .u32(1)
+        .u32(2)
+        .u32(1)
+        .u32(3)
+        .u32(1)
+        .u32(2)
+        .u32(5)
+        .u32(3)
+        .u32(1);
+    let mut stz2 = BoxBuf::full(*b"stz2", 0, 0);
+    stz2.zeros(3).u8(4).u32(7).bytes(&[0x12, 0x34, 0x56, 0x70]);
+    let mut stco = BoxBuf::full(*b"stco", 0, 0);
+    stco.u32(5).u32(100).u32(200).u32(300).u32(400).u32(500);
+    let mut stss = BoxBuf::full(*b"stss", 0, 0);
+    stss.u32(2).u32(6).u32(1);
+    let entries = vec![BoxBuf::new(*b"evte"), BoxBuf::new(*b"evte")];
+    let mut moov = BoxBuf::new(*b"moov");
+    moov.child(mvhd()).child(hand_trak(
+        1,
+        entries,
+        vec![stts, ctts, stsc, stz2, stco, stss],
+        None,
+    ));
+    let bytes = moov.finish();
+    let (tree, movie) = open(&bytes);
+    let got = track_samples(&bytes, &tree, &movie.tracks[0]);
+    let rows: Vec<_> = got
+        .iter()
+        .map(|s| {
+            (
+                (s.offset, s.size, s.dts, s.cts_offset),
+                (s.duration, s.sync, s.entry, s.chunk),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ((100, 1, 0, 30), (10, true, 1, 1)),
+            ((101, 2, 10, 30), (10, false, 1, 1)),
+            ((200, 3, 20, -10), (10, false, 1, 2)),
+            ((203, 4, 30, -10), (10, false, 1, 2)),
+            ((300, 5, 40, -10), (20, false, 2, 3)),
+            ((400, 6, 60, -10), (20, true, 2, 4)),
+            ((500, 7, 80, -10), (20, false, 1, 5)),
+        ]
+    );
+}
+
+#[test]
+#[covers("MP4.PARSE.02")]
+fn negative_ctts_v1_and_v0() {
+    let mut track = video_track(Vec::new());
+    for s in &mut track.samples {
+        s.cts -= 1024;
+    }
+    assert!(track.samples.iter().any(|s| s.cts < 0));
+    let expected: Vec<i32> = track.samples.iter().map(|s| s.cts).collect();
+    let mut bytes = build(&spec(vec![track], Layout::MoovFirst));
+    let read = |bytes: &[u8]| {
+        let (tree, movie) = open(bytes);
+        track_samples(bytes, &tree, &movie.tracks[0])
+            .iter()
+            .map(|s| s.cts_offset)
+            .collect::<Vec<i32>>()
+    };
+    assert_eq!(read(&bytes), expected);
+    // Même table en version 0 (valeurs écrites telles quelles) : lue signée.
+    let at = ma_testkit::bmff::find_boxes(
+        &bytes,
+        &[*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"ctts"],
+    )[0]
+    .0;
+    assert_eq!(bytes[at + 8], 1);
+    bytes[at + 8] = 0;
+    assert_eq!(read(&bytes), expected);
 }
 
 #[test]
@@ -426,4 +695,45 @@ fn rounding_half_tick() {
         total += d;
     }
     assert_eq!(total, tl.common(10_000 * 1024, 0));
+}
+
+/// HE-AAC : fréquence de sortie de la SBR, signalée explicitement (AOT 5 en tête) ou par
+/// l'extension 0x2B7, égale à celle que lit `ffprobe` ; sans signalisation, celle du cœur.
+#[test]
+fn he_aac_rate_matches_ffprobe() {
+    let dir = std::env::temp_dir().join(format!("ma-bmff-heaac-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases: [(&[u8], u8, u32); 3] = [
+        (&[0x2B, 0x11, 0x88, 0x00], 5, 48_000),
+        (&[0x13, 0x10, 0x56, 0xE5, 0x98], 5, 48_000),
+        (&[0x13, 0x10], 2, 24_000),
+    ];
+    let mut failures = Vec::new();
+    for (k, (asc, object_type, rate)) in cases.iter().enumerate() {
+        let mut track = audio_track();
+        track.entries = vec![SampleEntrySpec::Mp4a {
+            esds: aac_esds(asc),
+            rate: 24_000,
+            channels: 2,
+            qt_version: 0,
+        }];
+        let bytes = build(&spec(vec![track], Layout::MoovFirst));
+        let (_, movie) = open(&bytes);
+        let got = movie.tracks[0].entries[0].config.clone();
+        let path = dir.join(format!("{k}.mp4"));
+        std::fs::write(&path, &bytes).unwrap();
+        let probe = ma_testkit::ffprobe_audio_rate(&path);
+        if got
+            != (CodecConfig::Aac {
+                object_type: *object_type,
+                rate: *rate,
+                channels: 2,
+            })
+            || probe != Some(*rate)
+        {
+            failures.push((k, got, probe));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
 }

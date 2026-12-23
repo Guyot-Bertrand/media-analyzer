@@ -40,6 +40,25 @@ pub const MP4_BOX_LIMIT: MsgDef = MsgDef {
     id: "mp4-box-limit",
     params: &["kind", "limit"],
 };
+/// Avertissement : limite de lecture de l'analyseur atteinte sur les échantillons d'une piste
+/// (`track` : `track_ID`, `limit` : échantillons gardés, `announced` : échantillons annoncés par
+/// `stsz`/`stz2`) ; la liste est coupée ([`crate::SampleList::truncated`]).
+pub const MP4_SAMPLE_LIMIT: MsgDef = MsgDef {
+    id: "mp4-sample-limit",
+    params: &["track", "limit", "announced"],
+};
+/// Avertissement : boîte trop grande pour être lue en entier par l'analyseur (`size` : octets de
+/// sa charge, `limit` : octets lus) ; seul le début est exploité.
+pub const MP4_BOX_READ_LIMIT: MsgDef = MsgDef {
+    id: "mp4-box-read-limit",
+    params: &["size", "limit"],
+};
+/// Avertissement : nombre d'éléments au-delà de la limite de l'analyseur (`kind` : `tracks`,
+/// `sample-entries` ou `parameter-sets` ; `limit` : éléments gardés) ; les suivants sont ignorés.
+pub const MP4_COUNT_LIMIT: MsgDef = MsgDef {
+    id: "mp4-count-limit",
+    params: &["kind", "limit"],
+};
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
@@ -49,4 +68,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_BOX_HEADER_TRUNCATED,
     MP4_BOX_REMNANT,
     MP4_BOX_LIMIT,
+    MP4_SAMPLE_LIMIT,
+    MP4_BOX_READ_LIMIT,
+    MP4_COUNT_LIMIT,
 ];

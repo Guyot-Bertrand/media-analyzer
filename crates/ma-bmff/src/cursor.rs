@@ -1,8 +1,12 @@
 //! Lecture gros-boutiste bornée d'une charge de boîte déjà lue, et lecture bornée de cette charge.
 
+use ma_core::{Param, Severity};
+
+use crate::finding::{Finding, SubFamily};
 use crate::header::FourCc;
+use crate::messages::MP4_BOX_READ_LIMIT;
 use crate::source::{ByteSource, ReadError};
-use crate::tree::{BoxNode, BoxState, Limits};
+use crate::tree::{BoxState, BoxTree};
 
 /// Curseur sur des octets : chaque lecture rend `None` au-delà de la fin, sans avancer.
 #[derive(Debug, Clone)]
@@ -81,21 +85,40 @@ impl<'a> Cur<'a> {
     }
 }
 
-/// Partie présente de la charge de `node` : bornée par la source, la fin lisible d'une boîte qui
-/// déborde et `limits.max_box_bytes` ; vide pour une boîte invalide.
-pub(crate) fn payload(
+/// Partie présente de la charge du nœud `node` : bornée par la source, la fin lisible d'une
+/// boîte qui déborde et `cap` ; vide pour une boîte invalide. Une coupe par `cap` est un constat
+/// `mp4-box-read-limit` (piste `track`) ajouté à `findings`.
+pub(crate) fn read_payload(
     src: &dyn ByteSource,
-    node: &BoxNode,
-    limits: &Limits,
+    tree: &BoxTree,
+    node: u32,
+    cap: u64,
+    track: Option<u32>,
+    findings: &mut Vec<Finding>,
 ) -> Result<Vec<u8>, ReadError> {
-    let range = node.header.payload();
+    let n = &tree.nodes[node as usize];
+    let range = n.header.payload();
     let mut end = range.end.min(src.len());
-    match node.state {
+    match n.state {
         BoxState::Invalid { .. } => return Ok(Vec::new()),
         BoxState::Overflow { parent_end } => end = end.min(parent_end),
         _ => {}
     }
-    end = end.min(range.start.saturating_add(limits.max_box_bytes));
+    let capped = range.start.saturating_add(cap);
+    if end > capped {
+        let mut f = Finding::new(
+            &MP4_BOX_READ_LIMIT,
+            Severity::Warning,
+            SubFamily::Structure,
+            n.header.offset,
+            tree.path_of(node),
+        )
+        .param("size", Param::UInt(end - range.start))
+        .param("limit", Param::UInt(cap));
+        f.track = track;
+        findings.push(f);
+        end = capped;
+    }
     if end <= range.start {
         return Ok(Vec::new());
     }
@@ -103,6 +126,16 @@ pub(crate) fn payload(
     let mut buf = vec![0u8; len];
     src.read_at(range.start, &mut buf)?;
     Ok(buf)
+}
+
+/// Début de la charge du nœud `node` (au plus `n` octets présents), sans constat.
+pub(crate) fn read_head(
+    src: &dyn ByteSource,
+    tree: &BoxTree,
+    node: u32,
+    n: u64,
+) -> Result<Vec<u8>, ReadError> {
+    read_payload(src, tree, node, n, None, &mut Vec::new())
 }
 
 #[cfg(test)]

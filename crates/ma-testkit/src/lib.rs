@@ -53,9 +53,10 @@ pub use frame_code::{read_frame_code, read_frame_code_bits};
 pub use memory::{reset_vm_hwm, vm_hwm};
 pub use oracle::{
     ProbeFrame, ProbePacket, ProbeStreamPacket, ProbeVideoStream, TOOL_TIMEOUT, TsduckEvent,
-    TsduckPcr, ffmpeg_es, ffmpeg_framemd5, ffprobe_frames, ffprobe_packets, ffprobe_stream_packets,
-    ffprobe_video_stream, private_corpus, tool_available, tsduck_analyze, tsduck_continuity,
-    tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_mean_rates, tsduck_pid_stats,
+    TsduckPcr, ffmpeg_es, ffmpeg_framemd5, ffprobe_audio_rate, ffprobe_frames, ffprobe_packets,
+    ffprobe_stream_packets, ffprobe_video_stream, private_corpus, tool_available, tsduck_analyze,
+    tsduck_continuity, tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_mean_rates,
+    tsduck_pid_stats,
 };
 pub use trace::{
     TraceField, TraceGap, TraceReport, TraceUnit, annexb_units, compare_trace, parse_trace,

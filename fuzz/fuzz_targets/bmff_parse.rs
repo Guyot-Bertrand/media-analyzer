@@ -8,12 +8,18 @@
 use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
-use ma_bmff::{Limits, Timeline, children, parse_movie, read_tree, samples};
+use ma_bmff::{Limits, SampleBudget, Timeline, children, parse_movie, read_tree, samples};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits {
         max_boxes: 4_096,
-        max_samples: 4_096,
+        // Limites basses : les coupes (et leurs constats) sont exercées sur de petites entrées.
+        max_box_bytes: 256,
+        max_config_bytes: 64,
+        max_samples: 512,
+        max_tracks: 4,
+        max_sample_entries: 2,
+        max_parameter_sets: 4,
         ..Limits::default()
     };
     let cancel = AtomicBool::new(false);
@@ -53,16 +59,27 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(lazy, eager, "{path}");
         }
     }
-    let movie = parse_movie(&data, &tree, &limits)
+    let movie = parse_movie(&data, &tree, &limits, &cancel)
         .expect("une tranche en mémoire ne fait pas échouer la lecture");
-    assert!(movie.tracks.len() <= tree.nodes.len());
+    assert!(movie.tracks.len() <= limits.max_tracks as usize);
+    let resolves = |f: &ma_bmff::Finding| {
+        assert!(tree.node_at(&f.path).is_some(), "{}", f.path);
+    };
+    movie.findings.iter().for_each(resolves);
+    let mut budget = SampleBudget::new(&limits);
+    let mut total = 0u64;
     for track in &movie.tracks {
-        let list = samples(&data, &tree, track, &limits)
+        assert!(track.entries.len() <= limits.max_sample_entries as usize);
+        assert_eq!(tree.node_at(&track.path), Some(track.node));
+        let list = samples(&data, &tree, track, &limits, &mut budget, &cancel)
             .expect("une tranche en mémoire ne fait pas échouer la lecture");
-        // Jamais plus d'échantillons (ni de place réservée) que la limite.
-        assert!(list.capacity() as u64 <= limits.max_samples);
+        list.findings.iter().for_each(resolves);
+        total += list.samples.len() as u64;
+        // Budget commun au film : jamais dépassé.
+        assert!(total <= limits.max_samples);
+        assert_eq!(budget.remaining(), limits.max_samples - total);
         let tl = Timeline::of(track, movie.timescale);
-        for s in &list {
+        for s in &list.samples {
             let _ = tl.common(s.dts, s.cts_offset);
             let _ = tl.raw_presentation(s.dts, s.cts_offset);
             let _ = tl.duration_common(s.dts, s.dts.saturating_add(u64::from(s.duration)));

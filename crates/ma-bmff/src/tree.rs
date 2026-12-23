@@ -49,9 +49,19 @@ pub struct Limits {
     pub max_boxes: u32,
     /// Taille maximale d'une boîte feuille lue en entier (champs des boîtes connues).
     pub max_box_bytes: u64,
-    /// Échantillons gardés au plus pour une piste dont `stsz` donne une taille constante (le
-    /// compte n'est alors borné par aucun octet présent ; voir `samples`).
+    /// Taille maximale d'une boîte de configuration lue (`avcC`, `hvcC`, `esds`…), bien plus
+    /// petite que celle d'une table.
+    pub max_config_bytes: u64,
+    /// Échantillons gardés au plus pour tout un film (budget commun à ses pistes, voir
+    /// `SampleBudget`) : le compte d'un `stsz` à taille constante n'est borné par aucun octet
+    /// présent.
     pub max_samples: u64,
+    /// Pistes lues au plus dans un `moov`.
+    pub max_tracks: u32,
+    /// Entrées d'échantillon lues au plus par piste (`stsd`).
+    pub max_sample_entries: u32,
+    /// Unités (jeux de paramètres) gardées au plus par enregistrement de configuration.
+    pub max_parameter_sets: u32,
 }
 
 impl Default for Limits {
@@ -60,7 +70,11 @@ impl Default for Limits {
             max_depth: 16,
             max_boxes: 1_000_000,
             max_box_bytes: 64 << 20,
+            max_config_bytes: 64 << 10,
             max_samples: 8_000_000,
+            max_tracks: 1024,
+            max_sample_entries: 256,
+            max_parameter_sets: 256,
         }
     }
 }

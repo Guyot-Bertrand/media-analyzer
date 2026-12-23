@@ -38,7 +38,7 @@ pub use movie::{Brands, Edit, Movie, MovieExtends, Pssh, Track, Trex, parse_movi
 pub use path::{BoxPath, fourcc_text, write_fourcc};
 pub use sample_entry::{Protection, SampleEntry};
 pub use source::{ByteSource, ReadError};
-pub use tables::{Sample, samples};
+pub use tables::{Sample, SampleBudget, SampleList, Truncation, samples};
 pub use timeline::{Timeline, to_90k};
 pub use tree::{
     BoxNode, BoxState, BoxTree, Container, Limits, NO_KIND, children, container, read_tree,

@@ -547,3 +547,10 @@ mp4-box-limit = Reading limit reached ({ $kind ->
     [depth] depth
    *[boxes] number of boxes
 }: { $limit }); the rest of the branch is not read.
+mp4-sample-limit = Analyzer limit reached on track { $track }: { $limit } samples read out of { $announced } announced; the rest is not read.
+mp4-box-read-limit = Box too large to be read whole ({ $size } bytes): only the first { $limit } bytes are used.
+mp4-count-limit = Analyzer limit reached ({ $kind ->
+    [tracks] tracks
+    [sample-entries] sample entries
+   *[parameter-sets] parameter sets
+}: { $limit }); the following ones are ignored.

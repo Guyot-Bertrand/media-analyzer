@@ -52,18 +52,36 @@ pub struct HevcConfig {
     pub arrays: Vec<(u8, Vec<Vec<u8>>)>,
 }
 
-/// `n` unités précédées de leur longueur sur 16 bits ; s'arrête à la première coupée.
-fn nal_list(c: &mut Cur<'_>, n: usize, out: &mut Vec<Vec<u8>>) -> Option<()> {
+/// Plafond d'unités gardées dans un enregistrement : `hit` quand une unité a été ignorée.
+struct Cap {
+    left: u32,
+    hit: bool,
+}
+
+/// `n` unités précédées de leur longueur sur 16 bits ; s'arrête à la première coupée. Les unités
+/// vides sont ignorées, celles au-delà du plafond aussi (lues, non gardées).
+fn nal_list(c: &mut Cur<'_>, n: usize, out: &mut Vec<Vec<u8>>, cap: &mut Cap) -> Option<()> {
     for _ in 0..n {
         let len = c.u16()?;
-        out.push(c.take(usize::from(len))?.to_vec());
+        let nal = c.take(usize::from(len))?;
+        if nal.is_empty() {
+            continue;
+        }
+        if cap.left == 0 {
+            cap.hit = true;
+            continue;
+        }
+        cap.left -= 1;
+        out.push(nal.to_vec());
     }
     Some(())
 }
 
-/// `avcC` (charge de la boîte) ; `None` si les quatre premiers champs manquent.
+/// `avcC` (charge de la boîte) ; `None` si les quatre premiers champs manquent. Au plus
+/// `max_sets` unités gardées (SPS, PPS, SPS d'extension ensemble) ; le booléen dit qu'il y en
+/// avait d'autres.
 #[must_use]
-pub fn parse_avcc(b: &[u8]) -> Option<AvcConfig> {
+pub fn parse_avcc(b: &[u8], max_sets: u32) -> Option<(AvcConfig, bool)> {
     let mut c = Cur::new(b);
     c.u8()?;
     let mut cfg = AvcConfig {
@@ -73,24 +91,29 @@ pub fn parse_avcc(b: &[u8]) -> Option<AvcConfig> {
         length_size: (c.u8()? & 3) + 1,
         ..AvcConfig::default()
     };
+    let mut cap = Cap {
+        left: max_sets,
+        hit: false,
+    };
     let _ = (|| {
         let n = usize::from(c.u8()? & 0x1F);
-        nal_list(&mut c, n, &mut cfg.sps)?;
+        nal_list(&mut c, n, &mut cfg.sps, &mut cap)?;
         let n = usize::from(c.u8()?);
-        nal_list(&mut c, n, &mut cfg.pps)?;
+        nal_list(&mut c, n, &mut cfg.pps, &mut cap)?;
         if matches!(cfg.profile, 100 | 110 | 122 | 144) && c.remaining() >= 4 {
             c.skip(3)?;
             let n = usize::from(c.u8()?);
-            nal_list(&mut c, n, &mut cfg.sps_ext)?;
+            nal_list(&mut c, n, &mut cfg.sps_ext, &mut cap)?;
         }
         Some(())
     })();
-    Some(cfg)
+    Some((cfg, cap.hit))
 }
 
-/// `hvcC` (charge de la boîte) ; `None` si l'en-tête fixe (23 octets) manque.
+/// `hvcC` (charge de la boîte) ; `None` si l'en-tête fixe (23 octets) manque. Au plus
+/// `max_sets` unités gardées (tous tableaux confondus) ; le booléen dit qu'il y en avait d'autres.
 #[must_use]
-pub fn parse_hvcc(b: &[u8]) -> Option<HevcConfig> {
+pub fn parse_hvcc(b: &[u8], max_sets: u32) -> Option<(HevcConfig, bool)> {
     let mut c = Cur::new(b);
     c.u8()?;
     let p = c.u8()?;
@@ -106,19 +129,25 @@ pub fn parse_hvcc(b: &[u8]) -> Option<HevcConfig> {
         length_size,
         arrays: Vec::new(),
     };
+    let mut cap = Cap {
+        left: max_sets,
+        hit: false,
+    };
     let _ = (|| {
         let n = c.u8()?;
         for _ in 0..n {
             let kind = c.u8()? & 0x3F;
             let count = usize::from(c.u16()?);
             let mut nals = Vec::new();
-            let done = nal_list(&mut c, count, &mut nals);
-            cfg.arrays.push((kind, nals));
+            let done = nal_list(&mut c, count, &mut nals, &mut cap);
+            if !nals.is_empty() {
+                cfg.arrays.push((kind, nals));
+            }
             done?;
         }
         Some(())
     })();
-    Some(cfg)
+    Some((cfg, cap.hit))
 }
 
 /// Contenu d'un `esds` utile au choix du codec.
@@ -209,22 +238,92 @@ impl Bits<'_> {
     }
 }
 
-/// `(audioObjectType, fréquence, voies)` ; fréquence 0 pour un index réservé.
+impl Bits<'_> {
+    fn left(&self) -> usize {
+        (self.b.len() * 8).saturating_sub(self.pos)
+    }
+
+    fn object_type(&mut self) -> Option<u32> {
+        let aot = self.read(5)?;
+        if aot == 31 {
+            Some(32 + self.read(6)?)
+        } else {
+            Some(aot)
+        }
+    }
+
+    /// `samplingFrequencyIndex` (et fréquence explicite) ; 0 pour un index réservé.
+    fn rate(&mut self) -> Option<u32> {
+        let idx = self.read(4)?;
+        if idx == 15 {
+            self.read(24)
+        } else {
+            Some(AAC_RATES.get(idx as usize).copied().unwrap_or(0))
+        }
+    }
+
+    /// `GASpecificConfig` (14496-3 §4.4.1) hors `program_config_element` ; `None` si
+    /// illisible ou si la configuration des voies est 0 (PCE : la suite n'est pas lue).
+    fn ga_specific(&mut self, aot: u32, channels: u32) -> Option<()> {
+        self.read(1)?;
+        if self.read(1)? == 1 {
+            self.read(14)?;
+        }
+        let extension = self.read(1)?;
+        if channels == 0 {
+            return None;
+        }
+        if aot == 6 || aot == 20 {
+            self.read(3)?;
+        }
+        if extension == 1 {
+            if aot == 22 {
+                self.read(16)?;
+            }
+            if matches!(aot, 17 | 19 | 20 | 23) {
+                self.read(3)?;
+            }
+            self.read(1)?;
+        }
+        Some(())
+    }
+}
+
+/// `(audioObjectType, fréquence de sortie, voies)` de l'`AudioSpecificConfig` (14496-3
+/// §1.6.2.1). HE-AAC : objet 5 (29 avec PS) et fréquence de sortie de la SBR, signalée
+/// explicitement (objet 5/29 en tête) ou par l'extension de synchronisation 0x2B7 en fin de
+/// configuration ; sans signalisation, la fréquence du cœur. Fréquence 0 : index réservé.
 fn audio_specific_config(b: &[u8]) -> Option<(u8, u32, u8)> {
     let mut r = Bits { b, pos: 0 };
-    let mut aot = r.read(5)?;
-    if aot == 31 {
-        aot = 32 + r.read(6)?;
-    }
-    let idx = r.read(4)?;
-    let rate = if idx == 15 {
-        r.read(24)?
-    } else {
-        AAC_RATES.get(idx as usize).copied().unwrap_or(0)
-    };
+    let mut aot = r.object_type()?;
+    let mut rate = r.rate()?;
     let channels = r.read(4)?;
+    let mut reported = aot;
+    let explicit = aot == 5 || aot == 29;
+    if explicit {
+        if let Some(ext) = r.rate() {
+            rate = ext;
+        }
+        aot = r.object_type().unwrap_or(2);
+    }
+    let ga = matches!(aot, 1..=4 | 6 | 7 | 17 | 19..=23);
+    if !explicit
+        && ga
+        && r.ga_specific(aot, channels).is_some()
+        && r.left() >= 16
+        && r.read(11) == Some(0x2B7)
+        && r.object_type() == Some(5)
+        && r.read(1) == Some(1)
+        && let Some(ext) = r.rate()
+    {
+        rate = ext;
+        reported = 5;
+        if r.left() >= 12 && r.read(11) == Some(0x548) && r.read(1) == Some(1) {
+            reported = 29;
+        }
+    }
     Some((
-        u8::try_from(aot).unwrap_or(u8::MAX),
+        u8::try_from(reported).unwrap_or(u8::MAX),
         rate,
         u8::try_from(channels).unwrap_or(0),
     ))
@@ -236,10 +335,38 @@ mod tests {
 
     #[test]
     fn avcc_cut_keeps_header() {
-        let c = parse_avcc(&[1, 66, 0xC0, 30, 0xFF, 0xE1, 0, 9]).unwrap();
+        let (c, _) = parse_avcc(&[1, 66, 0xC0, 30, 0xFF, 0xE1, 0, 9], 16).unwrap();
         assert_eq!((c.profile, c.level, c.length_size), (66, 30, 4));
         assert_eq!(c.sps.len(), 0);
-        assert!(parse_avcc(&[1, 66]).is_none());
+        assert!(parse_avcc(&[1, 66], 16).is_none());
+    }
+
+    #[test]
+    fn he_aac_output_rate() {
+        // Explicite : AOT 5, 24 kHz, 2 voies, extension 48 kHz, cœur AOT 2.
+        assert_eq!(
+            audio_specific_config(&[0x2B, 0x11, 0x88, 0x00]),
+            Some((5, 48_000, 2))
+        );
+        // Implicite : AOT 2 à 24 kHz, extension 0x2B7, AOT 5, SBR, 48 kHz.
+        assert_eq!(
+            audio_specific_config(&[0x13, 0x10, 0x56, 0xE5, 0x98]),
+            Some((5, 48_000, 2))
+        );
+        // Sans signalisation : la fréquence du cœur.
+        assert_eq!(audio_specific_config(&[0x13, 0x10]), Some((2, 24_000, 2)));
+    }
+
+    #[test]
+    fn zero_length_and_capped_parameter_sets() {
+        // 3 SPS dont un vide, 2 PPS, plafond 2 : SPS gardés, PPS ignorés.
+        let b = [
+            1, 66, 0, 30, 0xFF, 0xE3, 0, 1, 0x67, 0, 0, 0, 1, 0x67, 2, 0, 1, 0x68, 0, 1, 0x68,
+        ];
+        let (c, capped) = parse_avcc(&b, 2).unwrap();
+        assert_eq!((c.sps.len(), c.pps.len(), capped), (2, 0, true));
+        let (c, capped) = parse_avcc(&b, 16).unwrap();
+        assert_eq!((c.sps.len(), c.pps.len(), capped), (2, 2, false));
     }
 
     #[test]
