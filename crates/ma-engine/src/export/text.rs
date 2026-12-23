@@ -239,10 +239,7 @@ impl TextExport {
                     None => kind,
                     Some(l) => self.with(
                         messages::EXPORT_RENDITION_LANG,
-                        vec![
-                            ("kind", text(&kind)),
-                            ("language", text(&crate::ott::mask_credentials(l, None))),
-                        ],
+                        vec![("kind", text(&kind)), ("language", text(l))],
                     ),
                 }
             }

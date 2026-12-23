@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use ma_io::{IoError, Locality, NetErrorKind, ReadAt, SourceImpl};
 use url::Url;
 
-use crate::client::{HttpClient, HttpMeta, MAX_UNRANGED_BYTES, NetError, redact};
+use crate::client::{HttpClient, HttpMeta, MAX_UNRANGED_BYTES, NetError};
 
 /// Mode de lecture.
 enum Mode {
@@ -38,7 +38,8 @@ pub struct HttpSource {
 impl std::fmt::Debug for HttpSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpSource")
-            .field("url", &redact(&self.url))
+            // Forme de journal : identifiants d'URL masqués.
+            .field("url", &ma_core::mask_userinfo(self.url.as_str()))
             .field("len", &self.len)
             .field(
                 "mode",
@@ -97,7 +98,7 @@ impl HttpSource {
                     Some(m) if m.len.is_some_and(|n| n > MAX_UNRANGED_BYTES) => {
                         return Err(IoError::Net {
                             kind: NetErrorKind::TooLarge,
-                            url: redact(&m.final_url),
+                            url: m.final_url.to_string(),
                         });
                     }
                     Some(m) => m.final_url,

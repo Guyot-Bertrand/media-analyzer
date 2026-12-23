@@ -1928,7 +1928,7 @@ export type NetFailure = { kind: NetErrorName,
  */
 status: number | null,
 /**
- * URL, sans identifiants.
+ * URL entière (identifiants et chaîne de requête compris).
  */
 url: string, };
 
@@ -2016,7 +2016,7 @@ index: number,
  */
 seq: number,
 /**
- * URI résolue, sans identifiants.
+ * URI résolue, entière (identifiants et chaîne de requête compris).
  */
 uri: string,
 /**

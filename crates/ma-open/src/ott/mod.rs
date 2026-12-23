@@ -188,7 +188,7 @@ impl NetResolver {
                     url: url.path().to_string(),
                 }),
                 "file" => match file_url_path(url) {
-                    Some(path) => file(Location::File(path), redact(url)),
+                    Some(path) => file(Location::File(path), shown_url(url)),
                     None => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
                 },
                 _ => Err(IoError::InvalidData(LOCATION_UNSUPPORTED)),
@@ -259,7 +259,7 @@ impl Resolver for NetResolver {
         if range.end.saturating_sub(range.start) > MAX_SEGMENT_BYTES {
             return Err(IoError::Net {
                 kind: NetErrorKind::TooLarge,
-                url: redact(url),
+                url: shown_url(url),
             });
         }
         let (body, whole) = self.client.get_range_or_whole(
@@ -317,7 +317,7 @@ impl Resolver for NetResolver {
         if len > MAX_SEGMENT_BYTES {
             return Err(IoError::Net {
                 kind: NetErrorKind::TooLarge,
-                url: redact(url),
+                url: shown_url(url),
             });
         }
         let body = if whole && range.start == 0 {
@@ -357,8 +357,8 @@ impl Resolver for NetResolver {
 }
 
 /// Schéma d'une ressource refusée par la règle d'origine (décision 11) : URI non HTTP(S)
-/// (`file://`…) citée par une playlist lue en HTTP(S). La désignation d'origine suit le `:`,
-/// sans identifiants ; [`NetResolver`] la refuse sans rien ouvrir (`net-refused`).
+/// (`file://`…) citée par une playlist lue en HTTP(S). La désignation d'origine suit le `:` ;
+/// [`NetResolver`] la refuse sans rien ouvrir (`net-refused`).
 pub const REFUSED_SCHEME: &str = "x-ma-refused";
 
 /// URI `u` d'une playlist, résolue contre l'emplacement de la playlist qui la cite, **règle
@@ -372,24 +372,20 @@ pub fn cited(u: &ma_hls::Uri) -> Result<Url, url::ParseError> {
     let url = u.url()?;
     let web = |x: &Url| matches!(x.scheme(), "http" | "https");
     if web(u.base()) && !web(&url) {
-        return Url::parse(&format!("{REFUSED_SCHEME}:{}", redact(&url)));
+        return Url::parse(&format!("{REFUSED_SCHEME}:{}", shown_url(&url)));
     }
     Ok(url)
 }
 
-/// URL sans identifiants (`user:pass@`), pour la table et les erreurs.
+/// URL telle que montrée (table, erreurs, messages) : entière, identifiants (`user:pass@`) et
+/// chaîne de requête compris, l'outil servant au diagnostic (décision du porteur du
+/// 2026-12-22).
 #[must_use]
-pub fn redact(url: &url::Url) -> String {
-    // Ressource refusée par la règle d'origine : sa désignation d'origine (déjà sans
-    // identifiants), jamais le schéma interne.
+pub fn shown_url(url: &url::Url) -> String {
+    // Ressource refusée par la règle d'origine : sa désignation d'origine, jamais le schéma
+    // interne.
     if url.scheme() == REFUSED_SCHEME {
         return url.path().to_string();
     }
-    if url.username().is_empty() && url.password().is_none() {
-        return url.as_str().to_string();
-    }
-    let mut u = url.clone();
-    let _ = u.set_username("");
-    let _ = u.set_password(None);
-    u.to_string()
+    url.as_str().to_string()
 }

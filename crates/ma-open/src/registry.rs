@@ -204,7 +204,7 @@ pub trait Resolver: Send + Sync {
                 kind: ma_io::NetErrorKind::TooLarge,
                 url: match loc {
                     Location::File(p) => p.display().to_string(),
-                    Location::Url(u) => crate::ott::redact(u),
+                    Location::Url(u) => crate::ott::shown_url(u),
                     Location::Variant { .. } => String::new(),
                 },
             });

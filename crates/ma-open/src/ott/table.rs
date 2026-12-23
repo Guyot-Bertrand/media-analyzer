@@ -13,7 +13,7 @@ use ma_io::NetErrorKind;
 use ma_store::SegCache;
 use url::Url;
 
-use super::redact;
+use super::shown_url;
 
 /// Provenance d'un segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,7 +87,7 @@ pub struct SegmentRow {
     /// Rang dans la variante (à partir de 0).
     pub index: u32,
     pub seq: u64,
-    /// URI résolue, sans identifiants.
+    /// URI résolue, entière (identifiants et chaîne de requête compris).
     pub uri: String,
     pub origin: SegmentOrigin,
     pub declared_start: Option<f64>,
@@ -229,7 +229,7 @@ impl SegmentTable {
         SegmentRow {
             index,
             seq: f.seq,
-            uri: redact(&f.url),
+            uri: shown_url(&f.url),
             origin: f.origin,
             declared_start: f.declared_start,
             declared_duration: f.declared_duration,

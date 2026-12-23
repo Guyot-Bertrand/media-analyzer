@@ -43,7 +43,7 @@ pub struct SegmentView {
     /// Numéro de séquence (média séquence HLS).
     #[ts(type = "number")]
     pub seq: u64,
-    /// URI résolue, sans identifiants.
+    /// URI résolue, entière (identifiants et chaîne de requête compris).
     pub uri: String,
     /// Segment reconstitué (absent de la playlist, HLS.RECON.07).
     pub reconstructed: bool,
@@ -406,6 +406,6 @@ pub struct NetFailure {
     pub kind: NetErrorName,
     /// Statut HTTP pour `status`.
     pub status: Option<u16>,
-    /// URL, sans identifiants.
+    /// URL entière (identifiants et chaîne de requête compris).
     pub url: String,
 }

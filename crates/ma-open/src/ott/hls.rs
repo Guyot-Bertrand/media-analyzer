@@ -34,7 +34,7 @@ use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant
 use super::table::{SegmentOrigin, SegmentPlan};
 use super::{
     Identity, KeyInfo, MAX_SEGMENTS, NET_CONNECTIONS, OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS,
-    SegmentTable, SegmentedSource, VariantRef, redact,
+    SegmentTable, SegmentedSource, VariantRef, shown_url,
 };
 use crate::messages::{
     OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_SEGMENT_LOST,
@@ -193,7 +193,7 @@ fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
         Ok(u) if !web(requested) || web(&u) => Ok(u),
         _ => Err(IoError::Net {
             kind: NetErrorKind::Refused,
-            url: redact(requested),
+            url: shown_url(requested),
         }),
     }
 }
@@ -206,7 +206,7 @@ fn read_text(
     opened: Option<(&Source, &[u8])>,
     resolver: &Arc<dyn Resolver>,
 ) -> Result<(String, Url), IoError> {
-    let shown = redact(requested);
+    let shown = shown_url(requested);
     let fresh;
     let (src, head) = if let Some((s, h)) = opened {
         (s, h)
@@ -305,7 +305,7 @@ fn media_only(
     media: MediaPlaylist,
     findings: Vec<Finding>,
 ) -> OttManifest {
-    let mut variant = blank_variant(0, redact(base));
+    let mut variant = blank_variant(0, shown_url(base));
     summarize(&mut variant, &media);
     let playlists = vec!["variant:0".to_string(); findings.len()];
     OttManifest {
@@ -348,7 +348,7 @@ fn blank_variant(id: u32, uri: String) -> OttVariant {
     }
 }
 
-/// Copie à plat d'une clé (`METHOD` tel qu'écrit, URI résolue sans identifiants).
+/// Copie à plat d'une clé (`METHOD` tel qu'écrit, URI résolue, entière).
 pub(crate) fn key_info(k: &Key) -> KeyInfo {
     KeyInfo {
         method: match &k.method {
@@ -359,7 +359,7 @@ pub(crate) fn key_info(k: &Key) -> KeyInfo {
         },
         uri: k.uri.as_ref().map(|u| {
             u.url()
-                .map_or_else(|_| u.as_written().to_string(), |u| redact(&u))
+                .map_or_else(|_| u.as_written().to_string(), |u| shown_url(&u))
         }),
         iv: k.iv,
         keyformat: k.keyformat.clone(),
@@ -446,7 +446,7 @@ fn from_master(
         let uri = v
             .uri
             .url()
-            .map_or_else(|_| v.uri.as_written().to_string(), |u| redact(&u));
+            .map_or_else(|_| v.uri.as_written().to_string(), |u| shown_url(&u));
         let mut ov = blank_variant(id, uri);
         ov.bandwidth = v.bandwidth;
         ov.average_bandwidth = v.average_bandwidth;
@@ -484,7 +484,7 @@ fn from_master(
             autoselect: r.autoselect,
             uri: r.uri.as_ref().map(|u| {
                 u.url()
-                    .map_or_else(|_| u.as_written().to_string(), |u| redact(&u))
+                    .map_or_else(|_| u.as_written().to_string(), |u| shown_url(&u))
             }),
         });
     }
@@ -798,7 +798,7 @@ impl LostSegments {
             .param("error", Param::Text(code.to_string()))
             .param("status", Param::UInt(status))
             .param("segment", Param::UInt(u64::from(i)))
-            .param("uri", Param::Text(redact(&fixed.url)));
+            .param("uri", Param::Text(shown_url(&fixed.url)));
             if !fixed.virt.is_empty() {
                 m = m.at(fixed.virt.start);
             }

@@ -1163,32 +1163,34 @@ fn over_long_key_attributes_are_refused() {
     }
 }
 
-/// Revue de sécurité de la vague finale : la troncature à `MAX_PARAM_CHARS` qui tombe entre
-/// `user:` et `@` ne laisse jamais passer une part du mot de passe (masquage avant troncature).
+/// Décision du porteur (2026-12-22, M8b Tâche 0b) : l'outil sert au diagnostic, les
+/// identifiants d'URL (`user:pass@`) et les jetons de la chaîne de requête des paramètres de
+/// message sont montrés tels qu'ils sont écrits ou résolus : clé chiffrée relative résolue
+/// contre une base à identifiants (`hls-encrypted`), URI illisible (`hls-invalid-uri`),
+/// attribut mal formé (`hls-malformed-attribute`).
 #[test]
-fn truncation_never_keeps_part_of_a_password() {
-    let secret = "s".repeat(300);
-    for uri in [
-        format!("http://user:{secret}@[bad/k.bin"),
-        format!("https://user:{secret}@h.example/{}", "x".repeat(5000)),
-    ] {
-        let t = format!(
-            "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=AES-128,URI=\"{uri}\"\n\
-             #EXT-X-DATERANGE:ID=\"d\",START-DATE=\"2026-01-01T00:00:00Z\",X-A-URI=\"a\",X-A-URI=\"{uri}\"\n\
-             #EXTINF:6,\n{uri}\n#EXT-X-ENDLIST\n"
-        );
-        let (_, f) = media(&t);
-        assert!(!f.is_empty());
-        for finding in &f {
-            for (_, p) in &finding.params {
-                if let Param::Text(v) = p {
-                    assert!(
-                        !v.contains("sss") && !v.contains("user"),
-                        "{}: {v}",
-                        finding.def.id
-                    );
-                }
-            }
-        }
-    }
+fn message_params_show_credentials_as_written() {
+    let base = Url::parse("https://user:s3cr3t@h.example/p/media.m3u8?token=t0k").unwrap();
+    let t = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin?sig=abc\"\n\
+             #EXTINF:6,\nhttp://u2:p2@[bad/s0.ts\n\
+             #EXT-X-KEY:METHOD=AES-128,URI=\"https://u3:p3@h.example/k2.bin\",IV=https://u4:p4@x\n\
+             #EXTINF:6,\ns1.ts\n#EXT-X-ENDLIST\n";
+    let (_, f) = parse(t, &base).unwrap();
+    let find = |id: &str| {
+        f.iter()
+            .find(|x| x.def.id == id)
+            .unwrap_or_else(|| panic!("{id} attendu : {f:?}"))
+    };
+    assert_eq!(
+        param(find("hls-encrypted"), "key_uri"),
+        &text("https://user:s3cr3t@h.example/p/k.bin?sig=abc")
+    );
+    assert_eq!(
+        param(find("hls-invalid-uri"), "value"),
+        &text("http://u2:p2@[bad/s0.ts")
+    );
+    assert_eq!(
+        param(find("hls-malformed-attribute"), "value"),
+        &text("https://u4:p4@x")
+    );
 }

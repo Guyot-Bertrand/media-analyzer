@@ -1,5 +1,7 @@
-//! Masquage des identifiants d'URL (`user:pass@`) dans un texte libre : paramètre de message,
-//! détail d'erreur, ligne de playlist que l'analyseur d'URL ne sait pas lire. Lecture textuelle,
+//! Masquage des identifiants d'URL (`user:pass@`) dans un texte libre, pour les **journaux
+//! techniques** seulement (`Debug`, `Display` des erreurs et des sources réseau) : ce que voit
+//! l'utilisateur (messages, manifeste, erreurs, exports, récents) garde les identifiants tels
+//! que saisis, l'outil servant au diagnostic (décision du porteur du 2026-12-22). Lecture textuelle,
 //! sans analyseur d'URL, qui suit les formes qu'un analyseur WHATWG lit comme une autorité :
 //! `//`, `\\` (ou mélangés, tabulations et sauts de ligne ignorés), et `http:`, `https:`, `ws:`,
 //! `wss:`, `ftp:` suivis directement de l'autorité ; `//` seulement en tête d'une référence.
@@ -8,8 +10,6 @@
 //! aussi ce qui précède son `@`.
 
 use std::borrow::Cow;
-
-use crate::{Message, Param};
 
 /// Schémas « spéciaux » (WHATWG) dont l'autorité peut suivre `:` sans `//`. `file:` n'a pas
 /// d'identifiants.
@@ -105,21 +105,6 @@ pub fn mask_userinfo(s: &str) -> Cow<'_, str> {
     } else {
         out.push_str(&s[last..]);
         Cow::Owned(out)
-    }
-}
-
-impl Message {
-    /// Le message, chaque paramètre texte passé par [`mask_userinfo`].
-    #[must_use]
-    pub fn without_userinfo(mut self) -> Message {
-        for (_, p) in &mut self.params {
-            if let Param::Text(t) = p
-                && let Cow::Owned(m) = mask_userinfo(t)
-            {
-                *t = m;
-            }
-        }
-        self
     }
 }
 

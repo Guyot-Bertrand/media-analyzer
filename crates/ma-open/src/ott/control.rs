@@ -59,7 +59,7 @@ use super::head_probe::{
 use super::hls::{SEGMENTS_SUB_FAMILY, error_code, is_video, net_kind, playlist_of};
 use super::reconstruct::{Reconstructed, reconstruct_variant};
 use super::table::SegmentState;
-use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, redact};
+use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, shown_url};
 use crate::messages::{
     HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
     HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_RESOLUTION_MISMATCH,
@@ -282,7 +282,7 @@ impl Target {
             .param("segment", Param::UInt(i as u64))
             .param("number", Param::UInt(seg.seq));
         if let Some(u) = &seg.url {
-            m = m.param("uri", Param::Text(redact(u)));
+            m = m.param("uri", Param::Text(shown_url(u)));
         }
         if seg.reconstructed {
             m = m.reconstructed();
@@ -1488,7 +1488,7 @@ pub(crate) fn coherence(
     };
     let near = |set: &dyn Fn(u32) -> bool, k: u32| set(k) || k.checked_sub(1).is_some_and(set);
     let playlist = playlist_name(which);
-    let uri = |k: u32| Param::Text(redact(&table.fixed(k).url));
+    let uri = |k: u32| Param::Text(shown_url(&table.fixed(k).url));
     let message = |def: &'static MsgDef, severity, k: u32| {
         Message::new(def, severity, Family::Hls, EVENTS_SUB_FAMILY)
             .param("number", Param::UInt(u64::from(k)))

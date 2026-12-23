@@ -1192,10 +1192,10 @@ fn messages_on_reads_the_same_page_on_the_given_lane() {
     assert!(on.iter().all(|m| m.seq > 2));
 }
 
-/// Revue finale de M8a (C1) : un paramètre texte qui cite une URL à identifiants est gardé sans
-/// eux, quel que soit le producteur du message.
+/// Décision du porteur (2026-12-22, M8b Tâche 0b) : un paramètre texte qui cite une URL à
+/// identifiants est gardé tel quel (rapport, export), identifiants et chaîne de requête compris.
 #[test]
-fn stored_text_params_lose_url_userinfo() {
+fn stored_text_params_keep_url_userinfo() {
     const NET: MsgDef = MsgDef {
         id: "net-status",
         params: &["url", "detail"],
@@ -1204,15 +1204,30 @@ fn stored_text_params_lose_url_userinfo() {
     push_all(
         &s,
         [Message::new(&NET, Severity::Error, Family::Hls, "net")
-            .param("url", Param::Text("https://user:s3cr3t@h.example/k".into()))
+            .param(
+                "url",
+                Param::Text("https://user:s3cr3t@h.example/k?token=t0k".into()),
+            )
             .param("detail", Param::Text("GET //user:s3cr3t@h/x".into()))],
     );
     let got = all(&s, &MessageFilter::default());
     assert_eq!(got.len(), 1);
-    let shown = format!("{:?}", got[0]);
+    let text = |name: &str| {
+        got[0]
+            .params
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| format!("{v:?}"))
+            .unwrap()
+    };
     assert!(
-        !shown.contains("s3cr3t") && !shown.contains("user"),
-        "{shown}"
+        text("url").contains("https://user:s3cr3t@h.example/k?token=t0k"),
+        "{:?}",
+        got[0]
     );
-    assert!(shown.contains("https://h.example/k"), "{shown}");
+    assert!(
+        text("detail").contains("GET //user:s3cr3t@h/x"),
+        "{:?}",
+        got[0]
+    );
 }

@@ -87,12 +87,9 @@ const DRMS: [(&str, &str); 3] = [
 /// Valeur d'un paramètre texte absent.
 const NONE: &str = "none";
 
-/// Paramètre texte tiré du manifeste, sans identifiants d'URL, tronqué à [`MAX_PARAM_CHARS`]
-/// caractères. Masqué **avant** la troncature : une coupe entre `user:` et `@` laisserait
-/// passer une part du mot de passe que le masquage ne reconnaîtrait plus.
+/// Paramètre texte tiré du manifeste, tel qu'écrit (identifiants d'URL compris : l'outil sert
+/// au diagnostic, décision du porteur du 2026-12-22), tronqué à [`MAX_PARAM_CHARS`] caractères.
 fn text(s: &str) -> Param {
-    let s = ma_core::mask_userinfo(s);
-    let s = s.as_ref();
     match s.char_indices().nth(MAX_PARAM_CHARS) {
         Some((cut, _)) => Param::Text(format!("{}…", &s[..cut])),
         None => Param::Text(s.to_owned()),
@@ -759,17 +756,11 @@ impl<'a> Reader<'a> {
                     .find(|(k, _)| k.eq_ignore_ascii_case(kf))
                     .map(|(_, d)| *d)
             });
-            // URI résolue sans les identifiants que la base lui transmet (URL saisie avec
-            // `user:pass@`, clé relative) : jamais montrés.
-            let shown_uri = resolved.as_ref().map_or_else(
-                || uri_text.unwrap_or(NONE).to_owned(),
-                |u| {
-                    let mut u = u.clone();
-                    let _ = u.set_username("");
-                    let _ = u.set_password(None);
-                    u.to_string()
-                },
-            );
+            // URI résolue, identifiants que la base lui transmet compris (URL saisie avec
+            // `user:pass@`, clé relative) : montrée telle quelle.
+            let shown_uri = resolved
+                .as_ref()
+                .map_or_else(|| uri_text.unwrap_or(NONE).to_owned(), Url::to_string);
             let params = vec![
                 ("method", text(method_text)),
                 ("key_uri", text(&shown_uri)),

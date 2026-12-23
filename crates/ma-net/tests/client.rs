@@ -548,21 +548,33 @@ fn head_404_is_not_a_fallback() {
     assert_eq!(gets(&server, "/absent.ts"), 0, "{:?}", server.requests());
 }
 
+/// Décision du porteur (2026-12-22, M8b Tâche 0b) : l'erreur montrée porte l'URL telle que
+/// saisie, identifiants et chaîne de requête compris ; les journaux techniques (`Debug`,
+/// `Display`) restent masqués.
 #[ma_trace::covers("NET.HTTP.06")]
 #[test]
-fn credentials_are_redacted_from_errors() {
+fn credentials_are_shown_in_errors_and_masked_in_logs() {
     let (_dir, server) = server_with("a.ts", &pattern(10));
-    let mut url = server.url("/absent.ts");
+    let mut url = server.url("/absent.ts?token=t0k");
     url.set_username("alice").unwrap();
     url.set_password(Some("secret")).unwrap();
     let err = client().get(&url, None, 100, &no_cancel()).unwrap_err();
     assert_eq!(err.kind, NetErrorKind::Status(404));
+    assert_eq!(err.url, url.as_str());
+    assert!(err.url.contains("alice:secret@") && err.url.contains("token=t0k"));
+    for log in [format!("{err:?}"), err.to_string()] {
+        assert!(!log.contains("alice") && !log.contains("secret"), "{log}");
+    }
+    // Journal d'ouverture : la source ouverte avec `user:pass@` ne les écrit pas.
+    let mut url = server.url("/a.ts");
+    url.set_username("alice").unwrap();
+    url.set_password(Some("secret")).unwrap();
+    let src = HttpSource::open(client(), url, Arc::default()).unwrap();
+    let log = format!("{src:?}");
     assert!(
-        !err.url.contains("alice") && !err.url.contains("secret"),
-        "{}",
-        err.url
+        log.contains("/a.ts") && !log.contains("alice") && !log.contains("secret"),
+        "{log}"
     );
-    assert!(!err.to_string().contains("secret"));
 }
 
 #[ma_trace::covers("NET.HTTP.03", "NET.HTTP.06")]

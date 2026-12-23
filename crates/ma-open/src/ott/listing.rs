@@ -19,7 +19,7 @@ use ma_net::MAX_TEXT_BYTES;
 use url::Url;
 
 use super::reconstruct::UriPattern;
-use super::redact;
+use super::shown_url;
 use crate::registry::{Location, Resolver};
 
 /// Entrées d'un dossier local lues au plus.
@@ -78,7 +78,7 @@ impl Found<'_> {
 fn cancelled(url: &Url) -> IoError {
     IoError::Net {
         kind: NetErrorKind::Cancelled,
-        url: redact(url),
+        url: shown_url(url),
     }
 }
 

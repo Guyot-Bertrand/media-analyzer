@@ -1143,35 +1143,31 @@ fn export_all(t: &common::TestEngine, id: SessionId, format: ExportFormat) -> St
     std::fs::read_to_string(&path).expect("export lu")
 }
 
-/// Aucune trace des identifiants `user:s3cr3t` dans `s`.
-fn assert_no_credentials(s: &str) {
-    assert!(
-        !s.contains("s3cr3t") && !s.contains("user@") && !s.contains("user:"),
-        "{s}"
-    );
+/// Identifiants `user:s3cr3t@` présents dans `s`.
+fn assert_credentials(s: &str) {
+    assert!(s.contains("user:s3cr3t@"), "identifiants attendus : {s}");
 }
 
-/// Rapport de `id` tel qu'on le montre : page, compteurs, groupes, export texte et CSV,
-/// détail du segment 0, événements ; les trois messages qui citent une URI y sont.
-fn shown_in_report(t: &common::TestEngine, id: SessionId) -> Vec<String> {
-    let mut shown = Vec::new();
-    // Rapport : les trois messages qui citent une URI y sont, sans identifiants.
+/// Rapport de `id` tel qu'on le montre : page, export texte et CSV ; les trois messages qui
+/// citent une URI y portent les identifiants tels qu'écrits ou résolus.
+fn check_report_shows_credentials(t: &common::TestEngine, id: SessionId) {
     let page = value(
         t,
         t.report_page(id, ReportFilter::default(), ReportFrom::Start, 500),
         JobResult::into_report_page,
     );
-    let ids: Vec<&str> = page
-        .rows
-        .iter()
-        .map(|r| r.description.id.as_str())
-        .collect();
-    for want in [
-        "hls-encrypted",
-        "hls-invalid-uri",
-        "hls-malformed-attribute",
+    for (want, shown) in [
+        ("hls-encrypted", "user:s3cr3t@127.0.0.1"),
+        ("hls-invalid-uri", "http://user:s3cr3t@[bad/k.bin"),
+        ("hls-malformed-attribute", "https://user:s3cr3t@h.example/x"),
     ] {
-        assert!(ids.contains(&want), "{want} absent : {ids:?}");
+        let row = page
+            .rows
+            .iter()
+            .find(|r| r.description.id == want)
+            .unwrap_or_else(|| panic!("{want} absent : {page:?}"));
+        let row = format!("{row:?}");
+        assert!(row.contains(shown), "{want} : {shown} attendu : {row}");
     }
     let encrypted = page
         .rows
@@ -1180,46 +1176,27 @@ fn shown_in_report(t: &common::TestEngine, id: SessionId) -> Vec<String> {
         .expect("hls-encrypted");
     assert!(
         format!("{encrypted:?}").contains("key.bin"),
-        "URI de clé gardée (sans identifiants) : {encrypted:?}"
+        "{encrypted:?}"
     );
-    shown.push(format!("{page:?}"));
-    shown.push(format!(
-        "{:?}",
-        value(
-            t,
-            t.report_counts(id, ReportFilter::default()),
-            JobResult::into_report_counts
-        )
-    ));
-    shown.push(format!(
-        "{:?}",
-        value(
-            t,
-            t.report_groups(id, ReportFilter::default()),
-            JobResult::into_report_groups
-        )
-    ));
-    let text_export = export_all(t, id, ExportFormat::Text);
-    assert!(text_export.contains("key.bin"), "{text_export}");
-    shown.push(text_export);
-    let csv_export = export_all(t, id, ExportFormat::Csv);
-    assert!(csv_export.contains("key.bin"), "{csv_export}");
-    shown.push(csv_export);
-    let detail = value(t, t.segment_detail(id, 0), JobResult::into_segment_detail);
-    shown.push(format!("{detail:?}"));
-    let ev = value(t, t.events(id, 0, 500, None), JobResult::into_events);
-    shown.push(format!("{ev:?}"));
-    shown
+    for format in [ExportFormat::Text, ExportFormat::Csv] {
+        let export = export_all(t, id, format);
+        assert!(export.contains("key.bin"), "{export}");
+        assert!(export.contains("http://user:s3cr3t@[bad/k.bin"), "{export}");
+        assert!(
+            export.contains("https://user:s3cr3t@h.example/x"),
+            "{export}"
+        );
+    }
 }
 
-/// Revue de sécurité (tâche 14, revue finale C1) : une URL à identifiants (`user:pass@`) n'en
-/// laisse rien paraître, ni dans les lignes reconstituées du texte des playlists, ni dans les
-/// segments, les variantes ou le chemin de la session, ni dans le rapport (messages HLS dont les
-/// paramètres citent une URI : clé AES-128 relative résolue contre la base à identifiants, URI
-/// illisible, attribut fautif), ses compteurs, groupes, son export texte et CSV, le détail d'un
-/// segment ou les événements.
+/// Décision du porteur (2026-12-22, M8b Tâche 0b ; remplace la règle de M8a « jamais
+/// d'identifiants montrés ») : l'outil sert au diagnostic, une URL saisie avec `user:pass@` les
+/// garde partout où elle est montrée — texte des playlists (lignes d'origine et reconstituées),
+/// URI de la playlist, segments, chemin de la session, rapport (clé AES-128 relative résolue
+/// contre la base à identifiants, URI illisible, attribut fautif), exports texte et CSV,
+/// événements (`scheme`, `id`).
 #[test]
-fn credentials_never_shown() {
+fn credentials_shown_as_entered() {
     let mut spec = window_spec(true);
     spec.variants[0].key = Some(ma_testkit::hls::HlsKeySpec {
         method: "AES-128".to_owned(),
@@ -1238,6 +1215,14 @@ fn credentials_never_shown() {
              X-COM-URI=\"https://user:s3cr3t@h.example/x\""
                 .to_owned(),
         ),
+        // Événement dont la classe et l'identifiant sont des URL à identifiants.
+        (
+            6,
+            "#EXT-X-DATERANGE:ID=\"https://user:s3cr3t@ads.example/id\",\
+             CLASS=\"https://user:s3cr3t@ads.example/class\",\
+             START-DATE=\"2026-01-01T00:00:00Z\""
+                .to_owned(),
+        ),
     ];
     let fx = HlsFixture::build(&spec);
     let server = TestServer::start(fx.dir().to_owned());
@@ -1248,6 +1233,7 @@ fn credentials_never_shown() {
     let mut events = Vec::new();
     let id = t.open_url(url.as_str()).expect("open_url");
     wait_ready_seen(&t.rx, id, &mut events);
+    assert_credentials(&format!("{:?}", t.session()));
     let id = t.reconstruct(id, 0).expect("reconstruct");
     wait_ready_seen(&t.rx, id, &mut events);
     wait_control(&t, id);
@@ -1256,35 +1242,52 @@ fn credentials_never_shown() {
         t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
         JobResult::into_manifest_text,
     );
+    assert_credentials(&text.uri);
     let recon: Vec<&str> = text
         .lines
         .iter()
         .filter(|l| matches!(l.kind, ManifestLineKind::Reconstructed { .. }))
         .map(|l| l.text.as_str())
         .collect();
-    assert!(recon.iter().any(|l| l.starts_with("http")), "{recon:?}");
-    let mut shown: Vec<String> = text.lines.iter().map(|l| l.text.clone()).collect();
-    shown.push(text.uri.clone());
+    assert!(
+        recon
+            .iter()
+            .any(|l| l.starts_with("http") && l.contains("user:s3cr3t@")),
+        "{recon:?}"
+    );
+    // Lignes d'origine : le texte reçu, octet pour octet.
+    for tag in &spec.tags {
+        assert!(
+            text.lines.iter().any(|l| l.text == tag.1),
+            "{} absent : {:?}",
+            tag.1,
+            text.lines
+        );
+    }
     let page = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
-    shown.extend(page.rows.iter().map(|r| r.uri.clone()));
-    let summary = value(&t, t.variants(id), JobResult::into_variants);
-    shown.push(format!("{summary:?}"));
-    shown.push(format!("{:?}", t.session()));
-    shown.extend(shown_in_report(&t, id));
-    while let Some(e) = t.rx.try_recv() {
-        events.push(format!("{e:?}"));
+    assert_ne!(page.rows.len(), 0);
+    for r in &page.rows {
+        assert_credentials(&r.uri);
     }
-    shown.extend(events);
-    for s in &shown {
-        assert_no_credentials(s);
-    }
+    assert_credentials(&format!("{:?}", t.session()));
+    check_report_shows_credentials(&t, id);
+    let ev = value(&t, t.events(id, 0, 500, None), JobResult::into_events);
+    let ad = ev
+        .rows
+        .iter()
+        .find(|e| e.id.as_deref() == Some("https://user:s3cr3t@ads.example/id"))
+        .unwrap_or_else(|| panic!("événement attendu : {ev:?}"));
+    assert_eq!(
+        ad.scheme.as_deref(),
+        Some("https://user:s3cr3t@ads.example/class")
+    );
 }
 
-/// Revue finale (T15 M15) : l'échec d'ouverture d'une URL à identifiants (statut HTTP, hôte
-/// injoignable) est rendu par le moteur sans eux — erreur de l'événement de session et texte de
-/// l'erreur tel que l'UI l'affiche (clé et paramètres).
+/// Décision du porteur (2026-12-22, M8b Tâche 0b) : l'échec d'ouverture d'une URL à
+/// identifiants (statut HTTP, hôte injoignable) est rendu avec l'URL telle que saisie — erreur
+/// de l'événement de session et chemin de la session.
 #[test]
-fn credentials_never_shown_in_failures() {
+fn credentials_shown_in_failures() {
     let dir = tempfile::tempdir().expect("dossier");
     let server = TestServer::start(dir.path().to_owned());
     let t = engine_with_ffmpeg();
@@ -1295,8 +1298,11 @@ fn credentials_never_shown_in_failures() {
         .expect("adresse")
         .port();
     let urls = [
-        format!("http://user:s3cr3t@127.0.0.1:{}/absent.m3u8", server.port()),
-        format!("http://user:s3cr3t@127.0.0.1:{closed}/x.m3u8"),
+        format!(
+            "http://user:s3cr3t@127.0.0.1:{}/absent.m3u8?token=t0k",
+            server.port()
+        ),
+        format!("http://user:s3cr3t@127.0.0.1:{closed}/x.m3u8?token=t0k"),
     ];
     for u in &urls {
         let id = t.open_url(u).expect("open_url");
@@ -1307,7 +1313,6 @@ fn credentials_never_shown_in_failures() {
             let e =
                 t.rx.recv_timeout(left)
                     .unwrap_or_else(|| panic!("pas d'échec en {WAIT:?}"));
-            assert_no_credentials(&format!("{e:?}"));
             if let Event::Session {
                 session: Some(s),
                 state: SessionState::Failed,
@@ -1320,9 +1325,8 @@ fn credentials_never_shown_in_failures() {
         }
         let error = failed.flatten().expect("erreur rendue");
         let shown = format!("{error:?}");
-        assert!(shown.contains("127.0.0.1"), "{shown}");
-        assert_no_credentials(&shown);
-        assert_no_credentials(&format!("{:?}", t.session()));
+        assert!(shown.contains(u.as_str()), "{u} attendu : {shown}");
+        assert!(format!("{:?}", t.session()).contains(u.as_str()));
     }
 }
 

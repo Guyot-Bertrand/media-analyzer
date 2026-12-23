@@ -14,7 +14,7 @@ use url::Url;
 use super::table::{Fixed, SegmentPlan, SegmentRow, SegmentState, SegmentTable};
 use super::{
     MAX_SEGMENT_BYTES, MAX_SEGMENTS, NET_CONNECTIONS, OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS,
-    SEGMENT_BOUNDS, redact,
+    SEGMENT_BOUNDS, shown_url,
 };
 use crate::registry::{Location, Resolver, file_url_path, read_range};
 
@@ -142,7 +142,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn cancelled(url: &Url) -> IoError {
     IoError::Net {
         kind: NetErrorKind::Cancelled,
-        url: redact(url),
+        url: shown_url(url),
     }
 }
 
@@ -169,7 +169,7 @@ fn size_one(resolver: &dyn Resolver, url: &Url) -> Result<SizedSeg, IoError> {
     if len > MAX_SEGMENT_BYTES {
         return Err(IoError::Net {
             kind: NetErrorKind::TooLarge,
-            url: redact(url),
+            url: shown_url(url),
         });
     }
     let in_memory = match &src {
@@ -531,7 +531,7 @@ impl Inner {
         if let SegmentState::Missing { kind } = self.table.state(i) {
             return Err(IoError::Net {
                 kind,
-                url: redact(&self.table.fixed(i).url),
+                url: shown_url(&self.table.fixed(i).url),
             });
         }
         let copy = |bytes: &[u8], out: &mut [u8]| {

@@ -79,13 +79,30 @@ pub struct HttpMeta {
 }
 
 /// Échec d'une requête : genre, URL demandée, diagnostic technique (non traduit ; pour
-/// `TooLarge`, le plafond en octets).
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("réseau : {kind:?} ({url}) : {detail}")]
+/// `TooLarge`, le plafond en octets). `url` et `detail` sont montrés tels quels, identifiants
+/// (`user:pass@`) et chaîne de requête compris (décision du porteur du 2026-12-22) ; les formes
+/// de journal (`Debug`, `Display`) les masquent ([`ma_core::mask_userinfo`]).
+#[derive(Clone, thiserror::Error)]
+#[error(
+    "réseau : {kind:?} ({}) : {}",
+    ma_core::mask_userinfo(url),
+    ma_core::mask_userinfo(detail)
+)]
 pub struct NetError {
     pub kind: NetErrorKind,
     pub url: String,
     pub detail: String,
+}
+
+/// Forme de journal : identifiants d'URL masqués.
+impl std::fmt::Debug for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetError")
+            .field("kind", &self.kind)
+            .field("url", &ma_core::mask_userinfo(&self.url))
+            .field("detail", &ma_core::mask_userinfo(&self.detail))
+            .finish()
+    }
 }
 
 impl From<NetError> for IoError {
@@ -290,7 +307,7 @@ impl HttpClient {
     fn error(url: &Url, f: Failure) -> NetError {
         NetError {
             kind: f.kind,
-            url: redact(url),
+            url: url.to_string(),
             detail: f.detail,
         }
     }
@@ -362,8 +379,8 @@ impl HttpClient {
                         let detail = format!(
                             "redirection de HTTPS vers {} ({} → {})",
                             next.scheme().to_uppercase(),
-                            redact(&cur),
-                            redact(&next)
+                            cur,
+                            next
                         );
                         if self.lax.is_none() {
                             return Err(Self::error(
@@ -552,14 +569,6 @@ enum Outcome {
     Redirect(String),
 }
 
-/// URL sans identifiants (`user:pass@`), pour les erreurs et les messages.
-pub(crate) fn redact(url: &Url) -> String {
-    let mut u = url.clone();
-    let _ = u.set_username("");
-    let _ = u.set_password(None);
-    u.to_string()
-}
-
 /// Un essai, exécuté sur le fil auxiliaire.
 struct Job {
     agent: Agent,
@@ -720,8 +729,8 @@ fn check_partial(
 fn map_ureq(e: &ureq::Error) -> Failure {
     use NetErrorKind as K;
     use ureq::Error as E;
-    // Texte de `ureq` : peut citer l'URL (`BadUri`) ; jamais ses identifiants.
-    let d = ma_core::mask_userinfo(&e.to_string()).into_owned();
+    // Texte de `ureq` : peut citer l'URL (`BadUri`), montré tel quel.
+    let d = e.to_string();
     match e {
         E::StatusCode(c) => Failure::new(K::Status(*c), d, *c >= 500),
         E::Timeout(_) => Failure::new(K::Timeout, d, false),

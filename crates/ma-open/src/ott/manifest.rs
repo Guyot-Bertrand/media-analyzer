@@ -135,7 +135,7 @@ impl OttManifest {
 pub struct OttVariant {
     /// Rang dans le maître (0 pour une playlist média ouverte directement).
     pub id: u32,
-    /// URI de la playlist média, résolue, sans identifiants.
+    /// URI de la playlist média, résolue, entière (identifiants compris).
     pub uri: String,
     pub bandwidth: Option<u64>,
     pub average_bandwidth: Option<u64>,
@@ -173,7 +173,7 @@ pub struct OttRendition {
     pub language: Option<String>,
     pub default: bool,
     pub autoselect: bool,
-    /// URI de la playlist média, résolue, sans identifiants (`None` : rendu porté par les
+    /// URI de la playlist média, résolue, entière (`None` : rendu porté par les
     /// variantes).
     pub uri: Option<String>,
 }

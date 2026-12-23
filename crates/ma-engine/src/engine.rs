@@ -1594,7 +1594,7 @@ impl Engine {
             "http" | "https" => {}
             _ => return Err(bad()),
         }
-        let shown = ma_open::ott::redact(&parsed);
+        let shown = ma_open::ott::shown_url(&parsed);
         let session = self.new_session(Path::new(&shown), false);
         let id = session.id;
         self.spawn_session(&session, move |core, s| core.follow_url(s, parsed));

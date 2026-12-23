@@ -739,15 +739,6 @@ pub(crate) fn manifest_text(
         }
     };
     let text = text.ok_or_else(bad)?;
-    // Base de résolution des références de la playlist (celle du moteur pour la lire).
-    let base = match playlist {
-        ManifestRef::Master => match &m.location {
-            ma_open::Location::Url(u) => Some(u.clone()),
-            ma_open::Location::File(p) => url::Url::from_file_path(p).ok(),
-            _ => None,
-        },
-        _ => url::Url::parse(&uri).ok(),
-    };
     let per_line = line_counts(state, playlist);
     let original: Vec<&str> = text.lines().collect();
     let recon = match playlist {
@@ -759,8 +750,9 @@ pub(crate) fn manifest_text(
         let (errors, warnings, infos) = per_line.get(&n).copied().unwrap_or_default();
         ManifestLine {
             kind: ManifestLineKind::Original { line: n },
-            // Identifiants des références masqués, par l'analyseur qui les résout.
-            text: mask_credentials(t, base.as_ref()).into_owned(),
+            // Texte reçu, tel quel (identifiants d'URL compris : décision du porteur du
+            // 2026-12-22).
+            text: (*t).to_owned(),
             errors,
             warnings,
             infos,
@@ -770,8 +762,8 @@ pub(crate) fn manifest_text(
         let extinf = p
             .declared_duration
             .map_or_else(|| "#EXTINF:".to_owned(), |d| format!("#EXTINF:{d:.3},"));
-        // Sans identifiants (`user:pass@`), comme toute URI montrée.
-        [extinf, ma_open::ott::redact(&p.uri)].map(|text| ManifestLine {
+        // URL telle que résolue, identifiants compris, comme toute URI montrée.
+        [extinf, ma_open::ott::shown_url(&p.uri)].map(|text| ManifestLine {
             kind: ManifestLineKind::Reconstructed { segment },
             text,
             errors: 0,
@@ -817,95 +809,11 @@ pub(crate) fn manifest_text(
     Ok(ManifestText { uri, lines })
 }
 
-/// Base de repli pour reconnaître des identifiants : schéma « spécial » (`\\` vaut `/`, une
-/// autorité sans `//` est lue), comme une playlist lue en HTTP.
-const FALLBACK_BASE: &str = "http://base.invalid/";
-
-/// Référence `r` résolue par `Url::join` (l'analyseur du moteur) sur `base`, puis sur la base de
-/// repli : l'URL obtenue si elle porte des identifiants, sinon `None`.
-fn with_credentials(r: &str, base: Option<&url::Url>) -> Option<url::Url> {
-    // Base sans ses propres identifiants (URL saisie avec `user:pass@`) : `Url::join` les recopie
-    // sur toute référence relative, qui serait alors réécrite à tort. Seule une référence qui
-    // apporte son propre userinfo en porte après résolution.
-    let base = base.map(|b| {
-        let mut b = b.clone();
-        let _ = b.set_username("");
-        let _ = b.set_password(None);
-        b
-    });
-    let fallback = url::Url::parse(FALLBACK_BASE).ok();
-    [base.as_ref(), fallback.as_ref()]
-        .into_iter()
-        .flatten()
-        .filter_map(|b| b.join(r).ok())
-        .find(|u| !u.username().is_empty() || u.password().is_some())
-}
-
-/// Ligne de playlist sans les identifiants (`user:pass@`) de ses références : ligne d'URI, et
-/// attributs `URI="…"` d'une balise. Une référence qui en porte, d'après l'analyseur qui la résout
-/// (forme sans schéma `//…`, `\`, tabulations…), est remplacée par sa forme résolue sans eux ;
-/// toute autre ligne reste intacte (texte d'origine). Une forme que l'analyseur ne lit pas
-/// (hôte illisible…) passe en plus par la lecture textuelle `ma_core::mask_userinfo`.
-pub(crate) fn mask_credentials<'a>(
-    line: &'a str,
-    base: Option<&url::Url>,
-) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
-    match mask_parsed(line, base) {
-        Cow::Borrowed(l) => ma_core::mask_userinfo(l),
-        Cow::Owned(l) => Cow::Owned(ma_core::mask_userinfo(&l).into_owned()),
-    }
-}
-
-/// [`mask_credentials`] par l'analyseur d'URL seul.
-fn mask_parsed<'a>(line: &'a str, base: Option<&url::Url>) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Cow::Borrowed(line);
-    }
-    if !trimmed.starts_with('#') {
-        return match with_credentials(trimmed, base) {
-            Some(u) => Cow::Owned(ma_open::ott::redact(&u)),
-            None => Cow::Borrowed(line),
-        };
-    }
-    // Attributs `URI` et `…-URI`, lus par la grammaire du lecteur de playlist (guillemets suivis,
-    // espaces tolérés), morceaux illisibles compris.
-    let mut out = String::new();
-    let mut last = 0;
-    for a in ma_hls::tag_attributes(line) {
-        let name = a.name;
-        let uri_like = name.eq_ignore_ascii_case("URI")
-            || (name.len() > 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b"-URI"));
-        if !uri_like || a.value.start < last {
-            continue;
-        }
-        // Morceau illisible : la valeur entre son guillemet ouvrant et le suivant.
-        let mut v = a.value.clone();
-        if !a.quoted && line[v.clone()].starts_with('"') {
-            v.start += 1;
-            v.end = line[v.clone()].find('"').map_or(v.end, |k| v.start + k);
-        }
-        if let Some(u) = with_credentials(line[v.clone()].trim(), base) {
-            out.push_str(&line[last..v.start]);
-            out.push_str(&ma_open::ott::redact(&u));
-            last = v.end;
-        }
-    }
-    if last == 0 {
-        Cow::Borrowed(line)
-    } else {
-        out.push_str(&line[last..]);
-        Cow::Owned(out)
-    }
-}
-
-/// Emplacement du manifeste en texte (URL sans identifiants, ou chemin).
+/// Emplacement du manifeste en texte (URL telle que saisie, identifiants compris, ou chemin).
 fn location_text(m: &OttManifest) -> String {
     match &m.location {
         ma_open::Location::File(p) => p.display().to_string(),
-        ma_open::Location::Url(u) => ma_open::ott::redact(u),
+        ma_open::Location::Url(u) => ma_open::ott::shown_url(u),
         _ => String::new(),
     }
 }
@@ -1191,151 +1099,6 @@ pub(crate) fn manifest_structure(
 
 #[cfg(test)]
 mod tests {
-
-    /// Maître ouverte par une URL à identifiants : ses références relatives restent le texte du
-    /// fichier, octet pour octet (relecture de la Tâche 17b, I2).
-    #[test]
-    #[ma_trace::covers("UI.MANIFEST.01")]
-    fn manifest_text_keeps_relative_references_under_a_base_with_credentials() {
-        // Base saisie avec identifiants (maître ouverte par `https://user:pw@…`) : les références
-        // relatives restent octet pour octet ; seules celles qui portent un userinfo sont masquées.
-        let creds = url::Url::parse("https://user:pw@cdn.example/live/master.m3u8").unwrap();
-        let playlist = [
-            "#EXTM3U",
-            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"fra\",URI=\"audio/fra.m3u8\"",
-            "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"../keys/k1\"",
-            "#EXT-X-STREAM-INF:BANDWIDTH=6000000",
-            "1080p/index.m3u8",
-            "/abs/720p.m3u8",
-            "#EXT-X-STREAM-INF:BANDWIDTH=3000000",
-            "https://u2:p2@other.example/540p.m3u8",
-            "#EXT-X-I-FRAME-STREAM-INF:URI=\"//u3:p3@other.example/if.m3u8\"",
-        ];
-        let shown: Vec<String> = playlist
-            .iter()
-            .map(|l| mask_credentials(l, Some(&creds)).into_owned())
-            .collect();
-        assert_eq!(shown.len(), playlist.len());
-        assert_eq!(shown[..7], playlist[..7]);
-        for l in &playlist[..7] {
-            assert!(
-                matches!(
-                    mask_credentials(l, Some(&creds)),
-                    std::borrow::Cow::Borrowed(_)
-                ),
-                "{l}"
-            );
-        }
-        assert_eq!(shown[7], "https://other.example/540p.m3u8");
-        assert_eq!(
-            shown[8],
-            "#EXT-X-I-FRAME-STREAM-INF:URI=\"https://other.example/if.m3u8\""
-        );
-    }
-
-    /// Identifiants des références d'une playlist masqués par l'analyseur qui les résout, sous
-    /// toutes leurs formes (revue de sécurité de la Tâche 17b).
-    #[test]
-    #[ma_trace::covers("UI.MANIFEST.01")]
-    fn manifest_text_masks_credentials_as_the_resolver_reads_them() {
-        let base = url::Url::parse("https://cdn.example/live/1080p/index.m3u8").unwrap();
-        let m = |l: &str| mask_credentials(l, Some(&base)).into_owned();
-        assert_eq!(
-            m("https://user:pass@cdn.example/a.ts"),
-            "https://cdn.example/a.ts"
-        );
-        assert_eq!(
-            m("//user:pass@other.example/a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("\\\\user:pass@other.example\\a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("ht\ttps://us\ter:pa\nss@other.example/a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("http:user:pass@other.example/a.ts"),
-            "http://other.example/a.ts"
-        );
-        assert_eq!(
-            m("https://user@other.example/a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:METHOD=AES-128,URI=\"//u:p@keys.example/k1\",IV=0x01"),
-            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/k1\",IV=0x01"
-        );
-        assert_eq!(
-            m("#EXT-X-MAP:URI=\"https://u:p@cdn.example/init.mp4\",BYTERANGE=\"1@0\""),
-            "#EXT-X-MAP:URI=\"https://cdn.example/init.mp4\",BYTERANGE=\"1@0\""
-        );
-        // Sans base (chemin illisible) : la base de repli reconnaît encore les identifiants.
-        assert_eq!(
-            mask_credentials("//u:p@h.example/x.ts", None),
-            "http://h.example/x.ts"
-        );
-        // Rien à masquer : la ligne d'origine, telle quelle (sans copie).
-        for l in [
-            "seg_0412.ts",
-            "#EXTINF:6.000,",
-            "#EXT-X-MAP:URI=\"init.mp4\"",
-            "",
-            "  ",
-            "../a@b.ts",
-        ] {
-            assert!(
-                matches!(
-                    mask_credentials(l, Some(&base)),
-                    std::borrow::Cow::Borrowed(_)
-                ),
-                "{l}"
-            );
-        }
-        // Hors attribut d'URI, la lecture textuelle masque encore ce qui se lit comme une
-        // autorité (revue finale C1) : jamais d'identifiants montrés.
-        assert_eq!(
-            m("#EXT-X-KEYFORMATURI=\"//u:p@h/\""),
-            "#EXT-X-KEYFORMATURI=\"//h/\""
-        );
-        assert_eq!(m("http://u:p@[bad/x.ts"), "http://[bad/x.ts");
-        // Grammaire du lecteur : espaces, faux `URI=` dans une valeur, noms en `-URI`, illisibles.
-        assert_eq!(
-            m("#EXT-X-KEY:METHOD=AES-128, URI=\"//u:p@k.example/k\""),
-            "#EXT-X-KEY:METHOD=AES-128, URI=\"https://k.example/k\""
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:METHOD=AES-128,URI = \"//u:p@k.example/k\""),
-            "#EXT-X-KEY:METHOD=AES-128,URI = \"https://k.example/k\""
-        );
-        assert_eq!(
-            m("#EXT-X-MEDIA:NAME=\"a,URI=\",URI=\"//u:p@h.example/a.m3u8\""),
-            "#EXT-X-MEDIA:NAME=\"a,URI=\",URI=\"https://h.example/a.m3u8\""
-        );
-        assert_eq!(
-            m("#EXT-X-DATERANGE:ID=\"ad\",X-ASSET-URI=\"https://u:p@ads.example/x.m3u8\""),
-            "#EXT-X-DATERANGE:ID=\"ad\",X-ASSET-URI=\"https://ads.example/x.m3u8\""
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:URI=\"//u:p@k.example/k\" junk"),
-            "#EXT-X-KEY:URI=\"https://k.example/k\" junk"
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:URI=\"//u:p@k.example/k"),
-            "#EXT-X-KEY:URI=\"https://k.example/k"
-        );
-        assert_eq!(
-            m("  #EXT-X-MAP:URI=\"https:/u:p@cdn.example/i.mp4\""),
-            "  #EXT-X-MAP:URI=\"https://cdn.example/i.mp4\""
-        );
-        // Ligne hostile de 1 Mio : parcours linéaire.
-        let long = format!("#EXT-X-FOO:{}", "URI=\"a\",".repeat(150_000));
-        let t = std::time::Instant::now();
-        assert_eq!(mask_credentials(&long, Some(&base)), long.as_str());
-        assert!(t.elapsed() < std::time::Duration::from_secs(5));
-    }
 
     use super::*;
 
