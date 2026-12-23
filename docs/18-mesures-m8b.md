@@ -37,7 +37,36 @@ Exécutions (décodage matériel VA-API dans les 9) :
 
 Le 1er tour suit le banc de la fenêtre (charge 9,0) : les deux indexations y sont lentes (`mp4_long` 707 ms) ; la médiane l'écarte.
 
-**PERF.MP4.OPEN.01, indexation : échoué de peu, dans les trois campagnes.** 12,8 %, 10,6 % puis 10,6 % (§4) ; une exécution isolée avant les campagnes (charge 5,0) donnait 63 contre 660 ms, soit 9,6 %. Pas de reprise pour cause de charge. Lecture : l'index du MP4 se construit à partir des tables, mais lit encore la tête de chaque échantillon (type d'image, point d'accès, images de tête : 5 750 lectures dispersées dans 773 Mo) ; une part fixe d'environ 30 ms (base temporaire, pistes, contrôle du `moov`) s'y ajoute, celle que montre la variante de `hls_cmaf` (250 images, 32 à 38 ms). Le TS, lu d'un trait depuis le cache de pages, s'indexe en 0,65 s. Le contrôle du `moov` (`check_movie`) ne pèse rien ici (5 750 échantillons ; environ 0,45 s à 8 millions, Tâche 11). PERF.MP4.OPEN.01 reste `validated`.
+**PERF.MP4.OPEN.01, indexation : échoué de peu, dans les trois campagnes.** 12,8 %, 10,6 % puis 10,6 % (§4) ; une exécution isolée avant les campagnes (charge 5,0) donnait 63 contre 660 ms, soit 9,6 %. Pas de reprise pour cause de charge. Lecture : l'index du MP4 se construit à partir des tables, mais lit encore la tête de chaque échantillon (type d'image, point d'accès, images de tête : 5 750 lectures dispersées dans 773 Mo) ; une part fixe d'environ 30 ms (base temporaire, pistes, contrôle du `moov`) s'y ajoute, celle que montre la variante de `hls_cmaf` (250 images, 32 à 38 ms). Le TS, lu d'un trait depuis le cache de pages, s'indexe en 627,4 ms (médiane). Le contrôle du `moov` (`check_movie`) ne pèse rien ici (5 750 échantillons) ; au budget de 8 millions d'échantillons, voir §2.1. PERF.MP4.OPEN.01 reste `validated` : voir §2.2 pour la tentative d'optimisation (Ruling 44).
+
+### 2.1 `check_movie` au budget de 8 millions d'échantillons (Ruling 47, report de la Tâche 11)
+
+Test ignoré `check_movie_cost_at_sample_budget` (`crates/ma-bmff/tests/check_movie.rs`), en release : vidéo synthétique de 8 000 000 échantillons d'un octet (`Limits::max_samples`), décalages de composition d'un GOP I P B B (`ctts` non constante), synchrone 1 sur 8 ; fichier de 112 000 630 octets. Arbre, film et tables lus hors mesure ; `check_movie` seul, 3 exécutions.
+
+```
+timeout 1800 cargo test --release -p ma-bmff --test check_movie -- --ignored --nocapture check_movie_cost_at_sample_budget
+check_movie : 8000000 échantillons, fichier de 112000630 octets ; 3 exécutions [214.2, 227.8, 240.4] ms, médiane 227.8 ms (28.5 ns par échantillon)
+```
+
+Coût avant la 1re image d'un film au budget maximal : **environ 0,23 s** (estimation de la Tâche 11 : 0,45 s, à 54 ns par échantillon sur `mp4_long`). Charge à 1 min au lancement : 0,33.
+
+### 2.2 Optimisation tentée de l'indexation (Ruling 44), puis nouvelle mesure
+
+- **Lectures groupées des têtes voisines** (dans l'esprit des lectures distantes groupées jusqu'à 1 Mio de la Tâche 17) : essai sur `mp4_long`, séries locales acceptant un écart de 256 Kio entre têtes (au plus 1 Mio par lecture) contre l'état actuel (une lecture de 4 Kio par tête quand les échantillons ne sont pas contigus). Trois paires alternées (charge 4,5 à 3,6) : indexation **65,2 / 92,9 / 67,3 ms** sans groupement contre **579,8 / 139,8 / 138,8 ms** avec. Les têtes de `mp4_long` sont espacées d'environ 120 Kio (une image 720p à 25 Mb/s) : grouper lit environ 30 fois plus d'octets que les têtes elles-mêmes, et la copie coûte plus que les appels `pread` évités (5 921 lectures de 4 Kio relevées par `strace`). **Essai abandonné**, code inchangé.
+- **Schéma de la base en une seule transaction** (part fixe de chaque ouverture : environ 50 instructions validées une à une) : commité (02d917a) sur un premier essai de 3 paires qui semblait gagner 14 ms, puis **retiré** (7b030d8) : 4 paires alternées A/B ne montrent pas d'écart au-delà du bruit (`mp4_long` 65,6 / 72,3 / 69,9 / 67,6 ms sans, 70,0 / 63,3 / 66,7 / 66,9 ms avec ; part fixe de `hls_cmaf` v0 32 à 36 ms des deux côtés).
+- **Nouvelle mesure** (`cargo xtask measure --only PERF.MP4.OPEN.01`, commit 7b030d8, copie propre, code de l'index identique à celui de la campagne du §2 ; charge 6,4 / 5,4 / 5,2 avant les tours) :
+
+| Tour | `mp4_long` 1re image / index | `ts_cbr25_loop` 1re image / index | `hls_cmaf` v0 index |
+|---|---|---|---|
+| 1 | 55,6 / 138,4 ms | 143,4 / 1 098,8 ms | 35,0 ms |
+| 2 | 42,8 / 65,3 ms | 135,2 / 619,0 ms | 38,8 ms |
+| 3 | 40,1 / 65,5 ms | 138,6 / 630,8 ms | 39,8 ms |
+
+  Médianes : 1re image **42,8 ms** (tenu) ; indexation 65,5 contre 630,8 ms, **10,4 %** (< 10 % : **échoué**). Une mesure intermédiaire au commit 39b96fb (avec le schéma en transaction ; charge 4,6 / 4,1 / 3,5) donnait 43,4 ms et 11,5 % (77,2 contre 669,9 ms).
+
+`target/measure/results.json` ne garde plus que cette mesure : une passe `--only` sur un autre commit remplace le fichier. Les résultats de la campagne complète du §3 (commit 475c80f) n'y sont plus, et le code a changé depuis. Une campagne complète est à refaire après la vague de correction finale de la branche.
+
+**Bilan** : cinq mesures entre 10,4 et 12,8 %, une exécution isolée à 9,6 %. Le seuil n'est pas tenu ; PERF.MP4.OPEN.01 reste `validated`. Ce qui reste : environ 35 ms fixes (création de la base temporaire, pistes, contrôle du `moov`, communs à toute ouverture) et environ 30 ms pour les 5 750 têtes ; sur un fichier de cette taille, la part fixe seule fait déjà 5,5 % de l'indexation du TS.
 
 ## 3. Campagne complète : exigences du MVP et de M8a (commit 475c80f)
 
@@ -91,6 +120,6 @@ Charge à 1 min avant les paires : 4,15 ; 3,82 ; 3,46. L'écart de la Tâche 7 n
 
 - Lecture des fichiers ISO BMFF : MP4, MOV, M4A, fMP4 et CMAF (H.264 et HEVC), arbre des boîtes (onglet Boîtes), pistes, échantillons et fragments, contrôles de conformité du MP4 ; fragment seul (`.m4s`) ouvert avec son segment d'initialisation ; contenu chiffré (CENC) signalé, non décodé.
 - HLS sur fMP4/CMAF (`EXT-X-MAP`), en plus du HLS sur TS de M8a ; événements `emsg` et ID3.
-- Ouverture par URL d'un fichier TS ou MP4 servi par un serveur qui ne lit pas les plages, sans `HEAD` ou sans longueur (retour sur la 0.9.0 : « Ressource trop grande pour être lue d'un bloc » pour un TS d'un serveur local) ; au-delà de 64 Mio sans plages, message qui propose de télécharger le fichier.
+- Ouverture par URL d'un fichier TS ou MP4 servi par un serveur sans `HEAD`, sans longueur, qui lit les plages sans les annoncer (`Accept-Ranges` absent), ou qui ne lit pas les plages (jusqu'à 64 Mio) : retour sur la 0.9.0, « Ressource trop grande pour être lue d'un bloc » pour un TS d'un serveur local. Un fichier de plus de 64 Mio sur un serveur qui ignore les plages (`python -m http.server`, par exemple) reste refusé ; le message propose de le télécharger.
 - MP4 dont des images ont le même instant de présentation (concaténations) : navigation sans « Image non identifiable ».
 - Mesures : campagne complète refaite (§3), absente de la 0.9.0.
