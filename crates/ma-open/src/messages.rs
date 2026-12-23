@@ -397,6 +397,22 @@ pub(crate) const MP4_EVENT_SAMPLE_TOO_LARGE: MsgDef = MsgDef {
     params: &["track", "sample", "size", "limit"],
 };
 
+/// Information : fragment fMP4 ouvert seul, sans son segment d'initialisation (MP4.FRAG.01) ;
+/// boîtes, fragments et événements lus, aucune image ; `tracks` : `track_ID` de ses `tfhd`
+/// (nombres séparés par « , »).
+pub(crate) const MP4_FRAGMENT_NO_INIT: MsgDef = MsgDef {
+    id: "mp4-fragment-no-init",
+    params: &["tracks"],
+};
+
+/// Segment d'initialisation désigné refusé (`OpenError::InitIncompatible`) : `reason` vaut
+/// `not-init`, `unknown-track`, `codec` ou `unreadable` (`InitMismatch::reason`) ; `track` : piste
+/// du fragment en cause (`unknown-track`, `codec`).
+pub(crate) const MP4_INIT_INCOMPATIBLE: MsgDef = MsgDef {
+    id: "mp4-init-incompatible",
+    params: &["reason", "track"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -452,6 +468,8 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_EVENT_BYTES_CAPPED,
     MP4_EVENT_SAMPLE_INVALID,
     MP4_EVENT_SAMPLE_TOO_LARGE,
+    MP4_FRAGMENT_NO_INIT,
+    MP4_INIT_INCOMPATIBLE,
 ];
 
 #[cfg(test)]

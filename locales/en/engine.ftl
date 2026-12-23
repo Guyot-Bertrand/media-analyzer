@@ -582,6 +582,13 @@ mp4-events-unsettled = Analyzer limit reached: more than { $limit } MP4 events a
 mp4-event-bytes-capped = Analyzer limit reached: more than { $limit } bytes of event track samples read in the file; the following samples are not read and their events are not recorded.
 mp4-event-sample-invalid = Event track { $track }: sample { $sample } cannot be read (box other than emib or emeb, truncated, or string without terminator); its events are not recorded.
 mp4-event-sample-too-large = Analyzer limit reached: sample { $sample } of event track { $track } is { $size } bytes, beyond the { $limit } bytes read at most; its events are not recorded.
+mp4-fragment-no-init = Fragment opened without its initialization segment: its boxes, fragments and events are read, but no picture can be without it (track(s) { $tracks }). Designate its initialization segment to see the pictures.
+mp4-init-incompatible = Initialization segment refused: { $reason ->
+        [not-init] it is not an initialization segment (no moov at its start).
+        [unknown-track] track { $track } of the fragment is not declared in it.
+        [codec] the video codec of track { $track } is not supported.
+       *[unreadable] it could not be read (too large, cut or unreadable).
+    } The fragment stays open.
 mp4-sample-limit = Analyzer limit reached on track { $track }: { $limit } samples read out of { $announced } announced; the rest is not read.
 mp4-box-read-limit = Box too large to be read whole ({ $size } bytes): only the first { $limit } bytes are used.
 mp4-count-limit = Analyzer limit reached ({ $kind ->

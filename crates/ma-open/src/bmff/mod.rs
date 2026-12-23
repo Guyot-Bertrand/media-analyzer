@@ -5,7 +5,8 @@
 //!
 //! Fichier non fragmenté (Tâches 8 et 9 de M8b) et film fragmenté (fMP4, CMAF ; Tâche 10) : les
 //! fragments sont lus un à un après le `moov` et versés aux pistes ([`media`]), chacun listé
-//! ([`FragmentList`]) ; un fragment seul vient ensuite (Tâche 16). Une piste vidéo de codec non
+//! ([`FragmentList`]) ; un fragment seul (sans `moov`) s'ouvre sans image, et se rouvre avec
+//! un init désigné (module `fragment_only`, Tâche 16). Une piste vidéo de codec non
 //! pris en charge est signalée (`mp4-codec-unsupported`) et listée comme piste `VideoOther`. Les
 //! pistes audio, de sous-titres et de données ont leurs unités, tirées des tables ou des
 //! fragments ([`tracks`]), alignées par période ([`align`]) ; un fichier sans vidéo lue (`.m4a`)
@@ -19,6 +20,7 @@ mod align;
 mod annexb;
 mod bytes;
 mod events;
+mod fragment_only;
 mod fragments;
 mod head;
 mod index;
@@ -30,6 +32,10 @@ mod tracks;
 
 pub use annexb::{AnnexBError, to_annex_b};
 pub use events::{EMSG_TRACK, MAX_MP4_EVENTS};
+pub use fragment_only::{
+    FragmentOnly, InitMismatch, MAX_CHECKED_FRAGMENTS, MAX_LISTED, MAX_LONE_TRACKS, suggest_init,
+};
+pub(crate) use fragment_only::{check_init, fragment_tracks};
 pub use fragments::{FragmentList, FragmentRow, MAX_FRAGMENTS};
 pub use head::HEAD_BYTES;
 pub use index::{BMFF_RECORD_BYTES, BmffIndex, BmffSample};

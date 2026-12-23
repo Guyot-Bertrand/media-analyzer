@@ -22,13 +22,14 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use ma_core::{Codec, FrameEntry, Leading, PictureType, Progress, Signal};
 use ma_es::{AuMeta, NalLeading, ParamSet, RapClass, rap_kind};
 use ma_store::{Detail, FrameIndex, ReadLane, Store, StoreError};
 
+use super::fragment_only::FragmentOnly;
 use super::head::EntryConf;
 use super::reader::BmffKind;
 
@@ -229,6 +230,8 @@ pub struct BmffIndex {
     kind: RwLock<Option<BmffKind>>,
     /// Vidéo par défaut, choisie après la lecture du `moov` ([`Self::set_default_video`]).
     default_video: RwLock<Option<u32>>,
+    /// Fragment ouvert seul, posé à la fin de la lecture de ses fragments (Tâche 16).
+    fragment_only: OnceLock<FragmentOnly>,
 }
 
 impl BmffIndex {
@@ -249,7 +252,20 @@ impl BmffIndex {
             changed: Signal::new(),
             kind: RwLock::new(None),
             default_video: RwLock::new(None),
+            fragment_only: OnceLock::new(),
         }
+    }
+
+    /// Fragment ouvert seul : posé une fois par l'indexeur, après la lecture de ses fragments.
+    pub(crate) fn set_fragment_only(&self, f: FragmentOnly) {
+        let _ = self.fragment_only.set(f);
+    }
+
+    /// Fragment ouvert seul ([`super::BmffKind::Fragment`]) : `None` pour un autre fichier, et
+    /// avant la fin de la lecture de ses fragments.
+    #[must_use]
+    pub fn fragment_only(&self) -> Option<&FragmentOnly> {
+        self.fragment_only.get()
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Shared> {

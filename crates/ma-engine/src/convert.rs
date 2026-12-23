@@ -947,7 +947,11 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
             net: None,
         },
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
-        OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
+        // `InitIncompatible` : rendu par `Registry::open_with_init` seulement, que le moteur
+        // n'appelle pas encore ; la Tâche 17 de M8b en fait `mp4-init-incompatible`.
+        OpenError::Unrecognized | OpenError::InitIncompatible(_) => {
+            unsupported(UnsupportedReason::Unrecognized)
+        }
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),
         OpenError::Io(e) => io_error(e),
         OpenError::Workspace(e) => workspace_error(e),

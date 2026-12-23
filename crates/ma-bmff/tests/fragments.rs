@@ -359,6 +359,10 @@ fn lone_fragment_reads_without_moov() {
     assert!(t.samples[0].sync);
     assert!(t.samples.iter().all(|s| s.duration == 512 && s.size > 0));
     assert!(f.findings.is_empty(), "{:?}", f.findings);
+    // Carry M1 (Tâche 5) : sans `ftyp` ni `moov`, ce n'est pas un MOV.
+    let (_, lone) = open(&bytes);
+    assert!(lone.ftyp.is_none() && lone.moov.is_none());
+    assert!(!lone.mov);
     // Avec l'init de la représentation : mêmes échantillons.
     let init = std::fs::read(corpus_annex("frag_lone", "frag_lone_init.mp4")).unwrap();
     let (_, m) = open(&init);

@@ -1,7 +1,8 @@
 //! Film : marques (`ftyp`), en-tête (`mvhd`), pistes (`tkhd`, `elst`, `mdhd`, `hdlr`, entrées
 //! d'échantillon), tirés de l'arbre des boîtes.
 //!
-//! MOV : `mov` est vrai si `ftyp` est absent ou de marque majeure `QuickTime` (« qt  »). Les
+//! MOV : `mov` est vrai si `ftyp` est de marque majeure `QuickTime` (« qt  »), ou absent devant
+//! un `moov` (un fragment seul, sans `ftyp` ni `moov`, n'est pas un MOV : carry M1). Les
 //! atomes `QuickTime` (`wide`, `free`, `skip`, `pnot`, description de son v1/v2, `wave`, `meta`
 //! sans version) sont pris en charge par l'arbre ; les champs lus ici sont communs aux deux.
 //! Lecture tolérante : un champ coupé garde sa valeur par défaut (0, vide, `None`).
@@ -122,7 +123,7 @@ pub struct Track {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Movie {
     pub ftyp: Option<Brands>,
-    /// MOV : `ftyp` absent ou de marque majeure « qt  ».
+    /// MOV : `ftyp` de marque majeure « qt  », ou absent devant un `moov` (voir le module).
     pub mov: bool,
     /// Timescale et durée de `mvhd` (0 sans `moov`).
     pub timescale: u32,
@@ -617,8 +618,11 @@ pub fn parse_movie(
     };
     let ftyp =
         head(src, tree, root(b"ftyp"), limits.max_config_bytes)?.and_then(|b| Brands::parse(&b));
-    let quicktime = ftyp.as_ref().is_none_or(Brands::is_qt);
     let moov_node = root(b"moov");
+    let quicktime = match &ftyp {
+        Some(b) => b.is_qt(),
+        None => moov_node.is_some(),
+    };
     let mut movie = Movie {
         ftyp,
         mov: quicktime,

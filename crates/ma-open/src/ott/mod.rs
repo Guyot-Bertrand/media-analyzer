@@ -70,7 +70,7 @@ pub use hls::{
     HLS_READER, HlsReader, MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS,
     SEGMENTS_SUB_FAMILY, VARIANT_SUB_FAMILY, manifest_media, open_manifest,
 };
-pub(crate) use hls::{LostSegments, open_variant, report};
+pub(crate) use hls::{LostSegments, open_single_fmp4, open_variant, report};
 pub use ma_hls::{ByteRange, RenditionKind};
 pub use manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 pub use reconstruct::{

@@ -43,7 +43,8 @@ mod task;
 
 pub use bmff::{
     AnnexBError, BMFF_RECORD_BYTES, BmffAuSource, BmffKind, BmffMedia, BmffReader, BmffSample,
-    EMSG_TRACK, FragmentList, FragmentRow, MAX_FRAGMENTS, MAX_MP4_EVENTS, detect_bmff, to_annex_b,
+    EMSG_TRACK, FragmentList, FragmentOnly, FragmentRow, InitMismatch, MAX_FRAGMENTS,
+    MAX_MP4_EVENTS, detect_bmff, suggest_init, to_annex_b,
 };
 pub use check::{CheckError, SyntaxAnalysis};
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};

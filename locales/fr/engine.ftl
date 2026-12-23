@@ -582,6 +582,13 @@ mp4-events-unsettled = Limite de l'analyseur atteinte : plus de { $limit } évé
 mp4-event-bytes-capped = Limite de l'analyseur atteinte : plus de { $limit } octets d'échantillons de pistes d'événements lus dans le fichier ; les échantillons suivants ne sont pas lus, leurs événements pas relevés.
 mp4-event-sample-invalid = Piste d'événements { $track } : l'échantillon { $sample } est illisible (boîte autre que emib ou emeb, coupée, ou chaîne sans terminateur) ; ses événements ne sont pas relevés.
 mp4-event-sample-too-large = Limite de l'analyseur atteinte : l'échantillon { $sample } de la piste d'événements { $track } fait { $size } octets, au-delà de { $limit } octets lus au plus ; ses événements ne sont pas relevés.
+mp4-fragment-no-init = Fragment ouvert sans son segment d'initialisation : ses boîtes, ses fragments et ses événements sont lus, mais aucune image ne peut l'être sans lui (piste(s) { $tracks }). Désignez son segment d'initialisation pour voir les images.
+mp4-init-incompatible = Segment d'initialisation refusé : { $reason ->
+        [not-init] ce n'est pas un segment d'initialisation (aucun moov en tête).
+        [unknown-track] la piste { $track } du fragment n'y est pas déclarée.
+        [codec] le codec vidéo de la piste { $track } n'est pas pris en charge.
+       *[unreadable] il n'a pas pu être lu (trop grand, coupé ou illisible).
+    } Le fragment reste ouvert.
 mp4-sample-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } échantillons lus sur { $announced } annoncés ; la suite n'est pas lue.
 mp4-box-read-limit = Boîte trop grande pour être lue en entier ({ $size } octets) : seuls les { $limit } premiers octets sont exploités.
 mp4-count-limit = Limite de l'analyseur atteinte ({ $kind ->

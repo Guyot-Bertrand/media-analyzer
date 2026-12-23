@@ -985,7 +985,8 @@ pub(crate) fn open_variant(
     }
     if fmp4 {
         let extras = BmffExtras {
-            ott: ott(Some(Arc::clone(&table))),
+            table: Arc::clone(&table),
+            ott: Some(ott(Some(Arc::clone(&table)))),
             session: input.cancel,
             soft_boundaries: soft_boundaries(&table, before),
         };
@@ -1089,6 +1090,65 @@ fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKi
         }
     }
     detected(&head, base).ok_or(OpenError::Unrecognized)
+}
+
+/// Plan d'un seul segment (MP4.FRAG.01) : le fragment `fragment` précédé de l'init `init`, sans
+/// playlist (segment 0, ligne 0, aucune durée déclarée, aucune clé).
+pub(crate) fn single_segment_plan(fragment: Url, init: Url) -> (Vec<SegmentPlan>, Vec<InitPlan>) {
+    let seg = SegmentPlan {
+        seq: 0,
+        uri: fragment,
+        origin: SegmentOrigin::Listed { line: 0 },
+        declared_start: None,
+        declared_duration: None,
+        byterange: None,
+        discontinuity: false,
+        key: None,
+        init: Some(0),
+    };
+    (
+        vec![seg],
+        vec![InitPlan {
+            uri: init,
+            byterange: None,
+        }],
+    )
+}
+
+/// Fragment seul rouvert avec l'init désigné (`Registry::open_with_init`) : variante d'un seul
+/// segment ([`single_segment_plan`]) lue par le lecteur BMFF `bmff`, sans partie OTT (aucun
+/// manifeste) ; ressource segmentée sur le résolveur, le cache et le jeton de `input`.
+///
+/// # Errors
+/// `Abandoned` (jeton levé), celles du dimensionnement et de [`probe_bmff`].
+pub(crate) fn open_single_fmp4(
+    bmff: &BmffReader,
+    fragment: Url,
+    init: Url,
+    input: VariantInput,
+    store: Arc<Store>,
+) -> Result<Box<dyn MediaFile>, OpenError> {
+    let (plan, inits) = single_segment_plan(fragment, init);
+    let built = SegmentedSource::build_with_inits(
+        plan,
+        inits,
+        Arc::clone(&input.resolver),
+        Arc::clone(&input.cache),
+        Arc::new(Identity),
+        Arc::clone(&input.cancel),
+    );
+    let (src, table) = match built {
+        Ok(b) => b,
+        Err(_) if input.cancel.load(Ordering::SeqCst) => return Err(OpenError::Abandoned),
+        Err(e) => return Err(open_error(e)),
+    };
+    let extras = BmffExtras {
+        table: Arc::clone(&table),
+        ott: None,
+        session: input.cancel,
+        soft_boundaries: Arc::from([]),
+    };
+    open_fmp4(src, &table, (input.workspace, extras), store, bmff)
 }
 
 /// Variante fMP4 lue par le lecteur BMFF `bmff` : tête ([`probe_bmff`]), puis indexation de la

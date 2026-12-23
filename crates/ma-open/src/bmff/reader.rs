@@ -102,6 +102,12 @@ fn moov_has_mvex(head: &[u8], moov: &Top) -> bool {
 /// `prft`, `uuid`, à taille cohérente ; on suit jusqu'à 4 boîtes dans la tête (MOV sans `ftyp` :
 /// `free` puis `mdat` ou `moov`). Sans `ftyp`, il faut un `moov`, un `mdat` ou une boîte de
 /// fragment parmi les boîtes suivies (un `free` seul ne suffit pas).
+///
+/// **Fragment seul** ([`BmffKind::Fragment`], Tâche 16) : un `moof` suivi sans `moov` avant lui
+/// (quelle que soit la 1re boîte, `ftyp` compris), ou une 1re boîte de segment (`styp`, `sidx`,
+/// `emsg`, `prft`) sans `moov` suivi. Décidé avant le MOV : `free` puis `moof` et `mdat` est un
+/// fragment, pas un MOV sans `ftyp` (carry M1 de la Tâche 5). Un `moov` au-delà de la tête est
+/// vu par l'indexation (`super::media`).
 #[must_use]
 pub fn detect_bmff(head: &[u8]) -> Option<BmffKind> {
     let mut seen: Vec<Top> = Vec::new();
@@ -122,7 +128,19 @@ pub fn detect_bmff(head: &[u8]) -> Option<BmffKind> {
     }
     let first = seen.first()?;
     let has = |k: &[u8; 4]| seen.iter().any(|t| &t.kind == k);
-    let fragmented = has(b"moof")
+    let rank = |k: &[u8; 4]| seen.iter().position(|t| &t.kind == k);
+    let first_moof = rank(b"moof");
+    let first_film = rank(b"moov");
+    // `moof` sans `moov` avant lui, ou tête de segment sans `moov` : fragment seul.
+    let lone = match (first_moof, first_film) {
+        (Some(f), m) => m.is_none_or(|m| m > f),
+        (None, Some(_)) => false,
+        (None, None) => matches!(&first.kind, b"styp" | b"sidx" | b"emsg" | b"prft"),
+    };
+    if lone {
+        return Some(BmffKind::Fragment);
+    }
+    let fragmented = first_moof.is_some()
         || seen
             .iter()
             .any(|t| &t.kind == b"moov" && moov_has_mvex(head, t));
@@ -137,13 +155,17 @@ pub fn detect_bmff(head: &[u8]) -> Option<BmffKind> {
                 BmffKind::Mp4
             })
         }
-        b"styp" | b"sidx" | b"moof" | b"emsg" | b"prft" => Some(BmffKind::Fragment),
+        // Tête de segment devant un `moov` (forme rare) : film, fragmenté d'après son `mvex`.
+        b"styp" | b"sidx" | b"emsg" | b"prft" => Some(if fragmented {
+            BmffKind::Fragmented
+        } else {
+            BmffKind::Mp4
+        }),
         _ if has(b"moov") || has(b"mdat") => Some(if fragmented {
             BmffKind::Fragmented
         } else {
             BmffKind::Mov
         }),
-        _ if has(b"moof") => Some(BmffKind::Fragment),
         _ => None,
     }
 }
@@ -254,6 +276,62 @@ mod tests {
         let mut lone = boxed(*b"styp", b"msdh\0\0\0\0msdh");
         lone.extend(boxed(*b"moof", &[]));
         assert_eq!(detect_bmff(&lone), Some(BmffKind::Fragment));
+    }
+
+    /// Carry M1 (Tâche 5) : un fragment seul n'est jamais pris pour un MOV, quelle que soit sa
+    /// 1re boîte ; un `moov` avant le 1er `moof` fait un film.
+    #[test]
+    fn lone_fragment_is_never_a_mov() {
+        let moof = boxed(*b"moof", &boxed(*b"mfhd", &[0; 8]));
+        let mdat = boxed(*b"mdat", &[0; 16]);
+        let cat = |parts: &[&[u8]]| parts.concat();
+        // `free` (ou `uuid`) puis `moof` et `mdat`, sans `ftyp` : fragment, pas MOV.
+        let free = boxed(*b"free", &[0; 8]);
+        assert_eq!(
+            detect_bmff(&cat(&[&free, &moof, &mdat])),
+            Some(BmffKind::Fragment)
+        );
+        let uuid = boxed(*b"uuid", &[0; 16]);
+        assert_eq!(
+            detect_bmff(&cat(&[&uuid, &moof, &mdat])),
+            Some(BmffKind::Fragment)
+        );
+        // `moof` en tête, `mdat` ensuite.
+        assert_eq!(detect_bmff(&cat(&[&moof, &mdat])), Some(BmffKind::Fragment));
+        // `ftyp` puis `moof` sans `moov` : fragment (segment CMAF à `ftyp`).
+        let ftyp = boxed(*b"ftyp", b"cmfc\0\0\0\0cmfc");
+        assert_eq!(
+            detect_bmff(&cat(&[&ftyp, &moof, &mdat])),
+            Some(BmffKind::Fragment)
+        );
+        // `sidx` seul (`moof` hors de la tête) : fragment.
+        let sidx = boxed(*b"sidx", &[0; 24]);
+        assert_eq!(detect_bmff(&sidx), Some(BmffKind::Fragment));
+        // `moof` après un `moov` : film fragmenté ; `moov` après le `moof` : fragment.
+        let film = boxed(*b"moov", &[]);
+        assert_eq!(
+            detect_bmff(&cat(&[&ftyp, &film, &moof, &mdat])),
+            Some(BmffKind::Fragmented)
+        );
+        assert_eq!(
+            detect_bmff(&cat(&[&free, &film, &moof])),
+            Some(BmffKind::Fragmented)
+        );
+        assert_eq!(
+            detect_bmff(&cat(&[&moof, &mdat, &film])),
+            Some(BmffKind::Fragment)
+        );
+        // `styp` devant un `moov` sans `mvex` : film non fragmenté, pas MOV.
+        let styp = boxed(*b"styp", b"msdh\0\0\0\0msdh");
+        assert_eq!(
+            detect_bmff(&cat(&[&styp, &film, &mdat])),
+            Some(BmffKind::Mp4)
+        );
+        // MOV sans `ftyp` : toujours MOV.
+        assert_eq!(
+            detect_bmff(&cat(&[&free, &film, &mdat])),
+            Some(BmffKind::Mov)
+        );
     }
 
     #[test]

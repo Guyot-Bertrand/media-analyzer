@@ -80,12 +80,23 @@
 //!   fragmenté : `mvex` hors de la tête, ou `moof` vu dans la tête sans `mvex`) ; avant, forme vue
 //!   dans la tête.
 //!
+//! # Fragment seul (MP4.FRAG.01, Tâche 16)
+//!
+//! Tête sans `moov` avant le 1er `moof` (`BmffKind::Fragment`) : un `moov` de premier niveau
+//! trouvé avant le 1er `moof` au-delà de la tête (en-têtes seuls) fait lire un film ; sinon les
+//! fragments sont lus sans film (`FragmentReader::new(None)`, `FragmentChecker::new(None, _)`),
+//! liste des fragments et événements publiés (rangés sans image), aucune vidéo par défaut, puis
+//! `FragmentOnly` et `mp4-fragment-no-init` (information). Le fichier s'ouvre sans image
+//! (`opens_without_video`). Une variante dont la tête est un fragment (init absent) garde le
+//! chemin du film.
+//!
 //! # Fermeture
 //!
 //! Comme les autres lecteurs : `close` annule la passe sans l'attendre et supprime la base ; les
 //! sources d'AU gardent la base vivante tant qu'elles vivent.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -114,6 +125,7 @@ use super::events::{
     EventNotice, MAX_EVENT_BYTES, MAX_EVENT_SAMPLE, MAX_MP4_EVENTS, MAX_UNSETTLED, Mp4Events,
     emsg_time,
 };
+use super::fragment_only::{FragmentOnly, MAX_LONE_TRACKS, suggest_init};
 use super::fragments::{FragmentList, FragmentRow};
 use super::head::{EntryConf, MAX_HEAD_UNITS, Span, head_of, run_end, window_end};
 use super::index::{BmffIndex, BmffSample, EntryBuilder, MAX_PENDING, TrackConf};
@@ -124,7 +136,7 @@ use super::tracks::{EventTrack, Follower, OtherPlan, classify};
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
     MP4_CODEC_UNSUPPORTED, MP4_ENCRYPTED, MP4_EVENT_BYTES_CAPPED, MP4_EVENT_SAMPLE_INVALID,
-    MP4_EVENT_SAMPLE_TOO_LARGE, MP4_EVENTS_CAPPED, MP4_EVENTS_UNSETTLED,
+    MP4_EVENT_SAMPLE_TOO_LARGE, MP4_EVENTS_CAPPED, MP4_EVENTS_UNSETTLED, MP4_FRAGMENT_NO_INIT,
     MP4_FRAGMENTS_WITHOUT_MVEX, MP4_HEAD_UNITS_LIMIT, MP4_INIT_CHANGE_TRACK, MP4_NO_VIDEO,
     MP4_PARAM_SETS_LIMIT, MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID,
     MP4_SAMPLES_BEYOND_FILE, MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER,
@@ -132,7 +144,9 @@ use crate::messages::{
 };
 use crate::ott::{LostSegments, OttMedia, SegmentTable};
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
-use crate::registry::{AlignError, FormatKind, FrameInfo, Input, MediaFile, OpenError, VideoTrack};
+use crate::registry::{
+    AlignError, FormatKind, FrameInfo, Input, Location, MediaFile, OpenError, VideoTrack,
+};
 use crate::syntax::SyntaxAccess;
 
 /// Images du 1er lot publié.
@@ -363,7 +377,7 @@ fn find_moov(bytes: &mut BmffBytes<'_>, limits: &Limits) -> Result<Option<(u64, 
 /// Piste vidéo prise en charge : codec (celui de la 1re entrée prise en charge) et entrées
 /// (une entrée d'un autre codec n'est pas utilisable) ; `Err(format)` pour une vidéo d'un autre
 /// codec.
-fn video_conf(track: &Track) -> Result<TrackConf, [u8; 4]> {
+pub(super) fn video_conf(track: &Track) -> Result<TrackConf, [u8; 4]> {
     let parsed: Vec<(Option<Codec>, EntryConf)> = track
         .entries
         .iter()
@@ -843,6 +857,13 @@ struct Pass<'a> {
     soft: Arc<[u64]>,
     /// Pistes d'un nouvel init absentes du film, déjà signalées (une fois chacune).
     unknown_tracks: HashSet<u32>,
+    /// Fragment seul vu dans la tête (`BmffKind::Fragment`).
+    lone: Option<Lone>,
+    /// Passe d'un fragment seul : pistes de ses `tfhd` (au plus `MAX_LONE_TRACKS`).
+    lone_tracks: Option<Vec<u32>>,
+    /// Forme de la tête à corriger après la lecture du `moov` (fragment seul dont un `moov`
+    /// précède le 1er `moof` au-delà de la tête).
+    relabel: bool,
 }
 
 /// Borne de l'espace de travail d'un MP4 ou d'une variante fMP4 (`WORK.MAX.01`, comme
@@ -1540,6 +1561,7 @@ impl Pass<'_> {
                 cur.start = start;
             }
             self.place_emsg(&frag.emsg, period, cur.start, reference.map(|r| r.1));
+            self.note_lone_tracks(&frag);
             push_trafs(
                 std::mem::take(&mut frag.trafs),
                 (period, frag.index.saturating_add(1)),
@@ -1561,6 +1583,19 @@ impl Pass<'_> {
             self.warn(finding_message(f, &self.declared));
         }
         Ok(())
+    }
+
+    /// Fragment seul : pistes des `traf` de `frag` retenues (ordre d'apparition, au plus
+    /// [`MAX_LONE_TRACKS`]).
+    fn note_lone_tracks(&mut self, frag: &Fragment) {
+        let Some(tracks) = &mut self.lone_tracks else {
+            return;
+        };
+        for t in &frag.trafs {
+            if !tracks.contains(&t.track_id) && tracks.len() < MAX_LONE_TRACKS {
+                tracks.push(t.track_id);
+            }
+        }
     }
 
     /// Contrôles de suite du fragment `frag` (frontière `at`). 1er fragment d'un segment qui
@@ -2267,6 +2302,13 @@ struct PassSettings {
     fragmented: bool,
     guard: Option<WorkspaceGuard>,
     soft: Arc<[u64]>,
+    /// Fragment seul (voir `Pass::lone`).
+    lone: Option<Lone>,
+}
+
+/// Fragment seul vu dans la tête : init suggéré dans son dossier (fragment local).
+struct Lone {
+    suggested_init: Option<PathBuf>,
 }
 
 /// Passe d'indexation (voir le module) ; les messages vont dans `Store::message_sink()` (ceux
@@ -2302,6 +2344,9 @@ fn run(
         units_written: 0,
         soft: settings.soft,
         unknown_tracks: HashSet::new(),
+        lone: settings.lone,
+        lone_tracks: None,
+        relabel: false,
     };
     let r = index_all(&mut pass, head, health);
     if let Err(e) = &r {
@@ -2480,7 +2525,7 @@ fn read_film(
     }
     // Forme affichée alignée sur la décision : `mvex` vu hors de la tête, ou `moof` vu dans la
     // tête sans `mvex`.
-    if moov.is_some() && pass.fragmented != detected {
+    if moov.is_some() && (pass.fragmented != detected || pass.relabel) {
         pass.index.set_kind(match (pass.fragmented, movie.mov) {
             (true, _) => BmffKind::Fragmented,
             (false, true) => BmffKind::Mov,
@@ -2725,9 +2770,98 @@ fn default_video(plans: &[VideoPlan], fragmented: bool) -> Option<u32> {
         .or_else(|| plans.first().map(|p| p.0.track_id))
 }
 
+/// Un `moov` de premier niveau précède le 1er `moof` (en-têtes seuls, au plus
+/// `Limits::max_boxes`) : la tête prise pour un fragment seul était celle d'un film.
+fn moov_before_moof(pass: &Pass<'_>, head: &[u8]) -> Result<bool, IndexError> {
+    let len = pass.src.len();
+    let mut bytes = BmffBytes::new(pass.src, pass.cancel);
+    if pass.src.locality() == Locality::Remote {
+        bytes = bytes.read_ahead(FRAGMENT_READ_AHEAD);
+    }
+    bytes.keep(0, head.to_vec());
+    let mut at = 0u64;
+    for _ in 0..pass.limits.max_boxes {
+        if at.saturating_add(8) > len {
+            break;
+        }
+        bytes.fetch(at, 16).map_err(|e| read_error(&bytes, &e))?;
+        let Some(h) = ma_bmff::read_header(&bytes, at, len).map_err(|e| read_error(&bytes, &e))?
+        else {
+            break;
+        };
+        match &h.kind {
+            b"moov" => return Ok(true),
+            b"moof" => return Ok(false),
+            _ if h.size < u64::from(h.header_len) => break,
+            _ => at = at.saturating_add(h.size),
+        }
+    }
+    Ok(false)
+}
+
+/// Fragment seul (MP4.FRAG.01, module `super::fragment_only`) : fragments lus sans film
+/// (`FragmentReader::new(None)`, contrôles qui ne demandent pas l'init : `FragmentChecker::new(None,
+/// _)`, CMAF d'après le `styp` de chaque segment), liste des fragments et événements publiés,
+/// aucune image ; puis [`FragmentOnly`] et `mp4-fragment-no-init` (information).
+fn index_lone(
+    pass: &mut Pass<'_>,
+    head: Vec<u8>,
+    health: &SourceHealth,
+    suggested_init: Option<PathBuf>,
+) -> Result<(), IndexError> {
+    let src = pass.src;
+    let len = src.len();
+    pass.index.set_default_video(None);
+    pass.fragmented = true;
+    pass.lone_tracks = Some(Vec::new());
+    let mut heads = BmffBytes::new(src, pass.cancel);
+    heads.keep(0, head);
+    let mut reader = FragmentReader::new(None);
+    let mut checker = FragmentChecker::new(None, false);
+    pass.read_fragments(
+        (&mut reader, &mut checker),
+        &mut [],
+        &mut [],
+        &mut [],
+        &heads,
+    )?;
+    let tracks = pass.lone_tracks.take().unwrap_or_default();
+    let listed: Vec<String> = tracks.iter().map(u32::to_string).collect();
+    pass.warn(
+        Message::new(
+            &MP4_FRAGMENT_NO_INIT,
+            Severity::Info,
+            Family::Mp4,
+            STRUCTURE_SUB,
+        )
+        .param("tracks", Param::Text(listed.join(", "))),
+    );
+    pass.index.set_fragment_only(FragmentOnly {
+        tracks,
+        suggested_init,
+    });
+    // Sans vidéo, aucun événement n'est placé : tous écrits sans image.
+    pass.events.finish(|_, _| false);
+    pass.publish_events(true)?;
+    pass.report_lost();
+    pass.sinks.flush()?;
+    health.revalidate(src)?;
+    health.gate(len)?;
+    pass.sinks.end(RunStatus::Complete, len)?;
+    pass.index.complete()?;
+    Ok(())
+}
+
 fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Result<(), IndexError> {
     let src = pass.src;
     let len = src.len();
+    if let Some(lone) = pass.lone.take() {
+        if !moov_before_moof(pass, &head)? {
+            return index_lone(pass, head, health, lone.suggested_init);
+        }
+        // `moov` avant le 1er `moof`, au-delà de la tête : un film, forme corrigée.
+        pass.relabel = true;
+    }
     let (timescale, plans, others, fragments) = read_movie(pass, &head)?;
     pass.total = plans.iter().map(|p| p.2.bound()).sum::<u64>()
         + others.iter().map(|o| o.tables.bound()).sum::<u64>();
@@ -2864,7 +2998,11 @@ pub struct BmffMedia {
 /// virtuel de début de segment ; un défaut de continuité de fragments levé au 1er fragment d'un
 /// tel segment devient un avertissement marqué `reconstructed`).
 pub(crate) struct BmffExtras {
-    pub(crate) ott: OttMedia,
+    /// Table des segments : discontinuités et lecture segment par segment.
+    pub(crate) table: Arc<SegmentTable>,
+    /// Partie OTT (manifeste et variante) ; `None` pour un fragment rouvert avec un init désigné
+    /// (variante d'un seul segment sans manifeste, Tâche 16).
+    pub(crate) ott: Option<OttMedia>,
     pub(crate) session: Arc<AtomicBool>,
     pub(crate) soft_boundaries: Arc<[u64]>,
 }
@@ -2878,7 +3016,25 @@ impl BmffMedia {
         reader: &BmffReader,
     ) -> BmffMedia {
         let ws = input.workspace;
-        Self::start_with((input.source, input.head), kind, store, reader, (ws, None))
+        // Fragment seul : init suggéré dans le dossier d'un fragment local (Tâche 16).
+        let lone = (kind == BmffKind::Fragment).then(|| {
+            let path = match &input.location {
+                Location::File(p) => Some(p.clone()),
+                Location::Url(u) => crate::registry::file_url_path(u),
+                _ => None,
+            };
+            Lone {
+                suggested_init: path.and_then(|p| suggest_init(&p)),
+            }
+        });
+        Self::launch(
+            (input.source, input.head),
+            kind,
+            store,
+            reader,
+            (ws, None),
+            lone,
+        )
     }
 
     /// Comme [`Self::start`], sur la ressource `file` de tête `head` ; `workspace` : espace de
@@ -2890,7 +3046,19 @@ impl BmffMedia {
         reader: &BmffReader,
         (workspace, extras): (Option<Arc<Workspace>>, Option<BmffExtras>),
     ) -> BmffMedia {
-        let table = extras.as_ref().and_then(|x| x.ott.table.clone());
+        Self::launch((file, head), kind, store, reader, (workspace, extras), None)
+    }
+
+    /// [`Self::start_with`] ; `lone` : fragment seul (`Some`, init suggéré), indexé sans film.
+    fn launch(
+        (file, head): (Source, Vec<u8>),
+        kind: BmffKind,
+        store: Arc<Store>,
+        reader: &BmffReader,
+        (workspace, extras): (Option<Arc<Workspace>>, Option<BmffExtras>),
+        lone: Option<Lone>,
+    ) -> BmffMedia {
+        let table = extras.as_ref().map(|x| Arc::clone(&x.table));
         let full = Arc::new(AtomicBool::new(false));
         let guard = workspace.map(|w| WorkspaceGuard::new(w, Arc::clone(&full)));
         let soft = extras
@@ -2927,6 +3095,7 @@ impl BmffMedia {
             fragmented: kind == BmffKind::Fragmented,
             guard,
             soft,
+            lone,
         };
         let spawned = std::thread::Builder::new()
             .name("ma-index".into())
@@ -2961,7 +3130,7 @@ impl BmffMedia {
             fragments,
             session: extras.as_ref().map(|x| Arc::clone(&x.session)),
             full,
-            ott: extras.map(|x| x.ott),
+            ott: extras.and_then(|x| x.ott),
         }
     }
 
@@ -2976,6 +3145,13 @@ impl BmffMedia {
     #[must_use]
     pub fn index(&self) -> &Arc<BmffIndex> {
         &self.index
+    }
+
+    /// Fragment ouvert seul (MP4.FRAG.01) : pistes de ses `tfhd` et init suggéré ; `None` pour
+    /// un autre fichier, et avant la fin de la lecture de ses fragments.
+    #[must_use]
+    pub fn fragment_only(&self) -> Option<&FragmentOnly> {
+        self.index.fragment_only()
     }
 
     fn worker(&self) -> MutexGuard<'_, Worker> {
@@ -3116,10 +3292,13 @@ impl MediaFile for BmffMedia {
         super::align::aligned(&self.index, &self.facts, video, pres_idx)
     }
 
-    /// Fichier sans vidéo lue mais avec au moins une autre piste (`.m4a`, `mp4-no-video`) : il
-    /// s'ouvre, ses pistes et ses unités listées. Sans aucune piste (`moov` absent) : `NoVideo`.
+    /// Fichier sans vidéo lue mais avec au moins une autre piste (`.m4a`, `mp4-no-video`), ou
+    /// fragment seul (`mp4-fragment-no-init`) : il s'ouvre, ses pistes et ses unités, ou ses
+    /// fragments et ses événements, listés. Sans aucune piste ni fragment : `NoVideo`.
     fn opens_without_video(&self) -> bool {
-        self.index.pass_ended() && self.index.videos().is_empty() && self.index.others() > 0
+        self.index.pass_ended()
+            && self.index.videos().is_empty()
+            && (self.index.others() > 0 || self.index.fragment_only().is_some())
     }
 
     fn store(&self) -> &Arc<Store> {
