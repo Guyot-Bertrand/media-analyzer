@@ -207,7 +207,9 @@ fn unknown_length_read_stops_at_cap() {
 
 #[ma_trace::covers("NET.HTTP.02")]
 #[test]
-fn announced_length_over_cap_refused_before_get() {
+/// Longueur annoncée au-delà du plafond, `Range` ignoré : refus après une seule sonde `GET Range`
+/// d'un octet, dont le corps est abandonné (revue de la Tâche 21 ; avant : aucun `GET`).
+fn announced_length_over_cap_refused_after_one_byte_probe() {
     let dir = tempfile::tempdir().unwrap();
     let f = std::fs::File::create(dir.path().join("big.ts")).unwrap();
     f.set_len(MAX_UNRANGED_BYTES + 1).unwrap();
@@ -222,7 +224,7 @@ fn announced_length_over_cap_refused_before_get() {
             ..
         }
     ));
-    assert_eq!(gets(&server, "/big.ts"), 0, "{:?}", server.requests());
+    assert_eq!(gets(&server, "/big.ts"), 1, "{:?}", server.requests());
 }
 
 #[ma_trace::covers("NET.HTTP.03")]
@@ -759,6 +761,53 @@ fn ranges_without_head_or_length_read_by_range() {
         assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
         assert_eq!(buf, data, "{fault:?}");
     }
+}
+
+/// Revue de la Tâche 21 : `HEAD` complet (longueur) mais sans `Accept-Ranges`, ressource au-delà
+/// du plafond de la copie en mémoire. Un serveur qui lit `Range` sans l'annoncer est lu par
+/// plages (sonde `GET Range` d'un octet) ; un serveur qui ignore `Range` (type
+/// `python -m http.server`) est refusé `TooLarge` sans lire la ressource (corps abandonné après
+/// un octet).
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn length_without_accept_ranges_probes_range_beyond_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let len = MAX_UNRANGED_BYTES + (8 << 20);
+    let data = pattern(4096);
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(dir.path().join("big.ts")).unwrap();
+        f.set_len(len).unwrap();
+        f.write_all(&data).unwrap();
+        f.seek(SeekFrom::Start(len - 4096)).unwrap();
+        f.write_all(&data).unwrap();
+    }
+    let server = TestServer::start(dir.path().to_path_buf());
+    server.fault("/big.ts", Fault::NoAcceptRanges);
+    let src = HttpSource::open(client(), server.url("/big.ts"), Arc::default()).unwrap();
+    assert_eq!(src.len(), len);
+    assert!(!src.is_in_memory());
+    let mut buf = vec![0u8; 4096];
+    assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
+    assert_eq!(buf, data);
+    // `Range` ignoré : refus, sans lecture de la ressource.
+    server.clear_faults("/big.ts");
+    server.fault("/big.ts", Fault::NoRange);
+    let t = Instant::now();
+    let Err(err) = HttpSource::open(client(), server.url("/big.ts"), Arc::default()) else {
+        panic!("TooLarge attendu");
+    };
+    assert!(
+        matches!(
+            err,
+            IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
 
 /// Tête d'une ressource servie sans lecture partielle : le début du corps, la suite abandonnée,

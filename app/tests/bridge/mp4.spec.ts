@@ -249,7 +249,8 @@ test("frag_lone: no init card, incompatible init refused, proposed init used, im
  * le même fichier téléchargé s'ouvrait. Chemin complet de l'appli (Ouvrir une URL → pont → moteur),
  * serveur de test dans les modes d'un serveur limité. Gros fichier : `ts_ref` prolongé par un trou
  * (fichier creux, rien sur le disque) au-delà du plafond de la copie en mémoire (64 Mio,
- * `MAX_UNRANGED_BYTES`), lu par plages sans `HEAD` ou sans longueur.
+ * `MAX_UNRANGED_BYTES`), lu par plages sans `HEAD`, sans longueur ou sans `Accept-Ranges`. Un gros
+ * fichier sur un serveur qui ignore `Range` reste refusé (message qui propose de le télécharger).
  */
 const TS_MODES: [string, "small" | "big", string[]][] = [
   ["complet", "small", []],
@@ -259,6 +260,8 @@ const TS_MODES: [string, "small" | "big", string[]][] = [
   ["sans Range, HEAD ni longueur", "small", ["/*=no-range", "/*=no-head", "/*=no-length"]],
   ["gros fichier sans HEAD", "big", ["/*=no-head"]],
   ["gros fichier sans Content-Length", "big", ["/*=no-length"]],
+  // Revue de la Tâche 21 : longueur et `HEAD` servis, plages lues sans `Accept-Ranges`.
+  ["gros fichier, plages non annoncées", "big", ["/*=no-accept-ranges"]],
 ];
 
 /** Taille du gros fichier : au-delà du plafond de la copie en mémoire du moteur (64 Mio). */

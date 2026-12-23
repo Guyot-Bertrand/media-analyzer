@@ -304,6 +304,22 @@ impl HttpClient {
         range: Range<u64>,
         cancel: &AtomicBool,
     ) -> Result<(Vec<u8>, bool), NetError> {
+        self.get_range_or_prefix_meta(url, range, cancel)
+            .map(|(_, body, whole)| (body, whole))
+    }
+
+    /// Comme [`HttpClient::get_range_or_prefix`], avec les en-têtes de la réponse (longueur
+    /// entière de `Content-Range` dans [`HttpMeta::total`]) : sonde de `Range` sans lire une
+    /// ressource entière d'un serveur qui l'ignore.
+    ///
+    /// # Errors
+    /// Comme [`HttpClient::get`].
+    pub fn get_range_or_prefix_meta(
+        &self,
+        url: &Url,
+        range: Range<u64>,
+        cancel: &AtomicBool,
+    ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         let len = range.end.saturating_sub(range.start);
         self.call(
             Method::GetOrWhole {
@@ -315,7 +331,6 @@ impl HttpClient {
             len,
             cancel,
         )
-        .map(|(_, body, whole)| (body, whole))
     }
 
     /// Hôtes dont une connexion n'a pas été vérifiée (option `insecure`) : certificat refusé

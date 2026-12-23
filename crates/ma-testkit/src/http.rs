@@ -50,6 +50,9 @@ pub enum Fault {
     CutOnce(usize),
     /// Pas de lecture partielle : `Range` ignoré, ni `Accept-Ranges` ni `206`.
     NoRange,
+    /// `Range` servi (`206`) sans être annoncé : aucun `Accept-Ranges` (serveur qui lit les
+    /// plages sans le dire).
+    NoAcceptRanges,
     /// `HEAD` refusé (`405`).
     NoHead,
     /// Pas de `Content-Length` : le corps se termine à la fermeture de la connexion.
@@ -385,6 +388,7 @@ struct Active {
     cut: Option<usize>,
     stall_after: Option<usize>,
     no_range: bool,
+    no_accept_ranges: bool,
     no_head: bool,
     no_length: bool,
     latency: Option<Duration>,
@@ -436,6 +440,7 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
                 }
             }
             Fault::NoRange => a.no_range = true,
+            Fault::NoAcceptRanges => a.no_accept_ranges = true,
             Fault::NoHead => a.no_head = true,
             Fault::NoLength => a.no_length = true,
             Fault::Latency(d) => a.latency = Some(*d),
@@ -587,7 +592,7 @@ fn respond<S: Write>(s: &mut S, req: &Request, st: &State) -> io::Result<bool> {
         ),
         None => (200, 0, len, String::new()),
     };
-    let ranges = if f.no_range {
+    let ranges = if f.no_range || f.no_accept_ranges {
         ""
     } else {
         "Accept-Ranges: bytes\r\n"
@@ -694,7 +699,7 @@ fn tls_config() -> (rustls::ServerConfig, String) {
 
 /// Faute écrite en ligne de commande (`test-http-server --fault <chemin>=<faute>`) : `404`,
 /// `status:<n>`, `status-once:<n>`, `stall`, `hold`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`,
-/// `no-range`, `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`,
+/// `no-range`, `no-accept-ranges`, `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`,
 /// `get:<faute>` (la faute pour les seules requêtes `GET`).
 ///
 /// # Errors
@@ -721,6 +726,7 @@ pub fn parse_fault(s: &str) -> Result<Fault, String> {
         "cut" => Fault::CutAfter(size(arg)?),
         "cut-once" => Fault::CutOnce(size(arg)?),
         "no-range" => Fault::NoRange,
+        "no-accept-ranges" => Fault::NoAcceptRanges,
         "no-head" => Fault::NoHead,
         "no-length" => Fault::NoLength,
         "latency" => Fault::Latency(Duration::from_millis(num(arg)?)),
@@ -739,6 +745,10 @@ mod tests {
     fn faults_parse() {
         assert_eq!(parse_fault("404").unwrap(), Fault::NotFound);
         assert_eq!(parse_fault("hold").unwrap(), Fault::Hold);
+        assert_eq!(
+            parse_fault("no-accept-ranges").unwrap(),
+            Fault::NoAcceptRanges
+        );
         assert_eq!(parse_fault("status:503").unwrap(), Fault::Status(503));
         assert_eq!(parse_fault("cut-once:1000").unwrap(), Fault::CutOnce(1000));
         assert_eq!(

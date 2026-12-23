@@ -62,8 +62,8 @@ impl HttpSource {
     ///
     /// # Errors
     /// `IoError::Net` : échec de la requête, ou `TooLarge` (serveur sans lecture partielle et
-    /// ressource de plus de [`MAX_UNRANGED_BYTES`], refusée avant le `GET` si sa longueur est
-    /// annoncée).
+    /// ressource de plus de [`MAX_UNRANGED_BYTES`] : refusée sans la lire si sa longueur est
+    /// annoncée, après une sonde `Range` d'un octet).
     pub fn open(
         client: Arc<HttpClient>,
         url: Url,
@@ -96,16 +96,15 @@ impl HttpSource {
                 },
             });
         }
-        // Longueur annoncée sans `Accept-Ranges` : lecture d'un bloc (NET.HTTP.02), refusée
-        // sans `GET` au-delà du plafond.
+        // Longueur annoncée sans `Accept-Ranges` : lecture d'un bloc (NET.HTTP.02). Au-delà du
+        // plafond, un `GET Range` du 1er octet sonde les plages non annoncées (serveur qui sert
+        // `Range` sans `Accept-Ranges`) : `206` avec la longueur entière, lectures par plage ;
+        // sinon (`200`, corps abandonné après 1 octet) refus `TooLarge`.
         if let Some(m) = &meta
             && let Some(len) = m.len
         {
             if len > MAX_UNRANGED_BYTES {
-                return Err(IoError::Net {
-                    kind: NetErrorKind::TooLarge,
-                    url: m.final_url.to_string(),
-                });
+                return Self::probe_over_cap(client, &m.final_url, cancel);
             }
             let (url, data) = client.get_final(&m.final_url, None, MAX_UNRANGED_BYTES, &cancel)?;
             return Ok(HttpSource {
@@ -172,6 +171,43 @@ impl HttpSource {
                     mode: Mode::Memory(data),
                 })
             }
+        }
+    }
+
+    /// Longueur annoncée au-delà de [`MAX_UNRANGED_BYTES`] sans `Accept-Ranges` : sonde `GET
+    /// Range` d'un octet (corps d'un `200` abandonné). `206` avec la longueur entière : lectures
+    /// par plage (serveur qui lit `Range` sans l'annoncer) ; sinon `TooLarge`.
+    fn probe_over_cap(
+        client: Arc<HttpClient>,
+        url: &Url,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<HttpSource, IoError> {
+        match client.get_range_or_prefix_meta(url, 0..1, &cancel) {
+            Ok((
+                HttpMeta {
+                    total: Some(total),
+                    etag,
+                    last_modified,
+                    final_url,
+                    ..
+                },
+                _,
+                false,
+            )) => Ok(HttpSource {
+                client,
+                url: final_url,
+                cancel,
+                len: total,
+                mode: Mode::Ranged {
+                    etag,
+                    last_modified,
+                },
+            }),
+            Ok(_) => Err(IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                url: url.to_string(),
+            }),
+            Err(e) => Err(e.into()),
         }
     }
 
