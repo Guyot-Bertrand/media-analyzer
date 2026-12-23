@@ -9,6 +9,8 @@
 //! - [`check_catalog`], [`check_syntax`], [`read_entries`] : cohérence des catalogues Fluent avec les messages déclarés,
 //!   et catalogues sans entrée illisible.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
+//! - [`bmff`] : écrivain et réécrivain ISO BMFF (MP4, MOV, fMP4) des corpus construits et des
+//!   fichiers fautifs.
 //! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
 //!   injectables ; binaire `test-http-server` pour les tests e2e.
 //! - [`shift_timestamps`] : décalage des PCR, PTS et DTS d'un TS (variantes HLS décalées).
@@ -22,6 +24,7 @@
 //! La source d'AU sur TS est celle du moteur, dans `ma-ts` ; la source de test « 1 PES = 1 AU »
 //! de M1 est retirée.
 
+pub mod bmff;
 mod catalog;
 mod conformance;
 mod corpus;
