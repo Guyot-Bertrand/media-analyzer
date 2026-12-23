@@ -1604,7 +1604,8 @@ fn ott_values(req: &str) -> Vec<Value> {
 /// - PERF.MP4.NAV.01 : seuils du MVP (PERF.SEEK.01 : sauts p95 sous 500 ms ; PERF.STEP.01 : pas
 ///   avant p95 sous 100 ms ; PERF.STEP.02 : pas arrière p95 sous 100 ms et max sous 250 ms) sur
 ///   `mp4_long` et sur la variante 0 de `hls_cmaf` (segments en cache après l'indexation ; 250
-///   images : 123 pas par sens). Le banc contrôle le numéro incrusté de chaque image et s'arrête au
+///   images : 123 pas par sens). Le banc compte les pas après le 1er (`first_ms`, à part) : 199
+///   pour 200 pas sur `mp4_long`. Le banc contrôle le numéro incrusté de chaque image et s'arrête au
 ///   premier écart : une série publiée n'a aucune image fausse.
 fn mp4_values(req: &str) -> Vec<Value> {
     let nav = |series: &'static str, steps: u64| {
@@ -1643,7 +1644,7 @@ fn mp4_values(req: &str) -> Vec<Value> {
             .engine(),
         ],
         "PERF.MP4.NAV.01" => named(
-            nav(MP4_LONG, 200),
+            nav(MP4_LONG, 199),
             [
                 "mp4_long:jump p95 (PERF.SEEK.01)",
                 "mp4_long:next p95 (PERF.STEP.01)",
@@ -3450,7 +3451,7 @@ mod tests {
         assert!(!needs_window("PERF.MP4.NAV.01") && needs_engine("PERF.MP4.NAV.01"));
         assert!(needs_window("PERF.SEEK.01") && !needs_engine("PERF.SEEK.01"));
         let mp4 = [
-            bench_run(300.0, 900.0, 40.0, 5.0, (6.0, 30.0), 200),
+            bench_run(300.0, 900.0, 40.0, 5.0, (6.0, 30.0), 199),
             bench_run(500.0, 1100.0, 60.0, 7.0, (8.0, 50.0), 200),
             bench_run(400.0, 1000.0, 50.0, 6.0, (7.0, 40.0), 200),
         ];
