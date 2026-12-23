@@ -12,6 +12,12 @@
 //! - **Bornes** : l'entrée est bornée par l'appelant ([`HEAD_PROBE_BYTES`]) ; aucune allocation
 //!   au-delà de sa taille. Entrée hostile : champs absents, jamais de panique.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use ma_bmff::{
+    CodecConfig, FragmentReader, Limits, Movie, parse_movie, read_header, read_tree, to_90k,
+};
 use ma_core::Codec;
 use ma_es::RapClass;
 use ma_ts::{
@@ -286,6 +292,142 @@ fn probe(bytes: &[u8], last: bool) -> Result<HeadProbe, NeedMore> {
         }
     }
     Ok(probe)
+}
+
+/// Ce que l'alignement d'une variante fMP4 retient de son init (`EXT-X-MAP`) : timescale,
+/// `track_ID` et `media_time` (liste d'édition) de sa 1re piste vidéo ; les `trex` du film
+/// (valeurs par défaut des fragments) sont gardés à part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitInfo {
+    pub timescale: u32,
+    pub video_track: u32,
+    pub media_time: i64,
+    /// Film de l'init (pour les `trex`) ; codec et dimensions de la piste.
+    movie: Arc<Movie>,
+    codec: Option<Codec>,
+    resolution: Option<(u32, u32)>,
+}
+
+/// Limites de lecture d'une tête (init ou début de segment), celles par défaut de `ma-bmff`.
+fn head_limits() -> Limits {
+    Limits::default()
+}
+
+/// Init d'une variante fMP4 : sa 1re piste vidéo (timescale non nul). `None` : octets illisibles
+/// (arbre ou `moov` en échec), sans `moov` ou sans vidéo.
+#[must_use]
+pub fn init_info(init_bytes: &[u8]) -> Option<InitInfo> {
+    let cancel = AtomicBool::new(false);
+    let limits = head_limits();
+    let len = init_bytes.len() as u64;
+    let tree = read_tree(&init_bytes, 0..len, &limits, &cancel).ok()?;
+    let movie = parse_movie(&init_bytes, &tree, &limits, &cancel).ok()?;
+    let track = movie
+        .tracks
+        .iter()
+        .find(|t| &t.handler == b"vide" && t.timescale > 0)?;
+    let media_time = track
+        .edits
+        .iter()
+        .find(|e| e.media_time != -1)
+        .map_or(0, |e| e.media_time);
+    let codec = track.entries.iter().find_map(|e| match e.config {
+        CodecConfig::Avc(_) => Some(Codec::H264),
+        CodecConfig::Hevc(_) => Some(Codec::Hevc),
+        CodecConfig::Mpeg2Video => Some(Codec::Mpeg2),
+        _ => None,
+    });
+    Some(InitInfo {
+        timescale: track.timescale,
+        video_track: track.track_id,
+        media_time,
+        codec,
+        resolution: (track.width > 0 && track.height > 0).then_some((track.width, track.height)),
+        movie: Arc::new(movie),
+    })
+}
+
+/// fMP4 : 1er instant de présentation du 1er fragment (`tfdt` + plus petit décalage de
+/// composition de son 1er `trun`, moins `media_time`, en 90 kHz), point d'accès d'après les
+/// drapeaux du 1er échantillon. [`NeedMore`] tant que le 1er `trun` n'est pas lu.
+///
+/// Le plus petit instant de composition est pris sur les échantillons de la piste vidéo du 1er
+/// fragment (tous ses `trun`) : au plus tôt de ce fragment. Codec et dimensions viennent de
+/// l'init ; la durée d'image, du 1er échantillon.
+///
+/// # Errors
+/// [`NeedMore`] si le 1er `moof` n'est pas entier dans `bytes`.
+pub fn probe_head_fmp4(bytes: &[u8], init: &InitInfo) -> Result<HeadProbe, NeedMore> {
+    probe_fmp4(bytes, init, false)
+}
+
+/// [`probe_head_fmp4`] sur des octets qui ne grandiront plus : ce qui est connu.
+pub(crate) fn probe_head_fmp4_final(bytes: &[u8], init: &InitInfo) -> HeadProbe {
+    probe_fmp4(bytes, init, true).unwrap_or_default()
+}
+
+fn probe_fmp4(bytes: &[u8], init: &InitInfo, last: bool) -> Result<HeadProbe, NeedMore> {
+    let known = HeadProbe {
+        codec: init.codec,
+        resolution: init.resolution,
+        ..HeadProbe::default()
+    };
+    let more = |known: HeadProbe| if last { Ok(known) } else { Err(NeedMore) };
+    let len = bytes.len() as u64;
+    // 1er `moof` de premier niveau, entier.
+    let mut pos = 0u64;
+    let mut moof = None;
+    for _ in 0..64 {
+        let Ok(Some(h)) = read_header(&bytes, pos, len) else {
+            return more(known);
+        };
+        if h.size_invalid() || h.size < u64::from(h.header_len) {
+            return Ok(known);
+        }
+        if &h.kind == b"moof" {
+            if h.end() > len {
+                return more(known);
+            }
+            moof = Some(h.offset);
+            break;
+        }
+        if h.end() >= len {
+            return more(known);
+        }
+        pos = h.end();
+    }
+    let Some(moof) = moof else {
+        return Ok(known);
+    };
+    let cancel = AtomicBool::new(false);
+    let mut reader = FragmentReader::new(Some(&init.movie));
+    let Ok(Some(frag)) = reader.next(&bytes, moof, len, &head_limits(), &cancel) else {
+        return Ok(known);
+    };
+    let Some(traf) = frag
+        .trafs
+        .iter()
+        .find(|t| t.track_id == init.video_track && !t.samples.is_empty())
+    else {
+        return Ok(known);
+    };
+    let Some(earliest) = traf
+        .samples
+        .iter()
+        .map(|s| i128::from(s.dts) + i128::from(s.cts_offset))
+        .min()
+    else {
+        return Ok(known);
+    };
+    let first = &traf.samples[0];
+    let ts = u64::from(init.timescale);
+    Ok(HeadProbe {
+        first_pts: Some(to_90k(earliest - i128::from(init.media_time), ts)),
+        first_is_rap: Some(first.sync),
+        frame_duration: Some(to_90k(i128::from(first.duration), ts))
+            .filter(|&d| d > 0 && d < 90_000),
+        ..known
+    })
 }
 
 #[cfg(test)]

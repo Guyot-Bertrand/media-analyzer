@@ -96,8 +96,9 @@ const FRAME_SCAN: u32 = 64;
 /// Image de la vidéo `video` qui porte l'instant `time` dans la période `seg` : la 1re image
 /// publiée de la période dont l'intervalle `[T, T + D)` de l'alignement ([`frame_duration`],
 /// `FrameSpan` de [`aligned`]) contient `time`, cherchée par dichotomie sur les rangs de
-/// présentation (instants en mémoire) puis en remontant au plus [`FRAME_SCAN`] images (détail
-/// lu pour la période) ; son `decode_idx`.
+/// présentation (période lue au détail, instant en mémoire : les rangs suivent l'ordre des
+/// périodes, puis des instants dans une période) puis en remontant au plus [`FRAME_SCAN`]
+/// images (détail lu pour la période) ; son `decode_idx`.
 ///
 /// # Errors
 /// Lecture du détail en base (`Discarded`, `Sqlite`…).
@@ -112,10 +113,20 @@ pub(super) fn frame_at_time(
             .and_then(|d| index.entry(video, d))
             .map(|e| e.pts)
     };
+    // (période, instant) du rang de présentation `p`.
+    let key = |p: u32| -> Result<Option<(u32, i64)>, ma_store::StoreError> {
+        let Some(d) = index.decode_idx_of(video, p) else {
+            return Ok(None);
+        };
+        let (Some(e), Some(s)) = (index.entry(video, d), index.sample_on(lane, video, d)?) else {
+            return Ok(None);
+        };
+        Ok(Some((s.period, e.pts)))
+    };
     let (mut lo, mut hi) = (0u32, index.published(video));
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if pts(mid).is_some_and(|t| t <= time) {
+        if key(mid)?.is_some_and(|k| k <= (seg, time)) {
             lo = mid + 1;
         } else {
             hi = mid;

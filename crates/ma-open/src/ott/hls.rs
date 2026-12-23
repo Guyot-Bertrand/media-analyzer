@@ -31,11 +31,13 @@ use url::Url;
 
 use super::events::manifest_events;
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
-use super::table::{SegmentOrigin, SegmentPlan};
+use super::reconstruct::Reconstructed;
+use super::table::{InitPlan, SegmentOrigin, SegmentPlan};
 use super::{
     Identity, KeyInfo, MAX_SEGMENTS, NET_CONNECTIONS, OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS,
     SegmentTable, SegmentedSource, VariantRef, shown_url,
 };
+use crate::bmff::{BmffExtras, BmffMedia, BmffReader, detect_bmff};
 use crate::messages::{
     OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_SEGMENT_LOST,
 };
@@ -58,17 +60,29 @@ const MIN_PROBE: usize = 64 << 10;
 const SLICE: Duration = Duration::from_millis(50);
 
 /// Lecteur HLS (voir le module). La variante ouverte d'office est lue par `ts` (réglages du
-/// registre : analyse de transport, syntaxe, lecteur des passes de fond).
+/// registre : analyse de transport, syntaxe, lecteur des passes de fond), ou par `bmff` pour une
+/// variante fMP4 (`EXT-X-MAP`).
 #[derive(Debug, Clone, Default)]
 pub struct HlsReader {
     pub(crate) ts: TsReader,
+    pub(crate) bmff: BmffReader,
 }
 
 impl HlsReader {
-    /// Lecteur HLS dont les variantes sont lues par `ts`.
+    /// Lecteur HLS dont les variantes TS sont lues par `ts` (fMP4 : lecteur BMFF par défaut).
     #[must_use]
     pub fn new(ts: TsReader) -> HlsReader {
-        HlsReader { ts }
+        HlsReader {
+            ts,
+            bmff: BmffReader::default(),
+        }
+    }
+
+    /// Variantes fMP4 lues par `bmff`.
+    #[must_use]
+    pub fn with_bmff(mut self, bmff: BmffReader) -> HlsReader {
+        self.bmff = bmff;
+        self
     }
 }
 
@@ -113,7 +127,7 @@ impl FormatReader for HlsReader {
                 workspace,
                 reconstructed: None,
             };
-            return open_variant(&self.ts, &manifest, which, vi, store);
+            return open_variant((&self.ts, &self.bmff), &manifest, which, vi, store);
         }
         Ok(Box::new(OttOnly::new(
             store,
@@ -712,6 +726,7 @@ pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
             declared_duration: Some(s.duration),
             byterange: s.byterange,
             discontinuity: s.discontinuity,
+            init: None,
             key: s
                 .key
                 .as_ref()
@@ -726,6 +741,36 @@ pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
         start += s.duration;
     }
     out
+}
+
+/// Sections d'initialisation d'une playlist média (`EXT-X-MAP`) : une entrée par changement
+/// d'init dans l'ordre des segments (un init repris plus loin est une autre entrée : ses octets
+/// sont replacés devant ce segment), et celle de chaque segment (`None` sans `EXT-X-MAP` en
+/// vigueur). Liste vide : playlist sans `EXT-X-MAP` (TS).
+pub(crate) fn inits_of(media: &MediaPlaylist) -> (Vec<Option<u32>>, Vec<InitPlan>) {
+    let mut inits: Vec<InitPlan> = Vec::new();
+    let mut prev: Option<&ma_hls::MapRef> = None;
+    let mut of = Vec::with_capacity(media.segments.len());
+    for s in &media.segments {
+        let Some(map) = s.map.as_deref() else {
+            prev = None;
+            of.push(None);
+            continue;
+        };
+        if prev != Some(map) {
+            // Résolution vérifiée à la lecture ; refusée (règle d'origine) : injoignable.
+            let uri = super::cited(&map.uri).unwrap_or_else(|_| {
+                Url::parse("invalid:init").unwrap_or_else(|_| (**map.uri.base()).clone())
+            });
+            inits.push(InitPlan {
+                uri,
+                byterange: map.byterange,
+            });
+        }
+        prev = Some(map);
+        of.push(u32::try_from(inits.len() - 1).ok());
+    }
+    (of, inits)
 }
 
 /// Envoie `msgs` au rapport de l'indexation de `store` (sans attendre leur validation).
@@ -814,10 +859,48 @@ impl LostSegments {
     }
 }
 
+/// Plan d'une variante : segments reconstitués (1re phase du contrôle, décision 12) avant,
+/// listés, reconstitués après ; ses inits (fMP4) ; nombre de segments reconstitués avant. Un
+/// segment reconstitué prend l'init du 1er (avant) ou du dernier (après) segment listé.
+fn variant_plan(
+    playlist: &MediaPlaylist,
+    reconstructed: Option<&Reconstructed>,
+) -> (Vec<SegmentPlan>, Vec<InitPlan>, usize) {
+    let (seg_inits, inits) = inits_of(playlist);
+    let first_init = seg_inits.first().copied().flatten();
+    let last_init = seg_inits.last().copied().flatten();
+    let with_init = |init: Option<u32>| {
+        move |mut p: SegmentPlan| {
+            p.init = init;
+            p
+        }
+    };
+    let mut plan: Vec<SegmentPlan> = reconstructed
+        .map(|r| {
+            r.before
+                .iter()
+                .cloned()
+                .map(with_init(first_init))
+                .collect()
+        })
+        .unwrap_or_default();
+    let before = plan.len();
+    plan.extend(
+        plan_of(playlist)
+            .into_iter()
+            .zip(seg_inits)
+            .map(|(p, init)| with_init(init)(p)),
+    );
+    if let Some(r) = reconstructed {
+        plan.extend(r.after.iter().cloned().map(with_init(last_init)));
+    }
+    (plan, inits, before)
+}
+
 /// Ouvre la variante ou le rendu `which` de `manifest` depuis le modèle déjà lu (aucune
 /// relecture de playlist, décision 3). Voir le module.
 pub(crate) fn open_variant(
-    ts: &TsReader,
+    (ts, bmff): (&TsReader, &BmffReader),
     manifest: &Arc<OttManifest>,
     which: VariantRef,
     input: VariantInput,
@@ -833,16 +916,8 @@ pub(crate) fn open_variant(
         report(&store, msgs);
         Ok(Box::new(OttOnly::new(store, ott(table), cancel)) as Box<dyn MediaFile>)
     };
-    // Segments reconstitués (1re phase du contrôle, décision 12) : avant, listés, après.
-    let mut plan = Vec::new();
-    if let Some(r) = &input.reconstructed {
-        plan.extend(r.before.iter().cloned());
-    }
-    let before = plan.len();
-    plan.extend(plan_of(&playlist));
-    if let Some(r) = &input.reconstructed {
-        plan.extend(r.after.iter().cloned());
-    }
+    let (plan, inits, before) = variant_plan(&playlist, input.reconstructed.as_deref());
+    let fmp4 = !inits.is_empty();
     let count = plan.len();
     let too_many = || {
         variant_message(&OTT_TOO_MANY_SEGMENTS, Severity::Error)
@@ -852,8 +927,9 @@ pub(crate) fn open_variant(
     if count > MAX_SEGMENTS as usize {
         return only(store, None, vec![too_many()], input.cancel);
     }
-    let built = SegmentedSource::build(
+    let built = SegmentedSource::build_with_inits(
         plan,
+        inits,
         Arc::clone(&input.resolver),
         Arc::clone(&input.cache),
         Arc::new(Identity),
@@ -900,16 +976,30 @@ pub(crate) fn open_variant(
         );
         return only(store, Some(table), msgs, input.cancel);
     }
-    let kind = probe_variant(&src, &table)?;
     if let Some(k) = &key {
+        let m = variant_message(&OTT_ENCRYPTED_NO_DECODE, Severity::Warning);
         report(
             &store,
-            vec![
-                variant_message(&OTT_ENCRYPTED_NO_DECODE, Severity::Warning)
-                    .param("method", Param::Text(k.method.clone())),
-            ],
+            vec![m.param("method", Param::Text(k.method.clone()))],
         );
     }
+    if fmp4 {
+        let (head, kind) = probe_bmff(&src, &table)?;
+        let extras = BmffExtras {
+            ott: ott(Some(Arc::clone(&table))),
+            session: input.cancel,
+        };
+        let media = BmffMedia::start_with(
+            Source::Segmented(Arc::new(src)),
+            head,
+            kind,
+            store,
+            bmff,
+            Some(extras),
+        );
+        return Ok(Box::new(media));
+    }
+    let kind = probe_variant(&src, &table)?;
     let extras = TsExtras {
         discontinuities: table.discontinuities(),
         soft_boundaries: soft_boundaries(&table, before),
@@ -1007,6 +1097,41 @@ fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKi
         }
     }
     detected(&head, base).ok_or(OpenError::Unrecognized)
+}
+
+/// Tête d'une variante fMP4 (au plus `PROBE_BYTES` octets, jusqu'à la fin de son 1er morceau :
+/// l'init en tête, sinon le 1er segment) et sa forme BMFF.
+///
+/// # Errors
+/// `Empty` (aucun octet), `Abandoned` (annulée), celle de la lecture, `Unrecognized` (tête qui
+/// n'est pas du BMFF).
+fn probe_bmff(
+    src: &SegmentedSource,
+    table: &SegmentTable,
+) -> Result<(Vec<u8>, crate::bmff::BmffKind), OpenError> {
+    let total = table.total_len();
+    if total == 0 {
+        return Err(OpenError::Empty);
+    }
+    let first_end = table
+        .inits()
+        .first()
+        .filter(|x| x.virt.start == 0 && !x.virt.is_empty())
+        .map(|x| x.virt.end)
+        .or_else(|| table.segment_from(0).map(|i| table.fixed(i).virt.end))
+        .unwrap_or(total);
+    let n = usize::try_from(first_end.min(PROBE_BYTES as u64)).unwrap_or(PROBE_BYTES);
+    let mut head = vec![0u8; n];
+    let got = read_full(src, 0, &mut head).map_err(|e| match e {
+        IoError::Net {
+            kind: NetErrorKind::Cancelled,
+            ..
+        } => OpenError::Abandoned,
+        e => open_error(e),
+    })?;
+    head.truncate(got);
+    let kind = detect_bmff(&head).ok_or(OpenError::Unrecognized)?;
+    Ok((head, kind))
 }
 
 /// Lit `buf` à `offset` jusqu'au bout ou à la fin de la source ; rend les octets lus.

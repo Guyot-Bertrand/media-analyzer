@@ -1,0 +1,596 @@
+//! Variantes HLS en fMP4/CMAF (`EXT-X-MAP`, Tâche 15 de M8b) contre le serveur de test local
+//! (`ma_testkit::http`) : la variante 0 de `hls_cmaf` du corpus, et des fixtures
+//! `ma_testkit::hls` en fMP4 (changement d'init, segment absent, `tfdt` décalé, `emsg`). Aucune
+//! requête ne sort de la machine.
+
+// Rangs et tailles de tests bornés par construction.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_wrap
+)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use ma_bmff::{CodecConfig, Limits, parse_movie, read_tree};
+use ma_core::{Param, Severity, Unit};
+use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::{
+    AlignmentTable, ControlEvent, ControlOptions, ManifestControl, NeedMore, NetResolver,
+    OttManifest, SegmentRow, SegmentState, VariantRef, init_info, open_manifest, probe_head_fmp4,
+};
+use ma_open::{
+    BmffKind, EMSG_TRACK, FormatKind, FsResolver, Location, MediaFile, OpenError, Registry,
+    Resolver, VariantInput,
+};
+use ma_store::{
+    EventRow, EventSource, MessageFilter, PageFrom, ReadLane, StoreOptions, StoredMessage,
+    Workspace,
+};
+use ma_testkit::bmff::EmsgSpec;
+use ma_testkit::hls::{HlsFixture, HlsSpec};
+use ma_testkit::http::{Fault, TestServer};
+use ma_testkit::{corpus_dir, corpus_file};
+
+/// Images de `hls_cmaf` (manifeste du corpus) : 5 segments de 50 images.
+const HLS_CMAF_FRAMES: u32 = 250;
+const PER_SEGMENT: u32 = 50;
+
+struct Env {
+    // Ordre de `Drop` : le serveur s'arrête avant que le dossier servi disparaisse.
+    server: TestServer,
+    fx: Option<HlsFixture>,
+    master: String,
+    ws: Arc<Workspace>,
+    cancel: Arc<AtomicBool>,
+    resolver: Arc<dyn Resolver>,
+    registry: Registry,
+}
+
+fn env_at(dir: PathBuf, master: &str, fx: Option<HlsFixture>) -> Env {
+    let server = TestServer::start(dir);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let client = Arc::new(HttpClient::new(HttpConfig::default()).unwrap());
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::remote(
+        client,
+        Arc::clone(&cancel),
+        Arc::new(FsResolver),
+    ));
+    Env {
+        server,
+        fx,
+        master: master.to_owned(),
+        ws: Arc::new(Workspace::temporary().unwrap()),
+        cancel,
+        resolver,
+        registry: Registry::mvp(),
+    }
+}
+
+/// Fixture de `spec` servie en HTTP.
+fn env(spec: &HlsSpec) -> Env {
+    let fx = HlsFixture::build(spec);
+    let (dir, master) = (fx.dir().to_path_buf(), fx.master().to_owned());
+    env_at(dir, &master, Some(fx))
+}
+
+/// `hls_cmaf` du corpus, servie telle quelle.
+fn env_corpus() -> Env {
+    let master = corpus_file("hls_cmaf");
+    let dir = master.parent().unwrap().to_path_buf();
+    env_at(dir, "master.m3u8", None)
+}
+
+impl Env {
+    fn manifest(&self) -> Arc<OttManifest> {
+        open_manifest(
+            &Location::Url(self.server.url(&self.master)),
+            &self.resolver,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+
+    fn input(&self) -> VariantInput {
+        VariantInput {
+            resolver: Arc::clone(&self.resolver),
+            cache: self.ws.create_seg_cache().unwrap(),
+            cancel: Arc::clone(&self.cancel),
+            workspace: Arc::clone(&self.ws),
+            reconstructed: None,
+        }
+    }
+
+    fn variant(&self, n: u32) -> Box<dyn MediaFile> {
+        let m = self.manifest();
+        let store = self.ws.create_store(StoreOptions::default()).unwrap();
+        self.registry
+            .open_variant(&m, VariantRef::Variant(n), self.input(), store)
+            .unwrap()
+    }
+
+    /// Variante `n` indexée jusqu'au bout.
+    fn indexed(&self, n: u32) -> Box<dyn MediaFile> {
+        let m = self.variant(n);
+        wait_end(&*m).unwrap();
+        m
+    }
+}
+
+/// Fin de l'indexation (au plus 60 s).
+fn wait_end(m: &dyn MediaFile) -> Result<(), OpenError> {
+    let t0 = Instant::now();
+    loop {
+        if let Some(end) = m.index_end() {
+            return end;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "indexation sans fin"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn video(m: &dyn MediaFile) -> u32 {
+    m.videos().first().expect("une vidéo").id
+}
+
+fn frames(m: &dyn MediaFile) -> u32 {
+    m.source(video(m)).map_or(0, |s| s.len())
+}
+
+/// Offsets (ressource virtuelle) du début de chaque image, par rang de décodage.
+fn frame_offsets(m: &dyn MediaFile) -> Vec<u64> {
+    let v = video(m);
+    (0..frames(m))
+        .map(|i| m.frame_info(v, i).unwrap().unwrap().offset)
+        .collect()
+}
+
+fn rows(m: &dyn MediaFile) -> Vec<SegmentRow> {
+    let table = m.ott().unwrap().table.as_ref().unwrap();
+    table.rows(0, table.len())
+}
+
+fn messages(m: &dyn MediaFile) -> Vec<StoredMessage> {
+    m.store().flush().unwrap();
+    m.store()
+        .messages(&MessageFilter::default(), PageFrom::Start, 100_000)
+        .unwrap()
+}
+
+fn ids(msgs: &[StoredMessage]) -> Vec<&str> {
+    msgs.iter().map(|m| m.id.as_str()).collect()
+}
+
+fn param<'a>(m: &'a StoredMessage, name: &str) -> Option<&'a Param> {
+    m.params.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+}
+
+/// Images par segment de la table.
+fn per_segment(m: &dyn MediaFile) -> Vec<usize> {
+    let offsets = frame_offsets(m);
+    rows(m)
+        .iter()
+        .map(|r| offsets.iter().filter(|o| r.virt.contains(o)).count())
+        .collect()
+}
+
+/// SPS (1er jeu de l'`avcC`) de l'init `bytes`.
+fn init_sps(bytes: &[u8]) -> Vec<u8> {
+    let limits = Limits::default();
+    let cancel = AtomicBool::new(false);
+    let src: &[u8] = bytes;
+    let tree = read_tree(&src, 0..bytes.len() as u64, &limits, &cancel).unwrap();
+    let movie = parse_movie(&src, &tree, &limits, &cancel).unwrap();
+    match &movie.tracks[0].entries[0].config {
+        CodecConfig::Avc(a) => a.sps[0].clone(),
+        other => panic!("avcC attendu : {other:?}"),
+    }
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+// ------------------------------------------------------------------ variante CMAF
+
+#[ma_trace::covers("MP4.HLS.01", "MP4.OPEN.01")]
+#[test]
+fn cmaf_variant_frames_equal_source() {
+    let env = env_corpus();
+    let m = env.indexed(0);
+    assert!(
+        matches!(m.format(), FormatKind::Bmff(BmffKind::Fragmented)),
+        "{:?}",
+        m.format()
+    );
+    assert_eq!(frames(&*m), HLS_CMAF_FRAMES);
+    let rows = rows(&*m);
+    assert_eq!(rows.len(), 5);
+    assert!(
+        rows.iter()
+            .all(|r| r.init == Some(0) && !r.marks.init_change)
+    );
+    let inits = m.ott().unwrap().table.as_ref().unwrap().inits();
+    assert_eq!(inits.len(), 1);
+    assert_eq!(inits[0].virt.start, 0);
+    assert_eq!(inits[0].virt.end, rows[0].virt.start);
+    assert!(inits[0].uri.ends_with("v0/init_0.mp4"), "{}", inits[0].uri);
+    assert_eq!(per_segment(&*m), vec![PER_SEGMENT as usize; 5]);
+    let msgs = messages(&*m);
+    let continuity = [
+        "mp4-tfdt-gap",
+        "mp4-mfhd-not-increasing",
+        "mp4-cmaf-segment-not-sap",
+        "ott-segment-lost",
+    ];
+    assert!(
+        msgs.iter().all(|x| !continuity.contains(&x.id.as_str())),
+        "{:?}",
+        ids(&msgs)
+    );
+    assert!(
+        msgs.iter().all(|x| x.severity != Severity::Error),
+        "{:?}",
+        ids(&msgs)
+    );
+    m.close();
+}
+
+#[ma_trace::covers("MP4.HLS.01")]
+#[test]
+fn map_change_opens_discontinuity_and_applies_new_init() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.map_change_at = Some(3);
+    let env = env(&spec);
+    let m = env.indexed(0);
+    let rows = rows(&*m);
+    let table = Arc::clone(m.ott().unwrap().table.as_ref().unwrap());
+    let inits = table.inits();
+    assert_eq!(inits.len(), 2);
+    assert_eq!(
+        rows.iter().map(|r| r.init).collect::<Vec<_>>(),
+        [Some(0), Some(0), Some(0), Some(1), Some(1)]
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.marks.init_change).collect::<Vec<_>>(),
+        [false, false, false, true, false]
+    );
+    // L'init 1 est placé juste avant le segment 3, qui ouvre une discontinuité déclarée.
+    assert_eq!(inits[1].virt.end, rows[3].virt.start);
+    assert_eq!(inits[1].virt.start, rows[2].virt.end);
+    assert!(table.discontinuities().contains(inits[1].virt.start));
+    assert_eq!(frames(&*m), HLS_CMAF_FRAMES);
+    assert_eq!(per_segment(&*m), vec![PER_SEGMENT as usize; 5]);
+    // Une période de plus : l'image du segment 3 est dans la période 1, celle du segment 0 dans
+    // la période 0.
+    let v = video(&*m);
+    let src = m.source(v).unwrap();
+    let first_of = |k: usize| {
+        (0..frames(&*m))
+            .find(|&d| {
+                rows[k]
+                    .virt
+                    .contains(&m.frame_info(v, d).unwrap().unwrap().offset)
+            })
+            .unwrap()
+    };
+    let (a, b) = (first_of(0), first_of(3));
+    let pts = |d: u32| src.entry(d).unwrap().pts;
+    // `frame_at_time` rend le rang de décodage.
+    assert_eq!(m.frame_at_time(v, 0, pts(a)).unwrap(), Some(a));
+    assert_eq!(m.frame_at_time(v, 1, pts(b)).unwrap(), Some(b));
+    assert_eq!(m.frame_at_time(v, 0, pts(b)).unwrap(), None);
+    // `read_au` : jeux de l'init en vigueur, de part et d'autre du changement.
+    let dir = env.fx.as_ref().unwrap().dir().to_path_buf();
+    let sps0 = init_sps(&std::fs::read(dir.join("v0/init0.mp4")).unwrap());
+    let sps1 = init_sps(&std::fs::read(dir.join("v0/init1.mp4")).unwrap());
+    assert_ne!(sps0, sps1);
+    let mut au = Vec::new();
+    src.read_au(a, &mut au).unwrap();
+    assert!(contains(&au, &sps0) && !contains(&au, &sps1));
+    src.read_au(b, &mut au).unwrap();
+    assert!(contains(&au, &sps1) && !contains(&au, &sps0));
+    // Une image suivante (non RAP) du segment 3 se lit aussi.
+    src.read_au(b + 1, &mut au).unwrap();
+    assert_ne!(au.len(), 0);
+    let msgs = messages(&*m);
+    assert!(
+        msgs.iter().all(|x| x.severity != Severity::Error),
+        "{:?}",
+        ids(&msgs)
+    );
+    m.close();
+}
+
+// ------------------------------------------------------------------ segments absents
+
+#[ma_trace::covers("MP4.HLS.01", "SEG.MISSING.01")]
+#[test]
+fn missing_fmp4_segment_does_not_fail() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 4);
+    spec.removed.push((0, 2));
+    let env = env(&spec);
+    let m = env.indexed(0);
+    let rows = rows(&*m);
+    assert!(matches!(rows[2].state, SegmentState::Missing { .. }));
+    assert!(rows[3].marks.after_missing);
+    assert_eq!(
+        per_segment(&*m),
+        vec![
+            PER_SEGMENT as usize,
+            PER_SEGMENT as usize,
+            0,
+            PER_SEGMENT as usize
+        ]
+    );
+    let msgs = messages(&*m);
+    let lost: Vec<_> = msgs.iter().filter(|x| x.id == "ott-segment-lost").collect();
+    assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(param(lost[0], "segment"), Some(&Param::UInt(2)));
+    m.close();
+}
+
+/// Segment dimensionné par `HEAD`, puis 404 à la lecture : sauté pendant l'indexation, la suite
+/// est lue.
+#[ma_trace::covers("MP4.HLS.01", "SEG.MISSING.01")]
+#[test]
+fn fmp4_segment_lost_during_index_continues() {
+    let spec = HlsSpec::fmp4("hls_cmaf", 1, 4);
+    let env = env(&spec);
+    env.server
+        .fault("/v0/seg2.m4s", Fault::OnGet(Box::new(Fault::NotFound)));
+    let m = env.indexed(0);
+    let rows = rows(&*m);
+    assert!(!rows[2].virt.is_empty(), "segment 2 dimensionné");
+    assert!(matches!(rows[2].state, SegmentState::Missing { .. }));
+    assert!(rows[3].marks.after_missing);
+    let counts = per_segment(&*m);
+    assert_eq!(counts[2], 0);
+    assert_eq!(counts[3], PER_SEGMENT as usize, "{counts:?}");
+    assert!(counts[0] > 0, "{counts:?}");
+    let msgs = messages(&*m);
+    let lost: Vec<_> = msgs.iter().filter(|x| x.id == "ott-segment-lost").collect();
+    assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(param(lost[0], "segment"), Some(&Param::UInt(2)));
+    m.close();
+}
+
+// ------------------------------------------------------------------ continuité aux limites
+
+/// Écart de `tfdt` (12 800 ticks = 1 s) au segment 4.
+fn shifted_at_4(discontinuity: bool) -> HlsSpec {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.tfdt_shift.push(((0, 4), 12_800));
+    if discontinuity {
+        spec.discontinuities.push(4);
+    }
+    spec
+}
+
+#[ma_trace::covers("MP4.CHECK.05")]
+#[test]
+fn tfdt_gap_at_boundary_without_discontinuity_cites_segment() {
+    let env = env(&shifted_at_4(false));
+    let m = env.indexed(0);
+    let rows = rows(&*m);
+    let msgs = messages(&*m);
+    let gaps: Vec<_> = msgs.iter().filter(|x| x.id == "mp4-tfdt-gap").collect();
+    assert_eq!(gaps.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(param(gaps[0], "segment"), Some(&Param::UInt(4)));
+    let at = gaps[0].offset.unwrap();
+    assert!(
+        rows[4].virt.contains(&at),
+        "{at} hors de {:?}",
+        rows[4].virt
+    );
+    m.close();
+}
+
+#[ma_trace::covers("MP4.CHECK.05")]
+#[test]
+fn tfdt_gap_with_discontinuity_tag_is_fine() {
+    let env = env(&shifted_at_4(true));
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert!(
+        msgs.iter().all(|x| x.id != "mp4-tfdt-gap"),
+        "{:?}",
+        ids(&msgs)
+    );
+    assert_eq!(frames(&*m), HLS_CMAF_FRAMES);
+    m.close();
+}
+
+/// `mfhd` qui repart à 1 au segment 3 : faute sans discontinuité (la suite croît sur toute la
+/// présentation d'une piste), admis après `EXT-X-DISCONTINUITY` (ou un nouvel init).
+#[ma_trace::covers("MP4.CHECK.05")]
+#[test]
+fn mfhd_restart_needs_a_discontinuity() {
+    for discontinuity in [false, true] {
+        let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+        if discontinuity {
+            spec.discontinuities.push(3);
+        }
+        let fx = HlsFixture::build(&spec);
+        let path = fx.dir().join(fx.segment(0, 3));
+        let mut seg = std::fs::read(&path).unwrap();
+        let (mfhd, _) = ma_testkit::bmff::find_boxes(&seg, &[*b"moof", *b"mfhd"])[0];
+        ma_testkit::bmff::patch_u32(&mut seg, mfhd + 12, 1);
+        std::fs::write(&path, seg).unwrap();
+        let (dir, master) = (fx.dir().to_path_buf(), fx.master().to_owned());
+        let env = env_at(dir, &master, Some(fx));
+        let m = env.indexed(0);
+        let msgs = messages(&*m);
+        let found: Vec<_> = msgs
+            .iter()
+            .filter(|x| x.id == "mp4-mfhd-not-increasing")
+            .collect();
+        if discontinuity {
+            assert!(found.is_empty(), "{:?}", ids(&msgs));
+        } else {
+            assert_eq!(found.len(), 1, "{:?}", ids(&msgs));
+            assert_eq!(param(found[0], "segment"), Some(&Param::UInt(3)));
+        }
+        m.close();
+    }
+}
+
+// ------------------------------------------------------------------ alignement entre variantes
+
+#[ma_trace::covers("MP4.HLS.02")]
+#[test]
+fn fmp4_variants_misaligned_200ms() {
+    let src = corpus_file("hls_cmaf");
+    let init1 = std::fs::read(src.parent().unwrap().join("v1/init_1.mp4")).unwrap();
+    let info = init_info(&init1).expect("init lisible");
+    // F24 : 0,2 s en ticks du timescale de la piste vidéo, lu dans l'init.
+    let shift = i64::from(info.timescale) / 5;
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 2, 5);
+    spec.tfdt_shift.push(((1, 3), shift));
+    let env = env(&spec);
+    let m = env.manifest();
+    let mut table = AlignmentTable::from_manifest(&m).unwrap();
+    ManifestControl::run(
+        &m,
+        &ControlOptions {
+            reconstruct_live: false,
+            only: None,
+            align_tolerance_ms: 0.0,
+        },
+        &env.resolver,
+        &AtomicBool::new(false),
+        &mut |ev| {
+            if let ControlEvent::Alignment {
+                seq,
+                variant,
+                first_pts,
+                frame_duration,
+            } = ev
+            {
+                table.record(seq, variant, first_pts, frame_duration);
+            }
+        },
+    );
+    let rows = table.rows(0, table.len(), 20.0);
+    assert_eq!(rows.len(), 5);
+    for r in &rows {
+        let want = if r.seq == 3 { 200.0 } else { 0.0 };
+        let got = r.offsets_ms[1].expect("écart mesuré");
+        assert!((got - want).abs() < 0.5, "séquence {} : {got} ms", r.seq);
+        assert_eq!(r.out_of_tolerance[1], r.seq == 3);
+    }
+}
+
+#[ma_trace::covers("MP4.HLS.02")]
+#[test]
+fn probe_head_fmp4_reads_tfdt() {
+    let dir = corpus_dir().join("hls_cmaf").join("v0");
+    let init = std::fs::read(dir.join("init_0.mp4")).unwrap();
+    let info = init_info(&init).unwrap();
+    assert_eq!(info.video_track, 1);
+    let seg0 = std::fs::read(dir.join("seg0.m4s")).unwrap();
+    let h = probe_head_fmp4(&seg0, &info).unwrap();
+    assert_eq!(h.first_pts, Some(0));
+    assert_eq!(h.first_is_rap, Some(true));
+    // Segment 3 : `tfdt` à 6 s.
+    let seg3 = std::fs::read(dir.join("seg3.m4s")).unwrap();
+    let h3 = probe_head_fmp4(&seg3, &info).unwrap();
+    assert_eq!(h3.first_pts, Some(6 * 90_000));
+    assert_eq!(probe_head_fmp4(&seg0[..200], &info), Err(NeedMore));
+    // Entrées hostiles : jamais de panique.
+    assert!(init_info(&seg0).is_none());
+    assert!(init_info(&[]).is_none());
+    for n in [0, 8, 77, 300, 579] {
+        let _ = probe_head_fmp4(&seg0[..n], &info);
+    }
+}
+
+// ------------------------------------------------------------------ événements et périodes
+
+fn emsg_at_1s(id: u32) -> EmsgSpec {
+    EmsgSpec {
+        version: 1,
+        scheme: "urn:test:period".into(),
+        value: String::new(),
+        timescale: 1000,
+        time: 1000,
+        duration: 0,
+        id,
+        data: vec![u8::try_from(id).unwrap()],
+        before_fragment: 0,
+    }
+}
+
+/// Événements de l'image `pres_idx` (unités de son alignement).
+fn frame_events(m: &dyn MediaFile, pres_idx: u32) -> Vec<EventRow> {
+    let a = m.alignment(video(m), pres_idx).unwrap();
+    let units: Vec<Unit> = a.tracks.iter().flat_map(|t| t.units.clone()).collect();
+    let seqs: Vec<u64> = units
+        .iter()
+        .filter(|u| u.pid == EMSG_TRACK)
+        .map(|u| u.seq)
+        .collect();
+    m.store()
+        .events_of_units(ReadLane::Query, &seqs, 100)
+        .unwrap()
+}
+
+#[ma_trace::covers("MP4.EVENT.01")]
+#[test]
+fn events_never_cross_period_end_to_end() {
+    // Discontinuité au segment 3, horloge remise à 0 : les périodes 0 et 1 ont chacune une image
+    // à 1 s ; un `emsg` à 1 s (instant brut) dans les segments 2 et 3.
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.discontinuities.push(3);
+    for k in [3, 4] {
+        spec.tfdt_shift.push(((0, k), -6 * 12_800));
+    }
+    spec.emsg.push(((0, 2), emsg_at_1s(0)));
+    spec.emsg.push(((0, 3), emsg_at_1s(1)));
+    let env = env(&spec);
+    let m = env.indexed(0);
+    // Le segment 3 de la source porte aussi ses propres `emsg` (ID3, SCTE-35) : seuls ceux du
+    // test comptent.
+    let ours = |e: &EventRow| e.scheme.as_deref() == Some("urn:test:period");
+    let all: Vec<EventRow> = m
+        .store()
+        .events(ReadLane::Query, 1, 100, None)
+        .unwrap()
+        .into_iter()
+        .filter(|e| ours(e))
+        .collect();
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.iter().all(|e| e.placed), "{all:?}");
+    let v = video(&*m);
+    let src = m.source(v).unwrap();
+    let mut seen = Vec::new();
+    for e in &all {
+        let EventSource::Bytes { seg, .. } = e.source else {
+            panic!("événement d'octets attendu");
+        };
+        let d = m
+            .frame_at_time(v, seg, e.pts.unwrap())
+            .unwrap()
+            .unwrap_or_else(|| panic!("{e:?}"));
+        let frame = m.frame_info(v, d).unwrap().unwrap().entry.pres_idx;
+        let ev: Vec<EventRow> = frame_events(&*m, frame)
+            .into_iter()
+            .filter(|e| ours(e))
+            .collect();
+        assert_eq!(ev.len(), 1, "période {seg} : {ev:?}");
+        assert_eq!(ev[0].id, e.id);
+        assert_eq!(e.id.as_deref(), Some(seg.to_string().as_str()));
+        seen.push((seg, frame));
+    }
+    seen.sort_unstable();
+    assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+    assert_ne!(seen[0].1, seen[1].1);
+    assert_eq!(src.len(), HLS_CMAF_FRAMES);
+    m.close();
+}

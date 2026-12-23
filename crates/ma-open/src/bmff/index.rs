@@ -351,6 +351,19 @@ impl BmffIndex {
             .collect()
     }
 
+    /// Nouvelle configuration de la piste `conf.track_id` (entrées ajoutées par un nouvel init) :
+    /// les sources d'AU la lisent pour une entrée qu'elles ne connaissent pas.
+    pub(crate) fn set_conf(&self, conf: Arc<TrackConf>) {
+        let mut w = self.write();
+        if let Some(t) = w
+            .tracks
+            .iter_mut()
+            .find(|t| t.conf.track_id == conf.track_id)
+        {
+            t.conf = conf;
+        }
+    }
+
     pub(crate) fn conf(&self, track: u32) -> Option<Arc<TrackConf>> {
         self.with(track, |t| Arc::clone(&t.conf))
     }
@@ -541,7 +554,9 @@ struct Pending {
 ///   [`MAX_PENDING`] images est fermé d'office ; une image dont le PTS précède celui d'un
 ///   segment déjà fermé (réordonnancement au-delà de la fenêtre, fichier anormal) garde son
 ///   rang dans son segment : l'ordre de présentation n'est alors plus celui des PTS
-///   ([`Self::reorder`], constat).
+///   ([`Self::reorder`], constat). Une nouvelle période (discontinuité d'une source
+///   segmentée) ferme le segment ouvert et repart de zéro pour les PTS (une horloge remise à
+///   zéro n'est pas un réordonnancement) : les rangs suivent l'ordre des périodes.
 /// - **Points de reprise** : R suivi par compte de références cumulé (tas des cibles, jamais
 ///   de parcours des entrées en attente).
 pub(crate) struct EntryBuilder {
@@ -568,6 +583,8 @@ pub(crate) struct EntryBuilder {
     pub(crate) cut: Vec<(u32, u32)>,
     /// 1re image présentée hors de l'ordre des PTS (constat, une fois).
     pub(crate) reorder: Option<u32>,
+    /// Période de la dernière entrée résolue.
+    period: Option<u32>,
 }
 
 impl EntryBuilder {
@@ -586,6 +603,7 @@ impl EntryBuilder {
             last_rap: None,
             cut: Vec::new(),
             reorder: None,
+            period: None,
         }
     }
 
@@ -623,6 +641,14 @@ impl EntryBuilder {
         ahead_min: Option<i64>,
     ) {
         let d = self.resolved();
+        // Nouvelle période : segment ouvert fermé, PTS de la période précédente oubliés.
+        if self.period.is_some_and(|p| p != sample.period) {
+            self.close_segment(d);
+            self.max_pts = None;
+            self.closed_max = None;
+            self.last_rap = None;
+        }
+        self.period = Some(sample.period);
         let meta = meta.copied().unwrap_or_default();
         // Points de reprise dont le compte de références est atteint avant cette image : R = d.
         while let Some(&Reverse((target, rap))) = self.waiting.peek() {
@@ -947,6 +973,37 @@ mod tests {
         assert_eq!(batch.by_pres, [0, 2, 3, 1]);
         let pres: Vec<u32> = batch.entries.iter().map(|e| e.pres_idx).collect();
         assert_eq!(pres, [0, 3, 1, 2]);
+    }
+
+    /// Discontinuité : l'horloge repart de zéro dans la période 1. Ses images viennent après
+    /// celles de la période 0 dans l'ordre de présentation (la fenêtre anticipée, qui voit déjà
+    /// des PTS plus petits, n'y change rien), sans constat de réordonnancement ni image de tête.
+    #[test]
+    fn a_new_period_closes_the_segment_and_restarts_pts() {
+        // Période 0 : I(10) P(13) B(11) B(12) ; période 1 : I(0) P(3) B(1) B(2).
+        let pts = [10, 13, 11, 12, 0, 3, 1, 2];
+        let kinds = [
+            (PictureType::I, RapClass::Idr),
+            (PictureType::P, RapClass::None),
+            (PictureType::B, RapClass::None),
+            (PictureType::B, RapClass::None),
+            (PictureType::I, RapClass::Idr),
+            (PictureType::P, RapClass::None),
+            (PictureType::B, RapClass::None),
+            (PictureType::B, RapClass::None),
+        ];
+        let mut b = EntryBuilder::new(Codec::H264);
+        for (i, (&p, &(pic, rap))) in pts.iter().zip(&kinds).enumerate() {
+            let k = u32::try_from(i).unwrap();
+            let mut s = sample(k, rap != RapClass::None);
+            s.period = u32::from(i >= 4);
+            b.resolve(s, p, Some(&meta(pic, rap)), true, ahead(&pts, i + 1, 16));
+        }
+        let e = b.take(true).unwrap().entries;
+        let pres: Vec<u32> = e.iter().map(|e| e.pres_idx).collect();
+        assert_eq!(pres, [0, 3, 1, 2, 4, 7, 5, 6]);
+        assert_eq!(b.reorder, None);
+        assert!(e.iter().all(|e| e.leading == Leading::None));
     }
 
     #[test]

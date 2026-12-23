@@ -523,7 +523,7 @@ pub(crate) fn segment_detail(
         EventSourceView::Bytes { offset, track } => Some(PsiPacketView {
             offset,
             packet: offset / TS_PACKET,
-            pid: u16::try_from(track).unwrap_or(u16::MAX),
+            pid: track,
             table: match e.kind {
                 EventKindName::Id3 => "ID3",
                 _ => "SCTE-35",
@@ -584,7 +584,7 @@ fn head_psi(media: &dyn MediaFile, virt: &std::ops::Range<u64>) -> Vec<PsiPacket
         out.push(PsiPacketView {
             offset,
             packet: offset / TS_PACKET,
-            pid,
+            pid: u32::from(pid),
             table: table.to_owned(),
             version,
         });

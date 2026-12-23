@@ -2119,7 +2119,11 @@ offset: number,
 /**
  * Rang du paquet dans la ressource virtuelle.
  */
-packet: number, pid: number,
+packet: number,
+/**
+ * PID du paquet (`u32` : numéro de piste d'une source d'octets, sans troncature).
+ */
+pid: number,
 /**
  * Nom normatif : « PAT », « PMT », « SCTE-35 », « ID3 ».
  */

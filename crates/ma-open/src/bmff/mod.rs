@@ -33,6 +33,7 @@ pub use events::{EMSG_TRACK, MAX_MP4_EVENTS};
 pub use fragments::{FragmentList, FragmentRow, MAX_FRAGMENTS};
 pub use head::HEAD_BYTES;
 pub use index::{BMFF_RECORD_BYTES, BmffIndex, BmffSample};
+pub(crate) use media::BmffExtras;
 pub use media::BmffMedia;
 pub use reader::{BmffKind, BmffReader, detect_bmff};
 pub use source::BmffAuSource;

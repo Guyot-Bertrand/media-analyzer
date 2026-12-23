@@ -449,6 +449,7 @@ impl Maker {
             byterange: None,
             discontinuity: false,
             key: self.key.clone(),
+            init: None,
         })
     }
 }

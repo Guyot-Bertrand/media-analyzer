@@ -62,7 +62,10 @@ pub use control::{
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
-pub use head_probe::{HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, NeedMore, probe_head};
+pub use head_probe::{
+    HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, NeedMore, init_info, probe_head,
+    probe_head_fmp4,
+};
 pub use hls::{
     HLS_READER, HlsReader, MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS,
     SEGMENTS_SUB_FAMILY, VARIANT_SUB_FAMILY, manifest_media, open_manifest,
@@ -76,7 +79,8 @@ pub use reconstruct::{
 };
 pub use segmented::{Identity, SegmentTransform, SegmentedSource};
 pub use table::{
-    KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState, SegmentTable,
+    InitPlan, InitRow, KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState,
+    SegmentTable,
 };
 
 /// Segments d'une variante au plus ; au-delà, refus typé ([`OTT_TOO_MANY_SEGMENTS`]).

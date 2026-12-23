@@ -168,6 +168,17 @@ impl<'t> Follower<'t> {
         }
     }
 
+    /// Ligne de temps de la piste dans l'init en vigueur (échantillons des fragments suivants).
+    pub(crate) fn timeline(&self) -> Timeline {
+        self.timeline
+    }
+
+    /// Nouvel init : la ligne de temps de la piste y change (instant brut et durée des unités
+    /// suivantes ; l'instant de présentation vient de la ligne de temps de chaque fragment).
+    pub(crate) fn set_timeline(&mut self, timeline: Timeline) {
+        self.timeline = timeline;
+    }
+
     /// Piste d'un film fragmenté : ses échantillons viennent aussi des fragments.
     pub(crate) fn fragmented(mut self) -> Follower<'t> {
         self.ahead = self.ahead.open();
@@ -447,7 +458,8 @@ mod tests {
                 chunk: 9,
             })
             .collect();
-        f.ahead.push_fragment(frag, 1, 1);
+        let tl = f.timeline;
+        f.ahead.push_fragment(frag, 1, 1, tl);
         assert_eq!(f.ahead.pushed, 3);
         let units = f.take(None, 100);
         // Tables (2) puis fragment sans son dernier échantillon.

@@ -341,6 +341,16 @@ pub(crate) const MP4_VIDEO_TRACKS_LIMIT: MsgDef = MsgDef {
     params: &["tracks", "limit"],
 };
 
+/// Avertissement : au nouvel init d'une variante fMP4 (ou à un `moov` en cours de fichier), la
+/// vidéo `track` n'y est plus (`reason` = `absent`) ou change de codec (`codec`) : ses
+/// échantillons suivants ne sont pas indexés ; ou ses entrées d'échantillon dépassent `limit`
+/// (`entries`) : ceux des entrées nouvelles sont refusés. Contexte `segment` : segment qui suit
+/// l'init (variante).
+pub(crate) const MP4_INIT_CHANGE_TRACK: MsgDef = MsgDef {
+    id: "mp4-init-change-track",
+    params: &["track", "reason", "limit"],
+};
+
 /// Avertissement : `moof` de premier niveau (`fragments` : leur nombre) dans un film sans
 /// `mvex` (non conforme) ; seules les tables du `moov` sont indexées, les fragments sont ignorés.
 pub(crate) const MP4_FRAGMENTS_WITHOUT_MVEX: MsgDef = MsgDef {
@@ -435,6 +445,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_TOO_MANY_FRAGMENTS,
     MP4_FRAGMENTS_WITHOUT_MVEX,
     MP4_VIDEO_TRACKS_LIMIT,
+    MP4_INIT_CHANGE_TRACK,
     MP4_EVENTS_CAPPED,
     MP4_EVENTS_UNSETTLED,
     MP4_EVENT_BYTES_CAPPED,

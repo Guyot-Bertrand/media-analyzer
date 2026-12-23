@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use ma_io::{IoError, NetErrorKind, ReadAt, Source, SourceImpl};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
-    Identity, MAX_SEGMENTS, NetResolver, SegmentOrigin, SegmentPlan, SegmentState, SegmentTable,
-    SegmentedSource, VariantRef,
+    Identity, InitPlan, MAX_SEGMENTS, NetResolver, SegmentOrigin, SegmentPlan, SegmentState,
+    SegmentTable, SegmentedSource, VariantRef,
 };
 use ma_open::{FsResolver, Location, Resolver};
 use ma_store::Workspace;
@@ -111,6 +111,7 @@ fn plan_item(i: usize, uri: Url) -> SegmentPlan {
         byterange: None,
         discontinuity: false,
         key: None,
+        init: None,
     }
 }
 
@@ -808,4 +809,113 @@ fn stale_failure_cleared_when_segment_served() {
         SegmentState::Missing { .. }
     ));
     assert_eq!(table.discontinuities().len(), 0);
+}
+
+// ------------------------------------------------------------------ sections d'initialisation
+
+/// Inits `/i0.mp4` (300 o) et `/i1.mp4` (200 o) : segments 0 et 1 sous l'init 0, 2 sous l'init 1.
+fn with_inits(fx: &Fixture) -> (Vec<SegmentPlan>, Vec<InitPlan>, Vec<Vec<u8>>) {
+    let inits: Vec<Vec<u8>> = [300usize, 200]
+        .iter()
+        .enumerate()
+        .map(|(k, &n)| pattern(100 + u8::try_from(k).unwrap(), n))
+        .collect();
+    for (k, d) in inits.iter().enumerate() {
+        std::fs::write(fx.dir.path().join(format!("i{k}.mp4")), d).unwrap();
+    }
+    let mut plan = fx.plan();
+    for (p, k) in plan.iter_mut().zip([0, 0, 1]) {
+        p.init = Some(k);
+    }
+    let plans = (0..2)
+        .map(|k| InitPlan {
+            uri: fx.server.url(&format!("/i{k}.mp4")),
+            byterange: None,
+        })
+        .collect();
+    (plan, plans, inits)
+}
+
+fn build_inits(
+    fx: &Fixture,
+    plan: Vec<SegmentPlan>,
+    inits: Vec<InitPlan>,
+) -> Result<(SegmentedSource, Arc<SegmentTable>), IoError> {
+    SegmentedSource::build_with_inits(
+        plan,
+        inits,
+        Arc::clone(&fx.resolver),
+        fx.ws.create_seg_cache().unwrap(),
+        Arc::new(Identity),
+        Arc::clone(&fx.cancel),
+    )
+}
+
+/// Ressource virtuelle fMP4 : chaque init devant le 1er segment qui le prend (init 0 en tête,
+/// init 1 entre les segments 1 et 2), discontinuité au début de l'init qui change, rien ailleurs.
+#[ma_trace::covers("MP4.HLS.01")]
+#[test]
+fn inits_precede_their_first_segment() {
+    let fx = Fixture::new();
+    let (plan, plans, inits) = with_inits(&fx);
+    let (src, table) = build_inits(&fx, plan, plans).unwrap();
+    let want = [
+        inits[0].clone(),
+        fx.data[0].clone(),
+        fx.data[1].clone(),
+        inits[1].clone(),
+        fx.data[2].clone(),
+    ]
+    .concat();
+    assert_eq!(read_all(&src), want);
+    let i = table.inits();
+    assert_eq!((i[0].virt.clone(), i[1].virt.clone()), (0..300, 2800..3000));
+    assert!(i[0].uri.ends_with("/i0.mp4") && i[1].uri.ends_with("/i1.mp4"));
+    let rows = table.rows(0, 3);
+    assert_eq!(
+        rows.iter().map(|r| r.init).collect::<Vec<_>>(),
+        [Some(0), Some(0), Some(1)]
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.marks.init_change).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+    let disc = table.discontinuities();
+    assert!(disc.contains(2800) && !disc.contains(0) && !disc.contains(300));
+    // Un octet d'init se situe dans le segment qui le suit.
+    assert_eq!(table.locate(2900), Some(2));
+}
+
+/// Init injoignable : ses segments sont perdus (vides, `ott-segment-lost`), les autres restent.
+#[test]
+fn missing_init_loses_its_segments() {
+    let fx = Fixture::new();
+    let (plan, plans, inits) = with_inits(&fx);
+    fx.server.fault("/i1.mp4", Fault::NotFound);
+    let (src, table) = build_inits(&fx, plan, plans).unwrap();
+    let rows = table.rows(0, 3);
+    assert!(matches!(rows[2].state, SegmentState::Missing { .. }));
+    assert!(rows[2].virt.is_empty());
+    assert_eq!(
+        read_all(&src),
+        [inits[0].clone(), fx.data[0].clone(), fx.data[1].clone()].concat()
+    );
+}
+
+/// Échec de l'init en cours de lecture : l'init et ses segments sont perdus ; rien après.
+#[test]
+fn init_failure_during_read_marks_its_segments() {
+    let fx = Fixture::new();
+    let (plan, plans, _) = with_inits(&fx);
+    let (src, table) = build_inits(&fx, plan, plans).unwrap();
+    fx.server.fault("/i1.mp4", Fault::NotFound);
+    let mut buf = [0u8; 10];
+    assert!(src.read_at(2850, &mut buf).is_err());
+    assert_eq!(src.resume_after(2850), None);
+    let rows = table.rows(0, 3);
+    assert!(matches!(rows[2].state, SegmentState::Missing { .. }));
+    // Le segment 1 reste lisible, sa reprise mène au-delà de l'init perdu (aucune).
+    let mut tail = [0u8; 1500];
+    assert_eq!(src.read_at(1300, &mut tail).unwrap(), 1500);
+    assert_eq!(tail[..], fx.data[1][..]);
 }

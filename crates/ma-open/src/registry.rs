@@ -806,12 +806,11 @@ pub trait FormatReader: Send + Sync {
 
 /// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte. Les variantes
 /// d'un manifeste ([`Registry::open_variant`]) sont lues par le lecteur TS du registre (réglages
-/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]) ; le lecteur BMFF du
-/// registre (`bmff`) lira celles en fMP4/CMAF (Tâche 15).
+/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]), celles en fMP4/CMAF
+/// (`EXT-X-MAP`) par son lecteur BMFF (`bmff`).
 pub struct Registry {
     readers: Vec<Box<dyn FormatReader>>,
     ts: TsReader,
-    #[allow(dead_code)]
     bmff: BmffReader,
 }
 
@@ -849,7 +848,7 @@ impl Registry {
 
     fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
         vec![
-            Box::new(HlsReader::new(Self::ts_reader(&o))),
+            Box::new(HlsReader::new(Self::ts_reader(&o)).with_bmff(Self::bmff_reader(&o))),
             Box::new(Self::bmff_reader(&o)),
             Box::new(Self::ts_reader(&o)),
             Box::new(EsReader {
@@ -1002,13 +1001,14 @@ impl Registry {
 
     /// Ouvre une variante ou un rendu **depuis le manifeste déjà lu** (jamais de relecture de
     /// playlist, décision 3) : table des segments, ressource segmentée (`Identity`, cache et jeton
-    /// de la session), lue par le lecteur TS avec les discontinuités de la table. Le média rendu a
-    /// [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
+    /// de la session), lue avec les discontinuités de la table par le lecteur TS, ou par le
+    /// lecteur BMFF pour une playlist à `EXT-X-MAP` (init puis fragments, segment par segment).
+    /// Le média rendu a [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
     ///
     /// # Errors
     /// `NotFound` (variante ou rendu inconnu), `Io` (playlist injoignable à l'ouverture du
     /// manifeste, segments illisibles), `Abandoned` (jeton levé), `Unrecognized` (variante qui
-    /// n'est pas un TS), celles du lecteur TS.
+    /// n'est ni un TS ni du fMP4), celles du lecteur TS.
     pub fn open_variant(
         &self,
         manifest: &Arc<OttManifest>,
@@ -1017,7 +1017,7 @@ impl Registry {
         store: Arc<Store>,
     ) -> Result<Box<dyn MediaFile>, OpenError> {
         let keep = Arc::clone(&store);
-        crate::ott::open_variant(&self.ts, manifest, which, input, store)
+        crate::ott::open_variant((&self.ts, &self.bmff), manifest, which, input, store)
             .inspect_err(|_| keep.discard())
     }
 }

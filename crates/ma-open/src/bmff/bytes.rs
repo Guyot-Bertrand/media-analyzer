@@ -6,7 +6,7 @@
 //! alors en une requête par fragment.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ma_bmff::{ByteSource, ReadError};
 use ma_io::{IoError, ReadAt};
@@ -26,6 +26,9 @@ pub(crate) struct BmffBytes<'a> {
     error: Mutex<Option<IoError>>,
     /// Lecture anticipée : taille de bloc et dernier bloc lu (offset, octets).
     ahead: Option<Block>,
+    /// Fin des blocs de la lecture anticipée (fin du segment lu d'une variante : un bloc ne
+    /// déborde pas sur le segment suivant, dont l'échec serait pris pour celui du segment lu).
+    limit: AtomicU64,
 }
 
 impl<'a> BmffBytes<'a> {
@@ -36,7 +39,14 @@ impl<'a> BmffBytes<'a> {
             pieces: Vec::new(),
             error: Mutex::new(None),
             ahead: None,
+            limit: AtomicU64::new(u64::MAX),
         }
+    }
+
+    /// Les blocs de la lecture anticipée s'arrêtent à `limit` (une lecture demandée au-delà
+    /// reste entière).
+    pub(crate) fn set_limit(&self, limit: u64) {
+        self.limit.store(limit, Ordering::Relaxed);
     }
 
     /// Lit par blocs de `block` octets (au moins), le dernier gardé : une lecture plus courte
@@ -71,6 +81,30 @@ impl<'a> BmffBytes<'a> {
         self.pieces.iter().find_map(|(at, b)| {
             (*at <= start && end <= at.saturating_add(b.len() as u64))
                 .then_some((*at, b.as_slice()))
+        })
+    }
+
+    /// Genre de l'erreur de la source qui a fait échouer la dernière lecture, sans la retirer
+    /// (copie de [`IoError::Net`] et [`IoError::Truncated`] seulement ; les autres rendent
+    /// `InvalidData`).
+    pub(crate) fn peek_error(&self) -> Option<IoError> {
+        let e = self
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        e.as_ref().map(|e| match e {
+            IoError::Net { kind, url } => IoError::Net {
+                kind: kind.clone(),
+                url: url.clone(),
+            },
+            IoError::Truncated {
+                expected_len,
+                actual_len,
+            } => IoError::Truncated {
+                expected_len: *expected_len,
+                actual_len: *actual_len,
+            },
+            _ => IoError::InvalidData("mp4-structure"),
         })
     }
 
@@ -109,7 +143,12 @@ impl ByteSource for BmffBytes<'_> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let covered = last.0 <= offset && end <= last.0.saturating_add(last.1.len() as u64);
             if !covered {
-                let n = (*block as u64).min(self.src.len() - offset);
+                let room = self
+                    .limit
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(offset)
+                    .max(buf.len() as u64);
+                let n = (*block as u64).min(room).min(self.src.len() - offset);
                 let mut b = vec![0u8; usize::try_from(n).map_err(|_| ReadError::Eof)?];
                 self.read_source(offset, &mut b)?;
                 *last = (offset, b);

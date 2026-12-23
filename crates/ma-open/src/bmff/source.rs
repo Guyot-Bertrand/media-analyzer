@@ -55,14 +55,31 @@ impl BmffAuSource {
             .sample_on(ReadLane::Nav, self.conf.track_id, decode_idx)
     }
 
-    /// Offsets des boîtes de configuration (`avcC`, `hvcC`) des entrées d'échantillon de la piste :
-    /// offset des jeux insérés.
-    pub fn config_offsets(&self) -> impl Iterator<Item = u64> + '_ {
-        self.conf
+    /// Offsets des boîtes de configuration (`avcC`, `hvcC`) des entrées d'échantillon de la piste
+    /// (celles des inits successifs d'une variante comprises) : offset des jeux insérés.
+    pub fn config_offsets(&self) -> impl Iterator<Item = u64> {
+        let conf = self
+            .index
+            .conf(self.conf.track_id)
+            .unwrap_or_else(|| Arc::clone(&self.conf));
+        let offsets: Vec<u64> = conf
             .entries
             .iter()
             .filter(|e| e.usable && !e.params.is_empty())
             .map(|e| e.config_offset)
+            .collect();
+        offsets.into_iter()
+    }
+
+    /// Configuration qui connaît l'entrée `index` : celle de la source, sinon celle de l'index
+    /// (entrées ajoutées par un nouvel init d'une variante après la création de la source).
+    fn conf_for(&self, index: u32) -> Arc<TrackConf> {
+        if self.conf.entry(index).is_some() {
+            return Arc::clone(&self.conf);
+        }
+        self.index
+            .conf(self.conf.track_id)
+            .unwrap_or_else(|| Arc::clone(&self.conf))
     }
 
     /// Lectures du cache de blocs de la navigation (partagé avec le fichier).
@@ -105,7 +122,8 @@ impl BmffAuSource {
 
     /// Échantillon lisible : ni marqué chiffré, ni d'une entrée chiffrée.
     fn readable(&self, s: &BmffSample) -> Result<(), IoError> {
-        let entry_encrypted = self.conf.entry(s.entry()).is_some_and(|e| e.encrypted);
+        let conf = self.conf_for(s.entry());
+        let entry_encrypted = conf.entry(s.entry()).is_some_and(|e| e.encrypted);
         if s.encrypted() || entry_encrypted {
             return Err(IoError::InvalidData(SAMPLE_ENCRYPTED));
         }
@@ -161,8 +179,8 @@ impl BmffAuSource {
         buf: &mut Vec<u8>,
     ) -> Result<Option<Range<usize>>, IoError> {
         buf.clear();
-        let entry = self
-            .conf
+        let conf = self.conf_for(s.entry());
+        let entry = conf
             .entry(s.entry())
             .ok_or(IoError::InvalidData(SAMPLE_INVALID))?;
         let params = s.inserted().then_some(entry.params.as_slice());

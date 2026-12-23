@@ -93,7 +93,8 @@ pub struct PsiPacketView {
     /// Rang du paquet dans la ressource virtuelle.
     #[ts(type = "number")]
     pub packet: u64,
-    pub pid: u16,
+    /// PID du paquet (`u32` : numéro de piste d'une source d'octets, sans troncature).
+    pub pid: u32,
     /// Nom normatif : « PAT », « PMT », « SCTE-35 », « ID3 ».
     pub table: String,
     /// `version_number` d'une section ; `None` pour un PES.
