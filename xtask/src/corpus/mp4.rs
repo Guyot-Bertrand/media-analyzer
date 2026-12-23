@@ -297,7 +297,9 @@ fn encode(e: &Entry, part: &Path) -> anyhow::Result<()> {
     run_tool(&mut cmd).map(drop)
 }
 
-/// `source` refragmenté sans réencodage (`-movflags flags`).
+/// `source` refragmenté sans réencodage (`-movflags flags`). `FFmpeg` 6.1 écrit alors
+/// `mvhd.next_track_ID` = nombre de pistes (2 pour les pistes 1 et 2) : porté au plus grand
+/// `track_ID` + 1 (`fix_next_track_id`), l'entrée doit être propre.
 fn remux_fragmented(source: &Path, part: &Path, flags: &str) -> anyhow::Result<()> {
     run_tool(
         ffmpeg()
@@ -307,8 +309,12 @@ fn remux_fragmented(source: &Path, part: &Path, flags: &str) -> anyhow::Result<(
             .args(BITEXACT)
             .args(["-movflags", flags, "-f", "mp4"])
             .arg(part),
-    )
-    .map(drop)
+    )?;
+    let mut b = std::fs::read(part)?;
+    if bmff::fix_next_track_id(&mut b).is_some() {
+        std::fs::write(part, b)?;
+    }
+    Ok(())
 }
 
 /// La 1re boîte, un `ftyp`, devient `free` (même taille).
@@ -779,10 +785,7 @@ fn check_fingerprint(e: &Entry, path: &Path) -> anyhow::Result<()> {
     };
     let got = format!("fnv1a64:{:016x}", fnv1a64(&std::fs::read(path)?));
     if got != want {
-        bail!(
-            "{} : empreinte {got} au lieu de {want} (recette ou FFmpeg changé : mettre à jour le manifeste)",
-            e.name
-        );
+        return super::fingerprint_differs(e, &got, want);
     }
     Ok(())
 }
@@ -957,6 +960,21 @@ fn box_tracks(b: &[u8]) -> anyhow::Result<Vec<BoxTrack>> {
     Ok(out)
 }
 
+/// `mvhd.next_track_ID` au-delà de tout `track_ID` du `moov` (14496-12 §8.2.2.3) : une entrée
+/// propre ne doit pas porter ce défaut.
+fn check_next_track_id(view: &[u8]) -> anyhow::Result<()> {
+    let next = bmff::next_track_id(view).context("mvhd illisible")?;
+    let max = box_tracks(view)?
+        .iter()
+        .map(|t| t.track_id)
+        .max()
+        .unwrap_or(0);
+    if next <= max {
+        bail!("mvhd.next_track_ID {next} ne dépasse pas le track_ID {max}");
+    }
+    Ok(())
+}
+
 /// Flux vus par `ffprobe` : (`track_ID`, codec, paquets comptés).
 fn probe_streams(path: &Path) -> anyhow::Result<Vec<(u32, String, u64)>> {
     let out = run_tool(
@@ -985,6 +1003,7 @@ fn probe_streams(path: &Path) -> anyhow::Result<Vec<(u32, String, u64)>> {
 /// que `ffprobe` lit dans `probe_path` (un flux par piste ; pour un codec qu'il ne connaît pas,
 /// `unknown`, comme `evte`, le format de l'entrée `stsd` en tient lieu).
 fn check_tracks(e: &Entry, view: &[u8], probe_path: &Path) -> anyhow::Result<()> {
+    check_next_track_id(view)?;
     let boxes = box_tracks(view)?;
     let got: Vec<(u32, String, u64)> = boxes
         .iter()
@@ -1118,6 +1137,7 @@ fn check_frag_lone(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
     check_concat_tracks(e, path, &[dir.join(&f.init), path.to_path_buf()])?;
     let bad =
         std::fs::read(dir.join(&f.bad_init)).with_context(|| format!("{} absent", f.bad_init))?;
+    check_next_track_id(&bad).context("init incompatible")?;
     let tracks = box_tracks(&bad)?;
     if tracks.len() != 1
         || tracks[0].track_id != 2
@@ -1265,6 +1285,20 @@ mod tests {
         let err = format!("{:#}", check(&e, &path, &dir).unwrap_err());
         assert!(err.contains("empreinte"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `mvhd.next_track_ID` doit dépasser tout `track_ID` (14496-12 §8.2.2.3).
+    #[test]
+    fn next_track_id_exceeds_every_track() {
+        let mut b = small_fmp4();
+        check_next_track_id(&b).unwrap();
+        // Comme la sortie fragmentée de FFmpeg 6.1 : `next_track_ID` = nombre de pistes (2).
+        let mvhd = bmff::find_boxes(&b, &[*b"moov", *b"mvhd"])[0].0;
+        bmff::patch_u32(&mut b, mvhd + 8 + 96, 2);
+        let err = check_next_track_id(&b).unwrap_err().to_string();
+        assert!(err.contains("next_track_ID"), "{err}");
+        assert_eq!(bmff::fix_next_track_id(&mut b), Some(3));
+        check_next_track_id(&b).unwrap();
     }
 
     #[test]

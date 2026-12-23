@@ -151,6 +151,11 @@ enum CorpusCmd {
         /// doivent être présentes.
         #[arg(long)]
         only: Vec<String>,
+        /// Regénère les entrées à empreinte (sorties d'encodeur : `ts_tr`, `ts_cbr25`, ISO BMFF,
+        /// `ts_cbr25_loop` avec `--big`) et réécrit leurs empreintes dans le manifeste après les
+        /// contrôles (autre version de `FFmpeg` ou de x264 ; voir BUILD.md).
+        #[arg(long)]
+        update_fingerprints: bool,
         /// Dossier de sortie (défaut : `$MA_CORPUS_DIR` ou `corpus/generated` du dépôt).
         #[arg(long)]
         out: Option<PathBuf>,
@@ -312,9 +317,15 @@ fn main() -> anyhow::Result<ExitCode> {
     let ok = match Cli::parse().cmd {
         Cmd::Trace(args) => trace(&args)?,
         Cmd::Corpus {
-            cmd: CorpusCmd::Gen { big, only, out },
+            cmd:
+                CorpusCmd::Gen {
+                    big,
+                    only,
+                    update_fingerprints,
+                    out,
+                },
         } => {
-            corpus::generate(&repo_root(), big, &only, out)?;
+            corpus::generate(&repo_root(), big, &only, update_fingerprints, out)?;
             true
         }
         Cmd::Corpus {

@@ -15,7 +15,8 @@
 //! - [`es_samples`] : un flux élémentaire Annex B (ou MPEG-2) en échantillons et enregistrement de
 //!   configuration (`avcC`, `hvcC`).
 //! - [`emsg_box`], [`pssh_box`] : une boîte seule, telle que [`build`] l'écrit, à insérer.
-//! - Réécriture : [`top_level`], [`find_boxes`], [`insert_top`], [`patch_u32`], [`set_track_id`],
+//! - Réécriture : [`top_level`], [`find_boxes`], [`insert_top`], [`patch_u32`], [`set_track_id`]
+//!   (et `mvhd.next_track_ID`, lu par [`next_track_id`], corrigé par [`fix_next_track_id`]),
 //!   [`shift_tfdt`], [`append_to_moov`], [`set_compatible_brand`]. Seules les boîtes conteneurs
 //!   connues sont parcourues ; les tailles sont relues dans les octets à chaque appel.
 //!
@@ -1758,9 +1759,58 @@ fn swap_id(bytes: &mut [u8], pos: usize, end: usize, from: u32, to: u32) -> usiz
     }
 }
 
+/// Offset de `mvhd.next_track_ID` (après les temps, `timescale`, durée, `rate`, `volume`,
+/// réservés, matrice et `pre_defined`).
+fn next_track_id_at(bytes: &[u8]) -> Option<usize> {
+    let (o, size) = *find_boxes(bytes, &[*b"moov", *b"mvhd"]).first()?;
+    let body = o + header_len(bytes, o);
+    let at = body + if bytes.get(body)? == &1 { 108 } else { 96 };
+    (at + 4 <= o + size).then_some(at)
+}
+
+/// `mvhd.next_track_ID` du premier `moov` ; `None` sans `mvhd` lisible.
+#[must_use]
+pub fn next_track_id(bytes: &[u8]) -> Option<u32> {
+    next_track_id_at(bytes).map(|at| be32(bytes, at))
+}
+
+/// Porte `mvhd.next_track_ID` au plus grand `track_ID` des `tkhd` plus 1 s'il ne le dépasse pas
+/// (sortie fragmentée de `FFmpeg` 6.1 : nombre de pistes) ; rend la nouvelle valeur, `None` si
+/// rien n'a changé (ou sans `mvhd`).
+pub fn fix_next_track_id(bytes: &mut [u8]) -> Option<u32> {
+    let at = next_track_id_at(bytes)?;
+    let max = find_boxes(bytes, &[*b"moov", *b"trak", *b"tkhd"])
+        .into_iter()
+        .map(|(o, _)| {
+            let body = o + header_len(bytes, o);
+            let times = if bytes.get(body) == Some(&1) { 16 } else { 8 };
+            be32(bytes, body + 4 + times)
+        })
+        .max()
+        .unwrap_or(0);
+    if be32(bytes, at) > max {
+        return None;
+    }
+    let next = max.saturating_add(1);
+    patch_u32(bytes, at, next);
+    Some(next)
+}
+
 /// Remplace l'identifiant de piste `from` par `to` dans `tkhd`, `trex`, `tfhd` et les listes de
-/// `tref` ; rend le nombre de champs changés.
+/// `tref` ; rend le nombre de champs changés. Si un champ a changé, `mvhd.next_track_ID` est
+/// porté à `to + 1` s'il ne le dépasse pas déjà (14496-12 §8.2.2.3), sans compter dans le total.
 pub fn set_track_id(bytes: &mut [u8], from: u32, to: u32) -> usize {
+    let n = swap_track_ids(bytes, from, to);
+    if n > 0
+        && let Some(at) = next_track_id_at(bytes)
+        && be32(bytes, at) <= to
+    {
+        patch_u32(bytes, at, to.saturating_add(1));
+    }
+    n
+}
+
+fn swap_track_ids(bytes: &mut [u8], from: u32, to: u32) -> usize {
     let mut n = 0;
     for (o, size) in find_boxes(bytes, &[*b"moov", *b"trak", *b"tkhd"]) {
         let body = o + header_len(bytes, o);

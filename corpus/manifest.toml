@@ -2302,7 +2302,8 @@ bitrate = "1M"
 # - [[file.track]] : pistes attendues, dans l'ordre du `moov` (`track_id` du `tkhd`, `handler` du `hdlr`,
 #   `codec` = nom `ffprobe` ou, pour un codec qu'il ne connaît pas (`unknown`), format de l'entrée `stsd`,
 #   `samples` = échantillons comptés par `ffprobe -count_packets`, ou par les tables de la piste).
-#   Vérifiées à la génération et par `cargo xtask corpus check`.
+#   Vérifiées à la génération et par `cargo xtask corpus check`, avec `mvhd.next_track_ID` au-delà de tout
+#   `track_ID` (14496-12 §8.2.2.3).
 # - fingerprint : empreinte FNV-1a 64 bits du fichier construit (`check` échoue si une recette la change).
 # - [[file.emsg]] : boîtes `emsg` insérées par la recette (`insert_top`), dans l'ordre du fichier : version,
 #   scheme, value, timescale, time (`presentation_time` en version 1, `presentation_time_delta` en version 0),
@@ -2474,7 +2475,8 @@ codec = "aac"
 samples = 470
 
 # `fmp4_ref` : `mp4_h264_aac` refragmenté sans réencodage (un `moof` par image-clé, `default-base-is-moof`,
-# `sidx` global en tête : un par piste), `mfra` en fin.
+# `sidx` global en tête : un par piste), `mfra` en fin. `mvhd.next_track_ID` porté à 3 (FFmpeg 6.1 écrit en
+# fragmenté le nombre de pistes, 2, défaut hors de propos ici ; de même pour `fmp4_emsg`).
 [[file]]
 name = "fmp4_ref"
 file = "fmp4_ref.mp4"
@@ -2490,7 +2492,7 @@ code_modulo = 65536
 features = ["bmff", "fragmented", "closed_gop", "audio"]
 big = false
 derived_from = "mp4_h264_aac"
-fingerprint = "fnv1a64:5d5d6eb401d7de99"
+fingerprint = "fnv1a64:c486cdac9169e964"
 
 [[file.track]]
 track_id = 1
@@ -2523,7 +2525,7 @@ code_modulo = 65536
 features = ["bmff", "fragmented", "emsg", "closed_gop", "audio"]
 big = false
 derived_from = "mp4_h264_aac"
-fingerprint = "fnv1a64:947fe705ced8c280"
+fingerprint = "fnv1a64:a4638fbaf98d1103"
 
 [[file.track]]
 track_id = 1
@@ -2657,7 +2659,7 @@ code_modulo = 65536
 features = ["bmff", "closed_gop", "audio"]
 big = false
 derived_from = "mp4_h264_aac"
-fingerprint = "fnv1a64:d7d78e418133f4da"
+fingerprint = "fnv1a64:e5f814afd2cf8222"
 
 [[file.track]]
 track_id = 1

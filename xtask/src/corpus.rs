@@ -1821,12 +1821,87 @@ fn check_fingerprint(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
         .with_context(|| format!("{} : `fingerprint` attendu", e.name))?;
     let got = format!("fnv1a64:{:016x}", fnv1a64(data));
     if got != want {
-        bail!(
-            "{} : source modifiée : mettre à jour le manifeste (empreinte {got} au lieu de {want})",
-            e.name
-        );
+        return fingerprint_differs(e, &got, want);
     }
     Ok(())
+}
+
+thread_local! {
+    /// Empreintes relevées par `gen --update-fingerprints` ; `None` hors de ce mode.
+    static FINGERPRINT_UPDATES: std::cell::RefCell<Option<BTreeMap<String, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Lance `f` en mode relevé : un écart d'empreinte y est noté (nom → valeur lue) au lieu
+/// d'échouer ; rend le résultat de `f` et les empreintes notées. Le mode cesse au retour, même
+/// sur panique.
+fn with_fingerprint_updates<T>(f: impl FnOnce() -> T) -> (T, BTreeMap<String, String>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FINGERPRINT_UPDATES.with(|u| u.borrow_mut().take());
+        }
+    }
+    FINGERPRINT_UPDATES.with(|u| *u.borrow_mut() = Some(BTreeMap::new()));
+    let reset = Reset;
+    let out = f();
+    let map = FINGERPRINT_UPDATES.with(|u| u.borrow_mut().take().unwrap_or_default());
+    drop(reset);
+    (out, map)
+}
+
+/// Empreinte `got` lue au lieu de `want` : erreur, sauf en mode relevé (valeur notée).
+fn fingerprint_differs(e: &Entry, got: &str, want: &str) -> anyhow::Result<()> {
+    let recorded = FINGERPRINT_UPDATES.with(|u| {
+        u.borrow_mut()
+            .as_mut()
+            .map(|m| m.insert(e.name.clone(), got.to_owned()))
+            .is_some()
+    });
+    if recorded {
+        println!(
+            "    {} : empreinte relevée {got} (manifeste : {want})",
+            e.name
+        );
+        return Ok(());
+    }
+    bail!(
+        "{} : source modifiée : mettre à jour le manifeste (empreinte {got} au lieu de {want} ; \
+         FFmpeg ou encodeur changé : cargo xtask corpus gen --update-fingerprints, voir BUILD.md)",
+        e.name
+    )
+}
+
+/// Réécrit dans le texte du manifeste la ligne `fingerprint` de chaque entrée de `updates` (clé
+/// de premier niveau de son `[[file]]`, avant ses sous-tables) ; erreur si une entrée est
+/// inconnue ou n'a pas de `fingerprint`.
+fn rewrite_fingerprints(text: &str, updates: &BTreeMap<String, String>) -> anyhow::Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut current: Option<String> = None;
+    let mut top = false;
+    let mut done = std::collections::BTreeSet::new();
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if t == "[[file]]" {
+            (current, top) = (None, true);
+        } else if t.starts_with('[') {
+            top = false;
+        } else if top && let Some(v) = t.strip_prefix("name = ") {
+            current = Some(v.trim_matches('"').to_owned());
+        } else if top
+            && t.starts_with("fingerprint = ")
+            && let Some(new) = current.as_ref().and_then(|n| updates.get(n))
+        {
+            let _ = writeln!(out, "fingerprint = \"{new}\"");
+            done.insert(current.clone().unwrap_or_default());
+            continue;
+        }
+        out.push_str(line);
+    }
+    if let Some(n) = updates.keys().find(|n| !done.contains(*n)) {
+        bail!("{n} : entrée sans `fingerprint` dans le manifeste");
+    }
+    Ok(out)
 }
 
 /// `ts_tr` : empreinte du manifeste, tables SI présentes, aucune occurrence prévue.
@@ -3987,10 +4062,45 @@ fn selected<'a>(
 
 /// Génère les fichiers manquants du corpus (ou ceux de `only`, dont les sources doivent être
 /// présentes) ; renvoie les noms créés.
+///
+/// `update_fingerprints` : les entrées à `fingerprint` retenues (toutes calculées sur une sortie
+/// d'encodeur, directe ou dérivée : `ts_tr`, `ts_cbr25`, `ts_cbr25_loop` avec `--big`, entrées
+/// ISO BMFF) sont regénérées même présentes ; un écart d'empreinte est noté au lieu d'échouer, et
+/// les empreintes notées sont réécrites dans `corpus/manifest.toml` une fois toute la génération
+/// vérifiée (contrôles de structure, pistes, attendus TR 101 290). Rien n'est écrit en cas d'échec.
 pub fn generate(
     root: &Path,
     big: bool,
     only: &[String],
+    update_fingerprints: bool,
+    out: Option<PathBuf>,
+) -> anyhow::Result<Vec<String>> {
+    if !update_fingerprints {
+        return generate_in(root, big, only, false, out);
+    }
+    let (made, updates) = with_fingerprint_updates(|| generate_in(root, big, only, true, out));
+    let created = made?;
+    if updates.is_empty() {
+        println!("empreintes : aucune à changer");
+    } else {
+        let path = root.join("corpus/manifest.toml");
+        let text = std::fs::read_to_string(&path)?;
+        std::fs::write(&path, rewrite_fingerprints(&text, &updates)?)?;
+        let names: Vec<&str> = updates.keys().map(String::as_str).collect();
+        println!(
+            "empreintes réécrites dans {} : {}",
+            path.display(),
+            names.join(", ")
+        );
+    }
+    Ok(created)
+}
+
+fn generate_in(
+    root: &Path,
+    big: bool,
+    only: &[String],
+    update_fingerprints: bool,
     out: Option<PathBuf>,
 ) -> anyhow::Result<Vec<String>> {
     let dir = corpus_dir(out);
@@ -4000,7 +4110,8 @@ pub fn generate(
     let mut created = Vec::new();
     for e in selected(&entries, big, only)? {
         let dest = dir.join(&e.file);
-        if non_empty(&dest) {
+        let force = update_fingerprints && e.fingerprint.is_some();
+        if non_empty(&dest) && !force {
             if !recheck_present(e) || check(e, &dest, &entries, &dir).is_ok() {
                 println!("    {} : déjà présent", e.name);
                 continue;
@@ -4251,6 +4362,45 @@ mod tests {
         let mut odd = find("mp4_hevc").clone();
         odd.name = "mp4_inconnu".to_owned();
         assert!(mp4::kind(&odd).is_err());
+    }
+
+    /// `gen --update-fingerprints` : seules les lignes `fingerprint` des entrées nommées changent.
+    #[test]
+    fn fingerprints_are_rewritten_in_their_entry_only() {
+        let text = "# fingerprint = \"x\" en commentaire\n[[file]]\nname = \"a\"\n\
+                    fingerprint = \"fnv1a64:0000000000000001\"\n\n[[file.track]]\nname = \"b\"\n\n\
+                    [[file]]\nname = \"b\"\nfile = \"b.ts\"\nfingerprint = \"fnv1a64:0000000000000002\"\n\
+                    expected_bps = { 0x100 = 1 }\n";
+        let mut up = BTreeMap::new();
+        up.insert("b".to_owned(), "fnv1a64:00000000000000bb".to_owned());
+        let out = rewrite_fingerprints(text, &up).unwrap();
+        assert_eq!(
+            out,
+            text.replace("fnv1a64:0000000000000002", "fnv1a64:00000000000000bb")
+        );
+        // Entrée inconnue, ou sans `fingerprint` : refusé (rien n'est écrit à moitié).
+        up.insert("c".to_owned(), "fnv1a64:00000000000000cc".to_owned());
+        assert!(rewrite_fingerprints(text, &up).is_err());
+        let mut none = BTreeMap::new();
+        none.insert("a".to_owned(), "fnv1a64:00000000000000aa".to_owned());
+        let bare = text.replace("fingerprint = \"fnv1a64:0000000000000001\"\n", "");
+        assert!(rewrite_fingerprints(&bare, &none).is_err());
+    }
+
+    /// En mode relevé, un écart d'empreinte est noté (dernière valeur vue) au lieu d'échouer ;
+    /// hors de ce mode, il échoue.
+    #[test]
+    fn fingerprint_mismatch_is_recorded_in_update_mode() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let e = entries.iter().find(|e| e.name == "ts_tr").unwrap();
+        assert!(check_fingerprint(e, b"autre contenu").is_err());
+        let (r, map) = with_fingerprint_updates(|| check_fingerprint(e, b"autre contenu"));
+        r.unwrap();
+        let want = format!("fnv1a64:{:016x}", fnv1a64(b"autre contenu"));
+        assert_eq!(map.get("ts_tr"), Some(&want));
+        // Le mode ne survit pas à l'appel.
+        assert!(check_fingerprint(e, b"autre contenu").is_err());
     }
 
     /// Les données des `emsg` du manifeste sont celles des recettes : section SCTE-35

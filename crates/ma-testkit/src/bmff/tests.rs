@@ -641,7 +641,19 @@ fn set_track_id_patches_all() {
         .map(|t| be32(&b, t.0 + 12))
         .collect();
     assert_eq!(ids, [7, 2, 7, 2, 7, 2]);
+    // `mvhd.next_track_ID` dépasse le plus grand identifiant (14496-12 §8.2.2.3).
+    assert_eq!(next_track_id(&b), Some(8));
     assert_eq!(set_track_id(&mut b, 1, 9), 0);
+    assert_eq!(next_track_id(&b), Some(8));
+    // Vers un identifiant plus petit : la valeur ne baisse pas.
+    set_track_id(&mut b, 7, 1);
+    assert_eq!(next_track_id(&b), Some(8));
+    // Fichier non fragmenté, identifiant au-delà de 16 bits.
+    let mut long = build(&spec(Layout::MoovFirst, two_tracks(3, false)));
+    let mvhd = find_boxes(&long, &[*b"moov", *b"mvhd"])[0].0;
+    assert_eq!(long[mvhd + 8], 0);
+    set_track_id(&mut long, 2, 70_000);
+    assert_eq!(next_track_id(&long), Some(70_001));
     // `tref` : listes d'identifiants.
     let mut trak = BoxBuf::new(*b"trak");
     let mut tref = BoxBuf::new(*b"tref");
@@ -654,6 +666,18 @@ fn set_track_id_patches_all() {
     let mut m = moov.finish();
     assert_eq!(set_track_id(&mut m, 1, 4), 2);
     assert_eq!([be32(&m, 32), be32(&m, 36), be32(&m, 40)], [4, 2, 4]);
+}
+
+#[test]
+fn fix_next_track_id_only_raises() {
+    let mut b = build(&spec(Layout::MoovFirst, two_tracks(3, false)));
+    assert_eq!(next_track_id(&b), Some(3));
+    assert_eq!(fix_next_track_id(&mut b), None);
+    let at = find_boxes(&b, &[*b"moov", *b"mvhd"])[0].0 + 8 + 96;
+    patch_u32(&mut b, at, 2);
+    assert_eq!(fix_next_track_id(&mut b), Some(3));
+    assert_eq!(next_track_id(&b), Some(3));
+    assert_eq!(fix_next_track_id(&mut BoxBuf::new(*b"free").finish()), None);
 }
 
 #[test]
