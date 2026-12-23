@@ -5,10 +5,12 @@
 // du flux, position du paquet de début du PES (DATA.TS.01, `frames_window`), et unités des autres
 // pistes du programme rattachées à l'image (DATA.ALIGN.01, `alignment`). L'image courante est celle
 // du store (UI.SYNC.01) : son rang de décodage vient de `frames_window`. Jamais l'instant de
-// l'index (`entry.time`) : seul le PTS du flux est affiché.
+// l'index (`entry.time`) : seul le PTS du flux est affiché. MP4 (M8b, F31) : l'onglet Transport
+// montre le groupe MP4 de l'échantillon de l'image (`FrameData.mp4` : track_ID, numéro, temps,
+// décalage CTS, position, morceau ou fragment) à la place du PID, du PTS et de la position du TS.
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
-import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, StructureNode, TrackUnitsView, UnitView } from "@contract";
+import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, Mp4SampleView, SeqStats, StructureNode, TrackUnitsView, UnitView } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
@@ -92,12 +94,15 @@ export function DataPanel({
   const locale = useLocale();
   const l = locale === "en" ? "en" : "fr";
   const n = (v: number): string => formatInt(v, l);
-  const seconds = (ticks: number): string => `${formatDecimal(ticks / 90_000, 3, l)} s`;
+  const seconds = (ticks: number): string => `${formatDecimal(ticks / 90_000, 3, l)}\u00a0s`;
   const interp = (v: InterpView | null): string => (v === null ? "—" : v.type === "name" ? v.name : msg(v.message));
 
   const sessionId = useApp((s) => s.sessionId);
   const ready = useApp((s) => s.session?.state === "ready");
   const isTs = useApp((s) => s.session?.file?.root.type === "transport_stream");
+  // MP4 local, ou variante analysée en fMP4 (un segment d'initialisation sous elle).
+  const isBmff = useApp((s) => s.session?.file?.root.type === "bmff");
+  const mp4 = isBmff || (analyzed?.children.some((c) => c.kind.type === "init_segment") ?? false);
   const current = useApp((s) => s.current);
   const session = ready ? sessionId : null;
   const video = current?.video ?? null;
@@ -119,9 +124,11 @@ export function DataPanel({
 
   // Rubrique « Séquence / Image ».
   const seqTab = tab === "seq";
+  // Lu aussi dans l'onglet Transport d'un MP4 (groupe MP4).
+  const wantFrame = seqTab || mp4;
   const frameQ = useEngineQuery(
     "frame_data",
-    seqTab && base !== null && read !== null ? { ...base, decode_idx: read.decode_idx } : null,
+    wantFrame && base !== null && read !== null ? { ...base, decode_idx: read.decode_idx } : null,
     // Même lecture que la vue Vidéo.
     { shared: true },
   );
@@ -192,11 +199,13 @@ export function DataPanel({
           video,
           tab,
           item: read,
-          frame: seqTab && lastFrame !== null && isCurrent({ video: lastFrame.video, pres_idx: lastFrame.entry.pres_idx }) ? lastFrame : null,
+          frame: wantFrame && lastFrame !== null && isCurrent({ video: lastFrame.video, pres_idx: lastFrame.entry.pres_idx }) ? lastFrame : null,
           alignment: seqTab ? null : refusal ?? (lastAlignment !== null && isCurrent(lastAlignment) ? lastAlignment : null),
         };
-  const complete = fresh !== null && (seqTab ? fresh.frame : fresh.alignment) !== null;
-  const failed = missing !== null || (errorOf(itemQ) ?? (seqTab ? errorOf(frameQ) : refusal === null ? alignError : null)) !== null;
+  const complete = fresh !== null && (seqTab ? fresh.frame : fresh.alignment) !== null && (!wantFrame || fresh.frame !== null);
+  const failed =
+    missing !== null ||
+    (errorOf(itemQ) ?? (wantFrame ? errorOf(frameQ) : null) ?? (seqTab ? null : refusal === null ? alignError : null)) !== null;
   const [kept, setKept] = useState<Picture | null>(null);
   let next: Picture | null = null;
   if (complete) next = kept !== null && samePicture(kept, fresh) ? kept : fresh;
@@ -270,7 +279,12 @@ export function DataPanel({
         : item.pts_estimated || first?.pts_estimated === true
           ? t("data-pts-estimated", { value: stamp(d) })
           : stamp(d);
-    body = (
+    body = mp4 ? (
+      <>
+        <Mp4Group sample={picture.frame?.mp4 ?? null} error={errorOf(itemQ) ?? errorOf(frameQ)} n={n} l={l} />
+        <TracksGroup alignment={alignment} error={refusal === null ? alignError : null} n={n} mp4 />
+      </>
+    ) : (
       <>
         <Group id="ts" titleId="data-group-ts" error={errorOf(itemQ) ?? errorOf(firstQ)}>
           <KeyValue keyId="data-pid" tipId="data-pid-tip" value={isTs && video !== null ? pidLabel(video) : "—"} />
@@ -473,14 +487,61 @@ function PictureGroup({
   );
 }
 
+/**
+ * Groupe MP4 de l'onglet Transport (DataPanel.dc.html, F31) : échantillon de l'image. Temps et
+ * décalage CTS dans la timescale de la piste, suivis des secondes ; position en hexadécimal ;
+ * morceau (`stsc`) d'un MP4 non fragmenté, fragment d'un fMP4.
+ */
+function Mp4Group({
+  sample,
+  error,
+  n,
+  l,
+}: {
+  sample: Mp4SampleView | null;
+  error: Failure | null;
+  n: (v: number) => string;
+  l: "fr" | "en";
+}): JSX.Element {
+  const t = useT();
+  if (sample === null) {
+    return <Group id="mp4" titleId="data-group-mp4" error={error}>{error === null && <Pending />}</Group>;
+  }
+  const secs = (v: number): string => (sample.timescale > 0 ? ` · ${formatDecimal(v / sample.timescale, 3, l)}\u00a0s` : "");
+  const cts = sample.cts_offset;
+  return (
+    <Group id="mp4" titleId="data-group-mp4" error={error}>
+      <KeyValue keyId="data-mp4-track" tipId="data-mp4-track-tip" value={String(sample.track_id)} />
+      <KeyValue keyId="data-mp4-sample" tipId="data-mp4-sample-tip" value={n(sample.sample)} />
+      <KeyValue keyId="data-mp4-timestamp" tipId="data-mp4-timestamp-tip" value={`${n(sample.dts)}${secs(sample.dts)}`} />
+      <KeyValue keyId="data-mp4-cts" tipId="data-mp4-cts-tip" value={`${cts > 0 ? "+" : ""}${n(cts)}${secs(cts)}`} />
+      <KeyValue keyId="data-mp4-position" tipId="data-mp4-position-tip" value={`0x${sample.offset.toString(16).toUpperCase()}`} />
+      <KeyValue
+        keyId="data-mp4-chunk"
+        tipId="data-mp4-chunk-tip"
+        value={
+          sample.chunk !== null
+            ? n(sample.chunk)
+            : sample.fragment !== null
+              ? t("data-mp4-fragment", { n: n(sample.fragment) })
+              : "—"
+        }
+      />
+    </Group>
+  );
+}
+
 function TracksGroup({
   alignment,
   error,
   n,
+  mp4 = false,
 }: {
   alignment: Alignment | AlignRefusal | null;
   error: Failure | null;
   n: (v: number) => string;
+  /** Pistes d'un MP4 : désignées par leur track_ID, unités par leur instant brut (`raw_time`). */
+  mp4?: boolean;
 }): JSX.Element {
   const t = useT();
   const failureText = useFailureText();
@@ -499,7 +560,7 @@ function TracksGroup({
   }
   const trackValue = (track: TrackUnitsView): string => {
     const codec = track.kind.type === "audio" && track.kind.codec !== null ? ` ${AUDIO_CODEC_NAMES[track.kind.codec]}` : "";
-    const parts = [`${pidHex(track.pid)}${codec}`, t(`data-units-${track.unit}`, { n: track.units.length })];
+    const parts = [`${mp4 ? `track_ID ${track.pid}` : pidHex(track.pid)}${codec}`, t(`data-units-${track.unit}`, { n: track.units.length })];
     const times = new Set(track.units.map((u) => unitTime(u)));
     if (times.size > 0) parts.push([...times].join(", "));
     if (track.unplaced > 0) parts.push(t("data-unplaced", { n: track.unplaced }));
@@ -509,7 +570,8 @@ function TracksGroup({
   const ruleTip = (r: AlignRuleName): string => `data-rule-${r}-tip`;
   /** Instant brut d'une unité : PTS du flux, PTS dérivé, ou instant d'arrivée (sections). */
   function unitTime(u: UnitView): string {
-    if (u.pts33 === null) return "—";
+    // Échantillon MP4 : instant brut dans le repère de sa piste (timescale, liste d'édition appliquée).
+    if (u.pts33 === null) return u.raw_time == null ? "—" : t("data-unit-raw", { time: n(u.raw_time) });
     switch (u.time_kind) {
       case "pts":
         return `PTS ${n(u.pts33)}`;

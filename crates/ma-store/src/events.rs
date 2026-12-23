@@ -31,8 +31,8 @@ pub const MAX_EVENT_TEXT: usize = 256;
 /// (`WRITE_QUEUE` lots) ne retient pas plus de 64 Mio d'événements.
 pub const EVENT_BATCH_BYTES: usize = 4 << 20;
 
-/// Genre d'un événement. Ouvert : M8b ajoute `Emsg` et `Emib`.
-#[non_exhaustive]
+/// Genre d'un événement. Fermé (un genre oublié par un lecteur ne compile pas) : un genre de
+/// M8d le rouvrira s'il le faut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
     /// PES ID3 (métadonnées temporisées HLS) d'une piste TS.
@@ -43,16 +43,22 @@ pub enum EventKind {
     HlsDateRange,
     /// `EXT-X-CUE-OUT`, `EXT-X-CUE-OUT-CONT`, `EXT-X-CUE-IN`.
     HlsCue,
+    /// Boîte `emsg` d'un MP4 fragmenté (ISO/IEC 23009-1 §5.10.3.3), versions 0 et 1.
+    Emsg,
+    /// `emib` d'un échantillon d'une piste d'événements `evte` (ISO/IEC 23001-18).
+    Emib,
 }
 
 impl EventKind {
-    /// Code en base (les codes 4 et suivants sont réservés aux genres de M8b).
+    /// Code en base.
     fn code(self) -> u8 {
         match self {
             EventKind::Id3 => 0,
             EventKind::Scte35Section => 1,
             EventKind::HlsDateRange => 2,
             EventKind::HlsCue => 3,
+            EventKind::Emsg => 4,
+            EventKind::Emib => 5,
         }
     }
 
@@ -62,6 +68,8 @@ impl EventKind {
             1 => EventKind::Scte35Section,
             2 => EventKind::HlsDateRange,
             3 => EventKind::HlsCue,
+            4 => EventKind::Emsg,
+            5 => EventKind::Emib,
             _ => return None,
         })
     }
@@ -103,6 +111,14 @@ pub struct EventRow {
     pub payload_len: u32,
     /// Événement placé dans le temps ; faux : gardé dans la liste, « non placé ».
     pub placed: bool,
+    /// `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste) ; `None`
+    /// pour un événement TS ou de manifeste.
+    pub timescale: Option<u32>,
+    /// Rang (`seq`) de l'unité de la pseudo-piste des événements MP4 qui porte l'événement à
+    /// son instant ([`crate::Store::events_of_units`]) ; `None` pour un événement TS ou de
+    /// manifeste, ou MP4 non placé. Un événement MP4 (`timescale` renseigné) n'est jamais rendu
+    /// par l'octet ([`crate::Store::events_at`]).
+    pub unit: Option<u64>,
 }
 
 /// Événements d'un segment HLS : ceux d'octets dans `bytes` (plage virtuelle du segment,
@@ -171,8 +187,8 @@ fn sql_offset(v: u64) -> i64 {
 pub(crate) fn insert(tx: &Transaction<'_>, rows: &[EventRow]) -> rusqlite::Result<()> {
     let mut st = tx.prepare_cached(
         "INSERT INTO events(kind, offset, track, tseg, line, segment, pts, time_s, duration_s, \
-         scheme, value, ident, payload, payload_len, placed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         scheme, value, ident, payload, payload_len, placed, timescale, unit) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
     )?;
     for e in rows {
         let (offset, track, tseg, line) = match e.source {
@@ -198,14 +214,16 @@ pub(crate) fn insert(tx: &Transaction<'_>, rows: &[EventRow]) -> rusqlite::Resul
             e.id,
             e.payload,
             e.payload_len,
-            e.placed
+            e.placed,
+            e.timescale,
+            e.unit.map(sql_offset)
         ])?;
     }
     Ok(())
 }
 
 const COLUMNS: &str = "seq, kind, offset, track, tseg, line, segment, pts, time_s, duration_s, \
-     scheme, value, ident, payload, payload_len, placed";
+     scheme, value, ident, payload, payload_len, placed, timescale, unit";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<EventRow> {
     let code: u8 = r.get(1)?;
@@ -236,6 +254,8 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<EventRow> {
         payload: r.get(13)?,
         payload_len: r.get(14)?,
         placed: r.get(15)?,
+        timescale: r.get(16)?,
+        unit: r.get(17)?,
     })
 }
 
@@ -265,9 +285,19 @@ const SEGMENT_COUNT_SQL: &str = "SELECT \
      (SELECT count(*) FROM events INDEXED BY events_bytes WHERE offset >= ?1 AND offset < ?2) \
      + (SELECT count(*) FROM events INDEXED BY events_segment WHERE segment = ?3)";
 
-/// Événements de l'unité (piste `?1`, paquet de début `?2`).
+/// Événements de l'unité (piste `?1`, paquet de début `?2`), au plus `?3`, sauf les MP4
+/// (`timescale` non nul) : ceux-là ne sont rendus que par leur unité de la pseudo-piste
+/// ([`EventRow::unit`] ; non placés : par aucune).
 fn at_sql() -> String {
-    format!("SELECT {COLUMNS} FROM events WHERE track = ?1 AND offset = ?2 ORDER BY seq")
+    format!(
+        "SELECT {COLUMNS} FROM events WHERE track = ?1 AND offset = ?2 AND timescale IS NULL \
+         ORDER BY seq LIMIT ?3"
+    )
+}
+
+/// Événements MP4 portés par l'unité de rang `?1` de la pseudo-piste, au plus `?2`.
+fn units_sql() -> String {
+    format!("SELECT {COLUMNS} FROM events WHERE unit = ?1 ORDER BY seq LIMIT ?2")
 }
 
 /// Positions des événements de la piste `?1`, croissantes (index couvrant).
@@ -300,6 +330,107 @@ pub(crate) fn page(
     }
 }
 
+/// Instant affiché d'un événement (clé de l'index `events_time`, même texte exigé) : PTS (90 kHz)
+/// d'un événement d'octets, instant de la variante d'un événement de manifeste.
+const TIME_KEY: &str = "(CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END)";
+
+/// Événements retenus : tous, ou ceux d'un segment (comme [`segment_page_sql`], `?1` à `?3`).
+fn scope_sql(filtered: bool) -> String {
+    if filtered {
+        "(SELECT * FROM events INDEXED BY events_bytes WHERE offset >= ?1 AND offset < ?2 \
+         UNION ALL SELECT * FROM events INDEXED BY events_segment WHERE segment = ?3)"
+            .to_owned()
+    } else {
+        "events".to_owned()
+    }
+}
+
+/// Page par temps (index `events_time` sans filtre) : `?4` lignes sautées, `?5` lignes. Sans
+/// filtre, `?1` à `?3` ne servent pas (liés quand même : numérotation commune).
+fn time_page_sql(filtered: bool) -> String {
+    let from = scope_sql(filtered);
+    format!(
+        "SELECT {COLUMNS} FROM {from} \
+         ORDER BY {TIME_KEY} IS NULL, {TIME_KEY}, seq LIMIT ?5 OFFSET ?4"
+    )
+}
+
+/// Instant de l'événement `?4` (une ligne, `NULL` sans instant ; aucune s'il n'est pas retenu).
+fn time_key_sql(filtered: bool) -> String {
+    format!(
+        "SELECT {TIME_KEY} FROM {} WHERE seq = ?4",
+        scope_sql(filtered)
+    )
+}
+
+/// Événements avant un instant `?4` et un `seq` `?5` dans l'ordre par temps (index
+/// `events_time` sans filtre) : instant plus petit, ou égal et `seq` plus petit.
+fn time_before_sql(filtered: bool) -> String {
+    let from = scope_sql(filtered);
+    format!(
+        "SELECT (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 0 AND {TIME_KEY} < ?4) \
+         + (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 0 AND {TIME_KEY} = ?4 AND seq < ?5)"
+    )
+}
+
+/// Événements avant un événement sans instant de `seq` `?4` : tous ceux qui ont un instant,
+/// puis ceux sans instant de `seq` plus petit.
+fn untimed_before_sql(filtered: bool) -> String {
+    let from = scope_sql(filtered);
+    format!(
+        "SELECT (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 0) \
+         + (SELECT count(*) FROM {from} WHERE ({TIME_KEY} IS NULL) = 1 AND {TIME_KEY} IS NULL AND seq < ?4)"
+    )
+}
+
+/// Paramètres positionnels d'un filtre (`?1` à `?3`), neutres sans filtre.
+fn scope_params(filter: Option<&EventFilter>) -> (i64, i64, Option<u32>) {
+    filter.map_or((0, 0, None), |f| {
+        let (lo, hi) = range_sql(&f.bytes);
+        (lo, hi, Some(f.segment))
+    })
+}
+
+pub(crate) fn page_by_time(
+    c: &Connection,
+    from: u64,
+    count: u32,
+    filter: Option<&EventFilter>,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let (lo, hi, seg) = scope_params(filter);
+    let skip = sql_offset(from.saturating_sub(1));
+    c.prepare_cached(&time_page_sql(filter.is_some()))?
+        .query_map(params![lo, hi, seg, skip, count], row_of)?
+        .collect()
+}
+
+pub(crate) fn time_rank(
+    c: &Connection,
+    seq: u64,
+    filter: Option<&EventFilter>,
+) -> rusqlite::Result<Option<u64>> {
+    use rusqlite::OptionalExtension as _;
+    let (lo, hi, seg) = scope_params(filter);
+    let filtered = filter.is_some();
+    let seq = sql_offset(seq);
+    let Some(key) = c
+        .prepare_cached(&time_key_sql(filtered))?
+        .query_row(params![lo, hi, seg, seq], |r| r.get::<_, Option<f64>>(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let before: u64 = match key {
+        Some(k) => c
+            .prepare_cached(&time_before_sql(filtered))?
+            .query_row(params![lo, hi, seg, k, seq], |r| r.get(0))?,
+        None => c
+            .prepare_cached(&untimed_before_sql(filtered))?
+            .query_row(params![lo, hi, seg, seq], |r| r.get(0))?,
+    };
+    Ok(Some(before + 1))
+}
+
 pub(crate) fn count(c: &Connection, filter: Option<&EventFilter>) -> rusqlite::Result<u64> {
     match filter {
         None => c.prepare_cached(COUNT_SQL)?.query_row([], |r| r.get(0)),
@@ -311,17 +442,59 @@ pub(crate) fn count(c: &Connection, filter: Option<&EventFilter>) -> rusqlite::R
     }
 }
 
-pub(crate) fn at(c: &Connection, units: &[(u32, u64)]) -> rusqlite::Result<Vec<EventRow>> {
-    let mut st = c.prepare_cached(&at_sql())?;
-    let mut out = Vec::new();
-    for &(track, offset) in units {
-        for e in st.query_map(params![track, sql_offset(offset)], row_of)? {
-            out.push(e?);
+/// Lignes de `keys` (triées, sans doublon) lues par `query` (clé, reste du plafond), au plus
+/// `limit` en tout, sans doublon de `seq`, par `seq` croissant.
+fn collect<K: Copy + Ord>(
+    keys: &[K],
+    limit: usize,
+    mut query: impl FnMut(K, usize) -> rusqlite::Result<Vec<EventRow>>,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let mut keys = keys.to_vec();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut out: Vec<EventRow> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for k in keys {
+        if out.len() >= limit {
+            break;
+        }
+        for e in query(k, limit - out.len())? {
+            if out.len() < limit && seen.insert(e.seq) {
+                out.push(e);
+            }
         }
     }
     out.sort_unstable_by_key(|e| e.seq);
-    out.dedup_by_key(|e| e.seq);
     Ok(out)
+}
+
+/// Limite SQL bornée à `i64::MAX`.
+fn sql_limit(v: usize) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn at(
+    c: &Connection,
+    units: &[(u32, u64)],
+    limit: usize,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let mut st = c.prepare_cached(&at_sql())?;
+    collect(units, limit, |(track, offset), n| {
+        st.query_map(params![track, sql_offset(offset), sql_limit(n)], row_of)?
+            .collect()
+    })
+}
+
+pub(crate) fn of_units(
+    c: &Connection,
+    units: &[u64],
+    limit: usize,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let mut st = c.prepare_cached(&units_sql())?;
+    collect(units, limit, |unit, n| {
+        st.query_map(params![sql_offset(unit), sql_limit(n)], row_of)?
+            .collect()
+    })
 }
 
 pub(crate) fn offsets(c: &Connection, track: u32) -> rusqlite::Result<Vec<u64>> {
@@ -379,6 +552,8 @@ mod tests {
                 payload: vec![1, 2, 3],
                 payload_len: 3,
                 placed: true,
+                timescale: None,
+                unit: None,
             })
             .collect();
         let tx = c.transaction().unwrap();
@@ -407,8 +582,30 @@ mod tests {
                 "SEARCH events USING INDEX events_unit (track=? AND offset=?)",
             ),
             (
+                units_sql(),
+                "SEARCH events USING INDEX events_mp4_unit (unit=?)",
+            ),
+            (
                 OFFSETS_SQL.to_owned(),
                 "SEARCH events USING COVERING INDEX events_unit (track=? AND offset>?)",
+            ),
+            // Page par rang : parcours ordonné de l'index (sans tri), borné par le rang demandé.
+            (time_page_sql(false), "SCAN events USING INDEX events_time"),
+            (
+                time_key_sql(false),
+                "SEARCH events USING INTEGER PRIMARY KEY (rowid=?)",
+            ),
+            (
+                time_before_sql(false),
+                "SCAN CONSTANT ROW ; SCALAR SUBQUERY 1 ; SEARCH events USING COVERING INDEX \
+                 events_time (<expr>=? AND <expr><?) ; SCALAR SUBQUERY 2 ; SEARCH events USING \
+                 COVERING INDEX events_time (<expr>=? AND <expr>=? AND seq<?)",
+            ),
+            (
+                untimed_before_sql(false),
+                "SCAN CONSTANT ROW ; SCALAR SUBQUERY 1 ; SEARCH events USING COVERING INDEX \
+                 events_time (<expr>=?) ; SCALAR SUBQUERY 2 ; SEARCH events USING COVERING INDEX \
+                 events_time (<expr>=? AND <expr>=? AND seq<?)",
             ),
         ];
         for analyzed in [false, true] {
@@ -418,12 +615,30 @@ mod tests {
             for (sql, want) in &expected {
                 let got = plan(&c, sql);
                 assert!(
-                    !got.contains("SCAN events"),
+                    !got.contains("SCAN events") || got == "SCAN events USING INDEX events_time",
                     "ANALYZE {analyzed} : {sql} : {got}"
                 );
                 assert_eq!(got, *want, "ANALYZE {analyzed} : {sql}");
             }
         }
+    }
+
+    /// Chaque genre garde son code en base (codes 4 et 5 : genres MP4 de M8b).
+    #[test]
+    fn kinds_round_trip_through_their_codes() {
+        let all = [
+            EventKind::Id3,
+            EventKind::Scte35Section,
+            EventKind::HlsDateRange,
+            EventKind::HlsCue,
+            EventKind::Emsg,
+            EventKind::Emib,
+        ];
+        for (k, kind) in all.into_iter().enumerate() {
+            assert_eq!(usize::from(kind.code()), k);
+            assert_eq!(EventKind::of(kind.code()), Some(kind));
+        }
+        assert_eq!(EventKind::of(6), None);
     }
 
     #[test]
@@ -446,6 +661,8 @@ mod tests {
             payload: vec![0; n],
             payload_len: 0,
             placed: true,
+            timescale: None,
+            unit: None,
         };
         assert_eq!(split(Vec::new()), Vec::<Vec<EventRow>>::new());
         let rows: Vec<EventRow> = (0..=MAX_BATCH_ROWS).map(|_| ev(0)).collect();

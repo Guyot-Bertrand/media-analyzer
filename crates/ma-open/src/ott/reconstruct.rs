@@ -40,7 +40,7 @@ use super::hls::{VARIANT_SUB_FAMILY, plan_of, playlist_of};
 use super::listing;
 use super::table::{SegmentOrigin, SegmentPlan};
 use super::{
-    MAX_MANIFEST_SEGMENTS, MAX_SEGMENTS, NET_CONNECTIONS, OttManifest, VariantRef, redact,
+    MAX_MANIFEST_SEGMENTS, MAX_SEGMENTS, NET_CONNECTIONS, OttManifest, VariantRef, shown_url,
 };
 use crate::messages::{
     HLS_RECONSTRUCT_BYTERANGE, HLS_RECONSTRUCT_KEY_UNKNOWN, HLS_RECONSTRUCT_NO_PATTERN,
@@ -275,7 +275,7 @@ impl Reconstructed {
 fn cancelled(url: &Url) -> IoError {
     IoError::Net {
         kind: NetErrorKind::Cancelled,
-        url: redact(url),
+        url: shown_url(url),
     }
 }
 
@@ -449,6 +449,7 @@ impl Maker {
             byterange: None,
             discontinuity: false,
             key: self.key.clone(),
+            init: None,
         })
     }
 }

@@ -27,6 +27,13 @@ use super::methods::{
     SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
     WorkspaceUsageRequest,
 };
+use super::methods::{
+    BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
+};
+use super::methods::{
+    BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
+    InterleaveRequest,
+};
 use super::settings::{
     ALIGN_TOLERANCE_MS, CONNECT_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB,
     DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES, JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S,
@@ -56,12 +63,22 @@ use super::{
     UnsupportedReason, VideoFrames, VideoInfo, VideoSettings, ViewExport, ViewRect,
 };
 use super::{
-    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
-    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
-    NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName, OttMarks,
-    OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
-    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow,
-    VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
+    AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, EventKindName, EventOrder, EventPage,
+    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
+    ManifestText, NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName,
+    OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
+    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind,
+    SegmentView, VariantSummaryRow, VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
+};
+use super::{
+    BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
+    BoxScopeRef, BoxStateName, BoxView, Mp4FragmentSummary, Mp4Layout, Mp4SampleView, Mp4Summary,
+    Mp4TrackRow, Mp4Untracked,
+};
+use super::{
+    BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock, BoxPlace,
+    BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline, Interleave,
+    InterleaveSlice,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -248,6 +265,9 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ReportFrom,
     FrameRef,
     CauseRef,
+    SegmentUnitKind,
+    SegmentUnit,
+    BoxPosView,
     ReportRow,
     ReportPage,
     ReportGroup,
@@ -277,6 +297,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     EventSourceView,
     EventView,
     EventPage,
+    EventOrder,
     SegmentDetail,
     SegmentBrief,
     OttEventBucket,
@@ -293,6 +314,38 @@ pub const TYPES: &[TypeEntry] = contract_types![
     AlignmentPage,
     WorkspaceUsageView,
     CleanupSummary,
+    // MP4 (M8b).
+    BmffKindName,
+    BoxScopeRef,
+    BoxStateName,
+    BoxKnownName,
+    BoxView,
+    BoxPage,
+    BoxFieldView,
+    BoxEntriesView,
+    BoxDetail,
+    BoxBytes,
+    Mp4TrackRow,
+    Mp4FragmentSummary,
+    Mp4Summary,
+    Mp4Untracked,
+    Mp4Layout,
+    Mp4SampleView,
+    // Onglet Boîtes (M8b, Tâche 17b).
+    BoxMapBlock,
+    BoxMap,
+    InterleaveSlice,
+    Interleave,
+    FragmentBlock,
+    FragmentAggregate,
+    FragmentTimeline,
+    BoxGroupKind,
+    BoxGroupView,
+    BoxGroups,
+    BoxTarget,
+    BoxSearchPage,
+    BoxPlace,
+    BoxLocation,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -343,6 +396,17 @@ pub const TYPES: &[TypeEntry] = contract_types![
     SegmentAlignmentRequest,
     WorkspaceUsageRequest,
     EmptyWorkspaceRequest,
+    BoxesRequest,
+    BoxDetailRequest,
+    BoxBytesRequest,
+    Mp4SummaryRequest,
+    SetInitSegmentRequest,
+    BoxMapRequest,
+    InterleaveRequest,
+    FragmentTimelineRequest,
+    BoxGroupsRequest,
+    BoxGotoRequest,
+    BoxSearchRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];
@@ -542,6 +606,56 @@ pub const BOUNDS: &[Bound] = &[
         name: "ALIGN_TOLERANCE_MS_MAX",
         value: *ALIGN_TOLERANCE_MS.end() as u64,
         doc: "Valeur maximale de `ott.align_tolerance_ms` (ramenée à la borne ; 0 : automatique).",
+    },
+    Bound {
+        name: "MAX_BOX_PAGE",
+        value: super::MAX_BOX_PAGE as u64,
+        doc: "Boîtes rendues au plus par `boxes` (`truncated` au-delà).",
+    },
+    Bound {
+        name: "MAX_BOX_ENTRIES",
+        value: super::MAX_BOX_ENTRIES as u64,
+        doc: "`count` maximal de `box_detail` (entrées d'une table).",
+    },
+    Bound {
+        name: "MAX_BOX_BYTES_PAGE",
+        value: super::MAX_BOX_BYTES_PAGE as u64,
+        doc: "`len` maximal de `box_bytes` (octets d'une page).",
+    },
+    Bound {
+        name: "INTERLEAVE_SLICE_S",
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "durée entière et positive (30 s)"
+        )]
+        value: super::INTERLEAVE_SLICE_S as u64,
+        doc: "Durée d'une tranche d'`interleave`, en secondes.",
+    },
+    Bound {
+        name: "MAX_INTERLEAVE_SLICES",
+        value: super::MAX_INTERLEAVE_SLICES as u64,
+        doc: "Tranches rendues au plus par `interleave` (`truncated` au-delà).",
+    },
+    Bound {
+        name: "MAX_TIMELINE_BLOCKS",
+        value: super::MAX_TIMELINE_BLOCKS as u64,
+        doc: "Blocs rendus au plus par `fragment_timeline` (agrégats au-delà).",
+    },
+    Bound {
+        name: "BOX_GROUP_COUNT",
+        value: super::BOX_GROUP_COUNT as u64,
+        doc: "Fragments d'un groupe `count` de `box_groups`, et seuil de groupement.",
+    },
+    Bound {
+        name: "MAX_SEARCH_HITS",
+        value: super::MAX_SEARCH_HITS as u64,
+        doc: "Occurrences comptées au plus par `box_search` (`capped` au-delà).",
+    },
+    Bound {
+        name: "SEARCH_PAGE",
+        value: super::SEARCH_PAGE as u64,
+        doc: "Chemins rendus par page de `box_search`.",
     },
 ];
 

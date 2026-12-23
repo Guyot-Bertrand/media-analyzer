@@ -10,7 +10,7 @@
 //! marques lisent les événements par pages de [`MARKS_PAGE`] (au plus `MAX_TS_EVENTS` +
 //! `MAX_MANIFEST_EVENTS` en tout) ; `ott_marks` prend au plus [`MAX_BUCKETS`] cases.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -22,11 +22,12 @@ use ma_open::ott::{
 use ma_store::{EventFilter, EventKind, EventRow, EventSource, ReadLane};
 
 use crate::api::{
-    AlignmentPage, AlignmentRow, ApiError, EventKindName, EventPage, EventSourceView, EventView,
-    ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText, NodeKind, NodeState,
-    OttEventBucket, OttFormatName, OttMarks, PsiPacketView, RenditionKindName, RenditionSummaryRow,
-    RequestField, SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName,
-    SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow, VariantsSummary,
+    AlignmentPage, AlignmentRow, ApiError, BoxPosView, EventKindName, EventOrder, EventPage,
+    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
+    ManifestText, NodeKind, NodeState, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
+    RenditionKindName, RenditionSummaryRow, RequestField, SegmentBrief, SegmentDetail,
+    SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind, SegmentView,
+    Structure, StructureNode, UnsupportedReason, VariantSummaryRow, VariantsSummary,
 };
 use crate::convert;
 use crate::manifest_state::{ManifestState, segment_of, variant_of};
@@ -119,6 +120,14 @@ pub(crate) fn message_segment(
     params: &[(String, Param)],
     offset: Option<u64>,
 ) -> Option<u32> {
+    // fMP4 local (M8b) : le fragment qui contient la position. Fragment ouvert seul (Tâche 19) :
+    // aucun segment (pas de table des segments à l'écran), position absolue.
+    if let Some(b) = crate::bmff::local_fragments(media) {
+        if matches!(crate::bmff::kind_of(media), ma_open::BmffKind::Fragment) {
+            return None;
+        }
+        return b.fragments().locate(offset?);
+    }
     let ott = media.ott()?;
     let table = ott.table.as_ref()?;
     if let Some(o) = offset {
@@ -135,6 +144,52 @@ pub(crate) fn message_segment(
         Some(seq) => table_index_of(table, segment, seq),
         None => (segment < table.len()).then_some(segment),
     }
+}
+
+/// Boîte d'un message MP4 (MP4.CHECK.01) : son paramètre de contexte `box` (chemin, non vide)
+/// et sa position ; l'offset est relatif au début du segment `segment` de la table de la
+/// variante ouverte s'il y en a un (le segment lui-même reste `ReportRow::segment`, F25).
+pub(crate) fn message_box_pos(
+    media: &dyn MediaFile,
+    params: &[(String, Param)],
+    offset: Option<u64>,
+    segment: Option<u32>,
+) -> Option<BoxPosView> {
+    let path = text_param(params, "box").filter(|p| !p.is_empty())?;
+    let offset = offset?;
+    let (start, unit) = match segment {
+        // fMP4 local (M8b) : relatif au début du fragment ; son numéro comme dans la table des
+        // segments (`fragment_segments`).
+        Some(s) => {
+            if let Some(b) = crate::bmff::local_fragments(media) {
+                let r = b.fragment_row(s)?;
+                let number = r.sequence.map_or(u64::from(r.index), u64::from);
+                (
+                    r.range.start,
+                    Some(SegmentUnit {
+                        kind: SegmentUnitKind::Fragment,
+                        number,
+                    }),
+                )
+            } else {
+                let ott = media.ott()?;
+                let row = ott.table.as_ref()?.rows(s, 1).first()?.clone();
+                (
+                    row.virt.start,
+                    Some(SegmentUnit {
+                        kind: SegmentUnitKind::Segment,
+                        number: row.seq,
+                    }),
+                )
+            }
+        }
+        None => (0, None),
+    };
+    Some(BoxPosView {
+        path: path.to_owned(),
+        offset: offset.saturating_sub(start),
+        unit,
+    })
 }
 
 /// Rang de la séquence `seq` dans la table : `hint` s'il convient, sinon par écart à la 1re
@@ -338,9 +393,9 @@ fn kind_name(k: EventKind) -> EventKindName {
         EventKind::Id3 => EventKindName::Id3,
         EventKind::Scte35Section => EventKindName::Scte35Section,
         EventKind::HlsDateRange => EventKindName::HlsDateRange,
-        // `EventKind` est `#[non_exhaustive]` (genres de M8b) : un genre inconnu ici est une
-        // balise de manifeste.
-        _ => EventKindName::HlsCue,
+        EventKind::HlsCue => EventKindName::HlsCue,
+        EventKind::Emsg => EventKindName::Emsg,
+        EventKind::Emib => EventKindName::Emib,
     }
 }
 
@@ -352,19 +407,55 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Vue d'un événement : segment par l'octet (événement d'octets), image qui commence au plus
-/// tard à son octet.
+/// Piste montrée et son programme (TS), qui situent les événements sur les images.
+#[derive(Clone, Copy)]
+struct Shown {
+    video: Option<u32>,
+    program: Option<u16>,
+}
+
+impl Shown {
+    fn of(media: &dyn MediaFile, video: Option<u32>) -> Shown {
+        let video = shown_video(media, video);
+        Shown {
+            video,
+            program: video.and_then(|v| program_of(media, v)),
+        }
+    }
+}
+
+/// Image d'un événement d'octets (F12) : TS (ID3, SCTE-35), celle qui commence au plus tard à
+/// son octet ; MP4 (`emsg`, `emib`), celle de l'alignement qui porte son instant dans sa période
+/// (l'`emsg` précède son `moof` : son octet tomberait dans le fragment précédent), aucune s'il
+/// n'est pas placé.
+fn event_frame(media: &dyn MediaFile, shown: Shown, e: &EventRow) -> Option<u32> {
+    let EventSource::Bytes { offset, seg, .. } = e.source else {
+        return None;
+    };
+    match e.kind {
+        EventKind::Emsg | EventKind::Emib => {
+            let time = e.pts.filter(|_| e.placed)?;
+            media.frame_at_time(shown.video?, seg, time).ok().flatten()
+        }
+        EventKind::Id3 | EventKind::Scte35Section | EventKind::HlsDateRange | EventKind::HlsCue => {
+            media.frame_at(shown.program?, offset).ok().flatten()
+        }
+    }
+}
+
+/// Vue d'un événement : segment par l'octet (événement d'octets), image ([`event_frame`]).
 fn event_view(
     media: &dyn MediaFile,
     table: Option<&SegmentTable>,
-    program: Option<u16>,
+    shown: Shown,
     e: EventRow,
 ) -> EventView {
+    let frame = event_frame(media, shown, &e);
     let (source, segment, frame, time_s) = match e.source {
         EventSource::Bytes { offset, track, .. } => (
             EventSourceView::Bytes { offset, track },
             table.and_then(|t| t.locate(offset)),
-            program.and_then(|p| media.frame_at(p, offset).ok().flatten()),
+            frame,
             #[allow(clippy::cast_precision_loss)] // instant affiché
             e.pts.map(|p| p as f64 / 90_000.0),
         ),
@@ -388,6 +479,7 @@ fn event_view(
         id: e.id,
         payload_hex: hex(&e.payload),
         placed: e.placed,
+        timescale: e.timescale,
     }
 }
 
@@ -398,13 +490,25 @@ fn event_view(
 pub(crate) fn events(
     media: &dyn MediaFile,
     video: Option<u32>,
-    from: u64,
-    count: u32,
+    (from, count): (u64, u32),
     segment: Option<u32>,
+    (order, at_seq): (EventOrder, Option<u64>),
 ) -> Result<EventPage, ApiError> {
     let table = media.ott().and_then(|o| o.table.clone());
     let filter = match segment {
         None => None,
+        // fMP4 local (M8b) : événements d'octets du fragment.
+        Some(i) if table.is_none() && crate::bmff::local_fragments(media).is_some() => {
+            let row = crate::bmff::local_fragments(media)
+                .and_then(|b| b.fragment_row(i))
+                .ok_or(ApiError::InvalidRequest {
+                    field: RequestField::Segment,
+                })?;
+            Some(EventFilter {
+                segment: u32::MAX,
+                bytes: row.range,
+            })
+        }
         Some(i) => {
             let t = table.as_ref().ok_or_else(not_ott)?;
             let row = t
@@ -422,14 +526,69 @@ pub(crate) fn events(
     let total = store
         .event_count(ReadLane::Query, filter.clone())
         .map_err(se)?;
-    let program = shown_video(media, video).and_then(|v| program_of(media, v));
-    let rows = store
-        .events(ReadLane::Query, from, count.min(MAX_OTT_PAGE), filter)
-        .map_err(se)?
+    let shown = Shown::of(media, video);
+    let count = count.min(MAX_OTT_PAGE);
+    let (rows, first) = match order {
+        EventOrder::Seq => (
+            store
+                .events(ReadLane::Query, from, count, filter)
+                .map_err(se)?,
+            None,
+        ),
+        // Par temps (Tâche 19) : `from` est un rang ; `at_seq`, la page de cet événement.
+        EventOrder::Time => {
+            let start = match at_seq {
+                Some(seq) => store
+                    .event_time_rank(ReadLane::Query, seq, filter.clone())
+                    .map_err(se)?,
+                None => Some(from.max(1)),
+            };
+            match start {
+                Some(rank) => (
+                    store
+                        .events_by_time(ReadLane::Query, rank, count, filter)
+                        .map_err(se)?,
+                    at_seq.map(|_| rank),
+                ),
+                None => (Vec::new(), None),
+            }
+        }
+    };
+    let rows = rows
         .into_iter()
-        .map(|e| event_view(media, table.as_deref(), program, e))
+        .map(|e| event_view(media, table.as_deref(), shown, e))
         .collect();
-    Ok(EventPage { total, rows })
+    Ok(EventPage {
+        total,
+        rows,
+        from: first,
+    })
+}
+
+/// Événements d'octets placés dans `bytes` (ressource), `limit` au plus (boîte `emsg` d'un MP4,
+/// M8b).
+///
+/// # Errors
+/// Erreurs de la base.
+pub(crate) fn events_in(
+    media: &dyn MediaFile,
+    video: Option<u32>,
+    bytes: std::ops::Range<u64>,
+    limit: u32,
+) -> Result<Vec<EventView>, ApiError> {
+    let table = media.ott().and_then(|o| o.table.clone());
+    let shown = Shown::of(media, video);
+    let filter = EventFilter {
+        segment: u32::MAX,
+        bytes,
+    };
+    Ok(media
+        .store()
+        .events(ReadLane::Query, 1, limit, Some(filter))
+        .map_err(|e| convert::store_error(&e))?
+        .into_iter()
+        .map(|e| event_view(media, table.as_deref(), shown, e))
+        .collect())
 }
 
 /// Détail d'un segment (`Engine::segment_detail`) : paquets des événements d'octets (les 64
@@ -441,9 +600,33 @@ pub(crate) fn segment_detail(
     media: &dyn MediaFile,
     video: Option<u32>,
     segment: u32,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<SegmentDetail, ApiError> {
+    // fMP4 local (M8b) : un fragment, sans paquet ; ses boîtes de premier niveau.
+    if crate::bmff::local_fragments(media).is_some() {
+        let page = events(
+            media,
+            video,
+            (1, MAX_DETAIL_EVENTS),
+            Some(segment),
+            (EventOrder::Seq, None),
+        )?;
+        let boxes = crate::bmff::segment_boxes(media, segment, cancel)?;
+        return Ok(SegmentDetail {
+            index: segment,
+            psi: Vec::new(),
+            events: page.rows,
+            boxes,
+        });
+    }
     let table = table_of(media)?;
-    let page = events(media, video, 1, MAX_DETAIL_EVENTS, Some(segment))?;
+    let page = events(
+        media,
+        video,
+        (1, MAX_DETAIL_EVENTS),
+        Some(segment),
+        (EventOrder::Seq, None),
+    )?;
     // PAT et PMT en tête du segment d'abord (brief : « PAT/PMT en tête »), puis les paquets
     // des événements ; 64 paquets marquants au plus.
     let mut psi = table
@@ -452,10 +635,16 @@ pub(crate) fn segment_detail(
         .map(|r| head_psi(media, &r.virt))
         .unwrap_or_default();
     let events_psi = page.rows.iter().filter_map(|e| match e.source {
+        // Paquets TS seulement (un événement MP4 n'est pas dans un paquet).
+        EventSourceView::Bytes { .. }
+            if matches!(e.kind, EventKindName::Emsg | EventKindName::Emib) =>
+        {
+            None
+        }
         EventSourceView::Bytes { offset, track } => Some(PsiPacketView {
             offset,
             packet: offset / TS_PACKET,
-            pid: u16::try_from(track).unwrap_or(u16::MAX),
+            pid: track,
             table: match e.kind {
                 EventKindName::Id3 => "ID3",
                 _ => "SCTE-35",
@@ -467,10 +656,16 @@ pub(crate) fn segment_detail(
     });
     psi.extend(events_psi);
     psi.truncate(MAX_DETAIL_PACKETS);
+    // Variante fMP4 (M8b) : premier niveau des boîtes du segment.
+    let boxes = match media.bmff() {
+        Some(_) => crate::bmff::segment_boxes(media, segment, cancel)?,
+        None => None,
+    };
     Ok(SegmentDetail {
         index: segment,
         psi,
         events: page.rows,
+        boxes,
     })
 }
 
@@ -516,7 +711,7 @@ fn head_psi(media: &dyn MediaFile, virt: &std::ops::Range<u64>) -> Vec<PsiPacket
         out.push(PsiPacketView {
             offset,
             packet: offset / TS_PACKET,
-            pid,
+            pid: u32::from(pid),
             table: table.to_owned(),
             version,
         });
@@ -639,34 +834,57 @@ pub(crate) fn frame_segment(
     })
 }
 
-/// Événements actifs pour une image (SEG.EVENT.01, SEG.EVENT.02) : ceux des unités rendues par
-/// l'alignement de l'image, puis ceux du manifeste de son segment ; `None` sans événement.
+/// Événements actifs pour une image (SEG.EVENT.01, SEG.EVENT.02, MP4.EVENT.01) : ceux des
+/// unités rendues par l'alignement de l'image (MP4 : par le rang de leur unité de la
+/// pseudo-piste `EMSG_TRACK` ; TS : par l'octet ; unités triées et dédoublonnées), puis ceux du
+/// manifeste de son segment (variante OTT) ; au plus [`MAX_DETAIL_EVENTS`] en tout (en SQL et
+/// sur toute la boucle), sans doublon de `seq` ; `None` sans événement. MP4 seul (`mp4`) : seules
+/// les unités de la pseudo-piste sont cherchées (aucune requête si l'image n'en a pas, donc si
+/// le fichier n'a aucun événement placé).
 pub(crate) fn frame_events(
     media: &dyn MediaFile,
     video: u32,
     decode_idx: u32,
     segment: Option<u32>,
 ) -> Option<Vec<EventView>> {
-    let ott = media.ott()?;
-    let table = ott.table.clone();
-    let program = program_of(media, video);
+    let table = media.ott().and_then(|o| o.table.clone());
+    let mp4 = table.is_none() && matches!(media.format(), ma_open::FormatKind::Bmff(_));
+    let shown = Shown::of(media, Some(video));
     let store = media.store();
     let info = media.frame_info(video, decode_idx).ok()??;
-    let mut out: Vec<EventView> = Vec::new();
+    let cap = MAX_DETAIL_EVENTS as usize;
+    let mut rows: Vec<EventRow> = Vec::new();
     if let Ok(a) = media.alignment(video, info.entry.pres_idx) {
-        let units: Vec<(u32, u64)> = a
-            .tracks
-            .iter()
-            .flat_map(|t| t.units.iter().map(|u| (u32::from(u.pid), u.offset)))
+        let units = a.tracks.iter().flat_map(|t| t.units.iter());
+        let mut by_unit: Vec<u64> = units
+            .clone()
+            .filter(|u| u.pid == ma_open::EMSG_TRACK)
+            .map(|u| u.seq)
             .collect();
-        if let Ok(rows) = store.events_at(ReadLane::Query, &units) {
-            out.extend(
-                rows.into_iter()
-                    .map(|e| event_view(media, table.as_deref(), program, e)),
-            );
+        by_unit.sort_unstable();
+        by_unit.dedup();
+        if let Ok(r) = store.events_of_units(ReadLane::Query, &by_unit, cap) {
+            rows.extend(r);
+        }
+        if !mp4 {
+            let mut by_offset: Vec<(u32, u64)> = units.map(|u| (u.pid, u.offset)).collect();
+            by_offset.sort_unstable();
+            by_offset.dedup();
+            if let Ok(r) =
+                store.events_at_most(ReadLane::Query, &by_offset, cap.saturating_sub(rows.len()))
+            {
+                rows.extend(r);
+            }
         }
     }
-    if let (Some(s), Some(t)) = (segment, table.as_deref())
+    let mut seen: HashSet<u64> = HashSet::new();
+    rows.retain(|e| seen.insert(e.seq));
+    let mut out: Vec<EventView> = rows
+        .into_iter()
+        .map(|e| event_view(media, table.as_deref(), shown, e))
+        .collect();
+    if out.len() < cap
+        && let (Some(s), Some(t)) = (segment, table.as_deref())
         && let Some(row) = t.rows(s, 1).into_iter().next()
         && let Ok(rows) = store.events(
             ReadLane::Query,
@@ -675,10 +893,13 @@ pub(crate) fn frame_events(
             Some(filter_of(s, &row.virt)),
         )
     {
+        let left = cap - out.len();
         out.extend(
             rows.into_iter()
                 .filter(|e| matches!(e.source, EventSource::ManifestLine { .. }))
-                .map(|e| event_view(media, Some(t), program, e)),
+                .filter(|e| seen.insert(e.seq))
+                .take(left)
+                .map(|e| event_view(media, Some(t), shown, e)),
         );
     }
     (!out.is_empty()).then_some(out)
@@ -739,15 +960,6 @@ pub(crate) fn manifest_text(
         }
     };
     let text = text.ok_or_else(bad)?;
-    // Base de résolution des références de la playlist (celle du moteur pour la lire).
-    let base = match playlist {
-        ManifestRef::Master => match &m.location {
-            ma_open::Location::Url(u) => Some(u.clone()),
-            ma_open::Location::File(p) => url::Url::from_file_path(p).ok(),
-            _ => None,
-        },
-        _ => url::Url::parse(&uri).ok(),
-    };
     let per_line = line_counts(state, playlist);
     let original: Vec<&str> = text.lines().collect();
     let recon = match playlist {
@@ -759,8 +971,9 @@ pub(crate) fn manifest_text(
         let (errors, warnings, infos) = per_line.get(&n).copied().unwrap_or_default();
         ManifestLine {
             kind: ManifestLineKind::Original { line: n },
-            // Identifiants des références masqués, par l'analyseur qui les résout.
-            text: mask_credentials(t, base.as_ref()).into_owned(),
+            // Texte reçu, tel quel (identifiants d'URL compris : décision du porteur du
+            // 2026-12-22).
+            text: (*t).to_owned(),
             errors,
             warnings,
             infos,
@@ -770,8 +983,8 @@ pub(crate) fn manifest_text(
         let extinf = p
             .declared_duration
             .map_or_else(|| "#EXTINF:".to_owned(), |d| format!("#EXTINF:{d:.3},"));
-        // Sans identifiants (`user:pass@`), comme toute URI montrée.
-        [extinf, ma_open::ott::redact(&p.uri)].map(|text| ManifestLine {
+        // URL telle que résolue, identifiants compris, comme toute URI montrée.
+        [extinf, ma_open::ott::shown_url(&p.uri)].map(|text| ManifestLine {
             kind: ManifestLineKind::Reconstructed { segment },
             text,
             errors: 0,
@@ -817,95 +1030,11 @@ pub(crate) fn manifest_text(
     Ok(ManifestText { uri, lines })
 }
 
-/// Base de repli pour reconnaître des identifiants : schéma « spécial » (`\\` vaut `/`, une
-/// autorité sans `//` est lue), comme une playlist lue en HTTP.
-const FALLBACK_BASE: &str = "http://base.invalid/";
-
-/// Référence `r` résolue par `Url::join` (l'analyseur du moteur) sur `base`, puis sur la base de
-/// repli : l'URL obtenue si elle porte des identifiants, sinon `None`.
-fn with_credentials(r: &str, base: Option<&url::Url>) -> Option<url::Url> {
-    // Base sans ses propres identifiants (URL saisie avec `user:pass@`) : `Url::join` les recopie
-    // sur toute référence relative, qui serait alors réécrite à tort. Seule une référence qui
-    // apporte son propre userinfo en porte après résolution.
-    let base = base.map(|b| {
-        let mut b = b.clone();
-        let _ = b.set_username("");
-        let _ = b.set_password(None);
-        b
-    });
-    let fallback = url::Url::parse(FALLBACK_BASE).ok();
-    [base.as_ref(), fallback.as_ref()]
-        .into_iter()
-        .flatten()
-        .filter_map(|b| b.join(r).ok())
-        .find(|u| !u.username().is_empty() || u.password().is_some())
-}
-
-/// Ligne de playlist sans les identifiants (`user:pass@`) de ses références : ligne d'URI, et
-/// attributs `URI="…"` d'une balise. Une référence qui en porte, d'après l'analyseur qui la résout
-/// (forme sans schéma `//…`, `\`, tabulations…), est remplacée par sa forme résolue sans eux ;
-/// toute autre ligne reste intacte (texte d'origine). Une forme que l'analyseur ne lit pas
-/// (hôte illisible…) passe en plus par la lecture textuelle `ma_core::mask_userinfo`.
-pub(crate) fn mask_credentials<'a>(
-    line: &'a str,
-    base: Option<&url::Url>,
-) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
-    match mask_parsed(line, base) {
-        Cow::Borrowed(l) => ma_core::mask_userinfo(l),
-        Cow::Owned(l) => Cow::Owned(ma_core::mask_userinfo(&l).into_owned()),
-    }
-}
-
-/// [`mask_credentials`] par l'analyseur d'URL seul.
-fn mask_parsed<'a>(line: &'a str, base: Option<&url::Url>) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return Cow::Borrowed(line);
-    }
-    if !trimmed.starts_with('#') {
-        return match with_credentials(trimmed, base) {
-            Some(u) => Cow::Owned(ma_open::ott::redact(&u)),
-            None => Cow::Borrowed(line),
-        };
-    }
-    // Attributs `URI` et `…-URI`, lus par la grammaire du lecteur de playlist (guillemets suivis,
-    // espaces tolérés), morceaux illisibles compris.
-    let mut out = String::new();
-    let mut last = 0;
-    for a in ma_hls::tag_attributes(line) {
-        let name = a.name;
-        let uri_like = name.eq_ignore_ascii_case("URI")
-            || (name.len() > 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b"-URI"));
-        if !uri_like || a.value.start < last {
-            continue;
-        }
-        // Morceau illisible : la valeur entre son guillemet ouvrant et le suivant.
-        let mut v = a.value.clone();
-        if !a.quoted && line[v.clone()].starts_with('"') {
-            v.start += 1;
-            v.end = line[v.clone()].find('"').map_or(v.end, |k| v.start + k);
-        }
-        if let Some(u) = with_credentials(line[v.clone()].trim(), base) {
-            out.push_str(&line[last..v.start]);
-            out.push_str(&ma_open::ott::redact(&u));
-            last = v.end;
-        }
-    }
-    if last == 0 {
-        Cow::Borrowed(line)
-    } else {
-        out.push_str(&line[last..]);
-        Cow::Owned(out)
-    }
-}
-
-/// Emplacement du manifeste en texte (URL sans identifiants, ou chemin).
+/// Emplacement du manifeste en texte (URL telle que saisie, identifiants compris, ou chemin).
 fn location_text(m: &OttManifest) -> String {
     match &m.location {
         ma_open::Location::File(p) => p.display().to_string(),
-        ma_open::Location::Url(u) => ma_open::ott::redact(u),
+        ma_open::Location::Url(u) => ma_open::ott::shown_url(u),
         _ => String::new(),
     }
 }
@@ -1111,6 +1240,7 @@ pub(crate) fn manifest_structure(
     let m = &state.manifest;
     let done = state.control_ended();
     let ts_root = matches!(inner.root.kind, NodeKind::TransportStream { .. });
+    let bmff_root = matches!(inner.root.kind, NodeKind::Bmff { .. });
     let (root_errors, root_warnings) = (inner.root.errors, inner.root.warnings);
     let mut inner_root = Some(inner.root);
     let mut children: Vec<StructureNode> = m
@@ -1121,6 +1251,9 @@ pub(crate) fn manifest_structure(
             let (errors, warnings) = state.counts(|msg| variant_of(msg) == Some(v.id));
             let sub = if analyzed && ts_root {
                 inner_root.take().into_iter().collect()
+            } else if analyzed && bmff_root {
+                // Variante fMP4 (M8b) : ses segments d'initialisation, sans racine `bmff`.
+                inner_root.take().map(|r| r.children).unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -1191,151 +1324,6 @@ pub(crate) fn manifest_structure(
 
 #[cfg(test)]
 mod tests {
-
-    /// Maître ouverte par une URL à identifiants : ses références relatives restent le texte du
-    /// fichier, octet pour octet (relecture de la Tâche 17b, I2).
-    #[test]
-    #[ma_trace::covers("UI.MANIFEST.01")]
-    fn manifest_text_keeps_relative_references_under_a_base_with_credentials() {
-        // Base saisie avec identifiants (maître ouverte par `https://user:pw@…`) : les références
-        // relatives restent octet pour octet ; seules celles qui portent un userinfo sont masquées.
-        let creds = url::Url::parse("https://user:pw@cdn.example/live/master.m3u8").unwrap();
-        let playlist = [
-            "#EXTM3U",
-            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"fra\",URI=\"audio/fra.m3u8\"",
-            "#EXT-X-SESSION-KEY:METHOD=AES-128,URI=\"../keys/k1\"",
-            "#EXT-X-STREAM-INF:BANDWIDTH=6000000",
-            "1080p/index.m3u8",
-            "/abs/720p.m3u8",
-            "#EXT-X-STREAM-INF:BANDWIDTH=3000000",
-            "https://u2:p2@other.example/540p.m3u8",
-            "#EXT-X-I-FRAME-STREAM-INF:URI=\"//u3:p3@other.example/if.m3u8\"",
-        ];
-        let shown: Vec<String> = playlist
-            .iter()
-            .map(|l| mask_credentials(l, Some(&creds)).into_owned())
-            .collect();
-        assert_eq!(shown.len(), playlist.len());
-        assert_eq!(shown[..7], playlist[..7]);
-        for l in &playlist[..7] {
-            assert!(
-                matches!(
-                    mask_credentials(l, Some(&creds)),
-                    std::borrow::Cow::Borrowed(_)
-                ),
-                "{l}"
-            );
-        }
-        assert_eq!(shown[7], "https://other.example/540p.m3u8");
-        assert_eq!(
-            shown[8],
-            "#EXT-X-I-FRAME-STREAM-INF:URI=\"https://other.example/if.m3u8\""
-        );
-    }
-
-    /// Identifiants des références d'une playlist masqués par l'analyseur qui les résout, sous
-    /// toutes leurs formes (revue de sécurité de la Tâche 17b).
-    #[test]
-    #[ma_trace::covers("UI.MANIFEST.01")]
-    fn manifest_text_masks_credentials_as_the_resolver_reads_them() {
-        let base = url::Url::parse("https://cdn.example/live/1080p/index.m3u8").unwrap();
-        let m = |l: &str| mask_credentials(l, Some(&base)).into_owned();
-        assert_eq!(
-            m("https://user:pass@cdn.example/a.ts"),
-            "https://cdn.example/a.ts"
-        );
-        assert_eq!(
-            m("//user:pass@other.example/a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("\\\\user:pass@other.example\\a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("ht\ttps://us\ter:pa\nss@other.example/a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("http:user:pass@other.example/a.ts"),
-            "http://other.example/a.ts"
-        );
-        assert_eq!(
-            m("https://user@other.example/a.ts"),
-            "https://other.example/a.ts"
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:METHOD=AES-128,URI=\"//u:p@keys.example/k1\",IV=0x01"),
-            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/k1\",IV=0x01"
-        );
-        assert_eq!(
-            m("#EXT-X-MAP:URI=\"https://u:p@cdn.example/init.mp4\",BYTERANGE=\"1@0\""),
-            "#EXT-X-MAP:URI=\"https://cdn.example/init.mp4\",BYTERANGE=\"1@0\""
-        );
-        // Sans base (chemin illisible) : la base de repli reconnaît encore les identifiants.
-        assert_eq!(
-            mask_credentials("//u:p@h.example/x.ts", None),
-            "http://h.example/x.ts"
-        );
-        // Rien à masquer : la ligne d'origine, telle quelle (sans copie).
-        for l in [
-            "seg_0412.ts",
-            "#EXTINF:6.000,",
-            "#EXT-X-MAP:URI=\"init.mp4\"",
-            "",
-            "  ",
-            "../a@b.ts",
-        ] {
-            assert!(
-                matches!(
-                    mask_credentials(l, Some(&base)),
-                    std::borrow::Cow::Borrowed(_)
-                ),
-                "{l}"
-            );
-        }
-        // Hors attribut d'URI, la lecture textuelle masque encore ce qui se lit comme une
-        // autorité (revue finale C1) : jamais d'identifiants montrés.
-        assert_eq!(
-            m("#EXT-X-KEYFORMATURI=\"//u:p@h/\""),
-            "#EXT-X-KEYFORMATURI=\"//h/\""
-        );
-        assert_eq!(m("http://u:p@[bad/x.ts"), "http://[bad/x.ts");
-        // Grammaire du lecteur : espaces, faux `URI=` dans une valeur, noms en `-URI`, illisibles.
-        assert_eq!(
-            m("#EXT-X-KEY:METHOD=AES-128, URI=\"//u:p@k.example/k\""),
-            "#EXT-X-KEY:METHOD=AES-128, URI=\"https://k.example/k\""
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:METHOD=AES-128,URI = \"//u:p@k.example/k\""),
-            "#EXT-X-KEY:METHOD=AES-128,URI = \"https://k.example/k\""
-        );
-        assert_eq!(
-            m("#EXT-X-MEDIA:NAME=\"a,URI=\",URI=\"//u:p@h.example/a.m3u8\""),
-            "#EXT-X-MEDIA:NAME=\"a,URI=\",URI=\"https://h.example/a.m3u8\""
-        );
-        assert_eq!(
-            m("#EXT-X-DATERANGE:ID=\"ad\",X-ASSET-URI=\"https://u:p@ads.example/x.m3u8\""),
-            "#EXT-X-DATERANGE:ID=\"ad\",X-ASSET-URI=\"https://ads.example/x.m3u8\""
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:URI=\"//u:p@k.example/k\" junk"),
-            "#EXT-X-KEY:URI=\"https://k.example/k\" junk"
-        );
-        assert_eq!(
-            m("#EXT-X-KEY:URI=\"//u:p@k.example/k"),
-            "#EXT-X-KEY:URI=\"https://k.example/k"
-        );
-        assert_eq!(
-            m("  #EXT-X-MAP:URI=\"https:/u:p@cdn.example/i.mp4\""),
-            "  #EXT-X-MAP:URI=\"https://cdn.example/i.mp4\""
-        );
-        // Ligne hostile de 1 Mio : parcours linéaire.
-        let long = format!("#EXT-X-FOO:{}", "URI=\"a\",".repeat(150_000));
-        let t = std::time::Instant::now();
-        assert_eq!(mask_credentials(&long, Some(&base)), long.as_str());
-        assert!(t.elapsed() < std::time::Duration::from_secs(5));
-    }
 
     use super::*;
 

@@ -29,7 +29,7 @@ use crate::events::{self, EventFilter, EventRow};
 use crate::params::{self, ParamSetRow, ParamSetsFor};
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageAt, PageFrom, ReportWriter,
-    StoreSink,
+    StoreSink, TrackCounts,
 };
 use crate::runs::{self, RunId, RunInfo, RunKind, RunStatus};
 use crate::schema;
@@ -600,7 +600,7 @@ impl Store {
     /// `first + n` dépasse `u32::MAX` ; `Discarded`, `WriterStopped`, `WriterFailed`.
     pub fn put_frames(
         &self,
-        track: u16,
+        track: u32,
         first: u32,
         row_len: usize,
         rows: Vec<u8>,
@@ -662,7 +662,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn param_sets_at(
         &self,
-        track: u16,
+        track: u32,
         decode_idx: u32,
     ) -> Result<Vec<ParamSetRow>, StoreError> {
         self.param_sets_on(ReadLane::Query, track, decode_idx)
@@ -675,7 +675,7 @@ impl Store {
     pub fn param_sets_on(
         &self,
         lane: ReadLane,
-        track: u16,
+        track: u32,
         decode_idx: u32,
     ) -> Result<Vec<ParamSetRow>, StoreError> {
         self.read(lane, |c| params::at(c, track, decode_idx))
@@ -692,7 +692,7 @@ impl Store {
     pub fn param_sets_for(
         &self,
         lane: ReadLane,
-        track: u16,
+        track: u32,
         decode_idx: u32,
     ) -> Result<ParamSetsFor, StoreError> {
         self.read(lane, |c| params::split_at(c, track, decode_idx))
@@ -717,7 +717,7 @@ impl Store {
     pub fn put_units(
         &self,
         rows: Vec<Unit>,
-        horizons: Vec<(u16, TrackHorizon)>,
+        horizons: Vec<(u32, TrackHorizon)>,
     ) -> Result<(), StoreError> {
         self.put_units_with_segments(rows, Vec::new(), horizons)
     }
@@ -732,7 +732,7 @@ impl Store {
         &self,
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
-        horizons: Vec<(u16, TrackHorizon)>,
+        horizons: Vec<(u32, TrackHorizon)>,
     ) -> Result<(), StoreError> {
         self.put_units_with_events(rows, segments, horizons, Vec::new())
     }
@@ -748,7 +748,7 @@ impl Store {
         &self,
         rows: Vec<Unit>,
         segments: Vec<TrackSegment>,
-        horizons: Vec<(u16, TrackHorizon)>,
+        horizons: Vec<(u32, TrackHorizon)>,
         events: Vec<EventRow>,
     ) -> Result<(), StoreError> {
         if self.is_discarded() {
@@ -820,6 +820,39 @@ impl Store {
         self.read(lane, move |c| events::page(c, from, count, filter.as_ref()))
     }
 
+    /// Page d'au plus `count` événements par temps à partir du rang `from` (1er = 1) : instant
+    /// affiché croissant (PTS d'un événement d'octets, instant de la variante d'un événement de
+    /// manifeste), ceux sans instant en dernier, `seq` à égalité ; `filter` comme
+    /// [`Store::events`].
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_by_time(
+        &self,
+        lane: ReadLane,
+        from: u64,
+        count: u32,
+        filter: Option<EventFilter>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        self.read(lane, move |c| {
+            events::page_by_time(c, from, count, filter.as_ref())
+        })
+    }
+
+    /// Rang (1er = 1) de l'événement `seq` dans l'ordre de [`Store::events_by_time`] sous
+    /// `filter` ; `None` s'il n'y est pas.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn event_time_rank(
+        &self,
+        lane: ReadLane,
+        seq: u64,
+        filter: Option<EventFilter>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.read(lane, move |c| events::time_rank(c, seq, filter.as_ref()))
+    }
+
     /// Nombre d'événements (sous `filter`, comme [`Store::events`]).
     ///
     /// # Errors
@@ -842,10 +875,42 @@ impl Store {
         lane: ReadLane,
         units: &[(u32, u64)],
     ) -> Result<Vec<EventRow>, StoreError> {
-        if units.is_empty() {
+        self.events_at_most(lane, units, usize::MAX)
+    }
+
+    /// [`Store::events_at`], au plus `limit` événements en tout (plafond appliqué en SQL et
+    /// sur toute la boucle ; unités triées et dédoublonnées).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_at_most(
+        &self,
+        lane: ReadLane,
+        units: &[(u32, u64)],
+        limit: usize,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if units.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        self.read(lane, |c| events::at(c, units))
+        self.read(lane, |c| events::at(c, units, limit))
+    }
+
+    /// Événements MP4 portés par les unités de rangs `units` de la pseudo-piste des événements
+    /// ([`EventRow::unit`] ; unités rendues par l'alignement d'une image), au plus `limit`, par
+    /// `seq` croissant, sans doublon.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_of_units(
+        &self,
+        lane: ReadLane,
+        units: &[u64],
+        limit: usize,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if units.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.read(lane, |c| events::of_units(c, units, limit))
     }
 
     /// Positions (paquet de début) des événements d'octets de la piste `track`, croissantes
@@ -932,7 +997,7 @@ impl Store {
 
     /// Lignes de détail validées `[0, n)` de la piste `track`.
     #[must_use]
-    pub fn committed_frames(&self, track: u16) -> u32 {
+    pub fn committed_frames(&self, track: u32) -> u32 {
         self.shared.committed_frames(track)
     }
 
@@ -940,14 +1005,14 @@ impl Store {
     /// lot jamais envoyé) : 0 en régime normal ; elles rejoignent `committed_frames` quand le
     /// trou se comble.
     #[must_use]
-    pub fn frame_gaps(&self, track: u16) -> usize {
+    pub fn frame_gaps(&self, track: u32) -> usize {
         self.shared.frame_gaps(track)
     }
 
     /// Horizon validé des unités de la piste `pid`, dans son repère ([`TrackHorizon`]) ; `None`
     /// : aucun encore.
     #[must_use]
-    pub fn unit_horizon(&self, pid: u16) -> Option<TrackHorizon> {
+    pub fn unit_horizon(&self, pid: u32) -> Option<TrackHorizon> {
         self.shared.unit_horizon(pid)
     }
 
@@ -970,7 +1035,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn frame_row(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
+    pub fn frame_row(&self, track: u32, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
         self.frame_row_on(ReadLane::Nav, track, idx)
     }
 
@@ -983,7 +1048,7 @@ impl Store {
     pub fn frame_row_on(
         &self,
         lane: ReadLane,
-        track: u16,
+        track: u32,
         idx: u32,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         use rusqlite::OptionalExtension;
@@ -1022,7 +1087,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn units_overlapping(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
+    pub fn units_overlapping(&self, pid: u32, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::units_overlapping(c, pid, from, to)
         })
@@ -1035,7 +1100,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn last_unit_at_or_before(
         &self,
-        pid: u16,
+        pid: u32,
         seg: u32,
         t: i64,
         max_offset: u64,
@@ -1049,7 +1114,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn units_starting_in(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
+    pub fn units_starting_in(&self, pid: u32, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::units_starting_in(c, pid, from, to)
         })
@@ -1060,7 +1125,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn units(&self, pid: u16, seqs: Range<u64>) -> Result<Vec<Unit>, StoreError> {
+    pub fn units(&self, pid: u32, seqs: Range<u64>) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::units_by_seq(c, pid, seqs.start, seqs.end)
         })
@@ -1078,7 +1143,7 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn untimed_between(
         &self,
-        pid: u16,
+        pid: u32,
         from: i64,
         to: i64,
         offsets: RangeInclusive<u64>,
@@ -1092,7 +1157,7 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn untimed_total(&self, pid: u16) -> Result<Untimed, StoreError> {
+    pub fn untimed_total(&self, pid: u32) -> Result<Untimed, StoreError> {
         self.read(ReadLane::Query, |c| {
             units::untimed_between(c, pid, i64::MIN, i64::MAX, 0..=u64::MAX)
         })
@@ -1103,40 +1168,41 @@ impl Store {
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn track_segments(&self, pid: u16) -> Result<Vec<TrackSegment>, StoreError> {
+    pub fn track_segments(&self, pid: u32) -> Result<Vec<TrackSegment>, StoreError> {
         self.read(ReadLane::Query, |c| units::track_segments(c, pid))
     }
 
-    /// Comme [`Store::units_overlapping`], dans le segment `seg` de la piste seulement (instants
-    /// dans le repère de la piste).
+    /// Comme [`Store::units_overlapping`], dans le segment `seg` de la piste seulement (fenêtre
+    /// `(from, to)` dans le repère de la piste), les `limit` premières par instant.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn units_overlapping_in_seg(
         &self,
-        pid: u16,
+        pid: u32,
         seg: u32,
-        from: i64,
-        to: i64,
+        window: (i64, i64),
+        limit: usize,
     ) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::units_overlapping_in_seg(c, pid, seg, from, to)
+            units::units_overlapping_in_seg(c, pid, seg, window, limit)
         })
     }
 
-    /// Comme [`Store::units_starting_in`], dans le segment `seg` de la piste seulement.
+    /// Comme [`Store::units_starting_in`], dans le segment `seg` de la piste seulement, les
+    /// `limit` premières par instant.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn units_starting_in_seg(
         &self,
-        pid: u16,
+        pid: u32,
         seg: u32,
-        from: i64,
-        to: i64,
+        window: (i64, i64),
+        limit: usize,
     ) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::units_starting_in_seg(c, pid, seg, from, to)
+            units::units_starting_in_seg(c, pid, seg, window, limit)
         })
     }
 
@@ -1578,6 +1644,52 @@ impl Store {
         self.read(lane, |c| report::counts_by_node(c, f))
     }
 
+    /// Erreurs et avertissements enregistrés sous `f`, par piste MP4 (`track_ID` du paramètre
+    /// `track` d'un message de la famille `Mp4`) ; lu dans `message_counts` par sa colonne
+    /// `track` (F3 de M8b), sans parcours des messages ni de leurs paramètres. La recherche plein
+    /// texte de `f` est ignorée.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn message_counts_by_track(
+        &self,
+        f: &MessageFilter,
+    ) -> Result<Vec<TrackCounts>, StoreError> {
+        self.read(ReadLane::Query, |c| report::counts_by_track(c, f))
+    }
+
+    /// Pire gravité et 1er message de la famille `family` dans chaque plage de positions de
+    /// `ranges` (dans l'ordre), analyses courantes : LED des boîtes d'un MP4 (voir
+    /// [`crate::report::RangeMark`]), sans plafond de positions.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn range_marks(
+        &self,
+        lane: ReadLane,
+        ranges: Vec<std::ops::Range<u64>>,
+        family: ma_core::Family,
+    ) -> Result<Vec<Option<crate::report::RangeMark>>, StoreError> {
+        self.read(lane, move |c| report::range_marks(c, &ranges, family))
+    }
+
+    /// Positions distinctes des messages de la famille `family` dans `range`, croissantes, au
+    /// plus `limit`, analyses courantes (boîtes que vise un message, recherche d'un MP4).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn mark_offsets(
+        &self,
+        lane: ReadLane,
+        range: std::ops::Range<u64>,
+        family: ma_core::Family,
+        limit: u32,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.read(lane, move |c| {
+            report::mark_offsets(c, &range, family, limit)
+        })
+    }
+
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
     ///
     /// # Errors
@@ -1728,8 +1840,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("16".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "16");
+        assert_eq!(version, Value::Text("21".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "21");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -2105,6 +2217,7 @@ mod tests {
             kind: UnitKind::AudioFrame,
             time_kind: TimeKind::Pts,
             pts33: Some(1_000),
+            raw_time: None,
             duration: Some(2_160),
             time: Some(1_000),
             seg: Some(0),
@@ -2166,6 +2279,7 @@ mod tests {
             kind: ma_core::UnitKind::Section,
             time_kind: ma_core::TimeKind::Arrival,
             pts33: None,
+            raw_time: None,
             duration: None,
             time: None,
             seg: None,

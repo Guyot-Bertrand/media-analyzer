@@ -88,7 +88,39 @@ la font échouer ; ceux d'une session passée restent dans le dossier sans bloqu
 ```bash
 cargo build --workspace
 cargo xtask ci          # formatage, clippy, rustdoc (-D warnings), licences, tests + couverture, traçabilité
+cargo xtask ci --rust   # partie Rust seule (compilation, nextest sous couverture, fuzzing court, deny, doc)
+cargo xtask ci --ui     # partie interface seule (étapes de `cargo xtask ui check`)
+cargo xtask ci --rerun-failed   # seulement les tests en échec de la dernière passe
 ```
+
+Une étape hors tests en échec (formatage, clippy, rustdoc, deny, corpus, filtres de nextest, seuil
+de couverture, fuzzing court, types, lint, constructions) arrête la passe. Une étape de tests en
+échec dont le fichier de résultats consigne les échecs la laisse continuer (nextest avec
+`--ignore-run-fail` : le rapport lcov est produit quand même) : chaque partie lancée va au bout, et
+la passe finit en échec, sans traçabilité. Chaque passe efface d'abord les fichiers de résultats de
+ses parties, puis tient un témoin, `target/ci/last-pass.json` : pour la partie Rust et la partie
+interface, le commit de la passe et son état (en cours, verte, tests en échec et leurs étapes, ou
+arrêt sur une étape). Une passe complète repart d'un témoin vide. Une partie seule finit par la
+traçabilité si la dernière passe de l'autre partie est verte au commit `HEAD`, sinon elle
+l'annonce sans objet. `--release` (garde de livraison) n'est accepté que sur une passe complète.
+
+`--rerun-failed` relance les tests en échec (nextest, Vitest et Playwright test par test ; les
+fichiers `.e2e.ts` de la fenêtre en entier, `WebdriverIO` n'ayant pas de filtre par test fiable),
+fusionne leurs nouveaux résultats dans les fichiers de la passe (`target/nextest/ci/junit.xml`,
+`target/ui/*.json`), marque chaque partie qui n'a plus d'échec « relancée verte » (`rerun_passed`,
+jamais `passed` : seule une passe rend une partie verte), puis recalcule la traçabilité quand
+aucune partie n'a plus d'échec, et finit par « relance verte ≠ passe verte » avec les fichiers
+changés depuis la passe. Sans test en échec à relancer, il ne fait rien (pas de traçabilité) et
+échoue si `HEAD` ou l'arbre ont changé depuis la passe : aucun test n'a tourné sur ce code. Une
+partie seule ne reprend pour la traçabilité que l'autre partie `passed` au commit `HEAD`. Chaque
+passe et chaque relance effacent d'abord `target/trace/`, si bien qu'une matrice affichée est
+toujours celle de la dernière trace lancée. Il est refusé, avec la commande à lancer, si le témoin manque ou montre une
+partie non lancée, interrompue, arrêtée sur une étape hors tests, ou passée à un commit qui n'est ni
+`HEAD` ni un de ses ancêtres. Les commits et changements faits depuis la passe sont permis (ce sont
+les corrections) et listés ; mais rien d'autre n'est repassé : ni les étapes hors tests, ni les
+tests qui passaient, ni le seuil de couverture (le lcov reste celui de la passe). La passe complète
+reste due avant une fusion. Il suppose que la passe a construit ce qu'il utilise (pont,
+application, `dist/`, corpus) ; les étapes d'interface se lancent sous `xvfb-run -a`.
 
 ### SQLite embarquée et dossier de travail
 
@@ -430,7 +462,7 @@ Sans `--release`, les mesures ne font jamais échouer.
 - **Corpus privé** (fichiers `.ts` réels, jamais versionnés) : à déposer dans `corpus/private/` (git-ignoré, voir son `README.md`) ou dans le dossier désigné par `MA_CORPUS_PRIVATE`. Sans fichier, les tests concernés affichent « corpus privé absent : test non exécuté » et passent. Si `MA_CORPUS_PRIVATE` est défini, son dossier doit être lisible et contenir au moins un `.ts` : sinon les tests concernés échouent en citant le chemin.
 - **Tests d'interface de bout en bout** : `webkit2gtk-driver` (Ubuntu) / `webkit2gtk4.1` fournit `WebKitWebDriver` (Fedora), `xvfb` / `xorg-x11-server-Xvfb`, `cargo install tauri-driver --locked` ; `dbus-daemon` (paquet `dbus`). **Requis par `cargo xtask ci`** (étape « bout en bout Tauri »).
 - **Banc interface du transport d'image** (`tools/transport-bench`, hors workspace et hors CI) : Node 24 et npm en plus des outils ci-dessus ; `cd tools/transport-bench && npm ci && npm run tauri build`, puis `npm run e2e -- --spec e2e/transport.e2e.ts [--smoke] [--release] [--native]` (voir son `README.md`). Résultats dans `target/bench/ui-*.json`.
-- **Corpus généré** (`cargo xtask corpus gen`, `--big` pour `uhd_big`, ≥ 4 Go, et `mpts_long`, 6 programmes de 1 h, environ 1,6 Go et une demi-heure environ) : `ffmpeg` et `ffprobe` avec `libx264` et `libx265` (`sudo apt install ffmpeg` ; sous Fedora, `sudo dnf install -y ffmpeg` depuis RPM Fusion, le paquet `ffmpeg-free` n'ayant pas ces encodeurs). Les fichiers vont dans `$MA_CORPUS_DIR` (défaut `corpus/generated` du dépôt, ignoré par git). La génération est idempotente : après un ajout au manifeste (ex. `h264_size_change`, lot `fix/dette-post-m5`), relancer `cargo xtask corpus gen` sur un corpus déjà généré crée les fichiers manquants (un test qui lit un fichier absent échoue en le disant).
+- **Corpus généré** (`cargo xtask corpus gen`, `--big` pour `uhd_big`, ≥ 4 Go, et `mpts_long`, 6 programmes de 1 h, environ 1,6 Go et une demi-heure environ) : `ffmpeg` et `ffprobe` avec `libx264` et `libx265` (`sudo apt install ffmpeg` ; sous Fedora, `sudo dnf install -y ffmpeg` depuis RPM Fusion, le paquet `ffmpeg-free` n'ayant pas ces encodeurs). Les fichiers vont dans `$MA_CORPUS_DIR` (défaut `corpus/generated` du dépôt, ignoré par git). La génération est idempotente : après un ajout au manifeste (ex. `h264_size_change`, lot `fix/dette-post-m5`), relancer `cargo xtask corpus gen` sur un corpus déjà généré crée les fichiers manquants (un test qui lit un fichier absent échoue en le disant). `cargo xtask corpus gen --only <nom>` (répétable) ne traite que ces entrées (leurs sources doivent être présentes) ; `cargo xtask corpus check [--only <nom>]` revérifie les fichiers présents comme à la génération (empreintes, pistes et structure des entrées MP4, attendus TR 101 290). **Empreintes et version de l'encodeur** : les entrées à `fingerprint` du manifeste (`ts_tr`, `ts_cbr25`, `ts_cbr25_loop`, entrées ISO BMFF `mp4_*`, `mov_*`, `fmp4_*`, `frag_lone`) sont des sorties de FFmpeg/x264/x265 (directes ou dérivées), relevées avec FFmpeg 6.1.1 ; avec une autre version, la génération s'arrête sur « source modifiée ». `cargo xtask corpus gen --update-fingerprints [--only <nom>] [--big]` régénère alors ces entrées (même présentes), vérifie tout le reste comme d'habitude (structure, pistes, attendus des fichiers dérivés) et, seulement si tout passe, réécrit leurs empreintes dans `corpus/manifest.toml` (à relire puis versionner).
 - **Corpus de conformité public** (`cargo xtask corpus fetch`, décision D9) : flux des suites de conformité ITU-T H.264.1 et H.265.1 listés dans `corpus/public.toml` (URL de l'archive officielle, SHA-256 de l'archive et du flux, catégories couvertes). Requiert `curl` et `unzip` (`sudo apt install curl unzip` ; `sudo dnf install -y curl unzip`). Environ 213 Mo téléchargés une fois, 25 Mo gardés : seul le flux extrait reste, dans `$MA_CORPUS_PUBLIC` (défaut `corpus/public` du dépôt, ignoré par git) ; une empreinte qui ne correspond plus fait échouer le téléchargement. Options : `--only <nom>`, `--out <dossier>`, `--record` (relève les empreintes d'un nouveau flux dans le manifeste, écrit après chaque flux ; refusé pour un flux dont les empreintes sont déjà figées), `--force-record` (relève en remplaçant des empreintes figées). Le flux extrait est plafonné à 64 Mio. Sans ces flux, les tests `conformance` de `ma-h264` et `ma-h265` échouent (« corpus public absent : lancer cargo xtask corpus fetch »).
 - **Corpus et arbres de travail git** (`git worktree`) : les corpus par défaut sont ceux de l'extraction (`<extraction>/corpus/generated` et `<extraction>/corpus/public`), vides dans un nouvel arbre de travail ; y exporter `MA_CORPUS_DIR` et `MA_CORPUS_PUBLIC` vers les dossiers de l'extraction principale (ex. `export MA_CORPUS_DIR=<principale>/corpus/generated MA_CORPUS_PUBLIC=<principale>/corpus/public`), ou y créer des liens symboliques `corpus/generated` et `corpus/public` vers eux.
 - **Décodage matériel** : `vainfo` pour vérifier VA-API

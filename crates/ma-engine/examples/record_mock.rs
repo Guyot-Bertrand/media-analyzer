@@ -48,6 +48,17 @@
 //! l'exemple différé (`report_page` des messages TR 101 290 : leur ordre ne dépend pas du
 //! contrôle, qui tourne en même temps que l'indexation), une valeur ramenée aux bornes et
 //! `lifecycle`. L'URL du serveur (port variable) est enregistrée `http://server`.
+//!
+//! Scénario MP4 (M8b, [`MP4_RECORDED`]) : `mp4_h264_aac` (MP4) et `fmp4_ref` (fMP4), court comme
+//! le scénario OTT : ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; `session`,
+//! `settings`, `jobs`, `analyses`, `structure`, `frames_window` (10 images), `frame_data` des
+//! images 0 et 1, `request_frame` (image 0) ; `mp4_summary`, `boxes` (premier niveau, `moov`),
+//! `box_detail` du `mvhd`, `box_bytes` du `ftyp` (64 octets), `box_map` le long du `moov`,
+//! `box_goto` dans le `moov`, `box_search` des `trak`, `box_groups` ; MP4 : `interleave` ;
+//! fMP4 : `fragment_timeline` (deux premières secondes), `segments` (10 fragments),
+//! `segment_detail` (fragment 1), boîtes de son `moof` et de sa `traf`, `box_detail` de son
+//! `trun` (10 entrées) ; puis `report_counts`, `decode_mode`, l'exemple différé (`report_page`),
+//! une valeur ramenée aux bornes et `lifecycle`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -71,6 +82,13 @@ use ma_engine::api::{
     WaitFrameRequest,
 };
 use ma_engine::api::{
+    BoxBytesRequest, BoxDetailRequest, BoxPage, BoxScopeRef, BoxesRequest, Mp4SummaryRequest,
+};
+use ma_engine::api::{
+    BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, BoxTarget,
+    FragmentTimelineRequest, InterleaveRequest,
+};
+use ma_engine::api::{
     EventsRequest, ManifestRef, ManifestTextRequest, OpenUrlRequest, OttMarksRequest,
     SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
 };
@@ -87,6 +105,9 @@ pub const RECORDED: [&str; 4] = ["ts_ref", "tr_cc", "mpts_3prog", "es_h264"];
 
 /// Fichier dont l'enregistrement montre aussi le lancement à la demande (`AnalysisAvailable`).
 pub const ON_DEMAND: &str = "es_h264";
+
+/// Fichiers du scénario MP4 (M8b) : MP4 non fragmenté et fMP4 (noms du corpus généré).
+pub const MP4_RECORDED: [&str; 2] = ["mp4_h264_aac", "fmp4_ref"];
 
 /// Enregistrement du scénario OTT (M8a) : fixture HLS servie en local, hors du corpus.
 pub const HLS: &str = "hls_ts";
@@ -901,6 +922,8 @@ impl Recorder {
             from: 1,
             count: 50,
             segment: None,
+            order: None,
+            at_seq: None,
         });
         let _ = self.reply(OttMarksRequest {
             session,
@@ -1000,6 +1023,212 @@ impl Recorder {
             families: vec![ma_engine::api::FamilyName::Tr101290],
             ..ReportFilter::default()
         });
+        let read = self.engine.settings();
+        let mut settings = read.clone();
+        settings.video.jump_gops = 9;
+        self.call(SetSettingsRequest {
+            settings,
+            expected: Some(read),
+        })
+        .expect("réglages");
+        self.until("message du cycle de vie", |r| !r.lifecycle.is_empty());
+        self.call(LifecycleRequest {}).expect("journal");
+        self.until("derniers états", Recorder::merged_settled);
+    }
+
+    /// Page de boîtes rendue par `boxes` (prête), sinon `None`.
+    fn box_page(&mut self, scope: BoxScopeRef, path: Vec<u32>) -> Option<BoxPage> {
+        let session = self.session;
+        match self.reply(BoxesRequest {
+            session,
+            scope,
+            path,
+            from: None,
+        }) {
+            Ok(Reply::Ready { value, .. }) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Requêtes MP4 du scénario MP4 : résumé, boîtes, détail, octets ; fMP4 : fragments.
+    fn mp4_queries(&mut self, fragmented: bool) {
+        let session = self.session;
+        let _ = self.reply(Mp4SummaryRequest { session });
+        let path_of = |page: &BoxPage, kind: &str| {
+            page.boxes
+                .iter()
+                .find(|b| b.kind == kind)
+                .map(|b| b.path.clone())
+        };
+        let file = BoxScopeRef::File;
+        let top = self.box_page(file, Vec::new()).expect("premier niveau");
+        if let Some(moov) = path_of(&top, "moov") {
+            let inner = self.box_page(file, moov).expect("filles du moov");
+            if let Some(mvhd) = path_of(&inner, "mvhd") {
+                let _ = self.reply(BoxDetailRequest {
+                    session,
+                    scope: file,
+                    path: mvhd,
+                    from: 0,
+                    count: 10,
+                });
+            }
+        }
+        if let Some(ftyp) = path_of(&top, "ftyp") {
+            let _ = self.reply(BoxBytesRequest {
+                session,
+                scope: file,
+                path: ftyp,
+                from: 0,
+                len: 64,
+            });
+        }
+        // Onglet Boîtes (Tâche 17b) : carte le long du `moov`, « Aller à » son offset, recherche
+        // des `trak`, groupes, entrelacement (MP4) ou frise (fMP4).
+        if let Some(moov) = path_of(&top, "moov") {
+            let offset = top.boxes[moov[0] as usize].offset;
+            let _ = self.reply(BoxMapRequest {
+                session,
+                scope: file,
+                path: moov,
+            });
+            let _ = self.reply(BoxGotoRequest {
+                session,
+                scope: file,
+                target: BoxTarget::Offset { offset: offset + 9 },
+            });
+        }
+        let _ = self.reply(BoxSearchRequest {
+            session,
+            scope: file,
+            kind: Some("trak".to_owned()),
+            with_message: false,
+            from: 0,
+        });
+        let _ = self.reply(BoxGroupsRequest {
+            session,
+            scope: file,
+            group: None,
+        });
+        if !fragmented {
+            let _ = self.reply(InterleaveRequest { session });
+            return;
+        }
+        let _ = self.reply(FragmentTimelineRequest {
+            session,
+            from_s: None,
+            to_s: Some(2.0),
+        });
+        let _ = self.reply(SegmentsRequest {
+            session,
+            from: 0,
+            count: 10,
+        });
+        let _ = self.reply(SegmentDetailRequest {
+            session,
+            segment: 1,
+        });
+        let seg = BoxScopeRef::Segment { index: 1 };
+        let top = self.box_page(seg, Vec::new()).expect("boîtes du fragment");
+        let Some(moof) = path_of(&top, "moof") else {
+            return;
+        };
+        let moof_page = self.box_page(seg, moof).expect("filles du moof");
+        let Some(traf) = path_of(&moof_page, "traf") else {
+            return;
+        };
+        let traf_page = self.box_page(seg, traf).expect("filles de la traf");
+        if let Some(trun) = path_of(&traf_page, "trun") {
+            let _ = self.reply(BoxDetailRequest {
+                session,
+                scope: seg,
+                path: trun,
+                from: 0,
+                count: 10,
+            });
+        }
+    }
+
+    /// Le scénario MP4 (voir la documentation du module).
+    fn scenario_mp4(&mut self, fragmented: bool) {
+        self.call(SessionRequest {})
+            .expect("session avant l'ouverture");
+        let mut settings = Settings::default();
+        settings.ui.language = Language::Fr;
+        settings.video.hw_decode = HwDecode::Off;
+        settings.analysis.launch = LaunchPolicy::Always;
+        self.call(SetSettingsRequest {
+            settings,
+            expected: None,
+        })
+        .expect("réglages");
+        let path = self.path.clone();
+        self.session = self
+            .call(OpenRequest {
+                path,
+                format: None,
+                remember: None,
+            })
+            .expect("ouverture");
+        self.until("ouverture", |r| {
+            r.sessions.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Session {
+                        state: ma_engine::api::SessionState::Ready,
+                        ..
+                    }
+                )
+            })
+        });
+        self.until("indexation et analyses", Recorder::settled);
+        let session = self.session;
+        let info = self.call(SessionRequest {}).expect("session");
+        self.call(SettingsRequest {}).expect("réglages");
+        self.call(JobsRequest { session }).expect("tâches");
+        self.call(AnalysesRequest { session }).expect("analyses");
+        let _ = self.reply(StructureRequest { session });
+        let video = info
+            .file
+            .expect("fichier ouvert")
+            .videos
+            .first()
+            .map(|v| v.video)
+            .expect("une piste vidéo");
+        let _ = self.reply(FramesWindowRequest {
+            session,
+            video,
+            mode: NavMode::All,
+            pres_idx: 0,
+            count: 10,
+        });
+        for decode_idx in [0, 1] {
+            let _ = self.reply(FrameDataRequest {
+                session,
+                video,
+                decode_idx,
+            });
+        }
+        let request = FrameRequest {
+            video,
+            pres_idx: 0,
+            region: None,
+            out_width: 640,
+            out_height: 360,
+        };
+        let ticket = self
+            .call(RequestFrameRequest { session, request })
+            .expect("demande d'image")
+            .value;
+        self.until("image 0", |r| r.frames.contains_key(&ticket.0));
+        self.mp4_queries(fragmented);
+        let _ = self.reply(ReportCountsRequest {
+            session,
+            filter: ReportFilter::default(),
+        });
+        self.call(DecodeModeRequest { session })
+            .expect("mode de décodage");
+        self.deferred_example_of(ReportFilter::default());
         let read = self.engine.settings();
         let mut settings = read.clone();
         settings.video.jump_gops = 9;
@@ -1244,6 +1473,15 @@ pub fn record(path: &Path, stall: bool) -> (String, usize) {
     (r.finish(), deferred)
 }
 
+/// Enregistre le scénario MP4 (voir la documentation du module) sur le fichier `name` du
+/// corpus généré ([`MP4_RECORDED`]).
+#[must_use]
+pub fn record_mp4(name: &str) -> String {
+    let mut r = Recorder::start(&ma_testkit::corpus_file(name), false);
+    r.scenario_mp4(name == "fmp4_ref");
+    r.finish()
+}
+
 /// Remplace l'origine `origin` (début de chaîne) par [`HLS_SERVER`] dans toutes les chaînes.
 fn replace_origin(v: &mut Value, origin: &str) {
     match v {
@@ -1297,8 +1535,10 @@ fn main() {
     }
     if let Some(name) = &only {
         assert!(
-            RECORDED.contains(&name.as_str()) || name == HLS,
-            "{name} n'est pas enregistré ({RECORDED:?}, {HLS})"
+            RECORDED.contains(&name.as_str())
+                || MP4_RECORDED.contains(&name.as_str())
+                || name == HLS,
+            "{name} n'est pas enregistré ({RECORDED:?}, {MP4_RECORDED:?}, {HLS})"
         );
     }
     std::fs::create_dir_all(&out).expect("dossier de sortie");
@@ -1314,6 +1554,15 @@ fn main() {
             dest.display(),
             text.len()
         );
+    }
+    for name in MP4_RECORDED {
+        if only.as_deref().is_some_and(|o| o != name) {
+            continue;
+        }
+        let text = record_mp4(name);
+        let dest = out.join(format!("{name}.json"));
+        std::fs::write(&dest, &text).expect("écriture de l'enregistrement");
+        println!("{} : {} octets", dest.display(), text.len());
     }
     if only.as_deref().is_none_or(|o| o == HLS) {
         let text = record_hls();

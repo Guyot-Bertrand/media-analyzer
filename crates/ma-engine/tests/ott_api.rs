@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use common::{WAIT, engine_with_ffmpeg};
 use ma_engine::Engine;
 use ma_engine::api::{
-    AnalysisKind, ApiError, Event, ExportFormat, FamilyName, JobResult, JobState, Locale,
-    ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings, Reply,
-    ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId, SessionState,
-    Settings, StructureNode,
+    AnalysisKind, ApiError, Event, EventOrder, ExportFormat, FamilyName, JobResult, JobState,
+    Locale, ManifestLineKind, ManifestPos, ManifestRef, NetworkSettings, NodeKind, OttSettings,
+    Reply, ReportExport, ReportFilter, ReportFrom, ReportSettings, RunState, SessionId,
+    SessionState, Settings, StructureNode,
 };
 use ma_engine::events::EventReceiver;
 use ma_testkit::hls::{HlsFixture, HlsSpec};
@@ -326,7 +326,11 @@ fn events_and_marks() {
     assert_eq!(marks.boundaries.len(), 2);
     assert_eq!(marks.reconstructed.len(), 0);
     assert_ne!(marks.events.len(), 0);
-    let seg1 = value(&t, t.events(id, 1, 100, Some(1)), JobResult::into_events);
+    let seg1 = value(
+        &t,
+        t.events(id, 1, 100, Some(1), None, None),
+        JobResult::into_events,
+    );
     assert!(
         seg1.rows
             .iter()
@@ -336,8 +340,55 @@ fn events_and_marks() {
         "{:?}",
         seg1.rows
     );
-    let all = value(&t, t.events(id, 1, 500, None), JobResult::into_events);
+    let all = value(
+        &t,
+        t.events(id, 1, 500, None, None, None),
+        JobResult::into_events,
+    );
     assert!(all.total >= seg1.total);
+    // Par temps (Tâche 19) : mêmes événements, instant croissant (sans instant en dernier, `seq`
+    // à égalité) ; `at_seq` rend la page qui commence à l'événement, et son rang.
+    let timed = value(
+        &t,
+        t.events(id, 1, 500, None, Some(EventOrder::Time), None),
+        JobResult::into_events,
+    );
+    assert_eq!(timed.total, all.total);
+    let mut seqs: Vec<u64> = timed.rows.iter().map(|e| e.seq).collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, all.rows.iter().map(|e| e.seq).collect::<Vec<_>>());
+    assert!(
+        timed
+            .rows
+            .windows(2)
+            .all(|w| match (w[0].time_s, w[1].time_s) {
+                (Some(a), Some(b)) => a.total_cmp(&b).then(w[0].seq.cmp(&w[1].seq)).is_lt(),
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => w[0].seq < w[1].seq,
+            }),
+        "{:?}",
+        timed
+            .rows
+            .iter()
+            .map(|e| (e.seq, e.time_s))
+            .collect::<Vec<_>>()
+    );
+    for (i, e) in timed.rows.iter().enumerate().take(12) {
+        let at = value(
+            &t,
+            t.events(id, 1, 2, None, Some(EventOrder::Time), Some(e.seq)),
+            JobResult::into_events,
+        );
+        assert_eq!(at.from, Some(i as u64 + 1), "{e:?}");
+        assert_eq!(at.rows[0].seq, e.seq);
+    }
+    let none = value(
+        &t,
+        t.events(id, 1, 2, None, Some(EventOrder::Time), Some(all.total + 1)),
+        JobResult::into_events,
+    );
+    assert_eq!((none.from, none.rows.len()), (None, 0));
     assert!(matches!(
         t.ott_marks(id, 0),
         Err(ApiError::InvalidRequest { .. })
@@ -623,19 +674,18 @@ fn manifest_line_counts_its_muted_occurrences() {
 fn analyze_variant_keeps_running_control() {
     let fx = HlsFixture::build(&main_spec());
     let server = serve(&fx);
-    for v in [0, 1, 3] {
-        for k in 0..3 {
-            server.fault(
-                &fx.segment(v, k),
-                Fault::Latency(Duration::from_millis(100)),
-            );
-        }
-    }
+    // Contrôle retenu par une faute levée à la main (et non par un délai) : il tourne encore
+    // quand la variante est analysée, quelle que soit la charge de la machine (l'ouverture
+    // pouvait durer plus que les 9 segments à 100 ms de l'ancienne version du test).
+    let held = fx.segment(3, 2);
+    server.fault(&held, Fault::Hold);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
     assert_eq!(control_state(&t, id), Some(RunState::Running));
     let next = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, next);
+    assert_eq!(control_state(&t, next), Some(RunState::Running));
+    server.clear_faults(&held);
     // Jamais annulé par le changement de variante : il finit.
     assert_eq!(wait_control(&t, next), RunState::Complete);
 }
@@ -1143,35 +1193,31 @@ fn export_all(t: &common::TestEngine, id: SessionId, format: ExportFormat) -> St
     std::fs::read_to_string(&path).expect("export lu")
 }
 
-/// Aucune trace des identifiants `user:s3cr3t` dans `s`.
-fn assert_no_credentials(s: &str) {
-    assert!(
-        !s.contains("s3cr3t") && !s.contains("user@") && !s.contains("user:"),
-        "{s}"
-    );
+/// Identifiants `user:s3cr3t@` présents dans `s`.
+fn assert_credentials(s: &str) {
+    assert!(s.contains("user:s3cr3t@"), "identifiants attendus : {s}");
 }
 
-/// Rapport de `id` tel qu'on le montre : page, compteurs, groupes, export texte et CSV,
-/// détail du segment 0, événements ; les trois messages qui citent une URI y sont.
-fn shown_in_report(t: &common::TestEngine, id: SessionId) -> Vec<String> {
-    let mut shown = Vec::new();
-    // Rapport : les trois messages qui citent une URI y sont, sans identifiants.
+/// Rapport de `id` tel qu'on le montre : page, export texte et CSV ; les trois messages qui
+/// citent une URI y portent les identifiants tels qu'écrits ou résolus.
+fn check_report_shows_credentials(t: &common::TestEngine, id: SessionId) {
     let page = value(
         t,
         t.report_page(id, ReportFilter::default(), ReportFrom::Start, 500),
         JobResult::into_report_page,
     );
-    let ids: Vec<&str> = page
-        .rows
-        .iter()
-        .map(|r| r.description.id.as_str())
-        .collect();
-    for want in [
-        "hls-encrypted",
-        "hls-invalid-uri",
-        "hls-malformed-attribute",
+    for (want, shown) in [
+        ("hls-encrypted", "user:s3cr3t@127.0.0.1"),
+        ("hls-invalid-uri", "http://user:s3cr3t@[bad/k.bin"),
+        ("hls-malformed-attribute", "https://user:s3cr3t@h.example/x"),
     ] {
-        assert!(ids.contains(&want), "{want} absent : {ids:?}");
+        let row = page
+            .rows
+            .iter()
+            .find(|r| r.description.id == want)
+            .unwrap_or_else(|| panic!("{want} absent : {page:?}"));
+        let row = format!("{row:?}");
+        assert!(row.contains(shown), "{want} : {shown} attendu : {row}");
     }
     let encrypted = page
         .rows
@@ -1180,46 +1226,27 @@ fn shown_in_report(t: &common::TestEngine, id: SessionId) -> Vec<String> {
         .expect("hls-encrypted");
     assert!(
         format!("{encrypted:?}").contains("key.bin"),
-        "URI de clé gardée (sans identifiants) : {encrypted:?}"
+        "{encrypted:?}"
     );
-    shown.push(format!("{page:?}"));
-    shown.push(format!(
-        "{:?}",
-        value(
-            t,
-            t.report_counts(id, ReportFilter::default()),
-            JobResult::into_report_counts
-        )
-    ));
-    shown.push(format!(
-        "{:?}",
-        value(
-            t,
-            t.report_groups(id, ReportFilter::default()),
-            JobResult::into_report_groups
-        )
-    ));
-    let text_export = export_all(t, id, ExportFormat::Text);
-    assert!(text_export.contains("key.bin"), "{text_export}");
-    shown.push(text_export);
-    let csv_export = export_all(t, id, ExportFormat::Csv);
-    assert!(csv_export.contains("key.bin"), "{csv_export}");
-    shown.push(csv_export);
-    let detail = value(t, t.segment_detail(id, 0), JobResult::into_segment_detail);
-    shown.push(format!("{detail:?}"));
-    let ev = value(t, t.events(id, 0, 500, None), JobResult::into_events);
-    shown.push(format!("{ev:?}"));
-    shown
+    for format in [ExportFormat::Text, ExportFormat::Csv] {
+        let export = export_all(t, id, format);
+        assert!(export.contains("key.bin"), "{export}");
+        assert!(export.contains("http://user:s3cr3t@[bad/k.bin"), "{export}");
+        assert!(
+            export.contains("https://user:s3cr3t@h.example/x"),
+            "{export}"
+        );
+    }
 }
 
-/// Revue de sécurité (tâche 14, revue finale C1) : une URL à identifiants (`user:pass@`) n'en
-/// laisse rien paraître, ni dans les lignes reconstituées du texte des playlists, ni dans les
-/// segments, les variantes ou le chemin de la session, ni dans le rapport (messages HLS dont les
-/// paramètres citent une URI : clé AES-128 relative résolue contre la base à identifiants, URI
-/// illisible, attribut fautif), ses compteurs, groupes, son export texte et CSV, le détail d'un
-/// segment ou les événements.
+/// Décision du porteur (2026-12-22, M8b Tâche 0b ; remplace la règle de M8a « jamais
+/// d'identifiants montrés ») : l'outil sert au diagnostic, une URL saisie avec `user:pass@` les
+/// garde partout où elle est montrée — texte des playlists (lignes d'origine et reconstituées),
+/// URI de la playlist, segments, chemin de la session, rapport (clé AES-128 relative résolue
+/// contre la base à identifiants, URI illisible, attribut fautif), exports texte et CSV,
+/// événements (`scheme`, `id`).
 #[test]
-fn credentials_never_shown() {
+fn credentials_shown_as_entered() {
     let mut spec = window_spec(true);
     spec.variants[0].key = Some(ma_testkit::hls::HlsKeySpec {
         method: "AES-128".to_owned(),
@@ -1238,6 +1265,14 @@ fn credentials_never_shown() {
              X-COM-URI=\"https://user:s3cr3t@h.example/x\""
                 .to_owned(),
         ),
+        // Événement dont la classe et l'identifiant sont des URL à identifiants.
+        (
+            6,
+            "#EXT-X-DATERANGE:ID=\"https://user:s3cr3t@ads.example/id\",\
+             CLASS=\"https://user:s3cr3t@ads.example/class\",\
+             START-DATE=\"2026-01-01T00:00:00Z\""
+                .to_owned(),
+        ),
     ];
     let fx = HlsFixture::build(&spec);
     let server = TestServer::start(fx.dir().to_owned());
@@ -1248,6 +1283,7 @@ fn credentials_never_shown() {
     let mut events = Vec::new();
     let id = t.open_url(url.as_str()).expect("open_url");
     wait_ready_seen(&t.rx, id, &mut events);
+    assert_credentials(&format!("{:?}", t.session()));
     let id = t.reconstruct(id, 0).expect("reconstruct");
     wait_ready_seen(&t.rx, id, &mut events);
     wait_control(&t, id);
@@ -1256,35 +1292,56 @@ fn credentials_never_shown() {
         t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
         JobResult::into_manifest_text,
     );
+    assert_credentials(&text.uri);
     let recon: Vec<&str> = text
         .lines
         .iter()
         .filter(|l| matches!(l.kind, ManifestLineKind::Reconstructed { .. }))
         .map(|l| l.text.as_str())
         .collect();
-    assert!(recon.iter().any(|l| l.starts_with("http")), "{recon:?}");
-    let mut shown: Vec<String> = text.lines.iter().map(|l| l.text.clone()).collect();
-    shown.push(text.uri.clone());
+    assert!(
+        recon
+            .iter()
+            .any(|l| l.starts_with("http") && l.contains("user:s3cr3t@")),
+        "{recon:?}"
+    );
+    // Lignes d'origine : le texte reçu, octet pour octet.
+    for tag in &spec.tags {
+        assert!(
+            text.lines.iter().any(|l| l.text == tag.1),
+            "{} absent : {:?}",
+            tag.1,
+            text.lines
+        );
+    }
     let page = value(&t, t.segments(id, 0, 100), JobResult::into_segments);
-    shown.extend(page.rows.iter().map(|r| r.uri.clone()));
-    let summary = value(&t, t.variants(id), JobResult::into_variants);
-    shown.push(format!("{summary:?}"));
-    shown.push(format!("{:?}", t.session()));
-    shown.extend(shown_in_report(&t, id));
-    while let Some(e) = t.rx.try_recv() {
-        events.push(format!("{e:?}"));
+    assert_ne!(page.rows.len(), 0);
+    for r in &page.rows {
+        assert_credentials(&r.uri);
     }
-    shown.extend(events);
-    for s in &shown {
-        assert_no_credentials(s);
-    }
+    assert_credentials(&format!("{:?}", t.session()));
+    check_report_shows_credentials(&t, id);
+    let ev = value(
+        &t,
+        t.events(id, 0, 500, None, None, None),
+        JobResult::into_events,
+    );
+    let ad = ev
+        .rows
+        .iter()
+        .find(|e| e.id.as_deref() == Some("https://user:s3cr3t@ads.example/id"))
+        .unwrap_or_else(|| panic!("événement attendu : {ev:?}"));
+    assert_eq!(
+        ad.scheme.as_deref(),
+        Some("https://user:s3cr3t@ads.example/class")
+    );
 }
 
-/// Revue finale (T15 M15) : l'échec d'ouverture d'une URL à identifiants (statut HTTP, hôte
-/// injoignable) est rendu par le moteur sans eux — erreur de l'événement de session et texte de
-/// l'erreur tel que l'UI l'affiche (clé et paramètres).
+/// Décision du porteur (2026-12-22, M8b Tâche 0b) : l'échec d'ouverture d'une URL à
+/// identifiants (statut HTTP, hôte injoignable) est rendu avec l'URL telle que saisie — erreur
+/// de l'événement de session et chemin de la session.
 #[test]
-fn credentials_never_shown_in_failures() {
+fn credentials_shown_in_failures() {
     let dir = tempfile::tempdir().expect("dossier");
     let server = TestServer::start(dir.path().to_owned());
     let t = engine_with_ffmpeg();
@@ -1295,8 +1352,11 @@ fn credentials_never_shown_in_failures() {
         .expect("adresse")
         .port();
     let urls = [
-        format!("http://user:s3cr3t@127.0.0.1:{}/absent.m3u8", server.port()),
-        format!("http://user:s3cr3t@127.0.0.1:{closed}/x.m3u8"),
+        format!(
+            "http://user:s3cr3t@127.0.0.1:{}/absent.m3u8?token=t0k",
+            server.port()
+        ),
+        format!("http://user:s3cr3t@127.0.0.1:{closed}/x.m3u8?token=t0k"),
     ];
     for u in &urls {
         let id = t.open_url(u).expect("open_url");
@@ -1307,7 +1367,6 @@ fn credentials_never_shown_in_failures() {
             let e =
                 t.rx.recv_timeout(left)
                     .unwrap_or_else(|| panic!("pas d'échec en {WAIT:?}"));
-            assert_no_credentials(&format!("{e:?}"));
             if let Event::Session {
                 session: Some(s),
                 state: SessionState::Failed,
@@ -1320,9 +1379,8 @@ fn credentials_never_shown_in_failures() {
         }
         let error = failed.flatten().expect("erreur rendue");
         let shown = format!("{error:?}");
-        assert!(shown.contains("127.0.0.1"), "{shown}");
-        assert_no_credentials(&shown);
-        assert_no_credentials(&format!("{:?}", t.session()));
+        assert!(shown.contains(u.as_str()), "{u} attendu : {shown}");
+        assert!(format!("{:?}", t.session()).contains(u.as_str()));
     }
 }
 
@@ -1788,4 +1846,107 @@ fn segment_detail_starts_with_pat_and_pmt() {
     assert!(d.psi.len() <= 64);
     let summary = value(&t, t.variants(next), JobResult::into_variants);
     assert!(summary.variants.iter().all(|v| v.reconstructed_s.is_none()));
+}
+
+/// F12 : un `emsg` d'un fMP4 seul est listé avec son genre, son instant (`pts / 90 000`) et
+/// l'image de l'alignement qui porte cet instant (pas celle qui contient l'octet de la boîte,
+/// dernière image du fragment précédent) ; l'image le rend dans ses événements ; un `emsg` hors
+/// du fichier n'a pas d'image.
+#[ma_trace::covers("MP4.EVENT.01")]
+#[test]
+fn emsg_event_view_frame_and_kind() {
+    use ma_engine::api::{EventKindName, EventSourceView};
+    let t = engine_with_ffmpeg();
+    let id = t.open(&ma_testkit::corpus_file("fmp4_emsg"), None);
+    wait_ready(&t.rx, id);
+    wait_index(&t);
+    let video = t
+        .engine
+        .session()
+        .file
+        .and_then(|f| f.video)
+        .expect("piste montrée");
+    let page = value(
+        &t,
+        t.events(id, 1, 100, None, None, None),
+        JobResult::into_events,
+    );
+    assert_eq!(page.total, 3, "{:#?}", page.rows);
+    for e in &page.rows {
+        assert_eq!(e.kind, EventKindName::Emsg);
+        assert!(matches!(e.source, EventSourceView::Bytes { track: 0, .. }));
+        assert_eq!(e.segment, None);
+        // Timescale de l'événement (MP4.EVENT.01).
+        assert!(e.timescale.is_some_and(|ts| ts > 0), "{e:?}");
+    }
+    let scte = &page.rows[0];
+    assert_eq!(scte.time_s, Some(217_800.0 / 90_000.0));
+    let frame = scte.frame.expect("image de l'emsg");
+    let data = value(
+        &t,
+        t.frame_data(id, video, frame),
+        JobResult::into_frame_data,
+    );
+    // Image 60 en présentation (2,40 s) : [2,40 s ; 2,44 s) porte 2,42 s.
+    assert_eq!((data.entry.pres_idx, data.entry.time), (60, 216_000));
+    let on = data.events.expect("événements de l'image");
+    assert!(on.iter().any(|e| e.seq == scte.seq), "{on:#?}");
+    // L'octet de l'emsg tombe avant le fragment 2 (images 50 à 74 en décodage) : jamais son image.
+    assert!(frame >= 50, "{frame}");
+    let out = &page.rows[2];
+    assert!(!out.placed);
+    assert_eq!(out.frame, None);
+    // Image voisine : sans l'événement ; non placé : sur aucune image.
+    let next = value(
+        &t,
+        t.frame_data(id, video, frame + 1),
+        JobResult::into_frame_data,
+    );
+    let near = next.events.unwrap_or_default();
+    assert!(
+        near.iter().all(|e| e.seq != scte.seq && e.seq != out.seq),
+        "{near:#?}"
+    );
+}
+
+/// TS ouvert par URL depuis un serveur sans lecture partielle, sans `HEAD` ou sans longueur
+/// (bug du porteur, M8b Tâche 21 : la reconnaissance du manifeste lisait 16 octets par `Range`
+/// et refusait la réponse entière d'un serveur qui ignore `Range` — « trop grande pour être lue
+/// d'un bloc »).
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn open_url_plain_ts_from_limited_servers() {
+    let fx = HlsFixture::build(&main_spec());
+    let t = engine_with_ffmpeg();
+    let modes: [&[Fault]; 4] = [
+        &[Fault::NoRange],
+        &[Fault::NoHead],
+        &[Fault::NoLength],
+        &[Fault::NoRange, Fault::NoHead, Fault::NoLength],
+    ];
+    for faults in modes {
+        let server = serve(&fx);
+        for f in faults {
+            server.fault("/*", f.clone());
+        }
+        let id = t
+            .open_url(server.url(&fx.segment(0, 0)).as_str())
+            .expect("open_url");
+        wait_ready(&t.rx, id);
+        let s = value(&t, t.structure(id), JobResult::into_structure);
+        assert!(
+            matches!(s.root.kind, NodeKind::TransportStream { .. }),
+            "{faults:?}"
+        );
+        // Manifeste servi de même : reconnu comme manifeste.
+        let id = t
+            .open_url(server.url(fx.master()).as_str())
+            .expect("open_url");
+        wait_ready(&t.rx, id);
+        let s = value(&t, t.structure(id), JobResult::into_structure);
+        assert!(
+            matches!(s.root.kind, NodeKind::Manifest { .. }),
+            "{faults:?}"
+        );
+    }
 }

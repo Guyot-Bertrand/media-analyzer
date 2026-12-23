@@ -155,6 +155,51 @@ export const MAX_SIZE_MIB_DEFAULT = 20480;
 export const ALIGN_TOLERANCE_MS_MAX = 1000;
 
 /**
+ * Boîtes rendues au plus par `boxes` (`truncated` au-delà).
+ */
+export const MAX_BOX_PAGE = 2000;
+
+/**
+ * `count` maximal de `box_detail` (entrées d'une table).
+ */
+export const MAX_BOX_ENTRIES = 1000;
+
+/**
+ * `len` maximal de `box_bytes` (octets d'une page).
+ */
+export const MAX_BOX_BYTES_PAGE = 4096;
+
+/**
+ * Durée d'une tranche d'`interleave`, en secondes.
+ */
+export const INTERLEAVE_SLICE_S = 30;
+
+/**
+ * Tranches rendues au plus par `interleave` (`truncated` au-delà).
+ */
+export const MAX_INTERLEAVE_SLICES = 2000;
+
+/**
+ * Blocs rendus au plus par `fragment_timeline` (agrégats au-delà).
+ */
+export const MAX_TIMELINE_BLOCKS = 2000;
+
+/**
+ * Fragments d'un groupe `count` de `box_groups`, et seuil de groupement.
+ */
+export const BOX_GROUP_COUNT = 1000;
+
+/**
+ * Occurrences comptées au plus par `box_search` (`capped` au-delà).
+ */
+export const MAX_SEARCH_HITS = 10000;
+
+/**
+ * Chemins rendus par page de `box_search`.
+ */
+export const SEARCH_PAGE = 200;
+
+/**
  * Session du moteur : compteur du processus à partir de 1, jamais réutilisé.
  */
 export type SessionId = number;
@@ -198,7 +243,7 @@ export type NotReadyReason = "opening" | "not_published" | "not_committed" | "in
 /**
  * Raison d'un `ApiError::Unsupported` : ce que le fichier n'a pas pour l'opération demandée.
  */
-export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8" | "not_ott" | "encrypted";
+export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8" | "not_ott" | "encrypted" | "not_mp4" | "not_fragment";
 
 /**
  * Raison d'un `ApiError::NotDecodable`.
@@ -209,7 +254,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -224,7 +269,7 @@ export type ApiError = { "type": "no_session" } | { "type": "session_closed", se
  * Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
  * playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
  */
-net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, };
+net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -291,7 +336,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -558,7 +603,7 @@ export type ArrivalSource = "estimated";
 /**
  * Nature de la racine de l'arbre du fichier (le libellé est rendu par l'interface).
  */
-export type RootInfo = { "type": "transport_stream", packet_size: number, arrival: ArrivalSource, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
+export type RootInfo = { "type": "transport_stream", packet_size: number, arrival: ArrivalSource, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, } | { "type": "bmff", kind: BmffKindName, };
 
 /**
  * Avancement de l'indexation du fichier.
@@ -705,7 +750,7 @@ reconstructed: number | null,
  * Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas
  * mesurée (jamais une estimation ; M8a ne la mesure pas encore).
  */
-reconstructed_s: number | null, } | { "type": "rendition", rendition: number, kind: RenditionKindName, language: string | null, name: string, analyzed: boolean, };
+reconstructed_s: number | null, } | { "type": "rendition", rendition: number, kind: RenditionKindName, language: string | null, name: string, analyzed: boolean, } | { "type": "bmff", kind: BmffKindName, major_brand: string | null, compatible: Array<string>, cmaf: boolean, fragments: number | null, init_missing: boolean, suggested_init: string | null, } | { "type": "movie", timescale: number, duration_s: number | null, } | { "type": "init_segment", index: number, uri: string, } | { "type": "track", track_id: number, handler: string, codec: string | null, language: string | null, kind: StreamKindName, video: number | null, encrypted: boolean, samples: number, duration_s: number | null, };
 
 /**
  * Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
@@ -894,7 +939,14 @@ severity: Severity | null,
  * Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
  * une feuille).
  */
-children: [number, number], };
+children: [number, number],
+/**
+ * `Some(true)` : nœud d'un jeu de paramètres **inséré** par la conversion d'un échantillon
+ * MP4/MOV en Annex B (jeu de l'entrée d'échantillon, `avcC`/`hvcC`, pas lu dans le flux à
+ * cette place) ; `None` partout ailleurs (TS, ES brut, unités lues dans l'échantillon),
+ * alors omis (un champ par nœud : les réponses des autres formats restent inchangées).
+ */
+inserted?: boolean | null, };
 
 /**
  * Fin de la lecture d'une unité.
@@ -949,7 +1001,8 @@ kind: ParamSetName, id: number,
  */
 decode_idx: number,
 /**
- * Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu.
+ * Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu ;
+ * MP4/MOV : celui de la boîte `avcC`/`hvcC` pour un jeu inséré (nœuds `inserted`).
  */
 offset: number,
 /**
@@ -1210,7 +1263,12 @@ segment?: SegmentBrief,
  * ID3 et SCTE-35 rendues par l'alignement de l'image, événements de manifeste de son
  * segment ; absent sans événement.
  */
-events?: Array<EventView>, };
+events?: Array<EventView>,
+/**
+ * Ajout v1 (M8b) : échantillon MP4 de l'image (piste, numéro, temps, place) ; absent hors
+ * MP4.
+ */
+mp4?: Mp4SampleView, };
 
 /**
  * Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).
@@ -1238,7 +1296,7 @@ export type PtsOrderName = "presentation" | "decode";
  * Codec audio reconnu (`StreamKindName::Audio`, `TrackKindName::Audio`). `Ac4` n'est reconnu
  * que dans la PMT (aucune trame AC-4 n'est découpée : une piste AC-4 a `codec` absent).
  */
-export type AudioCodecName = "aac_adts" | "aac_latm" | "ac3" | "eac3" | "ac4" | "mpeg_audio";
+export type AudioCodecName = "aac_adts" | "aac" | "aac_latm" | "ac3" | "eac3" | "ac4" | "mpeg_audio";
 
 /**
  * Nature d'une piste.
@@ -1268,7 +1326,11 @@ export type AlignStatusName = { "type": "complete" } | { "type": "partial" } | {
 /**
  * Unité horodatée d'une piste.
  */
-export type UnitView = { pid: number,
+export type UnitView = {
+/**
+ * Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+ */
+pid: number,
 /**
  * Rang de l'unité dans sa piste. `unit_idx` et `offset` sont des `number` en TypeScript :
  * exacts sous 2^53 (au-delà de tout fichier réel).
@@ -1279,9 +1341,15 @@ unit_idx: number,
  */
 offset: number, size: number, kind: UnitKindName, time_kind: TimeKindName,
 /**
- * Instant brut sur 33 bits (90 kHz).
+ * Instant brut sur 33 bits (90 kHz) ; toujours absent pour un MP4/MOV.
  */
 pts33: number | null,
+/**
+ * Instant brut d'un échantillon MP4/MOV dans le repère de sa piste (timescale de la piste,
+ * liste d'édition appliquée, signé) ; absent pour un TS (champ omis : réponses d'un TS
+ * inchangées). Affichage seulement.
+ */
+raw_time?: number | null,
 /**
  * Durée en ticks de 90 kHz (trames audio).
  */
@@ -1303,7 +1371,11 @@ seg_hint: number, damaged: boolean, };
 /**
  * Unités d'une piste rattachées à une image.
  */
-export type TrackUnitsView = { pid: number, kind: TrackKindName,
+export type TrackUnitsView = {
+/**
+ * Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+ */
+pid: number, kind: TrackKindName,
 /**
  * Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
  * PES, pas de sections).
@@ -1631,7 +1703,7 @@ runs: Array<number>, };
 /**
  * Famille d'un message.
  */
-export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls";
+export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls" | "mp4";
 
 /**
  * PID retenu par un filtre.
@@ -1673,6 +1745,36 @@ export type FrameRef = { video: number, decode_idx: number, pres_idx: number | n
  * Cause d'une occurrence TR 101 290.
  */
 export type CauseRef = { "type": "indicator", indicator: TrIndicatorCode, packet: number, } | { "type": "transport_loss", packet: number, };
+
+/**
+ * Nature d'un [`SegmentUnit`].
+ */
+export type SegmentUnitKind = "segment" | "fragment";
+
+/**
+ * Segment d'une position MP4 : segment d'une variante (numéro de séquence de sa table) ou
+ * fragment d'un fMP4 local (`sequence_number` de son `mfhd`, sinon son rang), comme dans la
+ * table des segments.
+ */
+export type SegmentUnit = { kind: SegmentUnitKind, number: number, };
+
+/**
+ * Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
+ * cause (« `moov/trak[1]/mdia/minf/stbl/stsz` », rangs entre crochets quand ils sont non nuls)
+ * et son offset. Le segment éventuel est celui de `ReportRow::segment` (son rang), jamais répété
+ * ici ; `unit` en donne le numéro à montrer.
+ */
+export type BoxPosView = { path: string,
+/**
+ * Offset de la boîte : relatif au début du segment de `ReportRow::segment` s'il y en a un,
+ * absolu sinon.
+ */
+offset: number,
+/**
+ * Ajout v1 (M8b, Tâche 19) : segment de `ReportRow::segment` tel qu'il se montre
+ * (« seg. 392 + 0x9C », « fragment 4 + 0x9C ») ; absent avec `ReportRow::segment`.
+ */
+unit?: SegmentUnit, };
 
 /**
  * Ligne du rapport.
@@ -1735,7 +1837,12 @@ segment?: number,
  * Ajout v1 (M8a, RPT.POS.01) : playlist et ligne d'un message de manifeste (paramètres
  * `playlist` et `line`).
  */
-manifest?: ManifestPos, };
+manifest?: ManifestPos,
+/**
+ * Ajout v1 (M8b, MP4.CHECK.01) : boîte d'un message MP4 (paramètre de contexte `box` et
+ * position du message) ; colonne Position « chemin @ 0x… » ou « seg. n + 0x… ».
+ */
+box_pos?: BoxPosView, };
 
 /**
  * Page du rapport.
@@ -1928,7 +2035,7 @@ export type NetFailure = { kind: NetErrorName,
  */
 status: number | null,
 /**
- * URL, sans identifiants.
+ * URL entière (identifiants et chaîne de requête compris).
  */
 url: string, };
 
@@ -2016,7 +2123,7 @@ index: number,
  */
 seq: number,
 /**
- * URI résolue, sans identifiants.
+ * URI résolue, entière (identifiants et chaîne de requête compris).
  */
 uri: string,
 /**
@@ -2080,7 +2187,11 @@ offset: number,
 /**
  * Rang du paquet dans la ressource virtuelle.
  */
-packet: number, pid: number,
+packet: number,
+/**
+ * PID du paquet (`u32` : numéro de piste d'une source d'octets, sans troncature).
+ */
+pid: number,
 /**
  * Nom normatif : « PAT », « PMT », « SCTE-35 », « ID3 ».
  */
@@ -2093,7 +2204,7 @@ version: number | null, };
 /**
  * Genre d'un événement (`SEG.EVENT`).
  */
-export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_cue";
+export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_cue" | "emsg" | "emib";
 
 /**
  * Source d'un événement.
@@ -2114,13 +2225,15 @@ seq: number, kind: EventKindName, source: EventSourceView,
  */
 segment: number | null,
 /**
- * Image (ordre de décodage, piste montrée) qui commence au plus tard à l'octet de
- * l'événement ; `None` pour un événement de manifeste.
+ * Image (ordre de décodage, piste montrée) : TS, celle qui commence au plus tard à l'octet
+ * de l'événement ; MP4 (`emsg`, `emib`), celle de l'alignement qui porte son instant dans
+ * sa période (`None` non placé) ; `None` pour un événement de manifeste.
  */
 frame: number | null,
 /**
  * Instant dans la variante (s) : événement de manifeste placé ; PTS de l'unité (s) pour
- * un événement d'octets.
+ * un événement d'octets TS ; instant de l'événement dans l'horloge commune (s) pour un
+ * événement MP4.
  */
 time_s: number | null, duration_s: number | null, scheme: string | null, value: string | null, id: string | null,
 /**
@@ -2130,7 +2243,12 @@ payload_hex: string,
 /**
  * Placé dans le temps ; faux : gardé dans la liste, « non placé ».
  */
-placed: boolean, };
+placed: boolean,
+/**
+ * `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste,
+ * MP4.EVENT.01) ; absent pour un événement TS ou de manifeste.
+ */
+timescale?: number | null, };
 
 /**
  * Page des événements (`Engine::events`).
@@ -2139,13 +2257,28 @@ export type EventPage = {
 /**
  * Événements sous le filtre.
  */
-total: number, rows: Array<EventView>, };
+total: number, rows: Array<EventView>,
+/**
+ * Ajout v1 (M8b, Tâche 19) : rang (à partir de 1, dans l'ordre demandé) de la 1re ligne,
+ * rendu pour une page demandée par `EventsRequest::at_seq` ; absent si l'événement n'est
+ * pas dans la liste.
+ */
+from?: number, };
+
+/**
+ * Ajout v1 (M8b, Tâche 19) : ordre de la liste des événements.
+ */
+export type EventOrder = "seq" | "time";
 
 /**
  * Détail d'un segment (`Engine::segment_detail`) : paquets marquants (les 64 premiers) et
  * événements.
  */
-export type SegmentDetail = { index: number, psi: Array<PsiPacketView>, events: Array<EventView>, };
+export type SegmentDetail = { index: number, psi: Array<PsiPacketView>, events: Array<EventView>,
+/**
+ * Ajout v1 (M8b) : premier niveau des boîtes du segment (fMP4 ; absent pour un TS).
+ */
+boxes?: BoxPage, };
 
 /**
  * Segment d'une image (`FrameData.segment`, SEG.TABLE.03).
@@ -2328,6 +2461,341 @@ can_empty: boolean, };
  * Bilan de `Engine::empty_workspace`.
  */
 export type CleanupSummary = { removed_files: number, freed_bytes: number, };
+
+/**
+ * Forme d'un fichier ISO BMFF.
+ */
+export type BmffKindName = "mp4" | "mov" | "fragmented" | "fragment";
+
+/**
+ * Portée d'un chemin de boîtes : le fichier (pour une variante : la ressource virtuelle de ses
+ * segments), un segment (ligne de la table d'une variante, ou fragment d'un fMP4 local), un
+ * segment d'initialisation d'une variante.
+ */
+export type BoxScopeRef = { "type": "file" } | { "type": "segment", index: number, } | { "type": "init", index: number, };
+
+/**
+ * État d'une boîte dans l'arbre.
+ */
+export type BoxStateName = "ok" | "truncated" | "overflow" | "opaque" | "limit_reached" | "invalid";
+
+/**
+ * Ce que le registre sait d'une boîte.
+ */
+export type BoxKnownName = "decoded" | "recognized" | "unknown";
+
+/**
+ * Boîte d'un niveau de l'arbre.
+ */
+export type BoxView = {
+/**
+ * Chemin de rangs depuis la portée.
+ */
+path: Array<number>,
+/**
+ * Type (quatre caractères, octets non imprimables en `\xNN`).
+ */
+kind: string,
+/**
+ * Nom au registre.
+ */
+name: string | null, known: BoxKnownName, offset: number, size: number, header_len: number, has_children: boolean, state: BoxStateName,
+/**
+ * Boîte du chiffrement commun (entrée chiffrée, protection, informations auxiliaires).
+ */
+encrypted: boolean,
+/**
+ * Note (marques, piste, nombre d'échantillons ou d'entrées, séquence) : clé `box-note-*`.
+ */
+note: MsgRef | null,
+/**
+ * Pire gravité des messages placés dans la boîte (descendants compris).
+ */
+led: Severity | null, };
+
+/**
+ * Page d'un niveau de l'arbre (au plus [`MAX_BOX_PAGE`] boîtes).
+ */
+export type BoxPage = { boxes: Array<BoxView>,
+/**
+ * D'autres boîtes suivent, non rendues.
+ */
+truncated: boolean, };
+
+/**
+ * Champ décodé d'une boîte : nom de la norme, valeur ; note (clé `box-field-*` ou
+ * `box-note-*`) et gravité du message qui le désigne.
+ */
+export type BoxFieldView = { name: string, value: ParamValue, note: MsgRef | null, led: Severity | null, };
+
+/**
+ * Page d'une table d'entrées (au plus [`MAX_BOX_ENTRIES`] lignes).
+ */
+export type BoxEntriesView = {
+/**
+ * Entrées annoncées.
+ */
+total: number, from: number, columns: Array<string>, rows: Array<Array<ParamValue>>, };
+
+/**
+ * Détail d'une boîte (`box_detail`).
+ */
+export type BoxDetail = { kind: string, name: string | null,
+/**
+ * Norme qui la définit.
+ */
+spec: string | null, known: BoxKnownName, state: BoxStateName, offset: number, size: number, header_len: number,
+/**
+ * Taille sur 64 bits.
+ */
+large: boolean, version: number | null, flags: number | null, fields: Array<BoxFieldView>, entries: BoxEntriesView | null,
+/**
+ * Événements portés par la boîte (`emsg`).
+ */
+events: Array<EventView>,
+/**
+ * Message placé à l'offset de la boîte (rang `seq` du rapport).
+ */
+message: number | null, };
+
+/**
+ * Octets d'une boîte (`box_bytes`), en hexadécimal (au plus [`MAX_BOX_BYTES_PAGE`] octets).
+ */
+export type BoxBytes = {
+/**
+ * Depuis le 1er octet de la boîte (en-tête compris).
+ */
+from: number,
+/**
+ * Taille de la boîte.
+ */
+total: number, hex: string, };
+
+/**
+ * Piste du résumé MP4.
+ */
+export type Mp4TrackRow = { track_id: number, kind: StreamKindName, handler: string, codec: string | null, duration_s: number | null, samples: number,
+/**
+ * Débit moyen (octets des échantillons sur la durée), bits par seconde.
+ */
+mean_bps: number | null, encrypted: boolean,
+/**
+ * Ajout v1 (M8b, Tâche 18) : timescale de la piste (`mdhd`) ; absent pour une piste d'un
+ * fragment seul (sans `moov`).
+ */
+timescale?: number | null,
+/**
+ * Ajout v1 (M8b, Tâche 18) : entrées de la liste d'édition (`edts/elst`, 0 sans liste) ;
+ * absent sans `moov`.
+ */
+edits?: number | null, };
+
+/**
+ * Fragments du résumé MP4 : nombre, durées extrêmes, `sidx` vu, marque CMAF.
+ */
+export type Mp4FragmentSummary = { count: number, min_s: number | null, max_s: number | null, sidx: boolean, cmaf: boolean,
+/**
+ * Ajout v1 (M8b, Tâche 18) : discontinuités de `tfdt` relevées (messages `mp4-tfdt-gap`
+ * des analyses courantes).
+ */
+tfdt_gaps?: number | null,
+/**
+ * Ajout v1 (M8b, Tâche 18) : événements relevés (`emsg`, `emib` ; d'une variante, aussi
+ * ceux de son manifeste).
+ */
+events?: number | null, };
+
+/**
+ * Résumé d'un MP4 (`mp4_summary`) : pistes (sans la pseudo-piste des événements), fragments.
+ */
+export type Mp4Summary = { kind: BmffKindName, tracks: Array<Mp4TrackRow>, fragments: Mp4FragmentSummary | null,
+/**
+ * Échantillons des `traf` d'aucune piste suivie (`track_ID` absent du film, ou au-delà de
+ * la limite de pistes) ; `None` s'il n'y en a pas.
+ */
+untracked: Mp4Untracked | null,
+/**
+ * Ajout v1 (M8b, Tâche 18) : disposition des boîtes de premier niveau du fichier ; absent
+ * pour un fragment seul (aucun `moov`) ; d'une variante fMP4, celle de sa ressource lue
+ * (segment d'initialisation en tête : son `moov`, aucun `mdat` compté).
+ */
+layout?: Mp4Layout | null, };
+
+/**
+ * Échantillons comptés hors des pistes (`Mp4Summary::untracked`).
+ */
+export type Mp4Untracked = { trafs: number, samples: number, bytes: number, };
+
+/**
+ * Disposition des boîtes de premier niveau d'un fichier MP4 (`Mp4Summary::layout`) : `moov`
+ * (offset, taille, placé après un `mdat` : fichier sans `+faststart`) et `mdat` (nombre, taille
+ * totale ; d'un MP4 fragmenté, ceux d'avant le `moov` seulement).
+ */
+export type Mp4Layout = { moov_offset: number | null, moov_size: number | null, moov_after_mdat: boolean, mdat_count: number, mdat_bytes: number, };
+
+/**
+ * Échantillon MP4 d'une image (`FrameData::mp4`).
+ */
+export type Mp4SampleView = { track_id: number,
+/**
+ * Numéro de l'échantillon, à partir de 1.
+ */
+sample: number,
+/**
+ * Temps de décodage, en timescale de la piste.
+ */
+dts: number, timescale: number, cts_offset: number, offset: number, size: number,
+/**
+ * Morceau (`stco`, à partir de 1) d'un MP4 non fragmenté.
+ */
+chunk: number | null,
+/**
+ * Fragment (rang à partir de 0, celui de `segments`) d'un MP4 fragmenté.
+ */
+fragment: number | null, };
+
+/**
+ * Bloc de la carte des boîtes : boîte d'un niveau, sa LED (pire gravité des messages placés
+ * dans sa plage) et le nombre d'événements (`emsg`) qu'elle contient.
+ */
+export type BoxMapBlock = { path: Array<number>, kind: string, offset: number, size: number, known: BoxKnownName, led: Severity | null, events: number, };
+
+/**
+ * Carte des boîtes (`box_map`, G1) : bande des boîtes de 1er niveau et un étage (filles) par
+ * boîte du chemin demandé ; au plus `MAX_BOX_PAGE` boîtes par étage.
+ */
+export type BoxMap = {
+/**
+ * Taille de la portée.
+ */
+total: number, top: Array<BoxMapBlock>, levels: Array<Array<BoxMapBlock>>,
+/**
+ * Un étage au moins est coupé (boîtes non rendues).
+ */
+truncated: boolean, };
+
+/**
+ * Tranche de l'entrelacement : octets par piste des morceaux qui y commencent.
+ */
+export type InterleaveSlice = { start_s: number,
+/**
+ * `[track_ID, octets]`, par `track_ID` croissant.
+ */
+bytes: Array<[number, number]>,
+/**
+ * Plus petit offset d'un morceau de la tranche et fin du dernier (0 et 0 : vide).
+ */
+first_offset: number, end_offset: number, };
+
+/**
+ * Entrelacement des pistes dans le `mdat` (`interleave`, G2) d'un MP4 non fragmenté, d'après
+ * `stsc`, `stco`/`co64`, `stsz` et `stts` (jamais le `mdat`) ; vide pour un fMP4.
+ */
+export type Interleave = { slice_s: number,
+/**
+ * Tranches contiguës depuis 0.
+ */
+slices: Array<InterleaveSlice>,
+/**
+ * Au-delà de `MAX_INTERLEAVE_SLICES` tranches, ou table illisible ou coupée.
+ */
+truncated: boolean, };
+
+/**
+ * Bloc de la frise : un fragment (`moof`) sur sa piste de référence.
+ */
+export type FragmentBlock = {
+/**
+ * Segment de la variante qui le porte (`None` : fMP4 local).
+ */
+segment: number | null, fragment: number, track: number,
+/**
+ * Instant de décodage de son 1er échantillon (son `tfdt`), en secondes de l'horloge
+ * commune : la frise est en temps de décodage.
+ */
+tfdt_s: number | null, duration_s: number | null,
+/**
+ * Son 1er échantillon est un point d'accès.
+ */
+rap: boolean, emsg: number,
+/**
+ * Un `sidx` le précède.
+ */
+sidx: boolean,
+/**
+ * Écart à la fin du précédent de la piste : positif, trou ; négatif, recouvrement.
+ */
+gap_s: number | null, reconstructed: boolean, };
+
+/**
+ * Fragments consécutifs agrégés au-delà de `MAX_TIMELINE_BLOCKS` blocs.
+ */
+export type FragmentAggregate = { from_s: number, to_s: number, fragments: number, gaps: number, overlaps: number, emsg: number, };
+
+/**
+ * Frise des fragments (`fragment_timeline`, G3).
+ */
+export type FragmentTimeline = { blocks: Array<FragmentBlock>, aggregates: Array<FragmentAggregate>, };
+
+/**
+ * Genre d'un groupe de l'arbre.
+ */
+export type BoxGroupKind = "hour" | "ten_minutes" | "count";
+
+/**
+ * Groupe de l'arbre d'un fMP4 local : fragments `first..first + count` (portée
+ * `segment` de chacun).
+ */
+export type BoxGroupView = { index: number, kind: BoxGroupKind, start_s: number | null, first: number, count: number, led: Severity | null,
+/**
+ * Ajout (M8b, tour 1) : rangs de 1er niveau (portée `file`) de ses boîtes,
+ * `first_rank..end_rank` : page de l'arbre du groupe par `boxes` (`from` = `first_rank`) ;
+ * `null` si ses fragments ne sont pas rangés.
+ */
+first_rank: number | null, end_rank: number | null, };
+
+/**
+ * Groupes de l'arbre (`box_groups`, Q4 · B) ; vide sans groupement.
+ */
+export type BoxGroups = { groups: Array<BoxGroupView>, };
+
+/**
+ * Cible de « Aller à » (`box_goto`).
+ */
+export type BoxTarget = { "type": "offset", offset: number, } | { "type": "time", time_s: number, };
+
+/**
+ * Page de la recherche (`box_search`).
+ */
+export type BoxSearchPage = {
+/**
+ * Occurrences, au plus `MAX_SEARCH_HITS`.
+ */
+total: number,
+/**
+ * Chemins des occurrences `from..from + SEARCH_PAGE`, ordre du fichier.
+ */
+hits: Array<Array<number>>,
+/**
+ * Ajout (M8b, tour 1) : place de chaque occurrence de `hits` (même ordre).
+ */
+places: Array<BoxPlace>,
+/**
+ * Plus de `MAX_SEARCH_HITS` occurrences.
+ */
+capped: boolean, };
+
+/**
+ * Place d'une boîte trouvée (`box_search`, `box_goto`) : offset dans la portée, fragment
+ * qui la contient (`null` hors de tout fragment listé : `ftyp`, `moov`, `mfra`…) ; son
+ * groupe est celui dont `first..first + count` contient le fragment.
+ */
+export type BoxPlace = { offset: number, fragment: number | null, };
+
+/**
+ * Cible de « Aller à » (`box_goto`) : chemin de la boîte, offset dans la portée, fragment.
+ */
+export type BoxLocation = { path: Array<number>, offset: number, fragment: number | null, };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
@@ -2564,7 +3032,17 @@ export type SegmentDetailRequest = { session: SessionId, segment: number, };
  * `events` (M8a) : page des événements à partir du rang `from` (à partir de 1), ceux du
  * segment `segment` s'il est donné.
  */
-export type EventsRequest = { session: SessionId, from: number, count: number, segment?: number | null, };
+export type EventsRequest = { session: SessionId, from: number, count: number, segment?: number | null,
+/**
+ * Ajout v1 (M8b, Tâche 19) : ordre de la liste (`seq` par défaut).
+ */
+order?: EventOrder | null,
+/**
+ * Ajout v1 (M8b, Tâche 19) : avec `order: time`, page qui commence à l'événement de ce
+ * `seq` (`from` ignoré), son rang rendu dans `EventPage::from` ; sans effet dans l'ordre
+ * des `seq` (le rang d'un événement de la liste entière y est son `seq`).
+ */
+at_seq?: number, };
 
 /**
  * `ott_marks` (M8a) : marques de la barre de position (limites des segments, événements en
@@ -2604,6 +3082,78 @@ export type WorkspaceUsageRequest = Record<symbol, never>;
  * (WORK.EMPTY.01).
  */
 export type EmptyWorkspaceRequest = Record<symbol, never>;
+
+/**
+ * `boxes` (M8b) : un niveau de l'arbre des boîtes : premier niveau de la portée `scope`
+ * (`path` vide) ou filles de la boîte au chemin `path` (au plus `MAX_BOX_PAGE`).
+ */
+export type BoxesRequest = { session: SessionId, scope: BoxScopeRef, path: Array<number>,
+/**
+ * Ajout (M8b, tour 1) : à partir de la boîte de rang `from` du niveau (absent : 0).
+ */
+from?: number | null, };
+
+/**
+ * `box_detail` (M8b) : détail de la boîte au chemin `path` (registre, champs décodés), page
+ * `from..from + count` de sa table d'entrées (`count` ≤ `MAX_BOX_ENTRIES`).
+ */
+export type BoxDetailRequest = { session: SessionId, scope: BoxScopeRef, path: Array<number>, from: number, count: number, };
+
+/**
+ * `box_bytes` (M8b) : `len` octets (≤ `MAX_BOX_BYTES_PAGE`) de la boîte au chemin `path`, à
+ * partir de `from` (depuis son 1er octet, en-tête compris).
+ */
+export type BoxBytesRequest = { session: SessionId, scope: BoxScopeRef, path: Array<number>, from: number, len: number, };
+
+/**
+ * `mp4_summary` (M8b) : résumé d'un MP4 (pistes, fragments).
+ */
+export type Mp4SummaryRequest = { session: SessionId, };
+
+/**
+ * `set_init_segment` (M8b) : rouvre le fragment seul de la session avec le segment
+ * d'initialisation `init` (chemin ou URL) dans une nouvelle session, rendue ; refusé
+ * (`mp4-init-incompatible`), la session du fragment reste ouverte.
+ */
+export type SetInitSegmentRequest = { session: SessionId, init: string, };
+
+/**
+ * `box_map` (M8b) : carte des boîtes de la portée `scope` : 1er niveau, et un étage (filles)
+ * par boîte du chemin `path` (G1).
+ */
+export type BoxMapRequest = { session: SessionId, scope: BoxScopeRef, path: Array<number>, };
+
+/**
+ * `interleave` (M8b) : octets par piste et par tranche de `INTERLEAVE_SLICE_S` du `mdat`
+ * d'un MP4 non fragmenté (G2).
+ */
+export type InterleaveRequest = { session: SessionId, };
+
+/**
+ * `fragment_timeline` (M8b) : frise des fragments qui recoupent la fenêtre `from_s..to_s`
+ * (toute la présentation sans borne), au plus `MAX_TIMELINE_BLOCKS` blocs (G3).
+ */
+export type FragmentTimelineRequest = { session: SessionId, from_s?: number | null, to_s?: number | null, };
+
+/**
+ * `box_groups` (M8b) : groupes de l'arbre d'un fMP4 local (Q4 · B) : 1er niveau des groupes
+ * (`group` absent), ou sous-groupes du groupe `group`.
+ */
+export type BoxGroupsRequest = { session: SessionId, scope: BoxScopeRef, group?: number | null, };
+
+/**
+ * `box_goto` (M8b) : chemin et place (offset, fragment) de la boîte la plus profonde qui
+ * contient l'offset, ou du `moof` du fragment qui contient l'instant ; `null` hors de la
+ * portée ou des fragments.
+ */
+export type BoxGotoRequest = { session: SessionId, scope: BoxScopeRef, target: BoxTarget, };
+
+/**
+ * `box_search` (M8b) : boîtes de type `kind` (4CC ; toutes sans type) de toute la portée, et
+ * seulement celles que vise un message si `with_message` ; page de `SEARCH_PAGE` chemins à
+ * partir de l'occurrence `from`.
+ */
+export type BoxSearchRequest = { session: SessionId, scope: BoxScopeRef, kind?: string | null, with_message: boolean, from: number, };
 
 /**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
@@ -2670,6 +3220,17 @@ export type EngineMethods = {
   segment_alignment: { request: SegmentAlignmentRequest, response: Reply<AlignmentPage> },
   workspace_usage: { request: WorkspaceUsageRequest, response: WorkspaceUsageView },
   empty_workspace: { request: EmptyWorkspaceRequest, response: CleanupSummary },
+  boxes: { request: BoxesRequest, response: Reply<BoxPage> },
+  box_detail: { request: BoxDetailRequest, response: Reply<BoxDetail> },
+  box_bytes: { request: BoxBytesRequest, response: Reply<BoxBytes> },
+  mp4_summary: { request: Mp4SummaryRequest, response: Reply<Mp4Summary> },
+  set_init_segment: { request: SetInitSegmentRequest, response: SessionId },
+  box_map: { request: BoxMapRequest, response: Reply<BoxMap> },
+  interleave: { request: InterleaveRequest, response: Reply<Interleave> },
+  fragment_timeline: { request: FragmentTimelineRequest, response: Reply<FragmentTimeline> },
+  box_groups: { request: BoxGroupsRequest, response: Reply<BoxGroups> },
+  box_goto: { request: BoxGotoRequest, response: Reply<BoxLocation | null> },
+  box_search: { request: BoxSearchRequest, response: Reply<BoxSearchPage> },
 };
 
 /**

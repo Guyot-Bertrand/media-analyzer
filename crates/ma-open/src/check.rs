@@ -78,7 +78,8 @@ enum Target {
 
 /// Piste vidéo à contrôler.
 struct Track {
-    id: u16,
+    /// Identifiant de piste (PID en TS, `ES_TRACK` en ES brut).
+    id: u32,
     codec: Codec,
     /// PID posé sur les messages (TS).
     pid: Option<u16>,
@@ -105,7 +106,7 @@ pub enum CheckError {
     Unindexed,
     /// Entrée publiée introuvable dans l'index (invariant rompu).
     #[error("entrée {decode_idx} de la piste {track} absente")]
-    MissingEntry { track: u16, decode_idx: u32 },
+    MissingEntry { track: u32, decode_idx: u32 },
     /// Lecture d'une entrée (fichier modifié, tronqué…).
     #[error(transparent)]
     Io(IoError),
@@ -237,7 +238,7 @@ impl Target {
                 .videos()
                 .into_iter()
                 .map(|(pid, codec)| Track {
-                    id: pid,
+                    id: u32::from(pid),
                     codec,
                     pid: Some(pid),
                     entries: index.with_video(pid, VideoIndex::published).unwrap_or(0),
@@ -258,7 +259,7 @@ impl Target {
     /// Rend la fin de l'entrée dans le fichier.
     fn feed(
         &self,
-        track: u16,
+        track: u32,
         i: u32,
         buf: &mut Vec<u8>,
         check: &mut TrackCheck,
@@ -270,11 +271,14 @@ impl Target {
                 reader,
                 format,
             } => {
+                // Piste d'un TS : son identifiant est son PID (13 bits), la conversion ne peut
+                // pas échouer.
+                let pid = u16::try_from(track).expect("piste d'un TS : PID sur 13 bits");
                 let au = index
-                    .au_on(ReadLane::Analysis, track, i)?
+                    .au_on(ReadLane::Analysis, pid, i)?
                     .ok_or(missing(track, i))?;
                 let mut map = EsMap::default();
-                ma_ts::read_entry(&**reader, *format, track, &au, buf, &mut map)?;
+                ma_ts::read_entry(&**reader, *format, pid, &au, buf, &mut map)?;
                 let cause = au
                     .damaged
                     .then(|| map.loss_packet())
@@ -318,7 +322,7 @@ impl Target {
     }
 }
 
-fn missing(track: u16, decode_idx: u32) -> Stop {
+fn missing(track: u32, decode_idx: u32) -> Stop {
     Stop::Failed(CheckError::MissingEntry { track, decode_idx })
 }
 

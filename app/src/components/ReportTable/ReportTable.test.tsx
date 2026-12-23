@@ -366,7 +366,7 @@ describe("report table", () => {
       rowsOf: (f) => (f?.manifest != null ? { count: 2, row: (r) => syntheticReportRow(40 + r, { manifest: at }) } : { count: 30, row: (r) => syntheticReportRow(r) }),
     });
     transport.on("export_report", (r) => ({ session: r.session, value: { job: 9 } }));
-    // Nom du rendu tiré du manifeste : un identifiant d'URL n'y paraît jamais.
+    // Nom du rendu tiré du manifeste : montré tel quel, identifiants d'URL compris (diagnostic).
     const manifest = syntheticOttTree().root;
     const rendition = manifest.children.find((c) => c.kind.type === "rendition");
     if (rendition?.kind.type !== "rendition") throw new Error("rendu absent");
@@ -386,8 +386,8 @@ describe("report table", () => {
     expect(counts.filter).toEqual({ manifest: at });
     const pill = screen.getByTestId("report-line-filter");
     expect(pill.textContent).toMatch(/^line 12 of Audio /);
-    expect(pill.textContent).not.toContain("secret");
-    expect(pill.getAttribute("aria-label")).not.toContain("secret");
+    expect(pill.textContent).toContain("https://user:secret@cdn.example/fra");
+    expect(pill.getAttribute("aria-label")).toContain("https://user:secret@cdn.example/fra");
     // Combinable : une gravité s'ajoute au critère de ligne.
     fireEvent.click(screen.getByTestId("report-chip-error"));
     await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ severities: ["error"], manifest: at }));
@@ -433,6 +433,45 @@ describe("report table", () => {
     act(() => filterReportByLine(store, at(7)));
     await waitFor(() => expect(screen.getByTestId("report-chip-info")).toHaveAttribute("aria-pressed", "false"));
     expect(seqs()).toEqual([7]);
+  });
+
+  test("an mp4 message: MP4 family filter, Position « path @ 0x… », « seg. n + 0x… » or « fragment n + 0x… », a click opens the box", async () => {
+    covers("MP4.CHECK.01");
+    const mp4 = (r: number) =>
+      r === 0
+        ? syntheticReportRow(0, { family: "mp4", sub_family: "stsz", indicator: null, tr_priority: null, frame: null, offset: 0x6ac7_621d, box_pos: { path: "moov/trak[1]/mdia/minf/stbl/stsz", offset: 0x6ac7_621d } })
+        : r === 1
+          ? syntheticReportRow(1, { family: "mp4", sub_family: "tfdt", indicator: null, tr_priority: null, frame: null, offset: 0x9c, segment: 3, box_pos: { path: "moof/traf/tfdt", offset: 0x9c, unit: { kind: "segment", number: 392 } } })
+          : r === 2
+            ? syntheticReportRow(2, { family: "mp4", sub_family: "moov", indicator: null, tr_priority: null, offset: 0x20, box_pos: { path: "moov", offset: 0x20 } })
+            : syntheticReportRow(3, { family: "mp4", sub_family: "mfhd", indicator: null, tr_priority: null, frame: null, offset: 0x8, segment: 0, box_pos: { path: "moof/mfhd", offset: 0x8, unit: { kind: "fragment", number: 1 } } });
+    const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 4, row: mp4 }) });
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0, 1, 2, 3]));
+    const pos = (seq: number): HTMLElement => within(rows().find((r) => r.dataset["seq"] === String(seq)) as HTMLElement).getByTestId("report-pos-box");
+    expect(pos(0)).toHaveTextContent("moov/trak[1]/…/stsz @ 0x6AC7621D");
+    expect(pos(0)).toHaveAttribute("data-path", "moov/trak[1]/mdia/minf/stbl/stsz");
+    // Numéro du segment tel que la table des segments le montre (séquence), pas son rang ;
+    // « fragment n » pour un fMP4 local.
+    expect(pos(1)).toHaveTextContent("seg. 392 + 0x9C");
+    expect(pos(3)).toHaveTextContent("fragment 1 + 0x8");
+    // Famille MP4 filtrable.
+    fireEvent.change(screen.getByTestId("report-family"), { target: { value: "mp4" } });
+    await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ families: ["mp4"] }));
+    // Clic : onglet Boîtes sur la boîte (portée du fichier), ou Segments et le segment (portée du segment).
+    fireEvent.click(pos(0));
+    expect(store.getState().boxTarget).toMatchObject({ scope: { type: "file" }, offset: 0x6ac7_621d });
+    expect(store.getState().viewRequest?.tab).toBe("boxes");
+    fireEvent.click(pos(1));
+    expect(store.getState().boxTarget).toMatchObject({ scope: { type: "segment", index: 3 }, offset: 0x9c });
+    expect(store.getState().viewRequest?.tab).toBe("segments");
+    expect(store.getState().segmentsTarget).toMatchObject({ sub: "segments", row: 3 });
+    // Un message qui a son image y mène aussi.
+    fireEvent.click(pos(2));
+    await waitFor(() => expect(store.getState().current?.presIdx).toBe(2));
+    expect(store.getState().viewRequest?.tab).toBe("boxes");
   });
 
   test("a failed read is shown as a failure, never as no message", async () => {

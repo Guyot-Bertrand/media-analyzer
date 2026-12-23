@@ -168,6 +168,7 @@ fn arrival_source_is_said_for_rows_and_ts_roots() {
         arrival_source,
         segment: None,
         manifest: None,
+        box_pos: None,
     };
     let head = concat!(
         r#"{"seq":3,"run":1,"severity":"error","family":"tr101290","sub_family":"p1","#,
@@ -343,6 +344,8 @@ fn each_reason_has_its_own_catalogued_message() {
         UnsupportedReason::Codec,
         UnsupportedReason::NoSyntax,
         UnsupportedReason::PathNotUtf8,
+        UnsupportedReason::NotMp4,
+        UnsupportedReason::NotFragment,
     ]
     .map(|reason| ApiError::Unsupported { reason })
     .into_iter()
@@ -446,6 +449,9 @@ fn errors_have_a_catalogued_message() {
         ApiError::Workspace {
             message: carried.clone(),
         },
+        ApiError::InitIncompatible {
+            message: carried.clone(),
+        },
     ] {
         assert_eq!(error.message(), carried);
     }
@@ -477,7 +483,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 16] {
+fn every_request_field() -> [RequestField; 17] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -495,6 +501,7 @@ fn every_request_field() -> [RequestField; 16] {
         RequestField::Segment,
         RequestField::Buckets,
         RequestField::Playlist,
+        RequestField::Len,
     ];
     for field in all {
         match field {
@@ -513,7 +520,8 @@ fn every_request_field() -> [RequestField; 16] {
             | RequestField::Rendition
             | RequestField::Segment
             | RequestField::Buckets
-            | RequestField::Playlist => {}
+            | RequestField::Playlist
+            | RequestField::Len => {}
         }
     }
     all
@@ -734,6 +742,15 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         "count" | "limit" | "points" | "window_ms" | "out_width" | "out_height" => {
             serde_json::json!(16)
         }
+        // Requêtes MP4 (M8b) : chemin d'indices, portée, longueur, segment d'initialisation.
+        "path" if request.starts_with("Box") => serde_json::json!([0]),
+        "scope" => serde_json::json!({"type": "file"}),
+        "len" => serde_json::json!(16),
+        "init" => serde_json::json!("/home/demo/init.mp4"),
+        // Onglet Boîtes (M8b, Tâche 17b).
+        "target" => serde_json::json!({"type": "offset", "offset": 0}),
+        "with_message" => serde_json::json!(false),
+        "from" if request.starts_with("Box") => serde_json::json!(0),
         "path" => serde_json::json!("ts_ref.ts"),
         "url" => serde_json::json!("http://127.0.0.1:1/master.m3u8"),
         "playlist" => serde_json::json!({"type": "master"}),
@@ -836,6 +853,17 @@ fn every_request_parses_from_its_required_fields_only() {
         SegmentAlignmentRequest,
         WorkspaceUsageRequest,
         EmptyWorkspaceRequest,
+        BoxesRequest,
+        BoxDetailRequest,
+        BoxBytesRequest,
+        Mp4SummaryRequest,
+        SetInitSegmentRequest,
+        BoxMapRequest,
+        InterleaveRequest,
+        FragmentTimelineRequest,
+        BoxGroupsRequest,
+        BoxGotoRequest,
+        BoxSearchRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -859,8 +887,11 @@ fn every_request_parses_from_its_required_fields_only() {
     // Dix depuis `TrHistogramRequest.pids` (Tâche 18, ronde 1), onze depuis
     // `BitrateSeriesRequest.video` (Tâche 19), douze depuis `OpenRequest.remember` (Tâche 21),
     // treize depuis `SetSettingsRequest.expected` (Tâche 22), quatorze depuis
-    // `EventsRequest.segment` (M8a, Tâche 14).
-    assert_eq!(optional, 14, "champs facultatifs des requêtes");
+    // `EventsRequest.segment` (M8a, Tâche 14), dix-huit depuis `FragmentTimelineRequest.from_s`
+    // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b),
+    // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1), vingt et un depuis
+    // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1).
+    assert_eq!(optional, 21, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -910,7 +941,10 @@ fn method_table_is_exact() {
         ExportReportRequest, ExportViewRequest, OpenUrlRequest, AnalyzeVariantRequest,
         AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
         OttMarksRequest, ReconstructRequest, ManifestTextRequest, VariantsRequest,
-        SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest;
+        SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
+        BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
+        BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
+        BoxGotoRequest, BoxSearchRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()
@@ -941,8 +975,13 @@ fn method_table_is_exact() {
 
 /// Bornes exportées : présentes dans le TypeScript avec la valeur des constantes du moteur.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table des bornes, une ligne par borne"
+)]
 fn bounds_are_exported_with_their_values() {
-    let expected: [(&str, u64); 28] = [
+    use ma_engine::api as box_api;
+    let expected: [(&str, u64); 37] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -977,6 +1016,27 @@ fn bounds_are_exported_with_their_values() {
         ("MAX_SIZE_MIB_MAX", 1_048_576),
         ("MAX_SIZE_MIB_DEFAULT", 20_480),
         ("ALIGN_TOLERANCE_MS_MAX", 1000),
+        ("MAX_BOX_PAGE", u64::from(ma_engine::api::MAX_BOX_PAGE)),
+        (
+            "MAX_BOX_ENTRIES",
+            u64::from(ma_engine::api::MAX_BOX_ENTRIES),
+        ),
+        (
+            "MAX_BOX_BYTES_PAGE",
+            u64::from(ma_engine::api::MAX_BOX_BYTES_PAGE),
+        ),
+        ("INTERLEAVE_SLICE_S", 30),
+        (
+            "MAX_INTERLEAVE_SLICES",
+            u64::from(box_api::MAX_INTERLEAVE_SLICES),
+        ),
+        (
+            "MAX_TIMELINE_BLOCKS",
+            u64::from(box_api::MAX_TIMELINE_BLOCKS),
+        ),
+        ("BOX_GROUP_COUNT", u64::from(box_api::BOX_GROUP_COUNT)),
+        ("MAX_SEARCH_HITS", u64::from(box_api::MAX_SEARCH_HITS)),
+        ("SEARCH_PAGE", u64::from(box_api::SEARCH_PAGE)),
     ];
     let names: Vec<&str> = ts::BOUNDS.iter().map(|b| b.name).collect();
     assert_eq!(names, expected.map(|(n, _)| n));

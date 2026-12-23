@@ -3,7 +3,10 @@
 // nombres), fichier de CA (chemin saisi, dossiers et fichiers proposés par l'hôte), « Ignorer les
 // erreurs de certificat » (jamais coché par défaut ni par « Tout cocher », avertissement en ligne
 // quand il est coché). Valent pour la prochaine ouverture d'une URL (client HTTP reconstruit à
-// chaque ouverture).
+// chaque ouverture). « Ne pas mémoriser les identifiants dans les récents » (décoché par défaut,
+// M8b Tâche 0b) est une préférence de l'interface (`UiPrefs.forgetUrlCredentials`, avec les
+// récents), hors du contrat du moteur : cochée, `user:pass@` est retiré des URL récentes, chaîne de
+// requête gardée.
 import {
   CONNECT_TIMEOUT_MS_MAX,
   CONNECT_TIMEOUT_MS_MIN,
@@ -86,6 +89,15 @@ export function NetworkSection({ draft: d, edit, invalid }: SectionProps): JSX.E
             <span>{t("set-net-insecure-warn")}</span>
           </div>
         )}
+      </Group>
+      <Group title={t("set-net-grp-recent")}>
+        <Check
+          label={t("set-net-forget-credentials")}
+          tip={t("set-net-forget-credentials-tip")}
+          checked={d.prefs.forgetUrlCredentials}
+          testId="set-net-forget-credentials"
+          onChange={(forgetUrlCredentials) => edit((x) => ({ ...x, prefs: { ...x.prefs, forgetUrlCredentials } }))}
+        />
       </Group>
     </>
   );

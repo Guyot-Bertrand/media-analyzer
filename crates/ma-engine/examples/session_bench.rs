@@ -9,7 +9,7 @@
 //!     [--jump-gops <1..4>] [--nav-cache-frames <n>] [--gate-free <Mio>:<ms>] \
 //!     [--cancel index|transport|syntax|export:<ms>] [--export <n>] [--overhead] \
 //!     [--events 10hz|none] [--nav-worst] [--thumbs] [--index-only] [--passes nav|idle] \
-//!     [--poll-ms <n>] --json <out>
+//!     [--poll-ms <n>] [--variant <n>] --json <out>
 //! ```
 //!
 //! Le moteur part d'un dossier de réglages temporaire (les réglages de l'utilisateur ne sont ni
@@ -69,6 +69,13 @@
 //!   l'`Event::Job` final de l'indexation (sans relecture de `session()`).
 //! - `--poll-ms <n>` : intervalle de relecture de `session()` pendant l'ouverture (1 ms par
 //!   défaut) : coût de la relecture pour l'indexation.
+//! - `--variant <n>` (M8b, PERF.MP4.NAV.01) : `--file` est une playlist maître locale ; elle est
+//!   ouverte (session du manifeste prête), puis sa variante `n` est analysée
+//!   (`analyze_variant`) : les temps (`first_frame_ms`, `index_ms`) partent de cet appel, et le
+//!   scénario suit sur la session de la variante. Les segments sont lus pendant l'indexation, et
+//!   en cache ensuite (espace de travail) : les séries de navigation portent sur des segments en
+//!   cache. Le numéro incrusté attendu vient de l'entrée du manifeste du corpus qui porte le nom
+//!   du dossier de la playlist (`hls_cmaf/master.m3u8` ⇒ `hls_cmaf`).
 //! - `--passes nav|idle` : coût de la barrière de navigation (D5) pour les passes de fond. Index
 //!   complet, passe de transport (TR 101 290 et débits) puis passe de syntaxe, lancées par
 //!   `start_analysis` l'une après l'autre ; chacune court au plus `PASS_WINDOW` (90 s,
@@ -188,6 +195,8 @@ struct Args {
     gate_free: Option<(u64, Duration)>,
     task: Task,
     json: PathBuf,
+    /// `--variant <n>` : variante analysée de la playlist maître `file`.
+    variant: Option<u32>,
 }
 
 fn parse_size(s: &str) -> Result<Size, String> {
@@ -238,10 +247,24 @@ fn parse_passes(v: &str) -> Result<Task, String> {
     })
 }
 
+fn parse_analysis(v: &str) -> Result<Analysis, String> {
+    Ok(match v {
+        "auto" => Analysis::Auto,
+        "never" => Analysis::Never,
+        "loop" => Analysis::Loop,
+        "loop-syntax" => Analysis::LoopSyntax,
+        other => {
+            return Err(format!(
+                "--analysis auto|never|loop|loop-syntax, pas {other}"
+            ));
+        }
+    })
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let (mut file, mut json, mut jump_gops, mut nav_cache_frames) = (None, None, None, None);
-    let mut gate_free = None;
+    let (mut gate_free, mut variant) = (None, None);
     let (mut sw, mut analysis, mut task) = (false, Analysis::Never, Task::Nav);
     let mut area = Size { w: 1920, h: 1080 };
     while let Some(flag) = it.next() {
@@ -260,19 +283,7 @@ fn parse_args() -> Result<Args, String> {
                 let v = value()?;
                 area = parse_size(v.strip_prefix("fit:").ok_or("--view fit:LxH")?)?;
             }
-            "--analysis" => {
-                analysis = match value()?.as_str() {
-                    "auto" => Analysis::Auto,
-                    "never" => Analysis::Never,
-                    "loop" => Analysis::Loop,
-                    "loop-syntax" => Analysis::LoopSyntax,
-                    other => {
-                        return Err(format!(
-                            "--analysis auto|never|loop|loop-syntax, pas {other}"
-                        ));
-                    }
-                };
-            }
+            "--analysis" => analysis = parse_analysis(&value()?)?,
             "--jump-gops" => {
                 jump_gops = Some(value()?.parse().map_err(|_| "--jump-gops invalide")?);
             }
@@ -313,6 +324,9 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--passes" => task = parse_passes(&value()?)?,
+            "--variant" => {
+                variant = Some(value()?.parse().map_err(|_| "--variant <n> invalide")?);
+            }
             "--pass-window" => PASS_WINDOW_S.store(
                 value()?.parse().map_err(|_| "--pass-window invalide")?,
                 Ordering::SeqCst,
@@ -335,6 +349,7 @@ fn parse_args() -> Result<Args, String> {
         gate_free,
         task,
         json: json.ok_or("--json requis")?,
+        variant,
     })
 }
 
@@ -604,7 +619,7 @@ fn frame(
     loop {
         if let Some(d) = e
             .wait_frame(sid, ticket, QUERY_BUDGET)
-            .map_err(api("wait_frame"))?
+            .map_err(|err| format!("image {} : {}", req.pres_idx, api("wait_frame")(err)))?
             .value
         {
             return Ok((t.elapsed(), ticket, d));
@@ -615,14 +630,28 @@ fn frame(
     }
 }
 
-/// Ouvre `args.file` ; avec `first_frame`, demande l'image 0 dès `Ready` ; attend la fin de
-/// l'indexation.
+/// Ouvre `args.file` (avec `--variant`, la playlist maître puis sa variante) ; avec
+/// `first_frame`, demande l'image 0 dès `Ready` ; attend la fin de l'indexation.
 fn open(b: &Bench, args: &Args, first_frame: bool) -> Result<Opened, String> {
     let e = &b.engine;
-    let t0 = Instant::now();
-    let sid = e.open(&args.file, None);
+    let (t0, sid) = match args.variant {
+        None => (Instant::now(), e.open(&args.file, None)),
+        Some(n) => {
+            let manifest = e.open(&args.file, None);
+            poll_session(e, LONG_WAIT, |s| {
+                s.session == Some(manifest) && s.state == SessionState::Ready
+            })?;
+            let t0 = Instant::now();
+            let sid = e
+                .analyze_variant(manifest, Some(n))
+                .map_err(api("analyze_variant"))?;
+            (t0, sid)
+        }
+    };
     let open_ms = ms(t0.elapsed());
-    let s = poll_session(e, LONG_WAIT, |s| s.state == SessionState::Ready)?;
+    let s = poll_session(e, LONG_WAIT, |s| {
+        s.session == Some(sid) && s.state == SessionState::Ready
+    })?;
     let file = s.file.ok_or("session prête sans fichier")?;
     let video = file
         .video
@@ -936,10 +965,21 @@ impl Nav<'_> {
     }
 }
 
-fn nav_for<'a>(b: &'a Bench, o: &Opened, area: Size, file: &Path) -> Result<Nav<'a>, String> {
+fn nav_for<'a>(
+    b: &'a Bench,
+    o: &Opened,
+    area: Size,
+    file: &Path,
+    variant: Option<u32>,
+) -> Result<Nav<'a>, String> {
     let full = o.full.ok_or("taille de l'image inconnue")?;
-    let name = file
-        .file_stem()
+    // Variante d'une playlist maître : entrée du manifeste du nom de son dossier.
+    let named = if variant.is_some() {
+        file.parent().and_then(Path::file_name)
+    } else {
+        file.file_stem()
+    };
+    let name = named
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     Ok(Nav {
@@ -948,8 +988,25 @@ fn nav_for<'a>(b: &'a Bench, o: &Opened, area: Size, file: &Path) -> Result<Nav<
         video: o.video,
         full,
         vp: Viewport::fit(full, area),
-        modulo: manifest(&name).code_modulo,
+        modulo: code_period(&name),
     })
+}
+
+/// Période du numéro incrusté d'une entrée du corpus : `code_modulo`, ou le nombre d'images de la
+/// source d'une répétition (feature `loop`, `ts_cbr25_loop` : `ts_cbr25` répété, numéros de 0 à
+/// 249 à chaque tour), elle-même ou en amont (`mp4_long`, remultiplexé de `ts_cbr25_loop`).
+fn code_period(name: &str) -> u32 {
+    let m = manifest(name);
+    let mut at = Some(m.clone());
+    while let Some(e) = at {
+        if e.features.iter().any(|f| f == "loop")
+            && let Some(src) = e.derived_from.as_deref()
+        {
+            return manifest(src).frames.min(m.code_modulo);
+        }
+        at = e.derived_from.as_deref().map(manifest);
+    }
+    m.code_modulo
 }
 
 fn launch_for(a: Analysis) -> LaunchPolicy {
@@ -966,6 +1023,7 @@ fn common_json(b: &Bench, args: &Args, o: &Opened) -> Value {
         .map_or(DecodeModeName::Unknown, |a| a.value);
     json!({
         "file": args.file.display().to_string(),
+        "variant": args.variant,
         "view": format!("fit:{}x{}", args.area.w, args.area.h),
         "requested_mode": if args.sw { "sw" } else { "auto" },
         "decode_mode": format!("{mode:?}"),
@@ -984,7 +1042,7 @@ fn task_nav(args: &Args) -> Result<Value, String> {
     let b = start(args, launch_for(args.analysis), None)?;
     let reader = Reader::start(Arc::clone(&b.rx));
     let o = open(&b, args, true)?;
-    let nav = nav_for(&b, &o, args.area, &args.file)?;
+    let nav = nav_for(&b, &o, args.area, &args.file, args.variant)?;
     let total = o.total;
     if total < 5 {
         return Err(format!("{total} image(s) : le banc en demande au moins 5"));
@@ -1100,7 +1158,7 @@ fn task_thumbs(args: &Args) -> Result<Value, String> {
     let b = start(args, launch_for(args.analysis), None)?;
     let reader = Reader::start(Arc::clone(&b.rx));
     let o = open(&b, args, true)?;
-    let nav = nav_for(&b, &o, args.area, &args.file)?;
+    let nav = nav_for(&b, &o, args.area, &args.file, args.variant)?;
     let total = o.total;
     nav.fetch(0)?;
     let looping = Looping::for_analysis(&b.engine, o.sid, args.analysis);
@@ -1690,7 +1748,7 @@ fn task_passes(args: &Args, with_nav: bool) -> Result<Value, String> {
     let bench = start(args, LaunchPolicy::OnDemand, None)?;
     let reader = Reader::start(Arc::clone(&bench.rx));
     let o = open(&bench, args, true)?;
-    let nav = nav_for(&bench, &o, args.area, &args.file)?;
+    let nav = nav_for(&bench, &o, args.area, &args.file, args.variant)?;
     let total = o.total;
     if total < 5 {
         return Err(format!("{total} image(s) : le banc en demande au moins 5"));

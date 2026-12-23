@@ -235,6 +235,185 @@ pub const HLS_SCTE35_NOT_DECLARED: MsgDef = MsgDef {
     params: &["number"],
 };
 
+/// Piste vidéo d'un fichier MP4/MOV d'un codec que l'analyseur ne lit pas (`av01`, `vp09`…) :
+/// listée, sans piste vidéo à montrer (information ; `track` : `track_ID`, `format` : type de
+/// l'entrée d'échantillon).
+pub(crate) const MP4_CODEC_UNSUPPORTED: MsgDef = MsgDef {
+    id: "mp4-codec-unsupported",
+    params: &["track", "format"],
+};
+
+/// Avertissement : piste d'un fMP4 coupée là où les échantillons d'un fragment dépassent la fin
+/// du fichier (fichier coupé) ; les images ou unités d'avant restent. `track` : `track_ID`,
+/// `sample` : 1er échantillon absent (à partir de 1), `announced` : échantillons annoncés. Un
+/// échantillon des tables du `moov` hors du fichier est constaté par `ma_bmff::check_movie`
+/// (`mp4-sample-out-of-file`, erreur), pas par ce message.
+pub(crate) const MP4_SAMPLES_BEYOND_FILE: MsgDef = MsgDef {
+    id: "mp4-samples-beyond-file",
+    params: &["track", "sample", "announced"],
+};
+
+/// Avertissement : tête d'un échantillon vidéo coupée à `limit` unités avant sa 1re tranche
+/// (son type d'image et son point d'accès restent inconnus). `track`, `sample` (1er échantillon
+/// concerné, à partir de 1).
+pub(crate) const MP4_HEAD_UNITS_LIMIT: MsgDef = MsgDef {
+    id: "mp4-head-units-limit",
+    params: &["track", "sample", "limit"],
+};
+
+/// Avertissement : jeux de paramètres de la piste au-delà de la limite de l'analyseur
+/// (`limit` : lignes gardées) ; les suivants ne sont pas gardés.
+pub(crate) const MP4_PARAM_SETS_LIMIT: MsgDef = MsgDef {
+    id: "mp4-param-sets-limit",
+    params: &["track", "limit"],
+};
+
+/// Avertissement : réordonnancement des images au-delà de la fenêtre de l'analyseur (`window`
+/// échantillons) : à partir de l'image signalée, l'ordre de présentation n'est plus celui des
+/// instants.
+pub(crate) const MP4_PRESENTATION_ORDER: MsgDef = MsgDef {
+    id: "mp4-presentation-order",
+    params: &["track", "window"],
+};
+
+/// Avertissement : échantillon d'index d'entrée (`entry`) absent de la piste ou d'un autre codec ;
+/// ses AU ne sont ni analysées ni décodées. `sample` : 1er concerné (à partir de 1).
+pub(crate) const MP4_SAMPLE_ENTRY_INVALID: MsgDef = MsgDef {
+    id: "mp4-sample-entry-invalid",
+    params: &["track", "sample", "entry"],
+};
+
+/// Avertissement (MP4.ENC.01) : piste chiffrée (entrée `encv`, `enca`… à `sinf`), une fois par
+/// piste. `scheme` : `scheme_type` de `schm` (`cenc`, `cbcs`…) ; `kid` : `default_KID` de `tenc`
+/// en hexadécimal (32 chiffres, vide sans `tenc`) ; `systems` : systèmes DRM reconnus des `pssh`
+/// du `moov`, chacun une fois, dans l'ordre, joints par « , » (noms normatifs, vide s'il n'y en
+/// a pas) ; `unknown_systems` : nombre de `SystemID` inconnus distincts. `kid_known` (0 ou 1) et
+/// `known_systems` (nombre de noms de `systems`) choisissent le texte quand `kid` ou `systems`
+/// est vide (Ruling 30). Rien n'est déchiffré : une vidéo chiffrée est indexée d'après ses tables
+/// seules, ni décodée ni lue en syntaxe.
+pub(crate) const MP4_ENCRYPTED: MsgDef = MsgDef {
+    id: "mp4-encrypted",
+    params: &[
+        "track",
+        "scheme",
+        "kid",
+        "kid_known",
+        "systems",
+        "known_systems",
+        "unknown_systems",
+    ],
+};
+
+/// Avertissement : 2e piste de même `track_ID` (`track`) dans le film, quelle qu'elle soit :
+/// écartée (ni indexée ni lue), la 1re seule est gardée.
+pub(crate) const MP4_TRACK_ID_DUPLICATE: MsgDef = MsgDef {
+    id: "mp4-track-id-duplicate",
+    params: &["track"],
+};
+
+/// Information : fichier MP4/MOV sans piste vidéo lue (audio seul, `.m4a`) : il s'ouvre sans
+/// image, ses `tracks` autres pistes listées avec leurs unités.
+pub(crate) const MP4_NO_VIDEO: MsgDef = MsgDef {
+    id: "mp4-no-video",
+    params: &["tracks"],
+};
+
+/// Avertissement : piste non vidéo d'un MP4/MOV dont l'échantillon `sample` (à partir de 1)
+/// recule dans le temps au-delà de la fenêtre de l'analyseur (`window` échantillons) : des
+/// alignements déjà rendus complets pendant l'indexation ne le comptaient pas.
+pub(crate) const MP4_TRACK_ORDER: MsgDef = MsgDef {
+    id: "mp4-track-order",
+    params: &["track", "sample", "window"],
+};
+
+/// Avertissement : liste des fragments d'un MP4 fragmenté arrêtée à `limit` lignes (borne
+/// mémoire) ; l'indexation des fragments suivants continue.
+pub(crate) const MP4_TOO_MANY_FRAGMENTS: MsgDef = MsgDef {
+    id: "mp4-too-many-fragments",
+    params: &["limit"],
+};
+
+/// Avertissement : film à `tracks` pistes vidéo lisibles ; `limit` sont indexées image par image
+/// (en clair d'abord, puis chiffrées, chacune dans l'ordre du `moov`), les autres sont listées
+/// sans index d'images.
+pub(crate) const MP4_VIDEO_TRACKS_LIMIT: MsgDef = MsgDef {
+    id: "mp4-video-tracks-limit",
+    params: &["tracks", "limit"],
+};
+
+/// Avertissement : au nouvel init d'une variante fMP4 (ou à un `moov` en cours de fichier), la
+/// piste `track` n'y est plus (`reason` = `absent` : ses échantillons suivants ne sont pas
+/// indexés), une vidéo y change de codec (`codec` : idem), une autre piste y change de codec
+/// (`config` : nouvelle nature appliquée), une piste que le film n'a pas y apparaît (`new` : non
+/// indexée), ou les entrées d'échantillon d'une vidéo dépassent `limit` (`entries` : celles des
+/// entrées nouvelles sont refusées). Contexte `segment` : segment qui suit l'init (variante).
+pub(crate) const MP4_INIT_CHANGE_TRACK: MsgDef = MsgDef {
+    id: "mp4-init-change-track",
+    params: &["track", "reason", "limit"],
+};
+
+/// Avertissement : `moof` de premier niveau (`fragments` : leur nombre) dans un film sans
+/// `mvex` (non conforme) ; seules les tables du `moov` sont indexées, les fragments sont ignorés.
+pub(crate) const MP4_FRAGMENTS_WITHOUT_MVEX: MsgDef = MsgDef {
+    id: "mp4-fragments-without-mvex",
+    params: &["fragments"],
+};
+
+/// Avertissement : plus de `max` événements MP4 (`emsg`, `emib`) dans le fichier ; les suivants
+/// ne sont pas relevés.
+pub(crate) const MP4_EVENTS_CAPPED: MsgDef = MsgDef {
+    id: "mp4-events-capped",
+    params: &["max"],
+};
+
+/// Avertissement : plus de `limit` événements MP4 attendent d'être situés par rapport aux images
+/// (instant au-delà des images déjà lues) ; les plus anciens sont dits « non placés » sans
+/// attendre la fin de l'indexation, à tort s'ils tombent sur une image lue ensuite.
+pub(crate) const MP4_EVENTS_UNSETTLED: MsgDef = MsgDef {
+    id: "mp4-events-unsettled",
+    params: &["limit"],
+};
+
+/// Avertissement : plus de `limit` octets d'échantillons de pistes d'événements lus dans le
+/// fichier ; les échantillons suivants ne sont pas lus, leurs événements pas relevés.
+pub(crate) const MP4_EVENT_BYTES_CAPPED: MsgDef = MsgDef {
+    id: "mp4-event-bytes-capped",
+    params: &["limit"],
+};
+
+/// Avertissement : échantillon `sample` (à partir de 1) de la piste d'événements `track`
+/// illisible (boîte autre que `emib`/`emeb`, coupée ou chaîne sans terminateur) ; ses
+/// événements ne sont pas relevés. Une fois par piste.
+pub(crate) const MP4_EVENT_SAMPLE_INVALID: MsgDef = MsgDef {
+    id: "mp4-event-sample-invalid",
+    params: &["track", "sample"],
+};
+
+/// Avertissement : échantillon `sample` (à partir de 1) de la piste d'événements `track` de
+/// `size` octets, au-delà de la limite de lecture (`limit` octets) ; ses événements ne sont pas
+/// relevés. Une fois par piste.
+pub(crate) const MP4_EVENT_SAMPLE_TOO_LARGE: MsgDef = MsgDef {
+    id: "mp4-event-sample-too-large",
+    params: &["track", "sample", "size", "limit"],
+};
+
+/// Information : fragment fMP4 ouvert seul, sans son segment d'initialisation (MP4.FRAG.01) ;
+/// boîtes, fragments et événements lus, aucune image ; `tracks` : `track_ID` de ses `tfhd`
+/// (nombres séparés par « , »).
+pub(crate) const MP4_FRAGMENT_NO_INIT: MsgDef = MsgDef {
+    id: "mp4-fragment-no-init",
+    params: &["tracks"],
+};
+
+/// Segment d'initialisation désigné refusé (`OpenError::InitIncompatible`) : `reason` vaut
+/// `not-init`, `unknown-track`, `codec`, `codec-mismatch`, `unreadable` ou `fragment-too-large`
+/// (`InitMismatch::reason`) ; `track` : piste du fragment en cause (`unknown-track`, `codec`,
+/// `codec-mismatch`) ; `size` et `limit` : octets du fragment et limite (`fragment-too-large`).
+pub const MP4_INIT_INCOMPATIBLE: MsgDef = MsgDef {
+    id: "mp4-init-incompatible",
+    params: &["reason", "track", "size", "limit"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -271,6 +450,27 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_EVENTS_CAPPED,
     HLS_CUE_WITHOUT_SCTE35,
     HLS_SCTE35_NOT_DECLARED,
+    MP4_CODEC_UNSUPPORTED,
+    MP4_SAMPLES_BEYOND_FILE,
+    MP4_HEAD_UNITS_LIMIT,
+    MP4_PARAM_SETS_LIMIT,
+    MP4_PRESENTATION_ORDER,
+    MP4_SAMPLE_ENTRY_INVALID,
+    MP4_ENCRYPTED,
+    MP4_TRACK_ID_DUPLICATE,
+    MP4_NO_VIDEO,
+    MP4_TRACK_ORDER,
+    MP4_TOO_MANY_FRAGMENTS,
+    MP4_FRAGMENTS_WITHOUT_MVEX,
+    MP4_VIDEO_TRACKS_LIMIT,
+    MP4_INIT_CHANGE_TRACK,
+    MP4_EVENTS_CAPPED,
+    MP4_EVENTS_UNSETTLED,
+    MP4_EVENT_BYTES_CAPPED,
+    MP4_EVENT_SAMPLE_INVALID,
+    MP4_EVENT_SAMPLE_TOO_LARGE,
+    MP4_FRAGMENT_NO_INIT,
+    MP4_INIT_INCOMPATIBLE,
 ];
 
 #[cfg(test)]

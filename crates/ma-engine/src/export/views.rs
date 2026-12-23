@@ -327,6 +327,7 @@ fn codec(c: CodecName) -> Cell {
 fn audio_codec(c: AudioCodecName) -> Cell {
     match c {
         AudioCodecName::AacAdts => Cell::Name("aac_adts", "AAC (ADTS)"),
+        AudioCodecName::Aac => Cell::Name("aac", "AAC"),
         AudioCodecName::AacLatm => Cell::Name("aac_latm", "AAC (LATM)"),
         AudioCodecName::Ac3 => Cell::Name("ac3", "AC-3"),
         AudioCodecName::Eac3 => Cell::Name("eac3", "E-AC-3"),
@@ -438,6 +439,60 @@ fn node_cells(kind: &NodeKind, program: Option<u16>) -> [Cell; 5] {
             Cell::Absent,
             Cell::Absent,
         ],
+        NodeKind::Bmff { .. }
+        | NodeKind::Movie { .. }
+        | NodeKind::InitSegment { .. }
+        | NodeKind::Track { .. } => mp4_cells(kind),
+    }
+}
+
+/// Cellules d'un nœud MP4 (M8b) : noms normatifs ; la colonne du PID porte le `track_ID` d'une
+/// piste, celle du codec la marque majeure de la racine ou le format de l'entrée d'une piste.
+fn mp4_cells(kind: &NodeKind) -> [Cell; 5] {
+    let absent = || {
+        [
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ]
+    };
+    match kind {
+        NodeKind::Bmff { major_brand, .. } => [
+            Cell::Name("bmff", "ISO BMFF"),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            major_brand.clone().map_or(Cell::Absent, Cell::Plain),
+        ],
+        NodeKind::Movie { .. } => [
+            Cell::Name("movie", "moov"),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ],
+        NodeKind::InitSegment { .. } => [
+            Cell::Name("init_segment", "init"),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ],
+        NodeKind::Track {
+            track_id,
+            kind,
+            codec,
+            ..
+        } => [
+            stream_kind(*kind),
+            num(track_id),
+            Cell::Absent,
+            Cell::Absent,
+            codec.clone().map_or(Cell::Absent, Cell::Plain),
+        ],
+        _ => absent(),
     }
 }
 
@@ -1250,6 +1305,7 @@ mod tests {
         same(
             &[
                 AudioCodecName::AacAdts,
+                AudioCodecName::Aac,
                 AudioCodecName::AacLatm,
                 AudioCodecName::Ac3,
                 AudioCodecName::Eac3,
@@ -1419,6 +1475,7 @@ mod tests {
             more_faults: Vec::new(),
             severity: None,
             children,
+            inserted: None,
         }
     }
 
@@ -1741,6 +1798,7 @@ mod tests {
                 more_faults: Vec::new(),
                 severity: None,
                 children: if i == 0 { (1, n) } else { (i + 1, i + 1) },
+                inserted: None,
             })
             .collect();
         SyntaxFrame {

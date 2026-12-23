@@ -4,8 +4,10 @@
 //! résultats à ceux d'un outil indépendant. Chaque commande est lancée avec `-v error` ; un outil
 //! absent ou une erreur d'exécution fait échouer le test avec un message explicite.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -109,19 +111,141 @@ pub fn ffprobe_video_stream(path: &Path) -> ProbeVideoStream {
     }
 }
 
-/// Lance `cmd` et renvoie sa sortie ; panique si l'outil est absent (`absent_msg`) ou échoue
-/// (stderr repris dans le message).
-fn run_checked(cmd: &mut Command, absent_msg: &str, path: &Path) -> Output {
+/// Délai d'un outil externe (`ffmpeg`, `ffprobe`, `TSDuck`) : au-delà, il est tué et le test
+/// échoue (le profil nextest `default` ne coupe pas les tests lents).
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Vrai si l'outil `tool` se lance (`tool -version`, dans [`TOOL_TIMEOUT`]) : les tests qui ne
+/// sont pas sur le corpus s'en servent pour se sauter proprement sans lui.
+#[must_use]
+pub fn tool_available(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok_and(|mut c| wait_bounded(&mut c, TOOL_TIMEOUT).is_some_and(|s| s.success()))
+}
+
+/// Attend `child` au plus `limit` ; le tue au-delà (`None`).
+fn wait_bounded(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Lance `cmd` et renvoie sa sortie ; panique si l'outil est absent (`absent_msg`), échoue
+/// (stderr repris dans le message) ou dépasse [`TOOL_TIMEOUT`].
+pub(crate) fn run_checked(cmd: &mut Command, absent_msg: &str, path: &Path) -> Output {
     let tool = cmd.get_program().to_string_lossy().into_owned();
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap_or_else(|e| panic!("{absent_msg} ({e})"));
+    // Lecture des deux sorties en parallèle : un tube plein bloquerait l'outil.
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|e| Box::new(e) as Box<dyn Read + Send>),
+    );
+    let status = wait_bounded(&mut child, TOOL_TIMEOUT).unwrap_or_else(|| {
+        panic!(
+            "{tool} dépasse {} s sur {} : tué",
+            TOOL_TIMEOUT.as_secs(),
+            path.display()
+        )
+    });
+    let out = Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    };
     assert!(
         out.status.success(),
         "{tool} a échoué sur {} : {}",
         path.display(),
         String::from_utf8_lossy(&out.stderr)
     );
+    out
+}
+
+/// Sorties d'un appel `ffmpeg -v error -y -nostdin <args>` lancé dans un dossier temporaire
+/// neuf (noms de sortie relatifs à ce dossier) : `(nom, octets)` de chaque fichier écrit, par nom ;
+/// le dossier est supprimé au retour (rien ne s'accumule). Délai [`TOOL_TIMEOUT`].
+///
+/// # Panics
+/// `ffmpeg` absent, en échec ou trop long ; dossier temporaire impossible à créer ou à lire.
+#[must_use]
+pub fn ffmpeg_outputs(args: &[&str]) -> Vec<(String, Vec<u8>)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// Dossier supprimé à la sortie de portée.
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ma-ffmpeg-out-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dossier temporaire");
+    // Supprimé même si `ffmpeg` échoue (panique).
+    let guard = Cleanup(dir.clone());
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y", "-nostdin"])
+        .args(args)
+        .current_dir(&dir);
+    run_checked(
+        &mut cmd,
+        "ffmpeg introuvable : installer le paquet « ffmpeg »",
+        &dir,
+    );
+    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&guard.0)
+        .expect("lecture du dossier temporaire")
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).expect("sortie de ffmpeg"),
+            )
+        })
+        .collect();
+    out.sort();
     out
 }
 
@@ -179,6 +303,32 @@ pub fn ffprobe_packets(path: &Path) -> Vec<ProbePacket> {
             key: p["flags"].as_str().is_some_and(|f| f.starts_with('K')),
         })
         .collect()
+}
+
+/// Fréquence d'échantillonnage du 1er flux audio selon `ffprobe` (`stream=sample_rate`),
+/// `None` s'il n'y en a pas.
+///
+/// # Panics
+/// Si `ffprobe` est absent, échoue ou produit une sortie inattendue.
+#[must_use]
+pub fn ffprobe_audio_rate(path: &Path) -> Option<u32> {
+    let out = run_tool(
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=sample_rate",
+            "-of",
+            "json",
+        ],
+        path,
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).expect("sortie JSON de ffprobe invalide");
+    let rate = int(&json["streams"][0]["sample_rate"])?;
+    Some(u32::try_from(rate).expect("ffprobe : fréquence hors plage"))
 }
 
 /// Paquets du flux de PID `pid` (`-select_streams i:<pid>`), dans l'ordre du fichier.

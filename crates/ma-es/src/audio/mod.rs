@@ -73,14 +73,38 @@ pub trait AudioFramer: Send {
 }
 
 /// Découpeur pour `codec`. AC-3 et E-AC-3 partagent la même syntaxe (`bsid`) : chacun découpe
-/// aussi les trames de l'autre.
+/// aussi les trames de l'autre. AAC brut (`AudioCodec::Aac`, échantillons MP4) n'a pas de mot de
+/// synchronisation (ses octets peuvent imiter celui de l'ADTS) et n'est jamais découpé dans un
+/// flux (une trame par échantillon, lue dans les tables) : son découpeur ne rend aucune trame et
+/// compte tout ignoré.
 #[must_use]
 pub fn audio_framer(codec: AudioCodec) -> Box<dyn AudioFramer> {
     match codec {
+        AudioCodec::Aac => Box::new(Unframed::default()),
         AudioCodec::AacAdts => Box::new(Framer::new(adts::Adts)),
         AudioCodec::AacLatm => Box::new(Framer::new(latm::Latm::default())),
         AudioCodec::Ac3 | AudioCodec::Eac3 => Box::new(Framer::new(ac3::Ac3)),
         AudioCodec::MpegAudio => Box::new(Framer::new(mpeg::Mpeg)),
+    }
+}
+
+/// Découpeur d'un codec sans trames dans un flux (AAC brut) : aucune trame, tout ignoré.
+#[derive(Debug, Default)]
+struct Unframed {
+    skipped: u64,
+}
+
+impl AudioFramer for Unframed {
+    fn push(&mut self, data: &[u8], _out: &mut Vec<AudioFrame>) {
+        self.skipped += data.len() as u64;
+    }
+
+    fn gap(&mut self) {}
+
+    fn finish(&mut self, _out: &mut Vec<AudioFrame>) {}
+
+    fn take_skipped(&mut self) -> u64 {
+        std::mem::take(&mut self.skipped)
     }
 }
 

@@ -86,6 +86,7 @@ fn family_def(f: FamilyName) -> MsgDef {
         FamilyName::Tr101290 => messages::EXPORT_FAMILY_TR101290,
         FamilyName::Syntax => messages::EXPORT_FAMILY_SYNTAX,
         FamilyName::Hls => messages::EXPORT_FAMILY_HLS,
+        FamilyName::Mp4 => messages::EXPORT_FAMILY_MP4,
     }
 }
 
@@ -239,10 +240,7 @@ impl TextExport {
                     None => kind,
                     Some(l) => self.with(
                         messages::EXPORT_RENDITION_LANG,
-                        vec![
-                            ("kind", text(&kind)),
-                            ("language", text(&crate::ott::mask_credentials(l, None))),
-                        ],
+                        vec![("kind", text(&kind)), ("language", text(l))],
                     ),
                 }
             }
@@ -377,6 +375,7 @@ mod tests {
             arrival_source: None,
             segment: None,
             manifest: None,
+            box_pos: None,
         }
     }
 

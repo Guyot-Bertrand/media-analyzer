@@ -10,8 +10,8 @@
 // laisse le texte d'origine exact. Liste virtualisée (une playlist de 1 800 segments et plus, ou en
 // direct, reste fluide), focus unique (`aria-activedescendant`).
 //
-// Identifiants d'URL : le moteur rend le texte reçu tel quel ; l'affichage et la copie masquent
-// l'`user:pass@` des URI qu'il contient (`hideUserinfo`), seule différence avec le fichier.
+// Identifiants d'URL : le moteur rend le texte reçu tel quel, l'affichage et la copie aussi
+// (`user:pass@` et jetons compris : l'outil sert au diagnostic, décision du porteur du 2026-12-22).
 import type { ManifestRef, ManifestText, StructureNode } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent } from "react";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
@@ -20,7 +20,6 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore } from "../../store/context";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
-import { hideUserinfo, stripUserinfo } from "../OpenUrlDialog/url";
 import { filterReportByLine } from "../ReportTable/reveal";
 import { scrollTopFor, windowFor } from "../ReportTable/pages";
 import { useGridScroll } from "../SegmentsView/VirtualGrid";
@@ -152,7 +151,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
       done(false);
       return;
     }
-    navigator.clipboard.writeText(originalText(text.lines, hideUserinfo)).then(
+    navigator.clipboard.writeText(originalText(text.lines)).then(
       () => done(true),
       () => done(false),
     );
@@ -252,7 +251,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
     if (recon) classes.push("mf-recon");
     const count = x.errors + x.warnings + x.infos;
     if (x.errors > 0) classes.push("mf-has-err");
-    const shown = hideUserinfo(x.text);
+    const shown = x.text;
     const lineNo = x.kind.type === "original" ? x.kind.line : null;
     const led = marginLed(x.errors, x.warnings);
     return (
@@ -464,7 +463,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
       </div>
       <div className="mf-urlbar">
         <span className="mf-url mono" translate="no" data-testid="mf-url">
-          {text === null ? "" : stripUserinfo(text.uri)}
+          {text === null ? "" : text.uri}
         </span>
         <span className="mf-status" role="status">
           {copyState !== null ? t(copyState.ok ? "manifest-copied" : "manifest-copy-failed") : ""}

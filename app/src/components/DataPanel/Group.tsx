@@ -3,7 +3,6 @@
 import type { JSX, ReactNode } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { useFailureText, type Failure } from "../EmptyState/EmptyState";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 
 /** Rubrique : titre (et « bientôt »), échec de sa requête, lignes. */
 export function Group({
@@ -39,8 +38,8 @@ export function Group({
       </div>
       {failure !== null && (
         <p className="dp-note dp-error" role="alert">
-          {/* Un échec peut citer une URL (erreur réseau) : jamais ses identifiants. */}
-          {hideUserinfo(failure.detail === null ? failure.message : `${failure.message} ${failure.detail}`)}
+          {/* Un échec peut citer une URL (erreur réseau) : montrée entière, identifiants compris. */}
+          {failure.detail === null ? failure.message : `${failure.message} ${failure.detail}`}
         </p>
       )}
       {children}

@@ -9,7 +9,6 @@ import { asFailure } from "../../api/errors";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useAppStore, useClient } from "../../store/context";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { LED_OF_STATE } from "../StructureTree/tree";
@@ -70,6 +69,8 @@ export function SegmentTable({
   onTotal,
   reveal = null,
   onRevealed,
+  onActiveRow,
+  local = false,
 }: {
   session: SessionId;
   compact: boolean;
@@ -77,6 +78,10 @@ export function SegmentTable({
   /** Segment demandé ailleurs (rang dans la table, à partir de 0). */
   reveal?: { row: number; nonce: number } | null;
   onRevealed?: () => void;
+  /** Ligne rendue active (clic, clavier, ligne demandée ailleurs) : frise des fragments. */
+  onActiveRow?: (row: number) => void;
+  /** fMP4 local (fragments d'un fichier seul) : ni légende d'origine, détail vide propre. */
+  local?: boolean;
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
@@ -113,7 +118,7 @@ export function SegmentTable({
       return;
     }
     goToDecode(client, store, session, r.first_frame).catch((e: unknown) =>
-      setNotice({ owner, text: t("seg-go-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) }),
+      setNotice({ owner, text: t("seg-go-failed", { reason: failureText(asFailure(e)).message }) }),
     );
   };
 
@@ -143,7 +148,10 @@ export function SegmentTable({
         template={compact ? "48px 64px 96px minmax(120px, 1fr) 96px 84px 72px 72px 64px" : "56px 72px 112px minmax(160px, 1fr) 112px 96px 84px 84px 96px"}
         testid="seg-table"
         active={active}
-        onActive={(i) => setActiveState({ owner, index: i })}
+        onActive={(i) => {
+          setActiveState({ owner, index: i });
+          onActiveRow?.(i);
+        }}
         onOpen={open}
         empty={t("seg-none")}
         reveal={reveal}
@@ -203,23 +211,29 @@ export function SegmentTable({
       <div className="sg-table-area">
         {body}
         <div className="sg-foot">
-          <span className="sg-legend">{t("seg-legend")}</span>
-          <span className="sg-origin">
-            <span className="sg-origin-chip mono" aria-hidden="true">
-              L
-            </span>
-            {t("seg-origin-listed")}
-          </span>
-          <span className="sg-origin sg-reconstructed-sample">
-            <span className="sg-origin-chip mono" aria-hidden="true">
-              R
-            </span>
-            {t("seg-origin-reconstructed")}
-          </span>
-          <span className="sg-origin">
-            <Led state="err" size={11} label={t(LED_LABEL_IDS.err)} />
-            {t("seg-legend-missing")}
-          </span>
+          {!local && (
+            <>
+              <span className="sg-legend" data-testid="seg-legend">
+                {t("seg-legend")}
+              </span>
+              <span className="sg-origin">
+                <span className="sg-origin-chip mono" aria-hidden="true">
+                  L
+                </span>
+                {t("seg-origin-listed")}
+              </span>
+              <span className="sg-origin sg-reconstructed-sample">
+                <span className="sg-origin-chip mono" aria-hidden="true">
+                  R
+                </span>
+                {t("seg-origin-reconstructed")}
+              </span>
+              <span className="sg-origin">
+                <Led state="err" size={11} label={t(LED_LABEL_IDS.err)} />
+                {t("seg-legend-missing")}
+              </span>
+            </>
+          )}
           <span className="sg-spacer" />
           {shownNotice !== null && (
             <span className="sg-notice" role="alert" data-testid="seg-notice">
@@ -234,7 +248,7 @@ export function SegmentTable({
           {total !== null && <span className="mono">{t("seg-total", { n: total, count: n(total) })}</span>}
         </div>
       </div>
-      <SegmentDetail session={session} segment={selected ?? null} onGo={() => active !== null && open(active)} />
+      <SegmentDetail session={session} segment={selected ?? null} local={local} onGo={() => active !== null && open(active)} />
     </div>
   );
 }

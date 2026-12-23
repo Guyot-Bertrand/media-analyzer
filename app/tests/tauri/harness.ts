@@ -23,7 +23,7 @@ export interface E2eEnv {
   exitFile: string;
   /** Fichier passé à la commande, `null` sans fichier. */
   file: string | null;
-  /** Fichier rendu par le dialogue d'ouverture (`MA_TEST_DIALOG`), `null` sinon. */
+  /** Fichier à ouvrir par la fenêtre d'ouverture (`openByDialog`), `null` sinon. */
   dialog: string | null;
   /** Dossier du corpus généré. */
   corpus: string;
@@ -275,6 +275,23 @@ export function titlePath(): Promise<string | null> {
 /** Écran principal affiché sur `path` (chemin complet dans la barre de titre). */
 export async function waitOpened(path: string, timeout = 60_000): Promise<void> {
   await until(`fichier ouvert : ${path}`, async () => (await titlePath()) === path, timeout);
+}
+
+/**
+ * Ouvre `path` par notre fenêtre d'ouverture (Ctrl+O, chemin saisi, Entrée), la seule de
+ * l'application, dans la fenêtre aussi (revue finale de M8b) ; puis attend le fichier ouvert.
+ */
+export async function openByDialog(path: string): Promise<void> {
+  await browser.execute(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await browser.keys(["Control", "o"]);
+  const field = $('[data-testid="open-path"]');
+  await field.waitForDisplayed({ timeout: 10_000 });
+  await field.setValue(path);
+  await until("chemin saisi", async () => (await field.getValue()) === path);
+  await $('[data-testid="open-dlg-action"]').click();
+  await waitOpened(path);
 }
 
 /**

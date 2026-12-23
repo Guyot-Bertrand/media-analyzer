@@ -15,10 +15,20 @@
 //!
 //! **Décalage** ([`HlsSpec::pts_shift`]) : PTS, DTS et PCR de tous les paquets du segment sont
 //! avancés (ou reculés) du nombre de ticks à 90 kHz donné, modulo 2^33.
+//!
+//! **fMP4** ([`HlsSpec::fmp4`]) : la source de chaque variante est une entrée HLS fMP4 du corpus
+//! (`hls_cmaf`) ; la variante `n` reprend l'init et les segments de la variante `n mod m` de la
+//! source (`m` variantes), écrits `v<n>/init0.mp4` et `v<n>/seg<k>.m4s`, sous `EXT-X-MAP`.
+//! Avec [`HlsSpec::map_change_at`] = `Some(k)`, les segments à partir de `k` viennent de la
+//! variante suivante de la source (`(n + 1) mod m`), sous un second `EXT-X-MAP` (`init1.mp4`) :
+//! changement d'init (taille d'image, jeux de paramètres) sur la même ligne de temps.
+//! [`HlsSpec::tfdt_shift`] décale le `tfdt` de chaque `moof` du segment ; [`HlsSpec::emsg`] écrit
+//! une boîte `emsg` en tête du segment, après son `styp`.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::bmff::{EmsgSpec, emsg_box, insert_top, shift_tfdt, top_level};
 use crate::ts_time::{layout, shift_packet};
 
 /// Taille des paquets des TS du corpus découpés ici.
@@ -70,6 +80,16 @@ pub struct HlsSpec {
     /// que ces segments, à partir de `EXT-X-MEDIA-SEQUENCE` = `premier` ; tous les segments
     /// restent écrits dans le dossier (segments non listés à reconstituer). `None` : tous.
     pub window: Option<(usize, usize)>,
+    /// Variantes en fMP4 (voir le module) : `source` nomme une entrée HLS fMP4 du corpus.
+    pub fmp4: bool,
+    /// fMP4 : 1er segment sous le second `EXT-X-MAP` (init de la variante suivante de la source).
+    pub map_change_at: Option<usize>,
+    /// fMP4 : décalage du `tfdt` de chaque `moof` du segment `(variante, segment)`, en ticks du
+    /// timescale de la piste (même forme que [`HlsSpec::pts_shift`]).
+    pub tfdt_shift: Vec<((usize, usize), i64)>,
+    /// fMP4 : `emsg` écrits en tête du segment `(variante, segment)`, après son `styp` (s'il y en a
+    /// un), avant tout le reste ; `before_fragment` ignoré.
+    pub emsg: Vec<((usize, usize), EmsgSpec)>,
 }
 
 impl HlsSpec {
@@ -97,6 +117,20 @@ impl HlsSpec {
             tags: Vec::new(),
             audio_rendition: None,
             window: None,
+            fmp4: false,
+            map_change_at: None,
+            tfdt_shift: Vec::new(),
+            emsg: Vec::new(),
+        }
+    }
+
+    /// Comme [`HlsSpec::new`], en fMP4 : `source` est une entrée HLS fMP4 du corpus
+    /// (`hls_cmaf`) ; segments de 2 s déclarées.
+    #[must_use]
+    pub fn fmp4(source: &str, variants: usize, segments: usize) -> HlsSpec {
+        HlsSpec {
+            fmp4: true,
+            ..HlsSpec::new(source, variants, segments)
         }
     }
 }
@@ -107,6 +141,8 @@ pub struct HlsFixture {
     dir: tempfile::TempDir,
     /// Taille de chaque segment écrit (ou qui l'aurait été), par variante.
     sizes: Vec<Vec<u64>>,
+    /// Segments en fMP4 (`.m4s`).
+    fmp4: bool,
 }
 
 impl HlsFixture {
@@ -140,6 +176,12 @@ impl HlsFixture {
         }
         let mut any_key = false;
         for (v, var) in spec.variants.iter().enumerate() {
+            if spec.fmp4 {
+                assert!(spec.audio_rendition.is_none(), "fMP4 : pas de rendu audio");
+                sizes.push(write_fmp4_variant(spec, v, var, root));
+                write_stream_inf(&mut master, spec, var, v);
+                continue;
+            }
             let data = std::fs::read(crate::corpus_file(&var.source)).expect("source du corpus");
             assert!(
                 !data.is_empty() && data.len().is_multiple_of(PACKET) && data[0] == 0x47,
@@ -167,23 +209,20 @@ impl HlsFixture {
             any_key |= var.key.is_some();
             std::fs::write(vdir.join("index.m3u8"), media_playlist(spec, var))
                 .expect("playlist média");
-            let _ = write!(master, "#EXT-X-STREAM-INF:BANDWIDTH={}", var.bandwidth);
-            if let Some((w, h)) = var.resolution {
-                let _ = write!(master, ",RESOLUTION={w}x{h}");
-            }
-            if let Some(c) = &var.codecs {
-                let _ = write!(master, ",CODECS=\"{c}\"");
-            }
-            if spec.audio_rendition.is_some() {
-                master.push_str(",AUDIO=\"aud\"");
-            }
-            let _ = write!(master, "\nv{v}/index.m3u8\n");
+            write_stream_inf(&mut master, spec, var, v);
         }
         if any_key {
             std::fs::write(root.join("key.bin"), [0x5Au8; 16]).expect("clé factice");
         }
+        if spec.fmp4 {
+            master = master.replacen("#EXT-X-VERSION:3", "#EXT-X-VERSION:7", 1);
+        }
         std::fs::write(root.join("master.m3u8"), master).expect("playlist maître");
-        HlsFixture { dir, sizes }
+        HlsFixture {
+            dir,
+            sizes,
+            fmp4: spec.fmp4,
+        }
     }
 
     /// Dossier de la fixture (à servir par `TestServer::start`).
@@ -207,7 +246,17 @@ impl HlsFixture {
     /// Chemin relatif du segment `k` de la variante `v`.
     #[must_use]
     pub fn segment(&self, v: usize, k: usize) -> String {
-        format!("v{v}/seg{k}.ts")
+        if self.fmp4 {
+            format!("v{v}/seg{k}.m4s")
+        } else {
+            format!("v{v}/seg{k}.ts")
+        }
+    }
+
+    /// Chemin relatif de l'init `n` (0, puis 1 après `map_change_at`) de la variante `v` (fMP4).
+    #[must_use]
+    pub fn init(&self, v: usize, n: usize) -> String {
+        format!("v{v}/init{n}.mp4")
     }
 
     /// Taille de chaque segment de la variante `v` (absents compris).
@@ -215,6 +264,99 @@ impl HlsFixture {
     pub fn segment_sizes(&self, v: usize) -> &[u64] {
         &self.sizes[v]
     }
+}
+
+/// Ligne `EXT-X-STREAM-INF` de la variante `v` et son URI, ajoutées au maître.
+fn write_stream_inf(master: &mut String, spec: &HlsSpec, var: &HlsVariantSpec, v: usize) {
+    let _ = write!(master, "#EXT-X-STREAM-INF:BANDWIDTH={}", var.bandwidth);
+    if let Some((w, h)) = var.resolution {
+        let _ = write!(master, ",RESOLUTION={w}x{h}");
+    }
+    if let Some(c) = &var.codecs {
+        let _ = write!(master, ",CODECS=\"{c}\"");
+    }
+    if spec.audio_rendition.is_some() {
+        master.push_str(",AUDIO=\"aud\"");
+    }
+    let _ = write!(master, "\nv{v}/index.m3u8\n");
+}
+
+/// Init et segments d'une variante de l'entrée HLS fMP4 `dir/v<n>` du corpus (URI de
+/// `EXT-X-MAP`, puis celles des segments, dans l'ordre de sa playlist).
+fn fmp4_source(dir: &Path, n: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let vdir = dir.join(format!("v{n}"));
+    let text = std::fs::read_to_string(vdir.join("index.m3u8")).expect("playlist de la source");
+    let mut init = None;
+    let mut segs = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
+            let uri = rest.split('"').next().expect("URI de EXT-X-MAP");
+            init = Some(std::fs::read(vdir.join(uri)).expect("init de la source"));
+        } else if !line.is_empty() && !line.starts_with('#') {
+            segs.push(std::fs::read(vdir.join(line)).expect("segment de la source"));
+        }
+    }
+    (init.expect("EXT-X-MAP dans la source"), segs)
+}
+
+/// Variantes de l'entrée HLS fMP4 du corpus `dir` (`v0`, `v1`…).
+fn fmp4_variants(dir: &Path) -> usize {
+    (0..64)
+        .take_while(|n| dir.join(format!("v{n}")).is_dir())
+        .count()
+}
+
+/// Écrit la variante fMP4 `v` (voir le module) ; rend la taille de chaque segment.
+fn write_fmp4_variant(spec: &HlsSpec, v: usize, var: &HlsVariantSpec, root: &Path) -> Vec<u64> {
+    let master = crate::corpus_file(&var.source);
+    let dir = master.parent().expect("dossier de la source");
+    let m = fmp4_variants(dir);
+    assert!(m > 0, "{} : entrée HLS fMP4 attendue", var.source);
+    let (init_a, segs_a) = fmp4_source(dir, v % m);
+    let (init_b, segs_b) = fmp4_source(dir, (v + 1) % m);
+    assert!(
+        spec.segments <= segs_a.len().min(segs_b.len()),
+        "{} : {} segments au plus",
+        var.source,
+        segs_a.len().min(segs_b.len())
+    );
+    let vdir = root.join(format!("v{v}"));
+    std::fs::create_dir_all(&vdir).expect("dossier de variante");
+    std::fs::write(vdir.join("init0.mp4"), &init_a).expect("init");
+    if spec.map_change_at.is_some() {
+        std::fs::write(vdir.join("init1.mp4"), &init_b).expect("init");
+    }
+    let mut sizes = Vec::with_capacity(spec.segments);
+    for k in 0..spec.segments {
+        let changed = spec.map_change_at.is_some_and(|c| k >= c);
+        let source = if changed { &segs_b } else { &segs_a };
+        let mut seg = source[k].clone();
+        if let Some(&(_, shift)) = spec.tfdt_shift.iter().find(|(at, _)| *at == (v, k)) {
+            let moofs = top_level(&seg).iter().filter(|t| t.1 == *b"moof").count();
+            for f in 0..moofs {
+                shift_tfdt(&mut seg, f, shift);
+            }
+        }
+        let boxes: Vec<u8> = spec
+            .emsg
+            .iter()
+            .filter(|(at, _)| *at == (v, k))
+            .flat_map(|(_, e)| emsg_box(e))
+            .collect();
+        if !boxes.is_empty() {
+            let after_styp = top_level(&seg)
+                .first()
+                .filter(|t| t.1 == *b"styp")
+                .map_or(0, |t| t.0 + t.2);
+            insert_top(&mut seg, after_styp, &boxes);
+        }
+        sizes.push(seg.len() as u64);
+        if !spec.removed.contains(&(v, k)) {
+            std::fs::write(vdir.join(format!("seg{k}.m4s")), &seg).expect("segment");
+        }
+    }
+    std::fs::write(vdir.join("index.m3u8"), media_playlist(spec, var)).expect("playlist média");
+    sizes
 }
 
 /// Texte de la playlist média d'une variante.
@@ -227,8 +369,9 @@ fn media_playlist_at(spec: &HlsSpec, key: Option<&HlsKeySpec>, prefix: &str) -> 
     // Arrondi supérieur de la durée cible, en secondes entières (RFC 8216 §4.3.3.1).
     let target = spec.segment_duration.ceil().max(1.0);
     let (first, last) = spec.window.unwrap_or((0, spec.segments - 1));
+    let version = if spec.fmp4 { 7 } else { 3 };
     let mut s = format!(
-        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
+        "#EXTM3U\n#EXT-X-VERSION:{version}\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
     );
     if !spec.live {
         s.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
@@ -248,9 +391,16 @@ fn media_playlist_at(spec: &HlsSpec, key: Option<&HlsKeySpec>, prefix: &str) -> 
         if spec.discontinuities.contains(&k) {
             s.push_str("#EXT-X-DISCONTINUITY\n");
         }
+        if spec.fmp4 && k == first {
+            let n = usize::from(spec.map_change_at.is_some_and(|c| k >= c));
+            let _ = writeln!(s, "#EXT-X-MAP:URI=\"{prefix}init{n}.mp4\"");
+        } else if spec.fmp4 && spec.map_change_at == Some(k) {
+            let _ = writeln!(s, "#EXT-X-MAP:URI=\"{prefix}init1.mp4\"");
+        }
+        let ext = if spec.fmp4 { "m4s" } else { "ts" };
         let _ = write!(
             s,
-            "#EXTINF:{:.3},\n{prefix}seg{k}.ts\n",
+            "#EXTINF:{:.3},\n{prefix}seg{k}.{ext}\n",
             spec.segment_duration
         );
     }
@@ -338,6 +488,64 @@ mod tests {
         assert!(master.contains("v1/index.m3u8"), "{master}");
         let media = std::fs::read_to_string(fx.dir().join(fx.media(0))).unwrap();
         assert!(media.contains("seg2.ts") && media.contains("#EXT-X-ENDLIST"));
+    }
+
+    #[test]
+    fn fmp4_variant_with_map_change_shift_and_emsg() {
+        let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+        spec.map_change_at = Some(3);
+        spec.tfdt_shift.push(((0, 4), 2560));
+        spec.emsg.push((
+            (0, 2),
+            EmsgSpec {
+                version: 1,
+                scheme: "urn:test".into(),
+                value: "1".into(),
+                timescale: 1000,
+                time: 5000,
+                duration: 0,
+                id: 7,
+                data: vec![1, 2, 3],
+                before_fragment: 0,
+            },
+        ));
+        let fx = HlsFixture::build(&spec);
+        let media = std::fs::read_to_string(fx.dir().join(fx.media(0))).unwrap();
+        assert!(
+            media.contains("#EXT-X-MAP:URI=\"init0.mp4\"\n#EXTINF:2.000,\nseg0.m4s"),
+            "{media}"
+        );
+        assert!(
+            media.contains("#EXT-X-MAP:URI=\"init1.mp4\"\n#EXTINF:2.000,\nseg3.m4s"),
+            "{media}"
+        );
+        let src = crate::corpus_file("hls_cmaf");
+        let src = src.parent().unwrap();
+        let a = std::fs::read(src.join("v0/init_0.mp4")).unwrap();
+        let b = std::fs::read(src.join("v1/init_1.mp4")).unwrap();
+        assert_eq!(std::fs::read(fx.dir().join(fx.init(0, 0))).unwrap(), a);
+        assert_eq!(std::fs::read(fx.dir().join(fx.init(0, 1))).unwrap(), b);
+        assert_eq!(
+            std::fs::read(fx.dir().join(fx.segment(0, 3))).unwrap(),
+            std::fs::read(src.join("v1/seg3.m4s")).unwrap()
+        );
+        let seg2 = std::fs::read(fx.dir().join(fx.segment(0, 2))).unwrap();
+        let tops: Vec<[u8; 4]> = top_level(&seg2).iter().map(|t| t.1).collect();
+        assert_eq!(&tops[..2], &[*b"styp", *b"emsg"]);
+        let tfdt = |seg: &[u8]| {
+            let (o, _) = crate::bmff::find_boxes(seg, &[*b"moof", *b"traf", *b"tfdt"])[0];
+            let body = o + 8;
+            if seg[body] == 1 {
+                u64::from_be_bytes(seg[body + 4..body + 12].try_into().unwrap())
+            } else {
+                u64::from(u32::from_be_bytes(
+                    seg[body + 4..body + 8].try_into().unwrap(),
+                ))
+            }
+        };
+        let seg4 = std::fs::read(fx.dir().join(fx.segment(0, 4))).unwrap();
+        let orig4 = std::fs::read(src.join("v1/seg4.m4s")).unwrap();
+        assert_eq!(tfdt(&seg4), tfdt(&orig4) + 2560);
     }
 
     #[test]

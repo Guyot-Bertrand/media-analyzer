@@ -1,12 +1,13 @@
-//! Fuzzing des parseurs TS et ES, de l'analyseur TR 101 290 et de la lecture des playlists HLS
-//! (`cargo xtask fuzz`).
+//! Fuzzing des parseurs TS et ES, de l'analyseur TR 101 290, de la lecture des playlists HLS et
+//! de l'arbre des boîtes ISO BMFF (`cargo xtask fuzz`).
 //!
 //! Les cibles `cargo-fuzz` vivent dans `fuzz/` (hors workspace, nightly). La commande prépare un
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
 //! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
 //! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
 //! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax`, les
-//! playlists de test de `ma-hls` pour `hls_parse`),
+//! playlists de test de `ma-hls` pour `hls_parse`, la tête des MP4, MOV et fragments du corpus
+//! pour `bmff_parse`),
 //! lance `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
 //! plantage apparaît.
 
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 14] = [
+pub const TARGETS: [&str; 15] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -31,6 +32,7 @@ pub const TARGETS: [&str; 14] = [
     "syn_mpeg2",
     "es_syntax",
     "hls_parse",
+    "bmff_parse",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -437,6 +439,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     if target == "hls_parse" {
         return seed_hls(&crate::repo_root().join(HLS_FIXTURES), dest);
     }
+    if target == "bmff_parse" {
+        return seed_bmff(corpus, dest);
+    }
     if syn_source(target).is_some() {
         let public = crate::fetch::public_dir(None);
         return seed_syn(target, corpus, Some(&public), dest);
@@ -485,6 +490,133 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
         }
     }
     Ok(n)
+}
+
+/// Extensions des fichiers ISO BMFF du corpus (amorces de `bmff_parse`).
+const BMFF_EXTENSIONS: [&str; 4] = ["mp4", "mov", "m4s", "m4a"];
+
+/// Amorces de `bmff_parse` : les `SEED_BYTES` premiers et derniers octets de chaque MP4, MOV ou
+/// fragment du corpus (le `moov` d'un fichier sans `+faststart` est en fin), plus des boîtes
+/// construites ([`bmff_built_seeds`]).
+fn seed_bmff(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(corpus)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| BMFF_EXTENSIONS.iter().any(|x| e == *x))
+        })
+        .collect();
+    files.sort();
+    let mut n = 0;
+    for p in &files {
+        let (head, tail) = head_and_tail(p)?;
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        write_seed(dest, &name, &head)?;
+        n += 1;
+        if let Some(tail) = tail {
+            write_seed(dest, &format!("{name}.tail"), &tail)?;
+            n += 1;
+        }
+    }
+    for (name, bytes) in bmff_built_seeds() {
+        write_seed(dest, name, &bytes)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Les `SEED_BYTES` premiers octets de `path` et, s'il est plus long, ses `SEED_BYTES` derniers ;
+/// le reste du fichier n'est pas lu (un fichier du corpus peut peser des centaines de Mo).
+fn head_and_tail(path: &Path) -> std::io::Result<(Vec<u8>, Option<Vec<u8>>)> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut head = Vec::new();
+    (&mut f).take(SEED_BYTES as u64).read_to_end(&mut head)?;
+    if len <= SEED_BYTES as u64 {
+        return Ok((head, None));
+    }
+    f.seek(SeekFrom::Start(len - SEED_BYTES as u64))?;
+    let mut tail = Vec::with_capacity(SEED_BYTES);
+    f.take(SEED_BYTES as u64).read_to_end(&mut tail)?;
+    Ok((head, Some(tail)))
+}
+
+/// Boîtes construites que le corpus n'a pas : descriptions de son `QuickTime` v1 et v2, `meta`
+/// ISO et `QuickTime`, `uuid`, `largesize`, taille 0, `stsd` à plusieurs entrées.
+fn bmff_built_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use ma_testkit::bmff::BoxBuf;
+    let leaf = |kind: [u8; 4], n: usize| {
+        let mut b = BoxBuf::new(kind);
+        b.zeros(n);
+        b
+    };
+    let sound = |version: u16, extra: usize| {
+        let mut e = BoxBuf::new(*b"mp4a");
+        e.zeros(6).u16(1).u16(version).u16(0).u32(0);
+        e.u16(2).u16(16).u16(0xfffe).u16(0).u32(48_000 << 16);
+        for _ in 0..extra / 4 {
+            e.u32(0x400);
+        }
+        let mut wave = BoxBuf::new(*b"wave");
+        let mut frma = BoxBuf::new(*b"frma");
+        frma.fourcc(*b"mp4a");
+        wave.child(frma)
+            .child(leaf(*b"mp4a", 4))
+            .child(leaf(*b"esds", 20))
+            .child(BoxBuf::new([0; 4]));
+        e.child(wave);
+        let mut stsd = BoxBuf::full(*b"stsd", 0, 0);
+        stsd.u32(1).child(e);
+        let mut stbl = BoxBuf::new(*b"stbl");
+        stbl.child(stsd);
+        stbl.finish()
+    };
+    let meta = {
+        let mut iso = BoxBuf::full(*b"meta", 0, 0);
+        iso.child(leaf(*b"hdlr", 25));
+        let mut item = BoxBuf::new(*b"\xa9nam");
+        item.child(leaf(*b"data", 12));
+        let mut ilst = BoxBuf::new(*b"ilst");
+        ilst.child(item);
+        iso.child(ilst);
+        let mut qt = BoxBuf::new(*b"meta");
+        qt.child(leaf(*b"hdlr", 25)).child(leaf(*b"keys", 8));
+        let mut udta = BoxBuf::new(*b"udta");
+        udta.child(iso).child(qt);
+        let mut moov = BoxBuf::new(*b"moov");
+        moov.child(udta);
+        moov.finish()
+    };
+    let sizes = {
+        let mut uuid = BoxBuf::new(*b"uuid");
+        uuid.bytes(&[7; 16]).zeros(8);
+        let mut v = uuid.finish();
+        v.extend(leaf(*b"free", 8).large().finish());
+        v.extend(leaf(*b"mdat", 16).to_end().finish());
+        v
+    };
+    let entries = {
+        let mut avc = BoxBuf::new(*b"avc1");
+        avc.zeros(78)
+            .child(leaf(*b"avcC", 10))
+            .child(leaf(*b"pasp", 8));
+        let mut hvc = BoxBuf::new(*b"hvc1");
+        hvc.zeros(78).child(leaf(*b"hvcC", 23));
+        let mut stsd = BoxBuf::full(*b"stsd", 0, 0);
+        stsd.u32(3).child(avc).child(hvc).child(leaf(*b"evte", 8));
+        stsd.finish()
+    };
+    vec![
+        ("built_qt_sound_v1", sound(1, 16)),
+        ("built_qt_sound_v2", sound(2, 36)),
+        ("built_meta", meta),
+        ("built_sizes", sizes),
+        ("built_stsd_entries", entries),
+    ]
 }
 
 /// Préfixes des artefacts de plantage de libFuzzer (`-artifact_prefix` : `fuzz/artifacts/<cible>/`).
@@ -702,7 +834,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 14);
+        assert_eq!(TARGETS.len(), 15);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des
@@ -785,6 +917,33 @@ mod tests {
         assert_eq!(n, 4);
         assert_eq!(files.len(), 4);
         assert!(files.contains(&vec![SYN_SELECTOR, 0, 0, 1, 0x68, 0xEE]));
+    }
+
+    #[test]
+    fn bmff_seeds_read_head_and_tail_only() {
+        let dir = std::env::temp_dir().join(format!("ma-xtask-bmff-{}", std::process::id()));
+        let (corpus, dest) = (dir.join("c"), dir.join("d"));
+        std::fs::create_dir_all(&corpus).unwrap();
+        // Fichier de 2 × SEED_BYTES + 1000 octets, octet i = i mod 251.
+        let big: Vec<u8> = (0..2 * SEED_BYTES + 1000)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        std::fs::write(corpus.join("big.mp4"), &big).unwrap();
+        std::fs::write(corpus.join("small.m4s"), [1, 2, 3]).unwrap();
+        std::fs::write(corpus.join("other.ts"), [0x47]).unwrap();
+        let (head, tail) = head_and_tail(&corpus.join("big.mp4")).unwrap();
+        let n = seed("bmff_parse", &corpus, &dest).unwrap();
+        let read = |name: &str| std::fs::read(dest.join(name)).unwrap();
+        let (h, t, small) = (read("big.mp4"), read("big.mp4.tail"), read("small.m4s"));
+        let small_tail = dest.join("small.m4s.tail").exists();
+        let ts = dest.join("other.ts").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(head, big[..SEED_BYTES]);
+        assert_eq!(tail.as_deref(), Some(&big[big.len() - SEED_BYTES..]));
+        assert_eq!((h, t), (head, tail.unwrap()));
+        assert_eq!(small, [1, 2, 3]);
+        assert!(!small_tail && !ts);
+        assert_eq!(n, 3 + bmff_built_seeds().len());
     }
 
     #[test]

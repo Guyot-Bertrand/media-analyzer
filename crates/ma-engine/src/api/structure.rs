@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{AudioCodecName, CodecName, OttFormatName, RenditionKindName};
+use super::{AudioCodecName, BmffKindName, CodecName, OttFormatName, RenditionKindName};
 
 /// État agrégé d'un nœud (« Choix de conception ») : `Error` si un message d'erreur ou un
 /// indicateur en erreur concerne le nœud ou un descendant ; sinon `Warning` de même ; sinon
@@ -136,6 +136,43 @@ pub enum NodeKind {
         language: Option<String>,
         name: String,
         analyzed: bool,
+    },
+    /// Ajout v1 (M8b) : racine d'un fichier ISO BMFF (`bmff`) : forme, marques du `ftyp` (ou du
+    /// 1er `styp`), marque CMAF, nombre de fragments (fMP4) ; fragment seul : init manquant et
+    /// init suggéré (chemin).
+    Bmff {
+        kind: BmffKindName,
+        major_brand: Option<String>,
+        compatible: Vec<String>,
+        cmaf: bool,
+        fragments: Option<u32>,
+        init_missing: bool,
+        suggested_init: Option<String>,
+    },
+    /// Ajout v1 (M8b) : film (`moov`) : timescale et durée.
+    Movie {
+        timescale: u32,
+        duration_s: Option<f64>,
+    },
+    /// Ajout v1 (M8b) : segment d'initialisation `init:<index>` d'une variante fMP4 (URL
+    /// complète).
+    InitSegment {
+        index: u32,
+        uri: String,
+    },
+    /// Ajout v1 (M8b) : piste MP4 `track:<track_id>` : handler, codec (format de l'entrée),
+    /// langue, nature, vidéo indexée, chiffrement, échantillons lus, durée.
+    Track {
+        track_id: u32,
+        handler: String,
+        codec: Option<String>,
+        language: Option<String>,
+        kind: StreamKindName,
+        video: Option<u32>,
+        encrypted: bool,
+        #[ts(type = "number")]
+        samples: u64,
+        duration_s: Option<f64>,
     },
 }
 

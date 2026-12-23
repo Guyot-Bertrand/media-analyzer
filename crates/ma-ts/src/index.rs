@@ -136,7 +136,6 @@ use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObse
 use crate::packet::{AdaptationField, PacketFormat};
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
-use crate::segmap::SegCache;
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
@@ -528,7 +527,7 @@ impl VideoIndex {
         VideoIndex {
             pid,
             codec,
-            frames: FrameIndex::new(pid, RECORD_BYTES),
+            frames: FrameIndex::new(u32::from(pid), RECORD_BYTES),
             segments: Vec::new(),
             es_bytes: 0,
         }
@@ -803,7 +802,7 @@ pub struct TsIndex {
     /// Lectures en base faites par [`TsIndex::frame_at`] (diagnostic du coût).
     frame_reads: AtomicU64,
     /// Segments des pistes lus en base pour l'alignement, gardés par publication.
-    pub(crate) seg_cache: SegCache,
+    pub(crate) facts_cache: ma_align::FactsCache,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`TsIndex::pass_ended`]).
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
@@ -843,7 +842,7 @@ impl TsIndex {
             guard: Mutex::new(Weak::new()),
             cursors: Mutex::new(Vec::new()),
             frame_reads: AtomicU64::new(0),
-            seg_cache: SegCache::default(),
+            facts_cache: ma_align::FactsCache::default(),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             changed: Signal::new(),
@@ -944,12 +943,13 @@ impl TsIndex {
             None | Some(Detail::Absent) => return Ok(None),
             Some(Detail::Tail(row)) => row,
             // Validé selon l'écrivain : son absence est un invariant rompu, jamais « non publié ».
-            Some(Detail::Stored) => self.store.frame_row_on(lane, pid, decode_idx)?.ok_or(
-                StoreError::MissingFrameRow {
-                    track: pid,
+            Some(Detail::Stored) => self
+                .store
+                .frame_row_on(lane, u32::from(pid), decode_idx)?
+                .ok_or(StoreError::MissingFrameRow {
+                    track: u32::from(pid),
                     idx: decode_idx,
-                },
-            )?,
+                })?,
         };
         Record::from_bytes(&row)
             .map(|r| Some(r.au()))
@@ -1300,7 +1300,7 @@ impl TsIndex {
     /// base par la voie `lane`.
     fn start_offset(&self, lane: ReadLane, pid: u16, decode_idx: u32) -> Result<u64, StoreError> {
         let missing = StoreError::MissingFrameRow {
-            track: pid,
+            track: u32::from(pid),
             idx: decode_idx,
         };
         let row = match self.with_video(pid, |v| v.frames.detail(decode_idx)) {
@@ -1309,7 +1309,7 @@ impl TsIndex {
             Some(Detail::Stored) => {
                 self.frame_reads.fetch_add(1, Ordering::Relaxed);
                 self.store
-                    .frame_row_on(lane, pid, decode_idx)?
+                    .frame_row_on(lane, u32::from(pid), decode_idx)?
                     .ok_or(missing)?
             }
         };
@@ -1720,7 +1720,7 @@ impl EntryBuilder {
             check_cuts: false,
             last_pts,
             offset: None,
-            events: SyntaxEvents::new(codec, pid, Some(pid)),
+            events: SyntaxEvents::new(codec, u32::from(pid), Some(pid)),
         }
     }
 
@@ -3538,7 +3538,7 @@ impl<'o> Indexer<'o> {
             .zip(pids)
             .filter_map(|((i, b), pid)| {
                 let rows = b.rows();
-                Some((i, store.committed_frames(pid?), rows, b))
+                Some((i, store.committed_frames(u32::from(pid?)), rows, b))
             })
             .collect();
         let mut outgoing = Vec::with_capacity(committed.len());
@@ -3564,7 +3564,8 @@ impl<'o> Indexer<'o> {
     /// Envoie le détail publié à l'écrivain (peut attendre la file : jamais sous le verrou).
     fn send(&self, outgoing: Vec<Outgoing>) -> Result<(), StoreError> {
         for (pid, first, rows) in outgoing {
-            self.store().put_frames(pid, first, RECORD_BYTES, rows)?;
+            self.store()
+                .put_frames(u32::from(pid), first, RECORD_BYTES, rows)?;
         }
         Ok(())
     }
@@ -3585,7 +3586,7 @@ impl<'o> Indexer<'o> {
             .read()
             .videos
             .iter()
-            .map(|v| (v.pid, self.store().committed_frames(v.pid)))
+            .map(|v| (v.pid, self.store().committed_frames(u32::from(v.pid))))
             .collect();
         let epochs = self.epochs.take_delta();
         let rate = self.clock.median_rate_bps();
@@ -3627,7 +3628,7 @@ impl<'o> Indexer<'o> {
             .read()
             .videos
             .iter()
-            .map(|v| (v.pid, self.store().committed_frames(v.pid)))
+            .map(|v| (v.pid, self.store().committed_frames(u32::from(v.pid))))
             .collect();
         let mut sh = self.out.write();
         release(&mut sh, &committed);
@@ -7386,7 +7387,7 @@ mod tests {
                 level == SyntaxLevel::IndexOnly,
                 "{level:?}"
             );
-            let rows = out.store().param_sets_at(avc::PID, 5).unwrap();
+            let rows = out.store().param_sets_at(u32::from(avc::PID), 5).unwrap();
             assert_eq!(rows.len(), 2, "{level:?} {rows:?}");
             assert_eq!((rows[0].kind, rows[0].decode_idx), (ParamKind::Sps, 0));
             assert_eq!(
@@ -7411,7 +7412,7 @@ mod tests {
         let (idx, _, r, _) = run(ts.bytes());
         r.unwrap();
         assert_eq!(all(&idx, avc::PID).len(), 2);
-        let rows = idx.store().param_sets_at(avc::PID, 2).unwrap();
+        let rows = idx.store().param_sets_at(u32::from(avc::PID), 2).unwrap();
         let ids: Vec<(ParamKind, u8, u32)> =
             rows.iter().map(|r| (r.kind, r.id, r.decode_idx)).collect();
         assert_eq!(
@@ -7449,7 +7450,7 @@ mod tests {
                 .messages(&MessageFilter::default(), PageFrom::Start, 100)
                 .unwrap();
             let syn: Vec<_> = msgs.iter().filter(|m| m.family == Family::Syntax).collect();
-            let rows = store.param_sets_at(avc::PID, 0).unwrap();
+            let rows = store.param_sets_at(u32::from(avc::PID), 0).unwrap();
             assert_eq!(rows.len(), 2);
             if level == SyntaxLevel::Full {
                 let run = store.current_run(RunKind::Syntax).unwrap();

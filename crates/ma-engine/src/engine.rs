@@ -74,6 +74,10 @@ use crate::api::{
     ViewExport,
 };
 use crate::api::{AnalysisRef, RunState};
+use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
+use crate::api::{
+    BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
+};
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
 use crate::export;
@@ -102,7 +106,7 @@ use crate::transport::{self, TRACK_SLICE};
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
     "ts", "m2ts", "mts", "tts", "trp", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "mpv",
-    "es", "bin", "m3u8", "m3u",
+    "es", "bin", "m3u8", "m3u", "mp4", "m4v", "m4a", "mov", "m4s", "cmfv", "cmfa",
 ];
 /// Tranche d'attente de l'ouverture par le fil `ma-session` (la fermeture est vue entre deux).
 pub const OPEN_SLICE: Duration = Duration::from_millis(100);
@@ -1190,7 +1194,11 @@ fn index_work(
             // Lues après l'avancement : un index complet a déjà publié ses images et sa
             // structure finales.
             let frames = session::video_frames(media.as_ref());
-            let generation = media.ts_structure().map(|(_, g)| g);
+            // TS : génération de sa structure ; MP4 (M8b) : celle de la structure relevée.
+            let generation = media
+                .ts_structure()
+                .map(|(_, g)| g)
+                .or_else(|| media.bmff().map(|b| b.structure().1));
             let progressed = last.as_ref() != Some(&(p, frames.clone()));
             if progressed || generation != last_generation {
                 let d = session.lock();
@@ -1594,7 +1602,7 @@ impl Engine {
             "http" | "https" => {}
             _ => return Err(bad()),
         }
-        let shown = ma_open::ott::redact(&parsed);
+        let shown = ma_open::ott::shown_url(&parsed);
         let session = self.new_session(Path::new(&shown), false);
         let id = session.id;
         self.spawn_session(&session, move |core, s| core.follow_url(s, parsed));
@@ -1709,6 +1717,45 @@ impl Engine {
         Ok((media, state, video))
     }
 
+    /// Comme [`Self::ott_media`], un fMP4 local compris (ses fragments sont ses segments, M8b),
+    /// et le nom du fichier.
+    fn segment_media(&self, session: SessionId) -> Result<(OttMedia, String), ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        let name = s
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let d = s.lock();
+        let state = d.ott.as_ref().map(|c| Arc::clone(&c.state));
+        let video = d.video;
+        drop(d);
+        if media.ott().is_none() && crate::bmff::local_fragments(media.as_ref()).is_none() {
+            return Err(ott::not_ott());
+        }
+        Ok(((media, state, video), name))
+    }
+
+    /// Comme [`Self::ott_media`], un fichier MP4 seul compris (ses événements `emsg` et `emib`,
+    /// MP4.EVENT.01) : `Unsupported { NotOtt }` pour un autre format sans variante OTT.
+    fn event_media(&self, session: SessionId) -> Result<OttMedia, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        let d = s.lock();
+        let state = d.ott.as_ref().map(|c| Arc::clone(&c.state));
+        let video = d.video;
+        drop(d);
+        if media.ott().is_none() && !matches!(media.format(), ma_open::FormatKind::Bmff(_)) {
+            return Err(ott::not_ott());
+        }
+        Ok((media, state, video))
+    }
+
     /// Page de la table des segments de la variante ouverte (M8a, SEG.TABLE.01) : `count`
     /// lignes au plus (500) à partir du rang `from`. Lit la base (compteurs,
     /// événements, 1re image), donc différable (créneau `"segments"`).
@@ -1722,25 +1769,36 @@ impl Engine {
         from: u32,
         count: u32,
     ) -> Result<Reply<crate::api::SegmentPage>, ApiError> {
-        let reply = self.ott_media(session).and_then(|(media, state, video)| {
-            self.core.sched.query_api(
-                session,
-                "segments",
-                |value| JobResult::Segments { value },
-                JobResult::into_segments,
-                move |ctx| {
-                    let cancel = || ctx.cancel.is_cancelled();
-                    ott::segments(
-                        media.as_ref(),
-                        state.as_deref(),
-                        video,
-                        from,
-                        count,
-                        &cancel,
-                    )
-                },
-            )
-        });
+        let reply = self
+            .segment_media(session)
+            .and_then(|((media, state, video), name)| {
+                self.core.sched.query_api(
+                    session,
+                    "segments",
+                    |value| JobResult::Segments { value },
+                    JobResult::into_segments,
+                    move |ctx| {
+                        let cancel = || ctx.cancel.is_cancelled();
+                        // fMP4 local (M8b) : ses fragments.
+                        if crate::bmff::local_fragments(media.as_ref()).is_some() {
+                            return crate::bmff::fragment_segments(
+                                media.as_ref(),
+                                &name,
+                                (from, count),
+                                &cancel,
+                            );
+                        }
+                        ott::segments(
+                            media.as_ref(),
+                            state.as_deref(),
+                            video,
+                            from,
+                            count,
+                            &cancel,
+                        )
+                    },
+                )
+            });
         self.still_open(session)?;
         reply
     }
@@ -1755,39 +1813,451 @@ impl Engine {
         session: SessionId,
         segment: u32,
     ) -> Result<Reply<crate::api::SegmentDetail>, ApiError> {
-        let reply = self.ott_media(session).and_then(|(media, _, video)| {
+        let reply = self
+            .segment_media(session)
+            .and_then(|((media, _, video), _)| {
+                self.core.sched.query_api(
+                    session,
+                    "segment_detail",
+                    |value| JobResult::SegmentDetail { value },
+                    JobResult::into_segment_detail,
+                    move |ctx| {
+                        ott::segment_detail(media.as_ref(), video, segment, ctx.cancel.flag())
+                    },
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Média ISO BMFF ouvert de la session et la piste montrée (M8b).
+    fn bmff_media(
+        &self,
+        session: SessionId,
+    ) -> Result<(Arc<dyn MediaFile>, Option<u32>), ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        let video = s.lock().video;
+        crate::bmff::bmff_of(media.as_ref())?;
+        Ok((media, video))
+    }
+
+    /// Un niveau de l'arbre des boîtes (M8b, UI.BOX.01) : premier niveau de la portée `scope`
+    /// (`path` vide) ou filles de la boîte au chemin `path`, `MAX_BOX_PAGE` au plus. Lit des
+    /// en-têtes (jamais la charge d'un `mdat`), donc différable et annulable (créneau `"boxes"`).
+    /// `from` : à partir de la boîte de rang `from` du niveau (1er niveau au-delà de
+    /// `MAX_BOX_PAGE`, page d'un groupe de `box_groups`, `mfra` final).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotMp4 }`,
+    /// `InvalidRequest { segment }` (portée absente), `InvalidRequest { path }`, `Io`,
+    /// `Cancelled`, erreurs de la base.
+    pub fn boxes(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        path: Vec<u32>,
+        from: Option<u32>,
+    ) -> Result<Reply<BoxPage>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
             self.core.sched.query_api(
                 session,
-                "segment_detail",
-                |value| JobResult::SegmentDetail { value },
-                JobResult::into_segment_detail,
-                move |_ctx| ott::segment_detail(media.as_ref(), video, segment),
+                "boxes",
+                |value| JobResult::Boxes { value },
+                JobResult::into_boxes,
+                move |ctx| {
+                    crate::bmff::boxes(
+                        media.as_ref(),
+                        scope,
+                        (&path, from.unwrap_or(0)),
+                        ctx.cancel.flag(),
+                    )
+                },
             )
         });
         self.still_open(session)?;
         reply
     }
 
-    /// Page des événements (M8a, SEG.EVENT.01, SEG.EVENT.02) à partir du rang `from`, ceux du
-    /// segment `segment` s'il est donné (octets du segment et balises de sa playlist).
+    /// Détail de la boîte au chemin `path` (M8b, UI.BOX.01) par le registre et ses décodeurs :
+    /// nom, norme, champs, page `from..from + count` de sa table d'entrées, événements d'un
+    /// `emsg`, message placé à son offset (créneau `"box_detail"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }`,
-    /// `InvalidRequest { segment }`, erreurs de la base.
+    /// Comme [`Self::boxes`] ; `InvalidRequest { count }` au-delà de `MAX_BOX_ENTRIES`.
+    pub fn box_detail(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        path: Vec<u32>,
+        from: u64,
+        count: u32,
+    ) -> Result<Reply<BoxDetail>, ApiError> {
+        if count > crate::api::MAX_BOX_ENTRIES {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::Count,
+            });
+        }
+        let reply = self.bmff_media(session).and_then(|(media, video)| {
+            self.core.sched.query_api(
+                session,
+                "box_detail",
+                |value| JobResult::BoxDetail { value },
+                JobResult::into_box_detail,
+                move |ctx| {
+                    crate::bmff::box_detail(
+                        media.as_ref(),
+                        video,
+                        scope,
+                        &path,
+                        (from, count),
+                        ctx.cancel.flag(),
+                    )
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Octets de la boîte au chemin `path` (M8b) : `len` au plus (`MAX_BOX_BYTES_PAGE`) à
+    /// partir de `from` (depuis son 1er octet), en hexadécimal ; le début d'un `mdat` compris
+    /// (créneau `"box_bytes"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`] ; `InvalidRequest { len }` au-delà de `MAX_BOX_BYTES_PAGE`.
+    pub fn box_bytes(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        path: Vec<u32>,
+        from: u64,
+        len: u32,
+    ) -> Result<Reply<BoxBytes>, ApiError> {
+        if len > crate::api::MAX_BOX_BYTES_PAGE {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::Len,
+            });
+        }
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_bytes",
+                |value| JobResult::BoxBytes { value },
+                JobResult::into_box_bytes,
+                move |ctx| {
+                    crate::bmff::box_bytes(
+                        media.as_ref(),
+                        scope,
+                        &path,
+                        (from, len),
+                        ctx.cancel.flag(),
+                    )
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Carte des boîtes (M8b, G1, UI.BOX.01) : boîtes de 1er niveau de la portée `scope` et un
+    /// étage (filles) par boîte du chemin `path`, avec LED et nombre d'événements ; lit des
+    /// en-têtes, différable et annulable (créneau `"box_map"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_map(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        path: Vec<u32>,
+    ) -> Result<Reply<BoxMap>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_map",
+                |value| JobResult::BoxMap { value },
+                JobResult::into_box_map,
+                move |ctx| crate::bmff::box_map(media.as_ref(), scope, &path, ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Entrelacement des pistes dans le `mdat` d'un MP4 non fragmenté (M8b, G2) : octets par
+    /// piste et par tranche de `INTERLEAVE_SLICE_S`, d'après les tables lues par pages (jamais
+    /// le `mdat`) ; vide pour un fMP4 (créneau `"interleave"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotMp4 }`, `Io`,
+    /// `Cancelled`.
+    pub fn interleave(&self, session: SessionId) -> Result<Reply<Interleave>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "interleave",
+                |value| JobResult::Interleave { value },
+                JobResult::into_interleave,
+                move |ctx| crate::bmff::interleave(media.as_ref(), ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Frise des fragments (M8b, G3, MP4.PARSE.03) qui recoupent `from_s..to_s` : au plus
+    /// `MAX_TIMELINE_BLOCKS` blocs, agrégats au-delà (créneau `"fragment_timeline"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotMp4 }`,
+    /// `Cancelled`.
+    pub fn fragment_timeline(
+        &self,
+        session: SessionId,
+        from_s: Option<f64>,
+        to_s: Option<f64>,
+    ) -> Result<Reply<FragmentTimeline>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "fragment_timeline",
+                |value| JobResult::FragmentTimeline { value },
+                JobResult::into_fragment_timeline,
+                move |ctx| {
+                    crate::bmff::fragment_timeline(
+                        media.as_ref(),
+                        (from_s, to_s),
+                        ctx.cancel.flag(),
+                    )
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Groupes de l'arbre d'un fMP4 local (M8b, Q4 · B) : par heure puis par dix minutes
+    /// (`tfdt`), sinon par `BOX_GROUP_COUNT` fragments ; `group` : sous-groupes d'une heure
+    /// (créneau `"box_groups"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_groups(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        group: Option<u32>,
+    ) -> Result<Reply<BoxGroups>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_groups",
+                |value| JobResult::BoxGroups { value },
+                JobResult::into_box_groups,
+                move |ctx| crate::bmff::box_groups(media.as_ref(), scope, group, ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// « Aller à » (M8b) : chemin et place (offset, fragment) de la boîte la plus profonde qui
+    /// contient l'offset, ou du `moof` du fragment qui contient l'instant ; `None` hors de la
+    /// portée ou des fragments
+    /// (créneau `"box_goto"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_goto(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        target: BoxTarget,
+    ) -> Result<Reply<Option<BoxLocation>>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_goto",
+                |value| JobResult::BoxGoto { value },
+                JobResult::into_box_goto,
+                move |ctx| crate::bmff::box_goto(media.as_ref(), scope, target, ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Recherche des boîtes de type `kind` sur toute la portée (M8b), et seulement de celles
+    /// que vise un message si `with_message` : en-têtes seulement (jamais le `mdat`), au plus
+    /// `MAX_SEARCH_HITS` occurrences, page de `SEARCH_PAGE` chemins à partir de `from` ;
+    /// différée et annulable (créneau `"box_search"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_search(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        kind: Option<String>,
+        with_message: bool,
+        from: u32,
+    ) -> Result<Reply<BoxSearchPage>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_search",
+                |value| JobResult::BoxSearch { value },
+                JobResult::into_box_search,
+                move |ctx| {
+                    crate::bmff::box_search(
+                        media.as_ref(),
+                        scope,
+                        (kind.as_deref(), with_message, from),
+                        ctx.cancel.flag(),
+                    )
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Résumé d'un MP4 (M8b, MP4.OPEN.01) : forme, pistes (sans la pseudo-piste des
+    /// événements), fragments (créneau `"mp4_summary"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotMp4 }`.
+    pub fn mp4_summary(&self, session: SessionId) -> Result<Reply<Mp4Summary>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "mp4_summary",
+                |value| JobResult::Mp4Summary { value },
+                JobResult::into_mp4_summary,
+                move |_ctx| crate::bmff::summary(media.as_ref()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Rouvre le fragment seul de la session avec le segment d'initialisation `init` (chemin ou
+    /// URL ; M8b, MP4.FRAG.01, UI.MP4.FRAG.01) : init contrôlé et fragment ouvert dans une
+    /// nouvelle base (`Registry::open_with_init`) ; accepté, la session du fragment est fermée
+    /// et la nouvelle rendue (comme `analyze_variant`) ; refusé, la session du fragment reste
+    /// ouverte. Lit les têtes du fragment et de l'init avant de rendre la main.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotFragment }`,
+    /// `InvalidRequest { path }` (init vide ou URL illisible), `InitIncompatible`
+    /// (`mp4-init-incompatible`), `Io`, `Workspace`.
+    pub fn set_init_segment(&self, session: SessionId, init: &str) -> Result<SessionId, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        if media.bmff().is_none()
+            || crate::bmff::kind_of(media.as_ref()) != ma_open::BmffKind::Fragment
+        {
+            return Err(ApiError::Unsupported {
+                reason: UnsupportedReason::NotFragment,
+            });
+        }
+        drop(media);
+        let bad = || ApiError::InvalidRequest {
+            field: RequestField::Path,
+        };
+        let fragment = location_of(&s.path.to_string_lossy()).ok_or_else(bad)?;
+        let init = location_of(init).ok_or_else(bad)?;
+        // Résolveur choisi d'après le fragment seul : un fragment local peut désigner un init
+        // local ou distant ; la règle d'origine (fragment distant ⇒ pas d'init local, Ruling 11
+        // de M8a) est appliquée par `Registry::open_with_init`.
+        let remote = matches!(&fragment, Location::Url(u) if u.scheme() != "file");
+        let core = &self.core;
+        let workspace = core.session_workspace()?;
+        let locale = core.settings.get().ui.language.locale();
+        let store = workspace
+            .create_store(core.store_options(locale))
+            .map_err(|e| convert::workspace_error(&e))?;
+        let cache = match workspace.create_seg_cache() {
+            Ok(c) => c,
+            Err(e) => {
+                store.discard();
+                return Err(convert::workspace_error(&e));
+            }
+        };
+        let client = match core.http_client() {
+            Ok(c) => c,
+            Err(e) => {
+                store.discard();
+                return Err(e);
+            }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let input = VariantInput {
+            resolver: core.net_resolver(&client, &cancel, remote),
+            cache,
+            cancel,
+            workspace,
+            reconstructed: None,
+        };
+        let media: Arc<dyn MediaFile> = Arc::from(
+            core.registry()
+                .open_with_init(&fragment, &init, input, store)
+                .map_err(|e| convert::open_error(&e))?,
+        );
+        // La session du fragment a pu être fermée pendant le contrôle.
+        if let Err(e) = self.open_session(session) {
+            core.close_media(media.as_ref());
+            return Err(e);
+        }
+        let next = self.new_session_with(&s.path, false, None);
+        {
+            let mut d = next.lock();
+            d.search.created(locale);
+            d.net.register(&client);
+        }
+        let id = next.id;
+        self.spawn_session(&next, move |core, n| core.ready(n, media, None));
+        Ok(id)
+    }
+
+    /// Page des événements (M8a, SEG.EVENT.01, SEG.EVENT.02) à partir du rang `from`, ceux du
+    /// segment `segment` s'il est donné (octets du segment et balises de sa playlist) ; aussi
+    /// ceux d'un fichier MP4 seul (`emsg`, `emib`, MP4.EVENT.01 ; sans table, `segment` donné :
+    /// `Unsupported { NotOtt }`). Ordre `order` (Tâche 19) : par temps, `from` est un rang ;
+    /// `at_seq` (par temps) : page qui commence à cet événement, son rang dans `EventPage::from`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }` (ni
+    /// variante OTT ni MP4), `InvalidRequest { segment }`, erreurs de la base.
     pub fn events(
         &self,
         session: SessionId,
         from: u64,
         count: u32,
         segment: Option<u32>,
+        order: Option<crate::api::EventOrder>,
+        at_seq: Option<u64>,
     ) -> Result<Reply<crate::api::EventPage>, ApiError> {
-        let reply = self.ott_media(session).and_then(|(media, _, video)| {
+        let reply = self.event_media(session).and_then(|(media, _, video)| {
             self.core.sched.query_api(
                 session,
                 "events",
                 |value| JobResult::Events { value },
                 JobResult::into_events,
-                move |_ctx| ott::events(media.as_ref(), video, from, count, segment),
+                move |_ctx| {
+                    ott::events(
+                        media.as_ref(),
+                        video,
+                        (from, count),
+                        segment,
+                        (order.unwrap_or_default(), at_seq),
+                    )
+                },
             )
         });
         self.still_open(session)?;
@@ -2503,7 +2973,13 @@ impl Engine {
                             let segment = data.segment.as_ref().map(|b| b.index);
                             data.events =
                                 ott::frame_events(media.as_ref(), video, decode_idx, segment);
+                        } else if matches!(media.format(), ma_open::FormatKind::Bmff(_)) {
+                            // MP4 seul : événements `emsg`/`emib` par l'alignement (MP4.EVENT.01).
+                            data.events =
+                                ott::frame_events(media.as_ref(), video, decode_idx, None);
                         }
+                        // MP4 (M8b) : échantillon de l'image.
+                        data.mp4 = crate::bmff::sample_view(media.as_ref(), video, decode_idx);
                         Ok(data)
                     },
                 )
@@ -3272,6 +3748,20 @@ impl Drop for Engine {
         }
         self.core.reaper.stop(REAPER_STOP);
         self.core.settings.stop(SETTINGS_STOP);
+    }
+}
+
+/// Emplacement désigné par l'interface (M8b, `set_init_segment`) : URL `http(s)` ou `file`, ou
+/// chemin ; `None` pour une chaîne vide ou une URL `file` illisible.
+fn location_of(text: &str) -> Option<Location> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    match url::Url::parse(text) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => Some(Location::Url(u)),
+        Ok(u) if u.scheme() == "file" => u.to_file_path().ok().map(Location::File),
+        _ => Some(Location::File(PathBuf::from(text))),
     }
 }
 

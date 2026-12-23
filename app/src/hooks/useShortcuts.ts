@@ -2,14 +2,14 @@
 // quand le focus est dans un champ de saisie. Notation des touches : « Ctrl+Shift+O », « Alt+2 »,
 // « F8 », « Ctrl+, » ; un chiffre se reconnaît à sa touche physique (rangée du haut ou pavé
 // numérique), pour les claviers AZERTY où il demande Maj.
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 export interface Shortcut {
   keys: string;
   /** Exécution ; l'événement dit, par `repeat`, si la touche n'est qu'une répétition automatique. */
   run(e: KeyboardEvent): void;
-  /** Raccourci actif (vrai si absent). */
-  enabled?: () => boolean;
+  /** Raccourci actif (vrai si absent) ; `e` : la touche (élément d'origine, par exemple). */
+  enabled?: (e: KeyboardEvent) => boolean;
 }
 
 const MODIFIERS = new Set(["Ctrl", "Alt", "Shift"]);
@@ -60,8 +60,12 @@ function blockedByModal(target: EventTarget | null): boolean {
  * Raccourcis actifs tant que le composant est monté, et qu'aucun dialogue modal n'est ouvert. La
  * liste peut changer à chaque rendu (elle est relue à chaque touche) ; le premier raccourci reconnu
  * et actif est exécuté, et l'action par défaut du navigateur est empêchée.
+ *
+ * `scope` (vue Boîtes, M8b) : raccourcis d'une vue, actifs seulement quand le focus est dans son
+ * élément ; écoutés sur lui, ils passent avant ceux de la fenêtre (même touche ailleurs : celle de
+ * la fenêtre, par exemple `Ctrl+G` de l'image).
  */
-export function useShortcuts(list: Shortcut[]): void {
+export function useShortcuts(list: Shortcut[], scope?: RefObject<HTMLElement | null>): void {
   const current = useRef(list);
   // Mise à jour synchrone après le rendu (avant toute touche suivante) : un effet passif pouvait
   // laisser une touche exécuter le gestionnaire du rendu précédent sous charge.
@@ -71,14 +75,16 @@ export function useShortcuts(list: Shortcut[]): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || typing(e.target) || blockedByModal(e.target)) return;
-      const hit = current.current.find((s) => matchesKeys(s.keys, e) && (s.enabled?.() ?? true));
+      const hit = current.current.find((s) => matchesKeys(s.keys, e) && (s.enabled?.(e) ?? true));
       if (hit === undefined) return;
       e.preventDefault();
       hit.run(e);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    const target: HTMLElement | Window | null = scope === undefined ? window : scope.current;
+    if (target === null) return;
+    target.addEventListener("keydown", onKey as EventListener);
+    return () => target.removeEventListener("keydown", onKey as EventListener);
+  }, [scope]);
 }
 
 /** Notation affichée d'un raccourci : « Shift » traduit (« Maj » en français). */

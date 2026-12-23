@@ -60,7 +60,7 @@ fn index_file(name: &str) -> (TsIndex, VecSink) {
 
 /// Unités validées du PID, par rang.
 fn units(idx: &TsIndex, pid: u16) -> Vec<Unit> {
-    idx.store().units(pid, 0..u64::MAX).unwrap()
+    idx.store().units(u32::from(pid), 0..u64::MAX).unwrap()
 }
 
 /// PTS de présentation (flux, modulo 2^33) de l'image `pres` de la vidéo `pid`.
@@ -111,7 +111,7 @@ fn check_frames(name: &str, idx: &TsIndex, pid: u16, duration: u32) {
 /// Unités horodatées dans le repère de leur piste : `time = anchor + wrap_diff(pts33,
 /// anchor_raw33)` de leur segment de piste, dans ses bornes, et `seg_hint == seg`.
 fn check_in_track_frame(idx: &TsIndex, pid: u16) {
-    let segs = idx.store().track_segments(pid).unwrap();
+    let segs = idx.store().track_segments(u32::from(pid)).unwrap();
     for u in units(idx, pid) {
         let (Some(t), Some(seg), Some(p)) = (u.time, u.seg, u.pts33) else {
             panic!("{pid:#x} unité {} sans instant : {u:?}", u.seq);
@@ -152,7 +152,7 @@ fn audio_frames_match_ffprobe() {
 fn tracks_follow_the_pmt() {
     let (idx, _) = index_file("ts_tracks");
     let tracks = idx.tracks().unwrap();
-    let got: Vec<(u16, u16, u8, TrackKind, UnitKind)> = tracks
+    let got: Vec<(u32, u16, u8, TrackKind, UnitKind)> = tracks
         .iter()
         .map(|t| (t.pid, t.program, t.stream_type, t.kind, t.unit))
         .collect();
@@ -527,7 +527,7 @@ fn unrecognized_audio_falls_back_to_pes() {
     assert_eq!(tracks.len(), 1);
     assert_eq!(
         (tracks[0].pid, tracks[0].kind, tracks[0].unit),
-        (AC4, TrackKind::Audio(None), UnitKind::Pes)
+        (u32::from(AC4), TrackKind::Audio(None), UnitKind::Pes)
     );
     let got = units(&idx, AC4);
     assert_eq!(got.len(), 3);
@@ -627,7 +627,10 @@ fn units_never_wait_for_the_video() {
     assert!(got.iter().all(|u| u.seg == Some(0) && u.pts33.is_some()));
     assert!(got.windows(2).all(|w| w[1].time > w[0].time));
     check_in_track_frame(&idx, AUDIO);
-    assert_eq!(idx.store().track_segments(AUDIO).unwrap().len(), 1);
+    assert_eq!(
+        idx.store().track_segments(u32::from(AUDIO)).unwrap().len(),
+        1
+    );
 }
 
 #[test]
@@ -658,7 +661,7 @@ fn units_are_resolved_while_indexing() {
     check_in_track_frame(&idx, AUDIO);
     // Indexation finie : tout le dernier segment de la piste est définitif, jusqu'à la fin du
     // fichier.
-    let horizon = idx.store().unit_horizon(AUDIO).unwrap();
+    let horizon = idx.store().unit_horizon(u32::from(AUDIO)).unwrap();
     assert_eq!(
         horizon,
         TrackHorizon {
@@ -823,11 +826,15 @@ const TS_TRACKS_PIDS: [u16; 7] = [0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x1F
 fn track_segments_of_ts_tracks() {
     let (idx, _) = index_file("ts_tracks");
     for pid in TS_TRACKS_PIDS {
-        let segs = idx.store().track_segments(pid).unwrap();
+        let segs = idx.store().track_segments(u32::from(pid)).unwrap();
         assert_eq!(segs.len(), 1, "{pid:#x} : {segs:?}");
         let s = segs[0];
         let got = units(&idx, pid);
-        assert_eq!((s.pid, s.seg, s.end_offset), (pid, 0, None), "{pid:#x}");
+        assert_eq!(
+            (s.pid, s.seg, s.end_offset),
+            (u32::from(pid), 0, None),
+            "{pid:#x}"
+        );
         assert_eq!(s.first_offset, got[0].offset, "{pid:#x}");
         let times: Vec<i64> = got.iter().filter_map(|u| u.time).collect();
         assert_eq!(s.lo, *times.iter().min().unwrap(), "{pid:#x}");
@@ -857,7 +864,7 @@ fn track_segments_of_concatenated_copies() {
     let e1 = epochs[1].first_offset;
     assert!((cut..cut + 16 * 188).contains(&e1), "{e1} contre {cut}");
     for pid in TS_TRACKS_PIDS {
-        let segs = idx.store().track_segments(pid).unwrap();
+        let segs = idx.store().track_segments(u32::from(pid)).unwrap();
         let got = units(&idx, pid);
         if pid == 0x106 {
             // Section privée : une seule unité dans tout le fichier (dans la 1re copie ; la

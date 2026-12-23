@@ -1,20 +1,27 @@
 // Détail du segment choisi, sous la table (SegmentsView.dc.html, HANDOFF Q2) : en-tête (séquence,
-// URI entière sans identifiants, origine, taille et durée, « Aller à la 1re image », copie de
+// URI entière (identifiants compris), origine, taille et durée, « Aller à la 1re image », copie de
 // l'URL), paquets marquants d'un segment TS (PAT et PMT en tête, puis les paquets d'événements) et
-// événements du segment, ceux du manifeste marqués « manifeste » (`segment_detail`).
+// événements du segment, ceux du manifeste marqués « manifeste » (`segment_detail`). Segment fMP4
+// (M8b) : son arbre des boîtes à la place (BoxTree sans barre d'outils, premier niveau donné par
+// `segment_detail`), qui sert aussi une boîte demandée par le rapport dans ce segment.
 import type { EventView, SegmentView, SessionId } from "@contract";
-import { useState, type JSX } from "react";
+import { useCallback, useMemo, useState, type JSX } from "react";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { useApp } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
+import { BoxTree } from "../BoxTree/BoxTree";
 import { formatHex, formatPid } from "../../format/pid";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "./format";
 
-/** Source d'un événement : « manifeste, ligne 16 » (marqué) ou « segment · PID 0x01F4 ». */
+/**
+ * Source d'un événement : « manifeste, ligne 16 » (marqué), « segment · PID 0x01F4 » (TS),
+ * « segment · emsg » (boîte `emsg` d'un MP4) ou « segment · piste 2 » (`emib` d'une piste MP4) ;
+ * « fragment · … » pour un MP4 hors variante (aucun segment : dans une variante, chaque octet
+ * appartient à un segment).
+ */
 export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX.Element {
   const t = useT();
   if (e.source.type === "manifest") {
@@ -27,9 +34,16 @@ export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX
       </span>
     );
   }
+  const fragment = e.segment === null;
+  const text =
+    e.kind === "emsg"
+      ? t(fragment ? "seg-event-source-fragment-emsg" : "seg-event-source-emsg")
+      : e.kind === "emib"
+        ? t(fragment ? "seg-event-source-fragment-track" : "seg-event-source-track", { track: e.source.track })
+        : t("seg-event-source-segment", { pid: formatPid(e.source.track, upper) });
   return (
     <span className="sg-src" data-source="bytes">
-      {t("seg-event-source-segment", { pid: formatPid(e.source.track, upper) })}
+      {text}
     </span>
   );
 }
@@ -37,16 +51,19 @@ export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX
 /** Ce que dit un événement : schéma, valeur, identifiant (ce qui est connu). */
 export function eventSummary(e: EventView): string {
   const parts = [e.scheme, e.value, e.id === null ? null : `ID="${e.id}"`].filter((x): x is string => x !== null && x !== "");
-  return hideUserinfo(parts.join(" · "));
+  return parts.join(" · ");
 }
 
 export function SegmentDetail({
   session,
   segment,
+  local = false,
   onGo,
 }: {
   session: SessionId;
   segment: SegmentView | null;
+  /** fMP4 local : le détail d'un fragment est son arbre de boîtes (pas de paquets marquants). */
+  local?: boolean;
   onGo: () => void;
 }): JSX.Element {
   const t = useT();
@@ -56,11 +73,20 @@ export function SegmentDetail({
   const q = useEngineQuery("segment_detail", segment === null ? null : { session, segment: segment.index }, { attempt });
   const detail = valueOf(q);
   const [copied, setCopied] = useState<{ index: number; ok: boolean } | null>(null);
+  const store = useAppStore();
+  const boxTarget = useApp((s) => s.boxTarget);
+  // Piste montrée (track_ID d'une piste MP4) : seuls ses `trun` mènent à leurs images.
+  const pid = useApp((s) => s.selection.pid);
+  const video = useApp((s) => s.selection.video);
+  const trackVideo = useCallback((id: number) => (id === pid ? video : null), [pid, video]);
+  const served = useCallback(() => store.setState({ boxTarget: null }), [store]);
+  const segIndex = segment?.index ?? null;
+  const scope = useMemo(() => (segIndex === null ? null : ({ type: "segment", index: segIndex } as const)), [segIndex]);
 
   if (segment === null) {
     return (
       <section className="sg-detail" aria-label={t("seg-detail-label")} data-testid="seg-detail">
-        <span className="sg-detail-none">{t("seg-detail-none")}</span>
+        <span className="sg-detail-none">{t(local ? "seg-detail-none-boxes" : "seg-detail-none")}</span>
       </section>
     );
   }
@@ -87,6 +113,25 @@ export function SegmentDetail({
   let body: JSX.Element;
   if (shown === null) {
     body = q.status === "error" ? <ViewError error={q.error} onRetry={() => setAttempt((a) => a + 1)} /> : <LoadingState />;
+  } else if (shown.boxes !== undefined && scope !== null) {
+    const target = boxTarget !== null && boxTarget.scope.type === "segment" && boxTarget.scope.index === segment.index ? boxTarget : null;
+    body = (
+      <div className="sg-detail-boxes">
+        <BoxTree
+          key={segment.index}
+          session={session}
+          scope={scope}
+          rootLabel={uri.short}
+          initial={shown.boxes}
+          toolbar={false}
+          compact
+          trackVideo={trackVideo}
+          firstFrame={segment.first_frame}
+          target={target}
+          onTargetServed={served}
+        />
+      </div>
+    );
   } else {
     body = (
       <div className="sg-detail-body">
@@ -148,7 +193,7 @@ export function SegmentDetail({
   }
 
   return (
-    <section className="sg-detail" aria-label={t("seg-detail-label")} data-testid="seg-detail">
+    <section className={shown?.boxes !== undefined ? "sg-detail sg-detail--boxes" : "sg-detail"} aria-label={t("seg-detail-label")} data-testid="seg-detail">
       <div className="sg-detail-head">
         <span className="sg-detail-title">{t("seg-detail-title", { seq: formatInt(segment.seq, l) })}</span>
         <span className="sg-detail-uri mono" data-testid="seg-detail-uri">

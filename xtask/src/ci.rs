@@ -1,4 +1,12 @@
-//! Pipeline de vérification locale (`cargo xtask ci`), identique à celui de la CI.
+//! Pipeline de vérification locale (`cargo xtask ci`), identique à celui de la CI. Une partie
+//! seulement avec `--rust` ou `--ui` ; `--rerun-failed` relance les seuls tests en échec de la
+//! dernière passe ([`rerun`]).
+
+mod rerun;
+mod witness;
+
+pub(crate) use rerun::failures_recorded;
+use witness::{Part, PartRun, State, Witness};
 
 use crate::requirements::Level;
 use std::collections::BTreeMap;
@@ -545,6 +553,9 @@ fn steps<'a>(
                 features,
                 "--profile",
                 "ci",
+                // Tests en échec : le rapport lcov est quand même produit et la passe continue ;
+                // l'échec est lu dans le `JUnit` (`--rerun-failed` le relance).
+                "--ignore-run-fail",
                 "--lcov",
                 "--output-path",
                 lcov_arg,
@@ -569,12 +580,29 @@ fn test_env<'a>(env: &[(&'a str, &'a str)], work_dir: &'a str) -> Vec<(&'a str, 
         .collect()
 }
 
-/// Enchaîne les étapes ; s'arrête au premier échec. Renvoie `false` en cas d'échec.
-#[allow(clippy::too_many_lines)]
-pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let lcov = root.join("target/lcov.info");
-    let lcov_arg = lcov.to_string_lossy().into_owned();
+/// Partie de la passe lancée par `cargo xtask ci`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Toute la passe (sans option, ou `--rust --ui`).
+    All,
+    /// `--rust` : étapes `cargo`, tests sous couverture, seuil, fuzzing court.
+    Rust,
+    /// `--ui` : étapes de l'interface (celles de `ui check`).
+    Ui,
+    /// `--rerun-failed` : tests en échec de la dernière passe seulement ([`rerun`]).
+    RerunFailed,
+}
+
+/// Machine de la passe : feature `FFmpeg` de `ma-ffmpeg`, VPP présente, variables VA-API des
+/// tests.
+struct Machine {
+    features: String,
+    vpp: bool,
+    env: Vec<(&'static str, &'static str)>,
+}
+
+/// Version de `FFmpeg` et périphérique VA-API de la machine (affichés).
+fn machine() -> anyhow::Result<Machine> {
     let (version, feature) = libavcodec_feature()?;
     let features = format!("ma-ffmpeg/{feature}");
     println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
@@ -599,6 +627,15 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
             &[]
         }
     };
+    Ok(Machine {
+        features,
+        vpp,
+        env: env.to_vec(),
+    })
+}
+
+/// Dossier de travail SQLite des tests (`target/work`, 0700), créé au besoin.
+fn work_dir(root: &Path) -> anyhow::Result<String> {
     // Espace de travail SQLite des tests : dans `target/`, jamais dans le cache de l'utilisateur.
     // Dossier propre à la CI, mis en 0700 (jamais à travers un lien) : les tests ne dépendent
     // pas des comptes de la machine. En contrepartie, la CI n'exerce pas le cas d'un dossier en
@@ -615,23 +652,165 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         work_path.display()
     );
     std::fs::set_permissions(&work_path, std::fs::Permissions::from_mode(0o700))?;
-    let work_dir = work_path.to_string_lossy().into_owned();
+    Ok(work_path.to_string_lossy().into_owned())
+}
+
+/// Lance la partie `scope` de la passe et tient le témoin de passe ([`witness`]). Une étape
+/// hors tests en échec arrête la passe ; une étape de tests dont le fichier de résultats consigne
+/// les échecs la laisse continuer, pour que chaque partie lancée aille au bout. Renvoie `false`
+/// en cas d'échec. La traçabilité ne tourne que si tout est vert ; une partie seule (`Rust` ou
+/// `Ui`) la complète avec les résultats de l'autre si sa dernière passe est verte au
+/// commit `HEAD` (une relance verte ne compte pas), sinon l'annonce sans la lancer.
+pub fn run(root: &Path, scope: Scope, release: bool) -> anyhow::Result<bool> {
+    if scope == Scope::RerunFailed {
+        return rerun::run(root);
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let head = witness::head(root)?;
+    // Une passe complète repart d'un témoin vide : une partie qu'elle n'atteint pas est « non
+    // lancée », jamais celle d'une passe antérieure.
+    let mut w = if scope == Scope::All {
+        Witness::default()
+    } else {
+        Witness::load(root)?.unwrap_or_default()
+    };
+    // Une passe rouge ne doit pas laisser affichée la matrice d'une trace antérieure.
+    clear_trace(root)?;
+    let m = machine()?;
+    let mut green = true;
+    let start = |w: &mut Witness, p: Part| -> anyhow::Result<()> {
+        *w.part_mut(p) = Some(PartRun {
+            commit: head.clone(),
+            state: State::Running,
+        });
+        w.save(root)
+    };
+    if scope != Scope::Ui {
+        start(&mut w, Part::Rust)?;
+        let state = run_rust(root, &m)?;
+        w.set_state(root, Part::Rust, state.clone())?;
+        match state {
+            State::Failed { .. } => return Ok(false),
+            State::TestsFailed { .. } => green = false,
+            State::Passed | State::RerunPassed { .. } | State::Running => {}
+        }
+    }
+    let ui = if scope == Scope::Rust {
+        rerun::existing_ui_results(root)
+    } else {
+        start(&mut w, Part::Ui)?;
+        match crate::ui::run_ci(root, &m.features)? {
+            Err(step) => {
+                w.set_state(
+                    root,
+                    Part::Ui,
+                    State::Failed {
+                        step: step.to_owned(),
+                    },
+                )?;
+                return Ok(false);
+            }
+            Ok(r) => {
+                let state = if r.failed_tests.is_empty() {
+                    State::Passed
+                } else {
+                    green = false;
+                    State::TestsFailed {
+                        steps: r.failed_tests.iter().map(|s| (*s).to_owned()).collect(),
+                    }
+                };
+                w.set_state(root, Part::Ui, state)?;
+                r.files
+            }
+        }
+    };
+    if !green {
+        eprintln!(
+            "tests en échec (voir plus haut) : `cargo xtask ci --rerun-failed` les relance, puis \
+             recalcule la traçabilité"
+        );
+        return Ok(false);
+    }
+    if scope != Scope::All {
+        let other = if scope == Scope::Rust {
+            Part::Ui
+        } else {
+            Part::Rust
+        };
+        if !witness::usable(w.part(other), &head) {
+            println!(
+                "==> traçabilité : sans objet (l'autre partie n'a pas de passe verte au commit \
+                 HEAD : lancer `cargo xtask ci`)"
+            );
+            return Ok(true);
+        }
+        println!("==> traçabilité : résultats de l'autre partie repris de sa dernière passe verte");
+    }
+    let trace = trace_args(root, &ui, release);
+    let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
+    step("traçabilité", &cargo, &trace, root, &[])
+}
+
+/// Sorties de `cargo xtask trace` (dossier par défaut), relatives à la racine.
+const TRACE_OUT: &str = "target/trace";
+
+/// Efface les sorties de la traçabilité (`target/trace/`) : seule une trace de la passe ou de la
+/// relance en cours peut y être lue ensuite.
+fn clear_trace(root: &Path) -> anyhow::Result<()> {
+    let dir = root.join(TRACE_OUT);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// Étape des tests Rust (rapport `JUnit` et lcov).
+const TEST_STEP: &str = "tests + couverture";
+
+/// Partie Rust de la passe : étapes `cargo`, filtres des groupes de nextest, seuil de
+/// couverture, fuzzing court. Rend l'état de la partie pour le témoin.
+fn run_rust(root: &Path, m: &Machine) -> anyhow::Result<State> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let lcov = root.join("target/lcov.info");
+    let lcov_arg = lcov.to_string_lossy().into_owned();
+    // Aucun résultat d'une passe antérieure ne doit être lu pour celle-ci.
+    for f in [root.join(CI_JUNIT), lcov.clone()] {
+        if f.exists() {
+            std::fs::remove_file(&f)?;
+        }
+    }
+    let failed = |step: &str| State::Failed {
+        step: step.to_owned(),
+    };
+    let (features, vpp, env) = (&m.features, m.vpp, &m.env[..]);
+    let work_dir = work_dir(root)?;
     let test_env = test_env(env, &work_dir);
     let bench_features = format!("{features},ma-engine/bench");
-    let steps = steps(&features, &bench_features, &lcov_arg);
+    let steps = steps(features, &bench_features, &lcov_arg);
+    let mut tests_failed = false;
     for (name, args) in &steps {
-        let base = if *name == "tests + couverture" {
+        let base = if *name == TEST_STEP {
             &test_env[..]
         } else {
             env
         };
         let envs: Vec<(&str, &str)> = base.iter().chain(step_env(name)).copied().collect();
         if !step(name, &cargo, args, root, &envs)? {
-            return Ok(false);
+            return Ok(failed(name));
+        }
+        if *name == TEST_STEP {
+            if !root.join(CI_JUNIT).exists() {
+                eprintln!("échec de l'étape : {name} (pas de rapport {CI_JUNIT})");
+                return Ok(failed(name));
+            }
+            if failures_recorded(root, name) {
+                eprintln!("==> {name} : tests en échec, la passe continue");
+                tests_failed = true;
+            }
         }
     }
     if !check_serial_filters(root)? {
-        return Ok(false);
+        return Ok(failed("filtres des groupes de nextest"));
     }
 
     println!("==> seuil de couverture ({COVERAGE_THRESHOLD} %)");
@@ -655,20 +834,19 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
                 }
             }
         }
-        return Ok(false);
+        return Ok(failed("seuil de couverture"));
     }
 
     if !crate::fuzz::short_run(root)? {
-        return Ok(false);
+        return Ok(failed("fuzzing court"));
     }
-
-    let Some(ui) = crate::ui::run_ci(root, &features)? else {
-        return Ok(false);
-    };
-
-    let trace = trace_args(root, &ui, release);
-    let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
-    step("traçabilité", &cargo, &trace, root, &[])
+    Ok(if tests_failed {
+        State::TestsFailed {
+            steps: vec![TEST_STEP.to_owned()],
+        }
+    } else {
+        State::Passed
+    })
 }
 
 /// Arguments de `cargo xtask trace` : le `JUnit` des tests Rust, puis les résultats de l'interface

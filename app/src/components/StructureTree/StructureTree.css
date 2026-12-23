@@ -353,6 +353,13 @@
   color: var(--err);
 }
 
+/* Compteurs des messages d'un nœud MP4 (« 2 ● 1 ▲ »). */
+.st-count {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
 .st-row.st-analyzed .st-label {
   font-weight: 600;
 }

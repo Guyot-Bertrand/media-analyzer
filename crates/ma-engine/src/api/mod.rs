@@ -19,6 +19,8 @@
 //! `report_target` → `Option<FrameRef>` ; `set_settings` → `Settings`, comme `settings` ;
 //! `select_video`, `close`, `cancel_job` → `()`), et les octets hors JSON (`frame_pixels`, `syntax_bytes`).
 
+mod bmff;
+mod boxes;
 #[cfg(feature = "dispatch")]
 pub mod dispatch;
 mod error;
@@ -39,6 +41,17 @@ mod syntax;
 mod transport;
 pub mod ts;
 
+pub use bmff::{
+    BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
+    BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
+    Mp4FragmentSummary, Mp4Layout, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked,
+};
+pub use boxes::{
+    BOX_GROUP_COUNT, BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock,
+    BoxPlace, BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline,
+    INTERLEAVE_SLICE_S, Interleave, InterleaveSlice, MAX_INTERLEAVE_SLICES, MAX_SEARCH_HITS,
+    MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
+};
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
     UnsupportedReason,
@@ -77,17 +90,25 @@ pub use methods::{
     SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
     WorkspaceUsageRequest,
 };
+pub use methods::{
+    BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
+};
+pub use methods::{
+    BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
+    InterleaveRequest,
+};
 pub use ott::{
-    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
-    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
-    NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
+    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventOrder, EventPage,
+    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
+    ManifestText, NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
     RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName,
     SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow, VariantsSummary,
     WorkspaceUsageView,
 };
 pub use report::{
-    CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,
-    ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
+    BoxPosView, CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter,
+    ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
+    SegmentUnit, SegmentUnitKind,
 };
 pub use session::{
     Answer, ArrivalSource, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState,

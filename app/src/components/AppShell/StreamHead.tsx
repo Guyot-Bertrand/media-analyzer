@@ -7,6 +7,8 @@
 // entrelacé selon la convention EBU (« 1080i50 » : 50 trames/s) : `frame_rate` est en images/s
 // (H.264 : time_scale / (2 × num_units_in_tick) ; MPEG-2 : frame_rate_code), donc doublée ; en HEVC
 // elle est celle des images du VUI, qui sont des trames quand `field_seq_flag` vaut 1 : non doublée.
+// Piste MP4 (M8b, `Main.dc.html`) : « track 1 » à la place du PID, codec de la séquence lue, sinon
+// le type de l'entrée d'échantillon (`avc1`).
 import type { InterpView, SeqInfoView, StructureNode } from "@contract";
 import type { JSX } from "react";
 import { formatPid } from "../../format/pid";
@@ -18,9 +20,10 @@ import { useApp } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_SHORT_NAMES } from "../DataPanel/labels";
 import { Tooltip } from "../Tooltip/Tooltip";
 
-/** Nœud du flux `pid` dans l'arbre. */
+/** Nœud du flux `pid` dans l'arbre (piste MP4 : par son track_ID). */
 function streamNode(node: StructureNode, pid: number): StructureNode | null {
   if (node.kind.type === "stream" && node.kind.pid === pid) return node;
+  if (node.kind.type === "track" && node.kind.track_id === pid) return node;
   for (const child of node.children) {
     const found = streamNode(child, pid);
     if (found !== null) return found;
@@ -33,6 +36,7 @@ function codecOf(root: StructureNode | null, pid: number | null): string | null 
   if (root === null) return null;
   if (pid === null) return root.kind.type === "raw_es" ? CODEC_SHORT_NAMES[root.kind.codec] : null;
   const k = streamNode(root, pid)?.kind;
+  if (k?.type === "track") return k.codec;
   if (k?.type !== "stream") return null;
   if (k.codec !== null) return CODEC_SHORT_NAMES[k.codec];
   return k.kind.type === "audio" && k.kind.codec !== null ? AUDIO_CODEC_NAMES[k.kind.codec] : null;
@@ -65,10 +69,12 @@ export function StreamHead({ root, hexUpper }: { root: StructureNode | null; hex
   );
   const seq = valueOf(q)?.sequence ?? null;
   if (pid === null && video === null) return null;
-  const codec = codecOf(root, pid);
-  const parts: { text: string; mono: boolean; normative: boolean }[] = [];
-  if (pid !== null) parts.push({ text: formatPid(pid, hexUpper), mono: true, normative: true });
+  const track = root !== null && pid !== null && streamNode(root, pid)?.kind.type === "track";
   const show = video !== null ? seq : null;
+  // Piste MP4 : codec de la séquence lue (nom court), sinon celui de l'arbre (type d'entrée).
+  const codec = track && show !== null ? CODEC_SHORT_NAMES[show.codec] : codecOf(root, pid);
+  const parts: { text: string; mono: boolean; normative: boolean }[] = [];
+  if (pid !== null) parts.push({ text: track ? t("stream-head-track", { id: String(pid) }) : formatPid(pid, hexUpper), mono: true, normative: true });
   const profile = show?.profile ?? null;
   const interp = (v: InterpView): string => (v.type === "name" ? v.name : msg(v.message));
   const codecText = [codec, profile === null ? null : interp(profile)].filter((x) => x !== null && x !== "").join(" ");

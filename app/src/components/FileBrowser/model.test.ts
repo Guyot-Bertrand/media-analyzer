@@ -1,3 +1,4 @@
+import { covers } from "../../test/covers";
 import { describe, expect, test } from "vitest";
 import type { DirEntry } from "../../api/types";
 import {
@@ -25,10 +26,17 @@ describe("FileBrowser model", () => {
   test("openable extensions include remembered ones", () => {
     expect(isOpenable("a.TS", [])).toBe(true);
     expect(isOpenable("clip.264", [])).toBe(true);
-    expect(isOpenable("film.mp4", [])).toBe(false);
+    expect(isOpenable("film.xyz", [])).toBe(false);
     expect(isOpenable("film.xyz", ["xyz"])).toBe(true);
     expect(isOpenable("film.xyz", [".XYZ"])).toBe(true);
     expect(isOpenable("noext", [])).toBe(false);
+  });
+
+  test("mp4_mov_fmp4_and_hls_are_openable_by_default", () => {
+    covers("UI.OPEN.01");
+    for (const name of ["film.mp4", "clip.MOV", "a.m4a", "b.m4v", "seg_042.m4s", "v.cmfv", "a.cmfa", "master.m3u8", "init.mp4"]) {
+      expect(isOpenable(name, [])).toBe(true);
+    }
   });
 
   test("filter hides hidden and non openable files unless asked", () => {

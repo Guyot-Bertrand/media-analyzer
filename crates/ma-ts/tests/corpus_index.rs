@@ -121,13 +121,31 @@ fn pres_pts(idx: &TsIndex, pid: u16) -> Vec<i64> {
     by_pres.into_iter().map(Option::unwrap).collect()
 }
 
-/// Noms du manifeste (lignes `name = "…"`).
+/// Valeur de la clé `key` (ligne `key = "…"`) d'un bloc `[[file]]` du manifeste.
+fn manifest_value<'a>(block: &'a str, key: &str) -> Option<&'a str> {
+    block.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix(key)?
+            .trim_start()
+            .strip_prefix("= \"")?
+            .strip_suffix('"')
+    })
+}
+
+/// Noms du manifeste (lignes `name = "…"`) des fichiers TS : conteneur déclaré par l'extension
+/// du fichier (`file = "….ts"`) ; les ES bruts, MP4/MOV/fMP4 (M8b) et sources HLS n'en sont
+/// pas.
 fn corpus_names() -> Vec<String> {
     let text = include_str!("../../../corpus/manifest.toml");
     text.split("[[file]]")
         .skip(1)
-        // Les ES bruts (feature `raw_es`) ne sont pas des TS.
-        .filter(|block| !block.contains("\"raw_es\""))
+        .filter(|block| {
+            manifest_value(block, "file").is_some_and(|f| {
+                std::path::Path::new(f)
+                    .extension()
+                    .is_some_and(|x| x == "ts")
+            })
+        })
         // Les fichiers à défauts injectés (`tr_injected`, M3) sont jugés par l'oracle TR 101 290
         // (attendus du manifeste), pas par ces contrôles d'indexation sur un TS sain.
         .filter(|block| !block.contains("\"tr_injected\""))
@@ -137,12 +155,7 @@ fn corpus_names() -> Vec<String> {
         // Les sources HLS (feature `hls`, M8a) sont des dossiers de segments servis par HTTP :
         // leurs segments sont indexés par le moteur OTT (`ma-engine`, e2e `hls.spec.ts`).
         .filter(|block| !block.contains("\"hls\""))
-        .filter_map(|block| {
-            let line = block
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("name = \""))?;
-            line.strip_suffix('"').map(str::to_owned)
-        })
+        .filter_map(|block| manifest_value(block, "name").map(str::to_owned))
         .collect()
 }
 
@@ -970,8 +983,8 @@ fn final_flush_leaves_no_gap_and_no_tail() {
                 .with_video(pid, |v| (v.published(), v.pending_bytes()))
                 .unwrap();
             assert!(n > 0, "{name} {pid:#x}");
-            assert_eq!(store.frame_gaps(pid), 0, "{name} {pid:#x}");
-            assert_eq!(store.committed_frames(pid), n, "{name} {pid:#x}");
+            assert_eq!(store.frame_gaps(u32::from(pid)), 0, "{name} {pid:#x}");
+            assert_eq!(store.committed_frames(u32::from(pid)), n, "{name} {pid:#x}");
             assert_eq!(pending, 0, "{name} {pid:#x}");
         }
     }
@@ -1010,8 +1023,12 @@ fn mpts_long_memory_is_bounded() {
             .unwrap();
         assert!(n >= 89_000, "{pid:#x} : {n} images");
         assert!(heap / n as usize <= 16, "{pid:#x} : {heap} / {n}");
-        assert_eq!((pending, out.store().frame_gaps(pid)), (0, 0), "{pid:#x}");
-        assert_eq!(out.store().committed_frames(pid), n, "{pid:#x}");
+        assert_eq!(
+            (pending, out.store().frame_gaps(u32::from(pid))),
+            (0, 0),
+            "{pid:#x}"
+        );
+        assert_eq!(out.store().committed_frames(u32::from(pid)), n, "{pid:#x}");
     }
     eprintln!(
         "mpts_long : VmHWM {} → {} Mio (+{} Mio)",
@@ -1056,8 +1073,8 @@ fn param_sets_are_stored_with_their_frame() {
     let pid = main_video(&r.index);
     assert_eq!(entries(&r.index, pid).len(), 250);
     let store = r.index.store();
-    let first = store.param_sets_at(pid, 0).unwrap();
-    assert_eq!(first, store.param_sets_at(pid, 249).unwrap());
+    let first = store.param_sets_at(u32::from(pid), 0).unwrap();
+    assert_eq!(first, store.param_sets_at(u32::from(pid), 249).unwrap());
     let kinds: Vec<_> = first.iter().map(|p| (p.kind, p.id, p.decode_idx)).collect();
     assert_eq!(
         kinds,

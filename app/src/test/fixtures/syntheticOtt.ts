@@ -2,7 +2,7 @@
 // variantes (4 variantes dont une injoignable, 2 rendus audio) et alignement des segments.
 import type { AlignmentPage, EventView, ManifestLine, ManifestText, SegmentView, VariantsSummary } from "@contract";
 
-/** Segment synthétique de rang `i` (URI avec identifiants : ils ne doivent jamais apparaître). */
+/** Segment synthétique de rang `i` (URI avec identifiants : montrés tels quels). */
 export function syntheticSegment(i: number, over: Partial<SegmentView> = {}): SegmentView {
   return {
     index: i,

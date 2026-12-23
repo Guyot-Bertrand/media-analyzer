@@ -81,6 +81,9 @@ pub(crate) fn root(kind: FormatKind) -> RootInfo {
         RootKind::Other(name) => RootInfo::Other {
             name: name.to_owned(),
         },
+        RootKind::Bmff { kind } => RootInfo::Bmff {
+            kind: crate::bmff::kind_name(kind),
+        },
         // `RootKind` est `#[non_exhaustive]` (M8).
         _ => RootInfo::Other {
             name: String::new(),
@@ -107,8 +110,8 @@ pub(crate) fn param(p: &Param) -> ParamValue {
         Param::Int(v) => ParamValue::Int(*v),
         Param::UInt(v) => ParamValue::UInt(*v),
         Param::Pid(v) => ParamValue::Pid(*v),
-        // Vers l'UI : jamais d'identifiants d'URL, quelle que soit l'origine du message.
-        Param::Text(v) => ParamValue::Text(ma_core::mask_userinfo(v).into_owned()),
+        // Vers l'UI tel quel, identifiants d'URL compris (décision du porteur du 2026-12-22).
+        Param::Text(v) => ParamValue::Text(v.clone()),
     }
 }
 
@@ -502,9 +505,26 @@ fn pts_order(o: PtsOrder) -> PtsOrderName {
     }
 }
 
-fn audio_codec(c: AudioCodec) -> AudioCodecName {
+/// Refus d'un segment d'initialisation désigné : `mp4-init-incompatible`, raison, piste, taille
+/// et limite (0 si la raison n'en cite pas).
+pub(crate) fn init_incompatible(m: &ma_open::InitMismatch) -> ApiError {
+    ApiError::InitIncompatible {
+        message: MsgRef::with(
+            ma_open::MP4_INIT_INCOMPATIBLE,
+            vec![
+                ("reason", ParamValue::Text(m.reason().to_owned())),
+                ("track", ParamValue::UInt(u64::from(m.track().unwrap_or(0)))),
+                ("size", ParamValue::UInt(m.size_limit().map_or(0, |s| s.0))),
+                ("limit", ParamValue::UInt(m.size_limit().map_or(0, |s| s.1))),
+            ],
+        ),
+    }
+}
+
+pub(crate) fn audio_codec(c: AudioCodec) -> AudioCodecName {
     match c {
         AudioCodec::AacAdts => AudioCodecName::AacAdts,
+        AudioCodec::Aac => AudioCodecName::Aac,
         AudioCodec::AacLatm => AudioCodecName::AacLatm,
         AudioCodec::Ac3 => AudioCodecName::Ac3,
         AudioCodec::Eac3 => AudioCodecName::Eac3,
@@ -569,6 +589,7 @@ fn unit(u: &Unit) -> UnitView {
         kind: unit_kind(u.kind),
         time_kind: time_kind(u.time_kind),
         pts33: u.pts33,
+        raw_time: u.raw_time,
         duration: u.duration,
         time: u.time,
         seg: u.seg,
@@ -933,6 +954,8 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
         },
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
         OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
+        // Segment d'initialisation désigné refusé (`Engine::set_init_segment`, M8b).
+        OpenError::InitIncompatible(m) => init_incompatible(m),
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),
         OpenError::Io(e) => io_error(e),
         OpenError::Workspace(e) => workspace_error(e),
@@ -1385,6 +1408,7 @@ mod tests {
             kind,
             time_kind,
             pts33: Some(9),
+            raw_time: None,
             duration: None,
             time: None,
             seg: None,
@@ -1469,6 +1493,7 @@ mod tests {
             audio_codec(AudioCodec::AacLatm),
             audio_codec(AudioCodec::Ac3),
             audio_codec(AudioCodec::MpegAudio),
+            audio_codec(AudioCodec::Aac),
         ];
         assert_eq!(
             names,
@@ -1476,7 +1501,8 @@ mod tests {
                 AudioCodecName::AacAdts,
                 AudioCodecName::AacLatm,
                 AudioCodecName::Ac3,
-                AudioCodecName::MpegAudio
+                AudioCodecName::MpegAudio,
+                AudioCodecName::Aac
             ]
         );
         assert_eq!(unit_kind(UnitKind::AudioFrame), UnitKindName::AudioFrame);

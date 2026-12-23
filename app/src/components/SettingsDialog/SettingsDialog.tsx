@@ -103,8 +103,8 @@ export function SettingsDialog({
         () => {
           const s = store.getState();
           if (!live.current || s.settings === null) return;
-          const { density, themeFollowsSystem, syntaxHex } = s.prefs;
-          setLoaded({ base: s.settings, draft: draftOf(s.settings, { density, themeFollowsSystem, syntaxHex }) });
+          const { density, themeFollowsSystem, syntaxHex, forgetUrlCredentials } = s.prefs;
+          setLoaded({ base: s.settings, draft: draftOf(s.settings, { density, themeFollowsSystem, syntaxHex, forgetUrlCredentials }) });
         },
         (e: unknown) => {
           if (live.current) setLoadFailure(asFailure(e));

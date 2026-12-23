@@ -1,0 +1,2490 @@
+{
+  "api_version": 1,
+  "calls": [
+    {
+      "method": "session",
+      "request": {},
+      "response": {"error": null, "file": null, "session": null, "state": "idle", "suggested": null}
+    },
+    {
+      "method": "set_settings",
+      "request": {
+        "expected": null,
+        "settings": {
+          "analysis": {"launch": "always"},
+          "formats": {
+            "extensions": {}
+          },
+          "logs": null,
+          "network": null,
+          "ott": null,
+          "report": {"mute_after": 1000},
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 1},
+          "workspace": null
+        }
+      },
+      "response": {
+        "analysis": {"launch": "always"},
+        "formats": {
+          "extensions": {}
+        },
+        "logs": null,
+        "network": null,
+        "ott": null,
+        "report": {"mute_after": 1000},
+        "tr101290": {
+          "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+          "ignore_tei": false,
+          "mean_rate_window_s": 60,
+          "pat_interval_ms": 500,
+          "pcr_accuracy_ns": 500,
+          "pcr_discontinuity_ms": 100,
+          "pcr_interval_ms": 40,
+          "pid_missing_all_streams": false,
+          "pid_missing_ms": 5000,
+          "pmt_interval_ms": 500,
+          "pts_interval_ms": 700
+        },
+        "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+        "version": 1,
+        "video": {"hw_decode": "off", "jump_gops": 1},
+        "workspace": null
+      }
+    },
+    {
+      "method": "open",
+      "request": {"format": null, "path": "fmp4_ref.mp4", "remember": null},
+      "response": 1
+    },
+    {
+      "method": "session",
+      "request": {},
+      "response": {
+        "error": null,
+        "file": {
+          "index": {"bytes_done": 1332091, "bytes_total": 1332091, "cancelled": false, "complete": true},
+          "name": "fmp4_ref.mp4",
+          "path": "fmp4_ref.mp4",
+          "root": {"kind": "fragmented", "type": "bmff"},
+          "size": 1332091,
+          "video": 1,
+          "videos": [
+            {"codec": "h264", "program": null, "published": 250, "video": 1}
+          ]
+        },
+        "session": 1,
+        "state": "ready",
+        "suggested": null
+      }
+    },
+    {
+      "method": "settings",
+      "request": {},
+      "response": {
+        "analysis": {"launch": "always"},
+        "formats": {
+          "extensions": {}
+        },
+        "logs": null,
+        "network": null,
+        "ott": null,
+        "report": {"mute_after": 1000},
+        "tr101290": {
+          "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+          "ignore_tei": false,
+          "mean_rate_window_s": 60,
+          "pat_interval_ms": 500,
+          "pcr_accuracy_ns": 500,
+          "pcr_discontinuity_ms": 100,
+          "pcr_interval_ms": 40,
+          "pid_missing_all_streams": false,
+          "pid_missing_ms": 5000,
+          "pmt_interval_ms": 500,
+          "pts_interval_ms": 700
+        },
+        "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+        "version": 1,
+        "video": {"hw_decode": "off", "jump_gops": 1},
+        "workspace": null
+      }
+    },
+    {
+      "method": "jobs",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "value": {
+          "jobs": [
+            {
+              "error": null,
+              "job": 1,
+              "kind": "index",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [],
+              "session": 1,
+              "state": "done",
+              "step": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "analyses",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "value": {
+          "analyses": [
+            {"auto": true, "available": false, "current": null, "kind": "tr101290"},
+            {"auto": true, "available": false, "current": null, "kind": "bitrate"},
+            {"auto": true, "available": false, "current": null, "kind": "syntax"}
+          ]
+        }
+      }
+    },
+    {
+      "method": "structure",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "generation": 14,
+          "root": {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [],
+                    "errors": 0,
+                    "id": "track:1",
+                    "kind": {
+                      "codec": "avc1",
+                      "duration_s": 10.0,
+                      "encrypted": false,
+                      "handler": "vide",
+                      "kind": {"type": "video"},
+                      "language": "und",
+                      "samples": 250,
+                      "track_id": 1,
+                      "type": "track",
+                      "video": 1
+                    },
+                    "state": "ok",
+                    "warnings": 0
+                  },
+                  {
+                    "children": [],
+                    "errors": 0,
+                    "id": "track:2",
+                    "kind": {
+                      "codec": "mp4a",
+                      "duration_s": 10.021333333333333,
+                      "encrypted": false,
+                      "handler": "soun",
+                      "kind": {"codec": "aac", "type": "audio"},
+                      "language": "und",
+                      "samples": 470,
+                      "track_id": 2,
+                      "type": "track",
+                      "video": null
+                    },
+                    "state": "ok",
+                    "warnings": 0
+                  }
+                ],
+                "errors": 0,
+                "id": "moov",
+                "kind": {"duration_s": 10.021333333333333, "timescale": 1000, "type": "movie"},
+                "state": "ok",
+                "warnings": 0
+              }
+            ],
+            "errors": 0,
+            "id": "bmff",
+            "kind": {
+              "cmaf": false,
+              "compatible": ["iso5", "iso6", "mp41"],
+              "fragments": 10,
+              "init_missing": false,
+              "kind": "fragmented",
+              "major_brand": "iso5",
+              "suggested_init": null,
+              "type": "bmff"
+            },
+            "state": "ok",
+            "warnings": 0
+          }
+        }
+      }
+    },
+    {
+      "method": "frames_window",
+      "request": {"count": 10, "mode": "all", "pres_idx": 0, "session": 1, "video": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "items": [
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 0,
+              "dts": 0,
+              "fields": 1,
+              "leading": "none",
+              "offset": 2200,
+              "packet": null,
+              "param_sets": ["sps", "pps", "sei"],
+              "picture": "I",
+              "pres_idx": 0,
+              "pts": 7200,
+              "pts_estimated": false,
+              "rap": {"type": "idr"},
+              "size": 7785
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 2,
+              "dts": 7200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 15210,
+              "packet": null,
+              "param_sets": [],
+              "picture": "B",
+              "pres_idx": 1,
+              "pts": 10800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 2845
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 3,
+              "dts": 10800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 18055,
+              "packet": null,
+              "param_sets": [],
+              "picture": "B",
+              "pres_idx": 2,
+              "pts": 14400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 2503
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 1,
+              "dts": 3600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 9985,
+              "packet": null,
+              "param_sets": [],
+              "picture": "P",
+              "pres_idx": 3,
+              "pts": 18000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 5225
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 5,
+              "dts": 18000,
+              "fields": 1,
+              "leading": "none",
+              "offset": 24279,
+              "packet": null,
+              "param_sets": [],
+              "picture": "B",
+              "pres_idx": 4,
+              "pts": 21600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 2687
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 6,
+              "dts": 21600,
+              "fields": 1,
+              "leading": "none",
+              "offset": 26966,
+              "packet": null,
+              "param_sets": [],
+              "picture": "B",
+              "pres_idx": 5,
+              "pts": 25200,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 2061
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 4,
+              "dts": 14400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 20558,
+              "packet": null,
+              "param_sets": [],
+              "picture": "P",
+              "pres_idx": 6,
+              "pts": 28800,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 3721
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 8,
+              "dts": 28800,
+              "fields": 1,
+              "leading": "none",
+              "offset": 34257,
+              "packet": null,
+              "param_sets": [],
+              "picture": "B",
+              "pres_idx": 7,
+              "pts": 32400,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 2528
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 9,
+              "dts": 32400,
+              "fields": 1,
+              "leading": "none",
+              "offset": 36785,
+              "packet": null,
+              "param_sets": [],
+              "picture": "B",
+              "pres_idx": 8,
+              "pts": 36000,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 2821
+            },
+            {
+              "damaged": false,
+              "decodable": true,
+              "decode_idx": 7,
+              "dts": 25200,
+              "fields": 1,
+              "leading": "none",
+              "offset": 29027,
+              "packet": null,
+              "param_sets": [],
+              "picture": "P",
+              "pres_idx": 9,
+              "pts": 39600,
+              "pts_estimated": false,
+              "rap": {"type": "none"},
+              "size": 5230
+            }
+          ],
+          "mode": "all",
+          "published": 250,
+          "video": 1
+        }
+      }
+    },
+    {
+      "method": "frame_data",
+      "request": {"decode_idx": 0, "session": 1, "video": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "entry": {
+            "decode_idx": 0,
+            "leading": "none",
+            "picture": "I",
+            "pres_idx": 0,
+            "rap": {"type": "idr"},
+            "time": 0
+          },
+          "grids": [
+            {
+              "block": 16,
+              "height_blocks": 23,
+              "shape": "runs",
+              "slices": [
+                {
+                  "dependent_segments": 0,
+                  "first_block": 0,
+                  "index": 0,
+                  "picture": "I",
+                  "runs": [
+                    {"x0": 0, "x1": 40, "y": 0},
+                    {"x0": 0, "x1": 40, "y": 1},
+                    {"x0": 0, "x1": 40, "y": 2},
+                    {"x0": 0, "x1": 40, "y": 3},
+                    {"x0": 0, "x1": 40, "y": 4},
+                    {"x0": 0, "x1": 40, "y": 5},
+                    {"x0": 0, "x1": 40, "y": 6},
+                    {"x0": 0, "x1": 40, "y": 7},
+                    {"x0": 0, "x1": 40, "y": 8},
+                    {"x0": 0, "x1": 40, "y": 9},
+                    {"x0": 0, "x1": 40, "y": 10},
+                    {"x0": 0, "x1": 40, "y": 11},
+                    {"x0": 0, "x1": 40, "y": 12},
+                    {"x0": 0, "x1": 40, "y": 13},
+                    {"x0": 0, "x1": 40, "y": 14},
+                    {"x0": 0, "x1": 40, "y": 15},
+                    {"x0": 0, "x1": 40, "y": 16},
+                    {"x0": 0, "x1": 40, "y": 17},
+                    {"x0": 0, "x1": 40, "y": 18},
+                    {"x0": 0, "x1": 40, "y": 19},
+                    {"x0": 0, "x1": 40, "y": 20},
+                    {"x0": 0, "x1": 40, "y": 21},
+                    {"x0": 0, "x1": 40, "y": 22}
+                  ],
+                  "slice_group": null
+                }
+              ],
+              "structure": "frame",
+              "width_blocks": 40
+            }
+          ],
+          "mp4": {"chunk": null, "cts_offset": 1024, "dts": 0, "fragment": 0, "offset": 2200, "sample": 1, "size": 7785, "timescale": 12800, "track_id": 1},
+          "pic": {
+            "afd": null,
+            "nal_unit_name": "IDR slice",
+            "nal_unit_type": 5,
+            "param_sets": ["sps", "pps", "sei"],
+            "picture": "I",
+            "scan": "progressive",
+            "slices": 1,
+            "structure": "frame",
+            "temporal_reference": null,
+            "tiles": null,
+            "timecode": null
+          },
+          "poc": 0,
+          "sequence": {
+            "bit_depth_chroma": 8,
+            "bit_depth_luma": 8,
+            "chroma": "c420",
+            "codec": "h264",
+            "coded_height": 368,
+            "coded_width": 640,
+            "ctb_size": null,
+            "dar": {"den": 9, "num": 16},
+            "frame_rate": {"den": 1, "num": 25},
+            "height": 360,
+            "level": {
+              "message": {
+                "id": "syn-level",
+                "params": [
+                  [
+                    "major",
+                    {"type": "int", "value": 3}
+                  ],
+                  [
+                    "minor",
+                    {"type": "int", "value": 0}
+                  ]
+                ]
+              },
+              "type": "msg"
+            },
+            "profile": {"name": "High", "type": "name"},
+            "sar": {"den": 1, "num": 1},
+            "scan": "progressive",
+            "tier": null,
+            "width": 640
+          },
+          "size": 7823,
+          "tiles": null,
+          "video": 1
+        }
+      }
+    },
+    {
+      "method": "frame_data",
+      "request": {"decode_idx": 1, "session": 1, "video": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "entry": {
+            "decode_idx": 1,
+            "leading": "none",
+            "picture": "P",
+            "pres_idx": 3,
+            "rap": {"type": "none"},
+            "time": 10800
+          },
+          "grids": [
+            {
+              "block": 16,
+              "height_blocks": 23,
+              "shape": "runs",
+              "slices": [
+                {
+                  "dependent_segments": 0,
+                  "first_block": 0,
+                  "index": 0,
+                  "picture": "P",
+                  "runs": [
+                    {"x0": 0, "x1": 40, "y": 0},
+                    {"x0": 0, "x1": 40, "y": 1},
+                    {"x0": 0, "x1": 40, "y": 2},
+                    {"x0": 0, "x1": 40, "y": 3},
+                    {"x0": 0, "x1": 40, "y": 4},
+                    {"x0": 0, "x1": 40, "y": 5},
+                    {"x0": 0, "x1": 40, "y": 6},
+                    {"x0": 0, "x1": 40, "y": 7},
+                    {"x0": 0, "x1": 40, "y": 8},
+                    {"x0": 0, "x1": 40, "y": 9},
+                    {"x0": 0, "x1": 40, "y": 10},
+                    {"x0": 0, "x1": 40, "y": 11},
+                    {"x0": 0, "x1": 40, "y": 12},
+                    {"x0": 0, "x1": 40, "y": 13},
+                    {"x0": 0, "x1": 40, "y": 14},
+                    {"x0": 0, "x1": 40, "y": 15},
+                    {"x0": 0, "x1": 40, "y": 16},
+                    {"x0": 0, "x1": 40, "y": 17},
+                    {"x0": 0, "x1": 40, "y": 18},
+                    {"x0": 0, "x1": 40, "y": 19},
+                    {"x0": 0, "x1": 40, "y": 20},
+                    {"x0": 0, "x1": 40, "y": 21},
+                    {"x0": 0, "x1": 40, "y": 22}
+                  ],
+                  "slice_group": null
+                }
+              ],
+              "structure": "frame",
+              "width_blocks": 40
+            }
+          ],
+          "mp4": {"chunk": null, "cts_offset": 2048, "dts": 512, "fragment": 0, "offset": 9985, "sample": 2, "size": 5225, "timescale": 12800, "track_id": 1},
+          "pic": {
+            "afd": null,
+            "nal_unit_name": "non-IDR slice",
+            "nal_unit_type": 1,
+            "param_sets": [],
+            "picture": "P",
+            "scan": "progressive",
+            "slices": 1,
+            "structure": "frame",
+            "temporal_reference": null,
+            "tiles": null,
+            "timecode": null
+          },
+          "poc": 6,
+          "sequence": {
+            "bit_depth_chroma": 8,
+            "bit_depth_luma": 8,
+            "chroma": "c420",
+            "codec": "h264",
+            "coded_height": 368,
+            "coded_width": 640,
+            "ctb_size": null,
+            "dar": {"den": 9, "num": 16},
+            "frame_rate": {"den": 1, "num": 25},
+            "height": 360,
+            "level": {
+              "message": {
+                "id": "syn-level",
+                "params": [
+                  [
+                    "major",
+                    {"type": "int", "value": 3}
+                  ],
+                  [
+                    "minor",
+                    {"type": "int", "value": 0}
+                  ]
+                ]
+              },
+              "type": "msg"
+            },
+            "profile": {"name": "High", "type": "name"},
+            "sar": {"den": 1, "num": 1},
+            "scan": "progressive",
+            "tier": null,
+            "width": 640
+          },
+          "size": 5225,
+          "tiles": null,
+          "video": 1
+        }
+      }
+    },
+    {
+      "method": "request_frame",
+      "request": {
+        "request": {"out_height": 360, "out_width": 640, "pres_idx": 0, "region": null, "video": 1},
+        "session": 1
+      },
+      "response": {"session": 1, "value": 1}
+    },
+    {
+      "method": "mp4_summary",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "fragments": {"cmaf": false, "count": 10, "events": 0, "max_s": 1.0, "min_s": 1.0, "sidx": true, "tfdt_gaps": 0},
+          "kind": "fragmented",
+          "layout": {"mdat_bytes": 0, "mdat_count": 0, "moov_after_mdat": false, "moov_offset": 28, "moov_size": 1284},
+          "tracks": [
+            {
+              "codec": "avc1",
+              "duration_s": 10.0,
+              "edits": 1,
+              "encrypted": false,
+              "handler": "vide",
+              "kind": {"type": "video"},
+              "mean_bps": 995082,
+              "samples": 250,
+              "timescale": 12800,
+              "track_id": 1
+            },
+            {
+              "codec": "mp4a",
+              "duration_s": 10.021333333333333,
+              "edits": 1,
+              "encrypted": false,
+              "handler": "soun",
+              "kind": {"codec": "aac", "type": "audio"},
+              "mean_bps": 64018,
+              "samples": 470,
+              "timescale": 48000,
+              "track_id": 2
+            }
+          ],
+          "untracked": null
+        }
+      }
+    },
+    {
+      "method": "boxes",
+      "request": {
+        "from": null,
+        "path": [],
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "boxes": [
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "ftyp",
+              "known": "decoded",
+              "led": null,
+              "name": "file type and compatibility",
+              "note": {
+                "id": "box-note-brands",
+                "params": [
+                  [
+                    "brands",
+                    {"type": "text", "value": "iso5, iso5, iso6, mp41"}
+                  ]
+                ]
+              },
+              "offset": 0,
+              "path": [0],
+              "size": 28,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moov",
+              "known": "decoded",
+              "led": null,
+              "name": "container for all the meta-data",
+              "note": null,
+              "offset": 28,
+              "path": [1],
+              "size": 1284,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "sidx",
+              "known": "decoded",
+              "led": null,
+              "name": "Segment Index Box",
+              "note": null,
+              "offset": 1312,
+              "path": [2],
+              "size": 160,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "sidx",
+              "known": "decoded",
+              "led": null,
+              "name": "Segment Index Box",
+              "note": null,
+              "offset": 1472,
+              "path": [3],
+              "size": 160,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 1632,
+              "path": [4],
+              "size": 560,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 2192,
+              "path": [5],
+              "size": 109067,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 111259,
+              "path": [6],
+              "size": 564,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 111823,
+              "path": [7],
+              "size": 134554,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 246377,
+              "path": [8],
+              "size": 568,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 246945,
+              "path": [9],
+              "size": 138364,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 385309,
+              "path": [10],
+              "size": 568,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 385877,
+              "path": [11],
+              "size": 144742,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 530619,
+              "path": [12],
+              "size": 568,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 531187,
+              "path": [13],
+              "size": 129703,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 660890,
+              "path": [14],
+              "size": 568,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 661458,
+              "path": [15],
+              "size": 130867,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 792325,
+              "path": [16],
+              "size": 568,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 792893,
+              "path": [17],
+              "size": 137683,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 930576,
+              "path": [18],
+              "size": 568,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 931144,
+              "path": [19],
+              "size": 143390,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 1074534,
+              "path": [20],
+              "size": 568,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 1075102,
+              "path": [21],
+              "size": 126266,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 1201368,
+              "path": [22],
+              "size": 780,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 1202148,
+              "path": [23],
+              "size": 129491,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "mfra",
+              "known": "decoded",
+              "led": null,
+              "name": "Movie fragment random access",
+              "note": null,
+              "offset": 1331639,
+              "path": [24],
+              "size": 452,
+              "state": "ok"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "boxes",
+      "request": {
+        "from": null,
+        "path": [1],
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "boxes": [
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mvhd",
+              "known": "decoded",
+              "led": null,
+              "name": "movie header, overall declarations",
+              "note": null,
+              "offset": 36,
+              "path": [1, 0],
+              "size": 108,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "trak",
+              "known": "decoded",
+              "led": null,
+              "name": "container for an individual track or stream",
+              "note": {
+                "id": "box-note-track",
+                "params": [
+                  [
+                    "id",
+                    {"type": "uint", "value": 1}
+                  ]
+                ]
+              },
+              "offset": 144,
+              "path": [1, 1],
+              "size": 552,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "trak",
+              "known": "decoded",
+              "led": null,
+              "name": "container for an individual track or stream",
+              "note": {
+                "id": "box-note-track",
+                "params": [
+                  [
+                    "id",
+                    {"type": "uint", "value": 2}
+                  ]
+                ]
+              },
+              "offset": 696,
+              "path": [1, 2],
+              "size": 483,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "mvex",
+              "known": "decoded",
+              "led": null,
+              "name": "movie extends box",
+              "note": null,
+              "offset": 1179,
+              "path": [1, 3],
+              "size": 72,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "udta",
+              "known": "decoded",
+              "led": null,
+              "name": "user-data",
+              "note": null,
+              "offset": 1251,
+              "path": [1, 4],
+              "size": 61,
+              "state": "ok"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "box_detail",
+      "request": {
+        "count": 10,
+        "from": 0,
+        "path": [1, 0],
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "entries": null,
+          "events": [],
+          "fields": [
+            {
+              "led": null,
+              "name": "creation_time",
+              "note": null,
+              "value": {"type": "uint", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "modification_time",
+              "note": null,
+              "value": {"type": "uint", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "timescale",
+              "note": null,
+              "value": {"type": "uint", "value": 1000}
+            },
+            {
+              "led": null,
+              "name": "duration",
+              "note": null,
+              "value": {"type": "uint", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "rate",
+              "note": null,
+              "value": {"type": "int", "value": 65536}
+            },
+            {
+              "led": null,
+              "name": "volume",
+              "note": null,
+              "value": {"type": "int", "value": 256}
+            },
+            {
+              "led": null,
+              "name": "matrix_a",
+              "note": null,
+              "value": {"type": "int", "value": 65536}
+            },
+            {
+              "led": null,
+              "name": "matrix_b",
+              "note": null,
+              "value": {"type": "int", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "matrix_u",
+              "note": null,
+              "value": {"type": "int", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "matrix_c",
+              "note": null,
+              "value": {"type": "int", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "matrix_d",
+              "note": null,
+              "value": {"type": "int", "value": 65536}
+            },
+            {
+              "led": null,
+              "name": "matrix_v",
+              "note": null,
+              "value": {"type": "int", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "matrix_x",
+              "note": null,
+              "value": {"type": "int", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "matrix_y",
+              "note": null,
+              "value": {"type": "int", "value": 0}
+            },
+            {
+              "led": null,
+              "name": "matrix_w",
+              "note": null,
+              "value": {"type": "int", "value": 1073741824}
+            },
+            {
+              "led": null,
+              "name": "next_track_id",
+              "note": null,
+              "value": {"type": "uint", "value": 3}
+            }
+          ],
+          "flags": 0,
+          "header_len": 8,
+          "kind": "mvhd",
+          "known": "decoded",
+          "large": false,
+          "message": null,
+          "name": "movie header, overall declarations",
+          "offset": 36,
+          "size": 108,
+          "spec": "ISO",
+          "state": "ok",
+          "version": 0
+        }
+      }
+    },
+    {
+      "method": "box_bytes",
+      "request": {
+        "from": 0,
+        "len": 64,
+        "path": [0],
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"from": 0, "hex": "0000001c6674797069736f350000020069736f3569736f366d703431", "total": 28}
+      }
+    },
+    {
+      "method": "box_map",
+      "request": {
+        "path": [1],
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "levels": [
+            [
+              {
+                "events": 0,
+                "kind": "mvhd",
+                "known": "decoded",
+                "led": null,
+                "offset": 36,
+                "path": [1, 0],
+                "size": 108
+              },
+              {
+                "events": 0,
+                "kind": "trak",
+                "known": "decoded",
+                "led": null,
+                "offset": 144,
+                "path": [1, 1],
+                "size": 552
+              },
+              {
+                "events": 0,
+                "kind": "trak",
+                "known": "decoded",
+                "led": null,
+                "offset": 696,
+                "path": [1, 2],
+                "size": 483
+              },
+              {
+                "events": 0,
+                "kind": "mvex",
+                "known": "decoded",
+                "led": null,
+                "offset": 1179,
+                "path": [1, 3],
+                "size": 72
+              },
+              {
+                "events": 0,
+                "kind": "udta",
+                "known": "decoded",
+                "led": null,
+                "offset": 1251,
+                "path": [1, 4],
+                "size": 61
+              }
+            ]
+          ],
+          "top": [
+            {
+              "events": 0,
+              "kind": "ftyp",
+              "known": "decoded",
+              "led": null,
+              "offset": 0,
+              "path": [0],
+              "size": 28
+            },
+            {
+              "events": 0,
+              "kind": "moov",
+              "known": "decoded",
+              "led": null,
+              "offset": 28,
+              "path": [1],
+              "size": 1284
+            },
+            {
+              "events": 0,
+              "kind": "sidx",
+              "known": "decoded",
+              "led": null,
+              "offset": 1312,
+              "path": [2],
+              "size": 160
+            },
+            {
+              "events": 0,
+              "kind": "sidx",
+              "known": "decoded",
+              "led": null,
+              "offset": 1472,
+              "path": [3],
+              "size": 160
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 1632,
+              "path": [4],
+              "size": 560
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 2192,
+              "path": [5],
+              "size": 109067
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 111259,
+              "path": [6],
+              "size": 564
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 111823,
+              "path": [7],
+              "size": 134554
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 246377,
+              "path": [8],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 246945,
+              "path": [9],
+              "size": 138364
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 385309,
+              "path": [10],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 385877,
+              "path": [11],
+              "size": 144742
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 530619,
+              "path": [12],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 531187,
+              "path": [13],
+              "size": 129703
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 660890,
+              "path": [14],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 661458,
+              "path": [15],
+              "size": 130867
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 792325,
+              "path": [16],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 792893,
+              "path": [17],
+              "size": 137683
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 930576,
+              "path": [18],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 931144,
+              "path": [19],
+              "size": 143390
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 1074534,
+              "path": [20],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 1075102,
+              "path": [21],
+              "size": 126266
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 1201368,
+              "path": [22],
+              "size": 780
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 1202148,
+              "path": [23],
+              "size": 129491
+            },
+            {
+              "events": 0,
+              "kind": "mfra",
+              "known": "decoded",
+              "led": null,
+              "offset": 1331639,
+              "path": [24],
+              "size": 452
+            }
+          ],
+          "total": 1332091,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "box_goto",
+      "request": {
+        "scope": {"type": "file"},
+        "session": 1,
+        "target": {"offset": 37, "type": "offset"}
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "fragment": null,
+          "offset": 36,
+          "path": [1, 0]
+        }
+      }
+    },
+    {
+      "method": "box_search",
+      "request": {
+        "from": 0,
+        "kind": "trak",
+        "scope": {"type": "file"},
+        "session": 1,
+        "with_message": false
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "capped": false,
+          "hits": [
+            [1, 1],
+            [1, 2]
+          ],
+          "places": [
+            {"fragment": null, "offset": 144},
+            {"fragment": null, "offset": 696}
+          ],
+          "total": 2
+        }
+      }
+    },
+    {
+      "method": "box_groups",
+      "request": {
+        "group": null,
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "groups": []
+        }
+      }
+    },
+    {
+      "method": "fragment_timeline",
+      "request": {"from_s": null, "session": 1, "to_s": 2.0},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "aggregates": [],
+          "blocks": [
+            {"duration_s": 1.0, "emsg": 0, "fragment": 0, "gap_s": null, "rap": true, "reconstructed": false, "segment": null, "sidx": true, "tfdt_s": -0.08, "track": 1},
+            {"duration_s": 1.0, "emsg": 0, "fragment": 1, "gap_s": 0.0, "rap": true, "reconstructed": false, "segment": null, "sidx": false, "tfdt_s": 0.92, "track": 1},
+            {"duration_s": 1.0, "emsg": 0, "fragment": 2, "gap_s": 0.0, "rap": true, "reconstructed": false, "segment": null, "sidx": false, "tfdt_s": 1.92, "track": 1}
+          ]
+        }
+      }
+    },
+    {
+      "method": "segments",
+      "request": {"count": 10, "from": 0, "session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "rows": [
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 0,
+              "index": 0,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 1,
+              "size": 109947,
+              "start_s": 0.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 25,
+              "index": 1,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 2,
+              "size": 135118,
+              "start_s": 1.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 50,
+              "index": 2,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 3,
+              "size": 138932,
+              "start_s": 2.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 75,
+              "index": 3,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 4,
+              "size": 145310,
+              "start_s": 3.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 100,
+              "index": 4,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 5,
+              "size": 130271,
+              "start_s": 4.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 125,
+              "index": 5,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 6,
+              "size": 131435,
+              "start_s": 5.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 150,
+              "index": 6,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 7,
+              "size": 138251,
+              "start_s": 6.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 175,
+              "index": 7,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 8,
+              "size": 143958,
+              "start_s": 7.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 200,
+              "index": 8,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 9,
+              "size": 126834,
+              "start_s": 8.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            },
+            {
+              "duration_s": 1.0,
+              "error": null,
+              "errors": 0,
+              "events": 0,
+              "first_frame": 225,
+              "index": 9,
+              "led": "ok",
+              "marks": [],
+              "measured": true,
+              "reconstructed": false,
+              "seq": 10,
+              "size": 130271,
+              "start_s": 9.0,
+              "state": "read",
+              "uri": "fmp4_ref.mp4",
+              "warnings": 0
+            }
+          ],
+          "total": 10
+        }
+      }
+    },
+    {
+      "method": "segment_detail",
+      "request": {"segment": 1, "session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "boxes": {
+            "boxes": [
+              {
+                "encrypted": false,
+                "has_children": true,
+                "header_len": 8,
+                "kind": "moof",
+                "known": "decoded",
+                "led": null,
+                "name": "movie fragment",
+                "note": null,
+                "offset": 0,
+                "path": [0],
+                "size": 564,
+                "state": "ok"
+              },
+              {
+                "encrypted": false,
+                "has_children": false,
+                "header_len": 8,
+                "kind": "mdat",
+                "known": "recognized",
+                "led": null,
+                "name": "media data container",
+                "note": null,
+                "offset": 564,
+                "path": [1],
+                "size": 134554,
+                "state": "ok"
+              }
+            ],
+            "truncated": false
+          },
+          "events": [],
+          "index": 1,
+          "psi": []
+        }
+      }
+    },
+    {
+      "method": "boxes",
+      "request": {
+        "from": null,
+        "path": [],
+        "scope": {"index": 1, "type": "segment"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "boxes": [
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment",
+              "note": null,
+              "offset": 0,
+              "path": [0],
+              "size": 564,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "name": "media data container",
+              "note": null,
+              "offset": 564,
+              "path": [1],
+              "size": 134554,
+              "state": "ok"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "boxes",
+      "request": {
+        "from": null,
+        "path": [0],
+        "scope": {"index": 1, "type": "segment"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "boxes": [
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "mfhd",
+              "known": "decoded",
+              "led": null,
+              "name": "movie fragment header",
+              "note": {
+                "id": "box-note-sequence",
+                "params": [
+                  [
+                    "sequence",
+                    {"type": "uint", "value": 2}
+                  ]
+                ]
+              },
+              "offset": 8,
+              "path": [0, 0],
+              "size": 16,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "traf",
+              "known": "decoded",
+              "led": null,
+              "name": "Track fragment",
+              "note": {
+                "id": "box-note-track",
+                "params": [
+                  [
+                    "id",
+                    {"type": "uint", "value": 1}
+                  ]
+                ]
+              },
+              "offset": 24,
+              "path": [0, 1],
+              "size": 280,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": true,
+              "header_len": 8,
+              "kind": "traf",
+              "known": "decoded",
+              "led": null,
+              "name": "Track fragment",
+              "note": {
+                "id": "box-note-track",
+                "params": [
+                  [
+                    "id",
+                    {"type": "uint", "value": 2}
+                  ]
+                ]
+              },
+              "offset": 304,
+              "path": [0, 2],
+              "size": 260,
+              "state": "ok"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "boxes",
+      "request": {
+        "from": null,
+        "path": [0, 1],
+        "scope": {"index": 1, "type": "segment"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "boxes": [
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "tfhd",
+              "known": "decoded",
+              "led": null,
+              "name": "Track fragment header",
+              "note": {
+                "id": "box-note-track",
+                "params": [
+                  [
+                    "id",
+                    {"type": "uint", "value": 1}
+                  ]
+                ]
+              },
+              "offset": 32,
+              "path": [0, 1, 0],
+              "size": 28,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "tfdt",
+              "known": "decoded",
+              "led": null,
+              "name": "Track fragment decode time",
+              "note": null,
+              "offset": 60,
+              "path": [0, 1, 1],
+              "size": 20,
+              "state": "ok"
+            },
+            {
+              "encrypted": false,
+              "has_children": false,
+              "header_len": 8,
+              "kind": "trun",
+              "known": "decoded",
+              "led": null,
+              "name": "track fragment run",
+              "note": {
+                "id": "box-note-samples",
+                "params": [
+                  [
+                    "count",
+                    {"type": "uint", "value": 25}
+                  ]
+                ]
+              },
+              "offset": 80,
+              "path": [0, 1, 2],
+              "size": 224,
+              "state": "ok"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "box_detail",
+      "request": {
+        "count": 10,
+        "from": 0,
+        "path": [0, 1, 2],
+        "scope": {"index": 1, "type": "segment"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "entries": {
+            "columns": ["sample_size", "sample_composition_time_offset"],
+            "from": 0,
+            "rows": [
+              [
+                {"type": "uint", "value": 9963},
+                {"type": "uint", "value": 1024}
+              ],
+              [
+                {"type": "uint", "value": 6244},
+                {"type": "uint", "value": 2048}
+              ],
+              [
+                {"type": "uint", "value": 3829},
+                {"type": "uint", "value": 512}
+              ],
+              [
+                {"type": "uint", "value": 3926},
+                {"type": "uint", "value": 512}
+              ],
+              [
+                {"type": "uint", "value": 5699},
+                {"type": "uint", "value": 2048}
+              ],
+              [
+                {"type": "uint", "value": 4142},
+                {"type": "uint", "value": 512}
+              ],
+              [
+                {"type": "uint", "value": 3493},
+                {"type": "uint", "value": 512}
+              ],
+              [
+                {"type": "uint", "value": 5929},
+                {"type": "uint", "value": 2048}
+              ],
+              [
+                {"type": "uint", "value": 4014},
+                {"type": "uint", "value": 512}
+              ],
+              [
+                {"type": "uint", "value": 3933},
+                {"type": "uint", "value": 512}
+              ]
+            ],
+            "total": 25
+          },
+          "events": [],
+          "fields": [
+            {
+              "led": null,
+              "name": "sample_count",
+              "note": null,
+              "value": {"type": "uint", "value": 25}
+            },
+            {
+              "led": null,
+              "name": "data_offset",
+              "note": null,
+              "value": {"type": "int", "value": 572}
+            },
+            {
+              "led": null,
+              "name": "first_sample_flags",
+              "note": null,
+              "value": {"type": "uint", "value": 33554432}
+            }
+          ],
+          "flags": 2565,
+          "header_len": 8,
+          "kind": "trun",
+          "known": "decoded",
+          "large": false,
+          "message": null,
+          "name": "track fragment run",
+          "offset": 80,
+          "size": 224,
+          "spec": "ISO",
+          "state": "ok",
+          "version": 0
+        }
+      }
+    },
+    {
+      "method": "report_counts",
+      "request": {
+        "filter": {
+          "families": [],
+          "ids": [],
+          "pids": [],
+          "severities": [],
+          "sub_families": [],
+          "text": null
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "errors": 0,
+          "infos": 0,
+          "muted": 0,
+          "runs": [0],
+          "warnings": 0
+        }
+      }
+    },
+    {
+      "method": "decode_mode",
+      "request": {"session": 1},
+      "response": {"session": 1, "value": "software"}
+    },
+    {
+      "method": "report_page",
+      "request": {
+        "filter": {
+          "families": [],
+          "ids": [],
+          "pids": [],
+          "severities": [],
+          "sub_families": [],
+          "text": null
+        },
+        "from": {"type": "start"},
+        "limit": 5,
+        "session": 1
+      },
+      "response": {"job": 2, "session": 1, "type": "deferred"}
+    },
+    {
+      "method": "job_result",
+      "request": {"job": 2, "session": 1},
+      "response": {
+        "session": 1,
+        "value": {
+          "type": "report_page",
+          "value": {
+            "first_row": 0,
+            "rows": [],
+            "runs": [0],
+            "total": 0
+          }
+        }
+      }
+    },
+    {
+      "method": "set_settings",
+      "request": {
+        "expected": {
+          "analysis": {"launch": "always"},
+          "formats": {
+            "extensions": {}
+          },
+          "logs": null,
+          "network": null,
+          "ott": null,
+          "report": {"mute_after": 1000},
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 1},
+          "workspace": null
+        },
+        "settings": {
+          "analysis": {"launch": "always"},
+          "formats": {
+            "extensions": {}
+          },
+          "logs": null,
+          "network": null,
+          "ott": null,
+          "report": {"mute_after": 1000},
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 9},
+          "workspace": null
+        }
+      },
+      "response": {
+        "analysis": {"launch": "always"},
+        "formats": {
+          "extensions": {}
+        },
+        "logs": null,
+        "network": null,
+        "ott": null,
+        "report": {"mute_after": 1000},
+        "tr101290": {
+          "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+          "ignore_tei": false,
+          "mean_rate_window_s": 60,
+          "pat_interval_ms": 500,
+          "pcr_accuracy_ns": 500,
+          "pcr_discontinuity_ms": 100,
+          "pcr_interval_ms": 40,
+          "pid_missing_all_streams": false,
+          "pid_missing_ms": 5000,
+          "pmt_interval_ms": 500,
+          "pts_interval_ms": 700
+        },
+        "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+        "version": 1,
+        "video": {"hw_decode": "off", "jump_gops": 4},
+        "workspace": null
+      }
+    },
+    {
+      "method": "lifecycle",
+      "request": {},
+      "response": {
+        "messages": [
+          {
+            "message": {
+              "id": "settings-clamped",
+              "params": [
+                [
+                  "key",
+                  {"type": "text", "value": "video.jump_gops"}
+                ],
+                [
+                  "value",
+                  {"type": "int", "value": 9}
+                ]
+              ]
+            },
+            "seq": 1,
+            "severity": "warning"
+          }
+        ]
+      }
+    }
+  ],
+  "events": [
+    {"error": null, "session": 1, "state": "opening", "type": "session"},
+    {"error": null, "session": 1, "state": "ready", "type": "session"},
+    {
+      "frames": [
+        {"published": 250, "video": 1}
+      ],
+      "index": {"bytes_done": 1332091, "bytes_total": 1332091, "cancelled": false, "complete": true},
+      "session": 1,
+      "type": "index_progress"
+    },
+    {"generation": 14, "session": 1, "type": "structure_changed"},
+    {
+      "counts": {
+        "errors": 0,
+        "infos": 0,
+        "muted": 0,
+        "runs": [0],
+        "warnings": 0
+      },
+      "session": 1,
+      "type": "report_counts"
+    },
+    {"mode": "software", "session": 1, "type": "decode_mode", "video": 1},
+    {
+      "job": {
+        "error": null,
+        "job": 1,
+        "kind": "index",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "message": {
+        "message": {
+          "id": "settings-clamped",
+          "params": [
+            [
+              "key",
+              {"type": "text", "value": "video.jump_gops"}
+            ],
+            [
+              "value",
+              {"type": "int", "value": 9}
+            ]
+          ]
+        },
+        "seq": 1,
+        "severity": "warning"
+      },
+      "type": "lifecycle"
+    },
+    {
+      "outcome": {
+        "descriptor": {
+          "byte_len": 345600,
+          "corrupt": false,
+          "decode_idx": 0,
+          "full_height": 360,
+          "full_range": false,
+          "full_width": 640,
+          "layout": "planar8",
+          "matrix": "bt601",
+          "mode": "software",
+          "out_height": 360,
+          "out_width": 640,
+          "planes": [
+            {"height": 360, "len": 230400, "offset": 0, "stride": 640, "width": 640},
+            {"height": 180, "len": 57600, "offset": 230400, "stride": 320, "width": 320},
+            {"height": 180, "len": 57600, "offset": 288000, "stride": 320, "width": 320}
+          ],
+          "pres_idx": 0,
+          "region": {"height": 360, "width": 640, "x": 0, "y": 0},
+          "ticket": 1,
+          "video": 1
+        },
+        "type": "ready"
+      },
+      "session": 1,
+      "ticket": 1,
+      "type": "frame"
+    }
+  ],
+  "file": "fmp4_ref.mp4"
+}

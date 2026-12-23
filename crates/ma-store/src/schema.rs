@@ -5,10 +5,10 @@
 //! - `frames` : détail des images, `(track, idx) → data` ;
 //! - `pcrs` : échantillons de PCR, clé `(pid, offset)` ;
 //! - `tracks` : pistes autres que les vidéos analysées ;
-//! - `units` : unités horodatées dans le repère de leur piste, clé `(pid, seq)`, index `(pid,
-//!   time)` (recouvrement, début), `(pid, seg, time)` (requêtes dans un segment de piste) et un
-//!   index partiel sur les unités sans `time` (rares) : `(pid, seq, pts33, time)` (unités sans
-//!   instant entre deux rangs, couvrant) ;
+//! - `units` : unités horodatées dans le repère de leur piste (instant brut d'un MP4 en
+//!   `raw_time`), clé `(pid, seq)`, index `(pid, time)` (recouvrement, début), `(pid, seg,
+//!   time)` (requêtes dans un segment de piste) et un index partiel sur les unités sans `time`
+//!   (rares) : `(pid, seq, pts33, time)` (unités sans instant entre deux rangs, couvrant) ;
 //! - `track_segments` : segments de PTS de chaque piste (repère, bornes en temps et en position),
 //!   clé `(pid, seg)`, une ligne par segment (voir `units.rs`) ;
 //! - `messages` : messages enregistrés, `seq` = rowid, `run` (analyse, 0 : indexation), position
@@ -19,13 +19,16 @@
 //!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` partiel sur les messages sans
 //!   `decode_idx` (messages situés par leur position dans une image) ; position d'un message de
 //!   manifeste (`manifest_playlist`, `manifest_line` : paramètres `playlist` et `line`, `NULL`
-//!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ;
+//!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ; piste
+//!   d'un message MP4 (`track` : paramètre `track` d'un message de la famille `Mp4`, `NULL`
+//!   ailleurs) ;
 //! - `message_marks` : `seq` du message de rang `k × MARK_STEP` de chaque analyse (rang d'une
 //!   ligne du rapport sans `OFFSET` long), index `(run, seq)` (plus grande marque sous un `seq`) ;
 //! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family,
-//!   manifest_playlist, manifest_line)` (sourdine par `(run, id, pid)`), « aucun PID » et « aucun
-//!   programme » = -1, « aucune ligne de manifeste » = `('', -1)` ; index `(manifest_playlist,
-//!   manifest_line)` (compteurs et sourdine d'une ligne) ;
+//!   manifest_playlist, manifest_line, track)` (sourdine par `(run, id, pid, track)`), « aucun
+//!   PID », « aucun programme » et « aucune piste » = -1, « aucune ligne de manifeste » =
+//!   `('', -1)` ; index `(manifest_playlist, manifest_line)` (compteurs et sourdine d'une
+//!   ligne) ; compteurs des nœuds `track:<id>` par la colonne `track` ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
 //! - `runs` : analyse courante de chaque genre (voir `runs.rs`) ;
 //! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
@@ -33,23 +36,34 @@
 //!   `(track, serial)`, index `(track, kind, id, decode_idx)` (voir `params.rs`) ;
 //! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`) ;
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
-//!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
+//!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
+//!   (ordre par instant affiché, voir `events.rs`).
 //!
-//! Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` (et
-//! leur index partiel) et de `message_counts` (dans la clé, et leur index) ; la 15 (M8a, Tâche 13)
+//! Version 21 (M8b, Tâche 19) : index `events_time` (liste des événements par temps, rang d'un
+//! événement dans cet ordre). Version 20 (M8b, Tâche 17) : index partiel `messages_mp4` des messages MP4 par position
+//! (LED des boîtes, une requête par boîte). Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
+//! index partiel `(unit)`). Version 18 (M8b, Tâche 11) : colonne `track` de `messages` et de `message_counts` (dans la
+//! clé). Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
+//! MP4, `NULL` pour un TS). Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et
+//! `manifest_line` de `messages` (et leur index partiel) et de `message_counts` (dans la clé, et
+//! leur index) ; la 15 (M8a, Tâche 13)
 //! avait ajouté la table `events`, la 14 (M8-0) `track_segments` et l'index partiel des unités
 //! sans instant. Une base n'est jamais rouverte (jetable, créée à l'ouverture d'une session) :
 //! aucune migration.
 
 use rusqlite::Connection;
 
-/// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "16";
+/// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
+pub const SCHEMA_VERSION: &str = "21";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
+/// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
+/// arrière, réglage par défaut `FULL`) fait quatre `fsync` à l'ouverture, qui attendent toute
+/// l'écriture en cours du système de fichiers (ext4) — plus d'une seconde sous charge avant la
+/// 1re image (`many_fragments_first_frame_early`).
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
-    conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "OFF")?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
     set_cache(conn, cache_mib)
 }
 
@@ -75,7 +89,7 @@ const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
          pid INTEGER NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL,
          size INTEGER NOT NULL, kind INTEGER NOT NULL, time_kind INTEGER NOT NULL,
          pts33 INTEGER, duration INTEGER, time INTEGER, seg INTEGER,
-         seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL,
+         seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL, raw_time INTEGER,
          PRIMARY KEY(pid, seq)) WITHOUT ROWID;
      CREATE INDEX units_time ON units(pid, time);
      CREATE INDEX units_seg ON units(pid, seg, time);
@@ -92,10 +106,14 @@ const EVENTS_SCHEMA: &str = "CREATE TABLE events(
          seq INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
          offset INTEGER, track INTEGER, tseg INTEGER, line INTEGER, segment INTEGER,
          pts INTEGER, time_s REAL, duration_s REAL, scheme TEXT, value TEXT, ident TEXT,
-         payload BLOB NOT NULL, payload_len INTEGER NOT NULL, placed INTEGER NOT NULL);
+         payload BLOB NOT NULL, payload_len INTEGER NOT NULL, placed INTEGER NOT NULL,
+         timescale INTEGER, unit INTEGER);
      CREATE INDEX events_unit ON events(track, offset) WHERE offset IS NOT NULL;
+     CREATE INDEX events_mp4_unit ON events(unit) WHERE unit IS NOT NULL;
      CREATE INDEX events_bytes ON events(offset) WHERE offset IS NOT NULL;
-     CREATE INDEX events_segment ON events(segment) WHERE segment IS NOT NULL;";
+     CREATE INDEX events_segment ON events(segment) WHERE segment IS NOT NULL;
+     CREATE INDEX events_time ON events((CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END) IS NULL,
+         (CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END), seq);";
 
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
@@ -112,13 +130,14 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              offset INTEGER, pid INTEGER, decode_idx INTEGER, params TEXT NOT NULL,
              packet INTEGER, program INTEGER, arrival INTEGER, cause_ind TEXT,
              cause_packet INTEGER, arrival_source INTEGER, manifest_playlist TEXT,
-             manifest_line INTEGER);
+             manifest_line INTEGER, track INTEGER);
          CREATE INDEX messages_key ON messages(id, pid);
          CREATE INDEX messages_severity ON messages(severity);
          CREATE INDEX messages_pid ON messages(pid);
          CREATE INDEX messages_run ON messages(run, seq);
          CREATE INDEX messages_frame ON messages(decode_idx, pid) WHERE decode_idx IS NOT NULL;
          CREATE INDEX messages_span ON messages(offset) WHERE decode_idx IS NULL;
+         CREATE INDEX messages_mp4 ON messages(offset, run, severity) WHERE family = 7;
          CREATE INDEX messages_manifest ON messages(manifest_playlist, manifest_line)
              WHERE manifest_line IS NOT NULL;
          CREATE TABLE message_marks(
@@ -129,11 +148,11 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              run INTEGER NOT NULL, id TEXT NOT NULL, pid INTEGER NOT NULL,
              program INTEGER NOT NULL, severity INTEGER NOT NULL, family INTEGER NOT NULL,
              sub_family TEXT NOT NULL, manifest_playlist TEXT NOT NULL DEFAULT '',
-             manifest_line INTEGER NOT NULL DEFAULT -1,
+             manifest_line INTEGER NOT NULL DEFAULT -1, track INTEGER NOT NULL DEFAULT -1,
              stored INTEGER NOT NULL, total INTEGER NOT NULL, first_seq INTEGER,
              first_occ INTEGER NOT NULL,
              PRIMARY KEY(run, id, pid, program, severity, family, sub_family, manifest_playlist,
-                         manifest_line)) WITHOUT ROWID;
+                         manifest_line, track)) WITHOUT ROWID;
          CREATE INDEX message_counts_manifest
              ON message_counts(manifest_playlist, manifest_line);
          CREATE VIRTUAL TABLE messages_fts USING fts5(

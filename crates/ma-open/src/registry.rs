@@ -21,10 +21,11 @@ use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
 use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, TransportAnalysis};
 use ma_ts::{PacketFormat, TsStructure, detect_format};
 
+use crate::bmff::{BmffKind, BmffReader, InitMismatch, check_init, fragment_tracks};
 use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
-    OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO,
-    OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
+    MP4_INIT_INCOMPATIBLE, OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY,
+    OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
 use crate::ott::{HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
@@ -204,7 +205,7 @@ pub trait Resolver: Send + Sync {
                 kind: ma_io::NetErrorKind::TooLarge,
                 url: match loc {
                     Location::File(p) => p.display().to_string(),
-                    Location::Url(u) => crate::ott::redact(u),
+                    Location::Url(u) => crate::ott::shown_url(u),
                     Location::Variant { .. } => String::new(),
                 },
             });
@@ -380,6 +381,8 @@ pub enum FormatKind {
     Ts { format: PacketFormat, start: u64 },
     /// Flux élémentaire vidéo brut (STRUCT.OPEN.03).
     RawEs(Codec),
+    /// Fichier ISO BMFF (MP4, MOV, MP4 fragmenté, fragment seul ; MP4.OPEN.01).
+    Bmff(BmffKind),
     /// Format d'un autre lecteur, nommé par lui.
     Other(&'static str),
 }
@@ -396,6 +399,10 @@ pub enum RootKind {
     RawEs {
         codec: Codec,
     },
+    /// Fichier MP4, MOV, MP4 fragmenté ou fragment seul.
+    Bmff {
+        kind: BmffKind,
+    },
     Other(&'static str),
 }
 
@@ -406,6 +413,7 @@ impl FormatKind {
         match *self {
             FormatKind::Ts { format, .. } => RootKind::TransportStream { format },
             FormatKind::RawEs(codec) => RootKind::RawEs { codec },
+            FormatKind::Bmff(kind) => RootKind::Bmff { kind },
             FormatKind::Other(name) => RootKind::Other(name),
         }
     }
@@ -452,6 +460,10 @@ pub enum OpenError {
     /// gardés, jamais un échec. Rendue seulement par [`MediaFile::index_end`].
     #[error("indexation arrêtée : espace de travail plein")]
     WorkspaceFull,
+    /// Segment d'initialisation désigné pour un fragment seul refusé
+    /// ([`Registry::open_with_init`], MP4.FRAG.01) : rien n'est ouvert.
+    #[error("segment d'initialisation incompatible : {0:?}")]
+    InitIncompatible(InitMismatch),
 }
 
 impl OpenError {
@@ -469,6 +481,7 @@ impl OpenError {
             OpenError::Abandoned => OpenError::Abandoned,
             OpenError::AnalysisSettings(e) => OpenError::AnalysisSettings(*e),
             OpenError::WorkspaceFull => OpenError::WorkspaceFull,
+            OpenError::InitIncompatible(m) => OpenError::InitIncompatible(m.clone()),
         }
     }
 
@@ -486,6 +499,7 @@ impl OpenError {
             OpenError::Abandoned => OPEN_ABANDONED.id,
             OpenError::AnalysisSettings(_) => OPEN_ANALYSIS_SETTINGS.id,
             OpenError::WorkspaceFull => ma_store::WORKSPACE_FULL.id,
+            OpenError::InitIncompatible(_) => MP4_INIT_INCOMPATIBLE.id,
         }
     }
 }
@@ -631,6 +645,12 @@ pub trait MediaFile: Send + Sync {
     /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo` (vidéo d'aucun programme), `Store` ;
     /// `NoReferenceFrame` n'est plus rendu (M8-0).
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
+    /// Le média s'ouvre sans vidéo : [`MediaFile::wait_first_frame`] rend `NoVideo`, mais
+    /// l'ouverture ([`crate::Opener`]) réussit (MP4 audio seul, `mp4-no-video`). Faux par
+    /// défaut : un TS ou un ES sans image reste un échec d'ouverture.
+    fn opens_without_video(&self) -> bool {
+        false
+    }
     fn store(&self) -> &Arc<Store>;
     /// Arrête les analyses (contrôle de syntaxe, puis analyse de transport s'il y en a une), puis
     /// l'indexation, puis supprime la base (`Store::discard`), sans rien attendre (ni l'écrivain
@@ -674,6 +694,18 @@ pub trait MediaFile: Send + Sync {
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
     fn frame_at(&self, program: u16, offset: u64) -> Result<Option<u32>, StoreError> {
         self.frame_at_on(ma_store::ReadLane::Query, program, offset)
+    }
+    /// Image de la vidéo `video` qui porte l'instant `time` (horloge commune, 90 kHz) dans la
+    /// période `seg` : son `decode_idx`, la 1re image de la période dont l'intervalle
+    /// `[T, T + D)` (ceux de l'alignement) contient `time` ; `None` sans telle image publiée ou
+    /// pour un format qui ne place pas ses événements par l'instant (TS : [`MediaFile::frame_at`]).
+    /// Sert aux événements d'un MP4 (`emsg`, `emib`), placés par l'alignement.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn frame_at_time(&self, video: u32, seg: u32, time: i64) -> Result<Option<u32>, StoreError> {
+        let _ = (video, seg, time);
+        Ok(None)
     }
     /// [`MediaFile::frame_at`] sur la voie `lane` de la base (tâche de fond, export du rapport :
     /// [`ma_store::ReadLane::Analysis`]).
@@ -753,6 +785,11 @@ pub trait MediaFile: Send + Sync {
     fn ott(&self) -> Option<&OttMedia> {
         None
     }
+    /// Média ISO BMFF (MP4, MOV, fMP4, fragment seul ; arbre des boîtes, structure) ; `None`
+    /// pour un autre format.
+    fn bmff(&self) -> Option<&crate::bmff::BmffMedia> {
+        None
+    }
     /// Index d'un flux de transport (époques, segments de PTS) ; `None` pour un autre format.
     fn ts_index(&self) -> Option<&Arc<ma_ts::TsIndex>> {
         None
@@ -780,10 +817,12 @@ pub trait FormatReader: Send + Sync {
 
 /// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte. Les variantes
 /// d'un manifeste ([`Registry::open_variant`]) sont lues par le lecteur TS du registre (réglages
-/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]).
+/// de [`Registry::mvp_opts`] ; ceux par défaut pour [`Registry::with`]), celles en fMP4/CMAF
+/// (`EXT-X-MAP`) par son lecteur BMFF (`bmff`).
 pub struct Registry {
     readers: Vec<Box<dyn FormatReader>>,
     ts: TsReader,
+    bmff: BmffReader,
 }
 
 impl std::fmt::Debug for Registry {
@@ -795,8 +834,8 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), TS, puis ES bruts (à compléter
-    /// sans refonte : [`Registry::with`]).
+    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), BMFF (MP4, MOV), TS, puis ES bruts
+    /// (à compléter sans refonte : [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
         Self::mvp_readers_with(OpenOptions::default())
@@ -810,9 +849,18 @@ impl Registry {
         }
     }
 
+    fn bmff_reader(o: &OpenOptions) -> BmffReader {
+        BmffReader {
+            syntax: o.syntax,
+            background_reader: o.background_reader.clone(),
+            ..BmffReader::default()
+        }
+    }
+
     fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
         vec![
-            Box::new(HlsReader::new(Self::ts_reader(&o))),
+            Box::new(HlsReader::new(Self::ts_reader(&o)).with_bmff(Self::bmff_reader(&o))),
+            Box::new(Self::bmff_reader(&o)),
             Box::new(Self::ts_reader(&o)),
             Box::new(EsReader {
                 syntax: o.syntax,
@@ -821,7 +869,7 @@ impl Registry {
         ]
     }
 
-    /// Registre du MVP : TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
+    /// Registre du MVP : HLS, BMFF, TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
     #[must_use]
     pub fn mvp() -> Registry {
         Registry::mvp_with(AnalysisOptions::default())
@@ -842,6 +890,7 @@ impl Registry {
     pub fn mvp_opts(o: OpenOptions) -> Registry {
         Registry {
             ts: Self::ts_reader(&o),
+            bmff: Self::bmff_reader(&o),
             readers: Self::mvp_readers_with(o),
         }
     }
@@ -851,7 +900,16 @@ impl Registry {
         Registry {
             readers,
             ts: TsReader::default(),
+            bmff: BmffReader::default(),
         }
+    }
+
+    /// Variantes fMP4 de [`Registry::open_variant`] lues par `bmff` (limites abaissées par les
+    /// tests).
+    #[must_use]
+    pub fn with_bmff(mut self, bmff: BmffReader) -> Registry {
+        self.bmff = bmff;
+        self
     }
 
     /// Noms des lecteurs, dans l'ordre.
@@ -962,13 +1020,14 @@ impl Registry {
 
     /// Ouvre une variante ou un rendu **depuis le manifeste déjà lu** (jamais de relecture de
     /// playlist, décision 3) : table des segments, ressource segmentée (`Identity`, cache et jeton
-    /// de la session), lue par le lecteur TS avec les discontinuités de la table. Le média rendu a
-    /// [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
+    /// de la session), lue avec les discontinuités de la table par le lecteur TS, ou par le
+    /// lecteur BMFF pour une playlist à `EXT-X-MAP` (init puis fragments, segment par segment).
+    /// Le média rendu a [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
     ///
     /// # Errors
     /// `NotFound` (variante ou rendu inconnu), `Io` (playlist injoignable à l'ouverture du
     /// manifeste, segments illisibles), `Abandoned` (jeton levé), `Unrecognized` (variante qui
-    /// n'est pas un TS), celles du lecteur TS.
+    /// n'est ni un TS ni du fMP4), celles du lecteur TS.
     pub fn open_variant(
         &self,
         manifest: &Arc<OttManifest>,
@@ -977,7 +1036,99 @@ impl Registry {
         store: Arc<Store>,
     ) -> Result<Box<dyn MediaFile>, OpenError> {
         let keep = Arc::clone(&store);
-        crate::ott::open_variant(&self.ts, manifest, which, input, store)
+        crate::ott::open_variant((&self.ts, &self.bmff), manifest, which, input, store)
             .inspect_err(|_| keep.discard())
+    }
+
+    /// Rouvre `fragment` comme une variante d'un seul segment précédée de `init` (fichier ou
+    /// URL), lue par le lecteur BMFF du registre (MP4.FRAG.01). Refus typé sans rien ouvrir si
+    /// l'init est incompatible (`moov` en tête, pistes du fragment déclarées, codec vidéo pris en
+    /// charge : `crate::bmff::fragment_only`) ; un contexte distant ne désigne pas de fichier
+    /// local (Ruling 11 de M8a) : fragment en HTTP(S) et init local (chemin ou `file://`) sont
+    /// refusés comme par `NetResolver::remote`, `Io(Net { kind: Refused })`, même si le
+    /// résolveur de `input` ouvre les fichiers. Le média rendu n'a pas de partie OTT
+    /// ([`MediaFile::ott`] vaut `None`). La base est supprimée si l'ouverture échoue.
+    ///
+    /// # Errors
+    /// `InitIncompatible`, `Unrecognized` (`fragment` n'est pas un fragment seul), `NotFound`,
+    /// `AccessDenied`, `Io` (refus du résolveur compris), `Abandoned` (jeton levé), celles de
+    /// la lecture de la variante.
+    pub fn open_with_init(
+        &self,
+        fragment: &Location,
+        init: &Location,
+        input: VariantInput,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let keep = Arc::clone(&store);
+        self.with_init(fragment, init, input, store)
+            .inspect_err(|_| keep.discard())
+    }
+
+    fn with_init(
+        &self,
+        fragment: &Location,
+        init: &Location,
+        input: VariantInput,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        if is_remote(fragment)
+            && let Some(shown) = local_name(init)
+        {
+            return Err(OpenError::Io(IoError::Net {
+                kind: ma_io::NetErrorKind::Refused,
+                url: shown,
+            }));
+        }
+        let (frag_url, init_url) = (location_url(fragment)?, location_url(init)?);
+        let cancel = Arc::clone(&input.cancel);
+        let limits = &self.bmff.limits;
+        let src = input
+            .resolver
+            .open(fragment)
+            .map_err(HeadError::from)
+            .map_err(OpenError::from)?;
+        // Le fragment est relu comme le segment entier d'une variante, borné par
+        // `MAX_SEGMENT_BYTES` : au-delà, il serait absent et la nouvelle session vide. Refus
+        // avant toute ouverture : la session du fragment seul reste ouverte.
+        let limit = crate::ott::MAX_SEGMENT_BYTES;
+        if src.len() > limit {
+            return Err(OpenError::InitIncompatible(
+                InitMismatch::FragmentTooLarge {
+                    size: src.len(),
+                    limit,
+                },
+            ));
+        }
+        let tracks = fragment_tracks(&src, limits, &cancel)?;
+        check_init(&*input.resolver, init, (&src, &tracks), limits, &cancel)?;
+        drop(src);
+        crate::ott::open_single_fmp4(&self.bmff, frag_url, init_url, input, store)
+    }
+}
+
+/// Ressource HTTP(S).
+fn is_remote(loc: &Location) -> bool {
+    matches!(loc, Location::Url(u) if matches!(u.scheme(), "http" | "https"))
+}
+
+/// Nom montré d'une ressource locale (chemin, ou URL `file://`) ; `None` pour une autre.
+fn local_name(loc: &Location) -> Option<String> {
+    match loc {
+        Location::File(p) => Some(p.display().to_string()),
+        Location::Url(u) if u.scheme() == "file" => Some(crate::ott::shown_url(u)),
+        _ => None,
+    }
+}
+
+/// URL d'une ressource désignée (chemin rendu absolu en `file://`) ; une variante ne l'est pas.
+fn location_url(loc: &Location) -> Result<url::Url, OpenError> {
+    match loc {
+        Location::File(p) => std::path::absolute(p)
+            .ok()
+            .and_then(|p| url::Url::from_file_path(p).ok())
+            .ok_or(OpenError::NotFound),
+        Location::Url(u) => Ok(u.clone()),
+        Location::Variant { .. } => Err(OpenError::Io(IoError::InvalidData(LOCATION_VARIANT))),
     }
 }

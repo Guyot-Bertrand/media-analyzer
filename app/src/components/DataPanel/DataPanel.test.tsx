@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
-import { syntheticAlignment, syntheticDataEngine, syntheticIndexTime } from "../../test/fixtures/syntheticData";
+import { syntheticAlignment, syntheticDataEngine, syntheticFrameData, syntheticIndexTime } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticFrameItem, type SyntheticNav } from "../../test/fixtures/syntheticNav";
 import { renderWithApp } from "../../test/render";
@@ -408,3 +408,84 @@ describe("data panel", () => {
   });
 });
 
+
+describe("data panel of an mp4", () => {
+  function renderMp4(nav: SyntheticNav, locale: RenderLocale = "fr") {
+    const base = syntheticReadySession(1);
+    const session = { ...base, file: base.file === null ? null : { ...base.file, root: { type: "bmff" as const, kind: "mp4" as const } } };
+    nav.transport.on("frame_data", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: {
+        ...syntheticFrameData(r.decode_idx, r.video),
+        mp4: { track_id: 1, sample: r.decode_idx + 1, dts: 6_400, timescale: 12_800, cts_offset: 1_024, offset: 0x2e1c40b8, size: 9_000, chunk: 3_600, fragment: null },
+      },
+    }));
+    nav.transport.on("alignment", (r) => {
+      const a = syntheticAlignment(r.video, r.pres_idx, { type: "complete" });
+      const audio = a.tracks[0]!;
+      return {
+        type: "ready",
+        session: r.session,
+        value: { ...a, tracks: [{ ...audio, pid: 2, units: audio.units.map((u, i) => ({ ...u, pid: 2, pts33: null, raw_time: 24_000 + i * 1_024 })) }] },
+      };
+    });
+    return renderWithApp(<DataPanel />, {
+      transport: nav.transport,
+      locale,
+      state: {
+        sessionId: 1,
+        session,
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+        current: { video: SYNTHETIC_VIDEO, presIdx: 12 },
+        published: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+        index: { bytes_done: 1_880_000, bytes_total: 1_880_000, complete: true, cancelled: false },
+      },
+    });
+  }
+
+  test("the Transport tab of the panel has the MP4 group with its six fields and tips", async () => {
+    renderMp4(syntheticDataEngine());
+    await openTab(/Transport/);
+    await waitFor(() => expect(value("data-mp4-track")).toBe("1"));
+    const group = screen.getByTestId("data-group-mp4");
+    expect(within(group).getAllByTestId("kv").map((r) => r.dataset["key"])).toEqual([
+      "data-mp4-track",
+      "data-mp4-sample",
+      "data-mp4-timestamp",
+      "data-mp4-cts",
+      "data-mp4-position",
+      "data-mp4-chunk",
+    ]);
+    expect(value("data-mp4-sample")).toBe("13");
+    expect(value("data-mp4-timestamp")).toBe("6 400 · 0,500 s");
+    expect(value("data-mp4-cts")).toBe("+1 024 · 0,080 s");
+    // Espace insécable avant l'unité.
+    expect(within(row("data-mp4-timestamp")).getByTestId("kv-text").textContent).toBe("6\u202f400 · 0,500\u00a0s");
+    expect(value("data-mp4-position")).toBe("0x2E1C40B8");
+    expect(value("data-mp4-chunk")).toBe("3 600");
+    expect(within(row("data-mp4-track")).getByTestId("kv-key").getAttribute("data-tip")).toBe("track_ID (tkhd)");
+    keyTips();
+    // Pas de groupe Transport du TS (PID, PTS) pour un MP4.
+    expect(screen.queryByTestId("data-group-ts")).toBeNull();
+    // Unités des autres pistes : leur instant brut dans le repère de la piste.
+    await waitFor(() => expect(screen.getByTestId("data-group-tracks").textContent).toContain("24"));
+    expect(plain(screen.getByTestId("data-group-tracks").textContent)).toContain("t 24 000");
+    expect(plain(screen.getByTestId("data-group-tracks").textContent)).toContain("track_ID 2");
+  });
+
+  test("the MP4 group is in english too", async () => {
+    renderMp4(syntheticDataEngine(), "en");
+    await openTab(/Transport/);
+    await waitFor(() => expect(value("data-mp4-track")).toBe("1"));
+    expect(screen.getAllByTestId("kv-key").map((k) => k.textContent).slice(0, 6)).toEqual([
+      "Track ID",
+      "Sample ID",
+      "Timestamp",
+      "CTS offset",
+      "Position",
+      "Chunk",
+    ]);
+    expect(value("data-mp4-timestamp")).toBe("6,400 · 0.500 s");
+  });
+});

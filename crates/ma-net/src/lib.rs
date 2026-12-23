@@ -40,8 +40,9 @@
 //! `net-tls-insecure` (`host`, `detail`) est l'avertissement d'un hôte ouvert malgré une erreur
 //! de certificat, ou atteint en clair par une redirection depuis HTTPS
 //! ([`HttpClient::insecure_events`] : hôte et erreur ignorée). `detail` est le diagnostic
-//! technique du transport (texte de la bibliothèque, non traduit), comme un chemin. `url` ne
-//! porte jamais d'identifiants (`user:pass@` retirés).
+//! technique du transport (texte de la bibliothèque, non traduit), comme un chemin. `url` est
+//! l'URL telle que saisie, identifiants (`user:pass@`) compris : l'outil sert au diagnostic
+//! (décision du porteur du 2026-12-22). Les journaux techniques (`Debug`, `Display`) les masquent.
 //!
 //! # Redirections
 //!

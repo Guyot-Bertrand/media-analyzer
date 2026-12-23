@@ -74,6 +74,13 @@ pub struct SyntaxNodeView {
     /// Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
     /// une feuille).
     pub children: (u32, u32),
+    /// `Some(true)` : nœud d'un jeu de paramètres **inséré** par la conversion d'un échantillon
+    /// MP4/MOV en Annex B (jeu de l'entrée d'échantillon, `avcC`/`hvcC`, pas lu dans le flux à
+    /// cette place) ; `None` partout ailleurs (TS, ES brut, unités lues dans l'échantillon),
+    /// alors omis (un champ par nœud : les réponses des autres formats restent inchangées).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub inserted: Option<bool>,
 }
 
 /// Fin de la lecture d'une unité.
@@ -125,7 +132,8 @@ pub struct ActiveParamView {
     pub id: u8,
     /// Image qui porte le jeu.
     pub decode_idx: u32,
-    /// Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu.
+    /// Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu ;
+    /// MP4/MOV : celui de la boîte `avcC`/`hvcC` pour un jeu inséré (nœuds `inserted`).
     #[ts(type = "number")]
     pub offset: u64,
     /// Faux : les unités du jeu n'ont pas pu être situées dans l'AU qui le porte (lecture de
@@ -374,6 +382,11 @@ pub struct FrameData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub events: Option<Vec<EventView>>,
+    /// Ajout v1 (M8b) : échantillon MP4 de l'image (piste, numéro, temps, place) ; absent hors
+    /// MP4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mp4: Option<super::Mp4SampleView>,
 }
 
 /// Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).
@@ -406,6 +419,8 @@ pub enum PtsOrderName {
 #[serde(rename_all = "snake_case")]
 pub enum AudioCodecName {
     AacAdts,
+    /// AAC brut d'un échantillon MP4/MOV (sans ADTS ni LATM).
+    Aac,
     AacLatm,
     Ac3,
     Eac3,
@@ -478,7 +493,8 @@ pub enum AlignStatusName {
 /// Unité horodatée d'une piste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UnitView {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     /// Rang de l'unité dans sa piste. `unit_idx` et `offset` sont des `number` en TypeScript :
     /// exacts sous 2^53 (au-delà de tout fichier réel).
     #[ts(type = "number")]
@@ -489,9 +505,15 @@ pub struct UnitView {
     pub size: u32,
     pub kind: UnitKindName,
     pub time_kind: TimeKindName,
-    /// Instant brut sur 33 bits (90 kHz).
+    /// Instant brut sur 33 bits (90 kHz) ; toujours absent pour un MP4/MOV.
     #[ts(type = "number | null")]
     pub pts33: Option<u64>,
+    /// Instant brut d'un échantillon MP4/MOV dans le repère de sa piste (timescale de la piste,
+    /// liste d'édition appliquée, signé) ; absent pour un TS (champ omis : réponses d'un TS
+    /// inchangées). Affichage seulement.
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_time: Option<i64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
     /// Instant dans le repère de la vidéo choisie (celle de l'alignement demandé) ; `None` :
@@ -508,7 +530,8 @@ pub struct UnitView {
 /// Unités d'une piste rattachées à une image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TrackUnitsView {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     pub kind: TrackKindName,
     /// Unité de la piste, même sans unité dans l'image (une piste de données ID3 est faite de
     /// PES, pas de sections).

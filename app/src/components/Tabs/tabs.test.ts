@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { covers } from "../../test/covers";
-import { MVP_TABS, tabsFor, type TabRule } from "./tabs";
+import { MVP_TABS, defaultTabFor, tabsFor, type TabRule } from "./tabs";
 
 const ids = (tabs: { id: string }[]): string[] => tabs.map((t) => t.id);
 
@@ -45,4 +45,38 @@ test("a manifest shows Variantes and Manifeste until a variant is analyzed, then
   // Fichier local : jamais Segments, Manifeste ni Variantes.
   expect(ids(tabsFor({ kind: "video" }))).not.toContain("segments");
   expect(ids(tabsFor({ kind: "video" }))).not.toContain("manifest");
+});
+
+test("tabs follow the source: an mp4 with Boxes and without Segments, a local fMP4 with Segments and Boxes, a lone fragment Video, Syntax and Boxes", () => {
+  covers("UI.BOX.01");
+  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "mp4"))).toEqual(["video", "syntax", "transport", "bitrate", "boxes"]);
+  expect(ids(tabsFor({ kind: "audio" }, MVP_TABS, null, "mp4"))).toEqual(["transport", "bitrate", "boxes"]);
+  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "fmp4"))).toEqual(["video", "syntax", "transport", "bitrate", "segments", "boxes"]);
+  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, null, "fmp4"))).toEqual(["transport", "bitrate", "segments", "boxes"]);
+  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "fragment"))).toEqual(["video", "syntax", "boxes"]);
+  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, null, "fragment"))).toEqual(["video", "syntax", "boxes"]);
+  expect(tabsFor({ kind: "video" }, MVP_TABS, null, "mp4").find((t) => t.id === "boxes")?.labelId).toBe("tab-boxes");
+  expect(tabsFor({ kind: "video" }, MVP_TABS, null, "fmp4").every((t) => t.available)).toBe(true);
+  // Variante fMP4 (CMAF) d'un manifeste : l'ordre de M8a, inchangé, sans Boîtes (arbre dans le
+  // détail du segment).
+  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, { analyzed: true }, "cmaf"))).toEqual([
+    "video",
+    "syntax",
+    "transport",
+    "bitrate",
+    "segments",
+    "manifest",
+    "variants",
+  ]);
+  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, { analyzed: false }, "cmaf"))).toEqual(["variants", "manifest"]);
+  // Sans fichier : les onglets du MVP, indisponibles, quelle que soit la source.
+  expect(tabsFor({ kind: null }, MVP_TABS, null, "mp4").every((t) => !t.available)).toBe(true);
+});
+
+test("an mp4 opens like a TS, on the first tab (spec §3.4, Ruling 45)", () => {
+  expect(defaultTabFor("mp4")).toBeNull();
+  expect(defaultTabFor("fmp4")).toBeNull();
+  expect(defaultTabFor("fragment")).toBeNull();
+  expect(defaultTabFor("cmaf")).toBeNull();
+  expect(defaultTabFor(null)).toBeNull();
 });

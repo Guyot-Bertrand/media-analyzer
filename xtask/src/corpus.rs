@@ -9,6 +9,11 @@
 //!
 //! Syntaxe vidéo (M4) : les fichiers `syntax_error` sont dérivés octet à octet de leur source
 //! ([`derive_syntax_error`]), sans réencodage.
+//!
+//! ISO BMFF (M8b) : les entrées de feature `bmff` (MP4, MOV, fMP4, CMAF) ont leurs recettes et
+//! leurs vérifications dans [`mp4`].
+
+mod mp4;
 
 use anyhow::{Context, bail};
 use ma_ts::PacketFormat;
@@ -95,6 +100,16 @@ pub struct Entry {
     /// `hls_faults` (`[[file.hls_fault]]`) : défauts appliqués à la source, dans l'ordre.
     #[serde(default)]
     pub hls_fault: Vec<HlsFault>,
+    /// ISO BMFF (`[[file.track]]`) : pistes attendues, dans l'ordre du `moov`.
+    #[serde(default)]
+    pub track: Vec<mp4::Track>,
+    /// ISO BMFF (`[[file.emsg]]`) : boîtes `emsg` insérées, dans l'ordre du fichier.
+    #[serde(default)]
+    pub emsg: Vec<mp4::Emsg>,
+    /// ISO BMFF (`[file.cenc]`) : chiffrement.
+    pub cenc: Option<mp4::Cenc>,
+    /// Fragment seul (`[file.fragment]`) et ses annexes.
+    pub fragment: Option<mp4::Fragment>,
 }
 
 /// Découpe d'une entrée HLS (`[file.hls]`) : dossier `<nom>/` avec `master.m3u8`, puis
@@ -122,6 +137,8 @@ pub struct Variant {
     pub size: String,
     /// Débit vidéo visé (`-b:v`), écrit comme pour `FFmpeg` (« 1M », « 400k »).
     pub bitrate: String,
+    /// HLS CMAF : segment d'initialisation, relatif au dossier de l'entrée.
+    pub init: Option<String>,
 }
 
 /// Défaut d'une entrée `hls_faults` (`[[file.hls_fault]]`), appliqué à la variante `variant` :
@@ -1804,12 +1821,87 @@ fn check_fingerprint(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
         .with_context(|| format!("{} : `fingerprint` attendu", e.name))?;
     let got = format!("fnv1a64:{:016x}", fnv1a64(data));
     if got != want {
-        bail!(
-            "{} : source modifiée : mettre à jour le manifeste (empreinte {got} au lieu de {want})",
-            e.name
-        );
+        return fingerprint_differs(e, &got, want);
     }
     Ok(())
+}
+
+thread_local! {
+    /// Empreintes relevées par `gen --update-fingerprints` ; `None` hors de ce mode.
+    static FINGERPRINT_UPDATES: std::cell::RefCell<Option<BTreeMap<String, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Lance `f` en mode relevé : un écart d'empreinte y est noté (nom → valeur lue) au lieu
+/// d'échouer ; rend le résultat de `f` et les empreintes notées. Le mode cesse au retour, même
+/// sur panique.
+fn with_fingerprint_updates<T>(f: impl FnOnce() -> T) -> (T, BTreeMap<String, String>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FINGERPRINT_UPDATES.with(|u| u.borrow_mut().take());
+        }
+    }
+    FINGERPRINT_UPDATES.with(|u| *u.borrow_mut() = Some(BTreeMap::new()));
+    let reset = Reset;
+    let out = f();
+    let map = FINGERPRINT_UPDATES.with(|u| u.borrow_mut().take().unwrap_or_default());
+    drop(reset);
+    (out, map)
+}
+
+/// Empreinte `got` lue au lieu de `want` : erreur, sauf en mode relevé (valeur notée).
+fn fingerprint_differs(e: &Entry, got: &str, want: &str) -> anyhow::Result<()> {
+    let recorded = FINGERPRINT_UPDATES.with(|u| {
+        u.borrow_mut()
+            .as_mut()
+            .map(|m| m.insert(e.name.clone(), got.to_owned()))
+            .is_some()
+    });
+    if recorded {
+        println!(
+            "    {} : empreinte relevée {got} (manifeste : {want})",
+            e.name
+        );
+        return Ok(());
+    }
+    bail!(
+        "{} : source modifiée : mettre à jour le manifeste (empreinte {got} au lieu de {want} ; \
+         FFmpeg ou encodeur changé : cargo xtask corpus gen --update-fingerprints, voir BUILD.md)",
+        e.name
+    )
+}
+
+/// Réécrit dans le texte du manifeste la ligne `fingerprint` de chaque entrée de `updates` (clé
+/// de premier niveau de son `[[file]]`, avant ses sous-tables) ; erreur si une entrée est
+/// inconnue ou n'a pas de `fingerprint`.
+fn rewrite_fingerprints(text: &str, updates: &BTreeMap<String, String>) -> anyhow::Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut current: Option<String> = None;
+    let mut top = false;
+    let mut done = std::collections::BTreeSet::new();
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if t == "[[file]]" {
+            (current, top) = (None, true);
+        } else if t.starts_with('[') {
+            top = false;
+        } else if top && let Some(v) = t.strip_prefix("name = ") {
+            current = Some(v.trim_matches('"').to_owned());
+        } else if top
+            && t.starts_with("fingerprint = ")
+            && let Some(new) = current.as_ref().and_then(|n| updates.get(n))
+        {
+            let _ = writeln!(out, "fingerprint = \"{new}\"");
+            done.insert(current.clone().unwrap_or_default());
+            continue;
+        }
+        out.push_str(line);
+    }
+    if let Some(n) = updates.keys().find(|n| !done.contains(*n)) {
+        bail!("{n} : entrée sans `fingerprint` dans le manifeste");
+    }
+    Ok(out)
 }
 
 /// `ts_tr` : empreinte du manifeste, tables SI présentes, aucune occurrence prévue.
@@ -3808,6 +3900,7 @@ fn verify_hls(e: &Entry, master: &Path, source: Option<&Path>) -> anyhow::Result
 /// Recette de génération d'une entrée du manifeste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recipe {
+    Bmff,
     Hls,
     HlsFaults,
     Inject,
@@ -3836,6 +3929,9 @@ enum Recipe {
 
 /// Recette d'une entrée : dérivée (`derived_from`) ou générée.
 fn recipe(e: &Entry) -> Recipe {
+    if e.has("bmff") {
+        return Recipe::Bmff;
+    }
     if e.derived_from.is_some() {
         return if e.has("hls") {
             Recipe::HlsFaults
@@ -3893,6 +3989,9 @@ fn recipe(e: &Entry) -> Recipe {
 /// Vérification complète d'un fichier : celle de `verify`, puis celle de sa recette (empreinte et
 /// tables de `ts_tr`, débits de `ts_cbr25`, injections et attendus des `tr_*`, PES réécrits).
 fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result<()> {
+    if recipe(e) == Recipe::Bmff {
+        return mp4::check(e, path, dir);
+    }
     let source = source_of(e, entries)?;
     let source_path = source.map(|s| dir.join(&s.file));
     if is_hls(e) {
@@ -3922,7 +4021,8 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
 
 /// Fichiers revérifiés même déjà présents : `big` (génération longue, parfois interrompue), le
 /// corpus TR 101 290 et les fichiers `syntax_error`, dont les attendus dépendent du contenu exact,
-/// et les dossiers HLS (un segment retiré à la main se voit).
+/// et les dossiers HLS (un segment retiré à la main se voit), et les entrées ISO BMFF (empreintes et
+/// pistes, vérification rapide).
 fn recheck_present(e: &Entry) -> bool {
     e.big
         || is_hls(e)
@@ -3934,19 +4034,84 @@ fn recheck_present(e: &Entry) -> bool {
                 | Recipe::SyntaxError
                 // Couleurs de la 2e séquence ajoutées en M7 : une ancienne génération est refaite.
                 | Recipe::SizeChange
+                | Recipe::Bmff
         )
 }
 
-/// Génère les fichiers manquants du corpus ; renvoie les noms créés.
-pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<Vec<String>> {
+/// Entrées retenues : toutes (`big` seulement avec `big`), ou celles de `only` (noms du
+/// manifeste, `big` compris), dans l'ordre du manifeste.
+fn selected<'a>(
+    entries: &'a [Entry],
+    big: bool,
+    only: &[String],
+) -> anyhow::Result<Vec<&'a Entry>> {
+    if let Some(n) = only.iter().find(|n| !entries.iter().any(|e| &e.name == *n)) {
+        bail!("{n} : inconnu du manifeste");
+    }
+    Ok(entries
+        .iter()
+        .filter(|e| {
+            if only.is_empty() {
+                big || !e.big
+            } else {
+                only.contains(&e.name)
+            }
+        })
+        .collect())
+}
+
+/// Génère les fichiers manquants du corpus (ou ceux de `only`, dont les sources doivent être
+/// présentes) ; renvoie les noms créés.
+///
+/// `update_fingerprints` : les entrées à `fingerprint` retenues (toutes calculées sur une sortie
+/// d'encodeur, directe ou dérivée : `ts_tr`, `ts_cbr25`, `ts_cbr25_loop` avec `--big`, entrées
+/// ISO BMFF) sont regénérées même présentes ; un écart d'empreinte est noté au lieu d'échouer, et
+/// les empreintes notées sont réécrites dans `corpus/manifest.toml` une fois toute la génération
+/// vérifiée (contrôles de structure, pistes, attendus TR 101 290). Rien n'est écrit en cas d'échec.
+pub fn generate(
+    root: &Path,
+    big: bool,
+    only: &[String],
+    update_fingerprints: bool,
+    out: Option<PathBuf>,
+) -> anyhow::Result<Vec<String>> {
+    if !update_fingerprints {
+        return generate_in(root, big, only, false, out);
+    }
+    let (made, updates) = with_fingerprint_updates(|| generate_in(root, big, only, true, out));
+    let created = made?;
+    if updates.is_empty() {
+        println!("empreintes : aucune à changer");
+    } else {
+        let path = root.join("corpus/manifest.toml");
+        let text = std::fs::read_to_string(&path)?;
+        std::fs::write(&path, rewrite_fingerprints(&text, &updates)?)?;
+        let names: Vec<&str> = updates.keys().map(String::as_str).collect();
+        println!(
+            "empreintes réécrites dans {} : {}",
+            path.display(),
+            names.join(", ")
+        );
+    }
+    Ok(created)
+}
+
+fn generate_in(
+    root: &Path,
+    big: bool,
+    only: &[String],
+    update_fingerprints: bool,
+    out: Option<PathBuf>,
+) -> anyhow::Result<Vec<String>> {
     let dir = corpus_dir(out);
     let entries = load_manifest(root)?;
     check_tools()?;
     std::fs::create_dir_all(&dir)?;
     let mut created = Vec::new();
-    for e in entries.iter().filter(|e| big || !e.big) {
+    for e in selected(&entries, big, only)? {
         let dest = dir.join(&e.file);
-        if non_empty(&dest) {
+        let force = update_fingerprints && e.fingerprint.is_some();
+        if non_empty(&dest) && !force {
             if !recheck_present(e) || check(e, &dest, &entries, &dir).is_ok() {
                 println!("    {} : déjà présent", e.name);
                 continue;
@@ -3957,6 +4122,12 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             );
         }
         println!("    {} : génération", e.name);
+        if recipe(e) == Recipe::Bmff {
+            mp4::generate(e, &dest, &entries, &dir)
+                .with_context(|| format!("génération de {}", e.name))?;
+            created.push(e.name.clone());
+            continue;
+        }
         let src_e = source_of(e, &entries)?;
         let source = src_e.map_or_else(PathBuf::new, |s| dir.join(&s.file));
         if is_hls(e) {
@@ -3989,6 +4160,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::Bars => make_bars(e, &dest)?,
             Recipe::Afd => make_afd(e, &dest)?,
             Recipe::Hls | Recipe::HlsFaults => unreachable!("dossier HLS : generate_hls"),
+            Recipe::Bmff => unreachable!("ISO BMFF : mp4::generate"),
         }
         let part = tmp_path(&dest);
         check(e, &part, &entries, &dir).with_context(|| format!("vérification de {}", e.name))?;
@@ -3997,6 +4169,41 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
     }
     println!("corpus : {} ({} créé(s))", dir.display(), created.len());
     Ok(created)
+}
+
+/// Revérifie les fichiers présents du corpus (ou ceux de `only`) comme à la génération :
+/// empreintes, pistes, structure. Un fichier absent est signalé et ignoré (sauf s'il est nommé
+/// dans `only`) ; échoue si une vérification échoue.
+pub fn check_present(root: &Path, only: &[String], out: Option<PathBuf>) -> anyhow::Result<()> {
+    let dir = corpus_dir(out);
+    let entries = load_manifest(root)?;
+    check_tools()?;
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for e in selected(&entries, true, only)? {
+        let path = dir.join(&e.file);
+        if !non_empty(&path) {
+            if only.is_empty() {
+                println!("    {} : absent", e.name);
+            } else {
+                failures.push(format!("{} : absent de {}", e.name, dir.display()));
+            }
+            continue;
+        }
+        checked += 1;
+        match check(e, &path, &entries, &dir) {
+            Ok(()) => println!("    {} : conforme", e.name),
+            Err(err) => {
+                println!("    {} : NON CONFORME", e.name);
+                failures.push(format!("{} : {err:#}", e.name));
+            }
+        }
+    }
+    println!("corpus : {} ({checked} vérifié(s))", dir.display());
+    if !failures.is_empty() {
+        bail!("{}", failures.join("\n"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4076,6 +4283,147 @@ mod tests {
         assert_eq!(find("hls_ts_ref").variant.len(), 2);
     }
 
+    /// Les 13 entrées ISO BMFF (M8b) : lues avec leurs pistes, recette connue, sources générées
+    /// avant elles.
+    #[test]
+    fn bmff_entries_are_read_with_their_tracks() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let bmff: Vec<&Entry> = entries.iter().filter(|e| e.has("bmff")).collect();
+        let names: Vec<&str> = bmff.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "mp4_h264_aac",
+                "mp4_hevc",
+                "mp4_aac_ac3",
+                "mov_h264",
+                "mov_noftyp",
+                "fmp4_ref",
+                "fmp4_emsg",
+                "fmp4_evte",
+                "mp4_cenc",
+                "mp4_trackid_big",
+                "hls_cmaf",
+                "frag_lone",
+                "mp4_long",
+            ]
+        );
+        for e in &bmff {
+            assert_eq!(recipe(e), Recipe::Bmff, "{}", e.name);
+            assert!(!is_hls(e), "{}", e.name);
+            assert!(mp4::kind(e).is_ok(), "{}", e.name);
+            assert!(recheck_present(e), "{}", e.name);
+            // 1re piste : la vidéo, `frames` échantillons.
+            let v = &e.track[0];
+            assert_eq!(
+                (v.handler.as_str(), v.samples),
+                ("vide", e.frames),
+                "{}",
+                e.name
+            );
+            assert_eq!(v.codec, e.codec, "{}", e.name);
+            // Fichiers construits : empreinte (sauf `big` et dossier HLS).
+            assert_eq!(
+                e.fingerprint.is_some(),
+                !e.big && e.hls.is_none(),
+                "{}",
+                e.name
+            );
+            // Source générée avant l'entrée (ordre du manifeste).
+            if let Some(src) = &e.derived_from {
+                let at = |n: &str| entries.iter().position(|x| x.name == n).unwrap();
+                assert!(at(src) < at(&e.name), "{}", e.name);
+            }
+        }
+        let find = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        let big = find("mp4_trackid_big");
+        assert_eq!(big.track[1].track_id, 70_000);
+        let ac3: Vec<&str> = find("mp4_aac_ac3")
+            .track
+            .iter()
+            .map(|t| t.codec.as_str())
+            .collect();
+        assert_eq!(ac3, ["h264", "aac", "ac3"]);
+        assert_eq!(find("fmp4_evte").track[1].codec, "evte");
+        assert_eq!(find("fmp4_emsg").emsg.len(), 3);
+        assert_eq!(find("frag_lone").emsg.len(), 2);
+        let frag = find("frag_lone").fragment.as_ref().unwrap();
+        assert_eq!(frag.segment, find("frag_lone").file);
+        let cmaf = find("hls_cmaf");
+        assert_eq!(cmaf.variant[1].init.as_deref(), Some("v1/init_1.mp4"));
+        assert!(
+            cmaf.emsg
+                .iter()
+                .all(|m| m.variant == Some(0) && m.segment == Some(3))
+        );
+        assert_eq!(find("mp4_cenc").cenc.as_ref().unwrap().systems.len(), 3);
+        // Une entrée inconnue des recettes est refusée.
+        let mut odd = find("mp4_hevc").clone();
+        odd.name = "mp4_inconnu".to_owned();
+        assert!(mp4::kind(&odd).is_err());
+    }
+
+    /// `gen --update-fingerprints` : seules les lignes `fingerprint` des entrées nommées changent.
+    #[test]
+    fn fingerprints_are_rewritten_in_their_entry_only() {
+        let text = "# fingerprint = \"x\" en commentaire\n[[file]]\nname = \"a\"\n\
+                    fingerprint = \"fnv1a64:0000000000000001\"\n\n[[file.track]]\nname = \"b\"\n\n\
+                    [[file]]\nname = \"b\"\nfile = \"b.ts\"\nfingerprint = \"fnv1a64:0000000000000002\"\n\
+                    expected_bps = { 0x100 = 1 }\n";
+        let mut up = BTreeMap::new();
+        up.insert("b".to_owned(), "fnv1a64:00000000000000bb".to_owned());
+        let out = rewrite_fingerprints(text, &up).unwrap();
+        assert_eq!(
+            out,
+            text.replace("fnv1a64:0000000000000002", "fnv1a64:00000000000000bb")
+        );
+        // Entrée inconnue, ou sans `fingerprint` : refusé (rien n'est écrit à moitié).
+        up.insert("c".to_owned(), "fnv1a64:00000000000000cc".to_owned());
+        assert!(rewrite_fingerprints(text, &up).is_err());
+        let mut none = BTreeMap::new();
+        none.insert("a".to_owned(), "fnv1a64:00000000000000aa".to_owned());
+        let bare = text.replace("fingerprint = \"fnv1a64:0000000000000001\"\n", "");
+        assert!(rewrite_fingerprints(&bare, &none).is_err());
+    }
+
+    /// En mode relevé, un écart d'empreinte est noté (dernière valeur vue) au lieu d'échouer ;
+    /// hors de ce mode, il échoue.
+    #[test]
+    fn fingerprint_mismatch_is_recorded_in_update_mode() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let e = entries.iter().find(|e| e.name == "ts_tr").unwrap();
+        assert!(check_fingerprint(e, b"autre contenu").is_err());
+        let (r, map) = with_fingerprint_updates(|| check_fingerprint(e, b"autre contenu"));
+        r.unwrap();
+        let want = format!("fnv1a64:{:016x}", fnv1a64(b"autre contenu"));
+        assert_eq!(map.get("ts_tr"), Some(&want));
+        // Le mode ne survit pas à l'appel.
+        assert!(check_fingerprint(e, b"autre contenu").is_err());
+    }
+
+    /// Les données des `emsg` du manifeste sont celles des recettes : section SCTE-35
+    /// `splice_null` (sans `pointer_field`) ou balise ID3.
+    #[test]
+    fn emsg_data_in_the_manifest_is_the_recipe_payload() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let mut n = 0;
+        for e in &entries {
+            for m in &e.emsg {
+                let want = match m.scheme.as_str() {
+                    mp4::SCHEME_SCTE35 => splice_null_payload()[1..].to_vec(),
+                    mp4::SCHEME_ID3 => hls_id3_tag(),
+                    other => panic!("{} : schéma {other}", e.name),
+                };
+                assert_eq!(mp4::hex(&m.data).unwrap(), want, "{}", e.name);
+                n += 1;
+            }
+        }
+        assert_eq!(n, 7);
+    }
+
     #[test]
     fn window_playlist_lists_only_its_segments() {
         let mut text = String::from(
@@ -4108,8 +4456,8 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 62);
-        assert_eq!(entries.iter().filter(|e| e.big).count(), 4);
+        assert_eq!(entries.len(), 75);
+        assert_eq!(entries.iter().filter(|e| e.big).count(), 5);
         for e in &entries {
             let kinds = [
                 e.has("raw_es"),

@@ -12,7 +12,7 @@ fn store() -> (Arc<Workspace>, Arc<Store>) {
     (w, s)
 }
 
-fn frame(pid: u16, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32) -> Unit {
+fn frame(pid: u32, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32) -> Unit {
     Unit {
         pid,
         seq,
@@ -21,6 +21,7 @@ fn frame(pid: u16, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32)
         kind: UnitKind::AudioFrame,
         time_kind: TimeKind::Pts,
         pts33: Some(126_000 + seq * 2160),
+        raw_time: None,
         duration: Some(2160),
         time,
         seg,
@@ -43,7 +44,7 @@ fn times(v: &[Unit]) -> Vec<i64> {
 
 #[test]
 fn unit_queries_follow_the_rules() {
-    const PID: u16 = 0x101;
+    const PID: u32 = 0x101;
     let (_w, s) = store();
     // Trames toutes les 2160 de 0 à 21 600, durée 2160, segment 0.
     let mut rows: Vec<Unit> = (0..=10u64)
@@ -135,6 +136,7 @@ fn unit_fields_roundtrip() {
             kind: kinds[usize::try_from(i).unwrap() % 3],
             time_kind: tks[usize::try_from(i).unwrap() % 4],
             pts33: (i % 2 == 0).then_some((1 << 33) - 1 - i),
+            raw_time: None,
             duration: (i % 3 != 0).then_some(1920),
             time: Some(-1_000 + i64::try_from(i).unwrap() * 10),
             seg: Some(u32::try_from(i).unwrap()),
@@ -240,7 +242,7 @@ fn tracks_roundtrip() {
         .iter()
         .enumerate()
         .map(|(i, &kind)| TrackRow {
-            pid: 0x1FFF - u16::try_from(i).unwrap(),
+            pid: 0x1FFF - u32::try_from(i).unwrap(),
             program: u16::try_from(i).unwrap() * 1000,
             stream_type: u8::try_from(i).unwrap() * 20,
             kind,
@@ -293,7 +295,7 @@ fn large_unit_and_pcr_batches_are_split() {
 
 #[test]
 fn units_by_seq_include_unplaced_ones() {
-    const PID: u16 = 0x101;
+    const PID: u32 = 0x101;
     let (_w, s) = store();
     // Alignées, non alignées et sans instant, envoyées dans le désordre des rangs.
     let mut rows: Vec<Unit> = (0..6u64)
@@ -336,7 +338,7 @@ fn units_by_seq_include_unplaced_ones() {
 /// chaque borne avec son voisin.
 #[test]
 fn untimed_units_between_two_instants() {
-    const PID: u16 = 0x101;
+    const PID: u32 = 0x101;
     let (_w, s) = store();
     // Rangs 0 à 10 : instants 0 à 21 600 ; 11 et 12 sans instant ; 13 à 30 000 ; 14 non
     // alignée ; 15 à 40 000.
@@ -439,16 +441,19 @@ fn track_segments_roundtrip_and_replace() {
         [seg(0, 147_600, Some(1_000_000)), seg(1, 1_200_000, None)]
     );
     let in0 = s
-        .units_overlapping_in_seg(0x101, 0, 126_000 + 2160, 126_000 + 4320)
+        .units_overlapping_in_seg(0x101, 0, (126_000 + 2160, 126_000 + 4320), usize::MAX)
         .unwrap();
     assert_eq!(times(&in0), [128_160]);
     assert_eq!(
-        s.units_overlapping_in_seg(0x101, 1, 126_000, 200_000)
+        s.units_overlapping_in_seg(0x101, 1, (126_000, 200_000), usize::MAX)
             .unwrap(),
         []
     );
     assert_eq!(
-        times(&s.units_starting_in_seg(0x101, 0, 126_000, 130_320).unwrap()),
+        times(
+            &s.units_starting_in_seg(0x101, 0, (126_000, 130_320), usize::MAX)
+                .unwrap()
+        ),
         [126_000, 128_160]
     );
 }

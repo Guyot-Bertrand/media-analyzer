@@ -74,13 +74,44 @@ enum Cmd {
     /// ensuite), puis pas suivants et précédents sur `uhd_big` sous Xvfb, temps du moteur et de la
     /// page à part (`target/bisect/summary.jsonl`).
     NavBisect(bisect::BisectArgs),
-    /// Enchaîne toutes les vérifications de la CI.
-    Ci {
-        /// Applique aussi la garde de livraison de la traçabilité, mesures comprises (lit
-        /// `target/measure/results.json`, n'en lance aucune).
-        #[arg(long)]
-        release: bool,
-    },
+    /// Enchaîne toutes les vérifications de la CI (ou une partie : `--rust`, `--ui`,
+    /// `--rerun-failed`).
+    Ci(CiArgs),
+}
+
+/// Options de `cargo xtask ci` (drapeaux de la ligne de commande).
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, PartialEq, Eq, clap::Args)]
+struct CiArgs {
+    /// Applique aussi la garde de livraison de la traçabilité, mesures comprises (lit
+    /// `target/measure/results.json`, n'en lance aucune). Passe complète seulement : la garde
+    /// ne vaut pas sur une partie seule ni sur une relance.
+    #[arg(long, conflicts_with_all = ["rust", "ui", "rerun_failed"])]
+    release: bool,
+    /// Partie Rust seule : formatage, i18n, clippy, rustdoc, cibles de fuzzing, cargo deny,
+    /// corpus, nextest sous couverture, seuil de couverture, fuzzing court.
+    #[arg(long, conflicts_with = "rerun_failed")]
+    rust: bool,
+    /// Partie interface seule : les étapes de `ui check` (Vitest, Playwright, pont, Tauri).
+    #[arg(long, conflicts_with = "rerun_failed")]
+    ui: bool,
+    /// Relance seulement les tests en échec de la dernière passe (nextest, Vitest, Playwright ;
+    /// fichiers `.e2e.ts` entiers pour Tauri) et met à jour leurs fichiers de résultats. Refusée
+    /// si le témoin de passe (`target/ci/last-pass.json`) montre une partie non lancée,
+    /// interrompue, arrêtée sur une étape hors tests ou passée hors de l'historique de `HEAD`.
+    #[arg(long)]
+    rerun_failed: bool,
+}
+
+impl CiArgs {
+    fn scope(&self) -> ci::Scope {
+        match (self.rerun_failed, self.rust, self.ui) {
+            (true, ..) => ci::Scope::RerunFailed,
+            (false, true, false) => ci::Scope::Rust,
+            (false, false, true) => ci::Scope::Ui,
+            _ => ci::Scope::All,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -116,7 +147,26 @@ enum CorpusCmd {
         /// Génère aussi les fichiers volumineux (`uhd_big`, ≥ 4 Go).
         #[arg(long)]
         big: bool,
+        /// Seulement ces entrées (noms du manifeste, `big` compris ; répétable) : leurs sources
+        /// doivent être présentes.
+        #[arg(long)]
+        only: Vec<String>,
+        /// Regénère les entrées à empreinte (sorties d'encodeur : `ts_tr`, `ts_cbr25`, ISO BMFF,
+        /// `ts_cbr25_loop` avec `--big`) et réécrit leurs empreintes dans le manifeste après les
+        /// contrôles (autre version de `FFmpeg` ou de x264 ; voir BUILD.md).
+        #[arg(long)]
+        update_fingerprints: bool,
         /// Dossier de sortie (défaut : `$MA_CORPUS_DIR` ou `corpus/generated` du dépôt).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Revérifie les fichiers présents du corpus comme à la génération (empreintes, pistes,
+    /// structure) ; échoue au premier écart signalé.
+    Check {
+        /// Seulement ces entrées (noms du manifeste ; répétable) : absentes, elles échouent.
+        #[arg(long)]
+        only: Vec<String>,
+        /// Dossier du corpus (défaut : `$MA_CORPUS_DIR` ou `corpus/generated` du dépôt).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -267,9 +317,21 @@ fn main() -> anyhow::Result<ExitCode> {
     let ok = match Cli::parse().cmd {
         Cmd::Trace(args) => trace(&args)?,
         Cmd::Corpus {
-            cmd: CorpusCmd::Gen { big, out },
+            cmd:
+                CorpusCmd::Gen {
+                    big,
+                    only,
+                    update_fingerprints,
+                    out,
+                },
         } => {
-            corpus::generate(&repo_root(), big, out)?;
+            corpus::generate(&repo_root(), big, &only, update_fingerprints, out)?;
+            true
+        }
+        Cmd::Corpus {
+            cmd: CorpusCmd::Check { only, out },
+        } => {
+            corpus::check_present(&repo_root(), &only, out)?;
             true
         }
         Cmd::Corpus {
@@ -308,7 +370,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Cmd::Package(args) => package::run(&repo_root(), &args)?,
         Cmd::Measure(args) => measure::run(&repo_root(), &args)?,
         Cmd::NavBisect(args) => bisect::run(&repo_root(), &args)?,
-        Cmd::Ci { release } => ci::run(&repo_root(), release)?,
+        Cmd::Ci(args) => ci::run(&repo_root(), args.scope(), args.release)?,
     };
     Ok(if ok {
         ExitCode::SUCCESS
@@ -320,6 +382,34 @@ fn main() -> anyhow::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tâche 0 de M8b : `ci --rust`, `ci --ui` (une moitié de la passe), `ci --rerun-failed`
+    /// (les échecs de la dernière passe), sans option ou avec les deux moitiés : la passe entière.
+    #[test]
+    fn ci_scope_is_parsed() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(Cmd::Ci(a)) => (a.scope(), a.release),
+            _ => panic!("{args:?} non reconnue"),
+        };
+        assert_eq!(parse(&["xtask", "ci"]), (ci::Scope::All, false));
+        assert_eq!(parse(&["xtask", "ci", "--rust"]), (ci::Scope::Rust, false));
+        assert_eq!(parse(&["xtask", "ci", "--ui"]), (ci::Scope::Ui, false));
+        assert_eq!(
+            parse(&["xtask", "ci", "--rust", "--ui"]),
+            (ci::Scope::All, false)
+        );
+        assert_eq!(
+            parse(&["xtask", "ci", "--rerun-failed"]),
+            (ci::Scope::RerunFailed, false)
+        );
+        assert_eq!(parse(&["xtask", "ci", "--release"]), (ci::Scope::All, true));
+        // La garde de livraison ne vaut que sur une passe complète.
+        for partial in ["--rerun-failed", "--rust", "--ui"] {
+            assert!(Cli::try_parse_from(["xtask", "ci", partial, "--release"]).is_err());
+        }
+        assert!(Cli::try_parse_from(["xtask", "ci", "--rerun-failed", "--rust"]).is_err());
+        assert!(Cli::try_parse_from(["xtask", "ci", "--rerun-failed", "--ui"]).is_err());
+    }
 
     #[test]
     fn mock_record_command_is_parsed() {

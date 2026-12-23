@@ -21,7 +21,7 @@
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
 import { useViewport } from "../../hooks/useViewport";
-import { MAX_PAGE, type Event, type FamilyName, type ManifestPos, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
+import { MAX_PAGE, type BoxPosView, type Event, type FamilyName, type ManifestPos, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
 import {
   useCallback,
   useEffect,
@@ -46,7 +46,8 @@ import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { playlistName } from "../ManifestView/manifest";
-import { hideUserinfo } from "../OpenUrlDialog/url";
+import { shortBoxPath } from "../BoxTree/boxes";
+import { formatHex } from "../../format/pid";
 import type { StructureNode } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
@@ -55,7 +56,7 @@ import { useReveal } from "./useReveal";
 import "./ReportTable.css";
 
 const SEVERITIES: readonly Severity[] = ["error", "warning", "info"];
-const FAMILIES: readonly FamilyName[] = ["file", "transport", "video", "decode", "tr101290", "syntax", "hls"];
+const FAMILIES: readonly FamilyName[] = ["file", "transport", "video", "decode", "tr101290", "syntax", "hls", "mp4"];
 const LED_OF: Record<Severity, LedState> = { error: "err", warning: "warn", info: "info" };
 const COUNT_OF: Record<Severity, keyof Pick<ReportCounts, "errors" | "warnings" | "infos">> = {
   error: "errors",
@@ -551,6 +552,20 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
                   if (ott !== null && r.manifest !== undefined) ott.openManifest(r.manifest);
                 }}
               />
+            ) : r.box_pos !== undefined ? (
+              <BoxPosition
+                pos={r.box_pos}
+                segment={r.segment ?? null}
+                onOpen={(el) => {
+                  setActiveState({ owner: listOwner, index: i });
+                  el.closest<HTMLElement>('[role="treegrid"]')?.focus();
+                  const pos = r.box_pos;
+                  if (pos === undefined) return;
+                  // Onglet Boîtes sur la boîte (Segments et son segment pour un segment), et son image s'il en a une.
+                  store.getState().showBox(r.segment === undefined ? { type: "file" } : { type: "segment", index: r.segment }, pos.offset);
+                  if (r.frame !== null) navigate(r.seq);
+                }}
+              />
             ) : r.offset === null ? "—" : n(r.offset)}
           </span>
           <span role="gridcell" className="rp-c-desc">
@@ -868,7 +883,7 @@ function LinePill({
   const l = useLocale() === "en" ? "en" : "fr";
   const label = t("report-line-filter", {
     line: formatInt(pos.line, l),
-    playlist: hideUserinfo(playlistName(pos.playlist, ott?.manifest ?? null, t, l)),
+    playlist: playlistName(pos.playlist, ott?.manifest ?? null, t, l),
   });
   return (
     <Tooltip content={t("report-line-filter-tip")}>
@@ -888,6 +903,44 @@ function LinePill({
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
           <path d="M6 6l12 12M18 6L6 18" />
         </svg>
+      </button>
+    </Tooltip>
+  );
+}
+
+/**
+ * Position d'un message MP4 (MP4.CHECK.01) : « moov/trak[1]/…/stsz @ 0x6AC7621D » (chemin abrégé,
+ * entier en infobulle) ou « seg. 391 + 0x9C » dans un segment ; lien vers la boîte (pas un arrêt
+ * de tabulation).
+ */
+function BoxPosition({ pos, segment, onOpen }: { pos: BoxPosView; segment: number | null; onOpen: (el: HTMLElement) => void }): JSX.Element {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
+  const offset = formatHex(pos.offset, 1, upper);
+  // Numéro montré : celui de la table des segments (séquence ; fragment d'un fMP4 local), rendu
+  // par le moteur (`unit`) ; à défaut, le rang compté à partir de 1.
+  const unit = segment === null ? null : (pos.unit ?? { kind: "segment" as const, number: segment + 1 });
+  const number = unit === null ? "" : formatInt(unit.number, l);
+  const label =
+    unit === null ? t("report-pos-box", { path: shortBoxPath(pos.path), offset }) : t(`report-pos-box-${unit.kind}`, { number, offset });
+  const tip =
+    unit === null ? t("report-pos-box-tip", { path: pos.path, offset }) : t(`report-pos-box-${unit.kind}-tip`, { path: pos.path, number, offset });
+  return (
+    <Tooltip content={tip}>
+      <button
+        type="button"
+        tabIndex={-1}
+        className="rp-pos-link"
+        data-testid="report-pos-box"
+        data-path={pos.path}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen(e.currentTarget);
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        {label}
       </button>
     </Tooltip>
   );

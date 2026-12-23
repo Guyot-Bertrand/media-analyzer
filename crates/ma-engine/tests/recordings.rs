@@ -24,8 +24,13 @@ use ma_engine::api::{
     TrHistogramRequest, WaitFrameRequest, ts,
 };
 use ma_engine::api::{
-    EventsRequest, ManifestTextRequest, OpenUrlRequest, OttMarksRequest, SegmentAlignmentRequest,
+    BoxBytesRequest, BoxDetailRequest, BoxesRequest, EventsRequest, ManifestTextRequest,
+    Mp4SummaryRequest, OpenUrlRequest, OttMarksRequest, SegmentAlignmentRequest,
     SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+};
+use ma_engine::api::{
+    BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
+    InterleaveRequest,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -61,6 +66,7 @@ fn recordings() -> Vec<(String, String)> {
         names,
         {
             let mut r = record_mock::RECORDED.to_vec();
+            r.extend(record_mock::MP4_RECORDED);
             r.push(record_mock::HLS);
             r.sort_unstable();
             r
@@ -113,7 +119,7 @@ macro_rules! dispatch {
 }
 
 /// Méthodes appelées par le scénario de `record_mock`.
-const SCENARIO_METHODS: [&str; 44] = [
+const SCENARIO_METHODS: [&str; 54] = [
     "set_settings",
     "open",
     "close",
@@ -160,6 +166,18 @@ const SCENARIO_METHODS: [&str; 44] = [
     "ott_marks",
     "manifest_text",
     "segment_alignment",
+    // Scénario MP4 (M8b).
+    "mp4_summary",
+    "boxes",
+    "box_detail",
+    "box_bytes",
+    // Onglet Boîtes (M8b, Tâche 17b).
+    "box_map",
+    "box_goto",
+    "box_search",
+    "box_groups",
+    "interleave",
+    "fragment_timeline",
 ];
 
 #[test]
@@ -234,6 +252,16 @@ fn recordings_deserialize_into_contract_types() {
                 ManifestTextRequest,
                 VariantsRequest,
                 SegmentAlignmentRequest,
+                Mp4SummaryRequest,
+                BoxesRequest,
+                BoxDetailRequest,
+                BoxBytesRequest,
+                BoxMapRequest,
+                BoxGotoRequest,
+                BoxSearchRequest,
+                BoxGroupsRequest,
+                InterleaveRequest,
+                FragmentTimelineRequest,
             );
             assert!(known, "{what} : aucune requête Rust de ce nom");
         }
@@ -397,8 +425,8 @@ fn recordings_come_from_the_generated_corpus_only() {
 fn recordings_are_small() {
     let total: usize = recordings().iter().map(|(_, t)| t.len()).sum();
     assert!(
-        total < 2_000_000,
-        "enregistrements : {total} octets (2 Mo au plus)"
+        total < 3_000_000,
+        "enregistrements : {total} octets (3 Mo au plus)"
     );
 }
 
@@ -466,6 +494,14 @@ fn recordings_are_fresh() {
         record_mock::HLS,
         first_difference(&committed[record_mock::HLS], &hls)
     );
+    for name in record_mock::MP4_RECORDED {
+        let fresh = record_mock::record_mp4(name);
+        assert!(
+            fresh == committed[name],
+            "{name} : enregistrement périmé : cargo xtask mock record\n{}",
+            first_difference(&committed[name], &fresh)
+        );
+    }
     // Sous charge, réponses différées : `ts_ref` (scénario principal) et `es_h264` (suite à la
     // demande : fermeture, réouverture, `start_analysis`).
     for name in ["ts_ref", record_mock::ON_DEMAND] {

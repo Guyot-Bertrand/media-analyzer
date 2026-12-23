@@ -2,7 +2,8 @@
 // seulement, raison sous le champ), URL récentes sous le champ (↓ depuis le champ), « Ouvrir »
 // inactif tant que l'URL n'est pas valide, rappel de Ctrl+U. Dialogue modal (convention
 // `Dialog/modal`) : Entrée ouvre, Échap ferme, focus piégé puis rendu à l'élément d'origine. Les
-// URL récentes n'ont jamais d'identifiants ; ceux qu'on saisit ici ne sont pas mémorisés.
+// URL récentes sont entières (identifiants compris, sauf réglage « Ne pas mémoriser les identifiants
+// dans les récents ») : en choisir une remplit le champ avec l'URL mémorisée.
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n/I18nProvider";
@@ -12,7 +13,7 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { CERT_IGNORED_PATH } from "../StructureTree/tree";
-import { stripUserinfo, urlParts, validateUrl } from "./url";
+import { urlParts, validateUrl } from "./url";
 import "../ErrorDialog/ErrorDialog.css";
 import "./OpenUrlDialog.css";
 
@@ -144,7 +145,7 @@ export function OpenUrlDialog({
             <span className="open-url-recent-title">{t("open-url-recent")}</span>
             <ul className="open-url-recent-list">
               {urls.map((r) => {
-                const url = stripUserinfo(r.path);
+                const url = r.path;
                 const { name, host } = urlParts(url);
                 return (
                   <li key={url}>

@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
@@ -17,8 +17,9 @@ import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
+import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
+import { syntheticBox, syntheticDetail } from "../../test/fixtures/syntheticBoxes";
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
-import type { Shortcut } from "../../hooks/useShortcuts";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
 import { AppShell, viewToExport } from "./AppShell";
 import { layoutFor } from "./layout";
@@ -29,9 +30,9 @@ vi.mock("../../hooks/useShortcuts", async (orig) => {
   const m = await orig<typeof import("../../hooks/useShortcuts")>();
   return {
     ...m,
-    useShortcuts: (list: Shortcut[]) => {
-      for (const s of list) bound.add(s.keys);
-      m.useShortcuts(list);
+    useShortcuts: (...args: Parameters<typeof m.useShortcuts>) => {
+      for (const s of args[0]) bound.add(s.keys);
+      m.useShortcuts(...args);
     },
   };
 });
@@ -173,6 +174,43 @@ describe("app shell", () => {
     expect(viewTabs().getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
     expect(viewTabs().getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("an mp4, a local fMP4 and an fMP4 variant select their video track on opening, from an empty selection", async () => {
+    const base = syntheticReadySession(1);
+    const cases = [
+      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Boîtes"], "video"],
+      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Boîtes"], "video"],
+      ["cmaf", syntheticCmafTree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Manifeste", "Variantes"], "video"],
+    ] as const;
+    for (const [kind, tree, expected, first] of cases) {
+      const session = {
+        ...base,
+        file: base.file === null ? null : { ...base.file, root: kind === "cmaf" ? base.file.root : { type: "bmff" as const, kind } },
+      };
+      const transport = new FakeTransport()
+        .on("session", () => session)
+        .on("lifecycle", () => ({ messages: [] }))
+        .on("jobs", (r) => ({ session: r.session, value: { jobs: [] } }))
+        .on("settings", () => syntheticSettings())
+        .on("select_video", (r) => ({ session: r.session, value: null }))
+        .on("structure", (r) => ({ type: "ready", session: r.session, value: tree }))
+        .on("mp4_summary", (r) => ({ type: "ready", session: r.session, value: { kind: "mp4", tracks: [], fragments: null, untracked: null } }));
+      const { store, unmount } = renderWithApp(<Shell />, {
+        transport,
+        prefs: { hidden: SHOWN },
+        state: { sessionId: 1, session },
+      });
+      expect(store.getState().selection).toEqual({ pid: null, video: null });
+      act(() => transport.emit({ type: "session", session: 1, state: "ready", error: null }));
+      await waitFor(() => expect(store.getState().selection).toEqual({ pid: 1, video: 1 }));
+      expect(store.getState().current).toEqual({ video: 1, presIdx: 0 });
+      await waitFor(() => expect(viewTabs().getAllByRole("tab").map((t) => t.textContent)).toEqual(expected));
+      await waitFor(() => expect(screen.getByTestId("view")).toHaveAttribute("data-tab", first));
+      // En-tête du flux : le track_ID de la piste, jamais un PID de TS.
+      expect(plainText(screen.getByTestId("stream-head").textContent)).toBe("track 1 · avc1");
+      unmount();
+    }
   });
 
   test("settings open on the section of the current tab over an inert shell", async () => {
@@ -581,7 +619,7 @@ describe("view export", () => {
     expect(screen.getAllByRole("menuitem")).toHaveLength(3);
   });
 
-  test("shortcuts dialog lists exactly the keys bound by the views", () => {
+  test("shortcuts dialog lists exactly the keys bound by the views", async () => {
     bound.clear();
     renderWithApp(<Shell />, {
       transport: new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() })),
@@ -590,9 +628,49 @@ describe("view export", () => {
     });
     // Vidéo montée d'office ; Syntaxe ensuite (Alt+2) : chaque vue câble ses touches à son montage.
     fireEvent.keyDown(document.body, alt(2));
+    cleanup();
+    // Onglet Boîtes d'un MP4 (5e onglet d'une piste vidéo : Alt+5), touches de la vue.
+    renderWithApp(<Shell />, {
+      transport: new FakeTransport()
+        .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticMp4Tree() }))
+        .on("boxes", (r) => ({ type: "ready", session: r.session, value: { boxes: [], truncated: false } }))
+        .on("box_groups", (r) => ({ type: "ready", session: r.session, value: { groups: [] } })),
+      prefs: { hidden: SHOWN },
+      state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: 1, pid: 1 } },
+    });
+    await waitFor(() => expect(viewTabs().getByRole("tab", { name: "Boîtes" })).toBeInTheDocument());
+    fireEvent.keyDown(document.body, alt(5));
+    expect(screen.getByTestId("boxes-view")).toBeInTheDocument();
     const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
     expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
     expect([...listed].filter((k) => !bound.has(k))).toEqual([]);
+  });
+
+  test("a lone fragment's report position opens the Boxes tab on the box (file scope, no Segments tab)", async () => {
+    covers("MP4.CHECK.01");
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticMp4Tree({ kind: "fragment" }) }))
+      .on("boxes", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: { boxes: r.path.length === 0 ? [syntheticBox("moof", [0], 0, 400), syntheticBox("mdat", [1], 400, 9_000)] : [], truncated: false },
+      }))
+      .on("box_detail", (r) => ({ type: "ready", session: r.session, value: syntheticDetail("moof", 0, 400) }))
+      .on("box_goto", (r) => ({ type: "ready", session: r.session, value: { path: [0], offset: 0, fragment: 0 } }));
+    const base = syntheticReadySession(1);
+    const session = { ...base, file: base.file === null ? null : { ...base.file, root: { type: "bmff" as const, kind: "fragment" as const } } };
+    const { store } = renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: { sessionId: 1, session, selection: { video: 1, pid: 1 } },
+    });
+    await waitFor(() => expect(viewTabs().getAllByRole("tab").map((t) => t.textContent)).toEqual(["Vidéo", "Syntaxe", "Boîtes"]));
+    act(() => store.getState().showBox({ type: "file" }, 0x10));
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveAttribute("data-tab", "boxes"));
+    // Boîte trouvée et montrée dans le détail (jsdom ne mesure pas l'arbre : pas de test de ligne).
+    await waitFor(() => expect(screen.getByTestId("box-detail-head")).toHaveTextContent("moof"));
+    expect(transport.calls.filter((c) => c.method === "box_goto").at(-1)?.request).toMatchObject({ scope: { type: "file" }, target: { type: "offset", offset: 0x10 } });
+    expect(store.getState().boxTarget).toBeNull();
   });
 
   test("tab leds show the state and the counters the engine renders", async () => {

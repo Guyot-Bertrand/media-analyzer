@@ -1,0 +1,17 @@
+[package]
+name = "ma-bmff"
+description = "Lecture tolérante et bornée des fichiers ISO BMFF (MP4, MOV, fMP4) : arbre des boîtes avec leurs positions, constats typés"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+
+[dev-dependencies]
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }

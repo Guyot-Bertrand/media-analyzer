@@ -43,9 +43,8 @@ pub trait SourceImpl: ReadAt + std::fmt::Debug {
     }
 
     /// Emplacement final de la ressource, après les redirections de l'ouverture (URL d'une
-    /// ressource HTTP) : base des URI relatives de son contenu (RFC 3986 §5.1.3). Texte interne,
-    /// jamais montré (il peut porter les identifiants de l'URL saisie). Défaut `None` : celui
-    /// qui a été demandé.
+    /// ressource HTTP) : base des URI relatives de son contenu (RFC 3986 §5.1.3). Texte interne
+    /// (il porte les identifiants de l'URL saisie). Défaut `None` : celui qui a été demandé.
     fn final_location(&self) -> Option<String> {
         None
     }

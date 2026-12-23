@@ -1,6 +1,7 @@
 // Onglet Segments (UI.SEG.TAB.01) : table des segments lue par pages au défilement, segment absent,
 // détail (paquets marquants, événements marqués « manifeste »), 1re image ; sous-onglets
 // Événements (pagination, origine, image) et « Alignement des segments » (HLS.CHECK.07).
+import type { FragmentBlock } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
@@ -8,7 +9,11 @@ import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent as event, syntheticSegment as seg, syntheticAlignmentPage as alignment, syntheticVariantsSummary as summary } from "../../test/fixtures/syntheticOtt";
+import { moofChildren, segmentTop, trafChildren } from "../../test/fixtures/syntheticBoxes";
+import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
+import { EventSource } from "./SegmentDetail";
+import { EVENT_KIND_NAME } from "./format";
 import { SegmentsView } from "./SegmentsView";
 
 /** Hauteur visible simulée des listes (jsdom ne calcule aucune mise en page) : 10 lignes. */
@@ -195,7 +200,7 @@ describe("segments table", () => {
     expect(screen.getByTestId("seg-sub-segments")).toHaveTextContent("450");
   });
 
-  test("a missing segment has a red LED and says « absent (404) »; no credential is ever shown", async () => {
+  test("a missing segment has a red LED and says « absent (404) »; the URI is shown whole, credentials included", async () => {
     covers("UI.SEG.TAB.01", "SEG.TABLE.01");
     const { container } = renderWithApp(<SegmentsView />, { transport: engine({ missing: 3 }), state: READY });
     await waitFor(() => expect(segRow(3)).toBeInTheDocument());
@@ -203,12 +208,10 @@ describe("segments table", () => {
     expect(segRow(3)).toHaveAttribute("data-state", "missing");
     expect(within(segRow(3)).getByTestId("seg-uri")).toHaveTextContent("seg_403.ts · absent (404)");
     expect(segRow(2)).toHaveAttribute("data-led", "ok");
-    expect(segRow(2).parentElement?.innerHTML ?? "").not.toContain("secret");
-    expect(segRow(2)).toHaveAttribute("data-tip", expect.stringContaining("https://cdn.example/live/1080p/seg_402.ts") as string);
+    expect(segRow(2)).toHaveAttribute("data-tip", expect.stringContaining("https://user:secret@cdn.example/live/1080p/seg_402.ts") as string);
     fireEvent.click(segRow(2));
     await screen.findByTestId("seg-packets");
-    expect(container.innerHTML).not.toContain("secret");
-    expect(container.innerHTML).not.toContain("user:");
+    expect(container.innerHTML).toContain("https://user:secret@cdn.example/live/1080p/seg_402.ts");
   });
 
   test("a click shows the segment detail below: notable packets, events, the manifest one marked", async () => {
@@ -230,7 +233,7 @@ describe("segments table", () => {
     expect(events[0]).toHaveTextContent("ligne 16");
     expect(within(events[1] as HTMLElement).queryByTestId("seg-event-manifest")).toBeNull();
     expect(events[1]).toHaveTextContent("segment · PID 0x0102");
-    expect(screen.getByTestId("seg-detail-uri")).toHaveTextContent("https://cdn.example/live/1080p/seg_402.ts");
+    expect(screen.getByTestId("seg-detail-uri")).toHaveTextContent("https://user:secret@cdn.example/live/1080p/seg_402.ts");
   });
 
   test("double-click or Enter goes to the segment's first picture (frame_data, then the current picture)", async () => {
@@ -267,14 +270,13 @@ describe("segments table", () => {
   });
 });
 
-test("a failure to reach the picture is told without the URL's credentials", async () => {
+test("a failure to reach the picture is told with the whole URL, credentials included", async () => {
   covers("UI.SEG.TAB.01");
   renderWithApp(<SegmentsView />, { transport: engine({ frameError: true }), state: READY });
   await waitFor(() => expect(segRow(2)).toBeInTheDocument());
   fireEvent.doubleClick(segRow(2));
   const notice = await screen.findByTestId("seg-notice");
-  expect(notice).toHaveTextContent("https://cdn.example/live/1080p/seg_402.ts");
-  expect(notice.textContent).not.toContain("secret");
+  expect(notice).toHaveTextContent("https://user:secret@cdn.example/live/1080p/seg_402.ts");
 });
 
 describe("events sub-tab", () => {
@@ -297,8 +299,8 @@ describe("events sub-tab", () => {
     scrollTo("ev-table-scroller", 220 * 22);
     await waitFor(() => expect(evRow(220)).not.toHaveAttribute("aria-busy"));
     expect(transport.calls.filter((c) => c.method === "events").map((c) => c.request)).toEqual([
-      { session: 1, from: 1, count: 200 },
-      { session: 1, from: 201, count: 200 },
+      { session: 1, from: 1, count: 200, order: "time" },
+      { session: 1, from: 201, count: 200, order: "time" },
     ]);
     // Événement d'octets : son image.
     fireEvent.doubleClick(evRow(220));
@@ -354,7 +356,10 @@ describe("events sub-tab", () => {
     });
     expect(reads()).toBe(settled);
     expect(evRow(0)).not.toHaveAttribute("aria-busy");
-  });
+    // 60 visites de page : 1,2 s seul, plus de 5 s dans la passe complète sur la machine chargée.
+    // Le critère est le nombre de lectures, pas la durée ; un dépassement laissait le test tourner
+    // sous les suivants, qui échouaient à leur tour.
+  }, 20_000);
 
   test("an event from the manifest goes to the first picture of its segment", async () => {
     covers("UI.SEG.TAB.01");
@@ -418,5 +423,138 @@ describe("alignment sub-tab", () => {
     expect(screen.getByTestId("al-next")).toHaveFocus();
     fireEvent.click(screen.getByTestId("al-next"));
     expect(screen.getByTestId("al-next")).toHaveFocus();
+  });
+});
+
+describe("MP4 event source", () => {
+  test("an emsg says emsg and an emib its track, never a PID; their kinds keep their box names", () => {
+    covers("MP4.EVENT.01", "MP4.EVENT.02");
+    const emsg = { ...event(1), kind: "emsg" as const, source: { type: "bytes" as const, offset: 900, track: 0 }, timescale: 1000 };
+    const emib = { ...event(2), kind: "emib" as const, source: { type: "bytes" as const, offset: 1200, track: 2 }, timescale: 90000 };
+    // fMP4 hors variante : aucun segment, « fragment ».
+    const loose = { ...emib, segment: null };
+    renderWithApp(
+      <>
+        <span data-testid="s-emsg">
+          <EventSource e={emsg} upper />
+        </span>
+        <span data-testid="s-emib">
+          <EventSource e={emib} upper />
+        </span>
+        <span data-testid="s-id3">
+          <EventSource e={event(3)} upper />
+        </span>
+        <span data-testid="s-loose">
+          <EventSource e={loose} upper />
+        </span>
+        <span data-testid="s-loose-emsg">
+          <EventSource e={{ ...emsg, segment: null }} upper />
+        </span>
+      </>,
+    );
+    expect(screen.getByTestId("s-emsg")).toHaveTextContent("segment · emsg");
+    expect(screen.getByTestId("s-emib")).toHaveTextContent("segment · piste 2");
+    expect(screen.getByTestId("s-id3")).toHaveTextContent("PID");
+    expect(screen.getByTestId("s-loose")).toHaveTextContent("fragment · piste 2");
+    expect(screen.getByTestId("s-loose-emsg")).toHaveTextContent("fragment · emsg");
+    expect([EVENT_KIND_NAME.emsg, EVENT_KIND_NAME.emib]).toEqual(["emsg", "emib"]);
+  });
+
+  test("an fMP4 segment's detail is its box tree, without toolbar: selecting segment 3 shows styp › emsg › moof › mfhd, traf › tfhd, tfdt, trun › mdat", async () => {
+    covers("UI.BOX.01");
+    const transport = engine()
+      .on("segment_detail", (r) => ({ type: "ready", session: r.session, value: { index: r.segment, psi: [], events: [], boxes: segmentTop() } }))
+      .on("boxes", (r) => ({ type: "ready", session: r.session, value: r.path.join("/") === "2" ? moofChildren() : trafChildren() }));
+    renderWithApp(<SegmentsView />, { transport, state: READY });
+    await waitFor(() => expect(segRow(3)).toBeInTheDocument());
+    fireEvent.click(segRow(3));
+    const detail = screen.getByTestId("seg-detail");
+    await waitFor(() => expect(within(detail).getAllByTestId("box-row").map((r) => r.dataset["kind"])).toEqual(["styp", "emsg", "moof", "mdat"]));
+    expect(within(detail).queryByRole("toolbar")).toBeNull();
+    expect(within(detail).queryByTestId("seg-packets")).toBeNull();
+    const rowOf = (kind: string): HTMLElement => within(detail).getAllByTestId("box-row").find((r) => r.dataset["kind"] === kind) as HTMLElement;
+    expect(within(rowOf("mdat")).getByTestId("box-offset")).toHaveTextContent("0x0005BD");
+    fireEvent.click(within(rowOf("moof")).getByTestId("box-caret"));
+    await waitFor(() => expect(rowOf("traf")).toBeDefined());
+    fireEvent.click(within(rowOf("traf")).getByTestId("box-caret"));
+    await waitFor(() =>
+      expect(within(detail).getAllByTestId("box-row").map((r) => r.dataset["kind"])).toEqual(["styp", "emsg", "moof", "mfhd", "traf", "tfhd", "tfdt", "trun", "mdat"]),
+    );
+    const asked = transport.calls.filter((c) => c.method === "boxes").map((c) => c.request as { scope: unknown; path: number[] });
+    expect(asked).toEqual([
+      expect.objectContaining({ scope: { type: "segment", index: 3 }, path: [2] }),
+      expect.objectContaining({ scope: { type: "segment", index: 3 }, path: [2, 1] }),
+    ]);
+  });
+});
+
+describe("fragment timeline band", () => {
+  const blocks = (): FragmentBlock[] =>
+    Array.from({ length: 8 }, (_, i) => ({
+      segment: i,
+      fragment: i,
+      track: 1,
+      tfdt_s: i * 6 + (i >= 4 ? 0.04 : 0),
+      duration_s: 6,
+      rap: true,
+      emsg: 0,
+      sidx: false,
+      gap_s: i === 0 ? null : i === 4 ? 0.04 : 0,
+      reconstructed: false,
+    }));
+  const withTimeline = (): FakeTransport =>
+    engine({ segments: 8 }).on("fragment_timeline", (r) => ({ type: "ready", session: r.session, value: { blocks: blocks(), aggregates: [] } }));
+
+  test("an fMP4 variant shows the fragment timeline above the table; a click selects the segment's row", async () => {
+    const transport = withTimeline();
+    renderWithApp(<SegmentsView root={syntheticCmafTree().root} />, { transport, state: READY });
+    await waitFor(() => expect(screen.getAllByTestId("ft-frag")).toHaveLength(8));
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    const band = screen.getByTestId("frag-timeline");
+    // Au-dessus de la table.
+    expect(band.compareDocumentPosition(screen.getByTestId("seg-table")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getAllByTestId("ft-frag")[5] as HTMLElement);
+    await waitFor(() => expect(segRow(5)).toHaveAttribute("aria-selected", "true"));
+    const lit = (): (string | undefined)[] => screen.getAllByTestId("ft-frag").filter((f) => f.classList.contains("ft-frag--sel")).map((f) => f.dataset["segment"]);
+    expect(lit()).toEqual(["5"]);
+    // Une autre ligne choisie dans la table : la frise la suit.
+    fireEvent.click(segRow(2));
+    await waitFor(() => expect(lit()).toEqual(["2"]));
+    // Sous-onglet Événements : pas de frise.
+    fireEvent.click(screen.getByTestId("seg-sub-events"));
+    expect(screen.queryByTestId("frag-timeline")).toBeNull();
+  });
+
+  test("a local fMP4 has no Alignment subtab, no origin legend, and an empty detail about its boxes", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = withTimeline();
+    const { unmount } = renderWithApp(<SegmentsView root={syntheticMp4Tree({ kind: "fragmented", fragments: 8 }).root} />, { transport, state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    expect(screen.queryByTestId("seg-sub-alignment")).toBeNull();
+    expect(screen.getByTestId("seg-sub-segments")).toBeInTheDocument();
+    expect(screen.getByTestId("seg-sub-events")).toBeInTheDocument();
+    expect(screen.queryByTestId("seg-legend")).toBeNull();
+    expect(screen.getByTestId("seg-detail")).toHaveTextContent("Choisissez un fragment pour voir ses boîtes et ses événements");
+    unmount();
+    // Variante : les trois sous-onglets et la légende.
+    renderWithApp(<SegmentsView root={syntheticCmafTree().root} />, { transport: withTimeline(), state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    expect(screen.getByTestId("seg-sub-alignment")).toBeInTheDocument();
+    expect(screen.getByTestId("seg-legend")).toBeInTheDocument();
+  });
+
+  test("the timeline folds and stays folded; no timeline for a TS variant", async () => {
+    const transport = withTimeline();
+    const { store, unmount } = renderWithApp(<SegmentsView root={syntheticMp4Tree({ kind: "fragmented", fragments: 8 }).root} />, { transport, state: READY });
+    await waitFor(() => expect(screen.getAllByTestId("ft-frag")).toHaveLength(8));
+    fireEvent.click(screen.getByRole("button", { name: "Replier la frise" }));
+    await waitFor(() => expect(screen.queryAllByTestId("ft-frag")).toHaveLength(0));
+    expect(store.getState().prefs.timelineFolded).toBe(true);
+    unmount();
+    const ts = withTimeline();
+    renderWithApp(<SegmentsView />, { transport: ts, state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    expect(screen.queryByTestId("frag-timeline")).toBeNull();
+    expect(ts.calls.filter((c) => c.method === "fragment_timeline")).toHaveLength(0);
   });
 });

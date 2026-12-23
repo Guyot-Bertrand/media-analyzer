@@ -70,6 +70,9 @@ pub enum RootInfo {
     RawEs { codec: CodecName },
     /// Format d'un autre lecteur, nommé par lui (identifiant, jamais affiché tel quel).
     Other { name: String },
+    /// Fichier ISO BMFF (M8b) : MP4, MOV, fMP4 ou fragment seul (forme décidée après la lecture
+    /// du `moov`).
+    Bmff { kind: super::BmffKindName },
 }
 
 /// Avancement de l'indexation du fichier.

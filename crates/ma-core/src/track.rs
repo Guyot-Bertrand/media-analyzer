@@ -7,6 +7,9 @@ use crate::PtsOrder;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AudioCodec {
     AacAdts,
+    /// AAC brut d'un échantillon MP4 (une trame par échantillon, sans ADTS ni LATM) : jamais
+    /// découpé dans un flux d'octets.
+    Aac,
     AacLatm,
     Ac3,
     Eac3,
@@ -103,9 +106,16 @@ impl TrackKind {
 ///
 /// Une unité « non alignée » (`pts33` présent, `time` absent) n'est plus produite par
 /// l'extraction : l'ambiguïté près d'une jonction se calcule à la requête d'alignement.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// MP4/MOV (D2, F4) : `pts33` toujours absent (aucun instant n'est ramené à 33 bits), instant
+/// brut dans `raw_time` et `time` toujours présent (`time_kind == Pts`).
+///
+/// `Debug` : `raw_time` n'est écrit que s'il est présent (texte d'une unité de TS inchangé,
+/// empreintes des tests de garde).
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Unit {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     /// Rang de l'unité dans sa piste (clé avec `pid`).
     pub seq: u64,
     /// Offset du paquet où elle commence.
@@ -115,6 +125,10 @@ pub struct Unit {
     pub time_kind: TimeKind,
     /// Instant brut sur 33 bits (90 kHz), avant passage dans le repère de la piste.
     pub pts33: Option<u64>,
+    /// Instant brut d'un échantillon MP4/MOV dans le repère de sa piste (timescale de la piste,
+    /// liste d'édition appliquée, signé : un instant avant zéro reste négatif) ; `None` pour un
+    /// TS. Affichage seulement.
+    pub raw_time: Option<i64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
     /// Instant dans le repère de sa piste ; `None` : sans instant.
@@ -124,6 +138,28 @@ pub struct Unit {
     /// Segment de sa piste qui contient son paquet de début.
     pub seg_hint: u32,
     pub damaged: bool,
+}
+
+impl std::fmt::Debug for Unit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Unit");
+        d.field("pid", &self.pid)
+            .field("seq", &self.seq)
+            .field("offset", &self.offset)
+            .field("size", &self.size)
+            .field("kind", &self.kind)
+            .field("time_kind", &self.time_kind)
+            .field("pts33", &self.pts33);
+        if let Some(raw) = &self.raw_time {
+            d.field("raw_time", raw);
+        }
+        d.field("duration", &self.duration)
+            .field("time", &self.time)
+            .field("seg", &self.seg)
+            .field("seg_hint", &self.seg_hint)
+            .field("damaged", &self.damaged)
+            .finish()
+    }
 }
 
 /// Horizon des unités d'une piste (spec M8-0 §6.3), dans le repère de la piste : ses unités
@@ -149,7 +185,8 @@ pub struct TrackHorizon {
 /// en unité).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TrackSegment {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     /// Numéro du segment dans la piste (0, 1, …).
     pub seg: u32,
     /// PTS brut (33 bits) de l'unité qui ancre le segment, et son instant dans le repère.
@@ -181,7 +218,8 @@ pub enum AlignStatus {
 /// Unités d'une piste rattachées à une image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackUnits {
-    pub pid: u16,
+    /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
+    pub pid: u32,
     pub kind: TrackKind,
     /// Unité de la piste (celle de ses lignes, même sans unité dans l'image) : `Pes` pour des
     /// données ID3 (`stream_type` 0x15), `Section` pour des sections.
@@ -197,7 +235,8 @@ pub struct TrackUnits {
 /// « Une image et tout ce qui l'accompagne » : unités des autres pistes du programme.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Alignment {
-    pub video_pid: u16,
+    /// Identifiant de la piste vidéo : PID d'un TS, `track_ID` d'un MP4.
+    pub video_pid: u32,
     pub pres_idx: u32,
     /// Sens de `time` et `duration` : `Presentation` ⇒ instant et durée de l'image dans le
     /// repère de l'index (ticks de 90 kHz) ; `Decode` (ES brut, sans horodatage) ⇒ **clé

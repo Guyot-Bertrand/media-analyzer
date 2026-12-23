@@ -1,0 +1,11 @@
+/* Onglet Boîtes (BoxesView.dc.html) : l'arbre des boîtes du fichier occupe toute la vue. */
+.bxv {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.bxv > .bx {
+  flex: 1;
+}

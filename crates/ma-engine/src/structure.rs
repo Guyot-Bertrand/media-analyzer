@@ -336,6 +336,13 @@ pub(crate) fn read_on(media: &dyn MediaFile, lane: ReadLane) -> Result<Structure
     let counts = store
         .message_counts_by_node_on(lane, &filter)
         .map_err(|e| convert::store_error(&e))?;
+    // MP4 (M8b) : racine `bmff`, film et pistes ; compteurs des pistes par `messages.track`.
+    if let Some(b) = media.bmff() {
+        let tracks = store
+            .message_counts_by_track(&filter)
+            .map_err(|e| convert::store_error(&e))?;
+        return Ok(bmff_tree(media, b, &counts, &tracks, indexed));
+    }
     let tr = match store.current_run(RunKind::Tr) {
         Some(run) => store
             .tr_states_on(lane, run)
@@ -350,6 +357,153 @@ pub(crate) fn read_on(media: &dyn MediaFile, lane: ReadLane) -> Result<Structure
         tr,
         indexed,
     }))
+}
+
+/// Nœud `track:<id>` d'un MP4 : déclaration (`info`, absente pour un fragment seul),
+/// décomptes relevés, vidéo indexée, compteurs des messages de la piste.
+fn mp4_track(
+    s: &ma_open::BmffStructure,
+    (videos, tracks): (&[u32], &[ma_store::TrackCounts]),
+    id: u32,
+    info: Option<&ma_open::TrackInfo>,
+    indexed: bool,
+) -> StructureNode {
+    let stats = s.stats_of(id).copied();
+    let mut t = Tally::default();
+    if let Some(c) = tracks.iter().find(|c| c.track == id) {
+        t.errors = c.errors;
+        t.warnings = c.warnings;
+    }
+    node(
+        format!("track:{id}"),
+        NodeKind::Track {
+            track_id: id,
+            handler: info.map_or_else(String::new, |t| ma_bmff::fourcc_text(t.handler)),
+            codec: info.and_then(|t| t.codec).map(ma_bmff::fourcc_text),
+            language: info.and_then(|t| t.language.clone()),
+            kind: info.map_or(StreamKindName::Data, crate::bmff::stream_kind),
+            video: videos.contains(&id).then_some(id),
+            encrypted: info.is_some_and(|t| t.encrypted),
+            samples: stats.map_or(0, |x| x.samples),
+            duration_s: crate::bmff::track_duration(info, stats.map_or(0, |x| x.ticks)),
+        },
+        t,
+        Vec::new(),
+        indexed,
+    )
+}
+
+/// Arbre d'un MP4 (M8b, UI.MP4.TREE.01) : racine `bmff` ; film ⇒ `moov` › `track:<id>` (fMP4
+/// local de même, sans nœud par fragment) ; variante fMP4 ⇒ `init:<k>` › `track:<id>` (placés
+/// sous la variante par `ott::manifest_structure`) ; fragment seul ⇒ `track:<id>` de ses
+/// `tfhd`. Une piste compte les messages qui la citent (`messages.track`) ; la pseudo-piste des
+/// événements (`EMSG_TRACK`) n'a pas de nœud, ses messages comptent à la racine.
+fn bmff_tree(
+    media: &dyn MediaFile,
+    b: &ma_open::BmffMedia,
+    counts: &[NodeCounts],
+    tracks: &[ma_store::TrackCounts],
+    indexed: bool,
+) -> Structure {
+    let (s, generation) = b.structure();
+    let kind = crate::bmff::kind_of(media);
+    let videos: Vec<u32> = media.videos().iter().map(|v| v.id).collect();
+    let track_node = |id: u32, info: Option<&ma_open::TrackInfo>| {
+        mp4_track(&s, (&videos, tracks), id, info, indexed)
+    };
+    let movie_tracks = |m: &ma_open::MovieInfo| -> Vec<StructureNode> {
+        m.tracks
+            .iter()
+            .filter(|t| t.track_id != ma_open::EMSG_TRACK)
+            .map(|t| track_node(t.track_id, Some(t)))
+            .collect()
+    };
+    let children = if let Some(table) = b.segment_table() {
+        table
+            .inits()
+            .iter()
+            .map(|init| {
+                let sub = s.movie_in(&init.virt).map(movie_tracks).unwrap_or_default();
+                node(
+                    format!("init:{}", init.index),
+                    NodeKind::InitSegment {
+                        index: init.index,
+                        uri: init.uri.clone(),
+                    },
+                    Tally::default(),
+                    sub,
+                    indexed,
+                )
+            })
+            .collect()
+    } else if kind == ma_open::BmffKind::Fragment && s.movies.is_empty() {
+        s.lone_tracks
+            .iter()
+            .filter(|&&id| id != ma_open::EMSG_TRACK)
+            .map(|&id| track_node(id, None))
+            .collect()
+    } else {
+        s.movies
+            .first()
+            .map(|m| {
+                #[expect(clippy::cast_precision_loss, reason = "durée affichée")]
+                let duration_s = (m.timescale > 0 && m.duration > 0)
+                    .then(|| m.duration as f64 / f64::from(m.timescale));
+                let sub = movie_tracks(m);
+                let duration_s = duration_s.or_else(|| {
+                    sub.iter()
+                        .filter_map(|n| match n.kind {
+                            NodeKind::Track { duration_s, .. } => duration_s,
+                            _ => None,
+                        })
+                        .reduce(f64::max)
+                });
+                node(
+                    "moov".into(),
+                    NodeKind::Movie {
+                        timescale: m.timescale,
+                        duration_s,
+                    },
+                    Tally::default(),
+                    sub,
+                    indexed,
+                )
+            })
+            .into_iter()
+            .collect()
+    };
+    let fragmented = matches!(
+        kind,
+        ma_open::BmffKind::Fragmented | ma_open::BmffKind::Fragment
+    );
+    let only = b.fragment_only();
+    let root = node(
+        "bmff".into(),
+        NodeKind::Bmff {
+            kind: crate::bmff::kind_name(kind),
+            major_brand: s.brands.as_ref().map(|x| ma_bmff::fourcc_text(x.major)),
+            compatible: s
+                .brands
+                .as_ref()
+                .map(|x| {
+                    x.compatible
+                        .iter()
+                        .map(|c| ma_bmff::fourcc_text(*c))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            cmaf: s.brands.as_ref().is_some_and(ma_bmff::Brands::is_cmaf),
+            fragments: fragmented.then(|| b.fragments().len()),
+            init_missing: kind == ma_open::BmffKind::Fragment && s.movies.is_empty(),
+            suggested_init: only
+                .and_then(|f| f.suggested_init.as_ref())
+                .map(|p| p.to_string_lossy().into_owned()),
+        },
+        Tally::sum(counts.iter()),
+        children,
+        indexed,
+    );
+    Structure { generation, root }
 }
 
 /// Assemble l'arbre (voir la documentation du module).
@@ -377,10 +531,7 @@ pub(crate) fn build(inputs: &Inputs) -> Structure {
             // liste n'est jamais vide pour un média ouvert. Le repli sur `ES_TRACK` (et non sur
             // une valeur inventée) garde l'identifiant de cette piste si un autre lecteur d'ES
             // n'en déclarait pas.
-            let video = inputs
-                .videos
-                .first()
-                .map_or(u32::from(ma_open::ES_TRACK), |v| v.id);
+            let video = inputs.videos.first().map_or(ma_open::ES_TRACK, |v| v.id);
             node(
                 format!("video:{video}"),
                 NodeKind::RawEs { codec, video },
@@ -402,6 +553,22 @@ pub(crate) fn build(inputs: &Inputs) -> Structure {
         RootInfo::Other { name } => node(
             "file".into(),
             NodeKind::Other { name },
+            all,
+            Vec::new(),
+            inputs.indexed,
+        ),
+        // Un MP4 a son arbre (`bmff_tree`) ; sans média lisible, une racine vide de sa forme.
+        RootInfo::Bmff { kind } => node(
+            "bmff".into(),
+            NodeKind::Bmff {
+                kind,
+                major_brand: None,
+                compatible: Vec::new(),
+                cmaf: false,
+                fragments: None,
+                init_missing: false,
+                suggested_init: None,
+            },
             all,
             Vec::new(),
             inputs.indexed,

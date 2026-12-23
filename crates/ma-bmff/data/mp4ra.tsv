@@ -1,0 +1,906 @@
+# Registre des boîtes ISO BMFF : copie figée de la MP4RA (MPEG-4 Registration Authority).
+# Source : https://github.com/mp4ra/mp4ra.github.io, dossier data/, commit d35e02ae5d2fabb93ac87de4e999b9dd3424bfa4
+#   (dernière modification du dossier : 2026-11-20). Copie faite le 2026-12-23.
+# Fichiers repris : boxes, sample-entries-boxes, boxes-udta, item-properties, boxes-qt, sample-entries,
+#   sample-entries-qt, track-references, track-references-qt, data-references, entity-groups, track-groups.
+# Licence : le dépôt n'a ni fichier de licence (API GitHub « license » : 404) ni mention de licence dans son
+#   README ; le registre est une liste publique de points de code (code, description courte, norme) tenue par
+#   l'autorité d'enregistrement désignée par l'ISO. Seuls ces trois faits par code sont repris, sans le site.
+# Aucun téléchargement à la construction ni aux tests : ce fichier est lu par include_str!.
+#
+# Colonnes (tabulation) : code, famille, norme, source (mp4ra ou local), description.
+# Code : quatre caractères ; « $hh » échappe un octet (hexadécimal), comme dans la MP4RA (« url$20 »).
+# Ordre : la première ligne d'un code fait foi (boîtes avant entrées d'échantillon, puis références).
+# Les lignes « local » complètent la MP4RA d'atomes courants absents du registre (QuickTime, ilst, emib/emeb).
+2dqr	box	OMAF	mp4ra	2D region quality ranking
+2dss	box	OMAF	mp4ra	spatial relationship 2D source
+ainf	box	DECE	mp4ra	Asset information to identify, license and play
+assp	box	ISO	mp4ra	alternative startup sequence properties
+avcn	box	DECE	mp4ra	AVC NAL Unit Storage Box
+bidx	box	ISO-Partial	mp4ra	Box Index
+bloc	box	DECE	mp4ra	Base location and purchase location for license acquisition
+bmdm	box	JPXS	mp4ra	Buffer Model Description
+bpcc	box	JPEG2000	mp4ra	Bits per component
+brob	box	JPEG XL	mp4ra	Brotli-compressed box
+buff	box	NALu Video	mp4ra	Buffering information
+bxml	box	ISO	mp4ra	binary XML container
+ccid	box	OMA DRM 2.1	mp4ra	OMA DRM Content ID
+ccst	box	HEIF	mp4ra	Coding constraints box
+cdef	box	JPEG2000	mp4ra	type and ordering of the components within the codestream
+cinf	box	ISO	mp4ra	complete track information
+clip	box	ISO	mp4ra	Reserved
+cmap	box	JPEG2000	mp4ra	mapping between a palette and codestream components
+co64	box	ISO	mp4ra	64-bit chunk offset
+coif	box	OMAF	mp4ra	composition information
+coin	box	DECE	mp4ra	Content Information Box
+colr	box	JPEG2000	mp4ra	specifies the colourspace of the image
+covi	box	OMAF	mp4ra	coverage information
+crgn	box	ISO	mp4ra	Reserved
+crhd	box	MP4v2	mp4ra	reserved for ClockReferenceStream header
+csgp	box	ISO	mp4ra	compact sample to group
+cslg	box	ISO	mp4ra	composition to decode timeline mapping
+cstb	box	ONVIF	mp4ra	corrected wall clock start time
+ctab	box	ISO	mp4ra	Reserved
+ctts	box	ISO	mp4ra	(composition) time to sample
+cvru	box	OMA DRM 2.1	mp4ra	OMA DRM Cover URI
+dihd	box	ISO-Partial	mp4ra	Data Integrity Hash
+dinf	box	ISO	mp4ra	data information box, container
+dint	box	ISO-Partial	mp4ra	Data Integrity
+dmon	box	JPXS	mp4ra	Mastering Display Metadata
+dref	box	ISO	mp4ra	data reference box, declares source(s) of media data in track
+dsgd	box	DVB	mp4ra	DVB Sample Group Description Box
+dstg	box	DVB	mp4ra	DVB Sample to Group Box
+edts	box	ISO	mp4ra	edit list container
+elst	box	ISO	mp4ra	an edit list
+emsg	box	DASH	mp4ra	event message
+evti	box	ATSC 3.0 A337	mp4ra	Event information
+etyp	box	ISO	mp4ra	extended type and type combination
+Exif	box	JPXS	mp4ra	Exif Metadata
+fdel	box	ISO	mp4ra	File delivery information (item info extension)
+feci	box	ISO	mp4ra	FEC Informatiom
+fecr	box	ISO	mp4ra	FEC Reservoir
+fidx	box	ISO-Partial	mp4ra	Box File Index
+fiin	box	ISO	mp4ra	FD Item Information
+fire	box	ISO	mp4ra	File Reservoir
+fovd	box	OMAF	mp4ra	fisheye omnidirectional video
+fovi	box	OMAF	mp4ra	fisheye video essential info
+fpar	box	ISO	mp4ra	File Partition
+free	box	ISO	mp4ra	free space
+frma	box	ISO	mp4ra	original format box
+frpa	box	ISO-Partial	mp4ra	Front Part
+ftyp	box	ISO	mp4ra	file type and compatibility
+fvsi	box	OMAF	mp4ra	fisheye video supplemental info
+gitn	box	ISO	mp4ra	Group ID to name
+grpi	box	OMA DRM 2.0	mp4ra	OMA DRM Group ID
+grpl	box	ISO	mp4ra	Groups list box
+hdlr	box	ISO	mp4ra	handler, declares the media (handler) type
+hmhd	box	ISO	mp4ra	hint media header, overall information (hint track only)
+hpix	box	Hipix	mp4ra	Hipix Rich Picture (user-data or meta-data)
+icnu	box	OMA DRM 2.0	mp4ra	OMA DRM Icon URI
+ID32	box	id3v2	mp4ra	ID3 version 2 container
+idat	box	ISO	mp4ra	Item data
+ihdr	box	JPEG2000	mp4ra	Image Header
+iinf	box	ISO	mp4ra	item information
+iloc	box	ISO	mp4ra	item location
+imap	box	ISO	mp4ra	Reserved
+imda	box	ISO	mp4ra	Identified media data
+imif	box	ISO	mp4ra	IPMP Information box
+infe	box	ISO	mp4ra	Item information entry
+infu	box	OMA DRM 2.0	mp4ra	OMA DRM Info URL
+iods	box	MP4v2	mp4ra	Object Descriptor container box
+ipco	box	ISO	mp4ra	ItemPropertyContainerBox
+iphd	box	MP4v2	mp4ra	reserved for IPMP Stream header
+ipma	box	ISO	mp4ra	ItemPropertyAssociation
+ipmc	box	ISO	mp4ra	IPMP Control Box
+ipro	box	ISO	mp4ra	item protection
+iprp	box	ISO	mp4ra	Item Properties Box
+iref	box	ISO	mp4ra	Item reference
+j2kH	box	J2KHEIF	mp4ra	JPEG 2000 header info
+j2kP	box	J2KHEIF	mp4ra	JPEG 2000 prefix
+jbrd	box	JPEG XL	mp4ra	JPEG bitstream reconstruction data
+jP$20$20	box	JPEG2000	mp4ra	JPEG 2000 Signature
+jp2c	box	JPEG2000	mp4ra	JPEG 2000 contiguous codestream
+jp2h	box	JPEG2000	mp4ra	Header
+jp2i	box	JPEG2000	mp4ra	intellectual property information
+jumb	box	JPEG Systems	mp4ra	JPEG Universal Metadata Box Format (JUMBF)
+JXL$20	box	JPEG XL	mp4ra	JPEG XL Signature
+jxll	box	JPEG XL	mp4ra	JPEG XL Level
+jxlc	box	JPEG XL	mp4ra	JPEG XL Codestream
+jxli	box	JPEG XL	mp4ra	JPEG XL Frame Index
+jxlp	box	JPEG XL	mp4ra	JPEG XL Partial Codestream
+jpvi	box	JPXS	mp4ra	JPEG XS Video Information
+jpvs	box	JPXS	mp4ra	JPEG XS Video Support
+jptp	box	JPXS	mp4ra	JPEG XS Video Transport Parameter
+JXS$20	box	JPXS	mp4ra	JPEG XS Signature
+jxpl	box	JPXS	mp4ra	JPEG XS Profile and Level
+kmat	box	ISO	mp4ra	Reserved
+leva	box	ISO	mp4ra	Leval assignment
+load	box	ISO	mp4ra	Reserved
+loop	box	WhatsApp	mp4ra	Looping behavior
+lrcu	box	OMA DRM 2.1	mp4ra	OMA DRM Lyrics URI
+m7hd	box	MP4v2	mp4ra	reserved for MPEG7Stream header
+matt	box	ISO	mp4ra	Reserved
+md5i	box	HEIF	mp4ra	MD5IntegrityBox
+mdat	box	ISO	mp4ra	media data container
+mdhd	box	ISO	mp4ra	media header, overall information about the media
+mdia	box	ISO	mp4ra	container for the media information in a track
+mdri	box	OMA DRM 2.0	mp4ra	Mutable DRM information
+meco	box	ISO	mp4ra	additional metadata container
+mehd	box	ISO	mp4ra	movie extends header box
+meof	box	OMAF	mp4ra	media offset
+mere	box	ISO	mp4ra	metabox relation
+mesh	box	OMAF	mp4ra	mesh box
+meta	box	ISO	mp4ra	Metadata container
+mfhd	box	ISO	mp4ra	movie fragment header
+mfra	box	ISO	mp4ra	Movie fragment random access
+mfro	box	ISO	mp4ra	Movie fragment random access offset
+minf	box	ISO	mp4ra	media information container
+mjhd	box	MP4v2	mp4ra	reserved for MPEG-J Stream header
+mmvi	box	V3C-SYS	mp4ra	multimap video
+moof	box	ISO	mp4ra	movie fragment
+moov	box	ISO	mp4ra	container for all the meta-data
+movd	box	OMAF	mp4ra	mesh omnidirectional video
+mstv	box	NALu Video	mp4ra	MVC sub track view box
+mvcg	box	NALu Video	mp4ra	Multiview group
+mvci	box	NALu Video	mp4ra	Multiview Information
+3dpr	box	NALu Video	mp4ra	MVDDepthResolutionBox
+mvex	box	ISO	mp4ra	movie extends box
+mvhd	box	ISO	mp4ra	movie header, overall declarations
+mvra	box	NALu Video	mp4ra	Multiview Relation Attribute
+nmhd	box	ISO	mp4ra	Null media header, overall information (some tracks only)
+ochd	box	MP4v2	mp4ra	reserved for ObjectContentInfoStream header
+odaf	box	OMA DRM 2.0	mp4ra	OMA DRM Access Unit Format
+odda	box	OMA DRM 2.0	mp4ra	OMA DRM Content Object
+odhd	box	MP4v2	mp4ra	reserved for ObjectDescriptorStream header
+odhe	box	OMA DRM 2.0	mp4ra	OMA DRM Discrete Media Headers
+odrb	box	OMA DRM 2.0	mp4ra	OMA DRM Rights Object
+odrm	box	OMA DRM 2.0	mp4ra	OMA DRM Container
+odtt	box	OMA DRM 2.0	mp4ra	OMA DRM Transaction Tracking
+ohdr	box	OMA DRM 2.0	mp4ra	OMA DRM Common headers
+otcf	box	OMAF	mp4ra	OMAF timed text configuration
+otyp	box	ISO	mp4ra	Original file type
+ovly	box	OMAF	mp4ra	overlay configuration
+padb	box	ISO	mp4ra	sample padding bits
+paen	box	ISO	mp4ra	Partition Entry
+pclr	box	JPEG2000	mp4ra	palette which maps a single component in index space to a multiple- component image
+pdat	box	ISO-Partial	mp4ra	Partial Data
+pdin	box	ISO	mp4ra	Progressive download information
+pfhd	box	ISO-Partial	mp4ra	Partial File Header
+pfil	box	ISO-Partial	mp4ra	Partial File
+pitm	box	ISO	mp4ra	primary item reference
+ploc	box	ISO-Partial	mp4ra	Partial Segment Location
+pnot	box	ISO	mp4ra	Reserved
+povd	box	OMAF	mp4ra	projected omnidirectional video
+prfr	box	OMAF	mp4ra	projection format
+prft	box	ISO	mp4ra	Producer reference time
+pseg	box	ISO-Partial	mp4ra	Partial Segment
+pshd	box	ISO-Partial	mp4ra	Partial Segment Header
+pssh	box	CENC	mp4ra	Protection system specific header
+ptle	box	ISO-Partial	mp4ra	Partial Top Level Entry
+res$20	box	JPEG2000	mp4ra	grid resolution
+resc	box	JPEG2000	mp4ra	grid resolution at which the image was captured
+resd	box	JPEG2000	mp4ra	default grid resolution at which the image should be displayed
+rinf	box	ISO	mp4ra	restricted scheme information box
+rotn	box	OMAF	mp4ra	rotation box
+rosc	box	OMAF	mp4ra	sphere region configuration
+rvif	box	OMAF	mp4ra	recommended viewport information
+rwpk	box	OMAF	mp4ra	region-wise packing
+saio	box	ISO	mp4ra	Sample auxiliary information offsets
+saiz	box	ISO	mp4ra	Sample auxiliary information sizes
+sbgp	box	ISO	mp4ra	Sample to Group box
+schi	box	ISO	mp4ra	scheme information box
+schm	box	ISO	mp4ra	scheme type box
+sdep	box	NALu Video	mp4ra	Sample dependency
+sdhd	box	MP4v2	mp4ra	reserved for SceneDescriptionStream header
+sdtp	box	ISO	mp4ra	Independent and Disposable Samples Box
+sdvp	box	SDV	mp4ra	SD Profile Box
+segr	box	ISO	mp4ra	file delivery session group
+seii	box	NALu Video	mp4ra	SEI information box
+senc	box	CENC	mp4ra	Sample specific encryption data
+sgpd	box	ISO	mp4ra	Sample group definition box
+sidx	box	ISO	mp4ra	Segment Index Box
+sinf	box	ISO	mp4ra	protection scheme information box
+skip	box	ISO	mp4ra	free space
+smhd	box	ISO	mp4ra	sound media header, overall information (sound track only)
+sprg	box	OMAF	mp4ra	sub-picture region
+srmb	box	DVB	mp4ra	System Renewability Message
+srmc	box	DVB	mp4ra	System Renewability Message container
+srpp	box	ISO	mp4ra	STRP Process
+srqr	box	OMAF	mp4ra	sphere region quality ranking
+ssix	box	ISO	mp4ra	Sub-sample index
+sstl	box	NALu Video	mp4ra	SVC sub track layer box
+stbl	box	ISO	mp4ra	sample table box, container for the time/space map
+stco	box	ISO	mp4ra	chunk offset, partial data-offset information
+stdp	box	ISO	mp4ra	sample degradation priority
+sthd	box	ISO	mp4ra	Subtitle Media Header Box
+stmg	box	NALu Video	mp4ra	MVC sub track multiview group box
+strd	box	ISO	mp4ra	Sub-track definition
+stri	box	ISO	mp4ra	Sub-track information
+stsc	box	ISO	mp4ra	sample-to-chunk, partial data-offset information
+stsd	box	ISO	mp4ra	sample descriptions (codec types, initialization etc.)
+stsg	box	ISO	mp4ra	Sub-track sample grouping
+stsh	box	ISO	mp4ra	shadow sync sample table
+stss	box	ISO	mp4ra	sync sample table (random access points)
+stsz	box	ISO	mp4ra	sample sizes (framing)
+stti	box	NALu Video	mp4ra	Sub track tier box
+stts	box	ISO	mp4ra	(decoding) time-to-sample
+styp	box	ISO	mp4ra	Segment Type Box
+stz2	box	ISO	mp4ra	compact sample sizes (framing)
+subs	box	ISO	mp4ra	Sub-sample information
+suep	box	ONVIF	mp4ra	signer identity information
+sumi	box	MPEG-VSAF	mp4ra	supplemental surveillance meta information
+surl	box	ISO-Partial	mp4ra	Source URL
+swtc	box	NALu Video	mp4ra	Multiview Group Relation
+tenc	box	CENC	mp4ra	Track Encryption
+tfad	box	3GPP	mp4ra	Track fragment adjustment box
+tfdt	box	ISO	mp4ra	Track fragment decode time
+tfhd	box	ISO	mp4ra	Track fragment header
+tfma	box	3GPP	mp4ra	Track fragment media adjustment box
+tfra	box	ISO	mp4ra	Track fragment radom access
+tibr	box	NALu Video	mp4ra	Tier Bit rate
+tiri	box	NALu Video	mp4ra	Tier Information
+tkhd	box	ISO	mp4ra	Track header, overall information about the track
+traf	box	ISO	mp4ra	Track fragment
+trak	box	ISO	mp4ra	container for an individual track or stream
+tref	box	ISO	mp4ra	track reference container
+trep	box	ISO	mp4ra	track extension properties
+trex	box	ISO	mp4ra	track extends defaults
+trgr	box	ISO	mp4ra	Track grouping information
+trik	box	DECE	mp4ra	Facilitates random access and trick play modes
+trun	box	ISO	mp4ra	track fragment run
+tstb	box	NALu Video	mp4ra	TileSubTrackGroupBox
+ttyp	box	ISO	mp4ra	track type and compatibility
+tyco	box	ISO	mp4ra	type and-combination
+udta	box	ISO	mp4ra	user-data
+uinf	box	JPEG2000	mp4ra	a tool by which a vendor may provide access to additional information associated with a UUID
+UITS	box	Universal Music Group	mp4ra	Unique Identifier Technology Solution
+ulst	box	JPEG2000	mp4ra	a list of UUID’s
+url$20	box	JPEG2000	mp4ra	a URL
+uuid	box	ISO	mp4ra	user-extension box
+v3sc	box	V3C-SYS	mp4ra	V3C spatial region collection
+vmhd	box	ISO	mp4ra	video media header, overall information (video track only)
+vpbb	box	V3C-SYS	mp4ra	Volumetric media bounding box
+vssn	box	OMAF	mp4ra	viewing space
+vunt	box	V3C-SYS	mp4ra	V3C unit header
+vvhd	box	ISO	mp4ra	volumetric visual media header
+vwdi	box	NALu Video	mp4ra	Multiview Scene Information
+wmpi	box	DASH-IF watermarking	mp4ra	segment position in the watermark pattern
+xml$20	box	ISO	mp4ra	XML container
+xml$20	box	JPEG2000	mp4ra	a tool by which vendors can add XML formatted information
+!mof	box	ISO	mp4ra	Compressed movie fragment
+!mov	box	ISO	mp4ra	Compressed movie
+!six	box	ISO	mp4ra	Compressed segment index
+!ssx	box	ISO	mp4ra	Compressed subsegment index
+iroi	box	NALu Video	mp4ra	SVC region of interest box
+ldep	box	NALu Video	mp4ra	Tier dependency box
+rrgn	box	NALu Video	mp4ra	SVC rect region box
+svdr	box	NALu Video	mp4ra	SVC dependency range
+svip	box	NALu Video	mp4ra	Initial parameter sets box for tiers
+svpr	box	NALu Video	mp4ra	Priority range
+tran	box	NALu Video	mp4ra	SVC lightweight transcoding
+vipr	box	NALu Video	mp4ra	View priority Box
+sdp$20	box	ISO	mp4ra	SDP information
+stvi	box	ISO	mp4ra	Stereo Video Box
+spki	box	ISO	mp4ra	Sample packing information box
+aedb	box	ISO	mp4ra	audio element description
+aelm	box	ISO	mp4ra	audio element box
+aepp	box	ISO	mp4ra	audio element positioning interactivity polar box
+aepr	box	ISO	mp4ra	audio element prominence interactivity box
+aesb	box	ISO	mp4ra	audio element selection box
+aesd	box	ISO	mp4ra	audio element selection description box
+ardi	box	ISO	mp4ra	audio rendering indication
+labl	box	ISO	mp4ra	Label box
+elng	box	ISO	mp4ra	Extended Language Tag
+rsot	box	ISO	mp4ra	Redundant Sample Original Timing
+ssrt	box	ISO	mp4ra	Sub-sample Reference Table Box
+mini	box	HEIF	mp4ra	The MinimizedImageBox provides a more compact representation of the MetaBox for a subset of use cases
+3sib	sample-entry-box	NALu Video	mp4ra	MVD Scalability Information SEI Message Box
+6vpC	sample-entry-box	V3C-SYS	mp4ra	Viewport Configuration
+a3dC	sample-entry-box	NALu Video	mp4ra	A3DConfigurationBox
+auxi	sample-entry-box	HEIF	mp4ra	AuxiliaryTypeInfoBox of an auxiliary image sequence track
+av1C	sample-entry-box	AV1-ISOBMFF	mp4ra	AOM Video Codec Configuration
+avcC	sample-entry-box	NALu Video	mp4ra	AVC Configuration
+btrt	sample-entry-box	ISO	mp4ra	Bit-rate information
+cclv	sample-entry-box	ISO	mp4ra	Content colour volume
+ccst	sample-entry-box	HEIF	mp4ra	Coding Constraints
+chnl	sample-entry-box	ISO	mp4ra	Channel layout
+clap	sample-entry-box	ISO	mp4ra	Clean aperture
+clli	sample-entry-box	ISO	mp4ra	Content Light Level
+colr	sample-entry-box	ISO	mp4ra	Color information (see note below)
+CoLL	sample-entry-box	VPxx	mp4ra	Content Light Level Box
+dac3	sample-entry-box	ETSI AC-3	mp4ra	Decoder specific info for AC-3 audio
+dac4	sample-entry-box	ETSI AC-4	mp4ra	Decoder specific info for AC-4 audio
+dec3	sample-entry-box	ETSI AC-3	mp4ra	Decoder specific info for Enhanced AC-3 audio
+dfLa	sample-entry-box	FLAC	mp4ra	Free Lossless Audio Codec (FLAC) specific data
+dhec	sample-entry-box	NALu Video	mp4ra	Default HEVC extractor constructor box
+dmix	sample-entry-box	ISO	mp4ra	Downmix instructions
+dmlp	sample-entry-box	Dolby MLP	mp4ra	Decoder specific info for MLP audio
+dvcC	sample-entry-box	Dolby Vision	mp4ra	Dolby Vision Configuration
+dvvC	sample-entry-box	Dolby Vision	mp4ra	Dolby Vision Extended Configuration
+dvwC	sample-entry-box	Dolby Vision	mp4ra	Dolby Vision Extended Configuration 2
+ecam	sample-entry-box	NALu Video	mp4ra	Extrinsic camera parameters
+esds	sample-entry-box	MP4v2	mp4ra	Elementary stream descriptor
+evcC	sample-entry-box	NALu Video	mp4ra	EVC configuration
+evsC	sample-entry-box	NALu Video	mp4ra	Configuration for EVC slice component track
+fiel	sample-entry-box	MJ2	mp4ra	Field Coding
+hvcC	sample-entry-box	NALu Video	mp4ra	HEVC Configuration
+hvtC	sample-entry-box	NALu Video	mp4ra	HEVC Tile Configuration
+icam	sample-entry-box	NALu Video	mp4ra	Intrinsic camera parameters
+jpgC	sample-entry-box	HEIF	mp4ra	JPEG Configuration
+leqi	sample-entry-box	DRC	mp4ra	Loudness equalization instructions
+lhvC	sample-entry-box	NALu Video	mp4ra	Layered HEVC Configuration
+m4ds	sample-entry-box	NALu Video	mp4ra	MPEG-4 descriptors
+maeI	sample-entry-box	MPEG-H	mp4ra	MPEG-H Audio scene information
+maeM	sample-entry-box	MPEG-H	mp4ra	MPEG-H Audio multi-stream signalling
+mdcv	sample-entry-box	ISO	mp4ra	mastering display colour volume
+mhaC	sample-entry-box	MPEG-H	mp4ra	MPEG-H Audio Decoder Configuration
+mhaD	sample-entry-box	MPEG-H	mp4ra	MPEG-H Audio dynamic range control and loudness
+mhaP	sample-entry-box	MPEG-H	mp4ra	MPEG-H Audio profile and level compatibility set
+mvcC	sample-entry-box	NALu Video	mp4ra	MVC configuration
+mvcP	sample-entry-box	NALu Video	mp4ra	MVC priority assignment
+mvdC	sample-entry-box	NALu Video	mp4ra	MVCDConfigurationBox
+pasp	sample-entry-box	ISO	mp4ra	Pixel aspect ratio
+pdc1	sample-entry-box	DRC	mp4ra	Parametric DRC coefficients
+pdi1	sample-entry-box	DRC	mp4ra	Parametric DRC instructions
+prmr	sample-entry-box	Youtube	mp4ra	Production metadata reference box
+qlif	sample-entry-box	NALu Video	mp4ra	Layer quality assignments
+scrb	sample-entry-box	ISO	mp4ra	Scramble scheme information
+seib	sample-entry-box	NALu Video	mp4ra	Scalability information
+silb	sample-entry-box	Event Message	mp4ra	Scheme ID list Box
+SmDm	sample-entry-box	VPxx	mp4ra	Mastering Display Metadata Box
+srat	sample-entry-box	ISO	mp4ra	Sampling rate
+svcC	sample-entry-box	NALu Video	mp4ra	SVC configuration
+svcP	sample-entry-box	NALu Video	mp4ra	SVC priority assignments
+svmC	sample-entry-box	NALu Video	mp4ra	SVC information configuration
+txtC	sample-entry-box	ISO	mp4ra	Text stream configuration
+udc1	sample-entry-box	DRC	mp4ra	Basic DRC coefficients
+udc2	sample-entry-box	DRC	mp4ra	Unified DRC coefficients
+udex	sample-entry-box	DRC	mp4ra	Unified DRC configuration extension
+udi1	sample-entry-box	DRC	mp4ra	Basic DRC instructions
+udi2	sample-entry-box	DRC	mp4ra	Unified DRC instructions
+ueqc	sample-entry-box	DRC	mp4ra	Equalization coefficients
+ueqi	sample-entry-box	DRC	mp4ra	Equalization instructions
+uriI	sample-entry-box	ISO	mp4ra	URI Information
+v3cC	sample-entry-box	V3C-SYS	mp4ra	V3C Configuration
+v3tC	sample-entry-box	V3C-SYS	mp4ra	V3C Atlas Tile Configuration
+vexu	sample-entry-box	Apple	mp4ra	Video Extended Usage
+vpcC	sample-entry-box	VPxx	mp4ra	VP9 Codec Configuration
+vsib	sample-entry-box	NALu Video	mp4ra	View scalability information
+vttC	sample-entry-box	ISO-Text	mp4ra	WebVTTConfigurationBox
+vvnC	sample-entry-box	NALu Video	mp4ra	VVC Network Abstraction Layer unit configuration
+vvcC	sample-entry-box	NALu Video	mp4ra	VVC video configuration
+vwid	sample-entry-box	NALu Video	mp4ra	View identifier
+vlab	sample-entry-box	ISO-Text	mp4ra	WebVTT Source Label
+cuvv	sample-entry-box	UWA	mp4ra	HDR Vivid Configuration
+cmpd	sample-entry-box	UNCV	mp4ra	Component Definition
+uncC	sample-entry-box	UNCV	mp4ra	Uncompressed Frame Configuration
+cpal	sample-entry-box	UNCV	mp4ra	Component Palette Configuration
+cpat	sample-entry-box	UNCV	mp4ra	Component Pattern Definition
+clev	sample-entry-box	UNCV	mp4ra	Component Reference Level
+splz	sample-entry-box	UNCV	mp4ra	Polarization Pattern Definition
+snuc	sample-entry-box	UNCV	mp4ra	Sensor Non-Uniformity Correction
+sbpm	sample-entry-box	UNCV	mp4ra	Sensor Bad Pixels Map
+cloc	sample-entry-box	UNCV	mp4ra	Chroma Location
+fpac	sample-entry-box	UNCV	mp4ra	Frame Packing Information
+disi	sample-entry-box	UNCV	mp4ra	Disparity Information
+pcmC	sample-entry-box	ISO-UNCA	mp4ra	Uncompressed audio PCM configuration
+lvcC	sample-entry-box	NALu Video	mp4ra	LCEVC configuration
+acxd	sample-entry-box	Auro	mp4ra	Decoder-specific info for Auro-Cx audio
+dca3	sample-entry-box	T-AI-109.7	mp4ra	Decoder configuration for AVS3-P3 Codec
+apvC	sample-entry-box	OpenAPV	mp4ra	APV Codec Configuration Box
+amve	sample-entry-box	ISO	mp4ra	Ambient viewing environment
+almo	sample-entry-box	Apple	mp4ra	Alpha mode (straight vs premultiplied alpha) signaling
+taic	sample-entry-box	UNCV	mp4ra	TAI clock information box
+jaiC	sample-entry-box	JPEGAI	mp4ra	JPEG AI JAIMConfigurationBox
+ccfg	sample-entry-box	SCL6	mp4ra	SCL6SpecificBox
+savC	sample-entry-box	SAVX	mp4ra	SAV Configuration Box
+ades	user-data	Apple	mp4ra	description of the content for accessibility purposes (similar to the HTML alt attribute); formatted as for the cprt user-data item
+albm	user-data	3GPP	mp4ra	Album title and track number for media
+alou	user-data	ISO	mp4ra	Album loudness base
+angl	user-data	Apple	mp4ra	Name of the camera angle through which the clip was shot
+auth	user-data	3GPP	mp4ra	Author of the media
+clfn	user-data	Apple	mp4ra	Name of the clip file
+clid	user-data	Apple	mp4ra	Identifier of the clip
+clsf	user-data	3GPP	mp4ra	Classification of the media
+cmid	user-data	Apple	mp4ra	Identifier of the camera
+cmnm	user-data	Apple	mp4ra	Name that identifies the camera
+coll	user-data	3GPP	mp4ra	Name of the collection from which the media comes
+cprt	user-data	ISO	mp4ra	copyright etc.
+date	user-data	Apple	mp4ra	Date and time, formatted according to ISO 8601, when the content was created. For clips captured by recording devices, this is typically the date and time when the clip’s recording started.
+dscp	user-data	3GPP	mp4ra	Media description
+gnre	user-data	3GPP	mp4ra	Media genre
+hinf	user-data	ISO	mp4ra	hint information
+hnti	user-data	ISO	mp4ra	Hint information
+hpix	user-data	Hipix	mp4ra	Hipix Rich Picture (user-data or meta-data)
+kind	user-data	ISO	mp4ra	Track kind
+kywd	user-data	3GPP	mp4ra	Media keywords
+loci	user-data	3GPP	mp4ra	Media location information
+ludt	user-data	ISO	mp4ra	Track loudness container
+manu	user-data	Apple	mp4ra	Manufacturer name of the camera
+modl	user-data	Apple	mp4ra	Model name of the camera
+orie	user-data	3GPP	mp4ra	Orientation information
+perf	user-data	3GPP	mp4ra	Media performer name
+prmd	user-data	Youtube	mp4ra	Production metadata box
+reel	user-data	Apple	mp4ra	Name of the tape reel
+rtng	user-data	3GPP	mp4ra	Media rating
+scen	user-data	Apple	mp4ra	Name of the scene for which the clip was shot
+shot	user-data	Apple	mp4ra	Name that identifies the shot
+slno	user-data	Apple	mp4ra	Serial number of the camera
+strk	user-data	ISO	mp4ra	Sub track information
+thmb	user-data	3GPP	mp4ra	Thumbnail image of the media
+titl	user-data	3GPP	mp4ra	Media title
+tlou	user-data	ISO	mp4ra	Track loudness base
+tsel	user-data	ISO	mp4ra	Track selection
+urat	user-data	3GPP	mp4ra	User 'star' rating of the media
+yrrc	user-data	3GPP	mp4ra	Year when media was recorded
+swre	user-data	Apple	mp4ra	Name and version number of the software that generated this movie
+diap	user-data	ETSI AC-4	mp4ra	Dialogue processing (DialogueProcessingBox)
+ctlc	user-data	AppleCTLC	mp4ra	Content type for loudness control
+aebr	item-property	HEIF	mp4ra	Auto Exposure Information
+afbr	item-property	HEIF	mp4ra	Flash exposure information
+altt	item-property	HEIF	mp4ra	Accessibility text
+amve	item-property	HEIF	mp4ra	Ambient viewing environment
+auxC	item-property	HEIF	mp4ra	Auxiliary type
+av1C	item-property	AVIF	mp4ra	AVIF Image item configuration
+avcC	item-property	HEIF	mp4ra	AVC Image item configuration
+brnd	item-property	ISO	mp4ra	Item brand (type)
+cclv	item-property	HEIF	mp4ra	Content colour volume
+clap	item-property	HEIF	mp4ra	Clean aperture
+clli	item-property	HEIF	mp4ra	Content light level
+crtt	item-property	HEIF	mp4ra	Creation time information
+colr	item-property	HEIF	mp4ra	Colour information
+covi	item-property	OMAF	mp4ra	Coverage information
+dobr	item-property	HEIF	mp4ra	Depth of field information
+evcC	item-property	HEIF	mp4ra	EVC image item configuration
+fade	item-property	HEIF	mp4ra	Fade transition effect
+fobr	item-property	HEIF	mp4ra	Focus information
+fovi	item-property	OMAF	mp4ra	Essential fisheye information
+fvsi	item-property	OMAF	mp4ra	Supplemental fisheye information
+hvcC	item-property	HEIF	mp4ra	HEVC Image item configuration
+iaux	item-property	CENC	mp4ra	Item Auxiliary Information
+ienc	item-property	CENC	mp4ra	Item Encryption
+iivo	item-property	OMAF	mp4ra	Initial viewing orientation
+imir	item-property	HEIF	mp4ra	Image mirroring
+irot	item-property	HEIF	mp4ra	Image rotation
+iscl	item-property	HEIF	mp4ra	Image scaling
+ispe	item-property	HEIF	mp4ra	Image spatial extents
+jpgC	item-property	HEIF	mp4ra	JPEG image item configuration
+jxsH	item-property	JPXS	mp4ra	JPEG XS Header
+lhvC	item-property	HEIF	mp4ra	Layered HEVC Image item configuration
+lsel	item-property	HEIF	mp4ra	Layer selection
+mcrs	item-property	OGC 24-038	mp4ra	Model coordinate reference system
+mdcv	item-property	HEIF	mp4ra	Mastering display colour volume
+mdft	item-property	HEIF	mp4ra	Modification time information
+mskC	item-property	HEIF	mp4ra	Mask item configuration
+mtxf	item-property	OGC 24-038	mp4ra	Model transformation
+oinf	item-property	HEIF	mp4ra	HEVC operating point
+ovly	item-property	OMAF	mp4ra	Overlay configuration
+pano	item-property	HEIF	mp4ra	Panorama information
+pasp	item-property	HEIF	mp4ra	Pixel aspect ratio
+pixi	item-property	HEIF	mp4ra	Pixel information
+prfr	item-property	OMAF	mp4ra	Projection format
+rloc	item-property	HEIF	mp4ra	Relative location
+rotn	item-property	OMAF	mp4ra	Rotation
+rref	item-property	HEIF	mp4ra	Required reference types
+rwpk	item-property	OMAF	mp4ra	Region-wise packing
+splt	item-property	HEIF	mp4ra	Split transition effect
+ssld	item-property	HEIF	mp4ra	Suggested time display duraton
+stpe	item-property	HEIF	mp4ra	Suggested transition period
+stvi	item-property	OMAF	mp4ra	Frame packing
+subs	item-property	HEIF	mp4ra	Subsample information
+tiep	item-property	OGC 24-038	mp4ra	Model tie-point
+tols	item-property	HEIF	mp4ra	Layered HEVC Target output layer set property
+udes	item-property	HEIF	mp4ra	User description
+v3cC	item-property	V3C-SYS	mp4ra	V3C configuration
+v3tp	item-property	V3C-SYS	mp4ra	V3C atlas tile configuration
+vssn	item-property	OMAF	mp4ra	Viewing space
+vutp	item-property	V3C-SYS	mp4ra	V3C unit header
+vvcC	item-property	HEIF	mp4ra	VVC image item configuration
+wbbr	item-property	HEIF	mp4ra	White balance information
+wipe	item-property	HEIF	mp4ra	Wipe transition effect
+zoom	item-property	HEIF	mp4ra	Zoom transition effect
+hdlp	item-property	ISO	mp4ra	Handler property that provides a mapping of a media handler with an item in a MetaBox
+cmpd	item-property	UNCV	mp4ra	Component Definition
+uncC	item-property	UNCV	mp4ra	Uncompressed Frame Configuration
+cpal	item-property	UNCV	mp4ra	Component Palette Configuration
+cpat	item-property	UNCV	mp4ra	Component Pattern Definition
+clev	item-property	UNCV	mp4ra	Component Reference Level
+splz	item-property	UNCV	mp4ra	Polarization Pattern Definition
+snuc	item-property	UNCV	mp4ra	Sensor Non-Uniformity Correction
+sbpm	item-property	UNCV	mp4ra	Sensor Bad Pixels Map
+cloc	item-property	UNCV	mp4ra	Chroma Location
+fpac	item-property	UNCV	mp4ra	Frame Packing Information
+disi	item-property	UNCV	mp4ra	Disparity Information
+ilcp	item-property	UNCV	mp4ra	Field Interlace Property
+nnrC	item-property	NALu Video	mp4ra	Configuration item property for 'nnr1' item
+taic	item-property	UNCV	mp4ra	TAI clock information box
+itai	item-property	UNCV	mp4ra	Item TAI timestamps
+jaih	item-property	JPEGAI	mp4ra	JPEG AI header item property
+cexg	item-property	HEIF	mp4ra	Constrained extents grid
+dadj	item-property	HEIF	mp4ra	Disparity adjustment
+stag	item-property	HEIF	mp4ra	Stereo aggressors
+reve	item-property	HEIF	mp4ra	Reference viewing environment
+ndwt	item-property	HEIF	mp4ra	Nominal diffuse white
+albm	quicktime	3GPP	mp4ra	Album title and track number (user-data)
+auth	quicktime	3GPP	mp4ra	Media author name (user-data)
+clip	quicktime	QT	mp4ra	Visual clipping region container
+clsf	quicktime	3GPP	mp4ra	Media classification (user-data)
+cprt	quicktime	ISO	mp4ra	copyright etc. (user-data)
+crgn	quicktime	QT	mp4ra	Visual clipping region definition
+csgm	quicktime	QT	mp4ra	Compact sample to group used in QuickTime File Format
+ctab	quicktime	QT	mp4ra	Track color-table
+dcfD	quicktime	OMArlin	mp4ra	Marlin DCF Duration, user-data atom type
+elng	quicktime	QT	mp4ra	Extended Language Tag
+imap	quicktime	QT	mp4ra	Track input map definition
+kmat	quicktime	QT	mp4ra	Compressed visual track matte
+load	quicktime	QT	mp4ra	Track pre-load definitions
+matt	quicktime	QT	mp4ra	Visual track matte for compositing
+pnot	quicktime	QT	mp4ra	Preview container
+wide	quicktime	QT	mp4ra	Expansion space reservation
+2dcc	sample-entry	Metrics	mp4ra	2D cartesian coordinates
+3glo	sample-entry	3GPP	mp4ra	3GPP Location
+3gor	sample-entry	3GPP	mp4ra	3GPP Orientation
+3gvo	sample-entry	3GPP	mp4ra	3GPP Video Orientation
+6vpt	sample-entry	V3C-SYS	mp4ra	Dynamic viewport data
+a3d1	sample-entry	NALu Video	mp4ra	3D-AVC track with 3D-AVC NAL units only
+a3d2	sample-entry	NALu Video	mp4ra	3D-AVC track with 3D-AVC NAL units only
+a3d3	sample-entry	NALu Video	mp4ra	3D-AVC track with 3D-AVC NAL units only
+a3d4	sample-entry	NALu Video	mp4ra	3D-AVC track with 3D-AVC NAL units only
+a3ds	sample-entry	Auro	mp4ra	Auro-Cx 3D audio
+ac-3	sample-entry	ETSI AC-3	mp4ra	AC-3 audio
+ac-4	sample-entry	ETSI AC-4	mp4ra	AC-4 audio
+alac	sample-entry	Apple	mp4ra	Apple lossless audio codec
+alaw	sample-entry	QT	mp4ra	a-Law
+av01	sample-entry	AV1-ISOBMFF	mp4ra	AOM Video Codec
+avc1	sample-entry	NALu Video	mp4ra	Advanced Video Coding
+avc2	sample-entry	NALu Video	mp4ra	Advanced Video Coding
+avc3	sample-entry	NALu Video	mp4ra	Advanced Video Coding
+avc4	sample-entry	NALu Video	mp4ra	Advanced Video Coding
+avcp	sample-entry	NALu Video	mp4ra	Advanced Video Coding Parameters
+avst	sample-entry	Avs2	mp4ra	2nd Generation Audio Video Coding Standard of China (AVS Two)
+avs3	sample-entry	Avs3	mp4ra	3nd Generation Audio Video Coding Standard of China
+camm	sample-entry	CamMotion	mp4ra	Camera motion metadata track
+cavs	sample-entry	GB-T-20090-9	mp4ra	AVS2-P3 Codec
+av3a	sample-entry	T-AI-109.7	mp4ra	AVS3-P3 Codec
+dav1	sample-entry	Dolby Vision	mp4ra	AV1-related Dolby Vision consistent with av01
+depi	sample-entry	Metrics	mp4ra	Decoder power indication
+dfce	sample-entry	Metrics	mp4ra	Display fine control
+dipi	sample-entry	Metrics	mp4ra	Display power indication
+dra1	sample-entry	DRA	mp4ra	DRA Audio
+drac	sample-entry	Dirac	mp4ra	Dirac Video Coder
+dts+	sample-entry	DTS	mp4ra	Enhancement layer for DTS layered audio
+dts-	sample-entry	DTS	mp4ra	Dependent base layer for DTS layered audio
+dtsc	sample-entry	DTS-HD	mp4ra	Core Substream
+dtse	sample-entry	DTS-HD	mp4ra	Extension Substream containing only LBR
+dtsh	sample-entry	DTS-HD	mp4ra	Core Substream + Extension Substream
+dtsl	sample-entry	DTS-HD	mp4ra	Extension Substream containing only XLL
+dtsx	sample-entry	DTS-UHD	mp4ra	DTS-UHD profile 2
+dtsy	sample-entry	DTS-UHD	mp4ra	DTS-UHD profile 3 or higher
+dva1	sample-entry	Dolby Vision	mp4ra	AVC-based Dolby Vision derived from avc1
+dvav	sample-entry	Dolby Vision	mp4ra	AVC-based Dolby Vision derived from avc3
+dvh1	sample-entry	Dolby Vision	mp4ra	HEVC-based Dolby Vision derived from hvc1
+dvhe	sample-entry	Dolby Vision	mp4ra	HEVC-based Dolby Vision derived from hev1
+dyol	sample-entry	OMAF	mp4ra	Dynamic overlay parameters
+dyvm	sample-entry	V3C-SYS	mp4ra	Dynamic spatial region data
+dyvp	sample-entry	OMAF	mp4ra	Dynamic viewpoint parameters
+ec-3	sample-entry	ETSI AC-3	mp4ra	Enhanced AC-3 audio
+ec+3	sample-entry	Deprecated	mp4ra	withdrawn, unused, do not use (was enhanced AC-3 audio with JOC)
+enca	sample-entry	ISO	mp4ra	Encrypted/Protected audio
+encf	sample-entry	ISO	mp4ra	Encrypted/Protected font
+encm	sample-entry	ISO	mp4ra	Encrypted/Protected metadata
+encs	sample-entry	ISO	mp4ra	Encrypted Systems stream
+enct	sample-entry	ISO	mp4ra	Encrypted Text
+encv	sample-entry	ISO	mp4ra	Encrypted/protected video
+evc1	sample-entry	NALu Video	mp4ra	Essential Video Coding
+evm1	sample-entry	NALu Video	mp4ra	Essential Video Coding slice base track
+evs1	sample-entry	NALu Video	mp4ra	Essential Video Coding slice component track without parameter sets
+evs2	sample-entry	NALu Video	mp4ra	Essential Video Coding slice component track that may contain parameter sets
+evte	sample-entry	Event Message	mp4ra	Event message instance
+fdp$20	sample-entry	ISO	mp4ra	File delivery hints
+FFV1	sample-entry	FF Video Codec	mp4ra	An open lossless intra-frame video codec
+fLaC	sample-entry	FLAC	mp4ra	Free Lossless Audio Codec (FLAC)
+g719	sample-entry	ITU G.719	mp4ra	ITU-T Recommendation G.719 (2008)
+g726	sample-entry	SDV	mp4ra	ITU-T Recommendation G.726 (1990)
+hev1	sample-entry	NALu Video	mp4ra	HEVC video with parameter sets in the Sample Entry or samples
+hev2	sample-entry	NALu Video	mp4ra	HEVC video with constrained extractors and/or aggregators and parameter sets in the Sample Entry or samples
+hev3	sample-entry	NALu Video	mp4ra	HEVC video with extractors and/or aggregators and parameter sets in the Sample Entry or samples
+hvc1	sample-entry	NALu Video	mp4ra	HEVC video with parameter sets only in the Sample Entry
+hvc2	sample-entry	NALu Video	mp4ra	HEVC video with constrained extractors and/or aggregators and parameter sets only in the Sample Entry
+hvc3	sample-entry	NALu Video	mp4ra	HEVC video with extractors and/or aggregators and parameter sets only in the Sample Entry
+hvt1	sample-entry	NALu Video	mp4ra	HEVC tile tracks
+hvt2	sample-entry	NALu Video	mp4ra	HEVC slice segment data track
+hvt3	sample-entry	NALu Video	mp4ra	HEVC Tile Track with Slice Segment Header Info
+icpv	sample-entry	ISO	mp4ra	Incomplete video
+icp3	sample-entry	ISO	mp4ra	Incomplete volumetric visual
+icpa	sample-entry	ISO	mp4ra	Incomplete audio
+icph	sample-entry	ISO	mp4ra	Incomplete hint
+icpm	sample-entry	ISO	mp4ra	Incomplete timed metadata
+icpp	sample-entry	ISO	mp4ra	Incomplete haptics
+icps	sample-entry	ISO	mp4ra	Incomplete system
+icpt	sample-entry	ISO	mp4ra	Incomplete text
+invo	sample-entry	OMAF	mp4ra	Initial viewing orientation
+invp	sample-entry	OMAF	mp4ra	Initial viewpoint
+ixse	sample-entry	DVB	mp4ra	DVB Track Level Index Track
+j2ki	sample-entry	J2KHEIF	mp4ra	Sequence of JPEG 2000 Contiguous Codestream boxes as defined in Rec. ITU-T T.800 | ISO/IEC 15444-1
+jxsm	sample-entry	JPXS	mp4ra	Video and image sequences coded to the JPEG-XS coding format
+lhe1	sample-entry	NALu Video	mp4ra	Layered HEVC
+lht1	sample-entry	NALu Video	mp4ra	Layered HEVC tile tracks
+lhv1	sample-entry	NALu Video	mp4ra	Layered HEVC
+m2ts	sample-entry	DMB-MAF	mp4ra	MPEG-2 transport stream for DMB
+m4ae	sample-entry	MP4v2	mp4ra	MPEG-4 Audio Enhancement
+mebx	sample-entry	ISO	mp4ra	Timed metadata multiplex
+mett	sample-entry	ISO	mp4ra	Text timed metadata that is not XML
+metx	sample-entry	ISO	mp4ra	XML timed metadata
+mha1	sample-entry	MPEG-H	mp4ra	MPEG-H Audio (single stream, unencapsulated)
+mha2	sample-entry	MPEG-H	mp4ra	MPEG-H Audio (multi-stream, unencapsulated)
+mhm1	sample-entry	MPEG-H	mp4ra	MPEG-H Audio (single stream, MHAS encapsulated)
+mhm2	sample-entry	MPEG-H	mp4ra	MPEG-H Audio (multi-stream, MHAS encapsulated)
+mjp2	sample-entry	MJ2	mp4ra	Motion JPEG 2000
+mjpg	sample-entry	HEIF	mp4ra	JPEG image sequences
+mlix	sample-entry	DVB	mp4ra	DVB Movie level index track
+mlpa	sample-entry	Dolby MLP	mp4ra	MLP Audio
+mp4a	sample-entry	MP4v2	mp4ra	MPEG-4 Audio
+mp4s	sample-entry	MP4v2	mp4ra	MPEG-4 Systems
+mp4v	sample-entry	MP4v2	mp4ra	MPEG-4 Visual
+mvc1	sample-entry	NALu Video	mp4ra	Multiview coding
+mvc2	sample-entry	NALu Video	mp4ra	Multiview coding
+mvc3	sample-entry	NALu Video	mp4ra	Multiview coding
+mvc4	sample-entry	NALu Video	mp4ra	Multiview coding
+mvd1	sample-entry	NALu Video	mp4ra	MVD stream
+mvd2	sample-entry	NALu Video	mp4ra	MVD stream
+mvd3	sample-entry	NALu Video	mp4ra	MVD stream
+mvd4	sample-entry	NALu Video	mp4ra	MVD stream
+ocpc	sample-entry	OMAF	mp4ra	Object centre points correspondence between viewpoints
+oksd	sample-entry	OMA DRM XBS	mp4ra	OMA Keys
+Opus	sample-entry	Opus	mp4ra	Opus audio coding
+pm2t	sample-entry	ISO	mp4ra	Protected MPEG-2 Transport
+prtp	sample-entry	ISO	mp4ra	Protected RTP Reception
+raw$20	sample-entry	MJ2	mp4ra	Uncompressed audio
+rcvp	sample-entry	OMAF	mp4ra	Recommended viewport without indicating a viewpoint
+resv	sample-entry	ISO	mp4ra	Restricted Video
+resa	sample-entry	ISO	mp4ra	Restricted Audio
+rm2t	sample-entry	ISO	mp4ra	MPEG-2 Transport Reception
+rrtp	sample-entry	ISO	mp4ra	RTP reception
+rsrp	sample-entry	ISO	mp4ra	SRTP Reception
+rtcp	sample-entry	ISO	mp4ra	RTCP reception hint track
+rtmd	sample-entry	Sony	mp4ra	Real Time Metadata Sample Entry(XAVC Format)
+rtp$20	sample-entry	ISO	mp4ra	RTP Hints
+rv60	sample-entry	RealHD	mp4ra	RealVideo Codec 11
+rvp2	sample-entry	OMAF	mp4ra	Recommended viewport concerning one or more indicated viewpoints
+s263	sample-entry	3GPP	mp4ra	ITU H.263 video (3GPP format)
+samr	sample-entry	3GPP	mp4ra	Narrowband AMR voice
+sawb	sample-entry	3GPP	mp4ra	Wideband AMR voice
+sawp	sample-entry	3GPP	mp4ra	Extended AMR-WB (AMR-WB+)
+sbtt	sample-entry	ISO	mp4ra	Text subtitles
+sevc	sample-entry	3GPP2	mp4ra	EVRC Voice
+sevs	sample-entry	3GPP	mp4ra	Enhanced Voice Services (EVS)
+sm2t	sample-entry	ISO	mp4ra	MPEG-2 Transport Server
+sqcp	sample-entry	3GPP2	mp4ra	13K Voice
+srtp	sample-entry	ISO	mp4ra	SRTP Hints
+ssmv	sample-entry	3GPP2	mp4ra	SMV Voice
+stcp	sample-entry	ISO	mp4ra	SRTCP reception hint track
+STGS	sample-entry	Sony	mp4ra	Subtitle Sample Entry (HMMP)
+stmd	sample-entry	OMAF	mp4ra	Metadata for ERP (equirectangular projection) regions
+stpp	sample-entry	ISO	mp4ra	Subtitles (Timed Text)
+stxt	sample-entry	ISO	mp4ra	Simple timed text
+svc1	sample-entry	NALu Video	mp4ra	Scalable Video Coding
+svc2	sample-entry	NALu Video	mp4ra	Scalable Video Coding
+svcM	sample-entry	NALu Video	mp4ra	SVC metadata
+tc64	sample-entry	Apple	mp4ra	64 bit timecode samples
+tmcd	sample-entry	Apple	mp4ra	32 bit timecode samples
+ttsl	sample-entry	OMAF	mp4ra	Sphere location for timed text
+twos	sample-entry	MJ2	mp4ra	Uncompressed 16-bit audio
+tx3g	sample-entry	3GPP	mp4ra	Timed Text stream
+ulaw	sample-entry	QT	mp4ra	Samples have been compressed using uLaw 2:1.
+unid	sample-entry	DRC	mp4ra	Dynamic Range Control (DRC) data
+urim	sample-entry	ISO	mp4ra	Binary timed metadata identified by URI
+v3a1	sample-entry	V3C-SYS	mp4ra	V3C atlas track with atlas parameter sets only in sample entries
+v3ag	sample-entry	V3C-SYS	mp4ra	V3C atlas track with atlas parameter sets in sample entries or samples
+v3c1	sample-entry	V3C-SYS	mp4ra	V3C atlas track with a single atlas and atlas parameter sets only in sample entries
+v3cb	sample-entry	V3C-SYS	mp4ra	V3C atlas base track with common atlas data
+v3cg	sample-entry	V3C-SYS	mp4ra	V3C atlas track with a single atlas and atlas parameter sets in sample entries or samples
+v3e1	sample-entry	V3C-SYS	mp4ra	V3C bitstream track with atlas parameter sets only in sample entries
+v3eg	sample-entry	V3C-SYS	mp4ra	V3C bitstream track with atlas parameter sets in sample entries or samples
+v3t1	sample-entry	V3C-SYS	mp4ra	V3C atlas tile track with atlas tile data
+vc-1	sample-entry	SMPTE	mp4ra	SMPTE VC-1
+vp08	sample-entry	VPxx	mp4ra	VP8 video
+vp09	sample-entry	VPxx	mp4ra	VP9 video
+vqme	sample-entry	Metrics	mp4ra	Quality metrics
+vrsp	sample-entry	OMAF	mp4ra	Viewing space
+vvcN	sample-entry	NALu Video	mp4ra	Versatile Video Coding with non-VCL (Video Coding Layer) NAL (Network Abstraction Layer) units only
+vvc1	sample-entry	NALu Video	mp4ra	Versatile Video Coding with parameter sets only in sample entries
+vvi1	sample-entry	NALu Video	mp4ra	Versatile Video Coding with parameter sets in sample entries or samples
+vvs1	sample-entry	NALu Video	mp4ra	Versatile Video Coding (VVC) subpicture track that does not contain a conforming VVC bitstream
+wvtt	sample-entry	ISO-Text	mp4ra	WebVTT data
+encu	sample-entry	ISO	mp4ra	Encrypted/protected subtitles
+encp	sample-entry	ISO	mp4ra	Encrypted/protected haptics
+enc3	sample-entry	ISO	mp4ra	Encrypted/protected volumetric visual
+uncv	sample-entry	UNCV	mp4ra	Uncompressed Video
+iamf	sample-entry	AOM-IAMF	mp4ra	Immersive Audio Model and Formats - Encapsulated IA Sequence
+ipcm	sample-entry	ISO-UNCA	mp4ra	Integer based PCM format for audio
+fpcm	sample-entry	ISO-UNCA	mp4ra	Floating-point based PCM format for audio
+cndm	sample-entry	Canon	mp4ra	Dynamic Metadata Sample Entry(XF-AVC S/XF-HEVC S File Format)
+lvc1	sample-entry	NALu Video	mp4ra	LCEVC video track
+apac	sample-entry	Apple	mp4ra	Apple Positional Audio Codec
+apv1	sample-entry	OpenAPV	mp4ra	APV mezzanine video codec for storage exchange and editing of professional quality video
+jaim	sample-entry	JPEGAI	mp4ra	JPEG AI Image Sequence
+scl6	sample-entry	SCL6	mp4ra	SCL6 audio
+savp	sample-entry	SAVX	mp4ra	SAV Parametric Ultrasonic Verification
+vqem	sample-entry	Metrics	mp4ra	Quality metrics
+ahap	sample-entry	Apple	mp4ra	Apple Haptic and Audio Pattern (AHAP)
+agsm	sample-entry	QT	mp4ra	GSM
+alaw	sample-entry	QT	mp4ra	a-Law
+ap4h	sample-entry	QT	mp4ra	Apple ProRes 4444 is an extremely high-quality version of Apple ProRes for 4:4:4:4 image sources (including alpha channels)
+ap4x	sample-entry	QT	mp4ra	Apple ProRes 4444 XQ is the highest-quality version of Apple ProRes for 4:4:4:4 image sources (including alpha channels)
+apch	sample-entry	QT	mp4ra	Apple ProRes 422 HQ is a higher-data-rate version of Apple ProRes 422 that preserves visual quality at the same high level as Apple ProRes 4444 but for 4:2:2 image sources
+apcn	sample-entry	QT	mp4ra	Apple ProRes 422 is a high-quality compressed codec tailored for multistream and real-time editing performance
+apco	sample-entry	QT	mp4ra	Apple ProRes 422 Proxy is an even more highly compressed codec than Apple ProRes 422 LT
+apcs	sample-entry	QT	mp4ra	Apple ProRes 422 LT is a more highly compressed codec than Apple ProRes 422
+aprh	sample-entry	QT	mp4ra	Apple ProRes RAW HQ additional quality at a higher data rate
+aprn	sample-entry	QT	mp4ra	Apple ProRes RAW
+c608	sample-entry	QT	mp4ra	CEA 608 Captions
+c708	sample-entry	QT	mp4ra	CEA 708 Captions
+CFHD	sample-entry	CineForm	mp4ra	CineForm High-Definition (HD) wavelet codec
+civd	sample-entry	QT	mp4ra	Cinepak Video
+drac	sample-entry	Dirac	mp4ra	Dirac Video Coder
+DV10	sample-entry	Digital Voodoo	mp4ra	Digital Voodoo 10 bit Uncompressed 4:2:2 codec
+dvh5	sample-entry	QT	mp4ra	DVCPRO-HD 1080/50i
+dvh6	sample-entry	QT	mp4ra	DVCPRO-HD 1080/60i
+dvhp	sample-entry	QT	mp4ra	DVCPRO-HD 720/60p
+dvi$20	sample-entry	QT	mp4ra	DVI (as used in RTP, 4:1 compression)
+DVOO	sample-entry	Digital Voodoo	mp4ra	Digital Voodoo 8 bit Uncompressed 4:2:2 codec
+DVOR	sample-entry	Digital Voodoo	mp4ra	Digital Voodoo intermediate raw
+DVTV	sample-entry	Digital Voodoo	mp4ra	Digital Voodoo intermediate 2vuy
+DVVT	sample-entry	Digital Voodoo	mp4ra	Digital Voodoo intermediate v210
+fl32	sample-entry	QT	mp4ra	32 bit float
+fl64	sample-entry	QT	mp4ra	64 bit float
+flic	sample-entry	QT	mp4ra	Autodesk FLIC animation format
+gif$20	sample-entry	QT	mp4ra	GIF image format
+h261	sample-entry	QT	mp4ra	ITU H.261 video
+h263	sample-entry	QT	mp4ra	ITU H.263 video (QuickTime format)
+HD10	sample-entry	Digital Voodoo	mp4ra	Digital Voodoo 10 bit Uncompressed 4:2:2 HD codec
+ima4	sample-entry	QT	mp4ra	IMA (International Multimedia Assocation, defunct, 4:1)
+in24	sample-entry	QT	mp4ra	24 bit integer uncompressed
+in32	sample-entry	QT	mp4ra	32 bit integer uncompressed
+jpeg	sample-entry	QT	mp4ra	JPEG image format
+lpcm	sample-entry	QT	mp4ra	Uncompressed audio (various integer and float formats)
+M105	sample-entry	Matrox	mp4ra	Internal format of video data supported by Matrox hardware; pixel organization is proprietary
+mjpa	sample-entry	QT	mp4ra	Motion-JPEG (format A)
+mjpb	sample-entry	QT	mp4ra	Motion-JPEG (format B)
+Opus	sample-entry	Opus	mp4ra	Opus audio coding
+png$20	sample-entry	QT	mp4ra	W3C Portable Network Graphics (PNG)
+PNTG	sample-entry	QT	mp4ra	Apple MacPaint image format
+Qclp	sample-entry	QT	mp4ra	Qualcomm PureVoice
+QDM2	sample-entry	QT	mp4ra	Qdesign music 2
+QDMC	sample-entry	QT	mp4ra	Qdesign music 1
+rle$20	sample-entry	QT	mp4ra	Apple animation codec
+rpza	sample-entry	QT	mp4ra	Apple simple video 'road pizza' compression
+Shr0	sample-entry	BitJazz	mp4ra	Generic SheerVideo codec
+Shr1	sample-entry	BitJazz	mp4ra	SheerVideo RGB[A] 8b - at 8 bits/channel
+Shr2	sample-entry	BitJazz	mp4ra	SheerVideo Y'CbCr[A] 8bv 4:4:4[:4] - at 8 bits/channel, in ITU-R BT.601-4 video range
+Shr3	sample-entry	BitJazz	mp4ra	SheerVideo Y'CbCr 8bv 4:2:2 - 2:1 chroma subsampling, at 8 bits/channel, in ITU-R BT.601-4 video range
+Shr4	sample-entry	BitJazz	mp4ra	SheerVideo Y'CbCr 8bw 4:2:2 - 2:1 chroma subsampling, at 8 bits/channel, with full-range luma and wide-range two's-complement chroma
+SVQ1	sample-entry	QT	mp4ra	Sorenson Video 1 video
+SVQ3	sample-entry	QT	mp4ra	Sorenson Video 3 video
+tga$20	sample-entry	QT	mp4ra	Truvision Targa video format
+tiff	sample-entry	QT	mp4ra	Tagged Image File Format (Adobe)
+ulaw	sample-entry	QT	mp4ra	Samples have been compressed using uLaw 2:1.
+vdva	sample-entry	QT	mp4ra	DV audio (variable duration per video frame)
+WRLE	sample-entry	QT	mp4ra	Windows BMP image format
+adda	track-reference	ISO	mp4ra	Additional audio track
+adrc	track-reference	ISO	mp4ra	DRC metadata track
+auxl	track-reference	ISO	mp4ra	Auxiliary track reference
+avcp	track-reference	NALu Video	mp4ra	AVC parameter set stream link
+cdsc	track-reference	ISO	mp4ra	this track describes the referenced track.
+cdtg	track-reference	OMAF	mp4ra	this track describes the referenced tracks and track groups collectively
+deps	track-reference	NALu Video	mp4ra	track containing the depth view
+dpnd	track-reference	MP4v2	mp4ra	this track has an MPEG-4 dependency on the referenced track
+evcr	track-reference	NALu Video	mp4ra	EVC slice base track
+font	track-reference	ISO	mp4ra	this track uses fonts carried/defined in the referenced track
+hind	track-reference	ISO	mp4ra	Hint dependency
+hint	track-reference	ISO	mp4ra	links hint track to original media track
+ipir	track-reference	MP4v2	mp4ra	this track contains IPI declarations for the referenced track
+lyra	track-reference	DTS	mp4ra	Audio layer track dependency
+mixn	track-reference	NALu Video	mp4ra	used in indicating combinations that result into mixed network abstraction layer unit types in a coded picture of VVC
+mpod	track-reference	MP4v2	mp4ra	this track is an OD track which uses the referenced track as an included elementary stream track
+oref	track-reference	NALu Video	mp4ra	track that contains an 'oref' sample group
+recr	track-reference	NALu Video	mp4ra	resolved by extracting an indicated subset of the referenced VVC track to reconstruct a VVC bitstream
+sabt	track-reference	NALu Video	mp4ra	HEVC Tile Track
+sbas	track-reference	NALu Video	mp4ra	Scalable base
+scal	track-reference	NALu Video	mp4ra	Scalable extraction
+shsc	track-reference	OMAF	mp4ra	reference to a shadow sync sample track
+subp	track-reference	NALu Video	mp4ra	the referenced VVC subpicture tracks or 'alte' track groups of VVC subpicture tracks are used to reconstruct a VVC bitstream
+subt	track-reference	ISO	mp4ra	subtitle or timed text or overlay graphical information
+swfr	track-reference	NALu Video	mp4ra	AVC Switch from
+swto	track-reference	NALu Video	mp4ra	AVC Switch to
+sync	track-reference	MP4v2	mp4ra	this track uses the referenced track as its synchronization source.
+tbas	track-reference	NALu Video	mp4ra	HEVC Tile track base
+thmb	track-reference	ISO	mp4ra	Thumbnail track reference
+tmcd	track-reference	Apple	mp4ra	Time code. Usually references a time code track.
+v3cs	track-reference	V3C-SYS	mp4ra	V3C atlas track
+v3ct	track-reference	V3C-SYS	mp4ra	V3C atlas tile track
+v3va	track-reference	V3C-SYS	mp4ra	V3C attribute video track
+v3vg	track-reference	V3C-SYS	mp4ra	V3C geometry video track
+v3vo	track-reference	V3C-SYS	mp4ra	V3C occupancy video track
+vdep	track-reference	ISO	mp4ra	Auxiliary video depth
+vplx	track-reference	ISO	mp4ra	Auxiliary video parallax
+vref	track-reference	NALu Video	mp4ra	reference to a track that contains a 'vopi' sample group for VVC video
+vreg	track-reference	NALu Video	mp4ra	reference to a VVC operating point entity group
+vvcN	track-reference	NALu Video	mp4ra	the referenced track is a non video coding layer track of VVC
+supm	track-reference	NALu Video	mp4ra	The referenced tracks provide supplementary video to achieve picture-in-picture functionality
+aest	track-reference	ISO	mp4ra	associated external stream track
+rndr	track-reference	Apple	mp4ra	Rendering-related metadata
+vatt	track-reference	SAVX	mp4ra	Viewport-Attested Track Reference
+cdep	track-reference	QT	mp4ra	Structural Dependency
+chap	track-reference	QT	mp4ra	Chapter or scene list. Usually references a text track.
+scpt	track-reference	QT	mp4ra	Transcript. Usually references a text track.
+ssrc	track-reference	QT	mp4ra	Nonprimary source. Indicates that the referenced track should send its data to this track, rather than presenting it.
+tmcd	track-reference	QT	mp4ra	Time code. Usually references a time code track.
+imdt	data-reference	ISO	mp4ra	identified media data
+snim	data-reference	ISO	mp4ra	sequence number identified media data
+url$20	data-reference	ISO	mp4ra	URL data location
+urn$20	data-reference	ISO	mp4ra	URN data location
+acgl	entity-group	NALu Video	mp4ra	group of VVC subpicture tracks with common properties
+aebr	entity-group	HEIF	mp4ra	Auto exposure bracketing entity group
+afbr	entity-group	HEIF	mp4ra	Flash exposure information entity group
+albc	entity-group	HEIF	mp4ra	Album Collection entity group
+amgl	entity-group	NALu Video	mp4ra	group of VVC subpicture tracks with different properties
+altr	entity-group	ISO	mp4ra	alternative entity grouping
+brst	entity-group	HEIF	mp4ra	Burst image entity group
+dobr	entity-group	HEIF	mp4ra	Depth of field bracketing entity group
+eply	entity-group	V3C-SYS	mp4ra	playout entity grouping
+eqiv	entity-group	HEIF	mp4ra	equivalent entity grouping
+favc	entity-group	HEIF	mp4ra	Favorites Collection entity group
+fobr	entity-group	HEIF	mp4ra	Focus bracketing exposure bracketing
+iaug	entity-group	HEIF	mp4ra	Image item with an audio track
+opeg	entity-group	NALu Video	mp4ra	VVC operating points
+oval	entity-group	OMAF	mp4ra	Grouping of overlays that are alternatives for switching
+ovbg	entity-group	OMAF	mp4ra	Grouping of overlays and background visual media that are intended to be presented together
+pano	entity-group	HEIF	mp4ra	Panorama entity group
+slid	entity-group	HEIF	mp4ra	Slideshow entity group
+ster	entity-group	HEIF	mp4ra	Stereo entity grouping
+swpc	entity-group	V3C-SYS	mp4ra	Object switch alternatives grouping
+swtk	entity-group	NALu Video	mp4ra	VVC switchable tracks
+tsyn	entity-group	HEIF	mp4ra	Time-synchronized capture entity group
+vipo	entity-group	OMAF	mp4ra	Viewpoint entity grouping
+vvcb	entity-group	NALu Video	mp4ra	VVC bitstream
+wbbr	entity-group	HEIF	mp4ra	White balance bracketing entity group
+prsl	entity-group	ISO	mp4ra	Preselection grouping
+stem	entity-group	HEIF	mp4ra	Stereo pair with monoscopic fallback
+pymd	entity-group	HEIF	mp4ra	Image pyramid
+rgpa	entity-group	HEIF	mp4ra	Region partition group
+2dsr	track-group	OMAF	mp4ra	two dimensional spatial relationship track grouping
+alte	track-group	NALu Video	mp4ra	alternative extraction source track grouping
+cstg	track-group	NALu Video	mp4ra	complete subset track grouping
+msrc	track-group	ISO	mp4ra	multi-source presentation track grouping
+potg	track-group	V3C-SYS	mp4ra	playout track grouping
+snut	track-group	NALu Video	mp4ra	a group of VVC subpicture tracks where the VCL NAL units of the time-aligned samples have the same NAL unit type
+vtcg	track-group	V3C-SYS	mp4ra	V3C atlas tile component track grouping
+ster	track-group	ISO	mp4ra	stereo pair track grouping
+scvg	track-group	UNCV	mp4ra	Component video track group
+stvg	track-group	UNCV	mp4ra	Tile video track group
+emib	box	Event Message	local	Event message instance box (event sample)
+emeb	box	Event Message	local	Event message empty box (event sample)
+ilst	box	QT	local	Metadata item list
+data	box	QT	local	Metadata value
+keys	box	QT	local	Metadata item keys
+mean	box	QT	local	Freeform metadata item mean
+name	box	QT	local	Name (user-data or freeform metadata item)
+----	box	QT	local	Freeform metadata item
+wave	sample-entry-box	QT	local	Sound decompression parameters
+chan	sample-entry-box	QT	local	Audio channel layout
+enda	sample-entry-box	QT	local	Audio endianness
+dOps	sample-entry-box	Opus	local	Opus specific data
+stps	box	QT	local	Partial sync sample table
+gmhd	box	QT	local	Base media information header
+gmin	box	QT	local	Base media info
+tcmi	box	QT	local	Timecode media information
+tapt	box	QT	local	Track aperture mode dimensions
+clef	box	QT	local	Track clean aperture dimensions
+prof	box	QT	local	Track production aperture dimensions
+enof	box	QT	local	Track encoded pixels dimensions
+alis	data-reference	QT	local	Macintosh alias data reference
+rsrc	data-reference	QT	local	Macintosh resource alias data reference
+sowt	sample-entry	QT	local	Uncompressed 16-bit little-endian audio
+.mp3	sample-entry	QT	local	MPEG-1 Layer 3 audio
+m2v1	sample-entry	QT	local	MPEG-2 video

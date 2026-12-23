@@ -20,7 +20,11 @@ pub use source::{FileIdentity, FileSource};
 
 /// Erreur d'entrée/sortie. Aucune ne provoque de panique : le fichier tronqué ou
 /// remplacé est signalé, l'appelant garde ce qu'il a déjà lu.
-#[derive(Debug, thiserror::Error)]
+///
+/// L'URL de [`IoError::Net`] est gardée entière (montrée à l'utilisateur, identifiants compris,
+/// décision du porteur du 2026-12-22) ; les formes de journal (`Debug`, `Display`) la masquent
+/// ([`ma_core::mask_userinfo`]), comme celles de `ma_net::NetError`.
+#[derive(thiserror::Error)]
 pub enum IoError {
     /// Le fichier est plus court que lors de l'ouverture.
     #[error("fichier tronqué : {expected_len} octets attendus, {actual_len} présents")]
@@ -35,8 +39,32 @@ pub enum IoError {
     #[error(transparent)]
     Os(#[from] io::Error),
     /// Échec d'une requête réseau (source HTTP ou segmentée).
-    #[error("réseau : {kind:?} ({url})")]
+    #[error("réseau : {kind:?} ({})", ma_core::mask_userinfo(url))]
     Net { kind: NetErrorKind, url: String },
+}
+
+/// Forme de journal : identifiants d'URL de [`IoError::Net`] masqués.
+impl std::fmt::Debug for IoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IoError::Truncated {
+                expected_len,
+                actual_len,
+            } => f
+                .debug_struct("Truncated")
+                .field("expected_len", expected_len)
+                .field("actual_len", actual_len)
+                .finish(),
+            IoError::Modified => f.write_str("Modified"),
+            IoError::InvalidData(id) => f.debug_tuple("InvalidData").field(id).finish(),
+            IoError::Os(e) => f.debug_tuple("Os").field(e).finish(),
+            IoError::Net { kind, url } => f
+                .debug_struct("Net")
+                .field("kind", kind)
+                .field("url", &ma_core::mask_userinfo(url))
+                .finish(),
+        }
+    }
 }
 
 /// Genre d'échec d'une requête réseau ([`IoError::Net`]).
@@ -162,5 +190,27 @@ mod tests {
             .to_string()
             .contains('3')
         );
+    }
+}
+
+#[cfg(test)]
+mod log_form_tests {
+    use super::*;
+
+    #[test]
+    fn net_url_credentials_masked_in_logs() {
+        let e = IoError::Net {
+            kind: NetErrorKind::Status(404),
+            url: "https://alice:secret@cdn.example/a.ts?token=t".into(),
+        };
+        for log in [format!("{e:?}"), e.to_string()] {
+            assert!(!log.contains("alice") && !log.contains("secret"), "{log}");
+            assert!(log.contains("cdn.example/a.ts"), "{log}");
+        }
+        // La valeur gardée reste entière (montrée à l'utilisateur).
+        let IoError::Net { url, .. } = &e else {
+            unreachable!()
+        };
+        assert!(url.contains("alice:secret@"));
     }
 }

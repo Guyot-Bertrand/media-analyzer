@@ -43,7 +43,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, Severity, TrackKind};
@@ -54,12 +54,13 @@ use url::Url;
 
 use super::events::{EVENTS_SUB_FAMILY, declared_tags, playlist_name};
 use super::head_probe::{
-    HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, probe_head, probe_head_final, ts_diff,
+    HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, init_info, probe_head,
+    probe_head_final, probe_head_fmp4, probe_head_fmp4_final, ts_diff,
 };
-use super::hls::{SEGMENTS_SUB_FAMILY, error_code, is_video, net_kind, playlist_of};
+use super::hls::{SEGMENTS_SUB_FAMILY, error_code, inits_of, is_video, net_kind, playlist_of};
 use super::reconstruct::{Reconstructed, reconstruct_variant};
 use super::table::SegmentState;
-use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, redact};
+use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, shown_url};
 use crate::messages::{
     HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
     HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_RESOLUTION_MISMATCH,
@@ -185,6 +186,10 @@ struct Target {
     /// Autres variantes de la même playlist média (sondée une fois) : contrôles propres à
     /// chaque variante, alignement rendu sous chaque numéro.
     also: Vec<u32>,
+    /// fMP4 (`EXT-X-MAP`) : init de chaque segment (indice dans `inits`, `None` : aucun) ; init
+    /// lu une fois par cible et par section d'initialisation, au 1er sondage qui en a besoin.
+    seg_inits: Vec<Option<u32>>,
+    inits: Vec<Arc<InitSlot>>,
     /// Sondages finis.
     finished: bool,
 }
@@ -265,6 +270,26 @@ impl Target {
             .map(plan)
     }
 
+    /// Init du segment au rang `i` du plan (fMP4) ; un segment reconstitué prend celui du 1er
+    /// (avant) ou du dernier (après) segment listé.
+    fn init_of(&self, i: usize) -> Option<Arc<InitSlot>> {
+        if self.inits.is_empty() {
+            return None;
+        }
+        let before = self.recon.as_ref().map_or(0, |r| r.before.len());
+        let k = if i < before {
+            self.seg_inits.first()
+        } else {
+            self.seg_inits
+                .get(i - before)
+                .or_else(|| self.seg_inits.last())
+        };
+        k.copied()
+            .flatten()
+            .and_then(|k| self.inits.get(k as usize))
+            .cloned()
+    }
+
     fn message(&self, def: &'static MsgDef, severity: Severity, sub: &'static str) -> Message {
         place(Message::new(def, severity, Family::Hls, sub), self.which)
     }
@@ -282,7 +307,7 @@ impl Target {
             .param("segment", Param::UInt(i as u64))
             .param("number", Param::UInt(seg.seq));
         if let Some(u) = &seg.url {
-            m = m.param("uri", Param::Text(redact(u)));
+            m = m.param("uri", Param::Text(shown_url(u)));
         }
         if seg.reconstructed {
             m = m.reconstructed();
@@ -306,6 +331,34 @@ impl Target {
     }
 }
 
+/// Init d'une variante fMP4, lu une fois (les sondages qui l'attendent en même temps le
+/// partagent) ; `None` : illisible, injoignable ou sans vidéo (têtes non mesurées).
+struct InitSlot {
+    url: Url,
+    byterange: Option<ByteRange>,
+    info: OnceLock<Option<InitInfo>>,
+}
+
+impl InitSlot {
+    /// Ce que l'init donne (lu au 1er appel, au plus [`HEAD_PROBE_BYTES`] octets).
+    fn get(&self, resolver: &dyn Resolver) -> Option<&InitInfo> {
+        self.info
+            .get_or_init(|| {
+                let loc = Location::Url(self.url.clone());
+                let range = if let Some(r) = self.byterange {
+                    r.offset..r.offset.saturating_add(r.len.min(HEAD_PROBE_BYTES))
+                } else {
+                    let size = resolver.probe_size(&loc).ok()?;
+                    0..size.map_or(HEAD_PROBE_BYTES, |s| s.min(HEAD_PROBE_BYTES))
+                };
+                let bytes = resolver.read_head(&loc, range.clone()).ok()?;
+                let room = usize::try_from(range.end - range.start).unwrap_or(usize::MAX);
+                init_info(&bytes[..bytes.len().min(room)])
+            })
+            .as_ref()
+    }
+}
+
 /// Sondage d'un segment.
 struct Job {
     target: usize,
@@ -313,6 +366,8 @@ struct Job {
     url: Url,
     byterange: Option<ByteRange>,
     head: bool,
+    /// Variante fMP4 : son init (tête lue par `probe_head_fmp4`).
+    init: Option<Arc<InitSlot>>,
 }
 
 /// Résultat d'un sondage : taille (si connue) et tête, ou l'échec.
@@ -340,6 +395,18 @@ fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
         }
         return Ok((size, None));
     }
+    // fMP4 : init lu (une fois) avant la tête ; illisible : tête non mesurée.
+    let init = match &job.init {
+        Some(slot) => match slot.get(resolver) {
+            Some(i) => Some(i),
+            None => return Ok((size, None)),
+        },
+        None => None,
+    };
+    let fin = |buf: &[u8]| match init {
+        Some(i) => probe_head_fmp4_final(buf, i),
+        None => probe_head_final(buf),
+    };
     let mut buf: Vec<u8> = Vec::new();
     let mut want = HEAD_PROBE_FIRST;
     loop {
@@ -373,7 +440,7 @@ fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
                     },
                 ) => return Err(e),
                 // Joignable (`HEAD`) mais tête illisible : rien de mesuré.
-                Err(_) => return Ok((size, (!buf.is_empty()).then(|| probe_head_final(&buf)))),
+                Err(_) => return Ok((size, (!buf.is_empty()).then(|| fin(&buf)))),
             }
         } else {
             Vec::new()
@@ -383,9 +450,13 @@ fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
         let short = chunk.len() < room;
         buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
         if short || limit < want || want >= HEAD_PROBE_BYTES {
-            return Ok((size, Some(probe_head_final(&buf))));
+            return Ok((size, Some(fin(&buf))));
         }
-        match probe_head(&buf) {
+        let probed = match init {
+            Some(i) => probe_head_fmp4(&buf, i),
+            None => probe_head(&buf),
+        };
+        match probed {
             Ok(h) => return Ok((size, Some(h))),
             Err(_) => want = (want * 2).min(HEAD_PROBE_BYTES),
         }
@@ -1117,6 +1188,7 @@ impl Control<'_, '_> {
                         url: seg.url?,
                         byterange: seg.byterange,
                         head: target.heads,
+                        init: target.init_of(i),
                     })
                 });
                 if let Some(job) = job {
@@ -1185,6 +1257,17 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
             return;
         }
         seen.insert(key, out.len());
+        let (seg_inits, plans) = inits_of(playlist);
+        let inits = plans
+            .into_iter()
+            .map(|p| {
+                Arc::new(InitSlot {
+                    url: p.uri,
+                    byterange: p.byterange,
+                    info: OnceLock::new(),
+                })
+            })
+            .collect();
         let listed = playlist.segments.len();
         let mean = if listed == 0 {
             0.0
@@ -1206,6 +1289,8 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
             head_full: None,
             head_codec: None,
             also: Vec::new(),
+            seg_inits,
+            inits,
             finished: false,
         });
     };
@@ -1463,7 +1548,9 @@ pub(crate) fn coherence(
         .tracks()?
         .into_iter()
         .filter(|t| t.kind == TrackKind::Scte35)
-        .map(|t| t.pid)
+        // Variante en TS : ses pistes sont des PID (13 bits) ; une clé plus large (piste d'un
+        // MP4) n'a pas de section SCTE-35 à relever et est ignorée, sans panique.
+        .filter_map(|t| u16::try_from(t.pid).ok())
         .collect();
     // Segment → 1re section (position, PID).
     let mut sections: BTreeMap<u32, (u64, u16)> = BTreeMap::new();
@@ -1488,7 +1575,7 @@ pub(crate) fn coherence(
     };
     let near = |set: &dyn Fn(u32) -> bool, k: u32| set(k) || k.checked_sub(1).is_some_and(set);
     let playlist = playlist_name(which);
-    let uri = |k: u32| Param::Text(redact(&table.fixed(k).url));
+    let uri = |k: u32| Param::Text(shown_url(&table.fixed(k).url));
     let message = |def: &'static MsgDef, severity, k: u32| {
         Message::new(def, severity, Family::Hls, EVENTS_SUB_FAMILY)
             .param("number", Param::UInt(u64::from(k)))

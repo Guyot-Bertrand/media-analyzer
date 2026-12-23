@@ -41,8 +41,18 @@ const SEGMENTS = Array.from({ length: 5 }, (_, i) =>
     ? syntheticSegment(i, { state: "missing", error: "404", first_frame: null })
     : syntheticSegment(i, { first_frame: i * 5, reconstructed: i === 4 }),
 );
-/** 20 événements d'octets : l'événement `seq` est sur l'image `seq` (rang de décodage). */
-const EVENTS: EventView[] = Array.from({ length: 20 }, (_, k) => ({ ...syntheticEvent(k + 1), frame: k + 1, segment: Math.floor((k + 1) / 5) }));
+/**
+ * 20 événements d'octets : l'événement `seq` est sur l'image `seq` (rang de décodage) ; le 7 a le
+ * plus petit instant (1er par temps : la liste est par temps, son rang n'est pas `seq − 1`).
+ */
+const EVENTS: EventView[] = Array.from({ length: 20 }, (_, k) => ({
+  ...syntheticEvent(k + 1),
+  frame: k + 1,
+  segment: Math.floor((k + 1) / 5),
+  ...(k + 1 === 7 ? { time_s: 0.1 } : {}),
+}));
+/** Ordre par temps (instant, puis `seq`), comme le moteur. */
+const BY_TIME = [...EVENTS].sort((a, b) => (a.time_s ?? Infinity) - (b.time_s ?? Infinity) || a.seq - b.seq);
 
 function engine(): QuietTransport {
   const t = new QuietTransport();
@@ -68,11 +78,19 @@ function engine(): QuietTransport {
       };
     })
     .on("segments", (r) => ({ type: "ready", session: r.session, value: { total: SEGMENTS.length, rows: SEGMENTS.slice(r.from, r.from + r.count) } }))
-    .on("events", (r) => ({
-      type: "ready",
-      session: r.session,
-      value: { total: EVENTS.length, rows: EVENTS.filter((e) => e.seq >= r.from).slice(0, r.count) },
-    }))
+    .on("events", (r) => {
+      if (r.order !== "time") {
+        return { type: "ready", session: r.session, value: { total: EVENTS.length, rows: EVENTS.filter((e) => e.seq >= r.from).slice(0, r.count) } };
+      }
+      // Par temps : `from` est un rang ; `at_seq`, la page de l'événement et son rang.
+      const at = r.at_seq == null ? r.from - 1 : BY_TIME.findIndex((e) => e.seq === r.at_seq);
+      const rows = at < 0 ? [] : BY_TIME.slice(at, at + r.count);
+      return {
+        type: "ready",
+        session: r.session,
+        value: { total: EVENTS.length, rows, ...(r.at_seq == null || at < 0 ? {} : { from: at + 1 }) },
+      };
+    })
     .on("ott_marks", (r) => ({
       type: "ready",
       session: r.session,
@@ -136,21 +154,23 @@ test("a diamond of the position bar opens Segments › Events on its event and g
   // La flèche n'a pas fait de pas d'image (gardée par la rangée des losanges).
   expect(store.getState().current?.presIdx).toBe(2);
   fireEvent.click(second);
-  // Onglet Segments, sous-onglet Événements, l'événement 7 actif (rang 6).
+  // Onglet Segments, sous-onglet Événements, l'événement 7 actif (1er par temps : rang 0).
   await waitFor(() => expect(document.getElementById("tab-segments")).toHaveAttribute("aria-selected", "true"));
   expect(screen.getByTestId("seg-sub-events")).toHaveAttribute("aria-selected", "true");
   // Ligne active de la liste (hors fenêtre rendue possible : jsdom ne met rien en page).
   await waitFor(() => {
     const active = within(screen.getByTestId("ev-table")).getAllByTestId("ev-table-row").find((r) => r.getAttribute("aria-selected") === "true");
-    expect(active?.dataset["index"]).toBe("6");
+    expect(active?.dataset["index"]).toBe("0");
   });
   // Son image devient l'image courante (rang de décodage 7 = présentation 7).
   await waitFor(() => expect(store.getState().current?.presIdx).toBe(7));
   // Le focus reste sur le losange (jamais sur body).
   expect(document.activeElement).not.toBe(document.body);
   expect(screen.getAllByTestId("posbar-event")[1]).toHaveFocus();
-  // La liste a été lue au contrat réel : à partir du rang 1.
-  expect(transport.calls.filter((c) => c.method === "events").map((c) => (c.request as { from: number }).from)).toContain(1);
+  // La liste a été lue au contrat réel, par temps : à partir du rang 1 ; le rang de l'événement demandé.
+  const reads = transport.calls.filter((c) => c.method === "events").map((c) => c.request as { from: number; order?: string; at_seq?: number });
+  expect(reads).toContainEqual(expect.objectContaining({ from: 1, order: "time" }));
+  expect(reads).toContainEqual(expect.objectContaining({ order: "time", at_seq: 7 }));
 });
 
 test("a click on a segment boundary goes to the first picture of the segment that starts there", async () => {
@@ -201,11 +221,12 @@ test("each request is served: two diamonds in a row, then « Show in Segments »
   const { store } = renderWithApp(<App />, { transport: engine(), state: STATE, prefs: PREFS });
   await screen.findAllByTestId("posbar-event");
   const diamond = (k: number): HTMLElement => screen.getAllByTestId("posbar-event")[k] as HTMLElement;
-  // 1er losange (événement 7, rang 6), puis l'autre (événement 3, rang 2) : la 2e demande est servie.
+  // 1er losange (événement 7, rang 0 par temps), puis l'autre (événement 3, rang 3) : la 2e demande
+  // est servie.
   fireEvent.click(diamond(1));
-  await activeRow("ev-table", 6);
+  await activeRow("ev-table", 0);
   fireEvent.click(diamond(0));
-  await activeRow("ev-table", 2);
+  await activeRow("ev-table", 3);
   await waitFor(() => expect(store.getState().current?.presIdx).toBe(3));
   // Panneau Données : « Voir dans Segments » du segment de l'image 3 (segment 0) → sous-onglet Segments.
   fireEvent.click(await screen.findByTestId("data-seg-show"));
@@ -214,7 +235,7 @@ test("each request is served: two diamonds in a row, then « Show in Segments »
   // Puis un losange : retour au sous-onglet Événements, sur son événement.
   fireEvent.click(diamond(1));
   await waitFor(() => expect(screen.getByTestId("seg-sub-events")).toHaveAttribute("aria-selected", "true"));
-  await activeRow("ev-table", 6);
+  await activeRow("ev-table", 0);
   expect(store.getState().segmentsTarget).toBeNull();
   // Quatre parcours de l'application montée : plus long que le délai par défaut sous la suite complète.
 }, 20_000);

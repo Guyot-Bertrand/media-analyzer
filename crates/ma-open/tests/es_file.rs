@@ -136,12 +136,12 @@ fn es_entries_are_in_decode_order() {
 #[test]
 fn first_frame_is_awaited_then_indexing_completes() {
     let mut f = start(&corpus_file("es_hevc"), Codec::Hevc, store());
-    assert_eq!(f.wait_first_frame(WAIT).unwrap(), Some(u32::from(ES_TRACK)));
+    assert_eq!(f.wait_first_frame(WAIT).unwrap(), Some(ES_TRACK));
     assert!(f.source().len() > 0);
     f.join().unwrap();
     assert!(f.is_finished());
     assert!(f.progress().complete);
-    assert_eq!(f.wait_first_frame(WAIT).unwrap(), Some(u32::from(ES_TRACK)));
+    assert_eq!(f.wait_first_frame(WAIT).unwrap(), Some(ES_TRACK));
     // `join` répété : même issue.
     f.join().unwrap();
 }

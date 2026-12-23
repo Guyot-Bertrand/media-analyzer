@@ -428,7 +428,10 @@ fn gap_resyncs_on_next_frame() {
 /// Deux trames valides de chaque codec, de tailles différentes, et leurs échantillons.
 fn samples_of(codec: AudioCodec) -> (Vec<Vec<u8>>, u32, u32) {
     match codec {
-        AudioCodec::AacAdts => (vec![adts(300, 3, 0), adts(211, 3, 0)], 1024, 48_000),
+        // AAC brut (MP4) : jamais découpé dans un flux, hors de `CODECS`.
+        AudioCodec::AacAdts | AudioCodec::Aac => {
+            (vec![adts(300, 3, 0), adts(211, 3, 0)], 1024, 48_000)
+        }
         AudioCodec::AacLatm => (vec![loas(240, Some(LC_48K)), loas(199, None)], 1024, 48_000),
         AudioCodec::Ac3 => (vec![ac3(0, 20, 768), ac3(0, 8, 256)], 1536, 48_000),
         AudioCodec::Eac3 => (
@@ -963,4 +966,17 @@ proptest! {
             prop_assert_eq!(covered + skipped, data.len() as u64);
         }
     }
+}
+
+/// AAC brut (MP4) : aucun découpage dans un flux, même sur des octets qui ressemblent à de
+/// l'ADTS ; tout est compté ignoré.
+#[test]
+fn raw_aac_is_never_framed() {
+    let mut f = audio_framer(AudioCodec::Aac);
+    let mut out = Vec::new();
+    let data: Vec<u8> = [adts(300, 3, 0), adts(211, 3, 0), adts(250, 3, 0)].concat();
+    f.push(&data, &mut out);
+    f.finish(&mut out);
+    assert_eq!(out, Vec::new());
+    assert_eq!(f.take_skipped(), data.len() as u64);
 }

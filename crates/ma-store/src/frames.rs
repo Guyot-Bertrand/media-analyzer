@@ -48,7 +48,7 @@ struct DecodeBlock {
 /// et détail non encore validé.
 #[derive(Debug)]
 pub struct FrameIndex {
-    track: u16,
+    track: u32,
     row_len: usize,
     decode: Vec<DecodeBlock>,
     len: u32,
@@ -120,7 +120,7 @@ fn tag_of(e: &FrameEntry) -> u8 {
 impl FrameIndex {
     /// Table vide de la piste `track`, dont chaque ligne de détail fait `row_len` octets.
     #[must_use]
-    pub fn new(track: u16, row_len: usize) -> FrameIndex {
+    pub fn new(track: u32, row_len: usize) -> FrameIndex {
         FrameIndex {
             track,
             row_len,
@@ -137,7 +137,7 @@ impl FrameIndex {
     }
 
     #[must_use]
-    pub fn track(&self) -> u16 {
+    pub fn track(&self) -> u32 {
         self.track
     }
 

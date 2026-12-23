@@ -1,6 +1,6 @@
 [package]
 name = "ma-open"
-description = "Ouverture d'un média : registre de formats détectés par le contenu (TS, flux élémentaires bruts), erreurs d'ouverture identifiées"
+description = "Ouverture d'un média : registre de formats détectés par le contenu (TS, MP4/MOV, flux élémentaires bruts), erreurs d'ouverture identifiées"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -10,6 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ma-align = { path = "../ma-align" }
+ma-bmff = { path = "../ma-bmff" }
 ma-core = { path = "../ma-core" }
 ma-es = { path = "../ma-es" }
 ma-hls = { path = "../ma-hls" }
@@ -22,6 +24,7 @@ thiserror = "2"
 url = "2"
 
 [dev-dependencies]
+ma-io = { path = "../ma-io", features = ["testing"] }
 ma-bits = { path = "../ma-bits", features = ["writer"] }
 ma-store = { path = "../ma-store", features = ["test-hooks"] }
 ma-testkit = { path = "../ma-testkit", features = ["http"] }

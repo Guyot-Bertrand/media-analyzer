@@ -23,6 +23,9 @@ pub enum Family {
     Syntax,
     /// Manifestes HLS (sous-famille : « Parsing » pour la lecture et la syntaxe, `ma-hls`).
     Hls,
+    /// Fichiers ISO BMFF : MP4, MOV, fMP4 (sous-familles « Structure », « Samples »,
+    /// « Fragments », « Cmaf », `ma-bmff`) ; le paramètre `track` d'un message est sa piste.
+    Mp4,
 }
 
 /// Valeur de paramètre. `Text` ne porte que des noms normatifs ou des chemins, jamais de phrase.
@@ -53,7 +56,9 @@ pub enum ArrivalSource {
 /// - `variant` : rang de la variante ;
 /// - `segment` : rang du segment dans la variante ;
 /// - `uri` : URI de la ressource en cause ;
-/// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste.
+/// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste ;
+/// - `box` : chemin de la boîte ISO BMFF en cause (« `moov/trak[1]/mdia` », `ma_bmff::BoxPath`),
+///   renvoi vers l'arbre des boîtes.
 pub const CONTEXT_PARAMS: &[&str] = &[
     "playlist",
     "line",
@@ -61,6 +66,7 @@ pub const CONTEXT_PARAMS: &[&str] = &[
     "segment",
     "uri",
     "reconstructed",
+    "box",
 ];
 
 /// Déclaration d'un message : identifiant Fluent (`[a-z][a-z0-9-]*`) et noms de variables.
@@ -91,6 +97,11 @@ pub struct Message {
     pub arrival_source: Option<ArrivalSource>,
     /// Occurrence qui a provoqué celle-ci.
     pub cause: Option<Cause>,
+    /// Piste MP4 du message (F3 de M8b) : posée par le lecteur pour une piste **déclarée** dans
+    /// le `moov` seulement (un `track_ID` lu dans un fragment et inconnu du film n'en est pas
+    /// une) ; colonne `track` du rapport et clé de sourdine. Le paramètre `track` de la phrase
+    /// est indépendant.
+    pub track: Option<u32>,
     pub params: Vec<(&'static str, Param)>,
     declared: &'static [&'static str],
 }
@@ -116,6 +127,7 @@ impl Message {
             arrival: None,
             arrival_source: None,
             cause: None,
+            track: None,
             params: Vec::new(),
             declared: def.params,
         }
@@ -159,6 +171,13 @@ impl Message {
             self.severity = Severity::Warning;
         }
         self.reconstructed()
+    }
+
+    /// Piste MP4 déclarée du message ([`Message::track`]).
+    #[must_use]
+    pub fn on_track(mut self, track: u32) -> Message {
+        self.track = Some(track);
+        self
     }
 
     /// Position (octet) dans le fichier.

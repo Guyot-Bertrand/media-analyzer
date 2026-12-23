@@ -46,6 +46,8 @@ same_text = [
     "welcome-mod-tr-tip",
     "welcome-mod-ts",
     "welcome-mod-ts-tip",
+    "welcome-mod-mp4",
+    "welcome-mod-hls",
     "export-view-col-pid",
     "export-view-col-stream-type",
     "export-view-key-slices",
@@ -126,6 +128,8 @@ same_text = [
     "seg-detail-col-version",
     "seg-detail-title",
     "seg-event-source-segment",
+    "seg-event-source-emsg",
+    "seg-event-source-fragment-emsg",
     "seg-sub-segments",
     "seg-total",
     "tab-segments",
@@ -161,6 +165,11 @@ same_text = [
     "report-family-tr101290",
     "report-family-hls",
     "export-family-hls",
+    "report-family-mp4",
+    "export-family-mp4",
+    "report-sub-mp4-structure",
+    "report-sub-mp4-fragments",
+    "report-sub-mp4-cmaf",
     "report-group-count",
     "report-row-hover-tip",
     "report-total",
@@ -175,6 +184,7 @@ same_text = [
     "status-lang-fr",
     "thumb-pres",
     "thumb-tip-sep",
+    "analysis-status-sep",
     "tr-kpi-none",
     "tr-kpi-occ",
     "tree-footer-tables",
@@ -193,6 +203,64 @@ same_text = [
     "syn-rate",
     "syn-ratio",
 
+    # Champs des boîtes MP4 (Tâche 6b) : termes identiques dans les deux langues.
+    "box-field-balance",
+    "box-field-monochrome",
+    "box-field-offset",
+    "box-field-version",
+    "box-field-volume",
+
+    # MP4 dans l'arbre, la vue Transport et le panneau Données (Tâche 18) : noms des maquettes
+    # (Track ID, Sample ID, Chunk…), noms normatifs (track_ID, sidx) et mots identiques.
+    "data-mp4-chunk",
+    "data-mp4-fragment",
+    "data-mp4-position",
+    "data-mp4-sample",
+    "data-mp4-timestamp",
+    "data-mp4-track",
+    "data-mp4-track-tip",
+    "data-unit-raw",
+    "transport-mp4-absent",
+    "transport-mp4-col-codec",
+    "transport-mp4-col-id-tip",
+    "transport-mp4-col-kind",
+    "transport-mp4-fragmentation",
+    "transport-mp4-fragments",
+    "transport-mp4-sidx-tip",
+    "transport-mp4-structure",
+    "tree-bmff-fragment",
+    "tree-bmff-fragments",
+    "tree-track-id-tip",
+    "tree-track-kind-audio",
+    "tree-track-kind-scte35",
+
+    # Arbre des boîtes et position MP4 du rapport (Tâche 19) : noms normatifs des en-têtes de
+    # boîte (version, flags, largesize), « Offset », « Table », « fragments », notation « @ » et
+    # « track » (track_ID, comme l'en-tête du flux de la Tâche 18).
+    "box-col-offset",
+    "box-group-count",
+    "box-group-fragments",
+    "box-group-time",
+    "box-meta-flags",
+    "box-meta-large",
+    "box-meta-offset",
+    "box-meta-version",
+    "box-mode-table",
+    "report-pos-box",
+    "report-pos-box-fragment",
+    "box-g4-span",
+    "stream-head-track",
+
+    # Carte des octets et frise des fragments (Tâche 19b) : « Fragment », « Protection », « emsg »
+    # (noms communs aux deux langues), compositions « nom · taille », « de – à · parts » et
+    # « Segment n ».
+    "boxmap-fam-frag",
+    "boxmap-fam-protect",
+    "boxmap-file",
+    "boxmap-g2-slice-tip",
+    "frag-timeline-leg-emsg",
+    "frag-timeline-leg-frag",
+    "frag-timeline-seg-tip",
 ]
 
 # Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
@@ -206,6 +274,16 @@ file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
 prefix = "tree-rendition-"
 file = "app/src/components/StructureTree/StructureTree.tsx"
 needle = "tree-rendition-${"
+
+[[dynamic_prefixes]]
+prefix = "tree-track-kind-"
+file = "app/src/components/StructureTree/StructureTree.tsx"
+needle = "tree-track-kind-${"
+
+[[dynamic_prefixes]]
+prefix = "transport-mp4-col-"
+file = "app/src/components/TransportView/Mp4Summary.tsx"
+needle = "transport-mp4-col-${"
 
 [[dynamic_prefixes]]
 prefix = "rail-"
@@ -437,6 +515,16 @@ file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
 needle = "welcome-mod-${it}"
 
 [[dynamic_prefixes]]
+prefix = "welcome-mod-mp4"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-hls"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
 prefix = "welcome-mod-audio"
 file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
 needle = "welcome-mod-${it}"
@@ -483,3 +571,47 @@ file = "app/src/components/AppShell/AppShell.tsx"
 [[dynamic_prefixes]]
 prefix = "open-url-err-"
 file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"
+
+# Libellés des champs de boîtes MP4 : la clé est `box-field-` suivie de la clé du champ
+# (`ma_bmff::FIELD_KEYS`, `_` devenu `-`), composée par l'interface (Tâche 19).
+[[dynamic_prefixes]]
+prefix = "box-field-"
+file = "crates/ma-bmff/src/fields/mod.rs"
+
+# États des boîtes en mots (Q3 · A) : `box-state-` suivi de l'état, de `-head` ou de `-tip`,
+# composés par l'arbre et le détail des boîtes (Tâche 19).
+[[dynamic_prefixes]]
+prefix = "box-state-"
+file = "app/src/components/BoxTree/BoxTree.tsx"
+needle = "box-state-${"
+
+# Position MP4 d'un message dans un segment ou un fragment (Tâche 19) : `report-pos-box-` suivi de
+# `segment` ou `fragment` (`SegmentUnitKind`), puis `-tip` pour l'infobulle.
+[[dynamic_prefixes]]
+prefix = "report-pos-box-"
+file = "app/src/components/ReportTable/ReportTable.tsx"
+needle = "report-pos-box-${"
+
+# Libellés des sous-familles MP4 : `report-sub-mp4-` suivi du nom de `ma_bmff::SubFamily` en
+# minuscules, composé par l'interface (Tâche 19).
+[[dynamic_prefixes]]
+prefix = "report-sub-mp4-"
+file = "crates/ma-bmff/src/finding.rs"
+
+# Carte des octets (Tâche 19b) : familles de boîtes (`boxmap-fam-` suivi de `BoxFamily`) et notes des
+# états de la carte entière (`boxmap-note-` suivi de l'état), composées par la carte.
+[[dynamic_prefixes]]
+prefix = "boxmap-fam-"
+file = "app/src/components/BoxMap/BoxMap.tsx"
+needle = "boxmap-fam-${"
+
+[[dynamic_prefixes]]
+prefix = "boxmap-note-"
+file = "app/src/components/BoxMap/BoxMap.tsx"
+needle = "boxmap-note-${"
+
+# Légende de la frise des fragments (Tâche 19b) : `frag-timeline-leg-` suivi de l'élément.
+[[dynamic_prefixes]]
+prefix = "frag-timeline-leg-"
+file = "app/src/components/FragmentTimeline/FragmentTimeline.tsx"
+needle = "frag-timeline-leg-${"

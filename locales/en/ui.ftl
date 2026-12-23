@@ -74,6 +74,9 @@ err-unsupported-codec = Video codec or profile not supported by the decoder.
 err-unsupported-no-syntax = Syntax not available for this file format.
 err-unsupported-encrypted = Encrypted variant: pictures are indexed and navigable, never decoded.
 err-unsupported-not-ott = Operation only possible on OTT content (HLS manifest).
+err-unsupported-not-mp4 = Operation only possible on an MP4 (ISO BMFF) file.
+err-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
+err-init-incompatible = Initialization segment refused; the fragment stays open.
 err-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
 err-unsupported-other = Operation not supported for this file.
 err-workspace = The working database could not be created or used.
@@ -133,7 +136,7 @@ about-version-unknown = Unknown version: the host did not answer
 info-dlg-close-tip = Close this window
 toolbar-label = Toolbar
 tb-open = Open…
-tb-open-tip = Open a TS or raw ES file
+tb-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4 or HLS playlist
 tb-recent = Recent files
 tb-recent-tip = Reopen a recently opened file
 tb-export = Export current view
@@ -382,6 +385,20 @@ data-group-stats = Prediction statistics
 data-group-ts = Transport
 data-group-pos = Position
 data-group-tracks = Other tracks of the picture
+data-group-mp4 = Track
+data-mp4-track = Track ID
+data-mp4-track-tip = track_ID (tkhd)
+data-mp4-sample = Sample ID
+data-mp4-sample-tip = Sample number in the track, from 1
+data-mp4-timestamp = Timestamp
+data-mp4-timestamp-tip = Decoding time, in the track timescale (mdhd)
+data-mp4-cts = CTS offset
+data-mp4-cts-tip = composition_time_offset (ctts or trun)
+data-mp4-position = Position
+data-mp4-position-tip = Sample offset in the file (stco / trun data_offset)
+data-mp4-chunk = Chunk
+data-mp4-chunk-tip = Chunk holding the sample (stsc), or fragment of a fragmented MP4
+data-mp4-fragment = fragment { $n }
 data-group-segment = Segment
 data-group-events = Events active at this picture
 data-group-manifest = Master manifest
@@ -564,6 +581,7 @@ data-units-section = { $n ->
    *[other] { $n } sections
 }
 data-unit-arrival = arrival { $time }
+data-unit-raw = t { $time }
 data-unit-derived = PTS { $time } (derived)
 data-unplaced = { $n } without time
 data-align-complete = complete
@@ -594,6 +612,11 @@ report-family-decode = Decoding
 report-family-tr101290 = TR 101 290
 report-family-syntax = Syntax
 report-family-hls = HLS
+report-family-mp4 = MP4
+report-sub-mp4-structure = Structure
+report-sub-mp4-samples = Samples
+report-sub-mp4-fragments = Fragments
+report-sub-mp4-cmaf = CMAF
 report-subfamily = Subfamily
 report-subfamily-tip = Filter by subfamily, exact name (for example p1, continuity, h264)
 report-search = Search descriptions
@@ -794,6 +817,30 @@ tree-footer-renditions = { $n ->
    *[other] { $count } renditions
 }
 tree-raw-es = { $codec } elementary stream
+tree-bmff-fragment = Fragment · { $name }
+tree-bmff-no-init = fMP4 / CMAF · no initialization segment
+tree-bmff-fragments = { $n ->
+    [one] { $count } fragment
+   *[other] { $count } fragments
+}
+tree-bmff-not-fragmented = not fragmented
+tree-bmff-movie-info = mvhd · { $tracks } · duration { $duration }
+tree-track-kind-video = video
+tree-track-kind-audio = audio
+tree-track-kind-subtitles = subtitles
+tree-track-kind-teletext = teletext
+tree-track-kind-scte35 = SCTE-35
+tree-track-kind-data = data
+tree-track-id-tip = track_ID (tkhd)
+tree-track-samples = { $n ->
+    [one] { $count } sample
+   *[other] { $count } samples
+}
+tree-footer-tracks = { $n ->
+    [one] { $count } track
+   *[other] { $count } tracks
+}
+tree-count-tip = Messages: errors ●, warnings ▲
 tree-video-info = { $width } × { $height } · { $fps } fps · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
 tree-video-loading = Reading the format…
@@ -964,6 +1011,57 @@ tr-program-tip = Limit indicators to the PIDs of one program (PMT, streams, PCR)
 tr-program-option = Program { $program }
 tr-all = All
 tr-no-file = No file ready
+
+## Transport view of an MP4 (M8b, TransportView.dc.html)
+transport-na-state = No TR 101 290 analysis: ISO BMFF container
+transport-na-title = TR 101 290 does not apply to this container
+transport-na-mp4 = TR 101 290 indicators apply to MPEG-2 TS. This file is an MP4 container (ISO/IEC 14496-12): here is a summary of its tracks instead.
+transport-na-fragmented = This variant’s segments are fragmented MP4 (CMAF): TR 101 290 does not apply. Here is a summary of tracks and fragments.
+transport-mp4-tracks = Tracks
+transport-mp4-col-id-tip = track_ID (tkhd)
+transport-mp4-col-kind = Type
+transport-mp4-col-kind-tip = Nature of the track (handler_type of hdlr)
+transport-mp4-col-codec = Codec
+transport-mp4-col-codec-tip = Sample entry type (stsd)
+transport-mp4-col-duration = Duration
+transport-mp4-col-duration-tip = Duration of the track samples
+transport-mp4-col-samples = Samples
+transport-mp4-col-samples-tip = Number of indexed samples of the track
+transport-mp4-col-rate = Average bitrate
+transport-mp4-col-rate-tip = Sample bytes over the track duration
+transport-mp4-untracked = { $trafs } traf outside the declared tracks: { $samples }, { $size }
+transport-mp4-fragments = Fragments
+transport-mp4-fragments-tip = moof + mdat pairs
+transport-mp4-fragmentation = Fragmentation
+transport-mp4-fragmentation-tip = A file is fragmented when it has moof boxes (mvex in moov)
+transport-mp4-fragmentation-none = none (moov + mdat)
+transport-mp4-durations = Durations
+transport-mp4-durations-tip = Shortest and longest fragment duration (trun)
+transport-mp4-sidx-tip = Segment index (sidx)
+transport-mp4-present = present
+transport-mp4-absent = absent
+transport-mp4-col-timescale-tip = Time units per second of the track (mdhd)
+transport-mp4-structure = Structure
+transport-mp4-moov-start = start of file
+transport-mp4-moov-end = end of file
+transport-mp4-moov-tip = Offset { $offset }. At the end of the file (after the mdat), progressive playback waits for the whole download
+transport-mp4-moov-tip-none = No moov in the file
+transport-mp4-mdat-tip = { $n ->
+    [one] { $count } mdat box, total size
+   *[other] { $count } mdat boxes, total size
+}
+transport-mp4-edits = { $n ->
+    [one] { $count } entry
+   *[other] { $count } entries
+}
+transport-mp4-edits-tip = Edit list entries (edts / elst) of each track
+transport-mp4-tfdt-ok = continuous
+transport-mp4-tfdt-gaps = { $n ->
+    [one] { $count } discontinuity
+   *[other] { $count } discontinuities
+}
+transport-mp4-tfdt-tip = baseMediaDecodeTime: gaps or overlaps between fragments of a track
+transport-mp4-events-tip = Events found (emsg, emib)
 tr-state-none = No TR 101 290 analysis started
 tr-none-body = The TR 101 290 analysis and the bitrates take one pass over the file, in the background.
 tr-state-waiting = Analysis waiting (end of indexing or pass in progress)
@@ -1143,6 +1241,8 @@ status-format-ts-tip = Detected container, packet size and number of programs (P
    *[estimated] estimated from the PCRs
 }
 status-format-es-tip = Raw elementary stream: detected format
+status-format-fragment = lone fragment
+status-format-mp4-tip = ISO BMFF file: form decided after reading the movie (moov)
 status-index = Indexing { $percent }%
 status-index-detail = { $done } / { $total }
 status-index-tip = File indexing in progress: the part already indexed is usable
@@ -1205,14 +1305,13 @@ journal-fallback = Picture { $pres }: { $reason }
 ## Accueil (Accueil.dc.html) et fichiers récents
 welcome-label = Home
 welcome-title = Open a file to analyze
-welcome-intro = Transport Stream or raw elementary stream. Multi-GB files open at once: indexing goes on in the background.
+welcome-intro = Transport Stream, raw elementary stream, MP4/MOV/fMP4 or HLS. Multi-GB files open at once: indexing goes on in the background.
 welcome-open = Open a file…
-welcome-open-tip = Open a TS or raw ES file
-welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv
+welcome-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4 or HLS playlist
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8
 welcome-extensions-tip = Recognized extensions; for any other extension, the format is asked when opening
 welcome-opening = Opening { $path }…
 welcome-drop-hint = or drop a file here
-open-native-known = Video streams
 drop-extra = { $count ->
     [one] 1 other file ignored
    *[other] { $count } other files ignored
@@ -1233,6 +1332,12 @@ welcome-mod-ts-tip = ISO/IEC 13818-1
 welcome-mod-es = Raw ES
 welcome-mod-es-v = H.264/AVC · H.265/HEVC · MPEG-2 Video
 welcome-mod-es-tip = Elementary streams without a container
+welcome-mod-mp4 = MP4 / MOV / fMP4
+welcome-mod-mp4-v = ISO BMFF, QuickTime, CMAF · lone fragment
+welcome-mod-mp4-tip = ISO/IEC 14496-12 and 14496-14; box tree, tracks, fragments and conformance checks
+welcome-mod-hls = HLS
+welcome-mod-hls-v = local playlist or URL · TS and fMP4 segments
+welcome-mod-hls-tip = RFC 8216; variants, segments, manifest and playlist checks
 welcome-mod-audio = Audio
 welcome-mod-audio-v = AAC, AC-3/E-AC-3, MPEG Audio: detection
 welcome-mod-audio-tip = Audio streams recognized and split into frames; no detailed audio analysis
@@ -1271,12 +1376,16 @@ recent-row-tip = { $path } — Enter to open it
 
 ## Fenêtre d'ouverture (navigation dans le disque local, saisie du chemin, autocomplétion)
 open-dlg-title = Open a file
-open-dlg-hint = Transport Stream or raw elementary stream. Double-click or Enter to open a file or enter a folder; Backspace goes up to the parent folder.
+open-dlg-hint = Transport Stream, raw elementary stream, MP4/MOV/fMP4 or HLS playlist. Double-click or Enter to open a file or enter a folder; Backspace goes up to the parent folder.
 open-dlg-suggestions = Folder entries
 open-dlg-completion-failed = Suggestions unavailable: type the full path.
 open-dlg-open = Open
 open-dlg-open-tip = Open the chosen file, or the typed path (Enter)
 open-dlg-cancel-tip = Close this dialog without opening anything (Esc)
+open-dlg-title-init = Choose the initialization segment
+open-dlg-hint-init = Initialization segment of the open fragment (init.mp4, a moov without samples). Double-click or Enter to choose it or enter a folder; Backspace goes up to the parent folder.
+open-dlg-choose = Choose
+open-dlg-choose-tip = Designate the chosen file, or the typed path, as the fragment’s initialization segment, without opening it (Enter)
 open-crumbs-label = Current folder
 open-crumb-tip = Go to folder { $path }
 open-places-label = Shortcuts
@@ -1463,6 +1572,9 @@ set-net-ca-suggestions = Suggested folders and files
 set-net-insecure = Ignore certificate errors
 set-net-insecure-tip = Off by default. For a test server only: the connection is no longer authenticated.
 set-net-insecure-warn = The HTTPS connection is no longer verified: a third party could impersonate the server. Prefer declaring the certificate above. A “Certificate ignored” mark stays visible in the status bar.
+set-net-grp-recent = Recent URLs
+set-net-forget-credentials = Don’t remember credentials in the recents
+set-net-forget-credentials-tip = Off by default: an opened URL is kept whole in the recents, credentials (user and password) and query string included, and reopens without retyping. On: user and password are removed from the recents and from the initialization segments remembered for fragments, including those already kept; the query string is kept. Preference of this interface
 set-net-note = Applies to the next URL opened; the open content is not re-read.
 set-ws-grp-folder = Folder
 set-ws-max = Maximum size
@@ -1527,7 +1639,7 @@ err-net-timeout = Timed out: the server no longer responds ({ $url }).
 err-net-status = The server refused the request: HTTP status { $status } ({ $url }).
 err-net-certificate = Certificate rejected: the secure connection could not be verified ({ $url }).
 err-net-protocol = Invalid or interrupted server response ({ $url }).
-err-net-too-large = Resource too large to be read in one piece ({ $url }).
+err-net-too-large = Resource too large to be read in one piece: the server does not support partial reads (Range). Download the file, then open it locally ({ $url }).
 err-net-cancelled = Request cancelled ({ $url }).
 err-net-refused = Resource refused: a playlist read over the network can only point to an HTTP or HTTPS resource ({ $url }).
 
@@ -1535,11 +1647,13 @@ err-net-refused = Resource refused: a playlist read over the network can only po
 
 tab-segments = Segments
 tab-segments-tip = Segment table of the analyzed variant: origin, duration, messages, events
+tab-segments-fmp4-tip = Table of the file’s fragments: start, duration, size, messages, events
 tab-variants = Variants
 tab-variants-tip = Summary of the manifest’s variants and renditions, with their alignment
 seg-sub-label = Segments sub-views
 seg-sub-segments = Segments
 seg-sub-segments-tip = Segment table of the analyzed variant
+seg-sub-segments-fmp4-tip = Table of the file’s fragments (moof and mdat)
 seg-sub-events = Events
 seg-sub-events-tip = Full list of the variant’s events: SCTE-35, ID3, EXT-X-DATERANGE
 seg-sub-alignment = Segment alignment
@@ -1589,6 +1703,7 @@ seg-no-frame = No picture indexed in this segment yet
 seg-go-failed = Picture unavailable: { $reason }
 seg-detail-label = Segment detail
 seg-detail-none = Choose a segment to see its notable packets and its events
+seg-detail-none-boxes = Choose a fragment to see its boxes and its events
 seg-detail-title = Segment { $seq }
 seg-detail-go = Go to first picture
 seg-detail-go-tip = Go to the segment’s first picture (Enter or double-click in the table)
@@ -1608,6 +1723,10 @@ seg-detail-no-events = No event in this segment
 seg-event-source-manifest = manifest
 seg-event-line = line { $line }
 seg-event-source-segment = segment · PID { $pid }
+seg-event-source-emsg = segment · emsg
+seg-event-source-track = segment · track { $track }
+seg-event-source-fragment-emsg = fragment · emsg
+seg-event-source-fragment-track = fragment · track { $track }
 seg-event-unplaced = not placed
 
 ev-title = Events
@@ -1747,7 +1866,7 @@ manifest-pl-rendition = Rendition { $number }
 manifest-show-reconstructed = Show reconstructed lines
 manifest-show-reconstructed-tip = Inserts the segments found on the server at their place, as unnumbered synthetic lines. Unchecked: exact original text.
 manifest-readonly = Original text · read-only
-manifest-readonly-tip = The text received from the server is never modified; lines added by the analysis are marked and unnumbered, and URL credentials (user and password) are hidden
+manifest-readonly-tip = The text received from the server is never modified, URL credentials included; lines added by the analysis are marked and unnumbered
 manifest-lines = { $n ->
     [one] { $count } line
    *[other] { $count } lines
@@ -1801,3 +1920,585 @@ report-pos-manifest = { $playlist } · line { $line }
 report-pos-manifest-tip = Open the Manifest view at this line
 report-reconstructed = reconstructed
 report-reconstructed-tip = Concerns a reconstructed segment (outside the manifest)
+
+## MP4 box fields (clés de ma_bmff::FIELD_KEYS, Tâche 6b)
+box-field-acmod = Audio coding mode (acmod)
+box-field-algorithm-id = Encryption algorithm
+box-field-alternate-group = Alternate group
+box-field-assignment-type = Assignment type
+box-field-atleast-one-flag = At least one event
+box-field-audio-object-type = Audio object type
+box-field-aux-info-type = Auxiliary information type
+box-field-aux-info-type-parameter = Auxiliary information type parameter
+box-field-avc-level-indication = AVC level
+box-field-avc-profile-indication = AVC profile
+box-field-avg-bitrate = Average bitrate
+box-field-avg-pdu-size = Average PDU size
+box-field-balance = Balance (8.8)
+box-field-base-data-offset = Base data offset
+box-field-base-media-decode-time = Base media decode time
+box-field-bit-depth = Bit depth
+box-field-bit-rate-code = Bit rate code
+box-field-bl-present-flag = Base layer present
+box-field-brand = Brand
+box-field-bsid = Bitstream ID (bsid)
+box-field-bsmod = Bitstream mode (bsmod)
+box-field-buffer-size-db = Decoding buffer size
+box-field-bytes-per-frame = Bytes per frame
+box-field-channel-configuration = Channel configuration
+box-field-channel-count = Channel count
+box-field-channel-mapping-family = Channel mapping family
+box-field-chroma-sample-position = Chroma sample position
+box-field-chroma-subsampling = Chroma subsampling
+box-field-chroma-subsampling-x = Horizontal chroma subsampling
+box-field-chroma-subsampling-y = Vertical chroma subsampling
+box-field-chunk-offset = Chunk offset
+box-field-clean-aperture-height-d = Clean aperture height (denominator)
+box-field-clean-aperture-height-n = Clean aperture height (numerator)
+box-field-clean-aperture-width-d = Clean aperture width (denominator)
+box-field-clean-aperture-width-n = Clean aperture width (numerator)
+box-field-codec-initialization-data = Codec initialization data
+box-field-codec-initialization-data-size = Codec initialization data size
+box-field-colour-primaries = Colour primaries
+box-field-colour-type = Colour type
+box-field-composition-end-time = Composition end time
+box-field-composition-start-time = Composition start time
+box-field-composition-to-dts-shift = Composition to DTS shift
+box-field-compressor-name = Compressor name
+box-field-config-obus = Configuration OBUs
+box-field-configuration-version = Configuration version
+box-field-constant-iv = Constant IV
+box-field-creation-time = Creation time
+box-field-crypt-byte-block = Encrypted blocks in pattern
+box-field-data = Data
+box-field-data-format = Original format
+box-field-data-offset = Data offset
+box-field-data-reference-index = Data reference index
+box-field-data-size = Data size
+box-field-data-type = Data type
+box-field-default-algorithm-id = Default encryption algorithm
+box-field-default-constant-iv = Default constant IV
+box-field-default-constant-iv-size = Default constant IV size
+box-field-default-crypt-byte-block = Default encrypted blocks in pattern
+box-field-default-group-description-index = Default group description index
+box-field-default-is-protected = Protected by default
+box-field-default-iv-size = Default IV size
+box-field-default-kid = Default KID
+box-field-default-length = Default length
+box-field-default-per-sample-iv-size = Default per-sample IV size
+box-field-default-sample-description-index = Default sample description index
+box-field-default-sample-duration = Default sample duration
+box-field-default-sample-flags = Default sample flags
+box-field-default-sample-info-size = Default sample information size
+box-field-default-sample-size = Default sample size
+box-field-default-skip-byte-block = Default clear blocks in pattern
+box-field-dependent-flag = Dependent
+box-field-depth = Colour depth
+box-field-description-length = Description length
+box-field-detail = Field ordering
+box-field-display-primaries-x-0 = Primary 0, x
+box-field-display-primaries-x-1 = Primary 1, x
+box-field-display-primaries-x-2 = Primary 2, x
+box-field-display-primaries-y-0 = Primary 0, y
+box-field-display-primaries-y-1 = Primary 1, y
+box-field-display-primaries-y-2 = Primary 2, y
+box-field-duration = Duration
+box-field-dv-bl-signal-compatibility-id = Base layer signal compatibility ID
+box-field-dv-level = Dolby Vision level
+box-field-dv-md-compression = Dolby Vision metadata compression
+box-field-dv-profile = Dolby Vision profile
+box-field-dv-version-major = Dolby Vision major version
+box-field-dv-version-minor = Dolby Vision minor version
+box-field-earliest-presentation-time = Earliest presentation time
+box-field-el-present-flag = Enhancement layer present
+box-field-entry = Entry
+box-field-entry-count = Entry count
+box-field-entry-size = Size
+box-field-entry-version = Description version
+box-field-event-duration = Event duration
+box-field-extended-language = Extended language
+box-field-field-size = Field size (bits)
+box-field-fields = Fields per frame
+box-field-first-chunk = First chunk
+box-field-first-offset = First offset
+box-field-first-sample-flags = First sample flags
+box-field-fragment-absolute-time = Fragment absolute time
+box-field-fragment-count = Fragment count
+box-field-fragment-duration = Fragment duration
+box-field-frame-count = Frames per sample
+box-field-frame-duration = Frame duration
+box-field-fscod = Sample rate code (fscod)
+box-field-full-range-flag = Full range
+box-field-general-level-idc = Level
+box-field-general-profile-idc = Profile
+box-field-general-profile-space = Profile space
+box-field-general-tier-flag = High tier
+box-field-graphics-mode = Graphics mode
+box-field-greatest-decode-to-display-delta = Greatest decode to display delta
+box-field-group-description-index = Group description index
+box-field-grouping-type = Grouping type
+box-field-grouping-type-parameter = Grouping type parameter
+box-field-h-spacing = Horizontal spacing
+box-field-handler-type = Handler type
+box-field-height = Height
+box-field-height-fraction = Height, fractional part (1/65536)
+box-field-high-bitdepth = High bit depth
+box-field-horiz-off-d = Horizontal offset (denominator)
+box-field-horiz-off-n = Horizontal offset (numerator)
+box-field-horiz-resolution = Horizontal resolution (16.16)
+box-field-icc-profile = ICC profile
+box-field-id = Identifier
+box-field-initial-presentation-delay-minus-one = Initial presentation delay minus one
+box-field-initial-presentation-delay-present = Initial presentation delay present
+box-field-input-sample-rate = Input sample rate
+box-field-is-leading = Leading sample
+box-field-is-protected = Protected
+box-field-iv = Initialization vector
+box-field-iv-size = IV size
+box-field-iv-size-inferred = IV size inferred
+box-field-iv-size-override = Box IV size
+box-field-iv-size-undecidable = IV size undecidable
+box-field-kid = Key ID (KID)
+box-field-kid-count = KID count
+box-field-language = Language
+box-field-language-code = Language code
+box-field-layer = Layer
+box-field-least-decode-to-display-delta = Least decode to display delta
+box-field-length = Length
+box-field-length-size = NAL length size
+box-field-length-size-of-sample-num = Sample number length size
+box-field-length-size-of-traf-num = Traf number length size
+box-field-length-size-of-trun-num = Trun number length size
+box-field-level = Level
+box-field-level-count = Level count
+box-field-level-independently-decodable = Level independently decodable
+box-field-lfeon = Low frequency effects channel
+box-field-locale = Locale
+box-field-location = Location
+box-field-major-brand = Major brand
+box-field-marker = Marker
+box-field-matrix-a = Matrix a (16.16)
+box-field-matrix-b = Matrix b (16.16)
+box-field-matrix-c = Matrix c (16.16)
+box-field-matrix-coefficients = Matrix coefficients
+box-field-matrix-d = Matrix d (16.16)
+box-field-matrix-u = Matrix u (2.30)
+box-field-matrix-v = Matrix v (2.30)
+box-field-matrix-w = Matrix w (2.30)
+box-field-matrix-x = Matrix x (16.16)
+box-field-matrix-y = Matrix y (16.16)
+box-field-max-bitrate = Maximum bitrate
+box-field-max-content-light-level = Maximum content light level
+box-field-max-display-mastering-luminance = Maximum mastering display luminance
+box-field-max-pdu-size = Maximum PDU size
+box-field-max-pic-average-light-level = Maximum picture average light level
+box-field-mean = Namespace (mean)
+box-field-media-rate = Rate (16.16)
+box-field-media-time = Media time
+box-field-message-data = Message data
+box-field-min-display-mastering-luminance = Minimum mastering display luminance
+box-field-minor-version = Minor version
+box-field-modification-time = Modification time
+box-field-monochrome = Monochrome
+box-field-moof-offset = Moof offset
+box-field-nal-unit = NAL unit
+box-field-nal-unit-type = NAL unit type
+box-field-name = Name
+box-field-namespace = Namespace
+box-field-next-track-id = Next track ID
+box-field-notice = Notice
+box-field-ntp-timestamp = NTP timestamp
+box-field-num-leading-samples = Leading samples
+box-field-num-leading-samples-known = Leading samples known
+box-field-number-of-entry = Number of entries
+box-field-number-of-frames = Frames per second (rounded)
+box-field-number-of-schemes = Number of schemes
+box-field-object-type-indication = Object type indication
+box-field-offset = Offset
+box-field-opcolor-blue = Operation colour, blue
+box-field-opcolor-green = Operation colour, green
+box-field-opcolor-red = Operation colour, red
+box-field-other-schemes-flag = Other schemes possible
+box-field-output-channel-count = Output channels
+box-field-output-gain = Output gain (Q7.8 dB)
+box-field-padding-flag = Padding
+box-field-per-sample-iv-size = Per-sample IV size
+box-field-pre-defined = Component type
+box-field-pre-skip = Pre-skip
+box-field-presentation-time = Presentation time
+box-field-presentation-time-delta = Presentation time delta
+box-field-profile = Profile
+box-field-profile-compatibility = Profile compatibility
+box-field-range-count = Range count
+box-field-ranges = Ranges (level:size)
+box-field-rate = Rate (16.16)
+box-field-reference-count = Reference count
+box-field-reference-id = Reference ID
+box-field-reference-track-id = Reference track
+box-field-reference-type = References a sidx
+box-field-referenced-size = Referenced size
+box-field-roll-distance = Roll distance
+box-field-rpu-present-flag = RPU present
+box-field-sample-composition-time-offset = Composition time offset
+box-field-sample-count = Sample count
+box-field-sample-delta = Sample delta
+box-field-sample-depends-on = Depends on other samples
+box-field-sample-description-index = Sample description index
+box-field-sample-duration = Duration
+box-field-sample-flags = Flags
+box-field-sample-has-redundancy = Redundant coding
+box-field-sample-info-size = Sample information size
+box-field-sample-is-depended-on = Depended on by other samples
+box-field-sample-number = Sample number
+box-field-sample-offset = Composition offset
+box-field-sample-rate = Sample rate
+box-field-sample-size = Sample size
+box-field-samples-per-chunk = Samples per chunk
+box-field-sampling-frequency = Sampling frequency
+box-field-sap-delta-time = SAP delta time
+box-field-sap-type = SAP type
+box-field-scheme-id-uri = Scheme URI
+box-field-scheme-type = Scheme type
+box-field-scheme-uri = Scheme URI
+box-field-scheme-version = Scheme version
+box-field-segment-duration = Segment duration
+box-field-seq-level-idx-0 = Sequence level
+box-field-seq-profile = Sequence profile
+box-field-seq-tier-0 = Sequence tier
+box-field-sequence-number = Sequence number
+box-field-set = Parameter set
+box-field-size = Size
+box-field-skip-byte-block = Clear blocks in pattern
+box-field-starts-with-sap = Starts with SAP
+box-field-sub-track-id = Sub-track
+box-field-subsample-count = Subsample count
+box-field-subsamples = Subsamples
+box-field-subsegment-count = Subsegment count
+box-field-subsegment-duration = Subsegment duration
+box-field-system-id = Protection system
+box-field-temporal-layer-id = Temporal layer
+box-field-text = Text
+box-field-time = Time
+box-field-timecode-flags = Timecode flags
+box-field-timescale = Timescale
+box-field-tl-profile-idc = Layer profile
+box-field-tl-profile-space = Layer profile space
+box-field-tl-tier-flag = Layer high tier
+box-field-track-id = Track ID
+box-field-traf-number = Traf number
+box-field-transfer-characteristics = Transfer characteristics
+box-field-trun-number = Trun number
+box-field-twelve-bit = Twelve bit
+box-field-v-spacing = Vertical spacing
+box-field-value = Value
+box-field-version = Version
+box-field-vert-off-d = Vertical offset (denominator)
+box-field-vert-off-n = Vertical offset (numerator)
+box-field-vert-resolution = Vertical resolution (16.16)
+box-field-video-full-range-flag = Full range
+box-field-volume = Volume (8.8)
+box-field-white-point-x = White point, x
+box-field-white-point-y = White point, y
+box-field-width = Width
+box-field-width-fraction = Width, fractional part (1/65536)
+
+## MP4 box tree notes (engine, Task 17)
+box-note-brands = brands { $brands }
+box-note-track = track { $id }
+box-note-samples = { $count ->
+    [one] { $count } sample
+   *[other] { $count } samples
+}
+box-note-entries = { $count ->
+    [one] { $count } entry
+   *[other] { $count } entries
+}
+box-note-sequence = sequence { $sequence }
+box-note-cut = Box reading cut short (end of file or read limit): some fields or entries are missing.
+box-note-invalid-count = Entry count that the box size cannot hold: the table is not read.
+box-field-tfdt-expected = expected { $expected } (difference { $delta })
+box-field-sequence-previous = previous { $previous }
+box-field-cut = Reading cut short
+box-field-invalid-count = Invalid entry count
+
+# Box tree, Boxes tab, MP4 report position (M8b, Task 19, BoxTree.dc.html)
+tab-boxes = Boxes
+tab-boxes-tip = ISO BMFF box tree (MP4RA), paged tables, bytes and file map
+stream-head-track = track { $id }
+transport-mp4-events = Events
+transport-mp4-events-variant-tip = Events found (emsg, emib) and those of the variant's manifest
+report-pos-box = { $path } @ { $offset }
+report-pos-box-segment = seg. { $number } + { $offset }
+report-pos-box-fragment = fragment { $number } + { $offset }
+report-pos-box-tip = Open box { $path } (offset { $offset })
+report-pos-box-segment-tip = Open box { $path } of segment { $number } (offset { $offset } in the segment)
+report-pos-box-fragment-tip = Open box { $path } of fragment { $number } (offset { $offset } in the fragment)
+shortcuts-group-boxes = Boxes view
+shortcuts-boxes-goto = Go to an offset or a time
+shortcuts-boxes-fold = Collapse the box, or go to its parent
+shortcuts-boxes-unfold = Expand the box, or go to its first child
+shortcuts-boxes-image = Go to the picture of the table's active row
+key-page-up = PgUp
+key-page-down = PgDn
+key-enter = Enter
+box-tools = Box tree tools
+box-search = Search a box type
+box-search-ph = type: trun, emsg, stsz…
+box-search-tip = Search a box type (4CC) in the whole file. Enter: next, Shift+Enter: previous
+box-search-prev = Previous match
+box-search-prev-tip = Previous match
+box-search-next = Next match
+box-search-next-tip = Next match
+box-only = Only boxes with a message
+box-only-tip = Keep in the tree and the search only the boxes a report message points to
+box-goto = Go to
+box-goto-tip = Go to an offset (0x… or decimal) or, for a fragmented file, to a time hh:mm:ss
+box-goto-offset-tip = Go to an offset (0x… or decimal)
+box-goto-ph = 0x… or hh:mm:ss
+box-goto-ph-offset = 0x… or decimal
+box-goto-none = No box at this place
+box-goto-invalid = Enter an offset (0x… or decimal) or a time hh:mm:ss
+box-goto-invalid-offset = Enter an offset (0x… or decimal)
+box-goto-time-unfragmented = A time only applies to a fragmented file: enter an offset (0x… or decimal)
+box-crumb = Path of the selected box
+box-tree = Boxes
+box-detail = Box detail
+box-none = Select a box to show its detail.
+box-col-box = Box
+box-col-offset = Offset
+box-col-offset-tip = Offset of the box's first byte (header included)
+box-col-size = Size
+box-col-size-tip = Box size in bytes, header included
+box-size-bytes = { $size } bytes
+box-lock = Encrypted (not an error)
+box-event = Event
+box-more = Read more
+box-loading = Reading…
+box-retry = Retry
+box-legend = Box states
+box-legend-decoded = No mark: decoded
+box-state-recognized = bytes
+box-state-recognized-head = Recognized, not decoded
+box-state-recognized-tip = Registered type (MP4RA), content not decoded: bytes only
+box-state-unknown = unknown
+box-state-unknown-head = Unknown
+box-state-unknown-tip = Type missing from the MP4RA registry for this parent: type, offset and size only
+box-state-truncated = truncated
+box-state-truncated-head = Truncated
+box-state-truncated-tip = The box declares more bytes than the file holds
+box-state-overflow = overflows
+box-state-overflow-head = Overflows its parent
+box-state-overflow-tip = The box goes past the end of its parent box
+box-state-invalid = invalid
+box-state-invalid-head = Invalid
+box-state-invalid-tip = Remainder not readable as boxes: declared size below the header, or unreadable header
+box-state-limit = limit
+box-state-limit-head = Reading limit reached
+box-state-limit-tip = Reading stopped at the depth or box count limit
+box-state-decoded-head = Decoded
+box-state-decoded-tip = Box decoded according to its standard
+box-unregistered = not registered
+box-message = See the message
+box-message-tip = Open the report on the message placed on this box
+box-meta-offset = Offset
+box-meta-size = Size
+box-meta-header = Header
+box-meta-version = version
+box-meta-flags = flags
+box-meta-large = largesize
+box-modes = Detail presentation
+box-mode-fields = Fields
+box-mode-fields-tip = Decoded fields, value and interpretation
+box-mode-table = Table
+box-mode-table-tip = Entries of the box's table, by pages of 200
+box-mode-bytes = Bytes
+box-mode-bytes-tip = Box bytes in hexadecimal, by pages of 4 KiB
+box-no-fields = No decoded field.
+box-field-col-name = Field
+box-field-col-value = Value
+box-field-col-note = Interpretation
+box-pager = Table paging
+box-page-prev = Previous page
+box-page-prev-tip = Previous page
+box-page-next = Next page
+box-page-next-tip = Next page
+box-table-range = entries { $first } – { $last } of { $total }
+box-jump = Go to entry
+box-table-entry = No.
+box-table-image = Picture
+box-table-image-tip = Go to this picture
+box-bytes-pager = Byte paging
+box-bytes-prev = Previous bytes
+box-bytes-next = Next bytes
+box-bytes-page = Page { $page } of { $pages }
+box-bytes-per-page = 4 KiB per page
+box-bytes-title = Box bytes
+box-bytes-summary = from { $first } · { $header }-byte header highlighted
+box-bytes-legend = Addresses: offsets in the file or the segment
+box-g4 = Edit list
+box-g4-sub = elst · media time → presentation time
+box-g4-span = { $from } → { $to }
+box-g4-media = Media time (mdhd, { $timescale })
+box-g4-media-plain = Media time
+box-g4-pres = Presentation time (movie)
+box-g4-skip = media_time { $time }: { $n ->
+    [one] { $count } picture decoded, not presented
+   *[other] { $count } pictures decoded, not presented
+}
+box-g4-skip-time = media_time { $time }: { $ms } ms not presented
+box-g4-alt = Media starts { $ms } ms before presentation: { $n ->
+    [one] the first picture is decoded but not shown.
+   *[other] the first { $count } pictures are decoded but not shown.
+}
+box-g4-alt-plain = Edit list: { $n ->
+    [one] { $count } entry
+   *[other] { $count } entries
+}
+box-group-time = { $from } – { $to } · fragments { $first } – { $last }
+box-group-count = fragments { $first } – { $last }
+box-group-tip = Group of fragments: its boxes are read on opening
+box-group-fragments = { $count ->
+    [one] { $n } fragment
+   *[other] { $n } fragments
+}
+
+## Byte map (G1) and track interleaving (G2) of the Boxes tab (M8b)
+boxmap-title = Byte map
+boxmap-fold = Fold the map
+boxmap-unfold = Unfold the map
+boxmap-fold-tip = Fold or unfold the map (the choice is kept)
+boxmap-file = { $name } · { $size }
+boxmap-scale = mdat on a compressed scale
+boxmap-scale-tip = The mdat gets a fixed width, otherwise it would crush everything else; small boxes get a minimum width. Offsets stay exact.
+boxmap-fam-tip = Box family: same colour in the tree and on the map
+boxmap-fam-file = File
+boxmap-fam-meta = Movie, metadata
+boxmap-fam-track = Track, tables
+boxmap-fam-frag = Fragment
+boxmap-fam-media = Data
+boxmap-fam-event = Event
+boxmap-fam-protect = Protection
+boxmap-fam-none = Other
+boxmap-cell-tip = { $kind } · { $offset } · { $size } bytes — click: select in the tree
+boxmap-cell-tip-compressed = { $kind } · { $offset } · { $size } bytes · compressed scale — click: select in the tree
+boxmap-led = { $kind }: report message
+boxmap-evt = { $kind }: { $count ->
+    [one] { $n } event
+   *[other] { $n } events
+}
+boxmap-truncated = Partial map: levels cut at { $n } boxes
+boxmap-truncated-tip = The engine returns at most { $n } boxes per level; the next ones are not drawn.
+boxmap-loading = Reading the map…
+boxmap-error = Map unavailable: { $reason }
+boxmap-note-decoded = Decoded
+boxmap-note-recognized = Recognized, not decoded
+boxmap-note-unknown = Unknown
+boxmap-note-fault = Truncated or overflowing
+boxmap-g2 = Track interleaving in mdat
+boxmap-g2-sub = stco + stsc · { $slice } s slices · each track’s share of bytes
+boxmap-g2-track = Track { $id }
+boxmap-g2-slice-tip = { $from } – { $to } · { $parts }
+boxmap-g2-slice-empty = { $from } – { $to } · no chunk
+boxmap-g2-part = track { $id }: { $size }
+boxmap-g2-truncated = Partial interleaving: slices or tracks cut, or unreadable table
+boxmap-g2-none = No chunk in the tables
+shortcuts-boxes-map = Fold or unfold the byte map
+
+## Fragment timeline (G3) of an fMP4's Segments tab (M8b)
+frag-timeline-title = Fragment timeline
+frag-timeline-sub = tfdt and duration of each moof, in decoding time · { $count ->
+    [one] { $n } fragment
+   *[other] { $n } fragments
+}
+frag-timeline-fold = Fold the timeline
+frag-timeline-unfold = Unfold the timeline
+frag-timeline-fold-tip = Fold or unfold the fragment timeline (the choice is kept)
+frag-timeline-gaps = { $count ->
+    [one] { $n } gap
+   *[other] { $n } gaps
+}
+frag-timeline-overlaps = { $count ->
+    [one] { $n } overlap
+   *[other] { $n } overlaps
+}
+frag-timeline-track = Track { $id }
+frag-timeline-alt = Fragment timeline in decoding time: one block per fragment, gaps and overlaps in red
+frag-timeline-frag-tip = Fragment { $frag } · tfdt { $start } · duration { $dur }
+frag-timeline-seg-tip = Segment { $seg }
+frag-timeline-recon = reconstructed segment
+frag-timeline-gap-tip = { $ms } ms gap before fragment { $frag }
+frag-timeline-overlap-tip = { $ms } ms overlap before fragment { $frag }
+frag-timeline-rap = Access point
+frag-timeline-sidx = Referenced by a sidx
+frag-timeline-emsg = { $count ->
+    [one] { $n } emsg message
+   *[other] { $n } emsg messages
+}
+frag-timeline-agg-tip = { $n } aggregated fragments · { $from } – { $to } · gaps: { $gaps } · overlaps: { $overlaps } · emsg: { $emsg }
+frag-timeline-aggregated = Beyond { $n } blocks, fragments are aggregated
+frag-timeline-leg-frag = Fragment
+frag-timeline-leg-recon = Reconstructed
+frag-timeline-leg-rap = Access point
+frag-timeline-leg-emsg = emsg
+frag-timeline-leg-fault = Gap or overlap
+frag-timeline-undated = { $count ->
+    [one] { $n } fragment without tfdt, not placed
+   *[other] { $n } fragments without tfdt, not placed
+}
+frag-timeline-none = No dated fragment
+frag-timeline-loading = Reading the timeline…
+frag-timeline-error = Timeline unavailable: { $reason }
+
+## Lone fMP4 fragment (M8b, UI.MP4.FRAG.01, FragmentInit.dc.html)
+frag-init-title = No picture: initialization segment missing
+frag-init-body = { $name } is an fMP4 fragment without moov. The codec and its parameters (stsd, avcC) live in the variant’s initialization segment: without it, pictures cannot be decoded.
+frag-init-still = Already available
+frag-init-still-boxes = Box tree and fields (Boxes tab)
+frag-init-still-events = { $count ->
+    [0] No emsg event
+    [one] 1 emsg event
+   *[other] { $n } emsg events
+}
+frag-init-still-events-any = emsg and emib events (Boxes tab)
+frag-init-still-samples = { $count ->
+    [one] tfdt timestamp and 1 sample (trun)
+   *[other] tfdt timestamp and { $n } samples (trun)
+}
+frag-init-still-samples-any = tfdt timestamp and samples (trun)
+frag-init-not-yet = Pictures, syntax and bitrates: once it is set
+frag-init-found = Initialization segment found in the same folder
+frag-init-remembered = Remembered for fragments in this folder
+frag-init-none = No initialization segment found in the fragment’s folder
+frag-init-searching = Looking for an initialization segment in the folder…
+frag-init-use = Use { $name }
+frag-init-use-tip = Associate this initialization segment and decode the fragment (Enter)
+frag-init-pick = Choose a file or a URL…
+frag-init-pick-tip = Set another initialization segment (Ctrl+I)
+frag-init-field = Path or URL of the initialization segment
+frag-init-field-placeholder = /home/demo/init.mp4 or https://…/init.mp4
+frag-init-browse = Browse…
+frag-init-browse-tip = Choose the initialization segment file
+frag-init-submit = Use this segment
+frag-init-submit-tip = Set this path or URL as the initialization segment (Enter in the field)
+frag-init-remote-refused = A fragment read over the network can only use an HTTP or HTTPS initialization segment ({ $url }): the fragment stays open.
+frag-init-hint = Set initialization segment: Ctrl+I · the choice is remembered for fragments in this folder
+frag-init-thumbs-sub = This fragment has no moov: the decoder knows neither the codec nor its parameters.
+frag-init-designate = Set initialization segment…
+frag-init-designate-tip = Choose a file or a URL; the segment found in the same folder is suggested when present
+shortcuts-frag-init = Set the initialization segment of a lone fragment
+shortcuts-frag-init-use = Use the suggested initialization segment (lone fragment)
+
+## Analysis banner status line, nothing to propose (Ruling 41)
+analysis-status-running = Analyses running: { $kinds }
+analysis-status-done = Analyses finished: { $kinds }
+analysis-status-stopped = Analyses interrupted: { $kinds }
+analysis-status-later = Analyses not started: Analysis menu, or Transport and Syntax views
+analysis-status-waiting = Analyses: proposed or started at the end of indexing
+analysis-status-auto-hw = started automatically (VA-API hardware decoding)
+analysis-status-auto-always = always started (settings)
+analysis-status-sep = { " · " }
+analysis-kind-manifest = manifest
+frag-init-remote = Fragment read over the network: set the URL of its initialization segment (no search in its folder)
+frag-init-use-remembered = Use { $name } (remembered)
+frag-init-use-remembered-tip = Associate the initialization segment remembered for fragments in this folder
+analysis-status-starting = Analyses being started

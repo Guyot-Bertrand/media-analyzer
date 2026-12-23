@@ -1,4 +1,5 @@
-//! Arbres syntaxiques d'une image à la demande ([`SyntaxAccess`]), pour un TS et pour un ES brut ;
+//! Arbres syntaxiques d'une image à la demande ([`SyntaxAccess`]), pour un TS, un ES brut et une
+//! piste vidéo MP4/MOV ;
 //! données de séquence et d'image ([`SyntaxAccess::data`], [`SyntaxAccess::stats`],
 //! [`SyntaxAccess::seq_size`]).
 //!
@@ -12,7 +13,11 @@
 //! Correspondance avec le fichier : en ES brut, octet du fichier = début de l'entrée +
 //! `AuUnit::offset` + octet dans l'unité. En TS, la vue hexadécimale montre les octets de l'ES
 //! ([`FrameSyntax::au`]) ; la position de chaque octet dans les paquets relève de la fenêtre de
-//! paquets (M10).
+//! paquets (M10). En MP4/MOV ([`SyntaxAccess::bmff`]), les octets et les offsets des arbres sont
+//! ceux de l'**AU convertie** en Annex B (codes de début de 4 octets à la place des longueurs,
+//! jeux de l'entrée insérés devant un point d'accès : [`FrameSyntax::inserted`]), pas ceux de
+//! l'échantillon dans le fichier ; un jeu inséré a pour offset celui de sa boîte `avcC`/`hvcC`
+//! ([`SyntaxAccess::is_inserted_set`]).
 //!
 //! POC (D8 de M4) : calculé depuis le dernier point de reprise de l'index
 //! (`rap != RapKind::None`, l'entrée 0 à défaut), avec l'état d'un décodeur qui démarre là, sur
@@ -56,6 +61,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
+use crate::bmff::{BmffAuSource, BmffSample};
 use crate::es_file::{AU_TOO_LARGE, EsAuInfo, EsAuSource, read_full};
 
 /// Échec d'une requête de [`SyntaxAccess`].
@@ -84,6 +90,9 @@ pub struct FrameSyntax {
     /// Octets de l'entrée (vue hexadécimale).
     pub au: Vec<u8>,
     pub syntax: AuSyntax,
+    /// Octets de `au` insérés par la conversion d'un échantillon MP4 (jeux de paramètres de
+    /// l'entrée d'échantillon) ; `None` sans insertion (TS, ES brut).
+    pub inserted: Option<std::ops::Range<u32>>,
 }
 
 /// Images lues au plus pour calculer un POC (D8) : au-delà du point de reprise, `poc = None`.
@@ -248,6 +257,7 @@ enum Rate {
 enum Source {
     Ts(TsAuSource),
     Es(EsAuSource),
+    Bmff(BmffAuSource),
 }
 
 impl Source {
@@ -255,6 +265,7 @@ impl Source {
         match self {
             Source::Ts(s) => s,
             Source::Es(s) => s,
+            Source::Bmff(s) => s,
         }
     }
 
@@ -266,6 +277,7 @@ impl Source {
                 .with_video(s.pid(), |v| (v.published(), v.es_bytes()))
                 .unwrap_or((0, 0)),
             Source::Es(s) => s.index().published_bytes(),
+            Source::Bmff(s) => s.index().published_bytes(s.track()),
         }
     }
 }
@@ -318,6 +330,7 @@ impl From<PlaceError> for SyntaxError {
 enum Placed {
     Ts(AuInfo),
     Es(EsAuInfo),
+    Bmff(BmffSample),
 }
 
 impl Placed {
@@ -327,11 +340,15 @@ impl Placed {
     /// l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre les deux
     /// entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet (position
     /// d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant la 1re
-    /// unité, puis relue à sa place.
+    /// unité, puis relue à sa place. MP4 : 0, toutes les lignes de l'entrée restent les siennes
+    /// (un jeu rattaché à un échantillon est dans son AU convertie : unité de l'échantillon, ou
+    /// jeu inséré, dont la ligne porte l'offset de la boîte de configuration, avant ou après
+    /// l'échantillon dans le fichier).
     fn start(&self) -> u64 {
         match self {
             Placed::Ts(a) => a.start.packet_offset,
             Placed::Es(a) => a.start,
+            Placed::Bmff(_) => 0,
         }
     }
 
@@ -339,7 +356,7 @@ impl Placed {
     fn damaged(&self) -> bool {
         match self {
             Placed::Ts(a) => a.damaged,
-            Placed::Es(_) => false,
+            Placed::Es(_) | Placed::Bmff(_) => false,
         }
     }
 }
@@ -363,7 +380,8 @@ impl Place {
 /// Accès à la syntaxe d'une piste vidéo : codec, piste de la base, source d'AU, base.
 pub struct SyntaxAccess {
     codec: Codec,
-    track: u16,
+    /// Identifiant de piste de la base : PID d'un TS, `track_ID` d'un MP4, `ES_TRACK` d'un ES.
+    track: u32,
     source: Source,
     bytes: Bytes,
     store: Arc<Store>,
@@ -378,7 +396,7 @@ pub struct SyntaxAccess {
 }
 
 impl SyntaxAccess {
-    fn new(codec: Codec, track: u16, source: Source, store: Arc<Store>) -> SyntaxAccess {
+    fn new(codec: Codec, track: u32, source: Source, store: Arc<Store>) -> SyntaxAccess {
         SyntaxAccess {
             codec,
             track,
@@ -394,14 +412,32 @@ impl SyntaxAccess {
 
     /// Piste vidéo `source` d'un TS (piste de la base : son PID).
     pub(crate) fn ts(source: TsAuSource, store: Arc<Store>) -> SyntaxAccess {
-        let (codec, track) = (source.codec(), source.pid());
+        let (codec, track) = (source.codec(), u32::from(source.pid()));
         SyntaxAccess::new(codec, track, Source::Ts(source), store)
     }
 
     /// Piste `track` d'un ES brut.
-    pub(crate) fn es(source: EsAuSource, track: u16, store: Arc<Store>) -> SyntaxAccess {
+    pub(crate) fn es(source: EsAuSource, track: u32, store: Arc<Store>) -> SyntaxAccess {
         let codec = source.codec();
         SyntaxAccess::new(codec, track, Source::Es(source), store)
+    }
+
+    /// Piste vidéo `source` d'un fichier MP4/MOV (piste de la base : son `track_ID`). Les octets
+    /// et les offsets des arbres sont ceux de l'AU convertie en Annex B (voir le module).
+    pub(crate) fn bmff(source: BmffAuSource, store: Arc<Store>) -> SyntaxAccess {
+        let (codec, track) = (source.codec(), source.track());
+        SyntaxAccess::new(codec, track, Source::Bmff(source), store)
+    }
+
+    /// Vrai si `offset` (`ActiveParam::offset`, offset de la ligne d'un jeu) est celui d'une boîte
+    /// de configuration (`avcC`, `hvcC`) de la piste : jeu inséré par la conversion d'un
+    /// échantillon MP4, pas lu dans le flux. Toujours faux en TS et en ES brut.
+    #[must_use]
+    pub fn is_inserted_set(&self, offset: u64) -> bool {
+        match &self.source {
+            Source::Bmff(s) => s.config_offsets().any(|o| o == offset),
+            Source::Ts(_) | Source::Es(_) => false,
+        }
     }
 
     /// Le même accès, ses AU relues par `reader` (lecteur des passes de fond) : voir le module.
@@ -431,6 +467,7 @@ impl SyntaxAccess {
         match &self.source {
             Source::Ts(s) => s.io_stats(),
             Source::Es(s) => s.io_stats(),
+            Source::Bmff(s) => s.io_stats(),
         }
     }
 
@@ -463,6 +500,10 @@ impl SyntaxAccess {
                 .index()
                 .au_on(lane, at.decode_idx)
                 .map(|a| a.map(Placed::Es)),
+            Source::Bmff(s) => s
+                .index()
+                .sample_on(lane, s.track(), at.decode_idx)
+                .map(|a| a.map(Placed::Bmff)),
         }
         .map_err(PlaceError::Store)?
         .ok_or(PlaceError::OutOfIndex)?;
@@ -525,7 +566,7 @@ impl SyntaxAccess {
         let mut at = Place::new(decode_idx);
         let damaged = self.place(&mut at)?.damaged();
         let mut au = Vec::new();
-        self.read_entry(&mut at, &mut au)?;
+        let inserted = self.read_entry(&mut at, &mut au)?;
         let sets = self.sets(lane, &mut at, cancel)?.sets;
         let mut syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
         if sets.truncated {
@@ -539,6 +580,8 @@ impl SyntaxAccess {
             damaged,
             au,
             syntax,
+            inserted: inserted
+                .and_then(|r| Some(u32::try_from(r.start).ok()?..u32::try_from(r.end).ok()?)),
         })
     }
 
@@ -561,16 +604,23 @@ impl SyntaxAccess {
 
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         self.read_entry(&mut Place::new(decode_idx), buf)
+            .map(|_| ())
     }
 
     /// Octets de l'entrée `at` (son détail lu au plus une fois pour la requête) : par la source
-    /// de la piste, ou par le lecteur des passes de fond.
-    fn read_entry(&self, at: &mut Place, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+    /// de la piste, ou par le lecteur des passes de fond. Rend la plage des octets insérés
+    /// (MP4 : jeux de l'entrée d'échantillon).
+    fn read_entry(
+        &self,
+        at: &mut Place,
+        buf: &mut Vec<u8>,
+    ) -> Result<Option<std::ops::Range<usize>>, AuReadError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let placed = self.place(at)?;
         match (&self.bytes, &self.source, placed) {
-            (Bytes::Nav, Source::Ts(s), Placed::Ts(au)) => s.read_au_at(au, buf),
-            (Bytes::Nav, Source::Es(s), Placed::Es(au)) => s.read_au_at(au, buf),
+            (Bytes::Nav, Source::Ts(s), Placed::Ts(au)) => s.read_au_at(au, buf).map(|()| None),
+            (Bytes::Nav, Source::Es(s), Placed::Es(au)) => s.read_au_at(au, buf).map(|()| None),
+            (Bytes::Nav, Source::Bmff(s), Placed::Bmff(sample)) => s.read_sample_at(sample, buf),
             (Bytes::Background(reader), _, _) => self.read_background(&**reader, placed, buf),
             _ => unreachable!("détail lu sur la source de la piste"),
         }
@@ -587,6 +637,7 @@ impl SyntaxAccess {
         match &self.source {
             Source::Ts(s) => s.check_file(),
             Source::Es(s) => s.check_file(),
+            Source::Bmff(s) => s.check_file(),
         }
         .map_err(io_read_error)
     }
@@ -606,8 +657,11 @@ impl SyntaxAccess {
         reader: &dyn ReadAt,
         placed: &Placed,
         buf: &mut Vec<u8>,
-    ) -> Result<(), AuReadError> {
+    ) -> Result<Option<std::ops::Range<usize>>, AuReadError> {
         match (&self.source, placed) {
+            (Source::Bmff(s), Placed::Bmff(sample)) => s
+                .read_background(reader, sample, buf)
+                .map_err(io_read_error),
             (Source::Ts(s), Placed::Ts(au)) => {
                 s.check_au(au).map_err(io_read_error)?;
                 let format = s.index().format();
@@ -618,6 +672,7 @@ impl SyntaxAccess {
                         s.check_au(au)?;
                         Err(e)
                     })
+                    .map(|()| None)
                     .map_err(io_read_error)
             }
             (Source::Es(s), Placed::Es(au)) => {
@@ -635,6 +690,7 @@ impl SyntaxAccess {
                         s.check_au(au)?;
                         Err(e)
                     })
+                    .map(|()| None)
                     .map_err(io_read_error)
             }
             _ => unreachable!("détail lu sur la source de la piste"),

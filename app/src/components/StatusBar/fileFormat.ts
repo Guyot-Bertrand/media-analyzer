@@ -2,21 +2,39 @@
 // et nombre de programmes d'un TS ; format seul d'un ES brut. Ce que le moteur rend : la racine du
 // fichier (`FileInfo::root`) et les programmes de son arbre de structure (nœuds `program`), jamais
 // déduits ; tant que l'arbre n'est pas lu, le nombre de programmes n'est pas dit. L'origine de l'heure
-// d'arrivée d'un TS (`arrival`, RPT.ARRIVAL.01) est celle que dit le moteur.
-import type { ArrivalSource, RootInfo, StructureNode } from "@contract";
+// d'arrivée d'un TS (`arrival`, RPT.ARRIVAL.01) est celle que dit le moteur. Un MP4 : sa forme
+// décidée par le moteur (MP4, MOV, fMP4, fragment fMP4 seul).
+import type {
+  ArrivalSource,
+  BmffKindName,
+  RootInfo,
+  StructureNode,
+} from "@contract";
 import { CODEC_SHORT_NAMES } from "../DataPanel/labels";
 
 export type FileFormat =
-  | { type: "ts"; packetSize: number; programs: number | null; arrival: ArrivalSource }
+  | {
+      type: "ts";
+      packetSize: number;
+      programs: number | null;
+      arrival: ArrivalSource;
+    }
   | { type: "es"; codec: string }
+  | { type: "mp4"; kind: BmffKindName }
   | null;
 
 /** Programmes de l'arbre (nœuds `program`, à toute profondeur). */
 function programsOf(node: StructureNode): number {
-  return (node.kind.type === "program" ? 1 : 0) + node.children.reduce((n, c) => n + programsOf(c), 0);
+  return (
+    (node.kind.type === "program" ? 1 : 0) +
+    node.children.reduce((n, c) => n + programsOf(c), 0)
+  );
 }
 
-export function fileFormat(root: RootInfo, tree: StructureNode | null): FileFormat {
+export function fileFormat(
+  root: RootInfo,
+  tree: StructureNode | null,
+): FileFormat {
   switch (root.type) {
     case "transport_stream":
       return {
@@ -27,6 +45,8 @@ export function fileFormat(root: RootInfo, tree: StructureNode | null): FileForm
       };
     case "raw_es":
       return { type: "es", codec: CODEC_SHORT_NAMES[root.codec] };
+    case "bmff":
+      return { type: "mp4", kind: root.kind };
     default:
       return null;
   }

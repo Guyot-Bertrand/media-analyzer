@@ -5,7 +5,7 @@ import { formatDecimal } from "../../i18n/format";
 import type { StoreApi } from "zustand";
 import type { AppState } from "../../store/app";
 import { beginNavigation, goToFrame } from "../../store/goto";
-import { stripUserinfo, urlParts } from "../OpenUrlDialog/url";
+import { urlParts } from "../OpenUrlDialog/url";
 
 /** Espace insécable entre une valeur et son unité. */
 export const NBSP = "\u00a0";
@@ -38,12 +38,13 @@ export const EVENT_KIND_NAME: Record<EventKindName, string> = {
   scte35_section: "SCTE-35",
   hls_date_range: "EXT-X-DATERANGE",
   hls_cue: "EXT-X-CUE",
+  emsg: "emsg",
+  emib: "emib",
 };
 
-/** URI montrée : sans identifiants, raccourcie au dernier élément de chemin ; entière à part. */
+/** URI montrée : raccourcie au dernier élément de chemin ; entière à part (identifiants compris). */
 export function uriParts(uri: string): { short: string; full: string } {
-  const full = stripUserinfo(uri);
-  return { short: urlParts(full).name, full };
+  return { short: urlParts(uri).name, full: uri };
 }
 
 /**
@@ -81,6 +82,27 @@ export async function goToSegment(
   if (first === null) return false;
   await goToDecode(client, store, session, first);
   return true;
+}
+
+/** Dernière demande d'ouverture d'un événement, par magasin : une réponse dépassée est ignorée. */
+const lastShown = new WeakMap<StoreApi<AppState>, number>();
+
+/**
+ * Ouvre Segments › Événements sur l'événement `seq` : la liste est par temps, son rang y est
+ * demandé au moteur (`at_seq`). Une demande suivie d'une autre avant sa réponse est sans effet ;
+ * un événement absent de la liste n'ouvre rien. Rejette l'échec de la lecture.
+ */
+export async function showEvent(
+  client: EngineClient,
+  store: StoreApi<AppState>,
+  session: SessionId,
+  seq: number,
+): Promise<void> {
+  const ticket = (lastShown.get(store) ?? 0) + 1;
+  lastShown.set(store, ticket);
+  const page = await client.query("events", { session, from: 1, count: 1, order: "time", at_seq: seq });
+  if (lastShown.get(store) !== ticket || page.from === undefined) return;
+  store.getState().showSegments("events", page.from - 1);
 }
 
 /**

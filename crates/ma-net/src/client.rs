@@ -76,16 +76,36 @@ pub struct HttpMeta {
     pub last_modified: Option<String>,
     /// URL après les redirections.
     pub final_url: Url,
+    /// Longueur entière de la ressource lue dans `Content-Range` (`bytes a-b/n`) d'une
+    /// réponse `206` ; `None` sans plage ou si le serveur ne la donne pas (`*`).
+    pub total: Option<u64>,
 }
 
 /// Échec d'une requête : genre, URL demandée, diagnostic technique (non traduit ; pour
-/// `TooLarge`, le plafond en octets).
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("réseau : {kind:?} ({url}) : {detail}")]
+/// `TooLarge`, le plafond en octets). `url` et `detail` sont montrés tels quels, identifiants
+/// (`user:pass@`) et chaîne de requête compris (décision du porteur du 2026-12-22) ; les formes
+/// de journal (`Debug`, `Display`) les masquent ([`ma_core::mask_userinfo`]).
+#[derive(Clone, thiserror::Error)]
+#[error(
+    "réseau : {kind:?} ({}) : {}",
+    ma_core::mask_userinfo(url),
+    ma_core::mask_userinfo(detail)
+)]
 pub struct NetError {
     pub kind: NetErrorKind,
     pub url: String,
     pub detail: String,
+}
+
+/// Forme de journal : identifiants d'URL masqués.
+impl std::fmt::Debug for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetError")
+            .field("kind", &self.kind)
+            .field("url", &ma_core::mask_userinfo(&self.url))
+            .field("detail", &ma_core::mask_userinfo(&self.detail))
+            .finish()
+    }
 }
 
 impl From<NetError> for IoError {
@@ -120,9 +140,11 @@ enum Method {
     Head,
     Get,
     /// `GET Range` ; une réponse `200` (serveur qui ignore `Range`) est lue entière, jusqu'à ce
-    /// plafond, au lieu d'être une erreur.
+    /// plafond, au lieu d'être une erreur. `prefix` : au-delà du plafond, le corps est coupé
+    /// (la connexion abandonnée) au lieu d'être refusé (`TooLarge`) — début de la ressource.
     GetOrWhole {
         whole_cap: u64,
+        prefix: bool,
     },
 }
 
@@ -240,15 +262,75 @@ impl HttpClient {
         whole_cap: u64,
         cancel: &AtomicBool,
     ) -> Result<(Vec<u8>, bool), NetError> {
+        self.get_range_or_whole_meta(url, range, whole_cap, cancel)
+            .map(|(_, body, whole)| (body, whole))
+    }
+
+    /// Comme [`HttpClient::get_range_or_whole`], avec les en-têtes de la réponse (longueur
+    /// entière de `Content-Range` dans [`HttpMeta::total`]).
+    ///
+    /// # Errors
+    /// Comme [`HttpClient::get`].
+    pub fn get_range_or_whole_meta(
+        &self,
+        url: &Url,
+        range: Range<u64>,
+        whole_cap: u64,
+        cancel: &AtomicBool,
+    ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         let len = range.end.saturating_sub(range.start);
         self.call(
-            Method::GetOrWhole { whole_cap },
+            Method::GetOrWhole {
+                whole_cap,
+                prefix: false,
+            },
             url,
             Some(&range),
             len,
             cancel,
         )
-        .map(|(_, body, whole)| (body, whole))
+    }
+
+    /// Tête de `url` jusqu'à `range.end` : `GET Range` (réponse `206`, la plage) ; un serveur qui
+    /// ignore `Range` et répond `200` voit son corps lu jusqu'à `range.end` octets puis
+    /// abandonné (jamais `TooLarge` pour une ressource plus longue). Rend le corps et `true`
+    /// s'il commence à l'octet 0 de la ressource (la plage reste à extraire).
+    ///
+    /// # Errors
+    /// Comme [`HttpClient::get`].
+    pub fn get_range_or_prefix(
+        &self,
+        url: &Url,
+        range: Range<u64>,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<u8>, bool), NetError> {
+        self.get_range_or_prefix_meta(url, range, cancel)
+            .map(|(_, body, whole)| (body, whole))
+    }
+
+    /// Comme [`HttpClient::get_range_or_prefix`], avec les en-têtes de la réponse (longueur
+    /// entière de `Content-Range` dans [`HttpMeta::total`]) : sonde de `Range` sans lire une
+    /// ressource entière d'un serveur qui l'ignore.
+    ///
+    /// # Errors
+    /// Comme [`HttpClient::get`].
+    pub fn get_range_or_prefix_meta(
+        &self,
+        url: &Url,
+        range: Range<u64>,
+        cancel: &AtomicBool,
+    ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
+        let len = range.end.saturating_sub(range.start);
+        self.call(
+            Method::GetOrWhole {
+                whole_cap: range.end,
+                prefix: true,
+            },
+            url,
+            Some(&range),
+            len,
+            cancel,
+        )
     }
 
     /// Hôtes dont une connexion n'a pas été vérifiée (option `insecure`) : certificat refusé
@@ -290,7 +372,7 @@ impl HttpClient {
     fn error(url: &Url, f: Failure) -> NetError {
         NetError {
             kind: f.kind,
-            url: redact(url),
+            url: url.to_string(),
             detail: f.detail,
         }
     }
@@ -362,8 +444,8 @@ impl HttpClient {
                         let detail = format!(
                             "redirection de HTTPS vers {} ({} → {})",
                             next.scheme().to_uppercase(),
-                            redact(&cur),
-                            redact(&next)
+                            cur,
+                            next
                         );
                         if self.lax.is_none() {
                             return Err(Self::error(
@@ -418,7 +500,7 @@ impl HttpClient {
             body_limit: self.cfg.read_timeout
                 + Duration::from_secs(
                     match method {
-                        Method::GetOrWhole { whole_cap } => whole_cap.max(max_bytes),
+                        Method::GetOrWhole { whole_cap, .. } => whole_cap.max(max_bytes),
                         _ => max_bytes,
                     } / MIN_BODY_RATE
                         + 1,
@@ -552,14 +634,6 @@ enum Outcome {
     Redirect(String),
 }
 
-/// URL sans identifiants (`user:pass@`), pour les erreurs et les messages.
-pub(crate) fn redact(url: &Url) -> String {
-    let mut u = url.clone();
-    let _ = u.set_username("");
-    let _ = u.set_password(None);
-    u.to_string()
-}
-
 /// Un essai, exécuté sur le fil auxiliaire.
 struct Job {
     agent: Agent,
@@ -622,6 +696,10 @@ impl Job {
             ));
         }
         let len = header(&resp, "content-length").and_then(|v| v.trim().parse::<u64>().ok());
+        let total = (status == 206)
+            .then(|| header(&resp, "content-range"))
+            .flatten()
+            .and_then(|v| v.rsplit_once('/')?.1.trim().parse::<u64>().ok());
         let meta = HttpMeta {
             len,
             accept_ranges: header(&resp, "accept-ranges")
@@ -630,28 +708,47 @@ impl Job {
             last_modified: header(&resp, "last-modified"),
             // Posée par `HttpClient::call`, qui suit les redirections.
             final_url: self.url.clone(),
+            total,
         };
         if self.method == Method::Head {
             return Ok(Outcome::Done(meta, Vec::new(), false));
         }
         let mut max_bytes = self.max_bytes;
         let mut whole = false;
+        // Corps coupé au plafond plutôt que refusé (tête d'une ressource servie sans plage).
+        let mut cut = false;
         if let Some(r) = &self.range {
             match self.method {
                 // Serveur qui ignore `Range` : ressource entière, sous son propre plafond.
-                Method::GetOrWhole { whole_cap } if status == 200 => {
+                Method::GetOrWhole { whole_cap, prefix } if status == 200 => {
                     max_bytes = whole_cap;
                     whole = true;
+                    cut = prefix;
                 }
                 _ => check_partial(&resp, status, r)?,
             }
         }
         if let Some(n) = len
             && n > max_bytes
+            && !cut
         {
             return Err(too_large(max_bytes));
         }
-        let mut reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+        let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+        let out = self.read_body(reader, len, max_bytes, cut)?;
+        Ok(Outcome::Done(meta, out, whole))
+    }
+
+    /// Corps de la réponse, au plus `max_bytes` octets : au-delà, `TooLarge`, ou corps coupé à
+    /// `max_bytes` si `cut` (tête d'une ressource ; la suite n'est pas attendue). Un corps plus
+    /// court que `len` (`Content-Length`) est une erreur de protocole.
+    fn read_body(
+        &self,
+        mut reader: impl Read,
+        len: Option<u64>,
+        max_bytes: u64,
+        cut: bool,
+    ) -> Result<Vec<u8>, Failure> {
         // `Content-Length` vient du serveur : réservation initiale bornée, le tampon grandit
         // au fil des octets reçus.
         let cap = usize::try_from(len.unwrap_or(0).min(max_bytes).min(CHUNK as u64)).unwrap_or(0);
@@ -668,7 +765,13 @@ impl Job {
                 Err(e) => return Err(map_io(&e)),
             };
             if out.len() as u64 + n as u64 > max_bytes {
-                return Err(too_large(max_bytes));
+                if !cut {
+                    return Err(too_large(max_bytes));
+                }
+                // Tête lue : la suite n'est pas attendue (connexion abandonnée).
+                let room = usize::try_from(max_bytes - out.len() as u64).unwrap_or(n);
+                out.extend_from_slice(&buf[..room.min(n)]);
+                return Ok(out);
             }
             out.extend_from_slice(&buf[..n]);
             self.progress.fetch_add(1, Ordering::SeqCst);
@@ -682,7 +785,7 @@ impl Job {
                 true,
             ));
         }
-        Ok(Outcome::Done(meta, out, whole))
+        Ok(out)
     }
 }
 
@@ -720,8 +823,8 @@ fn check_partial(
 fn map_ureq(e: &ureq::Error) -> Failure {
     use NetErrorKind as K;
     use ureq::Error as E;
-    // Texte de `ureq` : peut citer l'URL (`BadUri`) ; jamais ses identifiants.
-    let d = ma_core::mask_userinfo(&e.to_string()).into_owned();
+    // Texte de `ureq` : peut citer l'URL (`BadUri`), montré tel quel.
+    let d = e.to_string();
     match e {
         E::StatusCode(c) => Failure::new(K::Status(*c), d, *c >= 500),
         E::Timeout(_) => Failure::new(K::Timeout, d, false),

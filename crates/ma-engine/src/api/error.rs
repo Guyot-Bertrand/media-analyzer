@@ -85,6 +85,11 @@ pub enum UnsupportedReason {
     /// Ajout v1 (M8a) : image demandée sur une variante chiffrée (SAMPLE-AES) : indexée et
     /// navigable, jamais décodée.
     Encrypted,
+    /// Ajout v1 (M8b) : requête MP4 (boîtes, résumé) sur un contenu qui n'est pas ISO BMFF.
+    NotMp4,
+    /// Ajout v1 (M8b) : segment d'initialisation désigné pour un contenu qui n'est pas un
+    /// fragment seul.
+    NotFragment,
 }
 
 /// Raison d'un `ApiError::NotDecodable`.
@@ -124,7 +129,8 @@ pub enum RequestField {
     OutWidth,
     /// Hauteur de sortie nulle.
     OutHeight,
-    /// Chemin d'export qui n'est pas absolu.
+    /// Chemin d'export qui n'est pas absolu ; ajout M8b : chemin de boîtes qui ne mène à
+    /// aucune boîte, chemin ou URL d'un segment d'initialisation illisible.
     Path,
     /// Ajout v1 (M8a) : URL illisible, ou d'un schéma autre que `http`, `https`, `file`.
     Url,
@@ -132,12 +138,15 @@ pub enum RequestField {
     Variant,
     /// Ajout v1 (M8a) : rendu absent du manifeste.
     Rendition,
-    /// Ajout v1 (M8a) : segment absent de la table.
+    /// Ajout v1 (M8a) : segment absent de la table ; ajout M8b : portée de boîtes absente
+    /// (segment, fragment ou segment d'initialisation).
     Segment,
     /// Ajout v1 (M8a) : nombre de cases nul ou trop grand (`ott_marks`).
     Buckets,
     /// Ajout v1 (M8a) : playlist absente ou non lue (`manifest_text`).
     Playlist,
+    /// Ajout v1 (M8b) : page d'octets trop longue (`box_bytes`).
+    Len,
 }
 
 impl RequestField {
@@ -161,6 +170,7 @@ impl RequestField {
             Self::Segment => "segment",
             Self::Buckets => "buckets",
             Self::Playlist => "playlist",
+            Self::Len => "len",
         }
     }
 }
@@ -231,6 +241,11 @@ pub enum ApiError {
     Internal {
         message: MsgRef,
     },
+    /// Ajout v1 (M8b) : segment d'initialisation désigné refusé (`mp4-init-incompatible`,
+    /// raison `reason`, piste `track`) ; la session du fragment reste ouverte.
+    InitIncompatible {
+        message: MsgRef,
+    },
 }
 
 impl NetFailure {
@@ -238,10 +253,8 @@ impl NetFailure {
     /// statut).
     #[must_use]
     pub fn message(&self) -> MsgRef {
-        let url = (
-            "url",
-            ParamValue::Text(ma_core::mask_userinfo(&self.url).into_owned()),
-        );
+        // URL telle que saisie, identifiants compris (décision du porteur du 2026-12-22).
+        let url = ("url", ParamValue::Text(self.url.clone()));
         let detail = ("detail", ParamValue::Text(String::new()));
         let (def, params) = match self.kind {
             NetErrorName::Unreachable => (ma_net::messages::NET_UNREACHABLE, vec![url, detail]),
@@ -339,11 +352,14 @@ impl ApiError {
                 UnsupportedReason::PathNotUtf8 => messages::API_UNSUPPORTED_PATH_NOT_UTF8,
                 UnsupportedReason::NotOtt => messages::API_UNSUPPORTED_NOT_OTT,
                 UnsupportedReason::Encrypted => messages::API_UNSUPPORTED_ENCRYPTED,
+                UnsupportedReason::NotMp4 => messages::API_UNSUPPORTED_NOT_MP4,
+                UnsupportedReason::NotFragment => messages::API_UNSUPPORTED_NOT_FRAGMENT,
             }),
             Self::SettingsChanged => MsgRef::plain(messages::API_SETTINGS_CHANGED),
-            Self::Decode { message } | Self::Workspace { message } | Self::Internal { message } => {
-                message.clone()
-            }
+            Self::Decode { message }
+            | Self::Workspace { message }
+            | Self::Internal { message }
+            | Self::InitIncompatible { message } => message.clone(),
         }
     }
 }

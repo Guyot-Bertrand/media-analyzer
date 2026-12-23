@@ -12,7 +12,7 @@
 // inactif, avec sa raison, sur la vue Vidéo (une image décodée n'a pas de contenu exportable).
 import { useAnyModal } from "../Dialog/modal";
 import type { ExportedView, SessionId, StructureNode } from "@contract";
-import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   Group,
   Panel,
@@ -30,7 +30,7 @@ import type { PanelHidden, UiPrefs } from "../../store/prefs";
 import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
-import { MVP_TABS, tabsFor, type SelectionKind } from "../Tabs/tabs";
+import { MVP_TABS, defaultTabFor, tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { useTabLeds } from "../Tabs/useTabLeds";
 import { useOpenFlow } from "../OpenDialog/openFlow";
 import { ExportDialog, type ExportSource } from "../ExportDialog/ExportDialog";
@@ -46,8 +46,10 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
-import { LED_OF_STATE } from "../StructureTree/tree";
+import { LED_OF_STATE, bmffSource } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
+import { BoxesView } from "../BoxesView/BoxesView";
+import { FragmentInitPrompt, INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
 import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
 import { ManifestView } from "../ManifestView/ManifestView";
 import { useReconstructed } from "../ManifestView/useReconstructed";
@@ -59,13 +61,13 @@ import { VideoView } from "../VideoView/VideoView";
 import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
 import { StreamHead } from "./StreamHead";
 import { fedByTransport, transportRunning } from "./exportPartial";
-import { stripUserinfo } from "../OpenUrlDialog/url";
 import "./AppShell.css";
 
 /** Genre d'un flux de l'arbre, cherché par PID. */
 function streamKind(node: StructureNode, pid: number): SelectionKind {
   const k = node.kind;
-  if (k.type === "stream" && k.pid === pid) {
+  // Piste MP4 (M8b) : cherchée par son track_ID.
+  if ((k.type === "stream" && k.pid === pid) || (k.type === "track" && k.track_id === pid)) {
     if (k.kind.type === "video") return "video";
     return k.kind.type === "audio" ? "audio" : "data";
   }
@@ -241,7 +243,9 @@ export function AppShell(): JSX.Element {
       : (manifest.children.find(
           (c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed,
         ) ?? null);
-  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null });
+  // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
+  const source = bmffSource(root);
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null }, source);
   const tabLeds = useTabLeds(ready ? sessionId : null);
   const leds = {
     ...tabLeds,
@@ -270,8 +274,22 @@ export function AppShell(): JSX.Element {
             setChosenTab("manifest");
           },
         };
+  // Fragment ouvert seul sans segment d'initialisation (M8b, UI.MP4.FRAG.01) : la carte remplace la
+  // vue Vidéo ; Ctrl+I (ou le bouton de la barre des vignettes) y ouvre le choix. La suggestion du
+  // moteur n'est connue qu'à la fin de la passe : structure relue après l'indexation.
+  const noInit = ready && root?.kind.type === "bmff" && root.kind.init_missing ? root.kind : null;
+  const indexed = useApp((s) => s.index?.complete === true);
+  const initSettled = indexed && tree.status === "ready";
+  const [initAsk, setInitAsk] = useState(0);
+  const askInit = (): void => {
+    setChosenTab("video");
+    setInitAsk((k) => k + 1);
+  };
+  const initAsked = useCallback((): void => setInitAsk(0), []);
+  const preferred = defaultTabFor(source);
   const activeTab =
     tabs.find((tab) => tab.id === chosenTab && tab.available)?.id ??
+    tabs.find((tab) => tab.id === preferred && tab.available)?.id ??
     tabs.find((tab) => tab.available)?.id ??
     null;
 
@@ -361,6 +379,7 @@ export function AppShell(): JSX.Element {
   const openSettings = (): void => settings.openSettings(sectionOfTab(activeTab));
   const shortcuts: Shortcut[] = [
     { keys: SETTINGS_SHORTCUT, run: openSettings },
+    { keys: INIT_SHORTCUT, enabled: () => noInit !== null, run: askInit },
     ...PANEL_IDS.map((id) => ({ keys: PANEL_SHORTCUTS[id], run: () => togglePanel(id) })),
     ...Array.from({ length: ALT_TABS }, (_, i) => ({
       keys: `Alt+${i + 1}`,
@@ -387,7 +406,7 @@ export function AppShell(): JSX.Element {
         onCloseFile={() => flow.closeFile()}
         onSettings={openSettings}
         exportMenu={{ items: exportItems, tip: exportTip }}
-        file={file === null ? null : { name: file.name, path: stripUserinfo(file.path) }}
+        file={file === null ? null : { name: file.name, path: file.path }}
         opening={flow.opening}
         navigation={
           ready && selection.video !== null
@@ -436,13 +455,10 @@ export function AppShell(): JSX.Element {
                       <div className="center-spacer" />
                       {ready && <StreamHead root={root} hexUpper={hexUpper} />}
                     </div>
-                    {ready && (
-                      // Place réservée au bandeau : son arrivée ou son retrait ne décale pas la vue
-                      // (un clic visé dans la vue ne tombe jamais à côté).
-                      <div className="ab-slot" data-testid="analysis-slot">
-                        <AnalysisBanner />
-                      </div>
-                    )}
+                    {/* Place réservée au bandeau (`.ab-slot`, rendue par lui) : son arrivée ou son retrait ne
+                        décale pas la vue (un clic visé dans la vue ne tombe jamais à côté) ; aucune
+                        place pour une source sans analyse (MP4). */}
+                    {ready && <AnalysisBanner />}
                     <Tooltip content={t("region-view-tip")} hover={false}>
                       <div
                         role="tabpanel"
@@ -454,11 +470,24 @@ export function AppShell(): JSX.Element {
                         className="view"
                         tabIndex={0}
                       >
-                        {activeTab === "video" && <VideoView compact={narrow} />}
+                        {activeTab === "video" &&
+                          (noInit === null ? (
+                            <VideoView compact={narrow} />
+                          ) : (
+                            <FragmentInitPrompt
+                              key={sessionId}
+                              node={noInit}
+                              settled={initSettled}
+                              ask={initAsk}
+                              onAsked={initAsked}
+                              compact={narrow}
+                            />
+                          ))}
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
-                        {activeTab === "segments" && <SegmentsView compact={narrow} />}
+                        {activeTab === "segments" && <SegmentsView compact={narrow} root={root} />}
+                        {activeTab === "boxes" && <BoxesView root={root} compact={narrow} />}
                         {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
                         {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
                       </div>
@@ -477,7 +506,7 @@ export function AppShell(): JSX.Element {
               {hidden.data && <Rail id="data" onShow={() => togglePanel("data")} />}
             </div>
             <Region id="thumbnails" labelId="region-thumbnails" className="thumbnails">
-              <ThumbnailBar actionsRef={navActions} ott={analyzedNode !== null} />
+              <ThumbnailBar actionsRef={navActions} ott={analyzedNode !== null} {...(noInit === null ? {} : { onDesignateInit: askInit })} />
             </Region>
           </Panel>
           <PanelSeparator />

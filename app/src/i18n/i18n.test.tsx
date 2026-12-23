@@ -336,6 +336,7 @@ describe("errors", () => {
       { type: "workspace", message },
       { type: "settings_changed" },
       { type: "internal", message },
+      { type: "init_incompatible", message },
     ];
     // Chaque type d'`ApiError` du contrat est représenté (table exhaustive de `errors.ts`), et
     // chaque raison des types qui en portent une.

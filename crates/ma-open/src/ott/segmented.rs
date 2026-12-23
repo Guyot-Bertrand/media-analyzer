@@ -7,14 +7,17 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use ma_hls::ByteRange;
 use ma_io::{IoError, Locality, NetErrorKind, ReadAt, Source, SourceImpl, path_locality};
 use ma_store::{SegCache, StoreError};
 use url::Url;
 
-use super::table::{Fixed, SegmentPlan, SegmentRow, SegmentState, SegmentTable};
+use super::table::{
+    Fixed, InitFixed, InitPlan, Piece, SegmentPlan, SegmentRow, SegmentState, SegmentTable,
+};
 use super::{
     MAX_SEGMENT_BYTES, MAX_SEGMENTS, NET_CONNECTIONS, OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS,
-    SEGMENT_BOUNDS, redact,
+    SEGMENT_BOUNDS, shown_url,
 };
 use crate::registry::{Location, Resolver, file_url_path, read_range};
 
@@ -109,14 +112,14 @@ struct Inner {
     cache: Arc<SegCache>,
     transform: Arc<dyn SegmentTransform>,
     cancel: Arc<AtomicBool>,
-    /// Dernier segment lu entier, servi sans relire le cache (et quand le cache l'a refusé).
-    last: Mutex<Option<(u32, Arc<Vec<u8>>)>>,
-    /// Lectures en cours, par segment.
-    fetching: Mutex<HashMap<u32, Arc<Slot>>>,
+    /// Dernier morceau lu entier, servi sans relire le cache (et quand le cache l'a refusé).
+    last: Mutex<Option<(Piece, Arc<Vec<u8>>)>>,
+    /// Lectures en cours, par morceau.
+    fetching: Mutex<HashMap<Piece, Arc<Slot>>>,
     /// Dernier segment touché par une lecture (`NONE` : aucun).
     prev: AtomicU32,
-    /// Échec de la dernière lecture de chaque segment (pour `resume_after`).
-    failures: Mutex<HashMap<u32, NetErrorKind>>,
+    /// Échec de la dernière lecture de chaque morceau (pour `resume_after`).
+    failures: Mutex<HashMap<Piece, NetErrorKind>>,
 }
 
 /// Suite de segments vue comme une seule ressource (`ma_io::Source::Segmented`). Voir le module
@@ -142,7 +145,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn cancelled(url: &Url) -> IoError {
     IoError::Net {
         kind: NetErrorKind::Cancelled,
-        url: redact(url),
+        url: shown_url(url),
     }
 }
 
@@ -169,7 +172,7 @@ fn size_one(resolver: &dyn Resolver, url: &Url) -> Result<SizedSeg, IoError> {
     if len > MAX_SEGMENT_BYTES {
         return Err(IoError::Net {
             kind: NetErrorKind::TooLarge,
-            url: redact(url),
+            url: shown_url(url),
         });
     }
     let in_memory = match &src {
@@ -182,6 +185,53 @@ fn size_one(resolver: &dyn Resolver, url: &Url) -> Result<SizedSeg, IoError> {
         None
     };
     Ok(SizedSeg { len, bytes })
+}
+
+/// Taille, plage source, absence et octets déjà lus d'un morceau de plage `b`, dimensionné `s`.
+type SizedPiece = (
+    u64,
+    Option<std::ops::Range<u64>>,
+    Option<NetErrorKind>,
+    Option<Vec<u8>>,
+);
+
+fn sized_one(b: Option<ByteRange>, s: Result<SizedSeg, IoError>) -> SizedPiece {
+    match (b, s) {
+        (Some(b), _) if b.len > MAX_SEGMENT_BYTES => (0, None, Some(NetErrorKind::TooLarge), None),
+        // Somme contrôlée avant le dimensionnement.
+        (Some(b), _) => (b.len, Some(b.offset..b.offset + b.len), None, None),
+        (None, Ok(s)) => (s.len, Some(0..s.len), None, s.bytes),
+        (None, Err(e)) => (0, None, Some(missing_kind(&e)), None),
+    }
+}
+
+/// Plan refusé avant toute requête : trop de segments ou d'inits, plages hors des entiers sur
+/// 64 bits, init inexistant, init repris après une autre suite de segments.
+fn check_plan(plan: &[SegmentPlan], inits: &[InitPlan]) -> Result<(), IoError> {
+    if plan.len() > MAX_SEGMENTS as usize || inits.len() > MAX_SEGMENTS as usize {
+        return Err(IoError::InvalidData(OTT_TOO_MANY_SEGMENTS.id));
+    }
+    let overflow = plan
+        .iter()
+        .filter_map(|p| p.byterange)
+        .chain(inits.iter().filter_map(|x| x.byterange))
+        .any(|b| b.offset.checked_add(b.len).is_none());
+    let mut used = vec![false; inits.len()];
+    let mut prev = None;
+    let mut bad_init = false;
+    for k in plan.iter().map(|p| p.init) {
+        if let Some(k) = k.filter(|&k| k != prev.unwrap_or(NONE)) {
+            match used.get_mut(k as usize) {
+                Some(u) if !*u => *u = true,
+                _ => bad_init = true,
+            }
+        }
+        prev = k;
+    }
+    if overflow || bad_init {
+        return Err(IoError::InvalidData(OTT_PLAN_OVERFLOW.id));
+    }
+    Ok(())
 }
 
 /// Localité de la ressource d'après ses segments : distante si l'un est en HTTP(S) ou sur un
@@ -216,47 +266,88 @@ impl SegmentedSource {
         transform: Arc<dyn SegmentTransform>,
         cancel: Arc<AtomicBool>,
     ) -> Result<(SegmentedSource, Arc<SegmentTable>), IoError> {
-        if plan.len() > MAX_SEGMENTS as usize {
-            return Err(IoError::InvalidData(OTT_TOO_MANY_SEGMENTS.id));
-        }
-        // Plages hors des entiers sur 64 bits : refus avant toute requête.
-        if plan
-            .iter()
-            .filter_map(|p| p.byterange)
-            .any(|b| b.offset.checked_add(b.len).is_none())
-        {
-            return Err(IoError::InvalidData(OTT_PLAN_OVERFLOW.id));
-        }
+        Self::build_with_inits(plan, Vec::new(), resolver, cache, transform, cancel)
+    }
+
+    /// Comme [`Self::build`] ; `plan[i].init` désigne l'entrée de `inits` du segment. Les octets
+    /// d'un init sont placés juste avant le 1er segment qui l'emploie ; un changement d'init y
+    /// pose une discontinuité déclarée (début de l'init) et `init_change`. Les inits sont
+    /// dimensionnés avec les segments ; un init injoignable rend absents les segments qui
+    /// l'emploient. La transformation ne s'applique qu'aux segments. Chaque init sert une seule
+    /// suite de segments consécutifs (un init repris plus loin est une autre entrée, comme le
+    /// fait `hls::inits_of`) : ses octets ne sont placés qu'une fois.
+    ///
+    /// # Errors
+    /// Celles de [`Self::build`] ; `InvalidData(OTT_TOO_MANY_SEGMENTS.id)` aussi au-delà de
+    /// [`MAX_SEGMENTS`] inits, `InvalidData(OTT_PLAN_OVERFLOW.id)` pour un segment qui désigne un
+    /// init inexistant ou un init repris après une autre suite.
+    pub fn build_with_inits(
+        plan: Vec<SegmentPlan>,
+        inits: Vec<InitPlan>,
+        resolver: Arc<dyn Resolver>,
+        cache: Arc<SegCache>,
+        transform: Arc<dyn SegmentTransform>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<(SegmentedSource, Arc<SegmentTable>), IoError> {
+        check_plan(&plan, &inits)?;
         let locality = plan_locality(&plan, resolver.allows_local_files());
-        let sized = size_all(&plan, &resolver, &cancel)?;
+        let targets: Vec<(Url, Option<ByteRange>)> = plan
+            .iter()
+            .map(|p| (p.uri.clone(), p.byterange))
+            .chain(inits.iter().map(|x| (x.uri.clone(), x.byterange)))
+            .collect();
+        let mut sized = size_all(&targets, &resolver, &cancel)?;
+        let init_sized = sized.split_off(plan.len());
+        let init_sized: Vec<_> = inits
+            .iter()
+            .zip(init_sized)
+            .map(|(x, s)| sized_one(x.byterange, s))
+            .collect();
         let mut fixed = Vec::with_capacity(plan.len());
         let mut missing = Vec::with_capacity(plan.len());
+        let mut init_fixed: Vec<Option<InitFixed>> = inits.iter().map(|_| None).collect();
+        let mut init_missing: Vec<Option<NetErrorKind>> = vec![None; inits.len()];
         let mut pending = Vec::new();
         let mut at = 0u64;
         let mut prev_key: Option<Arc<super::KeyInfo>> = None;
+        let mut prev_init: Option<u32> = None;
+        let overflow = || IoError::InvalidData(OTT_PLAN_OVERFLOW.id);
         for (i, (p, s)) in plan.into_iter().zip(sized).enumerate() {
-            let (len, source_range, miss) = match (p.byterange, s) {
-                (Some(b), _) if b.len > MAX_SEGMENT_BYTES => {
-                    (0, None, Some(NetErrorKind::TooLarge))
-                }
-                // Somme contrôlée avant le dimensionnement.
-                (Some(b), _) => (b.len, Some(b.offset..b.offset + b.len), None),
-                (None, Ok(s)) => {
-                    if let Some(bytes) = s.bytes {
-                        pending.push((i, bytes));
+            let init_change = p.init.is_some() && p.init != prev_init;
+            prev_init = p.init;
+            let mut init_miss = None;
+            if let Some(k) = p.init.map(|k| k as usize) {
+                let (len, source_range, miss, bytes) = &init_sized[k];
+                if init_fixed[k].is_none() {
+                    // 1er segment qui l'emploie : l'init juste avant lui.
+                    let end = at.checked_add(*len).ok_or_else(overflow)?;
+                    if let Some(b) = bytes {
+                        pending.push((Piece::Init(u32::try_from(k).unwrap_or(NONE)), b.clone()));
                     }
-                    (s.len, Some(0..s.len), None)
+                    init_fixed[k] = Some(InitFixed {
+                        url: inits[k].uri.clone(),
+                        virt: at..end,
+                        source_range: source_range.clone(),
+                        whole: inits[k].byterange.is_none(),
+                    });
+                    init_missing[k].clone_from(miss);
+                    at = end;
                 }
-                (None, Err(e)) => (0, None, Some(missing_kind(&e))),
-            };
+                init_miss.clone_from(miss);
+            }
+            let (mut len, mut source_range, mut miss, bytes) = sized_one(p.byterange, s);
+            if let Some(kind) = init_miss {
+                // Sans son init, le segment est illisible : absent, sans octet virtuel.
+                (len, source_range, miss) = (0, None, Some(kind));
+            } else if let Some(bytes) = bytes {
+                pending.push((Piece::Seg(u32::try_from(i).unwrap_or(NONE)), bytes));
+            }
             let key = match (p.key, &prev_key) {
                 (Some(k), Some(prev)) if **prev == *k => Some(Arc::clone(prev)),
                 (k, _) => k,
             };
             prev_key.clone_from(&key);
-            let end = at
-                .checked_add(len)
-                .ok_or(IoError::InvalidData(OTT_PLAN_OVERFLOW.id))?;
+            let end = at.checked_add(len).ok_or_else(overflow)?;
             fixed.push(Fixed {
                 seq: p.seq,
                 url: p.uri,
@@ -268,27 +359,37 @@ impl SegmentedSource {
                 whole: p.byterange.is_none(),
                 discontinuity: p.discontinuity,
                 key,
+                init: p.init,
+                init_change,
             });
             missing.push(miss);
             at = end;
         }
-        let table = Arc::new(SegmentTable::new(fixed, &missing, Arc::clone(&cache)));
-        let inner = Arc::new(Inner {
-            table: Arc::clone(&table),
-            resolver,
-            cache,
-            transform,
-            cancel,
-            last: Mutex::new(None),
-            fetching: Mutex::new(HashMap::new()),
-            prev: AtomicU32::new(NONE),
-            failures: Mutex::new(HashMap::new()),
-        });
-        // Segments lus entiers au dimensionnement : en cache tout de suite.
-        for (i, bytes) in pending {
-            let i = u32::try_from(i).unwrap_or(NONE);
-            if inner.finish(i, bytes).is_ok() {
-                inner.table.mark_read(i);
+        // Init qu'aucun segment n'emploie : sans octet virtuel, à la fin.
+        let init_fixed: Vec<InitFixed> = init_fixed
+            .into_iter()
+            .zip(inits)
+            .map(|(x, plan)| {
+                x.unwrap_or(InitFixed {
+                    url: plan.uri,
+                    virt: at..at,
+                    source_range: None,
+                    whole: plan.byterange.is_none(),
+                })
+            })
+            .collect();
+        let table = Arc::new(SegmentTable::new(
+            fixed,
+            &missing,
+            init_fixed,
+            &init_missing,
+            Arc::clone(&cache),
+        ));
+        let inner = Inner::new(Arc::clone(&table), resolver, cache, transform, cancel);
+        // Morceaux lus entiers au dimensionnement : en cache tout de suite.
+        for (p, bytes) in pending {
+            if inner.finish(p, bytes).is_ok() {
+                inner.table.mark_piece_read(p);
             }
         }
         Ok((SegmentedSource { inner, locality }, table))
@@ -312,20 +413,20 @@ impl SegmentedSource {
 /// segment (`Ok` sans requête pour une plage). Annulé : rend `Cancelled` sans attendre les fils,
 /// qui s'arrêtent d'eux-mêmes (même jeton, ou délais du client).
 fn size_all(
-    plan: &[SegmentPlan],
+    plan: &[(Url, Option<ByteRange>)],
     resolver: &Arc<dyn Resolver>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<Result<SizedSeg, IoError>>, IoError> {
     let todo: Arc<Vec<(usize, Url)>> = Arc::new(
         plan.iter()
             .enumerate()
-            .filter(|(_, p)| p.byterange.is_none())
-            .map(|(i, p)| (i, p.uri.clone()))
+            .filter(|(_, p)| p.1.is_none())
+            .map(|(i, p)| (i, p.0.clone()))
             .collect(),
     );
     let mut out: Vec<Option<Result<SizedSeg, IoError>>> = (0..plan.len())
         .map(|i| {
-            plan[i].byterange.map(|b| {
+            plan[i].1.map(|b| {
                 Ok(SizedSeg {
                     len: b.len,
                     bytes: None,
@@ -401,7 +502,7 @@ fn size_all(
                 }) = &r
                 {
                     stop.store(true, Ordering::SeqCst);
-                    return Err(cancelled(&plan[i].uri));
+                    return Err(cancelled(&plan[i].0));
                 }
                 out[i] = Some(r);
                 left -= 1;
@@ -420,77 +521,102 @@ fn size_all(
 }
 
 impl Inner {
-    /// Transforme les octets lus du segment `i`, contrôle leur taille et les met en cache (un
-    /// refus du cache est signalé une fois ; la lecture est servie quand même).
-    fn finish(&self, i: u32, bytes: Vec<u8>) -> Result<Vec<u8>, IoError> {
-        let row = self.table.row(i);
-        let bytes = self.transform.apply(&row, bytes)?;
-        if bytes.len() as u64 != row.virt.end - row.virt.start {
+    fn new(
+        table: Arc<SegmentTable>,
+        resolver: Arc<dyn Resolver>,
+        cache: Arc<SegCache>,
+        transform: Arc<dyn SegmentTransform>,
+        cancel: Arc<AtomicBool>,
+    ) -> Arc<Inner> {
+        Arc::new(Inner {
+            table,
+            resolver,
+            cache,
+            transform,
+            cancel,
+            last: Mutex::new(None),
+            fetching: Mutex::new(HashMap::new()),
+            prev: AtomicU32::new(NONE),
+            failures: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Transforme les octets lus du morceau `p` (segment seulement), contrôle leur taille et
+    /// les met en cache (un refus du cache est signalé une fois ; la lecture est servie quand
+    /// même).
+    fn finish(&self, p: Piece, bytes: Vec<u8>) -> Result<Vec<u8>, IoError> {
+        let bytes = match p {
+            Piece::Seg(i) => self.transform.apply(&self.table.row(i), bytes)?,
+            Piece::Init(_) => bytes,
+        };
+        let virt = self.table.piece_virt(p);
+        if bytes.len() as u64 != virt.end - virt.start {
             return Err(IoError::InvalidData(TRANSFORM_LENGTH));
         }
         // Autre échec de l'écriture : la lecture est servie sans cache, sans message.
-        if let Err(StoreError::WorkspaceFull) = self.cache.put(i, &bytes) {
+        if let Err(StoreError::WorkspaceFull) = self.cache.put(p.key(), &bytes) {
             self.table.report_cache_full();
         }
         Ok(bytes)
     }
 
-    /// Lit le segment `i` entier (ou sa plage d'origine) par le résolveur, puis
+    /// Lit le morceau `p` entier (ou sa plage d'origine) par le résolveur, puis
     /// [`Inner::finish`].
-    fn load(&self, i: u32) -> Result<Vec<u8>, IoError> {
-        let f = self.table.fixed(i);
-        let range = f
-            .source_range
-            .clone()
-            .unwrap_or(0..f.virt.end - f.virt.start);
+    fn load(&self, p: Piece) -> Result<Vec<u8>, IoError> {
+        let virt = self.table.piece_virt(p);
+        let (url, source_range, whole) = self.table.piece_origin(p);
+        let range = source_range.unwrap_or(0..virt.end - virt.start);
         if self.cancel.load(Ordering::SeqCst) {
-            return Err(cancelled(&f.url));
+            return Err(cancelled(url));
         }
         // Taille connue, manifeste figé : une seule requête, sans `HEAD`.
         let bytes = self
             .resolver
-            .read_known(&Location::Url(f.url.clone()), range, f.whole)?;
-        self.finish(i, bytes)
+            .read_known(&Location::Url(url.clone()), range, whole)?;
+        self.finish(p, bytes)
     }
 
-    /// Lecture du segment `i` sur un fil, partagée par ceux qui l'attendent ; rend le créneau.
-    fn start_fetch(self: &Arc<Self>, i: u32) -> Result<Arc<Slot>, IoError> {
+    /// Lecture du morceau `p` sur un fil, partagée par ceux qui l'attendent ; rend le créneau.
+    fn start_fetch(self: &Arc<Self>, p: Piece) -> Result<Arc<Slot>, IoError> {
         let mut map = lock(&self.fetching);
-        if let Some(s) = map.get(&i) {
+        if let Some(s) = map.get(&p) {
             return Ok(Arc::clone(s));
         }
         let slot = Arc::new(Slot::default());
-        map.insert(i, Arc::clone(&slot));
+        map.insert(p, Arc::clone(&slot));
         drop(map);
         let (me, s) = (Arc::clone(self), Arc::clone(&slot));
         let spawned = std::thread::Builder::new()
             .name("ma-ott-fetch".into())
             .spawn(move || {
-                let r = me.load(i).map(Arc::new).map_err(FetchError::of);
+                let r = me.load(p).map(Arc::new).map_err(FetchError::of);
                 if r.is_ok() {
-                    me.table.mark_read(i);
+                    me.table.mark_piece_read(p);
                 }
+                // Créneau retiré avant d'y déposer le résultat : une lecture qui arrive ensuite
+                // (nouvel essai après un échec) en ouvre un neuf au lieu de reprendre ce
+                // résultat déjà rendu (course vue sous charge : `stale_failure_cleared_…`).
+                lock(&me.fetching).remove(&p);
                 *lock(&s.done) = Some(r);
                 s.cv.notify_all();
-                lock(&me.fetching).remove(&i);
             });
         if let Err(e) = spawned {
-            lock(&self.fetching).remove(&i);
+            lock(&self.fetching).remove(&p);
             return Err(e.into());
         }
         Ok(slot)
     }
 
-    /// Octets du segment `i` : lecture partagée, attendue par tranches de 50 ms (jeton observé).
-    fn fetch(self: &Arc<Self>, i: u32) -> Result<Arc<Vec<u8>>, IoError> {
-        let slot = self.start_fetch(i)?;
+    /// Octets du morceau `p` : lecture partagée, attendue par tranches de 50 ms (jeton observé).
+    fn fetch(self: &Arc<Self>, p: Piece) -> Result<Arc<Vec<u8>>, IoError> {
+        let slot = self.start_fetch(p)?;
         let mut done = lock(&slot.done);
         loop {
             if let Some(r) = done.as_ref() {
                 return r.clone().map_err(|e| e.to_io());
             }
             if self.cancel.load(Ordering::SeqCst) {
-                return Err(cancelled(&self.table.fixed(i).url));
+                return Err(cancelled(self.table.piece_origin(p).0));
             }
             done = slot
                 .cv
@@ -506,7 +632,9 @@ impl Inner {
             || self.cancel.load(Ordering::SeqCst)
             || self.cache.contains(i)
             || matches!(self.table.state(i), SegmentState::Missing { .. })
-            || lock(&self.last).as_ref().is_some_and(|(k, _)| *k == i)
+            || lock(&self.last)
+                .as_ref()
+                .is_some_and(|(k, _)| *k == Piece::Seg(i))
         {
             return;
         }
@@ -514,24 +642,24 @@ impl Inner {
         if f.virt.is_empty() {
             return;
         }
-        let _ = self.start_fetch(i);
+        let _ = self.start_fetch(Piece::Seg(i));
     }
 
-    /// Segment `i` servi : un échec ancien ne doit plus le faire marquer absent par
+    /// Morceau `p` servi : un échec ancien ne doit plus le faire marquer absent par
     /// `resume_after`.
-    fn served(&self, i: u32) {
+    fn served(&self, p: Piece) {
         let mut failures = lock(&self.failures);
         if !failures.is_empty() {
-            failures.remove(&i);
+            failures.remove(&p);
         }
     }
 
-    /// Remplit `out` depuis l'offset `within` du segment `i`.
-    fn read_piece(self: &Arc<Self>, i: u32, within: u64, out: &mut [u8]) -> Result<(), IoError> {
-        if let SegmentState::Missing { kind } = self.table.state(i) {
+    /// Remplit `out` depuis l'offset `within` du morceau `p`.
+    fn read_piece(self: &Arc<Self>, p: Piece, within: u64, out: &mut [u8]) -> Result<(), IoError> {
+        if let SegmentState::Missing { kind } = self.table.piece_state(p) {
             return Err(IoError::Net {
                 kind,
-                url: redact(&self.table.fixed(i).url),
+                url: shown_url(self.table.piece_origin(p).0),
             });
         }
         let copy = |bytes: &[u8], out: &mut [u8]| {
@@ -545,23 +673,23 @@ impl Inner {
             }
         };
         if let Some((k, bytes)) = lock(&self.last).as_ref()
-            && *k == i
+            && *k == p
         {
             copy(bytes, out)?;
-            self.served(i);
+            self.served(p);
             return Ok(());
         }
         // Absent du cache, incomplet ou illisible : relu comme un absent.
-        if let Ok(Some(n)) = self.cache.read_at(i, within, out)
+        if let Ok(Some(n)) = self.cache.read_at(p.key(), within, out)
             && n == out.len()
         {
-            self.served(i);
+            self.served(p);
             return Ok(());
         }
-        match self.fetch(i) {
+        match self.fetch(p) {
             Ok(bytes) => {
-                lock(&self.failures).remove(&i);
-                *lock(&self.last) = Some((i, Arc::clone(&bytes)));
+                lock(&self.failures).remove(&p);
+                *lock(&self.last) = Some((p, Arc::clone(&bytes)));
                 copy(&bytes, out)
             }
             Err(e) => {
@@ -573,7 +701,7 @@ impl Inner {
                     _ => None,
                 };
                 if let Some(kind) = kind {
-                    lock(&self.failures).insert(i, kind);
+                    lock(&self.failures).insert(p, kind);
                 }
                 Err(e)
             }
@@ -598,19 +726,26 @@ impl ReadAt for SegmentedSource {
         let mut last = NONE;
         while done < want {
             let at = offset + done as u64;
-            let Some(i) = inner.table.locate(at) else {
+            let Some(p) = inner.table.piece_at(at) else {
                 break;
             };
-            let virt = inner.table.fixed(i).virt.clone();
+            let virt = inner.table.piece_virt(p);
             let n = usize::try_from(virt.end - at).map_or(want - done, |a| a.min(want - done));
-            inner.read_piece(i, at - virt.start, &mut buf[done..done + n])?;
-            first.get_or_insert(i);
-            last = i;
+            inner.read_piece(p, at - virt.start, &mut buf[done..done + n])?;
+            // Anticipation suivie sur les segments seulement.
+            if let Piece::Seg(i) = p {
+                first.get_or_insert(i);
+                last = i;
+            }
             done += n;
         }
         // Anticipation : deux lectures successives sur des segments qui se suivent (ou une
         // lecture à cheval sur deux segments).
-        let prev = inner.prev.swap(last, Ordering::SeqCst);
+        let prev = if last == NONE {
+            NONE
+        } else {
+            inner.prev.swap(last, Ordering::SeqCst)
+        };
         if let Some(first) = first
             && ((prev != NONE && first == prev.wrapping_add(1)) || first != last)
         {
@@ -651,25 +786,25 @@ impl SourceImpl for SegmentedSource {
         if inner.cancel.load(Ordering::SeqCst) {
             return None;
         }
-        let first = inner.table.locate(failed_offset)?;
         let limit = failed_offset.saturating_add(RESUME_SPAN);
-        for i in first..inner.table.len() {
-            let f = inner.table.fixed(i);
-            if i != first && f.virt.start >= limit {
+        for (n, p) in pieces_from(&inner.table, failed_offset).enumerate() {
+            let virt = inner.table.piece_virt(p);
+            if n > 0 && virt.start >= limit {
                 break;
             }
-            if f.virt.is_empty() {
+            if virt.is_empty() {
                 continue;
             }
-            if let Some(kind) = lock(&inner.failures).remove(&i) {
-                if kind == NetErrorKind::Cancelled {
-                    return None;
-                }
-                return inner.table.mark_missing(i, kind);
-            }
-            if let SegmentState::Missing { kind } = inner.table.state(i) {
-                return inner.table.mark_missing(i, kind);
-            }
+            let failed = lock(&inner.failures).remove(&p);
+            let kind = match (failed, inner.table.piece_state(p)) {
+                (Some(NetErrorKind::Cancelled), _) => return None,
+                (Some(kind), _) | (None, SegmentState::Missing { kind }) => kind,
+                (None, _) => continue,
+            };
+            return match p {
+                Piece::Seg(i) => inner.table.mark_missing(i, kind),
+                Piece::Init(k) => inner.table.mark_init_missing(k, kind),
+            };
         }
         None
     }
@@ -680,22 +815,50 @@ impl SourceImpl for SegmentedSource {
     /// loin, avant de sauter le segment perdu.
     fn failed_segment_start(&self, offset: u64) -> Option<u64> {
         let inner = &self.inner;
-        let first = inner.table.locate(offset)?;
         let limit = offset.saturating_add(RESUME_SPAN);
-        for i in first..inner.table.len() {
-            let f = inner.table.fixed(i);
-            if i != first && f.virt.start >= limit {
+        for (n, p) in pieces_from(&inner.table, offset).enumerate() {
+            let virt = inner.table.piece_virt(p);
+            if n > 0 && virt.start >= limit {
                 break;
             }
-            if f.virt.is_empty() {
+            if virt.is_empty() {
                 continue;
             }
-            if lock(&inner.failures).contains_key(&i)
-                || matches!(inner.table.state(i), SegmentState::Missing { .. })
+            if lock(&inner.failures).contains_key(&p)
+                || matches!(inner.table.piece_state(p), SegmentState::Missing { .. })
             {
-                return Some(f.virt.start);
+                return Some(virt.start);
             }
         }
         None
     }
+}
+
+/// Morceaux à partir de celui qui contient `offset`, dans l'ordre de la ressource virtuelle :
+/// chaque segment précédé de son init s'il en change. Rien si `offset` n'est dans aucun morceau.
+fn pieces_from(table: &SegmentTable, offset: u64) -> impl Iterator<Item = Piece> + '_ {
+    let start = table.piece_at(offset);
+    let first_seg = match start {
+        Some(Piece::Seg(i)) => Some(i),
+        // Init : le 1er segment qui l'emploie le suit.
+        Some(Piece::Init(k)) => (0..table.len()).find(|&i| {
+            let f = table.fixed(i);
+            f.init == Some(k) && f.init_change
+        }),
+        None => None,
+    };
+    let lead = matches!(start, Some(Piece::Init(_)))
+        .then_some(start)
+        .flatten();
+    let segs = first_seg.map_or(0..0, |i| i..table.len());
+    lead.into_iter().chain(segs.flat_map(move |i| {
+        let f = table.fixed(i);
+        let init = f
+            .init
+            .filter(|_| f.init_change && Some(Piece::Seg(i)) != start)
+            .map(Piece::Init);
+        // L'init qui ouvre la suite est déjà rendu en tête.
+        let init = init.filter(|p| Some(*p) != start);
+        init.into_iter().chain(std::iter::once(Piece::Seg(i)))
+    }))
 }

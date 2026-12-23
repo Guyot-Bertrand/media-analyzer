@@ -189,13 +189,13 @@ fn raw_es_open_as_raw_es() {
         assert_eq!(
             f.videos(),
             vec![VideoTrack {
-                id: u32::from(ES_TRACK),
+                id: ES_TRACK,
                 codec,
                 program: None
             }],
             "{name}"
         );
-        let es = u32::from(ES_TRACK);
+        let es = ES_TRACK;
         assert_eq!(f.wait_first_frame().unwrap(), es, "{name}");
         let src = f.source(es).unwrap();
         assert!(!src.is_empty(), "{name}");
@@ -536,16 +536,22 @@ fn reader_can_open_other_locations_through_the_resolver() {
 #[test]
 fn registry_order_and_names() {
     let reg = Registry::mvp();
-    // M8a (Tâche 11) : le lecteur HLS (tête `#EXTM3U`) passe avant le TS et les ES bruts.
-    assert_eq!(reg.names(), vec!["hls", "ts", "raw-es"]);
+    // M8a (Tâche 11) : le lecteur HLS (tête `#EXTM3U`) passe avant le TS et les ES bruts ; M8b
+    // (Tâche 8) : le lecteur BMFF juste après lui.
+    assert_eq!(reg.names(), vec!["hls", "bmff", "ts", "raw-es"]);
     assert_eq!(
         reg.detect(b"\xEF\xBB\xBF#EXTM3U\n#EXT-X-VERSION:3\n"),
         Some((0, FormatKind::Other("hls")))
     );
+    let mp4 = std::fs::read(corpus_file("mp4_h264_aac")).unwrap();
+    assert_eq!(
+        reg.detect(&mp4),
+        Some((1, FormatKind::Bmff(ma_open::BmffKind::Mp4)))
+    );
     let ts = std::fs::read(corpus_file("ts_ref")).unwrap();
-    assert!(matches!(reg.detect(&ts), Some((1, FormatKind::Ts { .. }))));
+    assert!(matches!(reg.detect(&ts), Some((2, FormatKind::Ts { .. }))));
     let es = std::fs::read(corpus_file("es_hevc")).unwrap();
-    assert_eq!(reg.detect(&es), Some((2, FormatKind::RawEs(Codec::Hevc))));
+    assert_eq!(reg.detect(&es), Some((3, FormatKind::RawEs(Codec::Hevc))));
     assert_eq!(reg.detect(b"texte"), None);
     // Même placé en tête, le lecteur d'ES ne prend jamais un TS pour un ES brut (une seule règle
     // de synchronisation TS, celle de `ma_ts::detect_format`, sur toute la tête).

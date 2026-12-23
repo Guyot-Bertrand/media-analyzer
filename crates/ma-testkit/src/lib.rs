@@ -9,6 +9,8 @@
 //! - [`check_catalog`], [`check_syntax`], [`read_entries`] : cohérence des catalogues Fluent avec les messages déclarés,
 //!   et catalogues sans entrée illisible.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
+//! - [`bmff`] : écrivain et réécrivain ISO BMFF (MP4, MOV, fMP4) des corpus construits et des
+//!   fichiers fautifs.
 //! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
 //!   injectables ; binaire `test-http-server` pour les tests e2e.
 //! - [`shift_timestamps`] : décalage des PCR, PTS et DTS d'un TS (variantes HLS décalées).
@@ -22,6 +24,7 @@
 //! La source d'AU sur TS est celle du moteur, dans `ma-ts` ; la source de test « 1 PES = 1 AU »
 //! de M1 est retirée.
 
+pub mod bmff;
 mod catalog;
 mod conformance;
 mod corpus;
@@ -41,18 +44,19 @@ pub use conformance::{
     UnitFault, Verdict, compare_trace_file, for_each_public_stream, judge, stream_gaps,
 };
 pub use corpus::{
-    CorpusEntry, Expected, Gap, HlsFault, HlsLayout, HlsVariant, PublicStream, SyntaxExpected,
-    Zone, all, corpus_dir, corpus_file, corpus_file_if_present, manifest, public_file,
-    public_streams, require_vaapi,
+    CencInfo, CorpusEntry, EmsgExpected, Expected, FragmentFiles, Gap, HlsFault, HlsLayout,
+    HlsVariant, PublicStream, SyntaxExpected, TrackExpected, Zone, all, corpus_annex, corpus_dir,
+    corpus_file, corpus_file_if_present, manifest, public_file, public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};
 pub use memory::{reset_vm_hwm, vm_hwm};
 pub use oracle::{
-    ProbeFrame, ProbePacket, ProbeStreamPacket, ProbeVideoStream, TsduckEvent, TsduckPcr,
-    ffmpeg_es, ffmpeg_framemd5, ffprobe_frames, ffprobe_packets, ffprobe_stream_packets,
-    ffprobe_video_stream, private_corpus, tsduck_analyze, tsduck_continuity, tsduck_pcrextract,
-    tsduck_pcrverify, tsduck_pid_mean_rates, tsduck_pid_stats,
+    ProbeFrame, ProbePacket, ProbeStreamPacket, ProbeVideoStream, TOOL_TIMEOUT, TsduckEvent,
+    TsduckPcr, ffmpeg_es, ffmpeg_framemd5, ffmpeg_outputs, ffprobe_audio_rate, ffprobe_frames,
+    ffprobe_packets, ffprobe_stream_packets, ffprobe_video_stream, private_corpus, tool_available,
+    tsduck_analyze, tsduck_continuity, tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_mean_rates,
+    tsduck_pid_stats,
 };
 pub use trace::{
     TraceField, TraceGap, TraceReport, TraceUnit, annexb_units, compare_trace, parse_trace,

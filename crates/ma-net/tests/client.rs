@@ -118,8 +118,9 @@ fn no_range_falls_back_to_full_read() {
         assert_eq!(&buf[..n], &data[o..end]);
     }
     assert_eq!(gets(&server, "/a.ts"), 1, "{:?}", server.requests());
-    // Aucune requête Range : la ressource est servie depuis la copie.
-    assert!(server.requests().iter().all(|(_, _, r)| r.is_none()));
+    // Un seul GET (celui du 1er octet, auquel le serveur répond par la ressource entière) : les
+    // lectures sont servies depuis la copie.
+    assert_eq!(server.requests().len(), 2, "HEAD refusé puis un GET");
 }
 
 #[ma_trace::covers("NET.HTTP.02")]
@@ -206,7 +207,9 @@ fn unknown_length_read_stops_at_cap() {
 
 #[ma_trace::covers("NET.HTTP.02")]
 #[test]
-fn announced_length_over_cap_refused_before_get() {
+/// Longueur annoncée au-delà du plafond, `Range` ignoré : refus après une seule sonde `GET Range`
+/// d'un octet, dont le corps est abandonné (revue de la Tâche 21 ; avant : aucun `GET`).
+fn announced_length_over_cap_refused_after_one_byte_probe() {
     let dir = tempfile::tempdir().unwrap();
     let f = std::fs::File::create(dir.path().join("big.ts")).unwrap();
     f.set_len(MAX_UNRANGED_BYTES + 1).unwrap();
@@ -221,7 +224,7 @@ fn announced_length_over_cap_refused_before_get() {
             ..
         }
     ));
-    assert_eq!(gets(&server, "/big.ts"), 0, "{:?}", server.requests());
+    assert_eq!(gets(&server, "/big.ts"), 1, "{:?}", server.requests());
 }
 
 #[ma_trace::covers("NET.HTTP.03")]
@@ -548,21 +551,40 @@ fn head_404_is_not_a_fallback() {
     assert_eq!(gets(&server, "/absent.ts"), 0, "{:?}", server.requests());
 }
 
+/// Décision du porteur (2026-12-22, M8b Tâche 0b) : l'erreur montrée porte l'URL telle que
+/// saisie, identifiants et chaîne de requête compris ; les journaux techniques (`Debug`,
+/// `Display`) restent masqués.
 #[ma_trace::covers("NET.HTTP.06")]
 #[test]
-fn credentials_are_redacted_from_errors() {
+fn credentials_are_shown_in_errors_and_masked_in_logs() {
     let (_dir, server) = server_with("a.ts", &pattern(10));
-    let mut url = server.url("/absent.ts");
+    let mut url = server.url("/absent.ts?token=t0k");
     url.set_username("alice").unwrap();
     url.set_password(Some("secret")).unwrap();
     let err = client().get(&url, None, 100, &no_cancel()).unwrap_err();
     assert_eq!(err.kind, NetErrorKind::Status(404));
+    assert_eq!(err.url, url.as_str());
+    assert!(err.url.contains("alice:secret@") && err.url.contains("token=t0k"));
+    for log in [format!("{err:?}"), err.to_string()] {
+        assert!(!log.contains("alice") && !log.contains("secret"), "{log}");
+    }
+    // Converti en `IoError` (chemin de toutes les erreurs d'ouverture) : URL gardée entière,
+    // formes de journal masquées.
+    let io = IoError::from(err.clone());
+    assert!(matches!(&io, IoError::Net { url: u, .. } if u.contains("alice:secret@")));
+    for log in [format!("{io:?}"), io.to_string()] {
+        assert!(!log.contains("alice") && !log.contains("secret"), "{log}");
+    }
+    // Journal d'ouverture : la source ouverte avec `user:pass@` ne les écrit pas.
+    let mut url = server.url("/a.ts");
+    url.set_username("alice").unwrap();
+    url.set_password(Some("secret")).unwrap();
+    let src = HttpSource::open(client(), url, Arc::default()).unwrap();
+    let log = format!("{src:?}");
     assert!(
-        !err.url.contains("alice") && !err.url.contains("secret"),
-        "{}",
-        err.url
+        log.contains("/a.ts") && !log.contains("alice") && !log.contains("secret"),
+        "{log}"
     );
-    assert!(!err.to_string().contains("secret"));
 }
 
 #[ma_trace::covers("NET.HTTP.03", "NET.HTTP.06")]
@@ -711,4 +733,118 @@ fn bad_redirects_are_typed_errors() {
         assert_eq!(err.kind, NetErrorKind::Protocol, "{path} : {err:?}");
         assert_eq!(gets(&server, path), 1, "{path}");
     }
+}
+
+/// Serveur qui lit les plages mais refuse `HEAD`, ou n'annonce pas la longueur au `HEAD` (bug du
+/// porteur, M8b Tâche 21 : TS de 773 Mo ouvert par URL refusé « trop grand pour être lu d'un
+/// bloc ») : la longueur vient du `Content-Range` d'un `GET` du 1er octet, les lectures se font
+/// par plage, sans copie en mémoire.
+#[ma_trace::covers("NET.HTTP.01", "NET.HTTP.02")]
+#[test]
+fn ranges_without_head_or_length_read_by_range() {
+    let dir = tempfile::tempdir().unwrap();
+    // Fichier creux au-delà du plafond de la copie en mémoire, avec un motif en tête et en queue.
+    let len = MAX_UNRANGED_BYTES + (8 << 20);
+    let data = pattern(4096);
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(dir.path().join("big.ts")).unwrap();
+        f.set_len(len).unwrap();
+        f.write_all(&data).unwrap();
+        f.seek(SeekFrom::Start(len - 4096)).unwrap();
+        f.write_all(&data).unwrap();
+    }
+    let server = TestServer::start(dir.path().to_path_buf());
+    for (path, fault) in [("/big.ts", Fault::NoHead), ("/big.ts", Fault::NoLength)] {
+        server.clear_faults(path);
+        server.fault(path, fault.clone());
+        let src = HttpSource::open(client(), server.url(path), Arc::default())
+            .unwrap_or_else(|e| panic!("{fault:?} : {e:?}"));
+        assert_eq!(src.len(), len, "{fault:?}");
+        assert!(!src.is_in_memory(), "{fault:?}");
+        let mut buf = vec![0u8; 4096];
+        assert_eq!(src.read_at(0, &mut buf).unwrap(), 4096);
+        assert_eq!(buf, data, "{fault:?}");
+        assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
+        assert_eq!(buf, data, "{fault:?}");
+    }
+}
+
+/// Revue de la Tâche 21 : `HEAD` complet (longueur) mais sans `Accept-Ranges`, ressource au-delà
+/// du plafond de la copie en mémoire. Un serveur qui lit `Range` sans l'annoncer est lu par
+/// plages (sonde `GET Range` d'un octet) ; un serveur qui ignore `Range` (type
+/// `python -m http.server`) est refusé `TooLarge` sans lire la ressource (corps abandonné après
+/// un octet).
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn length_without_accept_ranges_probes_range_beyond_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let len = MAX_UNRANGED_BYTES + (8 << 20);
+    let data = pattern(4096);
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(dir.path().join("big.ts")).unwrap();
+        f.set_len(len).unwrap();
+        f.write_all(&data).unwrap();
+        f.seek(SeekFrom::Start(len - 4096)).unwrap();
+        f.write_all(&data).unwrap();
+    }
+    let server = TestServer::start(dir.path().to_path_buf());
+    server.fault("/big.ts", Fault::NoAcceptRanges);
+    let src = HttpSource::open(client(), server.url("/big.ts"), Arc::default()).unwrap();
+    assert_eq!(src.len(), len);
+    assert!(!src.is_in_memory());
+    let mut buf = vec![0u8; 4096];
+    assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
+    assert_eq!(buf, data);
+    // Revue finale (engine m2) : plage servie sans longueur entière (`bytes 0-0/*`) : la
+    // longueur du `HEAD` sert, lectures par plage, jamais `TooLarge`.
+    server.clear_faults("/big.ts");
+    server.fault("/big.ts", Fault::NoTotal);
+    let src = HttpSource::open(client(), server.url("/big.ts"), Arc::default())
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(src.len(), len);
+    assert!(!src.is_in_memory());
+    assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
+    assert_eq!(buf, data);
+    // `Range` ignoré : refus, sans lecture de la ressource.
+    server.clear_faults("/big.ts");
+    server.fault("/big.ts", Fault::NoRange);
+    let t = Instant::now();
+    let Err(err) = HttpSource::open(client(), server.url("/big.ts"), Arc::default()) else {
+        panic!("TooLarge attendu");
+    };
+    assert!(
+        matches!(
+            err,
+            IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+}
+
+/// Tête d'une ressource servie sans lecture partielle : le début du corps, la suite abandonnée,
+/// jamais `TooLarge` (reconnaissance d'un manifeste à l'ouverture d'une URL, M8b Tâche 21).
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn prefix_of_unranged_resource() {
+    let data = pattern(200_000);
+    let (_dir, server) = server_with("a.ts", &data);
+    server.fault("/a.ts", Fault::NoRange);
+    let (body, whole) = client()
+        .get_range_or_prefix(&server.url("/a.ts"), 0..16, &no_cancel())
+        .unwrap();
+    assert!(whole);
+    assert_eq!(body, data[..16]);
+    // Serveur qui lit les plages : la plage seule.
+    server.clear_faults("/a.ts");
+    let (body, whole) = client()
+        .get_range_or_prefix(&server.url("/a.ts"), 100..116, &no_cancel())
+        .unwrap();
+    assert!(!whole);
+    assert_eq!(body, data[100..116]);
 }

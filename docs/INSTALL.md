@@ -122,6 +122,17 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
 - **Lancer** : entrée « Media Analyzer » du menu des applications, ou `media-analyzer` dans un
   terminal. L'application s'ouvre dans sa propre fenêtre ; aucun port n'est ouvert, aucun
   navigateur n'est lancé.
+- **Formats lus** :
+  - MPEG-TS et TTS (paquets de 188, 204 ou 208 octets, SPTS et MPTS : `.ts`, `.m2ts`, `.mts`,
+    `.tts`, `.trp`) ;
+  - flux élémentaires bruts H.264, HEVC, MPEG-2 Video (`.h264`, `.264`, `.avc`, `.h265`, `.265`,
+    `.hevc`, `.m2v`, `.mpv`) ;
+  - ISO BMFF : MP4, MOV, M4A, fMP4 et CMAF (`.mp4`, `.mov`, `.m4a`, `.m4v`, `.cmfv`, `.cmfa`),
+    vidéo H.264 ou HEVC ; un fragment seul (`.m4s`) s'ouvre sans image, puis avec son segment
+    d'initialisation (proposé s'il est dans le même dossier, ou désigné : Ctrl+I) ; l'onglet
+    Boîtes montre l'arbre des boîtes ; un contenu chiffré (CENC) est signalé, ses images ne sont
+    pas décodées ;
+  - HLS par URL (ou playlist locale) : variantes en TS ou en fMP4/CMAF (`EXT-X-MAP`).
 - **Ouvrir un fichier** :
   - bouton « Ouvrir… » : dialogue d'ouverture du système ;
   - glisser-déposer un fichier dans la fenêtre (un dossier est refusé avec un message ; de
@@ -129,14 +140,24 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   - en ligne de commande : `media-analyzer chemin/du/fichier.ts` ;
   - depuis le gestionnaire de fichiers : clic droit sur un fichier MPEG-TS (`.ts`), « Ouvrir
     avec », « Media Analyzer » (l'entrée du menu déclare les types `video/mp2t`).
-- **Ouvrir une URL** (source HLS servie en HTTP ou HTTPS) : menu Fichier, « Ouvrir une URL… »
-  (Ctrl+U), ou le lien de l'écran d'accueil. Saisir l'adresse de la playlist maître ou d'une
-  playlist média (`https://exemple.invalid/live/master.m3u8`, par exemple) ; l'arbre montre les
-  variantes et les rendus du manifeste, et « Analyser » (ou un double-clic) analyse une variante.
+- **Ouvrir une URL** (source HLS, ou fichier TS ou MP4, servi en HTTP ou HTTPS) : menu Fichier,
+  « Ouvrir une URL… » (Ctrl+U), ou le lien de l'écran d'accueil. Saisir l'adresse de la playlist
+  maître ou d'une playlist média (`https://exemple.invalid/live/master.m3u8`, par exemple) ; l'arbre
+  montre les variantes et les rendus du manifeste, et « Analyser » (ou un double-clic) analyse une
+  variante. Un fichier (`https://exemple.invalid/media/essai.ts`) est lu par plages (`Range`) ; un
+  serveur qui ne lit pas les plages ne sert qu'un fichier de 64 Mio au plus (lu d'un bloc, en
+  mémoire) : au-delà, télécharger le fichier et l'ouvrir en local.
   Les segments téléchargés sont gardés dans le cache du dossier de travail (taille maximale :
   Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
   sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués
   « reconstitué » dans les onglets Segments et Manifeste.
+- **Identifiants dans l'URL** : une URL saisie avec un utilisateur et un mot de passe
+  (`https://demo:motdepasse@exemple.invalid/live/master.m3u8`) ou un jeton dans sa chaîne de requête
+  (URL signée) est montrée telle quelle partout (outil de diagnostic) : titre, arbre, messages,
+  manifeste, copie, exports. Elle est gardée entière dans les fichiers récents et se rouvre sans
+  ressaisie. Pour ne pas garder l'utilisateur et le mot de passe dans les récents, cocher Réglages ›
+  Réseau, « Ne pas mémoriser les identifiants dans les récents » (la chaîne de requête reste
+  gardée). Les journaux techniques les masquent.
 - **HTTPS et certificats** : les certificats des serveurs sont vérifiés avec les autorités du
   système (paquet `ca-certificates`, dépendance du paquet). Pour un serveur de laboratoire signé
   par une autorité privée ou auto-signé, déclarer son fichier PEM dans Réglages › Réseau,

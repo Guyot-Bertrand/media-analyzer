@@ -515,11 +515,18 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     };
     crate::proc::install_stop_handler()?;
     let before = git_state(root)?;
-    let (window, software) = if wanted.iter().any(|r| !probes(r).is_empty()) {
+    let (window, software) = if wanted.iter().any(|r| needs_window(r)) {
         run_window(root, args.screen, &wanted)?
     } else {
         (None, None)
     };
+    let engine = if wanted.iter().any(|r| needs_engine(r)) {
+        run_engine(root)?
+    } else {
+        None
+    };
+    // Séries du banc du moteur jointes à celles de la fenêtre (mêmes noms de critères).
+    let joined = join_series(window.as_ref(), engine.as_ref());
     let after = git_state(root)?;
     let (commit, dirty, why) = final_state(&before, &after);
     if let Some(why) = why {
@@ -527,7 +534,7 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     }
     let results: Vec<MeasureResult> = wanted
         .iter()
-        .flat_map(|r| window_results(window.as_ref(), software.as_ref(), r))
+        .flat_map(|r| window_results(joined.as_ref(), software.as_ref(), r))
         .collect();
     let file = MeasureFile {
         commit,
@@ -701,6 +708,236 @@ fn run_window(
             .and_then(|t| serde_json::from_str(&t).ok())
     };
     Ok((read("window.json"), read(SOFTWARE_WINDOW)))
+}
+
+/// Exécutions entrelacées de chaque fichier du banc du moteur (méthode de
+/// `docs/17-mesures-m8-0.md` §1) : médiane retenue.
+const ENGINE_RUNS: usize = 3;
+/// Série du banc du moteur : `mp4_long` (1re image, indexation, navigation).
+const MP4_LONG: &str = "engine:mp4_long";
+/// Série du banc du moteur : variante 0 de `hls_cmaf` (navigation, segments en cache).
+const CMAF_V0: &str = "engine:hls_cmaf:v0";
+/// Limite d'une exécution de `session_bench` (fichier de 773 Mo indexé, 100 sauts, 400 pas).
+const ENGINE_RUN_LIMIT: Duration = Duration::from_mins(20);
+
+/// L'exigence a des critères du banc de la fenêtre.
+fn needs_window(req: &str) -> bool {
+    probes(req)
+        .iter()
+        .any(|p| !matches!(p, Probe::Value(v) if v.engine))
+}
+
+/// L'exigence a des critères du banc du moteur ([`run_engine`]).
+fn needs_engine(req: &str) -> bool {
+    probes(req)
+        .iter()
+        .any(|p| matches!(p, Probe::Value(v) if v.engine))
+}
+
+/// Séries de la fenêtre et du moteur réunies (`series`), les autres clés de la fenêtre gardées
+/// (`uhdMode`, taille de l'écran) ; `None` si aucun banc n'a tourné.
+fn join_series(
+    window: Option<&serde_json::Value>,
+    engine: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let mut out = window
+        .cloned()
+        .or_else(|| engine.map(|_| serde_json::json!({ "series": [] })))?;
+    if let Some(extra) = engine
+        .and_then(|e| e.get("series"))
+        .and_then(|s| s.as_array())
+    {
+        if let Some(series) = out.get_mut("series").and_then(|s| s.as_array_mut()) {
+            series.extend(extra.iter().cloned());
+        } else {
+            out["series"] = serde_json::Value::Array(extra.clone());
+        }
+    }
+    Some(out)
+}
+
+/// Médiane (valeur du milieu des valeurs triées ; moyenne des deux du milieu pour un nombre
+/// pair) ; `None` sans valeur.
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.retain(|x| x.is_finite());
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(v[n / 2]),
+        _ => Some(f64::midpoint(v[n / 2 - 1], v[n / 2])),
+    }
+}
+
+/// Scénario `name` d'une sortie de `session_bench` (`scenarios[]`).
+fn scenario<'a>(run: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+    run.get("scenarios")?
+        .as_array()?
+        .iter()
+        .find(|s| s.get("name").and_then(|n| n.as_str()) == Some(name))
+}
+
+/// Série de navigation tirée des exécutions `runs` d'un fichier (sorties de `session_bench`) :
+/// médianes de la 1re image, de l'indexation et de chaque statistique des sauts (`jump`), pas
+/// avant (`next`) et arrière (`prev`) ; `n` : le plus petit nombre de mesures d'une exécution ;
+/// `runs` : exécutions complètes ; `loads` : charge à 1 min relevée avant chaque paire.
+fn nav_series(name: &str, runs: &[serde_json::Value], loads: &[f64]) -> serde_json::Value {
+    let pick =
+        |f: &dyn Fn(&serde_json::Value) -> Option<f64>| median(runs.iter().filter_map(f).collect());
+    let stat = |scen: &'static str, field: &'static str| {
+        pick(&move |r: &serde_json::Value| scenario(r, scen)?.get(field)?.as_f64())
+    };
+    let n = |scen: &'static str| {
+        runs.iter()
+            .map(|r| {
+                scenario(r, scen)
+                    .and_then(|s| s.get("n"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+            })
+            .min()
+            .unwrap_or(0)
+    };
+    serde_json::json!({
+        "name": name,
+        "runs": runs.len(),
+        "loads": loads,
+        "decodeMode": runs.first().and_then(|r| r.get("decode_mode")).cloned(),
+        "firstFrameMs": pick(&|r| r.get("progressive")?.get("first_frame_ms")?.as_f64()),
+        "indexMs": pick(&|r| r.get("progressive")?.get("index_ms")?.as_f64()),
+        "jump": { "p95": stat("jump", "p95_ms"), "n": n("jump") },
+        "next": { "p95": stat("step_forward", "p95_ms"), "n": n("step_forward") },
+        "prev": {
+            "p95": stat("step_backward", "p95_ms"),
+            "max": stat("step_backward", "max_ms"),
+            "n": n("step_backward"),
+        },
+    })
+}
+
+/// Séries du banc du moteur : `mp4_long` (avec `indexPctOfTs`, indexation de `mp4_long` en % de
+/// celle de `ts_cbr25_loop`, médianes), `ts_cbr25_loop` et la variante 0 de `hls_cmaf`.
+fn engine_series(
+    mp4: &[serde_json::Value],
+    ts: &[serde_json::Value],
+    cmaf: &[serde_json::Value],
+    loads: &[f64],
+) -> serde_json::Value {
+    let mut mp4_s = nav_series(MP4_LONG, mp4, loads);
+    let ts_s = nav_series("engine:ts_cbr25_loop", ts, loads);
+    let pct = match (mp4_s["indexMs"].as_f64(), ts_s["indexMs"].as_f64()) {
+        (Some(a), Some(b)) if b > 0.0 => Some(round3(a / b * 100.0)),
+        _ => None,
+    };
+    mp4_s["indexPctOfTs"] = serde_json::json!(pct);
+    // Le rapport ne vaut que si les deux fichiers ont toutes leurs exécutions.
+    if ts.len() < mp4.len() {
+        mp4_s["runs"] = serde_json::json!(ts.len());
+    }
+    serde_json::json!({ "series": [mp4_s, ts_s, nav_series(CMAF_V0, cmaf, loads)] })
+}
+
+/// Charge à 1 min (`/proc/loadavg`), relevée avant chaque paire ; jamais de reprise pour
+/// cause de charge (machine partagée).
+fn load_1min() -> f64 {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|t| t.split_whitespace().next()?.parse().ok())
+        .unwrap_or(f64::NAN)
+}
+
+/// Banc du moteur (M8b, Tâche 21) : `session_bench` (release, [`TARGET`]), scénario de
+/// navigation, [`ENGINE_RUNS`] fois sur `mp4_long`, `ts_cbr25_loop` et la variante 0 de
+/// `hls_cmaf`, entrelacés (mp4, ts, cmaf, mp4…) ; charge à 1 min relevée avant chaque paire.
+/// Espace de travail jetable sous [`TARGET`], retiré à la fin. Une exécution en échec est dite et
+/// ne compte pas (ses critères manquent si aucune ne passe). Sorties brutes : `raw/engine/`.
+fn run_engine(root: &Path) -> anyhow::Result<Option<serde_json::Value>> {
+    let corpus = std::env::var_os("MA_CORPUS_DIR")
+        .map_or_else(|| root.join("corpus/generated"), std::path::PathBuf::from);
+    let (mp4, ts, cmaf) = (
+        corpus.join("mp4_long.mp4"),
+        corpus.join("ts_cbr25_loop.ts"),
+        corpus.join("hls_cmaf/master.m3u8"),
+    );
+    for f in [&mp4, &ts, &cmaf] {
+        anyhow::ensure!(
+            f.is_file(),
+            "{} absent : lancer cargo xtask corpus gen --big",
+            f.display()
+        );
+    }
+    let (version, feature) = crate::ci::libavcodec_feature()?;
+    println!("==> banc du moteur : session_bench (release), libavcodec {version}");
+    let ffmpeg_env = crate::ci::ffmpeg_link_env(crate::ci::embedded_ffmpeg()?.as_deref());
+    let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    build
+        .args(["build", "--release", "-p", "ma-engine", "--example"])
+        .arg("session_bench")
+        .arg("--features")
+        .arg(format!("ma-ffmpeg/{feature}"))
+        .arg("--target-dir")
+        .arg(root.join(TARGET))
+        .envs(ffmpeg_env)
+        .current_dir(root);
+    anyhow::ensure!(
+        crate::proc::run_limited("cargo build session_bench", &mut build, CARGO_BUILD_LIMIT)?,
+        "échec de la construction de session_bench"
+    );
+    let bin = root.join(TARGET).join("release/examples/session_bench");
+    let raw = root.join(RAW).join("engine");
+    let work = root.join(TARGET).join("engine-work");
+    for d in [&raw, &work] {
+        if d.exists() {
+            std::fs::remove_dir_all(d)?;
+        }
+        std::fs::create_dir_all(d)?;
+    }
+    let run = |file: &Path,
+               variant: Option<u32>,
+               out: &Path|
+     -> anyhow::Result<Option<serde_json::Value>> {
+        let mut c = Command::new(&bin);
+        c.arg("--file").arg(file).arg("--json").arg(out);
+        if let Some(v) = variant {
+            c.args(["--variant", &v.to_string()]);
+        }
+        c.env("MA_WORK_DIR", &work).current_dir(root);
+        let name = format!("session_bench {}", out.display());
+        if !crate::proc::run_limited(&name, &mut c, ENGINE_RUN_LIMIT)? {
+            eprintln!("{name} : échec, exécution non comptée");
+            return Ok(None);
+        }
+        Ok(std::fs::read_to_string(out)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok()))
+    };
+    let (mut m, mut t, mut c, mut loads) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for k in 0..ENGINE_RUNS {
+        let load = load_1min();
+        println!(
+            "==> exécution {} / {ENGINE_RUNS} (charge à 1 min : {load})",
+            k + 1
+        );
+        loads.push(load);
+        m.extend(run(&mp4, None, &raw.join(format!("mp4_long-{k}.json")))?);
+        t.extend(run(
+            &ts,
+            None,
+            &raw.join(format!("ts_cbr25_loop-{k}.json")),
+        )?);
+        c.extend(run(
+            &cmaf,
+            Some(0),
+            &raw.join(format!("hls_cmaf-v0-{k}.json")),
+        )?);
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    let series = engine_series(&m, &t, &c, &loads);
+    std::fs::write(
+        raw.join("engine.json"),
+        serde_json::to_string_pretty(&series)? + "\n",
+    )?;
+    Ok(Some(series))
 }
 
 /// Banc OTT : serveur HTTP de test (release, dans [`TARGET`]) et corpus de mesure
@@ -1043,6 +1280,9 @@ struct Value {
     /// Critère de la passe en décodage logiciel : lu dans `window-software.json`, manquant si
     /// cette passe n'a pas décodé en logiciel.
     software: bool,
+    /// Critère du banc du moteur ([`run_engine`], `session_bench`) : ses séries sont jointes à
+    /// celles de la fenêtre ; il ne fait pas lancer le banc de la fenêtre.
+    engine: bool,
 }
 
 impl Value {
@@ -1064,6 +1304,7 @@ impl Value {
             gates: &[],
             hardware: false,
             software: false,
+            engine: false,
         }
     }
 
@@ -1092,6 +1333,13 @@ impl Value {
     const fn software(self) -> Self {
         Value {
             software: true,
+            ..self
+        }
+    }
+
+    const fn engine(self) -> Self {
+        Value {
+            engine: true,
             ..self
         }
     }
@@ -1348,6 +1596,89 @@ fn ott_values(req: &str) -> Vec<Value> {
     }
 }
 
+/// Critères du banc du moteur (M8b, Tâche 21 ; [`run_engine`]) : `session_bench`, scénario de
+/// navigation (1re image demandée dès `Ready`, indexation, 100 sauts, pas avant et arrière),
+/// [`ENGINE_RUNS`] exécutions entrelacées, médiane retenue :
+/// - PERF.MP4.OPEN.01 : 1re image de `mp4_long` sous 1 s ; indexation de `mp4_long` sous 10 % de
+///   celle de `ts_cbr25_loop` (même contenu, en TS).
+/// - PERF.MP4.NAV.01 : seuils du MVP (PERF.SEEK.01 : sauts p95 sous 500 ms ; PERF.STEP.01 : pas
+///   avant p95 sous 100 ms ; PERF.STEP.02 : pas arrière p95 sous 100 ms et max sous 250 ms) sur
+///   `mp4_long` et sur la variante 0 de `hls_cmaf` (segments en cache après l'indexation ; 250
+///   images : 123 pas par sens). Le banc compte les pas après le 1er (`first_ms`, à part) : 199
+///   pour 200 pas sur `mp4_long`. Le banc contrôle le numéro incrusté de chaque image et s'arrête au
+///   premier écart : une série publiée n'a aucune image fausse.
+fn mp4_values(req: &str) -> Vec<Value> {
+    // Médiane de [`ENGINE_RUNS`] exécutions, comme PERF.MP4.OPEN.01 : une série plus courte manque
+    // (le compte par statistique, `count`, porte déjà sur les mesures d'une exécution).
+    #[allow(clippy::cast_precision_loss)]
+    const RUNS: &[Gate] = &[Gate::AtLeast("runs", ENGINE_RUNS as f64)];
+    let nav = |series: &'static str, steps: u64| {
+        [
+            Value::new(series, "jump.p95", "", "ms", Some(500.0))
+                .count("jump.n", 100)
+                .gates(RUNS),
+            Value::new(series, "next.p95", "", "ms", Some(100.0))
+                .count("next.n", steps)
+                .gates(RUNS),
+            Value::new(series, "prev.p95", "", "ms", Some(100.0))
+                .count("prev.n", steps)
+                .gates(RUNS),
+            Value::new(series, "prev.max", "", "ms", Some(250.0))
+                .count("prev.n", steps)
+                .gates(RUNS),
+        ]
+    };
+    let named = |mut v: [Value; 4], names: [&'static str; 4]| {
+        for (v, n) in v.iter_mut().zip(names) {
+            v.name = n;
+        }
+        v.map(Value::engine)
+    };
+    match req {
+        "PERF.MP4.OPEN.01" => vec![
+            Value::new(
+                MP4_LONG,
+                "firstFrameMs",
+                "mp4_long première image (médiane de 3)",
+                "ms",
+                Some(1000.0),
+            )
+            .count("runs", ENGINE_RUNS as u64)
+            .engine(),
+            Value::new(
+                MP4_LONG,
+                "indexPctOfTs",
+                "mp4_long indexation, en % de celle de ts_cbr25_loop (médianes de 3)",
+                "%",
+                Some(10.0),
+            )
+            .count("runs", ENGINE_RUNS as u64)
+            .engine(),
+        ],
+        "PERF.MP4.NAV.01" => named(
+            nav(MP4_LONG, 199),
+            [
+                "mp4_long:jump p95 (PERF.SEEK.01)",
+                "mp4_long:next p95 (PERF.STEP.01)",
+                "mp4_long:prev p95 (PERF.STEP.02)",
+                "mp4_long:prev max (PERF.STEP.02)",
+            ],
+        )
+        .into_iter()
+        .chain(named(
+            nav(CMAF_V0, 100),
+            [
+                "hls_cmaf:v0:jump p95, segments en cache (PERF.SEEK.01)",
+                "hls_cmaf:v0:next p95, segments en cache (PERF.STEP.01)",
+                "hls_cmaf:v0:prev p95, segments en cache (PERF.STEP.02)",
+                "hls_cmaf:v0:prev max, segments en cache (PERF.STEP.02)",
+            ],
+        ))
+        .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Critères de la passe en décodage logiciel (Tâche 15a), lus dans `window-software.json` : même
 /// fichier `uhd_big`, mêmes séries que la passe matérielle, instance relancée avec
 /// `video.hw_decode = off`. PERF.SEEK.01 (2e critère) : 100 sauts, même graine, p95 publié sans
@@ -1453,6 +1784,7 @@ fn probes(req: &str) -> Vec<Probe> {
         _ => task14_values(req)
             .into_iter()
             .chain(ott_values(req))
+            .chain(mp4_values(req))
             .map(Probe::Value)
             .collect(),
     };
@@ -2897,18 +3229,10 @@ mod tests {
         );
     }
 
-    /// Exigences mesurées du lot validées avant leur banc : leurs bancs arrivent en M8b
-    /// (plan `2026-12-21-m8b-mp4.md`, Tâche 21, qui retire cette liste).
-    const BENCH_IN_M8B: [&str; 2] = ["PERF.MP4.NAV.01", "PERF.MP4.OPEN.01"];
-
     #[test]
     fn every_measured_requirement_has_a_bench_and_its_results_are_the_expected_criteria() {
         let (w, sw) = (window_t14(), window_sw());
-        for req in measured_reqs(&crate::repo_root())
-            .unwrap()
-            .into_iter()
-            .filter(|r| !BENCH_IN_M8B.contains(&r.as_str()))
-        {
+        for req in measured_reqs(&crate::repo_root()).unwrap() {
             let got: Vec<(String, Option<f64>)> = window_results(Some(&w), Some(&sw), &req)
                 .into_iter()
                 .map(|r| (r.name, r.threshold))
@@ -3113,13 +3437,96 @@ mod tests {
         assert_eq!(got(&slow, "PERF.OTT.SEEK.01")[0].2, Verdict::Failed);
     }
 
+    /// Sortie de `session_bench` (scénario de navigation) réduite aux champs lus.
+    fn bench_run(
+        first: f64,
+        index: f64,
+        jump: f64,
+        next: f64,
+        prev: (f64, f64),
+        n: u64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "decode_mode": "Hardware",
+            "progressive": { "first_frame_ms": first, "index_ms": index },
+            "scenarios": [
+                { "name": "jump", "n": 100, "p95_ms": jump, "max_ms": jump },
+                { "name": "step_forward", "n": n, "p95_ms": next, "max_ms": next },
+                { "name": "step_backward", "n": n, "p95_ms": prev.0, "max_ms": prev.1 },
+            ],
+        })
+    }
+
     #[test]
-    fn measured_requirements_are_the_nine() {
+    fn engine_bench_takes_medians_and_judges_mp4_criteria() {
+        assert!(!needs_window("PERF.MP4.OPEN.01") && needs_engine("PERF.MP4.OPEN.01"));
+        assert!(!needs_window("PERF.MP4.NAV.01") && needs_engine("PERF.MP4.NAV.01"));
+        assert!(needs_window("PERF.SEEK.01") && !needs_engine("PERF.SEEK.01"));
+        let mp4 = [
+            bench_run(300.0, 900.0, 40.0, 5.0, (6.0, 30.0), 199),
+            bench_run(500.0, 1100.0, 60.0, 7.0, (8.0, 50.0), 200),
+            bench_run(400.0, 1000.0, 50.0, 6.0, (7.0, 40.0), 200),
+        ];
+        let ts = [
+            bench_run(100.0, 20_000.0, 1.0, 1.0, (1.0, 1.0), 200),
+            bench_run(100.0, 21_000.0, 1.0, 1.0, (1.0, 1.0), 200),
+            bench_run(100.0, 19_000.0, 1.0, 1.0, (1.0, 1.0), 200),
+        ];
+        let cmaf = [
+            bench_run(30.0, 40.0, 11.0, 0.5, (0.6, 12.0), 123),
+            bench_run(31.0, 41.0, 12.0, 0.6, (0.7, 13.0), 123),
+            bench_run(29.0, 39.0, 10.0, 0.4, (0.5, 11.0), 123),
+        ];
+        let engine = engine_series(&mp4, &ts, &cmaf, &[0.5, 0.7, 0.6]);
+        let joined = join_series(None, Some(&engine)).unwrap();
+        let open = window_results(Some(&joined), None, "PERF.MP4.OPEN.01");
+        assert_eq!(open[0].value, Some(400.0));
+        assert_eq!(open[0].verdict, Verdict::Passed);
+        // 1 000 ms sur 20 000 ms : 5 %.
+        assert_eq!(open[1].value, Some(5.0));
+        assert_eq!(open[1].verdict, Verdict::Passed);
+        let nav = window_results(Some(&joined), None, "PERF.MP4.NAV.01");
+        let values: Vec<Option<f64>> = nav.iter().map(|r| r.value).collect();
+        assert_eq!(
+            values,
+            [
+                Some(50.0),
+                Some(6.0),
+                Some(7.0),
+                Some(40.0),
+                Some(11.0),
+                Some(0.5),
+                Some(0.6),
+                Some(12.0)
+            ]
+        );
+        assert!(nav.iter().all(|r| r.verdict == Verdict::Passed));
+        // Fenêtre lancée aussi : ses séries sont gardées, celles du moteur ajoutées.
+        let w = serde_json::json!({ "uhdMode": "hardware", "series": [{ "name": "x" }] });
+        let both = join_series(Some(&w), Some(&engine)).unwrap();
+        assert_eq!(both["series"].as_array().unwrap().len(), 4);
+        assert_eq!(both["uhdMode"], "hardware");
+        // Exécutions manquantes : critères manquants (moins de trois exécutions).
+        let short = engine_series(&mp4[..2], &ts[..2], &cmaf[..1], &[0.5]);
+        let short = join_series(None, Some(&short)).unwrap();
+        for req in ["PERF.MP4.OPEN.01", "PERF.MP4.NAV.01"] {
+            assert!(
+                window_results(Some(&short), None, req)
+                    .iter()
+                    .all(|r| r.verdict == Verdict::Missing),
+                "{req}"
+            );
+        }
+        assert_eq!(median(vec![3.0, 1.0, 2.0, 4.0]), Some(2.5));
+        assert_eq!(median(Vec::new()), None);
+    }
+
+    #[test]
+    fn measured_requirements_are_the_thirteen() {
         let reqs = measured_reqs(&crate::repo_root()).unwrap();
         assert_eq!(
             reqs.iter()
                 .map(String::as_str)
-                .filter(|r| !BENCH_IN_M8B.contains(r))
                 .collect::<std::collections::BTreeSet<_>>(),
             [
                 "PERF.OPEN.01",
@@ -3134,6 +3541,9 @@ mod tests {
                 // M8a, Tâche 20 : banc `@ott`.
                 "PERF.OTT.OPEN.01",
                 "PERF.OTT.SEEK.01",
+                // M8b, Tâche 21 : banc du moteur (`session_bench`).
+                "PERF.MP4.OPEN.01",
+                "PERF.MP4.NAV.01",
             ]
             .into_iter()
             .collect()

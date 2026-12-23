@@ -48,7 +48,10 @@ pub(crate) const TS_READER: &str = "ts";
 pub(crate) const RAW_ES_READER: &str = "raw-es";
 
 /// Lecteur des passes de fond : `direct`, enveloppé par `wrap` s'il est donné.
-fn background(wrap: Option<&BackgroundReader>, direct: Arc<dyn ReadAt>) -> Arc<dyn ReadAt> {
+pub(crate) fn background(
+    wrap: Option<&BackgroundReader>,
+    direct: Arc<dyn ReadAt>,
+) -> Arc<dyn ReadAt> {
     match wrap {
         Some(w) => w(direct),
         None => direct,
@@ -63,7 +66,7 @@ const CLOSE_CHECK: Duration = Duration::from_millis(100);
 /// `Some(piste)`, ou `None` à l'échéance ou à la fin sans image) et `ended` (fin de la passe
 /// d'indexation, lue **avant** chaque attente : vue, aucune image ne viendra plus ⇒ `NoVideo`).
 /// Le média fermé pendant l'attente rend `Abandoned` au plus une tranche plus tard.
-fn first_frame(
+pub(crate) fn first_frame(
     closed: &AtomicBool,
     ended: impl Fn() -> bool,
     wait: impl Fn(Duration) -> Result<Option<u32>, IndexError>,
@@ -83,7 +86,7 @@ fn first_frame(
 
 /// Issue d'une attente : un média fermé pendant l'attente rend `Abandoned`, quel que soit le
 /// résultat (course entre `close` et `wait_first_frame`).
-fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, OpenError> {
+pub(crate) fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, OpenError> {
     if closed.load(Ordering::SeqCst) {
         Err(OpenError::Abandoned)
     } else {
@@ -92,7 +95,7 @@ fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, Open
 }
 
 /// Niveau de syntaxe de l'indexation pour le lancement `launch` du contrôle.
-fn syntax_level(launch: Launch) -> SyntaxLevel {
+pub(crate) fn syntax_level(launch: Launch) -> SyntaxLevel {
     match launch {
         Launch::WithIndex => SyntaxLevel::Full,
         Launch::OnDemand => SyntaxLevel::IndexOnly,
@@ -769,14 +772,14 @@ impl MediaFile for EsMedia {
 
     fn videos(&self) -> Vec<VideoTrack> {
         vec![VideoTrack {
-            id: u32::from(ES_TRACK),
+            id: ES_TRACK,
             codec: self.file.codec(),
             program: None,
         }]
     }
 
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
-        (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.source()) as Arc<dyn AuSource>)
+        (video == ES_TRACK).then(|| Arc::new(self.file.source()) as Arc<dyn AuSource>)
     }
 
     fn progress(&self) -> Progress {
@@ -797,7 +800,7 @@ impl MediaFile for EsMedia {
     /// clé interne de l'image (`decode_idx × ES_PTS_STEP`, jamais un horodatage : spec M2b §10.2,
     /// C25) et `duration` son pas.
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
-        if video != u32::from(ES_TRACK) {
+        if video != ES_TRACK {
             return Err(AlignError::UnknownVideo);
         }
         let index = self.file.index();
@@ -832,7 +835,7 @@ impl MediaFile for EsMedia {
 
     /// `offset` : début de l'entrée ; ni paquet, ni horodatage (ordre de décodage seul).
     fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
-        if video != u32::from(ES_TRACK) {
+        if video != ES_TRACK {
             return Ok(None);
         }
         let index = self.file.index();
@@ -866,11 +869,11 @@ impl MediaFile for EsMedia {
     }
 
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
-        (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.syntax()))
+        (video == ES_TRACK).then(|| Arc::new(self.file.syntax()))
     }
 
     fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
-        (video == u32::from(ES_TRACK))
+        (video == ES_TRACK)
             .then(|| Arc::new(self.file.syntax().background(Arc::clone(&self.background))))
     }
 
@@ -881,7 +884,7 @@ impl MediaFile for EsMedia {
 
 /// Index d'une piste chiffrée (SAMPLE-AES) : images connues, AU jamais lues (leurs octets sont
 /// chiffrés ; aucune clé n'est récupérée).
-struct IndexOnly(Arc<dyn AuSource>);
+pub(crate) struct IndexOnly(pub(crate) Arc<dyn AuSource>);
 
 impl AuSource for IndexOnly {
     fn codec(&self) -> ma_core::Codec {
@@ -903,7 +906,7 @@ impl AuSource for IndexOnly {
     fn read_au(&self, _decode_idx: u32, _buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
         Err(ma_core::AuReadError::Other {
             kind: std::io::ErrorKind::Unsupported,
-            detail: "variante chiffrée".to_owned(),
+            detail: "contenu chiffré".to_owned(),
         })
     }
 
@@ -1005,7 +1008,7 @@ mod tests {
         );
         assert!(matches!(media.wait_first_frame(), Err(OpenError::NoVideo)));
         assert!(matches!(
-            media.alignment(u32::from(ES_TRACK), 0),
+            media.alignment(ES_TRACK, 0),
             Err(AlignError::NotPublished)
         ));
         media.close();

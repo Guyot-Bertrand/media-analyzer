@@ -265,7 +265,7 @@ fn index_es(e: &CorpusEntry, path: &Path, level: SyntaxLevel) -> FileIndex {
         frame(h, &idx.entry(i).unwrap());
         es_au(h, &idx.au(i).unwrap().unwrap());
     });
-    BTreeMap::from([(u32::from(ES_TRACK), t)])
+    BTreeMap::from([(ES_TRACK, t)])
 }
 
 fn index_ts(path: &Path, level: SyntaxLevel) -> FileIndex {
@@ -426,11 +426,33 @@ fn diff_reports_every_differing_slice() {
     assert_eq!(at, [CHUNK, 3 * CHUNK]);
 }
 
+/// Fichier soumis à la garde : tout le corpus de M8-0 ; les entrées ISO BMFF (feature `bmff`,
+/// M8b) n'existaient pas à c988648 et sont lues par leur propre chemin.
+fn guarded(e: &CorpusEntry) -> bool {
+    !e.has("bmff")
+}
+
+#[test]
+fn bmff_entries_are_not_guarded() {
+    let bmff: Vec<&CorpusEntry> = ma_testkit::all().iter().filter(|e| e.has("bmff")).collect();
+    assert_eq!(bmff.len(), 13);
+    assert!(bmff.iter().all(|e| !guarded(e)));
+    assert!(
+        ma_testkit::all()
+            .iter()
+            .filter(|e| !e.has("bmff"))
+            .all(guarded)
+    );
+    let text = std::fs::read_to_string(fixture_path()).expect("fixture de la garde absente");
+    let old = parse(&text);
+    assert!(bmff.iter().all(|e| !old.contains_key(&e.name)));
+}
+
 /// Régénère la fixture, à lancer **sur le code de c988648** (voir le module).
 #[test]
 #[ignore = "produit la fixture : à lancer sur le code de c988648"]
 fn regen_index_fixture() {
-    let entries: Vec<&CorpusEntry> = ma_testkit::all().iter().collect();
+    let entries: Vec<&CorpusEntry> = ma_testkit::all().iter().filter(|e| guarded(e)).collect();
     let all = index_corpus(&entries, SyntaxLevel::Full);
     std::fs::create_dir_all(fixture_path().parent().unwrap()).unwrap();
     std::fs::write(fixture_path(), render(&all)).unwrap();
@@ -442,9 +464,10 @@ fn index_is_identical_to_c988648() {
     let old = parse(&text);
     // Un fichier du manifeste absent de la fixture n'est admis que s'il est fautif par
     // construction (`syntax_error`, ajoutés après c988648), `big` non généré à l'époque, ou
-    // inscrit dans `ADDED_AFTER` (qui ne nomme que des fichiers absents de la fixture).
+    // inscrit dans `ADDED_AFTER` (qui ne nomme que des fichiers absents de la fixture). Les
+    // entrées ISO BMFF ne sont pas gardées ([`guarded`]).
     let added = |name: &str| ADDED_AFTER.iter().any(|(f, _)| *f == name);
-    for e in ma_testkit::all() {
+    for e in ma_testkit::all().iter().filter(|e| guarded(e)) {
         assert!(
             old.contains_key(&e.name) || e.has("syntax_error") || e.big || added(&e.name),
             "{} absent de la fixture : la régénérer sur c988648",
@@ -459,7 +482,7 @@ fn index_is_identical_to_c988648() {
     }
     let entries: Vec<&CorpusEntry> = ma_testkit::all()
         .iter()
-        .filter(|e| old.contains_key(&e.name))
+        .filter(|e| guarded(e) && old.contains_key(&e.name))
         .collect();
     let mut failures = Vec::new();
     // Les deux niveaux de syntaxe de l'indexation : `IndexOnly` (lancement à la demande, le

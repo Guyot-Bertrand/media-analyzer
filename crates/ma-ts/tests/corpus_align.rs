@@ -66,7 +66,7 @@ fn index_file(name: &str) -> TsIndex {
 
 /// Unités validées du PID, par rang.
 fn units(idx: &TsIndex, pid: u16) -> Vec<Unit> {
-    idx.store().units(pid, 0..u64::MAX).unwrap()
+    idx.store().units(u32::from(pid), 0..u64::MAX).unwrap()
 }
 
 fn published(idx: &TsIndex, video: u16) -> u32 {
@@ -108,7 +108,7 @@ fn probe_overlapping(want: &[ProbeStreamPacket], seg: &Segment, from: i64, to: i
         .collect()
 }
 
-fn track(al: &Alignment, pid: u16) -> &TrackUnits {
+fn track(al: &Alignment, pid: u32) -> &TrackUnits {
     al.tracks
         .iter()
         .find(|t| t.pid == pid)
@@ -133,7 +133,7 @@ fn horizon_covers(
     idx: &TsIndex,
     video: u16,
     al: &Alignment,
-    pid: u16,
+    pid: u32,
     horizon: Option<TrackHorizon>,
 ) -> bool {
     let (Some(h), Some(rate)) = (horizon, idx.ts_rate_bps()) else {
@@ -189,7 +189,7 @@ fn audio_overlap_matches_ffprobe() {
             (0x100, pres, t, d)
         );
         for pid in AUDIO {
-            let tr = track(&al, pid);
+            let tr = track(&al, u32::from(pid));
             assert_eq!(tr.rule, AlignRule::Overlap);
             assert_eq!(tr.status, AlignStatus::Complete, "image {pres} {pid:#x}");
             assert_eq!(tr.unplaced, 0);
@@ -262,7 +262,7 @@ fn splice_never_aligns_a_unit_to_the_wrong_segment() {
     let want: BTreeMap<u16, Vec<ProbeStreamPacket>> = AUDIO
         .iter()
         .map(|&pid| {
-            assert_eq!(idx.store().track_segments(pid).unwrap().len(), 2);
+            assert_eq!(idx.store().track_segments(u32::from(pid)).unwrap().len(), 2);
             (pid, ffprobe_stream_packets(&path, pid))
         })
         .collect();
@@ -276,7 +276,7 @@ fn splice_never_aligns_a_unit_to_the_wrong_segment() {
         let au = idx.au(0x100, d).unwrap().unwrap();
         let o = au.start.packet_offset;
         for pid in AUDIO {
-            let tr = track(&al, pid);
+            let tr = track(&al, u32::from(pid));
             for u in &tr.units {
                 assert_eq!(
                     u.seg,
@@ -319,7 +319,7 @@ fn mpts_all_programs_aligned() {
     for prog in &structure.programs {
         let video = idx.reference_video(prog.number).unwrap();
         let al = idx.aligned(video, 10).unwrap();
-        let own: BTreeSet<u16> = prog.streams.iter().map(|e| e.pid).collect();
+        let own: BTreeSet<u32> = prog.streams.iter().map(|e| u32::from(e.pid)).collect();
         let segs = idx.segments(video);
         let mut audio = 0;
         for tr in &al.tracks {
@@ -330,7 +330,7 @@ fn mpts_all_programs_aligned() {
             );
             assert_eq!(tr.status, AlignStatus::Complete);
             if tr.rule == AlignRule::Overlap {
-                let want = ffprobe_stream_packets(&path, tr.pid);
+                let want = ffprobe_stream_packets(&path, u16::try_from(tr.pid).unwrap());
                 let expected = probe_overlapping(&want, &segs[0], al.time, al.time + al.duration);
                 assert!(!expected.is_empty(), "programme {}", prog.number);
                 assert_eq!(pts_set(tr), expected, "programme {}", prog.number);
@@ -827,8 +827,8 @@ fn videos_of_another_program_are_never_shared() {
         let video = idx.reference_video(prog.number).unwrap();
         assert_eq!(idx.program_of_video(video), Some(prog.number));
         let al = idx.aligned(video, 10).unwrap();
-        assert_eq!((al.video_pid, al.pres_idx), (video, 10));
-        let own: BTreeSet<u16> = prog.streams.iter().map(|e| e.pid).collect();
+        assert_eq!((al.video_pid, al.pres_idx), (u32::from(video), 10));
+        let own: BTreeSet<u32> = prog.streams.iter().map(|e| u32::from(e.pid)).collect();
         assert_ne!(al.tracks.len(), 0);
         for tr in &al.tracks {
             assert!(
@@ -1123,7 +1123,7 @@ fn stopped_index_freezes_track_horizons() {
     let mut sink = VecSink::default();
     assert!(index(&src, 0, &out, &opts, &mut sink, &cancel).is_err());
     assert!(!out.progress().complete);
-    let pids: Vec<u16> = out.tracks().unwrap().iter().map(|r| r.pid).collect();
+    let pids: Vec<u32> = out.tracks().unwrap().iter().map(|r| r.pid).collect();
     assert_eq!(pids.len(), 7);
     let read = || {
         pids.iter()
@@ -1512,7 +1512,7 @@ fn observe(data: Vec<u8>, pid: u16, window: u32) -> (TsIndex, Vec<(u32, TrackUni
                 .unwrap_or(0);
             for pres in n.saturating_sub(window)..n {
                 let al = out.aligned(0x100, pres).unwrap();
-                let t = track(&al, pid).clone();
+                let t = track(&al, u32::from(pid)).clone();
                 if t.status == AlignStatus::Complete {
                     seen.push((pres, t));
                 } else {
@@ -1530,7 +1530,7 @@ fn observe(data: Vec<u8>, pid: u16, window: u32) -> (TsIndex, Vec<(u32, TrackUni
 fn check_observed(out: &TsIndex, seen: &[(u32, TrackUnits)], pid: u16) {
     for (pres, t) in seen {
         let fin = out.aligned(0x100, *pres).unwrap();
-        assert_eq!(&t.units, &track(&fin, pid).units, "image {pres}");
+        assert_eq!(&t.units, &track(&fin, u32::from(pid)).units, "image {pres}");
     }
 }
 
@@ -1772,12 +1772,12 @@ fn two_videos_each_aligned_in_its_own_frame() {
             );
             assert_eq!(
                 (al.video_pid, al.pres_idx, al.time, al.duration),
-                (video, pres, t, d),
+                (u32::from(video), pres, t, d),
                 "{video:#x} image {pres}"
             );
             let dec = decode_idx(&idx, video, pres);
             let raw = idx.au(video, dec).unwrap().unwrap().pts_raw;
-            let tr = track(&al, TWO_AUDIO);
+            let tr = track(&al, u32::from(TWO_AUDIO));
             assert_eq!(tr.rule, AlignRule::Overlap);
             let near = video == TWO
                 && segs.windows(2).any(|w| {
@@ -1832,7 +1832,7 @@ fn two_videos_unit_time_is_in_the_chosen_video_frame() {
             continue;
         }
         let al = idx.aligned(TWO, pres).unwrap();
-        let tr = track(&al, TWO_AUDIO);
+        let tr = track(&al, u32::from(TWO_AUDIO));
         for u in &tr.units {
             let time = u
                 .time
@@ -2009,7 +2009,7 @@ fn track_appearing_mid_file_is_complete_before() {
             .unwrap()
             .unwrap()
             .pts_raw;
-        let tr = track(&al, TWO_AUDIO);
+        let tr = track(&al, u32::from(TWO_AUDIO));
         assert_eq!(tr.status, AlignStatus::Complete, "image {pres}");
         let expected = units_overlapping_raw(&audio, raw, d);
         assert_eq!(pts_set(tr), expected, "image {pres}");
@@ -2124,14 +2124,14 @@ fn video_added_by_pmt_update_is_aligned() {
         let d = frame_duration(&idx, TWO, pres);
         assert_eq!(
             (al.video_pid, al.pres_idx, al.time, al.duration),
-            (TWO, pres, index_pts(&idx, TWO, pres).unwrap(), d)
+            (u32::from(TWO), pres, index_pts(&idx, TWO, pres).unwrap(), d)
         );
         let raw = idx
             .au(TWO, decode_idx(&idx, TWO, pres))
             .unwrap()
             .unwrap()
             .pts_raw;
-        let tr = track(&al, TWO_AUDIO);
+        let tr = track(&al, u32::from(TWO_AUDIO));
         assert_eq!(tr.status, AlignStatus::Complete, "image {pres}");
         let expected = audio_overlapping_raw(&want, raw, d);
         assert!(!expected.is_empty(), "image {pres}");

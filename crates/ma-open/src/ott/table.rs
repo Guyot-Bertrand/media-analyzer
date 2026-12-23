@@ -2,6 +2,13 @@
 //! reconstitué), sa plage dans la ressource virtuelle et dans l'origine, ses marques et son
 //! état. Les plages sont fixées à la construction ; seuls les états et la marque
 //! `after_missing` changent ensuite (verrou court).
+//!
+//! **Sections d'initialisation** (`EXT-X-MAP`, fMP4) : une ligne d'init ([`InitRow`]) par
+//! changement d'init dans l'ordre de la playlist ; ses octets sont placés dans la ressource
+//! virtuelle juste avant le 1er segment qui l'emploie. Un changement d'init (sauf le 1er init, en
+//! tête) pose une discontinuité déclarée au début de l'init et la marque `init_change` du segment.
+//! Un init absent rend absents les segments qui l'emploient (sans lui, leurs octets sont
+//! illisibles). Les inits ont leurs propres clés dans le cache ([`Piece::key`]).
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +20,7 @@ use ma_io::NetErrorKind;
 use ma_store::SegCache;
 use url::Url;
 
-use super::redact;
+use super::{MAX_SEGMENTS, shown_url};
 
 /// Provenance d'un segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,6 +58,32 @@ pub struct SegmentPlan {
     pub discontinuity: bool,
     /// Clé en vigueur, partagée par tous les segments qui l'ont (une allocation par clé).
     pub key: Option<Arc<KeyInfo>>,
+    /// Section d'initialisation du segment : rang dans la liste des inits
+    /// ([`super::SegmentedSource::build_with_inits`]) ; `None` pour un TS.
+    pub init: Option<u32>,
+}
+
+/// Section d'initialisation (`EXT-X-MAP`) à lire, telle que le manifeste la décrit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InitPlan {
+    /// URI résolue.
+    pub uri: Url,
+    /// `BYTERANGE` de `EXT-X-MAP` : plage dans la ressource d'origine.
+    pub byterange: Option<ByteRange>,
+}
+
+/// Ligne d'une section d'initialisation ([`SegmentTable::inits`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InitRow {
+    /// Rang dans la liste des inits (à partir de 0).
+    pub index: u32,
+    /// URI résolue, entière (identifiants et chaîne de requête compris).
+    pub uri: String,
+    /// Plage dans la ressource virtuelle (vide : init absent au dimensionnement).
+    pub virt: Range<u64>,
+    /// Plage dans la ressource d'origine (`None` : taille inconnue, init absent).
+    pub source_range: Option<Range<u64>>,
+    pub state: SegmentState,
 }
 
 /// État d'un segment.
@@ -73,7 +106,8 @@ pub enum SegmentState {
 pub struct SegmentMarks {
     /// `EXT-X-DISCONTINUITY`.
     pub discontinuity: bool,
-    /// Changement de section d'initialisation (`EXT-X-MAP`) ; jamais en M8 (TS seul).
+    /// Changement de section d'initialisation (`EXT-X-MAP`) : l'init du segment diffère de celui
+    /// du segment précédent ; ses octets précèdent le segment.
     pub init_change: bool,
     /// Changement de période (DASH) ; jamais en M8.
     pub period_change: bool,
@@ -87,7 +121,7 @@ pub struct SegmentRow {
     /// Rang dans la variante (à partir de 0).
     pub index: u32,
     pub seq: u64,
-    /// URI résolue, sans identifiants.
+    /// URI résolue, entière (identifiants et chaîne de requête compris).
     pub uri: String,
     pub origin: SegmentOrigin,
     pub declared_start: Option<f64>,
@@ -96,7 +130,7 @@ pub struct SegmentRow {
     pub virt: Range<u64>,
     /// Plage dans la ressource d'origine (`None` : taille inconnue, segment absent).
     pub source_range: Option<Range<u64>>,
-    /// Ligne de la section d'initialisation ; `None` en M8 (TS seul).
+    /// Section d'initialisation du segment ([`SegmentTable::inits`]) ; `None` pour un TS.
     pub init: Option<u32>,
     pub marks: SegmentMarks,
     pub key: Option<KeyInfo>,
@@ -118,6 +152,38 @@ pub(crate) struct Fixed {
     pub(crate) discontinuity: bool,
     /// Clé partagée par les segments consécutifs qui ont la même.
     pub(crate) key: Option<Arc<KeyInfo>>,
+    /// Section d'initialisation (rang dans `inits`).
+    pub(crate) init: Option<u32>,
+    /// L'init diffère de celui du segment précédent (ses octets précèdent le segment).
+    pub(crate) init_change: bool,
+}
+
+/// Partie fixe d'une section d'initialisation.
+#[derive(Debug)]
+pub(crate) struct InitFixed {
+    pub(crate) url: Url,
+    pub(crate) virt: Range<u64>,
+    pub(crate) source_range: Option<Range<u64>>,
+    /// L'init est toute sa ressource (pas de `BYTERANGE`).
+    pub(crate) whole: bool,
+}
+
+/// Morceau de la ressource virtuelle : un segment, ou une section d'initialisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Piece {
+    Seg(u32),
+    Init(u32),
+}
+
+impl Piece {
+    /// Clé du cache et des lectures en cours : le rang pour un segment, [`MAX_SEGMENTS`] plus le
+    /// rang pour un init (jamais celle d'un segment).
+    pub(crate) fn key(self) -> u32 {
+        match self {
+            Piece::Seg(i) => i,
+            Piece::Init(k) => MAX_SEGMENTS.saturating_add(k),
+        }
+    }
 }
 
 /// Partie variable d'une ligne. `Cached` n'est pas retenu : il se lit dans le cache.
@@ -131,6 +197,9 @@ struct Dyn {
 pub struct SegmentTable {
     fixed: Vec<Fixed>,
     dynamic: Mutex<Vec<Dyn>>,
+    inits: Vec<InitFixed>,
+    /// État de chaque init (`Cached` jamais retenu : il se lit dans le cache).
+    init_states: Mutex<Vec<SegmentState>>,
     total: u64,
     disc: Arc<Discontinuities>,
     cache: Arc<SegCache>,
@@ -149,17 +218,26 @@ impl std::fmt::Debug for SegmentTable {
 
 impl SegmentTable {
     /// Table de lignes déjà dimensionnées : `missing[i]` donne l'échec du dimensionnement du
-    /// segment `i` (sa plage virtuelle est vide). Les discontinuités sont les débuts des segments
-    /// marqués et de ceux qui suivent un absent.
+    /// segment `i` (sa plage virtuelle est vide), `init_missing[k]` celui de l'init `k`. Les
+    /// discontinuités sont les débuts des segments marqués et de ceux qui suivent un absent, et
+    /// les débuts des inits qui changent (voir le module).
     pub(crate) fn new(
         fixed: Vec<Fixed>,
         missing: &[Option<NetErrorKind>],
+        inits: Vec<InitFixed>,
+        init_missing: &[Option<NetErrorKind>],
         cache: Arc<SegCache>,
     ) -> SegmentTable {
         let mut dynamic = Vec::with_capacity(fixed.len());
         let mut disc = Vec::new();
         let mut prev_missing = false;
-        for (f, m) in fixed.iter().zip(missing) {
+        for (i, (f, m)) in fixed.iter().zip(missing).enumerate() {
+            // Changement d'init (pas celui de tête) : discontinuité au début de l'init.
+            if let Some(init) = f.init.filter(|_| f.init_change && i > 0)
+                && let Some(x) = inits.get(init as usize)
+            {
+                disc.push(x.virt.start);
+            }
             if f.discontinuity || prev_missing {
                 disc.push(f.virt.start);
             }
@@ -172,10 +250,22 @@ impl SegmentTable {
             });
             prev_missing = m.is_some();
         }
-        let total = fixed.last().map_or(0, |f| f.virt.end);
+        let total = fixed
+            .last()
+            .map_or(0, |f| f.virt.end)
+            .max(inits.last().map_or(0, |x| x.virt.end));
+        let init_states = init_missing
+            .iter()
+            .map(|m| match m {
+                Some(kind) => SegmentState::Missing { kind: kind.clone() },
+                None => SegmentState::Unread,
+            })
+            .collect();
         SegmentTable {
             fixed,
             dynamic: Mutex::new(dynamic),
+            inits,
+            init_states: Mutex::new(init_states),
             total,
             disc: Discontinuities::new(disc),
             cache,
@@ -229,16 +319,16 @@ impl SegmentTable {
         SegmentRow {
             index,
             seq: f.seq,
-            uri: redact(&f.url),
+            uri: shown_url(&f.url),
             origin: f.origin,
             declared_start: f.declared_start,
             declared_duration: f.declared_duration,
             virt: f.virt.clone(),
             source_range: f.source_range.clone(),
-            init: None,
+            init: f.init,
             marks: SegmentMarks {
                 discontinuity: f.discontinuity,
-                init_change: false,
+                init_change: f.init_change && i > 0,
                 period_change: false,
                 after_missing: d.after_missing,
             },
@@ -251,12 +341,132 @@ impl SegmentTable {
         &self.fixed[i as usize]
     }
 
-    /// Segment qui contient l'octet virtuel `offset` (jamais un segment vide).
+    /// Sections d'initialisation, dans l'ordre de la ressource virtuelle (vide pour un TS).
     #[must_use]
-    pub fn locate(&self, offset: u64) -> Option<u32> {
+    pub fn inits(&self) -> Vec<InitRow> {
+        let states = self.init_states().clone();
+        self.inits
+            .iter()
+            .zip(states)
+            .enumerate()
+            .map(|(k, (x, state))| {
+                let index = u32::try_from(k).unwrap_or(u32::MAX);
+                let state = match state {
+                    SegmentState::Missing { .. } => state,
+                    _ if self.cache.contains(Piece::Init(index).key()) => SegmentState::Cached,
+                    s => s,
+                };
+                InitRow {
+                    index,
+                    uri: shown_url(&x.url),
+                    virt: x.virt.clone(),
+                    source_range: x.source_range.clone(),
+                    state,
+                }
+            })
+            .collect()
+    }
+
+    fn init_states(&self) -> std::sync::MutexGuard<'_, Vec<SegmentState>> {
+        self.init_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Morceau non vide qui contient l'octet virtuel `offset`.
+    pub(crate) fn piece_at(&self, offset: u64) -> Option<Piece> {
+        if let Some(i) = self.seg_at(offset) {
+            return Some(Piece::Seg(i));
+        }
+        self.init_at(offset).map(Piece::Init)
+    }
+
+    /// Init non vide qui contient l'octet virtuel `offset`.
+    fn init_at(&self, offset: u64) -> Option<u32> {
+        let k = self.inits.partition_point(|x| x.virt.end <= offset);
+        let x = self.inits.get(k)?;
+        (x.virt.start <= offset && offset < x.virt.end).then(|| u32::try_from(k).ok())?
+    }
+
+    /// Segment (non vide) qui contient l'octet virtuel `offset`.
+    fn seg_at(&self, offset: u64) -> Option<u32> {
         let i = self.fixed.partition_point(|f| f.virt.end <= offset);
         let f = self.fixed.get(i)?;
         (f.virt.start <= offset && offset < f.virt.end).then(|| u32::try_from(i).ok())?
+    }
+
+    /// Plage virtuelle du morceau `p`.
+    pub(crate) fn piece_virt(&self, p: Piece) -> Range<u64> {
+        match p {
+            Piece::Seg(i) => self.fixed[i as usize].virt.clone(),
+            Piece::Init(k) => self.inits[k as usize].virt.clone(),
+        }
+    }
+
+    /// URI, plage d'origine et « ressource entière » du morceau `p`.
+    pub(crate) fn piece_origin(&self, p: Piece) -> (&Url, Option<Range<u64>>, bool) {
+        match p {
+            Piece::Seg(i) => {
+                let f = &self.fixed[i as usize];
+                (&f.url, f.source_range.clone(), f.whole)
+            }
+            Piece::Init(k) => {
+                let x = &self.inits[k as usize];
+                (&x.url, x.source_range.clone(), x.whole)
+            }
+        }
+    }
+
+    /// État retenu du morceau `p`.
+    pub(crate) fn piece_state(&self, p: Piece) -> SegmentState {
+        match p {
+            Piece::Seg(i) => self.state(i),
+            Piece::Init(k) => self.init_states()[k as usize].clone(),
+        }
+    }
+
+    /// Morceau `p` lu (sauf s'il est déjà marqué absent).
+    pub(crate) fn mark_piece_read(&self, p: Piece) {
+        match p {
+            Piece::Seg(i) => self.mark_read(i),
+            Piece::Init(k) => {
+                let mut states = self.init_states();
+                let s = &mut states[k as usize];
+                if !matches!(s, SegmentState::Missing { .. }) {
+                    *s = SegmentState::Read;
+                }
+            }
+        }
+    }
+
+    /// Début du morceau qui suit le segment `i` : l'init du segment `i + 1` s'il en change (et
+    /// n'est pas vide), sinon le segment `i + 1` ; `None` sans segment suivant.
+    fn next_piece_start(&self, i: u32) -> Option<u64> {
+        let next = self.fixed.get(i as usize + 1)?;
+        let init = next
+            .init
+            .filter(|_| next.init_change)
+            .and_then(|k| self.inits.get(k as usize))
+            .filter(|x| !x.virt.is_empty());
+        Some(init.map_or(next.virt.start, |x| x.virt.start))
+    }
+
+    /// Segment qui contient l'octet virtuel `offset` (jamais un segment vide) ; octet d'un init
+    /// (fMP4) : le segment qu'il précède (contexte `segment` d'un constat sur l'init).
+    #[must_use]
+    pub fn locate(&self, offset: u64) -> Option<u32> {
+        if let Some(i) = self.seg_at(offset) {
+            return Some(i);
+        }
+        let k = self.init_at(offset)?;
+        self.segment_from(self.inits[k as usize].virt.end)
+    }
+
+    /// Premier segment non vide qui contient l'octet virtuel `offset` ou le suit.
+    pub(crate) fn segment_from(&self, offset: u64) -> Option<u32> {
+        let i = self.fixed.partition_point(|f| f.virt.end <= offset);
+        let k = self.fixed[i..].iter().position(|f| !f.virt.is_empty())?;
+        u32::try_from(i + k).ok()
     }
 
     /// Octets virtuels où commence un segment marqué (discontinuité, ou suite d'un segment
@@ -308,16 +518,35 @@ impl SegmentTable {
     }
 
     /// Segment `i` perdu à la lecture : `Missing`, `after_missing` sur le suivant, dont le début
-    /// entre dans les discontinuités et est rendu (`None` : pas de segment suivant).
+    /// (celui de son init s'il en change) entre dans les discontinuités et est rendu (`None` : pas
+    /// de segment suivant).
     pub(crate) fn mark_missing(&self, i: u32, kind: NetErrorKind) -> Option<u64> {
-        let next = {
+        {
             let mut d = self.dynamic();
             d[i as usize].state = SegmentState::Missing { kind };
-            let next = d.get_mut(i as usize + 1)?;
-            next.after_missing = true;
-            self.fixed[i as usize + 1].virt.start
-        };
+            d.get_mut(i as usize + 1)?.after_missing = true;
+        }
+        let next = self.next_piece_start(i)?;
         self.disc.push(next);
         Some(next)
+    }
+
+    /// Init `k` perdu à la lecture : lui et les segments qui l'emploient passent `Missing`
+    /// (illisibles sans lui) ; comme [`Self::mark_missing`] pour le dernier d'entre eux.
+    pub(crate) fn mark_init_missing(&self, k: u32, kind: NetErrorKind) -> Option<u64> {
+        self.init_states()[k as usize] = SegmentState::Missing { kind: kind.clone() };
+        let users: Vec<u32> = (0..self.len())
+            .filter(|&i| self.fixed[i as usize].init == Some(k))
+            .collect();
+        let last = *users.last()?;
+        {
+            let mut d = self.dynamic();
+            for &i in &users {
+                if !matches!(d[i as usize].state, SegmentState::Missing { .. }) {
+                    d[i as usize].state = SegmentState::Missing { kind: kind.clone() };
+                }
+            }
+        }
+        self.mark_missing(last, kind)
     }
 }

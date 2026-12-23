@@ -284,7 +284,7 @@ fn wait_first_frame_no_poll() {
         let (r, returned) = waiter.join().unwrap();
         (r, returned, at)
     });
-    assert_eq!(got.unwrap(), Some(u32::from(ma_open::ES_TRACK)));
+    assert_eq!(got.unwrap(), Some(ma_open::ES_TRACK));
     let late = returned.saturating_duration_since(published);
     assert!(late < Duration::from_millis(20), "ES : {late:?}");
     // Délai écoulé sans image : `None`, rendu à l'échéance.

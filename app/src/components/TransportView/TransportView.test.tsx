@@ -1,5 +1,7 @@
 import type {
   ApiError,
+  Mp4Summary,
+  StructureNode,
   RootInfo,
   Session,
   StartAnalysisRequest,
@@ -22,6 +24,7 @@ import {
   syntheticPcr,
   syntheticTrJob,
 } from "../../test/fixtures/syntheticTransport";
+import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { TransportView } from "./TransportView";
 
@@ -332,5 +335,97 @@ describe("transport view", () => {
     expect(tip).not.toBe("");
     fireEvent.mouseEnter(cell);
     expect(screen.getAllByRole("tooltip").map((t) => t.textContent)).toContain(tip);
+  });
+});
+
+describe("transport view of an mp4", () => {
+  const summary = (o: Partial<Mp4Summary> = {}): Mp4Summary => ({
+    kind: "mp4",
+    tracks: [
+      { track_id: 1, kind: { type: "video" }, handler: "vide", codec: "avc1", duration_s: 1800, samples: 45_000, mean_bps: 7_460_000, encrypted: false, timescale: 12_800, edits: 1 },
+      { track_id: 2, kind: { type: "audio", codec: "aac" }, handler: "soun", codec: "mp4a", duration_s: 1800, samples: 84_375, mean_bps: 192_000, encrypted: false, timescale: 48_000, edits: 1 },
+    ],
+    fragments: null,
+    untracked: null,
+    layout: { moov_offset: 0x6ac1e171, moov_size: 2_000_000, moov_after_mdat: true, mdat_count: 1, mdat_bytes: 1_920_000_000 },
+    ...o,
+  });
+  function renderMp4(root: StructureNode, value: Mp4Summary, locale: RenderLocale = "fr") {
+    const transport = engine(() => syntheticDashboard()).on("mp4_summary", (r) => ({ type: "ready", session: r.session, value }));
+    renderWithApp(<TransportView root={root} />, {
+      transport,
+      locale,
+      state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: 1, pid: 1 }, current: { video: 1, presIdx: 0 } },
+    });
+    return transport;
+  }
+  const cells = (tr: HTMLElement): string[] => within(tr).getAllByRole("cell").map((c) => plain(c.textContent));
+
+  test("an mp4 shows « TR 101 290 sans objet » and its track table, never a TR 101 290 indicator", async () => {
+    const transport = renderMp4(syntheticMp4Tree().root, summary());
+    await waitFor(() => expect(screen.getAllByTestId("mp4-track-row")).toHaveLength(2));
+    expect(plain(screen.getByTestId("transport-na").textContent)).toContain("TR 101 290 sans objet pour ce conteneur");
+    expect(plain(screen.getByTestId("transport-na").textContent)).toContain("conteneur MP4 (ISO/IEC 14496-12)");
+    const headers = screen.getAllByRole("columnheader").map((h) => plain(h.textContent));
+    expect(headers).toEqual(["track_ID", "Type", "Codec", "timescale", "Durée", "Échantillons", "Débit moyen"]);
+    const [video, audio] = screen.getAllByTestId("mp4-track-row");
+    expect(cells(video!)).toEqual(["1", "vidéo", "avc1", "12 800", "00:30:00.000", "45 000", "7,5 Mbit/s"]);
+    expect(cells(audio!)).toEqual(["2", "audio", "mp4a", "48 000", "00:30:00.000", "84 375", "192,0 kbit/s"]);
+    // Ni indicateur, ni tableau de bord, ni lancement d'analyse TR 101 290.
+    expect(screen.queryByTestId("tr-grid")).toBeNull();
+    expect(screen.queryByTestId("tr-run")).toBeNull();
+    expect(transport.calls.some((c) => c.method === "tr_dashboard")).toBe(false);
+    expect(plain(screen.getByTestId("mp4-fragmentation").textContent)).toContain("aucune");
+    // `moov` après le `mdat` (sans +faststart) : « fin de fichier » en avertissement, offset en infobulle.
+    const moov = screen.getByTestId("mp4-moov");
+    expect(plain(moov.textContent)).toBe("moovfin de fichier");
+    expect(within(moov).getByRole("img")).toHaveAccessibleName("Avertissement");
+    expect(moov.getAttribute("data-tip")).toContain("0x6AC1E171");
+    expect(plain(screen.getByTestId("mp4-mdat").textContent)).toBe("mdat1,79 Go");
+    expect(plain(screen.getByTestId("mp4-edits").textContent)).toBe("edts / elst1 entrée");
+  });
+
+  test("an mp4 with its moov first says so without warning", async () => {
+    renderMp4(syntheticMp4Tree().root, summary({ layout: { moov_offset: 32, moov_size: 900, moov_after_mdat: false, mdat_count: 1, mdat_bytes: 10_000 } }));
+    await waitFor(() => expect(screen.getByTestId("mp4-moov")).toBeInTheDocument());
+    expect(plain(screen.getByTestId("mp4-moov").textContent)).toBe("moovdébut de fichier");
+    expect(within(screen.getByTestId("mp4-moov")).getByRole("img")).toHaveAccessibleName("Conforme");
+  });
+
+  test("an fMP4 adds its fragments, and samples of undeclared tracks when there are some", async () => {
+    renderMp4(
+      syntheticMp4Tree({ kind: "fragmented", fragments: 500 }).root,
+      summary({
+        kind: "fragmented",
+        fragments: { count: 500, min_s: 2, max_s: 2.002, sidx: true, cmaf: true, tfdt_gaps: 1, events: 4 },
+        untracked: { trafs: 3, samples: 150, bytes: 90_000 },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("mp4-fragments")).toBeInTheDocument());
+    const frags = plain(screen.getByTestId("mp4-fragments").textContent);
+    expect(frags).toContain("500");
+    expect(frags).toContain("2,000 s – 2,002 s");
+    expect(frags).toContain("sidx");
+    expect(plain(screen.getByTestId("mp4-tfdt").textContent)).toBe("tfdt1 discontinuité");
+    expect(within(screen.getByTestId("mp4-tfdt")).getByRole("img")).toHaveAccessibleName("Erreur");
+    expect(plain(screen.getByTestId("mp4-emsg").textContent)).toBe("emsg4");
+    expect(plain(screen.getByTestId("mp4-untracked").textContent)).toBe(
+      "3 traf hors des pistes déclarées : 150 échantillons, 87,9 Ko",
+    );
+  });
+
+  test("a variant's event count includes its manifest's: labelled « Événements », not emsg", async () => {
+    renderMp4(syntheticCmafTree().root, summary({ kind: "fragmented", fragments: { count: 10, min_s: 6, max_s: 6, sidx: false, cmaf: true, events: 3 } }));
+    await waitFor(() => expect(screen.getByTestId("mp4-emsg")).toBeInTheDocument());
+    expect(plain(screen.getByTestId("mp4-emsg").textContent)).toBe("Événements3");
+  });
+
+  test("an fMP4 variant says TR 101 290 does not apply, in english too", async () => {
+    renderMp4(syntheticCmafTree().root, summary({ kind: "fragmented", fragments: { count: 10, min_s: 6, max_s: 6, sidx: false, cmaf: true } }), "en");
+    await waitFor(() => expect(screen.getAllByTestId("mp4-track-row")).toHaveLength(2));
+    const na = plain(screen.getByTestId("transport-na").textContent);
+    expect(na).toContain("TR 101 290 does not apply to this container");
+    expect(na).toContain("fragmented MP4 (CMAF)");
+    expect(cells(screen.getAllByTestId("mp4-track-row")[0]!)).toEqual(["1", "video", "avc1", "12,800", "00:30:00.000", "45,000", "7.5 Mbit/s"]);
   });
 });

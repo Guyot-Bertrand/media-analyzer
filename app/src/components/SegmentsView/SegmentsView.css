@@ -323,6 +323,26 @@
   height: 210px;
 }
 
+/* Segment fMP4 (M8b) : son arbre des boîtes, plus haut que les paquets d'un segment TS. */
+.sg-detail--boxes {
+  height: 320px;
+}
+
+.compact .sg-detail--boxes {
+  height: 270px;
+}
+
+.sg-detail-boxes {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sg-detail-boxes > .bx {
+  flex: 1;
+}
+
 .sg-detail-none {
   margin: auto;
   color: var(--text-3);

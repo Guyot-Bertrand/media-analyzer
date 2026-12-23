@@ -190,17 +190,6 @@ export function tauriHost(): Host {
   };
 }
 
-/** Noms des filtres du dialogue d'ouverture natif, dans la langue de l'interface. */
-export interface DialogLabels {
-  known: string;
-  all: string;
-}
-
-/** Dialogue d'ouverture natif ; `null` s'il est annulé. */
-export function pickFile(labels: DialogLabels): Promise<string | null> {
-  return hostCall<string | null>("open_dialog", { known: labels.known, all: labels.all });
-}
-
 /** Fichier à ouvrir au démarrage (passé à la commande, ou reçu d'une 2e commande avant l'abonnement). */
 export function takeInitialPath(): Promise<string | null> {
   return hostCall<string | null>("take_initial_path");

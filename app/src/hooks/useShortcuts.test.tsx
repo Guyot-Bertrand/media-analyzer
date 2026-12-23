@@ -1,4 +1,5 @@
 import { fireEvent, render } from "@testing-library/react";
+import { useRef } from "react";
 import { expect, test } from "vitest";
 import { matchesKeys, useShortcuts, type Shortcut } from "./useShortcuts";
 
@@ -76,4 +77,24 @@ test("shortcuts are silent while a modal dialog is open", () => {
   rerender(<Harness list={list} />);
   fireEvent.keyDown(document.body, { key: "F8" });
   expect(ran).toEqual(["f8"]);
+});
+
+function Scoped({ inner, outer }: { inner: () => void; outer: () => void }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useShortcuts([{ keys: "Ctrl+G", run: outer }]);
+  useShortcuts([{ keys: "Ctrl+G", run: inner }], ref);
+  return (
+    <>
+      <div ref={ref} tabIndex={0} aria-label="view" />
+      <button type="button">outside</button>
+    </>
+  );
+}
+
+test("scoped shortcuts run only with the focus in their element, before the window ones", () => {
+  const ran: string[] = [];
+  const { getByLabelText, getByRole } = render(<Scoped inner={() => ran.push("view")} outer={() => ran.push("window")} />);
+  fireEvent.keyDown(getByLabelText("view"), { key: "g", code: "KeyG", ctrlKey: true });
+  fireEvent.keyDown(getByRole("button", { name: "outside" }), { key: "g", code: "KeyG", ctrlKey: true });
+  expect(ran).toEqual(["view", "window"]);
 });

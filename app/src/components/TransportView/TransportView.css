@@ -516,3 +516,122 @@
   color: var(--text-2);
   font-size: var(--fs-small);
 }
+
+/* MP4 (TransportView.dc.html, `isNa`) : état « sans objet », pistes et fragments. */
+.tr-mp4 {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+}
+
+.tr-na {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+}
+
+.tr-na-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tr-na-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.tr-na-body {
+  color: var(--text-2);
+  line-height: 18px;
+}
+
+.tr-mp4-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tr-mp4-title {
+  font-weight: 600;
+}
+
+.tr-mp4-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: clip;
+  font-size: 12px;
+}
+
+.tr-mp4-table th {
+  position: sticky;
+  top: 0;
+  padding: 5px 10px;
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--text-3);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.tr-mp4-table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tr-mp4-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.tr-mp4-table .tr-mp4-c-duration,
+.tr-mp4-table .tr-mp4-c-samples,
+.tr-mp4-table .tr-mp4-c-rate {
+  text-align: right;
+}
+
+.tr-mp4-note {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.tr-mp4-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tr-mp4-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-2);
+}
+
+.tr-mp4-kpi-label {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.tr-mp4-kpi-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}

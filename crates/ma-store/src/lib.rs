@@ -65,10 +65,11 @@ pub use messages::{CACHE_FULL, MESSAGES, WORKSPACE_BUSY, WORKSPACE_FULL, WORKSPA
 pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};
 pub use report::{
     FrameScope, MARK_STEP, MESSAGE_BATCH, ManifestSel, MessageCounts, MessageFilter, MessageGroup,
-    NodeCounts, PageAt, PageFrom, PidSel, RunScope, StoreSink,
+    NodeCounts, PageAt, PageFrom, PidSel, RangeMark, RunScope, StoreSink, TrackCounts,
 };
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
+pub use schema::SCHEMA_VERSION;
 pub use seg_cache::SegCache;
 pub use store::{DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer};
 #[cfg(feature = "test-hooks")]

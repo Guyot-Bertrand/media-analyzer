@@ -269,6 +269,8 @@ api-unsupported-no-syntax = Syntax not available for this file format.
 api-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
 api-unsupported-encrypted = Encrypted variant: its pictures are indexed and can be navigated, but are never decoded.
 api-unsupported-not-ott = Request only available for manifests: the open content is not one, or no variant is open.
+api-unsupported-not-mp4 = Request only available for MP4 (ISO BMFF) files: the open content is not one.
+api-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
 api-settings-changed = The settings changed since they were read: nothing was written, read them again and retry.
 api-internal = Internal engine error.
 api-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
@@ -364,6 +366,7 @@ export-family-decode = Decoding
 export-family-tr101290 = TR 101 290
 export-family-syntax = Syntax
 export-family-hls = HLS
+export-family-mp4 = MP4
 
 # View content export (ma-engine)
 export-view-title-structure = Structure: { $file }
@@ -536,3 +539,119 @@ hls-too-many-entries = Playlist too long: { $omitted } { $kind ->
     [renditions] rendition(s)
    *[session-keys] session key(s)
 } dropped beyond { $limit }; the first ones are still analyzed.
+
+# ISO BMFF reading: box tree (ma-bmff)
+mp4-box-truncated = Truncated box: { $size } bytes declared, { $available } present before the end of the file.
+mp4-box-overflow = Box overflowing its parent ({ $parent }); reading resumes at the parent.
+mp4-box-size-invalid = Invalid box size ({ $size } bytes, less than its header); the rest of the parent is not read.
+mp4-box-header-truncated = Box header cut by the end of the file: { $needed } bytes expected, { $available } present.
+mp4-box-remnant = { $size } byte(s) left at the end of the parent box, too few for a box; they are not read.
+mp4-box-limit = Reading limit reached ({ $kind ->
+    [depth] depth
+   *[boxes] number of boxes
+}: { $limit }); the rest of the branch is not read.
+mp4-codec-unsupported = Video track { $track } in { $format } format, which the analyzer does not read: it is listed without pictures.
+mp4-samples-beyond-file = Track { $track } cut short: its samples run past the end of the file from sample { $sample } on ({ $announced } announced); the samples before remain readable.
+mp4-head-units-limit = Analyzer limit reached on track { $track }: more than { $limit } units before the first slice of sample { $sample }; its picture type stays unknown.
+mp4-param-sets-limit = Analyzer limit reached on track { $track }: { $limit } parameter sets kept; the following ones are not kept.
+mp4-presentation-order = Track { $track }: pictures reordered beyond the analyzer window ({ $window } samples); from here on, presentation order no longer follows the timestamps.
+mp4-sample-entry-invalid = Track { $track }: sample { $sample } refers to entry { $entry }, which is missing or of another codec; its pictures are neither analyzed nor decoded.
+mp4-encrypted = Track { $track } is encrypted (scheme { $scheme }, { $kid_known ->
+    [0] no default KID
+   *[other] default KID { $kid }
+}); { $known_systems ->
+    [0] no DRM system recognized in the pssh boxes
+   *[other] DRM systems recognized in the pssh boxes: { $systems }
+}{ $unknown_systems ->
+    [0] {""}
+   *[other] , plus { $unknown_systems } unknown system(s)
+}. Nothing is decrypted: the track is neither decoded nor analyzed for syntax; an encrypted video is indexed from its tables only (access points from stss; picture types and GOPs not read).
+mp4-track-id-duplicate = Two tracks share ID { $track }: only the first is read, the other is set aside.
+mp4-no-video = No video track the analyzer reads: the file is opened without pictures; its { $tracks } other track(s) are listed with their units.
+mp4-track-order = Track { $track }: sample { $sample } goes back in time beyond the analyzer window ({ $window } samples); alignments shown as complete before the end of indexing may have missed it.
+mp4-too-many-fragments = Analyzer limit reached: the fragment list stops at { $limit } fragments; the following fragments are indexed but not listed.
+mp4-fragments-without-mvex = Non-conforming file: { $fragments } fragment(s) (moof) without a fragmented-movie declaration (mvex) in the moov; only the moov samples are read, the fragments are ignored.
+mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; { $limit } are indexed frame by frame (clear ones first, then encrypted ones, in file order), the others are listed without a frame index.
+mp4-init-change-track = New init: { $reason ->
+        [codec] video track { $track } changes codec; its following frames are not indexed.
+        [config] track { $track } changes codec; its new configuration is applied.
+        [new] track { $track } appears without being in the movie; its samples are not indexed.
+        [entries] analyzer limit reached, more than { $limit } sample entries for video track { $track }; frames of the new entries are not read.
+       *[absent] track { $track } is no longer there; its following samples are not indexed.
+    }
+mp4-events-capped = Analyzer limit reached: more than { $max } MP4 events (emsg, emib) in the file; the following ones are not recorded.
+mp4-events-unsettled = Analyzer limit reached: more than { $limit } MP4 events are waiting to be placed against the frames; the oldest ones are marked unplaced without waiting for the end of indexing, wrongly if they fall on a frame read later.
+mp4-event-bytes-capped = Analyzer limit reached: more than { $limit } bytes of event track samples read in the file; the following samples are not read and their events are not recorded.
+mp4-event-sample-invalid = Event track { $track }: sample { $sample } cannot be read (box other than emib or emeb, truncated, or string without terminator); its events are not recorded.
+mp4-event-sample-too-large = Analyzer limit reached: sample { $sample } of event track { $track } is { $size } bytes, beyond the { $limit } bytes read at most; its events are not recorded.
+mp4-fragment-no-init = Fragment opened without its initialization segment: its boxes, fragments and events are read, but no picture can be without it (track(s) { $tracks }). Designate its initialization segment to see the pictures.
+mp4-init-incompatible = Initialization segment refused: { $reason ->
+        [not-init] it is not an initialization segment (a fragmented-movie moov at its start, with no samples after it, is expected).
+        [unknown-track] track { $track } of the fragment is not declared in it.
+        [codec] the video codec of track { $track } is not supported.
+        [codec-mismatch] the codec it declares for track { $track } does not match the samples of the fragment.
+        [fragment-too-large] the fragment is { $size } bytes long; reread with an init, a fragment is read whole, at most { $limit } bytes.
+       *[unreadable] it could not be read (too large, cut or unreadable).
+    } The fragment stays open.
+mp4-sample-limit = Analyzer limit reached on track { $track }: { $limit } samples read out of { $announced } announced; the rest is not read.
+mp4-box-read-limit = Box too large to be read whole ({ $size } bytes): only the first { $limit } bytes are used.
+mp4-count-limit = Analyzer limit reached ({ $kind ->
+    [tracks] tracks
+    [sample-entries] sample entries
+    [track-fragments] track fragments
+    [child-boxes] child boxes of a moof or traf
+    [emsg] emsg boxes
+    [sidx] sidx boxes
+    [pssh] pssh boxes
+    [event-boxes] event boxes (emib)
+    [chunks] chunks compared for sample overlaps
+    [sidx-references] sidx references awaiting their fragments
+    [emsg-events] distinct emsg events compared
+   *[parameter-sets] parameter sets
+}: { $limit }); the following ones are ignored.
+
+# MP4 conformance checks (ma-bmff, check_movie)
+mp4-box-missing = Mandatory box missing: { $kind } { $parent ->
+    [top] at the top level of the file
+   *[other] in { $parent }
+}.
+mp4-box-duplicate = Duplicate { $kind } box where only one is allowed ({ $count } extra); only the first is read.
+mp4-box-version-unknown = Unknown version { $version } for the { $kind } box; it is read as the latest known version.
+mp4-box-flags-unknown = Unknown flags for the { $kind } box (value { $flags }); they are ignored.
+mp4-sample-count-mismatch = Track { $track }: { $table } counts { $count } sample(s), the size table announces { $expected }.
+mp4-sample-out-of-file = Track { $track }: sample { $sample } runs past the end of the file ({ $count } sample(s) of { $announced } announced).
+mp4-sample-outside-mdat = Track { $track }: sample { $sample } is not (entirely) inside a media data box (mdat) ({ $count } in all on the track).
+mp4-sample-overlap = Track { $track }: sample { $sample } overlaps sample { $other_sample } of track { $other_track } ({ $count } overlapping chunk(s) on the track).
+mp4-stss-out-of-range = Track { $track }: the sync sample table (stss) lists sample { $sample }, outside the track's { $samples } samples ({ $count } entry(ies) out of range).
+mp4-dts-not-increasing = Track { $track }: the decoding time of sample { $sample } is not later than the previous one (zero duration in stts; { $count } in all on the track).
+mp4-negative-pts = Track { $track }: sample { $sample } has a negative presentation time (composition offset), with no edit list to compensate ({ $count } in all on the track).
+mp4-data-external = Track { $track }: its samples are in another file (external data reference, dref); their location is not checked.
+mp4-elst-beyond-track = Track { $track }: edit list entry { $entry } goes past the end of the track's media.
+mp4-elst-rate-unsupported = Track { $track }: edit list entry { $entry } has rate { $rate }; it is played at rate 1.
+mp4-elst-partial = Track { $track }: edit list only partly supported ({ $entries ->
+    [0] no normal entry); only the leading empty entries are applied, the media is presented from its start.
+    [1] empty entry after the normal one); only the normal entry is applied.
+   *[other] { $entries } normal entries); only the first normal entry is applied.
+}
+
+# Fragment, CMAF and emsg checks (ma-bmff, FragmentChecker)
+mp4-mfhd-not-increasing = Fragment { $fragment }: sequence number (mfhd) { $sequence }, not greater than the previous fragment's ({ $previous }).
+mp4-tfdt-gap = Fragment { $fragment }, track { $track }: the base decode time (tfdt) is { $found }, while the track's previous fragment ends at { $expected }: difference of { $delta } ticks (positive: gap, negative: overlap), beyond the one-tick tolerance.
+mp4-trun-outside-mdat = Fragment { $fragment }, track { $track }: { $count } trun sample(s) are not entirely inside the media data box (mdat) following the moof.
+mp4-tfhd-unknown-track = Fragment { $fragment }: the tfhd refers to track { $track }, which is not in the moov.
+mp4-sidx-mismatch = Fragment { $fragment }: reference { $reference } of the segment index (sidx) does not match the fragments it covers ({ $field ->
+    [size] its size does not end at the end of a fragment
+    [duration] its duration differs from that of the track's samples
+   *[sap] access point announced, but the first sample is not a sync sample
+}).
+mp4-cmaf-multiple-tracks = Fragment { $fragment }: { $count } track fragments (traf); CMAF allows only one per fragment.
+mp4-cmaf-multiple-fragments = Fragment { $fragment }: second fragment or chunk in the same segment; the CMAF segment is split into several fragments or chunks.
+mp4-cmaf-not-sap = Fragment { $fragment }, track { $track }: the segment does not start with a sync sample (access point), as CMAF requires.
+mp4-cmaf-tfdt-missing = Fragment { $fragment }, track { $track }: base decode time (tfdt) missing, required by CMAF.
+mp4-cmaf-init-has-samples = Track { $track }: the CMAF initialization segment carries { $count } sample(s); it must carry none.
+mp4-cmaf-emsg-after-moof = Fragment { $fragment }: emsg box after the segment's first moof; CMAF requires it before.
+mp4-emsg-version-unknown = Fragment { $fragment }: emsg box of unknown version { $version }; its fields are not read.
+mp4-emsg-scheme-empty = Fragment { $fragment }: emsg box without a scheme (empty scheme_id_uri).
+mp4-emsg-timescale-zero = Fragment { $fragment }: emsg box with a zero timescale; its time and duration have no unit.
+mp4-emsg-misplaced = Fragment { $fragment }: emsg box after the segment's first moof; it must precede it (ISO/IEC 23009-1).
+mp4-emsg-conflict = Fragment { $fragment }: emsg box with the same scheme ({ $scheme }), value and ID ({ $id }) as an earlier one, but different data.

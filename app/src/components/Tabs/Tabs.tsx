@@ -61,7 +61,7 @@ export function TabBar({
       {tabs.map((tab, i) => {
         const selected = tab.id === active;
         const led = tab.available ? leds[tab.id] : undefined;
-        const base = tab.available ? t(`${tab.labelId}-tip`) : t("tab-unavailable-tip");
+        const base = tab.available ? t(tab.tipId ?? `${tab.labelId}-tip`) : t("tab-unavailable-tip");
         const tip = led === undefined ? base : t("tab-led-tip", { tip: base, state: t(LED_LABEL_IDS[led]) });
         return (
           <Tooltip key={tab.id} content={tip} {...(i < ALT_TABS ? { shortcut: `Alt+${i + 1}` } : {})}>

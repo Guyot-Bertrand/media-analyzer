@@ -36,6 +36,8 @@ fn bytes_event(offset: u64) -> EventRow {
         payload: vec![0xFC, 0x30, 0x11],
         payload_len: 3,
         placed: true,
+        timescale: None,
+        unit: None,
     }
 }
 
@@ -55,6 +57,8 @@ fn manifest_event(line: u32, segment: u32) -> EventRow {
         payload: Vec::new(),
         payload_len: 0,
         placed: true,
+        timescale: None,
+        unit: None,
     }
 }
 
@@ -155,6 +159,61 @@ fn events_at_aligned_units() {
     );
 }
 
+/// Événements MP4 (Tâche 13) : `timescale` et `unit` relus ; rendus par le rang de leur unité
+/// de la pseudo-piste (`events_of_units`), jamais par l'octet, non placés par rien ; plafond
+/// appliqué sur toute la boucle, unités dédoublonnées, sans doublon de `seq`.
+#[test]
+fn mp4_events_by_unit_capped() {
+    let (_w, s) = store();
+    let mp4 = |unit: Option<u64>| {
+        let mut e = bytes_event(500);
+        e.kind = EventKind::Emib;
+        e.source = EventSource::Bytes {
+            offset: 500,
+            track: 2,
+            seg: 0,
+        };
+        e.timescale = Some(90_000);
+        e.placed = unit.is_some();
+        e.unit = unit;
+        e
+    };
+    // Trois `emib` d'un même échantillon (offset 500) : unités 0 et 1 de la pseudo-piste, et un
+    // non placé ; 10 TS de la même unité (0x1F4, 188).
+    let mut rows = vec![mp4(Some(0)), mp4(Some(1)), mp4(None)];
+    rows.extend((0..10).map(|_| bytes_event(188)));
+    s.put_events(rows).unwrap();
+    s.flush().unwrap();
+    let all = s.events(ReadLane::Query, 0, 100, None).unwrap();
+    assert_eq!(
+        all[..3]
+            .iter()
+            .map(|e| (e.timescale, e.unit))
+            .collect::<Vec<_>>(),
+        [
+            (Some(90_000), Some(0)),
+            (Some(90_000), Some(1)),
+            (Some(90_000), None)
+        ]
+    );
+    assert_eq!(s.events_at(ReadLane::Query, &[(2, 500)]).unwrap(), []);
+    let by_unit = s
+        .events_of_units(ReadLane::Query, &[1, 0, 1, 7], 10)
+        .unwrap();
+    assert_eq!(by_unit.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        s.events_of_units(ReadLane::Query, &[0, 1], 1)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(s.events_of_units(ReadLane::Query, &[0], 0).unwrap(), []);
+    let ts = s
+        .events_at_most(ReadLane::Query, &[(0x1F4, 188), (0x1F4, 188), (2, 500)], 4)
+        .unwrap();
+    assert_eq!(ts.iter().map(|e| e.seq).collect::<Vec<_>>(), [4, 5, 6, 7]);
+}
+
 #[test]
 fn hostile_fields_are_bounded() {
     let (_w, s) = store();
@@ -178,4 +237,74 @@ fn hostile_fields_are_bounded() {
     }
     // Coupé à une frontière de caractère.
     assert!(g.scheme.as_ref().unwrap().chars().all(|c| c == 'é'));
+}
+
+/// Liste des événements par temps (Tâche 19, report T13/T18) : instant affiché (PTS d'un événement
+/// d'octets en 90 kHz, instant de la variante d'un événement de manifeste), sans instant en
+/// dernier, `seq` à égalité ; rang d'un `seq` dans cet ordre (1er = 1), avec ou sans filtre.
+#[test]
+fn events_by_time_and_rank() {
+    let (_w, s) = store();
+    let at = |offset: u64, pts: Option<i64>| {
+        let mut e = bytes_event(offset);
+        e.pts = pts;
+        e
+    };
+    let cue = |line: u32, time_s: Option<f64>| {
+        let mut e = manifest_event(line, 0);
+        e.time_s = time_s;
+        e
+    };
+    s.put_events(vec![
+        cue(1, Some(10.0)),        // seq 1 : 10 s
+        at(188, Some(5 * 90_000)), // seq 2 : 5 s
+        at(376, None),             // seq 3 : sans instant
+        at(564, Some(2 * 90_000)), // seq 4 : 2 s
+        cue(2, Some(2.0)),         // seq 5 : 2 s (après 4 à égalité)
+        cue(3, None),              // seq 6 : sans instant
+        at(752, Some(90_000 / 2)), // seq 7 : 0,5 s
+    ])
+    .unwrap();
+    s.flush().unwrap();
+    let seqs = |from: u64, count: u32, f: Option<EventFilter>| -> Vec<u64> {
+        s.events_by_time(ReadLane::Query, from, count, f)
+            .unwrap()
+            .iter()
+            .map(|e| e.seq)
+            .collect()
+    };
+    assert_eq!(seqs(1, 10, None), [7, 4, 5, 2, 1, 3, 6]);
+    assert_eq!(seqs(3, 2, None), [5, 2]);
+    assert_eq!(seqs(8, 2, None), Vec::<u64>::new());
+    let ranks: Vec<Option<u64>> = (1..=8)
+        .map(|seq| s.event_time_rank(ReadLane::Query, seq, None).unwrap())
+        .collect();
+    assert_eq!(
+        ranks,
+        [
+            Some(5),
+            Some(4),
+            Some(6),
+            Some(2),
+            Some(3),
+            Some(7),
+            Some(1),
+            None
+        ]
+    );
+    // Filtre d'un segment : octets 300..600 (seq 3 et 4) et manifeste du segment 0 (1, 5, 6).
+    let f = EventFilter {
+        segment: 0,
+        bytes: 300..600,
+    };
+    assert_eq!(seqs(1, 10, Some(f.clone())), [4, 5, 1, 3, 6]);
+    assert_eq!(
+        s.event_time_rank(ReadLane::Query, 3, Some(f.clone()))
+            .unwrap(),
+        Some(4)
+    );
+    assert_eq!(
+        s.event_time_rank(ReadLane::Query, 2, Some(f)).unwrap(),
+        None
+    );
 }

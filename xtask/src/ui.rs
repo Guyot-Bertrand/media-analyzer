@@ -72,14 +72,33 @@ impl Browsers {
 }
 
 /// Résultats JSON, relatifs à la racine du dépôt (écrits par les scripts npm de `app/`).
-const VITEST_JSON: &str = "target/ui/vitest.json";
-const PLAYWRIGHT_MOCK_JSON: &str = "target/ui/playwright-mock.json";
-const PLAYWRIGHT_BRIDGE_JSON: &str = "target/ui/playwright-bridge.json";
+pub(crate) const VITEST_JSON: &str = "target/ui/vitest.json";
+pub(crate) const PLAYWRIGHT_MOCK_JSON: &str = "target/ui/playwright-mock.json";
+pub(crate) const PLAYWRIGHT_BRIDGE_JSON: &str = "target/ui/playwright-bridge.json";
 /// Rapports JSON des sessions `WebdriverIO` fusionnés (`app/tests/tauri/wdio.conf.ts`), niveau `e2e`.
-const TAURI_E2E_JSON: &str = "target/ui/tauri-e2e.json";
+pub(crate) const TAURI_E2E_JSON: &str = "target/ui/tauri-e2e.json";
+/// Rapports JSON de chaque session `WebdriverIO` (`results-<cid>.json`, avant fusion).
+pub(crate) const TAURI_E2E_DIR: &str = "target/ui/tauri-e2e";
 
-/// Résultats rendus par les étapes : fichiers et niveau, `None` si une étape a échoué.
-pub type Produced = Option<Vec<(Level, PathBuf)>>;
+/// Étapes de tests de l'interface : en échec avec des échecs consignés dans leur fichier de
+/// résultats, elles n'arrêtent pas la passe (`cargo xtask ci --rerun-failed` les relance).
+pub(crate) const UI_TEST_STEPS: [&str; 4] = [
+    "vitest",
+    "playwright mock",
+    "playwright bridge",
+    "bout en bout Tauri",
+];
+
+/// Résultats des étapes allées au bout : fichiers et niveau, étapes de tests en échec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiResults {
+    pub files: Vec<(Level, PathBuf)>,
+    pub failed_tests: Vec<&'static str>,
+}
+
+/// Résultats rendus par les étapes ; `Err(étape)` si une étape a arrêté la passe (hors tests, ou
+/// étape de tests sans échec consigné dans son fichier de résultats).
+pub type Produced = Result<UiResults, &'static str>;
 
 /// Étapes de l'interface dans l'ordre de la CI ; `corpus` : dossier du corpus généré, passé à
 /// Playwright sur le pont (`MA_CORPUS_DIR`) avec le binaire du pont (`MA_BRIDGE_BIN`), et aux
@@ -403,15 +422,18 @@ fn run(root: &Path, features: &str, with_bridge: bool) -> anyhow::Result<Produce
         &Checks {
             browsers: &playwright_browsers,
             tauri_tools: &tauri_tools_missing,
+            failures: &|step| crate::ci::failures_recorded(root, step),
         },
         &run_step,
     )
 }
 
-/// Vérifications préalables injectées (tests) : navigateurs de Playwright, outils de la fenêtre.
+/// Vérifications injectées (tests) : navigateurs de Playwright, outils de la fenêtre, échecs
+/// consignés dans le fichier de résultats d'une étape de tests en échec.
 struct Checks<'a> {
     browsers: &'a dyn Fn(&Path) -> Browsers,
     tauri_tools: &'a dyn Fn() -> Vec<String>,
+    failures: &'a dyn Fn(&str) -> bool,
 }
 
 /// [`run`] avec les vérifications préalables et l'exécution d'une étape injectées (tests).
@@ -430,6 +452,11 @@ fn run_with(
             std::fs::remove_file(&f)?;
         }
     }
+    let wdio = root.join(TAURI_E2E_DIR);
+    if wdio.exists() {
+        std::fs::remove_dir_all(&wdio)?;
+    }
+    let mut failed_tests = Vec::new();
     let bridge = with_bridge && bridge_active(root);
     // La fenêtre sert `dist/`, construite avec les étapes du pont.
     let tauri = bridge && tauri_active(root);
@@ -458,14 +485,14 @@ fn run_with(
         {
             eprintln!("{msg}");
             eprintln!("échec de l'étape : {}", step.name);
-            return Ok(None);
+            return Ok(Err(step.name));
         }
         if step.name == TAURI_STEPS[0] {
             let missing = (checks.tauri_tools)();
             if !missing.is_empty() {
                 eprintln!("{}", tauri_missing_message(&missing));
                 eprintln!("échec de l'étape : {}", TAURI_STEPS[1]);
-                return Ok(None);
+                return Ok(Err(TAURI_STEPS[1]));
             }
         }
         let bridge_features = e2e_bridge_features(features);
@@ -476,13 +503,21 @@ fn run_with(
             _ => &[],
         };
         if !exec(&step, extra) {
-            return Ok(None);
+            if UI_TEST_STEPS.contains(&step.name) && (checks.failures)(step.name) {
+                println!("==> {} : tests en échec, la passe continue", step.name);
+                failed_tests.push(step.name);
+                continue;
+            }
+            return Ok(Err(step.name));
         }
         if step.name == "build app" && !dist_has_no_mock(root)? {
-            return Ok(None);
+            return Ok(Err(step.name));
         }
     }
-    Ok(Some(produced_results(root, bridge, tauri)))
+    Ok(Ok(UiResults {
+        files: produced_results(root, bridge, tauri),
+        failed_tests,
+    }))
 }
 
 /// Features du pont du banc Playwright : celles du moteur, plus `test-hooks` de `ma-bridge`
@@ -525,12 +560,12 @@ pub fn check(root: &Path) -> anyhow::Result<bool> {
         String::new()
     };
     let produced = run(root, &features, true)?;
-    if let Some(files) = &produced {
-        for (_, f) in files {
+    if let Ok(r) = &produced {
+        for (_, f) in &r.files {
             println!("    résultats : {}", f.display());
         }
     }
-    Ok(produced.is_some())
+    Ok(produced.is_ok_and(|r| r.failed_tests.is_empty()))
 }
 
 /// Origine du serveur Vite de `cargo xtask ui serve --dev`.
@@ -1166,6 +1201,7 @@ mod tests {
     const ALL_PRESENT: Checks<'static> = Checks {
         browsers: &|_| Browsers::Present,
         tauri_tools: &Vec::new,
+        failures: &|_| false,
     };
 
     /// Racine temporaire d'un essai de `run_with` : `app/tests/bridge/` (avec un test si `bridge`),
@@ -1211,7 +1247,7 @@ mod tests {
         );
         assert_eq!(extra("playwright bridge"), "");
         assert_eq!(
-            out.unwrap().last().unwrap().1,
+            out.unwrap().files.last().unwrap().1,
             root.join("target/ui/playwright-bridge.json")
         );
         std::fs::remove_dir_all(&root).unwrap();
@@ -1254,7 +1290,7 @@ mod tests {
             "--features ma-ffmpeg/ffmpeg7,test-hooks"
         );
         assert_eq!(
-            out.unwrap().last().unwrap(),
+            out.unwrap().files.last().unwrap(),
             &(Level::E2e, root.join("target/ui/tauri-e2e.json"))
         );
         std::fs::remove_dir_all(&root).unwrap();
@@ -1278,6 +1314,7 @@ mod tests {
                 tauri_tools: &|| {
                     vec!["tauri-driver (cargo install tauri-driver --locked)".to_owned()]
                 },
+                failures: &|_| false,
             },
             &|s, _| {
                 ran.borrow_mut().push(s.name);
@@ -1285,7 +1322,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out, None);
+        assert_eq!(out, Err("bout en bout Tauri"));
         assert_eq!(ran.into_inner().last(), Some(&"playwright bridge"));
         assert_eq!(
             tauri_missing_message(&["xvfb-run (paquet xvfb / xorg-x11-server-Xvfb)".to_owned()]),
@@ -1344,7 +1381,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out, None);
+        assert_eq!(out, Err("build app"));
         assert_eq!(ran.into_inner().last(), Some(&"build app"));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1393,6 +1430,7 @@ mod tests {
             &Checks {
                 browsers: &|_| browsers,
                 tauri_tools: &Vec::new,
+                failures: &|_| false,
             },
             &|s, _| {
                 ran.borrow_mut().push(s.name);
@@ -1486,7 +1524,7 @@ mod tests {
             (Browsers::NodeMissing, NODE_MISSING),
         ] {
             let (out, ran) = run_fake(browsers);
-            assert_eq!(out, None);
+            assert_eq!(out, Err("playwright mock"));
             assert_eq!(ran.last(), Some(&"build mock"), "{ran:?}");
             assert_eq!(browsers.failure(), Some(msg));
         }
@@ -1500,7 +1538,45 @@ mod tests {
         );
         let (out, ran) = run_fake(Browsers::Present);
         assert_eq!(ran.last(), Some(&"playwright mock"));
-        assert_eq!(out.map(|v| v.len()), Some(2));
+        assert_eq!(out.map(|r| r.files.len()), Ok(2));
+    }
+
+    /// Une étape de tests en échec dont le fichier de résultats consigne les échecs n'arrête pas
+    /// la passe : les étapes suivantes tournent, l'étape est rendue en échec de tests. Sans échec
+    /// consigné (construction en échec, délai dépassé), elle arrête la passe.
+    #[test]
+    fn failed_test_steps_with_recorded_failures_let_the_pass_continue() {
+        let root = fake_root("continue", true);
+        std::fs::create_dir_all(root.join("app/tests/tauri")).unwrap();
+        std::fs::write(root.join("app/tests/tauri/open.e2e.ts"), "").unwrap();
+        for (recorded, expected_last) in [(true, "bout en bout Tauri"), (false, "vitest")] {
+            let ran = std::cell::RefCell::new(Vec::new());
+            let out = run_with(
+                &root,
+                "ma-ffmpeg/ffmpeg7",
+                Path::new("/corpus"),
+                true,
+                &Checks {
+                    browsers: &|_| Browsers::Present,
+                    tauri_tools: &Vec::new,
+                    failures: &|step| recorded && step == "vitest",
+                },
+                &|s, _| {
+                    ran.borrow_mut().push(s.name);
+                    s.name != "vitest"
+                },
+            )
+            .unwrap();
+            assert_eq!(ran.into_inner().last(), Some(&expected_last));
+            if recorded {
+                let r = out.unwrap();
+                assert_eq!(r.failed_tests, ["vitest"]);
+                assert_eq!(r.files.len(), 4);
+            } else {
+                assert_eq!(out, Err("vitest"));
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

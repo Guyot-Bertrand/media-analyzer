@@ -9,7 +9,6 @@ import { asFailure } from "../../api/errors";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { EventSource } from "./SegmentDetail";
 import { EVENT_KIND_NAME, goToDecode, seconds, timecode } from "./format";
@@ -42,9 +41,9 @@ export function EventsList({
   const rows = usePagedRows<EventView>(
     owner,
     version,
-    // `from` du moteur : rang de l'événement, à partir de 1 (`seq ≥ from`) ; la page de la ligne 0 lit
-    // donc à partir de 1.
-    (from, count, signal) => client.query("events", { session, from: from + 1, count }, { signal }),
+    // Liste par temps (instant affiché, puis `seq`) : `from` du moteur est le rang, à partir de 1 ;
+    // la page de la ligne 0 lit donc à partir de 1.
+    (from, count, signal) => client.query("events", { session, from: from + 1, count, order: "time" }, { signal }),
     scroll.first,
     scroll.last,
   );
@@ -58,7 +57,7 @@ export function EventsList({
   const selected = active === null ? undefined : rows.row(active);
   const n = (v: number): string => formatInt(v, l);
 
-  const fail = (e: unknown): void => setNotice({ owner, text: t("seg-go-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) });
+  const fail = (e: unknown): void => setNotice({ owner, text: t("seg-go-failed", { reason: failureText(asFailure(e)).message }) });
   /** Image de l'événement : la sienne, sinon la 1re de son segment (événement de manifeste). */
   const open = (i: number): void => {
     const e = rows.row(i);
@@ -142,8 +141,8 @@ export function EventsList({
               </span>,
               e.segment === null ? "—" : n(e.segment),
               e.frame === null ? "—" : n(e.frame),
-              hideUserinfo(e.scheme ?? e.value ?? "—"),
-              hideUserinfo(e.id ?? "—"),
+              e.scheme ?? e.value ?? "—",
+              e.id ?? "—",
               e.duration_s === null ? "—" : seconds(e.duration_s, l),
               <span className="mono sg-hex" key="h">
                 {e.payload_hex}

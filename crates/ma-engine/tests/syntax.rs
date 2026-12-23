@@ -1016,3 +1016,254 @@ fn syntax_replies_have_no_text() {
 fn is_token(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
+
+/// Identifiant de piste sur 32 bits (`track_ID` d'un MP4) : un `UnitView` de piste 70 000 se
+/// sérialise avec `"pid": 70000`, sans troncature.
+#[test]
+#[ma_trace::covers("MP4.TRACKID.01")]
+fn unit_view_track_above_u16() {
+    let u = ma_engine::api::UnitView {
+        pid: 70_000,
+        unit_idx: 3,
+        offset: 4096,
+        size: 768,
+        kind: ma_engine::api::UnitKindName::AudioFrame,
+        time_kind: ma_engine::api::TimeKindName::Pts,
+        pts33: Some(126_000),
+        raw_time: None,
+        duration: Some(1024),
+        time: Some(0),
+        seg: Some(0),
+        seg_hint: 0,
+        damaged: false,
+    };
+    let json = serde_json::to_value(u).unwrap();
+    assert_eq!(json["pid"], serde_json::json!(70_000));
+    let back: ma_engine::api::UnitView = serde_json::from_value(json).unwrap();
+    assert_eq!(back, u);
+}
+
+/// MP4 construit à partir de `es_h264` (longueurs sur 4 octets, jeux dans `avcC` seulement) :
+/// à l'image 0, les jeux insérés devant l'IDR ont leurs nœuds marqués `inserted`, dans les jeux
+/// en vigueur (offset : boîte `avcC`) comme dans les unités de l'image ; l'en-tête de tranche,
+/// lu dans l'échantillon, ne l'est pas. Une image sans jeux insérés n'a aucun nœud d'unité
+/// marqué.
+#[ma_trace::covers("MP4.DEMUX.01")]
+#[test]
+fn inserted_param_sets_marked() {
+    use ma_testkit::bmff::{Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples};
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, ma_core::Codec::H264, 4, 3600);
+    let bytes = build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"avc1"])),
+        movie_timescale: 1000,
+        tracks: vec![TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Avc {
+                config,
+                width: 1280,
+                height: 720,
+            }],
+            samples,
+            edits: Vec::new(),
+            length_size: 4,
+        }],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    let avcc = bytes.windows(4).position(|w| w == b"avcC").unwrap() as u64 - 4;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("es_h264.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &path);
+    let f = syntax_frame(&t, s, video, 0);
+    let kinds: Vec<_> = f.active.iter().map(|a| a.kind).collect();
+    assert_eq!(kinds, [ParamSetName::Sps, ParamSetName::Pps]);
+    for a in &f.active {
+        assert_eq!(a.offset, avcc, "{:?}", a.kind);
+        for u in &a.trees {
+            assert!(u.offset.is_some(), "{:?} situé dans l'AU", a.kind);
+            assert!(
+                u.tree.nodes.iter().all(|n| n.inserted == Some(true)),
+                "{:?}",
+                a.kind
+            );
+        }
+    }
+    // Unités de l'image : AUD, SPS, PPS (insérés), SEI, IDR.
+    let types: Vec<u8> = f.units.iter().map(|u| u.unit_type).collect();
+    assert_eq!(types[..3], [9, 7, 8]);
+    for u in &f.units {
+        let marked = matches!(u.unit_type, 7 | 8);
+        assert!(
+            u.tree
+                .nodes
+                .iter()
+                .all(|n| n.inserted == marked.then_some(true)),
+            "unité de type {}",
+            u.unit_type
+        );
+    }
+    let slice = f.units.iter().find(|u| u.unit_type == 5).unwrap();
+    assert!(find(&slice.tree.nodes, "first_mb_in_slice").is_some());
+    // Image 1 : aucune unité insérée ; ses jeux en vigueur restent ceux de `avcC`.
+    let g = syntax_frame(&t, s, video, 1);
+    assert!(
+        g.units
+            .iter()
+            .all(|u| u.tree.nodes.iter().all(|n| n.inserted.is_none()))
+    );
+    assert!(g.active.iter().all(|a| a.offset == avcc));
+}
+
+/// MP4 construit : vidéo `es_h264` de `track_ID` `video`, piste AAC de `track_ID` `audio`.
+fn video_audio_mp4(video: u32, audio: u32) -> Vec<u8> {
+    use ma_testkit::bmff::{
+        Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build, es_samples,
+    };
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, ma_core::Codec::H264, 4, 3600);
+    let frames = samples.len();
+    build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"avc1"])),
+        movie_timescale: 1000,
+        tracks: vec![
+            TrackSpec {
+                track_id: video,
+                handler: *b"vide",
+                timescale: 90_000,
+                language: *b"und",
+                entries: vec![SampleEntrySpec::Avc {
+                    config,
+                    width: 1280,
+                    height: 720,
+                }],
+                samples,
+                edits: Vec::new(),
+                length_size: 4,
+            },
+            TrackSpec {
+                track_id: audio,
+                handler: *b"soun",
+                timescale: 48_000,
+                language: *b"und",
+                entries: vec![SampleEntrySpec::Mp4a {
+                    esds: aac_esds(&[0x11, 0x90]),
+                    rate: 48_000,
+                    channels: 2,
+                    qt_version: 0,
+                }],
+                samples: vec![
+                    SampleSpec {
+                        data: vec![0; 8],
+                        duration: 1024,
+                        cts: 0,
+                        sync: true,
+                        entry: 1,
+                    };
+                    frames * 2 + 4
+                ],
+                edits: Vec::new(),
+                length_size: 0,
+            },
+        ],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    })
+}
+
+/// Tâche 1 → 9 : `track_ID` au-delà de 16 bits de bout en bout par le moteur : vidéo 70 001
+/// montrée, jeux en vigueur situés dans l'AU (`syntax::offsets`), alignement de la vidéo 70 001
+/// rendant les trames AAC de la piste 70 000 (aucune piste 4 464 ni 4 465).
+#[ma_trace::covers("MP4.TRACKID.01")]
+#[ma_trace::covers("MP4.ALIGN.01")]
+#[test]
+fn mp4_track_ids_above_u16_through_the_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big_ids.mp4");
+    std::fs::write(&path, video_audio_mp4(70_001, 70_000)).unwrap();
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &path);
+    assert_eq!(video, 70_001);
+    let f = syntax_frame(&t, s, video, 0);
+    assert_ne!(f.active.len(), 0);
+    for a in &f.active {
+        assert!(a.offset_known, "{:?}", a.kind);
+        assert!(a.trees.iter().all(|u| u.offset.is_some()), "{:?}", a.kind);
+    }
+    let al = alignment(&t, s, video, 5);
+    assert_eq!(al.video, 70_001);
+    let pids: Vec<u32> = al.tracks.iter().map(|x| x.pid).collect();
+    assert_eq!(pids, [70_000]);
+    let tu = &al.tracks[0];
+    assert_ne!(tu.units.len(), 0);
+    for u in &tu.units {
+        assert_eq!(u.pid, 70_000);
+        assert_eq!(u.pts33, None);
+        assert!(u.raw_time.is_some());
+    }
+}
+
+/// Point d'attention 4 : un `.m4a` (audio seul) s'ouvre dans le moteur (ni `NeedsFormat` ni
+/// `NoVideo`) : session `Ready`, aucune piste montrée, indexation menée au bout.
+#[test]
+fn audio_only_m4a_opens_ready() {
+    use ma_testkit::bmff::{
+        Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
+    };
+    let bytes = build(&Mp4Spec {
+        ftyp: Some((*b"M4A ", vec![*b"M4A ", *b"isom"])),
+        movie_timescale: 1000,
+        tracks: vec![TrackSpec {
+            track_id: 1,
+            handler: *b"soun",
+            timescale: 48_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Mp4a {
+                esds: aac_esds(&[0x11, 0x90]),
+                rate: 48_000,
+                channels: 2,
+                qt_version: 0,
+            }],
+            samples: vec![
+                SampleSpec {
+                    data: vec![0; 8],
+                    duration: 1024,
+                    cts: 0,
+                    sync: true,
+                    entry: 1,
+                };
+                200
+            ],
+            edits: Vec::new(),
+            length_size: 0,
+        }],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audio.m4a");
+    std::fs::write(&path, bytes).unwrap();
+    let t = engine_with_ffmpeg();
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let file = t.session().file.expect("fichier ouvert");
+    assert_eq!(file.video, None);
+    let m = media(&t, s);
+    assert_eq!(m.videos().len(), 0);
+    assert_eq!(m.store().units(1, 0..u64::MAX).unwrap().len(), 200);
+}

@@ -136,7 +136,10 @@ fn assert_own_side(idx: &TsIndex, video: u16, cut: u64) -> (usize, usize) {
 }
 
 fn track_pids(al: &Alignment) -> Vec<u16> {
-    al.tracks.iter().map(|t| t.pid).collect()
+    al.tracks
+        .iter()
+        .map(|t| u16::try_from(t.pid).unwrap())
+        .collect()
 }
 
 /// Premier paquet de `data` à partir de l'octet `from` qui porte un PCR.
@@ -177,7 +180,7 @@ fn declared_offset_splits_every_video() {
     for v in [VIDEO, TWO] {
         assert_eq!(idx.segments(v).len(), 2, "{v:#x}");
     }
-    let audio = idx.store().track_segments(AUDIO).unwrap();
+    let audio = idx.store().track_segments(u32::from(AUDIO)).unwrap();
     assert_eq!(audio.len(), 2, "{audio:?}");
     assert!(audio[1].first_offset >= cut, "{audio:?}");
     assert_eq!(pts_discontinuities(&sink), 0);
@@ -211,7 +214,7 @@ fn declared_offset_forward_jump_places_early_audio() {
     let cut = cut as u64;
     let early_units = |idx: &TsIndex| -> Vec<ma_core::Unit> {
         idx.store()
-            .units(AUDIO, 0..u64::MAX)
+            .units(u32::from(AUDIO), 0..u64::MAX)
             .unwrap()
             .into_iter()
             .filter(|u| u.offset >= cut && u.offset < pcr as u64 && u.pts33.is_some())
@@ -225,7 +228,7 @@ fn declared_offset_forward_jump_places_early_audio() {
     assert!(units.iter().all(|u| u.seg == Some(0)), "{units:?}");
 
     let (idx, _) = index_bytes(data, &opts(&[cut]));
-    let segs = idx.store().track_segments(AUDIO).unwrap();
+    let segs = idx.store().track_segments(u32::from(AUDIO)).unwrap();
     assert_eq!(segs.len(), 2, "{segs:?}");
     let units = early_units(&idx);
     assert!(units.len() > 3, "{units:?}");
@@ -248,7 +251,7 @@ fn declared_offset_forward_jump_places_early_audio() {
         let raw = idx.au(VIDEO, d).unwrap().unwrap().pts_raw as u64 & common::MASK_33;
         first_pts = first_pts.min(raw);
         let al = idx.aligned(VIDEO, pres).unwrap();
-        for tr in al.tracks.iter().filter(|t| t.pid == AUDIO) {
+        for tr in al.tracks.iter().filter(|t| t.pid == u32::from(AUDIO)) {
             shown.extend(tr.units.iter().map(|u| u.seq));
         }
     }
@@ -279,7 +282,10 @@ fn declared_and_inband_discontinuity_one_epoch() {
     for v in [VIDEO, TWO] {
         assert_eq!(idx.segments(v).len(), 2, "{v:#x}");
     }
-    assert_eq!(idx.store().track_segments(AUDIO).unwrap().len(), 2);
+    assert_eq!(
+        idx.store().track_segments(u32::from(AUDIO)).unwrap().len(),
+        2
+    );
     assert_eq!(pts_discontinuities(&sink), 0, "{:?}", sink.messages);
 }
 
@@ -343,10 +349,14 @@ fn declared_offset_with_pid_change_keeps_alignment() {
     let mut with_audio = 0;
     for pres in 0..published(&idx, TWO) {
         let al = idx.aligned(TWO, pres).unwrap();
-        let audio = al.tracks.iter().find(|t| t.pid == AUDIO).unwrap();
+        let audio = al
+            .tracks
+            .iter()
+            .find(|t| t.pid == u32::from(AUDIO))
+            .unwrap();
         assert_eq!(audio.status, AlignStatus::Complete, "image {pres}");
         with_audio += usize::from(!audio.units.is_empty());
-        for t in al.tracks.iter().filter(|t| t.pid == NEW_AUDIO) {
+        for t in al.tracks.iter().filter(|t| t.pid == u32::from(NEW_AUDIO)) {
             assert!(t.units.is_empty(), "image {pres} : {:?}", t.units);
         }
     }
