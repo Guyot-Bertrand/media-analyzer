@@ -86,6 +86,8 @@ const SETUPS: Record<string, Setup> = {
   "image.e2e.ts": { file: "bars_8bit.ts" },
   // Corpus HLS servi par `test-http-server`, ouvert par son URL dans le test.
   "hls.e2e.ts": {},
+  // MP4 local (commande), par URL et CMAF servis par `test-http-server` ; fragment seul par le dialogue.
+  "mp4.e2e.ts": { file: "mp4_h264_aac.mp4", dialog: "frag_lone.m4s" },
   "workspace.e2e.ts": { file: "ts_cbr25.ts" },
 };
 
