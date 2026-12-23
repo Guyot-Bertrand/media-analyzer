@@ -808,7 +808,7 @@ const SKIP_CHECK: u32 = 1024;
 
 /// Comme [`children`], filles de rang `skip..skip + max` : les `skip` premières sont parcourues
 /// sans être gardées (mémoire bornée par `max`), `skip + max` plafonné à `limits.max_boxes`
-/// (vide au-delà). Annulable (`cancel`, tous les [`SKIP_CHECK`] en-têtes).
+/// (vide au-delà). Annulable (`cancel`, tous les 1024 en-têtes).
 ///
 /// # Errors
 /// Erreur de la source, ou [`ReadError::Cancelled`].

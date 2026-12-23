@@ -114,8 +114,8 @@ fn common_prefix(a: &str, b: &str) -> usize {
 /// Init candidat dans le dossier d'un fragment local (au plus [`MAX_LISTED`] entrées lues ;
 /// fichiers seulement, le fragment exclu) : noms `init.mp4`, `init.m4s` et `*init*.mp4|m4s`
 /// (casse ignorée). Ordre (Ruling 33) : d'abord un init qui déclare les pistes du fragment
-/// (`tkhd` et `trex`, en-têtes et `moov` seuls, `moov` d'au plus [`SUGGEST_MOOV_BYTES`] ; au
-/// plus [`MAX_SUGGEST_CHECKS`] candidats vérifiés, pistes lues dans au plus 16 fragments), puis
+/// (`tkhd` et `trex`, en-têtes et `moov` seuls, `moov` d'au plus `SUGGEST_MOOV_BYTES` ; au
+/// plus `MAX_SUGGEST_CHECKS` candidats vérifiés, pistes lues dans au plus 16 fragments), puis
 /// le plus long préfixe de nom commun avec le fragment, puis `init.mp4`, `init.m4s`, les autres,
 /// puis l'ordre alphabétique. `None` : dossier illisible ou aucun candidat.
 ///

@@ -4,12 +4,12 @@
 //! ([`BmffMedia`]).
 //!
 //! Fichier non fragmenté (Tâches 8 et 9 de M8b) et film fragmenté (fMP4, CMAF ; Tâche 10) : les
-//! fragments sont lus un à un après le `moov` et versés aux pistes ([`media`]), chacun listé
+//! fragments sont lus un à un après le `moov` et versés aux pistes (module `media`), chacun listé
 //! ([`FragmentList`]) ; un fragment seul (sans `moov`) s'ouvre sans image, et se rouvre avec
 //! un init désigné (module `fragment_only`, Tâche 16). Une piste vidéo de codec non
 //! pris en charge est signalée (`mp4-codec-unsupported`) et listée comme piste `VideoOther`. Les
 //! pistes audio, de sous-titres et de données ont leurs unités, tirées des tables ou des
-//! fragments ([`tracks`]), alignées par période ([`align`]) ; un fichier sans vidéo lue (`.m4a`)
+//! fragments (module `tracks`), alignées par période (module `align`) ; un fichier sans vidéo lue (`.m4a`)
 //! s'ouvre (`mp4-no-video`).
 //!
 //! Aucune entrée de l'index ni aucune unité n'est sans instant : les tables donnent le PTS exact

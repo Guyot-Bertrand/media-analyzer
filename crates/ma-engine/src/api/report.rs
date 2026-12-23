@@ -40,7 +40,7 @@ pub enum FamilyName {
 }
 
 /// Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
-/// cause (« moov/trak[1]/mdia/minf/stbl/stsz », rangs entre crochets quand ils sont non nuls)
+/// cause (« `moov/trak[1]/mdia/minf/stbl/stsz` », rangs entre crochets quand ils sont non nuls)
 /// et son offset. Le segment éventuel est celui de `ReportRow::segment` (son rang), jamais répété
 /// ici ; `unit` en donne le numéro à montrer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

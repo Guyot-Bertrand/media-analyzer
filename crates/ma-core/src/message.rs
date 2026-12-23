@@ -57,7 +57,7 @@ pub enum ArrivalSource {
 /// - `segment` : rang du segment dans la variante ;
 /// - `uri` : URI de la ressource en cause ;
 /// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste ;
-/// - `box` : chemin de la boîte ISO BMFF en cause (« moov/trak[1]/mdia », `ma_bmff::BoxPath`),
+/// - `box` : chemin de la boîte ISO BMFF en cause (« `moov/trak[1]/mdia` », `ma_bmff::BoxPath`),
 ///   renvoi vers l'arbre des boîtes.
 pub const CONTEXT_PARAMS: &[&str] = &[
     "playlist",

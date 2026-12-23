@@ -171,7 +171,7 @@ pub fn detect_bmff(head: &[u8]) -> Option<BmffKind> {
 }
 
 /// Lecteur des fichiers ISO BMFF : MP4, MOV (fichier local, partage ou URL). L'index est tiré
-/// des tables (voir [`super::media`]). `Default` : [`DEFAULT_SYNTAX_LAUNCH`], aucune enveloppe,
+/// des tables (voir le module `bmff::media`). `Default` : [`DEFAULT_SYNTAX_LAUNCH`], aucune enveloppe,
 /// bornes par défaut de `ma-bmff`.
 #[derive(Clone)]
 pub struct BmffReader {
