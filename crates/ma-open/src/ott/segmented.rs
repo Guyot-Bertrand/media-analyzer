@@ -593,9 +593,12 @@ impl Inner {
                 if r.is_ok() {
                     me.table.mark_piece_read(p);
                 }
+                // Créneau retiré avant d'y déposer le résultat : une lecture qui arrive ensuite
+                // (nouvel essai après un échec) en ouvre un neuf au lieu de reprendre ce
+                // résultat déjà rendu (course vue sous charge : `stale_failure_cleared_…`).
+                lock(&me.fetching).remove(&p);
                 *lock(&s.done) = Some(r);
                 s.cv.notify_all();
-                lock(&me.fetching).remove(&p);
             });
         if let Err(e) = spawned {
             lock(&self.fetching).remove(&p);

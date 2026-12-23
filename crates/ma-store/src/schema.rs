@@ -57,9 +57,13 @@ use rusqlite::Connection;
 pub const SCHEMA_VERSION: &str = "21";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
+/// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
+/// arrière, réglage par défaut `FULL`) fait quatre `fsync` à l'ouverture, qui attendent toute
+/// l'écriture en cours du système de fichiers (ext4) — plus d'une seconde sous charge avant la
+/// 1re image (`many_fragments_first_frame_early`).
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
-    conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "OFF")?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
     set_cache(conn, cache_mib)
 }
 

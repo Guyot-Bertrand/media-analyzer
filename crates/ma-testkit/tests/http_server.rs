@@ -108,3 +108,36 @@ fn fault_on_every_path() {
     assert_eq!(status("GET", "/a.ts").split(' ').nth(1), Some("200"));
     assert_eq!(status("HEAD", "/b.ts").split(' ').nth(1), Some("405"));
 }
+
+/// `Fault::Hold` : la requête attend tant que la faute est posée, puis elle est servie.
+#[test]
+fn hold_serves_once_cleared() {
+    use ma_testkit::http::{Fault, TestServer};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), b"0123456789").unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    server.fault("/a.ts", Fault::Hold);
+    let url = server.url("/a.ts");
+    let port = url.port().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            s,
+            "GET /a.ts HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        tx.send(resp).unwrap();
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "réponse rendue pendant la retenue"
+    );
+    server.clear_faults("/a.ts");
+    let resp = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    assert!(resp.ends_with("0123456789"), "{resp}");
+}

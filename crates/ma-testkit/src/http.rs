@@ -36,6 +36,10 @@ pub enum Fault {
     StatusOnce(u16),
     /// Aucune réponse : la connexion reste ouverte jusqu'à l'arrêt du serveur.
     Stall,
+    /// Aucune réponse tant que la faute reste posée sur le chemin : la requête est servie (avec
+    /// les fautes alors posées) dès que [`TestServer::clear_faults`] la retire. Retient un
+    /// travail de fond sans dépendre d'un délai (au plus `STALL_MAX`, puis connexion fermée).
+    Hold,
     /// En-têtes et n octets de corps, puis plus rien jusqu'à l'arrêt du serveur (serveur figé
     /// pendant un téléchargement).
     StallAfter(usize),
@@ -377,6 +381,7 @@ struct Active {
     not_found: bool,
     status: Option<u16>,
     stall: bool,
+    hold: bool,
     cut: Option<usize>,
     stall_after: Option<usize>,
     no_range: bool,
@@ -421,6 +426,7 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
                 consumed.push(i);
             }
             Fault::Stall => a.stall = true,
+            Fault::Hold => a.hold = true,
             Fault::StallAfter(n) => a.stall_after = Some(*n),
             Fault::CutAfter(n) => a.cut = Some(*n),
             Fault::CutOnce(n) => {
@@ -520,7 +526,14 @@ fn parse_range(v: &str, len: u64) -> Option<Result<(u64, u64), ()>> {
 
 /// Répond à une requête ; `Ok(true)` si la connexion peut rester ouverte.
 fn respond<S: Write>(s: &mut S, req: &Request, st: &State) -> io::Result<bool> {
-    let f = active_faults(st, req);
+    let mut f = active_faults(st, req);
+    let since = Instant::now();
+    while f.hold {
+        if since.elapsed() >= STALL_MAX || !wait(st, SLICE) {
+            return Ok(false);
+        }
+        f = active_faults(st, req);
+    }
     if let Some(d) = f.latency
         && !wait(st, d)
     {
@@ -680,7 +693,7 @@ fn tls_config() -> (rustls::ServerConfig, String) {
 }
 
 /// Faute écrite en ligne de commande (`test-http-server --fault <chemin>=<faute>`) : `404`,
-/// `status:<n>`, `status-once:<n>`, `stall`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`,
+/// `status:<n>`, `status-once:<n>`, `stall`, `hold`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`,
 /// `no-range`, `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`,
 /// `get:<faute>` (la faute pour les seules requêtes `GET`).
 ///
@@ -703,6 +716,7 @@ pub fn parse_fault(s: &str) -> Result<Fault, String> {
         "status" => Fault::Status(small(arg)?),
         "status-once" => Fault::StatusOnce(small(arg)?),
         "stall" => Fault::Stall,
+        "hold" => Fault::Hold,
         "stall-after" => Fault::StallAfter(size(arg)?),
         "cut" => Fault::CutAfter(size(arg)?),
         "cut-once" => Fault::CutOnce(size(arg)?),
@@ -724,6 +738,7 @@ mod tests {
     #[test]
     fn faults_parse() {
         assert_eq!(parse_fault("404").unwrap(), Fault::NotFound);
+        assert_eq!(parse_fault("hold").unwrap(), Fault::Hold);
         assert_eq!(parse_fault("status:503").unwrap(), Fault::Status(503));
         assert_eq!(parse_fault("cut-once:1000").unwrap(), Fault::CutOnce(1000));
         assert_eq!(

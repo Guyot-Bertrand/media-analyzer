@@ -674,19 +674,18 @@ fn manifest_line_counts_its_muted_occurrences() {
 fn analyze_variant_keeps_running_control() {
     let fx = HlsFixture::build(&main_spec());
     let server = serve(&fx);
-    for v in [0, 1, 3] {
-        for k in 0..3 {
-            server.fault(
-                &fx.segment(v, k),
-                Fault::Latency(Duration::from_millis(100)),
-            );
-        }
-    }
+    // Contrôle retenu par une faute levée à la main (et non par un délai) : il tourne encore
+    // quand la variante est analysée, quelle que soit la charge de la machine (l'ouverture
+    // pouvait durer plus que les 9 segments à 100 ms de l'ancienne version du test).
+    let held = fx.segment(3, 2);
+    server.fault(&held, Fault::Hold);
     let t = engine_with_ffmpeg();
     let id = open_main(&t, &server, &fx);
     assert_eq!(control_state(&t, id), Some(RunState::Running));
     let next = t.analyze_variant(id, Some(0)).expect("analyze_variant");
     wait_ready(&t.rx, next);
+    assert_eq!(control_state(&t, next), Some(RunState::Running));
+    server.clear_faults(&held);
     // Jamais annulé par le changement de variante : il finit.
     assert_eq!(wait_control(&t, next), RunState::Complete);
 }
