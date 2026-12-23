@@ -46,6 +46,8 @@ same_text = [
     "welcome-mod-tr-tip",
     "welcome-mod-ts",
     "welcome-mod-ts-tip",
+    "welcome-mod-mp4",
+    "welcome-mod-hls",
     "export-view-col-pid",
     "export-view-col-stream-type",
     "export-view-key-slices",
@@ -509,6 +511,16 @@ needle = "welcome-mod-${it}"
 
 [[dynamic_prefixes]]
 prefix = "welcome-mod-es"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-mp4"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
+prefix = "welcome-mod-hls"
 file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
 needle = "welcome-mod-${it}"
 
