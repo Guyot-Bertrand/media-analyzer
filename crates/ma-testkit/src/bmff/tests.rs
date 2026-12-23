@@ -374,7 +374,7 @@ fn fragment_data(b: &[u8]) -> Vec<Vec<(u32, Vec<Vec<u8>>)>> {
             let (_, size) = head(b, at, moof + msize);
             if &kind(b, at) == b"traf" {
                 let mut c = at + 8;
-                let (mut id, mut def_size) = (0, 0);
+                let (mut id, mut def_size, mut base) = (0, 0, moof);
                 let mut data = Vec::new();
                 while c < at + size {
                     let (_, cs) = head(b, c, at + size);
@@ -383,7 +383,14 @@ fn fragment_data(b: &[u8]) -> Vec<Vec<(u32, Vec<Vec<u8>>)>> {
                             let tf_flags = be32(b, c + 8) & 0xFF_FFFF;
                             id = be32(b, c + 12);
                             def_size = trex.get(&id).copied().unwrap_or(0);
-                            assert_ne!(tf_flags & 0x02_0000, 0, "default-base-is-moof");
+                            // `base_data_offset` explicite (FFmpeg sans `default_base_moof`),
+                            // sinon `default-base-is-moof`.
+                            if tf_flags & 1 != 0 {
+                                base = usize::try_from(be64(b, c + 16)).unwrap();
+                            } else {
+                                assert_ne!(tf_flags & 0x02_0000, 0, "default-base-is-moof");
+                                base = moof;
+                            }
                             let mut f = c + 16;
                             for (bit, len) in [(1, 8), (2, 4), (8, 4)] {
                                 if tf_flags & bit != 0 {
@@ -400,7 +407,7 @@ fn fragment_data(b: &[u8]) -> Vec<Vec<(u32, Vec<Vec<u8>>)>> {
                             assert_ne!(fl & 1, 0);
                             let off = be32(b, c + 16) as usize;
                             let mut f = c + 20 + if fl & 4 != 0 { 4 } else { 0 };
-                            let mut pos = moof + off;
+                            let mut pos = base + off;
                             assert!(pos >= mdat + 8 && pos <= mdat + mdat_size);
                             for _ in 0..count {
                                 let mut size = def_size;
@@ -801,4 +808,173 @@ fn ffprobe_reads_built_files() {
         pts.dedup();
         assert_eq!(pts.len(), 250, "{name}");
     }
+}
+
+/// Fragments de `FFmpeg` sans `default_base_moof` (`tfhd` à `base_data_offset` explicite, drapeaux
+/// 0x000039) : `insert_top` avant, entre et après les `moof` garde les mêmes échantillons, et le
+/// décodage de `FFmpeg` reste identique.
+#[test]
+fn insert_top_keeps_explicit_base_offsets() {
+    if !crate::tool_available("ffmpeg") {
+        eprintln!("ffmpeg absent : test sauté");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src.mp4");
+    crate::oracle::run_checked(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "h264", "-i"])
+            .arg(crate::corpus_file("es_h264"))
+            .args(["-c", "copy", "-movflags", "frag_keyframe+empty_moov", "-y"])
+            .arg(&src),
+        "ffmpeg introuvable",
+        &src,
+    );
+    let orig = std::fs::read(&src).unwrap();
+    let tfhd = find_boxes(&orig, &[*b"moof", *b"traf", *b"tfhd"]);
+    assert!(tfhd.len() > 2);
+    assert!(
+        tfhd.iter().all(|t| be32(&orig, t.0 + 8) & 1 != 0),
+        "base explicite attendue"
+    );
+    let want = fragment_data(&orig);
+    let reference = crate::ffmpeg_framemd5(&src);
+    let top = top_level(&orig);
+    let moofs: Vec<&(usize, FourCc, usize)> = top.iter().filter(|t| t.1 == *b"moof").collect();
+    let mut emsg = BoxBuf::full(*b"emsg", 0, 0);
+    emsg.bytes(b"urn:test\0\0").u32(1000).u32(0).u32(0).u32(1);
+    let emsg = emsg.finish();
+    let mut free = BoxBuf::new(*b"free");
+    free.zeros(13);
+    let free = free.finish();
+    let cases = [
+        ("emsg après le 1er moof", moofs[0].0 + moofs[0].2, &emsg),
+        ("free avant le 2e moof", moofs[1].0, &free),
+        ("free après le moov", top[1].0 + top[1].2, &free),
+        ("free en fin", orig.len(), &free),
+    ];
+    for (name, at, b) in cases {
+        let mut bytes = orig.clone();
+        insert_top(&mut bytes, at, b);
+        walk(&bytes, 0, bytes.len());
+        assert_eq!(fragment_data(&bytes), want, "{name}");
+        let path = dir.path().join("edited.mp4");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(crate::ffmpeg_framemd5(&path), reference, "{name}");
+    }
+}
+
+#[test]
+fn rate_over_16_bits_needs_qt_v2() {
+    let with_rate = |qt_version: u8| {
+        let mut tracks = two_tracks(2, false);
+        tracks[1].entries = vec![SampleEntrySpec::Mp4a {
+            esds: aac_esds(&[0x11, 0x90]),
+            rate: 96_000,
+            channels: 2,
+            qt_version,
+        }];
+        let mut sp = spec(Layout::MoovFirst, tracks);
+        sp.ftyp = None;
+        build(&sp)
+    };
+    assert!(std::panic::catch_unwind(|| with_rate(0)).is_err());
+    assert!(std::panic::catch_unwind(|| with_rate(1)).is_err());
+    let b = with_rate(2);
+    walk(&b, 0, b.len());
+}
+
+#[test]
+fn only_closed_raps_are_sync() {
+    use ma_es::{AuMeta, RapClass};
+    let meta = |rap, first_vcl_type| AuMeta {
+        rap,
+        first_vcl_type,
+        ..AuMeta::default()
+    };
+    assert!(closed_rap(Codec::H264, &meta(RapClass::Idr, 5)));
+    let recovery = RapClass::Recovery {
+        frame_cnt: 0,
+        broken_link: false,
+    };
+    assert!(!closed_rap(Codec::H264, &meta(recovery, 1)));
+    assert!(closed_rap(Codec::Hevc, &meta(RapClass::Idr, 19)));
+    assert!(closed_rap(Codec::Hevc, &meta(RapClass::Bla, 17)));
+    assert!(!closed_rap(Codec::Hevc, &meta(RapClass::Bla, 16)));
+    assert!(!closed_rap(Codec::Hevc, &meta(RapClass::Cra, 21)));
+    let intra = |closed_gop| RapClass::Intra {
+        closed_gop,
+        broken_link: false,
+    };
+    assert!(closed_rap(Codec::Mpeg2, &meta(intra(true), 0)));
+    assert!(!closed_rap(Codec::Mpeg2, &meta(intra(false), 0)));
+    // Corpus : GOP fermés, IDR seulement.
+    let (_, hevc) = es_samples(&es("es_hevc"), Codec::Hevc, 4, 1800);
+    assert_eq!(hevc.iter().filter(|s| s.sync).count(), 5);
+}
+
+/// `SAP_type` du `sidx` : 1 si le 1er échantillon est aussi le 1er présenté, 2 s'il a des images
+/// de tête ; 0 (pas de SAP) s'il n'est pas synchrone.
+#[test]
+fn sidx_sap_type_follows_first_sample() {
+    let sap_of = |name: &str, codec, per: u32| -> Vec<u32> {
+        let (config, samples) = es_samples(&es(name), codec, 4, 512);
+        let entry = match codec {
+            Codec::H264 => SampleEntrySpec::Avc {
+                config,
+                width: 1280,
+                height: 720,
+            },
+            _ => SampleEntrySpec::Mpeg2 {
+                width: 720,
+                height: 576,
+            },
+        };
+        let track = TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 12_800,
+            language: *b"und",
+            entries: vec![entry],
+            samples,
+            edits: Vec::new(),
+            length_size: 4,
+        };
+        let b = build(&spec(fragmented(per, DefaultsIn::Trun, false), vec![track]));
+        find_boxes(&b, &[*b"sidx"])
+            .iter()
+            .map(|s| be32(&b, s.0 + 48) >> 28)
+            .collect()
+    };
+    let h264 = sap_of("es_h264", Codec::H264, 25);
+    assert!(h264.iter().all(|&s| s == 9), "{h264:?}");
+    // Fragments qui ne commencent pas sur un point d'accès : pas de SAP.
+    assert!(sap_of("es_h264", Codec::H264, 10).contains(&0));
+    // MPEG-2, GOP fermés de 13 images : l'encodeur n'y met pas d'image de tête.
+    let mpeg2 = sap_of("es_mpeg2", Codec::Mpeg2, 13);
+    assert!(mpeg2.iter().all(|&s| s == 9), "{mpeg2:?}");
+    // Image de tête : le 2e échantillon est présenté avant le 1er (synchrone) → type 2.
+    let mut tracks = two_tracks(4, true);
+    tracks.truncate(1);
+    tracks[0].samples[0].cts = 2000;
+    tracks[0].samples[1].cts = 0;
+    let b = build(&spec(fragmented(4, DefaultsIn::Trun, false), tracks));
+    let sidx = find_boxes(&b, &[*b"sidx"])[0].0;
+    assert_eq!(be32(&b, sidx + 48) >> 28, 0xA);
+}
+
+#[test]
+fn same_id_other_content_panics() {
+    let annexb = es("es_h264");
+    let units = crate::annexb_units(&annexb, true);
+    let sps = units.iter().find(|u| u.1[0] & 0x1F == 7).unwrap().1;
+    let mut other = sps.to_vec();
+    other[3] ^= 1;
+    let mut stream = annexb.clone();
+    stream.extend([0, 0, 0, 1]);
+    stream.extend(&other);
+    stream.extend(&annexb);
+    let err = std::panic::catch_unwind(|| es_samples(&stream, Codec::H264, 4, 3600)).unwrap_err();
+    let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(msg.contains("deux entrées"), "{msg}");
 }

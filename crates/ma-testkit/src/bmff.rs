@@ -44,8 +44,10 @@
 //! # Réécriture et offsets
 //!
 //! [`insert_top`] et [`append_to_moov`] gardent le fichier cohérent : les entrées de `stco`/`co64`
-//! et les `data_offset` des `trun` (base `moof`) qui désignent des octets placés après le point
-//! d'insertion sont décalés d'autant. Les `sidx` ne sont pas mis à jour. Cas construits ainsi
+//! et les `data_offset` des `trun` qui désignent des octets placés après le point d'insertion
+//! sont décalés d'autant, ainsi que les `base_data_offset` explicites des `tfhd` (sortie de
+//! `FFmpeg` sans `default_base_moof`) qui sont après lui ; un `trun` est relu par rapport à sa base
+//! (explicite, sinon le début du `moof`). Les `sidx` ne sont pas mis à jour. Cas construits ainsi
 //! (F9) : « `emsg` après le `moof` » = [`insert_top`] juste après le `moof` visé ; « init à
 //! échantillons » = [`Layout::MoovFirst`] puis `mvex` ajouté par [`append_to_moov`].
 
@@ -209,7 +211,10 @@ pub enum SampleEntrySpec {
     Mpeg2 { width: u16, height: u16 },
     /// `mp4a` ; `esds` = corps de la boîte `esds` après version et drapeaux (voir [`aac_esds`]).
     /// `qt_version` 1 ou 2 (MOV) : description de son `QuickTime` de cette version, `esds` dans
-    /// une boîte `wave` (`frma`, `mp4a`, `esds`, terminateur).
+    /// une boîte `wave` (`frma`, `mp4a`, `esds`, terminateur) ; à n'utiliser qu'avec un `ftyp`
+    /// `qt  ` ou sans `ftyp` : l'`AudioSampleEntryV1` d'ISO n'a pas les 16 octets de `QuickTime`,
+    /// et un lecteur ISO lirait l'entrée de travers. `rate` au-delà de 65 535 Hz : version 2
+    /// seulement (panique sinon).
     Mp4a {
         esds: Vec<u8>,
         rate: u32,
@@ -467,8 +472,11 @@ fn audio_entry(kind: FourCc, version: u8, channels: u16, rate: u32) -> BoxBuf {
             .u32(u32::from(channels));
         b.u32(0x7F00_0000).u32(0).u32(0).u32(0).u32(1024);
     } else {
+        let rate16 = u16::try_from(rate).unwrap_or_else(|_| {
+            panic!("fréquence {rate} Hz au-delà de 16 bits : qt_version 2 (MOV) seulement")
+        });
         b.u16(channels).u16(16).u16(0).u16(0);
-        b.u32(u32::from(u16::try_from(rate).unwrap_or(0)) << 16);
+        b.u32(u32::from(rate16) << 16);
         if version == 1 {
             b.u32(1024).u32(0).u32(0).u32(2);
         }
@@ -1063,7 +1071,15 @@ fn sidx_box(t: &TrackSpec, first: usize, count: usize, referenced: usize) -> Vec
         .u16(1);
     b.u32(u32_of(referenced) & 0x7FFF_FFFF);
     b.u32(u32::try_from(media_duration(ss)).unwrap_or(u32::MAX));
-    b.u32(if ss[0].sync { 0x9000_0000 } else { 0 });
+    // SAP : type 1 si le 1er échantillon (synchrone, donc point d'accès fermé) est aussi le
+    // premier présenté, type 2 si des images de tête (décodables) le précèdent ; sinon aucun.
+    let first_pts = i128::from(base) + i128::from(ss[0].cts);
+    let sap = match (ss[0].sync, first_pts == earliest) {
+        (true, true) => 0x9000_0000,
+        (true, false) => 0xA000_0000,
+        _ => 0,
+    };
+    b.u32(sap);
     b.finish()
 }
 
@@ -1235,6 +1251,7 @@ fn avcc(params: &[Vec<u8>], length_size: u8) -> Vec<u8> {
 /// Champs du `hvcC` lus dans le SPS : octets du `profile_tier_level` général (12), sous-couches,
 /// `temporal_id_nesting`, `chroma_format_idc`, profondeurs.
 struct HevcSps {
+    id: u32,
     general: [u8; 12],
     sub_layers: u8,
     nesting: bool,
@@ -1268,7 +1285,7 @@ fn hevc_sps(sps: &[u8]) -> Option<HevcSps> {
             br.skip(8).ok()?;
         }
     }
-    br.ue().ok()?;
+    let id = br.ue().ok()?;
     let chroma = br.ue().ok()?;
     if chroma == 3 {
         br.flag().ok()?;
@@ -1283,6 +1300,7 @@ fn hevc_sps(sps: &[u8]) -> Option<HevcSps> {
     let luma = br.ue().ok()?;
     let chroma_depth = br.ue().ok()?;
     Some(HevcSps {
+        id,
         general,
         sub_layers: max_sub + 1,
         nesting,
@@ -1349,6 +1367,49 @@ fn presentation_keys(codec: Codec, aus: &[&[u8]], resets: &[bool]) -> Option<Vec
     Some(keys)
 }
 
+/// Point d'accès fermé (marqué synchrone) : H.264 IDR ; HEVC IDR et BLA sans RASL (types 17 à
+/// 20) ; MPEG-2 image I d'un GOP fermé. Un CRA HEVC, un BLA à RASL ou une image I de GOP ouvert
+/// (SAP de type 3, dont les images de tête ne se décodent pas) ne le sont pas, si bien qu'un
+/// échantillon synchrone est un SAP de type 1 ou 2 (voir le `sidx`).
+fn closed_rap(codec: Codec, meta: &ma_es::AuMeta) -> bool {
+    use ma_es::RapClass;
+    match codec {
+        Codec::H264 => meta.rap == RapClass::Idr,
+        Codec::Hevc => {
+            matches!(meta.rap, RapClass::Idr | RapClass::Bla)
+                && (17..=20).contains(&meta.first_vcl_type)
+        }
+        Codec::Mpeg2 => matches!(
+            meta.rap,
+            RapClass::Intra {
+                closed_gop: true,
+                ..
+            }
+        ),
+    }
+}
+
+/// Identifiant d'un jeu de paramètres (`(type, id)`), pour refuser deux contenus sous le même.
+fn param_id(codec: Codec, nal: &[u8]) -> Option<(u8, u32)> {
+    let t = nal_type(codec, nal[0]);
+    let id = match (codec, t) {
+        (Codec::H264, 7) => {
+            let r = ma_bits::rbsp(nal.get(1..)?);
+            let mut br = ma_bits::BitReader::new(&r.data);
+            br.skip(24).ok()?;
+            br.ue().ok()?
+        }
+        (Codec::H264, 8) | (Codec::Hevc, 34) => {
+            let r = ma_bits::rbsp(nal.get(usize::from(codec == Codec::Hevc) + 1..)?);
+            ma_bits::BitReader::new(&r.data).ue().ok()?
+        }
+        (Codec::Hevc, 32) => u32::from(nal.get(2)? >> 4),
+        (Codec::Hevc, 33) => hevc_sps(nal)?.id,
+        _ => return None,
+    };
+    Some((t, id))
+}
+
 /// AU d'un ES Annex B (corpus `es_h264`, `es_hevc`, `es_mpeg2`) en échantillons à longueur
 /// préfixée (`length_size` : 1, 2 ou 4) et enregistrement de configuration (`avcC`/`hvcC` ; vide
 /// pour MPEG-2), durées constantes `duration`.
@@ -1356,14 +1417,15 @@ fn presentation_keys(codec: Codec, aus: &[&[u8]], resets: &[bool]) -> Option<Vec
 /// Les jeux de paramètres (H.264 SPS, PPS ; HEVC VPS, SPS, PPS) passent dans la configuration
 /// (chaque contenu distinct une fois, dans l'ordre du flux) et sont retirés des échantillons ;
 /// les autres unités (AUD, SEI, tranches) restent, dans l'ordre, sans leurs zéros de fin.
-/// MPEG-2 : l'AU telle quelle. `sync` : point d'accès IDR, CRA, BLA (H.264, HEVC) ou image I à
-/// en-tête de séquence ou de GOP (MPEG-2). `cts` : rang de présentation (POC en H.264 et HEVC,
+/// MPEG-2 : l'AU telle quelle. `sync` : point d'accès fermé (H.264 IDR ; HEVC IDR, BLA sans
+/// RASL ; MPEG-2 image I de GOP fermé), jamais un CRA ni une image I de GOP ouvert. `cts` : rang de présentation (POC en H.264 et HEVC,
 /// `temporal_reference` en MPEG-2) moins rang de décodage, plus le retard qui rend tous les
 /// décalages positifs, fois `duration` ; 0 partout si un rang manque.
 ///
 /// # Panics
 /// `length_size` autre que 1, 2 ou 4 ; unité trop longue pour `length_size` ; flux sans SPS
-/// (H.264, HEVC).
+/// (H.264, HEVC) ; deux jeux de même type et même identifiant au contenu différent (un seul
+/// enregistrement de configuration ne peut pas les porter : construire deux entrées).
 #[must_use]
 pub fn es_samples(
     annexb: &[u8],
@@ -1402,6 +1464,12 @@ pub fn es_samples(
                 }
                 if is_param_set(codec, nal_type(codec, nal[0])) {
                     if !params.iter().any(|p| p == nal) {
+                        let id = param_id(codec, nal);
+                        assert!(
+                            id.is_none() || params.iter().all(|p| param_id(codec, p) != id),
+                            "jeu de paramètres {id:?} (type, id) repris avec un autre contenu : \
+                             un avcC/hvcC ne peut pas le porter, construire deux entrées"
+                        );
                         params.push(nal.to_vec());
                     }
                     continue;
@@ -1420,10 +1488,7 @@ pub fn es_samples(
             data,
             duration,
             cts: 0,
-            sync: matches!(
-                b.meta.rap,
-                RapClass::Idr | RapClass::Cra | RapClass::Bla | RapClass::Intra { .. }
-            ),
+            sync: closed_rap(codec, &b.meta),
             entry: 1,
         });
     }
@@ -1567,8 +1632,8 @@ pub fn find_boxes(bytes: &[u8], path: &[FourCc]) -> Vec<(usize, usize)> {
     out
 }
 
-/// Après une insertion de `len` octets à `at` : entrées de `stco`/`co64` et `data_offset` des
-/// `trun` qui désignent des octets à partir de `at` décalés de `len`.
+/// Après une insertion de `len` octets à `at` : entrées de `stco`/`co64`, `base_data_offset`
+/// explicites des `tfhd` et `data_offset` des `trun` corrigés pour désigner les mêmes octets.
 fn shift_offsets(bytes: &mut [u8], at: usize, len: usize) {
     let stbl = [*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl"];
     let (at64, len64) = (u64_of(at), u64_of(len));
@@ -1600,26 +1665,38 @@ fn shift_offsets(bytes: &mut [u8], at: usize, len: usize) {
             }
         }
     }
+    // `moof` : base de chaque `traf` dans les anciennes coordonnées (`base_data_offset`
+    // explicite, sinon début du `moof`) ; une base explicite à partir de `at` est décalée, et le
+    // `data_offset` de chaque `trun` l'est de l'écart entre le décalage de sa cible et celui de
+    // sa base (cible = base + `data_offset`).
+    let shift = |x: i64| -> i64 {
+        if x >= i64::try_from(at64).unwrap_or(i64::MAX) {
+            i64::try_from(len64).unwrap_or(0)
+        } else {
+            0
+        }
+    };
     let moofs: Vec<(usize, usize)> = top_level(bytes)
         .into_iter()
-        .filter(|t| t.1 == *b"moof" && t.0 < at)
+        .filter(|t| t.1 == *b"moof")
         .map(|t| (t.0, t.2))
         .collect();
     for (m, msize) in moofs {
+        // Les boîtes placées à partir de `at` ont avancé de `len`.
+        let m_old = if m >= at + len { m - len } else { m };
         let mut trafs = Vec::new();
         find_in(bytes, m, m + msize, &[*b"moof", *b"traf"], &mut trafs);
         for (t, tsize) in trafs {
             let mut found = Vec::new();
             find_in(bytes, t, t + tsize, &[*b"traf", *b"tfhd"], &mut found);
-            let base = u64_of(m);
+            let mut base = i64::try_from(m_old).unwrap_or(i64::MAX);
             if let Some(&(h, _)) = found.first() {
                 let body = h + header_len(bytes, h);
                 if be32(bytes, body) & 1 != 0 {
                     let explicit = be64(bytes, body + 8);
-                    if explicit >= at64 {
-                        patch_u64(bytes, body + 8, explicit + len64);
-                    }
-                    continue;
+                    base = i64::try_from(explicit).unwrap_or(i64::MAX);
+                    let moved = u64::try_from(shift(base)).unwrap_or(0);
+                    patch_u64(bytes, body + 8, explicit + moved);
                 }
             }
             let mut truns = Vec::new();
@@ -1632,10 +1709,10 @@ fn shift_offsets(bytes: &mut [u8], at: usize, len: usize) {
                 let off = i64::from(i32::from_be_bytes(
                     bytes[body + 8..body + 12].try_into().unwrap_or([0; 4]),
                 ));
-                let target = i64::try_from(base).unwrap_or(i64::MAX) + off;
-                if target >= i64::try_from(at64).unwrap_or(i64::MAX) {
-                    let shifted = i32::try_from(off + i64::try_from(len64).unwrap_or(0))
-                        .expect("data_offset décalé au-delà de 31 bits");
+                let delta = shift(base + off) - shift(base);
+                if delta != 0 {
+                    let shifted =
+                        i32::try_from(off + delta).expect("data_offset décalé au-delà de 31 bits");
                     bytes[body + 8..body + 12].copy_from_slice(&shifted.to_be_bytes());
                 }
             }

@@ -4,8 +4,10 @@
 //! résultats à ceux d'un outil indépendant. Chaque commande est lancée avec `-v error` ; un outil
 //! absent ou une erreur d'exécution fait échouer le test avec un message explicite.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -109,13 +111,85 @@ pub fn ffprobe_video_stream(path: &Path) -> ProbeVideoStream {
     }
 }
 
-/// Lance `cmd` et renvoie sa sortie ; panique si l'outil est absent (`absent_msg`) ou échoue
-/// (stderr repris dans le message).
-fn run_checked(cmd: &mut Command, absent_msg: &str, path: &Path) -> Output {
+/// Délai d'un outil externe (`ffmpeg`, `ffprobe`, `TSDuck`) : au-delà, il est tué et le test
+/// échoue (le profil nextest `default` ne coupe pas les tests lents).
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Vrai si l'outil `tool` se lance (`tool -version`, dans [`TOOL_TIMEOUT`]) : les tests qui ne
+/// sont pas sur le corpus s'en servent pour se sauter proprement sans lui.
+#[must_use]
+pub fn tool_available(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok_and(|mut c| wait_bounded(&mut c, TOOL_TIMEOUT).is_some_and(|s| s.success()))
+}
+
+/// Attend `child` au plus `limit` ; le tue au-delà (`None`).
+fn wait_bounded(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Lance `cmd` et renvoie sa sortie ; panique si l'outil est absent (`absent_msg`), échoue
+/// (stderr repris dans le message) ou dépasse [`TOOL_TIMEOUT`].
+pub(crate) fn run_checked(cmd: &mut Command, absent_msg: &str, path: &Path) -> Output {
     let tool = cmd.get_program().to_string_lossy().into_owned();
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap_or_else(|e| panic!("{absent_msg} ({e})"));
+    // Lecture des deux sorties en parallèle : un tube plein bloquerait l'outil.
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|e| Box::new(e) as Box<dyn Read + Send>),
+    );
+    let status = wait_bounded(&mut child, TOOL_TIMEOUT).unwrap_or_else(|| {
+        panic!(
+            "{tool} dépasse {} s sur {} : tué",
+            TOOL_TIMEOUT.as_secs(),
+            path.display()
+        )
+    });
+    let out = Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    };
     assert!(
         out.status.success(),
         "{tool} a échoué sur {} : {}",
