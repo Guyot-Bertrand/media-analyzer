@@ -8,10 +8,12 @@
 //!
 //! Un fragment ouvre un segment si l'appelant le dit ([`Boundary::segment_start`], segment de
 //! variante) ; hors variante (`Boundary::segment` à `None`), à chaque `styp`, et, tant qu'aucun
-//! `styp` n'a été vu, à chaque `moof` (un fMP4 sans `styp` : chaque `moof` est son propre
-//! segment). Le 1er échantillon d'un segment CMAF doit être synchrone (les fragments suivants
-//! d'un même segment, des « chunks » CMAF, n'y sont pas tenus : ils lèvent déjà
-//! `mp4-cmaf-multiple-fragments`).
+//! `styp` n'a été vu, à chaque `moof` qui commence par un point d'accès (1er échantillon de
+//! chaque `traf` synchrone) : un fMP4 sans `styp` a un segment par `moof` d'image-clé, et un
+//! `moof` sans point d'accès en tête est un morceau (chunk CMAF) qui continue le segment ouvert
+//! (Ruling 27). ISO/IEC 23000-19 admet plusieurs fragments par segment et plusieurs morceaux
+//! par fragment (Ruling 26) : seul le 1er échantillon d'un segment CMAF doit être synchrone ; le
+//! découpage est décrit (`mp4-cmaf-multiple-fragments`, information, une fois par segment).
 //!
 //! # Sans film (fragment seul, F10)
 //!
@@ -22,7 +24,8 @@
 //! # Décision 8
 //!
 //! [`FragmentChecker::declare`] (discontinuité déclarée) réamorce la suite des `tfdt` et des
-//! `mfhd` : aucun trou n'est signalé au fragment qui suit. Sans déclaration, un trou au début
+//! `mfhd`, et oublie les `emsg` vus (une nouvelle période peut réutiliser un `id`) : aucun trou
+//! ni conflit n'est signalé à cause de la période précédente. Sans déclaration, un trou au début
 //! d'un segment est signalé, avec le segment.
 //!
 //! # Bornes
@@ -31,21 +34,32 @@
 //!   ajoute pas) ; oubliée pour les pistes d'un fragment coupé par une limite de lecture.
 //! - Un constat par fragment et par message (par piste pour `mp4-tfdt-gap`), un par `sidx` et
 //!   par champ pour `mp4-sidx-mismatch`, un par segment pour `mp4-cmaf-multiple-fragments`.
-//! - Références de `sidx` en attente de leurs fragments : au plus [`MAX_PENDING_REFS`] en tout et
-//!   [`MAX_ACTIVE_SIDX`] `sidx` ; au-delà, les `sidx` suivants ne sont pas contrôlés
-//!   (`mp4-count-limit`, `sidx-references`, une fois). Chaque fragment est rapproché du seul
-//!   début de file de chaque `sidx` actif (références dans l'ordre des octets) : temps de
-//!   l'ordre du nombre de `sidx` actifs et de références closes.
+//! - Références de `sidx` en attente de leurs fragments : au plus [`MAX_PENDING_REFS`] places
+//!   de file en tout (la capacité allouée d'un `sidx` compte jusqu'à ce que sa dernière
+//!   référence soit close) et [`MAX_ACTIVE_SIDX`] `sidx` ; au-delà, les `sidx` suivants ne sont
+//!   pas contrôlés (`mp4-count-limit`, `sidx-references`, une fois). Chaque fragment est résumé
+//!   une fois par piste citée (1er synchronisme, somme des durées, instants extrêmes), puis
+//!   rapproché du seul début de file de chaque `sidx` actif (références dans l'ordre des
+//!   octets) : temps de l'ordre des échantillons du fragment, du nombre de `sidx` actifs et des
+//!   références closes.
 //! - `emsg` distincts retenus pour les conflits : au plus [`super::emsg::MAX_EMSG_EVENTS`],
 //!   empreintes seulement (voir [`super::emsg`]).
 //!
 //! # Hors champ
 //!
-//! - Durée d'une référence : du début présenté de ses échantillons (pas avant le `media_time` de
-//!   la liste d'édition) à celui de la référence suivante du même `sidx`, ou à la fin de ses
-//!   échantillons pour la dernière (ISO/IEC 14496-12 §8.16.3 : écart des instants de
-//!   présentation les plus précoces). Durée et SAP ne sont pas jugés sur un fragment coupé par
-//!   une limite de lecture.
+//! - Durée d'une référence : écart des instants de présentation les plus précoces de la
+//!   référence et de la suivante du même `sidx` (fin de ses échantillons pour la dernière),
+//!   ISO/IEC 14496-12 §8.16.3. La norme ne dit pas nettement si ces instants passent par la liste
+//!   d'édition : le muxeur `mp4` de `FFmpeg` borne le début par le `media_time`, son muxeur `dash`
+//!   non. Les deux lectures sont admises ; constat seulement si aucune ne concorde (Ruling 27).
+//!   Durée et SAP ne sont pas jugés sur un fragment coupé par une limite de lecture.
+//! - Pistes au-delà de `Limits::max_tracks` (absentes du film par une limite, Ruling 13) : pas
+//!   de `mp4-tfhd-unknown-track` dans ce film.
+//! - `mp4-trun-outside-mdat` : seul le 1er `mdat` qui suit le `moof` est accepté (ISO admet
+//!   ailleurs d'autres `mdat` ou un `base_data_offset` explicite ; l'exigence demande celui-ci).
+//! - `emsg` devant un morceau qui n'ouvre pas le segment : après le 1er `moof` du segment, donc
+//!   signalé (les profils à faible latence qui permettraient un `emsg` par morceau ne sont pas
+//!   distingués).
 //! - Chemins (`sidx[n]`, `emsg[n]`) : rangs comptés parmi les boîtes que rend le lecteur depuis
 //!   le début de la ressource (celles qu'une limite écarte ne sont pas comptées).
 //! - Références de `sidx` vers un autre `sidx` (hiérarchie) : sautées. Une référence qui commence
@@ -109,7 +123,7 @@ pub struct FragmentChecker {
     tracks: HashMap<u32, TrackTime>,
     /// Pistes du film : `(track_ID, nœud du trak, chemin)` (segment d'initialisation).
     pub(super) init: Vec<(u32, u32, BoxPath)>,
-    movie: bool,
+    movie: MovieState,
     prev_sequence: Option<u32>,
     /// Fin du dernier fragment de chaque piste déclarée.
     next_dts: HashMap<u32, u64>,
@@ -189,11 +203,39 @@ impl Out {
 
 const ERR: Severity = Severity::Error;
 
+/// Film du contrôleur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MovieState {
+    /// Fragment seul.
+    Absent,
+    /// Pistes coupées par `Limits::max_tracks` : une piste inconnue n'est pas une faute.
+    Partial,
+    Complete,
+}
+
 /// Timescale d'une piste et début de son média présenté (`media_time` de la liste d'édition).
 #[derive(Debug, Clone, Copy)]
 struct TrackTime {
     timescale: u32,
     start: i64,
+}
+
+/// Le film a perdu des pistes à `Limits::max_tracks` (`mp4-count-limit`, `tracks`).
+fn tracks_cut(m: &Movie) -> bool {
+    m.findings.iter().any(|f| {
+        f.def.id == MP4_COUNT_LIMIT.id
+            && f.params
+                .iter()
+                .any(|(n, v)| *n == "kind" && *v == Param::Text("tracks".into()))
+    })
+}
+
+/// Le `moof` commence par un point d'accès : 1er échantillon de chaque `traf` synchrone (un
+/// `moof` sans échantillon aussi).
+fn starts_with_sap(f: &Fragment) -> bool {
+    f.trafs
+        .iter()
+        .all(|t| t.samples.first().is_none_or(|s| s.sync))
 }
 
 fn frag(def: &'static MsgDef) -> (&'static MsgDef, Severity, SubFamily) {
@@ -237,7 +279,11 @@ impl FragmentChecker {
             cmaf,
             tracks,
             init,
-            movie: movie.is_some(),
+            movie: match movie {
+                None => MovieState::Absent,
+                Some(m) if tracks_cut(m) => MovieState::Partial,
+                Some(_) => MovieState::Complete,
+            },
             prev_sequence: None,
             next_dts: HashMap::new(),
             seg: None,
@@ -254,41 +300,46 @@ impl FragmentChecker {
 
     /// Film connu (pas un fragment seul).
     pub(super) fn has_movie(&self) -> bool {
-        self.movie
+        self.movie != MovieState::Absent
     }
 
-    /// Discontinuité déclarée : suite des `tfdt` et des `mfhd` réamorcée (décision 8).
+    /// Discontinuité déclarée : suite des `tfdt` et des `mfhd` réamorcée, `emsg` vus oubliés
+    /// (décision 8).
     pub fn declare(&mut self) {
         self.next_dts.clear();
         self.prev_sequence = None;
+        self.events = emsg::Events::default();
     }
 
-    /// Ouvre un segment si `styp`/`at` le disent (voir le module) ; rend vrai s'il est ouvert.
-    fn begin(&mut self, styp: Option<&Brands>, at: Boundary) -> bool {
+    /// Ouvre un segment si `styp`/`at` le disent, ou, hors variante et sans `styp` vu, si le
+    /// `moof` commence par un point d'accès (`sap`) (voir le module) ; rend vrai s'il est ouvert,
+    /// et le segment en cours.
+    fn begin(&mut self, styp: Option<&Brands>, at: Boundary, sap: bool) -> (bool, Segment) {
         let new = match (at.segment, self.seg) {
             (_, None) => true,
             (Some(id), Some(s)) => at.segment_start || s.id != Some(id),
-            (None, Some(_)) => at.segment_start || styp.is_some() || !self.seen_styp,
+            (None, Some(_)) => at.segment_start || styp.is_some() || (!self.seen_styp && sap),
         };
         let styp_cmaf = styp.is_some_and(Brands::is_cmaf);
         self.seen_styp |= styp.is_some();
-        match &mut self.seg {
-            Some(s) if !new => s.cmaf |= styp_cmaf,
-            seg => {
-                *seg = Some(Segment {
-                    fragments: 0,
-                    cmaf: styp_cmaf,
-                    id: at.segment,
-                });
+        let seg = match self.seg {
+            Some(mut s) if !new => {
+                s.cmaf |= styp_cmaf;
+                s
             }
-        }
-        new
+            _ => Segment {
+                fragments: 0,
+                cmaf: styp_cmaf,
+                id: at.segment,
+            },
+        };
+        self.seg = Some(seg);
+        (new, seg)
     }
 
     /// Contrôles du fragment `f`, à la place `at` (voir le module).
     pub fn see(&mut self, f: &Fragment, at: Boundary) -> Vec<Finding> {
-        let new = self.begin(f.styp.as_ref(), at);
-        let seg = self.seg.unwrap_or_else(|| unreachable!());
+        let (new, seg) = self.begin(f.styp.as_ref(), at, starts_with_sap(f));
         let mut o = Out::new(at, Some(f.index));
         self.mfhd(f, &mut o);
         self.trafs(f, &mut o);
@@ -313,8 +364,8 @@ impl FragmentChecker {
     /// `at` ; constats au dernier fragment vu.
     pub fn see_trailing(&mut self, t: &Trailing, at: Boundary) -> Vec<Finding> {
         let had_moof = self.seg.is_some_and(|s| s.fragments > 0);
-        let new = self.begin(t.styp.as_ref(), at);
-        let seg = self.seg.unwrap_or_else(|| unreachable!());
+        // Sans `moof` à suivre : comme un segment qui s'ouvrirait (fMP4 sans `styp`).
+        let (new, seg) = self.begin(t.styp.as_ref(), at, true);
         let mut o = Out::new(at, self.last);
         let misplaced = !new && had_moof;
         emsg::check(self, &t.emsg, &|_| misplaced, self.cmaf || seg.cmaf, &mut o);
@@ -328,7 +379,7 @@ impl FragmentChecker {
         let data_end = self.data_end;
         let cx = Judge {
             tracks: &self.tracks,
-            movie: self.movie,
+            movie: self.has_movie(),
         };
         for mut q in std::mem::take(&mut self.sidx.list) {
             q.release(&cx, None, &mut o);
@@ -373,8 +424,8 @@ impl FragmentChecker {
         let mut gaps: HashSet<u32> = HashSet::new();
         let mut outside: Option<(usize, u32, u32)> = None;
         let mut outside_count = 0u64;
-        // D'abord la piste en cause : un `traf` d'une piste absente du `moov`.
-        if self.movie
+        // D'abord la piste en cause : un `traf` d'une piste absente du `moov` (complet).
+        if self.movie == MovieState::Complete
             && let Some((i, t)) = f
                 .trafs
                 .iter()
@@ -432,7 +483,7 @@ impl FragmentChecker {
         o: &mut Out,
     ) {
         let id = traf.track_id;
-        if self.movie
+        if self.has_movie()
             && let (Some(found), Some(&expected)) = (traf.tfdt, self.next_dts.get(&id))
         {
             let delta = i128::from(found) - i128::from(expected);
@@ -479,24 +530,41 @@ impl FragmentChecker {
         for s in &f.sidx {
             let rank = self.sidx_rank;
             self.sidx_rank = self.sidx_rank.saturating_add(1);
-            self.add_sidx(s, rank, f.index, o);
+            self.add_sidx(s, rank, (f.index, o.at.segment), o);
         }
         self.data_end = self.data_end.max(f.range.end);
         let cx = Judge {
             tracks: &self.tracks,
-            movie: self.movie,
+            movie: self.has_movie(),
         };
-        let mut closed = 0usize;
+        // Un résumé par piste citée, pas un parcours des échantillons par `sidx`.
+        let mut summaries: HashMap<u32, Summary> = HashMap::new();
         for q in &mut self.sidx.list {
-            closed += q.feed(f, &cx, o);
+            let sum = summaries
+                .entry(q.track)
+                .or_insert_with(|| Summary::of(f, q.track));
+            q.feed(f, sum, &cx, o);
         }
-        self.sidx.pending = self.sidx.pending.saturating_sub(closed);
-        self.sidx.list.retain(|q| !q.refs.is_empty());
+        let q = &mut self.sidx;
+        q.list.retain(|s| {
+            let keep = !s.refs.is_empty();
+            if !keep {
+                q.pending = q.pending.saturating_sub(s.slots);
+            }
+            keep
+        });
     }
 
-    fn add_sidx(&mut self, s: &Sidx, rank: u32, fragment: u32, o: &mut Out) {
+    fn add_sidx(
+        &mut self,
+        s: &Sidx,
+        rank: u32,
+        (fragment, segment): (u32, Option<u32>),
+        o: &mut Out,
+    ) {
         let q = &mut self.sidx;
-        if q.list.len() >= MAX_ACTIVE_SIDX || q.pending + s.refs.len() > MAX_PENDING_REFS {
+        let slots = s.refs.iter().filter(|r| !r.is_sidx).count();
+        if q.list.len() >= MAX_ACTIVE_SIDX || q.pending + slots > MAX_PENDING_REFS {
             if !std::mem::replace(&mut q.cut, true) {
                 let limit = if q.list.len() >= MAX_ACTIVE_SIDX {
                     MAX_ACTIVE_SIDX
@@ -516,8 +584,11 @@ impl FragmentChecker {
             }
             return;
         }
+        if slots == 0 {
+            return;
+        }
         let mut pos = s.end.saturating_add(s.first_offset);
-        let mut refs = VecDeque::new();
+        let mut refs = VecDeque::with_capacity(slots);
         for (k, r) in s.refs.iter().enumerate() {
             let end = pos.saturating_add(u64::from(r.size));
             if !r.is_sidx {
@@ -528,32 +599,32 @@ impl FragmentChecker {
                     duration: r.duration,
                     sap: r.starts_with_sap && matches!(r.sap_type, 1 | 2),
                     first: None,
-                    sum: 0,
-                    pts: None,
-                    first_sync: None,
+                    segment: None,
+                    seen: Summary::default(),
                     cut: false,
                 });
             }
             pos = end;
         }
-        if refs.is_empty() {
-            return;
-        }
-        self.sidx.pending += refs.len();
+        // La capacité allouée compte jusqu'à ce que la file soit lâchée.
+        let slots = slots.max(refs.capacity());
+        self.sidx.pending += slots;
         self.sidx.list.push(SidxRefs {
             offset: s.offset,
             rank,
             fragment,
+            segment,
             track: s.reference_id,
             timescale: s.timescale,
             refs,
+            slots,
             held: None,
             reported: [false; 3],
         });
     }
 }
 
-/// `sidx` actifs, références en attente, coupe déjà signalée.
+/// `sidx` actifs, places de file comptées, coupe déjà signalée.
 #[derive(Debug, Clone, Default)]
 struct Queues {
     list: Vec<SidxRefs>,
@@ -567,16 +638,61 @@ struct Judge<'a> {
     movie: bool,
 }
 
+/// Ce que disent d'une piste les échantillons vus : 1er synchronisme, somme des durées, plus
+/// petit instant de présentation (`dts + cts`) et plus grande fin (`+ durée`), en ticks de la
+/// piste (`None` sans échantillon).
+#[derive(Debug, Clone, Copy, Default)]
+struct Summary {
+    first_sync: Option<bool>,
+    sum: u64,
+    pts: Option<(i128, i128)>,
+}
+
+impl Summary {
+    /// Échantillons de la piste `track` dans le fragment `f`.
+    fn of(f: &Fragment, track: u32) -> Summary {
+        let mut out = Summary::default();
+        for s in f
+            .trafs
+            .iter()
+            .filter(|t| t.track_id == track)
+            .flat_map(|t| &t.samples)
+        {
+            out.first_sync.get_or_insert(s.sync);
+            out.sum = out.sum.saturating_add(u64::from(s.duration));
+            let p = i128::from(s.dts) + i128::from(s.cts_offset);
+            let e = p + i128::from(s.duration);
+            out.pts = Some(out.pts.map_or((p, e), |(a, b)| (a.min(p), b.max(e))));
+        }
+        out
+    }
+
+    /// `next` ajouté (vu après `self`).
+    fn merge(&mut self, next: &Summary) {
+        if self.first_sync.is_none() {
+            self.first_sync = next.first_sync;
+        }
+        self.sum = self.sum.saturating_add(next.sum);
+        self.pts = match (self.pts, next.pts) {
+            (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
+            (p, q) => p.or(q),
+        };
+    }
+}
+
 /// Références d'un `sidx` en attente de leurs fragments.
 #[derive(Debug, Clone)]
 struct SidxRefs {
     offset: u64,
     rank: u32,
-    /// Fragment qui porte le `sidx`.
+    /// Fragment qui porte le `sidx`, et son segment de variante.
     fragment: u32,
+    segment: Option<u32>,
     track: u32,
     timescale: u32,
     refs: VecDeque<Ref>,
+    /// Places comptées dans [`Queues::pending`] (capacité de `refs`).
+    slots: usize,
     /// Référence close et juste en taille dont la durée attend le début de la suivante.
     held: Option<Ref>,
     /// Constat déjà émis : `size`, `duration`, `sap`.
@@ -592,81 +708,72 @@ struct Ref {
     duration: u32,
     /// SAP de type 1 ou 2 annoncé au début.
     sap: bool,
-    /// 1er fragment dont le `moof` est dans la plage.
+    /// 1er fragment dont le `moof` est dans la plage, et son segment de variante.
     first: Option<u32>,
-    /// Somme des durées des échantillons de la piste.
-    sum: u64,
-    /// Plus petit instant de présentation (`dts + cts`) et plus grande fin (`+ durée`) des
-    /// échantillons de la piste, en ticks de la piste ; `None` sans échantillon.
-    pts: Option<(i128, i128)>,
-    first_sync: Option<bool>,
+    segment: Option<u32>,
+    /// Échantillons de la piste du `sidx` dans la plage.
+    seen: Summary,
     /// Un de ses fragments est coupé par une limite de lecture : durée et SAP non jugés.
     cut: bool,
 }
 
+/// Débuts présentés d'une référence : borné par le `media_time` de la liste d'édition, et brut.
+type Starts = (i128, i128);
+
 const FIELDS: [&str; 3] = ["size", "duration", "sap"];
 
 impl SidxRefs {
-    /// Rapproche le fragment `f` du début de la file ; rend le nombre de références closes.
-    fn feed(&mut self, f: &Fragment, cx: &Judge<'_>, o: &mut Out) -> usize {
-        let mut closed = 0;
+    /// Rapproche le fragment `f` (résumé `sum` pour la piste du `sidx`) du début de la file.
+    fn feed(&mut self, f: &Fragment, sum: &Summary, cx: &Judge<'_>, o: &mut Out) {
         while let Some(r) = self.refs.front_mut() {
             if r.end <= f.moof_offset {
-                let r = self.refs.pop_front().unwrap_or_else(|| unreachable!());
-                closed += 1;
+                let Some(r) = self.refs.pop_front() else {
+                    break;
+                };
                 self.close(r, false, cx, o);
                 continue;
             }
             if r.start > f.moof_offset {
                 break;
             }
-            r.first.get_or_insert(f.index);
+            if r.first.is_none() {
+                r.first = Some(f.index);
+                r.segment = o.at.segment;
+            }
             r.cut |= !f.findings.is_empty();
-            for s in f
-                .trafs
-                .iter()
-                .filter(|t| t.track_id == self.track)
-                .flat_map(|t| &t.samples)
-            {
-                r.first_sync.get_or_insert(s.sync);
-                r.sum = r.sum.saturating_add(u64::from(s.duration));
-                let p = i128::from(s.dts) + i128::from(s.cts_offset);
-                let e = p + i128::from(s.duration);
-                r.pts = Some(r.pts.map_or((p, e), |(a, b)| (a.min(p), b.max(e))));
+            r.seen.merge(sum);
+            let ord = f.range.end.cmp(&r.end);
+            if ord.is_lt() {
+                break;
             }
-            match f.range.end.cmp(&r.end) {
-                std::cmp::Ordering::Less => break,
-                ord => {
-                    let r = self.refs.pop_front().unwrap_or_else(|| unreachable!());
-                    closed += 1;
-                    self.close(r, ord.is_eq(), cx, o);
-                }
-            }
+            let Some(r) = self.refs.pop_front() else {
+                break;
+            };
+            self.close(r, ord.is_eq(), cx, o);
         }
         if self.refs.is_empty() {
             self.release(cx, None, o);
         }
-        closed
     }
 
     /// Référence close : `matched` si un fragment finit à sa fin. Sa durée est jugée quand le
     /// début (présenté) de la suivante est connu, ou sur sa propre fin si elle est la dernière.
     fn close(&mut self, r: Ref, matched: bool, cx: &Judge<'_>, o: &mut Out) {
-        let next = if matched { self.start_of(&r, cx) } else { None };
+        let next = if matched { self.starts(&r, cx) } else { None };
         self.release(cx, next, o);
         if !matched {
             self.report(&r, 0, o);
             return;
         }
-        if r.sap && !r.cut && r.first_sync == Some(false) {
+        if r.sap && !r.cut && r.seen.first_sync == Some(false) {
             self.report(&r, 2, o);
         }
         self.held = Some(r);
     }
 
-    /// Juge la durée de la référence tenue, jusqu'à `next` (début présenté de la suivante),
+    /// Juge la durée de la référence tenue, jusqu'à `next` (débuts présentés de la suivante),
     /// sinon jusqu'à sa propre fin.
-    fn release(&mut self, cx: &Judge<'_>, next: Option<i128>, o: &mut Out) {
+    fn release(&mut self, cx: &Judge<'_>, next: Option<Starts>, o: &mut Out) {
         if let Some(h) = self.held.take()
             && !self.duration_ok(&h, next, cx)
         {
@@ -674,11 +781,11 @@ impl SidxRefs {
         }
     }
 
-    /// Début présenté de la référence : plus petit instant, pas avant le début du média
-    /// présenté (liste d'édition).
-    fn start_of(&self, r: &Ref, cx: &Judge<'_>) -> Option<i128> {
+    /// Débuts présentés de la référence : plus petit instant, borné par le début du média
+    /// présenté (liste d'édition), et brut.
+    fn starts(&self, r: &Ref, cx: &Judge<'_>) -> Option<Starts> {
         let start = cx.tracks.get(&self.track).map_or(0, |t| t.start);
-        r.pts.map(|(a, _)| a.max(i128::from(start)))
+        r.seen.pts.map(|(a, _)| (a.max(i128::from(start)), a))
     }
 
     fn report(&mut self, r: &Ref, k: usize, o: &mut Out) {
@@ -695,29 +802,42 @@ impl SidxRefs {
                 ("reference", Param::UInt(u64::from(r.reference))),
             ],
         );
+        // Segment du fragment cité, pas celui du fragment en cours.
+        if let Some(last) = o.found.last_mut() {
+            last.segment = if r.first.is_some() {
+                r.segment
+            } else {
+                self.segment
+            };
+        }
     }
 
-    /// Durée annoncée contre la durée présentée de la référence (du début présenté de la
-    /// référence à celui de la suivante, `next`, sinon à la fin de ses échantillons), ramenée
-    /// au timescale du `sidx` (à un tick près si les timescales diffèrent). Sans échantillon de
-    /// la piste, ou fragment coupé par une limite : pas jugée ; sans film, une somme nulle (durées
+    /// Durée annoncée contre la durée présentée de la référence (de son début présenté à celui
+    /// de la suivante, `next`, sinon à la fin de ses échantillons), dans l'une ou l'autre
+    /// lecture (début borné par la liste d'édition, ou brut : voir le module), ramenée au
+    /// timescale du `sidx` (à un tick près si les timescales diffèrent). Sans échantillon de la
+    /// piste, ou fragment coupé par une limite : pas jugée ; sans film, une somme nulle (durées
     /// des `trex` inconnues) non plus.
-    fn duration_ok(&self, r: &Ref, next: Option<i128>, cx: &Judge<'_>) -> bool {
-        let (Some(start), Some((_, end))) = (self.start_of(r, cx), r.pts) else {
+    fn duration_ok(&self, r: &Ref, next: Option<Starts>, cx: &Judge<'_>) -> bool {
+        let (Some((bounded, raw)), Some((_, end))) = (self.starts(r, cx), r.seen.pts) else {
             return true;
         };
-        if r.cut || (!cx.movie && r.sum == 0) {
+        if r.cut || (!cx.movie && r.seen.sum == 0) {
             return true;
         }
-        let got = u128::try_from(next.unwrap_or(end) - start).unwrap_or(0);
-        let want = u128::from(r.duration);
-        match cx.tracks.get(&self.track).map(|t| t.timescale) {
-            Some(ts) if ts != self.timescale && ts > 0 => {
-                let ts = u128::from(ts);
-                let scaled = (got.saturating_mul(u128::from(self.timescale)) + ts / 2) / ts;
-                scaled.abs_diff(want) <= 1
+        let ts = cx.tracks.get(&self.track).map(|t| t.timescale);
+        let fits = |start: i128, to: i128| {
+            let got = u128::try_from(to - start).unwrap_or(0);
+            let want = u128::from(r.duration);
+            match ts {
+                Some(ts) if ts != self.timescale && ts > 0 => {
+                    let ts = u128::from(ts);
+                    let scaled = (got.saturating_mul(u128::from(self.timescale)) + ts / 2) / ts;
+                    scaled.abs_diff(want) <= 1
+                }
+                _ => got == want,
             }
-            _ => got == want,
-        }
+        };
+        fits(bounded, next.map_or(end, |n| n.0)) || fits(raw, next.map_or(end, |n| n.1))
     }
 }

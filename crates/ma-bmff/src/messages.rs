@@ -212,7 +212,8 @@ pub const MP4_CMAF_MULTIPLE_TRACKS: MsgDef = MsgDef {
     id: "mp4-cmaf-multiple-tracks",
     params: &["fragment", "count"],
 };
-/// Erreur (`Cmaf`) : 2e fragment dans un même segment CMAF (constat une fois par segment).
+/// Information (`Cmaf`) : segment CMAF de plusieurs fragments ou morceaux (chunks), admis par
+/// ISO/IEC 23000-19 (Ruling 26) ; constat au 2e, une fois par segment.
 pub const MP4_CMAF_MULTIPLE_FRAGMENTS: MsgDef = MsgDef {
     id: "mp4-cmaf-multiple-fragments",
     params: &["fragment"],

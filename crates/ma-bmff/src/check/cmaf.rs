@@ -1,7 +1,8 @@
 //! Contraintes CMAF (MP4.CHECK.06, ISO/IEC 23000-19 §7.3) d'un fragment et du segment
 //! d'initialisation, vues seulement quand les marques annoncent CMAF (voir
-//! [`super::fragments`]) : une piste par fragment, un fragment par segment, 1er échantillon du
-//! segment synchrone, `tfdt` présent, init sans échantillon. L'`emsg` après le `moof` est vu par
+//! [`super::fragments`]) : une piste par fragment, 1er échantillon du segment synchrone, `tfdt`
+//! présent, init sans échantillon ; un segment de plusieurs fragments ou morceaux est décrit
+//! (information, Ruling 26). L'`emsg` après le `moof` est vu par
 //! [`super::emsg`] (`mp4-cmaf-emsg-after-moof` sous marque CMAF, `mp4-emsg-misplaced` sinon).
 
 use ma_core::{MsgDef, Param, Severity};
@@ -42,10 +43,15 @@ pub(super) fn fragment(f: &Fragment, new: bool, seg: Segment, o: &mut Out) {
             vec![("count", Param::UInt(f.trafs.len() as u64))],
         );
     }
-    // Une fois par segment : au 2e fragment.
+    // Une fois par segment, au 2e fragment : description du découpage, admis par ISO/IEC
+    // 23000-19 (Ruling 26).
     if !new && seg.fragments == 1 {
         o.push(
-            cmaf(&MP4_CMAF_MULTIPLE_FRAGMENTS),
+            (
+                &MP4_CMAF_MULTIPLE_FRAGMENTS,
+                Severity::Info,
+                SubFamily::Cmaf,
+            ),
             (f.moof_offset, moof),
             None,
             Vec::new(),

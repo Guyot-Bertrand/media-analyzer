@@ -199,6 +199,56 @@ pub(crate) fn run_checked(cmd: &mut Command, absent_msg: &str, path: &Path) -> O
     out
 }
 
+/// Sorties d'un appel `ffmpeg -v error -y -nostdin <args>` lancé dans un dossier temporaire
+/// neuf (noms de sortie relatifs à ce dossier) : `(nom, octets)` de chaque fichier écrit, par nom ;
+/// le dossier est supprimé au retour (rien ne s'accumule). Délai [`TOOL_TIMEOUT`].
+///
+/// # Panics
+/// `ffmpeg` absent, en échec ou trop long ; dossier temporaire impossible à créer ou à lire.
+#[must_use]
+pub fn ffmpeg_outputs(args: &[&str]) -> Vec<(String, Vec<u8>)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// Dossier supprimé à la sortie de portée.
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ma-ffmpeg-out-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dossier temporaire");
+    // Supprimé même si `ffmpeg` échoue (panique).
+    let guard = Cleanup(dir.clone());
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y", "-nostdin"])
+        .args(args)
+        .current_dir(&dir);
+    run_checked(
+        &mut cmd,
+        "ffmpeg introuvable : installer le paquet « ffmpeg »",
+        &dir,
+    );
+    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&guard.0)
+        .expect("lecture du dossier temporaire")
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).expect("sortie de ffmpeg"),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 /// `run_checked` pour `ffmpeg` / `ffprobe`.
 fn run_tool(tool: &str, args: &[&str], path: &Path) -> Output {
     run_checked(

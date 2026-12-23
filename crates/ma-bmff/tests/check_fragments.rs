@@ -20,7 +20,7 @@ use ma_testkit::bmff::{
     BoxBuf, DefaultsIn, EmsgSpec, FourCc, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec,
     append_to_moov, build, emsg_box, find_boxes, insert_top, patch_u32, shift_tfdt, top_level,
 };
-use ma_testkit::{corpus_dir, corpus_file};
+use ma_testkit::{corpus_dir, corpus_file, ffmpeg_outputs};
 use ma_trace::covers;
 
 const CMAF_FTYP: (FourCc, [FourCc; 2]) = (*b"cmfc", [*b"iso6", *b"cmfc"]);
@@ -422,18 +422,29 @@ fn cmaf_multiple_fragments() {
     rename(&mut bytes, o, *b"free");
     let f = only(&bytes, "mp4-cmaf-multiple-fragments", 2);
     assert_eq!(f.sub, SubFamily::Cmaf);
+    // Ruling 26 : plusieurs fragments par segment sont admis (ISO/IEC 23000-19) : description.
+    assert_eq!(f.severity, Severity::Info);
 }
 
 #[test]
 #[covers("MP4.CHECK.06")]
 fn cmaf_not_sap() {
-    // Fragment 2 : 1er échantillon (8) non synchrone.
+    // Fragment 2 : 1er échantillon (8) non synchrone ; un `styp` ouvre chaque segment.
     let v = track(1, *b"vide", 16, |k| k.is_multiple_of(4) && k != 8);
+    let styp = Some(vec![*b"msdh", *b"cmfs"]);
     let f = only(
-        &build(&spec(vec![v], true, false, None)),
+        &build(&spec(vec![v.clone()], true, false, styp)),
         "mp4-cmaf-not-sap",
         3,
     );
+    // Sans `styp` ni variante : un `moof` sans point d'accès est un morceau du segment ouvert
+    // par le précédent (Ruling 27) ; décrit, pas fautif.
+    let g = only(
+        &build(&spec(vec![v], true, false, None)),
+        "mp4-cmaf-multiple-fragments",
+        3,
+    );
+    assert_eq!(g.severity, Severity::Info);
     assert_eq!(f.track, Some(1));
     assert_eq!(param(&f, "track"), &Param::UInt(1));
 }
@@ -750,4 +761,272 @@ fn emsg_events_bounded() {
     }
     assert_eq!(ids(&out), ["mp4-count-limit"]);
     assert_eq!(param(&out[0], "kind"), &Param::Text("emsg-events".into()));
+}
+
+// ------------------------------------------------------------------------- sorties de FFmpeg 6.1
+//
+// Revue de la Tâche 12 (Ruling 27) : sorties réelles des muxeurs `dash` et `mp4`, produites à
+// partir de `mp4_h264_aac` sans réencodage, dans un dossier temporaire supprimé aussitôt.
+
+/// Sorties de `ffmpeg -i mp4_h264_aac <args>` (`-c copy`, sortie déterministe).
+fn remux(args: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let src = corpus_file("mp4_h264_aac");
+    let mut all = vec![
+        "-i",
+        src.to_str().unwrap(),
+        "-c",
+        "copy",
+        "-fflags",
+        "+bitexact",
+    ];
+    all.extend_from_slice(args);
+    ffmpeg_outputs(&all)
+}
+
+fn output<'a>(outs: &'a [(String, Vec<u8>)], name: &str) -> &'a [u8] {
+    &outs
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "{name} absent : {:?}",
+                outs.iter().map(|o| &o.0).collect::<Vec<_>>()
+            )
+        })
+        .1
+}
+
+/// Constats d'avertissement ou d'erreur.
+fn faults(f: &[Finding]) -> Vec<&Finding> {
+    f.iter().filter(|f| f.severity != Severity::Info).collect()
+}
+
+#[test]
+#[covers("MP4.CHECK.05")]
+fn sidx_duration_dash_single_file_audio_ok() {
+    // DASH SegmentBase : `sidx` par segment, durée en temps du média (liste d'édition à 1 024
+    // ignorée), alors que le muxeur `mp4` (`fmp4_ref`) la borne par la liste d'édition.
+    let outs = remux(&[
+        "-map",
+        "0:a",
+        "-f",
+        "dash",
+        "-single_file",
+        "1",
+        "-seg_duration",
+        "2",
+        "out.mpd",
+    ]);
+    let bytes = output(&outs, "out-stream0.mp4");
+    assert!(top_level(bytes).iter().filter(|b| &b.1 == b"sidx").count() > 1);
+    let f = checks(bytes);
+    assert!(f.is_empty(), "{f:#?}");
+}
+
+#[test]
+#[covers("MP4.CHECK.06")]
+fn cmaf_chunked_track_file_no_fault() {
+    // Fichier de piste CMAF sans `styp`, `moof` de 200 ms (GOP d'une seconde) : les `moof`
+    // sans SAP en tête sont des morceaux du fragment ouvert par le précédent (Ruling 27, I2a).
+    let outs = remux(&[
+        "-map",
+        "0:v",
+        "-movflags",
+        "+empty_moov+default_base_moof+cmaf",
+        "-frag_duration",
+        "200000",
+        "-f",
+        "mp4",
+        "chunks.mp4",
+    ]);
+    let bytes = output(&outs, "chunks.mp4");
+    let f = checks(bytes);
+    assert!(faults(&f).is_empty(), "{f:#?}");
+    // Un `moof` d'image-clé ouvre un segment ; les morceaux sont décrits (information).
+    assert!(f.iter().all(|f| f.def.id == "mp4-cmaf-multiple-fragments"));
+    assert!(!f.is_empty());
+}
+
+#[test]
+#[covers("MP4.CHECK.06")]
+fn cmaf_ldash_chunked_segments_no_fault() {
+    // Segments LL-DASH à morceaux, init marqué `cmfc` (Ruling 26, I2b).
+    let outs = remux(&[
+        "-map",
+        "0:v",
+        "-f",
+        "dash",
+        "-ldash",
+        "1",
+        "-streaming",
+        "1",
+        "-seg_duration",
+        "2",
+        "-frag_type",
+        "duration",
+        "-frag_duration",
+        "0.2",
+        "-use_template",
+        "1",
+        "-use_timeline",
+        "0",
+        "out.mpd",
+    ]);
+    let mut init = output(&outs, "init-stream0.m4s").to_vec();
+    ma_testkit::bmff::set_compatible_brand(&mut init, &[*b"ftyp"], 2, *b"cmfc");
+    let movie = open(&init);
+    assert!(movie.ftyp.as_ref().unwrap().is_cmaf());
+    let segs: Vec<&[u8]> = outs
+        .iter()
+        .filter(|(n, _)| n.starts_with("chunk-stream0-"))
+        .map(|(_, b)| b.as_slice())
+        .collect();
+    assert_eq!(segs.len(), 5);
+    let starts: Vec<u64> = segs
+        .iter()
+        .scan(0u64, |at, s| {
+            let start = *at;
+            *at += s.len() as u64;
+            Some(start)
+        })
+        .collect();
+    let bytes = segs.concat();
+    let at = |f: &Fragment| {
+        let k = starts.partition_point(|&s| s <= f.range.start) - 1;
+        Boundary {
+            segment: Some(k as u32),
+            segment_start: starts[k] == f.range.start,
+        }
+    };
+    let s = run(&bytes, Some(&movie), true, &at, &[]);
+    assert!(s.read.is_empty(), "{:#?}", s.read);
+    assert!(faults(&s.checks).is_empty(), "{:#?}", s.checks);
+    // Une description par segment.
+    assert_eq!(s.checks.len(), 5, "{:#?}", s.checks);
+}
+
+#[test]
+fn pending_sidx_capacity_bounded() {
+    // Revue de sécurité : 65 534 références nulles (closes aussitôt) et une lointaine ; la file
+    // garde sa capacité tant que la lointaine attend : elle compte jusqu'à sa libération.
+    let mut refs = vec![
+        ma_bmff::SidxRef {
+            is_sidx: false,
+            size: 0,
+            duration: 0,
+            starts_with_sap: false,
+            sap_type: 0,
+            sap_delta: 0,
+        };
+        65_534
+    ];
+    refs.push(ma_bmff::SidxRef {
+        is_sidx: false,
+        size: 1 << 30,
+        duration: 0,
+        starts_with_sap: false,
+        sap_type: 0,
+        sap_delta: 0,
+    });
+    let mut c = FragmentChecker::new(None, false);
+    let mut out = Vec::new();
+    for k in 0..4 {
+        let mut f = bare(k);
+        f.sidx = vec![ma_bmff::Sidx {
+            offset: f.moof_offset - 40,
+            end: f.moof_offset - 30,
+            reference_id: 1,
+            timescale: 1000,
+            earliest_pt: 0,
+            first_offset: 0,
+            refs: refs.clone(),
+        }];
+        out.extend(c.see(&f, Boundary::default()));
+    }
+    out.extend(c.finish());
+    assert_eq!(
+        ids(&out),
+        ["mp4-sidx-mismatch", "mp4-sidx-mismatch", "mp4-count-limit"],
+        "{out:#?}"
+    );
+    assert_eq!(
+        param(&out[2], "limit"),
+        &Param::UInt(ma_bmff::MAX_PENDING_REFS as u64)
+    );
+}
+
+fn event(f: &Fragment, id: u32, data: u8) -> ma_bmff::Emsg {
+    ma_bmff::Emsg {
+        offset: f.moof_offset - 10,
+        version: 0,
+        scheme: "urn:a".into(),
+        value: String::new(),
+        timescale: 1000,
+        time: ma_bmff::EmsgTime::Delta(0),
+        duration: 0,
+        id,
+        data: vec![data],
+        data_len: 1,
+    }
+}
+
+#[test]
+#[covers("MP4.CHECK.07")]
+fn declare_forgets_emsg_events() {
+    // Nouvelle période : un même `id` peut porter d'autres données (SCTE-35, direct relancé).
+    let mut c = FragmentChecker::new(None, false);
+    let mut f0 = bare(0);
+    f0.emsg = vec![event(&f0, 7, 1)];
+    assert!(c.see(&f0, Boundary::default()).is_empty());
+    c.declare();
+    let mut f1 = bare(1);
+    f1.emsg = vec![event(&f1, 7, 2)];
+    assert!(c.see(&f1, Boundary::default()).is_empty());
+    let mut f2 = bare(2);
+    f2.emsg = vec![event(&f2, 7, 3)];
+    assert_eq!(ids(&c.see(&f2, Boundary::default())), ["mp4-emsg-conflict"]);
+}
+
+#[test]
+#[covers("MP4.CHECK.05")]
+fn sidx_finding_cites_the_segment_of_its_reference() {
+    // Taille fausse de la référence du fragment 1, vue au fragment 2 : segment du fragment 1.
+    let bytes = sidx_fault(
+        |k| k.is_multiple_of(4),
+        |b, r| {
+            let v = be32(b, r);
+            patch_u32(b, r, v + 4);
+        },
+    );
+    let movie = open(&bytes);
+    let at = |f: &Fragment| Boundary {
+        segment: Some(f.index + 10),
+        segment_start: true,
+    };
+    let s = run(&bytes, Some(&movie), false, &at, &[]);
+    assert_eq!(ids(&s.checks), ["mp4-sidx-mismatch"]);
+    assert_eq!(s.checks[0].segment, Some(11));
+}
+
+#[test]
+#[covers("MP4.CHECK.05")]
+fn tracks_beyond_the_limit_are_not_unknown() {
+    // Pistes au-delà de `Limits::max_tracks` : absentes du film par une limite (Ruling 13), pas
+    // par une faute ; aucun `mp4-tfhd-unknown-track`.
+    let bytes = build(&spec(
+        vec![video(), track(2, *b"soun", 16, |_| true)],
+        false,
+        false,
+        None,
+    ));
+    let limits = Limits {
+        max_tracks: 1,
+        ..Limits::default()
+    };
+    let cancel = AtomicBool::new(false);
+    let tree = read_tree(&bytes, 0..bytes.len() as u64, &limits, &cancel).unwrap();
+    let movie = parse_movie(&bytes, &tree, &limits, &cancel).unwrap();
+    assert_eq!(movie.tracks.len(), 1);
+    let s = run(&bytes, Some(&movie), false, &|_| Boundary::default(), &[]);
+    assert!(s.checks.is_empty(), "{:#?}", s.checks);
 }

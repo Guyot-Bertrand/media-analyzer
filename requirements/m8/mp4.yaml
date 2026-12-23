@@ -266,7 +266,7 @@
 
 - id: MP4.CHECK.06
   title: Contraintes CMAF
-  description: "Quand les marques déclarées annoncent CMAF (cmfc, cmf2, cmfs…), sont vérifiés : une seule piste par fragment, un fragment par segment, segment commençant par un point d'accès (premier échantillon synchrone), tfdt présent, segment d'initialisation sans échantillon, emsg placés avant le moof."
+  description: "Quand les marques déclarées annoncent CMAF (cmfc, cmf2, cmfs…), sont vérifiés : une seule piste par fragment, segment commençant par un point d'accès (premier échantillon synchrone ; plusieurs fragments ou morceaux par segment sont admis, comme dans ISO/IEC 23000-19, et décrits en information), tfdt présent, segment d'initialisation sans échantillon, emsg placés avant le moof."
   domain: F14
   lot: M8
   acceptance:

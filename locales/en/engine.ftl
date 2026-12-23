@@ -612,7 +612,7 @@ mp4-sidx-mismatch = Fragment { $fragment }: reference { $reference } of the segm
    *[sap] access point announced, but the first sample is not a sync sample
 }).
 mp4-cmaf-multiple-tracks = Fragment { $fragment }: { $count } track fragments (traf); CMAF allows only one per fragment.
-mp4-cmaf-multiple-fragments = Fragment { $fragment }: second fragment in the same segment; CMAF allows only one per segment.
+mp4-cmaf-multiple-fragments = Fragment { $fragment }: second fragment or chunk in the same segment; the CMAF segment is split into several fragments or chunks.
 mp4-cmaf-not-sap = Fragment { $fragment }, track { $track }: the segment does not start with a sync sample (access point), as CMAF requires.
 mp4-cmaf-tfdt-missing = Fragment { $fragment }, track { $track }: base decode time (tfdt) missing, required by CMAF.
 mp4-cmaf-init-has-samples = Track { $track }: the CMAF initialization segment carries { $count } sample(s); it must carry none.
