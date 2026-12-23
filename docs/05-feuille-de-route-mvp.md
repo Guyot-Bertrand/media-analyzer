@@ -613,7 +613,8 @@ Mineures différées des Tâches 2 à 20, classées « peut attendre » par la r
 - T14 : la reconstitution attend toute la phase 1 (attente visible et annulable depuis T16).
 - T14 : durée reconstituée mesurée (`reconstructed_s`) jamais calculée (dette déclarée, T17b).
 - T14 : deux `analyze_variant` concurrents (l'UI sérialise, le moteur ferme la session courante) ; `workspace_usage` synchrone (coût non mesuré gênant).
-- T15 : jetons en chaîne de requête (URL signées) gardés dans les récents et affichés (hors contrainte, qui ne vise que l'userinfo). **Porteur, avant publication.**
+- ~~T15 : jetons en chaîne de requête (URL signées) gardés dans les récents et affichés (hors contrainte, qui ne vise que l'userinfo). **Porteur, avant publication.**~~ Clos par décision du porteur (2026-12-22, M8b Tâche 0b) : l'outil sert au diagnostic, jetons et identifiants d'URL sont montrés et gardés dans les récents ; le réglage « Ne pas mémoriser les identifiants dans les récents » (Réglages › Réseau, décoché par défaut) retire `user:pass@` des récents, chaîne de requête gardée.
+- ~~Revue finale de M8a, O1 (le masquage textuel des identifiants peut fabriquer une URL plausible et fausse) et O2 (`scheme`, `value`, `id` des événements non masqués par le moteur, `hideUserinfo` seule défense).~~ Clos par la même décision (M8b Tâche 0b) : plus aucun masquage à l'affichage, à la copie, à l'export ni dans la base ; `ma_core::mask_userinfo` ne sert plus qu'aux journaux techniques (`Debug`, `Display` des erreurs et des sources réseau).
 - T15 : récent protégé (drapeau « avait des identifiants », boîte pré-remplie) ; pastille « certificat ignoré » sur le récent (le message dit de ressaisir ; marque TLS faite en T18/T19).
 - T15 : Accueil, boîte d'URL, jetons CSS, LED du champ vide, raccourci, CSS emprunté, `data-testid`, guillemets anglais (présentation).
 - T15 : `bob:12/x@h` lu hôte `bob` port 12 (même lecture que le moteur, WHATWG).
@@ -624,7 +625,7 @@ Mineures différées des Tâches 2 à 20, classées « peut attendre » par la r
 - T16 : refus de sortie d'échec seulement journalisé ; retour vers un rendu non testé (rare ; test à ajouter).
 - T17 : `SegmentDetail` sans version, cases d'Alignement hors clavier, lecture avant accès image non annulable, `goToDecode` muet sans vidéo, pas d'attente au défilement, nombres non formatés, rendus sans action, rapport sur le retour d'onglet (présentation, clavier).
 - T17 : lignes de variante focalisables au clic (`tabIndex=-1`) (présentation).
-- T17b : `hideUserinfo` tronque à tort `seg//v@2.ts`, `a//b@c.ts`, chemins Windows (affichage d'un nom rare).
+- ~~T17b : `hideUserinfo` tronque à tort `seg//v@2.ts`, `a//b@c.ts`, chemins Windows (affichage d'un nom rare).~~ Sans objet (M8b Tâche 0b) : `hideUserinfo` retiré, les noms sont montrés tels quels.
 - T17b : ligne active repérée par rang affiché, `role=alert` dans la grille, gouttière au-delà de 99 999 lignes, `useReconstructed` relit tout (présentation, coût).
 - T17b : test d'en-tête `Authorization` (Basic tiré de l'userinfo, hérité en relatif, jamais vers un autre hôte : vérifié à la lecture, pas testé).
 - T17b : ←/→ défilent sans ligne active (clavier).

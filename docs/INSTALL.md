@@ -137,6 +137,13 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
   sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués
   « reconstitué » dans les onglets Segments et Manifeste.
+- **Identifiants dans l'URL** : une URL saisie avec un utilisateur et un mot de passe
+  (`https://demo:motdepasse@exemple.invalid/live/master.m3u8`) ou un jeton dans sa chaîne de requête
+  (URL signée) est montrée telle quelle partout (outil de diagnostic) : titre, arbre, messages,
+  manifeste, copie, exports. Elle est gardée entière dans les fichiers récents et se rouvre sans
+  ressaisie. Pour ne pas garder l'utilisateur et le mot de passe dans les récents, cocher Réglages ›
+  Réseau, « Ne pas mémoriser les identifiants dans les récents » (la chaîne de requête reste
+  gardée). Les journaux techniques les masquent.
 - **HTTPS et certificats** : les certificats des serveurs sont vérifiés avec les autorités du
   système (paquet `ca-certificates`, dépendance du paquet). Pour un serveur de laboratoire signé
   par une autorité privée ou auto-signé, déclarer son fichier PEM dans Réglages › Réseau,
