@@ -178,9 +178,10 @@ fn read_error(bytes: &BmffBytes<'_>, e: &ReadError) -> IndexError {
     }
 }
 
-/// Constat de `ma-bmff` en message (famille `Mp4`, voir [`to_message`]), sans segment ni image.
-fn finding_message(f: &Finding) -> Message {
-    to_message(f, None, None)
+/// Constat de `ma-bmff` en message (famille `Mp4`, voir [`to_message`]), sans segment ni image ;
+/// piste du message si elle est déclarée (`declared`).
+fn finding_message(f: &Finding, declared: &HashSet<u32>) -> Message {
+    to_message(f, None, None, declared)
 }
 
 /// Offset et taille du 1er `moov` de premier niveau, d'après les en-têtes seuls (gardés).
@@ -652,6 +653,10 @@ struct Pass<'a> {
     /// Forme fragmentée reconnue à l'ouverture (arbre du film lu jusqu'au `moov`), puis film
     /// fragmenté lu (`mvex`).
     fragmented: bool,
+    /// `track_ID` des pistes déclarées dans le `moov` (au plus `Limits::max_tracks`) : seules
+    /// pistes d'un message ([`Message::track`], clé de sourdine) ; un `track_ID` lu dans un
+    /// fragment et inconnu du film n'en est pas une.
+    declared: HashSet<u32>,
 }
 
 impl Pass<'_> {
@@ -718,6 +723,7 @@ impl Pass<'_> {
                 SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
+            .on_track(tp.conf.track_id)
             .param("limit", Param::UInt(tp.param_rows));
             self.warn(m);
         }
@@ -767,6 +773,7 @@ impl Pass<'_> {
                 SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
+            .on_track(tp.conf.track_id)
             // Fenêtre réelle : en fMP4, la plus courte lecture anticipée vue.
             .param("window", Param::UInt(tp.lookahead as u64))
             .frame(d);
@@ -795,6 +802,7 @@ impl Pass<'_> {
             SAMPLES_SUB,
         )
         .param("track", Param::UInt(u64::from(tp.conf.track_id)))
+        .on_track(tp.conf.track_id)
         .param("sample", Param::UInt(k + 1))
         .param("entry", Param::UInt(u64::from(entry)));
         self.warn(m);
@@ -936,6 +944,7 @@ impl Pass<'_> {
                 SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
+            .on_track(tp.conf.track_id)
             .param("sample", Param::UInt(rank + 1))
             .param("announced", Param::UInt(vr.announced + vr.ahead.pushed));
             self.warn(m);
@@ -993,6 +1002,7 @@ impl Pass<'_> {
                         SAMPLES_SUB,
                     )
                     .param("track", Param::UInt(u64::from(f.row.pid)))
+                    .on_track(f.row.pid)
                     .param("sample", Param::UInt(k + 1))
                     .param("window", Param::UInt(f.ahead.cap as u64));
                     self.warn(m);
@@ -1025,6 +1035,7 @@ impl Pass<'_> {
                         SAMPLES_SUB,
                     )
                     .param("track", Param::UInt(u64::from(f.row.pid)))
+                    .on_track(f.row.pid)
                     .param("sample", Param::UInt(rank + 1))
                     .param("announced", Param::UInt(f.announced + f.ahead.pushed));
                     self.warn(m);
@@ -1066,7 +1077,7 @@ impl Pass<'_> {
                 break;
             };
             for f in &frag.findings {
-                self.warn(finding_message(f));
+                self.warn(finding_message(f, &self.declared));
             }
             let end = frag.range.end.min(len);
             // Nouvelle période au 1er fragment dont la plage contient ou suit une discontinuité.
@@ -1114,7 +1125,7 @@ impl Pass<'_> {
         }
         if let Some(t) = reader.take_trailing() {
             for f in &t.findings {
-                self.warn(finding_message(f));
+                self.warn(finding_message(f, &self.declared));
             }
         }
         Ok(())
@@ -1196,6 +1207,7 @@ impl Pass<'_> {
                 SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
+            .on_track(tp.conf.track_id)
             .param("sample", Param::UInt(k + 1))
             .param("limit", Param::UInt(MAX_HEAD_UNITS as u64));
             self.warn(m);
@@ -1356,6 +1368,7 @@ fn run(
         disc: settings.disc,
         fragments: settings.fragments,
         fragmented: settings.fragmented,
+        declared: HashSet::new(),
     };
     let r = index_all(&mut pass, head, health);
     if let Err(e) = &r {
@@ -1436,6 +1449,7 @@ fn encrypted_message(track: &Track) -> Message {
         STRUCTURE_SUB,
     )
     .param("track", Param::UInt(u64::from(track.track_id)))
+    .on_track(track.track_id)
     .param("scheme", Param::Text(scheme))
 }
 
@@ -1469,12 +1483,13 @@ fn read_film(
     let tree =
         read_tree(&*bytes, 0..tree_end, limits, pass.cancel).map_err(|e| read_error(bytes, &e))?;
     for f in &tree.findings {
-        pass.warn(finding_message(f));
+        pass.warn(finding_message(f, &pass.declared));
     }
     let movie =
         parse_movie(&*bytes, &tree, limits, pass.cancel).map_err(|e| read_error(bytes, &e))?;
+    pass.declared = movie.tracks.iter().map(|t| t.track_id).collect();
     for f in &movie.findings {
-        pass.warn(finding_message(f));
+        pass.warn(finding_message(f, &pass.declared));
     }
     // Forme affichée alignée sur la décision : `mvex` vu hors de la tête, ou `moof` vu dans la
     // tête sans `mvex`.
@@ -1541,7 +1556,7 @@ fn check_film(
             }
             u32::try_from(sample.checked_sub(1)?).ok()
         })();
-        pass.warn(to_message(f, None, frame));
+        pass.warn(to_message(f, None, frame, &pass.declared));
     }
     Ok(())
 }
@@ -1597,7 +1612,8 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
                     Family::Mp4,
                     STRUCTURE_SUB,
                 )
-                .param("track", Param::UInt(u64::from(track.track_id))),
+                .param("track", Param::UInt(u64::from(track.track_id)))
+                .on_track(track.track_id),
             );
             continue;
         }
@@ -1612,6 +1628,7 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
                             STRUCTURE_SUB,
                         )
                         .param("track", Param::UInt(u64::from(track.track_id)))
+                        .on_track(track.track_id)
                         .param("format", Param::Text(ma_bmff::fourcc_text(format))),
                     );
                 })
@@ -1629,7 +1646,7 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
             .map_err(|e| read_error(&bytes, &e))?;
         budget.consume(tables.bound());
         for f in &tables.findings {
-            pass.warn(finding_message(f));
+            pass.warn(finding_message(f, &pass.declared));
         }
         Ok(tables)
     };

@@ -97,6 +97,11 @@ pub struct Message {
     pub arrival_source: Option<ArrivalSource>,
     /// Occurrence qui a provoqué celle-ci.
     pub cause: Option<Cause>,
+    /// Piste MP4 du message (F3 de M8b) : posée par le lecteur pour une piste **déclarée** dans
+    /// le `moov` seulement (un `track_ID` lu dans un fragment et inconnu du film n'en est pas
+    /// une) ; colonne `track` du rapport et clé de sourdine. Le paramètre `track` de la phrase
+    /// est indépendant.
+    pub track: Option<u32>,
     pub params: Vec<(&'static str, Param)>,
     declared: &'static [&'static str],
 }
@@ -122,6 +127,7 @@ impl Message {
             arrival: None,
             arrival_source: None,
             cause: None,
+            track: None,
             params: Vec::new(),
             declared: def.params,
         }
@@ -165,6 +171,13 @@ impl Message {
             self.severity = Severity::Warning;
         }
         self.reconstructed()
+    }
+
+    /// Piste MP4 déclarée du message ([`Message::track`]).
+    #[must_use]
+    pub fn on_track(mut self, track: u32) -> Message {
+        self.track = Some(track);
+        self
     }
 
     /// Position (octet) dans le fichier.

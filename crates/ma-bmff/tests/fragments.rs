@@ -598,11 +598,37 @@ fn fragment_sample_cap_is_a_finding() {
     for f in &frags[..3] {
         let n: usize = f.trafs.iter().map(|t| t.samples.len()).sum();
         assert_eq!(n, 6, "fragment {}", f.index);
-        assert!(f.findings.iter().any(|x| x.def.id == "mp4-sample-limit"
-            && x.severity == ma_core::Severity::Warning));
     }
+    // Revue T11 : un constat par piste (la 1re coupe), pas un par fragment.
+    assert!(
+        frags[0]
+            .findings
+            .iter()
+            .any(|x| x.def.id == "mp4-sample-limit" && x.severity == ma_core::Severity::Warning)
+    );
+    assert!(frags[1..].iter().all(|f| f.findings.is_empty()));
     assert_eq!(frags[3].trafs[0].samples.len(), 1);
-    assert!(frags[3].findings.is_empty());
+}
+
+/// Revue T11 (sécurité) : des `track_ID` forgés dans les `traf` (aucun `trex`) ne multiplient
+/// pas `mp4-sample-limit` : un constat en tout pour les pistes inconnues, sans piste.
+#[test]
+fn forged_track_ids_give_one_sample_limit() {
+    let sizes: &[u32] = &[1, 1];
+    let trafs: Vec<_> = (0..50).map(|_| (0u32, 0u64, None, sizes)).collect();
+    let bytes = moof(1, &trafs);
+    let limits = Limits {
+        max_fragment_samples: 1,
+        ..Limits::default()
+    };
+    let frags = read_all(&bytes, None, 0, &limits);
+    let cut: Vec<_> = frags
+        .iter()
+        .flat_map(|f| &f.findings)
+        .filter(|x| x.def.id == "mp4-sample-limit")
+        .collect();
+    assert_eq!(cut.len(), 1, "{cut:#?}");
+    assert_eq!(cut[0].track, None);
 }
 
 /// Revue T10 I2 : sans `tfdt`, le 1er `traf` d'une piste continue la fin de ses tables du `moov`

@@ -11,9 +11,13 @@
 //!   ([`SampleTables::iter`]), sans liste : mémoire de l'ordre des morceaux (contrôle de
 //!   recouvrement, au plus [`MAX_CHUNKS`], coupe signalée par `mp4-count-limit`), temps de
 //!   l'ordre du nombre d'échantillons listés (bornés par le budget du film). Annulation vue tous
-//!   les 4 096 échantillons.
+//!   les 4 096 échantillons, toutes les 4 096 filles d'un conteneur et à chaque piste.
+//! - Structure : temps de l'ordre du nombre de filles des conteneurs contrôlés ; en-têtes lus
+//!   par une lecture brute bornée (aucun constat ni chemin calculé par boîte lue). Boîtes en
+//!   double : un constat par conteneur et par groupe (le 1er doublon, `count` boîtes en trop).
 //! - Un constat d'échantillon est donné **une fois par piste et par message** (le premier dans
-//!   l'ordre de décodage, ou dans l'ordre du fichier pour un recouvrement).
+//!   l'ordre de décodage, ou dans l'ordre du fichier pour un recouvrement), avec le nombre
+//!   d'occurrences de la piste (`count`).
 //!
 //! # Ce qui n'est pas contrôlé ici
 //!
@@ -22,6 +26,8 @@
 //! - Boîtes non lues à cause d'une limite (`mp4-box-limit`) : aucune n'est dite absente.
 //! - Arbre qui ne couvre pas le fichier (film fragmenté lu jusqu'au `moov`) : pas de contrôle
 //!   « hors de tout `mdat` ».
+//! - Emplacement des échantillons d'une piste à référence de données externe (`dref`) :
+//!   constat d'information `mp4-data-external` à la place.
 //! - `mvhd.next_track_ID` : pas contrôlé (`FFmpeg` 6.1 écrit en fragmenté une valeur trop petite ;
 //!   MP4.CHECK.02 ne le demande pas).
 //! - Fragments (`moof`), CMAF, `emsg` : Tâches 12 et suivantes.
@@ -98,6 +104,15 @@ impl Ctx<'_> {
         );
         self.out.push(f);
         self.out.last_mut().unwrap_or_else(|| unreachable!())
+    }
+
+    /// `Cancelled` si l'appelant a annulé.
+    pub(crate) fn cancelled(&self) -> Result<(), ReadError> {
+        if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            Err(ReadError::Cancelled)
+        } else {
+            Ok(())
+        }
     }
 
     /// Offset de l'en-tête du nœud `node`.

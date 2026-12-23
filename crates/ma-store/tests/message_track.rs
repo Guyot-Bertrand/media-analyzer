@@ -1,6 +1,8 @@
-//! Piste d'un message MP4 (F3 de M8b) : le paramètre `track` d'un message de la famille `Mp4`
-//! est copié dans la colonne `messages.track` et entre dans la clé de `message_counts` ; les
-//! compteurs par piste se lisent par cette colonne, sans parcours des paramètres.
+//! Piste d'un message MP4 (F3 de M8b) : la piste déclarée d'un message (`Message::track`, posée
+//! par le lecteur) est copiée dans la colonne `messages.track` et entre dans la clé de
+//! `message_counts` et de la sourdine ; les compteurs par piste se lisent par cette colonne. Le
+//! paramètre `track` seul (piste inconnue du film, forgée dans un fragment) n'y entre pas, et
+//! les messages de piste d'un même identifiant ont un plafond commun.
 
 use std::sync::Arc;
 
@@ -35,6 +37,7 @@ fn store() -> (Arc<Workspace>, Arc<Store>) {
 fn on_track(def: &MsgDef, severity: Severity, track: u32) -> Message {
     Message::new(def, severity, Family::Mp4, "Samples")
         .param("track", Param::UInt(u64::from(track)))
+        .on_track(track)
 }
 
 #[test]
@@ -44,7 +47,7 @@ fn message_track_column_counts() {
     let (_w, s) = store();
     let mut sink = s.message_sink();
     // Piste 1 : 3 erreurs (sourdine à 2 : 2 enregistrées), 1 avertissement ; piste 70 000 :
-    // 1 erreur ; sans piste : 1 erreur ; même paramètre `track` hors famille MP4 : ignoré.
+    // 1 erreur ; sans piste : 1 erreur ; paramètre `track` sans piste déclarée : ignoré.
     for _ in 0..3 {
         sink.push(on_track(&SAMPLE, Severity::Error, 1));
     }
@@ -95,4 +98,31 @@ fn message_track_column_counts() {
     let page = s.messages(&mp4, ma_store::PageFrom::Start, 100).unwrap();
     assert_eq!(page.len(), 5);
     assert!(page.iter().all(|m| m.family == Family::Mp4));
+}
+
+/// Revue T11 (sécurité) : des `track_ID` forgés (paramètre `track` sans piste déclarée) restent
+/// sous la clé « aucune piste » ; des pistes déclarées en nombre ont un plafond commun par
+/// identifiant (`TRACK_MUTE_FACTOR` × `mute_after` = 16 × 2).
+#[test]
+fn track_mute_cannot_be_bypassed() {
+    let (_w, s) = store();
+    let mut sink = s.message_sink();
+    for t in 0..100u32 {
+        sink.push(
+            Message::new(&SAMPLE, Severity::Error, Family::Mp4, "Samples")
+                .param("track", Param::UInt(u64::from(t))),
+        );
+    }
+    for t in 0..100u32 {
+        sink.push(on_track(&LIMIT, Severity::Warning, t));
+    }
+    sink.flush().unwrap();
+    let all = MessageFilter::default();
+    let page = s.messages(&all, ma_store::PageFrom::Start, 500).unwrap();
+    let forged = page.iter().filter(|m| m.id == SAMPLE.id).count();
+    let tracked = page.iter().filter(|m| m.id == LIMIT.id).count();
+    assert_eq!((forged, tracked), (2, 32));
+    let counts = s.message_counts_by_track(&all).unwrap();
+    assert_eq!(counts.len(), 32);
+    assert!(counts.iter().all(|c| c.errors == 0 && c.warnings == 1));
 }

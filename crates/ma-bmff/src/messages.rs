@@ -79,11 +79,12 @@ pub const MP4_BOX_MISSING: MsgDef = MsgDef {
     id: "mp4-box-missing",
     params: &["kind", "parent"],
 };
-/// Erreur (`Structure`) : 2e boîte `kind` là où une seule est permise (chemin du constat : la
-/// boîte en trop) ; la 1re seule est lue.
+/// Erreur (`Structure`) : `count` boîte(s) `kind` en trop là où une seule est permise (un
+/// constat par conteneur et par groupe ; chemin du constat : la 1re boîte en trop) ; la 1re seule
+/// est lue.
 pub const MP4_BOX_DUPLICATE: MsgDef = MsgDef {
     id: "mp4-box-duplicate",
-    params: &["kind"],
+    params: &["kind", "count"],
 };
 /// Avertissement (`Structure`) : version `version` de la boîte `kind` inconnue ; la boîte est
 /// lue comme la version connue la plus proche.
@@ -104,40 +105,48 @@ pub const MP4_SAMPLE_COUNT_MISMATCH: MsgDef = MsgDef {
     params: &["track", "table", "count", "expected"],
 };
 /// Erreur (`Samples`) : l'échantillon `sample` (à partir de 1) de la piste `track` dépasse la fin
-/// du fichier (1er de la piste).
+/// du fichier (1er de la piste ; `count` échantillons de la piste en tout, sur `announced`
+/// annoncés).
 pub const MP4_SAMPLE_OUT_OF_FILE: MsgDef = MsgDef {
     id: "mp4-sample-out-of-file",
-    params: &["track", "sample"],
+    params: &["track", "sample", "announced", "count"],
 };
 /// Erreur (`Samples`) : l'échantillon `sample` de la piste `track` n'est pas (en entier) dans un
-/// `mdat` (1er de la piste).
+/// `mdat` (1er de la piste ; `count` en tout).
 pub const MP4_SAMPLE_OUTSIDE_MDAT: MsgDef = MsgDef {
     id: "mp4-sample-outside-mdat",
-    params: &["track", "sample"],
-};
-/// Erreur (`Samples`) : l'échantillon `sample` de la piste `track` recouvre l'échantillon
-/// `other_sample` de la piste `other_track` (1er recouvrement de la piste).
-pub const MP4_SAMPLE_OVERLAP: MsgDef = MsgDef {
-    id: "mp4-sample-overlap",
-    params: &["track", "sample", "other_track", "other_sample"],
-};
-/// Erreur (`Samples`) : `stss` cite l'échantillon `sample`, au-delà des `count` échantillons de
-/// la piste `track` (ou 0).
-pub const MP4_STSS_OUT_OF_RANGE: MsgDef = MsgDef {
-    id: "mp4-stss-out-of-range",
     params: &["track", "sample", "count"],
 };
+/// Erreur (`Samples`) : l'échantillon `sample` de la piste `track` recouvre l'échantillon
+/// `other_sample` de la piste `other_track` (1er recouvrement de la piste ; `count` morceaux de
+/// la piste en recouvrement).
+pub const MP4_SAMPLE_OVERLAP: MsgDef = MsgDef {
+    id: "mp4-sample-overlap",
+    params: &["track", "sample", "other_track", "other_sample", "count"],
+};
+/// Erreur (`Samples`) : `stss` cite l'échantillon `sample`, au-delà des `samples` échantillons de
+/// la piste `track` (ou 0) ; `count` entrées hors bornes en tout.
+pub const MP4_STSS_OUT_OF_RANGE: MsgDef = MsgDef {
+    id: "mp4-stss-out-of-range",
+    params: &["track", "sample", "samples", "count"],
+};
 /// Erreur (`Samples`) : temps de décodage de l'échantillon `sample` non supérieur à celui du
-/// précédent (durée nulle dans `stts` avant la fin de la piste).
+/// précédent (durée nulle dans `stts` avant la fin de la piste) ; `count` en tout.
 pub const MP4_DTS_NOT_INCREASING: MsgDef = MsgDef {
     id: "mp4-dts-not-increasing",
-    params: &["track", "sample"],
+    params: &["track", "sample", "count"],
 };
 /// Erreur (`Samples`) : instant de présentation négatif de l'échantillon `sample` (décalage de
-/// composition), sans liste d'édition qui le compense.
+/// composition), sans liste d'édition qui le compense ; `count` en tout.
 pub const MP4_NEGATIVE_PTS: MsgDef = MsgDef {
     id: "mp4-negative-pts",
-    params: &["track", "sample"],
+    params: &["track", "sample", "count"],
+};
+/// Information (`Samples`) : les échantillons de la piste `track` sont dans un autre fichier
+/// (`dref` : entrée non auto-contenue) ; leur emplacement n'est pas contrôlé.
+pub const MP4_DATA_EXTERNAL: MsgDef = MsgDef {
+    id: "mp4-data-external",
+    params: &["track"],
 };
 /// Avertissement (`Samples`) : l'entrée `entry` (à partir de 1) de la liste d'édition de la piste
 /// `track` va au-delà de la fin de son média.
@@ -181,6 +190,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_STSS_OUT_OF_RANGE,
     MP4_DTS_NOT_INCREASING,
     MP4_NEGATIVE_PTS,
+    MP4_DATA_EXTERNAL,
     MP4_ELST_BEYOND_TRACK,
     MP4_ELST_RATE_UNSUPPORTED,
     MP4_ELST_PARTIAL,

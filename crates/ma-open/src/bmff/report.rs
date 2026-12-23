@@ -1,5 +1,7 @@
 //! Constats de `ma-bmff` en messages du rapport : famille `MP4` (MP4.CHECK.01).
 
+use std::collections::HashSet;
+
 use ma_bmff::Finding;
 use ma_core::{Family, Message, Param};
 
@@ -7,9 +9,19 @@ use ma_core::{Family, Message, Param};
 /// (octet virtuel dans une variante), paramètres du constat, puis le contexte : `box` (chemin de
 /// la boîte en cause, absent pour un constat du fichier entier), `segment` (rang du segment de la
 /// variante ou du fMP4 local, s'il y en a un) ; `decode_idx` si le constat vise un échantillon
-/// vidéo indexé (renvoi vers l'image).
-pub(crate) fn to_message(f: &Finding, segment: Option<u32>, decode_idx: Option<u32>) -> Message {
+/// vidéo indexé (renvoi vers l'image) ; piste du message ([`Message::track`]) si la piste du
+/// constat est dans `declared` (pistes du `moov` : un `track_ID` forgé dans un fragment ne
+/// contourne pas la sourdine).
+pub(crate) fn to_message(
+    f: &Finding,
+    segment: Option<u32>,
+    decode_idx: Option<u32>,
+    declared: &HashSet<u32>,
+) -> Message {
     let mut m = Message::new(f.def, f.severity, Family::Mp4, f.sub.name()).at(f.offset);
+    if let Some(t) = f.track.filter(|t| declared.contains(t)) {
+        m = m.on_track(t);
+    }
     for (name, v) in &f.params {
         m = m.param(name, v.clone());
     }
@@ -43,7 +55,10 @@ mod tests {
         .param("track", Param::UInt(70_000))
         .param("sample", Param::UInt(3));
         f.track = Some(70_000);
-        let m = to_message(&f, Some(4), Some(2));
+        // Piste inconnue du film (forgée dans un fragment) : pas de piste de message.
+        assert_eq!(to_message(&f, None, None, &HashSet::new()).track, None);
+        let m = to_message(&f, Some(4), Some(2), &HashSet::from([70_000]));
+        assert_eq!(m.track, Some(70_000));
         assert_eq!(m.family, Family::Mp4);
         assert_eq!(m.sub_family, "Samples");
         assert_eq!((m.offset, m.decode_idx, m.pid), (Some(1234), Some(2), None));
@@ -65,7 +80,7 @@ mod tests {
             BoxPath::default(),
         );
         assert!(
-            to_message(&top, None, None)
+            to_message(&top, None, None, &HashSet::new())
                 .params
                 .iter()
                 .all(|(k, _)| *k != "box")

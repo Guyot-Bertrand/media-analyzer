@@ -580,20 +580,21 @@ mp4-box-missing = Mandatory box missing: { $kind } { $parent ->
     [top] at the top level of the file
    *[other] in { $parent }
 }.
-mp4-box-duplicate = Duplicate { $kind } box where only one is allowed; only the first is read.
+mp4-box-duplicate = Duplicate { $kind } box where only one is allowed ({ $count } extra); only the first is read.
 mp4-box-version-unknown = Unknown version { $version } for the { $kind } box; it is read as the latest known version.
 mp4-box-flags-unknown = Unknown flags for the { $kind } box (value { $flags }); they are ignored.
 mp4-sample-count-mismatch = Track { $track }: { $table } counts { $count } sample(s), the size table announces { $expected }.
-mp4-sample-out-of-file = Track { $track }: sample { $sample } runs past the end of the file.
-mp4-sample-outside-mdat = Track { $track }: sample { $sample } is not (entirely) inside a media data box (mdat).
-mp4-sample-overlap = Track { $track }: sample { $sample } overlaps sample { $other_sample } of track { $other_track }.
-mp4-stss-out-of-range = Track { $track }: the sync sample table (stss) lists sample { $sample }, outside the track's { $count } samples.
-mp4-dts-not-increasing = Track { $track }: the decoding time of sample { $sample } is not later than the previous one (zero duration in stts).
-mp4-negative-pts = Track { $track }: sample { $sample } has a negative presentation time (composition offset), with no edit list to compensate.
+mp4-sample-out-of-file = Track { $track }: sample { $sample } runs past the end of the file ({ $count } sample(s) of { $announced } announced).
+mp4-sample-outside-mdat = Track { $track }: sample { $sample } is not (entirely) inside a media data box (mdat) ({ $count } in all on the track).
+mp4-sample-overlap = Track { $track }: sample { $sample } overlaps sample { $other_sample } of track { $other_track } ({ $count } overlapping chunk(s) on the track).
+mp4-stss-out-of-range = Track { $track }: the sync sample table (stss) lists sample { $sample }, outside the track's { $samples } samples ({ $count } entry(ies) out of range).
+mp4-dts-not-increasing = Track { $track }: the decoding time of sample { $sample } is not later than the previous one (zero duration in stts; { $count } in all on the track).
+mp4-negative-pts = Track { $track }: sample { $sample } has a negative presentation time (composition offset), with no edit list to compensate ({ $count } in all on the track).
+mp4-data-external = Track { $track }: its samples are in another file (external data reference, dref); their location is not checked.
 mp4-elst-beyond-track = Track { $track }: edit list entry { $entry } goes past the end of the track's media.
 mp4-elst-rate-unsupported = Track { $track }: edit list entry { $entry } has rate { $rate }; it is played at rate 1.
 mp4-elst-partial = Track { $track }: edit list only partly supported ({ $entries ->
-    [0] no normal entry
-    [1] empty entry after the normal one
-   *[other] { $entries } normal entries
-}); only the first normal entry is applied.
+    [0] no normal entry); only the leading empty entries are applied, the media is presented from its start.
+    [1] empty entry after the normal one); only the normal entry is applied.
+   *[other] { $entries } normal entries); only the first normal entry is applied.
+}

@@ -253,6 +253,12 @@ fn missing_mandatory_box_hdlr() {
 
 #[test]
 #[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_minf() {
+    assert_missing(&[*b"moov", *b"trak", *b"mdia", *b"minf"], "moov/trak/mdia");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
 fn missing_mandatory_box_stbl() {
     assert_missing(&STBL, "moov/trak/mdia/minf");
 }
@@ -303,8 +309,51 @@ fn duplicate_mvhd() {
     append_to_moov(&mut b, &mvhd);
     let f = only(&b, "mp4-box-duplicate");
     assert_eq!(param(&f, "kind"), &Param::Text("mvhd".into()));
+    assert_eq!(param(&f, "count"), &Param::UInt(1));
     assert_eq!(f.path.to_string(), "moov/mvhd[1]");
     assert_eq!(f.severity, Severity::Error);
+}
+
+/// Fichier hostile (revue T11, I2) : 900 000 `stts` en trop dans un `stbl` et 50 000 `ftyp` en
+/// trop au premier niveau ; un constat par conteneur et par groupe, avec le nombre de boîtes en
+/// trop (mémoire des constats indépendante du nombre de doublons).
+#[test]
+fn many_duplicates_one_finding_per_group() {
+    let mut b = base();
+    let empty_stts = [0, 0, 0, 16, b's', b't', b't', b's', 0, 0, 0, 0, 0, 0, 0, 0];
+    let (stts, size) = find_boxes(&b, &stbl_path(*b"stts"))[0];
+    let extra: Vec<u8> = empty_stts.repeat(900_000);
+    b.splice(stts + size..stts + size, extra.iter().copied());
+    // Tailles des parents du `stts` (stbl, minf, mdia, trak, moov) et offsets des morceaux
+    // (le `moov` est en tête : les données reculent).
+    for depth in 1..=5 {
+        let (o, _) = find_boxes(&b, &STBL[..6 - depth])[0];
+        let old = be32(&b, o);
+        patch_u32(&mut b, o, old + extra.len() as u32);
+    }
+    for k in 0..2 {
+        let at = body(&b, &stbl_path(*b"stco"), k, true);
+        for e in 0..be32(&b, at) as usize {
+            let v = be32(&b, at + 4 + 4 * e);
+            patch_u32(&mut b, at + 4 + 4 * e, v + extra.len() as u32);
+        }
+    }
+    let ftyp = [
+        0, 0, 0, 16, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', 0, 0, 0, 0,
+    ];
+    b.extend(ftyp.repeat(50_000));
+    let start = std::time::Instant::now();
+    let f = findings(&b);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    let dups: Vec<_> = f
+        .iter()
+        .filter(|f| f.def.id == "mp4-box-duplicate")
+        .collect();
+    assert_eq!(dups.len(), 2, "{dups:#?}");
+    assert_eq!(dups[0].path.to_string(), "ftyp[1]");
+    assert_eq!(param(dups[0], "count"), &Param::UInt(50_000));
+    assert_eq!(dups[1].path.to_string(), "moov/trak/mdia/minf/stbl/stts[1]");
+    assert_eq!(param(dups[1], "count"), &Param::UInt(900_000));
 }
 
 #[test]
@@ -414,6 +463,8 @@ fn sample_out_of_file() {
     let f = only(&b, "mp4-sample-out-of-file");
     assert_on(&f, "stsz", Some(16));
     assert_eq!(f.severity, Severity::Error);
+    assert_eq!(param(&f, "count"), &Param::UInt(1));
+    assert_eq!(param(&f, "announced"), &Param::UInt(16));
 }
 
 #[test]
@@ -439,6 +490,28 @@ fn samples_overlap() {
     assert_on(&f, "stco", Some(1));
     assert_eq!(param(&f, "other_track"), &Param::UInt(2));
     assert_eq!(param(&f, "other_sample"), &Param::UInt(1));
+    assert_eq!(param(&f, "count"), &Param::UInt(1));
+}
+
+/// Référence de données externe (`dref` › `url ` sans le drapeau « auto-contenue », MOV de
+/// référence) : l'emplacement des échantillons n'est pas contrôlé (un morceau hors de tout
+/// `mdat` n'est pas une erreur), constat d'information à la place.
+#[test]
+#[covers("MP4.CHECK.03")]
+fn external_data_reference_skips_location_checks() {
+    let mut b = base();
+    let url = [
+        *b"moov", *b"trak", *b"mdia", *b"minf", *b"dinf", *b"dref", *b"url ",
+    ];
+    let (o, _) = find_boxes(&b, &url)[0];
+    assert_eq!(b[o + 11], 1);
+    b[o + 11] = 0;
+    let at = body(&b, &stbl_path(*b"stco"), 0, true);
+    patch_u32(&mut b, at + 4, 0);
+    let f = only(&b, "mp4-data-external");
+    assert_eq!(f.severity, Severity::Info);
+    assert_eq!(f.track, Some(1));
+    assert_eq!(f.path.to_string(), "moov/trak/mdia/minf/dinf/dref");
 }
 
 #[test]
@@ -450,7 +523,8 @@ fn stss_out_of_range() {
     patch_u32(&mut b, at + 8, 40);
     let f = only(&b, "mp4-stss-out-of-range");
     assert_on(&f, "stss", Some(40));
-    assert_eq!(param(&f, "count"), &Param::UInt(16));
+    assert_eq!(param(&f, "samples"), &Param::UInt(16));
+    assert_eq!(param(&f, "count"), &Param::UInt(1));
 }
 
 #[test]
@@ -462,6 +536,8 @@ fn dts_not_increasing() {
     patch_u32(&mut b, at + 8, 0);
     let f = only(&b, "mp4-dts-not-increasing");
     assert_on(&f, "stts", Some(2));
+    // Une durée nulle pour toute la piste : les 15 échantillons suivants (un seul constat).
+    assert_eq!(param(&f, "count"), &Param::UInt(15));
 }
 
 #[test]
@@ -474,6 +550,7 @@ fn negative_pts_without_elst() {
     let f = only(&b, "mp4-negative-pts");
     assert_on(&f, "ctts", Some(1));
     assert_eq!(f.severity, Severity::Error);
+    assert_eq!(param(&f, "count"), &Param::UInt(1));
 }
 
 #[test]
@@ -634,6 +711,92 @@ fn many_distinct_children_stay_linear() {
     got.sort_unstable();
     assert_eq!(got, vec!["mp4-box-missing"; 2], "{f:#?}");
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
+
+/// `ftyp`, `mdat`, puis `moov` = `mvhd`, `frees` boîtes `free` vides, `traks` copies du `trak`
+/// vidéo de [`base`] (mêmes échantillons, `track_ID` 1 à `traks`).
+fn siblings_before_tracks(frees: usize, traks: u32) -> Vec<u8> {
+    let one = build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom"])),
+        movie_timescale: 1000,
+        tracks: vec![video(16, 50, |_| 1024, Vec::new())],
+        layout: Layout::MoovLast,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    let (moov, _) = find_boxes(&one, &[*b"moov"])[0];
+    let (mvhd, mvhd_len) = find_boxes(&one, &[*b"moov", *b"mvhd"])[0];
+    let (trak, trak_len) = find_boxes(&one, &[*b"moov", *b"trak"])[0];
+    let (tkhd, _) = find_boxes(&one, &[*b"moov", *b"trak", *b"tkhd"])[0];
+    // track_ID : après version/drapeaux et deux dates de 32 bits (tkhd v0).
+    let id_at = tkhd - trak + 8 + 4 + 8;
+    let mut body = one[mvhd..mvhd + mvhd_len].to_vec();
+    body.reserve(frees * 8 + traks as usize * trak_len);
+    for _ in 0..frees {
+        body.extend_from_slice(&[0, 0, 0, 8, b'f', b'r', b'e', b'e']);
+    }
+    for id in 1..=traks {
+        let at = body.len();
+        body.extend_from_slice(&one[trak..trak + trak_len]);
+        body[at + id_at..at + id_at + 4].copy_from_slice(&id.to_be_bytes());
+    }
+    let mut out = one[..moov].to_vec();
+    out.extend_from_slice(&(u32::try_from(body.len() + 8).unwrap()).to_be_bytes());
+    out.extend_from_slice(b"moov");
+    out.extend(body);
+    out
+}
+
+/// Fichier hostile (revue T11, I1) : 980 000 `free` puis 1 024 pistes dans le `moov` ; lecture
+/// de l'arbre, du film et contrôles en temps borné (aucune recherche parmi les sœurs par
+/// boîte lue), annulation vue par les contrôles.
+#[test]
+fn many_siblings_before_tracks_stay_bounded() {
+    let bytes = siblings_before_tracks(980_000, 1024);
+    let limits = Limits::default();
+    let cancel = AtomicBool::new(false);
+    let start = std::time::Instant::now();
+    let tree = read_tree(&bytes, 0..bytes.len() as u64, &limits, &cancel).unwrap();
+    let movie = parse_movie(&bytes, &tree, &limits, &cancel).unwrap();
+    let parsed = start.elapsed();
+    assert!(movie.tracks.len() >= 1000, "{}", movie.tracks.len());
+    let mut budget = SampleBudget::new(&limits);
+    let tables: Vec<_> = movie
+        .tracks
+        .iter()
+        .map(|t| {
+            let tb = sample_tables(&bytes, &tree, t, &limits, &budget, &cancel).unwrap();
+            budget.consume(tb.bound());
+            (t.track_id, tb)
+        })
+        .collect();
+    let pairs: Vec<(u32, &ma_bmff::SampleTables)> = tables.iter().map(|(id, t)| (*id, t)).collect();
+    let start = std::time::Instant::now();
+    let f = check_movie(&bytes, &tree, &movie, &pairs, &cancel).unwrap();
+    let checked = start.elapsed();
+    eprintln!("lecture {parsed:?}, contrôles {checked:?}");
+    // Les pistes partagent leurs échantillons : un recouvrement par piste, rien d'autre.
+    assert!(
+        f.iter().all(|f| f.def.id == "mp4-sample-overlap"),
+        "{:#?}",
+        &f[..f.len().min(4)]
+    );
+    assert!(
+        parsed < std::time::Duration::from_secs(5),
+        "lecture : {parsed:?}"
+    );
+    assert!(
+        checked < std::time::Duration::from_secs(5),
+        "contrôles : {checked:?}"
+    );
+    // Annulation : vue avant la fin.
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(matches!(
+        check_movie(&bytes, &tree, &movie, &pairs, &cancel),
+        Err(ma_bmff::ReadError::Cancelled)
+    ));
 }
 
 #[test]

@@ -42,7 +42,10 @@
 //!
 //! Sourdine (D3 de M2b, D2 de M3) : clé `(run, id, pid)`, « aucun PID » comptant comme une
 //! valeur. Au-delà de `mute_after` messages enregistrés pour une clé, les suivants ne sont plus
-//! enregistrés, seul `total` augmente. Les compteurs sont tenus par l'écrivain (cartes en
+//! enregistrés, seul `total` augmente. Un message MP4 d'une piste déclarée ([`Message::track`])
+//! a la clé `(run, id, pid, piste)` ; ces messages ont en plus un plafond commun par
+//! `(run, id)` de [`TRACK_MUTE_FACTOR`] × `mute_after` (des pistes en nombre ne contournent pas
+//! la sourdine). Les compteurs sont tenus par l'écrivain (cartes en
 //! mémoire, une entrée par clé) et écrits dans `message_counts` à chaque transaction ; les
 //! entrées d'une analyse remplacée sont oubliées ([`ReportWriter::forget_run`]).
 
@@ -328,18 +331,15 @@ fn pid_key(pid: Option<u16>) -> i64 {
     pid.map_or(-1, i64::from)
 }
 
-/// Piste d'un message de la famille `Mp4` (F3 de M8b) : son paramètre `track` (entier de 0 à
-/// `u32::MAX`), recopié dans `messages.track` ; `None` hors de cette famille ou sans piste.
+/// Piste d'un message (F3 de M8b) : [`Message::track`], posée par le lecteur pour une piste
+/// déclarée dans le `moov` seulement (jamais lue du paramètre `track`, qu'un fragment peut
+/// forger) ; recopiée dans `messages.track`.
 fn track_of(m: &Message) -> Option<u32> {
-    if m.family != Family::Mp4 {
-        return None;
-    }
-    m.params.iter().find_map(|(name, v)| match (*name, v) {
-        ("track", Param::UInt(n)) => u32::try_from(*n).ok(),
-        ("track", Param::Int(n)) => u32::try_from(*n).ok(),
-        _ => None,
-    })
+    m.track
 }
+
+/// Plafond commun des messages de piste d'un même `(run, id)` : ce facteur × `mute_after`.
+pub(crate) const TRACK_MUTE_FACTOR: u64 = 16;
 
 /// Valeur de `track` dans `message_counts` : « aucune » vaut -1.
 fn track_key(track: Option<u32>) -> i64 {
@@ -528,8 +528,10 @@ pub(crate) struct ReportWriter {
     next_seq: u64,
     /// Occurrences reçues (enregistrées ou non).
     occurrences: u64,
-    /// Messages enregistrés par clé de sourdine `(run, id, pid)`.
+    /// Messages enregistrés par clé de sourdine `(run, id, pid, piste)`.
     muting: HashMap<MuteKey, u64>,
+    /// Messages de piste enregistrés par `(run, id)` (plafond commun).
+    muting_tracks: HashMap<(RunId, &'static str), u64>,
     /// Messages enregistrés par analyse (rang des marques).
     stored: HashMap<RunId, u64>,
     counts: HashMap<CountKey, KeyCount>,
@@ -543,6 +545,7 @@ impl ReportWriter {
             next_seq: 0,
             occurrences: 0,
             muting: HashMap::new(),
+            muting_tracks: HashMap::new(),
             stored: HashMap::new(),
             counts: HashMap::new(),
         }
@@ -597,6 +600,13 @@ impl ReportWriter {
             let mute = self.mute_after.load(Ordering::Relaxed);
             if mute != NO_MUTE && *kept >= u64::from(mute) {
                 continue;
+            }
+            if track.is_some() {
+                let all = self.muting_tracks.entry((run, m.id)).or_insert(0);
+                if mute != NO_MUTE && *all >= u64::from(mute).saturating_mul(TRACK_MUTE_FACTOR) {
+                    continue;
+                }
+                *all += 1;
             }
             *kept += 1;
             let seq = self.next_seq;
@@ -685,6 +695,7 @@ impl ReportWriter {
         }
         self.counts.retain(|k, _| k.0 != run);
         self.muting.retain(|k, _| k.0 != run);
+        self.muting_tracks.retain(|k, _| k.0 != run);
         self.stored.remove(&run);
     }
 

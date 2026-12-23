@@ -3,6 +3,14 @@
 //! de tout `mdat`, décodage non croissant, présentation négative sans liste d'édition ; enfin
 //! les recouvrements entre morceaux de toutes les pistes (tri des morceaux, un balayage).
 //!
+//! Un constat par piste et par message (le 1er), avec le nombre d'occurrences de la piste
+//! (`count` : échantillons, entrées de `stss`, ou morceaux pour un recouvrement).
+//!
+//! Piste à référence de données externe (`dref` dont une entrée n'est pas auto-contenue, MOV de
+//! référence) : ses échantillons sont dans un autre fichier, leur emplacement n'est pas contrôlé
+//! (ni hors du fichier, ni hors `mdat`, ni recouvrement) ; constat d'information
+//! `mp4-data-external`.
+//!
 //! Boîte du constat : la table en cause. Un échantillon qui commence hors du fichier (ou hors de
 //! tout `mdat`) met en cause l'offset de son morceau (`stco`/`co64`), un échantillon qui en
 //! déborde, sa taille (`stsz`/`stz2`) ; un recouvrement, l'offset du morceau qui commence dans
@@ -14,17 +22,19 @@ use std::sync::atomic::Ordering;
 use ma_core::{MsgDef, Param, Severity};
 
 use super::{Ctx, MAX_CHUNKS, below, tracks_by_id};
+use crate::cursor::read_head;
 use crate::finding::SubFamily;
 use crate::header::FourCc;
 use crate::messages::{
-    MP4_COUNT_LIMIT, MP4_DTS_NOT_INCREASING, MP4_NEGATIVE_PTS, MP4_SAMPLE_COUNT_MISMATCH,
-    MP4_SAMPLE_OUT_OF_FILE, MP4_SAMPLE_OUTSIDE_MDAT, MP4_SAMPLE_OVERLAP, MP4_STSS_OUT_OF_RANGE,
+    MP4_COUNT_LIMIT, MP4_DATA_EXTERNAL, MP4_DTS_NOT_INCREASING, MP4_NEGATIVE_PTS,
+    MP4_SAMPLE_COUNT_MISMATCH, MP4_SAMPLE_OUT_OF_FILE, MP4_SAMPLE_OUTSIDE_MDAT, MP4_SAMPLE_OVERLAP,
+    MP4_STSS_OUT_OF_RANGE,
 };
 use crate::movie::Track;
 use crate::path::BoxPath;
 use crate::sample_entry::child;
 use crate::source::ReadError;
-use crate::tables::SampleTables;
+use crate::tables::{Sample, SampleTables};
 use crate::timeline::Timeline;
 use crate::tree::BoxState;
 
@@ -61,6 +71,44 @@ impl Stbl {
     fn at(&self, cx: &Ctx<'_>, (kind, node): (FourCc, u32)) -> (u64, BoxPath) {
         (cx.offset(node), below(&self.path, &[kind]))
     }
+}
+
+/// Octets lus au plus de `dref` (en-têtes de ses entrées).
+const DREF_HEAD: u64 = 64 << 10;
+
+/// Entrée de `dref` sans le drapeau « auto-contenue » (0x1) : données dans un autre fichier ;
+/// rend la position du `dref`. `None` sans `dref` ou sans entrée externe lue.
+fn external_data(cx: &Ctx<'_>, t: &Track) -> Result<Option<(u64, BoxPath)>, ReadError> {
+    let tree = cx.tree;
+    let Some(dref) = child(tree, t.node, *b"mdia")
+        .and_then(|m| child(tree, m, *b"minf"))
+        .and_then(|m| child(tree, m, *b"dinf"))
+        .and_then(|d| child(tree, d, *b"dref"))
+    else {
+        return Ok(None);
+    };
+    let b = read_head(cx.src, tree, dref, DREF_HEAD)?;
+    let count = b
+        .get(4..8)
+        .map_or(0, |c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+    let mut pos = 8usize;
+    for _ in 0..count {
+        let Some(e) = b.get(pos..pos.saturating_add(12)) else {
+            break;
+        };
+        if e[11] & 1 == 0 {
+            return Ok(Some((
+                cx.offset(dref),
+                below(&t.path, &[*b"mdia", *b"minf", *b"dinf", *b"dref"]),
+            )));
+        }
+        let size = u32::from_be_bytes([e[0], e[1], e[2], e[3]]) as usize;
+        if size < 12 {
+            break;
+        }
+        pos = pos.saturating_add(size);
+    }
+    Ok(None)
 }
 
 /// Morceau (échantillons contigus d'un même morceau) : octets `[start, end)`, piste (rang dans
@@ -122,6 +170,7 @@ pub(super) fn check(
     // Morceau à recouvrement à signaler, par piste (rang dans `tables`) : position de son stco.
     let mut stco_at: Vec<Option<(u64, BoxPath)>> = vec![None; tables.len()];
     for (k, &(id, t)) in tables.iter().enumerate() {
+        cx.cancelled()?;
         let Some(track) = by_id.get(&id).copied() else {
             continue;
         };
@@ -129,12 +178,24 @@ pub(super) fn check(
             continue;
         };
         counts(cx, track, &stbl, t);
+        let external = external_data(cx, track)?;
+        if let Some(at) = external.clone() {
+            let f = cx.push(
+                &MP4_DATA_EXTERNAL,
+                Severity::Info,
+                SubFamily::Samples,
+                at,
+                vec![("track", Param::UInt(u64::from(id)))],
+            );
+            f.track = Some(id);
+        }
         let scan = Scan {
             id,
             k: u32::try_from(k).unwrap_or(u32::MAX),
             track,
             stbl: &stbl,
             mdats: mdats.as_deref(),
+            located: external.is_none(),
         };
         let end = scan.run(cx, t, &mut chunks, &mut chunks_cut)?;
         ends.insert(id, end);
@@ -159,7 +220,8 @@ pub(super) fn check(
     Ok(ends)
 }
 
-/// Constat d'une piste (`track`, et `sample` à partir de 1 s'il y en a un).
+/// Constat d'une piste (`track`, et `sample` à partir de 1 s'il y en a un) ; rend son rang dans
+/// `cx.out` (compte d'occurrences ajouté ensuite, [`set_count`]).
 fn push_track(
     cx: &mut Ctx<'_>,
     def: &'static MsgDef,
@@ -167,7 +229,7 @@ fn push_track(
     id: u32,
     sample: Option<u64>,
     mut params: Vec<(&'static str, Param)>,
-) {
+) -> usize {
     let mut all = vec![("track", Param::UInt(u64::from(id)))];
     if let Some(s) = sample {
         all.push(("sample", Param::UInt(s)));
@@ -176,6 +238,14 @@ fn push_track(
     let f = cx.push(def, Severity::Error, SubFamily::Samples, at, all);
     f.track = Some(id);
     f.sample = sample;
+    cx.out.len() - 1
+}
+
+/// Ajoute le compte d'occurrences `count` au constat de rang `at` (s'il a été émis).
+fn set_count(cx: &mut Ctx<'_>, at: Option<usize>, count: u64) {
+    if let Some(f) = at.and_then(|i| cx.out.get_mut(i)) {
+        f.params.push(("count", Param::UInt(count)));
+    }
 }
 
 /// Comptes de `stts`, `ctts` et `stsc` contre `stsz`/`stz2`, et `stss` dans les bornes. Sauté
@@ -193,7 +263,7 @@ fn counts(cx: &mut Ctx<'_>, track: &Track, stbl: &Stbl, t: &SampleTables) {
             }
             if let Some(x) = stbl.table(cx, &[kind]) {
                 let at = stbl.at(cx, x);
-                push_track(
+                let _ = push_track(
                     cx,
                     &MP4_SAMPLE_COUNT_MISMATCH,
                     at,
@@ -214,19 +284,20 @@ fn counts(cx: &mut Ctx<'_>, track: &Track, stbl: &Stbl, t: &SampleTables) {
         }
     }
     if let (Some(sync), Some(x)) = (t.sync_numbers(), stbl.table(cx, &[*b"stss"])) {
-        let bad = sync
-            .first()
-            .filter(|&&s| s == 0)
-            .or_else(|| sync.iter().find(|&&s| u64::from(s) > expected));
-        if let Some(&s) = bad {
+        let out = |s: u32| s == 0 || u64::from(s) > expected;
+        if let Some(&s) = sync.iter().find(|&&s| out(s)) {
+            let bad = sync.iter().filter(|&&s| out(s)).count() as u64;
             let at = stbl.at(cx, x);
-            push_track(
+            let _ = push_track(
                 cx,
                 &MP4_STSS_OUT_OF_RANGE,
                 at,
                 id,
                 Some(u64::from(s)),
-                vec![("count", Param::UInt(expected))],
+                vec![
+                    ("samples", Param::UInt(expected)),
+                    ("count", Param::UInt(bad)),
+                ],
             );
         }
     }
@@ -240,16 +311,23 @@ struct Scan<'s> {
     track: &'s Track,
     stbl: &'s Stbl,
     mdats: Option<&'s [(u64, u64)]>,
+    /// Échantillons dans ce fichier (pas de référence de données externe) : emplacement contrôlé.
+    located: bool,
 }
 
-/// Constats déjà émis pour la piste (un par message).
-#[derive(Default)]
-#[allow(clippy::struct_excessive_bools)]
+/// Constat d'un message pour la piste (un par message : rang dans `cx.out`) et occurrences.
+#[derive(Default, Clone, Copy)]
 struct Seen {
-    out_of_file: bool,
-    outside: bool,
-    dts: bool,
-    negative: bool,
+    at: Option<usize>,
+    count: u64,
+}
+
+impl Seen {
+    /// Compte une occurrence ; vrai pour la 1re (constat à émettre).
+    fn hit(&mut self) -> bool {
+        self.count += 1;
+        self.count == 1
+    }
 }
 
 impl Scan<'_> {
@@ -262,7 +340,6 @@ impl Scan<'_> {
         chunks: &mut Vec<Chunk>,
         cut: &mut bool,
     ) -> Result<i128, ReadError> {
-        let len = cx.src.len();
         let stts = self.stbl.table(cx, &[*b"stts"]);
         // Durées connues de `stts` (au-delà, 0 : faute de compte déjà signalée).
         let timed = if stts.is_some() && t.truncated.is_none() {
@@ -275,7 +352,12 @@ impl Scan<'_> {
         let ctts = self.stbl.table(cx, &[*b"ctts"]);
         let timeline = (ctts.is_some() && !self.track.edits.iter().any(|e| e.media_time >= 0))
             .then(|| Timeline::of(self.track, cx.movie.timescale));
-        let mut seen = Seen::default();
+        let (mut dts_seen, mut negative, mut out_of_file, mut outside) = (
+            Seen::default(),
+            Seen::default(),
+            Seen::default(),
+            Seen::default(),
+        );
         let mut media_end = 0i128;
         let mut prev_dts: Option<u64> = None;
         let mut open: Option<(u32, Chunk)> = None;
@@ -288,58 +370,41 @@ impl Scan<'_> {
             media_end = media_end
                 .max(i128::from(s.dts) + i128::from(s.cts_offset) + i128::from(s.duration));
             if let (Some(p), Some(x)) = (prev_dts, stts)
-                && !seen.dts
                 && rank <= timed
                 && s.dts <= p
+                && dts_seen.hit()
             {
-                seen.dts = true;
                 let at = self.stbl.at(cx, x);
-                push_track(cx, &MP4_DTS_NOT_INCREASING, at, self.id, Some(n), vec![]);
+                dts_seen.at = Some(push_track(
+                    cx,
+                    &MP4_DTS_NOT_INCREASING,
+                    at,
+                    self.id,
+                    Some(n),
+                    vec![],
+                ));
             }
             prev_dts = Some(s.dts);
             if let (Some(tl), Some(x)) = (&timeline, ctts)
-                && !seen.negative
                 && tl.common(s.dts, s.cts_offset) < 0
+                && negative.hit()
             {
-                seen.negative = true;
                 let at = self.stbl.at(cx, x);
-                push_track(cx, &MP4_NEGATIVE_PTS, at, self.id, Some(n), vec![]);
+                negative.at = Some(push_track(
+                    cx,
+                    &MP4_NEGATIVE_PTS,
+                    at,
+                    self.id,
+                    Some(n),
+                    vec![],
+                ));
+            }
+            if !self.located {
+                continue;
             }
             let end = s.offset.saturating_add(u64::from(s.size));
-            if end > len {
-                if !seen.out_of_file {
-                    seen.out_of_file = true;
-                    let x = if s.offset >= len {
-                        self.stbl.table(cx, &[*b"stco", *b"co64"])
-                    } else {
-                        self.stbl.table(cx, &[*b"stsz", *b"stz2"])
-                    };
-                    if let Some(x) = x {
-                        let at = self.stbl.at(cx, x);
-                        push_track(cx, &MP4_SAMPLE_OUT_OF_FILE, at, self.id, Some(n), vec![]);
-                    }
-                }
+            if !self.located(cx, t, (&s, n), &mut out_of_file, &mut outside) {
                 continue;
-            }
-            if s.size == 0 {
-                continue;
-            }
-            if let Some(mdats) = self.mdats
-                && !seen.outside
-            {
-                let start_in = mdat_of(mdats, s.offset);
-                if start_in.is_none_or(|m| end > m.1) {
-                    seen.outside = true;
-                    let x = if start_in.is_some() {
-                        self.stbl.table(cx, &[*b"stsz", *b"stz2"])
-                    } else {
-                        self.stbl.table(cx, &[*b"stco", *b"co64"])
-                    };
-                    if let Some(x) = x {
-                        let at = self.stbl.at(cx, x);
-                        push_track(cx, &MP4_SAMPLE_OUTSIDE_MDAT, at, self.id, Some(n), vec![]);
-                    }
-                }
             }
             match &mut open {
                 Some((chunk, c)) if *chunk == s.chunk && c.end == s.offset => c.end = end,
@@ -362,7 +427,71 @@ impl Scan<'_> {
         if let Some((_, c)) = open {
             keep(chunks, c, cut);
         }
+        for seen in [dts_seen, negative, out_of_file, outside] {
+            set_count(cx, seen.at, seen.count);
+        }
         Ok(media_end)
+    }
+
+    /// Emplacement de l'échantillon `s` (rang `n` à partir de 1) : hors du fichier, hors de tout
+    /// `mdat` (1er constat de la piste, occurrences comptées). Faux si l'échantillon n'entre pas
+    /// dans un morceau (hors du fichier, ou vide).
+    fn located(
+        &self,
+        cx: &mut Ctx<'_>,
+        t: &SampleTables,
+        (s, n): (&Sample, u64),
+        out_of_file: &mut Seen,
+        outside: &mut Seen,
+    ) -> bool {
+        let len = cx.src.len();
+        let end = s.offset.saturating_add(u64::from(s.size));
+        if end > len {
+            if out_of_file.hit() {
+                let x = if s.offset >= len {
+                    self.stbl.table(cx, &[*b"stco", *b"co64"])
+                } else {
+                    self.stbl.table(cx, &[*b"stsz", *b"stz2"])
+                };
+                if let Some(x) = x {
+                    let at = self.stbl.at(cx, x);
+                    out_of_file.at = Some(push_track(
+                        cx,
+                        &MP4_SAMPLE_OUT_OF_FILE,
+                        at,
+                        self.id,
+                        Some(n),
+                        vec![("announced", Param::UInt(t.announced))],
+                    ));
+                }
+            }
+            return false;
+        }
+        if s.size == 0 {
+            return false;
+        }
+        if let Some(mdats) = self.mdats {
+            let start_in = mdat_of(mdats, s.offset);
+            if start_in.is_none_or(|m| end > m.1) && outside.hit() {
+                let x = if start_in.is_some() {
+                    self.stbl.table(cx, &[*b"stsz", *b"stz2"])
+                } else {
+                    self.stbl.table(cx, &[*b"stco", *b"co64"])
+                };
+                if let Some(x) = x {
+                    let at = self.stbl.at(cx, x);
+                    outside.at = Some(push_track(
+                        cx,
+                        &MP4_SAMPLE_OUTSIDE_MDAT,
+                        at,
+                        self.id,
+                        Some(n),
+                        vec![],
+                    ));
+                }
+            }
+        }
+        true
     }
 }
 
@@ -385,14 +514,19 @@ fn overlaps(
 ) -> Result<(), ReadError> {
     chunks.sort_unstable_by_key(|c| (c.start, c.end, c.track, c.first));
     let mut reported = vec![false; tables.len()];
+    // Morceaux de chaque piste qui commencent dans un autre (compte du constat).
+    let mut overlapping = vec![0u64; tables.len()];
     // (morceau qui commence dans l'autre, morceau recouvert).
     let mut found: Vec<(Chunk, Chunk)> = Vec::new();
     let mut reach: Option<Chunk> = None;
     for c in chunks {
         if let Some(r) = reach {
-            if c.start < r.end && !reported[c.track as usize] {
-                reported[c.track as usize] = true;
-                found.push((c, r));
+            if c.start < r.end {
+                overlapping[c.track as usize] += 1;
+                if !reported[c.track as usize] {
+                    reported[c.track as usize] = true;
+                    found.push((c, r));
+                }
             }
             if c.end > r.end {
                 reach = Some(c);
@@ -443,7 +577,8 @@ fn overlaps(
         };
         let id = tables[c.track as usize].0;
         let other_id = tables[r.track as usize].0;
-        push_track(
+        let count = overlapping[c.track as usize];
+        let _ = push_track(
             cx,
             &MP4_SAMPLE_OVERLAP,
             at,
@@ -452,6 +587,7 @@ fn overlaps(
             vec![
                 ("other_track", Param::UInt(u64::from(other_id))),
                 ("other_sample", Param::UInt(o.unwrap_or(r.first + 1))),
+                ("count", Param::UInt(count)),
             ],
         );
     }

@@ -107,7 +107,11 @@ pub(super) fn check(cx: &mut Ctx<'_>) -> Result<(), ReadError> {
     // Rangs des seuls `ftyp` et `moov` (temps linéaire quel que soit le nombre de types).
     let mut ranks: Vec<(FourCc, u32)> = Vec::new();
     let (mut has_ftyp, mut moov, mut has_moof, mut wide) = (false, None, false, false);
-    for &n in &tree.roots {
+    let mut dups = Dups::default();
+    for (i, &n) in tree.roots.iter().enumerate() {
+        if i % 4096 == 4095 {
+            cx.cancelled()?;
+        }
         let kind = tree.nodes[n as usize].header.kind;
         match &kind {
             b"ftyp" => has_ftyp = true,
@@ -123,16 +127,12 @@ pub(super) fn check(cx: &mut Ctx<'_>) -> Result<(), ReadError> {
         }
         let rank = next_rank(&mut ranks, kind);
         if rank > 0 {
-            let at = (cx.offset(n), BoxPath(vec![(kind, rank)]));
-            cx.push(
-                &MP4_BOX_DUPLICATE,
-                Severity::Error,
-                SubFamily::Structure,
-                at,
-                vec![("kind", kind_text(kind))],
-            );
+            dups.add(usize::from(&kind == b"moov"), || {
+                (cx.offset(n), BoxPath(vec![(kind, rank)]), kind)
+            });
         }
     }
+    dups.emit(cx);
     if limited || tree.roots.is_empty() {
         if let Some(m) = moov {
             visit_moov(cx, m, true)?;
@@ -165,9 +165,37 @@ fn missing_top(cx: &mut Ctx<'_>, kind: FourCc) {
     );
 }
 
+/// Boîtes en double d'un conteneur, par groupe (rang du groupe) : position du 1er doublon et
+/// nombre de boîtes en trop. Un constat par groupe (I2 de la revue T11 : pas un par doublon).
+#[derive(Default)]
+struct Dups(Vec<(usize, (u64, BoxPath, FourCc), u64)>);
+
+impl Dups {
+    fn add(&mut self, group: usize, at: impl FnOnce() -> (u64, BoxPath, FourCc)) {
+        if let Some(d) = self.0.iter_mut().find(|d| d.0 == group) {
+            d.2 += 1;
+        } else {
+            self.0.push((group, at(), 1));
+        }
+    }
+
+    fn emit(self, cx: &mut Ctx<'_>) {
+        for (_, (offset, path, kind), count) in self.0 {
+            cx.push(
+                &MP4_BOX_DUPLICATE,
+                Severity::Error,
+                SubFamily::Structure,
+                (offset, path),
+                vec![("kind", kind_text(kind)), ("count", Param::UInt(count))],
+            );
+        }
+    }
+}
+
 /// Une piste a un `hdlr` de type de composant `QuickTime` (`mhlr`) : fichier MOV sans `ftyp`.
 fn quicktime_handler(cx: &Ctx<'_>) -> Result<bool, ReadError> {
     for t in &cx.movie.tracks {
+        cx.cancelled()?;
         if let Some(h) = child(cx.tree, t.node, *b"mdia").and_then(|m| child(cx.tree, m, *b"hdlr"))
         {
             let b = read_head(cx.src, cx.tree, h, 8)?;
@@ -204,6 +232,7 @@ fn visit_moov(cx: &mut Ctx<'_>, moov: u32, limited: bool) -> Result<(), ReadErro
     };
     let tracks = &cx.movie.tracks;
     for t in tracks {
+        cx.cancelled()?;
         visit_track(cx, t, limited, optional)?;
     }
     Ok(())
@@ -257,18 +286,22 @@ fn container(
     let mut ranks: Vec<(FourCc, u32)> = Vec::new();
     // Groupes uniques déjà vus (rang dans `rules.unique`).
     let mut seen: Vec<usize> = Vec::new();
-    for &c in &tree.nodes[node as usize].children {
+    let mut dups = Dups::default();
+    for (i, &c) in tree.nodes[node as usize].children.iter().enumerate() {
+        if i % 4096 == 4095 {
+            cx.cancelled()?;
+        }
         let n = &tree.nodes[c as usize];
         let kind = n.header.kind;
         // Types sans règle : ignorés (rangs tenus pour une vingtaine de types au plus, temps
         // linéaire en nombre de filles).
-        let ruled = rules
+        let has_rule = rules
             .unique
             .iter()
             .chain(rules.mandatory)
             .any(|g| g.contains(&kind))
             || VERSIONS.iter().any(|v| v.0 == kind);
-        if !ruled {
+        if !has_rule {
             continue;
         }
         let rank = next_rank(&mut ranks, kind);
@@ -279,13 +312,10 @@ fn container(
         };
         if let Some(g) = rules.unique.iter().position(|g| g.contains(&kind)) {
             if seen.contains(&g) {
-                cx.push(
-                    &MP4_BOX_DUPLICATE,
-                    Severity::Error,
-                    SubFamily::Structure,
-                    at(),
-                    vec![("kind", kind_text(kind))],
-                );
+                dups.add(g, || {
+                    let (o, p) = at();
+                    (o, p, kind)
+                });
                 continue;
             }
             seen.push(g);
@@ -324,6 +354,7 @@ fn container(
             }
         }
     }
+    dups.emit(cx);
     if limited || tree.nodes[node as usize].state != BoxState::Ok {
         return Ok(());
     }

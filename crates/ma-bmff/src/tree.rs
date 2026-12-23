@@ -121,11 +121,15 @@ impl BoxState {
     }
 }
 
-/// Boîte de l'arbre : en-tête, parent, filles (indices dans [`BoxTree::nodes`]).
+/// Boîte de l'arbre : en-tête, parent, rang parmi les sœurs de même type, filles (indices dans
+/// [`BoxTree::nodes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxNode {
     pub header: BoxHeader,
     pub parent: Option<u32>,
+    /// Rang parmi les sœurs de même type qui la précèdent (0 pour la 1re), noté à la lecture :
+    /// [`BoxTree::path_of`] ne parcourt pas les sœurs.
+    pub rank: u32,
     pub children: Vec<u32>,
     pub state: BoxState,
 }
@@ -162,7 +166,8 @@ impl BoxTree {
         level
     }
 
-    /// Chemin de la boîte `node` (types et rangs parmi les sœurs de même type).
+    /// Chemin de la boîte `node` (types et rangs parmi les sœurs de même type) : temps de
+    /// l'ordre de sa profondeur (rangs notés à la lecture, [`BoxNode::rank`]).
     ///
     /// # Panics
     /// `node` hors de l'arbre.
@@ -171,19 +176,9 @@ impl BoxTree {
         let mut out = Vec::new();
         let mut cur = Some(node);
         while let Some(n) = cur {
-            let kind = self.kind(n);
-            let parent = self.nodes[n as usize].parent;
-            let siblings = match parent {
-                Some(p) => &self.nodes[p as usize].children,
-                None => &self.roots,
-            };
-            let rank = siblings
-                .iter()
-                .take_while(|&&s| s != n)
-                .filter(|&&s| self.kind(s) == kind)
-                .count();
-            out.push((kind, u32::try_from(rank).unwrap_or(u32::MAX)));
-            cur = parent;
+            let b = &self.nodes[n as usize];
+            out.push((b.header.kind, b.rank));
+            cur = b.parent;
         }
         out.reverse();
         BoxPath(out)
@@ -590,6 +585,7 @@ impl Builder<'_> {
         self.tree.nodes.push(BoxNode {
             header,
             parent,
+            rank: my_rank,
             children: Vec::new(),
             state,
         });

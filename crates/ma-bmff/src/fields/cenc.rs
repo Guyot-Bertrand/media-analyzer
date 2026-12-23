@@ -236,6 +236,7 @@ fn pssh(r: &mut Reader<'_>, out: &mut Out, page: &Range<u64>) -> Option<()> {
         nodes: vec![BoxNode {
             header: r.header.clone(),
             parent: None,
+            rank: 0,
             children: Vec::new(),
             state: BoxState::Ok,
         }],

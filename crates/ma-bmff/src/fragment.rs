@@ -51,7 +51,7 @@
 //! Les chemins des constats (`moof[3]/traf[1]`) comptent les boîtes de premier niveau depuis le
 //! premier appel : justes quand la lecture part du début du fichier (ou du fragment seul).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -137,6 +137,11 @@ pub struct FragmentReader {
     index: u32,
     ranks: [u32; RANKED.len()],
     trailing: Option<Trailing>,
+    /// `mp4-sample-limit` déjà émis : pistes déclarées (`trex`, au plus `max_tracks`), et une
+    /// fois pour toutes les pistes inconnues (un `track_ID` forgé par `traf` ne multiplie pas
+    /// le constat).
+    limited: HashSet<u32>,
+    limited_unknown: bool,
 }
 
 /// Lecture d'un fragment : constats et rangs.
@@ -810,7 +815,14 @@ impl FragmentReader {
         }
         cx.fragment_left = cx.fragment_left.saturating_sub(used);
         *prev_end = Some(cursor);
-        if capped {
+        let known = self.trex.contains_key(&track);
+        if capped
+            && if known {
+                self.limited.insert(track)
+            } else {
+                !std::mem::replace(&mut self.limited_unknown, true)
+            }
+        {
             let f = Finding::new(
                 &MP4_SAMPLE_LIMIT,
                 Severity::Warning,
@@ -821,7 +833,7 @@ impl FragmentReader {
             .param("track", Param::UInt(u64::from(track)))
             .param("limit", Param::UInt(out.len() as u64))
             .param("announced", Param::UInt(announced));
-            cx.push(f, Some(track));
+            cx.push(f, known.then_some(track));
         }
         if self.next_dts.len() < cx.limits.max_tracks as usize || self.next_dts.contains_key(&track)
         {

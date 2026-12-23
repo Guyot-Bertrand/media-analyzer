@@ -580,20 +580,21 @@ mp4-box-missing = Boîte obligatoire absente : { $kind } { $parent ->
     [top] au premier niveau du fichier
    *[other] dans { $parent }
 }.
-mp4-box-duplicate = Boîte { $kind } en double là où une seule est permise ; seule la première est lue.
+mp4-box-duplicate = Boîte { $kind } en double là où une seule est permise ({ $count } en trop) ; seule la première est lue.
 mp4-box-version-unknown = Version { $version } inconnue pour la boîte { $kind } ; elle est lue comme la dernière version connue.
 mp4-box-flags-unknown = Drapeaux inconnus pour la boîte { $kind } (valeur { $flags }) ; ils sont ignorés.
 mp4-sample-count-mismatch = Piste { $track } : { $table } compte { $count } échantillon(s), { $expected } annoncé(s) par la table des tailles.
-mp4-sample-out-of-file = Piste { $track } : l'échantillon { $sample } dépasse la fin du fichier.
-mp4-sample-outside-mdat = Piste { $track } : l'échantillon { $sample } n'est pas (en entier) dans une boîte de données (mdat).
-mp4-sample-overlap = Piste { $track } : l'échantillon { $sample } recouvre l'échantillon { $other_sample } de la piste { $other_track }.
-mp4-stss-out-of-range = Piste { $track } : la table des points d'accès (stss) cite l'échantillon { $sample }, hors des { $count } échantillons de la piste.
-mp4-dts-not-increasing = Piste { $track } : l'instant de décodage de l'échantillon { $sample } n'est pas postérieur à celui du précédent (durée nulle dans stts).
-mp4-negative-pts = Piste { $track } : l'échantillon { $sample } a un instant de présentation négatif (décalage de composition), sans liste d'édition qui le compense.
+mp4-sample-out-of-file = Piste { $track } : l'échantillon { $sample } dépasse la fin du fichier ({ $count } échantillon(s) sur { $announced } annoncés).
+mp4-sample-outside-mdat = Piste { $track } : l'échantillon { $sample } n'est pas (en entier) dans une boîte de données (mdat) ({ $count } en tout sur la piste).
+mp4-sample-overlap = Piste { $track } : l'échantillon { $sample } recouvre l'échantillon { $other_sample } de la piste { $other_track } ({ $count } morceau(x) de la piste en recouvrement).
+mp4-stss-out-of-range = Piste { $track } : la table des points d'accès (stss) cite l'échantillon { $sample }, hors des { $samples } échantillons de la piste ({ $count } entrée(s) hors bornes).
+mp4-dts-not-increasing = Piste { $track } : l'instant de décodage de l'échantillon { $sample } n'est pas postérieur à celui du précédent (durée nulle dans stts ; { $count } en tout sur la piste).
+mp4-negative-pts = Piste { $track } : l'échantillon { $sample } a un instant de présentation négatif (décalage de composition), sans liste d'édition qui le compense ({ $count } en tout sur la piste).
+mp4-data-external = Piste { $track } : ses échantillons sont dans un autre fichier (référence de données externe, dref) ; leur emplacement n'est pas contrôlé.
 mp4-elst-beyond-track = Piste { $track } : l'entrée { $entry } de la liste d'édition va au-delà de la fin du média de la piste.
 mp4-elst-rate-unsupported = Piste { $track } : l'entrée { $entry } de la liste d'édition a une vitesse { $rate } ; elle est lue à vitesse 1.
 mp4-elst-partial = Piste { $track } : liste d'édition prise en charge en partie ({ $entries ->
-    [0] aucune entrée normale
-    [1] entrée vide après l'entrée normale
-   *[other] { $entries } entrées normales
-}) ; seule la première entrée normale est appliquée.
+    [0] aucune entrée normale) ; seules les entrées vides en tête sont appliquées, le média est présenté depuis son début.
+    [1] entrée vide après l'entrée normale) ; seule l'entrée normale est appliquée.
+   *[other] { $entries } entrées normales) ; seule la première entrée normale est appliquée.
+}

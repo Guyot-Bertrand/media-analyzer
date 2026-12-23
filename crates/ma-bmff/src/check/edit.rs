@@ -25,6 +25,7 @@ const RATE_ONE: i32 = 0x0001_0000;
 pub(super) fn check(cx: &mut Ctx<'_>, ends: &MediaEnds) -> Result<(), ReadError> {
     let movie = cx.movie;
     for t in &movie.tracks {
+        cx.cancelled()?;
         let Some(elst) = child(cx.tree, t.node, *b"edts").and_then(|e| child(cx.tree, e, *b"elst"))
         else {
             continue;
