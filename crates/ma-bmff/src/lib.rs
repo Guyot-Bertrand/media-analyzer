@@ -47,8 +47,8 @@ pub use config::{AvcConfig, CodecConfig, HevcConfig, parse_avcc, parse_hvcc};
 pub use emsg::{EMSG_DATA_MAX, Emsg, EmsgTime};
 pub use event_sample::{Emib, EventBoxes, EventSample, parse_event_sample};
 pub use fields::{
-    BYTES_HEAD, Decoded, Field, FieldValue, HEX_PAGE, MAX_TABLE_PAGE, TEXT_MAX, Table,
-    decode_fields, hex_page,
+    BYTES_HEAD, DecodeContext, Decoded, FIELD_KEYS, FIELD_LABEL_PREFIX, Field, FieldValue,
+    HEX_PAGE, MAX_TABLE_PAGE, TEXT_MAX, Table, decode_fields, field_label_key, hex_page,
 };
 pub use finding::{Finding, SubFamily};
 pub use fragment::{Fragment, FragmentReader, MDAT_SEARCH, Traf, Trailing};

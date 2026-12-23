@@ -12,8 +12,8 @@
 use std::ops::Range;
 
 use ma_bmff::{
-    ByteSource, Decoded, FieldValue, HEX_PAGE, Limits, MAX_TABLE_PAGE, ReadError, decode_fields,
-    hex_page, read_header,
+    BoxTree, ByteSource, DecodeContext, Decoded, FIELD_KEYS, FieldValue, HEX_PAGE, Limits,
+    MAX_TABLE_PAGE, ReadError, decode_fields, field_label_key, hex_page, read_header, read_tree,
 };
 use ma_testkit::bmff::{BoxBuf, aac_esds};
 use ma_trace::covers;
@@ -22,7 +22,13 @@ use FieldValue::{Bool, FourCc as K, I64, Text, U64, Uuid};
 
 fn decode_page(bytes: &[u8], page: Range<u64>) -> Result<Option<Decoded>, ReadError> {
     let h = read_header(&bytes, 0, bytes.len() as u64).unwrap().unwrap();
-    decode_fields(&h, &bytes, page, &Limits::default())
+    decode_fields(
+        &h,
+        &bytes,
+        &DecodeContext::default(),
+        page,
+        &Limits::default(),
+    )
 }
 
 fn decode(bytes: &[u8]) -> Decoded {
@@ -1191,7 +1197,13 @@ fn truncated_listed_boxes_never_fail_hard() {
             let Some(h) = read_header(&cut, 0, n as u64).unwrap() else {
                 continue;
             };
-            match decode_fields(&h, &cut, 0..10, &Limits::default()) {
+            match decode_fields(
+                &h,
+                &cut,
+                &DecodeContext::default(),
+                0..10,
+                &Limits::default(),
+            ) {
                 Ok(_) | Err(ReadError::Invalid) => {}
                 Err(e) => panic!("{name} coupée à {n} : {e}"),
             }
@@ -1209,9 +1221,15 @@ fn sgpd_roll_and_sbgp_paged() {
     let bytes = b.finish();
     let src = Counting::new(&bytes);
     let h = read_header(&src, 0, bytes.len() as u64).unwrap().unwrap();
-    let d = decode_fields(&h, &src, 200..400, &Limits::default())
-        .unwrap()
-        .unwrap();
+    let d = decode_fields(
+        &h,
+        &src,
+        &DecodeContext::default(),
+        200..400,
+        &Limits::default(),
+    )
+    .unwrap()
+    .unwrap();
     let t = d.table.as_ref().unwrap();
     assert_eq!(t.total, 10_000);
     assert_eq!(t.rows.len(), 200);
@@ -1228,22 +1246,40 @@ fn sgpd_roll_and_sbgp_paged() {
     let bytes = b.finish();
     let src = Counting::new(&bytes);
     let h = read_header(&src, 0, bytes.len() as u64).unwrap().unwrap();
-    let d = decode_fields(&h, &src, 5_000..5_200, &Limits::default())
-        .unwrap()
-        .unwrap();
+    let d = decode_fields(
+        &h,
+        &src,
+        &DecodeContext::default(),
+        5_000..5_200,
+        &Limits::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(d.table.as_ref().unwrap().total, 10_000);
     assert_eq!(column(&d, "sample_count").first(), Some(&U64(5_000)));
     assert_eq!(column(&d, "sample_count").last(), Some(&U64(5_199)));
     assert!(src.read() < 9_000, "{} octets lus sur 80 Ko", src.read());
 
     // Page plus grande que MAX_TABLE_PAGE : bornée ; page hors table : vide.
-    let d = decode_fields(&h, &src, 0..u64::MAX, &Limits::default())
-        .unwrap()
-        .unwrap();
+    let d = decode_fields(
+        &h,
+        &src,
+        &DecodeContext::default(),
+        0..u64::MAX,
+        &Limits::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(d.table.unwrap().rows.len(), MAX_TABLE_PAGE as usize);
-    let d = decode_fields(&h, &src, 20_000..20_010, &Limits::default())
-        .unwrap()
-        .unwrap();
+    let d = decode_fields(
+        &h,
+        &src,
+        &DecodeContext::default(),
+        20_000..20_010,
+        &Limits::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert!(d.table.unwrap().rows.is_empty());
 }
 
@@ -1329,8 +1365,6 @@ fn hostile_field_counts_bounded() {
         (b"co64", 0, &[]),
         (b"stss", 0, &[]),
         (b"saio", 0, &[]),
-        (b"senc", 0, &[]),
-        (b"senc", 2, &[]),
         (b"subs", 0, &[]),
         (b"ssix", 0, &[]),
         (b"keys", 0, &[]),
@@ -1411,5 +1445,282 @@ impl ByteSource for Counting<'_> {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
         self.read.set(self.read.get() + buf.len() as u64);
         self.bytes.read_at(offset, buf)
+    }
+}
+
+fn decode_in(bytes: &[u8], ctx: &DecodeContext) -> Result<Option<Decoded>, ReadError> {
+    let h = read_header(&bytes, 0, bytes.len() as u64).unwrap().unwrap();
+    decode_fields(
+        &h,
+        &bytes,
+        ctx,
+        0..u64::from(MAX_TABLE_PAGE),
+        &Limits::default(),
+    )
+}
+
+fn in_parent(parent: &[u8; 4]) -> DecodeContext {
+    DecodeContext {
+        parent: Some(*parent),
+        iv_size: None,
+    }
+}
+
+fn has(d: &Decoded, name: &str) -> bool {
+    d.fields.iter().any(|f| f.name == name)
+}
+
+/// `senc` dont les IV ont des tailles mêlées (`seig` : 0 pour les non protégés, 8 et 16) :
+/// indécidable sans contexte, champs d'en-tête gardés, jamais `Invalid`.
+#[test]
+fn senc_mixed_iv_sizes_undecidable() {
+    let mut b = full(b"senc", 0, 2);
+    b.u32(3);
+    b.bytes(&[1; 8]).u16(1).u16(5).u32(100);
+    b.u16(1).u16(5).u32(100);
+    b.bytes(&[2; 16]).u16(1).u16(5).u32(100);
+    let d = decode_in(&b.finish(), &DecodeContext::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(field(&d, "sample_count"), &U64(3));
+    assert_eq!(field(&d, "iv_size_undecidable"), &Bool(true));
+    assert!(d.table.is_none() && !has(&d, "iv_size"));
+    // Sans sous-échantillons non plus : 8 + 0 octets pour deux échantillons.
+    let mut b = full(b"senc", 0, 0);
+    b.u32(2).bytes(&[1; 8]);
+    let d = decode_in(&b.finish(), &DecodeContext::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(field(&d, "iv_size_undecidable"), &Bool(true));
+    // Compte sans aucune donnée : IV de 0, pas de table (M5).
+    let mut b = full(b"senc", 0, 0);
+    b.u32(u32::MAX);
+    let d = decode_in(&b.finish(), &DecodeContext::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(field(&d, "iv_size"), &U64(0));
+    assert!(d.table.is_none());
+}
+
+/// Taille d'IV donnée par l'appelant (`tenc`) : utilisée, non déduite ; source coupée : jamais
+/// une taille fausse.
+#[test]
+fn senc_iv_size_given_or_cut() {
+    let mut b = full(b"senc", 0, 2);
+    b.u32(3);
+    for i in 0..3u16 {
+        b.bytes(&[9; 16]).u16(1).u16(i).u32(50);
+    }
+    let bytes = b.finish();
+    let ctx = DecodeContext {
+        parent: Some(*b"traf"),
+        iv_size: Some(16),
+    };
+    let d = decode_in(&bytes, &ctx).unwrap().unwrap();
+    assert_eq!(field(&d, "iv_size"), &U64(16));
+    assert_eq!(field(&d, "iv_size_inferred"), &Bool(false));
+    assert_eq!(
+        column(&d, "subsamples"),
+        [text("0:50"), text("1:50"), text("2:50")]
+    );
+    // Sans contexte, la seule taille qui couvre la boîte est déduite.
+    let d = decode_in(&bytes, &DecodeContext::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(field(&d, "iv_size"), &U64(16));
+    assert_eq!(field(&d, "iv_size_inferred"), &Bool(true));
+    // Source coupée dans la dernière entrée : 16 ou indécidable, jamais 8.
+    let cut = &bytes[..bytes.len() - 10];
+    let d = decode_in(cut, &DecodeContext::default()).unwrap().unwrap();
+    assert!(d.cut || has(&d, "iv_size_undecidable"));
+    if has(&d, "iv_size") {
+        assert_eq!(field(&d, "iv_size"), &U64(16));
+    }
+    // Avec la taille donnée, les entrées présentes sont lues.
+    let d = decode_in(cut, &ctx).unwrap().unwrap();
+    assert!(d.cut);
+    assert_eq!(column(&d, "subsamples"), [text("0:50"), text("1:50")]);
+}
+
+/// MOV de caméra : `stsd › tmcd` est une entrée d'échantillon de code temporel, `tref › tmcd`
+/// une référence de piste ; le parent lu dans l'arbre décide.
+#[test]
+#[covers("MP4.PARSE.05")]
+fn tmcd_decided_by_parent() {
+    let mut entry = plain(b"tmcd");
+    entry
+        .zeros(6)
+        .u16(1)
+        .u32(0)
+        .u32(1)
+        .u32(30_000)
+        .u32(1001)
+        .u8(30)
+        .u8(0);
+    let mut stsd = full(b"stsd", 0, 0);
+    stsd.u32(1).child(entry);
+    let mut stbl = plain(b"stbl");
+    stbl.child(stsd);
+    let mut minf = plain(b"minf");
+    minf.child(stbl);
+    let mut mdia = plain(b"mdia");
+    mdia.child(minf);
+    let mut refs = plain(b"tref");
+    refs.child({
+        let mut t = plain(b"tmcd");
+        t.u32(2);
+        t
+    });
+    let mut trak = plain(b"trak");
+    trak.child(refs).child(mdia);
+    let mut moov = plain(b"moov");
+    moov.child(trak);
+    let mut bytes = plain(b"ftyp");
+    bytes.fourcc(*b"qt  ").u32(0);
+    let mut file = bytes.finish();
+    file.extend(moov.finish());
+    let tree: BoxTree = read_tree(
+        &file,
+        0..file.len() as u64,
+        &Limits::default(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let detail = |path: &[[u8; 4]]| {
+        let n = tree.find(path)[0];
+        let node = &tree.nodes[n as usize];
+        let parent = node.parent.map(|p| tree.nodes[p as usize].header.kind);
+        let ctx = DecodeContext {
+            parent,
+            iv_size: None,
+        };
+        decode_fields(&node.header, &file, &ctx, 0..10, &Limits::default())
+            .unwrap()
+            .unwrap()
+    };
+    let e = detail(&[
+        *b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl", *b"stsd", *b"tmcd",
+    ]);
+    assert_eq!(field(&e, "data_reference_index"), &U64(1));
+    assert_eq!(field(&e, "timescale"), &U64(30_000));
+    assert_eq!(field(&e, "frame_duration"), &U64(1001));
+    assert_eq!(field(&e, "number_of_frames"), &U64(30));
+    assert!(e.table.is_none());
+    let r = detail(&[*b"moov", *b"trak", *b"tref", *b"tmcd"]);
+    assert_eq!(column(&r, "track_id"), [U64(2)]);
+    // Sans parent, `tmcd` n'est pas pris pour une référence.
+    let mut t = plain(b"tmcd");
+    t.u32(2);
+    assert_eq!(
+        decode_in(&t.finish(), &DecodeContext::default()).unwrap(),
+        None
+    );
+    // `thmb` de `udta` (vignette) : octets, pas des numéros de piste.
+    let mut t = plain(b"thmb");
+    t.bytes(&[0xFF, 0xD8, 0xFF, 0xE0]);
+    assert_eq!(decode_in(&t.finish(), &in_parent(b"udta")).unwrap(), None);
+}
+
+/// Parent connu : `©xxx` de `udta` (même si le texte commence par « data »), élément de
+/// `ilst`, `name` de `----`, filles de `dref` et de `wave`.
+#[test]
+fn parent_decides_ambiguous_types() {
+    let mut b = BoxBuf::new([0xA9, b'c', b'm', b't']);
+    b.u16(8).u16(0).bytes(b"data1234");
+    let bytes = b.finish();
+    for ctx in [in_parent(b"udta"), DecodeContext::default()] {
+        let d = decode_in(&bytes, &ctx).unwrap().unwrap();
+        assert_eq!(column(&d, "text"), [text("data1234")]);
+    }
+    let d = decode_in(&bytes, &in_parent(b"ilst")).unwrap().unwrap();
+    assert!(d.fields.is_empty() && d.table.is_none());
+    let mut b = full(b"name", 0, 0);
+    b.bytes(b"iTunSMPB");
+    let d = decode_in(&b.finish(), &in_parent(b"----"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(field(&d, "name"), &text("iTunSMPB"));
+    let mut b = full(b"alis", 0, 1);
+    b.u8(1);
+    let d = decode_in(&b.finish(), &in_parent(b"dref"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(d.flags, Some(1));
+    // `mp4a` de 12 octets dans `wave` : pas une entrée d'échantillon.
+    let mut b = plain(b"mp4a");
+    b.u32(0);
+    assert_eq!(decode_in(&b.finish(), &in_parent(b"wave")).unwrap(), None);
+}
+
+/// `hdlr` ISO : chaîne terminée par 0 même si son 1er octet vaut sa longueur moins un.
+#[test]
+fn iso_hdlr_name_is_c_string() {
+    let name = format!("!{}", "1234567890".repeat(4));
+    let name = &name[..34];
+    let mut b = full(b"hdlr", 0, 0);
+    b.u32(0)
+        .fourcc(*b"vide")
+        .zeros(12)
+        .bytes(name.as_bytes())
+        .u8(0);
+    let d = decode(&b.finish());
+    assert_eq!(field(&d, "name"), &text(name));
+}
+
+/// Page coupée par la source : ce qui est lu reste (`ftyp`, `elst`), la vue est coupée.
+#[test]
+fn cut_page_keeps_header_fields() {
+    let mut b = plain(b"ftyp");
+    b.fourcc(*b"isom").u32(1).fourcc(*b"iso2").fourcc(*b"avc1");
+    let bytes = b.finish();
+    let d = decode_page(&bytes[..bytes.len() - 2], 0..10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(field(&d, "major_brand"), &K(*b"isom"));
+    assert_eq!(column(&d, "brand"), [K(*b"iso2")]);
+    assert!(d.cut);
+    let mut b = full(b"elst", 0, 0);
+    b.u32(2)
+        .u32(10)
+        .i32(0)
+        .i32(0x1_0000)
+        .u32(20)
+        .i32(5)
+        .i32(0x1_0000);
+    let bytes = b.finish();
+    let d = decode_page(&bytes[..bytes.len() - 4], 0..10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(field(&d, "entry_count"), &U64(2));
+    assert_eq!(column(&d, "segment_duration"), [U64(10)]);
+    assert!(d.cut);
+}
+
+/// Chaque clé rendue par les cas est dans `FIELD_KEYS`, et chaque clé de `FIELD_KEYS` a son
+/// libellé en français et en anglais (`locales/*/ui.ftl`).
+#[test]
+fn field_keys_have_labels() {
+    for (name, bytes, _) in cases() {
+        let d = decode_page(&bytes, 0..10).unwrap().unwrap();
+        let cols = d.table.iter().flat_map(|t| t.columns.iter().copied());
+        for k in d.fields.iter().map(|f| f.name).chain(cols) {
+            assert!(FIELD_KEYS.contains(&k), "{name} : {k}");
+        }
+    }
+    let mut sorted = FIELD_KEYS.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted, FIELD_KEYS, "FIELD_KEYS triée, sans doublon");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+    for lang in ["fr", "en"] {
+        let ftl = std::fs::read_to_string(root.join(lang).join("ui.ftl")).unwrap();
+        let keys: std::collections::HashSet<&str> = ftl
+            .lines()
+            .filter_map(|l| l.split_once(" = ").map(|(k, _)| k.trim()))
+            .collect();
+        for k in FIELD_KEYS {
+            let label = field_label_key(k);
+            assert!(keys.contains(label.as_str()), "{lang} : {label} absente");
+        }
     }
 }

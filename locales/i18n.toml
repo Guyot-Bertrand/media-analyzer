@@ -193,6 +193,12 @@ same_text = [
     "syn-rate",
     "syn-ratio",
 
+    # Champs des boîtes MP4 (Tâche 6b) : termes identiques dans les deux langues.
+    "box-field-balance",
+    "box-field-monochrome",
+    "box-field-offset",
+    "box-field-version",
+    "box-field-volume",
 ]
 
 # Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
@@ -483,3 +489,9 @@ file = "app/src/components/AppShell/AppShell.tsx"
 [[dynamic_prefixes]]
 prefix = "open-url-err-"
 file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"
+
+# Libellés des champs de boîtes MP4 : la clé est `box-field-` suivie de la clé du champ
+# (`ma_bmff::FIELD_KEYS`, `_` devenu `-`), composée par l'interface (Tâche 19).
+[[dynamic_prefixes]]
+prefix = "box-field-"
+file = "crates/ma-bmff/src/fields/mod.rs"

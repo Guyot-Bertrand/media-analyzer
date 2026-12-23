@@ -46,16 +46,9 @@ fn header_and_page(
     let count = u64::from(u32::from_be_bytes(head[at..at + 4].try_into().ok()?));
     r.fits(count, size)?;
     let p = page_of(page, count);
-    r.seek(head.len() as u64 + p.start * size);
+    let at = head.len() as u64 + p.start * size;
     let mut b = head;
-    let want = (p.end - p.start) * size;
-    // Une page coupée par la source (ou la borne) garde ses entrées entières présentes.
-    let avail = r.avail();
-    if avail < want {
-        r.cut = true;
-    }
-    let n = want.min(avail - avail % size);
-    b.extend(r.bytes(usize::try_from(n).ok()?)?);
+    b.extend(r.page_bytes(at, p.end - p.start, size)?);
     Some((b, count))
 }
 

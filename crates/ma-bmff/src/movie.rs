@@ -212,8 +212,10 @@ fn matrix(c: &mut Cur<'_>) -> Option<[i32; 9]> {
 pub(crate) struct Tkhd {
     pub version: u8,
     pub flags: u32,
-    /// Dates, `track_ID`, durée.
-    pub head: Option<(u64, u64, u32, u64)>,
+    /// Dates et `track_ID`.
+    pub ids: Option<(u64, u64, u32)>,
+    /// Durée (lue si `ids` l'a été).
+    pub duration: Option<u64>,
     /// `layer`, `alternate_group`, `volume`, matrice.
     pub layout: Option<(i16, i16, i16, [i32; 9])>,
     /// Largeur et hauteur (16.16).
@@ -229,18 +231,24 @@ pub(crate) fn parse_tkhd(b: &[u8]) -> Option<Tkhd> {
         ..Tkhd::default()
     };
     let i16_ = |c: &mut Cur<'_>| Some(i16::from_be_bytes(c.take(2)?.try_into().ok()?));
-    t.head = (|| {
+    t.ids = (|| {
         if version == 1 {
-            let (cr, m, id) = (c.u64()?, c.u64()?, c.u32()?);
-            c.skip(4)?;
-            Some((cr, m, id, c.u64()?))
+            Some((c.u64()?, c.u64()?, c.u32()?))
         } else {
-            let (cr, m, id) = (c.u32()?, c.u32()?, c.u32()?);
-            c.skip(4)?;
-            Some((u64::from(cr), u64::from(m), id, u64::from(c.u32()?)))
+            Some((u64::from(c.u32()?), u64::from(c.u32()?), c.u32()?))
         }
     })();
-    if t.head.is_some() {
+    if t.ids.is_some() {
+        t.duration = (|| {
+            c.skip(4)?;
+            if version == 1 {
+                c.u64()
+            } else {
+                c.u32().map(u64::from)
+            }
+        })();
+    }
+    if t.duration.is_some() {
         t.layout = (|| {
             c.skip(8)?;
             let (layer, group, volume) = (i16_(&mut c)?, i16_(&mut c)?, i16_(&mut c)?);
@@ -526,8 +534,12 @@ impl Ctx<'_> {
             .as_deref()
             .and_then(parse_tkhd)
         {
-            if let Some((_, _, id, duration)) = h.head {
-                (t.track_id, t.tkhd_duration) = (id, duration);
+            // Coupé après `track_ID` : la piste garde son numéro (durée nulle).
+            if let Some((_, _, id)) = h.ids {
+                t.track_id = id;
+            }
+            if let Some(d) = h.duration {
+                t.tkhd_duration = d;
             }
             if let Some((w, hh)) = h.size {
                 (t.width, t.height) = (w >> 16, hh >> 16);

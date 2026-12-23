@@ -37,6 +37,18 @@ pub(super) fn base_entry(r: &mut Reader<'_>, out: &mut Out, _: &Range<u64>) -> O
     Some(())
 }
 
+/// Entrée de piste de code temporel `QuickTime` (`tmcd`) : drapeaux, échelle, durée d'une
+/// image, images par seconde.
+pub(super) fn tmcd_entry(r: &mut Reader<'_>, out: &mut Out, p: &Range<u64>) -> Option<()> {
+    base_entry(r, out, p)?;
+    r.skip(4)?;
+    out.u("timecode_flags", r.u32()?);
+    out.u("timescale", r.u32()?);
+    out.u("frame_duration", r.u32()?);
+    out.u("number_of_frames", r.u8()?);
+    Some(())
+}
+
 /// Entrée visuelle (`VisualSampleEntry`, 78 octets avant les boîtes filles).
 pub(super) fn visual_entry(r: &mut Reader<'_>, out: &mut Out, p: &Range<u64>) -> Option<()> {
     base_entry(r, out, p)?;

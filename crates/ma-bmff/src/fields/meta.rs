@@ -12,7 +12,7 @@ use crate::movie::{
     Brands, Trex, language, parse_elst, parse_hdlr, parse_mdhd, parse_mehd, parse_mvhd, parse_tkhd,
 };
 
-pub(super) fn decoder(kind: FourCc, r: &mut Reader<'_>) -> Option<Dec> {
+pub(super) fn decoder(kind: FourCc, parent: Option<FourCc>, r: &mut Reader<'_>) -> Option<Dec> {
     Some(match &kind {
         b"ftyp" | b"styp" => brands,
         b"mvhd" => mvhd,
@@ -33,7 +33,11 @@ pub(super) fn decoder(kind: FourCc, r: &mut Reader<'_>) -> Option<Dec> {
         b"kind" => kind_box,
         b"elng" => elng,
         b"cprt" => cprt,
-        b"name" => name,
+        b"name" => match parent.as_ref() {
+            Some(b"----") => name_full,
+            Some(_) => name_text,
+            None => name,
+        },
         b"mean" => mean,
         b"meta" => meta,
         b"keys" => keys,
@@ -42,10 +46,14 @@ pub(super) fn decoder(kind: FourCc, r: &mut Reader<'_>) -> Option<Dec> {
         b"emsg" => emsg,
         b"emib" => emib,
         b"silb" => silb,
-        // `©xxx` : texte `QuickTime` dans `udta`, ou élément de `ilst` (filles `data`).
+        // `©xxx` : texte `QuickTime` dans `udta` ; un élément de `ilst` (filles `data`) a son
+        // parent, traité par l'appelant. Sans parent : une fille `data` de taille plausible.
+        [0xA9, ..] if parent.is_some() => qt_text,
         [0xA9, ..] => {
-            let inner = r.skip(4).and_then(|()| r.fourcc());
-            if inner == Some(*b"data") {
+            let size = r.u32().map(u64::from);
+            let inner = r.fourcc();
+            let plausible = size.is_some_and(|n| n >= 16 && n <= r.left() + 8);
+            if inner == Some(*b"data") && plausible {
                 container_box
             } else {
                 qt_text
@@ -53,6 +61,15 @@ pub(super) fn decoder(kind: FourCc, r: &mut Reader<'_>) -> Option<Dec> {
         }
         _ => return None,
     })
+}
+
+/// Fille de `dref` : `url `, `urn `, ou référence opaque (`alis`, `rsrc`…).
+pub(super) fn dref_entry(kind: FourCc) -> Dec {
+    match &kind {
+        b"url " => url,
+        b"urn " => urn,
+        _ => full_data,
+    }
 }
 
 /// Conteneur sans champ propre.
@@ -93,9 +110,8 @@ fn brands(r: &mut Reader<'_>, out: &mut Out, page: &Range<u64>) -> Option<()> {
     let count = r.left().saturating_sub(8) / 4;
     let head = r.bytes(8)?;
     let p = super::page_of(page, count);
-    r.seek(8 + p.start * 4);
     let mut b = head;
-    b.extend(r.bytes(usize::try_from((p.end - p.start) * 4).ok()?)?);
+    b.extend(r.page_bytes(8 + p.start * 4, p.end - p.start, 4)?);
     let brands = Brands::parse(&b)?;
     out.k("major_brand", brands.major);
     out.u("minor_version", brands.minor);
@@ -135,11 +151,11 @@ fn matrix(out: &mut Out, m: &[i32; 9]) {
 fn tkhd(r: &mut Reader<'_>, out: &mut Out, _: &Range<u64>) -> Option<()> {
     let t = parse_tkhd(&small(r)?)?;
     (out.d.version, out.d.flags) = (Some(t.version), Some(t.flags));
-    let (creation, modification, id, duration) = t.head?;
+    let (creation, modification, id) = t.ids?;
     out.u("creation_time", creation);
     out.u("modification_time", modification);
     out.u("track_id", id);
-    out.u("duration", duration);
+    out.u("duration", t.duration?);
     let (layer, group, volume, m) = t.layout?;
     out.i("layer", layer);
     out.i("alternate_group", group);
@@ -178,10 +194,14 @@ fn hdlr(r: &mut Reader<'_>, out: &mut Out, _: &Range<u64>) -> Option<()> {
     out.k("pre_defined", pre);
     out.k("handler_type", handler);
     let name = b.get(24..)?;
-    let pascal = name.split_first().and_then(|(&n, rest)| {
-        let (text, pad) = rest.split_at_checked(usize::from(n))?;
-        (n > 0 && !text.contains(&0) && pad.iter().all(|&c| c == 0)).then_some(text)
-    });
+    // `QuickTime` (`pre_defined` = type de composant, `mhlr`, `dhlr`) : chaîne comptée ; ISO
+    // (`pre_defined` nul) : chaîne terminée par un octet nul.
+    let pascal = (pre != [0; 4])
+        .then(|| {
+            let (&n, rest) = name.split_first()?;
+            rest.get(..usize::from(n))
+        })
+        .flatten();
     let text = pascal.unwrap_or_else(|| name.split(|&c| c == 0).next().unwrap_or(&[]));
     out.t(
         "name",
@@ -224,9 +244,8 @@ fn elst(r: &mut Reader<'_>, out: &mut Out, page: &Range<u64>) -> Option<()> {
     out.u("entry_count", count);
     out.table(&["segment_duration", "media_time", "media_rate"], count);
     let p = super::page_of(page, count);
-    r.seek(8 + p.start * size);
     let mut b = head;
-    b.extend(r.bytes(usize::try_from((p.end - p.start) * size).ok()?)?);
+    b.extend(r.page_bytes(8 + p.start * size, p.end - p.start, size)?);
     for e in parse_elst(&b) {
         out.row(vec![u(e.duration), i(e.media_time), i(e.rate)]);
     }
@@ -310,8 +329,21 @@ fn cprt(r: &mut Reader<'_>, out: &mut Out, _: &Range<u64>) -> Option<()> {
     Some(())
 }
 
-/// `name` : texte simple (`udta` `QuickTime`) ou boîte complète (`----` de `ilst`), selon ses
-/// 4 premiers octets (nuls : version et drapeaux).
+/// `name` de `udta` : texte simple.
+fn name_text(r: &mut Reader<'_>, out: &mut Out, _: &Range<u64>) -> Option<()> {
+    out.t("name", r.text(r.left())?);
+    Some(())
+}
+
+/// `name` d'un élément `----` de `ilst` : boîte complète.
+fn name_full(r: &mut Reader<'_>, out: &mut Out, _: &Range<u64>) -> Option<()> {
+    r.full(out)?;
+    out.t("name", r.text(r.left())?);
+    Some(())
+}
+
+/// `name` sans parent connu : texte simple ou boîte complète, selon ses 4 premiers octets
+/// (nuls : version et drapeaux).
 fn name(r: &mut Reader<'_>, out: &mut Out, _: &Range<u64>) -> Option<()> {
     if r.u32() == Some(0) {
         out.d.version = Some(0);

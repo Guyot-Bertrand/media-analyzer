@@ -92,11 +92,11 @@ impl DrmSystem {
     }
 }
 
-/// `schm` : `scheme_type` et `scheme_version`.
-pub(crate) fn parse_schm(b: &[u8]) -> Option<(FourCc, u32)> {
+/// `schm` : `scheme_type` et `scheme_version` (`None` si coupé avant).
+pub(crate) fn parse_schm(b: &[u8]) -> Option<(FourCc, Option<u32>)> {
     let mut c = Cur::new(b);
     c.full()?;
-    Some((c.fourcc()?, c.u32()?))
+    Some((c.fourcc()?, c.u32()))
 }
 
 /// Champs fixes de `tenc`.
@@ -151,7 +151,11 @@ pub(crate) fn parse_sinf(
     if let Some(schm) = child(tree, sinf, *b"schm")
         && let Some((scheme, version)) = parse_schm(&read_head(src, tree, schm, 12)?)
     {
-        (p.scheme, p.scheme_version) = (scheme, version);
+        p.scheme = scheme;
+        // Coupé après `scheme_type` : le type reste connu.
+        if let Some(v) = version {
+            p.scheme_version = v;
+        }
     }
     if let Some(tenc) = child(tree, sinf, *b"schi").and_then(|s| child(tree, s, *b"tenc"))
         && let Some(t) = parse_tenc(&read_head(src, tree, tenc, 24)?)

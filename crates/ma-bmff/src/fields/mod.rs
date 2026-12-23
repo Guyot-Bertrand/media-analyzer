@@ -38,7 +38,7 @@ use std::ops::Range;
 
 use crate::header::{BoxHeader, FourCc};
 use crate::registry::{
-    PIFF_PSSH, PIFF_SENC, PIFF_TENC, SMOOTH_TFRF, SMOOTH_TFXD, is_track_reference,
+    Family, PIFF_PSSH, PIFF_SENC, PIFF_TENC, SMOOTH_TFRF, SMOOTH_TFXD, box_info, is_track_reference,
 };
 use crate::source::{ByteSource, ReadError};
 use crate::tree::{Container, Limits, container};
@@ -51,6 +51,300 @@ pub const HEX_PAGE: u32 = 4_096;
 pub const TEXT_MAX: usize = 1_024;
 /// Octets gardés au plus d'un champ de données ([`FieldValue::Bytes`]).
 pub const BYTES_HEAD: usize = 64;
+
+/// Préfixe des libellés FR/EN des champs (`locales/*/ui.ftl`) : `box-field-` suivi de la clé,
+/// `_` devenu `-` ([`field_label_key`]).
+pub const FIELD_LABEL_PREFIX: &str = "box-field-";
+
+/// Toutes les clés de champs et de colonnes que [`decode_fields`] peut rendre, triées. Chacune a
+/// son libellé FR/EN ([`field_label_key`]) ; une clé hors de cette liste fait échouer les tests.
+pub const FIELD_KEYS: &[&str] = &[
+    "acmod",
+    "algorithm_id",
+    "alternate_group",
+    "assignment_type",
+    "atleast_one_flag",
+    "audio_object_type",
+    "aux_info_type",
+    "aux_info_type_parameter",
+    "avc_level_indication",
+    "avc_profile_indication",
+    "avg_bitrate",
+    "avg_pdu_size",
+    "balance",
+    "base_data_offset",
+    "base_media_decode_time",
+    "bit_depth",
+    "bit_rate_code",
+    "bl_present_flag",
+    "brand",
+    "bsid",
+    "bsmod",
+    "buffer_size_db",
+    "bytes_per_frame",
+    "channel_configuration",
+    "channel_count",
+    "channel_mapping_family",
+    "chroma_sample_position",
+    "chroma_subsampling",
+    "chroma_subsampling_x",
+    "chroma_subsampling_y",
+    "chunk_offset",
+    "clean_aperture_height_d",
+    "clean_aperture_height_n",
+    "clean_aperture_width_d",
+    "clean_aperture_width_n",
+    "codec_initialization_data",
+    "codec_initialization_data_size",
+    "colour_primaries",
+    "colour_type",
+    "composition_end_time",
+    "composition_start_time",
+    "composition_to_dts_shift",
+    "compressor_name",
+    "config_obus",
+    "configuration_version",
+    "constant_iv",
+    "creation_time",
+    "crypt_byte_block",
+    "data",
+    "data_format",
+    "data_offset",
+    "data_reference_index",
+    "data_size",
+    "data_type",
+    "default_algorithm_id",
+    "default_constant_iv",
+    "default_constant_iv_size",
+    "default_crypt_byte_block",
+    "default_group_description_index",
+    "default_is_protected",
+    "default_iv_size",
+    "default_kid",
+    "default_length",
+    "default_per_sample_iv_size",
+    "default_sample_description_index",
+    "default_sample_duration",
+    "default_sample_flags",
+    "default_sample_info_size",
+    "default_sample_size",
+    "default_skip_byte_block",
+    "dependent_flag",
+    "depth",
+    "description_length",
+    "detail",
+    "display_primaries_x_0",
+    "display_primaries_x_1",
+    "display_primaries_x_2",
+    "display_primaries_y_0",
+    "display_primaries_y_1",
+    "display_primaries_y_2",
+    "duration",
+    "dv_bl_signal_compatibility_id",
+    "dv_level",
+    "dv_md_compression",
+    "dv_profile",
+    "dv_version_major",
+    "dv_version_minor",
+    "earliest_presentation_time",
+    "el_present_flag",
+    "entry",
+    "entry_count",
+    "entry_size",
+    "entry_version",
+    "event_duration",
+    "extended_language",
+    "field_size",
+    "fields",
+    "first_chunk",
+    "first_offset",
+    "first_sample_flags",
+    "fragment_absolute_time",
+    "fragment_count",
+    "fragment_duration",
+    "frame_count",
+    "frame_duration",
+    "fscod",
+    "full_range_flag",
+    "general_level_idc",
+    "general_profile_idc",
+    "general_profile_space",
+    "general_tier_flag",
+    "graphics_mode",
+    "greatest_decode_to_display_delta",
+    "group_description_index",
+    "grouping_type",
+    "grouping_type_parameter",
+    "h_spacing",
+    "handler_type",
+    "height",
+    "height_fraction",
+    "high_bitdepth",
+    "horiz_off_d",
+    "horiz_off_n",
+    "horiz_resolution",
+    "icc_profile",
+    "id",
+    "initial_presentation_delay_minus_one",
+    "initial_presentation_delay_present",
+    "input_sample_rate",
+    "is_leading",
+    "is_protected",
+    "iv",
+    "iv_size",
+    "iv_size_inferred",
+    "iv_size_override",
+    "iv_size_undecidable",
+    "kid",
+    "kid_count",
+    "language",
+    "language_code",
+    "layer",
+    "least_decode_to_display_delta",
+    "length",
+    "length_size",
+    "length_size_of_sample_num",
+    "length_size_of_traf_num",
+    "length_size_of_trun_num",
+    "level",
+    "level_count",
+    "level_independently_decodable",
+    "lfeon",
+    "locale",
+    "location",
+    "major_brand",
+    "marker",
+    "matrix_a",
+    "matrix_b",
+    "matrix_c",
+    "matrix_coefficients",
+    "matrix_d",
+    "matrix_u",
+    "matrix_v",
+    "matrix_w",
+    "matrix_x",
+    "matrix_y",
+    "max_bitrate",
+    "max_content_light_level",
+    "max_display_mastering_luminance",
+    "max_pdu_size",
+    "max_pic_average_light_level",
+    "mean",
+    "media_rate",
+    "media_time",
+    "message_data",
+    "min_display_mastering_luminance",
+    "minor_version",
+    "modification_time",
+    "monochrome",
+    "moof_offset",
+    "nal_unit",
+    "nal_unit_type",
+    "name",
+    "namespace",
+    "next_track_id",
+    "notice",
+    "ntp_timestamp",
+    "num_leading_samples",
+    "num_leading_samples_known",
+    "number_of_entry",
+    "number_of_frames",
+    "number_of_schemes",
+    "object_type_indication",
+    "offset",
+    "opcolor_blue",
+    "opcolor_green",
+    "opcolor_red",
+    "other_schemes_flag",
+    "output_channel_count",
+    "output_gain",
+    "padding_flag",
+    "per_sample_iv_size",
+    "pre_defined",
+    "pre_skip",
+    "presentation_time",
+    "presentation_time_delta",
+    "profile",
+    "profile_compatibility",
+    "range_count",
+    "ranges",
+    "rate",
+    "reference_count",
+    "reference_id",
+    "reference_track_id",
+    "reference_type",
+    "referenced_size",
+    "roll_distance",
+    "rpu_present_flag",
+    "sample_composition_time_offset",
+    "sample_count",
+    "sample_delta",
+    "sample_depends_on",
+    "sample_description_index",
+    "sample_duration",
+    "sample_flags",
+    "sample_has_redundancy",
+    "sample_info_size",
+    "sample_is_depended_on",
+    "sample_number",
+    "sample_offset",
+    "sample_rate",
+    "sample_size",
+    "samples_per_chunk",
+    "sampling_frequency",
+    "sap_delta_time",
+    "sap_type",
+    "scheme_id_uri",
+    "scheme_type",
+    "scheme_uri",
+    "scheme_version",
+    "segment_duration",
+    "seq_level_idx_0",
+    "seq_profile",
+    "seq_tier_0",
+    "sequence_number",
+    "set",
+    "size",
+    "skip_byte_block",
+    "starts_with_sap",
+    "sub_track_id",
+    "subsample_count",
+    "subsamples",
+    "subsegment_count",
+    "subsegment_duration",
+    "system_id",
+    "temporal_layer_id",
+    "text",
+    "time",
+    "timecode_flags",
+    "timescale",
+    "tl_profile_idc",
+    "tl_profile_space",
+    "tl_tier_flag",
+    "track_id",
+    "traf_number",
+    "transfer_characteristics",
+    "trun_number",
+    "twelve_bit",
+    "v_spacing",
+    "value",
+    "version",
+    "vert_off_d",
+    "vert_off_n",
+    "vert_resolution",
+    "video_full_range_flag",
+    "volume",
+    "white_point_x",
+    "white_point_y",
+    "width",
+    "width_fraction",
+];
+
+/// Clé Fluent du libellé de la clé de champ `key` (`track_id` → `box-field-track-id`).
+#[must_use]
+pub fn field_label_key(key: &str) -> String {
+    format!("{FIELD_LABEL_PREFIX}{}", key.replace('_', "-"))
+}
 
 /// Valeur d'un champ ou d'une cellule de table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +394,19 @@ pub struct Decoded {
     pub cut: bool,
 }
 
+/// Ce que l'appelant sait de la boîte hors de ses octets (il a l'arbre).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecodeContext {
+    /// Type du parent : départage les types qui changent de sens selon leur place (`tmcd`
+    /// entrée d'échantillon ou référence de `tref`, `©xxx` de `udta` ou de `ilst`, `name`,
+    /// filles de `dref`, `wave`). `None` : décidé sur les premiers octets.
+    pub parent: Option<FourCc>,
+    /// Taille des IV de `senc` (`default_Per_Sample_IV_Size` du `tenc`, ou du `seig` qui
+    /// s'applique). `None` : déduite de la taille de la boîte quand une seule taille convient,
+    /// sinon indécidable (champ `iv_size_undecidable`, pas de table).
+    pub iv_size: Option<u8>,
+}
+
 type Dec = fn(&mut Reader<'_>, &mut Out, &Range<u64>) -> Option<()>;
 
 /// Décode la boîte si son type est décodé ; `Ok(None)` : reconnue ou inconnue mais non décodée
@@ -112,20 +419,22 @@ type Dec = fn(&mut Reader<'_>, &mut Out, &Range<u64>) -> Option<()>;
 pub fn decode_fields(
     header: &BoxHeader,
     src: &dyn ByteSource,
+    ctx: &DecodeContext,
     page: Range<u64>,
     limits: &Limits,
 ) -> Result<Option<Decoded>, ReadError> {
     if header.size_invalid() {
         return Ok(None);
     }
-    let mut r = Reader::new(src, header, limits);
-    let Some(dec) = decoder(header.kind, header.uuid.as_ref(), &mut r) else {
+    let mut r = Reader::new(src, header, limits, ctx);
+    let Some(dec) = decoder(header.kind, header.uuid.as_ref(), ctx.parent, &mut r) else {
         return match r.err.take() {
             Some(e) => Err(e),
             None => Ok(None),
         };
     };
     r.seek(0);
+    r.cut = false;
     let end = page
         .end
         .min(page.start.saturating_add(u64::from(MAX_TABLE_PAGE)));
@@ -164,9 +473,14 @@ pub fn hex_page(
     Ok(buf)
 }
 
-/// Décodeur du type `kind` (UUID `uuid`) ; le début de la charge (lu par `r`) départage les
-/// types ambigus.
-fn decoder(kind: FourCc, uuid: Option<&[u8; 16]>, r: &mut Reader<'_>) -> Option<Dec> {
+/// Décodeur du type `kind` (UUID `uuid`) placé dans `parent` ; sans parent, le début de la
+/// charge (lu par `r`) départage les types ambigus.
+fn decoder(
+    kind: FourCc,
+    uuid: Option<&[u8; 16]>,
+    parent: Option<FourCc>,
+    r: &mut Reader<'_>,
+) -> Option<Dec> {
     if &kind == b"uuid" {
         return match *uuid? {
             PIFF_SENC => Some(cenc::senc),
@@ -177,7 +491,17 @@ fn decoder(kind: FourCc, uuid: Option<&[u8; 16]>, r: &mut Reader<'_>) -> Option<
             _ => None,
         };
     }
-    if let Some(d) = meta::decoder(kind, r)
+    match parent.as_ref() {
+        // Toute fille de `tref` est un type de référence : `track_IDs`.
+        Some(b"tref") => return Some(meta::track_refs),
+        // Toute fille de `stsd` est une entrée d'échantillon.
+        Some(b"stsd") => return Some(sample_entry(kind)),
+        Some(b"dref") => return Some(meta::dref_entry(kind)),
+        // Éléments de `ilst` : conteneurs de `data` (`name`, `mean` de `----` compris).
+        Some(b"ilst") => return Some(meta::container_box),
+        _ => {}
+    }
+    if let Some(d) = meta::decoder(kind, parent, r)
         .or_else(|| groups::decoder(kind))
         .or_else(|| cenc::decoder(kind))
         .or_else(|| video::decoder(kind))
@@ -185,16 +509,27 @@ fn decoder(kind: FourCc, uuid: Option<&[u8; 16]>, r: &mut Reader<'_>) -> Option<
     {
         return Some(d);
     }
-    match container(kind, Some(*b"stsd")) {
-        Container::SampleEntry { skip: 78 } => return Some(video::visual_entry),
-        Container::SampleEntry { skip: 8 } => return Some(video::base_entry),
-        Container::SampleEntry { .. } => return Some(video::audio_entry),
-        _ => {}
+    if parent.is_none() && container(kind, Some(*b"stsd")) != Container::No {
+        return Some(sample_entry(kind));
     }
-    if container(kind, None) != Container::No {
+    if container(kind, parent) != Container::No {
         return Some(meta::container_box);
     }
-    is_track_reference(kind).then_some(meta::track_refs as Dec)
+    // Sans parent, un type de référence seulement s'il n'a pas d'autre sens au registre
+    // (`tmcd`, `avcp`, `thmb`… sont aussi entrées d'échantillon ou éléments de `udta`).
+    let only_ref = box_info(kind, None).is_some_and(|i| i.family == Family::TrackReference);
+    (parent.is_none() && is_track_reference(kind) && only_ref).then_some(meta::track_refs as Dec)
+}
+
+/// Entrée d'échantillon de format `kind` : visuelle, audio, `tmcd` (`QuickTime`), ou de base.
+fn sample_entry(kind: FourCc) -> Dec {
+    match container(kind, Some(*b"stsd")) {
+        Container::SampleEntry { skip: 78 } => video::visual_entry,
+        Container::SampleEntry { skip: 8 } => video::base_entry,
+        Container::SampleEntry { .. } => video::audio_entry,
+        _ if &kind == b"tmcd" => video::tmcd_entry,
+        _ => video::base_entry,
+    }
 }
 
 // ── Lecture ────────────────────────────────────────────────────────────────────────────────
@@ -208,6 +543,7 @@ const BLOCK: u64 = 4_096;
 pub(crate) struct Reader<'a> {
     pub(crate) src: &'a dyn ByteSource,
     pub(crate) header: &'a BoxHeader,
+    pub(crate) ctx: &'a DecodeContext,
     start: u64,
     /// Taille annoncée de la charge.
     declared: u64,
@@ -222,13 +558,19 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(src: &'a dyn ByteSource, h: &'a BoxHeader, limits: &'a Limits) -> Reader<'a> {
+    fn new(
+        src: &'a dyn ByteSource,
+        h: &'a BoxHeader,
+        limits: &'a Limits,
+        ctx: &'a DecodeContext,
+    ) -> Reader<'a> {
         let payload = h.payload();
         let declared = payload.end - payload.start;
         let present = src.len().min(payload.end).saturating_sub(payload.start);
         Reader {
             src,
             header: h,
+            ctx,
             start: payload.start,
             declared,
             limit: present.min(limits.max_box_bytes),
@@ -380,6 +722,19 @@ impl<'a> Reader<'a> {
         Some(b)
     }
 
+    /// Octets des entrées entières présentes d'une page : `n` entrées de `size` octets à partir
+    /// de `at` ; une page coupée (source, borne) garde ses entrées entières et marque la coupe.
+    pub(crate) fn page_bytes(&mut self, at: u64, n: u64, size: u64) -> Option<Vec<u8>> {
+        self.seek(at);
+        let want = n.saturating_mul(size);
+        let avail = self.avail();
+        if avail < want {
+            self.cut = true;
+        }
+        let take = want.min(avail - avail % size.max(1));
+        self.bytes(idx(take))
+    }
+
     /// Octets restants de la charge, au plus `cap` (coupe marquée au-delà) ; la position va à la
     /// fin de ce qui est rendu.
     pub(crate) fn rest_upto(&mut self, cap: u64) -> Option<Vec<u8>> {
@@ -468,6 +823,10 @@ pub(crate) struct Out {
 
 impl Out {
     pub(crate) fn push(&mut self, name: &'static str, value: FieldValue) {
+        debug_assert!(
+            FIELD_KEYS.contains(&name),
+            "clé de champ hors de FIELD_KEYS : {name}"
+        );
         self.d.fields.push(Field { name, value });
     }
     pub(crate) fn u(&mut self, name: &'static str, v: impl Into<u64>) {
@@ -492,6 +851,10 @@ impl Out {
     /// Table vide de colonnes `columns` et de `total` entrées ; les lignes s'ajoutent par
     /// [`Self::row`].
     pub(crate) fn table(&mut self, columns: &[&'static str], total: u64) {
+        debug_assert!(
+            columns.iter().all(|c| FIELD_KEYS.contains(c)),
+            "colonne hors de FIELD_KEYS : {columns:?}"
+        );
         self.d.table = Some(Table {
             columns: columns.to_vec(),
             total,

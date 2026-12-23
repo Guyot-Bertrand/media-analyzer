@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
 use ma_bmff::{
-    BYTES_HEAD, BoxTree, EMSG_DATA_MAX, FieldValue, FragmentReader, HEX_PAGE, Limits,
+    BYTES_HEAD, BoxTree, DecodeContext, EMSG_DATA_MAX, FieldValue, FragmentReader, HEX_PAGE, Limits,
     MAX_TABLE_PAGE, Movie, ReadError, SampleBudget, TEXT_MAX, Timeline, children, decode_fields,
     hex_page, parse_event_sample, parse_movie, read_tree, samples,
 };
@@ -108,9 +108,21 @@ fn fields(data: &[u8], tree: &BoxTree, limits: &Limits) {
         FieldValue::Bytes { head, .. } => assert!(head.len() <= BYTES_HEAD),
         _ => {}
     };
-    for n in tree.nodes.iter().take(256) {
-        for pages in [0..u64::MAX, 3..5] {
-            match decode_fields(&n.header, &data, pages.clone(), limits) {
+    for (i, n) in tree.nodes.iter().enumerate().take(256) {
+        // Parent lu dans l'arbre, et sans parent ; taille d'IV donnée ou non.
+        let parent = n.parent.map(|p| tree.nodes[p as usize].header.kind);
+        let ctx = [
+            DecodeContext {
+                parent,
+                iv_size: None,
+            },
+            DecodeContext {
+                parent: None,
+                iv_size: Some((i % 3 * 8) as u8),
+            },
+        ];
+        for (ctx, pages) in ctx.iter().zip([0..u64::MAX, 3..5]) {
+            match decode_fields(&n.header, &data, ctx, pages.clone(), limits) {
                 Ok(Some(d)) => {
                     d.fields.iter().for_each(|f| bounded(&f.value));
                     if let Some(t) = &d.table {

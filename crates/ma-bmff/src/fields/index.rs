@@ -119,14 +119,8 @@ fn sidx(r: &mut Reader<'_>, out: &mut Out, page: &Range<u64>) -> Option<()> {
     let count = u64::from(u16::from_be_bytes(head[head_len - 2..].try_into().ok()?));
     r.fits(count, 12)?;
     let p = page_of(page, count);
-    r.seek(head_len as u64 + p.start * 12);
-    let want = (p.end - p.start) * 12;
-    let avail = r.avail();
-    if avail < want {
-        r.cut = true;
-    }
     let mut bytes = head;
-    bytes.extend(r.bytes(usize::try_from(want.min(avail - avail % 12)).ok()?)?);
+    bytes.extend(r.page_bytes(head_len as u64 + p.start * 12, p.end - p.start, 12)?);
     let s = parse_sidx(&bytes, 0)?;
     out.u("reference_id", s.reference_id);
     out.u("timescale", s.timescale);
