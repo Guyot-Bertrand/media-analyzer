@@ -2475,3 +2475,14 @@ frag-init-designate = Désigner le segment d’initialisation…
 frag-init-designate-tip = Choisir un fichier ou une URL ; le segment trouvé dans le même dossier est proposé s’il existe
 shortcuts-frag-init = Désigner le segment d’initialisation d’un fragment ouvert seul
 shortcuts-frag-init-use = Utiliser le segment d’initialisation proposé (fragment ouvert seul)
+
+## Ligne d'état du bandeau d'analyse, rien à proposer (Ruling 41)
+analysis-status-running = Analyses en cours : { $kinds }
+analysis-status-done = Analyses terminées : { $kinds }
+analysis-status-stopped = Analyses interrompues : { $kinds }
+analysis-status-later = Analyses non lancées : menu Analyse, ou vues Transport et Syntaxe
+analysis-status-waiting = Analyses : proposées ou lancées à la fin de l’indexation
+analysis-status-auto-hw = lancées automatiquement (décodage matériel VA-API)
+analysis-status-auto-always = lancées d’office (réglages)
+analysis-status-sep = { " · " }
+analysis-kind-manifest = manifeste

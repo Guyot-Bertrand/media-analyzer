@@ -182,6 +182,7 @@ same_text = [
     "status-lang-fr",
     "thumb-pres",
     "thumb-tip-sep",
+    "analysis-status-sep",
     "tr-kpi-none",
     "tr-kpi-occ",
     "tree-footer-tables",

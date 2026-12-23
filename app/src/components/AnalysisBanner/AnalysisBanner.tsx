@@ -7,8 +7,16 @@
 // rechargement de la page retrouve la proposition sans attendre l'événement. Lecture en échec : rien
 // n'est proposé (un `start_analysis` en double relance l'analyse en cours depuis le début, voir
 // `launch.rs`), l'échec est dit avec « Réessayer ». Un refus du moteur s'affiche dans le bandeau.
+//
+// Place réservée (`.ab-slot`, 36 px sous les onglets) : la vue ne saute pas quand le bandeau arrive
+// ou se retire. Rien à proposer : une ligne d'état discrète la remplit (Ruling 41, décision du
+// porteur du 2026-12-23) — analyses en cours, interrompues ou terminées, lancées automatiquement
+// (décodage matériel VA-API) ou d'office (réglages), décision attendue à la fin de l'indexation,
+// ou non lancées après « Plus tard ». Une source sans aucune analyse (MP4, MOV, fMP4, fragment
+// seul : `analyses` n'en annonce aucune) n'a pas de place réservée ; tant que l'état n'est pas lu,
+// la place est gardée pour un TS (racine autre que `bmff`), pas pour un MP4.
 import { useSessionAction } from "../../hooks/useSessionAction";
-import type { AnalysisKind } from "@contract";
+import type { AnalysisKind, AnalysisStatus } from "@contract";
 import { useEffect, useState, type JSX } from "react";
 import { asFailure } from "../../api/errors";
 import { useT } from "../../i18n/I18nProvider";
@@ -27,6 +35,38 @@ function reasonId(decode: string | undefined, hwDecode: string | undefined, laun
   return "analysis-banner-generic";
 }
 
+type Translate = (id: string, args?: Record<string, string | number>) => string;
+
+/**
+ * Ligne d'état quand rien n'est à proposer : `null` si la source n'a aucune analyse. `closed` :
+ * « Plus tard » choisi pour la session.
+ */
+function statusText(
+  t: Translate,
+  analyses: readonly AnalysisStatus[],
+  closed: boolean,
+  decode: string | undefined,
+  policy: string | undefined,
+): string | null {
+  if (!analyses.some((a) => a.available || a.current !== null)) return null;
+  const list = (kinds: readonly AnalysisStatus[]): string =>
+    kinds.map((a) => t(`analysis-kind-${a.kind}`)).join(t("analysis-list-separator"));
+  const started = analyses.filter((a) => a.current !== null);
+  const running = started.filter((a) => a.current?.state === "running");
+  const stopped = started.filter((a) => a.current?.state === "cancelled" || a.current?.state === "failed");
+  const done = started.filter((a) => a.current?.state === "complete");
+  let text: string;
+  if (running.length > 0) text = t("analysis-status-running", { kinds: list(running) });
+  else if (stopped.length > 0) text = t("analysis-status-stopped", { kinds: list(stopped) });
+  else if (done.length > 0) text = t("analysis-status-done", { kinds: list(done) });
+  else if (closed) return t("analysis-status-later");
+  else return t("analysis-status-waiting");
+  // Lancement automatique retenu par le moteur : d'office (réglages) ou d'après le décodage matériel.
+  if (!analyses.some((a) => a.auto === true)) return text;
+  const how = policy === "always" ? "analysis-status-auto-always" : decode === "hardware" ? "analysis-status-auto-hw" : null;
+  return how === null ? text : `${text}${t("analysis-status-sep")}${t(how)}`;
+}
+
 export function AnalysisBanner(): JSX.Element | null {
   const t = useT();
   const client = useClient();
@@ -42,6 +82,8 @@ export function AnalysisBanner(): JSX.Element | null {
   });
   const hwDecode = useApp((s) => s.settings?.video.hw_decode);
   const policy = useApp((s) => s.settings?.analysis.launch);
+  // Racine MP4 (connue dès la session prête) : pas de place réservée avant la lecture de l'état.
+  const bmff = useApp((s) => s.session?.file?.root.type === "bmff");
 
   // Relectures demandées : `resync` et « Réessayer ».
   const [reads, setReads] = useState(0);
@@ -59,7 +101,7 @@ export function AnalysisBanner(): JSX.Element | null {
   // (jamais une passe en cours remplacée par une proposition d'avant son lancement).
   const readKey = `${sessionId ?? ""}:${available === null ? "" : available.join(",")}:${jobCount}:${lifecycleSeq ?? ""}:${reads}`;
   const [proposal, setProposal] = useState<
-    | { session: number; key: string; kinds: AnalysisKind[] }
+    | { session: number; key: string; kinds: AnalysisKind[]; analyses: AnalysisStatus[] }
     | { session: number; key: string; failed: Failure }
     | null
   >(null);
@@ -69,7 +111,7 @@ export function AnalysisBanner(): JSX.Element | null {
     client.answer("analyses", { session: sessionId }).then(
       (v) => {
         const kinds = v.analyses.filter((a) => a.available && a.auto === false && a.current === null).map((a) => a.kind);
-        if (live) setProposal({ session: sessionId, key: readKey, kinds });
+        if (live) setProposal({ session: sessionId, key: readKey, kinds, analyses: v.analyses });
       },
       (e: unknown) => {
         if (live) setProposal({ session: sessionId, key: readKey, failed: asFailure(e) });
@@ -82,12 +124,27 @@ export function AnalysisBanner(): JSX.Element | null {
 
   const [closed, setClosed] = useState<number | null>(null);
   const launch = useSessionAction(sessionId);
-  if (sessionId === null || closed === sessionId || proposal === null || proposal.session !== sessionId) return null;
+  if (sessionId === null) return null;
+  /** Place réservée, vide : état pas encore lu (ou illisible sans proposition) d'une source à analyses. */
+  const reserved = bmff ? null : <div className="ab-slot" data-testid="analysis-slot" />;
+  if (proposal === null || proposal.session !== sessionId) return reserved;
   // Lecture en échec : dite seulement si le moteur a proposé des analyses (événement reçu).
   const failed = "failed" in proposal ? proposal.failed : null;
-  if (failed !== null && available === null) return null;
-  const left = "kinds" in proposal ? proposal.kinds : [];
-  if (failed === null && left.length === 0) return null;
+  if (failed !== null && available === null) return reserved;
+  const left = "kinds" in proposal && closed !== sessionId ? proposal.kinds : [];
+  if (failed === null && left.length === 0) {
+    const text = "analyses" in proposal ? statusText(t, proposal.analyses, closed === sessionId, decode, policy) : null;
+    if (text === null) return null;
+    return (
+      <div className="ab-slot" data-testid="analysis-slot">
+        <div className="ab-status" role="status" aria-label={t("analysis-banner")}>
+          <span className="ab-status-text" data-testid="analysis-status">
+            {text}
+          </span>
+        </div>
+      </div>
+    );
+  }
   const state = launch.state;
   const stale = proposal.key !== readKey;
 
@@ -98,7 +155,7 @@ export function AnalysisBanner(): JSX.Element | null {
     );
   const list = left.map((k) => t(`analysis-kind-${k}`)).join(t("analysis-list-separator"));
   const error = state !== null && state !== "sent" ? failureText(state).message : null;
-  return (
+  const banner = (
     <div className="ab" role="region" aria-label={t("analysis-banner")} data-testid="analysis-banner">
       <Led state={failed === null ? "info" : "warn"} size={12} label={t(failed === null ? "led-info" : "led-warn")} />
       {failed === null ? (
@@ -134,6 +191,11 @@ export function AnalysisBanner(): JSX.Element | null {
           {t("analysis-later")}
         </button>
       </Tooltip>
+    </div>
+  );
+  return (
+    <div className="ab-slot" data-testid="analysis-slot">
+      {banner}
     </div>
   );
 }

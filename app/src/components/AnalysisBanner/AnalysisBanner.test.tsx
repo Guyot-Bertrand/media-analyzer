@@ -1,8 +1,8 @@
-import type { Analyses, AnalysisKind, ApiError, StartAnalysisRequest } from "@contract";
+import type { Analyses, AnalysisKind, AnalysisStatus, ApiError, RunState, Session, StartAnalysisRequest } from "@contract";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { FakeTransport } from "../../test/fakeTransport";
-import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { syntheticTrJob } from "../../test/fixtures/syntheticTransport";
 import { renderWithApp } from "../../test/render";
 import { AnalysisBanner } from "./AnalysisBanner";
@@ -150,3 +150,95 @@ describe("analysis banner", () => {
     await waitFor(() => expect(screen.queryByTestId("analysis-banner")).toBeNull());
   });
 });
+
+/** État d'une analyse : `state` de sa dernière passe (`null` : jamais lancée). */
+function status(kind: AnalysisKind, state: RunState | null, auto: boolean | null, available = true): AnalysisStatus {
+  return {
+    kind,
+    available,
+    current: state === null ? null : { kind, run: 1, state, bytes_done: 0, bytes_total: 100, job: 3 },
+    auto,
+  };
+}
+
+/** Bandeau seul, `analyses` rendu tel quel ; session `session` (TS par défaut), décodage `decode`. */
+function setupWith(value: AnalysisStatus[] | (() => Promise<never>), o: { session?: Session; decode?: "hardware" | "software"; launch?: "auto" | "always" } = {}) {
+  const transport = new FakeTransport().on("analyses", (r) =>
+    typeof value === "function" ? value() : { session: r.session, value: { analyses: value } },
+  );
+  const settings = syntheticSettings();
+  const r = renderWithApp(<AnalysisBanner />, {
+    transport,
+    state: {
+      sessionId: 1,
+      session: o.session ?? syntheticReadySession(1),
+      settings: { ...settings, analysis: { ...settings.analysis, launch: o.launch ?? "auto" }, video: { ...settings.video, hw_decode: "auto" } },
+      decodeMode: { [SYNTHETIC_VIDEO]: o.decode ?? "hardware" },
+    },
+  });
+  return { ...r, transport };
+}
+
+/** Session d'un MP4 : racine `bmff`. */
+function mp4Session(): Session {
+  const base = syntheticReadySession(1);
+  return { ...base, file: base.file === null ? null : { ...base.file, root: { type: "bmff", kind: "mp4" } } };
+}
+
+describe("analysis status line (Ruling 41)", () => {
+  test("analyses launched automatically and running are said on one discreet line", async () => {
+    setupWith([status("tr101290", "running", true), status("bitrate", "running", true), status("syntax", "complete", true)]);
+    const line = await screen.findByTestId("analysis-status");
+    expect(plain(line.textContent)).toBe("Analyses en cours : TR 101 290, débits · lancées automatiquement (décodage matériel VA-API)");
+    expect(screen.queryByTestId("analysis-banner")).toBeNull();
+    expect(screen.getByTestId("analysis-slot")).toContainElement(line);
+  });
+
+  test("finished analyses, and analyses always launched by the settings", async () => {
+    setupWith([status("tr101290", "complete", true), status("bitrate", "complete", true), status("syntax", "complete", true)], {
+      launch: "always",
+      decode: "software",
+    });
+    const line = await screen.findByTestId("analysis-status");
+    expect(plain(line.textContent)).toBe("Analyses terminées : TR 101 290, débits, syntaxe · lancées d’office (réglages)");
+  });
+
+  test("interrupted analyses are said as such", async () => {
+    setupWith([status("tr101290", "cancelled", false), status("bitrate", "cancelled", false), status("syntax", null, false)]);
+    // Syntaxe jamais lancée : proposée ; « Plus tard » laisse la ligne d'état.
+    fireEvent.click(await screen.findByTestId("analysis-later"));
+    expect(plain(screen.getByTestId("analysis-status").textContent)).toBe("Analyses interrompues : TR 101 290, débits");
+  });
+
+  test("later, with nothing launched, says how to launch them", async () => {
+    setupWith([status("tr101290", null, false), status("bitrate", null, false), status("syntax", null, false)], { decode: "software" });
+    fireEvent.click(await screen.findByTestId("analysis-later"));
+    expect(plain(screen.getByTestId("analysis-status").textContent)).toBe(
+      "Analyses non lancées : menu Analyse, ou vues Transport et Syntaxe",
+    );
+  });
+
+  test("before the engine decides, the line says the analyses come at the end of indexing", async () => {
+    setupWith([status("tr101290", null, null), status("bitrate", null, null), status("syntax", null, null)]);
+    const line = await screen.findByTestId("analysis-status");
+    expect(plain(line.textContent)).toBe("Analyses : proposées ou lancées à la fin de l’indexation");
+  });
+
+  test("a source without analyses reserves no slot; a TS keeps its slot while the state is read", async () => {
+    // MP4 : aucune place, ni avant la réponse ni après (rien de disponible).
+    const none = [status("tr101290", null, false, false), status("bitrate", null, false, false), status("syntax", null, false, false)];
+    const mp4 = setupWith(none, { session: mp4Session() });
+    await waitFor(() => expect(mp4.transport.calls.some((c) => c.method === "analyses")).toBe(true));
+    expect(screen.queryByTestId("analysis-slot")).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("analysis-slot")).toBeNull();
+    mp4.unmount();
+    // TS : place réservée dès l'ouverture, réponse encore attendue (la vue ne saute pas).
+    setupWith(() => new Promise<never>(() => undefined));
+    expect(screen.getByTestId("analysis-slot")).toBeInTheDocument();
+    expect(screen.queryByTestId("analysis-status")).toBeNull();
+  });
+});
+
