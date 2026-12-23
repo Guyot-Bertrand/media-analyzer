@@ -163,6 +163,26 @@ pub struct BoxGroup {
     pub count: u32,
     /// Pire gravité des messages placés dans ses fragments.
     pub fault: Option<Severity>,
+    /// Rangs de 1er niveau (portée fichier) de ses boîtes, de la 1re boîte de son 1er
+    /// fragment à la fin (exclue) de son dernier : la page de l'arbre du groupe est
+    /// `boxes_from(File, [], first_rank, …)` ; `None` si ses fragments ne sont pas rangés.
+    pub first_rank: Option<u32>,
+    pub end_rank: Option<u32>,
+}
+
+/// Place d'une boîte trouvée : offset (relatif à la portée) et fragment qui la contient
+/// (`None` hors de tout fragment listé : `ftyp`, `moov`, `mfra`…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoxPlace {
+    pub offset: u64,
+    pub fragment: Option<u32>,
+}
+
+/// Cible de « Aller à » : chemin, et sa place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoxLocation {
+    pub path: Vec<u32>,
+    pub place: BoxPlace,
 }
 
 /// Cible de « Aller à » : offset dans la portée, ou instant (fragment d'abord).
@@ -178,23 +198,26 @@ pub struct SearchPage {
     /// Occurrences, au plus [`MAX_SEARCH_HITS`].
     pub total: u32,
     pub hits: Vec<Vec<u32>>,
+    /// Place de chaque occurrence de `hits` (même ordre).
+    pub places: Vec<BoxPlace>,
     /// Plus de [`MAX_SEARCH_HITS`] occurrences.
     pub capped: bool,
 }
 
 // ------------------------------------------------------------------ parcours
 
-/// Premier niveau de `src`, par lots de [`TOP_BATCH`] en-têtes : `visit(rang, en-tête, état)`
-/// rend faux pour arrêter.
+/// Premier niveau de `src` à partir de la boîte de rang `start.1` à l'offset `start.0` (une
+/// boîte de 1er niveau, ou `(0, 0)`), par lots de [`TOP_BATCH`] en-têtes : `visit(rang,
+/// en-tête, état)` rend faux pour arrêter.
 fn each_top(
     src: &dyn ByteSource,
+    start: (u64, u32),
     limits: &Limits,
     cancel: &AtomicBool,
     mut visit: impl FnMut(u32, BoxHeader, BoxState) -> Result<bool, ReadError>,
 ) -> Result<(), ReadError> {
     let len = src.len();
-    let mut pos = 0u64;
-    let mut rank = 0u32;
+    let (mut pos, mut rank) = start;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(ReadError::Cancelled);
@@ -656,15 +679,19 @@ impl BmffMedia {
         Ok(out)
     }
 
+    /// Blocs de la carte : événements de chaque boîte de `list` (offsets relatifs à `scope`),
+    /// plage bornée à la portée (une taille annoncée hostile ne déborde pas).
     fn map_blocks(
         &self,
-        base: u64,
+        scope: &Range<u64>,
         list: Vec<BoxEntry>,
         cancel: &AtomicBool,
     ) -> Result<Vec<MapBlock>, BoxError> {
+        let len = scope.end.saturating_sub(scope.start);
+        let at = |o: u64| scope.start.saturating_add(o.min(len));
         let ranges: Vec<Range<u64>> = list
             .iter()
-            .map(|e| base + e.header.offset..base + e.header.end())
+            .map(|e| at(e.header.offset)..at(e.header.end()))
             .collect();
         let events = self.event_counts(&ranges, cancel)?;
         Ok(list
@@ -687,12 +714,12 @@ impl BmffMedia {
     ) -> Result<BoxMapData, BoxError> {
         let range = self.scope_range(scope)?;
         let (top, mut truncated) = self.boxes(scope, &[], MAX_LIST, cancel)?;
-        let top = self.map_blocks(range.start, top, cancel)?;
-        let mut levels = Vec::with_capacity(path.len());
+        let top = self.map_blocks(&range, top, cancel)?;
+        let mut levels = Vec::with_capacity(path.len().min(usize::from(self.limits().max_depth)));
         for k in 1..=path.len() {
             let (list, cut) = self.boxes(scope, &path[..k], MAX_LIST, cancel)?;
             truncated |= cut;
-            levels.push(self.map_blocks(range.start, list, cancel)?);
+            levels.push(self.map_blocks(&range, list, cancel)?);
         }
         Ok(BoxMapData {
             total: range.end - range.start,
@@ -719,7 +746,7 @@ impl BmffMedia {
         let scope = 0..len;
         let heads = BmffBytes::new(raw, cancel);
         let mut moov = None;
-        each_top(&heads, limits, cancel, |_, h, st| {
+        each_top(&heads, (0, 0), limits, cancel, |_, h, st| {
             if &h.kind == b"moov" {
                 moov = Some(found(h, st));
                 return Ok(false);
@@ -1050,6 +1077,8 @@ impl BmffMedia {
                     first: r.index,
                     count: 1,
                     fault: None,
+                    first_rank: None,
+                    end_rank: None,
                 });
             }
             from = from.saturating_add(u32::try_from(rows.len()).unwrap_or(u32::MAX));
@@ -1057,24 +1086,30 @@ impl BmffMedia {
         Ok(Some(out))
     }
 
-    /// LED de chaque groupe : pire gravité des messages de la plage de ses fragments.
+    /// LED de chaque groupe (pire gravité des messages de la plage de ses fragments) et ses
+    /// rangs de 1er niveau.
     fn group_marks(
         &self,
         mut groups: Vec<BoxGroup>,
         cancel: &AtomicBool,
     ) -> Result<Vec<BoxGroup>, BoxError> {
-        let list = self.fragments_list();
-        let ranges: Vec<Range<u64>> = groups
-            .iter()
-            .map(|g| {
-                let a = list.rows(g.first, 1).first().map_or(0, |r| r.range.start);
-                let b = list
-                    .rows(g.first + g.count.saturating_sub(1), 1)
-                    .first()
-                    .map_or(a, |r| r.range.end);
-                a..b.max(a)
-            })
-            .collect();
+        let fragments = self.fragments_list();
+        let mut ranges: Vec<Range<u64>> = Vec::with_capacity(groups.len());
+        for g in &mut groups {
+            let first = fragments.rows(g.first, 1).into_iter().next();
+            let last = fragments
+                .rows(g.first + g.count.saturating_sub(1), 1)
+                .into_iter()
+                .next();
+            let a = first.as_ref().map_or(0, |r| r.range.start);
+            let b = last.as_ref().map_or(a, |r| r.range.end);
+            ranges.push(a..b.max(a));
+            let rank = |r: Option<&super::FragmentRow>| r.and_then(|r| r.ranks.clone());
+            if let (Some(x), Some(y)) = (rank(first.as_ref()), rank(last.as_ref())) {
+                g.first_rank = Some(x.start);
+                g.end_rank = Some(y.end.max(x.start));
+            }
+        }
         let marks = self.marks(&ranges, cancel)?;
         for (g, m) in groups.iter_mut().zip(marks) {
             g.fault = m.map(|m| m.severity);
@@ -1082,10 +1117,10 @@ impl BmffMedia {
         Ok(groups)
     }
 
-    /// « Aller à » : chemin de la boîte la plus profonde qui contient l'offset (relatif à la
-    /// portée), ou de la boîte de premier niveau du `moof` du 1er fragment qui contient
-    /// l'instant (fragment d'abord ; instant de décodage, celui de la frise) ; `None` hors de
-    /// la portée ou de tout fragment (MP4 non fragmenté : aucun instant).
+    /// « Aller à » : chemin et place de la boîte la plus profonde qui contient l'offset
+    /// (relatif à la portée), ou de la boîte de premier niveau du `moof` du 1er fragment qui
+    /// contient l'instant (fragment d'abord ; instant de décodage, celui de la frise) ; `None`
+    /// hors de la portée ou de tout fragment (MP4 non fragmenté : aucun instant).
     ///
     /// # Errors
     /// [`BoxError`].
@@ -1094,15 +1129,15 @@ impl BmffMedia {
         scope: BoxScope,
         target: GotoTarget,
         cancel: &AtomicBool,
-    ) -> Result<Option<Vec<u32>>, BoxError> {
+    ) -> Result<Option<BoxLocation>, BoxError> {
         let range = self.scope_range(scope)?;
         let len = range.end - range.start;
-        match target {
+        let found = match target {
             GotoTarget::Offset(offset) => {
                 if offset >= len {
                     return Ok(None);
                 }
-                self.deepest(&range, offset, true, cancel)
+                self.deepest(scope, &range, offset, true, cancel)?
             }
             GotoTarget::Time(t) => {
                 if !self.is_fragmented() || !t.is_finite() {
@@ -1118,26 +1153,52 @@ impl BmffMedia {
                         && t < s + r.duration_s.unwrap_or(0.0)
                         && range.contains(&r.moof_offset)
                     {
-                        moof = Some(r.moof_offset - range.start);
+                        moof = Some((r.moof_offset - range.start, r.moof_rank));
                     }
                 })?;
                 match moof {
-                    Some(at) => self.deepest(&range, at, false, cancel),
-                    None => Ok(None),
+                    // Rang retenu à l'indexation : pas de parcours du 1er niveau.
+                    Some((at, Some(rank))) if scope == BoxScope::File => Some((vec![rank], at)),
+                    Some((at, _)) => self.deepest(scope, &range, at, false, cancel)?,
+                    None => None,
                 }
             }
+        };
+        Ok(found.map(|(path, offset)| BoxLocation {
+            path,
+            place: self.place(&range, offset),
+        }))
+    }
+
+    /// Place de la boîte à `offset` (relatif à `range`).
+    fn place(&self, range: &Range<u64>, offset: u64) -> BoxPlace {
+        BoxPlace {
+            offset,
+            fragment: self
+                .fragments_list()
+                .locate(range.start.saturating_add(offset)),
         }
     }
 
-    /// Chemin de la boîte qui contient `offset` (relatif à `range`) : au premier niveau, puis
-    /// dans ses descendants si `deep`.
+    /// Départ d'un parcours du 1er niveau de `scope` vers l'offset `offset` : dernier fragment
+    /// rangé qui commence avant lui (portée fichier), sinon le début.
+    fn top_start(&self, scope: BoxScope, offset: u64) -> (u64, u32) {
+        if scope != BoxScope::File {
+            return (0, 0);
+        }
+        self.fragments_list().seek_offset(offset).unwrap_or((0, 0))
+    }
+
+    /// Chemin de la boîte qui contient `offset` (relatif à `range`), et l'offset de cette
+    /// boîte : au premier niveau, puis dans ses descendants si `deep`.
     fn deepest(
         &self,
+        scope: BoxScope,
         range: &Range<u64>,
         offset: u64,
         deep: bool,
         cancel: &AtomicBool,
-    ) -> Result<Option<Vec<u32>>, BoxError> {
+    ) -> Result<Option<(Vec<u32>, u64)>, BoxError> {
         let raw = self.raw();
         let limits = self.limits();
         let len = range.end - range.start;
@@ -1148,7 +1209,8 @@ impl BmffMedia {
             len,
         };
         let mut hit = None;
-        each_top(&win, limits, cancel, |rank, h, st| {
+        let start = self.top_start(scope, offset);
+        each_top(&win, start, limits, cancel, |rank, h, st| {
             if h.offset > offset {
                 return Ok(false);
             }
@@ -1163,8 +1225,9 @@ impl BmffMedia {
             return Ok(None);
         };
         let mut path = vec![rank];
+        let mut at = top.header.offset;
         if !deep {
-            return Ok(Some(path));
+            return Ok(Some((path, at)));
         }
         let bytes =
             subtree_bytes(raw, cancel, range, &top, limits).map_err(|e| read_err(&heads, &e))?;
@@ -1197,6 +1260,7 @@ impl BmffMedia {
                 break;
             };
             path.push(u32::try_from(i).unwrap_or(u32::MAX));
+            at = h.offset;
             let mut kinds = cur.kinds;
             kinds.push(h.kind);
             cur = Found {
@@ -1205,7 +1269,7 @@ impl BmffMedia {
                 kinds,
             };
         }
-        Ok(Some(path))
+        Ok(Some((path, at)))
     }
 
     /// Recherche sur toute la portée (en-têtes seulement, jamais la charge d'un `mdat`) des
@@ -1244,13 +1308,14 @@ impl BmffMedia {
             }
             !with_message || marks.has(abs, store, cancel)
         };
-        let note = |path: &[u32], page: &mut SearchPage| -> Flow {
+        let note = |path: &[u32], offset: u64, page: &mut SearchPage| -> Flow {
             if page.total >= MAX_SEARCH_HITS {
                 page.capped = true;
                 return Flow::Stop;
             }
             if page.total >= from && page.total - from < SEARCH_PAGE {
                 page.hits.push(path.to_vec());
+                page.places.push(self.place(&range, offset));
             }
             page.total += 1;
             Flow::Go
@@ -1261,10 +1326,10 @@ impl BmffMedia {
             base: range.start,
             len,
         };
-        each_top(&hw, limits, cancel, |rank, h, st| {
+        each_top(&hw, (0, 0), limits, cancel, |rank, h, st| {
             let mut path = vec![rank];
             if matches(range.start + h.offset, &h, &mut marks)
-                && note(&path, &mut page) == Flow::Stop
+                && note(&path, h.offset, &mut page) == Flow::Stop
             {
                 return Ok(false);
             }
@@ -1277,7 +1342,7 @@ impl BmffMedia {
             };
             let flow = walk(&win, &top, &mut path, limits, cancel, &mut |p, h| {
                 if matches(range.start + h.offset, h, &mut marks) {
-                    note(p, &mut page)
+                    note(p, h.offset, &mut page)
                 } else {
                     Flow::Go
                 }
@@ -1312,6 +1377,8 @@ fn by_count(range: Range<u32>) -> Vec<BoxGroup> {
             first,
             count,
             fault: None,
+            first_rank: None,
+            end_rank: None,
         });
         first += count;
     }

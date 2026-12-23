@@ -888,8 +888,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // `BitrateSeriesRequest.video` (Tâche 19), douze depuis `OpenRequest.remember` (Tâche 21),
     // treize depuis `SetSettingsRequest.expected` (Tâche 22), quatorze depuis
     // `EventsRequest.segment` (M8a, Tâche 14), dix-huit depuis `FragmentTimelineRequest.from_s`
-    // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b).
-    assert_eq!(optional, 18, "champs facultatifs des requêtes");
+    // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b),
+    // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1).
+    assert_eq!(optional, 19, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names

@@ -12,7 +12,7 @@ use super::{
     AlignmentPage, EventPage, ManifestText, OttMarks, SegmentDetail, SegmentPage, VariantsSummary,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, Mp4Summary};
-use super::{BoxGroups, BoxMap, BoxSearchPage, FragmentTimeline, Interleave};
+use super::{BoxGroups, BoxLocation, BoxMap, BoxSearchPage, FragmentTimeline, Interleave};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -174,7 +174,7 @@ pub enum JobResult {
     /// Ajout v1 (M8b) : réponse différée de `Engine::box_groups`.
     BoxGroups { value: BoxGroups },
     /// Ajout v1 (M8b) : réponse différée de `Engine::box_goto`.
-    BoxGoto { value: Option<Vec<u32>> },
+    BoxGoto { value: Option<BoxLocation> },
     /// Ajout v1 (M8b) : réponse différée de `Engine::box_search`.
     BoxSearch { value: BoxSearchPage },
 }
@@ -232,7 +232,7 @@ into_variant! {
     into_interleave => Interleave: Interleave,
     into_fragment_timeline => FragmentTimeline: FragmentTimeline,
     into_box_groups => BoxGroups: BoxGroups,
-    into_box_goto => BoxGoto: Option<Vec<u32>>,
+    into_box_goto => BoxGoto: Option<BoxLocation>,
     into_box_search => BoxSearch: BoxSearchPage,
 }
 

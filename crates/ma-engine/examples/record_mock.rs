@@ -1041,6 +1041,7 @@ impl Recorder {
             session,
             scope,
             path,
+            from: None,
         }) {
             Ok(Reply::Ready { value, .. }) => Some(value),
             _ => None,

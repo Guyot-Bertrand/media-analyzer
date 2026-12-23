@@ -47,9 +47,10 @@ pub use bmff::{
     Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked,
 };
 pub use boxes::{
-    BOX_GROUP_COUNT, BoxGroupKind, BoxGroupView, BoxGroups, BoxMap, BoxMapBlock, BoxSearchPage,
-    BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline, INTERLEAVE_SLICE_S, Interleave,
-    InterleaveSlice, MAX_INTERLEAVE_SLICES, MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
+    BOX_GROUP_COUNT, BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock,
+    BoxPlace, BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline,
+    INTERLEAVE_SLICE_S, Interleave, InterleaveSlice, MAX_INTERLEAVE_SLICES, MAX_SEARCH_HITS,
+    MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,

@@ -690,6 +690,7 @@
     {
       "method": "boxes",
       "request": {
+        "from": null,
         "path": [],
         "scope": {"type": "file"},
         "session": 1
@@ -771,6 +772,7 @@
     {
       "method": "boxes",
       "request": {
+        "from": null,
         "path": [3],
         "scope": {"type": "file"},
         "session": 1
@@ -1104,7 +1106,11 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": [3, 0]
+        "value": {
+          "fragment": null,
+          "offset": 1324103,
+          "path": [3, 0]
+        }
       }
     },
     {
@@ -1124,6 +1130,10 @@
           "hits": [
             [3, 1],
             [3, 2]
+          ],
+          "places": [
+            {"fragment": null, "offset": 1324211},
+            {"fragment": null, "offset": 1328223}
           ],
           "total": 2
         }

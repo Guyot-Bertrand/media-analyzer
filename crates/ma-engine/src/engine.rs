@@ -75,7 +75,9 @@ use crate::api::{
 };
 use crate::api::{AnalysisRef, RunState};
 use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
-use crate::api::{BoxGroups, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave};
+use crate::api::{
+    BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
+};
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
 use crate::export;
@@ -1845,6 +1847,8 @@ impl Engine {
     /// Un niveau de l'arbre des boîtes (M8b, UI.BOX.01) : premier niveau de la portée `scope`
     /// (`path` vide) ou filles de la boîte au chemin `path`, `MAX_BOX_PAGE` au plus. Lit des
     /// en-têtes (jamais la charge d'un `mdat`), donc différable et annulable (créneau `"boxes"`).
+    /// `from` : à partir de la boîte de rang `from` du niveau (1er niveau au-delà de
+    /// `MAX_BOX_PAGE`, page d'un groupe de `box_groups`, `mfra` final).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotMp4 }`,
@@ -1855,6 +1859,7 @@ impl Engine {
         session: SessionId,
         scope: BoxScopeRef,
         path: Vec<u32>,
+        from: Option<u32>,
     ) -> Result<Reply<BoxPage>, ApiError> {
         let reply = self.bmff_media(session).and_then(|(media, _)| {
             self.core.sched.query_api(
@@ -1862,7 +1867,14 @@ impl Engine {
                 "boxes",
                 |value| JobResult::Boxes { value },
                 JobResult::into_boxes,
-                move |ctx| crate::bmff::boxes(media.as_ref(), scope, &path, ctx.cancel.flag()),
+                move |ctx| {
+                    crate::bmff::boxes(
+                        media.as_ref(),
+                        scope,
+                        (&path, from.unwrap_or(0)),
+                        ctx.cancel.flag(),
+                    )
+                },
             )
         });
         self.still_open(session)?;
@@ -2052,8 +2064,9 @@ impl Engine {
         reply
     }
 
-    /// « Aller à » (M8b) : chemin de la boîte la plus profonde qui contient l'offset, ou du
-    /// `moof` du fragment qui contient l'instant ; `None` hors de la portée ou des fragments
+    /// « Aller à » (M8b) : chemin et place (offset, fragment) de la boîte la plus profonde qui
+    /// contient l'offset, ou du `moof` du fragment qui contient l'instant ; `None` hors de la
+    /// portée ou des fragments
     /// (créneau `"box_goto"`).
     ///
     /// # Errors
@@ -2063,7 +2076,7 @@ impl Engine {
         session: SessionId,
         scope: BoxScopeRef,
         target: BoxTarget,
-    ) -> Result<Reply<Option<Vec<u32>>>, ApiError> {
+    ) -> Result<Reply<Option<BoxLocation>>, ApiError> {
         let reply = self.bmff_media(session).and_then(|(media, _)| {
             self.core.sched.query_api(
                 session,

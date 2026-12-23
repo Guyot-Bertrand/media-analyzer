@@ -33,8 +33,8 @@ mod source;
 mod tracks;
 
 pub use aggregate::{
-    BOX_GROUP_COUNT, BoxGroup, BoxMapData, GAP_TOLERANCE_S, GotoTarget, GroupKind,
-    INTERLEAVE_SLICE_S, InterleaveData, InterleaveSliceData, MAX_INTERLEAVE_SLICES,
+    BOX_GROUP_COUNT, BoxGroup, BoxLocation, BoxMapData, BoxPlace, GAP_TOLERANCE_S, GotoTarget,
+    GroupKind, INTERLEAVE_SLICE_S, InterleaveData, InterleaveSliceData, MAX_INTERLEAVE_SLICES,
     MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
     TimelineAggregate, TimelineBlock, TimelineData,
 };

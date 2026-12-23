@@ -690,6 +690,7 @@
     {
       "method": "boxes",
       "request": {
+        "from": null,
         "path": [],
         "scope": {"type": "file"},
         "session": 1
@@ -1065,6 +1066,7 @@
     {
       "method": "boxes",
       "request": {
+        "from": null,
         "path": [1],
         "scope": {"type": "file"},
         "session": 1
@@ -1610,7 +1612,11 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": [1, 0]
+        "value": {
+          "fragment": null,
+          "offset": 36,
+          "path": [1, 0]
+        }
       }
     },
     {
@@ -1630,6 +1636,10 @@
           "hits": [
             [1, 1],
             [1, 2]
+          ],
+          "places": [
+            {"fragment": null, "offset": 144},
+            {"fragment": null, "offset": 696}
           ],
           "total": 2
         }
@@ -1908,6 +1918,7 @@
     {
       "method": "boxes",
       "request": {
+        "from": null,
         "path": [],
         "scope": {"index": 1, "type": "segment"},
         "session": 1
@@ -1953,6 +1964,7 @@
     {
       "method": "boxes",
       "request": {
+        "from": null,
         "path": [0],
         "scope": {"index": 1, "type": "segment"},
         "session": 1
@@ -2036,6 +2048,7 @@
     {
       "method": "boxes",
       "request": {
+        "from": null,
         "path": [0, 1],
         "scope": {"index": 1, "type": "segment"},
         "session": 1

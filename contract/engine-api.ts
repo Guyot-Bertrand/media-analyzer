@@ -336,7 +336,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: Array<number> | null, } | { "type": "box_search", value: BoxSearchPage, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -2684,7 +2684,13 @@ export type BoxGroupKind = "hour" | "ten_minutes" | "count";
  * Groupe de l'arbre d'un fMP4 local : fragments `first..first + count` (portée
  * `segment` de chacun).
  */
-export type BoxGroupView = { index: number, kind: BoxGroupKind, start_s: number | null, first: number, count: number, led: Severity | null, };
+export type BoxGroupView = { index: number, kind: BoxGroupKind, start_s: number | null, first: number, count: number, led: Severity | null,
+/**
+ * Ajout (M8b, tour 1) : rangs de 1er niveau (portée `file`) de ses boîtes,
+ * `first_rank..end_rank` : page de l'arbre du groupe par `boxes` (`from` = `first_rank`) ;
+ * `null` si ses fragments ne sont pas rangés.
+ */
+first_rank: number | null, end_rank: number | null, };
 
 /**
  * Groupes de l'arbre (`box_groups`, Q4 · B) ; vide sans groupement.
@@ -2709,9 +2715,25 @@ total: number,
  */
 hits: Array<Array<number>>,
 /**
+ * Ajout (M8b, tour 1) : place de chaque occurrence de `hits` (même ordre).
+ */
+places: Array<BoxPlace>,
+/**
  * Plus de `MAX_SEARCH_HITS` occurrences.
  */
 capped: boolean, };
+
+/**
+ * Place d'une boîte trouvée (`box_search`, `box_goto`) : offset dans la portée, fragment
+ * qui la contient (`null` hors de tout fragment listé : `ftyp`, `moov`, `mfra`…) ; son
+ * groupe est celui dont `first..first + count` contient le fragment.
+ */
+export type BoxPlace = { offset: number, fragment: number | null, };
+
+/**
+ * Cible de « Aller à » (`box_goto`) : chemin de la boîte, offset dans la portée, fragment.
+ */
+export type BoxLocation = { path: Array<number>, offset: number, fragment: number | null, };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
@@ -2993,7 +3015,11 @@ export type EmptyWorkspaceRequest = Record<symbol, never>;
  * `boxes` (M8b) : un niveau de l'arbre des boîtes : premier niveau de la portée `scope`
  * (`path` vide) ou filles de la boîte au chemin `path` (au plus `MAX_BOX_PAGE`).
  */
-export type BoxesRequest = { session: SessionId, scope: BoxScopeRef, path: Array<number>, };
+export type BoxesRequest = { session: SessionId, scope: BoxScopeRef, path: Array<number>,
+/**
+ * Ajout (M8b, tour 1) : à partir de la boîte de rang `from` du niveau (absent : 0).
+ */
+from?: number | null, };
 
 /**
  * `box_detail` (M8b) : détail de la boîte au chemin `path` (registre, champs décodés), page
@@ -3044,8 +3070,9 @@ export type FragmentTimelineRequest = { session: SessionId, from_s?: number | nu
 export type BoxGroupsRequest = { session: SessionId, scope: BoxScopeRef, group?: number | null, };
 
 /**
- * `box_goto` (M8b) : chemin de la boîte la plus profonde qui contient l'offset, ou du `moof`
- * du fragment qui contient l'instant ; `null` hors de la portée ou des fragments.
+ * `box_goto` (M8b) : chemin et place (offset, fragment) de la boîte la plus profonde qui
+ * contient l'offset, ou du `moof` du fragment qui contient l'instant ; `null` hors de la
+ * portée ou des fragments.
  */
 export type BoxGotoRequest = { session: SessionId, scope: BoxScopeRef, target: BoxTarget, };
 
@@ -3130,7 +3157,7 @@ export type EngineMethods = {
   interleave: { request: InterleaveRequest, response: Reply<Interleave> },
   fragment_timeline: { request: FragmentTimelineRequest, response: Reply<FragmentTimeline> },
   box_groups: { request: BoxGroupsRequest, response: Reply<BoxGroups> },
-  box_goto: { request: BoxGotoRequest, response: Reply<Array<number> | null> },
+  box_goto: { request: BoxGotoRequest, response: Reply<BoxLocation | null> },
   box_search: { request: BoxSearchRequest, response: Reply<BoxSearchPage> },
 };
 

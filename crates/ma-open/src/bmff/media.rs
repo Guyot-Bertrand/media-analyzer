@@ -102,9 +102,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ma_bmff::{
-    Boundary, CodecConfig, EventSample, Finding, Fragment, FragmentChecker, FragmentReader, Limits,
-    ReadError, Sample, SampleBudget, SampleTables, Timeline, Track, parse_event_sample,
-    parse_movie, read_tree, sample_tables, to_90k,
+    Boundary, BoxState, ByteSource, CodecConfig, EventSample, Finding, Fragment, FragmentChecker,
+    FragmentReader, Limits, ReadError, Sample, SampleBudget, SampleTables, Timeline, Track,
+    parse_event_sample, parse_movie, read_tree, sample_tables, to_90k, top_level,
 };
 use ma_core::{
     Alignment, AuSource, Codec, Discontinuities, Family, Message, MessageSink, Param, PictureType,
@@ -1495,6 +1495,7 @@ impl Pass<'_> {
         let mut capped = false;
         let mut cur = SegCursor::default();
         let mut seen_styp = false;
+        let mut tops = TopRanks::new(table.is_none());
         loop {
             self.check()?;
             let Some(end) = cur.enter(table.as_deref(), from, len) else {
@@ -1550,7 +1551,8 @@ impl Pass<'_> {
                 checker.declare();
             }
             self.see_fragment(checker, &frag, at);
-            let row = fragment_row(&frag, period, runs, followers, timelines);
+            let mut row = fragment_row(&frag, period, runs, followers, timelines);
+            tops.rank(&bytes, &frag, frag_end, &mut row, &limits);
             // `emsg` du fragment : v0 rapporté au début de son segment (variante, ou `styp` d'un
             // fichier qui en a : segment CMAF à morceaux), sinon de son fragment.
             let reference = emsg_reference(&frag, runs, followers, timelines);
@@ -2302,6 +2304,80 @@ fn fragment_row(
             .and_then(|t| t.samples.first())
             .is_some_and(|x| x.sync),
         sidx: !frag.sidx.is_empty(),
+        ranks: None,
+        moof_rank: None,
+    }
+}
+
+/// En-têtes de 1er niveau lus par lots pour ranger les fragments.
+const RANK_BATCH: u32 = 1024;
+
+/// Rangs de 1er niveau des fragments d'un fichier (pas d'une variante) : parcours des en-têtes
+/// d'une boîte à la suivante, au fil des fragments (en-têtes seulement, jamais la charge d'un
+/// `mdat`) ; abandonné au 1er écart (boîte à cheval sur un fragment, en-tête illisible, plus
+/// de `max_boxes` boîtes), les fragments suivants n'ont pas de rang.
+struct TopRanks {
+    pos: u64,
+    rank: u32,
+    ok: bool,
+}
+
+impl TopRanks {
+    /// Parcours d'un fichier (`ok`), ou aucun rang (variante).
+    fn new(ok: bool) -> TopRanks {
+        TopRanks {
+            pos: 0,
+            rank: 0,
+            ok,
+        }
+    }
+
+    /// Rangs de `frag` (qui finit à `end`) dans `row`.
+    fn rank(
+        &mut self,
+        src: &dyn ByteSource,
+        frag: &Fragment,
+        end: u64,
+        row: &mut FragmentRow,
+        limits: &Limits,
+    ) {
+        let first = self.to(src, frag.range.start, limits);
+        row.moof_rank = self.to(src, frag.moof_offset, limits);
+        row.ranks = first.zip(self.to(src, end, limits)).map(|(a, b)| a..b);
+    }
+
+    /// Rang de la boîte de 1er niveau à `target` (ou de la suivante si `target` est la fin de
+    /// la source) ; `None` si le parcours ne tombe pas sur `target`.
+    fn to(&mut self, src: &dyn ByteSource, target: u64, limits: &Limits) -> Option<u32> {
+        if target < self.pos {
+            self.ok = false;
+        }
+        let len = src.len();
+        while self.ok && self.pos < target {
+            let Ok(list) = top_level(src, self.pos..target, RANK_BATCH, limits) else {
+                self.ok = false;
+                break;
+            };
+            if list.is_empty() {
+                self.ok = false;
+            }
+            for (h, st) in list {
+                let end = h.end();
+                if (end > target && target < len)
+                    || matches!(st, BoxState::Invalid { .. })
+                    || end <= self.pos
+                {
+                    self.ok = false;
+                    break;
+                }
+                self.pos = end.min(target);
+                self.rank = self.rank.saturating_add(1);
+            }
+            if self.rank >= limits.max_boxes {
+                self.ok = false;
+            }
+        }
+        self.ok.then_some(self.rank)
     }
 }
 

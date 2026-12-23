@@ -134,6 +134,30 @@ pub struct BoxGroupView {
     pub first: u32,
     pub count: u32,
     pub led: Option<Severity>,
+    /// Ajout (M8b, tour 1) : rangs de 1er niveau (portée `file`) de ses boîtes,
+    /// `first_rank..end_rank` : page de l'arbre du groupe par `boxes` (`from` = `first_rank`) ;
+    /// `null` si ses fragments ne sont pas rangés.
+    pub first_rank: Option<u32>,
+    pub end_rank: Option<u32>,
+}
+
+/// Place d'une boîte trouvée (`box_search`, `box_goto`) : offset dans la portée, fragment
+/// qui la contient (`null` hors de tout fragment listé : `ftyp`, `moov`, `mfra`…) ; son
+/// groupe est celui dont `first..first + count` contient le fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxPlace {
+    #[ts(type = "number")]
+    pub offset: u64,
+    pub fragment: Option<u32>,
+}
+
+/// Cible de « Aller à » (`box_goto`) : chemin de la boîte, offset dans la portée, fragment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxLocation {
+    pub path: Vec<u32>,
+    #[ts(type = "number")]
+    pub offset: u64,
+    pub fragment: Option<u32>,
 }
 
 /// Groupes de l'arbre (`box_groups`, Q4 · B) ; vide sans groupement.
@@ -162,6 +186,8 @@ pub struct BoxSearchPage {
     pub total: u32,
     /// Chemins des occurrences `from..from + SEARCH_PAGE`, ordre du fichier.
     pub hits: Vec<Vec<u32>>,
+    /// Ajout (M8b, tour 1) : place de chaque occurrence de `hits` (même ordre).
+    pub places: Vec<BoxPlace>,
     /// Plus de `MAX_SEARCH_HITS` occurrences.
     pub capped: bool,
 }

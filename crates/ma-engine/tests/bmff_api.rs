@@ -80,7 +80,11 @@ fn all_ids(n: &StructureNode, out: &mut Vec<String>) {
 }
 
 fn boxes(t: &TestEngine, s: SessionId, scope: BoxScopeRef, path: &[u32]) -> BoxPage {
-    value(t, t.boxes(s, scope, path.to_vec()), JobResult::into_boxes)
+    value(
+        t,
+        t.boxes(s, scope, path.to_vec(), None),
+        JobResult::into_boxes,
+    )
 }
 
 /// Rang de la 1re boîte de type `kind` d'une page.
@@ -594,7 +598,10 @@ fn boxes_bounded_and_cancellable() {
     assert!(page.truncated);
     assert_eq!(page.boxes.len(), MAX_BOX_PAGE as usize);
     // Réponse tout de suite, ou différée et annulable en moins de 500 ms.
-    match t.boxes(s, BoxScopeRef::File, Vec::new()).expect("boxes") {
+    match t
+        .boxes(s, BoxScopeRef::File, Vec::new(), None)
+        .expect("boxes")
+    {
         Reply::Ready { .. } => {}
         Reply::Deferred { job, .. } => {
             let t0 = Instant::now();

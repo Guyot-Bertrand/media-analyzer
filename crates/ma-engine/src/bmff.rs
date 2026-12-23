@@ -24,9 +24,9 @@ use crate::api::{
     RequestField, SegmentPage, SegmentStateName, SegmentView, StreamKindName, UnsupportedReason,
 };
 use crate::api::{
-    BoxGroupKind, BoxGroupView, BoxGroups, BoxMap, BoxMapBlock, BoxSearchPage, BoxTarget,
-    FragmentAggregate, FragmentBlock, FragmentTimeline, INTERLEAVE_SLICE_S, Interleave,
-    InterleaveSlice,
+    BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock, BoxPlace,
+    BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline,
+    INTERLEAVE_SLICE_S, Interleave, InterleaveSlice,
 };
 use crate::convert;
 
@@ -137,12 +137,12 @@ fn box_view(e: BoxEntry) -> BoxView {
 pub(crate) fn boxes(
     media: &dyn MediaFile,
     s: BoxScopeRef,
-    path: &[u32],
+    (path, from): (&[u32], u32),
     cancel: &AtomicBool,
 ) -> Result<BoxPage, ApiError> {
     let b = bmff_of(media)?;
     let (list, truncated) = b
-        .boxes(scope(s), path, MAX_BOX_PAGE, cancel)
+        .boxes_from(scope(s), path, from, MAX_BOX_PAGE, cancel)
         .map_err(box_error)?;
     Ok(BoxPage {
         boxes: list.into_iter().map(box_view).collect(),
@@ -473,7 +473,13 @@ pub(crate) fn segment_boxes(
     if media.bmff().is_none() {
         return Ok(None);
     }
-    boxes(media, BoxScopeRef::Segment { index: segment }, &[], cancel).map(Some)
+    boxes(
+        media,
+        BoxScopeRef::Segment { index: segment },
+        (&[], 0),
+        cancel,
+    )
+    .map(Some)
 }
 
 // ------------------------------------------------------------------ onglet Boîtes (Tâche 17b)
@@ -599,6 +605,8 @@ pub(crate) fn box_groups(
                 first: g.first,
                 count: g.count,
                 led: g.fault.map(convert::severity),
+                first_rank: g.first_rank,
+                end_rank: g.end_rank,
             })
             .collect(),
     })
@@ -610,14 +618,19 @@ pub(crate) fn box_goto(
     s: BoxScopeRef,
     target: BoxTarget,
     cancel: &AtomicBool,
-) -> Result<Option<Vec<u32>>, ApiError> {
+) -> Result<Option<BoxLocation>, ApiError> {
     let t = match target {
         BoxTarget::Offset { offset } => GotoTarget::Offset(offset),
         BoxTarget::Time { time_s } => GotoTarget::Time(time_s),
     };
-    bmff_of(media)?
+    Ok(bmff_of(media)?
         .box_goto(scope(s), t, cancel)
-        .map_err(box_error)
+        .map_err(box_error)?
+        .map(|l| BoxLocation {
+            path: l.path,
+            offset: l.place.offset,
+            fragment: l.place.fragment,
+        }))
 }
 
 /// Recherche des boîtes (`Engine::box_search`).
@@ -633,6 +646,14 @@ pub(crate) fn box_search(
     Ok(BoxSearchPage {
         total: p.total,
         hits: p.hits,
+        places: p
+            .places
+            .into_iter()
+            .map(|x| BoxPlace {
+                offset: x.offset,
+                fragment: x.fragment,
+            })
+            .collect(),
         capped: p.capped,
     })
 }

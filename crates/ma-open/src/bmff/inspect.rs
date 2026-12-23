@@ -425,6 +425,44 @@ pub(super) fn level(
     }
 }
 
+/// En-têtes de 1er niveau lus par lot pour atteindre un rang.
+const SKIP_BATCH: u32 = 1024;
+
+/// `max` boîtes de 1er niveau de `src` à partir du rang `from`, en partant de la boîte de rang
+/// `start.1` à l'offset `start.0` (`(0, 0)` : le début) ; vide au-delà de la dernière.
+fn top_page(
+    src: &dyn ByteSource,
+    start: (u64, u32),
+    from: u32,
+    max: u32,
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<Vec<(BoxHeader, BoxState)>, ReadError> {
+    let len = src.len();
+    let (mut pos, mut rank) = start;
+    while rank < from {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ReadError::Cancelled);
+        }
+        let batch = top_level(src, pos..len, (from - rank).min(SKIP_BATCH), limits)?;
+        if batch.is_empty() {
+            return Ok(Vec::new());
+        }
+        for (h, st) in batch {
+            let next = h.end().min(len);
+            if next <= pos || matches!(st, BoxState::Invalid { .. }) {
+                return Ok(Vec::new());
+            }
+            pos = next;
+            rank += 1;
+        }
+        if rank >= limits.max_boxes {
+            return Ok(Vec::new());
+        }
+    }
+    top_level(src, pos..len, max, limits)
+}
+
 /// Boîte au chemin `path` ; `None` si un rang manque.
 pub(super) fn resolve(
     src: &dyn ByteSource,
@@ -812,6 +850,24 @@ impl BmffMedia {
         max: u32,
         cancel: &AtomicBool,
     ) -> Result<(Vec<BoxEntry>, bool), BoxError> {
+        self.boxes_from(scope, path, 0, max, cancel)
+    }
+
+    /// Comme [`Self::boxes`], à partir de la boîte de rang `from` du niveau (page suivante du
+    /// 1er niveau d'un fMP4 au-delà de [`MAX_LIST`], page d'un groupe, `mfra` final) ; au 1er
+    /// niveau de la portée fichier, le parcours part du dernier fragment rangé avant `from`
+    /// (en-têtes seulement, annulable). Vide au-delà de la dernière boîte.
+    ///
+    /// # Errors
+    /// [`BoxError`].
+    pub fn boxes_from(
+        &self,
+        scope: BoxScope,
+        path: &[u32],
+        from: u32,
+        max: u32,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<BoxEntry>, bool), BoxError> {
         let range = self.scope_range(scope)?;
         let raw = self.raw();
         let mut bytes = BmffBytes::new(raw, cancel);
@@ -836,8 +892,25 @@ impl BmffMedia {
             return Ok((Vec::new(), false));
         }
         let max = max.min(MAX_LIST);
-        let mut list = level(&win, parent.as_ref(), max.saturating_add(1), limits)
-            .map_err(|e| read_err(&bytes, &e))?;
+        let mut list = match (&parent, from) {
+            (_, 0) => level(&win, parent.as_ref(), max.saturating_add(1), limits),
+            (None, _) => {
+                let start = if scope == BoxScope::File {
+                    self.fragments_list().seek_rank(from).unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
+                top_page(&win, start, from, max.saturating_add(1), limits, cancel)
+            }
+            (Some(p), _) => {
+                let want = from.saturating_add(max).saturating_add(1);
+                level(&win, Some(p), want, limits).map(|mut l| {
+                    l.drain(..l.len().min(from as usize));
+                    l
+                })
+            }
+        }
+        .map_err(|e| read_err(&bytes, &e))?;
         let truncated = list.len() > max as usize;
         list.truncate(max as usize);
         let owner = parent.as_ref().map(|p| p.header.kind);
@@ -852,7 +925,7 @@ impl BmffMedia {
             let note = note_of(&win, &header).map_err(|e| read_err(&bytes, &e))?;
             let fault = mark.map(|m| m.severity);
             let mut p = path.to_vec();
-            p.push(u32::try_from(i).unwrap_or(u32::MAX));
+            p.push(u32::try_from(i).map_or(u32::MAX, |i| from.saturating_add(i)));
             out.push(BoxEntry {
                 path: p,
                 has_children: has_children(&header, &state, depth, owner, limits),

@@ -35,7 +35,9 @@ use super::{
     SegmentPage, VariantsSummary, WorkspaceUsageView,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
-use super::{BoxGroups, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave};
+use super::{
+    BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
+};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -635,8 +637,12 @@ pub struct BoxesRequest {
     pub session: SessionId,
     pub scope: BoxScopeRef,
     pub path: Vec<u32>,
+    /// Ajout (M8b, tour 1) : à partir de la boîte de rang `from` du niveau (absent : 0).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub from: Option<u32>,
 }
-request!(BoxesRequest, boxes -> Reply<BoxPage>, |r| (r.session, r.scope, r.path));
+request!(BoxesRequest, boxes -> Reply<BoxPage>, |r| (r.session, r.scope, r.path, r.from));
 
 /// `box_detail` (M8b) : détail de la boîte au chemin `path` (registre, champs décodés), page
 /// `from..from + count` de sa table d'entrées (`count` ≤ `MAX_BOX_ENTRIES`).
@@ -745,8 +751,9 @@ request!(
     |r| (r.session, r.scope, r.group)
 );
 
-/// `box_goto` (M8b) : chemin de la boîte la plus profonde qui contient l'offset, ou du `moof`
-/// du fragment qui contient l'instant ; `null` hors de la portée ou des fragments.
+/// `box_goto` (M8b) : chemin et place (offset, fragment) de la boîte la plus profonde qui
+/// contient l'offset, ou du `moof` du fragment qui contient l'instant ; `null` hors de la
+/// portée ou des fragments.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 pub struct BoxGotoRequest {
     pub session: SessionId,
@@ -755,7 +762,7 @@ pub struct BoxGotoRequest {
 }
 request!(
     BoxGotoRequest,
-    box_goto -> Reply<Option<Vec<u32>>>,
+    box_goto -> Reply<Option<BoxLocation>>,
     |r| (r.session, r.scope, r.target)
 );
 

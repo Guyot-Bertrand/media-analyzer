@@ -76,8 +76,9 @@ use super::{
     Mp4Untracked,
 };
 use super::{
-    BoxGroupKind, BoxGroupView, BoxGroups, BoxMap, BoxMapBlock, BoxSearchPage, BoxTarget,
-    FragmentAggregate, FragmentBlock, FragmentTimeline, Interleave, InterleaveSlice,
+    BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock, BoxPlace,
+    BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline, Interleave,
+    InterleaveSlice,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -339,6 +340,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     BoxGroups,
     BoxTarget,
     BoxSearchPage,
+    BoxPlace,
+    BoxLocation,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,

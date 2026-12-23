@@ -81,7 +81,11 @@ fn write(t: &TestEngine, name: &str, bytes: &[u8]) -> std::path::PathBuf {
 }
 
 fn boxes(t: &TestEngine, s: SessionId, scope: BoxScopeRef, path: &[u32]) -> BoxPage {
-    value(t, t.boxes(s, scope, path.to_vec()), JobResult::into_boxes)
+    value(
+        t,
+        t.boxes(s, scope, path.to_vec(), None),
+        JobResult::into_boxes,
+    )
 }
 
 fn rank(page: &BoxPage, kind: &str) -> u32 {
@@ -599,7 +603,7 @@ fn box_goto_offset_and_time() {
     let s = indexed_in(&t, &path);
     let file = BoxScopeRef::File;
     let goto = |s: SessionId, target: BoxTarget| {
-        value(&t, t.box_goto(s, file, target), JobResult::into_box_goto)
+        value(&t, t.box_goto(s, file, target), JobResult::into_box_goto).map(|l| l.path)
     };
     let (stsz_at, _) = find_boxes(
         &bytes,
@@ -769,4 +773,193 @@ fn box_search_cancellable() {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ arbre groupé (tour 1)
+
+fn boxes_from(t: &TestEngine, s: SessionId, path: &[u32], from: u32) -> BoxPage {
+    value(
+        t,
+        t.boxes(s, BoxScopeRef::File, path.to_vec(), Some(from)),
+        JobResult::into_boxes,
+    )
+}
+
+/// 1 100 fragments d'une image de 4 s (`styp`, `moof`, `mdat`) puis un `mfra` (son offset),
+/// indexé.
+fn long_with_mfra(t: &TestEngine) -> (Vec<u8>, u64, SessionId) {
+    let mut bytes = fmp4_with(1_100, 1, 360_000, true);
+    let mfra_at = bytes.len() as u64;
+    bytes.extend([0, 0, 0, 24, b'm', b'f', b'r', b'a']);
+    bytes.extend([0, 0, 0, 16, b'm', b'f', b'r', b'o', 0, 0, 0, 0, 0, 0, 0, 24]);
+    let path = write(t, "long_mfra.mp4", &bytes);
+    let s = indexed_in(t, &path);
+    (bytes, mfra_at, s)
+}
+
+/// Arbre groupé constructible : plages de rangs des groupes, occurrences de la recherche
+/// placées (offset, fragment), 1er niveau listé au-delà de `MAX_LIST` (`mfra` final).
+#[ma_trace::covers("UI.BOX.01")]
+#[test]
+fn grouped_tree_places_hits_beyond_rank_2000() {
+    let t = engine_with_ffmpeg();
+    let (bytes, mfra_at, s) = long_with_mfra(&t);
+    let file = BoxScopeRef::File;
+    let top = boxes(&t, s, file, &[]);
+    assert!(top.truncated, "plus de 2 000 boîtes de 1er niveau");
+    // Groupes : rangs de 1er niveau `first_rank..end_rank` (`ftyp`, `moov`, puis 3 par fragment).
+    let g = value(&t, t.box_groups(s, file, None), JobResult::into_box_groups);
+    let ranks: Vec<(Option<u32>, Option<u32>)> = g
+        .groups
+        .iter()
+        .map(|x| (x.first_rank, x.end_rank))
+        .collect();
+    assert_eq!(
+        ranks,
+        [
+            (Some(2), Some(2 + 900 * 3)),
+            (Some(2 + 900 * 3), Some(2 + 1_100 * 3))
+        ]
+    );
+    // Sous-groupes : plages incluses.
+    let sub = value(
+        &t,
+        t.box_groups(s, file, Some(1)),
+        JobResult::into_box_groups,
+    );
+    assert_eq!(sub.groups[0].first_rank, Some(2 + 900 * 3));
+    assert_eq!(sub.groups[1].end_rank, Some(2 + 1_100 * 3));
+    // Après le dernier groupe : le `mfra`, listé à partir de son rang.
+    let tail = boxes_from(&t, s, &[], 2 + 1_100 * 3);
+    assert!(!tail.truncated);
+    let kinds: Vec<(&str, &[u32], u64)> = tail
+        .boxes
+        .iter()
+        .map(|b| (b.kind.as_str(), b.path.as_slice(), b.offset))
+        .collect();
+    assert_eq!(kinds, [("mfra", &[2 + 1_100 * 3][..], mfra_at)]);
+    // Recherche `tfdt` : occurrence 1 000 (fragment 1 000, rang 3 003), placée.
+    let page = value(
+        &t,
+        t.box_search(s, file, Some("tfdt".to_owned()), false, 1_000),
+        JobResult::into_box_search,
+    );
+    assert_eq!(page.total, 1_100);
+    assert_eq!(page.places.len(), page.hits.len());
+    let hit = &page.hits[0];
+    let place = page.places[0];
+    assert_eq!(hit[0], 2 + 1_000 * 3 + 1, "{hit:?}");
+    assert_eq!(place.fragment, Some(1_000));
+    let tfdts = find_boxes(&bytes, &[*b"moof", *b"traf", *b"tfdt"]);
+    assert_eq!(place.offset, tfdts[1_000].0 as u64);
+    // Son groupe (par le fragment), puis l'arbre : page du groupe, puis le chemin.
+    let group = g
+        .groups
+        .iter()
+        .find(|x| (x.first..x.first + x.count).contains(&1_000))
+        .unwrap();
+    assert_eq!(group.index, 1);
+    let (first_rank, end_rank) = (group.first_rank.unwrap(), group.end_rank.unwrap());
+    assert!((first_rank..end_rank).contains(&hit[0]));
+    let page_of_group = boxes_from(&t, s, &[], first_rank);
+    assert_eq!(page_of_group.boxes[0].path, vec![first_rank]);
+    let moof = page_of_group
+        .boxes
+        .iter()
+        .find(|x| x.path == [hit[0]])
+        .expect("moof de l'occurrence dans la page du groupe");
+    assert_eq!(moof.kind, "moof");
+    assert_eq!(kind_at(&t, s, file, hit), ("tfdt".to_owned(), place.offset));
+    // Le `mfra` est aussi trouvé par la recherche, hors de tout fragment.
+    let m = value(
+        &t,
+        t.box_search(s, file, Some("mfra".to_owned()), false, 0),
+        JobResult::into_box_search,
+    );
+    assert_eq!(m.hits, [vec![2 + 1_100 * 3]]);
+    assert_eq!(m.places[0].offset, mfra_at);
+    assert_eq!(m.places[0].fragment, None);
+}
+
+/// « Aller à » placé : un instant du 2e groupe (rang retenu à l'indexation), un offset dans un
+/// `mdat` au-delà du rang 2 000, dans le `mfra` final.
+#[ma_trace::covers("UI.BOX.01")]
+#[test]
+fn grouped_tree_goto_places_target() {
+    let t = engine_with_ffmpeg();
+    let (bytes, mfra_at, s) = long_with_mfra(&t);
+    let file = BoxScopeRef::File;
+    let moofs = find_boxes(&bytes, &[*b"moof"]);
+    let tl = value(
+        &t,
+        t.fragment_timeline(s, None, None),
+        JobResult::into_fragment_timeline,
+    );
+    let time_s = tl.blocks[1_050].tfdt_s.unwrap() + 0.5;
+    let at = value(
+        &t,
+        t.box_goto(s, file, BoxTarget::Time { time_s }),
+        JobResult::into_box_goto,
+    )
+    .expect("cible");
+    assert_eq!(at.fragment, Some(1_050));
+    assert_eq!(at.path, vec![2 + 1_050 * 3 + 1]);
+    assert_eq!(at.offset, moofs[1_050].0 as u64);
+    let mdats = find_boxes(&bytes, &[*b"mdat"]);
+    let at = value(
+        &t,
+        t.box_goto(
+            s,
+            file,
+            BoxTarget::Offset {
+                offset: mdats[1_099].0 as u64 + 9,
+            },
+        ),
+        JobResult::into_box_goto,
+    )
+    .expect("cible");
+    assert_eq!(at.path, vec![2 + 1_099 * 3 + 2]);
+    assert_eq!(
+        (at.offset, at.fragment),
+        (mdats[1_099].0 as u64, Some(1_099))
+    );
+    let at = value(
+        &t,
+        t.box_goto(
+            s,
+            file,
+            BoxTarget::Offset {
+                offset: mfra_at + 10,
+            },
+        ),
+        JobResult::into_box_goto,
+    )
+    .expect("cible");
+    assert_eq!(at.path, vec![2 + 1_100 * 3, 0]);
+    assert_eq!((at.offset, at.fragment), (mfra_at + 8, None));
+}
+
+/// Carte des boîtes d'un segment (pas le 1er) qui finit par une boîte de taille 64 bits
+/// `u64::MAX` : plages bornées à la portée, sans débordement.
+#[test]
+fn box_map_huge_box_in_later_segment() {
+    let fx = HlsFixture::build(&HlsSpec::fmp4("hls_cmaf", 1, 3));
+    let seg = fx.dir().join(fx.segment(0, 2));
+    let mut bytes = std::fs::read(&seg).unwrap();
+    bytes.extend([0, 0, 0, 1, b'f', b'r', b'e', b'e']);
+    bytes.extend(u64::MAX.to_be_bytes());
+    bytes.extend([0u8; 32]);
+    std::fs::write(&seg, &bytes).unwrap();
+    let t = engine_with_ffmpeg();
+    let id = t.open(&fx.dir().join(fx.master()), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(id));
+    let s = t.analyze_variant(id, Some(0)).expect("analyze_variant");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let scope = BoxScopeRef::Segment { index: 2 };
+    let map = value(&t, t.box_map(s, scope, Vec::new()), JobResult::into_box_map);
+    let free = map.top.last().expect("boîtes");
+    assert_eq!(free.kind, "free");
+    assert_eq!(free.offset, (bytes.len() - 48) as u64);
+    assert_eq!(map.total, bytes.len() as u64);
 }

@@ -52,6 +52,12 @@ pub struct FragmentRow {
     pub rap: bool,
     /// Un `sidx` précède le `moof`.
     pub sidx: bool,
+    /// Rangs de 1er niveau (portée fichier) de ses boîtes, de la 1re de `range` à la dernière
+    /// (fin exclue) ; `None` pour une variante, ou si le 1er niveau ne se lit pas d'une boîte à
+    /// la suivante jusqu'à lui (ni pour les fragments qui suivent).
+    pub ranks: Option<Range<u32>>,
+    /// Rang de 1er niveau de son `moof` (mêmes conditions).
+    pub moof_rank: Option<u32>,
 }
 
 /// Liste des fragments, lisible pendant l'indexation (voir le module).
@@ -116,6 +122,26 @@ impl FragmentList {
         (offset < r.range.end).then_some(r.index)
     }
 
+    /// Point de départ d'un parcours du 1er niveau vers le rang `rank` : début et 1er rang du
+    /// dernier fragment rangé qui commence au plus à `rank` ; `None` avant le 1er.
+    #[must_use]
+    pub fn seek_rank(&self, rank: u32) -> Option<(u64, u32)> {
+        let rows = self.read();
+        let k = rows.partition_point(|r| r.ranks.as_ref().is_some_and(|x| x.start <= rank));
+        let r = rows.get(k.checked_sub(1)?)?;
+        Some((r.range.start, r.ranks.as_ref()?.start))
+    }
+
+    /// Point de départ d'un parcours du 1er niveau vers l'offset `offset` : début et 1er rang
+    /// du dernier fragment rangé qui commence au plus à `offset` ; `None` avant le 1er.
+    #[must_use]
+    pub fn seek_offset(&self, offset: u64) -> Option<(u64, u32)> {
+        let rows = self.read();
+        let k = rows.partition_point(|r| r.ranks.is_some() && r.range.start <= offset);
+        let r = rows.get(k.checked_sub(1)?)?;
+        Some((r.range.start, r.ranks.as_ref()?.start))
+    }
+
     /// Ajoute `row` ; faux si la borne est atteinte (ligne non gardée).
     pub(crate) fn push(&self, row: FragmentRow) -> bool {
         let mut rows = self.rows.write().unwrap_or_else(PoisonError::into_inner);
@@ -149,7 +175,27 @@ mod tests {
             tfdt: true,
             rap: true,
             sidx: false,
+            ranks: Some(index * 3..index * 3 + 3),
+            moof_rank: Some(index * 3 + 1),
         }
+    }
+
+    #[test]
+    fn seek_by_rank_and_offset() {
+        let list = FragmentList::with_cap(10);
+        assert_eq!(list.seek_rank(5), None);
+        assert!(list.push(row(0, 100..200)));
+        assert!(list.push(row(1, 200..300)));
+        let mut unranked = row(2, 300..400);
+        unranked.ranks = None;
+        assert!(list.push(unranked));
+        assert_eq!(list.seek_rank(0), Some((100, 0)));
+        assert_eq!(list.seek_rank(2), Some((100, 0)));
+        assert_eq!(list.seek_rank(3), Some((200, 3)));
+        assert_eq!(list.seek_rank(1_000), Some((200, 3)));
+        assert_eq!(list.seek_offset(99), None);
+        assert_eq!(list.seek_offset(250), Some((200, 3)));
+        assert_eq!(list.seek_offset(350), Some((200, 3)));
     }
 
     #[test]
