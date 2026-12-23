@@ -239,7 +239,8 @@ pub struct Mp4Summary {
     /// la limite de pistes) ; `None` s'il n'y en a pas.
     pub untracked: Option<Mp4Untracked>,
     /// Ajout v1 (M8b, Tâche 18) : disposition des boîtes de premier niveau du fichier ; absent
-    /// pour une variante ou un fragment seul.
+    /// pour un fragment seul (aucun `moov`) ; d'une variante fMP4, celle de sa ressource lue
+    /// (segment d'initialisation en tête : son `moov`, aucun `mdat` compté).
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<Mp4Layout>,

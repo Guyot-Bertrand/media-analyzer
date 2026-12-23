@@ -2616,7 +2616,8 @@ export type Mp4Summary = { kind: BmffKindName, tracks: Array<Mp4TrackRow>, fragm
 untracked: Mp4Untracked | null,
 /**
  * Ajout v1 (M8b, Tâche 18) : disposition des boîtes de premier niveau du fichier ; absent
- * pour une variante ou un fragment seul.
+ * pour un fragment seul (aucun `moov`) ; d'une variante fMP4, celle de sa ressource lue
+ * (segment d'initialisation en tête : son `moov`, aucun `mdat` compté).
  */
 layout?: Mp4Layout | null, };
 
