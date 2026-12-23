@@ -62,14 +62,11 @@ export function SegmentsView({ compact = false, root = null }: { compact?: boole
   const timeline = source === "cmaf" || source === "fmp4";
   const timelineFolded = useApp((s) => s.prefs.timelineFolded);
   const foldTimeline = useCallback(() => store.getState().updatePrefs({ timelineFolded: !store.getState().prefs.timelineFolded }), [store]);
+  // Ligne mise en évidence sur la frise : la ligne active de la table (choisie dans la table, ou par
+  // un clic sur la frise, qui la rend active).
   const [picked, setPicked] = useState<{ session: number | null; row: number } | null>(null);
-  const pickRow = useCallback(
-    (row: number) => {
-      setPicked({ session, row });
-      store.getState().showSegments("segments", row);
-    },
-    [store, session],
-  );
+  const pickRow = useCallback((row: number) => store.getState().showSegments("segments", row), [store]);
+  const onActiveRow = useCallback((row: number) => setPicked({ session, row }), [session]);
   if (session === null) return null;
 
   const select = (tab: SegmentsSubtab): void => setChosen({ session, tab });
@@ -134,6 +131,7 @@ export function SegmentsView({ compact = false, root = null }: { compact?: boole
             onTotal={onSegments}
             reveal={target?.sub === "segments" ? target : null}
             onRevealed={served}
+            onActiveRow={onActiveRow}
           />
         )}
         {sub === "events" && (

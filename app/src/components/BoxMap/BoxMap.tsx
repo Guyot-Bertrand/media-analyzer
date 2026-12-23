@@ -10,7 +10,7 @@
 // boîtes chacun (`truncated` dit la coupe) ; `interleave` rend des tranches de `INTERLEAVE_SLICE_S`
 // (G2, MP4 non fragmenté, jamais en largeur de portable). Rien n'est lu tant que la carte est repliée.
 import { MAX_BOX_PAGE, type BoxMap as BoxMapValue, type BoxMapBlock, type BoxScopeRef, type Interleave, type SessionId } from "@contract";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure, isAbort } from "../../api/errors";
 import { formatHex } from "../../format/pid";
 import { formatBytes, formatInt } from "../../i18n/format";
@@ -144,12 +144,15 @@ export function BoxMap({ session, scope, name, mode = "band", compact = false, i
   const current = read !== null && read.scope === scopeKey ? read : null;
   const map = current?.map ?? null;
 
-  // Entrelacement (G2) : une lecture par session.
+  // Entrelacement (G2) : une lecture réussie par session ; un échec se relit (« Réessayer », ou en
+  // dépliant la carte).
   const wantG2 = interleave && !compact && !folded;
   const [g2, setG2] = useState<{ session: SessionId; value: Interleave | null; error: Failure | null } | null>(null);
   const haveG2 = g2 !== null && g2.session === session;
+  const g2Ok = haveG2 && g2.error === null;
+  const [tries, setTries] = useState(0);
   useEffect(() => {
-    if (!wantG2 || haveG2) return;
+    if (!wantG2 || g2Ok) return;
     const ctrl = new AbortController();
     client.query("interleave", { session }, { signal: ctrl.signal }).then(
       (value) => setG2({ session, value, error: null }),
@@ -158,9 +161,60 @@ export function BoxMap({ session, scope, name, mode = "band", compact = false, i
       },
     );
     return () => ctrl.abort();
-  }, [client, session, wantG2, haveG2]);
+  }, [client, session, wantG2, g2Ok, tries]);
 
   const cells = useMemo(() => (map === null ? [] : placeCells(map, chain, full)), [map, chainKey, full]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tabulation itinérante : un seul arrêt pour la carte (la boîte sélectionnée, sinon la 1re de la
+  // bande, ou la dernière parcourue au clavier) ; ← → Début Fin dans une rangée, ↑ ↓ entre rangées,
+  // Entrée ou Espace sélectionne.
+  const [roving, setRoving] = useState<string | null>(null);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const drawnKeys = new Set(cells.map((c) => pathKey(c.block.path)));
+  const selKey = selected === null ? null : pathKey(selected.path);
+  const stop = roving !== null && drawnKeys.has(roving) ? roving : selKey !== null && drawnKeys.has(selKey) ? selKey : cells[0] === undefined ? null : pathKey(cells[0].block.path);
+  const onCellKey = (e: KeyboardEvent<HTMLButtonElement>, c: Cell): void => {
+    const row = cells.filter((k) => k.level === c.level);
+    const i = row.indexOf(c);
+    const centre = c.span.x + c.span.w / 2;
+    const nearest = (list: Cell[]): Cell | undefined =>
+      list.reduce<Cell | undefined>((best, k) => (best === undefined || Math.abs(k.span.x + k.span.w / 2 - centre) < Math.abs(best.span.x + best.span.w / 2 - centre) ? k : best), undefined);
+    let to: Cell | undefined;
+    switch (e.key) {
+      case "ArrowRight":
+        to = row[Math.min(row.length - 1, i + 1)];
+        break;
+      case "ArrowLeft":
+        to = row[Math.max(0, i - 1)];
+        break;
+      case "Home":
+        to = row[0];
+        break;
+      case "End":
+        to = row.at(-1);
+        break;
+      case "ArrowUp":
+        to = cells.find((k) => k.level === c.level - 1 && isPrefix(k.block.path, c.block.path)) ?? nearest(cells.filter((k) => k.level === c.level - 1));
+        break;
+      case "ArrowDown": {
+        const below = cells.filter((k) => k.level === c.level + 1);
+        to = below.find((k) => isPrefix(c.block.path, k.block.path)) ?? nearest(below);
+        break;
+      }
+      case "Enter":
+      case " ":
+        e.preventDefault();
+        onPick([...c.block.path]);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    if (to === undefined) return;
+    const k = pathKey(to.block.path);
+    setRoving(k);
+    buttons.current.get(k)?.focus();
+  };
   const digits = scope.type === "file" ? 8 : 6;
 
   const header = (
@@ -295,7 +349,12 @@ export function BoxMap({ session, scope, name, mode = "band", compact = false, i
             return (
               <button
                 key={k}
+                ref={(el) => {
+                  if (el === null) buttons.current.delete(k);
+                  else buttons.current.set(k, el);
+                }}
                 type="button"
+                tabIndex={k === stop ? 0 : -1}
                 className={cls}
                 style={{ top: yOf(c.level), height: h, left: `${c.span.x}%`, width: `${c.span.w}%` }}
                 title={tip}
@@ -306,7 +365,11 @@ export function BoxMap({ session, scope, name, mode = "band", compact = false, i
                 data-path={k}
                 data-level={c.level}
                 data-onpath={onPath || undefined}
-                onClick={() => onPick([...c.block.path])}
+                onClick={() => {
+                  setRoving(k);
+                  onPick([...c.block.path]);
+                }}
+                onKeyDown={(e) => onCellKey(e, c)}
               >
                 <span className="bm-label" translate="no">
                   {c.block.kind}
@@ -329,7 +392,7 @@ export function BoxMap({ session, scope, name, mode = "band", compact = false, i
           </div>
         </div>
       )}
-      {wantG2 && haveG2 && <Interleaving value={g2.value} error={g2.error} />}
+      {wantG2 && haveG2 && <Interleaving value={g2.value} error={g2.error} onRetry={() => setTries((n) => n + 1)} />}
       {full && (
         <div className="bm-notes">
           {(
@@ -390,7 +453,7 @@ function placeCells(map: BoxMapValue, chain: readonly number[], full: boolean): 
 }
 
 /** Entrelacement des pistes (G2) : une colonne par tranche, hauteur de chaque piste par sa part d'octets. */
-function Interleaving({ value, error }: { value: Interleave | null; error: Failure | null }): JSX.Element {
+function Interleaving({ value, error, onRetry }: { value: Interleave | null; error: Failure | null; onRetry: () => void }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const failureText = useFailureText();
@@ -416,7 +479,10 @@ function Interleaving({ value, error }: { value: Interleave | null; error: Failu
       </div>
       {error !== null ? (
         <p className="bm-status" role="status">
-          {failureText(error).message}
+          {failureText(error).message}{" "}
+          <button type="button" className="bm-retry" onClick={onRetry}>
+            {t("action-retry")}
+          </button>
         </p>
       ) : value === null || value.slices.length === 0 ? (
         <p className="bm-status">{t("boxmap-g2-none")}</p>

@@ -106,4 +106,20 @@ describe("fragment timeline", () => {
     expect(fold).toHaveBeenCalledOnce();
     expect(transport.calls).toHaveLength(0);
   });
+
+  test("fragments without tfdt are said, not placed; with none dated, the band says so", async () => {
+    const t = timeline();
+    const some: Timeline = { blocks: t.blocks.map((b, i) => (i < 2 ? { ...b, tfdt_s: null } : b)), aggregates: [] };
+    let value = some;
+    const transport = new FakeTransport().on("fragment_timeline", (r) => ({ type: "ready", session: r.session, value }));
+    const { unmount } = renderWithApp(<FragmentTimeline session={1} onPick={() => undefined} />, { transport, state: READY });
+    await waitFor(() => expect(frags()).toHaveLength(22));
+    expect(screen.getByTestId("ft-undated")).toHaveTextContent("2 sans tfdt, non placés");
+    unmount();
+    value = { blocks: t.blocks.map((b) => ({ ...b, tfdt_s: null })), aggregates: [] };
+    renderWithApp(<FragmentTimeline session={1} onPick={() => undefined} />, { transport, state: READY });
+    expect(await screen.findByText("Aucun fragment daté")).toBeInTheDocument();
+    expect(frags()).toHaveLength(0);
+    expect(screen.getByTestId("ft-undated")).toHaveTextContent("24 sans tfdt");
+  });
 });

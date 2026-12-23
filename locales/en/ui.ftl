@@ -2429,6 +2429,10 @@ frag-timeline-leg-recon = Reconstructed
 frag-timeline-leg-rap = Access point
 frag-timeline-leg-emsg = emsg
 frag-timeline-leg-fault = Gap or overlap
+frag-timeline-undated = { $count ->
+    [one] { $n } fragment without tfdt, not placed
+   *[other] { $n } fragments without tfdt, not placed
+}
 frag-timeline-none = No dated fragment
 frag-timeline-loading = Reading the timeline…
 frag-timeline-error = Timeline unavailable: { $reason }

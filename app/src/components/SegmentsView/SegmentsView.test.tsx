@@ -512,6 +512,11 @@ describe("fragment timeline band", () => {
     expect(band.compareDocumentPosition(screen.getByTestId("seg-table")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(screen.getAllByTestId("ft-frag")[5] as HTMLElement);
     await waitFor(() => expect(segRow(5)).toHaveAttribute("aria-selected", "true"));
+    const lit = (): (string | undefined)[] => screen.getAllByTestId("ft-frag").filter((f) => f.classList.contains("ft-frag--sel")).map((f) => f.dataset["segment"]);
+    expect(lit()).toEqual(["5"]);
+    // Une autre ligne choisie dans la table : la frise la suit.
+    fireEvent.click(segRow(2));
+    await waitFor(() => expect(lit()).toEqual(["2"]));
     // Sous-onglet Événements : pas de frise.
     fireEvent.click(screen.getByTestId("seg-sub-events"));
     expect(screen.queryByTestId("frag-timeline")).toBeNull();

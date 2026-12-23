@@ -2429,6 +2429,10 @@ frag-timeline-leg-recon = Reconstitué
 frag-timeline-leg-rap = Point d’accès
 frag-timeline-leg-emsg = emsg
 frag-timeline-leg-fault = Trou ou recouvrement
+frag-timeline-undated = { $count ->
+    [one] { $n } sans tfdt, non placé
+   *[other] { $n } sans tfdt, non placés
+}
 frag-timeline-none = Aucun fragment daté
 frag-timeline-loading = Lecture de la frise…
 frag-timeline-error = Frise indisponible : { $reason }

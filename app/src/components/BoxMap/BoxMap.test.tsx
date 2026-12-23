@@ -226,6 +226,52 @@ describe("byte map", () => {
   });
 });
 
+describe("byte map keyboard and retries", () => {
+  test("the band is one tab stop: arrows move along a row, Home and End to its ends, Enter picks", async () => {
+    covers("UI.BOX.01");
+    const pick = vi.fn();
+    renderWithApp(<BoxMap session={1} scope={FILE} name="film.mp4" selected={{ path: [3, 1], hasChildren: true }} onPick={pick} />, { transport: engine(), state: READY });
+    await waitFor(() => expect(cells(1)).toHaveLength(4));
+    // Un seul arrêt de tabulation : la boîte sélectionnée.
+    expect(cells().filter((c) => c.tabIndex === 0).map((c) => c.dataset["path"])).toEqual(["3/1"]);
+    const sel = cellOf("3/1");
+    sel.focus();
+    fireEvent.keyDown(sel, { key: "ArrowRight" });
+    expect(cellOf("3/2")).toHaveFocus();
+    expect(cellOf("3/2").tabIndex).toBe(0);
+    expect(cells().filter((c) => c.tabIndex === 0)).toHaveLength(1);
+    fireEvent.keyDown(cellOf("3/2"), { key: "End" });
+    expect(cellOf("3/3")).toHaveFocus();
+    fireEvent.keyDown(cellOf("3/3"), { key: "ArrowRight" });
+    expect(cellOf("3/3")).toHaveFocus();
+    fireEvent.keyDown(cellOf("3/3"), { key: "Home" });
+    expect(cellOf("3/0")).toHaveFocus();
+    // ↑ : rangée du dessus, sur l'ancêtre ; ↓ : rangée du dessous.
+    fireEvent.keyDown(cellOf("3/0"), { key: "ArrowUp" });
+    expect(cellOf("3")).toHaveFocus();
+    fireEvent.keyDown(cellOf("3"), { key: "ArrowLeft" });
+    expect(cellOf("2")).toHaveFocus();
+    fireEvent.keyDown(cellOf("2"), { key: "Enter" });
+    expect(pick).toHaveBeenLastCalledWith([2]);
+  });
+
+  test("an interleaving failure can be read again", async () => {
+    let fail = true;
+    const transport = engine().on("interleave", (r) => {
+      if (fail) {
+        fail = false;
+        return { type: "internal", message: { id: "err-internal-x", params: [] } };
+      }
+      return { type: "ready", session: r.session, value: SLICES };
+    });
+    renderWithApp(<BoxMap session={1} scope={FILE} name="film.mp4" interleave selected={null} onPick={() => undefined} />, { transport, state: READY });
+    const g2 = await screen.findByTestId("boxmap-g2");
+    fireEvent.click(await within(g2).findByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(within(screen.getByTestId("boxmap-g2")).getAllByTestId("boxmap-slice")).toHaveLength(3));
+    expect(transport.calls.filter((c) => c.method === "interleave")).toHaveLength(2);
+  });
+});
+
 describe("byte map layout", () => {
   test("widths fill the span, each at least the minimum; many boxes share it evenly", () => {
     const l = layoutBlocks([10, 1, 1_000_000, 5], [false, false, true, false], { x: 0, w: 100, min: 2.4, big: 0.36, sqrt: true });

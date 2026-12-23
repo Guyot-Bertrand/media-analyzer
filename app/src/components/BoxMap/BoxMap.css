@@ -121,6 +121,16 @@
   color: var(--text-3);
 }
 
+.bm-retry {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .bm-map {
   position: relative;
   flex: none;

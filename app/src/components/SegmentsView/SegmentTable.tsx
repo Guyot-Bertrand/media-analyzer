@@ -69,6 +69,7 @@ export function SegmentTable({
   onTotal,
   reveal = null,
   onRevealed,
+  onActiveRow,
 }: {
   session: SessionId;
   compact: boolean;
@@ -76,6 +77,8 @@ export function SegmentTable({
   /** Segment demandé ailleurs (rang dans la table, à partir de 0). */
   reveal?: { row: number; nonce: number } | null;
   onRevealed?: () => void;
+  /** Ligne rendue active (clic, clavier, ligne demandée ailleurs) : frise des fragments. */
+  onActiveRow?: (row: number) => void;
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
@@ -142,7 +145,10 @@ export function SegmentTable({
         template={compact ? "48px 64px 96px minmax(120px, 1fr) 96px 84px 72px 72px 64px" : "56px 72px 112px minmax(160px, 1fr) 112px 96px 84px 84px 96px"}
         testid="seg-table"
         active={active}
-        onActive={(i) => setActiveState({ owner, index: i })}
+        onActive={(i) => {
+          setActiveState({ owner, index: i });
+          onActiveRow?.(i);
+        }}
         onOpen={open}
         empty={t("seg-none")}
         reveal={reveal}

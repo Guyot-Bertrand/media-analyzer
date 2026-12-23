@@ -4,7 +4,8 @@
 // rouge, points d'accès, `emsg`, références `sidx`, segments reconstitués hachurés. Au-delà de
 // `MAX_TIMELINE_BLOCKS` fragments, le moteur rend des agrégats, dessinés comme tels (jamais tous les
 // fragments en mémoire). Un clic sur un fragment choisit son segment (sa ligne de la table), ou le
-// fragment d'un fMP4 local (ligne du fragment). Rien n'est lu tant que la frise est repliée.
+// fragment d'un fMP4 local (ligne du fragment). Un fragment sans `tfdt` n'est pas placé : leur nombre
+// est dit en tête. Rien n'est lu tant que la frise est repliée.
 import { MAX_TIMELINE_BLOCKS, type FragmentBlock, type FragmentTimeline as Timeline, type SessionId } from "@contract";
 import { useEffect, useMemo, useState, type JSX } from "react";
 import { asFailure, isAbort } from "../../api/errors";
@@ -97,6 +98,11 @@ export function FragmentTimeline({ session, onPick, selected = null, compact = f
               .join(" · ")}
           </span>
         )}
+        {!folded && view !== null && view.undated > 0 && (
+          <span className="ft-sub" data-testid="ft-undated">
+            {t("frag-timeline-undated", { count: view.undated, n: formatInt(view.undated, l) })}
+          </span>
+        )}
         {!folded && value !== null && value.aggregates.length > 0 && <span className="ft-sub">{t("frag-timeline-aggregated", { n: formatInt(MAX_TIMELINE_BLOCKS, l) })}</span>}
         <span className="ft-spacer" />
         {!folded &&
@@ -114,7 +120,7 @@ export function FragmentTimeline({ session, onPick, selected = null, compact = f
           </p>
         ) : view === null ? (
           <p className="ft-status">{t("frag-timeline-loading")}</p>
-        ) : view.count === 0 && value?.aggregates.length === 0 ? (
+        ) : view.blocks.length === 0 && view.aggs.length === 0 ? (
           <p className="ft-status">{t("frag-timeline-none")}</p>
         ) : (
           <div className="ft-body">
@@ -224,6 +230,8 @@ interface Geometry {
   gaps: number;
   overlaps: number;
   track: number | null;
+  /** Fragments sans `tfdt` : comptés, non placés. */
+  undated: number;
 }
 
 /** Placement en % de la fenêtre couverte (du 1er `tfdt` à la fin du dernier fragment ou agrégat). */
@@ -266,5 +274,5 @@ function geometry(v: Timeline): Geometry {
     gaps += a.gaps;
     overlaps += a.overlaps;
   }
-  return { blocks, aggs, segments, count: v.blocks.length + v.aggregates.reduce((n, a) => n + a.fragments, 0), gaps, overlaps, track: v.blocks[0]?.track ?? null };
+  return { blocks, aggs, segments, count: v.blocks.length + v.aggregates.reduce((n, a) => n + a.fragments, 0), gaps, overlaps, track: v.blocks[0]?.track ?? null, undated: v.blocks.length - dated.length };
 }
