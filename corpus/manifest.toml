@@ -2475,8 +2475,9 @@ codec = "aac"
 samples = 470
 
 # `fmp4_ref` : `mp4_h264_aac` refragmenté sans réencodage (un `moof` par image-clé, `default-base-is-moof`,
-# `sidx` global en tête : un par piste), `mfra` en fin. `mvhd.next_track_ID` porté à 3 (FFmpeg 6.1 écrit en
-# fragmenté le nombre de pistes, 2, défaut hors de propos ici ; de même pour `fmp4_emsg`).
+# `sidx` global en tête : un par piste), `mfra` en fin. `delay_moov` : l'init garde la liste d'édition du MP4 (sans,
+# FFmpeg 6.1 la perd en fragmenté et ramène chaque piste à 0 ; de même pour `fmp4_emsg`). `mvhd.next_track_ID` porté
+# à 3 (FFmpeg 6.1 écrit en fragmenté le nombre de pistes, 2, défaut hors de propos ici ; de même pour `fmp4_emsg`).
 [[file]]
 name = "fmp4_ref"
 file = "fmp4_ref.mp4"
@@ -2492,7 +2493,7 @@ code_modulo = 65536
 features = ["bmff", "fragmented", "closed_gop", "audio"]
 big = false
 derived_from = "mp4_h264_aac"
-fingerprint = "fnv1a64:c486cdac9169e964"
+fingerprint = "fnv1a64:0e459090787eac49"
 
 [[file.track]]
 track_id = 1
@@ -2525,7 +2526,7 @@ code_modulo = 65536
 features = ["bmff", "fragmented", "emsg", "closed_gop", "audio"]
 big = false
 derived_from = "mp4_h264_aac"
-fingerprint = "fnv1a64:a4638fbaf98d1103"
+fingerprint = "fnv1a64:f92130696316ddb2"
 
 [[file.track]]
 track_id = 1

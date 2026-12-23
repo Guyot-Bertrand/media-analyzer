@@ -221,13 +221,13 @@ fn make(e: &Entry, part: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result
         Kind::Fmp4Ref => remux_fragmented(
             &source_path(e, entries, dir)?,
             part,
-            "frag_keyframe+empty_moov+default_base_moof+global_sidx",
+            "frag_keyframe+empty_moov+delay_moov+default_base_moof+global_sidx",
         ),
         Kind::Fmp4Emsg => {
             remux_fragmented(
                 &source_path(e, entries, dir)?,
                 part,
-                "frag_keyframe+empty_moov+default_base_moof+skip_trailer",
+                "frag_keyframe+empty_moov+delay_moov+default_base_moof+skip_trailer",
             )?;
             let mut b = std::fs::read(part)?;
             insert_fragment_emsgs(&mut b, &e.emsg)?;
@@ -297,7 +297,9 @@ fn encode(e: &Entry, part: &Path) -> anyhow::Result<()> {
     run_tool(&mut cmd).map(drop)
 }
 
-/// `source` refragmenté sans réencodage (`-movflags flags`). `FFmpeg` 6.1 écrit alors
+/// `source` refragmenté sans réencodage (`-movflags flags`). Avec `delay_moov`, `FFmpeg` 6.1
+/// garde la liste d'édition de la source dans l'init (sans, il la perd et ramène chaque piste à
+/// 0) : vérifié par [`check_edit_lists`]. `FFmpeg` 6.1 écrit aussi
 /// `mvhd.next_track_ID` = nombre de pistes (2 pour les pistes 1 et 2) : porté au plus grand
 /// `track_ID` + 1 (`fix_next_track_id`), l'entrée doit être propre.
 fn remux_fragmented(source: &Path, part: &Path, flags: &str) -> anyhow::Result<()> {
@@ -826,8 +828,12 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
             if count(b"sidx") != e.track.len() || count(b"moof") == 0 {
                 bail!("un sidx global par piste et des moof attendus ({top:?})");
             }
+            check_edit_lists(e, &view)?;
         }
-        Kind::Fmp4Emsg => check_fragment_emsgs(e, &view)?,
+        Kind::Fmp4Emsg => {
+            check_fragment_emsgs(e, &view)?;
+            check_edit_lists(e, &view)?;
+        }
         Kind::Fmp4Evte => {
             if count(b"moof") != usize::try_from(e.frames / e.gop)? {
                 bail!("un moof par GOP attendu");
@@ -835,6 +841,15 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
         }
         Kind::Cenc => check_cenc(e, &view)?,
         Kind::HlsCmaf | Kind::FragLone => unreachable!(),
+    }
+    Ok(())
+}
+
+/// fMP4 refragmenté : une liste d'édition (`edts/elst`) par piste dans l'init (`delay_moov`).
+fn check_edit_lists(e: &Entry, view: &[u8]) -> anyhow::Result<()> {
+    let elst = bmff::find_boxes(view, &[*b"moov", *b"trak", *b"edts", *b"elst"]).len();
+    if elst != e.track.len() {
+        bail!("une liste d'édition par piste attendue dans l'init ({elst} trouvées)");
     }
     Ok(())
 }
