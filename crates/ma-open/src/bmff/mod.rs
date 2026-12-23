@@ -23,6 +23,7 @@ mod head;
 mod index;
 mod media;
 mod reader;
+mod report;
 mod source;
 mod tracks;
 

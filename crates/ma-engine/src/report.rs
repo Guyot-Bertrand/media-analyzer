@@ -55,6 +55,7 @@ pub(crate) fn family(f: Family) -> FamilyName {
         Family::Tr101290 => FamilyName::Tr101290,
         Family::Syntax => FamilyName::Syntax,
         Family::Hls => FamilyName::Hls,
+        Family::Mp4 => FamilyName::Mp4,
     }
 }
 
@@ -67,6 +68,7 @@ fn store_family(f: FamilyName) -> Family {
         FamilyName::Tr101290 => Family::Tr101290,
         FamilyName::Syntax => Family::Syntax,
         FamilyName::Hls => Family::Hls,
+        FamilyName::Mp4 => Family::Mp4,
     }
 }
 
@@ -337,9 +339,20 @@ impl<'a> Locator<'a> {
 
     fn frame(&mut self, m: &StoredMessage) -> Result<Option<FrameRef>, ApiError> {
         let located = if self.ts.is_none() {
-            // ES brut : sa piste unique.
-            match self.videos.as_slice() {
-                [only] => m.decode_idx.map(|d| (*only, d)),
+            // MP4 : la piste du message (paramètre `track`) si c'est une vidéo ; ES brut et MP4 à
+            // une vidéo : sa piste unique.
+            let track = (m.family == Family::Mp4)
+                .then(|| {
+                    m.params.iter().find_map(|(k, v)| match v {
+                        ma_core::Param::UInt(n) if k == "track" => u32::try_from(*n).ok(),
+                        _ => None,
+                    })
+                })
+                .flatten()
+                .filter(|t| self.videos.contains(t));
+            match (track, self.videos.as_slice()) {
+                (Some(t), _) => m.decode_idx.map(|d| (t, d)),
+                (None, [only]) => m.decode_idx.map(|d| (*only, d)),
                 _ => None,
             }
         } else {
@@ -437,6 +450,7 @@ impl<'a> Locator<'a> {
 
     pub(crate) fn row(&mut self, m: StoredMessage) -> Result<ReportRow, ApiError> {
         let frame = self.frame(&m)?;
+        let segment = crate::ott::message_segment(self.media, &m.params, m.offset);
         let indicator = (m.family == Family::Tr101290)
             .then(|| indicator_of(&m.id))
             .flatten()
@@ -471,8 +485,9 @@ impl<'a> Locator<'a> {
                 CauseKind::TransportLoss => CauseRef::TransportLoss { packet: c.packet },
             }),
             arrival_source: m.arrival_source.map(convert::arrival_source),
-            segment: crate::ott::message_segment(self.media, &m.params, m.offset),
+            segment,
             manifest: crate::ott::message_manifest_pos(&m.params),
+            box_pos: crate::ott::message_box_pos(self.media, &m.params, m.offset, segment),
         })
     }
 }
@@ -492,6 +507,7 @@ mod tests {
             Family::Tr101290,
             Family::Syntax,
             Family::Hls,
+            Family::Mp4,
         ] {
             assert_eq!(store_family(family(f)), f);
         }

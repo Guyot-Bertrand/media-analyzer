@@ -496,7 +496,7 @@ fn raw_time_signed_pts33_none() {
     let tu = &units(&*ts_file, 0x101)[0];
     assert!(tu.pts33.is_some());
     assert_eq!(tu.raw_time, None);
-    assert_eq!(ma_store::SCHEMA_VERSION, "17");
+    assert_eq!(ma_store::SCHEMA_VERSION, "18");
 }
 
 /// Point d'attention 4 : un MP4 audio seul s'ouvre (`Opener` compris), sans vidéo, ses pistes et
@@ -635,7 +635,9 @@ fn cut_track_leaves_later_frames_partial() {
     bytes.truncate(bytes.len() - 16 * (n / 2));
     let m = open_built(&bytes, dir.path(), "cut.mp4");
     let msgs = messages(&*m);
-    assert_eq!(with_id(&msgs, "mp4-samples-beyond-file").len(), 1);
+    // Constaté par `check_movie` (échantillon des tables), pas redit par le lecteur.
+    assert_eq!(with_id(&msgs, "mp4-sample-out-of-file").len(), 1);
+    assert_eq!(with_id(&msgs, "mp4-samples-beyond-file").len(), 0);
     assert_eq!(m.source(1).unwrap().len() as usize, n);
     let audio = units(&*m, 2);
     let last = audio.last().unwrap();

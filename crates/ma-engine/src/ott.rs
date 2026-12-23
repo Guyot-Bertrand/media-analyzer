@@ -22,11 +22,12 @@ use ma_open::ott::{
 use ma_store::{EventFilter, EventKind, EventRow, EventSource, ReadLane};
 
 use crate::api::{
-    AlignmentPage, AlignmentRow, ApiError, EventKindName, EventPage, EventSourceView, EventView,
-    ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText, NodeKind, NodeState,
-    OttEventBucket, OttFormatName, OttMarks, PsiPacketView, RenditionKindName, RenditionSummaryRow,
-    RequestField, SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName,
-    SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow, VariantsSummary,
+    AlignmentPage, AlignmentRow, ApiError, BoxPosView, EventKindName, EventPage, EventSourceView,
+    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText, NodeKind,
+    NodeState, OttEventBucket, OttFormatName, OttMarks, PsiPacketView, RenditionKindName,
+    RenditionSummaryRow, RequestField, SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage,
+    SegmentStateName, SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow,
+    VariantsSummary,
 };
 use crate::convert;
 use crate::manifest_state::{ManifestState, segment_of, variant_of};
@@ -135,6 +136,30 @@ pub(crate) fn message_segment(
         Some(seq) => table_index_of(table, segment, seq),
         None => (segment < table.len()).then_some(segment),
     }
+}
+
+/// Boîte d'un message MP4 (MP4.CHECK.01) : son paramètre de contexte `box` (chemin, non vide)
+/// et sa position ; l'offset est relatif au début du segment `segment` de la table de la
+/// variante ouverte s'il y en a un (le segment lui-même reste `ReportRow::segment`, F25).
+pub(crate) fn message_box_pos(
+    media: &dyn MediaFile,
+    params: &[(String, Param)],
+    offset: Option<u64>,
+    segment: Option<u32>,
+) -> Option<BoxPosView> {
+    let path = text_param(params, "box").filter(|p| !p.is_empty())?;
+    let offset = offset?;
+    let start = match segment {
+        Some(s) => {
+            let ott = media.ott()?;
+            ott.table.as_ref()?.rows(s, 1).first()?.virt.start
+        }
+        None => 0,
+    };
+    Some(BoxPosView {
+        path: path.to_owned(),
+        offset: offset.saturating_sub(start),
+    })
 }
 
 /// Rang de la séquence `seq` dans la table : `hint` s'il convient, sinon par écart à la 1re

@@ -19,13 +19,16 @@
 //!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` partiel sur les messages sans
 //!   `decode_idx` (messages situés par leur position dans une image) ; position d'un message de
 //!   manifeste (`manifest_playlist`, `manifest_line` : paramètres `playlist` et `line`, `NULL`
-//!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ;
+//!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ; piste
+//!   d'un message MP4 (`track` : paramètre `track` d'un message de la famille `Mp4`, `NULL`
+//!   ailleurs) ;
 //! - `message_marks` : `seq` du message de rang `k × MARK_STEP` de chaque analyse (rang d'une
 //!   ligne du rapport sans `OFFSET` long), index `(run, seq)` (plus grande marque sous un `seq`) ;
 //! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family,
-//!   manifest_playlist, manifest_line)` (sourdine par `(run, id, pid)`), « aucun PID » et « aucun
-//!   programme » = -1, « aucune ligne de manifeste » = `('', -1)` ; index `(manifest_playlist,
-//!   manifest_line)` (compteurs et sourdine d'une ligne) ;
+//!   manifest_playlist, manifest_line, track)` (sourdine par `(run, id, pid, track)`), « aucun
+//!   PID », « aucun programme » et « aucune piste » = -1, « aucune ligne de manifeste » =
+//!   `('', -1)` ; index `(manifest_playlist, manifest_line)` (compteurs et sourdine d'une
+//!   ligne) ; compteurs des nœuds `track:<id>` par la colonne `track` ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
 //! - `runs` : analyse courante de chaque genre (voir `runs.rs`) ;
 //! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
@@ -35,7 +38,8 @@
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
 //!
-//! Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
+//! Version 18 (M8b, Tâche 11) : colonne `track` de `messages` et de `message_counts` (dans la
+//! clé). Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
 //! MP4, `NULL` pour un TS). Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et
 //! `manifest_line` de `messages` (et leur index partiel) et de `message_counts` (dans la clé, et
 //! leur index) ; la 15 (M8a, Tâche 13)
@@ -46,7 +50,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "17";
+pub const SCHEMA_VERSION: &str = "18";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -114,7 +118,7 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              offset INTEGER, pid INTEGER, decode_idx INTEGER, params TEXT NOT NULL,
              packet INTEGER, program INTEGER, arrival INTEGER, cause_ind TEXT,
              cause_packet INTEGER, arrival_source INTEGER, manifest_playlist TEXT,
-             manifest_line INTEGER);
+             manifest_line INTEGER, track INTEGER);
          CREATE INDEX messages_key ON messages(id, pid);
          CREATE INDEX messages_severity ON messages(severity);
          CREATE INDEX messages_pid ON messages(pid);
@@ -131,11 +135,11 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              run INTEGER NOT NULL, id TEXT NOT NULL, pid INTEGER NOT NULL,
              program INTEGER NOT NULL, severity INTEGER NOT NULL, family INTEGER NOT NULL,
              sub_family TEXT NOT NULL, manifest_playlist TEXT NOT NULL DEFAULT '',
-             manifest_line INTEGER NOT NULL DEFAULT -1,
+             manifest_line INTEGER NOT NULL DEFAULT -1, track INTEGER NOT NULL DEFAULT -1,
              stored INTEGER NOT NULL, total INTEGER NOT NULL, first_seq INTEGER,
              first_occ INTEGER NOT NULL,
              PRIMARY KEY(run, id, pid, program, severity, family, sub_family, manifest_playlist,
-                         manifest_line)) WITHOUT ROWID;
+                         manifest_line, track)) WITHOUT ROWID;
          CREATE INDEX message_counts_manifest
              ON message_counts(manifest_playlist, manifest_line);
          CREATE VIRTUAL TABLE messages_fts USING fts5(

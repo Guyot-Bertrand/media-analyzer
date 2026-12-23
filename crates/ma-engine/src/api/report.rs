@@ -34,6 +34,21 @@ pub enum FamilyName {
     Syntax,
     /// Manifestes HLS (sous-famille : « Parsing » pour la lecture et la syntaxe).
     Hls,
+    /// Ajout v1 (M8b, MP4.CHECK.01) : fichiers MP4, MOV, fMP4 (sous-familles « Structure »,
+    /// « Samples », « Fragments », « Cmaf » ; position : `ReportRow::box_pos`).
+    Mp4,
+}
+
+/// Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
+/// cause (« moov/trak[1]/mdia/minf/stbl/stsz », rangs entre crochets quand ils sont non nuls)
+/// et son offset. Le segment éventuel est celui de `ReportRow::segment`, jamais répété ici.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxPosView {
+    pub path: String,
+    /// Offset de la boîte : relatif au début du segment de `ReportRow::segment` s'il y en a un,
+    /// absolu sinon.
+    #[ts(type = "number")]
+    pub offset: u64,
 }
 
 /// PID retenu par un filtre.
@@ -182,6 +197,11 @@ pub struct ReportRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub manifest: Option<ManifestPos>,
+    /// Ajout v1 (M8b, MP4.CHECK.01) : boîte d'un message MP4 (paramètre de contexte `box` et
+    /// position du message) ; colonne Position « chemin @ 0x… » ou « seg. n + 0x… ».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub box_pos: Option<BoxPosView>,
 }
 
 /// Page du rapport.

@@ -687,7 +687,8 @@ fn h264_faststart() -> Vec<u8> {
 }
 
 /// I1 : un MP4 coupé (moov en tête, `mdat` coupé ; ou fin du `moov` coupée) s'ouvre : images
-/// lisibles indexées et publiées, constat d'avertissement de troncature.
+/// lisibles indexées et publiées, constat de troncature : l'échantillon hors du fichier (erreur,
+/// famille MP4, `check_movie` ; le lecteur ne le redit pas).
 #[ma_trace::covers("MP4.OPEN.01")]
 #[test]
 fn truncated_mp4_opens_with_readable_frames() {
@@ -700,14 +701,16 @@ fn truncated_mp4_opens_with_readable_frames() {
     let n = source(&*m).len();
     assert!((100..250).contains(&n), "{n} images");
     let msgs = messages(&*m);
-    let cut_msgs = with_id(&msgs, "mp4-samples-beyond-file");
+    assert_eq!(with_id(&msgs, "mp4-samples-beyond-file").len(), 0);
+    let cut_msgs = with_id(&msgs, "mp4-sample-out-of-file");
     assert_eq!(
         cut_msgs.len(),
         1,
         "{:?}",
         msgs.iter().map(|m| &m.id).collect::<Vec<_>>()
     );
-    assert_eq!(cut_msgs[0].severity, ma_core::Severity::Warning);
+    assert_eq!(cut_msgs[0].severity, ma_core::Severity::Error);
+    assert_eq!(cut_msgs[0].family, ma_core::Family::Mp4);
     // Les images publiées se lisent.
     let mut au = Vec::new();
     source(&*m).read_au(n - 1, &mut au).unwrap();

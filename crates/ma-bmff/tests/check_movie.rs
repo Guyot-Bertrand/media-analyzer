@@ -616,6 +616,26 @@ fn lone_box_is_handled() {
     assert_eq!(ids(&f), vec!["mp4-box-missing"], "{f:#?}");
 }
 
+/// Fichier hostile : un `moov` à 200 000 filles de types tous différents ; le contrôle de
+/// structure reste linéaire (seuls les types qui ont une règle sont comptés).
+#[test]
+fn many_distinct_children_stay_linear() {
+    let mut moov = BoxBuf::new(*b"moov");
+    for k in 0u32..200_000 {
+        moov.child(BoxBuf::new((k | 0x8000_0000).to_be_bytes()));
+    }
+    let mut bytes = BoxBuf::new(*b"ftyp");
+    bytes.fourcc(*b"isom").u32(0);
+    let mut bytes = bytes.finish();
+    bytes.extend(moov.finish());
+    let start = std::time::Instant::now();
+    let f = findings(&bytes);
+    let mut got = ids(&f);
+    got.sort_unstable();
+    assert_eq!(got, vec!["mp4-box-missing"; 2], "{f:#?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}
+
 #[test]
 fn catalog_complete() {
     let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");

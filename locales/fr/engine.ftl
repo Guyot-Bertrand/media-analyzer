@@ -364,6 +364,7 @@ export-family-decode = Décodage
 export-family-tr101290 = TR 101 290
 export-family-syntax = Syntaxe
 export-family-hls = HLS
+export-family-mp4 = MP4
 
 # Export du contenu d'une vue (ma-engine)
 export-view-title-structure = Structure : { $file }

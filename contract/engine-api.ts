@@ -1653,7 +1653,7 @@ runs: Array<number>, };
 /**
  * Famille d'un message.
  */
-export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls";
+export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls" | "mp4";
 
 /**
  * PID retenu par un filtre.
@@ -1695,6 +1695,18 @@ export type FrameRef = { video: number, decode_idx: number, pres_idx: number | n
  * Cause d'une occurrence TR 101 290.
  */
 export type CauseRef = { "type": "indicator", indicator: TrIndicatorCode, packet: number, } | { "type": "transport_loss", packet: number, };
+
+/**
+ * Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
+ * cause (« moov/trak[1]/mdia/minf/stbl/stsz », rangs entre crochets quand ils sont non nuls)
+ * et son offset. Le segment éventuel est celui de `ReportRow::segment`, jamais répété ici.
+ */
+export type BoxPosView = { path: string,
+/**
+ * Offset de la boîte : relatif au début du segment de `ReportRow::segment` s'il y en a un,
+ * absolu sinon.
+ */
+offset: number, };
 
 /**
  * Ligne du rapport.
@@ -1757,7 +1769,12 @@ segment?: number,
  * Ajout v1 (M8a, RPT.POS.01) : playlist et ligne d'un message de manifeste (paramètres
  * `playlist` et `line`).
  */
-manifest?: ManifestPos, };
+manifest?: ManifestPos,
+/**
+ * Ajout v1 (M8b, MP4.CHECK.01) : boîte d'un message MP4 (paramètre de contexte `box` et
+ * position du message) ; colonne Position « chemin @ 0x… » ou « seg. n + 0x… ».
+ */
+box_pos?: BoxPosView, };
 
 /**
  * Page du rapport.

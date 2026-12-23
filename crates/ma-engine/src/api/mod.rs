@@ -86,8 +86,8 @@ pub use ott::{
     WorkspaceUsageView,
 };
 pub use report::{
-    CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,
-    ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
+    BoxPosView, CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter,
+    ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
 };
 pub use session::{
     Answer, ArrivalSource, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState,

@@ -1,11 +1,13 @@
 //! Constats typés de la lecture : un message (`MsgDef`), sa gravité, sa position, jamais de
-//! phrase. La famille `MP4` (et la conversion en `ma_core::Message`) vient avec les contrôles.
+//! phrase. Famille `MP4` (`ma_core::Family::Mp4`) ; la conversion en `ma_core::Message` est
+//! faite par le lecteur (`ma-open`).
 
 use ma_core::{MsgDef, Param, Severity};
 
 use crate::path::BoxPath;
 
-/// Sous-famille d'un constat de la famille `MP4`.
+/// Sous-famille d'un constat de la famille `MP4`. Libellé de l'interface : clé
+/// `report-sub-mp4-` suivie de [`SubFamily::name`] en minuscules (`locales/*/ui.ftl`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubFamily {
     /// Arbre des boîtes : tailles, imbrication, boîtes obligatoires.

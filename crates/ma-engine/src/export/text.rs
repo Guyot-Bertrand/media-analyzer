@@ -86,6 +86,7 @@ fn family_def(f: FamilyName) -> MsgDef {
         FamilyName::Tr101290 => messages::EXPORT_FAMILY_TR101290,
         FamilyName::Syntax => messages::EXPORT_FAMILY_SYNTAX,
         FamilyName::Hls => messages::EXPORT_FAMILY_HLS,
+        FamilyName::Mp4 => messages::EXPORT_FAMILY_MP4,
     }
 }
 
@@ -374,6 +375,7 @@ mod tests {
             arrival_source: None,
             segment: None,
             manifest: None,
+            box_pos: None,
         }
     }
 

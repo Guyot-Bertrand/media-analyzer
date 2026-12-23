@@ -76,7 +76,7 @@
 //! Comme les autres lecteurs : `close` annule la passe sans l'attendre et supprime la base ; les
 //! sources d'AU gardent la base vivante tant qu'elles vivent.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -99,6 +99,7 @@ use super::fragments::{FragmentList, FragmentRow};
 use super::head::{EntryConf, MAX_HEAD_UNITS, Span, head_of, run_end, window_end};
 use super::index::{BmffIndex, BmffSample, EntryBuilder, MAX_PENDING, TrackConf};
 use super::reader::{BmffKind, BmffReader};
+use super::report::to_message;
 use super::source::BmffAuSource;
 use super::tracks::{Follower, OtherPlan, classify};
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
@@ -152,8 +153,12 @@ const FRAGMENT_READ_AHEAD: usize = 64 << 10;
 /// Avance des pistes non vidéo sur la vidéo indexée (ticks de 90 kHz) : de quoi couvrir la
 /// dernière image publiée et la plus longue unité comptée par l'alignement.
 const FOLLOW_LEAD: i64 = 2 * MAX_UNIT_TICKS;
-/// Sous-famille des messages du lecteur BMFF.
-const SUB_FAMILY: &str = "mp4";
+/// Sous-familles des messages du lecteur BMFF (famille `Mp4`, celles de `ma_bmff::SubFamily`).
+const STRUCTURE_SUB: &str = "Structure";
+const SAMPLES_SUB: &str = "Samples";
+const FRAGMENTS_SUB: &str = "Fragments";
+/// Sous-famille des messages de la famille `Video` émis par le lecteur BMFF.
+const VIDEO_SUB: &str = "mp4";
 /// Identifiant (`IoError::InvalidData`) d'une lecture refusée par la structure du fichier.
 const STRUCTURE: &str = "mp4-structure";
 
@@ -173,16 +178,9 @@ fn read_error(bytes: &BmffBytes<'_>, e: &ReadError) -> IndexError {
     }
 }
 
-/// Constat de `ma-bmff` en message (famille `File`, sous-famille du constat ; chemin de la
-/// boîte en paramètre de contexte `box`).
+/// Constat de `ma-bmff` en message (famille `Mp4`, voir [`to_message`]), sans segment ni image.
 fn finding_message(f: &Finding) -> Message {
-    let mut m = Message::new(f.def, f.severity, Family::File, f.sub.name())
-        .param("box", Param::Text(f.path.to_string()))
-        .at(f.offset);
-    for (name, v) in &f.params {
-        m = m.param(name, v.clone());
-    }
-    m
+    to_message(f, None, None)
 }
 
 /// Offset et taille du 1er `moov` de premier niveau, d'après les en-têtes seuls (gardés).
@@ -330,6 +328,9 @@ pub(super) struct Ahead<'t> {
     /// Fin de la piste atteinte : échantillon hors du fichier (rang, à partir de 0), ou fin des
     /// tables (et des fragments).
     pub(super) beyond: Option<u64>,
+    /// L'échantillon hors du fichier vient des tables du `moov` : `check_movie` l'a déjà
+    /// constaté (`mp4-sample-out-of-file`), le lecteur ne le redit pas.
+    pub(super) beyond_in_tables: bool,
     pub(super) ended: bool,
     /// Échantillons versés par les fragments.
     pub(super) pushed: u64,
@@ -350,6 +351,7 @@ impl<'t> Ahead<'t> {
             mins: VecDeque::new(),
             first: 0,
             beyond: None,
+            beyond_in_tables: false,
             ended: false,
             pushed: 0,
             cap: AHEAD,
@@ -437,6 +439,7 @@ impl<'t> Ahead<'t> {
             let rank = self.first + self.samples.len() as u64;
             if s.offset.saturating_add(u64::from(s.size)) > len {
                 self.beyond = Some(rank);
+                self.beyond_in_tables = self.iter.is_some();
                 self.ended = true;
                 self.queue.clear();
                 self.queued = 0;
@@ -711,8 +714,8 @@ impl Pass<'_> {
             let m = Message::new(
                 &MP4_PARAM_SETS_LIMIT,
                 Severity::Warning,
-                Family::File,
-                SUB_FAMILY,
+                Family::Mp4,
+                SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
             .param("limit", Param::UInt(tp.param_rows));
@@ -747,7 +750,7 @@ impl Pass<'_> {
                     &RECOVERY_UNRESOLVED,
                     Severity::Warning,
                     Family::Video,
-                    SUB_FAMILY,
+                    VIDEO_SUB,
                 )
                 .param("frames", Param::UInt(u64::from(frames)))
                 .frame(decode_idx),
@@ -760,8 +763,8 @@ impl Pass<'_> {
             let m = Message::new(
                 &MP4_PRESENTATION_ORDER,
                 Severity::Warning,
-                Family::File,
-                SUB_FAMILY,
+                Family::Mp4,
+                SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
             // Fenêtre réelle : en fMP4, la plus courte lecture anticipée vue.
@@ -788,8 +791,8 @@ impl Pass<'_> {
         let m = Message::new(
             &MP4_SAMPLE_ENTRY_INVALID,
             Severity::Warning,
-            Family::File,
-            SUB_FAMILY,
+            Family::Mp4,
+            SAMPLES_SUB,
         )
         .param("track", Param::UInt(u64::from(tp.conf.track_id)))
         .param("sample", Param::UInt(k + 1))
@@ -925,12 +928,12 @@ impl Pass<'_> {
     /// dernière publication.
     fn finish_video(&mut self, vr: &mut VideoRun<'_>) -> Result<(), IndexError> {
         let tp = &mut vr.tp;
-        if let Some(rank) = vr.ahead.beyond {
+        if let Some(rank) = vr.ahead.beyond.filter(|_| !vr.ahead.beyond_in_tables) {
             let m = Message::new(
                 &MP4_SAMPLES_BEYOND_FILE,
                 Severity::Warning,
-                Family::File,
-                SUB_FAMILY,
+                Family::Mp4,
+                SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
             .param("sample", Param::UInt(rank + 1))
@@ -986,8 +989,8 @@ impl Pass<'_> {
                     let m = Message::new(
                         &MP4_TRACK_ORDER,
                         Severity::Warning,
-                        Family::File,
-                        SUB_FAMILY,
+                        Family::Mp4,
+                        SAMPLES_SUB,
                     )
                     .param("track", Param::UInt(u64::from(f.row.pid)))
                     .param("sample", Param::UInt(k + 1))
@@ -1014,12 +1017,12 @@ impl Pass<'_> {
             }
             if f.finished() {
                 f.reported = true;
-                if let Some(rank) = f.ahead.beyond {
+                if let Some(rank) = f.ahead.beyond.filter(|_| !f.ahead.beyond_in_tables) {
                     let m = Message::new(
                         &MP4_SAMPLES_BEYOND_FILE,
                         Severity::Warning,
-                        Family::File,
-                        SUB_FAMILY,
+                        Family::Mp4,
+                        SAMPLES_SUB,
                     )
                     .param("track", Param::UInt(u64::from(f.row.pid)))
                     .param("sample", Param::UInt(rank + 1))
@@ -1088,8 +1091,8 @@ impl Pass<'_> {
                 let m = Message::new(
                     &MP4_TOO_MANY_FRAGMENTS,
                     Severity::Warning,
-                    Family::File,
-                    SUB_FAMILY,
+                    Family::Mp4,
+                    FRAGMENTS_SUB,
                 )
                 .param("limit", Param::UInt(u64::from(self.fragments.cap())))
                 .at(frag.moof_offset);
@@ -1189,8 +1192,8 @@ impl Pass<'_> {
             let m = Message::new(
                 &MP4_HEAD_UNITS_LIMIT,
                 Severity::Warning,
-                Family::File,
-                SUB_FAMILY,
+                Family::Mp4,
+                SAMPLES_SUB,
             )
             .param("track", Param::UInt(u64::from(tp.conf.track_id)))
             .param("sample", Param::UInt(k + 1))
@@ -1383,8 +1386,8 @@ fn fetch_moov(
             let m = Message::new(
                 &ma_bmff::messages::MP4_BOX_READ_LIMIT,
                 Severity::Warning,
-                Family::File,
-                "Structure",
+                Family::Mp4,
+                STRUCTURE_SUB,
             )
             .param("box", Param::Text("moov".to_owned()))
             .param("size", Param::UInt(size))
@@ -1429,8 +1432,8 @@ fn encrypted_message(track: &Track) -> Message {
     Message::new(
         &MP4_TRACK_ENCRYPTED,
         Severity::Warning,
-        Family::File,
-        SUB_FAMILY,
+        Family::Mp4,
+        STRUCTURE_SUB,
     )
     .param("track", Param::UInt(u64::from(track.track_id)))
     .param("scheme", Param::Text(scheme))
@@ -1490,14 +1493,57 @@ fn read_film(
         let m = Message::new(
             &MP4_FRAGMENTS_WITHOUT_MVEX,
             Severity::Warning,
-            Family::File,
-            SUB_FAMILY,
+            Family::Mp4,
+            FRAGMENTS_SUB,
         )
         .param("fragments", Param::UInt(moofs.len() as u64))
         .at(tree.nodes[first as usize].header.offset);
         pass.warn(m);
     }
     Ok((tree, movie))
+}
+
+/// Contrôles de conformité du film (MP4.CHECK.02 à 04, `ma_bmff::check_movie`) sur les tables
+/// lues, versés au flux de messages (famille `Mp4`). Un constat sur un échantillon d'une vidéo
+/// indexée porte son image (`decode_idx` = rang de l'échantillon), sauf pour un échantillon qui
+/// n'est pas une image : hors du fichier (ou après lui sur sa piste), ou cité par `stss` au-delà
+/// de la piste.
+fn check_film(
+    pass: &mut Pass<'_>,
+    bytes: &BmffBytes<'_>,
+    tree: &ma_bmff::BoxTree,
+    movie: &ma_bmff::Movie,
+    plans: &[VideoPlan],
+    others: &[OtherPlan],
+) -> Result<(), IndexError> {
+    let pairs: Vec<(u32, &SampleTables)> = plans
+        .iter()
+        .map(|p| (p.0.track_id, &p.2))
+        .chain(others.iter().map(|o| (o.track.track_id, &o.tables)))
+        .collect();
+    let findings = ma_bmff::check_movie(bytes, tree, movie, &pairs, pass.cancel)
+        .map_err(|e| read_error(bytes, &e))?;
+    let videos: HashSet<u32> = plans.iter().map(|p| p.0.track_id).collect();
+    let out_of_file = ma_bmff::messages::MP4_SAMPLE_OUT_OF_FILE.id;
+    let cut: HashMap<u32, u64> = findings
+        .iter()
+        .filter(|f| f.def.id == out_of_file)
+        .filter_map(|f| Some((f.track?, f.sample?)))
+        .collect();
+    for f in &findings {
+        let frame = (|| {
+            let (track, sample) = (f.track?, f.sample?);
+            let not_a_frame = f.def.id == out_of_file
+                || f.def.id == ma_bmff::messages::MP4_STSS_OUT_OF_RANGE.id
+                || cut.get(&track).is_some_and(|&c| sample >= c);
+            if !videos.contains(&track) || not_a_frame {
+                return None;
+            }
+            u32::try_from(sample.checked_sub(1)?).ok()
+        })();
+        pass.warn(to_message(f, None, frame));
+    }
+    Ok(())
 }
 
 /// Au-delà de [`MAX_VIDEO_TRACKS`] vidéos lisibles, les suivantes perdent leur configuration :
@@ -1510,8 +1556,8 @@ fn cap_videos(pass: &mut Pass<'_>, chosen: &mut [(&Track, Option<TrackConf>)]) {
             Message::new(
                 &MP4_VIDEO_TRACKS_LIMIT,
                 Severity::Warning,
-                Family::File,
-                SUB_FAMILY,
+                Family::Mp4,
+                STRUCTURE_SUB,
             )
             .param("tracks", Param::UInt(readable as u64))
             .param("limit", Param::UInt(MAX_VIDEO_TRACKS as u64)),
@@ -1548,8 +1594,8 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
                 Message::new(
                     &MP4_TRACK_ID_DUPLICATE,
                     Severity::Warning,
-                    Family::File,
-                    SUB_FAMILY,
+                    Family::Mp4,
+                    STRUCTURE_SUB,
                 )
                 .param("track", Param::UInt(u64::from(track.track_id))),
             );
@@ -1562,8 +1608,8 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
                         Message::new(
                             &MP4_CODEC_UNSUPPORTED,
                             Severity::Info,
-                            Family::File,
-                            SUB_FAMILY,
+                            Family::Mp4,
+                            STRUCTURE_SUB,
                         )
                         .param("track", Param::UInt(u64::from(track.track_id)))
                         .param("format", Param::Text(ma_bmff::fourcc_text(format))),
@@ -1615,11 +1661,12 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
             tables,
         });
     }
+    check_film(pass, &bytes, &tree, &movie, &plans, &others)?;
     // Sans vidéo lue : ouvert s'il reste une autre piste (un film sans piste, ou un `moov`
     // absent, reste un échec `NoVideo`).
     if plans.is_empty() && !others.is_empty() {
         pass.warn(
-            Message::new(&MP4_NO_VIDEO, Severity::Info, Family::File, SUB_FAMILY)
+            Message::new(&MP4_NO_VIDEO, Severity::Info, Family::Mp4, STRUCTURE_SUB)
                 .param("tracks", Param::UInt(others.len() as u64)),
         );
     }

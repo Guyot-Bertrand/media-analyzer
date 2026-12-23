@@ -104,11 +104,11 @@ pub(super) fn check(cx: &mut Ctx<'_>) -> Result<(), ReadError> {
     let tree = cx.tree;
     // Limite de l'analyseur atteinte : des boîtes n'ont pas été lues, aucune n'est dite absente.
     let limited = tree.findings.iter().any(|f| f.def.id == MP4_BOX_LIMIT.id);
+    // Rangs des seuls `ftyp` et `moov` (temps linéaire quel que soit le nombre de types).
     let mut ranks: Vec<(FourCc, u32)> = Vec::new();
     let (mut has_ftyp, mut moov, mut has_moof, mut wide) = (false, None, false, false);
     for &n in &tree.roots {
         let kind = tree.nodes[n as usize].header.kind;
-        let rank = next_rank(&mut ranks, kind);
         match &kind {
             b"ftyp" => has_ftyp = true,
             b"moov" => {
@@ -118,7 +118,11 @@ pub(super) fn check(cx: &mut Ctx<'_>) -> Result<(), ReadError> {
             b"wide" => wide = true,
             _ => {}
         }
-        if rank > 0 && matches!(&kind, b"ftyp" | b"moov") {
+        if !matches!(&kind, b"ftyp" | b"moov") {
+            continue;
+        }
+        let rank = next_rank(&mut ranks, kind);
+        if rank > 0 {
             let at = (cx.offset(n), BoxPath(vec![(kind, rank)]));
             cx.push(
                 &MP4_BOX_DUPLICATE,
@@ -256,6 +260,17 @@ fn container(
     for &c in &tree.nodes[node as usize].children {
         let n = &tree.nodes[c as usize];
         let kind = n.header.kind;
+        // Types sans règle : ignorés (rangs tenus pour une vingtaine de types au plus, temps
+        // linéaire en nombre de filles).
+        let ruled = rules
+            .unique
+            .iter()
+            .chain(rules.mandatory)
+            .any(|g| g.contains(&kind))
+            || VERSIONS.iter().any(|v| v.0 == kind);
+        if !ruled {
+            continue;
+        }
         let rank = next_rank(&mut ranks, kind);
         let at = || {
             let mut p = path.clone();

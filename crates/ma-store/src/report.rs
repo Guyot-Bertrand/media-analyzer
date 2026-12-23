@@ -139,6 +139,14 @@ pub struct NodeCounts {
     pub warnings: u64,
 }
 
+/// Erreurs et avertissements enregistrés d'une piste MP4 (`track_ID`, colonne `track`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackCounts {
+    pub track: u32,
+    pub errors: u64,
+    pub warnings: u64,
+}
+
 /// Point de départ d'une page (curseur sur `seq`, sans `OFFSET`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageFrom {
@@ -297,6 +305,7 @@ fn family_code(f: Family) -> i64 {
         Family::Tr101290 => 4,
         Family::Syntax => 5,
         Family::Hls => 6,
+        Family::Mp4 => 7,
     }
 }
 
@@ -309,6 +318,7 @@ fn family_of(code: i64) -> Option<Family> {
         4 => Family::Tr101290,
         5 => Family::Syntax,
         6 => Family::Hls,
+        7 => Family::Mp4,
         _ => return None,
     })
 }
@@ -316,6 +326,24 @@ fn family_of(code: i64) -> Option<Family> {
 /// Valeur de `pid` dans `message_counts` : « aucun » vaut -1.
 fn pid_key(pid: Option<u16>) -> i64 {
     pid.map_or(-1, i64::from)
+}
+
+/// Piste d'un message de la famille `Mp4` (F3 de M8b) : son paramètre `track` (entier de 0 à
+/// `u32::MAX`), recopié dans `messages.track` ; `None` hors de cette famille ou sans piste.
+fn track_of(m: &Message) -> Option<u32> {
+    if m.family != Family::Mp4 {
+        return None;
+    }
+    m.params.iter().find_map(|(name, v)| match (*name, v) {
+        ("track", Param::UInt(n)) => u32::try_from(*n).ok(),
+        ("track", Param::Int(n)) => u32::try_from(*n).ok(),
+        _ => None,
+    })
+}
+
+/// Valeur de `track` dans `message_counts` : « aucune » vaut -1.
+fn track_key(track: Option<u32>) -> i64 {
+    track.map_or(-1, i64::from)
 }
 
 /// Sérialise les paramètres : pour chacun, `<genre><longueur du nom>:<nom><longueur>:<valeur>`
@@ -460,7 +488,8 @@ fn to_stored(seq: u64, run: RunId, m: &Message) -> StoredMessage {
     }
 }
 
-/// Ligne de `message_counts` : `(analyse, id, pid, programme, gravité, famille, sous-famille)`.
+/// Ligne de `message_counts` : `(analyse, id, pid, programme, gravité, famille, sous-famille,
+/// ligne de manifeste, piste)`.
 type CountKey = (
     RunId,
     &'static str,
@@ -470,9 +499,11 @@ type CountKey = (
     Family,
     &'static str,
     Option<(Box<str>, u32)>,
+    Option<u32>,
 );
-/// Clé de sourdine : `(analyse, id, pid)`.
-type MuteKey = (RunId, &'static str, Option<u16>);
+/// Clé de sourdine : `(analyse, id, pid, piste)` (la piste d'un message MP4 joue le rôle du
+/// PID : les messages d'une piste ne mettent pas en sourdine ceux d'une autre).
+type MuteKey = (RunId, &'static str, Option<u16>, Option<u32>);
 
 /// Compteurs d'une ligne de `message_counts`, tenus par l'écrivain.
 struct KeyCount {
@@ -528,9 +559,9 @@ impl ReportWriter {
         let mut st = tx.prepare_cached(
             "INSERT INTO messages(seq, id, severity, family, sub_family, offset, pid, decode_idx,
              params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source,
-             manifest_playlist, manifest_line)
+             manifest_playlist, manifest_line, track)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18)",
+             ?18, ?19)",
         )?;
         let mut mark =
             tx.prepare_cached("INSERT INTO message_marks(run, k, seq) VALUES (?1, ?2, ?3)")?;
@@ -539,6 +570,7 @@ impl ReportWriter {
             let occ = self.occurrences;
             self.occurrences += 1;
             let manifest = manifest_of(m);
+            let track = track_of(m);
             let k = self
                 .counts
                 .entry((
@@ -550,6 +582,7 @@ impl ReportWriter {
                     m.family,
                     m.sub_family,
                     manifest.map(|(p, l)| (Box::from(p), l)),
+                    track,
                 ))
                 .or_insert(KeyCount {
                     stored: 0,
@@ -560,7 +593,7 @@ impl ReportWriter {
                 });
             k.total += 1;
             k.dirty = true;
-            let kept = self.muting.entry((run, m.id, m.pid)).or_insert(0);
+            let kept = self.muting.entry((run, m.id, m.pid, track)).or_insert(0);
             let mute = self.mute_after.load(Ordering::Relaxed);
             if mute != NO_MUTE && *kept >= u64::from(mute) {
                 continue;
@@ -597,6 +630,7 @@ impl ReportWriter {
                 m.arrival_source.map(arrival_source_code),
                 manifest.map(|(p, _)| p),
                 manifest.map(|(_, l)| l),
+                track,
             ])?;
             if let Some(r) = &self.renderer {
                 search::index(tx, seq, &r.render(&to_stored(seq, run, m)))?;
@@ -610,10 +644,12 @@ impl ReportWriter {
     pub(crate) fn finish(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare_cached(
             "INSERT OR REPLACE INTO message_counts(run, id, pid, program, severity, family,
-             sub_family, manifest_playlist, manifest_line, stored, total, first_seq, first_occ)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             sub_family, manifest_playlist, manifest_line, track, stored, total, first_seq,
+             first_occ)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?;
-        for ((run, id, pid, program, severity, family, sub_family, manifest), k) in &mut self.counts
+        for ((run, id, pid, program, severity, family, sub_family, manifest, track), k) in
+            &mut self.counts
         {
             if !k.dirty {
                 continue;
@@ -628,6 +664,7 @@ impl ReportWriter {
                 sub_family,
                 manifest.as_ref().map_or("", |(p, _)| &**p),
                 manifest.as_ref().map_or(-1, |(_, l)| i64::from(*l)),
+                track_key(*track),
                 k.stored,
                 k.total,
                 k.first_seq,
@@ -1199,6 +1236,50 @@ pub(crate) fn counts_by_node(
         .collect())
 }
 
+/// Erreurs et avertissements enregistrés sous `f`, par piste MP4 (colonne `track` de
+/// `message_counts`, F3 de M8b), pistes à zéro omises, par `track` croissant ; la recherche
+/// plein texte et la ligne de manifeste de `f` ne sont pas prises en compte.
+pub(crate) fn counts_by_track(
+    c: &Connection,
+    f: &MessageFilter,
+) -> rusqlite::Result<Vec<TrackCounts>> {
+    let f = MessageFilter {
+        manifest: None,
+        ..f.clone()
+    };
+    let w = Where::new(c, &f, None, true)?;
+    let sql = format!(
+        "SELECT track, severity, sum(stored) FROM message_counts
+         WHERE {} AND track >= 0 AND severity IN ({}, {}) GROUP BY track, severity",
+        w.sql(),
+        severity_code(Severity::Error),
+        severity_code(Severity::Warning),
+    );
+    let mut tracks: BTreeMap<i64, (u64, u64)> = BTreeMap::new();
+    let mut st = c.prepare_cached(&sql)?;
+    let mut rows = st.query(params_from_iter(&w.args))?;
+    while let Some(r) = rows.next()? {
+        let n = tracks.entry(r.get(0)?).or_default();
+        let stored: u64 = r.get(2)?;
+        match severity_of(r.get(1)?) {
+            Some(Severity::Error) => n.0 += stored,
+            Some(Severity::Warning) => n.1 += stored,
+            _ => return Err(bad_column(1, "gravité")),
+        }
+    }
+    Ok(tracks
+        .into_iter()
+        .filter(|&(_, (e, w))| e + w > 0)
+        .filter_map(|(track, (errors, warnings))| {
+            Some(TrackCounts {
+                track: u32::try_from(track).ok()?,
+                errors,
+                warnings,
+            })
+        })
+        .collect())
+}
+
 /// Compteurs sous le filtre : depuis `message_counts` sans recherche, depuis `messages` avec.
 pub(crate) fn counts(
     c: &Connection,
@@ -1732,6 +1813,7 @@ mod tests {
             Family::Tr101290,
             Family::Syntax,
             Family::Hls,
+            Family::Mp4,
         ] {
             assert_eq!(family_of(family_code(f)), Some(f));
         }

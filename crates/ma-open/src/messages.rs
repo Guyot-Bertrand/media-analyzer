@@ -243,9 +243,11 @@ pub(crate) const MP4_CODEC_UNSUPPORTED: MsgDef = MsgDef {
     params: &["track", "format"],
 };
 
-/// Avertissement : piste d'un MP4/MOV coupée là où ses échantillons dépassent la fin du
-/// fichier (fichier coupé) ; les images ou unités d'avant restent. `track` : `track_ID`, `sample` : 1er
-/// échantillon absent (à partir de 1), `announced` : échantillons annoncés par les tables.
+/// Avertissement : piste d'un fMP4 coupée là où les échantillons d'un fragment dépassent la fin
+/// du fichier (fichier coupé) ; les images ou unités d'avant restent. `track` : `track_ID`,
+/// `sample` : 1er échantillon absent (à partir de 1), `announced` : échantillons annoncés. Un
+/// échantillon des tables du `moov` hors du fichier est constaté par `ma_bmff::check_movie`
+/// (`mp4-sample-out-of-file`, erreur), pas par ce message.
 pub(crate) const MP4_SAMPLES_BEYOND_FILE: MsgDef = MsgDef {
     id: "mp4-samples-beyond-file",
     params: &["track", "sample", "announced"],

@@ -161,6 +161,11 @@ same_text = [
     "report-family-tr101290",
     "report-family-hls",
     "export-family-hls",
+    "report-family-mp4",
+    "export-family-mp4",
+    "report-sub-mp4-structure",
+    "report-sub-mp4-fragments",
+    "report-sub-mp4-cmaf",
     "report-group-count",
     "report-row-hover-tip",
     "report-total",
@@ -495,3 +500,9 @@ file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"
 [[dynamic_prefixes]]
 prefix = "box-field-"
 file = "crates/ma-bmff/src/fields/mod.rs"
+
+# Libellés des sous-familles MP4 : `report-sub-mp4-` suivi du nom de `ma_bmff::SubFamily` en
+# minuscules, composé par l'interface (Tâche 19).
+[[dynamic_prefixes]]
+prefix = "report-sub-mp4-"
+file = "crates/ma-bmff/src/finding.rs"

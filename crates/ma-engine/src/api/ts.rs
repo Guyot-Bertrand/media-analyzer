@@ -56,10 +56,10 @@ use super::{
     UnsupportedReason, VideoFrames, VideoInfo, VideoSettings, ViewExport, ViewRect,
 };
 use super::{
-    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
-    EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
-    NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName, OttMarks,
-    OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
+    AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, EventKindName, EventPage,
+    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
+    ManifestText, NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName,
+    OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
     SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow,
     VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
@@ -248,6 +248,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ReportFrom,
     FrameRef,
     CauseRef,
+    BoxPosView,
     ReportRow,
     ReportPage,
     ReportGroup,

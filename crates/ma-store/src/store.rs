@@ -29,7 +29,7 @@ use crate::events::{self, EventFilter, EventRow};
 use crate::params::{self, ParamSetRow, ParamSetsFor};
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageAt, PageFrom, ReportWriter,
-    StoreSink,
+    StoreSink, TrackCounts,
 };
 use crate::runs::{self, RunId, RunInfo, RunKind, RunStatus};
 use crate::schema;
@@ -1579,6 +1579,20 @@ impl Store {
         self.read(lane, |c| report::counts_by_node(c, f))
     }
 
+    /// Erreurs et avertissements enregistrés sous `f`, par piste MP4 (`track_ID` du paramètre
+    /// `track` d'un message de la famille `Mp4`) ; lu dans `message_counts` par sa colonne
+    /// `track` (F3 de M8b), sans parcours des messages ni de leurs paramètres. La recherche plein
+    /// texte de `f` est ignorée.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn message_counts_by_track(
+        &self,
+        f: &MessageFilter,
+    ) -> Result<Vec<TrackCounts>, StoreError> {
+        self.read(ReadLane::Query, |c| report::counts_by_track(c, f))
+    }
+
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
     ///
     /// # Errors
@@ -1729,8 +1743,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("17".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "17");
+        assert_eq!(version, Value::Text("18".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "18");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

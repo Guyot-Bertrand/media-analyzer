@@ -23,6 +23,9 @@ pub enum Family {
     Syntax,
     /// Manifestes HLS (sous-famille : « Parsing » pour la lecture et la syntaxe, `ma-hls`).
     Hls,
+    /// Fichiers ISO BMFF : MP4, MOV, fMP4 (sous-familles « Structure », « Samples »,
+    /// « Fragments », « Cmaf », `ma-bmff`) ; le paramètre `track` d'un message est sa piste.
+    Mp4,
 }
 
 /// Valeur de paramètre. `Text` ne porte que des noms normatifs ou des chemins, jamais de phrase.

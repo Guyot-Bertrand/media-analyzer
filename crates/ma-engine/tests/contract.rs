@@ -168,6 +168,7 @@ fn arrival_source_is_said_for_rows_and_ts_roots() {
         arrival_source,
         segment: None,
         manifest: None,
+        box_pos: None,
     };
     let head = concat!(
         r#"{"seq":3,"run":1,"severity":"error","family":"tr101290","sub_family":"p1","#,
