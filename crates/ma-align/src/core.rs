@@ -48,7 +48,14 @@
 //!   de multiplexage de l'image : une unité sans instant laissée en fin de piste ne rend pas
 //!   `Partial` toutes les images qui suivent) ; une piste sans aucune unité sans `time`
 //!   (décompte gardé par publication, [`crate::FactsCache`]) n'est pas lue ;
-//! - `captions` = `FrameSpan::captions`.
+//! - `captions` = `FrameSpan::captions` ;
+//! - **plafonds** (sécurité : une période d'un MP4 couvre tout le fichier, jusqu'à 1 024
+//!   pistes) : au plus [`MAX_TRACK_UNITS`] unités lues par piste et par candidat, au plus
+//!   [`MAX_ALIGN_UNITS`] rendues par réponse (pistes dans l'ordre donné ; une piste qui atteint
+//!   le plafond total n'a que le reste, les suivantes rien) ; une piste coupée par l'un ou
+//!   l'autre est `Partial` (liste incomplète), jamais `Complete`. Un TS n'a que quelques unités
+//!   par piste et par image (trames audio d'une image, PES, sections) : les plafonds ne mordent
+//!   sur aucun fichier du corpus (gardes `align_golden`, `corpus_align`).
 //!
 //! # Limites (prudence large des pistes clairsemées)
 //!
@@ -71,6 +78,11 @@ use ma_core::{
 use ma_store::{Store, StoreError, TrackRow, Untimed};
 
 use crate::facts::{FactsCache, TrackFacts};
+
+/// Unités lues au plus par piste, par candidat et par image (voir le module).
+pub const MAX_TRACK_UNITS: usize = 4096;
+/// Unités rendues au plus par réponse, toutes pistes comprises (voir le module).
+pub const MAX_ALIGN_UNITS: usize = 65_536;
 
 /// Image à aligner, dans le repère de sa vidéo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,11 +148,13 @@ struct Facts {
     ambiguous: u32,
     /// Unités sans instant ou non alignées qui peuvent tomber dans l'image.
     untimed: Untimed,
+    /// Unités coupées par un plafond.
+    cut: bool,
 }
 
 /// Statut d'une piste (voir le module).
 fn status(f: &Facts) -> AlignStatus {
-    if !f.covered || f.untimed.unplaced > 0 {
+    if !f.covered || f.untimed.unplaced > 0 || f.cut {
         AlignStatus::Partial
     } else if f.ambiguous > 0 {
         AlignStatus::NearDiscontinuity {
@@ -157,22 +171,33 @@ fn status(f: &Facts) -> AlignStatus {
 
 /// Unités d'une piste dans le segment `c` pour la fenêtre `[t, end)` de l'image (repère de la
 /// vidéo), selon `rule`, dans le repère de la piste ; et la fenêtre des unités sans instant.
-/// `LastAtOrBefore` : seules les unités envoyées au plus tard à `max_offset` comptent.
+/// `LastAtOrBefore` : seules les unités envoyées au plus tard à `max_offset` comptent. Au plus
+/// `limit` unités.
 fn query(
     store: &Store,
     pid: u32,
     rule: AlignRule,
     c: &Candidate,
     (t, end): (i64, i64),
-    max_offset: u64,
+    (max_offset, limit): (u64, usize),
 ) -> Result<Found, StoreError> {
     let k = c.track_seg.seg;
     let (from, to) = (t.saturating_add(c.delta), end.saturating_add(c.delta));
     Ok(match rule {
-        AlignRule::Overlap => (store.units_overlapping_in_seg(pid, k, from, to)?, from, to),
-        AlignRule::StartsIn => (store.units_starting_in_seg(pid, k, from, to)?, from, to),
+        AlignRule::Overlap => (
+            store.units_overlapping_in_seg(pid, k, (from, to), limit)?,
+            from,
+            to,
+        ),
+        AlignRule::StartsIn => (
+            store.units_starting_in_seg(pid, k, (from, to), limit)?,
+            from,
+            to,
+        ),
         AlignRule::LastAtOrBefore => {
-            let last = store.last_unit_at_or_before(pid, k, from, max_offset)?;
+            let last = store
+                .last_unit_at_or_before(pid, k, from, max_offset)?
+                .filter(|_| limit > 0);
             let lo = last
                 .as_ref()
                 .and_then(|u| u.time)
@@ -221,15 +246,25 @@ pub fn align(
 ) -> Result<Alignment, StoreError> {
     let (t, end) = (frame.time, frame.time.saturating_add(frame.duration));
     let mut out = Vec::with_capacity(tracks.len());
+    // Unités rendues jusqu'ici (plafond total).
+    let mut given = 0usize;
     for row in tracks {
+        let cap = MAX_TRACK_UNITS.min(MAX_ALIGN_UNITS.saturating_sub(given));
         let horizon = store.unit_horizon(row.pid);
         let track = cache.get(store, row.pid)?;
         let rule = row.kind.rule(row.unit);
         let choice = picker.pick(row, &track, horizon, frame);
         let (min_offset, max_offset) = choice.position.unwrap_or((0, u64::MAX));
         let mut found = Vec::with_capacity(choice.candidates.len());
+        let mut cut = false;
         for c in &choice.candidates {
-            found.push((*c, query(store, row.pid, rule, c, (t, end), max_offset)?));
+            // Une unité de plus que le plafond : de quoi savoir qu'il est atteint.
+            let mut f = query(store, row.pid, rule, c, (t, end), (max_offset, cap + 1))?;
+            if f.0.len() > cap {
+                cut = true;
+                f.0.truncate(cap);
+            }
+            found.push((*c, f));
         }
         let covered = complete || choice.covered;
         // Unités sans instant dans la borne en position, dans une fenêtre en temps ; aucune
@@ -268,10 +303,12 @@ pub fn align(
             }
             (Vec::new(), untimed)
         };
+        given += units.len();
         let facts = Facts {
             covered,
             ambiguous,
             untimed,
+            cut,
         };
         out.push(TrackUnits {
             pid: row.pid,
@@ -321,14 +358,18 @@ mod tests {
                 unplaced: 1,
                 unaligned: 2,
             },
+            cut: false,
         };
         assert_eq!(status(&f), AlignStatus::Partial);
         let f = Facts {
             covered: true,
             ambiguous: 0,
             untimed: Untimed::default(),
+            cut: false,
         };
         assert_eq!(status(&f), AlignStatus::Complete);
+        // Coupée par un plafond : jamais `Complete`.
+        assert_eq!(status(&Facts { cut: true, ..f }), AlignStatus::Partial);
         let f = Facts {
             covered: false,
             ..f
@@ -343,6 +384,7 @@ mod tests {
             covered: true,
             ambiguous: 3,
             untimed: Untimed::default(),
+            cut: false,
         };
         assert_eq!(status(&f), AlignStatus::NearDiscontinuity { unaligned: 3 });
         // Filet de sécurité : une unité non alignée peut tomber dans l'image.

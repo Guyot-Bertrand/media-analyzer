@@ -264,8 +264,8 @@ pub(crate) fn tracks(c: &Connection) -> rusqlite::Result<Vec<TrackRow>> {
     .collect()
 }
 
-const UNIT_COLUMNS: &str = "pid, seq, offset, size, kind, time_kind, pts33, duration, time, seg, seg_hint, damaged, \
-     raw_time";
+const UNIT_COLUMNS: &str = "pid, seq, offset, size, kind, time_kind, pts33, duration, time, \
+     seg, seg_hint, damaged, raw_time";
 
 fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
     Ok(Unit {
@@ -312,22 +312,23 @@ pub(crate) fn units_overlapping(
 
 /// Unités du segment `seg` de la piste telles que `time < to && time + max(min(duration,
 /// MAX_UNIT_TICKS), 1) > from` (index `units_seg` imposé : sans statistiques, SQLite
-/// préférerait `units_time` et parcourrait les autres segments), par instant croissant.
+/// préférerait `units_time` et parcourrait les autres segments), par instant croissant, au plus
+/// `?7`.
 fn overlapping_in_seg_sql() -> String {
     format!(
         "SELECT {UNIT_COLUMNS} FROM units INDEXED BY units_seg WHERE pid = ?1 AND seg = ?2 \
          AND time > ?3 AND time < ?4 AND time + max(min(coalesce(duration, 0), ?5), 1) > ?6 \
-         ORDER BY time, seq"
+         ORDER BY time, seq LIMIT ?7"
     )
 }
 
-/// Comme [`units_overlapping`], dans le segment `seg` de la piste seulement.
+/// Comme [`units_overlapping`], dans le segment `seg` de la piste seulement, au plus `limit`.
 pub(crate) fn units_overlapping_in_seg(
     c: &Connection,
     pid: u32,
     seg: u32,
-    from: i64,
-    to: i64,
+    (from, to): (i64, i64),
+    limit: usize,
 ) -> rusqlite::Result<Vec<Unit>> {
     let mut st = c.prepare_cached(&overlapping_in_seg_sql())?;
     st.query_map(
@@ -337,7 +338,8 @@ pub(crate) fn units_overlapping_in_seg(
             from.saturating_sub(MAX_UNIT_TICKS),
             to,
             MAX_UNIT_TICKS,
-            from
+            from,
+            sql_limit(limit)
         ],
         unit_of,
     )?
@@ -345,25 +347,30 @@ pub(crate) fn units_overlapping_in_seg(
 }
 
 /// Unités du segment `seg` de la piste telles que `from <= time < to` (index `units_seg`
-/// imposé).
+/// imposé), au plus `?5`.
 fn starting_in_seg_sql() -> String {
     format!(
         "SELECT {UNIT_COLUMNS} FROM units INDEXED BY units_seg WHERE pid = ?1 AND seg = ?2 \
-         AND time >= ?3 AND time < ?4 ORDER BY time, seq"
+         AND time >= ?3 AND time < ?4 ORDER BY time, seq LIMIT ?5"
     )
 }
 
-/// Comme [`units_starting_in`], dans le segment `seg` de la piste seulement.
+/// Comme [`units_starting_in`], dans le segment `seg` de la piste seulement, au plus `limit`.
 pub(crate) fn units_starting_in_seg(
     c: &Connection,
     pid: u32,
     seg: u32,
-    from: i64,
-    to: i64,
+    (from, to): (i64, i64),
+    limit: usize,
 ) -> rusqlite::Result<Vec<Unit>> {
     let mut st = c.prepare_cached(&starting_in_seg_sql())?;
-    st.query_map(params![pid, seg, from, to], unit_of)?
+    st.query_map(params![pid, seg, from, to, sql_limit(limit)], unit_of)?
         .collect()
+}
+
+/// Limite SQL (`LIMIT`) bornée à `i64::MAX`.
+fn sql_limit(v: usize) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
 }
 
 /// Dernière unité d'un segment d'offset `≤ ?4` (index `units_seg`).
@@ -592,10 +599,14 @@ mod tests {
         // Requêtes par segment de piste (Tâches 7 et 8 de M8-0) : fenêtre du segment 1 au début
         // du segment 2 (aucune unité du segment 1 rendue), puis au cœur du segment 1.
         let start2 = i64::try_from(2 * N / 3 + 1).unwrap() * 2160;
-        let (v, d5) = timed(|| units_starting_in_seg(&c, 0x101, 1, start2, start2 + 4320).unwrap());
+        let (v, d5) = timed(|| {
+            units_starting_in_seg(&c, 0x101, 1, (start2, start2 + 4320), usize::MAX).unwrap()
+        });
         assert_eq!(v, []);
         let mid1 = i64::try_from(N / 2 + 10).unwrap() * 2160;
-        let (v, d6) = timed(|| units_overlapping_in_seg(&c, 0x101, 1, mid1, mid1 + 4320).unwrap());
+        let (v, d6) = timed(|| {
+            units_overlapping_in_seg(&c, 0x101, 1, (mid1, mid1 + 4320), usize::MAX).unwrap()
+        });
         assert_eq!(v.len(), 2);
         assert!(v.iter().all(|u| u.seg == Some(1)));
         for d in [d1, d2, d3, d4, d5, d6] {

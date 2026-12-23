@@ -161,11 +161,13 @@ fn track_id_above_u16_roundtrip() {
         std::slice::from_ref(&big_u)
     );
     assert_eq!(
-        s.units_overlapping_in_seg(BIG, 0, 0, 100_000).unwrap(),
+        s.units_overlapping_in_seg(BIG, 0, (0, 100_000), usize::MAX)
+            .unwrap(),
         std::slice::from_ref(&big_u)
     );
     assert_eq!(
-        s.units_starting_in_seg(LOW, 0, 0, 100_000).unwrap(),
+        s.units_starting_in_seg(LOW, 0, (0, 100_000), usize::MAX)
+            .unwrap(),
         std::slice::from_ref(&low_u)
     );
     assert_eq!(

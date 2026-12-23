@@ -9,11 +9,15 @@
 //! un audio non reconnu, `StartsIn` pour des données) et les statuts sont ceux du cœur ; aucune
 //! unité d'un MP4 n'est sans instant ([`super::tracks`]).
 //!
+//! Une piste non vidéo coupée (échantillons au-delà de la fin du fichier, limite d'échantillons)
+//! est `Partial` pour toute image qui finit après la fin de sa dernière unité : sa liste y est
+//! incomplète, même index fini.
+//!
 //! Lectures : avancement (`complete`) d'abord, puis l'image, puis les pistes de la base, puis le
 //! cœur (horizon, segments, unités de chaque piste).
 
 use ma_align::{FactsCache, FrameSpan, PeriodPicker};
-use ma_core::{Alignment, PtsOrder};
+use ma_core::{AlignStatus, Alignment, PtsOrder};
 use ma_store::ReadLane;
 
 use super::index::BmffIndex;
@@ -68,12 +72,19 @@ pub(super) fn aligned(
         offset: s.offset,
         captions: s.captions(),
     };
-    Ok(ma_align::align(
+    let mut al = ma_align::align(
         index.store(),
         &frame,
         &tracks,
         &PeriodPicker,
         cache,
         complete,
-    )?)
+    )?;
+    let end = frame.time.saturating_add(frame.duration);
+    for t in &mut al.tracks {
+        if index.cut_of(t.pid).is_some_and(|cut| end > cut) {
+            t.status = AlignStatus::Partial;
+        }
+    }
+    Ok(al)
 }

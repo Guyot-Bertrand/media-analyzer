@@ -26,7 +26,8 @@
 //! d'unité sans `time` à compter.
 //!
 //! Un échantillon qui dépasse la fin du fichier arrête la piste (`mp4-samples-beyond-file`,
-//! comme une vidéo).
+//! comme une vidéo) ; une piste ainsi coupée, ou par la limite des tables, donne la fin de sa
+//! dernière unité ([`Follower::cut_end`]) : l'alignement rend `Partial` les images d'après.
 //!
 //! # Segment et horizon
 //!
@@ -35,9 +36,11 @@
 //! `first_offset` = offset de la 1re unité ; `end_offset` ouvert, aucune époque PCR), renvoyé
 //! quand il change. L'horizon (`TrackHorizon`) est le plus petit instant des échantillons lus
 //! d'avance (fenêtre de [`super::media::AHEAD`] échantillons, comme l'ordre de présentation d'une
-//! vidéo) ; il ne recule jamais ; fin de piste : `(0, i64::MAX, u64::MAX)`. Une piste dont les
-//! instants reculent de plus que la fenêtre pourrait voir une unité arriver sous l'horizon :
-//! les tables d'une piste audio ou de sous-titres ne le font pas (décalage de composition nul).
+//! vidéo) ; il ne recule jamais ; fin de piste : `(période, i64::MAX, u64::MAX)`. Une piste
+//! dont les instants reculent de plus que la fenêtre voit une unité arriver sous l'horizon déjà
+//! publié (des réponses `Complete` données avant ne la comptaient pas) : c'est signalé une fois
+//! par piste ([`Follower::went_back`], `mp4-track-order`). Les tables d'une piste audio ou de
+//! sous-titres ne le font pas (décalage de composition nul).
 
 use ma_bmff::{CodecConfig, SampleTables, Timeline, Track};
 use ma_core::{AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment, Unit, UnitKind};
@@ -100,6 +103,16 @@ pub(crate) struct Follower<'t> {
     horizon: Option<TrackHorizon>,
     /// Fin de piste constatée (message de coupe émis une fois).
     pub(crate) reported: bool,
+    /// Période des échantillons (`seg` des unités, du segment et de l'horizon) : 0 pour un
+    /// fichier non fragmenté (les fragments la donneront).
+    period: u32,
+    /// Tables coupées par une limite (la piste s'arrête avant sa fin).
+    truncated: bool,
+    /// Fin de la dernière unité rendue.
+    end: Option<i64>,
+    /// 1er échantillon (rang à partir de 0) dont l'instant précède l'horizon déjà publié, et
+    /// s'il a été signalé par l'appelant (`mp4-track-order`, une fois par piste).
+    pub(crate) went_back: Option<(u64, bool)>,
 }
 
 impl<'t> Follower<'t> {
@@ -115,6 +128,21 @@ impl<'t> Follower<'t> {
             seg_changed: false,
             horizon: None,
             reported: false,
+            period: 0,
+            truncated: plan.tables.truncated.is_some(),
+            end: None,
+            went_back: None,
+        }
+    }
+
+    /// Fin de la dernière unité si la piste est coupée avant sa fin (échantillons au-delà du
+    /// fichier, limite des tables) ; `None` sinon ou tant qu'elle n'est pas finie.
+    pub(crate) fn cut_end(&mut self) -> Option<i64> {
+        let cut = self.ahead.beyond.is_some() || self.truncated;
+        if cut && self.finished() {
+            Some(self.end.unwrap_or(i64::MIN))
+        } else {
+            None
         }
     }
 
@@ -139,6 +167,9 @@ impl<'t> Follower<'t> {
             let Some((s, time)) = self.ahead.pop() else {
                 break;
             };
+            if self.went_back.is_none() && self.horizon.is_some_and(|h| time < h.time) {
+                self.went_back = Some((self.next_seq, false));
+            }
             let duration = (self.row.unit == UnitKind::AudioFrame).then(|| {
                 let d = self
                     .timeline
@@ -156,11 +187,13 @@ impl<'t> Follower<'t> {
                 raw_time: Some(self.timeline.raw_presentation(s.dts, s.cts_offset)),
                 duration,
                 time: Some(time),
-                seg: Some(0),
-                seg_hint: 0,
+                seg: Some(self.period),
+                seg_hint: self.period,
                 damaged: false,
             };
             self.next_seq += 1;
+            let span = duration.map_or(1, |d| i64::from(d).max(1));
+            self.end = Some(self.end.unwrap_or(i64::MIN).max(time.saturating_add(span)));
             self.note(&unit, time);
             out.push(unit);
         }
@@ -173,7 +206,7 @@ impl<'t> Follower<'t> {
             None => {
                 self.seg = Some(TrackSegment {
                     pid: self.row.pid,
-                    seg: 0,
+                    seg: self.period,
                     anchor_raw33: 0,
                     anchor: time,
                     lo: time,
@@ -204,14 +237,14 @@ impl<'t> Follower<'t> {
         };
         let next = if self.finished() {
             TrackHorizon {
-                seg: 0,
+                seg: self.period,
                 time: i64::MAX,
                 offset: u64::MAX,
             }
         } else {
             let min = self.ahead.min().unwrap_or(i64::MIN);
             TrackHorizon {
-                seg: 0,
+                seg: self.period,
                 time: self.horizon.map_or(min, |h| h.time.max(min)),
                 offset: self.horizon.map_or(0, |h| h.offset),
             }

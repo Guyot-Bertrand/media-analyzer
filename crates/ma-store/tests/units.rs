@@ -441,16 +441,19 @@ fn track_segments_roundtrip_and_replace() {
         [seg(0, 147_600, Some(1_000_000)), seg(1, 1_200_000, None)]
     );
     let in0 = s
-        .units_overlapping_in_seg(0x101, 0, 126_000 + 2160, 126_000 + 4320)
+        .units_overlapping_in_seg(0x101, 0, (126_000 + 2160, 126_000 + 4320), usize::MAX)
         .unwrap();
     assert_eq!(times(&in0), [128_160]);
     assert_eq!(
-        s.units_overlapping_in_seg(0x101, 1, 126_000, 200_000)
+        s.units_overlapping_in_seg(0x101, 1, (126_000, 200_000), usize::MAX)
             .unwrap(),
         []
     );
     assert_eq!(
-        times(&s.units_starting_in_seg(0x101, 0, 126_000, 130_320).unwrap()),
+        times(
+            &s.units_starting_in_seg(0x101, 0, (126_000, 130_320), usize::MAX)
+                .unwrap()
+        ),
         [126_000, 128_160]
     );
 }

@@ -6,9 +6,9 @@
 //! - `pcrs` : échantillons de PCR, clé `(pid, offset)` ;
 //! - `tracks` : pistes autres que les vidéos analysées ;
 //! - `units` : unités horodatées dans le repère de leur piste (instant brut d'un MP4 en
-//!   `raw_time`), clé `(pid, seq)`, index `(pid, time)` (recouvrement, début), `(pid, seg, time)` (requêtes dans un segment de piste) et un
-//!   index partiel sur les unités sans `time` (rares) : `(pid, seq, pts33, time)` (unités sans
-//!   instant entre deux rangs, couvrant) ;
+//!   `raw_time`), clé `(pid, seq)`, index `(pid, time)` (recouvrement, début), `(pid, seg,
+//!   time)` (requêtes dans un segment de piste) et un index partiel sur les unités sans `time`
+//!   (rares) : `(pid, seq, pts33, time)` (unités sans instant entre deux rangs, couvrant) ;
 //! - `track_segments` : segments de PTS de chaque piste (repère, bornes en temps et en position),
 //!   clé `(pid, seg)`, une ligne par segment (voir `units.rs`) ;
 //! - `messages` : messages enregistrés, `seq` = rowid, `run` (analyse, 0 : indexation), position
@@ -36,8 +36,9 @@
 //!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
 //!
 //! Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
-//! MP4, `NULL` pour un TS). Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` (et
-//! leur index partiel) et de `message_counts` (dans la clé, et leur index) ; la 15 (M8a, Tâche 13)
+//! MP4, `NULL` pour un TS). Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et
+//! `manifest_line` de `messages` (et leur index partiel) et de `message_counts` (dans la clé, et
+//! leur index) ; la 15 (M8a, Tâche 13)
 //! avait ajouté la table `events`, la 14 (M8-0) `track_segments` et l'index partiel des unités
 //! sans instant. Une base n'est jamais rouverte (jetable, créée à l'ouverture d'une session) :
 //! aucune migration.

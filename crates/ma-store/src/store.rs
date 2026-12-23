@@ -1107,8 +1107,8 @@ impl Store {
         self.read(ReadLane::Query, |c| units::track_segments(c, pid))
     }
 
-    /// Comme [`Store::units_overlapping`], dans le segment `seg` de la piste seulement (instants
-    /// dans le repère de la piste).
+    /// Comme [`Store::units_overlapping`], dans le segment `seg` de la piste seulement (fenêtre
+    /// `(from, to)` dans le repère de la piste), les `limit` premières par instant.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -1116,15 +1116,16 @@ impl Store {
         &self,
         pid: u32,
         seg: u32,
-        from: i64,
-        to: i64,
+        window: (i64, i64),
+        limit: usize,
     ) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::units_overlapping_in_seg(c, pid, seg, from, to)
+            units::units_overlapping_in_seg(c, pid, seg, window, limit)
         })
     }
 
-    /// Comme [`Store::units_starting_in`], dans le segment `seg` de la piste seulement.
+    /// Comme [`Store::units_starting_in`], dans le segment `seg` de la piste seulement, les
+    /// `limit` premières par instant.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -1132,11 +1133,11 @@ impl Store {
         &self,
         pid: u32,
         seg: u32,
-        from: i64,
-        to: i64,
+        window: (i64, i64),
+        limit: usize,
     ) -> Result<Vec<Unit>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::units_starting_in_seg(c, pid, seg, from, to)
+            units::units_starting_in_seg(c, pid, seg, window, limit)
         })
     }
 

@@ -302,6 +302,14 @@ pub(crate) const MP4_NO_VIDEO: MsgDef = MsgDef {
     params: &["tracks"],
 };
 
+/// Avertissement : piste non vidéo d'un MP4/MOV dont l'échantillon `sample` (à partir de 1)
+/// recule dans le temps au-delà de la fenêtre de l'analyseur (`window` échantillons) : des
+/// alignements déjà rendus complets pendant l'indexation ne le comptaient pas.
+pub(crate) const MP4_TRACK_ORDER: MsgDef = MsgDef {
+    id: "mp4-track-order",
+    params: &["track", "sample", "window"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -347,6 +355,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_TRACK_ENCRYPTED,
     MP4_TRACK_ID_DUPLICATE,
     MP4_NO_VIDEO,
+    MP4_TRACK_ORDER,
 ];
 
 #[cfg(test)]

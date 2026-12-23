@@ -967,3 +967,16 @@ proptest! {
         }
     }
 }
+
+/// AAC brut (MP4) : aucun découpage dans un flux, même sur des octets qui ressemblent à de
+/// l'ADTS ; tout est compté ignoré.
+#[test]
+fn raw_aac_is_never_framed() {
+    let mut f = audio_framer(AudioCodec::Aac);
+    let mut out = Vec::new();
+    let data: Vec<u8> = [adts(300, 3, 0), adts(211, 3, 0), adts(250, 3, 0)].concat();
+    f.push(&data, &mut out);
+    f.finish(&mut out);
+    assert_eq!(out, Vec::new());
+    assert_eq!(f.take_skipped(), data.len() as u64);
+}

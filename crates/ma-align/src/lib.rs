@@ -22,6 +22,8 @@ mod core;
 mod facts;
 mod period;
 
-pub use crate::core::{Candidate, FrameSpan, Picked, SegmentPicker, align};
+pub use crate::core::{
+    Candidate, FrameSpan, MAX_ALIGN_UNITS, MAX_TRACK_UNITS, Picked, SegmentPicker, align,
+};
 pub use facts::{FactsCache, TrackFacts};
 pub use period::PeriodPicker;

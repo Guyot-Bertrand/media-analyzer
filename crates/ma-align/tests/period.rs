@@ -248,3 +248,75 @@ fn untimed_units_make_partial() {
     assert_eq!(al.tracks[0].status, AlignStatus::Complete);
     assert_eq!(al.tracks[0].unplaced, 0);
 }
+
+fn data_row(pid: u32) -> TrackRow {
+    TrackRow {
+        pid,
+        program: 0,
+        stream_type: 0,
+        kind: TrackKind::Data,
+        unit: UnitKind::Pes,
+    }
+}
+
+/// `n` unités de données de la piste `pid`, toutes dans `[0, D)`.
+fn dense(pid: u32, n: u64) -> Vec<Unit> {
+    (0..n)
+        .map(|i| Unit {
+            pid,
+            kind: UnitKind::Pes,
+            duration: None,
+            time: Some(i64::try_from(i).unwrap() % D),
+            ..frame(i, 0, Some(0))
+        })
+        .collect()
+}
+
+/// Sécurité : unités rendues plafonnées par piste et par réponse ; une coupe rend la piste
+/// `Partial`, jamais `Complete`.
+#[ma_trace::covers("MP4.ALIGN.01")]
+#[test]
+fn units_capped_per_track_and_per_answer() {
+    let (_w, s) = store();
+    let pids: Vec<u32> = (10..30).collect();
+    for &pid in &pids {
+        let n = if pid == 10 { 5_000 } else { 4_000 };
+        s.put_units_with_segments(
+            dense(pid, n),
+            vec![TrackSegment {
+                pid,
+                ..period(0, 0, D - 1, 1_000, None)
+            }],
+            vec![(
+                pid,
+                TrackHorizon {
+                    seg: 0,
+                    time: i64::MAX,
+                    offset: u64::MAX,
+                },
+            )],
+        )
+        .unwrap();
+    }
+    s.flush().unwrap();
+    let rows: Vec<TrackRow> = pids.iter().map(|&p| data_row(p)).collect();
+    let al = align(
+        &s,
+        &image(0, 0),
+        &rows,
+        &PeriodPicker,
+        &FactsCache::default(),
+        true,
+    )
+    .unwrap();
+    let first = &al.tracks[0];
+    assert_eq!(first.units.len(), ma_align::MAX_TRACK_UNITS);
+    assert_eq!(first.status, AlignStatus::Partial);
+    let total: usize = al.tracks.iter().map(|t| t.units.len()).sum();
+    assert_eq!(total, ma_align::MAX_ALIGN_UNITS);
+    // Pistes entières avant le plafond total : `Complete` ; celle qui l'atteint et les
+    // suivantes : `Partial`.
+    assert_eq!(al.tracks[1].status, AlignStatus::Complete);
+    assert_eq!(al.tracks[1].units.len(), 4_000);
+    assert_eq!(al.tracks.last().unwrap().status, AlignStatus::Partial);
+}

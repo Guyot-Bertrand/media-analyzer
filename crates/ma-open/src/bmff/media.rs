@@ -65,7 +65,7 @@ use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
     MP4_CODEC_UNSUPPORTED, MP4_HEAD_UNITS_LIMIT, MP4_NO_VIDEO, MP4_PARAM_SETS_LIMIT,
     MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID, MP4_SAMPLES_BEYOND_FILE, MP4_TRACK_ENCRYPTED,
-    MP4_TRACK_ID_DUPLICATE, RECOVERY_UNRESOLVED,
+    MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER, RECOVERY_UNRESOLVED,
 };
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
 use crate::registry::{AlignError, FormatKind, FrameInfo, Input, MediaFile, OpenError, VideoTrack};
@@ -716,6 +716,26 @@ impl Pass<'_> {
                 if n == 0 && seg.is_none() && horizon.is_none() {
                     break;
                 }
+                if let Some((k, false)) = f.went_back {
+                    f.went_back = Some((k, true));
+                    let m = Message::new(
+                        &MP4_TRACK_ORDER,
+                        Severity::Warning,
+                        Family::File,
+                        SUB_FAMILY,
+                    )
+                    .param("track", Param::UInt(u64::from(f.row.pid)))
+                    .param("sample", Param::UInt(k + 1))
+                    .param("window", Param::UInt(AHEAD as u64));
+                    self.warn(m);
+                }
+                // Coupe notée avant l'horizon final : aucune image d'après n'est jamais
+                // `Complete` (`super::align`).
+                if let Some(end) = f.cut_end()
+                    && self.index.cut_of(f.row.pid).is_none()
+                {
+                    self.index.note_cut(f.row.pid, end);
+                }
                 self.done += n as u64;
                 self.index.store().put_units_with_segments(
                     units,
@@ -955,6 +975,8 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
     let mut plans: Vec<VideoPlan> = Vec::new();
     let mut others: Vec<OtherPlan> = Vec::new();
     let mut seen = HashSet::new();
+    // Pistes gardées, dans l'ordre du `moov` ; configuration des vidéos lues.
+    let mut chosen: Vec<(&Track, Option<TrackConf>)> = Vec::new();
     for track in &movie.tracks {
         // Identifiant déjà pris (S5) : la piste en double est écartée (l'index, les sources, la
         // garde des pistes chiffrées, la table des pistes et les unités sont par identifiant).
@@ -988,33 +1010,50 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
         } else {
             None
         };
+        chosen.push((track, conf));
+    }
+    // Tables des vidéos d'abord (budget d'échantillons commun : une longue piste audio placée
+    // avant ne coupe pas la vidéo), puis celles des autres pistes, dans l'ordre du `moov`.
+    let mut tables_of = |pass: &mut Pass<'_>, track: &Track| -> Result<SampleTables, IndexError> {
         let tables = sample_tables(&bytes, &tree, track, &limits, &budget, pass.cancel)
             .map_err(|e| read_error(&bytes, &e))?;
         budget.consume(tables.bound());
         for f in &tables.findings {
             pass.warn(finding_message(f));
         }
-        let Some(conf) = conf else {
-            let (kind, unit) = classify(track);
-            others.push(OtherPlan {
-                track: track.clone(),
-                row: TrackRow {
-                    pid: track.track_id,
-                    program: 0,
-                    stream_type: 0,
-                    kind,
-                    unit,
-                },
-                tables,
-            });
+        Ok(tables)
+    };
+    for (track, conf) in &mut chosen {
+        let Some(conf) = conf.take() else {
             continue;
         };
+        let tables = tables_of(pass, track)?;
         if conf.encrypted() {
             pass.warn(encrypted_message(track));
         }
-        plans.push((track.clone(), Arc::new(conf), tables));
+        plans.push(((*track).clone(), Arc::new(conf), tables));
     }
-    if plans.is_empty() {
+    for (track, _) in chosen
+        .iter()
+        .filter(|(t, _)| !plans.iter().any(|p| p.0.track_id == t.track_id))
+    {
+        let tables = tables_of(pass, track)?;
+        let (kind, unit) = classify(track);
+        others.push(OtherPlan {
+            track: (*track).clone(),
+            row: TrackRow {
+                pid: track.track_id,
+                program: 0,
+                stream_type: 0,
+                kind,
+                unit,
+            },
+            tables,
+        });
+    }
+    // Sans vidéo lue : ouvert s'il reste une autre piste (un film sans piste, ou un `moov`
+    // absent, reste un échec `NoVideo`).
+    if plans.is_empty() && !others.is_empty() {
         pass.warn(
             Message::new(&MP4_NO_VIDEO, Severity::Info, Family::File, SUB_FAMILY)
                 .param("tracks", Param::UInt(others.len() as u64)),
@@ -1034,6 +1073,7 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
             .store()
             .put_tracks(others.iter().map(|o| o.row.clone()).collect())?;
     }
+    pass.index.set_others(others.len());
     for p in &plans {
         pass.index.add_track(Arc::clone(&p.1));
     }
@@ -1261,10 +1301,10 @@ impl MediaFile for BmffMedia {
         super::align::aligned(&self.index, &self.facts, video, pres_idx)
     }
 
-    /// Fichier sans vidéo lue (`.m4a`, `mp4-no-video`) : il s'ouvre, ses pistes et ses unités
-    /// listées.
+    /// Fichier sans vidéo lue mais avec au moins une autre piste (`.m4a`, `mp4-no-video`) : il
+    /// s'ouvre, ses pistes et ses unités listées. Sans aucune piste (`moov` absent) : `NoVideo`.
     fn opens_without_video(&self) -> bool {
-        self.index.pass_ended() && self.index.videos().is_empty()
+        self.index.pass_ended() && self.index.videos().is_empty() && self.index.others() > 0
     }
 
     fn store(&self) -> &Arc<Store> {

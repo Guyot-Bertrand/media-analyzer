@@ -550,3 +550,147 @@ fn duplicate_track_id_any_track() {
     assert_eq!(units(&*m, 2).len(), 50);
     assert_eq!(with_id(&messages(&*m), "mp4-track-id-duplicate").len(), 2);
 }
+
+/// I1 : une piste non vidéo dont un instant recule au-delà de la fenêtre de lecture anticipée
+/// (l'horizon publié l'a déjà dépassé) est signalée une fois (`mp4-track-order`).
+#[test]
+fn non_video_track_going_back_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = TrackSpec {
+        track_id: 7,
+        handler: *b"meta",
+        timescale: 1000,
+        language: *b"und",
+        entries: vec![SampleEntrySpec::Raw {
+            fourcc: *b"abcd",
+            body: vec![0, 0, 0, 0, 0, 0, 0, 1],
+        }],
+        samples: (0..10_000)
+            .map(|i| SampleSpec {
+                data: vec![1; 2],
+                duration: 10,
+                cts: if i == 9_500 { -95_000 } else { 0 },
+                sync: true,
+                entry: 1,
+            })
+            .collect(),
+        edits: Vec::new(),
+        length_size: 0,
+    };
+    let m = open_built(
+        &build(&spec(vec![video_track(1, Vec::new()), data])),
+        dir.path(),
+        "back.mp4",
+    );
+    let msgs = messages(&*m);
+    let warn = with_id(&msgs, "mp4-track-order");
+    assert_eq!(warn.len(), 1);
+    assert_eq!(warn[0].severity, ma_core::Severity::Warning);
+    assert!(
+        warn[0]
+            .params
+            .iter()
+            .any(|(k, v)| k == "track" && *v == ma_core::Param::UInt(7))
+    );
+    assert_eq!(units(&*m, 7).len(), 10_000);
+}
+
+/// I2 : un MP4 sans `moov` (téléchargement coupé : `ftyp` et `mdat` tronqué) n'a aucune piste :
+/// l'ouverture échoue toujours (`NoVideo`), elle ne rend pas une session vide.
+#[test]
+fn mp4_without_moov_still_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut.mp4");
+    let mut bytes = vec![0, 0, 0, 20];
+    bytes.extend(b"ftypisom");
+    bytes.extend([0, 0, 2, 0]);
+    bytes.extend(b"isom");
+    bytes.extend([0, 0, 0x10, 0]);
+    bytes.extend(b"mdat");
+    bytes.extend([0u8; 1000]);
+    std::fs::write(&path, bytes).unwrap();
+    let opener = Opener::new(
+        Arc::new(registry()),
+        workspace(),
+        Arc::new(FsResolver),
+        StoreOptions::default(),
+    );
+    let task = opener.start(Location::File(path));
+    assert_ne!(task.wait(WAIT), OpenStatus::Opening);
+    assert!(matches!(
+        task.take_ready().unwrap().err(),
+        Some(OpenError::NoVideo)
+    ));
+}
+
+/// Mineur : une piste non vidéo coupée (échantillons au-delà de la fin du fichier) laisse les
+/// images d'après la coupe `Partial`, celles d'avant `Complete`.
+#[test]
+fn cut_track_leaves_later_frames_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = video_track(1, Vec::new());
+    let n = video.samples.len();
+    let mut bytes = build(&spec(vec![video, aac_track(2, 2 * n, Vec::new())]));
+    // Fin du `mdat` : trames audio seules (morceaux entrelacés, l'audio en a deux fois plus).
+    bytes.truncate(bytes.len() - 16 * (n / 2));
+    let m = open_built(&bytes, dir.path(), "cut.mp4");
+    let msgs = messages(&*m);
+    assert_eq!(with_id(&msgs, "mp4-samples-beyond-file").len(), 1);
+    assert_eq!(m.source(1).unwrap().len() as usize, n);
+    let audio = units(&*m, 2);
+    let last = audio.last().unwrap();
+    let cut = last.time.unwrap() + i64::from(last.duration.unwrap());
+    let (mut partial, mut complete) = (0, 0);
+    for k in 0..n as u32 {
+        let al = m.alignment(1, k).unwrap();
+        let tu = al.tracks.iter().find(|t| t.pid == 2).unwrap();
+        if al.time + al.duration > cut {
+            assert_eq!(tu.status, AlignStatus::Partial, "image {k}");
+            partial += 1;
+        } else {
+            assert_eq!(tu.status, AlignStatus::Complete, "image {k}");
+            complete += 1;
+        }
+    }
+    assert!(partial > 0 && complete > 0, "{partial} {complete}");
+}
+
+/// Mineur : pendant l'indexation, une réponse `Complete` est déjà la réponse finale.
+#[ma_trace::covers("MP4.ALIGN.01")]
+#[test]
+fn complete_during_indexing_is_final() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut video = video_track(1, Vec::new());
+    let one = video.samples.clone();
+    for _ in 0..15 {
+        video.samples.extend(one.iter().cloned());
+    }
+    let n = video.samples.len();
+    let path = dir.path().join("long.mp4");
+    std::fs::write(
+        &path,
+        build(&spec(vec![video, aac_track(2, 2 * n, Vec::new())])),
+    )
+    .unwrap();
+    let m = open_file(&path);
+    let mut seen = Vec::new();
+    let t0 = Instant::now();
+    while m.index_end().is_none() {
+        assert!(t0.elapsed() < WAIT);
+        let published = m.source(1).map_or(0, |s| s.len());
+        for k in (0..published).step_by(37) {
+            if let Ok(al) = m.alignment(1, k)
+                && let Some(t) = al.tracks.iter().find(|t| t.pid == 2)
+                && t.status == AlignStatus::Complete
+            {
+                seen.push((k, t.units.clone()));
+            }
+        }
+    }
+    wait_end(&*m).unwrap();
+    for (k, units) in seen {
+        let al = m.alignment(1, k).unwrap();
+        let t = al.tracks.iter().find(|t| t.pid == 2).unwrap();
+        assert_eq!(t.units, units, "image {k}");
+    }
+}

@@ -208,6 +208,11 @@ struct TrackState {
 struct Shared {
     tracks: Vec<TrackState>,
     progress: Progress,
+    /// Pistes non vidéo coupées (fin du fichier, limite d'échantillons) : `(track_ID, fin de
+    /// la dernière unité)`.
+    cuts: Vec<(u32, i64)>,
+    /// Pistes non vidéo listées.
+    others: usize,
 }
 
 /// Index d'un fichier BMFF, lisible pendant son indexation (voir le module) ; un
@@ -232,6 +237,8 @@ impl BmffIndex {
                     bytes_total,
                     complete: false,
                 },
+                cuts: Vec::new(),
+                others: 0,
             }),
             ended: AtomicBool::new(false),
             changed: Signal::new(),
@@ -272,6 +279,29 @@ impl BmffIndex {
     pub(crate) fn end_pass(&self) {
         self.ended.store(true, Ordering::SeqCst);
         self.changed.notify();
+    }
+
+    /// Pistes non vidéo listées par la passe.
+    pub(crate) fn set_others(&self, n: usize) {
+        self.write().others = n;
+    }
+
+    /// Pistes non vidéo listées.
+    #[must_use]
+    pub fn others(&self) -> usize {
+        self.read().others
+    }
+
+    /// Note la coupe de la piste non vidéo `track` après l'instant `end` (avant la publication
+    /// de son horizon final).
+    pub(crate) fn note_cut(&self, track: u32, end: i64) {
+        self.write().cuts.push((track, end));
+    }
+
+    /// Fin de la dernière unité d'une piste non vidéo coupée ; `None` si elle ne l'est pas.
+    #[must_use]
+    pub fn cut_of(&self, track: u32) -> Option<i64> {
+        self.read().cuts.iter().find(|c| c.0 == track).map(|c| c.1)
     }
 
     /// Pistes vidéo connues : `track_ID` et codec, dans l'ordre du `moov`.
