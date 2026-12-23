@@ -35,6 +35,7 @@ use super::{
     SegmentPage, VariantsSummary, WorkspaceUsageView,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
+use super::{BoxGroups, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -692,6 +693,91 @@ request!(
     |r| (r.session, &r.init)
 );
 
+/// `box_map` (M8b) : carte des boîtes de la portée `scope` : 1er niveau, et un étage (filles)
+/// par boîte du chemin `path` (G1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxMapRequest {
+    pub session: SessionId,
+    pub scope: BoxScopeRef,
+    pub path: Vec<u32>,
+}
+request!(BoxMapRequest, box_map -> Reply<BoxMap>, |r| (r.session, r.scope, r.path));
+
+/// `interleave` (M8b) : octets par piste et par tranche de `INTERLEAVE_SLICE_S` du `mdat`
+/// d'un MP4 non fragmenté (G2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct InterleaveRequest {
+    pub session: SessionId,
+}
+request!(InterleaveRequest, interleave -> Reply<Interleave>, |r| (r.session));
+
+/// `fragment_timeline` (M8b) : frise des fragments qui recoupent la fenêtre `from_s..to_s`
+/// (toute la présentation sans borne), au plus `MAX_TIMELINE_BLOCKS` blocs (G3).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct FragmentTimelineRequest {
+    pub session: SessionId,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub from_s: Option<f64>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub to_s: Option<f64>,
+}
+request!(
+    FragmentTimelineRequest,
+    fragment_timeline -> Reply<FragmentTimeline>,
+    |r| (r.session, r.from_s, r.to_s)
+);
+
+/// `box_groups` (M8b) : groupes de l'arbre d'un fMP4 local (Q4 · B) : 1er niveau des groupes
+/// (`group` absent), ou sous-groupes du groupe `group`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxGroupsRequest {
+    pub session: SessionId,
+    pub scope: BoxScopeRef,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub group: Option<u32>,
+}
+request!(
+    BoxGroupsRequest,
+    box_groups -> Reply<BoxGroups>,
+    |r| (r.session, r.scope, r.group)
+);
+
+/// `box_goto` (M8b) : chemin de la boîte la plus profonde qui contient l'offset, ou du `moof`
+/// du fragment qui contient l'instant ; `null` hors de la portée ou des fragments.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct BoxGotoRequest {
+    pub session: SessionId,
+    pub scope: BoxScopeRef,
+    pub target: BoxTarget,
+}
+request!(
+    BoxGotoRequest,
+    box_goto -> Reply<Option<Vec<u32>>>,
+    |r| (r.session, r.scope, r.target)
+);
+
+/// `box_search` (M8b) : boîtes de type `kind` (4CC ; toutes sans type) de toute la portée, et
+/// seulement celles que vise un message si `with_message` ; page de `SEARCH_PAGE` chemins à
+/// partir de l'occurrence `from`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxSearchRequest {
+    pub session: SessionId,
+    pub scope: BoxScopeRef,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub kind: Option<String>,
+    pub with_message: bool,
+    pub from: u32,
+}
+request!(
+    BoxSearchRequest,
+    box_search -> Reply<BoxSearchPage>,
+    |r| (r.session, r.scope, r.kind, r.with_message, r.from)
+);
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -751,7 +837,13 @@ macro_rules! with_json_methods {
             $crate::api::methods::BoxDetailRequest,
             $crate::api::methods::BoxBytesRequest,
             $crate::api::methods::Mp4SummaryRequest,
-            $crate::api::methods::SetInitSegmentRequest
+            $crate::api::methods::SetInitSegmentRequest,
+            $crate::api::methods::BoxMapRequest,
+            $crate::api::methods::InterleaveRequest,
+            $crate::api::methods::FragmentTimelineRequest,
+            $crate::api::methods::BoxGroupsRequest,
+            $crate::api::methods::BoxGotoRequest,
+            $crate::api::methods::BoxSearchRequest
         ]
     };
 }

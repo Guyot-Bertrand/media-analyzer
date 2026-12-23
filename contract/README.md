@@ -38,8 +38,10 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   enregistrée `http://server`.
 - `mp4_h264_aac` et `fmp4_ref` (M8b) ont le scénario MP4, court, décrit au même endroit :
   ouverture, structure (`bmff`, `moov`, pistes), 10 images, `frame_data` (échantillon MP4),
-  `mp4_summary`, `boxes`, `box_detail`, `box_bytes` ; pour le fMP4, `segments` (ses fragments),
-  `segment_detail` et le `trun` d'un fragment ; puis l'exemple différé et le cycle de vie.
+  `mp4_summary`, `boxes`, `box_detail`, `box_bytes`, `box_map`, `box_goto`, `box_search`,
+  `box_groups` ; pour le MP4, `interleave` ; pour le fMP4, `fragment_timeline`, `segments` (ses
+  fragments), `segment_detail` et le `trun` d'un fragment ; puis l'exemple différé et le cycle de
+  vie.
 - Déterministe : une réponse différée (`Reply::Deferred`) est résolue par `job_result` et
   enregistrée `ready`, sauf **un exemple** par fichier : une `report_page` différée à coup sûr
   (voie « requêtes » tenue par le scénario), enregistrée `deferred`, suivie du `job_result` de

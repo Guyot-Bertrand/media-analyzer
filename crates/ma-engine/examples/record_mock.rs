@@ -53,7 +53,9 @@
 //! le scénario OTT : ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; `session`,
 //! `settings`, `jobs`, `analyses`, `structure`, `frames_window` (10 images), `frame_data` des
 //! images 0 et 1, `request_frame` (image 0) ; `mp4_summary`, `boxes` (premier niveau, `moov`),
-//! `box_detail` du `mvhd`, `box_bytes` du `ftyp` (64 octets) ; fMP4 : `segments` (10 fragments),
+//! `box_detail` du `mvhd`, `box_bytes` du `ftyp` (64 octets), `box_map` le long du `moov`,
+//! `box_goto` dans le `moov`, `box_search` des `trak`, `box_groups` ; MP4 : `interleave` ;
+//! fMP4 : `fragment_timeline` (deux premières secondes), `segments` (10 fragments),
 //! `segment_detail` (fragment 1), boîtes de son `moof` et de sa `traf`, `box_detail` de son
 //! `trun` (10 entrées) ; puis `report_counts`, `decode_mode`, l'exemple différé (`report_page`),
 //! une valeur ramenée aux bornes et `lifecycle`.
@@ -81,6 +83,10 @@ use ma_engine::api::{
 };
 use ma_engine::api::{
     BoxBytesRequest, BoxDetailRequest, BoxPage, BoxScopeRef, BoxesRequest, Mp4SummaryRequest,
+};
+use ma_engine::api::{
+    BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, BoxTarget,
+    FragmentTimelineRequest, InterleaveRequest,
 };
 use ma_engine::api::{
     EventsRequest, ManifestRef, ManifestTextRequest, OpenUrlRequest, OttMarksRequest,
@@ -1074,9 +1080,42 @@ impl Recorder {
                 len: 64,
             });
         }
+        // Onglet Boîtes (Tâche 17b) : carte le long du `moov`, « Aller à » son offset, recherche
+        // des `trak`, groupes, entrelacement (MP4) ou frise (fMP4).
+        if let Some(moov) = path_of(&top, "moov") {
+            let offset = top.boxes[moov[0] as usize].offset;
+            let _ = self.reply(BoxMapRequest {
+                session,
+                scope: file,
+                path: moov,
+            });
+            let _ = self.reply(BoxGotoRequest {
+                session,
+                scope: file,
+                target: BoxTarget::Offset { offset: offset + 9 },
+            });
+        }
+        let _ = self.reply(BoxSearchRequest {
+            session,
+            scope: file,
+            kind: Some("trak".to_owned()),
+            with_message: false,
+            from: 0,
+        });
+        let _ = self.reply(BoxGroupsRequest {
+            session,
+            scope: file,
+            group: None,
+        });
         if !fragmented {
+            let _ = self.reply(InterleaveRequest { session });
             return;
         }
+        let _ = self.reply(FragmentTimelineRequest {
+            session,
+            from_s: None,
+            to_s: Some(2.0),
+        });
         let _ = self.reply(SegmentsRequest {
             session,
             from: 0,

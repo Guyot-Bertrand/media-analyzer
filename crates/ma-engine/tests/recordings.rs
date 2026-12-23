@@ -28,6 +28,10 @@ use ma_engine::api::{
     Mp4SummaryRequest, OpenUrlRequest, OttMarksRequest, SegmentAlignmentRequest,
     SegmentDetailRequest, SegmentsRequest, VariantsRequest,
 };
+use ma_engine::api::{
+    BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
+    InterleaveRequest,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -115,7 +119,7 @@ macro_rules! dispatch {
 }
 
 /// Méthodes appelées par le scénario de `record_mock`.
-const SCENARIO_METHODS: [&str; 48] = [
+const SCENARIO_METHODS: [&str; 54] = [
     "set_settings",
     "open",
     "close",
@@ -167,6 +171,13 @@ const SCENARIO_METHODS: [&str; 48] = [
     "boxes",
     "box_detail",
     "box_bytes",
+    // Onglet Boîtes (M8b, Tâche 17b).
+    "box_map",
+    "box_goto",
+    "box_search",
+    "box_groups",
+    "interleave",
+    "fragment_timeline",
 ];
 
 #[test]
@@ -245,6 +256,12 @@ fn recordings_deserialize_into_contract_types() {
                 BoxesRequest,
                 BoxDetailRequest,
                 BoxBytesRequest,
+                BoxMapRequest,
+                BoxGotoRequest,
+                BoxSearchRequest,
+                BoxGroupsRequest,
+                InterleaveRequest,
+                FragmentTimelineRequest,
             );
             assert!(known, "{what} : aucune requête Rust de ce nom");
         }

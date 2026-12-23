@@ -1001,6 +1001,173 @@
       }
     },
     {
+      "method": "box_map",
+      "request": {
+        "path": [3],
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "levels": [
+            [
+              {
+                "events": 0,
+                "kind": "mvhd",
+                "known": "decoded",
+                "led": null,
+                "offset": 1324103,
+                "path": [3, 0],
+                "size": 108
+              },
+              {
+                "events": 0,
+                "kind": "trak",
+                "known": "decoded",
+                "led": null,
+                "offset": 1324211,
+                "path": [3, 1],
+                "size": 4012
+              },
+              {
+                "events": 0,
+                "kind": "trak",
+                "known": "decoded",
+                "led": null,
+                "offset": 1328223,
+                "path": [3, 2],
+                "size": 4185
+              },
+              {
+                "events": 0,
+                "kind": "udta",
+                "known": "decoded",
+                "led": null,
+                "offset": 1332408,
+                "path": [3, 3],
+                "size": 61
+              }
+            ]
+          ],
+          "top": [
+            {
+              "events": 0,
+              "kind": "ftyp",
+              "known": "decoded",
+              "led": null,
+              "offset": 0,
+              "path": [0],
+              "size": 32
+            },
+            {
+              "events": 0,
+              "kind": "free",
+              "known": "recognized",
+              "led": null,
+              "offset": 32,
+              "path": [1],
+              "size": 8
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 40,
+              "path": [2],
+              "size": 1324055
+            },
+            {
+              "events": 0,
+              "kind": "moov",
+              "known": "decoded",
+              "led": null,
+              "offset": 1324095,
+              "path": [3],
+              "size": 8374
+            }
+          ],
+          "total": 1332469,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "box_goto",
+      "request": {
+        "scope": {"type": "file"},
+        "session": 1,
+        "target": {"offset": 1324104, "type": "offset"}
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": [3, 0]
+      }
+    },
+    {
+      "method": "box_search",
+      "request": {
+        "from": 0,
+        "kind": "trak",
+        "scope": {"type": "file"},
+        "session": 1,
+        "with_message": false
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "capped": false,
+          "hits": [
+            [3, 1],
+            [3, 2]
+          ],
+          "total": 2
+        }
+      }
+    },
+    {
+      "method": "box_groups",
+      "request": {
+        "group": null,
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "groups": []
+        }
+      }
+    },
+    {
+      "method": "interleave",
+      "request": {"session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "slice_s": 30.0,
+          "slices": [
+            {
+              "bytes": [
+                [1, 1243853],
+                [2, 80194]
+              ],
+              "end_offset": 1324095,
+              "first_offset": 48,
+              "start_s": 0.0
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
       "method": "report_counts",
       "request": {
         "filter": {

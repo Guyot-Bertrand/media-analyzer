@@ -1451,6 +1451,34 @@ pub(crate) fn range_marks(
     Ok(out)
 }
 
+/// Positions distinctes des messages de la famille `family` dans `range`, croissantes, les
+/// `limit` premières, analyses courantes (recherche « avec message » des boîtes d'un MP4) : la
+/// requête parcourt l'index partiel par position, bornée par `limit`.
+pub(crate) fn mark_offsets(
+    c: &Connection,
+    range: &std::ops::Range<u64>,
+    family: Family,
+    limit: u32,
+) -> rusqlite::Result<Vec<u64>> {
+    let runs = scoped_runs(c, &RunScope::Current)?;
+    let run_clause = runs
+        .as_ref()
+        .map_or_else(String::new, |r| format!(" AND run IN ({})", marks(r.len())));
+    let sql = format!(
+        "SELECT DISTINCT offset FROM messages WHERE family = {} AND offset >= ? \
+         AND offset < ?{run_clause} ORDER BY offset LIMIT ?",
+        family_code(family)
+    );
+    let args: Vec<Value> = [clamp_i64(range.start), clamp_i64(range.end)]
+        .into_iter()
+        .chain(runs.iter().flatten().map(|&x| Value::from(i64::from(x))))
+        .chain(std::iter::once(Value::from(i64::from(limit))))
+        .collect();
+    c.prepare_cached(&sql)?
+        .query_map(params_from_iter(&args), |r| r.get::<_, u64>(0))?
+        .collect()
+}
+
 /// Plan de la requête de [`range_marks`] (tests : l'index partiel sert).
 #[cfg(test)]
 pub(crate) fn range_marks_plan(c: &Connection, family: Family) -> rusqlite::Result<String> {

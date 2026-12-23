@@ -59,6 +59,8 @@ pub const MAX_LIST: u32 = 2_000;
 pub const GROUP_BYTES: u64 = 1 << 20;
 /// Films (segments d'initialisation) retenus au plus dans la structure.
 pub const MAX_MOVIES: usize = 4_096;
+/// Plages des LED demandées à la base par requête groupée (annulation vue entre deux lots).
+const MARK_BATCH: usize = 64;
 /// Octets lus au plus pour la note d'une boîte (marques d'un `ftyp`).
 const NOTE_BYTES: u64 = 8 + 4 * 32;
 
@@ -370,10 +372,10 @@ pub struct BoxBytesData {
 }
 
 /// Portée vue comme une source : offsets relatifs à `base`.
-struct Window<'a> {
-    inner: &'a dyn ByteSource,
-    base: u64,
-    len: u64,
+pub(super) struct Window<'a> {
+    pub(super) inner: &'a dyn ByteSource,
+    pub(super) base: u64,
+    pub(super) len: u64,
 }
 
 impl ByteSource for Window<'_> {
@@ -391,21 +393,21 @@ impl ByteSource for Window<'_> {
 }
 
 /// Boîte trouvée au bout d'un chemin.
-struct Found {
-    header: BoxHeader,
-    state: BoxState,
+pub(super) struct Found {
+    pub(super) header: BoxHeader,
+    pub(super) state: BoxState,
     /// Types depuis le premier niveau, boîte comprise.
-    kinds: Vec<FourCc>,
+    pub(super) kinds: Vec<FourCc>,
 }
 
 impl Found {
-    fn parent(&self) -> Option<FourCc> {
+    pub(super) fn parent(&self) -> Option<FourCc> {
         self.kinds.len().checked_sub(2).map(|i| self.kinds[i])
     }
 }
 
 /// Liste d'un niveau : premier niveau (`parent` absent) ou filles de `parent`, `max` au plus.
-fn level(
+pub(super) fn level(
     src: &dyn ByteSource,
     parent: Option<&Found>,
     max: u32,
@@ -424,7 +426,7 @@ fn level(
 }
 
 /// Boîte au chemin `path` ; `None` si un rang manque.
-fn resolve(
+pub(super) fn resolve(
     src: &dyn ByteSource,
     path: &[u32],
     limits: &Limits,
@@ -544,7 +546,7 @@ fn note(key: &'static str, name: &'static str, v: u64) -> BoxNote {
 }
 
 /// `track_ID` d'un `tkhd` ou d'un `tfhd` (en-tête `h`).
-fn track_id_of(src: &dyn ByteSource, h: &BoxHeader) -> Result<Option<u32>, ReadError> {
+pub(super) fn track_id_of(src: &dyn ByteSource, h: &BoxHeader) -> Result<Option<u32>, ReadError> {
     match &h.kind {
         b"tfhd" => payload_u32(src, h, 4),
         b"tkhd" => {
@@ -629,7 +631,7 @@ fn is_encryption(kind: FourCc) -> bool {
     )
 }
 
-fn known_of(kind: FourCc, uuid: Option<&[u8; 16]>, parent: Option<FourCc>) -> BoxKnown {
+pub(super) fn known_of(kind: FourCc, uuid: Option<&[u8; 16]>, parent: Option<FourCc>) -> BoxKnown {
     if is_decoded(kind, uuid, parent) {
         BoxKnown::Decoded
     } else if box_info(kind, uuid).is_some() {
@@ -639,7 +641,7 @@ fn known_of(kind: FourCc, uuid: Option<&[u8; 16]>, parent: Option<FourCc>) -> Bo
     }
 }
 
-fn has_children(
+pub(super) fn has_children(
     h: &BoxHeader,
     state: &BoxState,
     depth: usize,
@@ -687,7 +689,7 @@ fn param_of(v: &FieldValue) -> Param {
     }
 }
 
-fn read_err(bytes: &BmffBytes<'_>, e: &ReadError) -> BoxError {
+pub(super) fn read_err(bytes: &BmffBytes<'_>, e: &ReadError) -> BoxError {
     match e {
         ReadError::Cancelled => BoxError::Cancelled,
         ReadError::Io { .. } => BoxError::Io(
@@ -753,7 +755,7 @@ impl BmffMedia {
     }
 
     /// Plage de la portée dans la ressource.
-    fn scope_range(&self, scope: BoxScope) -> Result<Range<u64>, BoxError> {
+    pub(super) fn scope_range(&self, scope: BoxScope) -> Result<Range<u64>, BoxError> {
         let len = self.raw().len();
         let r = match scope {
             BoxScope::File => Some(0..len),
@@ -771,13 +773,31 @@ impl BmffMedia {
     }
 
     /// Pire gravité et 1er message de chaque plage de `ranges` (ressource), sans plafond de
-    /// positions ; `None` par plage si la base ne répond pas.
-    fn marks(&self, ranges: Vec<Range<u64>>) -> Vec<Option<ma_store::RangeMark>> {
-        let n = ranges.len();
-        self.index()
-            .store()
-            .range_marks(ReadLane::Nav, ranges, Family::Mp4)
-            .unwrap_or_else(|_| vec![None; n])
+    /// positions ; `None` par plage si la base ne répond pas. Requêtes par lots de
+    /// [`MARK_BATCH`] plages : la voie est rendue et l'annulation vue entre deux lots.
+    ///
+    /// # Errors
+    /// [`BoxError::Cancelled`].
+    pub(super) fn marks(
+        &self,
+        ranges: &[Range<u64>],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Option<ma_store::RangeMark>>, BoxError> {
+        let mut out = Vec::with_capacity(ranges.len());
+        for batch in ranges.chunks(MARK_BATCH) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(BoxError::Cancelled);
+            }
+            match self
+                .index()
+                .store()
+                .range_marks(ReadLane::Nav, batch.to_vec(), Family::Mp4)
+            {
+                Ok(m) => out.extend(m),
+                Err(_) => out.extend(std::iter::repeat_n(None, batch.len())),
+            }
+        }
+        Ok(out)
     }
 
     /// Boîtes d'un niveau : premier niveau de la portée (`path` vide) ou filles de la boîte au
@@ -822,11 +842,11 @@ impl BmffMedia {
         list.truncate(max as usize);
         let owner = parent.as_ref().map(|p| p.header.kind);
         let depth = parent.as_ref().map_or(1, |p| p.kinds.len() + 1);
-        let marks = self.marks(
-            list.iter()
-                .map(|(h, _)| range.start + h.offset..range.start + h.end().min(win.len))
-                .collect(),
-        );
+        let ranges: Vec<Range<u64>> = list
+            .iter()
+            .map(|(h, _)| range.start + h.offset..range.start + h.end().min(win.len))
+            .collect();
+        let marks = self.marks(&ranges, cancel)?;
         let mut out = Vec::with_capacity(list.len());
         for (i, ((header, state), mark)) in list.into_iter().zip(marks).enumerate() {
             let note = note_of(&win, &header).map_err(|e| read_err(&bytes, &e))?;
@@ -906,7 +926,7 @@ impl BmffMedia {
         // Message à l'offset de la boîte, et le champ qu'il désigne.
         let at = range.start + h.offset;
         let message = self
-            .marks(std::iter::once(at..at + 1).collect())
+            .marks(std::slice::from_ref(&(at..at + 1)), cancel)?
             .into_iter()
             .flatten()
             .next()

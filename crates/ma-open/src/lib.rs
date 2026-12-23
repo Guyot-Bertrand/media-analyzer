@@ -48,6 +48,12 @@ pub use bmff::{
     MAX_FRAGMENTS, MAX_LIST, MAX_MP4_EVENTS, MovieInfo, TrackInfo, TrackStats, UntrackedStats,
     detect_bmff, suggest_init, to_annex_b,
 };
+pub use bmff::{
+    BOX_GROUP_COUNT, BoxGroup, BoxMapData, GAP_TOLERANCE_S, GotoTarget, GroupKind,
+    INTERLEAVE_SLICE_S, InterleaveData, InterleaveSliceData, MAX_INTERLEAVE_SLICES,
+    MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
+    TimelineAggregate, TimelineBlock, TimelineData,
+};
 pub use check::{CheckError, SyntaxAnalysis};
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
 pub use ma_io::{PROBE_BYTES, Source};

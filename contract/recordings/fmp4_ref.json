@@ -1309,6 +1309,364 @@
       }
     },
     {
+      "method": "box_map",
+      "request": {
+        "path": [1],
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "levels": [
+            [
+              {
+                "events": 0,
+                "kind": "mvhd",
+                "known": "decoded",
+                "led": null,
+                "offset": 36,
+                "path": [1, 0],
+                "size": 108
+              },
+              {
+                "events": 0,
+                "kind": "trak",
+                "known": "decoded",
+                "led": null,
+                "offset": 144,
+                "path": [1, 1],
+                "size": 552
+              },
+              {
+                "events": 0,
+                "kind": "trak",
+                "known": "decoded",
+                "led": null,
+                "offset": 696,
+                "path": [1, 2],
+                "size": 483
+              },
+              {
+                "events": 0,
+                "kind": "mvex",
+                "known": "decoded",
+                "led": null,
+                "offset": 1179,
+                "path": [1, 3],
+                "size": 72
+              },
+              {
+                "events": 0,
+                "kind": "udta",
+                "known": "decoded",
+                "led": null,
+                "offset": 1251,
+                "path": [1, 4],
+                "size": 61
+              }
+            ]
+          ],
+          "top": [
+            {
+              "events": 0,
+              "kind": "ftyp",
+              "known": "decoded",
+              "led": null,
+              "offset": 0,
+              "path": [0],
+              "size": 28
+            },
+            {
+              "events": 0,
+              "kind": "moov",
+              "known": "decoded",
+              "led": null,
+              "offset": 28,
+              "path": [1],
+              "size": 1284
+            },
+            {
+              "events": 0,
+              "kind": "sidx",
+              "known": "decoded",
+              "led": null,
+              "offset": 1312,
+              "path": [2],
+              "size": 160
+            },
+            {
+              "events": 0,
+              "kind": "sidx",
+              "known": "decoded",
+              "led": null,
+              "offset": 1472,
+              "path": [3],
+              "size": 160
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 1632,
+              "path": [4],
+              "size": 560
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 2192,
+              "path": [5],
+              "size": 109067
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 111259,
+              "path": [6],
+              "size": 564
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 111823,
+              "path": [7],
+              "size": 134554
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 246377,
+              "path": [8],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 246945,
+              "path": [9],
+              "size": 138364
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 385309,
+              "path": [10],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 385877,
+              "path": [11],
+              "size": 144742
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 530619,
+              "path": [12],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 531187,
+              "path": [13],
+              "size": 129703
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 660890,
+              "path": [14],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 661458,
+              "path": [15],
+              "size": 130867
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 792325,
+              "path": [16],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 792893,
+              "path": [17],
+              "size": 137683
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 930576,
+              "path": [18],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 931144,
+              "path": [19],
+              "size": 143390
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 1074534,
+              "path": [20],
+              "size": 568
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 1075102,
+              "path": [21],
+              "size": 126266
+            },
+            {
+              "events": 0,
+              "kind": "moof",
+              "known": "decoded",
+              "led": null,
+              "offset": 1201368,
+              "path": [22],
+              "size": 780
+            },
+            {
+              "events": 0,
+              "kind": "mdat",
+              "known": "recognized",
+              "led": null,
+              "offset": 1202148,
+              "path": [23],
+              "size": 129491
+            },
+            {
+              "events": 0,
+              "kind": "mfra",
+              "known": "decoded",
+              "led": null,
+              "offset": 1331639,
+              "path": [24],
+              "size": 452
+            }
+          ],
+          "total": 1332091,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "method": "box_goto",
+      "request": {
+        "scope": {"type": "file"},
+        "session": 1,
+        "target": {"offset": 37, "type": "offset"}
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": [1, 0]
+      }
+    },
+    {
+      "method": "box_search",
+      "request": {
+        "from": 0,
+        "kind": "trak",
+        "scope": {"type": "file"},
+        "session": 1,
+        "with_message": false
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "capped": false,
+          "hits": [
+            [1, 1],
+            [1, 2]
+          ],
+          "total": 2
+        }
+      }
+    },
+    {
+      "method": "box_groups",
+      "request": {
+        "group": null,
+        "scope": {"type": "file"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "groups": []
+        }
+      }
+    },
+    {
+      "method": "fragment_timeline",
+      "request": {"from_s": null, "session": 1, "to_s": 2.0},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "aggregates": [],
+          "blocks": [
+            {"duration_s": 1.0, "emsg": 0, "fragment": 0, "gap_s": null, "rap": true, "reconstructed": false, "segment": null, "sidx": true, "tfdt_s": -0.08, "track": 1},
+            {"duration_s": 1.0, "emsg": 0, "fragment": 1, "gap_s": 0.0, "rap": true, "reconstructed": false, "segment": null, "sidx": false, "tfdt_s": 0.92, "track": 1},
+            {"duration_s": 1.0, "emsg": 0, "fragment": 2, "gap_s": 0.0, "rap": true, "reconstructed": false, "segment": null, "sidx": false, "tfdt_s": 1.92, "track": 1}
+          ]
+        }
+      }
+    },
+    {
       "method": "segments",
       "request": {"count": 10, "from": 0, "session": 1},
       "response": {

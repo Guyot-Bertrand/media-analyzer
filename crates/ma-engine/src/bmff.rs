@@ -14,6 +14,7 @@ use ma_open::{
     BmffKind, BmffMedia, BoxEntry, BoxError, BoxKnown, BoxNote, BoxScope, EMSG_TRACK, FormatKind,
     MediaFile, TrackInfo,
 };
+use ma_open::{GotoTarget, GroupKind, MapBlock};
 use ma_store::ReadLane;
 
 use crate::api::{
@@ -21,6 +22,11 @@ use crate::api::{
     BoxPage, BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
     Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked, MsgRef, NodeState,
     RequestField, SegmentPage, SegmentStateName, SegmentView, StreamKindName, UnsupportedReason,
+};
+use crate::api::{
+    BoxGroupKind, BoxGroupView, BoxGroups, BoxMap, BoxMapBlock, BoxSearchPage, BoxTarget,
+    FragmentAggregate, FragmentBlock, FragmentTimeline, INTERLEAVE_SLICE_S, Interleave,
+    InterleaveSlice,
 };
 use crate::convert;
 
@@ -468,4 +474,165 @@ pub(crate) fn segment_boxes(
         return Ok(None);
     }
     boxes(media, BoxScopeRef::Segment { index: segment }, &[], cancel).map(Some)
+}
+
+// ------------------------------------------------------------------ onglet Boîtes (Tâche 17b)
+
+fn map_block(b: MapBlock) -> BoxMapBlock {
+    BoxMapBlock {
+        path: b.entry.path,
+        kind: ma_bmff::fourcc_text(b.entry.header.kind),
+        offset: b.entry.header.offset,
+        size: b.entry.header.size,
+        known: known_name(b.entry.known),
+        led: b.entry.fault.map(convert::severity),
+        events: b.events,
+    }
+}
+
+/// Carte des boîtes (`Engine::box_map`).
+pub(crate) fn box_map(
+    media: &dyn MediaFile,
+    s: BoxScopeRef,
+    path: &[u32],
+    cancel: &AtomicBool,
+) -> Result<BoxMap, ApiError> {
+    let d = bmff_of(media)?
+        .box_map(scope(s), path, cancel)
+        .map_err(box_error)?;
+    Ok(BoxMap {
+        total: d.total,
+        top: d.top.into_iter().map(map_block).collect(),
+        levels: d
+            .levels
+            .into_iter()
+            .map(|l| l.into_iter().map(map_block).collect())
+            .collect(),
+        truncated: d.truncated,
+    })
+}
+
+/// Entrelacement des pistes (`Engine::interleave`).
+pub(crate) fn interleave(
+    media: &dyn MediaFile,
+    cancel: &AtomicBool,
+) -> Result<Interleave, ApiError> {
+    let d = bmff_of(media)?.interleave(cancel).map_err(box_error)?;
+    Ok(Interleave {
+        slice_s: INTERLEAVE_SLICE_S,
+        slices: d
+            .slices
+            .into_iter()
+            .map(|x| InterleaveSlice {
+                start_s: x.start_s,
+                bytes: x.bytes,
+                first_offset: x.first_offset,
+                end_offset: x.end_offset,
+            })
+            .collect(),
+        truncated: d.truncated,
+    })
+}
+
+/// Frise des fragments (`Engine::fragment_timeline`).
+pub(crate) fn fragment_timeline(
+    media: &dyn MediaFile,
+    (from_s, to_s): (Option<f64>, Option<f64>),
+    cancel: &AtomicBool,
+) -> Result<FragmentTimeline, ApiError> {
+    let d = bmff_of(media)?
+        .fragment_timeline(from_s, to_s, cancel)
+        .map_err(box_error)?;
+    Ok(FragmentTimeline {
+        blocks: d
+            .blocks
+            .into_iter()
+            .map(|b| FragmentBlock {
+                segment: b.segment,
+                fragment: b.fragment,
+                track: b.track,
+                tfdt_s: b.tfdt_s,
+                duration_s: b.duration_s,
+                rap: b.rap,
+                emsg: b.emsg,
+                sidx: b.sidx,
+                gap_s: b.gap_s,
+                reconstructed: b.reconstructed,
+            })
+            .collect(),
+        aggregates: d
+            .aggregates
+            .into_iter()
+            .map(|a| FragmentAggregate {
+                from_s: a.from_s,
+                to_s: a.to_s,
+                fragments: a.fragments,
+                gaps: a.gaps,
+                overlaps: a.overlaps,
+                emsg: a.emsg,
+            })
+            .collect(),
+    })
+}
+
+/// Groupes de l'arbre (`Engine::box_groups`).
+pub(crate) fn box_groups(
+    media: &dyn MediaFile,
+    s: BoxScopeRef,
+    group: Option<u32>,
+    cancel: &AtomicBool,
+) -> Result<BoxGroups, ApiError> {
+    let list = bmff_of(media)?
+        .box_groups(scope(s), group, cancel)
+        .map_err(box_error)?;
+    Ok(BoxGroups {
+        groups: list
+            .into_iter()
+            .map(|g| BoxGroupView {
+                index: g.index,
+                kind: match g.kind {
+                    GroupKind::Hour => BoxGroupKind::Hour,
+                    GroupKind::TenMinutes => BoxGroupKind::TenMinutes,
+                    GroupKind::Count => BoxGroupKind::Count,
+                },
+                start_s: g.start_s,
+                first: g.first,
+                count: g.count,
+                led: g.fault.map(convert::severity),
+            })
+            .collect(),
+    })
+}
+
+/// « Aller à » (`Engine::box_goto`).
+pub(crate) fn box_goto(
+    media: &dyn MediaFile,
+    s: BoxScopeRef,
+    target: BoxTarget,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<u32>>, ApiError> {
+    let t = match target {
+        BoxTarget::Offset { offset } => GotoTarget::Offset(offset),
+        BoxTarget::Time { time_s } => GotoTarget::Time(time_s),
+    };
+    bmff_of(media)?
+        .box_goto(scope(s), t, cancel)
+        .map_err(box_error)
+}
+
+/// Recherche des boîtes (`Engine::box_search`).
+pub(crate) fn box_search(
+    media: &dyn MediaFile,
+    s: BoxScopeRef,
+    (kind, with_message, from): (Option<&str>, bool, u32),
+    cancel: &AtomicBool,
+) -> Result<BoxSearchPage, ApiError> {
+    let p = bmff_of(media)?
+        .box_search(scope(s), kind, with_message, from, cancel)
+        .map_err(box_error)?;
+    Ok(BoxSearchPage {
+        total: p.total,
+        hits: p.hits,
+        capped: p.capped,
+    })
 }

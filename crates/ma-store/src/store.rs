@@ -1640,6 +1640,23 @@ impl Store {
         self.read(lane, move |c| report::range_marks(c, &ranges, family))
     }
 
+    /// Positions distinctes des messages de la famille `family` dans `range`, croissantes, au
+    /// plus `limit`, analyses courantes (boîtes que vise un message, recherche d'un MP4).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn mark_offsets(
+        &self,
+        lane: ReadLane,
+        range: std::ops::Range<u64>,
+        family: ma_core::Family,
+        limit: u32,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.read(lane, move |c| {
+            report::mark_offsets(c, &range, family, limit)
+        })
+    }
+
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
     ///
     /// # Errors

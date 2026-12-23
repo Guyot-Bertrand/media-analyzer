@@ -2253,26 +2253,28 @@ fn fragment_row(
             .iter()
             .find(|t| t.track_id == id && !t.samples.is_empty())
     };
-    let (start_s, duration_s) =
-        fragment_reference(frag, runs, followers, timelines).map_or((None, None), |(id, tl)| {
-            let samples = || {
-                frag.trafs
-                    .iter()
-                    .filter(move |t| t.track_id == id)
-                    .flat_map(|t| &t.samples)
-            };
-            let start = fragment_start(frag, id, &tl);
-            let first = samples().map(|s| s.dts).min().unwrap_or(0);
-            let end = samples()
-                .map(|s| s.dts.saturating_add(u64::from(s.duration)))
-                .max()
-                .unwrap_or(first);
-            let ticks = |v: i64| v as f64 / 90_000.0;
-            (
-                start.map(ticks),
-                Some(ticks(tl.duration_common(first, end))),
-            )
-        });
+    let reference = fragment_reference(frag, runs, followers, timelines);
+    let ref_traf = reference.and_then(|(id, _)| traf_of(id));
+    let (start_s, decode_s, duration_s) = reference.map_or((None, None, None), |(id, tl)| {
+        let samples = || {
+            frag.trafs
+                .iter()
+                .filter(move |t| t.track_id == id)
+                .flat_map(|t| &t.samples)
+        };
+        let start = fragment_start(frag, id, &tl);
+        let first = samples().map(|s| s.dts).min().unwrap_or(0);
+        let end = samples()
+            .map(|s| s.dts.saturating_add(u64::from(s.duration)))
+            .max()
+            .unwrap_or(first);
+        let ticks = |v: i64| v as f64 / 90_000.0;
+        (
+            start.map(ticks),
+            Some(ticks(tl.common(first, 0))),
+            Some(ticks(tl.duration_common(first, end))),
+        )
+    });
     let first_frame = runs.first().and_then(|r| {
         traf_of(r.tp.conf.track_id)?;
         if r.ahead.ended {
@@ -2293,6 +2295,13 @@ fn fragment_row(
             .unwrap_or(u32::MAX),
         emsg: u32::try_from(frag.emsg.len()).unwrap_or(u32::MAX),
         first_frame,
+        decode_s,
+        track: reference.map(|(id, _)| id),
+        tfdt: ref_traf.is_some_and(|t| t.tfdt.is_some()),
+        rap: ref_traf
+            .and_then(|t| t.samples.first())
+            .is_some_and(|x| x.sync),
+        sidx: !frag.sidx.is_empty(),
     }
 }
 

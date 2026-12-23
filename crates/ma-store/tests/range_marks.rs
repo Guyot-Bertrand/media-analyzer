@@ -53,3 +53,24 @@ fn range_marks_are_not_capped() {
     assert!(m2.seq < m0.seq + 30_000);
     assert_eq!(marks[3], None);
 }
+
+/// Positions distinctes des messages d'une famille dans une plage, croissantes, bornées.
+#[test]
+#[covers("UI.BOX.01")]
+fn mark_offsets_are_distinct_sorted_and_bounded() {
+    let (_w, s) = store();
+    let mut sink = s.message_sink();
+    for at in [500u64, 100, 100, 300, 900] {
+        sink.push(Message::new(&DEFS[0], Severity::Warning, Family::Mp4, "Samples").at(at));
+    }
+    sink.push(Message::new(&DEFS[1], Severity::Error, Family::File, "mp4").at(200));
+    sink.flush().unwrap();
+    let all = s
+        .mark_offsets(ReadLane::Query, 0..1_000, Family::Mp4, 100)
+        .unwrap();
+    assert_eq!(all, [100, 300, 500, 900]);
+    let some = s
+        .mark_offsets(ReadLane::Query, 101..1_000, Family::Mp4, 2)
+        .unwrap();
+    assert_eq!(some, [300, 500]);
+}

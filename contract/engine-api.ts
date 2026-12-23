@@ -170,6 +170,36 @@ export const MAX_BOX_ENTRIES = 1000;
 export const MAX_BOX_BYTES_PAGE = 4096;
 
 /**
+ * Durée d'une tranche d'`interleave`, en secondes.
+ */
+export const INTERLEAVE_SLICE_S = 30;
+
+/**
+ * Tranches rendues au plus par `interleave` (`truncated` au-delà).
+ */
+export const MAX_INTERLEAVE_SLICES = 2000;
+
+/**
+ * Blocs rendus au plus par `fragment_timeline` (agrégats au-delà).
+ */
+export const MAX_TIMELINE_BLOCKS = 2000;
+
+/**
+ * Fragments d'un groupe `count` de `box_groups`, et seuil de groupement.
+ */
+export const BOX_GROUP_COUNT = 1000;
+
+/**
+ * Occurrences comptées au plus par `box_search` (`capped` au-delà).
+ */
+export const MAX_SEARCH_HITS = 10000;
+
+/**
+ * Chemins rendus par page de `box_search`.
+ */
+export const SEARCH_PAGE = 200;
+
+/**
  * Session du moteur : compteur du processus à partir de 1, jamais réutilisé.
  */
 export type SessionId = number;
@@ -306,7 +336,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: Array<number> | null, } | { "type": "box_search", value: BoxSearchPage, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -2563,6 +2593,127 @@ chunk: number | null,
 fragment: number | null, };
 
 /**
+ * Bloc de la carte des boîtes : boîte d'un niveau, sa LED (pire gravité des messages placés
+ * dans sa plage) et le nombre d'événements (`emsg`) qu'elle contient.
+ */
+export type BoxMapBlock = { path: Array<number>, kind: string, offset: number, size: number, known: BoxKnownName, led: Severity | null, events: number, };
+
+/**
+ * Carte des boîtes (`box_map`, G1) : bande des boîtes de 1er niveau et un étage (filles) par
+ * boîte du chemin demandé ; au plus `MAX_BOX_PAGE` boîtes par étage.
+ */
+export type BoxMap = {
+/**
+ * Taille de la portée.
+ */
+total: number, top: Array<BoxMapBlock>, levels: Array<Array<BoxMapBlock>>,
+/**
+ * Un étage au moins est coupé (boîtes non rendues).
+ */
+truncated: boolean, };
+
+/**
+ * Tranche de l'entrelacement : octets par piste des morceaux qui y commencent.
+ */
+export type InterleaveSlice = { start_s: number,
+/**
+ * `[track_ID, octets]`, par `track_ID` croissant.
+ */
+bytes: Array<[number, number]>,
+/**
+ * Plus petit offset d'un morceau de la tranche et fin du dernier (0 et 0 : vide).
+ */
+first_offset: number, end_offset: number, };
+
+/**
+ * Entrelacement des pistes dans le `mdat` (`interleave`, G2) d'un MP4 non fragmenté, d'après
+ * `stsc`, `stco`/`co64`, `stsz` et `stts` (jamais le `mdat`) ; vide pour un fMP4.
+ */
+export type Interleave = { slice_s: number,
+/**
+ * Tranches contiguës depuis 0.
+ */
+slices: Array<InterleaveSlice>,
+/**
+ * Au-delà de `MAX_INTERLEAVE_SLICES` tranches, ou table illisible ou coupée.
+ */
+truncated: boolean, };
+
+/**
+ * Bloc de la frise : un fragment (`moof`) sur sa piste de référence.
+ */
+export type FragmentBlock = {
+/**
+ * Segment de la variante qui le porte (`None` : fMP4 local).
+ */
+segment: number | null, fragment: number, track: number,
+/**
+ * Instant de décodage de son 1er échantillon (son `tfdt`), en secondes de l'horloge
+ * commune : la frise est en temps de décodage.
+ */
+tfdt_s: number | null, duration_s: number | null,
+/**
+ * Son 1er échantillon est un point d'accès.
+ */
+rap: boolean, emsg: number,
+/**
+ * Un `sidx` le précède.
+ */
+sidx: boolean,
+/**
+ * Écart à la fin du précédent de la piste : positif, trou ; négatif, recouvrement.
+ */
+gap_s: number | null, reconstructed: boolean, };
+
+/**
+ * Fragments consécutifs agrégés au-delà de `MAX_TIMELINE_BLOCKS` blocs.
+ */
+export type FragmentAggregate = { from_s: number, to_s: number, fragments: number, gaps: number, overlaps: number, emsg: number, };
+
+/**
+ * Frise des fragments (`fragment_timeline`, G3).
+ */
+export type FragmentTimeline = { blocks: Array<FragmentBlock>, aggregates: Array<FragmentAggregate>, };
+
+/**
+ * Genre d'un groupe de l'arbre.
+ */
+export type BoxGroupKind = "hour" | "ten_minutes" | "count";
+
+/**
+ * Groupe de l'arbre d'un fMP4 local : fragments `first..first + count` (portée
+ * `segment` de chacun).
+ */
+export type BoxGroupView = { index: number, kind: BoxGroupKind, start_s: number | null, first: number, count: number, led: Severity | null, };
+
+/**
+ * Groupes de l'arbre (`box_groups`, Q4 · B) ; vide sans groupement.
+ */
+export type BoxGroups = { groups: Array<BoxGroupView>, };
+
+/**
+ * Cible de « Aller à » (`box_goto`).
+ */
+export type BoxTarget = { "type": "offset", offset: number, } | { "type": "time", time_s: number, };
+
+/**
+ * Page de la recherche (`box_search`).
+ */
+export type BoxSearchPage = {
+/**
+ * Occurrences, au plus `MAX_SEARCH_HITS`.
+ */
+total: number,
+/**
+ * Chemins des occurrences `from..from + SEARCH_PAGE`, ordre du fichier.
+ */
+hits: Array<Array<number>>,
+/**
+ * Plus de `MAX_SEARCH_HITS` occurrences.
+ */
+capped: boolean, };
+
+/**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
 export type OpenRequest = { path: string, format?: FormatChoice | null,
@@ -2869,6 +3020,43 @@ export type Mp4SummaryRequest = { session: SessionId, };
 export type SetInitSegmentRequest = { session: SessionId, init: string, };
 
 /**
+ * `box_map` (M8b) : carte des boîtes de la portée `scope` : 1er niveau, et un étage (filles)
+ * par boîte du chemin `path` (G1).
+ */
+export type BoxMapRequest = { session: SessionId, scope: BoxScopeRef, path: Array<number>, };
+
+/**
+ * `interleave` (M8b) : octets par piste et par tranche de `INTERLEAVE_SLICE_S` du `mdat`
+ * d'un MP4 non fragmenté (G2).
+ */
+export type InterleaveRequest = { session: SessionId, };
+
+/**
+ * `fragment_timeline` (M8b) : frise des fragments qui recoupent la fenêtre `from_s..to_s`
+ * (toute la présentation sans borne), au plus `MAX_TIMELINE_BLOCKS` blocs (G3).
+ */
+export type FragmentTimelineRequest = { session: SessionId, from_s?: number | null, to_s?: number | null, };
+
+/**
+ * `box_groups` (M8b) : groupes de l'arbre d'un fMP4 local (Q4 · B) : 1er niveau des groupes
+ * (`group` absent), ou sous-groupes du groupe `group`.
+ */
+export type BoxGroupsRequest = { session: SessionId, scope: BoxScopeRef, group?: number | null, };
+
+/**
+ * `box_goto` (M8b) : chemin de la boîte la plus profonde qui contient l'offset, ou du `moof`
+ * du fragment qui contient l'instant ; `null` hors de la portée ou des fragments.
+ */
+export type BoxGotoRequest = { session: SessionId, scope: BoxScopeRef, target: BoxTarget, };
+
+/**
+ * `box_search` (M8b) : boîtes de type `kind` (4CC ; toutes sans type) de toute la portée, et
+ * seulement celles que vise un message si `with_message` ; page de `SEARCH_PAGE` chemins à
+ * partir de l'occurrence `from`.
+ */
+export type BoxSearchRequest = { session: SessionId, scope: BoxScopeRef, kind?: string | null, with_message: boolean, from: number, };
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -2938,6 +3126,12 @@ export type EngineMethods = {
   box_bytes: { request: BoxBytesRequest, response: Reply<BoxBytes> },
   mp4_summary: { request: Mp4SummaryRequest, response: Reply<Mp4Summary> },
   set_init_segment: { request: SetInitSegmentRequest, response: SessionId },
+  box_map: { request: BoxMapRequest, response: Reply<BoxMap> },
+  interleave: { request: InterleaveRequest, response: Reply<Interleave> },
+  fragment_timeline: { request: FragmentTimelineRequest, response: Reply<FragmentTimeline> },
+  box_groups: { request: BoxGroupsRequest, response: Reply<BoxGroups> },
+  box_goto: { request: BoxGotoRequest, response: Reply<Array<number> | null> },
+  box_search: { request: BoxSearchRequest, response: Reply<BoxSearchPage> },
 };
 
 /**

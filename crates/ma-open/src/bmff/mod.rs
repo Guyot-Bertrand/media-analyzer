@@ -16,6 +16,7 @@
 //! de chaque échantillon (l'alignement par période de `ma-align`, `PeriodPicker`, sans borne en
 //! position, n'a donc jamais d'unité sans temps à compter).
 
+mod aggregate;
 mod align;
 mod annexb;
 mod bytes;
@@ -31,6 +32,12 @@ mod report;
 mod source;
 mod tracks;
 
+pub use aggregate::{
+    BOX_GROUP_COUNT, BoxGroup, BoxMapData, GAP_TOLERANCE_S, GotoTarget, GroupKind,
+    INTERLEAVE_SLICE_S, InterleaveData, InterleaveSliceData, MAX_INTERLEAVE_SLICES,
+    MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
+    TimelineAggregate, TimelineBlock, TimelineData,
+};
 pub use annexb::{AnnexBError, to_annex_b};
 pub use events::{EMSG_TRACK, MAX_MP4_EVENTS};
 pub use fragment_only::{

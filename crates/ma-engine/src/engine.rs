@@ -75,6 +75,7 @@ use crate::api::{
 };
 use crate::api::{AnalysisRef, RunState};
 use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
+use crate::api::{BoxGroups, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave};
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
 use crate::export;
@@ -1940,6 +1941,168 @@ impl Engine {
                         scope,
                         &path,
                         (from, len),
+                        ctx.cancel.flag(),
+                    )
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Carte des boîtes (M8b, G1, UI.BOX.01) : boîtes de 1er niveau de la portée `scope` et un
+    /// étage (filles) par boîte du chemin `path`, avec LED et nombre d'événements ; lit des
+    /// en-têtes, différable et annulable (créneau `"box_map"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_map(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        path: Vec<u32>,
+    ) -> Result<Reply<BoxMap>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_map",
+                |value| JobResult::BoxMap { value },
+                JobResult::into_box_map,
+                move |ctx| crate::bmff::box_map(media.as_ref(), scope, &path, ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Entrelacement des pistes dans le `mdat` d'un MP4 non fragmenté (M8b, G2) : octets par
+    /// piste et par tranche de `INTERLEAVE_SLICE_S`, d'après les tables lues par pages (jamais
+    /// le `mdat`) ; vide pour un fMP4 (créneau `"interleave"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotMp4 }`, `Io`,
+    /// `Cancelled`.
+    pub fn interleave(&self, session: SessionId) -> Result<Reply<Interleave>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "interleave",
+                |value| JobResult::Interleave { value },
+                JobResult::into_interleave,
+                move |ctx| crate::bmff::interleave(media.as_ref(), ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Frise des fragments (M8b, G3, MP4.PARSE.03) qui recoupent `from_s..to_s` : au plus
+    /// `MAX_TIMELINE_BLOCKS` blocs, agrégats au-delà (créneau `"fragment_timeline"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotMp4 }`,
+    /// `Cancelled`.
+    pub fn fragment_timeline(
+        &self,
+        session: SessionId,
+        from_s: Option<f64>,
+        to_s: Option<f64>,
+    ) -> Result<Reply<FragmentTimeline>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "fragment_timeline",
+                |value| JobResult::FragmentTimeline { value },
+                JobResult::into_fragment_timeline,
+                move |ctx| {
+                    crate::bmff::fragment_timeline(
+                        media.as_ref(),
+                        (from_s, to_s),
+                        ctx.cancel.flag(),
+                    )
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Groupes de l'arbre d'un fMP4 local (M8b, Q4 · B) : par heure puis par dix minutes
+    /// (`tfdt`), sinon par `BOX_GROUP_COUNT` fragments ; `group` : sous-groupes d'une heure
+    /// (créneau `"box_groups"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_groups(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        group: Option<u32>,
+    ) -> Result<Reply<BoxGroups>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_groups",
+                |value| JobResult::BoxGroups { value },
+                JobResult::into_box_groups,
+                move |ctx| crate::bmff::box_groups(media.as_ref(), scope, group, ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// « Aller à » (M8b) : chemin de la boîte la plus profonde qui contient l'offset, ou du
+    /// `moof` du fragment qui contient l'instant ; `None` hors de la portée ou des fragments
+    /// (créneau `"box_goto"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_goto(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        target: BoxTarget,
+    ) -> Result<Reply<Option<Vec<u32>>>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_goto",
+                |value| JobResult::BoxGoto { value },
+                JobResult::into_box_goto,
+                move |ctx| crate::bmff::box_goto(media.as_ref(), scope, target, ctx.cancel.flag()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Recherche des boîtes de type `kind` sur toute la portée (M8b), et seulement de celles
+    /// que vise un message si `with_message` : en-têtes seulement (jamais le `mdat`), au plus
+    /// `MAX_SEARCH_HITS` occurrences, page de `SEARCH_PAGE` chemins à partir de `from` ;
+    /// différée et annulable (créneau `"box_search"`).
+    ///
+    /// # Errors
+    /// Comme [`Self::boxes`].
+    pub fn box_search(
+        &self,
+        session: SessionId,
+        scope: BoxScopeRef,
+        kind: Option<String>,
+        with_message: bool,
+        from: u32,
+    ) -> Result<Reply<BoxSearchPage>, ApiError> {
+        let reply = self.bmff_media(session).and_then(|(media, _)| {
+            self.core.sched.query_api(
+                session,
+                "box_search",
+                |value| JobResult::BoxSearch { value },
+                JobResult::into_box_search,
+                move |ctx| {
+                    crate::bmff::box_search(
+                        media.as_ref(),
+                        scope,
+                        (kind.as_deref(), with_message, from),
                         ctx.cancel.flag(),
                     )
                 },

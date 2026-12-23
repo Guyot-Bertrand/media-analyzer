@@ -12,6 +12,7 @@ use super::{
     AlignmentPage, EventPage, ManifestText, OttMarks, SegmentDetail, SegmentPage, VariantsSummary,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, Mp4Summary};
+use super::{BoxGroups, BoxMap, BoxSearchPage, FragmentTimeline, Interleave};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -164,6 +165,18 @@ pub enum JobResult {
     BoxBytes { value: BoxBytes },
     /// Ajout v1 (M8b) : réponse différée de `Engine::mp4_summary`.
     Mp4Summary { value: Mp4Summary },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::box_map`.
+    BoxMap { value: BoxMap },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::interleave`.
+    Interleave { value: Interleave },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::fragment_timeline`.
+    FragmentTimeline { value: FragmentTimeline },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::box_groups`.
+    BoxGroups { value: BoxGroups },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::box_goto`.
+    BoxGoto { value: Option<Vec<u32>> },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::box_search`.
+    BoxSearch { value: BoxSearchPage },
 }
 
 /// `JobResult::into_<variante>` pour chaque variante qui porte une valeur.
@@ -215,6 +228,12 @@ into_variant! {
     into_box_detail => BoxDetail: BoxDetail,
     into_box_bytes => BoxBytes: BoxBytes,
     into_mp4_summary => Mp4Summary: Mp4Summary,
+    into_box_map => BoxMap: BoxMap,
+    into_interleave => Interleave: Interleave,
+    into_fragment_timeline => FragmentTimeline: FragmentTimeline,
+    into_box_groups => BoxGroups: BoxGroups,
+    into_box_goto => BoxGoto: Option<Vec<u32>>,
+    into_box_search => BoxSearch: BoxSearchPage,
 }
 
 #[cfg(test)]

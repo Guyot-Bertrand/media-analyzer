@@ -40,6 +40,18 @@ pub struct FragmentRow {
     pub emsg: u32,
     /// Rang de décodage de sa 1re image de la 1re piste vidéo ; `None` s'il n'en porte pas.
     pub first_frame: Option<u32>,
+    /// Instant de décodage de son 1er échantillon de la piste de référence (son `tfdt`, ou la
+    /// suite du fragment précédent), en secondes dans l'horloge commune : fin du précédent de
+    /// la piste plus sa durée sans trou ni recouvrement (frise des fragments).
+    pub decode_s: Option<f64>,
+    /// Piste de référence (celle de `start_s`, `decode_s` et `duration_s`).
+    pub track: Option<u32>,
+    /// La 1re `traf` de la piste de référence porte un `tfdt`.
+    pub tfdt: bool,
+    /// Le 1er échantillon (ordre de décodage) de la piste de référence est un point d'accès.
+    pub rap: bool,
+    /// Un `sidx` précède le `moof`.
+    pub sidx: bool,
 }
 
 /// Liste des fragments, lisible pendant l'indexation (voir le module).
@@ -132,6 +144,11 @@ mod tests {
             samples: 1,
             emsg: 0,
             first_frame: Some(index),
+            decode_s: None,
+            track: Some(1),
+            tfdt: true,
+            rap: true,
+            sidx: false,
         }
     }
 

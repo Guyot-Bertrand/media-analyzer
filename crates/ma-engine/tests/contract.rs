@@ -747,6 +747,9 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         "scope" => serde_json::json!({"type": "file"}),
         "len" => serde_json::json!(16),
         "init" => serde_json::json!("/home/demo/init.mp4"),
+        // Onglet Boîtes (M8b, Tâche 17b).
+        "target" => serde_json::json!({"type": "offset", "offset": 0}),
+        "with_message" => serde_json::json!(false),
         "from" if request.starts_with("Box") => serde_json::json!(0),
         "path" => serde_json::json!("ts_ref.ts"),
         "url" => serde_json::json!("http://127.0.0.1:1/master.m3u8"),
@@ -855,6 +858,12 @@ fn every_request_parses_from_its_required_fields_only() {
         BoxBytesRequest,
         Mp4SummaryRequest,
         SetInitSegmentRequest,
+        BoxMapRequest,
+        InterleaveRequest,
+        FragmentTimelineRequest,
+        BoxGroupsRequest,
+        BoxGotoRequest,
+        BoxSearchRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -878,8 +887,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // Dix depuis `TrHistogramRequest.pids` (Tâche 18, ronde 1), onze depuis
     // `BitrateSeriesRequest.video` (Tâche 19), douze depuis `OpenRequest.remember` (Tâche 21),
     // treize depuis `SetSettingsRequest.expected` (Tâche 22), quatorze depuis
-    // `EventsRequest.segment` (M8a, Tâche 14).
-    assert_eq!(optional, 14, "champs facultatifs des requêtes");
+    // `EventsRequest.segment` (M8a, Tâche 14), dix-huit depuis `FragmentTimelineRequest.from_s`
+    // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b).
+    assert_eq!(optional, 18, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -930,7 +940,9 @@ fn method_table_is_exact() {
         AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
         OttMarksRequest, ReconstructRequest, ManifestTextRequest, VariantsRequest,
         SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
-        BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest;
+        BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
+        BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
+        BoxGotoRequest, BoxSearchRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()
@@ -961,8 +973,13 @@ fn method_table_is_exact() {
 
 /// Bornes exportées : présentes dans le TypeScript avec la valeur des constantes du moteur.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "table des bornes, une ligne par borne"
+)]
 fn bounds_are_exported_with_their_values() {
-    let expected: [(&str, u64); 31] = [
+    use ma_engine::api as box_api;
+    let expected: [(&str, u64); 37] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -1006,6 +1023,18 @@ fn bounds_are_exported_with_their_values() {
             "MAX_BOX_BYTES_PAGE",
             u64::from(ma_engine::api::MAX_BOX_BYTES_PAGE),
         ),
+        ("INTERLEAVE_SLICE_S", 30),
+        (
+            "MAX_INTERLEAVE_SLICES",
+            u64::from(box_api::MAX_INTERLEAVE_SLICES),
+        ),
+        (
+            "MAX_TIMELINE_BLOCKS",
+            u64::from(box_api::MAX_TIMELINE_BLOCKS),
+        ),
+        ("BOX_GROUP_COUNT", u64::from(box_api::BOX_GROUP_COUNT)),
+        ("MAX_SEARCH_HITS", u64::from(box_api::MAX_SEARCH_HITS)),
+        ("SEARCH_PAGE", u64::from(box_api::SEARCH_PAGE)),
     ];
     let names: Vec<&str> = ts::BOUNDS.iter().map(|b| b.name).collect();
     assert_eq!(names, expected.map(|(n, _)| n));

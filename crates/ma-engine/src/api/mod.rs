@@ -20,6 +20,7 @@
 //! `select_video`, `close`, `cancel_job` → `()`), et les octets hors JSON (`frame_pixels`, `syntax_bytes`).
 
 mod bmff;
+mod boxes;
 #[cfg(feature = "dispatch")]
 pub mod dispatch;
 mod error;
@@ -44,6 +45,11 @@ pub use bmff::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
     BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
     Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked,
+};
+pub use boxes::{
+    BOX_GROUP_COUNT, BoxGroupKind, BoxGroupView, BoxGroups, BoxMap, BoxMapBlock, BoxSearchPage,
+    BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline, INTERLEAVE_SLICE_S, Interleave,
+    InterleaveSlice, MAX_INTERLEAVE_SLICES, MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
@@ -85,6 +91,10 @@ pub use methods::{
 };
 pub use methods::{
     BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
+};
+pub use methods::{
+    BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
+    InterleaveRequest,
 };
 pub use ott::{
     AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,
