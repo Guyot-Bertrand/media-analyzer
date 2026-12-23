@@ -242,6 +242,25 @@ fn full_file_as_init_refused() {
     }
 }
 
+/// Relecture du tour 1 : la seule règle « `mvex` requis » refuse un `moov` sans `mvex` (rien
+/// après lui, piste 1 H.264 déclarée).
+#[ma_trace::covers("MP4.FRAG.01")]
+#[test]
+fn init_without_mvex_refused() {
+    let mut init = std::fs::read(corpus_annex("frag_lone", "frag_lone_init.mp4")).unwrap();
+    let at = init.windows(4).position(|w| w == b"mvex").expect("mvex");
+    init[at..at + 4].copy_from_slice(b"free");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("no_mvex_init.mp4");
+    std::fs::write(&path, init).unwrap();
+    let r = with_init(&path);
+    assert!(
+        matches!(r, Err(OpenError::InitIncompatible(InitMismatch::NotInit))),
+        "{:?}",
+        r.err()
+    );
+}
+
 /// `bytes` avec chaque `track_ID` de `tkhd` (v0) et de `trex` passé de `from` à `to`.
 fn renumber(mut bytes: Vec<u8>, from: u32, to: u32) -> Vec<u8> {
     let mut patched = 0;

@@ -125,7 +125,7 @@ use super::events::{
     EventNotice, MAX_EVENT_BYTES, MAX_EVENT_SAMPLE, MAX_MP4_EVENTS, MAX_UNSETTLED, Mp4Events,
     emsg_time,
 };
-use super::fragment_only::{FragmentOnly, MAX_LONE_TRACKS, suggest_init};
+use super::fragment_only::{FragmentOnly, MAX_LONE_TRACKS, suggest_for};
 use super::fragments::{FragmentList, FragmentRow};
 use super::head::{EntryConf, MAX_HEAD_UNITS, Span, head_of, run_end, window_end};
 use super::index::{BmffIndex, BmffSample, EntryBuilder, MAX_PENDING, TrackConf};
@@ -2306,9 +2306,10 @@ struct PassSettings {
     lone: Option<Lone>,
 }
 
-/// Fragment seul vu dans la tête : init suggéré dans son dossier (fragment local).
+/// Fragment seul vu dans la tête.
 struct Lone {
-    suggested_init: Option<PathBuf>,
+    /// Chemin du fragment local (init suggéré dans son dossier par la passe).
+    path: Option<PathBuf>,
 }
 
 /// Passe d'indexation (voir le module) ; les messages vont dans `Store::message_sink()` (ceux
@@ -2807,7 +2808,7 @@ fn index_lone(
     pass: &mut Pass<'_>,
     head: Vec<u8>,
     health: &SourceHealth,
-    suggested_init: Option<PathBuf>,
+    path: Option<PathBuf>,
 ) -> Result<(), IndexError> {
     let src = pass.src;
     let len = src.len();
@@ -2826,6 +2827,9 @@ fn index_lone(
         &heads,
     )?;
     let tracks = pass.lone_tracks.take().unwrap_or_default();
+    // Init suggéré (fragment local) : annulé avec la passe.
+    let suggested_init = path.and_then(|p| suggest_for(&p, &tracks, pass.cancel));
+    pass.check()?;
     let listed: Vec<String> = tracks.iter().map(u32::to_string).collect();
     pass.warn(
         Message::new(
@@ -2857,7 +2861,7 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
     let len = src.len();
     if let Some(lone) = pass.lone.take() {
         if !moov_before_moof(pass, &head)? {
-            return index_lone(pass, head, health, lone.suggested_init);
+            return index_lone(pass, head, health, lone.path);
         }
         // `moov` avant le 1er `moof`, au-delà de la tête : un film, forme corrigée.
         pass.relabel = true;
@@ -3023,9 +3027,7 @@ impl BmffMedia {
                 Location::Url(u) => crate::registry::file_url_path(u),
                 _ => None,
             };
-            Lone {
-                suggested_init: path.and_then(|p| suggest_init(&p)),
-            }
+            Lone { path }
         });
         Self::launch(
             (input.source, input.head),

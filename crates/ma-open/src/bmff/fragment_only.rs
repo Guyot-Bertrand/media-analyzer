@@ -21,7 +21,7 @@
 //! [`crate::ott::MAX_SEGMENT_BYTES`] (un init est lu entier par la ressource segmentée).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_bmff::{
     ByteSource, FragmentReader, Limits, Movie, ReadError, parse_movie, read_header, read_tree,
@@ -97,6 +97,11 @@ impl InitMismatch {
 pub const MAX_SUGGEST_CHECKS: usize = 16;
 /// Fragments lus au plus par [`suggest_init`] pour connaître les pistes du fragment.
 const SUGGEST_FRAGMENTS: u32 = 16;
+/// `moov` d'un candidat lu au plus par [`suggest_init`] (au-delà : pas suggéré par ses pistes).
+pub const SUGGEST_MOOV_BYTES: u64 = 4 << 20;
+/// Boîtes de premier niveau lues au plus après le `moov` d'un init : au-delà, ce n'est pas un
+/// init (`NotInit`).
+pub const MAX_BOXES_AFTER_MOOV: u32 = 32;
 
 /// Longueur du plus long préfixe commun de `a` et `b` (octets, casse ignorée).
 fn common_prefix(a: &str, b: &str) -> usize {
@@ -109,12 +114,47 @@ fn common_prefix(a: &str, b: &str) -> usize {
 /// Init candidat dans le dossier d'un fragment local (au plus [`MAX_LISTED`] entrées lues ;
 /// fichiers seulement, le fragment exclu) : noms `init.mp4`, `init.m4s` et `*init*.mp4|m4s`
 /// (casse ignorée). Ordre (Ruling 33) : d'abord un init qui déclare les pistes du fragment
-/// (`tkhd` et `trex`, en-têtes et `moov` seuls ; au plus [`MAX_SUGGEST_CHECKS`] candidats
-/// vérifiés, pistes lues dans au plus 16 fragments), puis le plus long préfixe de nom commun
-/// avec le fragment, puis `init.mp4`, `init.m4s`, les autres, puis l'ordre alphabétique.
-/// `None` : dossier illisible ou aucun candidat.
+/// (`tkhd` et `trex`, en-têtes et `moov` seuls, `moov` d'au plus [`SUGGEST_MOOV_BYTES`] ; au
+/// plus [`MAX_SUGGEST_CHECKS`] candidats vérifiés, pistes lues dans au plus 16 fragments), puis
+/// le plus long préfixe de nom commun avec le fragment, puis `init.mp4`, `init.m4s`, les autres,
+/// puis l'ordre alphabétique. `None` : dossier illisible ou aucun candidat.
+///
+/// Appel direct, non annulable ; l'indexation d'un fragment seul passe par une forme annulable
+/// (jeton de la passe, pistes déjà lues).
 #[must_use]
 pub fn suggest_init(fragment: &Path) -> Option<PathBuf> {
+    let cancel = AtomicBool::new(false);
+    let tracks = ma_io::FileSource::open(fragment).ok().and_then(|f| {
+        fragment_tracks_in(
+            &Source::File(f),
+            &Limits::default(),
+            &cancel,
+            SUGGEST_FRAGMENTS,
+        )
+        .ok()
+    });
+    suggest_with(fragment, tracks.as_deref(), &open_file, &cancel)
+}
+
+/// [`suggest_init`] pour la passe d'un fragment seul : pistes `tracks` déjà lues, annulée par
+/// `cancel` (vu avant chaque entrée du dossier, chaque candidat et chaque lecture ; annulée,
+/// aucune suggestion).
+pub(crate) fn suggest_for(fragment: &Path, tracks: &[u32], cancel: &AtomicBool) -> Option<PathBuf> {
+    suggest_with(fragment, Some(tracks), &open_file, cancel)
+}
+
+fn open_file(p: &Path) -> Option<Source> {
+    ma_io::FileSource::open(p).ok().map(Source::File)
+}
+
+/// Voir [`suggest_init`] ; `open` ouvre un candidat.
+fn suggest_with(
+    fragment: &Path,
+    tracks: Option<&[u32]>,
+    open: &dyn Fn(&Path) -> Option<Source>,
+    cancel: &AtomicBool,
+) -> Option<PathBuf> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
     let dir = fragment.parent()?;
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
@@ -126,6 +166,9 @@ pub fn suggest_init(fragment: &Path) -> Option<PathBuf> {
     // (préfixe commun, rang du nom, nom, chemin)
     let mut found: Vec<(usize, u8, String, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(dir).ok()?.take(MAX_LISTED) {
+        if cancelled() {
+            return None;
+        }
         let Ok(entry) = entry else {
             continue;
         };
@@ -160,21 +203,26 @@ pub fn suggest_init(fragment: &Path) -> Option<PathBuf> {
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    let limits = Limits::default();
-    let cancel = AtomicBool::new(false);
-    let tracks = ma_io::FileSource::open(fragment)
-        .ok()
-        .and_then(|f| {
-            fragment_tracks_in(&Source::File(f), &limits, &cancel, SUGGEST_FRAGMENTS).ok()
-        })
-        .filter(|t| !t.is_empty());
-    if let Some(tracks) = &tracks
-        && let Some(k) = found
-            .iter()
-            .take(MAX_SUGGEST_CHECKS)
-            .position(|c| covers(&c.3, tracks, &limits, &cancel))
-    {
-        return Some(found.swap_remove(k).3);
+    let limits = Limits {
+        max_box_bytes: SUGGEST_MOOV_BYTES,
+        ..Limits::default()
+    };
+    if let Some(tracks) = tracks.filter(|t| !t.is_empty()) {
+        for k in 0..found.len().min(MAX_SUGGEST_CHECKS) {
+            if cancelled() {
+                return None;
+            }
+            let covering = open(&found[k].3).is_some_and(|src| {
+                read_init_movie(&src, &limits, cancel)
+                    .is_ok_and(|m| declared_tracks(&m, tracks).is_ok())
+            });
+            if covering {
+                return Some(found.swap_remove(k).3);
+            }
+        }
+    }
+    if cancelled() {
+        return None;
     }
     found.into_iter().next().map(|c| c.3)
 }
@@ -252,7 +300,7 @@ fn fragment_tracks_in(
 /// Film d'un segment d'initialisation lu sur `src` (Ruling 33) : tête BMFF, `moov` en tête
 /// (derrière `ftyp`, `free`, `skip`) avec un `mvex` qui a au moins un `trex`, et aucun `moof` ni
 /// `mdat` non vide après lui (autres boîtes tolérées : `ftyp`, `styp`, `free`, `skip`, `sidx`,
-/// `uuid`…, en-têtes seuls, au plus `Limits::max_boxes`) ; sinon `NotInit`. Seul le `moov` est
+/// `uuid`…, en-têtes seuls, au plus [`MAX_BOXES_AFTER_MOOV`]) ; sinon `NotInit`. Seul le `moov` est
 /// lu (au plus `Limits::max_box_bytes`) ; ressource au-delà de
 /// [`crate::ott::MAX_SEGMENT_BYTES`], `moov` coupé ou illisible : `Unreadable`.
 fn read_init_movie(src: &Source, limits: &Limits, cancel: &AtomicBool) -> Result<Movie, OpenError> {
@@ -301,12 +349,16 @@ fn read_init_movie(src: &Source, limits: &Limits, cancel: &AtomicBool) -> Result
     if moov.size > limits.max_box_bytes || moov.end() > len {
         return incompatible(InitMismatch::Unreadable);
     }
-    // Rien d'un fichier complet après le `moov` : ni `moof`, ni `mdat` à échantillons.
+    // Rien d'un fichier complet après le `moov` : ni `moof`, ni `mdat` à échantillons, au plus
+    // `MAX_BOXES_AFTER_MOOV` boîtes.
     let mut at = moov.end();
-    for _ in 0..limits.max_boxes {
+    for k in 0..=MAX_BOXES_AFTER_MOOV {
         let Some(h) = header(at)? else {
             break;
         };
+        if k == MAX_BOXES_AFTER_MOOV {
+            return incompatible(InitMismatch::NotInit);
+        }
         let payload = h.size.saturating_sub(u64::from(h.header_len));
         match &h.kind {
             b"moof" => return incompatible(InitMismatch::NotInit),
@@ -365,8 +417,10 @@ fn declared_tracks(movie: &Movie, tracks: &[u32]) -> Result<Vec<TrackConf>, Init
 /// En-tête de la 1re unité d'un échantillon de `size` octets (tête `bytes`, préfixe de longueur
 /// `length_size`)
 /// plausible pour `codec` (Ruling 33) : bit interdit nul, longueur dans l'échantillon ; H.264 :
-/// IDR, tranche non IDR, SEI, SPS, PPS ou AUD ; HEVC : `nuh_layer_id` 0, `TemporalId` ≥ 1, IRAP
-/// (16 à 23), VPS, SPS, PPS, AUD ou SEI préfixe ; MPEG-2 (sans préfixe) : code de début.
+/// IDR, tranche non IDR, SEI, SPS, PPS ou AUD ; HEVC : `nuh_layer_id` 0, `TemporalId` ≥ 1,
+/// tranche (0 à 9, 16 à 23 : un `trex` peut marquer synchrone un échantillon non IRAP, comme la
+/// tranche non IDR de H.264), VPS, SPS, PPS, AUD ou SEI préfixe ; MPEG-2 (sans préfixe) : code
+/// de début.
 fn plausible(codec: Codec, length_size: u8, bytes: &[u8], size: u32) -> bool {
     let n = usize::from(length_size);
     if n == 0 {
@@ -395,7 +449,7 @@ fn plausible(codec: Codec, length_size: u8, bytes: &[u8], size: u32) -> bool {
                 && h0 & 0x80 == 0
                 && layer == 0
                 && h1 & 7 != 0
-                && matches!(kind, 16..=23 | 32..=35 | 39)
+                && matches!(kind, 0..=9 | 16..=23 | 32..=35 | 39)
         }
         Codec::Mpeg2 => false,
     }
@@ -446,7 +500,8 @@ fn check_codecs(
                     track: traf.track_id,
                 }));
             };
-            if entry.encrypted {
+            // Entrée chiffrée (non lue) ou échantillon vide : non contrôlé.
+            if entry.encrypted || sample.size == 0 {
                 continue;
             }
             let n = sample.size.min(CODEC_PROBE_BYTES) as usize;
@@ -489,19 +544,80 @@ pub(crate) fn check_init(
     check_codecs(fragment, &movie, &videos, limits, cancel)
 }
 
-/// L'init du fichier `path` déclare toutes les pistes `tracks` (lecture bornée comme
-/// [`check_init`], sans contrôle du codec).
-fn covers(path: &Path, tracks: &[u32], limits: &Limits, cancel: &AtomicBool) -> bool {
-    let Ok(file) = ma_io::FileSource::open(path) else {
-        return false;
-    };
-    read_init_movie(&Source::File(file), limits, cancel)
-        .is_ok_and(|m| declared_tracks(&m, tracks).is_ok())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Init du corpus servi lentement (chaque lecture attend 100 ms).
+    #[derive(Debug)]
+    struct Slow(std::sync::Arc<Vec<u8>>);
+
+    impl ReadAt for Slow {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let from = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(self.0.len());
+            let n = buf.len().min(self.0.len() - from);
+            buf[..n].copy_from_slice(&self.0[from..from + n]);
+            Ok(n)
+        }
+    }
+
+    impl ma_io::SourceImpl for Slow {
+        fn check_unchanged(&self) -> Result<(), IoError> {
+            Ok(())
+        }
+
+        fn locality(&self) -> Locality {
+            Locality::Local
+        }
+    }
+
+    /// Relecture du tour 1 : la suggestion d'une passe s'arrête dès l'annulation, même sur des
+    /// candidats lents (aucun ne couvre la piste : tous seraient lus).
+    #[test]
+    fn suggestion_stops_when_cancelled() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let init = Arc::new(
+            std::fs::read(ma_testkit::corpus_annex("frag_lone", "frag_lone_init.mp4")).unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let frag = dir.path().join("seg.m4s");
+        std::fs::write(&frag, b"x").unwrap();
+        for k in 0..MAX_SUGGEST_CHECKS {
+            std::fs::write(dir.path().join(format!("c{k:02}_init.mp4")), b"x").unwrap();
+        }
+        let open = |_: &Path| Some(Source::Http(Arc::new(Slow(Arc::clone(&init)))));
+        // Sans annulation : tous les candidats lus, repli sur le nom.
+        let cancel = AtomicBool::new(false);
+        let t0 = Instant::now();
+        let all = suggest_with(&frag, Some(&[99]), &open, &cancel);
+        let full = t0.elapsed();
+        assert_eq!(all, Some(dir.path().join("c00_init.mp4")));
+        assert!(full >= Duration::from_millis(1_200), "{full:?}");
+        // Annulée après 150 ms : rendue vite, sans suggestion.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = Arc::clone(&cancel);
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            c.store(true, Ordering::Relaxed);
+        });
+        let t0 = Instant::now();
+        let none = suggest_with(&frag, Some(&[99]), &open, &cancel);
+        let took = t0.elapsed();
+        setter.join().unwrap();
+        assert_eq!(none, None);
+        assert!(
+            took < Duration::from_millis(500),
+            "{took:?} (sans annulation : {full:?})"
+        );
+    }
 
     #[test]
     fn nal_headers_checked_against_codec() {
@@ -517,7 +633,9 @@ mod tests {
         // HEVC : IDR_W_RADL (19) couche 0, TemporalId 1 ; AUD (35) ; tranche TRAIL (1) refusée.
         assert!(plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x26, 0x01], 7));
         assert!(plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x46, 0x01], 7));
-        assert!(!plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x02, 0x01], 7));
+        // TRAIL_R (1) accepté (comme la tranche non IDR de H.264) ; type réservé 12 refusé.
+        assert!(plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x02, 0x01], 7));
+        assert!(!plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x18, 0x01], 7));
         // `nuh_layer_id` non nul, TemporalId nul.
         assert!(!plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x26, 0x09], 7));
         assert!(!plausible(Codec::Hevc, 4, &[0, 0, 0, 3, 0x26, 0x00], 7));
