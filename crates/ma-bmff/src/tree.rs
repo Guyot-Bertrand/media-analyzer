@@ -266,24 +266,12 @@ fn sample_entry(kind: FourCc) -> Container {
     }
 }
 
-/// Feuilles connues (les champs de certaines sont lus par les tâches suivantes).
-const KNOWN_LEAVES: &[&FourCc] = &[
-    b"ftyp", b"styp", b"mvhd", b"tkhd", b"mdhd", b"hdlr", b"vmhd", b"smhd", b"nmhd", b"sthd",
-    b"hmhd", b"elst", b"stts", b"ctts", b"cslg", b"stss", b"stps", b"sdtp", b"stsc", b"stsz",
-    b"stz2", b"stco", b"co64", b"sbgp", b"sgpd", b"subs", b"saiz", b"saio", b"senc", b"tenc",
-    b"frma", b"schm", b"pssh", b"mdat", b"free", b"skip", b"wide", b"pdin", b"iods", b"emsg",
-    b"emib", b"prft", b"sidx", b"ssix", b"mehd", b"trex", b"trep", b"leva", b"mfhd", b"tfhd",
-    b"tfdt", b"trun", b"tfra", b"mfro", b"avcC", b"hvcC", b"esds", b"dac3", b"dec3", b"dac4",
-    b"btrt", b"pasp", b"colr", b"clap", b"fiel", b"chan", b"dOps", b"dfLa", b"av1C", b"vpcC",
-    b"dvcC", b"dvvC", b"lhvC", b"vvcC", b"url ", b"urn ", b"data", b"keys", b"elng", b"iloc",
-    b"iinf", b"pitm", b"idat", b"iref", b"ID32", b"vttC", b"vlab", b"kind", b"cprt", b"silb",
-    b"evti", b"emeb", b"pnot",
-];
-
-fn known(kind: FourCc, parent: Option<FourCc>) -> bool {
+/// Boîte connue : conteneur, fille de `tref` ou de `wave`, ou type du registre (UUID connu pour
+/// une boîte `uuid`).
+fn known(kind: FourCc, uuid: Option<&[u8; 16]>, parent: Option<FourCc>) -> bool {
     container(kind, parent) != Container::No
         || matches!(parent.as_ref(), Some(b"tref" | b"wave"))
-        || KNOWN_LEAVES.contains(&&kind)
+        || crate::registry::box_info(kind, uuid).is_some()
 }
 
 /// Partie lisible d'une boîte (ou de la plage lue) où chercher des boîtes.
@@ -480,7 +468,7 @@ fn step(src: &dyn ByteSource, pos: u64, r: &Region, limits: &Limits) -> Result<S
             });
         }
     }
-    if state == BoxState::Ok && !known(h.kind, r.owner) {
+    if state == BoxState::Ok && !known(h.kind, h.uuid.as_ref(), r.owner) {
         state = BoxState::Opaque;
     }
     Ok(Step::Box(Entry {

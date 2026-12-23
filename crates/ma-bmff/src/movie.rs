@@ -138,14 +138,172 @@ pub struct Movie {
     pub findings: Vec<Finding>,
 }
 
-/// `(timescale, durée)` d'un `mvhd` ou d'un `mdhd` : champs de dates sur 32 ou 64 bits.
-fn timescale_duration(c: &mut Cur<'_>, version: u8) -> Option<(u32, u64)> {
+/// Dates, timescale et durée d'un `mvhd` ou d'un `mdhd` (champs sur 32 ou 64 bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Times {
+    pub creation: u64,
+    pub modification: u64,
+    pub timescale: u32,
+    pub duration: u64,
+}
+
+fn times(c: &mut Cur<'_>, version: u8) -> Option<Times> {
     if version == 1 {
-        c.skip(16)?;
-        Some((c.u32()?, c.u64()?))
+        Some(Times {
+            creation: c.u64()?,
+            modification: c.u64()?,
+            timescale: c.u32()?,
+            duration: c.u64()?,
+        })
     } else {
-        c.skip(8)?;
-        Some((c.u32()?, u64::from(c.u32()?)))
+        Some(Times {
+            creation: u64::from(c.u32()?),
+            modification: u64::from(c.u32()?),
+            timescale: c.u32()?,
+            duration: u64::from(c.u32()?),
+        })
+    }
+}
+
+/// `mvhd` : version, dates et durée, puis le reste (`None` : coupé avant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mvhd {
+    pub version: u8,
+    pub flags: u32,
+    pub times: Option<Times>,
+    pub rate: Option<(i32, i16)>,
+    pub matrix: Option<[i32; 9]>,
+    pub next_track_id: Option<u32>,
+}
+
+/// `mvhd` (charge, version et drapeaux compris) ; `None` sans version.
+pub(crate) fn parse_mvhd(b: &[u8]) -> Option<Mvhd> {
+    let mut c = Cur::new(b);
+    let (version, flags) = c.full()?;
+    let mut m = Mvhd {
+        version,
+        flags,
+        times: times(&mut c, version),
+        rate: None,
+        matrix: None,
+        next_track_id: None,
+    };
+    if m.times.is_some() {
+        m.rate = (|| Some((c.i32()?, i16::from_be_bytes(c.take(2)?.try_into().ok()?))))();
+        m.matrix = (|| {
+            c.skip(10)?;
+            matrix(&mut c)
+        })();
+        m.next_track_id = c.skip(24).and_then(|()| c.u32());
+    }
+    Some(m)
+}
+
+fn matrix(c: &mut Cur<'_>) -> Option<[i32; 9]> {
+    let mut m = [0i32; 9];
+    for v in &mut m {
+        *v = c.i32()?;
+    }
+    Some(m)
+}
+
+/// `tkhd` : version, drapeaux, puis chaque groupe de champs lu (`None` : coupé avant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Tkhd {
+    pub version: u8,
+    pub flags: u32,
+    /// Dates, `track_ID`, durée.
+    pub head: Option<(u64, u64, u32, u64)>,
+    /// `layer`, `alternate_group`, `volume`, matrice.
+    pub layout: Option<(i16, i16, i16, [i32; 9])>,
+    /// Largeur et hauteur (16.16).
+    pub size: Option<(u32, u32)>,
+}
+
+pub(crate) fn parse_tkhd(b: &[u8]) -> Option<Tkhd> {
+    let mut c = Cur::new(b);
+    let (version, flags) = c.full()?;
+    let mut t = Tkhd {
+        version,
+        flags,
+        ..Tkhd::default()
+    };
+    let i16_ = |c: &mut Cur<'_>| Some(i16::from_be_bytes(c.take(2)?.try_into().ok()?));
+    t.head = (|| {
+        if version == 1 {
+            let (cr, m, id) = (c.u64()?, c.u64()?, c.u32()?);
+            c.skip(4)?;
+            Some((cr, m, id, c.u64()?))
+        } else {
+            let (cr, m, id) = (c.u32()?, c.u32()?, c.u32()?);
+            c.skip(4)?;
+            Some((u64::from(cr), u64::from(m), id, u64::from(c.u32()?)))
+        }
+    })();
+    if t.head.is_some() {
+        t.layout = (|| {
+            c.skip(8)?;
+            let (layer, group, volume) = (i16_(&mut c)?, i16_(&mut c)?, i16_(&mut c)?);
+            c.skip(2)?;
+            Some((layer, group, volume, matrix(&mut c)?))
+        })();
+    }
+    if t.layout.is_some() {
+        t.size = (|| Some((c.u32()?, c.u32()?)))();
+    }
+    Some(t)
+}
+
+/// `mdhd` : version, drapeaux, dates et durée, code de langue tassé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mdhd {
+    pub version: u8,
+    pub flags: u32,
+    pub times: Option<Times>,
+    pub language: Option<u16>,
+}
+
+pub(crate) fn parse_mdhd(b: &[u8]) -> Option<Mdhd> {
+    let mut c = Cur::new(b);
+    let (version, flags) = c.full()?;
+    let times = times(&mut c, version);
+    let language = times.and_then(|_| c.u16());
+    Some(Mdhd {
+        version,
+        flags,
+        times,
+        language,
+    })
+}
+
+/// `hdlr` : `pre_defined` (type de composant `QuickTime`) et `handler_type`.
+pub(crate) fn parse_hdlr(b: &[u8]) -> Option<(FourCc, FourCc)> {
+    let mut c = Cur::new(b);
+    c.full()?;
+    Some((c.fourcc()?, c.fourcc()?))
+}
+
+/// `mehd` : `fragment_duration`.
+pub(crate) fn parse_mehd(b: &[u8]) -> Option<u64> {
+    let mut c = Cur::new(b);
+    match c.full()? {
+        (1, _) => c.u64(),
+        _ => c.u32().map(u64::from),
+    }
+}
+
+impl Trex {
+    /// `trex` (charge, version et drapeaux compris) ; `None` si un champ manque.
+    pub(crate) fn parse(b: &[u8]) -> Option<Trex> {
+        let mut c = Cur::new(b);
+        c.full()?;
+        Some(Trex {
+            track_id: c.u32()?,
+            entry: c.u32()?,
+            duration: c.u32()?,
+            size: c.u32()?,
+            flags: c.u32()?,
+        })
     }
 }
 
@@ -183,7 +341,7 @@ fn three(code: [u8; 3]) -> String {
 
 /// Langue de `mdhd` : trois lettres tassées sur 5 bits (ISO 639-2/T) à partir de 0x400, code
 /// de langue Macintosh en dessous (traduit) ; `None` pour un code inconnu ou non spécifié.
-fn language(code: u16) -> Option<String> {
+pub(crate) fn language(code: u16) -> Option<String> {
     if code < 0x400 {
         let i = usize::from(code);
         return MAC_LANGUAGES
@@ -201,7 +359,7 @@ fn language(code: u16) -> Option<String> {
     s
 }
 
-fn parse_elst(b: &[u8]) -> Vec<Edit> {
+pub(crate) fn parse_elst(b: &[u8]) -> Vec<Edit> {
     let mut c = Cur::new(b);
     let (Some((version, _)), Some(_)) = (c.full(), c.u32()) else {
         return Vec::new();
@@ -286,12 +444,7 @@ impl Ctx<'_> {
             trex: Vec::new(),
         };
         if let Some(b) = head(src, tree, child(tree, mvex, *b"mehd"), 12)? {
-            let mut c = Cur::new(&b);
-            ext.fragment_duration = match c.full() {
-                Some((1, _)) => c.u64(),
-                Some(_) => c.u32().map(u64::from),
-                None => None,
-            };
+            ext.fragment_duration = parse_mehd(&b);
         }
         let max = self.limits.max_tracks;
         for &n in &tree.nodes[mvex as usize].children {
@@ -306,17 +459,7 @@ impl Ctx<'_> {
                 break;
             }
             let b = read_head(src, tree, n, 24)?;
-            let mut c = Cur::new(&b);
-            let t = (|| {
-                c.full()?;
-                Some(Trex {
-                    track_id: c.u32()?,
-                    entry: c.u32()?,
-                    duration: c.u32()?,
-                    size: c.u32()?,
-                    flags: c.u32()?,
-                })
-            })();
+            let t = Trex::parse(&b);
             // Un `trex` coupé garde ce qui a été lu : piste seule, défauts nuls.
             let t = t.unwrap_or_else(|| {
                 let mut c = Cur::new(&b);
@@ -379,26 +522,16 @@ impl Ctx<'_> {
             node: trak,
             path,
         };
-        if let Some(b) = head(src, tree, child(tree, trak, *b"tkhd"), 96)? {
-            let mut c = Cur::new(&b);
-            let _ = (|| {
-                let (version, _) = c.full()?;
-                if version == 1 {
-                    c.skip(16)?;
-                    t.track_id = c.u32()?;
-                    c.skip(4)?;
-                    t.tkhd_duration = c.u64()?;
-                } else {
-                    c.skip(8)?;
-                    t.track_id = c.u32()?;
-                    c.skip(4)?;
-                    t.tkhd_duration = u64::from(c.u32()?);
-                }
-                c.skip(8 + 8 + 36)?;
-                t.width = c.u32()? >> 16;
-                t.height = c.u32()? >> 16;
-                Some(())
-            })();
+        if let Some(h) = head(src, tree, child(tree, trak, *b"tkhd"), 96)?
+            .as_deref()
+            .and_then(parse_tkhd)
+        {
+            if let Some((_, _, id, duration)) = h.head {
+                (t.track_id, t.tkhd_duration) = (id, duration);
+            }
+            if let Some((w, hh)) = h.size {
+                (t.width, t.height) = (w >> 16, hh >> 16);
+            }
         }
         let id = Some(t.track_id);
         if let Some(elst) = child(tree, trak, *b"edts").and_then(|e| child(tree, e, *b"elst")) {
@@ -415,20 +548,20 @@ impl Ctx<'_> {
         let Some(mdia) = child(tree, trak, *b"mdia") else {
             return Ok(t);
         };
-        if let Some(b) = head(src, tree, child(tree, mdia, *b"mdhd"), 40)? {
-            let mut c = Cur::new(&b);
-            let _ = (|| {
-                let (version, _) = c.full()?;
-                (t.timescale, t.media_duration) = timescale_duration(&mut c, version)?;
-                t.language = language(c.u16()?);
-                Some(())
-            })();
-        }
-        if let Some(b) = head(src, tree, child(tree, mdia, *b"hdlr"), 12)? {
-            let mut c = Cur::new(&b);
-            if let Some(h) = c.skip(8).and_then(|()| c.fourcc()) {
-                t.handler = h;
+        if let Some(m) = head(src, tree, child(tree, mdia, *b"mdhd"), 40)?
+            .as_deref()
+            .and_then(parse_mdhd)
+        {
+            if let Some(x) = m.times {
+                (t.timescale, t.media_duration) = (x.timescale, x.duration);
             }
+            t.language = m.language.and_then(language);
+        }
+        if let Some((_, h)) = head(src, tree, child(tree, mdia, *b"hdlr"), 12)?
+            .as_deref()
+            .and_then(parse_hdlr)
+        {
+            t.handler = h;
         }
         let stsd = child(tree, mdia, *b"minf")
             .and_then(|m| child(tree, m, *b"stbl"))
@@ -484,11 +617,12 @@ pub fn parse_movie(
     let Some(moov) = moov_node else {
         return Ok(movie);
     };
-    if let Some(b) = head(src, tree, child(tree, moov, *b"mvhd"), 32)? {
-        let mut c = Cur::new(&b);
-        if let Some((ts, d)) = c.full().and_then(|(v, _)| timescale_duration(&mut c, v)) {
-            (movie.timescale, movie.duration) = (ts, d);
-        }
+    if let Some(x) = head(src, tree, child(tree, moov, *b"mvhd"), 32)?
+        .as_deref()
+        .and_then(parse_mvhd)
+        .and_then(|m| m.times)
+    {
+        (movie.timescale, movie.duration) = (x.timescale, x.duration);
     }
     let mut ctx = Ctx {
         src,

@@ -99,7 +99,7 @@ pub struct Sample {
 
 /// Paires `(compte, valeur)` présentes d'une table à compte puis entrées de 8 octets
 /// (`stts`, `ctts`).
-fn runs(b: &[u8]) -> Vec<(u32, u32)> {
+pub(crate) fn runs(b: &[u8]) -> Vec<(u32, u32)> {
     let mut c = Cur::new(b);
     if c.full().is_none() || c.u32().is_none() {
         return Vec::new();
@@ -220,7 +220,7 @@ pub(crate) fn parse_stz2(b: &[u8], cap: u64) -> Sizes {
 }
 
 /// Offsets des morceaux présents (`stco` sur 32 bits, `co64` sur 64).
-fn chunk_offsets(b: &[u8], wide: bool) -> Vec<u64> {
+pub(crate) fn chunk_offsets(b: &[u8], wide: bool) -> Vec<u64> {
     let mut c = Cur::new(b);
     if c.full().is_none() || c.u32().is_none() {
         return Vec::new();
@@ -242,7 +242,7 @@ fn chunk_offsets(b: &[u8], wide: bool) -> Vec<u64> {
 }
 
 /// Entrées présentes de `stsc` : `(first_chunk, samples_per_chunk, sample_description_index)`.
-fn stsc(b: &[u8]) -> Vec<(u32, u32, u32)> {
+pub(crate) fn stsc(b: &[u8]) -> Vec<(u32, u32, u32)> {
     let mut c = Cur::new(b);
     if c.full().is_none() || c.u32().is_none() {
         return Vec::new();

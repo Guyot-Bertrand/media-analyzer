@@ -3,15 +3,18 @@
 //! constat désigne un nœud ; film (`parse_movie`) et échantillons de chaque piste (`samples`,
 //! bornés par `Limits`), instants de présentation (`Timeline`) sans débordement ; fragments
 //! (`FragmentReader`, avec et sans film) bornés par `Limits`, échantillons d'événements
-//! (`parse_event_sample`) sur les octets entiers et sur ceux de chaque échantillon.
+//! (`parse_event_sample`) sur les octets entiers et sur ceux de chaque échantillon ; champs de
+//! chaque boîte (`decode_fields`, page bornée par `MAX_TABLE_PAGE`, texte et données bornés) et
+//! pages d'octets (`hex_page`).
 #![no_main]
 
 use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
 use ma_bmff::{
-    EMSG_DATA_MAX, FragmentReader, Limits, Movie, SampleBudget, Timeline, children,
-    parse_event_sample, parse_movie, read_tree, samples,
+    BYTES_HEAD, BoxTree, EMSG_DATA_MAX, FieldValue, FragmentReader, HEX_PAGE, Limits,
+    MAX_TABLE_PAGE, Movie, ReadError, SampleBudget, TEXT_MAX, Timeline, children, decode_fields,
+    hex_page, parse_event_sample, parse_movie, read_tree, samples,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -90,10 +93,43 @@ fuzz_target!(|data: &[u8]| {
             let _ = tl.duration_common(s.dts, s.dts.saturating_add(u64::from(s.duration)));
         }
     }
+    fields(data, &tree, &limits);
     fragments(data, Some(&movie), &limits);
     fragments(data, None, &limits);
     event_sample(data, &limits);
 });
+
+/// Champs de chaque boîte (au plus 256) : deux pages, jamais d'erreur autre qu'une structure
+/// invalide, lignes et valeurs bornées ; une page d'octets.
+fn fields(data: &[u8], tree: &BoxTree, limits: &Limits) {
+    let page = u64::from(MAX_TABLE_PAGE);
+    let bounded = |v: &FieldValue| match v {
+        FieldValue::Text(s) => assert!(s.len() <= 3 * TEXT_MAX),
+        FieldValue::Bytes { head, .. } => assert!(head.len() <= BYTES_HEAD),
+        _ => {}
+    };
+    for n in tree.nodes.iter().take(256) {
+        for pages in [0..u64::MAX, 3..5] {
+            match decode_fields(&n.header, &data, pages.clone(), limits) {
+                Ok(Some(d)) => {
+                    d.fields.iter().for_each(|f| bounded(&f.value));
+                    if let Some(t) = &d.table {
+                        assert!(t.rows.len() as u64 <= page.min(pages.end - pages.start));
+                        for r in &t.rows {
+                            assert_eq!(r.len(), t.columns.len());
+                            r.iter().for_each(bounded);
+                        }
+                    }
+                }
+                Ok(None) | Err(ReadError::Invalid) => {}
+                Err(e) => panic!("une tranche en mémoire ne fait pas échouer la lecture : {e}"),
+            }
+        }
+        let b = hex_page(&n.header, &data, 0, HEX_PAGE)
+            .expect("une tranche en mémoire ne fait pas échouer la lecture");
+        assert!(b.len() <= HEX_PAGE as usize);
+    }
+}
 
 /// Tous les fragments de `data` : lecture qui avance, bornée par `Limits` (un budget
 /// d'échantillons pour tout le lecteur).

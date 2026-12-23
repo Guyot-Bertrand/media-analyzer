@@ -45,16 +45,16 @@ pub(crate) fn child(tree: &BoxTree, node: u32, kind: FourCc) -> Option<u32> {
 
 /// Champs d'une entrée audio (`AudioSampleEntry`, descriptions de son `QuickTime` v1 et v2).
 #[derive(Debug, Clone, Copy, Default)]
-struct AudioFields {
-    version: u16,
-    channels: u32,
-    sample_size: u16,
-    rate: u32,
+pub(crate) struct AudioFields {
+    pub(crate) version: u16,
+    pub(crate) channels: u32,
+    pub(crate) sample_size: u16,
+    pub(crate) rate: u32,
     /// `bytesPerFrame` d'une description v1.
-    bytes_per_frame: u32,
+    pub(crate) bytes_per_frame: u32,
 }
 
-fn audio_fields(b: &[u8]) -> AudioFields {
+pub(crate) fn audio_fields(b: &[u8]) -> AudioFields {
     let mut c = Cur::new(b);
     let mut a = AudioFields::default();
     let _ = (|| {

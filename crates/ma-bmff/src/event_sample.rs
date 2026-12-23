@@ -37,7 +37,7 @@ fn cstr(c: &mut Cur<'_>) -> Result<String, ReadError> {
 }
 
 /// Boîte d'événement à l'offset 0 de `bytes` et sa taille.
-fn one_box(bytes: &[u8]) -> Result<(EventSample, usize), ReadError> {
+pub(crate) fn one_box(bytes: &[u8]) -> Result<(EventSample, usize), ReadError> {
     let mut c = Cur::new(bytes);
     let size = c.u32().ok_or(ReadError::Eof)?;
     let kind = c.fourcc().ok_or(ReadError::Eof)?;

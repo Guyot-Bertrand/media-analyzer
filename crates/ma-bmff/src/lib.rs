@@ -16,6 +16,8 @@
 //!   seul (`styp`, [`Sidx`], [`Emsg`], `moof` et ses [`Traf`], `mdat`), valeurs par défaut
 //!   `trun` > `tfhd` > `trex`. [`parse_event_sample`] lit les échantillons d'une piste `evte`.
 //! - **Chiffrement** : [`Protection`] (`sinf` d'une entrée), [`Pssh`] du film, [`drm_system`].
+//! - **Registre et champs** : [`box_info`] (MP4RA figée, UUID connus) nomme toute boîte ;
+//!   [`decode_fields`] en décode les champs (tables par page), [`hex_page`] en montre les octets.
 //! - **Bornes** : [`Limits`] (profondeur, nombre de boîtes, taille d'une feuille lue) ; aucune
 //!   taille annoncée n'est allouée ; arithmétique saturée sur les tailles 64 bits.
 //!
@@ -25,6 +27,7 @@ mod config;
 mod cursor;
 mod emsg;
 mod event_sample;
+mod fields;
 mod finding;
 mod fragment;
 mod header;
@@ -32,6 +35,7 @@ pub mod messages;
 mod movie;
 mod path;
 mod protection;
+mod registry;
 mod sample_entry;
 mod sidx;
 mod source;
@@ -42,6 +46,10 @@ mod tree;
 pub use config::{AvcConfig, CodecConfig, HevcConfig, parse_avcc, parse_hvcc};
 pub use emsg::{EMSG_DATA_MAX, Emsg, EmsgTime};
 pub use event_sample::{Emib, EventBoxes, EventSample, parse_event_sample};
+pub use fields::{
+    BYTES_HEAD, Decoded, Field, FieldValue, HEX_PAGE, MAX_TABLE_PAGE, TEXT_MAX, Table,
+    decode_fields, hex_page,
+};
 pub use finding::{Finding, SubFamily};
 pub use fragment::{Fragment, FragmentReader, MDAT_SEARCH, Traf, Trailing};
 pub use header::{BoxHeader, FourCc, read_header};
@@ -49,6 +57,7 @@ pub use messages::MESSAGES;
 pub use movie::{Brands, Edit, Movie, MovieExtends, Track, Trex, parse_movie};
 pub use path::{BoxPath, fourcc_text, write_fourcc};
 pub use protection::{DrmSystem, Protection, Pssh, drm_system};
+pub use registry::{BoxInfo, Family, box_info, registry_len};
 pub use sample_entry::SampleEntry;
 pub use sidx::{Sidx, SidxRef};
 pub use source::{ByteSource, ReadError};

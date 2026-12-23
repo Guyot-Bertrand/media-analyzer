@@ -92,6 +92,39 @@ impl DrmSystem {
     }
 }
 
+/// `schm` : `scheme_type` et `scheme_version`.
+pub(crate) fn parse_schm(b: &[u8]) -> Option<(FourCc, u32)> {
+    let mut c = Cur::new(b);
+    c.full()?;
+    Some((c.fourcc()?, c.u32()?))
+}
+
+/// Champs fixes de `tenc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tenc {
+    pub(crate) version: u8,
+    /// `default_crypt_byte_block` (4 bits de poids fort) et `default_skip_byte_block` (version 1 ;
+    /// réservé en version 0).
+    pub(crate) pattern: u8,
+    pub(crate) protected: u8,
+    pub(crate) iv_size: u8,
+    pub(crate) kid: [u8; 16],
+}
+
+/// `tenc` (charge, version et drapeaux compris) ; `None` si un champ fixe manque.
+pub(crate) fn parse_tenc(b: &[u8]) -> Option<Tenc> {
+    let mut c = Cur::new(b);
+    let (version, _) = c.full()?;
+    c.skip(1)?;
+    Some(Tenc {
+        version,
+        pattern: c.u8()?,
+        protected: c.u8()?,
+        iv_size: c.u8()?,
+        kid: c.take(16)?.try_into().ok()?,
+    })
+}
+
 /// `sinf` de l'entrée `entry` : `None` sans `sinf` (1er `sinf` seulement). Champs fixes lus,
 /// sans constat (boîtes de quelques octets).
 pub(crate) fn parse_sinf(
@@ -115,30 +148,17 @@ pub(crate) fn parse_sinf(
     {
         p.original = k;
     }
-    if let Some(schm) = child(tree, sinf, *b"schm") {
-        let b = read_head(src, tree, schm, 12)?;
-        let mut c = Cur::new(&b);
-        let _ = (|| {
-            c.full()?;
-            p.scheme = c.fourcc()?;
-            p.scheme_version = c.u32()?;
-            Some(())
-        })();
+    if let Some(schm) = child(tree, sinf, *b"schm")
+        && let Some((scheme, version)) = parse_schm(&read_head(src, tree, schm, 12)?)
+    {
+        (p.scheme, p.scheme_version) = (scheme, version);
     }
-    if let Some(tenc) = child(tree, sinf, *b"schi").and_then(|s| child(tree, s, *b"tenc")) {
-        let b = read_head(src, tree, tenc, 24)?;
-        let mut c = Cur::new(&b);
-        let _ = (|| {
-            // Version, drapeaux, réservé, motif (version 1) ou réservé (version 0).
-            c.skip(6)?;
-            let protected = c.u8()?;
-            let iv = c.u8()?;
-            let kid: [u8; 16] = c.take(16)?.try_into().ok()?;
-            p.protected = protected != 0;
-            p.per_sample_iv = iv;
-            p.default_kid = Some(kid);
-            Some(())
-        })();
+    if let Some(tenc) = child(tree, sinf, *b"schi").and_then(|s| child(tree, s, *b"tenc"))
+        && let Some(t) = parse_tenc(&read_head(src, tree, tenc, 24)?)
+    {
+        p.protected = t.protected != 0;
+        p.per_sample_iv = t.iv_size;
+        p.default_kid = Some(t.kid);
     }
     Ok(Some(p))
 }

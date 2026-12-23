@@ -247,17 +247,83 @@ fn boxes(b: &[u8]) -> Vec<(FourCc, usize, &[u8])> {
 
 /// Champs de `tfhd`.
 #[derive(Debug, Default)]
-struct Tfhd {
-    flags: u32,
-    track_id: u32,
-    base: Option<u64>,
-    entry: Option<u32>,
-    duration: Option<u32>,
-    size: Option<u32>,
-    sample_flags: Option<u32>,
+pub(crate) struct Tfhd {
+    pub(crate) flags: u32,
+    pub(crate) track_id: u32,
+    pub(crate) base: Option<u64>,
+    pub(crate) entry: Option<u32>,
+    pub(crate) duration: Option<u32>,
+    pub(crate) size: Option<u32>,
+    pub(crate) sample_flags: Option<u32>,
 }
 
-fn parse_tfhd(b: &[u8]) -> Tfhd {
+/// `mfhd` : `sequence_number`.
+pub(crate) fn parse_mfhd(b: &[u8]) -> Option<u32> {
+    let mut c = Cur::new(b);
+    c.full().and_then(|_| c.u32())
+}
+
+/// `tfdt` : `baseMediaDecodeTime` (32 ou 64 bits selon la version).
+pub(crate) fn parse_tfdt(b: &[u8]) -> Option<u64> {
+    let mut r = Cur::new(b);
+    match r.full()? {
+        (1, _) => r.u64(),
+        _ => r.u32().map(u64::from),
+    }
+}
+
+/// En-tête d'un `trun` : version, drapeaux, compte, champs optionnels, octets par échantillon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrunHead {
+    pub(crate) version: u8,
+    pub(crate) flags: u32,
+    pub(crate) count: u32,
+    pub(crate) data_offset: Option<i32>,
+    pub(crate) first_flags: Option<u32>,
+}
+
+/// Champs par échantillon d'un `trun` dans l'ordre : bit de drapeau et nom.
+pub(crate) const TRUN_FIELDS: [(u32, &str); 4] = [
+    (0x100, "sample_duration"),
+    (0x200, "sample_size"),
+    (0x400, "sample_flags"),
+    (0x800, "sample_composition_time_offset"),
+];
+
+impl TrunHead {
+    /// Lit l'en-tête ; `Err(compte)` si un champ optionnel manque après le compte.
+    pub(crate) fn parse(c: &mut Cur<'_>) -> Option<Result<TrunHead, u32>> {
+        let (version, flags) = c.full()?;
+        let count = c.u32()?;
+        let mut h = TrunHead {
+            version,
+            flags,
+            count,
+            data_offset: None,
+            first_flags: None,
+        };
+        if flags & 0x01 != 0 {
+            match c.i32() {
+                Some(o) => h.data_offset = Some(o),
+                None => return Some(Err(count)),
+            }
+        }
+        if flags & 0x04 != 0 {
+            match c.u32() {
+                Some(f) => h.first_flags = Some(f),
+                None => return Some(Err(count)),
+            }
+        }
+        Some(Ok(h))
+    }
+
+    /// Octets par échantillon.
+    pub(crate) fn per_sample(&self) -> usize {
+        4 * (self.flags & 0xF00).count_ones() as usize
+    }
+}
+
+pub(crate) fn parse_tfhd(b: &[u8]) -> Tfhd {
     let mut t = Tfhd::default();
     let mut c = Cur::new(b);
     let _ = (|| {
@@ -313,29 +379,16 @@ impl Run<'_> {
     fn trun(&mut self, bytes: &[u8], chunk: u32, out: &mut Vec<Sample>) -> (u64, bool) {
         let defaults = self.defaults;
         let mut c = Cur::new(bytes);
-        let (Some((_, flags)), Some(count)) = (c.full(), c.u32()) else {
-            return (0, false);
+        let head = match TrunHead::parse(&mut c) {
+            None => return (0, false),
+            Some(Err(count)) => return (u64::from(count), false),
+            Some(Ok(h)) => h,
         };
-        let data_offset = if flags & 0x01 != 0 {
-            match c.i32() {
-                Some(o) => Some(o),
-                None => return (u64::from(count), false),
-            }
-        } else {
-            None
-        };
-        let first_flags = if flags & 0x04 != 0 {
-            match c.u32() {
-                Some(f) => Some(f),
-                None => return (u64::from(count), false),
-            }
-        } else {
-            None
-        };
-        if let Some(o) = data_offset {
+        let (flags, count, first_flags) = (head.flags, head.count, head.first_flags);
+        if let Some(o) = head.data_offset {
             self.cursor = self.base.saturating_add_signed(i64::from(o));
         }
-        let per = 4 * (flags & 0xF00).count_ones() as usize;
+        let per = head.per_sample();
         let mut kept = u64::from(count);
         kept = match c.remaining().checked_div(per) {
             Some(k) => kept.min(k as u64),
@@ -629,10 +682,7 @@ impl FragmentReader {
         let mut prev_end = None;
         for (kind, _, body) in boxes(&buf) {
             match &kind {
-                b"mfhd" if sequence.is_none() => {
-                    let mut c = Cur::new(body);
-                    sequence = c.full().and_then(|_| c.u32());
-                }
+                b"mfhd" if sequence.is_none() => sequence = parse_mfhd(body),
                 b"traf" => {
                     if cancel.load(Ordering::Relaxed) {
                         return Err(ReadError::Cancelled);
@@ -691,13 +741,10 @@ impl FragmentReader {
             .iter()
             .find(|c| &c.0 == b"tfhd")
             .map_or_else(Tfhd::default, |c| parse_tfhd(c.2));
-        let tfdt = children.iter().find(|c| &c.0 == b"tfdt").and_then(|c| {
-            let mut r = Cur::new(c.2);
-            match r.full()? {
-                (1, _) => r.u64(),
-                _ => r.u32().map(u64::from),
-            }
-        });
+        let tfdt = children
+            .iter()
+            .find(|c| &c.0 == b"tfdt")
+            .and_then(|c| parse_tfdt(c.2));
         let trex = self.trex.get(&tfhd.track_id);
         let d = Defaults {
             duration: tfhd.duration.or(trex.map(|t| t.duration)).unwrap_or(0),
