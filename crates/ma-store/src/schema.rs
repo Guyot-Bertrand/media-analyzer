@@ -36,9 +36,10 @@
 //!   `(track, serial)`, index `(track, kind, id, decode_idx)` (voir `params.rs`) ;
 //! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`) ;
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
-//!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
+//!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)` (voir `events.rs`).
 //!
-//! Version 18 (M8b, Tâche 11) : colonne `track` de `messages` et de `message_counts` (dans la
+//! Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
+//! index partiel `(unit)`). Version 18 (M8b, Tâche 11) : colonne `track` de `messages` et de `message_counts` (dans la
 //! clé). Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
 //! MP4, `NULL` pour un TS). Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et
 //! `manifest_line` de `messages` (et leur index partiel) et de `message_counts` (dans la clé, et
@@ -50,7 +51,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "18";
+pub const SCHEMA_VERSION: &str = "19";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -98,8 +99,10 @@ const EVENTS_SCHEMA: &str = "CREATE TABLE events(
          seq INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
          offset INTEGER, track INTEGER, tseg INTEGER, line INTEGER, segment INTEGER,
          pts INTEGER, time_s REAL, duration_s REAL, scheme TEXT, value TEXT, ident TEXT,
-         payload BLOB NOT NULL, payload_len INTEGER NOT NULL, placed INTEGER NOT NULL);
+         payload BLOB NOT NULL, payload_len INTEGER NOT NULL, placed INTEGER NOT NULL,
+         timescale INTEGER, unit INTEGER);
      CREATE INDEX events_unit ON events(track, offset) WHERE offset IS NOT NULL;
+     CREATE INDEX events_mp4_unit ON events(unit) WHERE unit IS NOT NULL;
      CREATE INDEX events_bytes ON events(offset) WHERE offset IS NOT NULL;
      CREATE INDEX events_segment ON events(segment) WHERE segment IS NOT NULL;";
 

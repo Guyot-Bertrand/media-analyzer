@@ -2171,7 +2171,12 @@ payload_hex: string,
 /**
  * Placé dans le temps ; faux : gardé dans la liste, « non placé ».
  */
-placed: boolean, };
+placed: boolean,
+/**
+ * `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste,
+ * MP4.EVENT.01) ; absent pour un événement TS ou de manifeste.
+ */
+timescale?: number | null, };
 
 /**
  * Page des événements (`Engine::events`).

@@ -1818,6 +1818,8 @@ fn emsg_event_view_frame_and_kind() {
         assert_eq!(e.kind, EventKindName::Emsg);
         assert!(matches!(e.source, EventSourceView::Bytes { track: 0, .. }));
         assert_eq!(e.segment, None);
+        // Timescale de l'événement (MP4.EVENT.01).
+        assert!(e.timescale.is_some_and(|ts| ts > 0), "{e:?}");
     }
     let scte = &page.rows[0];
     assert_eq!(scte.time_s, Some(217_800.0 / 90_000.0));
@@ -1836,4 +1838,15 @@ fn emsg_event_view_frame_and_kind() {
     let out = &page.rows[2];
     assert!(!out.placed);
     assert_eq!(out.frame, None);
+    // Image voisine : sans l'événement ; non placé : sur aucune image.
+    let next = value(
+        &t,
+        t.frame_data(id, video, frame + 1),
+        JobResult::into_frame_data,
+    );
+    let near = next.events.unwrap_or_default();
+    assert!(
+        near.iter().all(|e| e.seq != scte.seq && e.seq != out.seq),
+        "{near:#?}"
+    );
 }

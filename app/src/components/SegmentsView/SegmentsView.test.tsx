@@ -423,8 +423,10 @@ describe("alignment sub-tab", () => {
 describe("MP4 event source", () => {
   test("an emsg says emsg and an emib its track, never a PID; their kinds keep their box names", () => {
     covers("MP4.EVENT.01", "MP4.EVENT.02");
-    const emsg = { ...event(1), kind: "emsg" as const, source: { type: "bytes" as const, offset: 900, track: 0 } };
-    const emib = { ...event(2), kind: "emib" as const, source: { type: "bytes" as const, offset: 1200, track: 2 } };
+    const emsg = { ...event(1), kind: "emsg" as const, source: { type: "bytes" as const, offset: 900, track: 0 }, timescale: 1000 };
+    const emib = { ...event(2), kind: "emib" as const, source: { type: "bytes" as const, offset: 1200, track: 2 }, timescale: 90000 };
+    // fMP4 hors variante : aucun segment, « fragment ».
+    const loose = { ...emib, segment: null };
     renderWithApp(
       <>
         <span data-testid="s-emsg">
@@ -436,11 +438,19 @@ describe("MP4 event source", () => {
         <span data-testid="s-id3">
           <EventSource e={event(3)} upper />
         </span>
+        <span data-testid="s-loose">
+          <EventSource e={loose} upper />
+        </span>
+        <span data-testid="s-loose-emsg">
+          <EventSource e={{ ...emsg, segment: null }} upper />
+        </span>
       </>,
     );
     expect(screen.getByTestId("s-emsg")).toHaveTextContent("segment · emsg");
     expect(screen.getByTestId("s-emib")).toHaveTextContent("segment · piste 2");
     expect(screen.getByTestId("s-id3")).toHaveTextContent("PID");
+    expect(screen.getByTestId("s-loose")).toHaveTextContent("fragment · piste 2");
+    expect(screen.getByTestId("s-loose-emsg")).toHaveTextContent("fragment · emsg");
     expect([EVENT_KIND_NAME.emsg, EVENT_KIND_NAME.emib]).toEqual(["emsg", "emib"]);
   });
 });

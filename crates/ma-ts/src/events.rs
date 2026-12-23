@@ -179,6 +179,8 @@ impl EventTap {
             payload,
             payload_len: unit.size,
             placed: unit.time.is_some(),
+            timescale: None,
+            unit: None,
         });
     }
 

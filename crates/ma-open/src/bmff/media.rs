@@ -96,16 +96,14 @@ use ma_core::{
 };
 use ma_es::{AuBoundary, AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{BlockCache, CacheConfig, IoError, Locality, ReadAt, Source, SourceHealth};
-use ma_store::{
-    MAX_BATCH_ROWS, MAX_UNIT_TICKS, ReadLane, RunId, RunKind, RunStatus, Store, StoreError,
-    TrackRow,
-};
+use ma_store::{MAX_UNIT_TICKS, ReadLane, RunId, RunKind, RunStatus, Store, StoreError, TrackRow};
 use ma_ts::{BytePos, IndexError, SyntaxEvents};
 
 use super::align::frame_at_time;
 use super::bytes::BmffBytes;
 use super::events::{
-    EventNotice, MAX_EVENT_SAMPLE, MAX_MP4_EVENTS, MAX_UNSETTLED, Mp4Events, emsg_time,
+    EventNotice, MAX_EVENT_BYTES, MAX_EVENT_SAMPLE, MAX_MP4_EVENTS, MAX_UNSETTLED, Mp4Events,
+    emsg_time,
 };
 use super::fragments::{FragmentList, FragmentRow};
 use super::head::{EntryConf, MAX_HEAD_UNITS, Span, head_of, run_end, window_end};
@@ -116,11 +114,12 @@ use super::source::BmffAuSource;
 use super::tracks::{EventTrack, Follower, OtherPlan, classify};
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
-    MP4_CODEC_UNSUPPORTED, MP4_EVENT_SAMPLE_INVALID, MP4_EVENT_SAMPLE_TOO_LARGE, MP4_EVENTS_CAPPED,
-    MP4_EVENTS_UNSETTLED, MP4_FRAGMENTS_WITHOUT_MVEX, MP4_HEAD_UNITS_LIMIT, MP4_NO_VIDEO,
-    MP4_PARAM_SETS_LIMIT, MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID,
-    MP4_SAMPLES_BEYOND_FILE, MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ENCRYPTED, MP4_TRACK_ID_DUPLICATE,
-    MP4_TRACK_ORDER, MP4_VIDEO_TRACKS_LIMIT, RECOVERY_UNRESOLVED,
+    MP4_CODEC_UNSUPPORTED, MP4_EVENT_BYTES_CAPPED, MP4_EVENT_SAMPLE_INVALID,
+    MP4_EVENT_SAMPLE_TOO_LARGE, MP4_EVENTS_CAPPED, MP4_EVENTS_UNSETTLED,
+    MP4_FRAGMENTS_WITHOUT_MVEX, MP4_HEAD_UNITS_LIMIT, MP4_NO_VIDEO, MP4_PARAM_SETS_LIMIT,
+    MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID, MP4_SAMPLES_BEYOND_FILE,
+    MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ENCRYPTED, MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER,
+    MP4_VIDEO_TRACKS_LIMIT, RECOVERY_UNRESOLVED,
 };
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
 use crate::registry::{AlignError, FormatKind, FrameInfo, Input, MediaFile, OpenError, VideoTrack};
@@ -142,6 +141,8 @@ pub(crate) const MAX_PARAM_ROWS: u64 = 65_536;
 pub(crate) const MAX_PARAM_BYTES: u64 = 64 << 20;
 /// Échantillons traités entre deux vidages des événements et deux contrôles d'annulation.
 const CHECK_EVERY: u64 = 64;
+/// Octets d'échantillons d'événements lus entre deux vérifications de l'annulation.
+const CHECK_EVENT_BYTES: u64 = 4 << 20;
 /// Unités d'une piste non vidéo envoyées au plus par lot.
 const FOLLOW_BATCH: usize = 4096;
 /// Échantillons reçus d'avance au plus par une piste non vidéo d'un fMP4 avant d'être rendus sans
@@ -1012,6 +1013,7 @@ impl Pass<'_> {
                 let units = f.take(limit, FOLLOW_BATCH);
                 if let Some(ev) = &mut f.events {
                     self.event_samples(f.row.pid, ev, &units)?;
+                    self.publish_events(false)?;
                 }
                 let n = units.len();
                 let (segs, horizon) = f.marks();
@@ -1071,8 +1073,10 @@ impl Pass<'_> {
     }
 
     /// `emib` des échantillons `units` de la piste d'événements `f` (lus un à un, au plus
-    /// [`MAX_EVENT_SAMPLE`] octets chacun) ; échantillon illisible, trop grand ou aux boîtes
-    /// coupées signalé une fois par piste.
+    /// [`MAX_EVENT_SAMPLE`] octets chacun, [`MAX_EVENT_BYTES`] par fichier ; plus aucun dès
+    /// [`MAX_MP4_EVENTS`] atteint) ; échantillon illisible, trop grand ou aux boîtes coupées
+    /// signalé une fois par piste. Annulation vérifiée toutes les [`CHECK_EVERY`] unités ou
+    /// [`CHECK_EVENT_BYTES`] octets lus ; lot écrit dès qu'il est plein.
     fn event_samples(
         &mut self,
         track: u32,
@@ -1081,9 +1085,17 @@ impl Pass<'_> {
     ) -> Result<(), IndexError> {
         let mut notices = Vec::new();
         let mut buf = Vec::new();
+        let mut since = 0u64;
         for (k, u) in (0u64..).zip(units) {
-            if k.is_multiple_of(CHECK_EVERY) {
+            if self.events.capped() {
+                break;
+            }
+            if k.is_multiple_of(CHECK_EVERY) || since >= CHECK_EVENT_BYTES {
+                since = 0;
                 self.check()?;
+            }
+            if self.events.full() {
+                self.publish_events(false)?;
             }
             let sample = Param::UInt(u.seq + 1);
             if u.size > MAX_EVENT_SAMPLE {
@@ -1104,6 +1116,10 @@ impl Pass<'_> {
                 }
                 continue;
             }
+            if !self.events.spend(u64::from(u.size), &mut notices) {
+                break;
+            }
+            since += u64::from(u.size);
             buf.clear();
             buf.resize(u.size as usize, 0);
             read_full(self.src, u.offset, &mut buf).map_err(IndexError::Io)?;
@@ -1167,19 +1183,24 @@ impl Pass<'_> {
                     FRAGMENTS_SUB,
                 )
                 .param("limit", Param::UInt(MAX_UNSETTLED as u64)),
+                EventNotice::BytesCapped => Message::new(
+                    &MP4_EVENT_BYTES_CAPPED,
+                    Severity::Warning,
+                    Family::Mp4,
+                    SAMPLES_SUB,
+                )
+                .param("limit", Param::UInt(MAX_EVENT_BYTES)),
             };
             self.warn(m);
         }
     }
 
     /// Écrit les événements situés et les unités de la pseudo-piste `EMSG_TRACK` (avec ses
-    /// segments, et son horizon final si `last`) : par lots pleins, à la cadence des
-    /// publications, ou à la fin.
+    /// segments, et son horizon final si `last`) : par lots pleins (lignes ou octets), à la
+    /// cadence des publications, ou à la fin.
     fn publish_events(&mut self, last: bool) -> Result<(), IndexError> {
         self.events.settle();
-        let due = last
-            || self.events.pending() >= MAX_BATCH_ROWS
-            || self.events_written.elapsed() >= PUBLISH_EVERY;
+        let due = last || self.events.full() || self.events_written.elapsed() >= PUBLISH_EVERY;
         if !due {
             return Ok(());
         }
@@ -1245,11 +1266,11 @@ impl Pass<'_> {
                 self.warn(finding_message(f, &self.declared));
             }
             let row = fragment_row(&frag, period, runs, followers, timelines);
-            // `emsg` du fragment : instant v0 rapporté au début du fragment (piste de référence),
-            // v1 passé par la ligne de temps de la piste de référence du film.
-            let v0 = fragment_reference(&frag, runs, followers, timelines)
-                .and_then(|(id, tl)| fragment_start(&frag, id, &tl));
-            let v1 = film_timeline(runs, timelines);
+            // `emsg` du fragment : v0 et v1 sur une même piste de référence (`emsg_reference`) ;
+            // v0 rapporté à son début dans le fragment, v1 passé par sa ligne de temps.
+            let reference = emsg_reference(&frag, runs, followers, timelines);
+            let v0 = reference.and_then(|(id, tl)| fragment_start(&frag, id, &tl));
+            let v1 = reference.map(|r| r.1);
             let mut notices = Vec::new();
             for e in &frag.emsg {
                 let time = emsg_time(e, v0, |t, ts| {
@@ -1490,8 +1511,32 @@ fn fragment_start(frag: &Fragment, id: u32, tl: &Timeline) -> Option<i64> {
         .min()
 }
 
+/// Piste de référence des `emsg` du fragment `frag` (versions 0 et 1, voir `super::events`) :
+/// celle qui les porte (piste du fragment, vidéo d'abord, [`fragment_reference`]) si elle a une
+/// liste d'édition, sinon la 1re vidéo (à défaut, celle qui les porte, puis la 1re autre piste).
+fn emsg_reference(
+    frag: &Fragment,
+    runs: &[VideoRun<'_>],
+    followers: &[Follower<'_>],
+    timelines: &[Timeline],
+) -> Option<(u32, Timeline)> {
+    let carrier = fragment_reference(frag, runs, followers, timelines);
+    if let Some(c) = carrier.filter(|c| c.1.shifted()) {
+        return Some(c);
+    }
+    runs.first()
+        .map(|r| (r.tp.conf.track_id, r.timeline))
+        .or(carrier)
+        .or_else(|| {
+            followers
+                .first()
+                .zip(timelines.first())
+                .map(|(f, tl)| (f.row.pid, *tl))
+        })
+}
+
 /// Ligne de temps de la piste de référence du film (1re vidéo lue, sinon 1re autre piste) :
-/// celle des instants absolus (`emsg` version 1).
+/// celle des instants absolus (`emsg` version 1 après le dernier fragment).
 fn film_timeline(runs: &[VideoRun<'_>], timelines: &[Timeline]) -> Option<Timeline> {
     runs.first()
         .map(|r| r.timeline)

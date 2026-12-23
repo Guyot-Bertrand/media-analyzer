@@ -286,6 +286,8 @@ pub(crate) fn manifest_events(
                     payload: bytes[..bytes.len().min(MAX_EVENT_PAYLOAD)].to_vec(),
                     payload_len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
                     placed,
+                    timescale: None,
+                    unit: None,
                 }
             }
             Tag::Cue(c) => {
@@ -313,6 +315,8 @@ pub(crate) fn manifest_events(
                     payload: Vec::new(),
                     payload_len: 0,
                     placed,
+                    timescale: None,
+                    unit: None,
                 }
             }
         })

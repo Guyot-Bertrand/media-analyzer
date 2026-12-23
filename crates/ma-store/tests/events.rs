@@ -36,6 +36,8 @@ fn bytes_event(offset: u64) -> EventRow {
         payload: vec![0xFC, 0x30, 0x11],
         payload_len: 3,
         placed: true,
+        timescale: None,
+        unit: None,
     }
 }
 
@@ -55,6 +57,8 @@ fn manifest_event(line: u32, segment: u32) -> EventRow {
         payload: Vec::new(),
         payload_len: 0,
         placed: true,
+        timescale: None,
+        unit: None,
     }
 }
 
@@ -153,6 +157,61 @@ fn events_at_aligned_units() {
         s.event_offsets(ReadLane::Analysis, 0x1F4).unwrap(),
         [940, 1_880]
     );
+}
+
+/// Événements MP4 (Tâche 13) : `timescale` et `unit` relus ; rendus par le rang de leur unité
+/// de la pseudo-piste (`events_of_units`), jamais par l'octet, non placés par rien ; plafond
+/// appliqué sur toute la boucle, unités dédoublonnées, sans doublon de `seq`.
+#[test]
+fn mp4_events_by_unit_capped() {
+    let (_w, s) = store();
+    let mp4 = |unit: Option<u64>| {
+        let mut e = bytes_event(500);
+        e.kind = EventKind::Emib;
+        e.source = EventSource::Bytes {
+            offset: 500,
+            track: 2,
+            seg: 0,
+        };
+        e.timescale = Some(90_000);
+        e.placed = unit.is_some();
+        e.unit = unit;
+        e
+    };
+    // Trois `emib` d'un même échantillon (offset 500) : unités 0 et 1 de la pseudo-piste, et un
+    // non placé ; 10 TS de la même unité (0x1F4, 188).
+    let mut rows = vec![mp4(Some(0)), mp4(Some(1)), mp4(None)];
+    rows.extend((0..10).map(|_| bytes_event(188)));
+    s.put_events(rows).unwrap();
+    s.flush().unwrap();
+    let all = s.events(ReadLane::Query, 0, 100, None).unwrap();
+    assert_eq!(
+        all[..3]
+            .iter()
+            .map(|e| (e.timescale, e.unit))
+            .collect::<Vec<_>>(),
+        [
+            (Some(90_000), Some(0)),
+            (Some(90_000), Some(1)),
+            (Some(90_000), None)
+        ]
+    );
+    assert_eq!(s.events_at(ReadLane::Query, &[(2, 500)]).unwrap(), []);
+    let by_unit = s
+        .events_of_units(ReadLane::Query, &[1, 0, 1, 7], 10)
+        .unwrap();
+    assert_eq!(by_unit.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        s.events_of_units(ReadLane::Query, &[0, 1], 1)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(s.events_of_units(ReadLane::Query, &[0], 0).unwrap(), []);
+    let ts = s
+        .events_at_most(ReadLane::Query, &[(0x1F4, 188), (0x1F4, 188), (2, 500)], 4)
+        .unwrap();
+    assert_eq!(ts.iter().map(|e| e.seq).collect::<Vec<_>>(), [4, 5, 6, 7]);
 }
 
 #[test]

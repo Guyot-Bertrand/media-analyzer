@@ -87,6 +87,8 @@ fn event(track: u32) -> EventRow {
         payload: vec![0xFC, u8::try_from(track % 251).unwrap()],
         payload_len: 2,
         placed: true,
+        timescale: None,
+        unit: None,
     }
 }
 

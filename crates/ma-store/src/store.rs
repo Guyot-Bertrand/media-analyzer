@@ -842,10 +842,42 @@ impl Store {
         lane: ReadLane,
         units: &[(u32, u64)],
     ) -> Result<Vec<EventRow>, StoreError> {
-        if units.is_empty() {
+        self.events_at_most(lane, units, usize::MAX)
+    }
+
+    /// [`Store::events_at`], au plus `limit` événements en tout (plafond appliqué en SQL et
+    /// sur toute la boucle ; unités triées et dédoublonnées).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_at_most(
+        &self,
+        lane: ReadLane,
+        units: &[(u32, u64)],
+        limit: usize,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if units.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        self.read(lane, |c| events::at(c, units))
+        self.read(lane, |c| events::at(c, units, limit))
+    }
+
+    /// Événements MP4 portés par les unités de rangs `units` de la pseudo-piste des événements
+    /// ([`EventRow::unit`] ; unités rendues par l'alignement d'une image), au plus `limit`, par
+    /// `seq` croissant, sans doublon.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn events_of_units(
+        &self,
+        lane: ReadLane,
+        units: &[u64],
+        limit: usize,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        if units.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.read(lane, |c| events::of_units(c, units, limit))
     }
 
     /// Positions (paquet de début) des événements d'octets de la piste `track`, croissantes
@@ -1743,8 +1775,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("18".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "18");
+        assert_eq!(version, Value::Text("19".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "19");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

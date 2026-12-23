@@ -158,6 +158,13 @@ impl Timeline {
             .saturating_sub(self.common(start_dts, 0))
     }
 
+    /// La liste d'édition décale la ligne de temps (`media_time` non nul ou entrées vides en
+    /// tête).
+    #[must_use]
+    pub fn shifted(&self) -> bool {
+        self.media_time != 0 || self.empty != 0
+    }
+
     /// Liste d'édition prise en charge : entrées vides en tête puis une seule entrée normale à
     /// `media_rate` 1 (ou pas de liste). Faux : la 1re entrée non vide est appliquée.
     #[must_use]

@@ -169,6 +169,11 @@ pub struct EventView {
     pub payload_hex: String,
     /// Placé dans le temps ; faux : gardé dans la liste, « non placé ».
     pub placed: bool,
+    /// `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste,
+    /// MP4.EVENT.01) ; absent pour un événement TS ou de manifeste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub timescale: Option<u32>,
 }
 
 /// Page des événements (`Engine::events`).

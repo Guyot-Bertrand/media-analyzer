@@ -563,6 +563,7 @@ mp4-fragments-without-mvex = Non-conforming file: { $fragments } fragment(s) (mo
 mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; only the first { $limit } are indexed frame by frame, the following ones are listed without a frame index.
 mp4-events-capped = Analyzer limit reached: more than { $max } MP4 events (emsg, emib) in the file; the following ones are not recorded.
 mp4-events-unsettled = Analyzer limit reached: more than { $limit } MP4 events are waiting to be placed against the frames; the oldest ones are marked unplaced without waiting for the end of indexing, wrongly if they fall on a frame read later.
+mp4-event-bytes-capped = Analyzer limit reached: more than { $limit } bytes of event track samples read in the file; the following samples are not read and their events are not recorded.
 mp4-event-sample-invalid = Event track { $track }: sample { $sample } cannot be read (box other than emib or emeb, truncated, or string without terminator); its events are not recorded.
 mp4-event-sample-too-large = Analyzer limit reached: sample { $sample } of event track { $track } is { $size } bytes, beyond the { $limit } bytes read at most; its events are not recorded.
 mp4-sample-limit = Analyzer limit reached on track { $track }: { $limit } samples read out of { $announced } announced; the rest is not read.

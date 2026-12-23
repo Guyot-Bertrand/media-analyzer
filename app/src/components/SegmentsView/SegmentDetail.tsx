@@ -15,7 +15,9 @@ import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "./format";
 
 /**
  * Source d'un événement : « manifeste, ligne 16 » (marqué), « segment · PID 0x01F4 » (TS),
- * « segment · emsg » (boîte `emsg` d'un MP4) ou « segment · piste 2 » (`emib` d'une piste MP4).
+ * « segment · emsg » (boîte `emsg` d'un MP4) ou « segment · piste 2 » (`emib` d'une piste MP4) ;
+ * « fragment · … » pour un MP4 hors variante (aucun segment : dans une variante, chaque octet
+ * appartient à un segment).
  */
 export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX.Element {
   const t = useT();
@@ -29,11 +31,12 @@ export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX
       </span>
     );
   }
+  const fragment = e.segment === null;
   const text =
     e.kind === "emsg"
-      ? t("seg-event-source-emsg")
+      ? t(fragment ? "seg-event-source-fragment-emsg" : "seg-event-source-emsg")
       : e.kind === "emib"
-        ? t("seg-event-source-track", { track: e.source.track })
+        ? t(fragment ? "seg-event-source-fragment-track" : "seg-event-source-track", { track: e.source.track })
         : t("seg-event-source-segment", { pid: formatPid(e.source.track, upper) });
   return (
     <span className="sg-src" data-source="bytes">

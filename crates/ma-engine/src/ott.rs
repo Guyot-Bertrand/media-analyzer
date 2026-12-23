@@ -10,7 +10,7 @@
 //! marques lisent les événements par pages de [`MARKS_PAGE`] (au plus `MAX_TS_EVENTS` +
 //! `MAX_MANIFEST_EVENTS` en tout) ; `ott_marks` prend au plus [`MAX_BUCKETS`] cases.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -449,6 +449,7 @@ fn event_view(
         id: e.id,
         payload_hex: hex(&e.payload),
         placed: e.placed,
+        timescale: e.timescale,
     }
 }
 
@@ -707,8 +708,12 @@ pub(crate) fn frame_segment(
 }
 
 /// Événements actifs pour une image (SEG.EVENT.01, SEG.EVENT.02, MP4.EVENT.01) : ceux des
-/// unités rendues par l'alignement de l'image, puis ceux du manifeste de son segment (variante
-/// OTT) ; `None` sans événement.
+/// unités rendues par l'alignement de l'image (MP4 : par le rang de leur unité de la
+/// pseudo-piste `EMSG_TRACK` ; TS : par l'octet ; unités triées et dédoublonnées), puis ceux du
+/// manifeste de son segment (variante OTT) ; au plus [`MAX_DETAIL_EVENTS`] en tout (en SQL et
+/// sur toute la boucle), sans doublon de `seq` ; `None` sans événement. MP4 seul (`mp4`) : seules
+/// les unités de la pseudo-piste sont cherchées (aucune requête si l'image n'en a pas, donc si
+/// le fichier n'a aucun événement placé).
 pub(crate) fn frame_events(
     media: &dyn MediaFile,
     video: u32,
@@ -716,24 +721,43 @@ pub(crate) fn frame_events(
     segment: Option<u32>,
 ) -> Option<Vec<EventView>> {
     let table = media.ott().and_then(|o| o.table.clone());
+    let mp4 = table.is_none() && matches!(media.format(), ma_open::FormatKind::Bmff(_));
     let shown = Shown::of(media, Some(video));
     let store = media.store();
     let info = media.frame_info(video, decode_idx).ok()??;
-    let mut out: Vec<EventView> = Vec::new();
+    let cap = MAX_DETAIL_EVENTS as usize;
+    let mut rows: Vec<EventRow> = Vec::new();
     if let Ok(a) = media.alignment(video, info.entry.pres_idx) {
-        let units: Vec<(u32, u64)> = a
-            .tracks
-            .iter()
-            .flat_map(|t| t.units.iter().map(|u| (u.pid, u.offset)))
+        let units = a.tracks.iter().flat_map(|t| t.units.iter());
+        let mut by_unit: Vec<u64> = units
+            .clone()
+            .filter(|u| u.pid == ma_open::EMSG_TRACK)
+            .map(|u| u.seq)
             .collect();
-        if let Ok(rows) = store.events_at(ReadLane::Query, &units) {
-            out.extend(
-                rows.into_iter()
-                    .map(|e| event_view(media, table.as_deref(), shown, e)),
-            );
+        by_unit.sort_unstable();
+        by_unit.dedup();
+        if let Ok(r) = store.events_of_units(ReadLane::Query, &by_unit, cap) {
+            rows.extend(r);
+        }
+        if !mp4 {
+            let mut by_offset: Vec<(u32, u64)> = units.map(|u| (u.pid, u.offset)).collect();
+            by_offset.sort_unstable();
+            by_offset.dedup();
+            if let Ok(r) =
+                store.events_at_most(ReadLane::Query, &by_offset, cap.saturating_sub(rows.len()))
+            {
+                rows.extend(r);
+            }
         }
     }
-    if let (Some(s), Some(t)) = (segment, table.as_deref())
+    let mut seen: HashSet<u64> = HashSet::new();
+    rows.retain(|e| seen.insert(e.seq));
+    let mut out: Vec<EventView> = rows
+        .into_iter()
+        .map(|e| event_view(media, table.as_deref(), shown, e))
+        .collect();
+    if out.len() < cap
+        && let (Some(s), Some(t)) = (segment, table.as_deref())
         && let Some(row) = t.rows(s, 1).into_iter().next()
         && let Ok(rows) = store.events(
             ReadLane::Query,
@@ -742,9 +766,12 @@ pub(crate) fn frame_events(
             Some(filter_of(s, &row.virt)),
         )
     {
+        let left = cap - out.len();
         out.extend(
             rows.into_iter()
                 .filter(|e| matches!(e.source, EventSource::ManifestLine { .. }))
+                .filter(|e| seen.insert(e.seq))
+                .take(left)
                 .map(|e| event_view(media, Some(t), shown, e)),
         );
     }

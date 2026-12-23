@@ -1618,6 +1618,8 @@ seg-event-line = ligne { $line }
 seg-event-source-segment = segment · PID { $pid }
 seg-event-source-emsg = segment · emsg
 seg-event-source-track = segment · piste { $track }
+seg-event-source-fragment-emsg = fragment · emsg
+seg-event-source-fragment-track = fragment · piste { $track }
 seg-event-unplaced = non placé
 
 ev-title = Événements

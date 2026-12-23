@@ -563,6 +563,7 @@ mp4-fragments-without-mvex = Fichier non conforme : { $fragments } fragment(s) (
 mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vidéo ; seules les { $limit } premières sont indexées image par image, les suivantes sont listées sans index d'images.
 mp4-events-capped = Limite de l'analyseur atteinte : plus de { $max } événements MP4 (emsg, emib) dans le fichier ; les suivants ne sont pas relevés.
 mp4-events-unsettled = Limite de l'analyseur atteinte : plus de { $limit } événements MP4 attendent d'être situés par rapport aux images ; les plus anciens sont dits non placés sans attendre la fin de l'indexation, à tort s'ils tombent sur une image lue ensuite.
+mp4-event-bytes-capped = Limite de l'analyseur atteinte : plus de { $limit } octets d'échantillons de pistes d'événements lus dans le fichier ; les échantillons suivants ne sont pas lus, leurs événements pas relevés.
 mp4-event-sample-invalid = Piste d'événements { $track } : l'échantillon { $sample } est illisible (boîte autre que emib ou emeb, coupée, ou chaîne sans terminateur) ; ses événements ne sont pas relevés.
 mp4-event-sample-too-large = Limite de l'analyseur atteinte : l'échantillon { $sample } de la piste d'événements { $track } fait { $size } octets, au-delà de { $limit } octets lus au plus ; ses événements ne sont pas relevés.
 mp4-sample-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } échantillons lus sur { $announced } annoncés ; la suite n'est pas lue.

@@ -348,6 +348,13 @@ pub(crate) const MP4_EVENTS_UNSETTLED: MsgDef = MsgDef {
     params: &["limit"],
 };
 
+/// Avertissement : plus de `limit` octets d'échantillons de pistes d'événements lus dans le
+/// fichier ; les échantillons suivants ne sont pas lus, leurs événements pas relevés.
+pub(crate) const MP4_EVENT_BYTES_CAPPED: MsgDef = MsgDef {
+    id: "mp4-event-bytes-capped",
+    params: &["limit"],
+};
+
 /// Avertissement : échantillon `sample` (à partir de 1) de la piste d'événements `track`
 /// illisible (boîte autre que `emib`/`emeb`, coupée ou chaîne sans terminateur) ; ses
 /// événements ne sont pas relevés. Une fois par piste.
@@ -415,6 +422,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_VIDEO_TRACKS_LIMIT,
     MP4_EVENTS_CAPPED,
     MP4_EVENTS_UNSETTLED,
+    MP4_EVENT_BYTES_CAPPED,
     MP4_EVENT_SAMPLE_INVALID,
     MP4_EVENT_SAMPLE_TOO_LARGE,
 ];

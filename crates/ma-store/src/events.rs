@@ -111,6 +111,14 @@ pub struct EventRow {
     pub payload_len: u32,
     /// Événement placé dans le temps ; faux : gardé dans la liste, « non placé ».
     pub placed: bool,
+    /// `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste) ; `None`
+    /// pour un événement TS ou de manifeste.
+    pub timescale: Option<u32>,
+    /// Rang (`seq`) de l'unité de la pseudo-piste des événements MP4 qui porte l'événement à
+    /// son instant ([`crate::Store::events_of_units`]) ; `None` pour un événement TS ou de
+    /// manifeste, ou MP4 non placé. Un événement MP4 (`timescale` renseigné) n'est jamais rendu
+    /// par l'octet ([`crate::Store::events_at`]).
+    pub unit: Option<u64>,
 }
 
 /// Événements d'un segment HLS : ceux d'octets dans `bytes` (plage virtuelle du segment,
@@ -179,8 +187,8 @@ fn sql_offset(v: u64) -> i64 {
 pub(crate) fn insert(tx: &Transaction<'_>, rows: &[EventRow]) -> rusqlite::Result<()> {
     let mut st = tx.prepare_cached(
         "INSERT INTO events(kind, offset, track, tseg, line, segment, pts, time_s, duration_s, \
-         scheme, value, ident, payload, payload_len, placed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         scheme, value, ident, payload, payload_len, placed, timescale, unit) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
     )?;
     for e in rows {
         let (offset, track, tseg, line) = match e.source {
@@ -206,14 +214,16 @@ pub(crate) fn insert(tx: &Transaction<'_>, rows: &[EventRow]) -> rusqlite::Resul
             e.id,
             e.payload,
             e.payload_len,
-            e.placed
+            e.placed,
+            e.timescale,
+            e.unit.map(sql_offset)
         ])?;
     }
     Ok(())
 }
 
 const COLUMNS: &str = "seq, kind, offset, track, tseg, line, segment, pts, time_s, duration_s, \
-     scheme, value, ident, payload, payload_len, placed";
+     scheme, value, ident, payload, payload_len, placed, timescale, unit";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<EventRow> {
     let code: u8 = r.get(1)?;
@@ -244,6 +254,8 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<EventRow> {
         payload: r.get(13)?,
         payload_len: r.get(14)?,
         placed: r.get(15)?,
+        timescale: r.get(16)?,
+        unit: r.get(17)?,
     })
 }
 
@@ -273,9 +285,19 @@ const SEGMENT_COUNT_SQL: &str = "SELECT \
      (SELECT count(*) FROM events INDEXED BY events_bytes WHERE offset >= ?1 AND offset < ?2) \
      + (SELECT count(*) FROM events INDEXED BY events_segment WHERE segment = ?3)";
 
-/// Événements de l'unité (piste `?1`, paquet de début `?2`).
+/// Événements de l'unité (piste `?1`, paquet de début `?2`), au plus `?3`, sauf les MP4
+/// (`timescale` non nul) : ceux-là ne sont rendus que par leur unité de la pseudo-piste
+/// ([`EventRow::unit`] ; non placés : par aucune).
 fn at_sql() -> String {
-    format!("SELECT {COLUMNS} FROM events WHERE track = ?1 AND offset = ?2 ORDER BY seq")
+    format!(
+        "SELECT {COLUMNS} FROM events WHERE track = ?1 AND offset = ?2 AND timescale IS NULL \
+         ORDER BY seq LIMIT ?3"
+    )
+}
+
+/// Événements MP4 portés par l'unité de rang `?1` de la pseudo-piste, au plus `?2`.
+fn units_sql() -> String {
+    format!("SELECT {COLUMNS} FROM events WHERE unit = ?1 ORDER BY seq LIMIT ?2")
 }
 
 /// Positions des événements de la piste `?1`, croissantes (index couvrant).
@@ -319,17 +341,59 @@ pub(crate) fn count(c: &Connection, filter: Option<&EventFilter>) -> rusqlite::R
     }
 }
 
-pub(crate) fn at(c: &Connection, units: &[(u32, u64)]) -> rusqlite::Result<Vec<EventRow>> {
-    let mut st = c.prepare_cached(&at_sql())?;
-    let mut out = Vec::new();
-    for &(track, offset) in units {
-        for e in st.query_map(params![track, sql_offset(offset)], row_of)? {
-            out.push(e?);
+/// Lignes de `keys` (triées, sans doublon) lues par `query` (clé, reste du plafond), au plus
+/// `limit` en tout, sans doublon de `seq`, par `seq` croissant.
+fn collect<K: Copy + Ord>(
+    keys: &[K],
+    limit: usize,
+    mut query: impl FnMut(K, usize) -> rusqlite::Result<Vec<EventRow>>,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let mut keys = keys.to_vec();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut out: Vec<EventRow> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for k in keys {
+        if out.len() >= limit {
+            break;
+        }
+        for e in query(k, limit - out.len())? {
+            if out.len() < limit && seen.insert(e.seq) {
+                out.push(e);
+            }
         }
     }
     out.sort_unstable_by_key(|e| e.seq);
-    out.dedup_by_key(|e| e.seq);
     Ok(out)
+}
+
+/// Limite SQL bornée à `i64::MAX`.
+fn sql_limit(v: usize) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn at(
+    c: &Connection,
+    units: &[(u32, u64)],
+    limit: usize,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let mut st = c.prepare_cached(&at_sql())?;
+    collect(units, limit, |(track, offset), n| {
+        st.query_map(params![track, sql_offset(offset), sql_limit(n)], row_of)?
+            .collect()
+    })
+}
+
+pub(crate) fn of_units(
+    c: &Connection,
+    units: &[u64],
+    limit: usize,
+) -> rusqlite::Result<Vec<EventRow>> {
+    let mut st = c.prepare_cached(&units_sql())?;
+    collect(units, limit, |unit, n| {
+        st.query_map(params![sql_offset(unit), sql_limit(n)], row_of)?
+            .collect()
+    })
 }
 
 pub(crate) fn offsets(c: &Connection, track: u32) -> rusqlite::Result<Vec<u64>> {
@@ -387,6 +451,8 @@ mod tests {
                 payload: vec![1, 2, 3],
                 payload_len: 3,
                 placed: true,
+                timescale: None,
+                unit: None,
             })
             .collect();
         let tx = c.transaction().unwrap();
@@ -413,6 +479,10 @@ mod tests {
             (
                 at_sql(),
                 "SEARCH events USING INDEX events_unit (track=? AND offset=?)",
+            ),
+            (
+                units_sql(),
+                "SEARCH events USING INDEX events_mp4_unit (unit=?)",
             ),
             (
                 OFFSETS_SQL.to_owned(),
@@ -472,6 +542,8 @@ mod tests {
             payload: vec![0; n],
             payload_len: 0,
             placed: true,
+            timescale: None,
+            unit: None,
         };
         assert_eq!(split(Vec::new()), Vec::<Vec<EventRow>>::new());
         let rows: Vec<EventRow> = (0..=MAX_BATCH_ROWS).map(|_| ev(0)).collect();
