@@ -1908,3 +1908,45 @@ fn emsg_event_view_frame_and_kind() {
         "{near:#?}"
     );
 }
+
+/// TS ouvert par URL depuis un serveur sans lecture partielle, sans `HEAD` ou sans longueur
+/// (bug du porteur, M8b Tâche 21 : la reconnaissance du manifeste lisait 16 octets par `Range`
+/// et refusait la réponse entière d'un serveur qui ignore `Range` — « trop grande pour être lue
+/// d'un bloc »).
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn open_url_plain_ts_from_limited_servers() {
+    let fx = HlsFixture::build(&main_spec());
+    let t = engine_with_ffmpeg();
+    let modes: [&[Fault]; 4] = [
+        &[Fault::NoRange],
+        &[Fault::NoHead],
+        &[Fault::NoLength],
+        &[Fault::NoRange, Fault::NoHead, Fault::NoLength],
+    ];
+    for faults in modes {
+        let server = serve(&fx);
+        for f in faults {
+            server.fault("/*", f.clone());
+        }
+        let id = t
+            .open_url(server.url(&fx.segment(0, 0)).as_str())
+            .expect("open_url");
+        wait_ready(&t.rx, id);
+        let s = value(&t, t.structure(id), JobResult::into_structure);
+        assert!(
+            matches!(s.root.kind, NodeKind::TransportStream { .. }),
+            "{faults:?}"
+        );
+        // Manifeste servi de même : reconnu comme manifeste.
+        let id = t
+            .open_url(server.url(fx.master()).as_str())
+            .expect("open_url");
+        wait_ready(&t.rx, id);
+        let s = value(&t, t.structure(id), JobResult::into_structure);
+        assert!(
+            matches!(s.root.kind, NodeKind::Manifest { .. }),
+            "{faults:?}"
+        );
+    }
+}

@@ -1630,7 +1630,7 @@ err-net-timeout = Délai dépassé : le serveur ne répond plus ({ $url }).
 err-net-status = Le serveur a refusé la requête : statut HTTP { $status } ({ $url }).
 err-net-certificate = Certificat refusé : la connexion sécurisée n’a pas pu être vérifiée ({ $url }).
 err-net-protocol = Réponse du serveur invalide ou interrompue ({ $url }).
-err-net-too-large = Ressource trop grande pour être lue d’un bloc ({ $url }).
+err-net-too-large = Ressource trop grande pour être lue d’un bloc : le serveur ne permet pas la lecture partielle (Range). Téléchargez le fichier, puis ouvrez-le en local ({ $url }).
 err-net-cancelled = Requête annulée ({ $url }).
 err-net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu’une ressource HTTP ou HTTPS ({ $url }).
 

@@ -118,8 +118,9 @@ fn no_range_falls_back_to_full_read() {
         assert_eq!(&buf[..n], &data[o..end]);
     }
     assert_eq!(gets(&server, "/a.ts"), 1, "{:?}", server.requests());
-    // Aucune requête Range : la ressource est servie depuis la copie.
-    assert!(server.requests().iter().all(|(_, _, r)| r.is_none()));
+    // Un seul GET (celui du 1er octet, auquel le serveur répond par la ressource entière) : les
+    // lectures sont servies depuis la copie.
+    assert_eq!(server.requests().len(), 2, "HEAD refusé puis un GET");
 }
 
 #[ma_trace::covers("NET.HTTP.02")]
@@ -723,4 +724,61 @@ fn bad_redirects_are_typed_errors() {
         assert_eq!(err.kind, NetErrorKind::Protocol, "{path} : {err:?}");
         assert_eq!(gets(&server, path), 1, "{path}");
     }
+}
+
+/// Serveur qui lit les plages mais refuse `HEAD`, ou n'annonce pas la longueur au `HEAD` (bug du
+/// porteur, M8b Tâche 21 : TS de 773 Mo ouvert par URL refusé « trop grand pour être lu d'un
+/// bloc ») : la longueur vient du `Content-Range` d'un `GET` du 1er octet, les lectures se font
+/// par plage, sans copie en mémoire.
+#[ma_trace::covers("NET.HTTP.01", "NET.HTTP.02")]
+#[test]
+fn ranges_without_head_or_length_read_by_range() {
+    let dir = tempfile::tempdir().unwrap();
+    // Fichier creux au-delà du plafond de la copie en mémoire, avec un motif en tête et en queue.
+    let len = MAX_UNRANGED_BYTES + (8 << 20);
+    let data = pattern(4096);
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::File::create(dir.path().join("big.ts")).unwrap();
+        f.set_len(len).unwrap();
+        f.write_all(&data).unwrap();
+        f.seek(SeekFrom::Start(len - 4096)).unwrap();
+        f.write_all(&data).unwrap();
+    }
+    let server = TestServer::start(dir.path().to_path_buf());
+    for (path, fault) in [("/big.ts", Fault::NoHead), ("/big.ts", Fault::NoLength)] {
+        server.clear_faults(path);
+        server.fault(path, fault.clone());
+        let src = HttpSource::open(client(), server.url(path), Arc::default())
+            .unwrap_or_else(|e| panic!("{fault:?} : {e:?}"));
+        assert_eq!(src.len(), len, "{fault:?}");
+        assert!(!src.is_in_memory(), "{fault:?}");
+        let mut buf = vec![0u8; 4096];
+        assert_eq!(src.read_at(0, &mut buf).unwrap(), 4096);
+        assert_eq!(buf, data, "{fault:?}");
+        assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
+        assert_eq!(buf, data, "{fault:?}");
+    }
+}
+
+/// Tête d'une ressource servie sans lecture partielle : le début du corps, la suite abandonnée,
+/// jamais `TooLarge` (reconnaissance d'un manifeste à l'ouverture d'une URL, M8b Tâche 21).
+#[ma_trace::covers("NET.HTTP.02")]
+#[test]
+fn prefix_of_unranged_resource() {
+    let data = pattern(200_000);
+    let (_dir, server) = server_with("a.ts", &data);
+    server.fault("/a.ts", Fault::NoRange);
+    let (body, whole) = client()
+        .get_range_or_prefix(&server.url("/a.ts"), 0..16, &no_cancel())
+        .unwrap();
+    assert!(whole);
+    assert_eq!(body, data[..16]);
+    // Serveur qui lit les plages : la plage seule.
+    server.clear_faults("/a.ts");
+    let (body, whole) = client()
+        .get_range_or_prefix(&server.url("/a.ts"), 100..116, &no_cancel())
+        .unwrap();
+    assert!(!whole);
+    assert_eq!(body, data[100..116]);
 }
