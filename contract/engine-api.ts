@@ -573,7 +573,7 @@ export type ArrivalSource = "estimated";
 /**
  * Nature de la racine de l'arbre du fichier (le libellé est rendu par l'interface).
  */
-export type RootInfo = { "type": "transport_stream", packet_size: number, arrival: ArrivalSource, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
+export type RootInfo = { "type": "transport_stream", packet_size: number, arrival: ArrivalSource, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, } | { "type": "bmff", kind: BmffKindName, };
 
 /**
  * Avancement de l'indexation du fichier.
@@ -2529,7 +2529,17 @@ export type Mp4FragmentSummary = { count: number, min_s: number | null, max_s: n
 /**
  * Résumé d'un MP4 (`mp4_summary`) : pistes (sans la pseudo-piste des événements), fragments.
  */
-export type Mp4Summary = { kind: BmffKindName, tracks: Array<Mp4TrackRow>, fragments: Mp4FragmentSummary | null, };
+export type Mp4Summary = { kind: BmffKindName, tracks: Array<Mp4TrackRow>, fragments: Mp4FragmentSummary | null,
+/**
+ * Échantillons des `traf` d'aucune piste suivie (`track_ID` absent du film, ou au-delà de
+ * la limite de pistes) ; `None` s'il n'y en a pas.
+ */
+untracked: Mp4Untracked | null, };
+
+/**
+ * Échantillons comptés hors des pistes (`Mp4Summary::untracked`).
+ */
+export type Mp4Untracked = { trafs: number, samples: number, bytes: number, };
 
 /**
  * Échantillon MP4 d'une image (`FrameData::mp4`).

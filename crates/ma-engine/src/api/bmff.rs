@@ -196,6 +196,20 @@ pub struct Mp4Summary {
     pub kind: BmffKindName,
     pub tracks: Vec<Mp4TrackRow>,
     pub fragments: Option<Mp4FragmentSummary>,
+    /// Échantillons des `traf` d'aucune piste suivie (`track_ID` absent du film, ou au-delà de
+    /// la limite de pistes) ; `None` s'il n'y en a pas.
+    pub untracked: Option<Mp4Untracked>,
+}
+
+/// Échantillons comptés hors des pistes (`Mp4Summary::untracked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Mp4Untracked {
+    #[ts(type = "number")]
+    pub trafs: u64,
+    #[ts(type = "number")]
+    pub samples: u64,
+    #[ts(type = "number")]
+    pub bytes: u64,
 }
 
 /// Échantillon MP4 d'une image (`FrameData::mp4`).

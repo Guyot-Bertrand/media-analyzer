@@ -44,9 +44,9 @@ mod task;
 pub use bmff::{
     AnnexBError, BMFF_RECORD_BYTES, BmffAuSource, BmffKind, BmffMedia, BmffReader, BmffSample,
     BmffStructure, BoxBytesData, BoxDetailData, BoxEntry, BoxError, BoxField, BoxKnown, BoxNote,
-    BoxScope, EMSG_TRACK, FragmentList, FragmentOnly, FragmentRow, InitMismatch, MAX_FRAGMENTS,
-    MAX_LIST, MAX_MARKS, MAX_MP4_EVENTS, MovieInfo, TrackInfo, TrackStats, detect_bmff,
-    suggest_init, to_annex_b,
+    BoxScope, EMSG_TRACK, FragmentList, FragmentOnly, FragmentRow, GROUP_BYTES, InitMismatch,
+    MAX_FRAGMENTS, MAX_LIST, MAX_MP4_EVENTS, MovieInfo, TrackInfo, TrackStats, UntrackedStats,
+    detect_bmff, suggest_init, to_annex_b,
 };
 pub use check::{CheckError, SyntaxAnalysis};
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};

@@ -38,7 +38,8 @@
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)` (voir `events.rs`).
 //!
-//! Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
+//! Version 20 (M8b, Tâche 17) : index partiel `messages_mp4` des messages MP4 par position
+//! (LED des boîtes, une requête par boîte). Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
 //! index partiel `(unit)`). Version 18 (M8b, Tâche 11) : colonne `track` de `messages` et de `message_counts` (dans la
 //! clé). Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
 //! MP4, `NULL` pour un TS). Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et
@@ -51,7 +52,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "19";
+pub const SCHEMA_VERSION: &str = "20";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -128,6 +129,7 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX messages_run ON messages(run, seq);
          CREATE INDEX messages_frame ON messages(decode_idx, pid) WHERE decode_idx IS NOT NULL;
          CREATE INDEX messages_span ON messages(offset) WHERE decode_idx IS NULL;
+         CREATE INDEX messages_mp4 ON messages(offset, run, severity) WHERE family = 7;
          CREATE INDEX messages_manifest ON messages(manifest_playlist, manifest_line)
              WHERE manifest_line IS NOT NULL;
          CREATE TABLE message_marks(

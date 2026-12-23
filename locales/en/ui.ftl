@@ -1152,6 +1152,8 @@ status-format-ts-tip = Detected container, packet size and number of programs (P
    *[estimated] estimated from the PCRs
 }
 status-format-es-tip = Raw elementary stream: detected format
+status-format-fragment = lone fragment
+status-format-mp4-tip = ISO BMFF file: form decided after reading the movie (moov)
 status-index = Indexing { $percent }%
 status-index-detail = { $done } / { $total }
 status-index-tip = File indexing in progress: the part already indexed is usable

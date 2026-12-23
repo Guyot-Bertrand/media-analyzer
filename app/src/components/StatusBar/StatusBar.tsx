@@ -8,7 +8,13 @@
 // nouvelle n'est ni « terminé » ni « en cours ». Annonce aux lecteurs d'écran par une région polie qui
 // ne change qu'aux changements utiles (fin de l'indexation, repli du décodage, liaison perdue), jamais
 // au fil du pourcentage.
-import type { JobInfo, JobKind, Language, StructureNode } from "@contract";
+import type {
+  BmffKindName,
+  JobInfo,
+  JobKind,
+  Language,
+  StructureNode,
+} from "@contract";
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { asFailure, EngineFailure } from "../../api/errors";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
@@ -18,14 +24,22 @@ import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LifecyclePanel } from "../LifecyclePanel/LifecyclePanel";
 import { Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { CERT_IGNORED_PATH, LOCK_PATH, isEncrypted } from "../StructureTree/tree";
+import {
+  CERT_IGNORED_PATH,
+  LOCK_PATH,
+  isEncrypted,
+} from "../StructureTree/tree";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
 
-
 /** Tâches montrées par la barre (l'indexation a sa propre place ; les requêtes différées, aucune). */
-const SHOWN_KINDS: readonly JobKind[] = ["transport", "syntax_check", "export", "search_rebuild"];
+const SHOWN_KINDS: readonly JobKind[] = [
+  "transport",
+  "syntax_check",
+  "export",
+  "search_rebuild",
+];
 
 /** Dernière tâche (numéro le plus grand) de chaque genre. */
 function latestByKind(jobs: Record<number, JobInfo>): Map<JobKind, JobInfo> {
@@ -44,7 +58,11 @@ function percentOf(done: number, total: number): number {
 }
 
 /** Demande d'annulation d'une tâche, suivie pour la session qui l'a faite. */
-type CancelState = { session: number; job: number; state: "sent" | Failure } | null;
+type CancelState = {
+  session: number;
+  job: number;
+  state: "sent" | Failure;
+} | null;
 
 export function StatusBar({
   root = null,
@@ -87,11 +105,15 @@ export function StatusBar({
     );
   };
   const cancelOf = (job: number): "sent" | Failure | null =>
-    cancel !== null && cancel.session === sessionId && cancel.job === job ? cancel.state : null;
+    cancel !== null && cancel.session === sessionId && cancel.job === job
+      ? cancel.state
+      : null;
 
   // Reconnexion : en cours, puis échec dit jusqu'à la liaison rétablie ou un nouvel essai.
   // `taking-back` : « Reprendre ici » en cours (libellé de la prise de main gardé jusqu'à l'issue).
-  const [reconnect, setReconnect] = useState<"idle" | "trying" | "taking-back" | "failed">("idle");
+  const [reconnect, setReconnect] = useState<
+    "idle" | "trying" | "taking-back" | "failed"
+  >("idle");
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -124,7 +146,10 @@ export function StatusBar({
 
   // Langue : réglage du moteur `ui.language` ; refus affiché tant que la langue reste celle d'avant
   // la demande (un changement venu d'ailleurs, réglages ou autre essai, l'efface).
-  const [langRefusal, setLangRefusal] = useState<{ failure: Failure; language: Language } | null>(null);
+  const [langRefusal, setLangRefusal] = useState<{
+    failure: Failure;
+    language: Language;
+  } | null>(null);
   const setLanguage = (language: Language): void => {
     if (settings === null) return;
     const before = settings.ui.language;
@@ -133,17 +158,23 @@ export function StatusBar({
       .getState()
       .saveSettings((fresh) => ({ ...fresh, ui: { ...fresh.ui, language } }))
       .catch((e: unknown) => {
-        if (live.current) setLangRefusal({ failure: asFailure(e), language: before });
+        if (live.current)
+          setLangRefusal({ failure: asFailure(e), language: before });
       });
   };
   const langFailure =
-    langRefusal !== null && settings?.ui.language === langRefusal.language ? langRefusal.failure : null;
+    langRefusal !== null && settings?.ui.language === langRefusal.language
+      ? langRefusal.failure
+      : null;
 
   const [journalOpen, setJournalOpen] = useState(false);
   const journalButton = useRef<HTMLButtonElement>(null);
   const journalId = useId();
   const offline = connection !== "up";
-  const busy = reconnect === "trying" || reconnect === "taking-back" || connection === "connecting";
+  const busy =
+    reconnect === "trying" ||
+    reconnect === "taking-back" ||
+    connection === "connecting";
   const takeBack = connection === "taken-over" || reconnect === "taking-back";
 
   // Indexation : ce que disent l'index publié et la tâche `index` de la session.
@@ -160,7 +191,10 @@ export function StatusBar({
     const error = indexJob.error;
     indexView = {
       kind: "failed",
-      reason: error === null ? t("led-err") : failureText(new EngineFailure(error)).message,
+      reason:
+        error === null
+          ? t("led-err")
+          : failureText(new EngineFailure(error)).message,
     };
   } else if (index?.cancelled === true || indexJob?.state === "cancelled") {
     indexView = { kind: "cancelled" };
@@ -168,7 +202,10 @@ export function StatusBar({
     indexView = { kind: "complete" };
   } else if (index !== null) {
     // Liaison perdue : le dernier relevé est dit comme tel, jamais comme une indexation active.
-    indexView = { kind: offline ? "stale" : "running", percent: percentOf(index.bytes_done, index.bytes_total) };
+    indexView = {
+      kind: offline ? "stale" : "running",
+      percent: percentOf(index.bytes_done, index.bytes_total),
+    };
   }
 
   // Tâches de fond montrées : en attente, en cours, annulées ou en échec (une tâche finie s'efface).
@@ -179,7 +216,12 @@ export function StatusBar({
   const lastFallback = fallbacks.at(-1) ?? null;
   // Région polie : seulement le dernier changement utile (fin de l'indexation, repli du décodage,
   // liaison perdue, prise de main par un autre onglet, reconnexion en échec), jamais le pourcentage ni un cumul d'annonces.
-  const indexEnd = indexView === null || indexView.kind === "running" || indexView.kind === "stale" ? null : indexView;
+  const indexEnd =
+    indexView === null ||
+    indexView.kind === "running" ||
+    indexView.kind === "stale"
+      ? null
+      : indexView;
   const events: [key: string | null, text: () => string][] = [
     [
       indexEnd === null ? null : `${sessionId}:${indexEnd.kind}`,
@@ -188,45 +230,92 @@ export function StatusBar({
           ? t("status-index-failed", { reason: indexEnd.reason })
           : t(`status-index-${indexEnd?.kind ?? "complete"}`),
     ],
-    [lastFallback === null ? null : `${sessionId}:${fallbacks.length}`, () => (lastFallback === null ? "" : msg(lastFallback.reason))],
-    [connection === "down" ? "down" : null, () => t("status-connection", { state: "down" })],
-    [connection === "taken-over" ? "taken-over" : null, () => t("status-connection", { state: "taken-over" })],
+    [
+      lastFallback === null ? null : `${sessionId}:${fallbacks.length}`,
+      () => (lastFallback === null ? "" : msg(lastFallback.reason)),
+    ],
+    [
+      connection === "down" ? "down" : null,
+      () => t("status-connection", { state: "down" }),
+    ],
+    [
+      connection === "taken-over" ? "taken-over" : null,
+      () => t("status-connection", { state: "taken-over" }),
+    ],
     [connection === "token" ? "token" : null, () => t("err-transport-token")],
-    [reconnect === "failed" ? "failed" : null, () => t("status-reconnect-failed")],
+    [
+      reconnect === "failed" ? "failed" : null,
+      () => t("status-reconnect-failed"),
+    ],
   ];
   const keys = events.map(([k]) => k).join("|");
   const [announced, setAnnounced] = useState({ keys, text: "" });
   if (announced.keys !== keys) {
     const prev = announced.keys.split("|");
-    const changed = events.filter(([k], i) => k !== null && k !== prev[i]).at(-1);
-    setAnnounced({ keys, text: changed === undefined ? announced.text : changed[1]() });
+    const changed = events
+      .filter(([k], i) => k !== null && k !== prev[i])
+      .at(-1);
+    setAnnounced({
+      keys,
+      text: changed === undefined ? announced.text : changed[1](),
+    });
   }
   const announce = announced.text;
 
-  const connectionLed: LedState = connection === "up" ? "ok" : connection === "connecting" ? "run" : "warn";
+  const connectionLed: LedState =
+    connection === "up" ? "ok" : connection === "connecting" ? "run" : "warn";
   const resolvedLang = locale === "en" ? "en" : locale === "fr" ? "fr" : null;
 
   return (
-    <footer className="statusbar sb" data-testid="statusbar" aria-label={t("region-status")}>
+    <footer
+      className="statusbar sb"
+      data-testid="statusbar"
+      aria-label={t("region-status")}
+    >
       {file === null ? (
         <span className="sb-item">{t("status-no-file")}</span>
       ) : (
         <>
           <Tooltip content={t("status-file-tip", { path: file.path })}>
-            <span className="sb-item sb-file mono" tabIndex={0} data-testid="status-file" translate="no">
+            <span
+              className="sb-item sb-file mono"
+              tabIndex={0}
+              data-testid="status-file"
+              translate="no"
+            >
               {file.name}
             </span>
           </Tooltip>
-          <Tooltip content={t("status-size-tip", { bytes: formatInt(file.size, l) })}>
-            <span className="sb-item mono" tabIndex={0} data-testid="status-size">
+          <Tooltip
+            content={t("status-size-tip", { bytes: formatInt(file.size, l) })}
+          >
+            <span
+              className="sb-item mono"
+              tabIndex={0}
+              data-testid="status-size"
+            >
               {formatBytes(file.size, l)}
             </span>
           </Tooltip>
           <FormatItem format={fileFormat(file.root, root)} />
           {isEncrypted(root) && (
             <Tooltip content={t("status-encrypted-tip")}>
-              <span className="sb-item" tabIndex={0} data-testid="status-encrypted">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <span
+                className="sb-item"
+                tabIndex={0}
+                data-testid="status-encrypted"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
                   <path d={LOCK_PATH} />
                 </svg>
                 {t("status-encrypted")}
@@ -254,7 +343,17 @@ export function StatusBar({
                   settingsFlow?.openSettings("network");
                 }}
               >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
                   <path d={CERT_IGNORED_PATH} />
                 </svg>
                 {t("status-cert-ignored")}
@@ -264,17 +363,30 @@ export function StatusBar({
         </>
       )}
       {indexView !== null && index !== null && (
-        <span className="sb-group" data-testid="status-index" data-state={indexView.kind}>
+        <span
+          className="sb-group"
+          data-testid="status-index"
+          data-state={indexView.kind}
+        >
           {indexView.kind === "stale" ? (
             <>
               <Tooltip content={t("status-index-stale-tip")}>
                 <span className="sb-item" tabIndex={0}>
                   <Led state="off" size={11} label={t("led-off")} />
-                  <span data-testid="status-index-text">{t("status-index-stale", { percent: formatInt(indexView.percent, l) })}</span>
+                  <span data-testid="status-index-text">
+                    {t("status-index-stale", {
+                      percent: formatInt(indexView.percent, l),
+                    })}
+                  </span>
                 </span>
               </Tooltip>
               <Tooltip content={t("status-cancel-offline-tip")}>
-                <button type="button" className="sb-button" data-testid="status-index-cancel" aria-disabled="true">
+                <button
+                  type="button"
+                  className="sb-button"
+                  data-testid="status-index-cancel"
+                  aria-disabled="true"
+                >
                   {t("status-index-cancel")}
                 </button>
               </Tooltip>
@@ -284,7 +396,11 @@ export function StatusBar({
               <Tooltip content={t("status-index-tip")}>
                 <span className="sb-item sb-strong" tabIndex={0}>
                   <Led state="run" size={11} label={t("led-run")} />
-                  <span data-testid="status-index-text">{t("status-index", { percent: formatInt(indexView.percent, l) })}</span>
+                  <span data-testid="status-index-text">
+                    {t("status-index", {
+                      percent: formatInt(indexView.percent, l),
+                    })}
+                  </span>
                 </span>
               </Tooltip>
               <span
@@ -293,35 +409,66 @@ export function StatusBar({
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={indexView.percent}
-                aria-label={t("status-index", { percent: formatInt(indexView.percent, l) })}
+                aria-label={t("status-index", {
+                  percent: formatInt(indexView.percent, l),
+                })}
               >
-                <span className="sb-progress-fill" style={{ width: `${indexView.percent}%` }} />
+                <span
+                  className="sb-progress-fill"
+                  style={{ width: `${indexView.percent}%` }}
+                />
               </span>
               <span className="sb-item mono">
-                {t("status-index-detail", { done: formatBytes(index.bytes_done, l), total: formatBytes(index.bytes_total, l) })}
+                {t("status-index-detail", {
+                  done: formatBytes(index.bytes_done, l),
+                  total: formatBytes(index.bytes_total, l),
+                })}
               </span>
               <Tooltip content={t("status-index-cancel-tip")}>
                 <button
                   type="button"
                   className="sb-button"
                   data-testid="status-index-cancel"
-                  aria-disabled={indexJob === null || cancelOf(indexJob.job) === "sent" || undefined}
+                  aria-disabled={
+                    indexJob === null ||
+                    cancelOf(indexJob.job) === "sent" ||
+                    undefined
+                  }
                   onClick={() => {
-                    if (indexJob !== null && cancelOf(indexJob.job) !== "sent") cancelJob(indexJob.job);
+                    if (indexJob !== null && cancelOf(indexJob.job) !== "sent")
+                      cancelJob(indexJob.job);
                   }}
                 >
                   {t("status-index-cancel")}
                 </button>
               </Tooltip>
-              <CancelRefusal state={indexJob === null ? null : cancelOf(indexJob.job)} />
+              <CancelRefusal
+                state={indexJob === null ? null : cancelOf(indexJob.job)}
+              />
             </>
           ) : (
             <Tooltip content={t(`status-index-${indexView.kind}-tip`)}>
-              <span className="sb-item" tabIndex={0} data-testid="status-index-text">
+              <span
+                className="sb-item"
+                tabIndex={0}
+                data-testid="status-index-text"
+              >
                 <Led
-                  state={indexView.kind === "complete" ? "ok" : indexView.kind === "cancelled" ? "warn" : "err"}
+                  state={
+                    indexView.kind === "complete"
+                      ? "ok"
+                      : indexView.kind === "cancelled"
+                        ? "warn"
+                        : "err"
+                  }
                   size={11}
-                  label={t(indexView.kind === "complete" ? "led-ok" : indexView.kind === "cancelled" ? "led-warn" : "led-err")}
+                  label={t(
+                    indexView.kind === "complete"
+                      ? "led-ok"
+                      : indexView.kind === "cancelled"
+                        ? "led-warn"
+                        : "led-err",
+                  )}
                 />
                 {indexView.kind === "failed"
                   ? t("status-index-failed", { reason: indexView.reason })
@@ -343,7 +490,12 @@ export function StatusBar({
       <div className="sb-spacer" />
       {file !== null && mode !== undefined && (
         <Tooltip content={t("status-decode-tip")}>
-          <span className="sb-item" tabIndex={0} data-testid="status-decode" data-mode={mode}>
+          <span
+            className="sb-item"
+            tabIndex={0}
+            data-testid="status-decode"
+            data-mode={mode}
+          >
             {t("status-decode", { mode })}
           </span>
         </Tooltip>
@@ -358,7 +510,9 @@ export function StatusBar({
           aria-controls={journalId}
           onClick={() => setJournalOpen((o) => !o)}
         >
-          {t("status-journal", { count: formatInt(lifecycle.length + fallbacks.length, l) })}
+          {t("status-journal", {
+            count: formatInt(lifecycle.length + fallbacks.length, l),
+          })}
         </button>
       </Tooltip>
       {journalOpen && (
@@ -392,23 +546,47 @@ export function StatusBar({
       </div>
       {langFailure !== null && (
         <span className="sb-item sb-error" role="alert">
-          {t("status-lang-failed", { reason: failureText(langFailure).message })}
+          {t("status-lang-failed", {
+            reason: failureText(langFailure).message,
+          })}
         </span>
       )}
-      <Tooltip content={connection === "token" ? t("err-transport-token") : t("status-connection-tip")}>
-        <span className="sb-item" tabIndex={0} data-testid="connection" data-state={connection}>
-          <Led state={connectionLed} size={11} label={t(`led-${connectionLed}`)} />
+      <Tooltip
+        content={
+          connection === "token"
+            ? t("err-transport-token")
+            : t("status-connection-tip")
+        }
+      >
+        <span
+          className="sb-item"
+          tabIndex={0}
+          data-testid="connection"
+          data-state={connection}
+        >
+          <Led
+            state={connectionLed}
+            size={11}
+            label={t(`led-${connectionLed}`)}
+          />
           {t("status-connection", { state: connection })}
         </span>
       </Tooltip>
       {reconnect === "failed" && offline && (
-        <span className="sb-item sb-error" data-testid="status-reconnect-failed">
+        <span
+          className="sb-item sb-error"
+          data-testid="status-reconnect-failed"
+        >
           {t("status-reconnect-failed")}
         </span>
       )}
       {offline && (
         // Prise de main par un autre onglet : aucun retour automatique, « Reprendre ici » la reprend.
-        <Tooltip content={t(takeBack ? "status-take-back-tip" : "status-reconnect-tip")}>
+        <Tooltip
+          content={t(
+            takeBack ? "status-take-back-tip" : "status-reconnect-tip",
+          )}
+        >
           <button
             type="button"
             className="sb-button"
@@ -429,8 +607,20 @@ export function StatusBar({
   );
 }
 
-/** Format du fichier : conteneur, taille des paquets et programmes, ou format d'un ES. */
-function FormatItem({ format }: { format: ReturnType<typeof fileFormat> }): JSX.Element | null {
+/** Nom normatif de la forme d'un MP4 (jamais traduit). */
+const BMFF_FORMAT_NAMES = {
+  mp4: "MP4",
+  mov: "MOV",
+  fragmented: "fMP4",
+  fragment: "fMP4",
+} as const satisfies Record<BmffKindName, string>;
+
+/** Format du fichier : conteneur, taille des paquets et programmes, format d'un ES, ou forme d'un MP4. */
+function FormatItem({
+  format,
+}: {
+  format: ReturnType<typeof fileFormat>;
+}): JSX.Element | null {
   const t = useT();
   const locale = useLocale();
   const l = locale === "en" ? "en" : "fr";
@@ -439,16 +629,44 @@ function FormatItem({ format }: { format: ReturnType<typeof fileFormat> }): JSX.
   const parts: JSX.Element[] =
     format.type === "es"
       ? [<span key="es" translate="no">{`ES ${format.codec}`}</span>]
-      : [
-          <span key="ts" translate="no">MPEG-2 TS</span>,
-          <span key="size">{t("status-format-packet", { size: formatInt(format.packetSize, l) })}</span>,
-          ...(format.programs === null
-            ? []
-            : [<span key="programs">{t("status-format-programs", { n: format.programs, count: formatInt(format.programs, l) })}</span>]),
-        ];
+      : format.type === "mp4"
+        ? [
+            <span key="mp4" translate="no">
+              {BMFF_FORMAT_NAMES[format.kind]}
+            </span>,
+            ...(format.kind === "fragment"
+              ? [<span key="lone">{t("status-format-fragment")}</span>]
+              : []),
+          ]
+        : [
+            <span key="ts" translate="no">
+              MPEG-2 TS
+            </span>,
+            <span key="size">
+              {t("status-format-packet", {
+                size: formatInt(format.packetSize, l),
+              })}
+            </span>,
+            ...(format.programs === null
+              ? []
+              : [
+                  <span key="programs">
+                    {t("status-format-programs", {
+                      n: format.programs,
+                      count: formatInt(format.programs, l),
+                    })}
+                  </span>,
+                ]),
+          ];
   return (
     <Tooltip
-      content={format.type === "es" ? t("status-format-es-tip") : t("status-format-ts-tip", { arrival: format.arrival })}
+      content={
+        format.type === "es"
+          ? t("status-format-es-tip")
+          : format.type === "mp4"
+            ? t("status-format-mp4-tip")
+            : t("status-format-ts-tip", { arrival: format.arrival })
+      }
     >
       <span className="sb-item" tabIndex={0} data-testid="status-format">
         {parts.flatMap((p, i) => (i === 0 ? [p] : [" · ", p]))}
@@ -458,7 +676,11 @@ function FormatItem({ format }: { format: ReturnType<typeof fileFormat> }): JSX.
 }
 
 /** Refus d'une annulation, dit à côté du bouton. */
-function CancelRefusal({ state }: { state: "sent" | Failure | null }): JSX.Element | null {
+function CancelRefusal({
+  state,
+}: {
+  state: "sent" | Failure | null;
+}): JSX.Element | null {
   const t = useT();
   const failureText = useFailureText();
   if (state === null || state === "sent") return null;
@@ -498,7 +720,10 @@ function JobStatus({
     case "failed":
       text = t("status-job-failed", {
         job: name,
-        reason: job.error === null ? t("led-err") : failureText(new EngineFailure(job.error)).message,
+        reason:
+          job.error === null
+            ? t("led-err")
+            : failureText(new EngineFailure(job.error)).message,
       });
       led = "err";
       break;
@@ -510,13 +735,20 @@ function JobStatus({
       text =
         job.progress === null
           ? t("status-job-running", { job: name })
-          : t("status-job-percent", { job: name, percent: formatInt(percentOf(job.progress, 1), l) });
+          : t("status-job-percent", {
+              job: name,
+              percent: formatInt(percentOf(job.progress, 1), l),
+            });
       led = "run";
   }
   if (offline && active) led = "off";
   const inactive = offline || cancelState === "sent";
   return (
-    <span className="sb-group" data-testid={`status-job-${job.kind}`} data-state={job.state}>
+    <span
+      className="sb-group"
+      data-testid={`status-job-${job.kind}`}
+      data-state={job.state}
+    >
       <Tooltip content={t("status-job-tip")}>
         <span className="sb-item" tabIndex={0}>
           <Led state={led} size={11} label={t(`led-${led}`)} />
@@ -524,7 +756,11 @@ function JobStatus({
         </span>
       </Tooltip>
       {active && (
-        <Tooltip content={t(offline ? "status-cancel-offline-tip" : "status-job-cancel-tip")}>
+        <Tooltip
+          content={t(
+            offline ? "status-cancel-offline-tip" : "status-job-cancel-tip",
+          )}
+        >
           <button
             type="button"
             className="sb-button"

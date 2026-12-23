@@ -1625,23 +1625,19 @@ impl Store {
         self.read(ReadLane::Query, |c| report::counts_by_track(c, f))
     }
 
-    /// Repères des messages de la famille `family` positionnés dans `offsets` (analyses
-    /// courantes) : pire gravité et 1er `seq` par position, `limit` positions au plus, par
-    /// position croissante (arbre des boîtes d'un MP4 : LED d'une boîte et de ses filles, message
-    /// d'une boîte ; UI.BOX.01).
+    /// Pire gravité et 1er message de la famille `family` dans chaque plage de positions de
+    /// `ranges` (dans l'ordre), analyses courantes : LED des boîtes d'un MP4 (voir
+    /// [`crate::report::RangeMark`]), sans plafond de positions.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn offset_marks(
+    pub fn range_marks(
         &self,
         lane: ReadLane,
-        offsets: std::ops::Range<u64>,
+        ranges: Vec<std::ops::Range<u64>>,
         family: ma_core::Family,
-        limit: u32,
-    ) -> Result<Vec<crate::report::OffsetMark>, StoreError> {
-        self.read(lane, move |c| {
-            report::offset_marks(c, &offsets, family, limit)
-        })
+    ) -> Result<Vec<Option<crate::report::RangeMark>>, StoreError> {
+        self.read(lane, move |c| report::range_marks(c, &ranges, family))
     }
 
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
@@ -1794,8 +1790,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("19".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "19");
+        assert_eq!(version, Value::Text("20".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "20");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

@@ -65,7 +65,7 @@ pub use messages::{CACHE_FULL, MESSAGES, WORKSPACE_BUSY, WORKSPACE_FULL, WORKSPA
 pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};
 pub use report::{
     FrameScope, MARK_STEP, MESSAGE_BATCH, ManifestSel, MessageCounts, MessageFilter, MessageGroup,
-    NodeCounts, OffsetMark, PageAt, PageFrom, PidSel, RunScope, StoreSink, TrackCounts,
+    NodeCounts, PageAt, PageFrom, PidSel, RangeMark, RunScope, StoreSink, TrackCounts,
 };
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};

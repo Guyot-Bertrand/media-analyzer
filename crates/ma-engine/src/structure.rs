@@ -557,6 +557,22 @@ pub(crate) fn build(inputs: &Inputs) -> Structure {
             Vec::new(),
             inputs.indexed,
         ),
+        // Un MP4 a son arbre (`bmff_tree`) ; sans média lisible, une racine vide de sa forme.
+        RootInfo::Bmff { kind } => node(
+            "bmff".into(),
+            NodeKind::Bmff {
+                kind,
+                major_brand: None,
+                compatible: Vec::new(),
+                cmaf: false,
+                fragments: None,
+                init_missing: false,
+                suggested_init: None,
+            },
+            all,
+            Vec::new(),
+            inputs.indexed,
+        ),
     };
     Structure {
         generation: 0,

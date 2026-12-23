@@ -43,7 +43,7 @@ pub mod ts;
 pub use bmff::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
     BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
-    Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow,
+    Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,

@@ -541,15 +541,15 @@ hls-too-many-entries = Playlist trop longue : { $omitted } { $kind ->
 } écarté(s) au-delà de { $limit } ; les premiers restent analysés.
 
 # Lecture ISO BMFF : arbre des boîtes (ma-bmff)
-mp4-box-truncated = Boîte tronquée : { $size } octets annoncés, { $available } présents avant la fin du fichier.
-mp4-box-overflow = Boîte débordant de son parent ({ $parent }) ; la lecture reprend au parent.
-mp4-box-size-invalid = Taille de boîte invalide ({ $size } octets, moins que son en-tête) ; la suite du parent n'est pas lue.
-mp4-box-header-truncated = En-tête de boîte coupé par la fin du fichier : { $needed } octets attendus, { $available } présents.
-mp4-box-remnant = { $size } octet(s) en fin de boîte parente, trop peu pour une boîte ; ils ne sont pas lus.
+mp4-box-truncated = Boîte tronquée : { $size } octets annoncés, { $available } présents avant la fin du fichier.
+mp4-box-overflow = Boîte débordant de son parent ({ $parent }) ; la lecture reprend au parent.
+mp4-box-size-invalid = Taille de boîte invalide ({ $size } octets, moins que son en-tête) ; la suite du parent n'est pas lue.
+mp4-box-header-truncated = En-tête de boîte coupé par la fin du fichier : { $needed } octets attendus, { $available } présents.
+mp4-box-remnant = { $size } octet(s) en fin de boîte parente, trop peu pour une boîte ; ils ne sont pas lus.
 mp4-box-limit = Limite de lecture atteinte ({ $kind ->
     [depth] profondeur
    *[boxes] nombre de boîtes
-} : { $limit }) ; la suite de la branche n'est pas lue.
+} : { $limit }) ; la suite de la branche n'est pas lue.
 mp4-codec-unsupported = Piste vidéo { $track } au format { $format }, que l'analyseur ne lit pas : elle est listée sans images.
 mp4-samples-beyond-file = Piste { $track } coupée : ses échantillons dépassent la fin du fichier à partir de l'échantillon { $sample } ({ $announced } annoncés) ; les échantillons qui précèdent restent lisibles.
 mp4-head-units-limit = Limite de l'analyseur atteinte sur la piste { $track } : plus de { $limit } unités avant la 1re tranche de l'échantillon { $sample } ; son type d'image reste inconnu.
@@ -559,41 +559,41 @@ mp4-sample-entry-invalid = Piste { $track } : l'échantillon { $sample } cite l
 mp4-encrypted = Piste { $track } chiffrée (schéma { $scheme }, { $kid_known ->
     [0] sans KID par défaut
    *[other] KID par défaut { $kid }
-}) ; { $known_systems ->
+}) ; { $known_systems ->
     [0] aucun système DRM reconnu dans les pssh
-   *[other] systèmes DRM reconnus dans les pssh : { $systems }
+   *[other] systèmes DRM reconnus dans les pssh : { $systems }
 }{ $unknown_systems ->
     [0] {""}
    *[other] , plus { $unknown_systems } système(s) inconnu(s)
-}. Rien n'est déchiffré : la piste n'est ni décodée ni analysée en syntaxe ; une vidéo chiffrée est indexée d'après ses tables seules (points d'accès d'après stss ; types d'image et GOP non lus).
+}. Rien n'est déchiffré : la piste n'est ni décodée ni analysée en syntaxe ; une vidéo chiffrée est indexée d'après ses tables seules (points d'accès d'après stss ; types d'image et GOP non lus).
 mp4-track-id-duplicate = Deux pistes portent l'identifiant { $track } : seule la première est lue, l'autre est écartée.
 mp4-no-video = Aucune piste vidéo lue par l'analyseur : le fichier s'ouvre sans images ; ses { $tracks } autre(s) piste(s) sont listées avec leurs unités.
 mp4-track-order = Piste { $track } : l'échantillon { $sample } recule dans le temps au-delà de la fenêtre de l'analyseur ({ $window } échantillons) ; des alignements donnés complets avant la fin de l'indexation ont pu l'omettre.
-mp4-too-many-fragments = Limite de l'analyseur atteinte : la liste des fragments s'arrête à { $limit } fragments ; les fragments suivants sont indexés mais pas listés.
-mp4-fragments-without-mvex = Fichier non conforme : { $fragments } fragment(s) (moof) sans déclaration de film fragmenté (mvex) dans le moov ; seuls les échantillons du moov sont lus, les fragments sont ignorés.
-mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vidéo ; { $limit } sont indexées image par image (en clair d'abord, puis chiffrées, dans l'ordre du fichier), les autres sont listées sans index d'images.
-mp4-init-change-track = Nouvel init : { $reason ->
-        [codec] la piste vidéo { $track } y change de codec ; ses images suivantes ne sont pas indexées.
-        [config] la piste { $track } y change de codec ; sa nouvelle configuration est appliquée.
-        [new] la piste { $track } y apparaît sans être dans le film ; ses échantillons ne sont pas indexés.
-        [entries] limite de l'analyseur atteinte, plus de { $limit } entrées d'échantillon pour la piste vidéo { $track } ; les images des entrées nouvelles ne sont pas lues.
-       *[absent] la piste { $track } n'y est plus ; ses échantillons suivants ne sont pas indexés.
+mp4-too-many-fragments = Limite de l'analyseur atteinte : la liste des fragments s'arrête à { $limit } fragments ; les fragments suivants sont indexés mais pas listés.
+mp4-fragments-without-mvex = Fichier non conforme : { $fragments } fragment(s) (moof) sans déclaration de film fragmenté (mvex) dans le moov ; seuls les échantillons du moov sont lus, les fragments sont ignorés.
+mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vidéo ; { $limit } sont indexées image par image (en clair d'abord, puis chiffrées, dans l'ordre du fichier), les autres sont listées sans index d'images.
+mp4-init-change-track = Nouvel init : { $reason ->
+        [codec] la piste vidéo { $track } y change de codec ; ses images suivantes ne sont pas indexées.
+        [config] la piste { $track } y change de codec ; sa nouvelle configuration est appliquée.
+        [new] la piste { $track } y apparaît sans être dans le film ; ses échantillons ne sont pas indexés.
+        [entries] limite de l'analyseur atteinte, plus de { $limit } entrées d'échantillon pour la piste vidéo { $track } ; les images des entrées nouvelles ne sont pas lues.
+       *[absent] la piste { $track } n'y est plus ; ses échantillons suivants ne sont pas indexés.
     }
-mp4-events-capped = Limite de l'analyseur atteinte : plus de { $max } événements MP4 (emsg, emib) dans le fichier ; les suivants ne sont pas relevés.
-mp4-events-unsettled = Limite de l'analyseur atteinte : plus de { $limit } événements MP4 attendent d'être situés par rapport aux images ; les plus anciens sont dits non placés sans attendre la fin de l'indexation, à tort s'ils tombent sur une image lue ensuite.
-mp4-event-bytes-capped = Limite de l'analyseur atteinte : plus de { $limit } octets d'échantillons de pistes d'événements lus dans le fichier ; les échantillons suivants ne sont pas lus, leurs événements pas relevés.
-mp4-event-sample-invalid = Piste d'événements { $track } : l'échantillon { $sample } est illisible (boîte autre que emib ou emeb, coupée, ou chaîne sans terminateur) ; ses événements ne sont pas relevés.
-mp4-event-sample-too-large = Limite de l'analyseur atteinte : l'échantillon { $sample } de la piste d'événements { $track } fait { $size } octets, au-delà de { $limit } octets lus au plus ; ses événements ne sont pas relevés.
-mp4-fragment-no-init = Fragment ouvert sans son segment d'initialisation : ses boîtes, ses fragments et ses événements sont lus, mais aucune image ne peut l'être sans lui (piste(s) { $tracks }). Désignez son segment d'initialisation pour voir les images.
-mp4-init-incompatible = Segment d'initialisation refusé : { $reason ->
+mp4-events-capped = Limite de l'analyseur atteinte : plus de { $max } événements MP4 (emsg, emib) dans le fichier ; les suivants ne sont pas relevés.
+mp4-events-unsettled = Limite de l'analyseur atteinte : plus de { $limit } événements MP4 attendent d'être situés par rapport aux images ; les plus anciens sont dits non placés sans attendre la fin de l'indexation, à tort s'ils tombent sur une image lue ensuite.
+mp4-event-bytes-capped = Limite de l'analyseur atteinte : plus de { $limit } octets d'échantillons de pistes d'événements lus dans le fichier ; les échantillons suivants ne sont pas lus, leurs événements pas relevés.
+mp4-event-sample-invalid = Piste d'événements { $track } : l'échantillon { $sample } est illisible (boîte autre que emib ou emeb, coupée, ou chaîne sans terminateur) ; ses événements ne sont pas relevés.
+mp4-event-sample-too-large = Limite de l'analyseur atteinte : l'échantillon { $sample } de la piste d'événements { $track } fait { $size } octets, au-delà de { $limit } octets lus au plus ; ses événements ne sont pas relevés.
+mp4-fragment-no-init = Fragment ouvert sans son segment d'initialisation : ses boîtes, ses fragments et ses événements sont lus, mais aucune image ne peut l'être sans lui (piste(s) { $tracks }). Désignez son segment d'initialisation pour voir les images.
+mp4-init-incompatible = Segment d'initialisation refusé : { $reason ->
         [not-init] ce n'est pas un segment d'initialisation (un moov de film fragmenté en tête, sans échantillons à sa suite, est attendu).
         [unknown-track] la piste { $track } du fragment n'y est pas déclarée.
         [codec] le codec vidéo de la piste { $track } n'est pas pris en charge.
         [codec-mismatch] le codec qu'il déclare pour la piste { $track } ne correspond pas aux échantillons du fragment.
        *[unreadable] il n'a pas pu être lu (trop grand, coupé ou illisible).
     } Le fragment reste ouvert.
-mp4-sample-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } échantillons lus sur { $announced } annoncés ; la suite n'est pas lue.
-mp4-box-read-limit = Boîte trop grande pour être lue en entier ({ $size } octets) : seuls les { $limit } premiers octets sont exploités.
+mp4-sample-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } échantillons lus sur { $announced } annoncés ; la suite n'est pas lue.
+mp4-box-read-limit = Boîte trop grande pour être lue en entier ({ $size } octets) : seuls les { $limit } premiers octets sont exploités.
 mp4-count-limit = Limite de l'analyseur atteinte ({ $kind ->
     [tracks] pistes
     [sample-entries] entrées d'échantillon
@@ -606,50 +606,50 @@ mp4-count-limit = Limite de l'analyseur atteinte ({ $kind ->
     [sidx-references] références de sidx en attente de leurs fragments
     [emsg-events] événements emsg distincts comparés
    *[parameter-sets] jeux de paramètres
-} : { $limit }) ; les suivants sont ignorés.
+} : { $limit }) ; les suivants sont ignorés.
 
 # Contrôles de conformité MP4 (ma-bmff, check_movie)
-mp4-box-missing = Boîte obligatoire absente : { $kind } { $parent ->
+mp4-box-missing = Boîte obligatoire absente : { $kind } { $parent ->
     [top] au premier niveau du fichier
    *[other] dans { $parent }
 }.
-mp4-box-duplicate = Boîte { $kind } en double là où une seule est permise ({ $count } en trop) ; seule la première est lue.
-mp4-box-version-unknown = Version { $version } inconnue pour la boîte { $kind } ; elle est lue comme la dernière version connue.
-mp4-box-flags-unknown = Drapeaux inconnus pour la boîte { $kind } (valeur { $flags }) ; ils sont ignorés.
-mp4-sample-count-mismatch = Piste { $track } : { $table } compte { $count } échantillon(s), { $expected } annoncé(s) par la table des tailles.
-mp4-sample-out-of-file = Piste { $track } : l'échantillon { $sample } dépasse la fin du fichier ({ $count } échantillon(s) sur { $announced } annoncés).
-mp4-sample-outside-mdat = Piste { $track } : l'échantillon { $sample } n'est pas (en entier) dans une boîte de données (mdat) ({ $count } en tout sur la piste).
-mp4-sample-overlap = Piste { $track } : l'échantillon { $sample } recouvre l'échantillon { $other_sample } de la piste { $other_track } ({ $count } morceau(x) de la piste en recouvrement).
-mp4-stss-out-of-range = Piste { $track } : la table des points d'accès (stss) cite l'échantillon { $sample }, hors des { $samples } échantillons de la piste ({ $count } entrée(s) hors bornes).
-mp4-dts-not-increasing = Piste { $track } : l'instant de décodage de l'échantillon { $sample } n'est pas postérieur à celui du précédent (durée nulle dans stts ; { $count } en tout sur la piste).
-mp4-negative-pts = Piste { $track } : l'échantillon { $sample } a un instant de présentation négatif (décalage de composition), sans liste d'édition qui le compense ({ $count } en tout sur la piste).
-mp4-data-external = Piste { $track } : ses échantillons sont dans un autre fichier (référence de données externe, dref) ; leur emplacement n'est pas contrôlé.
-mp4-elst-beyond-track = Piste { $track } : l'entrée { $entry } de la liste d'édition va au-delà de la fin du média de la piste.
-mp4-elst-rate-unsupported = Piste { $track } : l'entrée { $entry } de la liste d'édition a une vitesse { $rate } ; elle est lue à vitesse 1.
-mp4-elst-partial = Piste { $track } : liste d'édition prise en charge en partie ({ $entries ->
-    [0] aucune entrée normale) ; seules les entrées vides en tête sont appliquées, le média est présenté depuis son début.
-    [1] entrée vide après l'entrée normale) ; seule l'entrée normale est appliquée.
-   *[other] { $entries } entrées normales) ; seule la première entrée normale est appliquée.
+mp4-box-duplicate = Boîte { $kind } en double là où une seule est permise ({ $count } en trop) ; seule la première est lue.
+mp4-box-version-unknown = Version { $version } inconnue pour la boîte { $kind } ; elle est lue comme la dernière version connue.
+mp4-box-flags-unknown = Drapeaux inconnus pour la boîte { $kind } (valeur { $flags }) ; ils sont ignorés.
+mp4-sample-count-mismatch = Piste { $track } : { $table } compte { $count } échantillon(s), { $expected } annoncé(s) par la table des tailles.
+mp4-sample-out-of-file = Piste { $track } : l'échantillon { $sample } dépasse la fin du fichier ({ $count } échantillon(s) sur { $announced } annoncés).
+mp4-sample-outside-mdat = Piste { $track } : l'échantillon { $sample } n'est pas (en entier) dans une boîte de données (mdat) ({ $count } en tout sur la piste).
+mp4-sample-overlap = Piste { $track } : l'échantillon { $sample } recouvre l'échantillon { $other_sample } de la piste { $other_track } ({ $count } morceau(x) de la piste en recouvrement).
+mp4-stss-out-of-range = Piste { $track } : la table des points d'accès (stss) cite l'échantillon { $sample }, hors des { $samples } échantillons de la piste ({ $count } entrée(s) hors bornes).
+mp4-dts-not-increasing = Piste { $track } : l'instant de décodage de l'échantillon { $sample } n'est pas postérieur à celui du précédent (durée nulle dans stts ; { $count } en tout sur la piste).
+mp4-negative-pts = Piste { $track } : l'échantillon { $sample } a un instant de présentation négatif (décalage de composition), sans liste d'édition qui le compense ({ $count } en tout sur la piste).
+mp4-data-external = Piste { $track } : ses échantillons sont dans un autre fichier (référence de données externe, dref) ; leur emplacement n'est pas contrôlé.
+mp4-elst-beyond-track = Piste { $track } : l'entrée { $entry } de la liste d'édition va au-delà de la fin du média de la piste.
+mp4-elst-rate-unsupported = Piste { $track } : l'entrée { $entry } de la liste d'édition a une vitesse { $rate } ; elle est lue à vitesse 1.
+mp4-elst-partial = Piste { $track } : liste d'édition prise en charge en partie ({ $entries ->
+    [0] aucune entrée normale) ; seules les entrées vides en tête sont appliquées, le média est présenté depuis son début.
+    [1] entrée vide après l'entrée normale) ; seule l'entrée normale est appliquée.
+   *[other] { $entries } entrées normales) ; seule la première entrée normale est appliquée.
 }
 
 # Contrôles des fragments, CMAF et emsg (ma-bmff, FragmentChecker)
-mp4-mfhd-not-increasing = Fragment { $fragment } : numéro de séquence (mfhd) { $sequence }, non supérieur à celui du fragment précédent ({ $previous }).
-mp4-tfdt-gap = Fragment { $fragment }, piste { $track } : le temps de décodage de base (tfdt) vaut { $found }, alors que le fragment précédent de la piste finit à { $expected } : écart de { $delta } ticks (positif : trou, négatif : recouvrement), au-delà de la tolérance d'un tick.
-mp4-trun-outside-mdat = Fragment { $fragment }, piste { $track } : { $count } échantillon(s) du trun ne sont pas en entier dans la boîte de données (mdat) qui suit le moof.
-mp4-tfhd-unknown-track = Fragment { $fragment } : le tfhd cite la piste { $track }, absente du moov.
-mp4-sidx-mismatch = Fragment { $fragment } : la référence { $reference } de l'index de segment (sidx) ne correspond pas aux fragments qu'elle couvre ({ $field ->
+mp4-mfhd-not-increasing = Fragment { $fragment } : numéro de séquence (mfhd) { $sequence }, non supérieur à celui du fragment précédent ({ $previous }).
+mp4-tfdt-gap = Fragment { $fragment }, piste { $track } : le temps de décodage de base (tfdt) vaut { $found }, alors que le fragment précédent de la piste finit à { $expected } : écart de { $delta } ticks (positif : trou, négatif : recouvrement), au-delà de la tolérance d'un tick.
+mp4-trun-outside-mdat = Fragment { $fragment }, piste { $track } : { $count } échantillon(s) du trun ne sont pas en entier dans la boîte de données (mdat) qui suit le moof.
+mp4-tfhd-unknown-track = Fragment { $fragment } : le tfhd cite la piste { $track }, absente du moov.
+mp4-sidx-mismatch = Fragment { $fragment } : la référence { $reference } de l'index de segment (sidx) ne correspond pas aux fragments qu'elle couvre ({ $field ->
     [size] sa taille ne finit pas à la fin d'un fragment
     [duration] sa durée diffère de celle des échantillons de la piste
    *[sap] point d'accès annoncé, mais le 1er échantillon n'est pas synchrone
 }).
-mp4-cmaf-multiple-tracks = Fragment { $fragment } : { $count } fragments de piste (traf) ; CMAF n'en permet qu'un par fragment.
-mp4-cmaf-multiple-fragments = Fragment { $fragment } : 2e fragment ou morceau (chunk) du même segment ; le segment CMAF est découpé en plusieurs fragments ou morceaux.
-mp4-cmaf-not-sap = Fragment { $fragment }, piste { $track } : le segment ne commence pas par un échantillon synchrone (point d'accès), comme CMAF l'exige.
-mp4-cmaf-tfdt-missing = Fragment { $fragment }, piste { $track } : temps de décodage de base (tfdt) absent, exigé par CMAF.
-mp4-cmaf-init-has-samples = Piste { $track } : le segment d'initialisation CMAF porte { $count } échantillon(s) ; il ne doit en porter aucun.
-mp4-cmaf-emsg-after-moof = Fragment { $fragment } : boîte emsg après le 1er moof du segment ; CMAF l'exige avant.
-mp4-emsg-version-unknown = Fragment { $fragment } : boîte emsg de version { $version } inconnue ; ses champs ne sont pas lus.
-mp4-emsg-scheme-empty = Fragment { $fragment } : boîte emsg sans schéma (scheme_id_uri vide).
-mp4-emsg-timescale-zero = Fragment { $fragment } : boîte emsg de timescale nul ; son instant et sa durée n'ont pas d'unité.
-mp4-emsg-misplaced = Fragment { $fragment } : boîte emsg après le 1er moof du segment ; elle doit le précéder (ISO/IEC 23009-1).
-mp4-emsg-conflict = Fragment { $fragment } : boîte emsg de même schéma ({ $scheme }), valeur et identifiant ({ $id }) qu'une précédente, mais aux données différentes.
+mp4-cmaf-multiple-tracks = Fragment { $fragment } : { $count } fragments de piste (traf) ; CMAF n'en permet qu'un par fragment.
+mp4-cmaf-multiple-fragments = Fragment { $fragment } : 2e fragment ou morceau (chunk) du même segment ; le segment CMAF est découpé en plusieurs fragments ou morceaux.
+mp4-cmaf-not-sap = Fragment { $fragment }, piste { $track } : le segment ne commence pas par un échantillon synchrone (point d'accès), comme CMAF l'exige.
+mp4-cmaf-tfdt-missing = Fragment { $fragment }, piste { $track } : temps de décodage de base (tfdt) absent, exigé par CMAF.
+mp4-cmaf-init-has-samples = Piste { $track } : le segment d'initialisation CMAF porte { $count } échantillon(s) ; il ne doit en porter aucun.
+mp4-cmaf-emsg-after-moof = Fragment { $fragment } : boîte emsg après le 1er moof du segment ; CMAF l'exige avant.
+mp4-emsg-version-unknown = Fragment { $fragment } : boîte emsg de version { $version } inconnue ; ses champs ne sont pas lus.
+mp4-emsg-scheme-empty = Fragment { $fragment } : boîte emsg sans schéma (scheme_id_uri vide).
+mp4-emsg-timescale-zero = Fragment { $fragment } : boîte emsg de timescale nul ; son instant et sa durée n'ont pas d'unité.
+mp4-emsg-misplaced = Fragment { $fragment } : boîte emsg après le 1er moof du segment ; elle doit le précéder (ISO/IEC 23009-1).
+mp4-emsg-conflict = Fragment { $fragment } : boîte emsg de même schéma ({ $scheme }), valeur et identifiant ({ $id }) qu'une précédente, mais aux données différentes.

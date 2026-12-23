@@ -69,6 +69,7 @@ use super::{
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
     BoxScopeRef, BoxStateName, BoxView, Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow,
+    Mp4Untracked,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -315,6 +316,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     Mp4TrackRow,
     Mp4FragmentSummary,
     Mp4Summary,
+    Mp4Untracked,
     Mp4SampleView,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,

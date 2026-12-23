@@ -80,7 +80,7 @@
           "index": {"bytes_done": 1332091, "bytes_total": 1332091, "cancelled": false, "complete": true},
           "name": "fmp4_ref.mp4",
           "path": "fmp4_ref.mp4",
-          "root": {"name": "fmp4", "type": "other"},
+          "root": {"kind": "fragmented", "type": "bmff"},
           "size": 1332091,
           "video": 1,
           "videos": [
@@ -682,7 +682,8 @@
               "samples": 470,
               "track_id": 2
             }
-          ]
+          ],
+          "untracked": null
         }
       }
     },

@@ -19,8 +19,8 @@ use ma_store::ReadLane;
 use crate::api::{
     ApiError, BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName,
     BoxPage, BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
-    Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, MsgRef, NodeState, RequestField,
-    SegmentPage, SegmentStateName, SegmentView, StreamKindName, UnsupportedReason,
+    Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked, MsgRef, NodeState,
+    RequestField, SegmentPage, SegmentStateName, SegmentView, StreamKindName, UnsupportedReason,
 };
 use crate::convert;
 
@@ -347,10 +347,16 @@ pub(crate) fn summary(media: &dyn MediaFile) -> Result<Mp4Summary, ApiError> {
             cmaf: s.brands.as_ref().is_some_and(ma_bmff::Brands::is_cmaf),
         }
     });
+    let u = s.untracked;
     Ok(Mp4Summary {
         kind: kind_name(kind),
         tracks,
         fragments,
+        untracked: (u.trafs > 0).then_some(Mp4Untracked {
+            trafs: u.trafs,
+            samples: u.samples,
+            bytes: u.bytes,
+        }),
     })
 }
 

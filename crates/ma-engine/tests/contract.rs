@@ -998,8 +998,14 @@ fn bounds_are_exported_with_their_values() {
         ("MAX_SIZE_MIB_DEFAULT", 20_480),
         ("ALIGN_TOLERANCE_MS_MAX", 1000),
         ("MAX_BOX_PAGE", u64::from(ma_engine::api::MAX_BOX_PAGE)),
-        ("MAX_BOX_ENTRIES", u64::from(ma_engine::api::MAX_BOX_ENTRIES)),
-        ("MAX_BOX_BYTES_PAGE", u64::from(ma_engine::api::MAX_BOX_BYTES_PAGE)),
+        (
+            "MAX_BOX_ENTRIES",
+            u64::from(ma_engine::api::MAX_BOX_ENTRIES),
+        ),
+        (
+            "MAX_BOX_BYTES_PAGE",
+            u64::from(ma_engine::api::MAX_BOX_BYTES_PAGE),
+        ),
     ];
     let names: Vec<&str> = ts::BOUNDS.iter().map(|b| b.name).collect();
     assert_eq!(names, expected.map(|(n, _)| n));

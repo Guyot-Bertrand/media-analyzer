@@ -16,9 +16,7 @@ use ma_decode::{
 };
 use ma_es::ParamSet;
 use ma_io::{IoError, NetErrorKind};
-use ma_open::{
-    AlignError, BmffKind, CheckError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError,
-};
+use ma_open::{AlignError, CheckError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::{
     OccurrencePos, PcrInfoRow, PidRate, RunKind, RunStatus, SeriesPoint, StoreError, TrStateRow,
     TrSummaryRow,
@@ -83,16 +81,8 @@ pub(crate) fn root(kind: FormatKind) -> RootInfo {
         RootKind::Other(name) => RootInfo::Other {
             name: name.to_owned(),
         },
-        // Racine propre au MP4 avec l'arbre de structure MP4 (tâche suivante) ; d'ici là, le
-        // nom de la forme.
-        RootKind::Bmff { kind } => RootInfo::Other {
-            name: match kind {
-                BmffKind::Mp4 => "mp4",
-                BmffKind::Mov => "mov",
-                BmffKind::Fragmented => "fmp4",
-                BmffKind::Fragment => "fragment",
-            }
-            .to_owned(),
+        RootKind::Bmff { kind } => RootInfo::Bmff {
+            kind: crate::bmff::kind_name(kind),
         },
         // `RootKind` est `#[non_exhaustive]` (M8).
         _ => RootInfo::Other {

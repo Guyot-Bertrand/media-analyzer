@@ -15,8 +15,10 @@
 //! Lister un niveau ne lit que des en-têtes ([`ma_bmff::top_level`], [`ma_bmff::children`]),
 //! au plus [`MAX_LIST`] boîtes, plus quelques octets en tête de quelques boîtes pour leur note
 //! (marques, piste, nombre d'échantillons ou d'entrées) : jamais la charge d'un `mdat`. Lectures
-//! exactes à la source brute (sans le cache de blocs, qui lirait des blocs entiers), annulables
-//! à chaque lecture. Le détail d'une boîte passe par le registre et ses décodeurs
+//! à la source brute (sans le cache de blocs), annulables à chaque lecture : le premier niveau
+//! en-tête par en-tête ; sous une boîte du chemin dont la charge tient en [`GROUP_BYTES`],
+//! d'une seule requête qui sert ses descendants (source distante : une requête par niveau
+//! ouvert, pas une par en-tête). Le détail d'une boîte passe par le registre et ses décodeurs
 //! ([`ma_bmff::decode_fields`]) : la boîte est lue au plus sur `Limits::max_box_bytes`, par
 //! blocs bornés à sa fin (lecture groupée d'une source distante) ; un `mdat` n'a pas de décodeur
 //! et n'est jamais lu. Les octets d'une boîte se lisent par pages de [`ma_bmff::HEX_PAGE`].
@@ -24,13 +26,15 @@
 //! # Fautes
 //!
 //! La LED d'une boîte est la pire gravité des messages `Mp4` placés dans sa plage (elle compte
-//! ses descendants), lue dans la base (une requête par page, [`MAX_MARKS`] positions au plus).
+//! ses descendants), lue dans la base : une requête par boîte listée, sans plafond de positions
+//! (index partiel des messages MP4 par position).
 //! Le message d'une boîte est le 1er placé à son offset ; certains désignent un champ
 //! (`mp4-tfdt-gap` ⇒ `base_media_decode_time`, `mp4-mfhd-not-increasing` ⇒
 //! `sequence_number`) qui porte alors la note et la gravité du message. Une lecture coupée (fin de
 //! la source, borne) ajoute un champ `cut` d'avertissement ; un compte d'entrées que la taille
 //! ne peut contenir, un champ `invalid_count` d'erreur.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -51,8 +55,8 @@ use super::{BmffSample, FragmentRow};
 
 /// Boîtes listées au plus par niveau.
 pub const MAX_LIST: u32 = 2_000;
-/// Positions de messages lues au plus pour les LED d'une page.
-pub const MAX_MARKS: u32 = 10_000;
+/// Charge d'une boîte parente lue d'une requête au plus (lecture groupée de `boxes`).
+pub const GROUP_BYTES: u64 = 1 << 20;
 /// Films (segments d'initialisation) retenus au plus dans la structure.
 pub const MAX_MOVIES: usize = 4_096;
 /// Octets lus au plus pour la note d'une boîte (marques d'un `ftyp`).
@@ -96,13 +100,31 @@ pub struct TrackStats {
     pub ticks: u64,
 }
 
+/// Échantillons des `traf` d'une piste ni déclarée ni retenue (`track_ID` hors du film, ou
+/// au-delà de `Limits::max_tracks` pistes comptées) : comptés ensemble, sans piste.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UntrackedStats {
+    pub trafs: u64,
+    pub samples: u64,
+    pub bytes: u64,
+}
+
 /// Structure d'un MP4 relevée par la passe d'indexation (voir le module).
+///
+/// Les décomptes ne suivent que des pistes déclarées (`moov` d'un film, ou pistes d'un fragment
+/// seul), au plus `Limits::max_tracks` : un fMP4 qui cite un `track_ID` neuf à chaque fragment
+/// ne fait pas grandir la structure ; ses échantillons vont à [`BmffStructure::untracked`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BmffStructure {
     /// Marques du `ftyp` du 1er film, sinon du 1er `styp`.
     pub brands: Option<ma_bmff::Brands>,
-    pub movies: Vec<MovieInfo>,
-    pub stats: Vec<TrackStats>,
+    /// Films (partagés : une écriture des décomptes ne les recopie pas).
+    pub movies: Arc<Vec<MovieInfo>>,
+    /// Décomptes par `track_ID`.
+    pub stats: BTreeMap<u32, TrackStats>,
+    /// Pistes déclarées par les films.
+    declared: BTreeSet<u32>,
+    pub untracked: UntrackedStats,
     /// Un `sidx` a été vu.
     pub sidx: bool,
     /// Fragment seul : pistes de ses `tfhd`.
@@ -119,7 +141,7 @@ impl BmffStructure {
     /// Décomptes de la piste `track_id`.
     #[must_use]
     pub fn stats_of(&self, track_id: u32) -> Option<&TrackStats> {
-        self.stats.iter().find(|s| s.track_id == track_id)
+        self.stats.get(&track_id)
     }
 
     /// Piste `track_id` du 1er film qui la déclare.
@@ -131,19 +153,20 @@ impl BmffStructure {
             .find(|t| t.track_id == track_id)
     }
 
-    fn stats_mut(&mut self, track_id: u32) -> &mut TrackStats {
-        let at = if let Some(i) = self.stats.iter().position(|s| s.track_id == track_id) {
-            i
-        } else {
-            self.stats.push(TrackStats {
+    /// Décomptes de `track_id` s'il est suivi : déjà compté, ou déclaré (fragment seul : toute
+    /// piste) sous `max_tracks` pistes comptées.
+    fn stats_mut(&mut self, track_id: u32, max_tracks: u32) -> Option<&mut TrackStats> {
+        let known = self.stats.contains_key(&track_id);
+        let admitted = (self.declared.contains(&track_id) || self.movies.is_empty())
+            && self.stats.len() < max_tracks as usize;
+        (known || admitted).then(|| {
+            self.stats.entry(track_id).or_insert(TrackStats {
                 track_id,
                 samples: 0,
                 bytes: 0,
                 ticks: 0,
-            });
-            self.stats.len() - 1
-        };
-        &mut self.stats[at]
+            })
+        })
     }
 }
 
@@ -197,7 +220,8 @@ impl StructureCell {
             {
                 return;
             }
-            s.movies.push(MovieInfo {
+            s.declared.extend(movie.tracks.iter().map(|t| t.track_id));
+            Arc::make_mut(&mut s.movies).push(MovieInfo {
                 moov_offset,
                 timescale: movie.timescale,
                 duration: movie.duration,
@@ -206,29 +230,46 @@ impl StructureCell {
         });
     }
 
-    /// Tables du `moov` de la piste `track_id`.
-    pub(crate) fn add_tables(&self, track_id: u32, tables: &SampleTables) {
+    /// Tables du `moov` de la piste `track_id` (au plus `max_tracks` pistes comptées).
+    pub(crate) fn add_tables(&self, track_id: u32, tables: &SampleTables, max_tracks: u32) {
+        let (samples, bytes, ticks) = (tables.bound(), tables.total_bytes(), tables.end_dts());
         self.update(|s| {
-            let st = s.stats_mut(track_id);
-            st.samples = st.samples.saturating_add(tables.bound());
-            st.bytes = st.bytes.saturating_add(tables.total_bytes());
-            st.ticks = st.ticks.saturating_add(tables.end_dts());
+            if let Some(st) = s.stats_mut(track_id, max_tracks) {
+                st.samples = st.samples.saturating_add(samples);
+                st.bytes = st.bytes.saturating_add(bytes);
+                st.ticks = st.ticks.saturating_add(ticks);
+            }
         });
     }
 
-    /// Fragment lu : échantillons de ses `traf`, `sidx` et `styp`.
-    pub(crate) fn add_fragment(&self, frag: &Fragment) {
+    /// Fragment lu : échantillons de ses `traf` (cumulés par piste avant la prise du verrou),
+    /// `sidx` et `styp`. Pistes suivies : voir [`BmffStructure`].
+    pub(crate) fn add_fragment(&self, frag: &Fragment, max_tracks: u32) {
+        let mut per_track: BTreeMap<u32, [u64; 4]> = BTreeMap::new();
+        for traf in &frag.trafs {
+            let e = per_track.entry(traf.track_id).or_default();
+            e[0] += 1;
+            e[1] = e[1].saturating_add(traf.samples.len() as u64);
+            for x in &traf.samples {
+                e[2] = e[2].saturating_add(u64::from(x.size));
+                e[3] = e[3].saturating_add(u64::from(x.duration));
+            }
+        }
         self.update(|s| {
             if s.brands.is_none() {
                 s.brands.clone_from(&frag.styp);
             }
             s.sidx |= !frag.sidx.is_empty();
-            for traf in &frag.trafs {
-                let st = s.stats_mut(traf.track_id);
-                st.samples = st.samples.saturating_add(traf.samples.len() as u64);
-                for x in &traf.samples {
-                    st.bytes = st.bytes.saturating_add(u64::from(x.size));
-                    st.ticks = st.ticks.saturating_add(u64::from(x.duration));
+            for (track_id, [trafs, samples, bytes, ticks]) in per_track {
+                if let Some(st) = s.stats_mut(track_id, max_tracks) {
+                    st.samples = st.samples.saturating_add(samples);
+                    st.bytes = st.bytes.saturating_add(bytes);
+                    st.ticks = st.ticks.saturating_add(ticks);
+                } else {
+                    let u = &mut s.untracked;
+                    u.trafs = u.trafs.saturating_add(trafs);
+                    u.samples = u.samples.saturating_add(samples);
+                    u.bytes = u.bytes.saturating_add(bytes);
                 }
             }
         });
@@ -406,6 +447,60 @@ fn resolve(
         };
         let mut kinds = cur.map(|c| c.kinds).unwrap_or_default();
         kinds.push(header.kind);
+        cur = Some(Found {
+            header,
+            state,
+            kinds,
+        });
+    }
+    Ok(cur)
+}
+
+/// [`resolve`] par lectures groupées : la charge de chaque boîte du chemin qui a des filles et
+/// tient en [`GROUP_BYTES`] est lue d'une requête et gardée (`bytes`), et sert la suite du
+/// chemin, la liste de ses filles et leurs notes. Le premier niveau reste lu en-tête par
+/// en-tête : la charge d'un `mdat` n'est jamais lue.
+fn resolve_grouped(
+    bytes: &mut BmffBytes<'_>,
+    scope: &Range<u64>,
+    path: &[u32],
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<Option<Found>, ReadError> {
+    if path.len() > usize::from(limits.max_depth) {
+        return Ok(None);
+    }
+    let len = scope.end - scope.start;
+    let mut cur: Option<Found> = None;
+    for &i in path {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ReadError::Cancelled);
+        }
+        let Some(want) = i.checked_add(1).filter(|&w| w <= limits.max_boxes) else {
+            return Ok(None);
+        };
+        let list = {
+            let win = Window {
+                inner: &*bytes,
+                base: scope.start,
+                len,
+            };
+            level(&win, cur.as_ref(), want, limits)?
+        };
+        let Some((header, state)) = list.into_iter().nth(i as usize) else {
+            return Ok(None);
+        };
+        let owner = cur.as_ref().map(|c| c.header.kind);
+        let mut kinds = cur.map(|c| c.kinds).unwrap_or_default();
+        kinds.push(header.kind);
+        let p = header.payload();
+        let end = p.end.min(len);
+        if has_children(&header, &state, kinds.len(), owner, limits)
+            && end > p.start
+            && end - p.start <= GROUP_BYTES
+        {
+            bytes.fetch(scope.start + p.start, end - p.start)?;
+        }
         cur = Some(Found {
             header,
             state,
@@ -675,12 +770,14 @@ impl BmffMedia {
         Ok(r.start.min(end)..end)
     }
 
-    /// Pire gravité et 1er message par position, dans `range` (ressource).
-    fn marks(&self, range: Range<u64>) -> Vec<ma_store::OffsetMark> {
+    /// Pire gravité et 1er message de chaque plage de `ranges` (ressource), sans plafond de
+    /// positions ; `None` par plage si la base ne répond pas.
+    fn marks(&self, ranges: Vec<Range<u64>>) -> Vec<Option<ma_store::RangeMark>> {
+        let n = ranges.len();
         self.index()
             .store()
-            .offset_marks(ReadLane::Nav, range, Family::Mp4, MAX_MARKS)
-            .unwrap_or_default()
+            .range_marks(ReadLane::Nav, ranges, Family::Mp4)
+            .unwrap_or_else(|_| vec![None; n])
     }
 
     /// Boîtes d'un niveau : premier niveau de la portée (`path` vide) ou filles de la boîte au
@@ -697,21 +794,21 @@ impl BmffMedia {
     ) -> Result<(Vec<BoxEntry>, bool), BoxError> {
         let range = self.scope_range(scope)?;
         let raw = self.raw();
-        let bytes = BmffBytes::new(raw, cancel);
-        let win = Window {
-            inner: &bytes,
-            base: range.start,
-            len: range.end - range.start,
-        };
+        let mut bytes = BmffBytes::new(raw, cancel);
         let limits = self.limits();
         let parent = if path.is_empty() {
             None
         } else {
             Some(
-                resolve(&win, path, limits, cancel)
+                resolve_grouped(&mut bytes, &range, path, limits, cancel)
                     .map_err(|e| read_err(&bytes, &e))?
                     .ok_or(BoxError::NoBox)?,
             )
+        };
+        let win = Window {
+            inner: &bytes,
+            base: range.start,
+            len: range.end - range.start,
         };
         if let Some(p) = &parent
             && !has_children(&p.header, &p.state, p.kinds.len(), p.parent(), limits)
@@ -725,22 +822,15 @@ impl BmffMedia {
         list.truncate(max as usize);
         let owner = parent.as_ref().map(|p| p.header.kind);
         let depth = parent.as_ref().map_or(1, |p| p.kinds.len() + 1);
-        let marks = match (list.first(), list.last()) {
-            (Some(a), Some(b)) => {
-                self.marks(range.start + a.0.offset..range.start + b.0.end().min(win.len))
-            }
-            _ => Vec::new(),
-        };
+        let marks = self.marks(
+            list.iter()
+                .map(|(h, _)| range.start + h.offset..range.start + h.end().min(win.len))
+                .collect(),
+        );
         let mut out = Vec::with_capacity(list.len());
-        for (i, (header, state)) in list.into_iter().enumerate() {
+        for (i, ((header, state), mark)) in list.into_iter().zip(marks).enumerate() {
             let note = note_of(&win, &header).map_err(|e| read_err(&bytes, &e))?;
-            let (start, end) = (range.start + header.offset, range.start + header.end());
-            let from = marks.partition_point(|m| m.offset < start);
-            let fault = marks[from..]
-                .iter()
-                .take_while(|m| m.offset < end)
-                .map(|m| m.severity)
-                .min_by_key(|s| severity_rank(*s));
+            let fault = mark.map(|m| m.severity);
             let mut p = path.to_vec();
             p.push(u32::try_from(i).unwrap_or(u32::MAX));
             out.push(BoxEntry {
@@ -815,7 +905,12 @@ impl BmffMedia {
         };
         // Message à l'offset de la boîte, et le champ qu'il désigne.
         let at = range.start + h.offset;
-        let message = self.marks(at..at + 1).first().map(|m| m.seq);
+        let message = self
+            .marks(std::iter::once(at..at + 1).collect())
+            .into_iter()
+            .flatten()
+            .next()
+            .map(|m| m.seq);
         let stored = message.and_then(|s| self.index().store().message(s).ok().flatten());
         let designated = stored
             .as_ref()
@@ -1037,11 +1132,77 @@ fn fill(
     }
 }
 
-/// Rang d'une gravité, la pire d'abord.
-fn severity_rank(s: Severity) -> u8 {
-    match s {
-        Severity::Error => 0,
-        Severity::Warning => 1,
-        Severity::Info => 2,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fragment(index: u32, track_id: u32) -> Fragment {
+        Fragment {
+            index,
+            range: 0..1,
+            moof_offset: 0,
+            sequence: Some(index),
+            styp: None,
+            sidx: Vec::new(),
+            emsg: Vec::new(),
+            trafs: vec![ma_bmff::Traf {
+                track_id,
+                tfdt: None,
+                entry: 1,
+                samples: vec![ma_bmff::Sample {
+                    offset: 0,
+                    size: 10,
+                    dts: 0,
+                    cts_offset: 0,
+                    duration: 3,
+                    sync: true,
+                    entry: 1,
+                    chunk: 1,
+                }],
+            }],
+            mdat: None,
+            findings: Vec::new(),
+        }
+    }
+
+    /// Fragment hostile : un `track_ID` neuf par fragment. Les décomptes ne suivent que
+    /// `max_tracks` pistes (fragment seul) ou les pistes du film ; le reste est compté à part,
+    /// en temps linéaire.
+    #[test]
+    fn new_track_per_fragment_is_bounded() {
+        const N: u32 = 200_000;
+        let started = std::time::Instant::now();
+        let lone = StructureCell::default();
+        for i in 0..N {
+            lone.add_fragment(&fragment(i, i + 1), 64);
+        }
+        let (s, _) = lone.get();
+        assert_eq!(s.stats.len(), 64);
+        assert_eq!(s.untracked.samples, u64::from(N - 64));
+        assert_eq!(s.untracked.trafs, u64::from(N - 64));
+        assert_eq!(s.untracked.bytes, u64::from(N - 64) * 10);
+
+        let film = StructureCell::default();
+        film.update(|s| {
+            s.declared.insert(1);
+            Arc::make_mut(&mut s.movies).push(MovieInfo {
+                moov_offset: 0,
+                timescale: 1000,
+                duration: 0,
+                tracks: Vec::new(),
+            });
+        });
+        for i in 0..N {
+            film.add_fragment(&fragment(i, if i % 2 == 0 { 1 } else { i + 1 }), 64);
+        }
+        let (s, _) = film.get();
+        assert_eq!(s.stats.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(s.stats_of(1).unwrap().samples, u64::from(N / 2));
+        assert_eq!(s.untracked.samples, u64::from(N / 2));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

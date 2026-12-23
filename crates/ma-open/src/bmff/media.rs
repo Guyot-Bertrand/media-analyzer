@@ -1562,7 +1562,9 @@ impl Pass<'_> {
             }
             self.place_emsg(&frag.emsg, period, cur.start, reference.map(|r| r.1));
             self.note_lone_tracks(&frag);
-            self.index.structure.add_fragment(&frag);
+            self.index
+                .structure
+                .add_fragment(&frag, self.limits.max_tracks);
             push_trafs(
                 std::mem::take(&mut frag.trafs),
                 (period, frag.index.saturating_add(1)),
@@ -2716,7 +2718,9 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
         let tables = sample_tables(&bytes, &tree, track, &limits, &budget, pass.cancel)
             .map_err(|e| read_error(&bytes, &e))?;
         budget.consume(tables.bound());
-        pass.index.structure.add_tables(track.track_id, &tables);
+        pass.index
+            .structure
+            .add_tables(track.track_id, &tables, limits.max_tracks);
         for f in &tables.findings {
             pass.warn(finding_message(f, &pass.declared));
         }

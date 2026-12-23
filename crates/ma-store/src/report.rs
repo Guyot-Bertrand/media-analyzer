@@ -1400,50 +1400,64 @@ pub(crate) fn span_counts(
     Ok((errors, warnings))
 }
 
-/// Messages d'une famille enregistrés à une même position (arbre des boîtes d'un MP4, LED d'une
-/// boîte et « Voir le message » ; UI.BOX.01) : la pire gravité et le plus petit `seq`.
+/// Messages d'une famille enregistrés dans une plage de positions (arbre des boîtes d'un MP4,
+/// LED d'une boîte et « Voir le message » ; UI.BOX.01) : la pire gravité et le plus petit `seq`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OffsetMark {
-    pub offset: u64,
+pub struct RangeMark {
     pub severity: Severity,
     pub seq: u64,
 }
 
-/// Repères ([`OffsetMark`]) des messages de la famille `family` dont la position est dans
-/// `offsets`, analyses courantes, par position croissante, `limit` positions au plus.
-pub(crate) fn offset_marks(
+/// Requête d'une plage de [`range_marks`] : famille en littéral (l'index partiel
+/// `messages_mp4`, `WHERE family = 7`, ne sert qu'à une requête qui porte la même constante).
+fn range_marks_sql(family: Family, runs: Option<usize>) -> String {
+    let run_clause = runs.map_or_else(String::new, |n| format!(" AND run IN ({})", marks(n)));
+    format!(
+        "SELECT min(severity), min(seq) FROM messages WHERE family = {} AND offset >= ? \
+         AND offset < ?{run_clause}",
+        family_code(family)
+    )
+}
+
+/// Repère ([`RangeMark`]) de chaque plage de `ranges` (dans l'ordre ; `None` : aucun message),
+/// messages de la famille `family`, analyses courantes. Aucun plafond de positions : une
+/// requête par plage, chacune bornée par l'index aux messages de sa plage.
+pub(crate) fn range_marks(
     c: &Connection,
-    offsets: &std::ops::Range<u64>,
+    ranges: &[std::ops::Range<u64>],
     family: Family,
-    limit: u32,
-) -> rusqlite::Result<Vec<OffsetMark>> {
+) -> rusqlite::Result<Vec<Option<RangeMark>>> {
     let runs = scoped_runs(c, &RunScope::Current)?;
-    let run_clause = runs
-        .as_ref()
-        .map_or_else(String::new, |r| format!(" AND run IN ({})", marks(r.len())));
-    let sql = format!(
-        "SELECT offset, min(severity), min(seq) FROM messages WHERE offset >= ? AND offset < ? \
-         AND family = ?{run_clause} GROUP BY offset ORDER BY offset LIMIT ?"
-    );
-    let args: Vec<Value> = [
-        clamp_i64(offsets.start),
-        clamp_i64(offsets.end),
-        Value::from(family_code(family)),
-    ]
-    .into_iter()
-    .chain(runs.iter().flatten().map(|&r| Value::from(i64::from(r))))
-    .chain(std::iter::once(Value::from(i64::from(limit))))
-    .collect();
-    let mut st = c.prepare_cached(&sql)?;
-    let rows = st.query_map(params_from_iter(&args), |r| {
-        let offset: i64 = r.get(0)?;
-        Ok(OffsetMark {
-            offset: u64::try_from(offset).unwrap_or(0),
-            severity: severity_of(r.get(1)?).ok_or_else(|| bad_column(1, "gravité"))?,
-            seq: r.get(2)?,
-        })
-    })?;
-    rows.collect()
+    let mut st = c.prepare_cached(&range_marks_sql(family, runs.as_ref().map(Vec::len)))?;
+    let mut out = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        let args: Vec<Value> = [clamp_i64(r.start), clamp_i64(r.end)]
+            .into_iter()
+            .chain(runs.iter().flatten().map(|&x| Value::from(i64::from(x))))
+            .collect();
+        let row = st.query_row(params_from_iter(&args), |row| {
+            let severity: Option<i64> = row.get(0)?;
+            let seq: Option<u64> = row.get(1)?;
+            Ok(severity.zip(seq))
+        })?;
+        out.push(match row {
+            Some((sev, seq)) => Some(RangeMark {
+                severity: severity_of(sev).ok_or_else(|| bad_column(0, "gravité"))?,
+                seq,
+            }),
+            None => None,
+        });
+    }
+    Ok(out)
+}
+
+/// Plan de la requête de [`range_marks`] (tests : l'index partiel sert).
+#[cfg(test)]
+pub(crate) fn range_marks_plan(c: &Connection, family: Family) -> rusqlite::Result<String> {
+    let sql = format!("EXPLAIN QUERY PLAN {}", range_marks_sql(family, None));
+    let mut st = c.prepare(&sql)?;
+    let rows = st.query_map([0i64, 1i64], |r| r.get::<_, String>(3))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"))
 }
 
 fn group_row(r: &Row<'_>) -> rusqlite::Result<MessageGroup> {
@@ -1513,6 +1527,17 @@ fn groups_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LED des boîtes : l'index partiel `messages_mp4` (`WHERE family = 7`) sert la requête par
+    /// plage ; la constante du schéma est le code de la famille MP4.
+    #[test]
+    fn range_marks_use_the_mp4_index() {
+        assert_eq!(family_code(Family::Mp4), 7);
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let plan = range_marks_plan(&c, Family::Mp4).unwrap();
+        assert!(plan.contains("messages_mp4"), "{plan}");
+    }
 
     /// Recherche de marque du rang : un pas dans l'index `(run, seq)`, sans parcourir les marques
     /// au-delà de `seq` (coût en nombre de marques, report de la Tâche 2 de M5).

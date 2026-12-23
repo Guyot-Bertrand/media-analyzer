@@ -177,6 +177,14 @@ fn write(t: &TestEngine, name: &str, bytes: &[u8]) -> std::path::PathBuf {
 #[test]
 fn structure_mp4_tracks() {
     let (t, s) = indexed(&corpus_file("mp4_h264_aac"));
+    // Racine du fichier : la forme MP4 (format de la barre d'état).
+    let root = t.session().file.expect("fichier").root;
+    assert_eq!(
+        root,
+        ma_engine::api::RootInfo::Bmff {
+            kind: BmffKindName::Mp4
+        }
+    );
     let st = value(&t, t.structure(s), JobResult::into_structure);
     assert_eq!(st.root.id, "bmff");
     match &st.root.kind {
@@ -503,6 +511,76 @@ fn boxes_never_read_mdat() {
     );
 }
 
+/// Lecture groupée d'un niveau (source distante) : la charge d'une boîte parente de 1 Mio au
+/// plus est lue d'une requête, qui sert le chemin, les en-têtes de ses filles et leurs notes ;
+/// le premier niveau reste lu en-tête par en-tête (jamais la charge d'un `mdat`).
+#[ma_trace::covers("UI.BOX.01")]
+#[test]
+fn boxes_reads_are_grouped() {
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let t = engine_custom(
+        Arc::new(ma_ffmpeg::FfmpegFactory::default()),
+        Arc::new(Counting(Arc::clone(&reads))),
+        TestHooks::default(),
+    );
+    let path = corpus_file("mp4_h264_aac");
+    let s = indexed_in(&t, &path);
+    std::thread::sleep(Duration::from_millis(200));
+    reads.lock().unwrap().clear();
+    let top = boxes(&t, s, BoxScopeRef::File, &[]);
+    let top_reads = reads.lock().unwrap().len();
+    let moov = rank(&top, "moov");
+    let mut path = vec![moov];
+    for kind in ["trak", "mdia", "minf", "stbl"] {
+        let page = boxes(&t, s, BoxScopeRef::File, &path);
+        path.push(rank(&page, kind));
+    }
+    reads.lock().unwrap().clear();
+    let stbl = boxes(&t, s, BoxScopeRef::File, &path);
+    assert!(stbl.boxes.len() >= 5, "{:?}", kinds(&stbl));
+    let n = reads.lock().unwrap().len();
+    // En-têtes du premier niveau jusqu'au `moov`, puis une lecture de sa charge.
+    assert!(
+        n <= moov as usize + 2,
+        "{n} lectures (premier niveau : {top_reads}) : {:?}",
+        reads.lock().unwrap()
+    );
+}
+
+/// Même lecture groupée sur un serveur HTTP local : requêtes reçues pendant la liste des
+/// filles d'un `stbl` (MP4 distant, `moov` en fin de fichier).
+#[ma_trace::covers("UI.BOX.01")]
+#[test]
+fn remote_boxes_requests_are_grouped() {
+    let path = corpus_file("mp4_h264_aac");
+    let server = ma_testkit::http::TestServer::start(path.parent().unwrap().to_owned());
+    let t = engine_with_ffmpeg();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let s = t
+        .open_url(server.url(&format!("/{name}")).as_str())
+        .expect("open_url");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let top = boxes(&t, s, BoxScopeRef::File, &[]);
+    let moov = rank(&top, "moov");
+    let mut path = vec![moov];
+    for kind in ["trak", "mdia", "minf", "stbl"] {
+        let page = boxes(&t, s, BoxScopeRef::File, &path);
+        path.push(rank(&page, kind));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let before = server.requests().len();
+    let stbl = boxes(&t, s, BoxScopeRef::File, &path);
+    assert!(stbl.boxes.len() >= 5, "{:?}", kinds(&stbl));
+    let requests = server.requests();
+    let n = requests.len() - before;
+    assert!(
+        n <= moov as usize + 2,
+        "{n} requêtes : {:?}",
+        &requests[before..]
+    );
+}
+
 #[test]
 fn boxes_bounded_and_cancellable() {
     let t = engine_with_ffmpeg();
@@ -545,6 +623,7 @@ fn mp4_summary_and_frame_data() {
     let sum = value(&t, t.mp4_summary(s), JobResult::into_mp4_summary);
     assert_eq!(sum.kind, BmffKindName::Mp4);
     assert_eq!(sum.fragments, None);
+    assert_eq!(sum.untracked, None);
     let ids: Vec<u32> = sum.tracks.iter().map(|r| r.track_id).collect();
     assert_eq!(ids, [1, 2]);
     let v = &sum.tracks[0];
@@ -567,6 +646,37 @@ fn mp4_summary_and_frame_data() {
             reason: UnsupportedReason::NoTransport
         })
     );
+}
+
+/// fMP4 hostile : chaque fragment impair cite un `track_ID` neuf, absent du film. L'arbre ne
+/// garde que la piste du film ; les échantillons de ces `traf` sont comptés à part, visibles
+/// dans le résumé.
+#[ma_trace::covers("UI.MP4.TREE.01")]
+#[test]
+fn foreign_track_ids_are_counted_apart() {
+    let t = engine_with_ffmpeg();
+    let mut bytes = fmp4(2_000, 1);
+    let tfhds = find_boxes(&bytes, &[*b"moof", *b"traf", *b"tfhd"]);
+    assert_eq!(tfhds.len(), 2_000);
+    for (i, (at, _)) in tfhds.into_iter().enumerate() {
+        if i % 2 == 1 {
+            let id = 1_000 + u32::try_from(i).unwrap();
+            bytes[at + 12..at + 16].copy_from_slice(&id.to_be_bytes());
+        }
+    }
+    let path = write(&t, "foreign.mp4", &bytes);
+    let s = indexed_in(&t, &path);
+    let sum = value(&t, t.mp4_summary(s), JobResult::into_mp4_summary);
+    let ids: Vec<u32> = sum.tracks.iter().map(|r| r.track_id).collect();
+    assert_eq!(ids, [1]);
+    assert_eq!(sum.tracks[0].samples, 1_000);
+    let u = sum.untracked.expect("traf hors piste comptés");
+    assert_eq!((u.trafs, u.samples), (1_000, 1_000));
+    assert!(u.bytes > 0);
+    let st = value(&t, t.structure(s), JobResult::into_structure);
+    let mut all = Vec::new();
+    all_ids(&st.root, &mut all);
+    assert_eq!(all, ["bmff", "moov", "track:1"]);
 }
 
 /// Fragment seul ouvert, prêt (sans image).

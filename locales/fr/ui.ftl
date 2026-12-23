@@ -1152,6 +1152,8 @@ status-format-ts-tip = Conteneur détecté, taille des paquets et nombre de prog
    *[estimated] estimée d’après les PCR
 }
 status-format-es-tip = Flux élémentaire brut : format détecté
+status-format-fragment = fragment seul
+status-format-mp4-tip = Fichier ISO BMFF : forme décidée après la lecture du film (moov)
 status-index = Indexation { $percent } %
 status-index-detail = { $done } / { $total }
 status-index-tip = Indexation du fichier en cours : la partie déjà indexée est utilisable

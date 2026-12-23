@@ -80,7 +80,7 @@
           "index": {"bytes_done": 1332469, "bytes_total": 1332469, "cancelled": false, "complete": true},
           "name": "mp4_h264_aac.mp4",
           "path": "mp4_h264_aac.mp4",
-          "root": {"name": "mp4", "type": "other"},
+          "root": {"kind": "mp4", "type": "bmff"},
           "size": 1332469,
           "video": 1,
           "videos": [
@@ -682,7 +682,8 @@
               "samples": 470,
               "track_id": 2
             }
-          ]
+          ],
+          "untracked": null
         }
       }
     },
