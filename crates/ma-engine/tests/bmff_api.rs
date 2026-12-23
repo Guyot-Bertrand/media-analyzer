@@ -879,7 +879,12 @@ fn oversized_fragment_refused_session_kept() {
         .expect_err("fragment trop grand");
     let msg = err.message();
     assert_eq!(msg.id, "mp4-init-incompatible", "{err:?}");
-    let get = |name: &str| msg.params.iter().find(|(k, _)| k == name).map(|p| p.1.clone());
+    let get = |name: &str| {
+        msg.params
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|p| p.1.clone())
+    };
     assert_eq!(
         get("reason"),
         Some(ParamValue::Text("fragment-too-large".into()))

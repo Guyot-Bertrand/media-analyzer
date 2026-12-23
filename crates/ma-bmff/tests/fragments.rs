@@ -717,7 +717,10 @@ fn forged_moof_children_are_bounded_and_reported() {
     assert!(frags[0].trafs.is_empty());
     let k = kinds(&frags[0]);
     assert_eq!(k.len(), 1);
-    assert!(k[0].contains("child-boxes") && k[0].contains("1000"), "{k:?}");
+    assert!(
+        k[0].contains("child-boxes") && k[0].contains("1000"),
+        "{k:?}"
+    );
     // Dans un `traf` : même plafond, même constat, `tfhd` gardé.
     let bytes = moof_with_frees(5_000, true);
     let frags = read_all(&bytes, None, 0, &limits);
