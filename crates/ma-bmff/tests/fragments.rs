@@ -34,7 +34,16 @@ fn read_all(bytes: &[u8], movie: Option<&Movie>, from: u64, limits: &Limits) -> 
     let mut r = FragmentReader::new(movie);
     let mut at = from;
     let mut out = Vec::new();
-    while let Some(f) = r.next(&bytes, at, bytes.len() as u64, limits).unwrap() {
+    while let Some(f) = r
+        .next(
+            &bytes,
+            at,
+            bytes.len() as u64,
+            limits,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    {
         assert!(f.range.end > at, "le lecteur avance");
         at = f.range.end;
         out.push(f);
@@ -130,25 +139,31 @@ fn fragment_pts_equal_plain_mp4() {
         .samples;
         let got = track_of(&frags, ft.track_id);
         assert_eq!(got.len(), want.len(), "piste {}", pt.track_id);
-        // `fmp4_ref` (FFmpeg 6.1, `-c copy` en fragmenté) perd la liste d'édition du MP4
-        // d'origine et ramène le 1er instant de chaque piste à 0 : les instants y sont ceux du
-        // MP4 décalés de 80 ms (7 200 ticks, le `media_time` vidéo de 1 024/12 800), les mêmes
-        // pour les deux pistes. Le 1er échantillon audio (amorce, présenté avant 0 et masqué
-        // par la liste d'édition du MP4) absorbe ce décalage dans sa durée : il est exclu.
+        // `fmp4_ref` garde la liste d'édition du MP4 dans son init (`delay_moov`) : mêmes
+        // instants de présentation, échantillon par échantillon, amorce AAC comprise (durée
+        // d'édition 0 en fragmenté : inconnue à l'écriture de l'init).
+        let media = |t: &ma_bmff::Track| -> Vec<(i64, i32)> {
+            t.edits.iter().map(|e| (e.media_time, e.rate)).collect()
+        };
+        assert_eq!(media(ft), media(pt));
         let tl = Timeline::of(pt, pmovie.timescale);
-        let bare = Timeline::of(ft, fmovie.timescale);
-        assert!(bare.supported());
-        let skip = usize::from(&pt.handler == b"soun");
-        for (i, (g, w)) in got.iter().zip(&want).enumerate().skip(skip) {
+        let ftl = Timeline::of(ft, fmovie.timescale);
+        assert!(ftl.supported());
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
             let what = format!("piste {} échantillon {i}", pt.track_id);
             assert_eq!(
-                bare.common(g.dts, g.cts_offset) - tl.common(w.dts, w.cts_offset),
-                7_200,
+                ftl.common(g.dts, g.cts_offset),
+                tl.common(w.dts, w.cts_offset),
                 "{what}"
             );
             assert_eq!(
-                (g.duration, g.size, g.sync, g.entry, g.cts_offset),
-                (w.duration, w.size, w.sync, w.entry, w.cts_offset),
+                ftl.raw_presentation(g.dts, g.cts_offset),
+                tl.raw_presentation(w.dts, w.cts_offset),
+                "{what}"
+            );
+            assert_eq!(
+                (g.dts, g.duration, g.size, g.sync, g.entry, g.cts_offset),
+                (w.dts, w.duration, w.size, w.sync, w.entry, w.cts_offset),
                 "{what}"
             );
             assert_eq!(bytes_of(&frag, g), bytes_of(&plain, w), "{what}");
@@ -487,4 +502,82 @@ fn hostile_bytes_never_loop() {
     let frags = read_all(&cut, None, 0, &Limits::default());
     assert_eq!(frags.len(), 1);
     assert_eq!(frags[0].trafs[0].samples.len(), 1);
+}
+
+#[test]
+fn mdat_found_after_interleaved_boxes() {
+    // `moof`, `free`, `emsg`, `mdat` : le `mdat` est trouvé, l'`emsg` intercalé rendu avec le
+    // fragment (offset après le `moof`), la plage couvre le tout.
+    let free = BoxBuf::new(*b"free").finish();
+    let emsg = ma_testkit::bmff::emsg_box(&ma_testkit::bmff::EmsgSpec {
+        version: 1,
+        scheme: "s".into(),
+        value: String::new(),
+        timescale: 1000,
+        time: 0,
+        duration: 0,
+        id: 1,
+        data: Vec::new(),
+        before_fragment: 0,
+    });
+    let len = moof(1, &[(0, 0, Some(0), &[3])]).len();
+    let gap = free.len() + emsg.len();
+    let mut bytes = moof(1, &[(0, 0, Some((len + gap + 8) as i32), &[3])]);
+    bytes.extend(&free);
+    bytes.extend(&emsg);
+    let mut mdat = BoxBuf::new(*b"mdat");
+    mdat.bytes(&[7, 7, 7]);
+    bytes.extend(mdat.finish());
+    let frags = read_all(&bytes, None, 0, &Limits::default());
+    assert_eq!(frags.len(), 1);
+    let f = &frags[0];
+    let start = (len + gap + 8) as u64;
+    assert_eq!(f.mdat, Some(start..start + 3));
+    assert_eq!(f.range, 0..bytes.len() as u64);
+    assert_eq!(f.emsg.len(), 1);
+    assert_eq!(f.emsg[0].offset, (len + free.len()) as u64);
+    assert!(f.emsg[0].offset > f.moof_offset);
+    assert_eq!(bytes_of(&bytes, &f.trafs[0].samples[0]), [7, 7, 7]);
+    // Un `sidx` (début du fragment suivant) arrête la recherche : pas de `mdat`.
+    let mut bytes = moof(1, &[(0, 0, Some(0), &[3])]);
+    let mut sidx = BoxBuf::full(*b"sidx", 0, 0);
+    sidx.u32(1).u32(1000).u32(0).u32(0).u16(0).u16(0);
+    bytes.extend(sidx.finish());
+    bytes.extend(BoxBuf::new(*b"mdat").finish());
+    let frags = read_all(&bytes, None, 0, &Limits::default());
+    assert_eq!(frags[0].mdat, None);
+}
+
+#[test]
+fn cancel_and_sidx_read_bound() {
+    let bytes = std::fs::read(corpus_file("frag_lone")).unwrap();
+    let mut r = FragmentReader::new(None);
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        r.next(
+            &bytes,
+            0,
+            bytes.len() as u64,
+            &Limits::default(),
+            &cancelled
+        ),
+        Err(ma_bmff::ReadError::Cancelled)
+    );
+    // `sidx` au-delà de 65 535 références (impossible : compte sur 16 bits) : lu sur
+    // 32 + 12 × 65 535 octets, coupe constatée.
+    let mut sidx = BoxBuf::full(*b"sidx", 1, 0);
+    sidx.u32(1).u32(1000).u64(0).u64(0).u16(0).u16(0xFFFF);
+    sidx.zeros(12 * 65_535 + 4_000);
+    let mut bytes = sidx.finish();
+    bytes.extend(moof(1, &[(0, 0, None, &[1])]));
+    let frags = read_all(&bytes, None, 0, &Limits::default());
+    let f = &frags[0];
+    assert_eq!(f.sidx[0].refs.len(), 65_535);
+    let cut: Vec<_> = f
+        .findings
+        .iter()
+        .filter(|x| x.def.id == "mp4-box-read-limit")
+        .collect();
+    assert_eq!(cut.len(), 1);
+    assert_eq!(cut[0].offset, 0);
 }

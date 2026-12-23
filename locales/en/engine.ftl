@@ -556,5 +556,6 @@ mp4-count-limit = Analyzer limit reached ({ $kind ->
     [emsg] emsg boxes
     [sidx] sidx boxes
     [pssh] pssh boxes
+    [event-boxes] event boxes (emib)
    *[parameter-sets] parameter sets
 }: { $limit }); the following ones are ignored.

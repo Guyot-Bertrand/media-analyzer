@@ -41,9 +41,9 @@ mod tree;
 
 pub use config::{AvcConfig, CodecConfig, HevcConfig, parse_avcc, parse_hvcc};
 pub use emsg::{EMSG_DATA_MAX, Emsg, EmsgTime};
-pub use event_sample::{Emib, EventSample, parse_event_sample};
+pub use event_sample::{Emib, EventBoxes, EventSample, parse_event_sample};
 pub use finding::{Finding, SubFamily};
-pub use fragment::{Fragment, FragmentReader, Traf};
+pub use fragment::{Fragment, FragmentReader, MDAT_SEARCH, Traf, Trailing};
 pub use header::{BoxHeader, FourCc, read_header};
 pub use messages::MESSAGES;
 pub use movie::{Brands, Edit, Movie, MovieExtends, Track, Trex, parse_movie};

@@ -92,7 +92,7 @@ fuzz_target!(|data: &[u8]| {
     }
     fragments(data, Some(&movie), &limits);
     fragments(data, None, &limits);
-    let _ = parse_event_sample(data);
+    event_sample(data, &limits);
 });
 
 /// Tous les fragments de `data` : lecture qui avance, bornée par `Limits` (un budget
@@ -103,7 +103,7 @@ fn fragments(data: &[u8], movie: Option<&Movie>, limits: &Limits) {
     let mut at = 0u64;
     let mut total = 0u64;
     while let Some(f) = reader
-        .next(&data, at, len, limits)
+        .next(&data, at, len, limits, &AtomicBool::new(false))
         .expect("une tranche en mémoire ne fait pas échouer la lecture")
     {
         assert!(f.range.start >= at && f.range.end > at && f.moof_offset >= f.range.start);
@@ -118,11 +118,22 @@ fn fragments(data: &[u8], movie: Option<&Movie>, limits: &Limits) {
                 let start = usize::try_from(s.offset).unwrap_or(usize::MAX);
                 let end = start.saturating_add(s.size as usize);
                 if let Some(b) = data.get(start..end) {
-                    let _ = parse_event_sample(b);
+                    event_sample(b, limits);
                 }
             }
         }
     }
     assert!(total <= limits.max_samples);
-    let _ = reader.take_findings();
+    if let Some(t) = reader.take_trailing() {
+        assert!(t.range.start >= at && t.range.start <= t.range.end);
+        assert!(t.emsg.len() <= limits.max_side_boxes as usize);
+        assert!(t.sidx.len() <= limits.max_side_boxes as usize);
+    }
+}
+
+/// Échantillon d'événement : au plus `max_side_boxes` boîtes.
+fn event_sample(b: &[u8], limits: &Limits) {
+    if let Ok(e) = parse_event_sample(b, limits) {
+        assert!(!e.events.is_empty() && e.events.len() <= limits.max_side_boxes as usize);
+    }
 }

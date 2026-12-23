@@ -27,15 +27,30 @@
 //! - Échantillons : un budget `Limits::max_samples` pour tout ce que lit le lecteur (comme les
 //!   tables d'un film, [`crate::SampleBudget`]) ; un `trun` sans champ par échantillon est en
 //!   outre borné par la source (`len / taille + 1`). Coupe : `mp4-sample-limit`.
+//! - `sidx` lu au plus sur `32 + 12 × 65 535` octets (`reference_count` sur 16 bits) et
+//!   `max_box_bytes` (`mp4-box-read-limit`).
 //! - Boîtes parcourues avant un `moof` en un appel : au plus `Limits::max_boxes` ; au-delà, la
-//!   lecture s'arrête (`Ok(None)`) et le constat `mp4-box-limit` est rendu par
-//!   [`FragmentReader::take_findings`].
+//!   lecture s'arrête (`Ok(None)`) et le constat `mp4-box-limit` est rendu dans
+//!   [`FragmentReader::take_trailing`].
+//! - Entre le `moof` et son `mdat`, au plus [`MDAT_SEARCH`] boîtes sautées (`free`, `skip`,
+//!   `uuid`, `prft`…) ; un `emsg` intercalé est rendu avec le fragment (son offset, après
+//!   `moof_offset`, dit sa place). Un `styp`, `sidx`, `moof`, `ftyp` ou `moov` arrête la
+//!   recherche : `mdat` absent.
+//! - Annulation vue avant chaque boîte de premier niveau et chaque `traf`.
+//!
+//! # Fin de lecture
+//!
+//! Quand un appel ne trouve plus de `moof`, les `styp`, `sidx` et `emsg` lus depuis la fin du
+//! dernier fragment (et les constats de coupe) ne sont pas perdus : [`FragmentReader::take_trailing`]
+//! les rend, « après le dernier fragment ». Pour qu'un `emsg` qui traîne en fin de segment
+//! reste rattaché à ce segment, lire chaque segment avec `end` = sa fin.
 //!
 //! Les chemins des constats (`moof[3]/traf[1]`) comptent les boîtes de premier niveau depuis le
 //! premier appel : justes quand la lecture part du début du fichier (ou du fragment seul).
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Param, Severity};
 
@@ -87,6 +102,24 @@ pub struct Traf {
     pub samples: Vec<Sample>,
 }
 
+/// Boîtes après le dernier fragment : `styp`, `sidx`, `emsg` lus sans `moof` à leur suite, et
+/// constats de coupe de cette lecture (`mp4-box-limit` si elle s'est arrêtée à `max_boxes`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trailing {
+    /// De la fin du dernier fragment (ou de `from`) à la dernière boîte lue.
+    pub range: Range<u64>,
+    pub styp: Option<Brands>,
+    pub sidx: Vec<Sidx>,
+    pub emsg: Vec<Emsg>,
+    pub findings: Vec<Finding>,
+}
+
+/// Boîtes sautées au plus entre un `moof` et son `mdat`.
+pub const MDAT_SEARCH: u32 = 16;
+
+/// Octets d'un `sidx` exploitables au plus : champs fixes (v1) et 65 535 références.
+const SIDX_MAX: u64 = 32 + 12 * 65_535;
+
 /// Types de premier niveau dont le rang est suivi (chemins des constats).
 const RANKED: [FourCc; 5] = [*b"moof", *b"mdat", *b"styp", *b"sidx", *b"emsg"];
 
@@ -100,7 +133,7 @@ pub struct FragmentReader {
     budget: Option<u64>,
     index: u32,
     ranks: [u32; RANKED.len()],
-    pending: Vec<Finding>,
+    trailing: Option<Trailing>,
 }
 
 /// Lecture d'un fragment : constats et rangs.
@@ -143,6 +176,26 @@ impl Ctx<'_> {
         .param("limit", Param::UInt(limit));
         self.push(f, None);
     }
+}
+
+/// `emsg` de l'en-tête `h` (chemin `path`), lu au plus sur `max_config_bytes` + [`EMSG_DATA_MAX`]
+/// octets ; chaînes coupées par cette borne : `mp4-box-read-limit`.
+fn read_emsg(
+    cx: &mut Ctx<'_>,
+    src: &dyn ByteSource,
+    h: &BoxHeader,
+    path: BoxPath,
+) -> Result<Emsg, ReadError> {
+    let cap = cx
+        .limits
+        .max_config_bytes
+        .saturating_add(EMSG_DATA_MAX as u64);
+    let (b, present, _) = read_capped(src, h, cap)?;
+    let (e, cut) = parse_emsg(&b, present, h.offset);
+    if cut {
+        cx.read_limit(h.offset, path, present, cap);
+    }
+    Ok(e)
 }
 
 /// Octets présents de la charge de `h` (bornée par la source), au plus `cap` ; vrai si coupée
@@ -357,9 +410,10 @@ impl FragmentReader {
             .collect();
     }
 
-    /// Constats qui ne tiennent dans aucun fragment (parcours arrêté par `max_boxes`), retirés.
-    pub fn take_findings(&mut self) -> Vec<Finding> {
-        std::mem::take(&mut self.pending)
+    /// Boîtes lues après le dernier fragment par le dernier appel de [`Self::next`] qui a rendu
+    /// `Ok(None)` (voir le module), retirées ; `None` s'il n'y en avait pas.
+    pub fn take_trailing(&mut self) -> Option<Trailing> {
+        self.trailing.take()
     }
 
     fn rank(&mut self, kind: FourCc) -> u32 {
@@ -382,6 +436,7 @@ impl FragmentReader {
         src: &dyn ByteSource,
         from: u64,
         end: u64,
+        cancel: &AtomicBool,
     ) -> Result<Option<(Side, BoxHeader, u32)>, ReadError> {
         let limits = cx.limits;
         let mut side = Side {
@@ -396,12 +451,16 @@ impl FragmentReader {
         let mut side_cut = [false; 2];
         let max_side = limits.max_side_boxes as usize;
         loop {
-            let Some(h) = read_header(src, pos, end)? else {
-                return Ok(None);
-            };
-            if h.size_invalid() {
-                return Ok(None);
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ReadError::Cancelled);
             }
+            let h = match read_header(src, pos, end)? {
+                Some(h) if !h.size_invalid() => h,
+                _ => {
+                    self.keep_trailing(side, pos, cx);
+                    return Ok(None);
+                }
+            };
             if scanned >= limits.max_boxes {
                 let f = Finding::new(
                     &MP4_BOX_LIMIT,
@@ -412,7 +471,8 @@ impl FragmentReader {
                 )
                 .param("kind", Param::Text("boxes".into()))
                 .param("limit", Param::UInt(u64::from(limits.max_boxes)));
-                self.pending.push(f);
+                cx.push(f, None);
+                self.keep_trailing(side, pos, cx);
                 return Ok(None);
             }
             scanned += 1;
@@ -435,20 +495,15 @@ impl FragmentReader {
                     side.styp = Brands::parse(&b);
                 }
                 b"sidx" if side.sidx.len() < max_side => {
-                    let (b, present, cut) = read_capped(src, &h, limits.max_box_bytes)?;
+                    let cap = limits.max_box_bytes.min(SIDX_MAX);
+                    let (b, present, cut) = read_capped(src, &h, cap)?;
                     if cut {
-                        cx.read_limit(h.offset, path(), present, limits.max_box_bytes);
+                        cx.read_limit(h.offset, path(), present, cap);
                     }
                     side.sidx.extend(parse_sidx(&b, h.offset));
                 }
                 b"emsg" if side.emsg.len() < max_side => {
-                    let cap = limits.max_config_bytes.saturating_add(EMSG_DATA_MAX as u64);
-                    let (b, present, _) = read_capped(src, &h, cap)?;
-                    let (e, cut) = parse_emsg(&b, present, h.offset);
-                    if cut {
-                        cx.read_limit(h.offset, path(), present, cap);
-                    }
-                    side.emsg.push(e);
+                    side.emsg.push(read_emsg(cx, src, &h, path())?);
                 }
                 b"sidx" if !side_cut[0] => {
                     side_cut[0] = true;
@@ -464,27 +519,99 @@ impl FragmentReader {
         }
     }
 
+    /// Garde les boîtes lues sans `moof` à leur suite (et les constats de cette lecture).
+    fn keep_trailing(&mut self, side: Side, pos: u64, cx: &mut Ctx<'_>) {
+        let findings = std::mem::take(&mut cx.findings);
+        if side.styp.is_none()
+            && side.sidx.is_empty()
+            && side.emsg.is_empty()
+            && findings.is_empty()
+        {
+            return;
+        }
+        let findings = findings
+            .into_iter()
+            .map(|mut f| {
+                f.fragment = None;
+                f
+            })
+            .collect();
+        self.trailing = Some(Trailing {
+            range: side.start..pos.max(side.start),
+            styp: side.styp,
+            sidx: side.sidx,
+            emsg: side.emsg,
+            findings,
+        });
+    }
+
+    /// `mdat` du `moof` qui finit à `after` : au plus [`MDAT_SEARCH`] boîtes sautées ; les
+    /// `emsg` intercalés sont ajoutés à `emsg` si le `mdat` est trouvé.
+    fn find_mdat(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        src: &dyn ByteSource,
+        after: u64,
+        end: u64,
+        emsg: &mut Vec<Emsg>,
+    ) -> Result<Option<BoxHeader>, ReadError> {
+        let mut skipped = Vec::new();
+        let mut pos = after;
+        for _ in 0..=MDAT_SEARCH {
+            let Some(h) = read_header(src, pos, end)? else {
+                return Ok(None);
+            };
+            if h.size_invalid() {
+                return Ok(None);
+            }
+            match &h.kind {
+                b"mdat" => {
+                    for s in skipped {
+                        let s: BoxHeader = s;
+                        let rank = self.rank(s.kind);
+                        if &s.kind == b"emsg" && emsg.len() < cx.limits.max_side_boxes as usize {
+                            emsg.push(read_emsg(cx, src, &s, BoxPath(vec![(s.kind, rank)]))?);
+                        }
+                    }
+                    self.rank(h.kind);
+                    return Ok(Some(h));
+                }
+                b"moof" | b"styp" | b"sidx" | b"ftyp" | b"moov" => return Ok(None),
+                _ => {
+                    pos = h.end();
+                    skipped.push(h);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Fragment suivant à partir de `from` (boîtes de premier niveau, jusqu'à `end`) ;
     /// `Ok(None)` : fin, plus de `moof`, ou boîte illisible. Un `ftyp` ou un `moov` rencontré
     /// repousse le début du fragment après lui (le lecteur ne lit pas le `moov` : voir
     /// [`Self::set_movie`]).
     ///
+    /// Les boîtes lues sans `moof` à leur suite sont gardées pour [`Self::take_trailing`].
+    ///
     /// # Errors
-    /// Erreur de la source seulement ; les coupes sont des constats ([`Fragment::findings`]).
+    /// Erreur de la source, ou [`ReadError::Cancelled`] (`cancel`, vu avant chaque boîte de
+    /// premier niveau et chaque `traf`) ; les coupes sont des constats ([`Fragment::findings`]).
     pub fn next(
         &mut self,
         src: &dyn ByteSource,
         from: u64,
         end: u64,
         limits: &Limits,
+        cancel: &AtomicBool,
     ) -> Result<Option<Fragment>, ReadError> {
+        self.trailing = None;
         let mut cx = Ctx {
             limits,
             src_len: src.len(),
             index: self.index,
             findings: Vec::new(),
         };
-        let Some((side, moof, moof_rank)) = self.scan(&mut cx, src, from, end)? else {
+        let Some((mut side, moof, moof_rank)) = self.scan(&mut cx, src, from, end, cancel)? else {
             return Ok(None);
         };
         let moof_path = BoxPath(vec![(*b"moof", moof_rank)]);
@@ -507,6 +634,9 @@ impl FragmentReader {
                     sequence = c.full().and_then(|_| c.u32());
                 }
                 b"traf" => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(ReadError::Cancelled);
+                    }
                     if trafs.len() >= limits.max_tracks as usize {
                         cx.count_limit(
                             moof.offset,
@@ -527,11 +657,7 @@ impl FragmentReader {
         }
         let mut range_end = moof.end();
         let mut mdat = None;
-        if let Some(m) = read_header(src, moof.end(), end)?
-            && &m.kind == b"mdat"
-            && !m.size_invalid()
-        {
-            self.rank(m.kind);
+        if let Some(m) = self.find_mdat(&mut cx, src, moof.end(), end, &mut side.emsg)? {
             mdat = Some(m.payload());
             range_end = m.end();
         }

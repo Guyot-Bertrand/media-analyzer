@@ -56,7 +56,8 @@ pub const MP4_BOX_READ_LIMIT: MsgDef = MsgDef {
 };
 /// Avertissement : nombre d'éléments au-delà de la limite de l'analyseur (`kind` : `tracks`,
 /// `sample-entries`, `parameter-sets`, `track-fragments` (`traf` d'un `moof`), `emsg`, `sidx`
-/// (d'un fragment) ou `pssh` (d'un film) ; `limit` : éléments gardés) ; les suivants sont
+/// (d'un fragment), `pssh` (d'un film) ou `event-boxes` (boîtes d'un échantillon d'événement,
+/// [`crate::EventBoxes::truncated`]) ; `limit` : éléments gardés) ; les suivants sont
 /// ignorés.
 pub const MP4_COUNT_LIMIT: MsgDef = MsgDef {
     id: "mp4-count-limit",

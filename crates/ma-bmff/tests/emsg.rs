@@ -28,7 +28,13 @@ fn read_all(bytes: &[u8]) -> Vec<Fragment> {
     let mut at = 0;
     let mut out = Vec::new();
     while let Some(f) = r
-        .next(&bytes, at, bytes.len() as u64, &Limits::default())
+        .next(
+            &bytes,
+            at,
+            bytes.len() as u64,
+            &Limits::default(),
+            &AtomicBool::new(false),
+        )
         .unwrap()
     {
         at = f.range.end;
@@ -197,7 +203,11 @@ fn event_samples_emib_emeb() {
     for (k, s) in samples.iter().enumerate() {
         assert_eq!((s.dts, s.duration), (k as u64 * 1000, 1000));
         let at = s.offset as usize;
-        let ev = parse_event_sample(&bytes[at..at + s.size as usize]).unwrap();
+        let ev = parse_event_sample(&bytes[at..at + s.size as usize], &Limits::default()).unwrap();
+        assert!(!ev.truncated);
+        let [ev] = ev.events.as_slice() else {
+            panic!("une boîte par échantillon : {ev:?}")
+        };
         if k % 2 == 0 {
             let EventSample::Emib(e) = ev else {
                 panic!("emib attendu : {ev:?}")
@@ -211,18 +221,64 @@ fn event_samples_emib_emeb() {
             assert_eq!(e.data[0], 0xFC);
             assert_eq!(e.data.len(), 20);
         } else {
-            assert_eq!(ev, EventSample::Emeb);
+            assert_eq!(*ev, EventSample::Emeb);
         }
     }
 }
 
+fn emib(delta: i64, id: u32, scheme: &str, data: &[u8]) -> Vec<u8> {
+    let mut b = BoxBuf::full(*b"emib", 0, 0);
+    b.u32(0).i64(delta).u32(3).u32(id);
+    b.bytes(scheme.as_bytes()).u8(0).bytes(b"v\0").bytes(data);
+    b.finish()
+}
+
+#[test]
+#[covers("MP4.EVENT.02")]
+fn event_sample_several_emib() {
+    let limits = Limits::default();
+    // Deux événements actifs en même temps (SCTE-35 et ID3) dans un échantillon.
+    let mut both = emib(0, 1, "urn:scte:scte35:2013:bin", &[0xFC]);
+    both.extend(emib(-2, 2, "https://aomedia.org/emsg/ID3", b"ID3"));
+    let got = parse_event_sample(&both, &limits).unwrap();
+    assert!(!got.truncated);
+    let ids: Vec<(u32, i64, &str)> = got
+        .events
+        .iter()
+        .map(|e| match e {
+            EventSample::Emib(e) => (e.id, e.presentation_time_delta, e.scheme.as_str()),
+            EventSample::Emeb => panic!("emib attendu"),
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (1, 0, "urn:scte:scte35:2013:bin"),
+            (2, -2, "https://aomedia.org/emsg/ID3")
+        ]
+    );
+    // `emeb` seule.
+    let empty = parse_event_sample(&BoxBuf::new(*b"emeb").finish(), &limits).unwrap();
+    assert_eq!(empty.events, [EventSample::Emeb]);
+    // Borne : `max_side_boxes` boîtes, coupe marquée.
+    let low = Limits {
+        max_side_boxes: 1,
+        ..Limits::default()
+    };
+    let cut = parse_event_sample(&both, &low).unwrap();
+    assert_eq!((cut.events.len(), cut.truncated), (1, true));
+    // Une 2e boîte fautive fait refuser l'échantillon.
+    let mut bad = emib(0, 1, "s", &[]);
+    bad.extend([0, 0, 0, 9, b'f', b'r', b'e', b'e', 0]);
+    assert_eq!(parse_event_sample(&bad, &limits), Err(ReadError::Invalid));
+}
+
 #[test]
 fn event_sample_faults() {
-    let mut b = BoxBuf::full(*b"emib", 0, 0);
-    b.u32(0).i64(-5).u32(3).u32(4);
-    b.bytes(b"s\0v\0").bytes(&[9, 9]);
-    let ok = b.finish();
-    let EventSample::Emib(e) = parse_event_sample(&ok).unwrap() else {
+    let limits = Limits::default();
+    let ok = emib(-5, 4, "s", &[9, 9]);
+    let got = parse_event_sample(&ok, &limits).unwrap();
+    let [EventSample::Emib(e)] = got.events.as_slice() else {
         panic!()
     };
     assert_eq!((e.presentation_time_delta, e.duration, e.id), (-5, 3, 4));
@@ -240,7 +296,7 @@ fn event_sample_faults() {
     ] {
         assert!(
             matches!(
-                parse_event_sample(bad),
+                parse_event_sample(bad, &limits),
                 Err(ReadError::Eof | ReadError::Invalid)
             ),
             "{bad:?}"
@@ -249,5 +305,53 @@ fn event_sample_faults() {
     // Chaînes sans terminateur : refusé.
     let mut b = BoxBuf::full(*b"emib", 0, 0);
     b.u32(0).i64(0).u32(0).u32(0).bytes(b"abc");
-    assert!(parse_event_sample(&b.finish()).is_err());
+    assert!(parse_event_sample(&b.finish(), &limits).is_err());
+}
+
+#[test]
+fn emsg_after_last_fragment_is_kept() {
+    // `emsg` en fin de fichier, après le dernier `mdat` : rendu « après le dernier fragment ».
+    let mut bytes = build(&spec(Vec::new()));
+    let tail = bytes.len() as u64;
+    bytes.extend(ma_testkit::bmff::emsg_box(&EmsgSpec {
+        version: 1,
+        scheme: "urn:scte:scte35:2013:bin".into(),
+        value: String::new(),
+        timescale: 90_000,
+        time: 9,
+        duration: 0,
+        id: 5,
+        data: vec![0xFC],
+        before_fragment: 0,
+    }));
+    let m = movie(&bytes);
+    let mut r = FragmentReader::new(Some(&m));
+    let cancel = AtomicBool::new(false);
+    let limits = Limits::default();
+    let mut at = 0;
+    let mut n = 0;
+    while let Some(f) = r
+        .next(&bytes, at, bytes.len() as u64, &limits, &cancel)
+        .unwrap()
+    {
+        at = f.range.end;
+        n += 1;
+    }
+    assert_eq!((n, at), (3, tail));
+    let t = r.take_trailing().unwrap();
+    assert_eq!(t.range, tail..bytes.len() as u64);
+    assert_eq!(t.emsg.len(), 1);
+    assert_eq!((t.emsg[0].offset, t.emsg[0].id), (tail, 5));
+    assert!(r.take_trailing().is_none());
+    // Sans boîte en trop : rien.
+    let clean = build(&spec(Vec::new()));
+    let mut r = FragmentReader::new(Some(&m));
+    let mut at = 0;
+    while let Some(f) = r
+        .next(&clean, at, clean.len() as u64, &limits, &cancel)
+        .unwrap()
+    {
+        at = f.range.end;
+    }
+    assert!(r.take_trailing().is_none());
 }
