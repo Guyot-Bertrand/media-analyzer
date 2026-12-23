@@ -805,3 +805,43 @@ fn catalog_complete() {
     let issues = ma_testkit::check_catalog(MESSAGES, &locales);
     assert!(issues.is_empty(), "{issues:?}");
 }
+
+/// Coût de `check_movie` au budget d'échantillons (`Limits::max_samples`, 8 millions) : report de
+/// la Tâche 11, re-mesuré en Tâche 21 (`docs/18-mesures-m8b.md`). Vidéo de 8 M échantillons d'un
+/// octet, décalages de composition d'un GOP I P B B (table `ctts` non constante), synchrone 1 sur
+/// 8. Mesure, pas de seuil : `cargo test --release -p ma-bmff --test check_movie --
+/// --ignored --nocapture check_movie_cost_at_sample_budget`.
+#[test]
+#[ignore = "mesure (release), environ 1 Go de mémoire"]
+fn check_movie_cost_at_sample_budget() {
+    let limits = Limits::default();
+    let n = usize::try_from(limits.max_samples).unwrap();
+    let bytes = file(vec![video(
+        n,
+        1,
+        |k| [1024, 2560, 0, 512][k % 4],
+        Vec::new(),
+    )]);
+    let cancel = AtomicBool::new(false);
+    let tree = read_tree(&bytes, 0..bytes.len() as u64, &limits, &cancel).unwrap();
+    let movie = parse_movie(&bytes, &tree, &limits, &cancel).unwrap();
+    let budget = SampleBudget::new(&limits);
+    let t = &movie.tracks[0];
+    let tb = sample_tables(&bytes, &tree, t, &limits, &budget, &cancel).unwrap();
+    assert_eq!(tb.bound(), limits.max_samples);
+    let pairs = [(t.track_id, &tb)];
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let f = check_movie(&bytes, &tree, &movie, &pairs, &cancel).unwrap();
+        runs.push(start.elapsed().as_secs_f64() * 1e3);
+        std::hint::black_box(f);
+    }
+    runs.sort_by(f64::total_cmp);
+    println!(
+        "check_movie : {n} échantillons, fichier de {} octets ; 3 exécutions {runs:.1?} ms, médiane {:.1} ms ({:.1} ns par échantillon)",
+        bytes.len(),
+        runs[1],
+        runs[1] * 1e6 / f64::from(u32::try_from(n).unwrap())
+    );
+}
