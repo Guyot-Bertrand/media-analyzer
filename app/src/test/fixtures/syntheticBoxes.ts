@@ -1,7 +1,7 @@
 // Boîtes ISO BMFF synthétiques des tests de l'arbre des boîtes (M8b, UI.BOX.01) : un segment CMAF
 // (`styp`, `emsg`, `moof` › `mfhd`, `traf` › `tfhd`, `tfdt`, `trun`, puis `mdat`) et un MP4 non
 // fragmenté (`ftyp`, `moov` › `trak` › … › `stsz`, `mdat`).
-import type { BoxDetail, BoxPage, BoxView, Severity } from "@contract";
+import type { BoxDetail, BoxMapBlock, BoxPage, BoxView, Severity } from "@contract";
 
 const NAMES: Record<string, string> = {
   styp: "Segment Type Box",
@@ -110,4 +110,9 @@ export function trunDetail(from: number, count: number, total = 450): BoxDetail 
       ]),
     },
   });
+}
+
+/** Bloc de la carte des boîtes (G1) : décodé, sans message ni événement. */
+export function syntheticMapBlock(kind: string, path: number[], offset: number, size: number, over: Partial<BoxMapBlock> = {}): BoxMapBlock {
+  return { path, kind, offset, size, known: "decoded", led: null, events: 0, ...over };
 }

@@ -2349,3 +2349,86 @@ box-group-fragments = { $count ->
     [one] { $n } fragment
    *[other] { $n } fragments
 }
+
+## Carte des octets (G1) et entrelacement des pistes (G2) de l’onglet Boîtes (M8b)
+boxmap-title = Carte des octets
+boxmap-fold = Replier la carte
+boxmap-unfold = Déplier la carte
+boxmap-fold-tip = Replier ou déplier la carte (le choix est retenu)
+boxmap-file = { $name } · { $size }
+boxmap-scale = mdat à échelle compressée
+boxmap-scale-tip = Le mdat occupe une largeur fixe, sinon il écraserait le reste ; les petites boîtes ont une largeur minimale. Les offsets restent exacts.
+boxmap-fam-tip = Famille de boîte : couleur commune à l’arbre et à la carte
+boxmap-fam-file = Fichier
+boxmap-fam-meta = Film, métadonnées
+boxmap-fam-track = Piste, tables
+boxmap-fam-frag = Fragment
+boxmap-fam-media = Données
+boxmap-fam-event = Événement
+boxmap-fam-protect = Protection
+boxmap-fam-none = Autre
+boxmap-cell-tip = { $kind } · { $offset } · { $size } octets — clic : sélectionner dans l’arbre
+boxmap-cell-tip-compressed = { $kind } · { $offset } · { $size } octets · échelle compressée — clic : sélectionner dans l’arbre
+boxmap-led = { $kind } : message du rapport
+boxmap-evt = { $kind } : { $count ->
+    [one] { $n } événement
+   *[other] { $n } événements
+}
+boxmap-truncated = Carte partielle : étages coupés à { $n } boîtes
+boxmap-truncated-tip = Le moteur rend au plus { $n } boîtes par étage ; les suivantes ne sont pas dessinées.
+boxmap-loading = Lecture de la carte…
+boxmap-error = Carte indisponible : { $reason }
+boxmap-note-decoded = Décodée
+boxmap-note-recognized = Reconnue, non décodée
+boxmap-note-unknown = Inconnue
+boxmap-note-fault = Tronquée ou débordante
+boxmap-g2 = Entrelacement des pistes dans le mdat
+boxmap-g2-sub = stco + stsc · tranches de { $slice } s · part de chaque piste en octets
+boxmap-g2-track = Piste { $id }
+boxmap-g2-slice-tip = { $from } – { $to } · { $parts }
+boxmap-g2-slice-empty = { $from } – { $to } · aucun morceau
+boxmap-g2-part = piste { $id } : { $size }
+boxmap-g2-truncated = Entrelacement partiel : tranches ou pistes coupées, ou table illisible
+boxmap-g2-none = Aucun morceau dans les tables
+shortcuts-boxes-map = Replier ou déplier la carte des octets
+
+## Frise des fragments (G3) de l’onglet Segments d’un fMP4 (M8b)
+frag-timeline-title = Frise des fragments
+frag-timeline-sub = tfdt et durée de chaque moof, en temps de décodage · { $count ->
+    [one] { $n } fragment
+   *[other] { $n } fragments
+}
+frag-timeline-fold = Replier la frise
+frag-timeline-unfold = Déplier la frise
+frag-timeline-fold-tip = Replier ou déplier la frise des fragments (le choix est retenu)
+frag-timeline-gaps = { $count ->
+    [one] { $n } trou
+   *[other] { $n } trous
+}
+frag-timeline-overlaps = { $count ->
+    [one] { $n } recouvrement
+   *[other] { $n } recouvrements
+}
+frag-timeline-track = Piste { $id }
+frag-timeline-alt = Frise des fragments en temps de décodage : un bloc par fragment, trous et recouvrements en rouge
+frag-timeline-frag-tip = Fragment { $frag } · tfdt { $start } · durée { $dur }
+frag-timeline-seg-tip = Segment { $seg }
+frag-timeline-recon = segment reconstitué
+frag-timeline-gap-tip = Trou de { $ms } ms avant le fragment { $frag }
+frag-timeline-overlap-tip = Recouvrement de { $ms } ms avant le fragment { $frag }
+frag-timeline-rap = Point d’accès
+frag-timeline-sidx = Référencé par un sidx
+frag-timeline-emsg = { $count ->
+    [one] { $n } message emsg
+   *[other] { $n } messages emsg
+}
+frag-timeline-agg-tip = { $n } fragments agrégés · { $from } – { $to } · trous : { $gaps } · recouvrements : { $overlaps } · emsg : { $emsg }
+frag-timeline-aggregated = Au-delà de { $n } blocs, fragments agrégés
+frag-timeline-leg-frag = Fragment
+frag-timeline-leg-recon = Reconstitué
+frag-timeline-leg-rap = Point d’accès
+frag-timeline-leg-emsg = emsg
+frag-timeline-leg-fault = Trou ou recouvrement
+frag-timeline-none = Aucun fragment daté
+frag-timeline-loading = Lecture de la frise…
+frag-timeline-error = Frise indisponible : { $reason }

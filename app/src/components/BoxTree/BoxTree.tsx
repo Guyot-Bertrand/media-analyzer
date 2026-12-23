@@ -51,6 +51,8 @@ export const BOX_SHORTCUTS = {
   pagePrev: "PageUp",
   pageNext: "PageDown",
   image: "Enter",
+  /** Replier ou déplier la carte des octets (BoxesView, focus dans la vue). */
+  map: "Alt+M",
 } as const;
 
 /** Hauteur d'une ligne de l'arbre (px), celle de la maquette. */
@@ -97,11 +99,19 @@ export interface BoxTreeProps {
   /** 1re image (ordre de décodage) du segment de la portée, ou 0 pour un fragment ouvert seul :
    * liens des `trun` du 1er `moof`. */
   firstFrame?: number | null;
-  /** Boîte à montrer (rapport), par son offset dans la portée. */
-  target?: { offset: number; nonce: number } | null;
-  onTargetServed?: () => void;
+  /**
+   * Boîte à montrer : par son offset dans la portée (rapport, cherchée par `box_goto`), ou par son
+   * chemin (carte des octets).
+   */
+  target?: BoxTreeTarget | null;
+  onTargetServed?: (served: BoxTreeTarget) => void;
+  /** Boîte sélectionnée (ou aucune), à chaque changement : carte des octets. */
+  onSelect?: (box: BoxView | null) => void;
   testId?: string;
 }
+
+/** Boîte à montrer dans l'arbre ; `nonce` distingue deux demandes de la même boîte. */
+export type BoxTreeTarget = { offset: number; nonce: number } | { path: readonly number[]; nonce: number };
 
 export function BoxTree({
   session,
@@ -116,6 +126,7 @@ export function BoxTree({
   firstFrame = null,
   target = null,
   onTargetServed,
+  onSelect,
   testId = "box-tree",
 }: BoxTreeProps): JSX.Element {
   const t = useT();
@@ -295,6 +306,7 @@ export function BoxTree({
   const activeRow = activeIndex >= 0 ? rows[activeIndex] : undefined;
   const [activeBox, setActiveBox] = useState<BoxView | null>(null);
   const [activeGroup, setActiveGroup] = useState<BoxGroupView | null>(null);
+  useEffect(() => onSelect?.(activeBox), [activeBox, onSelect]);
 
   /** Boîte au chemin `path`, si son niveau est lu. */
   const boxAt = useCallback((path: number[]): { box: BoxView; siblings: BoxView[] } | null => {
@@ -580,20 +592,25 @@ export function BoxTree({
     [client, session, scope, fragmented, reveal, t, failureText],
   );
 
-  // Boîte demandée par le rapport : cherchée par son offset.
+  // Boîte demandée par le rapport (cherchée par son offset) ou par la carte (son chemin).
   // Servie une seule fois, une fois finie : une lecture interrompue (démontage) est reprise.
-  const servedTarget = useRef<number | null>(null);
+  const servedTarget = useRef<BoxTreeTarget | null>(null);
   useEffect(() => {
-    if (target === null || servedTarget.current === target.nonce) return;
+    const was = servedTarget.current;
+    if (target === null || (was !== null && was.nonce === target.nonce && "path" in was === "path" in target)) return;
     const ctrl = new AbortController();
     const signal = ctrl.signal;
     const done = (): void => {
-      servedTarget.current = target.nonce;
-      onTargetServed?.();
+      servedTarget.current = target;
+      onTargetServed?.(target);
     };
-    client
-      .query("box_goto", { session, scope, target: { type: "offset", offset: target.offset } }, { signal })
-      .then((loc) => (loc === null ? false : reveal(loc.path, loc.fragment, signal, true)))
+    const shown =
+      "path" in target
+        ? Promise.resolve().then(() => reveal([...target.path], null, signal))
+        : client
+            .query("box_goto", { session, scope, target: { type: "offset", offset: target.offset } }, { signal })
+            .then((loc) => (loc === null ? false : reveal(loc.path, loc.fragment, signal, true)));
+    shown
       .then(
         (ok) => {
           if (signal.aborted) return;

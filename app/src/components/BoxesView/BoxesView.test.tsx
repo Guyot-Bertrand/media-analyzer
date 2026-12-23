@@ -2,14 +2,14 @@
 // recherche par type sur tout le fichier (compteur, F3 / Maj+F3), « Aller à » un offset ou un
 // instant, filtre des boîtes à message —, raccourcis de la vue seulement quand le focus y est
 // (F21), groupes d'un fMP4 local de plus de 1 000 fragments (Q4 · B), boîte demandée par le rapport.
-import type { BoxGotoRequest, BoxGroupView, BoxSearchRequest, BoxesRequest, StructureNode } from "@contract";
+import type { BoxGotoRequest, BoxGroupView, BoxMapBlock, BoxMapRequest, BoxSearchRequest, BoxView, BoxesRequest, StructureNode } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useRef, type JSX } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { page, syntheticBox as box, syntheticDetail as detail } from "../../test/fixtures/syntheticBoxes";
+import { page, syntheticBox as box, syntheticDetail as detail, syntheticMapBlock } from "../../test/fixtures/syntheticBoxes";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
@@ -58,8 +58,26 @@ const LEVELS: Record<string, ReturnType<typeof page>> = {
   "1/2": page([box("trun", [1, 2, 0], 6_048, 100)]),
 };
 
+/** Bloc de la carte d'une boîte de `LEVELS`. */
+const blockOf = (b: BoxView): BoxMapBlock => syntheticMapBlock(b.kind, b.path, b.offset, b.size, { led: b.led });
+
 function mp4Engine(): FakeTransport {
   return new FakeTransport()
+    .on("box_map", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: {
+        total: 1_009_032,
+        top: (LEVELS[""]?.boxes ?? []).map(blockOf),
+        levels: r.path.map((_, k) => (LEVELS[r.path.slice(0, k + 1).join("/")]?.boxes ?? []).map(blockOf)),
+        truncated: false,
+      },
+    }))
+    .on("interleave", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { slice_s: 30, slices: [{ start_s: 0, bytes: [[1, 800], [2, 200]], first_offset: 9_040, end_offset: 10_040 }], truncated: false },
+    }))
     .on("boxes", (r) => ({ type: "ready", session: r.session, value: LEVELS[r.path.join("/")] ?? page([]) }))
     .on("box_detail", (r) => ({ type: "ready", session: r.session, value: detail("trun", 0, 100) }))
     .on("box_groups", (r) => ({ type: "ready", session: r.session, value: { groups: [] } }))
@@ -338,5 +356,89 @@ describe("boxes view", () => {
     await waitFor(() => expect(selectedPath()).toBe("1/1/0"));
     expect(calls<BoxGotoRequest>(transport, "box_goto").at(-1)).toMatchObject({ scope: FILE, target: { type: "offset", offset: 3_048 } });
     expect(store.getState().boxTarget).toBeNull();
+  });
+});
+
+describe("byte map band", () => {
+  const cells = (level?: number): HTMLElement[] =>
+    screen.queryAllByTestId("boxmap-cell").filter((c) => level === undefined || c.dataset["level"] === String(level));
+  const cellOf = (path: string): HTMLElement => {
+    const c = cells().find((x) => x.dataset["path"] === path);
+    if (c === undefined) throw new Error(`bloc ${path} absent`);
+    return c;
+  };
+  const mapCalls = (t: FakeTransport): BoxMapRequest[] => calls<BoxMapRequest>(t, "box_map");
+
+  test("a click on the map selects the box in the tree; a box selected in the tree shows its stage on the map", async () => {
+    covers("UI.BOX.01");
+    const transport = mp4Engine();
+    renderWithApp(<BoxesView root={mp4Root()} />, { transport, state: READY });
+    await waitFor(() => expect(cells(0).map((c) => c.dataset["kind"])).toEqual(["ftyp", "moov", "mdat"]));
+    await waitFor(() => expect(kinds()).toEqual(["ftyp", "moov", "mdat"]));
+    // Carte → arbre : le `mdat`, sélectionné dans l'arbre.
+    fireEvent.click(cellOf("2"));
+    await waitFor(() => expect(selectedPath()).toBe("2"));
+    expect(cellOf("2").getAttribute("aria-pressed")).toBe("true");
+    // Arbre → carte : `trak` sélectionné, l'étage du `moov` paraît.
+    fireEvent.click(within(rows().find((r) => r.dataset["kind"] === "moov") as HTMLElement).getByTestId("box-caret"));
+    await waitFor(() => expect(kinds()).toContain("trak"));
+    fireEvent.click(rows().find((r) => r.dataset["path"] === "1/1") as HTMLElement);
+    await waitFor(() => expect(cells(1).map((c) => c.dataset["path"])).toEqual(["1/0", "1/1", "1/2"]));
+    expect(mapCalls(transport).at(-1)).toEqual({ session: 1, scope: FILE, path: [1] });
+    expect(cellOf("1/1").getAttribute("aria-pressed")).toBe("true");
+    // Puis la carte : une sœur de l'étage, sélectionnée dans l'arbre.
+    fireEvent.click(cellOf("1/2"));
+    await waitFor(() => expect(selectedPath()).toBe("1/2"));
+    // Même boîte de 1er niveau : pas de nouvelle requête de la carte.
+    expect(mapCalls(transport)).toHaveLength(2);
+  });
+
+  test("Alt+M folds the map, only with the focus in the view, and the choice is kept", async () => {
+    covers("UI.BOX.01");
+    const outside = (): HTMLElement => screen.getByRole("button", { name: "dehors" });
+    const ui = (
+      <>
+        <button type="button">dehors</button>
+        <BoxesView root={mp4Root()} />
+      </>
+    );
+    const { store, unmount } = renderWithApp(ui, { transport: mp4Engine(), state: READY });
+    await waitFor(() => expect(cells(0)).toHaveLength(3));
+    // Ailleurs : rien.
+    outside().focus();
+    fireEvent.keyDown(outside(), { key: "m", code: "KeyM", altKey: true });
+    expect(cells(0)).toHaveLength(3);
+    const tree = screen.getByRole("tree", { name: "Boîtes" });
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "m", code: "KeyM", altKey: true });
+    await waitFor(() => expect(cells()).toHaveLength(0));
+    expect(screen.getByRole("button", { name: "Déplier la carte" })).toHaveAttribute("aria-expanded", "false");
+    expect(store.getState().prefs.boxMapFolded).toBe(true);
+    unmount();
+    // Préférence gardée : la vue suivante s'ouvre repliée.
+    renderWithApp(<BoxesView root={mp4Root()} />, { transport: mp4Engine(), state: READY, prefs: { boxMapFolded: true } });
+    await waitFor(() => expect(kinds()).toEqual(["ftyp", "moov", "mdat"]));
+    expect(cells()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Déplier la carte" }));
+    await waitFor(() => expect(cells(0)).toHaveLength(3));
+  });
+
+  test("interleaving is drawn for an MP4, not for a fragmented file nor on a laptop screen", async () => {
+    covers("UI.BOX.01");
+    const t1 = mp4Engine();
+    const { unmount } = renderWithApp(<BoxesView root={mp4Root()} />, { transport: t1, state: READY });
+    expect(await screen.findByTestId("boxmap-g2")).toBeInTheDocument();
+    unmount();
+    const t2 = mp4Engine().on("box_groups", (r) => ({ type: "ready", session: r.session, value: { groups: [] } }));
+    const { unmount: u2 } = renderWithApp(<BoxesView root={syntheticMp4Tree({ kind: "fragmented", fragments: 10 }).root} />, { transport: t2, state: READY });
+    await waitFor(() => expect(cells(0)).toHaveLength(3));
+    expect(screen.queryByTestId("boxmap-g2")).toBeNull();
+    expect(calls(t2, "interleave")).toHaveLength(0);
+    u2();
+    const t3 = mp4Engine();
+    renderWithApp(<BoxesView root={mp4Root()} compact />, { transport: t3, state: READY });
+    await waitFor(() => expect(cells(0)).toHaveLength(3));
+    expect(screen.queryByTestId("boxmap-g2")).toBeNull();
+    expect(calls(t3, "interleave")).toHaveLength(0);
   });
 });

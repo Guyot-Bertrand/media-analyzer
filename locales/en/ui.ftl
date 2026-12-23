@@ -2349,3 +2349,86 @@ box-group-fragments = { $count ->
     [one] { $n } fragment
    *[other] { $n } fragments
 }
+
+## Byte map (G1) and track interleaving (G2) of the Boxes tab (M8b)
+boxmap-title = Byte map
+boxmap-fold = Fold the map
+boxmap-unfold = Unfold the map
+boxmap-fold-tip = Fold or unfold the map (the choice is kept)
+boxmap-file = { $name } · { $size }
+boxmap-scale = mdat on a compressed scale
+boxmap-scale-tip = The mdat gets a fixed width, otherwise it would crush everything else; small boxes get a minimum width. Offsets stay exact.
+boxmap-fam-tip = Box family: same colour in the tree and on the map
+boxmap-fam-file = File
+boxmap-fam-meta = Movie, metadata
+boxmap-fam-track = Track, tables
+boxmap-fam-frag = Fragment
+boxmap-fam-media = Data
+boxmap-fam-event = Event
+boxmap-fam-protect = Protection
+boxmap-fam-none = Other
+boxmap-cell-tip = { $kind } · { $offset } · { $size } bytes — click: select in the tree
+boxmap-cell-tip-compressed = { $kind } · { $offset } · { $size } bytes · compressed scale — click: select in the tree
+boxmap-led = { $kind }: report message
+boxmap-evt = { $kind }: { $count ->
+    [one] { $n } event
+   *[other] { $n } events
+}
+boxmap-truncated = Partial map: levels cut at { $n } boxes
+boxmap-truncated-tip = The engine returns at most { $n } boxes per level; the next ones are not drawn.
+boxmap-loading = Reading the map…
+boxmap-error = Map unavailable: { $reason }
+boxmap-note-decoded = Decoded
+boxmap-note-recognized = Recognized, not decoded
+boxmap-note-unknown = Unknown
+boxmap-note-fault = Truncated or overflowing
+boxmap-g2 = Track interleaving in mdat
+boxmap-g2-sub = stco + stsc · { $slice } s slices · each track’s share of bytes
+boxmap-g2-track = Track { $id }
+boxmap-g2-slice-tip = { $from } – { $to } · { $parts }
+boxmap-g2-slice-empty = { $from } – { $to } · no chunk
+boxmap-g2-part = track { $id }: { $size }
+boxmap-g2-truncated = Partial interleaving: slices or tracks cut, or unreadable table
+boxmap-g2-none = No chunk in the tables
+shortcuts-boxes-map = Fold or unfold the byte map
+
+## Fragment timeline (G3) of an fMP4's Segments tab (M8b)
+frag-timeline-title = Fragment timeline
+frag-timeline-sub = tfdt and duration of each moof, in decoding time · { $count ->
+    [one] { $n } fragment
+   *[other] { $n } fragments
+}
+frag-timeline-fold = Fold the timeline
+frag-timeline-unfold = Unfold the timeline
+frag-timeline-fold-tip = Fold or unfold the fragment timeline (the choice is kept)
+frag-timeline-gaps = { $count ->
+    [one] { $n } gap
+   *[other] { $n } gaps
+}
+frag-timeline-overlaps = { $count ->
+    [one] { $n } overlap
+   *[other] { $n } overlaps
+}
+frag-timeline-track = Track { $id }
+frag-timeline-alt = Fragment timeline in decoding time: one block per fragment, gaps and overlaps in red
+frag-timeline-frag-tip = Fragment { $frag } · tfdt { $start } · duration { $dur }
+frag-timeline-seg-tip = Segment { $seg }
+frag-timeline-recon = reconstructed segment
+frag-timeline-gap-tip = { $ms } ms gap before fragment { $frag }
+frag-timeline-overlap-tip = { $ms } ms overlap before fragment { $frag }
+frag-timeline-rap = Access point
+frag-timeline-sidx = Referenced by a sidx
+frag-timeline-emsg = { $count ->
+    [one] { $n } emsg message
+   *[other] { $n } emsg messages
+}
+frag-timeline-agg-tip = { $n } aggregated fragments · { $from } – { $to } · gaps: { $gaps } · overlaps: { $overlaps } · emsg: { $emsg }
+frag-timeline-aggregated = Beyond { $n } blocks, fragments are aggregated
+frag-timeline-leg-frag = Fragment
+frag-timeline-leg-recon = Reconstructed
+frag-timeline-leg-rap = Access point
+frag-timeline-leg-emsg = emsg
+frag-timeline-leg-fault = Gap or overlap
+frag-timeline-none = No dated fragment
+frag-timeline-loading = Reading the timeline…
+frag-timeline-error = Timeline unavailable: { $reason }

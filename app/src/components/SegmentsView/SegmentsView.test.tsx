@@ -1,6 +1,7 @@
 // Onglet Segments (UI.SEG.TAB.01) : table des segments lue par pages au défilement, segment absent,
 // détail (paquets marquants, événements marqués « manifeste »), 1re image ; sous-onglets
 // Événements (pagination, origine, image) et « Alignement des segments » (HLS.CHECK.07).
+import type { FragmentBlock } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
@@ -9,6 +10,7 @@ import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent as event, syntheticSegment as seg, syntheticAlignmentPage as alignment, syntheticVariantsSummary as summary } from "../../test/fixtures/syntheticOtt";
 import { moofChildren, segmentTop, trafChildren } from "../../test/fixtures/syntheticBoxes";
+import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { EventSource } from "./SegmentDetail";
 import { EVENT_KIND_NAME } from "./format";
@@ -480,5 +482,53 @@ describe("MP4 event source", () => {
       expect.objectContaining({ scope: { type: "segment", index: 3 }, path: [2] }),
       expect.objectContaining({ scope: { type: "segment", index: 3 }, path: [2, 1] }),
     ]);
+  });
+});
+
+describe("fragment timeline band", () => {
+  const blocks = (): FragmentBlock[] =>
+    Array.from({ length: 8 }, (_, i) => ({
+      segment: i,
+      fragment: i,
+      track: 1,
+      tfdt_s: i * 6 + (i >= 4 ? 0.04 : 0),
+      duration_s: 6,
+      rap: true,
+      emsg: 0,
+      sidx: false,
+      gap_s: i === 0 ? null : i === 4 ? 0.04 : 0,
+      reconstructed: false,
+    }));
+  const withTimeline = (): FakeTransport =>
+    engine({ segments: 8 }).on("fragment_timeline", (r) => ({ type: "ready", session: r.session, value: { blocks: blocks(), aggregates: [] } }));
+
+  test("an fMP4 variant shows the fragment timeline above the table; a click selects the segment's row", async () => {
+    const transport = withTimeline();
+    renderWithApp(<SegmentsView root={syntheticCmafTree().root} />, { transport, state: READY });
+    await waitFor(() => expect(screen.getAllByTestId("ft-frag")).toHaveLength(8));
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    const band = screen.getByTestId("frag-timeline");
+    // Au-dessus de la table.
+    expect(band.compareDocumentPosition(screen.getByTestId("seg-table")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getAllByTestId("ft-frag")[5] as HTMLElement);
+    await waitFor(() => expect(segRow(5)).toHaveAttribute("aria-selected", "true"));
+    // Sous-onglet Événements : pas de frise.
+    fireEvent.click(screen.getByTestId("seg-sub-events"));
+    expect(screen.queryByTestId("frag-timeline")).toBeNull();
+  });
+
+  test("the timeline folds and stays folded; no timeline for a TS variant", async () => {
+    const transport = withTimeline();
+    const { store, unmount } = renderWithApp(<SegmentsView root={syntheticMp4Tree({ kind: "fragmented", fragments: 8 }).root} />, { transport, state: READY });
+    await waitFor(() => expect(screen.getAllByTestId("ft-frag")).toHaveLength(8));
+    fireEvent.click(screen.getByRole("button", { name: "Replier la frise" }));
+    await waitFor(() => expect(screen.queryAllByTestId("ft-frag")).toHaveLength(0));
+    expect(store.getState().prefs.timelineFolded).toBe(true);
+    unmount();
+    const ts = withTimeline();
+    renderWithApp(<SegmentsView />, { transport: ts, state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    expect(screen.queryByTestId("frag-timeline")).toBeNull();
+    expect(ts.calls.filter((c) => c.method === "fragment_timeline")).toHaveLength(0);
   });
 });

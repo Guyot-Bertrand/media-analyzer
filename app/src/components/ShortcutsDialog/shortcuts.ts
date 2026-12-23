@@ -114,6 +114,7 @@ export function shortcutGroups(): ShortcutGroup[] {
         { labelId: "box-page-prev", keys: [BOX_SHORTCUTS.pagePrev], keysLabelId: "key-page-up" },
         { labelId: "box-page-next", keys: [BOX_SHORTCUTS.pageNext], keysLabelId: "key-page-down" },
         { labelId: "shortcuts-boxes-image", keys: [BOX_SHORTCUTS.image], keysLabelId: "key-enter" },
+        { labelId: "shortcuts-boxes-map", keys: [BOX_SHORTCUTS.map] },
       ],
     },
     {

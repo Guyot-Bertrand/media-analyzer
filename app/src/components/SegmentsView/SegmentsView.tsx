@@ -1,11 +1,16 @@
 // Onglet Segments (SegmentsView.dc.html, UI.SEG.TAB.01) : sous-onglets Segments (table et détail
 // du segment dessous), Événements (liste complète) et Alignement (« Alignement des segments »
 // entre variantes). Sous-onglets à tabulation itinérante (←, →, Début, Fin), nombre de lignes de
-// chacun une fois lu. N'existe que pour une variante ou un rendu analysé (session prête).
+// chacun une fois lu. N'existe que pour une variante ou un rendu analysé (session prête). Variante
+// fMP4 ou fMP4 local (M8b) : frise des fragments (G3) en bandeau repliable au-dessus de la table ;
+// un clic sur un fragment choisit la ligne de son segment (ou de son fragment).
+import type { StructureNode } from "@contract";
 import { useCallback, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore } from "../../store/context";
+import { FragmentTimeline } from "../FragmentTimeline/FragmentTimeline";
+import { bmffSource } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { AlignmentView } from "./AlignmentView";
 import { EventsList } from "./EventsList";
@@ -20,7 +25,7 @@ const SUBTABS: readonly { id: SegmentsSubtab; label: string; tip: string }[] = [
   { id: "alignment", label: "seg-sub-alignment", tip: "seg-sub-alignment-tip" },
 ];
 
-export function SegmentsView({ compact = false }: { compact?: boolean }): JSX.Element | null {
+export function SegmentsView({ compact = false, root = null }: { compact?: boolean; root?: StructureNode | null }): JSX.Element | null {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const session = useApp((s) => (s.session?.state === "ready" ? s.sessionId : null));
@@ -52,6 +57,19 @@ export function SegmentsView({ compact = false }: { compact?: boolean }): JSX.El
   const onSegments = useCallback((n: number) => report("segments")(n), [report]);
   const onEvents = useCallback((n: number) => report("events")(n), [report]);
   const onAlignment = useCallback((n: number) => report("alignment")(n), [report]);
+  // Frise des fragments (G3) : variante fMP4 ou fMP4 local.
+  const source = bmffSource(root);
+  const timeline = source === "cmaf" || source === "fmp4";
+  const timelineFolded = useApp((s) => s.prefs.timelineFolded);
+  const foldTimeline = useCallback(() => store.getState().updatePrefs({ timelineFolded: !store.getState().prefs.timelineFolded }), [store]);
+  const [picked, setPicked] = useState<{ session: number | null; row: number } | null>(null);
+  const pickRow = useCallback(
+    (row: number) => {
+      setPicked({ session, row });
+      store.getState().showSegments("segments", row);
+    },
+    [store, session],
+  );
   if (session === null) return null;
 
   const select = (tab: SegmentsSubtab): void => setChosen({ session, tab });
@@ -99,6 +117,16 @@ export function SegmentsView({ compact = false }: { compact?: boolean }): JSX.El
         })}
       </div>
       <div role="tabpanel" id={`seg-sub-${sub}-panel`} aria-labelledby={`seg-sub-${sub}`} className="sg-panel">
+        {sub === "segments" && timeline && (
+          <FragmentTimeline
+            session={session}
+            compact={compact}
+            folded={timelineFolded}
+            onFold={foldTimeline}
+            selected={picked !== null && picked.session === session ? picked.row : null}
+            onPick={pickRow}
+          />
+        )}
         {sub === "segments" && (
           <SegmentTable
             session={session}

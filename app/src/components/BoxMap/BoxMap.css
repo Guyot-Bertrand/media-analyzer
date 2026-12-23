@@ -1,0 +1,308 @@
+/* Carte des octets (G1) et entrelacement (G2), BoxMap.dc.html : remplissage par famille (`--box-*`),
+   jamais une couleur d'état ; reconnue = contour de la famille, inconnue = neutre, déborde = `--err`. */
+.bm {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px 8px;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  border-bottom: 1px solid var(--line);
+}
+
+.bm--folded {
+  padding-bottom: 6px;
+}
+
+.bm--full {
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.bm-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.bm-fold {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.bm-fold:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.bm-fold:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.bm-title {
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.bm-file,
+.bm-scale,
+.bm-g2-sub,
+.bm-legend,
+.bm-truncated {
+  font-size: var(--fs-small);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.bm-scale,
+.bm-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bm-truncated {
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+}
+
+.bm-spacer {
+  flex: 1;
+}
+
+.bm-swatch {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--fam, var(--bg-3));
+}
+
+.bm-swatch--note {
+  width: 18px;
+}
+
+.bm-note--recognized {
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1.5px var(--box-meta);
+}
+
+.bm-note--unknown {
+  background: var(--bg-3);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.bm-note--fault {
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 1.5px var(--err);
+}
+
+.bm-status {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--text-3);
+}
+
+.bm-map {
+  position: relative;
+  flex: none;
+}
+
+/* Familles : couleur commune à l'arbre (pastille) et à la carte. */
+.bm-cell--file { --fam: var(--box-file); }
+.bm-cell--meta { --fam: var(--box-meta); }
+.bm-cell--track { --fam: var(--box-track); }
+.bm-cell--frag { --fam: var(--box-frag); }
+.bm-cell--event { --fam: var(--box-event); }
+.bm-cell--protect { --fam: var(--box-protect); }
+.bm-cell--media { --fam: var(--box-media); }
+.bm-cell--none { --fam: var(--line-strong); }
+
+.bm-cell {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 0;
+  border-right: 1px solid var(--bg-1);
+  border-radius: 2px;
+  background: var(--fam);
+  color: var(--box-on-fill);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bm-cell.bm-cell--media {
+  color: var(--box-media-text);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.bm-cell.bm-cell--none {
+  background: var(--bg-3);
+  color: var(--text-2);
+}
+
+.bm-label {
+  overflow: hidden;
+  text-overflow: clip;
+}
+
+.bm-sub {
+  overflow: hidden;
+  font-weight: 400;
+  opacity: 0.8;
+}
+
+/* États (Q3 · A sur la carte) : classes de tokens.css, contour de la famille pour une reconnue. */
+.bm-cell.box-cell--recognized {
+  background: var(--bg-2);
+  color: var(--fam);
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.bm-cell.box-cell--unknown {
+  background: var(--bg-3);
+  color: var(--text-3);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.bm-cell.box-cell--recognized .bm-label,
+.bm-cell.box-cell--recognized .bm-sub,
+.bm-cell.box-cell--unknown .bm-label,
+.bm-cell.box-cell--unknown .bm-sub {
+  color: var(--text-2);
+}
+
+.bm-cell.box-cell--truncated {
+  box-shadow: inset 0 0 0 1.5px var(--err);
+}
+
+.bm--full .bm-cell.bm-cell--path {
+  box-shadow: inset 0 -2px 0 var(--text);
+}
+
+/* Sélection : seule la couleur d'accent, après les états. */
+.bm-cell.bm-cell--sel {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.bm-cell:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.bm-break {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  fill: none;
+  stroke: var(--bg-1);
+  stroke-width: 2;
+}
+
+.bm-pin {
+  position: absolute;
+  top: 0;
+  display: inline-flex;
+  transform: translateX(-50%);
+}
+
+.bm-pin--evt {
+  top: 1px;
+  color: var(--event);
+}
+
+.bm-ticks {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 12px;
+}
+
+.bm-tick {
+  position: absolute;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.bm-tick--end {
+  transform: translateX(-100%);
+}
+
+/* G2 : une colonne par tranche, une hauteur par piste (`--track-n`). */
+.bm-g2 {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bm-g2-cols {
+  height: 14px;
+  display: flex;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--bg-2);
+}
+
+.bm--full .bm-g2-cols {
+  height: 40px;
+}
+
+.bm-g2-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--bg-1);
+}
+
+.bm-g2-col:last-child {
+  border-right: 0;
+}
+
+.bm-g2-part {
+  flex: none;
+  min-height: 0;
+}
+
+.bm-track-1 { background: var(--track-1); }
+.bm-track-2 { background: var(--track-2); }
+.bm-track-3 { background: var(--track-3); }
+
+.bm-notes {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}

@@ -56,6 +56,10 @@ export interface UiPrefs {
    * (repliés sur un écran de portable, maquette Portable).
    */
   hidden: PanelHidden | null;
+  /** Carte des octets de l'onglet Boîtes repliée (Alt+M, M8b). */
+  boxMapFolded: boolean;
+  /** Frise des fragments de l'onglet Segments repliée (M8b). */
+  timelineFolded: boolean;
 }
 
 /** Panneaux masqués (réduits à leur rail). */
@@ -90,6 +94,8 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   openShowHidden: false,
   forgetUrlCredentials: false,
   hidden: null,
+  boxMapFolded: false,
+  timelineFolded: false,
 });
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -178,6 +184,8 @@ export function readPrefs(v: unknown): UiPrefs {
   const showAll = v["openShowAll"];
   const showHidden = v["openShowHidden"];
   const forget = v["forgetUrlCredentials"];
+  const mapFolded = v["boxMapFolded"];
+  const timelineFolded = v["timelineFolded"];
   const forgetUrlCredentials = typeof forget === "boolean" ? forget : DEFAULT_PREFS.forgetUrlCredentials;
   return {
     recent: readRecent(v["recent"], forgetUrlCredentials),
@@ -189,6 +197,8 @@ export function readPrefs(v: unknown): UiPrefs {
     openShowHidden: typeof showHidden === "boolean" ? showHidden : DEFAULT_PREFS.openShowHidden,
     forgetUrlCredentials,
     hidden: readHidden(v["hidden"]),
+    boxMapFolded: typeof mapFolded === "boolean" ? mapFolded : DEFAULT_PREFS.boxMapFolded,
+    timelineFolded: typeof timelineFolded === "boolean" ? timelineFolded : DEFAULT_PREFS.timelineFolded,
   };
 }
 

@@ -463,7 +463,7 @@ export function AppShell(): JSX.Element {
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
-                        {activeTab === "segments" && <SegmentsView compact={narrow} />}
+                        {activeTab === "segments" && <SegmentsView compact={narrow} root={root} />}
                         {activeTab === "boxes" && <BoxesView root={root} compact={narrow} />}
                         {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
                         {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
