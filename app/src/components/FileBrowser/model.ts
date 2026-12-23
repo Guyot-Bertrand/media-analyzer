@@ -19,6 +19,15 @@ export const OPENABLE_EXTENSIONS: readonly string[] = [
   "m2v",
   "mpv",
   "es",
+  // ISO BMFF (M8b) : MP4, MOV, fMP4/CMAF ; HLS (M8a).
+  "mp4",
+  "mov",
+  "m4a",
+  "m4v",
+  "m4s",
+  "cmfv",
+  "cmfa",
+  "m3u8",
 ];
 
 /** Extension après le dernier « . », sans casse ; vide si le nom n'en a pas. */

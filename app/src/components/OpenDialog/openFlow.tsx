@@ -5,8 +5,11 @@
 // `Host.stat`). Une réponse de `open` arrivée après une autre ouverture, ou après qu'une session plus
 // récente est apparue, est ignorée. Aucune décision de format ici : le moteur dit `needs_format`.
 //
-// Application à fenêtre (`Host.kind === "tauri"`, M6b) : « Ouvrir » appelle le dialogue natif (annulé :
-// rien) au lieu de la fenêtre d'ouverture ; le fichier passé à la commande (`take_initial_path`), celui
+// Une seule fenêtre d'ouverture, la nôtre (`FileBrowser`), dans le navigateur comme dans l'application
+// à fenêtre (demande du porteur, revue finale de M8b) : menu Fichier, barre d'outils, Ctrl+O, accueil et
+// « Parcourir… » d'un fragment l'affichent tous ; elle lit les dossiers par l'hôte (`host_list`).
+//
+// Application à fenêtre (`Host.kind === "tauri"`, M6b) : le fichier passé à la commande (`take_initial_path`), celui
 // d'une 2e commande (`ma-open-path`) et le premier fichier déposé (`ma-drop`) sont ouverts comme un
 // chemin ordinaire (le fichier courant est remplacé). Les abonnements précèdent la lecture du fichier
 // de la commande : un fichier reçu entre-temps est rendu par elle (il prime sur celui de la commande,
@@ -26,7 +29,8 @@
 // nouvelle session, suivie comme toute session. Accepté, le choix est mémorisé pour le dossier du
 // fragment (`prefs.fragmentInits`, URL entière sauf réglage « Ne pas mémoriser les identifiants
 // dans les récents », F18) ; refusé, l'échec est rendu à l'appelant (la carte du fragment le dit).
-// `pickFile` choisit un fichier par la fenêtre d'ouverture (ou le dialogue natif) sans l'ouvrir.
+// `pickFile` choisit un fichier par la fenêtre d'ouverture, en mode choix (titre, bouton « Choisir »),
+// sans l'ouvrir.
 //
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
 import type { FormatChoice, OpenRequest, SessionId } from "@contract";
@@ -42,7 +46,6 @@ import {
 } from "react";
 import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../api/errors";
 import { useShortcuts } from "../../hooks/useShortcuts";
-import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient, useHost } from "../../store/context";
 import { folderOf, recentUrlPath, type RecentFile } from "../../store/prefs";
 import type { Failure } from "../EmptyState/EmptyState";
@@ -79,7 +82,7 @@ export interface OpenFlow {
    * rejette son refus (le fragment reste ouvert).
    */
   setInitSegment: (init: string) => Promise<void>;
-  /** Choisit un fichier sans l'ouvrir (fenêtre d'ouverture partant de `start`, ou dialogue natif). */
+  /** Choisit un fichier sans l'ouvrir (fenêtre d'ouverture en mode choix, partant de `start`). */
   pickFile: (onPick: (path: string) => void, start?: string) => void;
   /** Un dialogue de l'ouverture est affiché : l'écran derrière est inerte. */
   modal: boolean;
@@ -117,7 +120,6 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const client = useClient();
   const host = useHost();
   const store = useAppStore();
-  const t = useT();
   const native = host.kind === "tauri";
   const session = useApp((s) => s.session);
   const recents = useApp((s) => s.prefs.recent);
@@ -143,8 +145,6 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const [dragging, setDragging] = useState(false);
   /** Message sur un dépôt (fichiers ignorés, dossier refusé). */
   const [notice, setNotice] = useState<Notice | null>(null);
-  /** Dialogue natif affiché (un seul à la fois). */
-  const picking = useRef(false);
   /** Numéro de la dernière ouverture demandée : une réponse antérieure est périmée. */
   const attempt = useRef(0);
   /** Numéro du dernier dépôt : l'état lu d'un dépôt antérieur est périmé. */
@@ -229,25 +229,6 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         if (live()) go();
       },
     );
-  };
-
-  /** Dialogue d'ouverture natif ; le fichier choisi est ouvert (ou rendu à `pick`), annulé : rien. */
-  const pickNative = (pick?: (path: string) => void): void => {
-    if (picking.current) return;
-    picking.current = true;
-    import("../../api/tauri")
-      .then(({ pickFile }) => pickFile({ known: t("open-native-known"), all: t("open-show-all") }))
-      .then(
-        (path) => {
-          if (path === null) return;
-          if (pick === undefined) latest.current.open(path);
-          else pick(path);
-        },
-        (e: unknown) => setRejected({ error: asFailure(e), path: "" }),
-      )
-      .finally(() => {
-        picking.current = false;
-      });
   };
 
   // Gestionnaires lus par les abonnements, pris une fois : toujours ceux du dernier rendu.
@@ -365,15 +346,9 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     client.call("close", { session: id }).catch((e: unknown) => console.error("close failed", e));
   };
 
-  const showOpenDialog = (path = ""): void => {
-    if (native) pickNative();
-    else setDialog({ path });
-  };
+  const showOpenDialog = (path = ""): void => setDialog({ path });
   const showUrlDialog = (initial = ""): void => setUrlDialog({ initial });
-  const pickFile = (onPick: (path: string) => void, start = ""): void => {
-    if (native) pickNative(onPick);
-    else setDialog({ path: start, pick: onPick });
-  };
+  const pickFile = (onPick: (path: string) => void, start = ""): void => setDialog({ path: start, pick: onPick });
   const setInitSegment = async (init: string): Promise<void> => {
     const s = store.getState();
     const session = s.sessionId;
@@ -392,13 +367,19 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   ]);
 
   // Dialogue fermé sans autre cible du focus (l'élément d'origine a disparu avec l'écran) : bouton
-  // d'ouverture.
+  // d'ouverture. Sauf après un choix de fichier (« Parcourir… ») : son bouton, resté à l'écran,
+  // reprend le focus quand l'écran redevient actif (`restoreFocus`).
   const wasModal = useRef(false);
+  const lastPick = useRef(false);
   useEffect(() => {
-    if (wasModal.current && !modal && (document.activeElement === null || document.activeElement === document.body)) {
+    if (dialog !== null) lastPick.current = dialog.pick !== undefined;
+  }, [dialog]);
+  useEffect(() => {
+    if (wasModal.current && !modal && !lastPick.current && (document.activeElement === null || document.activeElement === document.body)) {
       focusOpenButton();
     }
     wasModal.current = modal;
+    if (!modal) lastPick.current = false;
   }, [modal]);
 
   // Ouverture en cours : réponse attendue, ou session rendue mais pas encore vue (ou `opening`) ;
@@ -427,6 +408,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       {dialog !== null && (
         <FileBrowser
           initialPath={dialog.path}
+          purpose={dialog.pick === undefined ? "open" : "pick-init"}
           onOpen={(p) => {
             const pick = dialog.pick;
             if (pick === undefined) open(p);

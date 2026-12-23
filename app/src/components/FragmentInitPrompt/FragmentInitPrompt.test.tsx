@@ -225,6 +225,26 @@ describe("fragment init prompt", () => {
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
   });
 
+  test("browse opens our file browser in pick mode: own title, hint and Choose button", async () => {
+    covers("UI.MP4.FRAG.01", "UI.OPEN.01");
+    setup();
+    await waitFor(() => expect(card()).toBeInTheDocument());
+    fireEvent.keyDown(document.body, ctrlI);
+    await screen.findByRole("textbox", { name: "Chemin ou URL du segment d’initialisation" });
+    const browse = within(card()).getByRole("button", { name: "Parcourir…" });
+    browse.focus();
+    fireEvent.click(browse);
+    const dialog = await screen.findByTestId("open-dialog");
+    expect(within(dialog).getByText("Choisir le segment d’initialisation")).toBeInTheDocument();
+    expect(plain(dialog.textContent)).toContain("Segment d’initialisation du fragment ouvert");
+    expect(within(dialog).getByTestId("open-dlg-action")).toHaveTextContent("Choisir");
+    expect(within(dialog).queryByText("Ouvrir un fichier")).toBeNull();
+    // Échap : fermé, le focus revient à « Parcourir… ».
+    fireEvent.keyDown(dialog, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("open-dialog")).toBeNull());
+    expect(browse).toHaveFocus();
+  });
+
   test("ctrl+i opens the choice; an invalid url is refused before anything is sent", async () => {
     covers("UI.MP4.FRAG.01");
     const { setCalls } = setup();

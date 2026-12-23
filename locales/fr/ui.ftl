@@ -136,7 +136,7 @@ about-version-unknown = Version inconnue : l’hôte n’a pas répondu
 info-dlg-close-tip = Fermer cette fenêtre
 toolbar-label = Barre d’outils
 tb-open = Ouvrir…
-tb-open-tip = Ouvrir un fichier TS ou ES brut
+tb-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4 ou playlist HLS
 tb-recent = Récents
 tb-recent-tip = Rouvrir un fichier ouvert récemment
 tb-export = Exporter la vue
@@ -1305,14 +1305,13 @@ journal-fallback = Image { $pres } : { $reason }
 ## Accueil (Accueil.dc.html) et fichiers récents
 welcome-label = Accueil
 welcome-title = Ouvrir un fichier à analyser
-welcome-intro = Transport Stream ou flux élémentaire brut. Les fichiers de plusieurs Go s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.
+welcome-intro = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4 ou HLS. Les fichiers de plusieurs Go s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.
 welcome-open = Ouvrir un fichier…
-welcome-open-tip = Ouvrir un fichier TS ou ES brut
-welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv
+welcome-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4 ou playlist HLS
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8
 welcome-extensions-tip = Extensions reconnues ; pour une autre extension, le format est demandé à l’ouverture
 welcome-opening = Ouverture de { $path }…
 welcome-drop-hint = ou déposez un fichier ici
-open-native-known = Flux vidéo
 drop-extra = { $count ->
     [one] 1 autre fichier ignoré
    *[other] { $count } autres fichiers ignorés
@@ -1333,6 +1332,12 @@ welcome-mod-ts-tip = ISO/IEC 13818-1
 welcome-mod-es = ES bruts
 welcome-mod-es-v = H.264/AVC · H.265/HEVC · MPEG-2 Video
 welcome-mod-es-tip = Flux élémentaires sans conteneur
+welcome-mod-mp4 = MP4 / MOV / fMP4
+welcome-mod-mp4-v = ISO BMFF, QuickTime, CMAF · fragment seul
+welcome-mod-mp4-tip = ISO/IEC 14496-12 et 14496-14 ; arbre des boîtes, pistes, fragments et contrôles de conformité
+welcome-mod-hls = HLS
+welcome-mod-hls-v = playlist locale ou URL · segments TS et fMP4
+welcome-mod-hls-tip = RFC 8216 ; variantes, segments, manifeste et contrôle des playlists
 welcome-mod-audio = Audio
 welcome-mod-audio-v = AAC, AC-3/E-AC-3, MPEG Audio : détection
 welcome-mod-audio-tip = Flux audio reconnus et découpés en trames ; pas d’analyse audio détaillée
@@ -1371,12 +1376,16 @@ recent-row-tip = { $path } — Entrée pour l’ouvrir
 
 ## Fenêtre d'ouverture (navigation dans le disque local, saisie du chemin, autocomplétion)
 open-dlg-title = Ouvrir un fichier
-open-dlg-hint = Transport Stream ou flux élémentaire brut. Double-clic ou Entrée pour ouvrir un fichier ou entrer dans un dossier ; Retour arrière remonte au dossier parent.
+open-dlg-hint = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4 ou playlist HLS. Double-clic ou Entrée pour ouvrir un fichier ou entrer dans un dossier ; Retour arrière remonte au dossier parent.
 open-dlg-suggestions = Entrées du dossier
 open-dlg-completion-failed = Propositions indisponibles : saisir le chemin complet.
 open-dlg-open = Ouvrir
 open-dlg-open-tip = Ouvrir le fichier choisi, ou le chemin saisi (Entrée)
 open-dlg-cancel-tip = Fermer ce dialogue sans rien ouvrir (Échap)
+open-dlg-title-init = Choisir le segment d’initialisation
+open-dlg-hint-init = Segment d’initialisation du fragment ouvert (init.mp4, moov sans échantillons). Double-clic ou Entrée pour le choisir ou entrer dans un dossier ; Retour arrière remonte au dossier parent.
+open-dlg-choose = Choisir
+open-dlg-choose-tip = Désigner le fichier choisi, ou le chemin saisi, comme segment d’initialisation du fragment, sans l’ouvrir (Entrée)
 open-crumbs-label = Dossier courant
 open-crumb-tip = Aller au dossier { $path }
 open-places-label = Raccourcis

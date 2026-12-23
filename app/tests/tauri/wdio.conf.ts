@@ -60,7 +60,10 @@ interface Setup {
   file?: string | { copyOf: string; as: string };
   /** Contenu de `settings.toml` (réglages lus au démarrage du moteur). */
   settings?: string;
-  /** Fichier rendu par le dialogue d'ouverture (`MA_TEST_DIALOG`), nom du corpus généré. */
+  /**
+   * Fichier ouvert par notre fenêtre d'ouverture (`openByDialog`), nom du corpus généré ; aussi
+   * posé dans `MA_TEST_DIALOG` pour la commande native `open_dialog` (que l'interface n'appelle plus).
+   */
   dialog?: string;
   /** Interface servie : `dist` (défaut) ou `dist-mock` (même application, pseudo-langue en plus). */
   build?: "dist" | "dist-mock";
@@ -86,7 +89,7 @@ const SETUPS: Record<string, Setup> = {
   "image.e2e.ts": { file: "bars_8bit.ts" },
   // Corpus HLS servi par `test-http-server`, ouvert par son URL dans le test.
   "hls.e2e.ts": {},
-  // MP4 local (commande), par URL et CMAF servis par `test-http-server` ; fragment seul par le dialogue.
+  // MP4 local (commande), par URL et CMAF servis par `test-http-server` ; fragment seul par la fenêtre d'ouverture.
   "mp4.e2e.ts": { file: "mp4_h264_aac.mp4", dialog: "frag_lone.m4s" },
   "workspace.e2e.ts": { file: "ts_cbr25.ts" },
 };

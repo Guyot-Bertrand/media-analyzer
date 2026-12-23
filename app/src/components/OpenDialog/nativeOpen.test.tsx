@@ -1,11 +1,13 @@
-// Ouverture dans l'application à fenêtre (M6b) : dialogue natif, fichier de la commande, 2e
-// commande, dépôt de fichiers et surlignage de la zone (UI.WELCOME.01).
+// Ouverture dans l'application à fenêtre (M6b) : notre fenêtre d'ouverture (plus de dialogue natif,
+// revue finale de M8b), fichier de la commande, 2e commande, dépôt de fichiers et surlignage de la
+// zone (UI.WELCOME.01).
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import type { Host } from "../../api/types";
+import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { fakeHost, renderWithApp } from "../../test/render";
@@ -33,13 +35,12 @@ function tauriHost(files: Record<string, boolean> = {}): Host {
 }
 
 /** Commandes de l'application simulées ; `calls` garde ce qu'elles ont reçu. */
-function ipc(replies: { open_dialog?: string | null; take_initial_path?: (string | null)[] } = {}): [string, unknown][] {
+function ipc(replies: { take_initial_path?: (string | null)[] } = {}): [string, unknown][] {
   const calls: [string, unknown][] = [];
   const initial = [...(replies.take_initial_path ?? [])];
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args]);
-      if (cmd === "open_dialog") return replies.open_dialog ?? null;
       if (cmd === "take_initial_path") return initial.shift() ?? null;
       return null;
     },
@@ -61,28 +62,18 @@ async function subscribed(calls: [string, unknown][]): Promise<void> {
 }
 
 describe("native open", () => {
-  test("open_uses_native_dialog_in_tauri", async () => {
-    const calls = ipc({ open_dialog: "/data/é a.ts" });
+  test("open_uses_our_file_browser_in_tauri", async () => {
+    // Une seule fenêtre d'ouverture, la nôtre, dans l'application à fenêtre aussi (revue finale de
+    // M8b, demande du porteur) : aucun dialogue natif.
+    covers("UI.OPEN.01");
+    const calls = ipc();
     const { transport } = renderTauri(tauriHost());
+    await subscribed(calls);
     fireEvent.click(screen.getByTestId("welcome-open"));
-    await waitFor(() => expect(opened(transport)).toEqual([{ path: "/data/é a.ts" }]));
-    expect(calls.find(([c]) => c === "open_dialog")?.[1]).toEqual({
-      known: "Flux vidéo",
-      all: "Tous les fichiers",
-    });
-    expect(screen.queryByTestId("open-dialog")).toBeNull();
-  });
-
-  test("native dialog cancelled opens nothing", async () => {
-    const calls = ipc({ open_dialog: null });
-    const { transport } = renderTauri(tauriHost());
-    fireEvent.click(screen.getByTestId("welcome-open"));
-    await waitFor(() => expect(calls.some(([c]) => c === "open_dialog")).toBe(true));
-    await act(async () => {
-      await Promise.resolve();
-    });
+    expect(screen.getByTestId("open-dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("open-dlg-action")).toHaveTextContent("Ouvrir");
+    expect(calls.some(([c]) => c === "open_dialog")).toBe(false);
     expect(opened(transport)).toEqual([]);
-    expect(screen.queryByTestId("open-dialog")).toBeNull();
   });
 
   test("open_uses_file_browser_in_browser_mode", () => {

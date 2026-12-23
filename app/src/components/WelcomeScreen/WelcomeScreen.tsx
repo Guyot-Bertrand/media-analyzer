@@ -1,6 +1,6 @@
 // Écran d'accueil (Accueil.dc.html, UI.WELCOME.01), affiché sans fichier ouvert : barre de titre
-// (sans fichier), ouverture d'un fichier (dialogue de saisie du chemin, ou natif dans l'application à
-// fenêtre ; la zone sert aussi au dépôt d'un fichier quand l'hôte sait en recevoir, `Host.canDropFiles`,
+// (sans fichier), ouverture d'un fichier (notre fenêtre d'ouverture, dans le navigateur comme dans
+// l'application à fenêtre ; la zone sert aussi au dépôt d'un fichier quand l'hôte sait en recevoir, `Host.canDropFiles`,
 // surlignée pendant le survol), extensions reconnues,
 // fichiers récents (taille, chemin, date, état du fichier), formats et analyses disponibles, barre
 // d'état. L'ouverture en cours d'un fichier y est dite jusqu'à l'écran principal.
@@ -24,7 +24,7 @@ import "./WelcomeScreen.css";
 
 /** Rubriques du panneau « Formats et analyses disponibles » (clés `welcome-mod-*`). */
 const MODULES: readonly { title: string; items: readonly string[] }[] = [
-  { title: "welcome-formats-containers", items: ["ts", "es", "audio"] },
+  { title: "welcome-formats-containers", items: ["ts", "es", "mp4", "hls", "audio"] },
   { title: "welcome-formats-analyses", items: ["structure", "tr", "syntax", "image", "report"] },
 ];
 

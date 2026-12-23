@@ -136,7 +136,7 @@ about-version-unknown = Unknown version: the host did not answer
 info-dlg-close-tip = Close this window
 toolbar-label = Toolbar
 tb-open = Open…
-tb-open-tip = Open a TS or raw ES file
+tb-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4 or HLS playlist
 tb-recent = Recent files
 tb-recent-tip = Reopen a recently opened file
 tb-export = Export current view
@@ -1305,14 +1305,13 @@ journal-fallback = Picture { $pres }: { $reason }
 ## Accueil (Accueil.dc.html) et fichiers récents
 welcome-label = Home
 welcome-title = Open a file to analyze
-welcome-intro = Transport Stream or raw elementary stream. Multi-GB files open at once: indexing goes on in the background.
+welcome-intro = Transport Stream, raw elementary stream, MP4/MOV/fMP4 or HLS. Multi-GB files open at once: indexing goes on in the background.
 welcome-open = Open a file…
-welcome-open-tip = Open a TS or raw ES file
-welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv
+welcome-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4 or HLS playlist
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8
 welcome-extensions-tip = Recognized extensions; for any other extension, the format is asked when opening
 welcome-opening = Opening { $path }…
 welcome-drop-hint = or drop a file here
-open-native-known = Video streams
 drop-extra = { $count ->
     [one] 1 other file ignored
    *[other] { $count } other files ignored
@@ -1333,6 +1332,12 @@ welcome-mod-ts-tip = ISO/IEC 13818-1
 welcome-mod-es = Raw ES
 welcome-mod-es-v = H.264/AVC · H.265/HEVC · MPEG-2 Video
 welcome-mod-es-tip = Elementary streams without a container
+welcome-mod-mp4 = MP4 / MOV / fMP4
+welcome-mod-mp4-v = ISO BMFF, QuickTime, CMAF · lone fragment
+welcome-mod-mp4-tip = ISO/IEC 14496-12 and 14496-14; box tree, tracks, fragments and conformance checks
+welcome-mod-hls = HLS
+welcome-mod-hls-v = local playlist or URL · TS and fMP4 segments
+welcome-mod-hls-tip = RFC 8216; variants, segments, manifest and playlist checks
 welcome-mod-audio = Audio
 welcome-mod-audio-v = AAC, AC-3/E-AC-3, MPEG Audio: detection
 welcome-mod-audio-tip = Audio streams recognized and split into frames; no detailed audio analysis
@@ -1371,12 +1376,16 @@ recent-row-tip = { $path } — Enter to open it
 
 ## Fenêtre d'ouverture (navigation dans le disque local, saisie du chemin, autocomplétion)
 open-dlg-title = Open a file
-open-dlg-hint = Transport Stream or raw elementary stream. Double-click or Enter to open a file or enter a folder; Backspace goes up to the parent folder.
+open-dlg-hint = Transport Stream, raw elementary stream, MP4/MOV/fMP4 or HLS playlist. Double-click or Enter to open a file or enter a folder; Backspace goes up to the parent folder.
 open-dlg-suggestions = Folder entries
 open-dlg-completion-failed = Suggestions unavailable: type the full path.
 open-dlg-open = Open
 open-dlg-open-tip = Open the chosen file, or the typed path (Enter)
 open-dlg-cancel-tip = Close this dialog without opening anything (Esc)
+open-dlg-title-init = Choose the initialization segment
+open-dlg-hint-init = Initialization segment of the open fragment (init.mp4, a moov without samples). Double-click or Enter to choose it or enter a folder; Backspace goes up to the parent folder.
+open-dlg-choose = Choose
+open-dlg-choose-tip = Designate the chosen file, or the typed path, as the fragment’s initialization segment, without opening it (Enter)
 open-crumbs-label = Current folder
 open-crumb-tip = Go to folder { $path }
 open-places-label = Shortcuts

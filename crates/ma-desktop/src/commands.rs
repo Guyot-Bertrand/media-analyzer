@@ -114,9 +114,9 @@ pub struct HostInfo {
 /// Extensions proposées par le filtre du dialogue d'ouverture (celles de `OPENABLE_EXTENSIONS`
 /// de l'interface), en minuscules et en majuscules (les motifs de GTK tiennent compte de la
 /// casse).
-const OPENABLE: [&str; 14] = [
+const OPENABLE: [&str; 22] = [
     "ts", "m2ts", "mts", "tts", "trp", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "mpv",
-    "es",
+    "es", "mp4", "mov", "m4a", "m4v", "m4s", "cmfv", "cmfa", "m3u8",
 ];
 
 /// Gestionnaire des commandes.

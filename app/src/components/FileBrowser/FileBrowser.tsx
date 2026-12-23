@@ -4,6 +4,9 @@
 // au centre la liste triable (`FileList`), filtrée par défaut sur les formats ouvrables (cases
 // « Tous les fichiers », « Fichiers cachés », gardées dans les préférences). Focus piégé, rendu à
 // l'élément d'origine à la fermeture.
+//
+// `purpose` : « open » ouvre le fichier choisi ; « pick-init » le choisit sans l'ouvrir (segment
+// d'initialisation d'un fragment, « Parcourir… ») : titre, aide et bouton « Choisir » propres.
 import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DirEntry } from "../../api/types";
@@ -44,16 +47,20 @@ const NO_EXTENSIONS: Readonly<Record<string, unknown>> = {};
 
 export function FileBrowser({
   initialPath = "",
+  purpose = "open",
   onOpen,
   onClose,
 }: {
   /** Chemin de départ (celui d'un échec, à corriger) : la fenêtre part de son dossier. */
   initialPath?: string;
+  /** Ouvrir le fichier choisi, ou le choisir comme segment d'initialisation (sans l'ouvrir). */
+  purpose?: "open" | "pick-init";
   onOpen: (path: string) => void;
   onClose: () => void;
 }): JSX.Element {
   useModal();
   const t = useT();
+  const pick = purpose === "pick-init";
   const store = useAppStore();
   const id = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -143,10 +150,10 @@ export function FileBrowser({
         onKeyDown={onKeyDown}
       >
         <span id={`${id}-title`} className="fb-title">
-          {t("open-dlg-title")}
+          {t(pick ? "open-dlg-title-init" : "open-dlg-title")}
         </span>
         <span id={`${id}-hint`} className="fb-hint">
-          {t("open-dlg-hint")}
+          {t(pick ? "open-dlg-hint-init" : "open-dlg-hint")}
         </span>
         <PathField
           value={value}
@@ -236,9 +243,9 @@ export function FileBrowser({
               {t("action-cancel")}
             </button>
           </Tooltip>
-          <Tooltip content={t("open-dlg-open-tip")}>
-            <button type="button" className="button button-primary" onClick={openChosen}>
-              {t("open-dlg-open")}
+          <Tooltip content={t(pick ? "open-dlg-choose-tip" : "open-dlg-open-tip")}>
+            <button type="button" className="button button-primary" data-testid="open-dlg-action" onClick={openChosen}>
+              {t(pick ? "open-dlg-choose" : "open-dlg-open")}
             </button>
           </Tooltip>
         </div>
