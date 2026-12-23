@@ -1,7 +1,7 @@
 # Mesures de M8b : MP4, MOV, fMP4 et CMAF
 
-> Spec : `docs/superpowers/specs/2026-12-19-m8-ott-mp4-design.md` (critères de performance du MP4). Plan : `docs/superpowers/plans/2026-12-21-m8b-mp4.md` (Tâche 21). Branche `feat/m8b`, commit mesuré : 475c80f (campagne retenue, la 3e ; les deux premières au §4).
-> Date : 2026-12-23.
+> Spec : `docs/superpowers/specs/2026-12-19-m8-ott-mp4-design.md` (critères de performance du MP4). Plan : `docs/superpowers/plans/2026-12-21-m8b-mp4.md` (Tâche 21). Branche `feat/m8b`. Commits mesurés : 475c80f pour le §2 (3e campagne ; les deux premières au §4) ; 9785697 pour la campagne complète d'avant fusion (§3, après la vague de correction finale).
+> Dates : 2026-12-23 ; 2026-12-24 pour le §3.
 > Machine : celle de `14-mesures-m7.md` (Intel NUC, i7-10710U, 31 Gio, Ubuntu 24.04, noyau 6.8.0-155, Comet Lake UHD, VA-API), **machine de bureau partagée** : la charge est relevée, jamais corrigée par une reprise.
 
 ## 1. Méthode
@@ -64,11 +64,66 @@ Coût avant la 1re image d'un film au budget maximal : **environ 0,23 s** (estim
 
   Médianes : 1re image **42,8 ms** (tenu) ; indexation 65,5 contre 630,8 ms, **10,4 %** (< 10 % : **échoué**). Une mesure intermédiaire au commit 39b96fb (avec le schéma en transaction ; charge 4,6 / 4,1 / 3,5) donnait 43,4 ms et 11,5 % (77,2 contre 669,9 ms).
 
-`target/measure/results.json` ne garde plus que cette mesure : une passe `--only` sur un autre commit remplace le fichier. Les résultats de la campagne complète du §3 (commit 475c80f) n'y sont plus, et le code a changé depuis. Une campagne complète est à refaire après la vague de correction finale de la branche.
+`target/measure/results.json` ne garde plus que cette mesure : une passe `--only` sur un autre commit remplace le fichier. Les résultats de la campagne complète de 475c80f (§4.1) n'y sont plus, et le code a changé depuis. La campagne complète d'avant fusion (§3, commit 9785697) remplace le fichier.
 
 **Bilan** : cinq mesures entre 10,4 et 12,8 %, une exécution isolée à 9,6 %. Le seuil n'est pas tenu ; PERF.MP4.OPEN.01 reste `validated`. Ce qui reste : environ 35 ms fixes (création de la base temporaire, pistes, contrôle du `moov`, communs à toute ouverture) et environ 30 ms pour les 5 750 têtes ; sur un fichier de cette taille, la part fixe seule fait déjà 5,5 % de l'indexation du TS.
 
-## 3. Campagne complète : exigences du MVP et de M8a (commit 475c80f)
+## 3. Campagne complète avant fusion (commit 9785697)
+
+Ruling 49 : campagne complète refaite après la vague de correction finale (16 commits) et les correctifs de la CI d'avant fusion, au commit 9785697, sur une copie propre (`dirty` faux). Commande : `timeout 7200 cargo xtask measure` (sans `--only`), 13 exigences de niveau `measure`. Méthode du §1, inchangée : fenêtre sous Xvfb (1920 × 1080), puis banc du moteur, 3 exécutions entrelacées, médiane, charge relevée, aucune reprise pour cause de charge. Résultats : `target/measure/results.json` (42 valeurs, date 2026-12-23T23:17:16Z).
+
+### 3.1 MP4, fMP4 et CMAF (banc du moteur)
+
+| Exigence | Critère | Valeur | Seuil | Verdict |
+|---|---|---|---|---|
+| PERF.MP4.OPEN.01 | `mp4_long` 1re image (médiane de 3) | 45,3 ms | < 1 000 ms | tenu |
+| PERF.MP4.OPEN.01 | `mp4_long` indexation, en % de celle de `ts_cbr25_loop` (médianes de 3) | **11,1 %** (72,8 contre 657,0 ms) | < 10 % | **échoué** |
+| PERF.MP4.NAV.01 | `mp4_long` sauts p95 | 32,2 ms | < 500 ms | tenu |
+| PERF.MP4.NAV.01 | `mp4_long` pas avant p95 | 2,9 ms | < 100 ms | tenu |
+| PERF.MP4.NAV.01 | `mp4_long` pas arrière p95 ; max | 3,4 ms ; 34,8 ms | < 100 ms ; < 250 ms | tenu |
+| PERF.MP4.NAV.01 | `hls_cmaf` v0 sauts p95 (segments en cache) | 10,6 ms | < 500 ms | tenu |
+| PERF.MP4.NAV.01 | `hls_cmaf` v0 pas avant p95 | 0,5 ms | < 100 ms | tenu |
+| PERF.MP4.NAV.01 | `hls_cmaf` v0 pas arrière p95 ; max | 0,7 ms ; 12,2 ms | < 100 ms ; < 250 ms | tenu |
+
+| Tour (charge à 1 min) | `mp4_long` 1re image / index | `ts_cbr25_loop` 1re image / index | rapport | `hls_cmaf` v0 1re image / index |
+|---|---|---|---|---|
+| 1 (8,1) | 46,1 / 685,6 ms | 140,6 / 1 025,5 ms | 66,9 % | 33,0 / 33,0 ms |
+| 2 (6,85) | 38,0 / 63,0 ms | 149,3 / 657,0 ms | 9,6 % | 34,1 / 34,1 ms |
+| 3 (6,3) | 45,3 / 72,8 ms | 150,1 / 647,6 ms | 11,2 % | 33,4 / 33,4 ms |
+
+Décodage matériel (VA-API) dans les 9 exécutions. Comme au §2, le 1er tour suit le banc de la fenêtre et ses deux indexations sont lentes ; la médiane l'écarte. Indexation : 11,1 %, sixième mesure entre 10,4 et 12,8 % ; le tour 2 seul passe sous le seuil (9,6 %). **PERF.MP4.OPEN.01 reste `validated`** (§2.2). PERF.MP4.NAV.01 est tenu dans tous ses critères (`implemented`, couvert par la mesure).
+
+### 3.2 Exigences du MVP et de M8a (banc de la fenêtre)
+
+| Exigence | Critère | Valeur | Seuil | Verdict |
+|---|---|---|---|---|
+| PERF.OPEN.01 | `uhd_big` 1re image max (cache froid) | 382 ms | < 2 000 ms | tenu |
+| PERF.OPEN.01 | saut au-delà de l'index, échecs | **1** | < 1 | **échoué** |
+| PERF.SEEK.01 | `uhd_big` sauts p95 ; images fausses | 371 ms ; 0 | < 500 ms ; < 1 | tenu |
+| PERF.SEEK.01 | sauts p95, décodage logiciel | 610 ms | publié | publié |
+| PERF.STEP.01 | pas avant p95 ; images fausses ; à 100 % p95 | 70 ms ; 0 ; 79 ms | < 100 ms ; < 1 ; < 100 ms | tenu |
+| PERF.STEP.02 | pas arrière p95 ; max ; images fausses | **101 ms** ; 162 ms ; 0 | < 100 ms ; < 250 ms ; < 1 | **échoué** (p95) |
+| PERF.XFER.01 | octets par image max (Ajusté) ; transferts pleine résolution | 0,7 Mo ; 0 | < 4 Mo ; < 1 | tenu |
+| PERF.MEM.01 | pic RSS | 1 340,0 Mo | < 2 000 Mo | tenu |
+| PERF.NET.01 | NFS à 5 ms : 1re image, sauts, troncature | — | — | **manquant** |
+| PERF.JOB.01 | réponse p95 pendant l'indexation ; pendant l'analyse (matériel) | 30 ms ; 59 ms | < 100 ms | tenu |
+| PERF.JOB.01 | annulation max ; résultats partiels illisibles | 120 ms ; 0 | < 500 ms ; < 1 | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'indexation (logiciel) | 67 ms | < 100 ms | tenu |
+| PERF.JOB.01 | réponse p95 pendant l'analyse (logiciel) | **102 ms** | < 100 ms | **échoué** |
+| RPT.SCALE.01 | rapport de 5 millions de messages : affichage ; fin ; hausse mémoire | 73 ms ; 48 ms ; 69,8 Mo | < 1 000 ms ; < 1 000 ms ; < 200 Mo | tenu |
+| PERF.OTT.OPEN.01 | arbre des 5 variantes max ; réponse de l'arbre p95 | 245 ms ; 27 ms | < 2 000 ms ; publié | tenu |
+| PERF.OTT.SEEK.01 | saut hors cache p95 ; sans image ; pas en cache p95 ; saut en cache p95 | 298 ms ; 0 ; 77 ms ; 257 ms | < 1 000 ; < 1 ; < 100 ; < 500 ms | tenu |
+
+- **PERF.OPEN.01, saut au-delà de l'index : échoué, nouveau.** Le saut « Aller à » vers l'image 61 000 pendant l'indexation de `uhd_big` (cache froid, index `running` au saut) n'a donné ni refus, ni indicateur d'attente (`goto-pending`), ni image en 180 s : saut perdu sans message. Les quatre campagnes précédentes donnaient 0 échec. Charge à 1,2 avant la série : pas une affaire de charge. Une passe de diagnostic (`--only PERF.OPEN.01`, même commit, résultats non retenus, `results.json` de la campagne remis ensuite) donne 0 échec (attente signalée, image à 6,3 s). Défaut intermittent, non reproduit, de l'application ou du banc ; la vague de correction finale ne touche ni `GotoField`, ni `gotoWait`, ni `beginNavigation`. Deux chemins y perdent un saut sans message : session ou vidéo nulle au moment de l'Entrée, et attente remplacée par une autre navigation (`beginNavigation`). À analyser après la fusion.
+- **PERF.STEP.02 p95 : 101 ms, échoué de 1 ms.** Critère connu sensible à la charge (105 ms à la 1re campagne du §4, 94 et 91 ms ensuite).
+- **PERF.JOB.01, logiciel pendant l'analyse : échoué**, 102 ms (147, 155 et 150 ms aux campagnes précédentes ; 184 ms à M7).
+- **PERF.NET.01 manquant** : partage NFS non monté (montage privilégié, `cargo xtask measure --nfs-fstab-line`). Inchangé depuis M7.
+- Charge à 1 min : 10,8 au lancement (fin de la CI), 1,2 à 3,5 avant les séries de la fenêtre (garde `waitCalm` : aucune attente), 1,6 à 2,3 avant les séries en décodage logiciel, 8,1 / 6,85 / 6,3 avant les tours du banc du moteur. Aucune reprise.
+- Couverture par la mesure (`cargo xtask trace` avec les résultats de tests de la CI : 0 erreur, mesures valides pour HEAD) : exigences `implemented` de niveau `measure` couvertes, PERF.MP4.NAV.01, PERF.OTT.OPEN.01, PERF.OTT.SEEK.01, PERF.SEEK.01, PERF.MEM.01, PERF.XFER.01 et RPT.SCALE.01 ; **non couvertes** : PERF.OPEN.01 (saut au-delà de l'index perdu, ci-dessus) et PERF.NET.01 (NFS). `trace --release` : 14 erreurs, PERF.MP4.OPEN.01 (mesure en échec, `validated`) et MP4.DECL.01 à 06 (non implémentées).
+
+## 4. Campagnes précédentes, non retenues
+
+### 4.1 3e campagne, fenêtre (commit 475c80f)
 
 | Exigence | Critère | Valeur | Seuil | Verdict |
 |---|---|---|---|---|
@@ -93,7 +148,7 @@ Coût avant la 1re image d'un film au budget maximal : **environ 0,23 s** (estim
 - **PERF.JOB.01, logiciel pendant l'analyse : échoué** dans les trois campagnes (147, 155 puis 150 ms). Ce critère, comme PERF.STEP.02, est connu sensible à la charge de la machine partagée (`14-mesures-m7.md` §8 : 184 ms dans la campagne de M7). Pas de reprise pour cause de charge.
 - Charge à 1 min : 10,7 au lancement de la commande (fin d'une série de tests du pont), relevés ponctuels de 0,7 à 8,5 pendant les séries de la fenêtre (garde `waitCalm` : aucune attente signalée dans la sortie) ; 7,2 à 9,0 avant les tours du banc du moteur.
 
-## 4. Campagnes précédentes, non retenues
+### 4.2 1re et 2e campagnes
 
 **1re campagne (commit c608c2c).** Deux défauts du banc l'ont rendue incomplète, pas la charge :
 
@@ -122,4 +177,4 @@ Charge à 1 min avant les paires : 4,15 ; 3,82 ; 3,46. L'écart de la Tâche 7 n
 - HLS sur fMP4/CMAF (`EXT-X-MAP`), en plus du HLS sur TS de M8a ; événements `emsg` et ID3.
 - Ouverture par URL d'un fichier TS ou MP4 servi par un serveur sans `HEAD`, sans longueur, qui lit les plages sans les annoncer (`Accept-Ranges` absent), ou qui ne lit pas les plages (jusqu'à 64 Mio) : retour sur la 0.9.0, « Ressource trop grande pour être lue d'un bloc » pour un TS d'un serveur local. Un fichier de plus de 64 Mio sur un serveur qui ignore les plages (`python -m http.server`, par exemple) reste refusé ; le message propose de le télécharger.
 - MP4 dont des images ont le même instant de présentation (concaténations) : navigation sans « Image non identifiable ».
-- Mesures : campagne complète refaite (§3), absente de la 0.9.0.
+- Mesures : campagne complète refaite avant la fusion (§3, commit 9785697), absente de la 0.9.0. Hors seuil : indexation du MP4 à 11,1 % de celle du TS (< 10 % visé, PERF.MP4.OPEN.01 reste `validated`), PERF.STEP.02 p95 à 101 ms, PERF.JOB.01 en décodage logiciel pendant l'analyse à 102 ms, un saut au-delà de l'index perdu sans message (PERF.OPEN.01, intermittent, à analyser) ; PERF.NET.01 non mesuré (NFS).
