@@ -835,6 +835,13 @@ fn init_with_big_box_before_moov_not_loaded() {
     assert_eq!(cut.len(), 1, "{msgs:?}");
     assert_eq!(param(cut[0], "segment"), Some(&Param::UInt(3)));
     assert_eq!(param(cut[0], "limit"), Some(&Param::UInt(limit)));
+    // Boîtes lues ensemble et leur taille totale (pas celle du seul `moov`).
+    assert_eq!(
+        param(cut[0], "box"),
+        Some(&Param::Text("ftyp+free+moov".into()))
+    );
+    let total = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(param(cut[0], "size"), Some(&Param::UInt(total)));
     assert_eq!(frames(&*m), HLS_CMAF_FRAMES);
     m.close();
 }

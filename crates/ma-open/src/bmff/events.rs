@@ -264,6 +264,11 @@ impl Mp4Events {
         }
     }
 
+    /// Événements relevés jusqu'ici (lignes comptées par la borne de l'espace de travail).
+    pub(crate) fn admitted(&self) -> u64 {
+        self.count
+    }
+
     /// Vidéo de référence.
     pub(crate) fn reference(&self) -> Option<u32> {
         self.reference

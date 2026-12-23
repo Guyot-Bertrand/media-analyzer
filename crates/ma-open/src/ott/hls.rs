@@ -25,7 +25,7 @@ use ma_core::{Alignment, Family, Message, MessageSink, Param, Progress, Severity
 use ma_hls::{Finding, Key, KeyMethod, MasterPlaylist, MediaPlaylist, Playlist, RenditionKind};
 use ma_io::{HeadError, IoError, NetErrorKind, PROBE_BYTES, ReadAt, Source};
 use ma_net::MAX_TEXT_BYTES;
-use ma_store::{Store, StoreError};
+use ma_store::{Store, StoreError, Workspace};
 use ma_ts::detect_format;
 use url::Url;
 
@@ -987,10 +987,9 @@ pub(crate) fn open_variant(
         let extras = BmffExtras {
             ott: ott(Some(Arc::clone(&table))),
             session: input.cancel,
-            workspace: input.workspace,
             soft_boundaries: soft_boundaries(&table, before),
         };
-        return open_fmp4(src, &table, extras, store, bmff);
+        return open_fmp4(src, &table, (input.workspace, extras), store, bmff);
     }
     let kind = probe_variant(&src, &table)?;
     let extras = TsExtras {
@@ -1100,13 +1099,13 @@ fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKi
 fn open_fmp4(
     src: SegmentedSource,
     table: &SegmentTable,
-    extras: BmffExtras,
+    (workspace, extras): (Arc<Workspace>, BmffExtras),
     store: Arc<Store>,
     bmff: &BmffReader,
 ) -> Result<Box<dyn MediaFile>, OpenError> {
     let (head, kind) = probe_bmff(&src, table)?;
-    let src = Source::Segmented(Arc::new(src));
-    let media = BmffMedia::start_with(src, head, kind, store, bmff, Some(extras));
+    let src = (Source::Segmented(Arc::new(src)), head);
+    let media = BmffMedia::start_with(src, kind, store, bmff, (Some(workspace), Some(extras)));
     Ok(Box::new(media))
 }
 

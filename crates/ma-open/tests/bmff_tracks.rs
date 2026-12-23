@@ -696,3 +696,43 @@ fn complete_during_indexing_is_final() {
         assert_eq!(t.units, units, "image {k}");
     }
 }
+
+/// Borne de l'espace de travail sur un MP4 (parité avec le TS) : les unités audio comptent comme
+/// les images (fichier sans vidéo, ou à très peu d'images) ; atteinte, l'indexation s'arrête avec
+/// `store-workspace-full` et la fin `WorkspaceFull`.
+#[ma_trace::covers("WORK.MAX.01")]
+#[test]
+fn workspace_full_stops_mp4_index_on_audio_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("audio.m4a", vec![aac_track(2, 20_000, Vec::new())]),
+        (
+            "few_frames.mp4",
+            vec![video_track(1, Vec::new()), aac_track(2, 20_000, Vec::new())],
+        ),
+    ];
+    for (name, tracks) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, build(&spec(tracks))).unwrap();
+        let ws = workspace();
+        ws.set_max_bytes(Some(1));
+        let m = registry()
+            .open(
+                Location::File(path),
+                Arc::new(FsResolver),
+                &ws,
+                StoreOptions::default(),
+            )
+            .unwrap();
+        let end = wait_end(&*m);
+        assert!(
+            matches!(end, Err(OpenError::WorkspaceFull)),
+            "{name} : {end:?}"
+        );
+        let n = units(&*m, 2).len();
+        assert!(n < 20_000, "{name} : {n} unités");
+        let msgs = messages(&*m);
+        assert_eq!(with_id(&msgs, "store-workspace-full").len(), 1, "{name}");
+        m.close();
+    }
+}

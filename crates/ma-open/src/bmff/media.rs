@@ -211,6 +211,15 @@ fn finding_message(f: &Finding, declared: &HashSet<u32>) -> Message {
     to_message(f, None, None, declared)
 }
 
+/// Init rencontré devant un fragment : début, offset et fin du `moov`, boîtes lues (de premier
+/// niveau, `ftyp+free+moov`…).
+struct InitAt {
+    start: u64,
+    moov_at: u64,
+    moov_end: u64,
+    boxes: String,
+}
+
 /// Segment de variante en cours de lecture des fragments.
 struct SegCursor {
     /// Rang du segment (`None` : fichier, ou aucun encore).
@@ -826,18 +835,23 @@ struct Pass<'a> {
     /// Événements MP4 (`emsg`, `emib`, [`super::events`]) et date de leur dernière écriture.
     events: Mp4Events,
     events_written: Instant,
-    /// Variante : borne de l'espace de travail (`WORK.MAX.01`).
+    /// Borne de l'espace de travail (`WORK.MAX.01`), contrôlée à chaque point de contrôle.
     guard: Option<WorkspaceGuard>,
+    /// Unités des pistes non vidéo écrites (lignes comptées par la borne).
+    units_written: u64,
     /// Variante : début de chaque segment qui touche un segment reconstitué (HLS.RECON.06).
     soft: Arc<[u64]>,
     /// Pistes d'un nouvel init absentes du film, déjà signalées (une fois chacune).
     unknown_tracks: HashSet<u32>,
 }
 
-/// Borne de l'espace de travail d'une variante fMP4 (`WORK.MAX.01`, comme `IndexGuard` du TS) :
-/// `Workspace::over_budget` dès la 1re image publiée, puis toutes les [`GUARD_ENTRIES`] images
-/// publiées et au plus tard tous les [`GUARD_BYTES`] octets lus ; vraie, la passe s'arrête comme
-/// par une annulation avec `store-workspace-full`, et sa fin est `OpenError::WorkspaceFull`.
+/// Borne de l'espace de travail d'un MP4 ou d'une variante fMP4 (`WORK.MAX.01`, comme
+/// `IndexGuard` du TS), contrôlée à chaque point de contrôle de la passe ([`Pass::check`] :
+/// boucles des fragments, des vidéos, des autres pistes, des événements, passes de clôture) :
+/// `Workspace::over_budget` dès la 1re ligne écrite, puis toutes les [`GUARD_ENTRIES`] lignes
+/// (images publiées, unités des autres pistes, événements relevés) et au plus tard tous les
+/// [`GUARD_BYTES`] octets lus ; vraie, la passe s'arrête comme par une annulation avec
+/// `store-workspace-full`, et sa fin est `OpenError::WorkspaceFull`.
 pub(crate) struct WorkspaceGuard {
     pub(crate) workspace: Arc<Workspace>,
     /// Borne atteinte : partagé avec le média (fin d'indexation `WorkspaceFull`).
@@ -846,7 +860,7 @@ pub(crate) struct WorkspaceGuard {
     next_bytes: u64,
 }
 
-/// Images publiées entre deux contrôles de la borne de l'espace de travail.
+/// Lignes écrites entre deux contrôles de la borne de l'espace de travail.
 const GUARD_ENTRIES: u64 = 4_096;
 /// Octets lus au plus entre deux contrôles de la borne.
 const GUARD_BYTES: u64 = 256 << 20;
@@ -863,14 +877,14 @@ impl WorkspaceGuard {
 }
 
 impl Pass<'_> {
-    fn check(&self) -> Result<(), IndexError> {
+    fn check(&mut self) -> Result<(), IndexError> {
         if self.index.store().is_discarded() {
             return Err(IndexError::Store(StoreError::Discarded));
         }
         if self.cancel.load(Ordering::Relaxed) {
             return Err(IndexError::Cancelled);
         }
-        Ok(())
+        self.budget()
     }
 
     /// Avancement en octets : échantillons traités rapportés à la taille du fichier.
@@ -1248,6 +1262,7 @@ impl Pass<'_> {
                     self.index.note_cut(f.row.pid, end);
                 }
                 self.done += n as u64;
+                self.units_written += n as u64;
                 self.index.store().put_units_with_segments(
                     units,
                     segs,
@@ -1604,24 +1619,32 @@ impl Pass<'_> {
             .map(|m| m.saturating_add(FOLLOW_LEAD));
         self.follow(followers, limit)?;
         self.index.advance(self.bytes_done());
-        self.budget(runs)
+        self.check()
     }
 
     /// Borne de l'espace de travail ([`WorkspaceGuard`]) : `Cancelled` quand elle est atteinte
     /// (message `store-workspace-full` émis).
-    fn budget(&mut self, runs: &[VideoRun<'_>]) -> Result<(), IndexError> {
+    fn budget(&mut self) -> Result<(), IndexError> {
+        let Some(g) = &self.guard else {
+            return Ok(());
+        };
         let done = self.bytes_done();
-        let entries: u64 = runs
+        // Lignes écrites : images publiées (index en mémoire), unités des autres pistes,
+        // événements relevés.
+        let frames: u64 = self
+            .index
+            .videos()
             .iter()
-            .map(|r| u64::from(self.index.published(r.tp.conf.track_id)))
+            .map(|&(id, _)| u64::from(self.index.published(id)))
             .sum();
+        let rows = frames + self.units_written + self.events.admitted();
+        if rows < g.next_entries && done < g.next_bytes {
+            return Ok(());
+        }
         let Some(g) = &mut self.guard else {
             return Ok(());
         };
-        if entries < g.next_entries && done < g.next_bytes {
-            return Ok(());
-        }
-        g.next_entries = entries.max(1) + GUARD_ENTRIES;
+        g.next_entries = rows.max(1) + GUARD_ENTRIES;
         g.next_bytes = done.saturating_add(GUARD_BYTES);
         if !g.workspace.over_budget() {
             return Ok(());
@@ -1631,6 +1654,8 @@ impl Pass<'_> {
         let m = Message::new(&ma_store::WORKSPACE_FULL, Severity::Error, Family::File, "")
             .param("max", Param::UInt(max));
         self.warn(m);
+        // Plus de contrôle : la passe s'arrête.
+        self.guard = None;
         Err(IndexError::Cancelled)
     }
 
@@ -1716,8 +1741,9 @@ impl Pass<'_> {
         bytes: &BmffBytes<'_>,
         from: u64,
         end: u64,
-    ) -> Result<Option<(u64, u64, u64)>, ReadError> {
+    ) -> Result<Option<InitAt>, ReadError> {
         let mut pos = from;
+        let mut boxes = String::new();
         for _ in 0..4 {
             let Some(h) = ma_bmff::read_header(bytes, pos, end)? else {
                 return Ok(None);
@@ -1727,8 +1753,20 @@ impl Pass<'_> {
             }
             match &h.kind {
                 b"moov" if Some(h.offset) == self.first_moov => return Ok(None),
-                b"moov" => return Ok(Some((from, h.offset, h.end().min(end)))),
-                b"ftyp" | b"free" | b"skip" => pos = h.end(),
+                b"moov" => {
+                    boxes.push_str("moov");
+                    return Ok(Some(InitAt {
+                        start: from,
+                        moov_at: h.offset,
+                        moov_end: h.end().min(end),
+                        boxes,
+                    }));
+                }
+                b"ftyp" | b"free" | b"skip" => {
+                    boxes.push_str(&ma_bmff::fourcc_text(h.kind));
+                    boxes.push('+');
+                    pos = h.end();
+                }
                 _ => return Ok(None),
             }
         }
@@ -1745,7 +1783,12 @@ impl Pass<'_> {
     /// (`mp4-init-change-track`). Les autres pistes prennent la ligne de temps du nouvel init.
     fn new_init(
         &mut self,
-        (start, moov_at, moov_end): (u64, u64, u64),
+        InitAt {
+            start,
+            moov_at,
+            moov_end,
+            boxes,
+        }: InitAt,
         segment: Option<u32>,
         (reader, checker): (&mut FragmentReader, &mut FragmentChecker),
         runs: &mut [VideoRun<'_>],
@@ -1763,10 +1806,11 @@ impl Pass<'_> {
                 Family::Mp4,
                 STRUCTURE_SUB,
             )
-            .param("box", Param::Text("moov".to_owned()))
+            // Boîtes lues ensemble (`ftyp+free+moov`…) et leur taille totale.
+            .param("box", Param::Text(boxes))
             .param("size", Param::UInt(size))
             .param("limit", Param::UInt(limits.max_box_bytes))
-            .at(moov_at);
+            .at(start);
             self.warn(with_segment(m, segment));
             return Ok(());
         }
@@ -2255,6 +2299,7 @@ fn run(
         events: Mp4Events::new(None),
         events_written: Instant::now(),
         guard: settings.guard,
+        units_written: 0,
         soft: settings.soft,
         unknown_tracks: HashSet::new(),
     };
@@ -2814,14 +2859,13 @@ pub struct BmffMedia {
 }
 
 /// Ce qu'une variante fMP4 donne en plus de sa ressource segmentée : partie OTT (sa table fait
-/// les discontinuités et la lecture segment par segment), jeton de la session, espace de travail
-/// (borne, `WORK.MAX.01`), limites qui touchent un segment reconstitué (HLS.RECON.06 : octet
+/// les discontinuités et la lecture segment par segment), jeton de la session, limites qui
+/// touchent un segment reconstitué (HLS.RECON.06 : octet
 /// virtuel de début de segment ; un défaut de continuité de fragments levé au 1er fragment d'un
 /// tel segment devient un avertissement marqué `reconstructed`).
 pub(crate) struct BmffExtras {
     pub(crate) ott: OttMedia,
     pub(crate) session: Arc<AtomicBool>,
-    pub(crate) workspace: Arc<Workspace>,
     pub(crate) soft_boundaries: Arc<[u64]>,
 }
 
@@ -2833,24 +2877,22 @@ impl BmffMedia {
         store: Arc<Store>,
         reader: &BmffReader,
     ) -> BmffMedia {
-        Self::start_with(input.source, input.head, kind, store, reader, None)
+        let ws = input.workspace;
+        Self::start_with((input.source, input.head), kind, store, reader, (ws, None))
     }
 
-    /// Comme [`Self::start`], sur la ressource `file` de tête `head` ; `extras` : variante d'un
-    /// manifeste.
+    /// Comme [`Self::start`], sur la ressource `file` de tête `head` ; `workspace` : espace de
+    /// travail dont la borne est surveillée ; `extras` : variante d'un manifeste.
     pub(crate) fn start_with(
-        file: Source,
-        head: Vec<u8>,
+        (file, head): (Source, Vec<u8>),
         kind: BmffKind,
         store: Arc<Store>,
         reader: &BmffReader,
-        extras: Option<BmffExtras>,
+        (workspace, extras): (Option<Arc<Workspace>>, Option<BmffExtras>),
     ) -> BmffMedia {
         let table = extras.as_ref().and_then(|x| x.ott.table.clone());
         let full = Arc::new(AtomicBool::new(false));
-        let guard = extras
-            .as_ref()
-            .map(|x| WorkspaceGuard::new(Arc::clone(&x.workspace), Arc::clone(&full)));
+        let guard = workspace.map(|w| WorkspaceGuard::new(w, Arc::clone(&full)));
         let soft = extras
             .as_ref()
             .map_or_else(|| Arc::from([]), |x| Arc::clone(&x.soft_boundaries));
