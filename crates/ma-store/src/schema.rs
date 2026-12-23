@@ -117,6 +117,14 @@ const EVENTS_SCHEMA: &str = "CREATE TABLE events(
 
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
+    // Une seule transaction : une validation (verrous et trames du WAL) au lieu d'une par
+    // instruction (environ 50), coût fixe de chaque ouverture (PERF.MP4.OPEN.01).
+    let tx = conn.unchecked_transaction()?;
+    create_in(&tx)?;
+    tx.commit()
+}
+
+fn create_in(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(TRACKS_SCHEMA)?;
     conn.execute_batch(EVENTS_SCHEMA)?;
     conn.execute_batch(
