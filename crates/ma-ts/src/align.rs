@@ -239,14 +239,15 @@ struct TsPicker<'a> {
 impl SegmentPicker for TsPicker<'_> {
     fn pick(
         &self,
-        _track: &TrackRow,
+        track: &TrackRow,
         facts: &TrackFacts,
         horizon: Option<TrackHorizon>,
         frame: &FrameSpan,
     ) -> Picked {
         debug_assert!(
             in_position_order(&facts.segs),
-            "segments de piste non croissants en position : {:?}",
+            "segments de la piste {:#x} non croissants en position : {:?}",
+            track.pid,
             facts.segs
         );
         let o = frame.offset;

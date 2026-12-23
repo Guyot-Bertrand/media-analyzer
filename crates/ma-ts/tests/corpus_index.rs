@@ -121,13 +121,31 @@ fn pres_pts(idx: &TsIndex, pid: u16) -> Vec<i64> {
     by_pres.into_iter().map(Option::unwrap).collect()
 }
 
-/// Noms du manifeste (lignes `name = "…"`).
+/// Valeur de la clé `key` (ligne `key = "…"`) d'un bloc `[[file]]` du manifeste.
+fn manifest_value<'a>(block: &'a str, key: &str) -> Option<&'a str> {
+    block.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix(key)?
+            .trim_start()
+            .strip_prefix("= \"")?
+            .strip_suffix('"')
+    })
+}
+
+/// Noms du manifeste (lignes `name = "…"`) des fichiers TS : conteneur déclaré par l'extension
+/// du fichier (`file = "….ts"`) ; les ES bruts, MP4/MOV/fMP4 (M8b) et sources HLS n'en sont
+/// pas.
 fn corpus_names() -> Vec<String> {
     let text = include_str!("../../../corpus/manifest.toml");
     text.split("[[file]]")
         .skip(1)
-        // Les ES bruts (feature `raw_es`) ne sont pas des TS.
-        .filter(|block| !block.contains("\"raw_es\""))
+        .filter(|block| {
+            manifest_value(block, "file").is_some_and(|f| {
+                std::path::Path::new(f)
+                    .extension()
+                    .is_some_and(|x| x == "ts")
+            })
+        })
         // Les fichiers à défauts injectés (`tr_injected`, M3) sont jugés par l'oracle TR 101 290
         // (attendus du manifeste), pas par ces contrôles d'indexation sur un TS sain.
         .filter(|block| !block.contains("\"tr_injected\""))
@@ -137,12 +155,7 @@ fn corpus_names() -> Vec<String> {
         // Les sources HLS (feature `hls`, M8a) sont des dossiers de segments servis par HTTP :
         // leurs segments sont indexés par le moteur OTT (`ma-engine`, e2e `hls.spec.ts`).
         .filter(|block| !block.contains("\"hls\""))
-        .filter_map(|block| {
-            let line = block
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("name = \""))?;
-            line.strip_suffix('"').map(str::to_owned)
-        })
+        .filter_map(|block| manifest_value(block, "name").map(str::to_owned))
         .collect()
 }
 
