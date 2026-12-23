@@ -1608,12 +1608,24 @@ fn ott_values(req: &str) -> Vec<Value> {
 ///   pour 200 pas sur `mp4_long`. Le banc contrôle le numéro incrusté de chaque image et s'arrête au
 ///   premier écart : une série publiée n'a aucune image fausse.
 fn mp4_values(req: &str) -> Vec<Value> {
+    // Médiane de [`ENGINE_RUNS`] exécutions, comme PERF.MP4.OPEN.01 : une série plus courte manque
+    // (le compte par statistique, `count`, porte déjà sur les mesures d'une exécution).
+    #[allow(clippy::cast_precision_loss)]
+    const RUNS: &[Gate] = &[Gate::AtLeast("runs", ENGINE_RUNS as f64)];
     let nav = |series: &'static str, steps: u64| {
         [
-            Value::new(series, "jump.p95", "", "ms", Some(500.0)).count("jump.n", 100),
-            Value::new(series, "next.p95", "", "ms", Some(100.0)).count("next.n", steps),
-            Value::new(series, "prev.p95", "", "ms", Some(100.0)).count("prev.n", steps),
-            Value::new(series, "prev.max", "", "ms", Some(250.0)).count("prev.n", steps),
+            Value::new(series, "jump.p95", "", "ms", Some(500.0))
+                .count("jump.n", 100)
+                .gates(RUNS),
+            Value::new(series, "next.p95", "", "ms", Some(100.0))
+                .count("next.n", steps)
+                .gates(RUNS),
+            Value::new(series, "prev.p95", "", "ms", Some(100.0))
+                .count("prev.n", steps)
+                .gates(RUNS),
+            Value::new(series, "prev.max", "", "ms", Some(250.0))
+                .count("prev.n", steps)
+                .gates(RUNS),
         ]
     };
     let named = |mut v: [Value; 4], names: [&'static str; 4]| {
@@ -3460,7 +3472,11 @@ mod tests {
             bench_run(100.0, 21_000.0, 1.0, 1.0, (1.0, 1.0), 200),
             bench_run(100.0, 19_000.0, 1.0, 1.0, (1.0, 1.0), 200),
         ];
-        let cmaf = [bench_run(30.0, 40.0, 11.0, 0.5, (0.6, 12.0), 123)];
+        let cmaf = [
+            bench_run(30.0, 40.0, 11.0, 0.5, (0.6, 12.0), 123),
+            bench_run(31.0, 41.0, 12.0, 0.6, (0.7, 13.0), 123),
+            bench_run(29.0, 39.0, 10.0, 0.4, (0.5, 11.0), 123),
+        ];
         let engine = engine_series(&mp4, &ts, &cmaf, &[0.5, 0.7, 0.6]);
         let joined = join_series(None, Some(&engine)).unwrap();
         let open = window_results(Some(&joined), None, "PERF.MP4.OPEN.01");
@@ -3491,13 +3507,16 @@ mod tests {
         assert_eq!(both["series"].as_array().unwrap().len(), 4);
         assert_eq!(both["uhdMode"], "hardware");
         // Exécutions manquantes : critères manquants (moins de trois exécutions).
-        let short = engine_series(&mp4[..2], &ts[..2], &cmaf, &[0.5]);
+        let short = engine_series(&mp4[..2], &ts[..2], &cmaf[..1], &[0.5]);
         let short = join_series(None, Some(&short)).unwrap();
-        assert!(
-            window_results(Some(&short), None, "PERF.MP4.OPEN.01")
-                .iter()
-                .all(|r| r.verdict == Verdict::Missing)
-        );
+        for req in ["PERF.MP4.OPEN.01", "PERF.MP4.NAV.01"] {
+            assert!(
+                window_results(Some(&short), None, req)
+                    .iter()
+                    .all(|r| r.verdict == Verdict::Missing),
+                "{req}"
+            );
+        }
         assert_eq!(median(vec![3.0, 1.0, 2.0, 4.0]), Some(2.5));
         assert_eq!(median(Vec::new()), None);
     }
