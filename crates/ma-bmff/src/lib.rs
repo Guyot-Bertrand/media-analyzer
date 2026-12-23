@@ -76,6 +76,6 @@ pub use tables::{
 };
 pub use timeline::{Timeline, to_90k};
 pub use tree::{
-    BoxNode, BoxState, BoxTree, Container, Limits, NO_KIND, children, container, read_tree,
-    top_level,
+    BoxNode, BoxState, BoxTree, Container, Limits, NO_KIND, children, children_from, container,
+    read_tree, top_level,
 };

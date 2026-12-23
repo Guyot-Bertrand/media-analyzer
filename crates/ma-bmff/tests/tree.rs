@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use ma_bmff::{
     BoxHeader, BoxState, BoxTree, ByteSource, FourCc, Limits, MESSAGES, NO_KIND, ReadError,
-    SubFamily, children, read_header, read_tree,
+    SubFamily, children, children_from, read_header, read_tree,
 };
 use ma_core::{Param, Severity};
 use ma_testkit::bmff::{BoxBuf, find_boxes, top_level};
@@ -759,4 +759,88 @@ fn catalog_complete() {
     let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
     let issues = ma_testkit::check_catalog(MESSAGES, &locales);
     assert!(issues.is_empty(), "{issues:?}");
+}
+
+/// Filles à partir d'un rang : les `skip` premières sautées sans être gardées (au plus `max`
+/// en-têtes rendus), `skip + max` plafonné à `max_boxes`, annulable.
+#[test]
+fn children_from_skips_without_keeping() {
+    let mut moov = Vec::new();
+    for _ in 0..5_000 {
+        moov.extend([0, 0, 0, 8, b'f', b'r', b'e', b'e']);
+    }
+    let mut bytes = Vec::new();
+    bytes.extend(u32::try_from(moov.len() + 8).unwrap().to_be_bytes());
+    bytes.extend(b"moov");
+    bytes.extend(&moov);
+    let limits = Limits::default();
+    let cancel = AtomicBool::new(false);
+    let t = tree(&bytes);
+    let n = &t.nodes[t.find(&[*b"moov"])[0] as usize];
+    let kinds = [*b"moov"];
+    let page = children_from(
+        &bytes,
+        &n.header,
+        &n.state,
+        &kinds,
+        (4_000, 10),
+        &limits,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(page.len(), 10);
+    assert_eq!(page[0].0.offset, 8 + 4_000 * 8);
+    // Au-delà de la dernière, ou d'un rang énorme : rien de gardé.
+    let tail = children_from(
+        &bytes,
+        &n.header,
+        &n.state,
+        &kinds,
+        (4_995, 10),
+        &limits,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(tail.len(), 5);
+    let none = children_from(
+        &bytes,
+        &n.header,
+        &n.state,
+        &kinds,
+        (u32::MAX, 10),
+        &limits,
+        &cancel,
+    )
+    .unwrap();
+    assert!(none.is_empty(), "{none:?}");
+    // `skip + max` plafonné à `max_boxes`.
+    let small = Limits {
+        max_boxes: 4_005,
+        ..Limits::default()
+    };
+    let capped = children_from(
+        &bytes,
+        &n.header,
+        &n.state,
+        &kinds,
+        (4_000, 10),
+        &small,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(capped.len(), 5);
+    // Annulable.
+    let stop = AtomicBool::new(true);
+    assert!(matches!(
+        children_from(
+            &bytes,
+            &n.header,
+            &n.state,
+            &kinds,
+            (4_000, 10),
+            &limits,
+            &stop
+        ),
+        Err(ReadError::Cancelled)
+    ));
 }

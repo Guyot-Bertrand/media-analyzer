@@ -783,7 +783,7 @@ pub fn top_level(
 ///
 /// Au plus `limits.max_boxes` filles, coupe silencieuse : pour savoir s'il y en a d'autres,
 /// demander une fille de plus que nécessaire. Pas d'annulation : une liste de filles est bornée
-/// par `max_boxes` et ne lit que des en-têtes.
+/// par `max_boxes` et ne lit que des en-têtes (page à partir d'un rang : [`children_from`]).
 pub fn children(
     src: &dyn ByteSource,
     parent: &BoxHeader,
@@ -791,8 +791,42 @@ pub fn children(
     parent_kind_path: &[FourCc],
     limits: &Limits,
 ) -> Result<Vec<(BoxHeader, BoxState)>, ReadError> {
+    let page = (0, limits.max_boxes);
+    children_from(
+        src,
+        parent,
+        state,
+        parent_kind_path,
+        page,
+        limits,
+        &AtomicBool::new(false),
+    )
+}
+
+/// En-têtes de filles parcourus entre deux vérifications de l'annulation.
+const SKIP_CHECK: u32 = 1024;
+
+/// Comme [`children`], filles de rang `skip..skip + max` : les `skip` premières sont parcourues
+/// sans être gardées (mémoire bornée par `max`), `skip + max` plafonné à `limits.max_boxes`
+/// (vide au-delà). Annulable (`cancel`, tous les [`SKIP_CHECK`] en-têtes).
+///
+/// # Errors
+/// Erreur de la source, ou [`ReadError::Cancelled`].
+pub fn children_from(
+    src: &dyn ByteSource,
+    parent: &BoxHeader,
+    state: &BoxState,
+    parent_kind_path: &[FourCc],
+    (skip, max): (u32, u32),
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Result<Vec<(BoxHeader, BoxState)>, ReadError> {
     let len = src.len();
     let depth = parent_kind_path.len().max(1);
+    let total = skip.saturating_add(max).min(limits.max_boxes);
+    if skip >= total {
+        return Ok(Vec::new());
+    }
     let grand = parent_kind_path
         .len()
         .checked_sub(2)
@@ -818,21 +852,31 @@ pub fn children(
     };
     let mut out = Vec::new();
     let mut pos = start;
-    while out.len() < limits.max_boxes as usize {
-        match step(src, pos, &r, limits)? {
+    let mut rank = 0u32;
+    while rank < total {
+        if rank.is_multiple_of(SKIP_CHECK) && cancel.load(Ordering::Relaxed) {
+            return Err(ReadError::Cancelled);
+        }
+        let (item, last) = match step(src, pos, &r, limits)? {
             Step::Box(e) => {
                 pos = e.header.end();
-                out.push((e.header, e.state));
+                ((e.header, e.state), false)
             }
             Step::Invalid(h, cause) => {
                 let declared = match cause {
                     Invalid::Size { declared } => Some(declared),
                     Invalid::Short { .. } | Invalid::Remnant { .. } => None,
                 };
-                out.push((h, BoxState::Invalid { declared }));
-                break;
+                ((h, BoxState::Invalid { declared }), true)
             }
             Step::Done => break,
+        };
+        if rank >= skip {
+            out.push(item);
+        }
+        rank += 1;
+        if last {
+            break;
         }
     }
     Ok(out)

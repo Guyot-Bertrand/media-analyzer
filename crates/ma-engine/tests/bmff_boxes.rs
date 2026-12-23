@@ -963,3 +963,26 @@ fn box_map_huge_box_in_later_segment() {
     assert_eq!(free.offset, (bytes.len() - 48) as u64);
     assert_eq!(map.total, bytes.len() as u64);
 }
+
+/// `from` au niveau enfant : page à partir du rang, rang énorme ⇒ page vide (filles sautées
+/// sans être gardées, `max_boxes` appliqué).
+#[test]
+fn boxes_from_child_level() {
+    let t = engine_with_ffmpeg();
+    let s = indexed_in(&t, &corpus_file("mp4_h264_aac"));
+    let file = BoxScopeRef::File;
+    let moov = rank(&boxes(&t, s, file, &[]), "moov");
+    let all = boxes(&t, s, file, &[moov]);
+    let page = boxes_from(&t, s, &[moov], 1);
+    assert!(!page.truncated);
+    let paths: Vec<Vec<u32>> = page.boxes.iter().map(|b| b.path.clone()).collect();
+    let want: Vec<Vec<u32>> = all.boxes[1..].iter().map(|b| b.path.clone()).collect();
+    assert_eq!(paths, want);
+    for from in [u32::try_from(all.boxes.len()).unwrap(), u32::MAX] {
+        let none = boxes_from(&t, s, &[moov], from);
+        assert!(
+            none.boxes.is_empty() && !none.truncated,
+            "{from} : {none:?}"
+        );
+    }
+}

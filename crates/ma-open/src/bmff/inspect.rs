@@ -41,8 +41,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use ma_bmff::{
     BoxHeader, BoxInfo, BoxState, ByteSource, Container, DecodeContext, FieldValue, FourCc,
-    Fragment, Limits, Movie, ReadError, SampleTables, Track, box_info, children, container,
-    decode_fields, fourcc_text, hex_page, is_decoded, top_level,
+    Fragment, Limits, Movie, ReadError, SampleTables, Track, box_info, children, children_from,
+    container, decode_fields, fourcc_text, hex_page, is_decoded, top_level,
 };
 use ma_core::{Family, Param, Severity, TrackKind};
 use ma_io::{IoError, ReadAt};
@@ -902,13 +902,16 @@ impl BmffMedia {
                 };
                 top_page(&win, start, from, max.saturating_add(1), limits, cancel)
             }
-            (Some(p), _) => {
-                let want = from.saturating_add(max).saturating_add(1);
-                level(&win, Some(p), want, limits).map(|mut l| {
-                    l.drain(..l.len().min(from as usize));
-                    l
-                })
-            }
+            // Filles sautées sans être gardées (au plus `max_boxes` parcourues).
+            (Some(p), _) => children_from(
+                &win,
+                &p.header,
+                &p.state,
+                &p.kinds,
+                (from, max.saturating_add(1)),
+                limits,
+                cancel,
+            ),
         }
         .map_err(|e| read_err(&bytes, &e))?;
         let truncated = list.len() > max as usize;
