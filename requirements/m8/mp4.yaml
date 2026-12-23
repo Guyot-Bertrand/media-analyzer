@@ -15,7 +15,7 @@
     - L'analyse est bornée (profondeur, nombre de boîtes, tailles annoncées) et ne s'effondre pas sur une entrée hostile (cible de fuzz).
   levels: [unit]
   source: spec M8 §3.4
-  status: validated
+  status: implemented
 
 - id: MP4.PARSE.02
   title: Tables d'échantillons et liste d'édition
@@ -28,7 +28,7 @@
     - co64 et stz2 sont lus comme stco et stsz.
   levels: [unit]
   source: spec M8 §3.4
-  status: validated
+  status: implemented
 
 - id: MP4.PARSE.03
   title: Fragments (moof, traf, trun, tfdt, sidx)
@@ -41,7 +41,7 @@
     - Les valeurs par défaut de trex et tfhd sont appliquées quand trun ne porte pas le champ.
   levels: [unit]
   source: spec M8 §3.4, §3.5 (fragments = segments)
-  status: validated
+  status: implemented
 
 - id: MP4.PARSE.04
   title: MOV (QuickTime) courant
@@ -53,7 +53,7 @@
     - Un MOV sans ftyp est détecté par son moov ou son mdat.
   levels: [unit]
   source: spec M8 §3.4
-  status: validated
+  status: implemented
 
 - id: MP4.DEMUX.01
   title: Échantillons vidéo en unités d'accès décodables
@@ -66,7 +66,7 @@
     - Une longueur de NAL de 1, 2 ou 4 octets (lengthSizeMinusOne) est prise en charge.
   levels: [unit]
   source: spec M8 §3.4
-  status: validated
+  status: implemented
 
 - id: MP4.DEMUX.02
   title: Pistes audio et autres pistes
@@ -78,7 +78,7 @@
     - Une piste de type inconnu apparaît dans l'arbre avec son handler, sans faire échouer l'ouverture.
   levels: [unit]
   source: spec M8 §3.4
-  status: validated
+  status: implemented
 
 - id: MP4.TRACKID.01
   title: Identifiant de piste sur 32 bits
@@ -90,7 +90,7 @@
     - Le contrat de l'API ne fait que grandir ; un TS donne les mêmes résultats qu'avant (garde d'index identique).
   levels: [unit]
   source: spec M8 §3.4 (Alignment élargi, report M2b)
-  status: validated
+  status: implemented
 
 - id: MP4.ALIGN.01
   title: Alignement des pistes d'un MP4 sur une image
@@ -103,7 +103,7 @@
     - Les résultats sont identiques pour le même contenu en MP4 et en fMP4.
   levels: [unit]
   source: spec M8 §3.4 ; spec M8-0 (alignement par piste)
-  status: validated
+  status: implemented
 
 - id: MP4.OPEN.01
   title: MP4, MOV et fMP4 ouverts seuls
@@ -115,7 +115,7 @@
     - La vue Transport d'un MP4 montre track ID, timestamp, position et sample ID ; l'état « TR 101 290 sans objet » remplace les indicateurs TS.
   levels: [unit, e2e]
   source: spec M8 §3.4, §3.5
-  status: validated
+  status: implemented
 
 - id: MP4.FRAG.01
   title: Fragment fMP4 seul et désignation de son segment d'initialisation
@@ -128,7 +128,7 @@
     - Un segment d'initialisation incompatible (piste ou codec différents) est refusé avec un message, sans fermer le fragment.
   levels: [unit, e2e]
   source: spec M8 §3.4 (demande du porteur du 2026-12-19)
-  status: validated
+  status: implemented
 
 - id: MP4.HLS.01
   title: Variante HLS en fMP4/CMAF
@@ -141,7 +141,7 @@
     - Un segment absent ne fait pas échouer la variante (SEG.MISSING.01).
   levels: [unit, e2e]
   source: spec M8 §3.2, §4
-  status: validated
+  status: implemented
 
 - id: MP4.HLS.02
   title: Alignement des segments entre variantes fMP4
@@ -152,7 +152,7 @@
     - Deux variantes fMP4 dont le segment 3 est décalé de 200 ms donnent l'écart attendu par rapport à la variante de base.
   levels: [unit]
   source: spec M8 §3.3
-  status: validated
+  status: implemented
 
 - id: MP4.EVENT.01
   title: Événements emsg
@@ -165,7 +165,7 @@
     - Un emsg dont l'instant tombe hors de la variante est gardé et marqué « non placé ».
   levels: [unit]
   source: spec M8 §3.4
-  status: validated
+  status: implemented
 
 - id: MP4.EVENT.02
   title: Pistes d'événements emib / emeb
@@ -176,7 +176,7 @@
     - Un fMP4 du corpus avec une piste d'événements donne un événement par échantillon emib, et emeb est reconnu comme « pas d'événement ».
   levels: [unit]
   source: spec M8 §3.4
-  status: validated
+  status: implemented
 
 - id: MP4.ENC.01
   title: Chiffrement et protection signalés en MP4
@@ -188,7 +188,7 @@
     - Aucune image n'est décodée et aucun message de syntaxe vidéo n'est levé pour la piste chiffrée.
   levels: [unit]
   source: spec M8 §3.3 (chiffrement), décision 10
-  status: validated
+  status: implemented
 
 # ── Ajout du porteur (2026-12-21) : toutes les boîtes, pas seulement celles de la lecture ──
 
@@ -203,7 +203,7 @@
     - Le décodage d'une boîte est borné et ne fait jamais échouer la lecture du fichier (cible de fuzz).
   levels: [unit]
   source: remarque du porteur du 2026-12-21 (boîtes à traiter en général)
-  status: validated
+  status: implemented
 
 # ── M8b : conformité (niveau 2) ───────────────────────────────────────────────
 
@@ -216,7 +216,7 @@
     - Un défaut injecté dans un MP4 apparaît dans la famille MP4, sous-famille correcte, avec la boîte et son offset ; cliquer mène à la boîte dans l'onglet Segments ou à l'image.
   levels: [unit, ui]
   source: spec M8 §3.5 (Rapport)
-  status: validated
+  status: implemented
 
 - id: MP4.CHECK.02
   title: Structure des boîtes
@@ -228,7 +228,7 @@
     - Le MP4, le MOV et le fMP4 propres du corpus ne lèvent aucun message de la famille.
   levels: [unit]
   source: ISO/IEC 14496-12 ; spec M8 §3.3 (conformité)
-  status: validated
+  status: implemented
 
 - id: MP4.CHECK.03
   title: Cohérence des tables d'échantillons
@@ -239,7 +239,7 @@
     - Chaque cas a un fichier fautif construit et lève exactement son message, avec la piste et l'échantillon.
   levels: [unit]
   source: ISO/IEC 14496-12 ; spec M8 §3.3
-  status: validated
+  status: implemented
 
 - id: MP4.CHECK.04
   title: Liste d'édition
@@ -250,7 +250,7 @@
     - Chaque cas a un fichier construit et lève son message, avec la piste.
   levels: [unit]
   source: ISO/IEC 14496-12 §8.6.6
-  status: validated
+  status: implemented
 
 - id: MP4.CHECK.05
   title: Suite des fragments
@@ -262,7 +262,7 @@
     - Dans une variante HLS, un trou de tfdt à une limite de segment sans EXT-X-DISCONTINUITY est un défaut qui cite le segment (décision 8) ; avec la balise, il n'en est pas un.
   levels: [unit]
   source: ISO/IEC 14496-12 §8.8 ; spec M8 décision 8
-  status: validated
+  status: implemented
 
 - id: MP4.CHECK.06
   title: Contraintes CMAF
@@ -274,7 +274,7 @@
     - Sans marque CMAF, ces contrôles ne s'appliquent pas.
   levels: [unit]
   source: ISO/IEC 23000-19 (CMAF)
-  status: validated
+  status: implemented
 
 - id: MP4.CHECK.07
   title: emsg conformes
@@ -285,7 +285,7 @@
     - Chaque cas a un fichier construit et lève son message.
   levels: [unit]
   source: ISO/IEC 23009-1 §5.10.3.3 ; ISO/IEC 23000-19
-  status: validated
+  status: implemented
 
 # ── M8b : interface et performances ───────────────────────────────────────────
 
@@ -298,7 +298,7 @@
     - Les nœuds d'un MP4 du corpus montrent les pistes avec codec, handler, langue, track ID ; un fMP4 de 500 fragments ne donne aucun nœud de fragment.
   levels: [ui]
   source: spec M8 §3.4, §3.5 ; maquettes M8 (StructureTree)
-  status: validated
+  status: implemented
 
 - id: UI.BOX.01
   title: Arbre des boîtes d'un segment dans l'onglet Segments
@@ -310,7 +310,7 @@
     - La lecture de l'arbre est une requête à durée bornée ; un mdat n'est jamais lu en entier pour l'afficher.
   levels: [unit, ui]
   source: spec M8 §3.5 ; maquettes M8 (SegmentsView, BoxTree)
-  status: validated
+  status: implemented
 
 - id: UI.MP4.FRAG.01
   title: Désigner le segment d'initialisation d'un fragment ouvert seul
@@ -321,7 +321,7 @@
     - Depuis l'état « fragment seul », choisir un init.mp4 fait apparaître les images sans rouvrir le fragment ; un mauvais choix affiche le message de refus.
   levels: [ui, e2e]
   source: spec M8 §3.4 ; maquettes M8 (FragmentInit)
-  status: validated
+  status: implemented
 
 - id: PERF.MP4.OPEN.01
   title: Ouverture d'un MP4 non fragmenté
@@ -343,7 +343,7 @@
     - Les mesures de navigation du banc sur le MP4 et la variante CMAF du corpus respectent PERF.STEP et PERF.SEEK.
   levels: [measure]
   source: spec M8 §10
-  status: validated
+  status: implemented
 
 # ── M8c : déclaré contre mesuré (niveau 3) ────────────────────────────────────
 
