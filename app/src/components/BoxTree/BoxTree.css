@@ -682,13 +682,15 @@
   min-height: 0;
 }
 
-/* 1366 × 768 (BoxPortable) : nom du registre masqué, champs plus étroits. */
+/* 1366 × 768 (BoxPortable) : nom du registre masqué, champs plus étroits, à la mesure de leur
+   texte d'aide (police à chasse fixe : « type : trun, emsg, stsz… », « 0x… ou hh:mm:ss ») pour
+   qu'il ne soit pas coupé (revue finale de M8b). */
 @media (max-width: 1400px) {
   .bx-search input {
-    width: 130px;
+    width: 25ch;
   }
 
   .bx-goto input {
-    width: 90px;
+    width: 16ch;
   }
 }
