@@ -639,6 +639,12 @@ pub trait MediaFile: Send + Sync {
     /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo` (vidéo d'aucun programme), `Store` ;
     /// `NoReferenceFrame` n'est plus rendu (M8-0).
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
+    /// Le média s'ouvre sans vidéo : [`MediaFile::wait_first_frame`] rend `NoVideo`, mais
+    /// l'ouverture ([`crate::Opener`]) réussit (MP4 audio seul, `mp4-no-video`). Faux par
+    /// défaut : un TS ou un ES sans image reste un échec d'ouverture.
+    fn opens_without_video(&self) -> bool {
+        false
+    }
     fn store(&self) -> &Arc<Store>;
     /// Arrête les analyses (contrôle de syntaxe, puis analyse de transport s'il y en a une), puis
     /// l'indexation, puis supprime la base (`Store::discard`), sans rien attendre (ni l'écrivain

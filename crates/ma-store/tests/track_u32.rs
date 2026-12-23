@@ -33,6 +33,7 @@ fn unit(pid: u32, seq: u64, time: i64) -> Unit {
         kind: UnitKind::AudioFrame,
         time_kind: TimeKind::Pts,
         pts33: Some(126_000 + seq * 2160),
+        raw_time: None,
         duration: Some(2160),
         time: Some(time),
         seg: Some(0),

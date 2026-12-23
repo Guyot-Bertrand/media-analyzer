@@ -428,7 +428,10 @@ fn gap_resyncs_on_next_frame() {
 /// Deux trames valides de chaque codec, de tailles différentes, et leurs échantillons.
 fn samples_of(codec: AudioCodec) -> (Vec<Vec<u8>>, u32, u32) {
     match codec {
-        AudioCodec::AacAdts => (vec![adts(300, 3, 0), adts(211, 3, 0)], 1024, 48_000),
+        // AAC brut (MP4) : jamais découpé dans un flux, hors de `CODECS`.
+        AudioCodec::AacAdts | AudioCodec::Aac => {
+            (vec![adts(300, 3, 0), adts(211, 3, 0)], 1024, 48_000)
+        }
         AudioCodec::AacLatm => (vec![loas(240, Some(LC_48K)), loas(199, None)], 1024, 48_000),
         AudioCodec::Ac3 => (vec![ac3(0, 20, 768), ac3(0, 8, 256)], 1536, 48_000),
         AudioCodec::Eac3 => (

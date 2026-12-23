@@ -69,6 +69,7 @@ pub use report::{
 };
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
+pub use schema::SCHEMA_VERSION;
 pub use seg_cache::SegCache;
 pub use store::{DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer};
 #[cfg(feature = "test-hooks")]

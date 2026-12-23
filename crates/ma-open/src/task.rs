@@ -253,6 +253,7 @@ impl Job {
         self.shared.keep_file(&file)?;
         match file.wait_first_frame() {
             Ok(_) => Ok(file),
+            Err(OpenError::NoVideo) if file.opens_without_video() => Ok(file),
             Err(e) => {
                 file.close();
                 Err(e)

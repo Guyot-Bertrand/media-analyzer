@@ -382,6 +382,7 @@ mod tests {
             kind: ma_core::UnitKind::Pes,
             time_kind: ma_core::TimeKind::Pts,
             pts33: Some(0),
+            raw_time: None,
             duration: None,
             time: Some(0),
             seg: Some(0),

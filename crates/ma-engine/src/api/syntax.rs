@@ -414,6 +414,8 @@ pub enum PtsOrderName {
 #[serde(rename_all = "snake_case")]
 pub enum AudioCodecName {
     AacAdts,
+    /// AAC brut d'un échantillon MP4/MOV (sans ADTS ni LATM).
+    Aac,
     AacLatm,
     Ac3,
     Eac3,
@@ -498,9 +500,15 @@ pub struct UnitView {
     pub size: u32,
     pub kind: UnitKindName,
     pub time_kind: TimeKindName,
-    /// Instant brut sur 33 bits (90 kHz).
+    /// Instant brut sur 33 bits (90 kHz) ; toujours absent pour un MP4/MOV.
     #[ts(type = "number | null")]
     pub pts33: Option<u64>,
+    /// Instant brut d'un échantillon MP4/MOV dans le repère de sa piste (timescale de la piste,
+    /// liste d'édition appliquée, signé) ; absent pour un TS (champ omis : réponses d'un TS
+    /// inchangées). Affichage seulement.
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_time: Option<i64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
     /// Instant dans le repère de la vidéo choisie (celle de l'alignement demandé) ; `None` :

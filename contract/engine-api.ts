@@ -1246,7 +1246,7 @@ export type PtsOrderName = "presentation" | "decode";
  * Codec audio reconnu (`StreamKindName::Audio`, `TrackKindName::Audio`). `Ac4` n'est reconnu
  * que dans la PMT (aucune trame AC-4 n'est découpée : une piste AC-4 a `codec` absent).
  */
-export type AudioCodecName = "aac_adts" | "aac_latm" | "ac3" | "eac3" | "ac4" | "mpeg_audio";
+export type AudioCodecName = "aac_adts" | "aac" | "aac_latm" | "ac3" | "eac3" | "ac4" | "mpeg_audio";
 
 /**
  * Nature d'une piste.
@@ -1291,9 +1291,15 @@ unit_idx: number,
  */
 offset: number, size: number, kind: UnitKindName, time_kind: TimeKindName,
 /**
- * Instant brut sur 33 bits (90 kHz).
+ * Instant brut sur 33 bits (90 kHz) ; toujours absent pour un MP4/MOV.
  */
 pts33: number | null,
+/**
+ * Instant brut d'un échantillon MP4/MOV dans le repère de sa piste (timescale de la piste,
+ * liste d'édition appliquée, signé) ; absent pour un TS (champ omis : réponses d'un TS
+ * inchangées). Affichage seulement.
+ */
+raw_time?: number | null,
 /**
  * Durée en ticks de 90 kHz (trames audio).
  */

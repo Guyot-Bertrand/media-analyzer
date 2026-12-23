@@ -74,6 +74,7 @@ export const CODEC_SHORT_NAMES: Record<CodecName, string> = {
 /** Noms normatifs des codecs audio (jamais traduits). */
 export const AUDIO_CODEC_NAMES: Record<AudioCodecName, string> = {
   aac_adts: "AAC (ADTS)",
+  aac: "AAC",
   aac_latm: "AAC (LATM)",
   ac3: "AC-3",
   eac3: "E-AC-3",

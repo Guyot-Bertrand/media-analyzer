@@ -1349,6 +1349,7 @@ impl Units {
                 kind: f.kind,
                 time_kind: f.time_kind,
                 pts33: f.pts33,
+                raw_time: None,
                 duration: f.duration,
                 time,
                 seg: time.map(|_| seg),

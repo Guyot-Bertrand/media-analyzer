@@ -243,8 +243,8 @@ pub(crate) const MP4_CODEC_UNSUPPORTED: MsgDef = MsgDef {
     params: &["track", "format"],
 };
 
-/// Avertissement : piste vidéo d'un MP4/MOV coupée là où ses échantillons dépassent la fin du
-/// fichier (fichier coupé) ; les images d'avant restent. `track` : `track_ID`, `sample` : 1er
+/// Avertissement : piste d'un MP4/MOV coupée là où ses échantillons dépassent la fin du
+/// fichier (fichier coupé) ; les images ou unités d'avant restent. `track` : `track_ID`, `sample` : 1er
 /// échantillon absent (à partir de 1), `announced` : échantillons annoncés par les tables.
 pub(crate) const MP4_SAMPLES_BEYOND_FILE: MsgDef = MsgDef {
     id: "mp4-samples-beyond-file",
@@ -288,11 +288,18 @@ pub(crate) const MP4_TRACK_ENCRYPTED: MsgDef = MsgDef {
     params: &["track", "scheme"],
 };
 
-/// Avertissement : 2e piste vidéo de même `track_ID` (`track`) dans le film : écartée (ni indexée
-/// ni lue), la 1re seule est gardée.
+/// Avertissement : 2e piste de même `track_ID` (`track`) dans le film, quelle qu'elle soit :
+/// écartée (ni indexée ni lue), la 1re seule est gardée.
 pub(crate) const MP4_TRACK_ID_DUPLICATE: MsgDef = MsgDef {
     id: "mp4-track-id-duplicate",
     params: &["track"],
+};
+
+/// Information : fichier MP4/MOV sans piste vidéo lue (audio seul, `.m4a`) : il s'ouvre sans
+/// image, ses `tracks` autres pistes listées avec leurs unités.
+pub(crate) const MP4_NO_VIDEO: MsgDef = MsgDef {
+    id: "mp4-no-video",
+    params: &["tracks"],
 };
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
@@ -339,6 +346,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_SAMPLE_ENTRY_INVALID,
     MP4_TRACK_ENCRYPTED,
     MP4_TRACK_ID_DUPLICATE,
+    MP4_NO_VIDEO,
 ];
 
 #[cfg(test)]

@@ -327,6 +327,7 @@ fn codec(c: CodecName) -> Cell {
 fn audio_codec(c: AudioCodecName) -> Cell {
     match c {
         AudioCodecName::AacAdts => Cell::Name("aac_adts", "AAC (ADTS)"),
+        AudioCodecName::Aac => Cell::Name("aac", "AAC"),
         AudioCodecName::AacLatm => Cell::Name("aac_latm", "AAC (LATM)"),
         AudioCodecName::Ac3 => Cell::Name("ac3", "AC-3"),
         AudioCodecName::Eac3 => Cell::Name("eac3", "E-AC-3"),
@@ -1250,6 +1251,7 @@ mod tests {
         same(
             &[
                 AudioCodecName::AacAdts,
+                AudioCodecName::Aac,
                 AudioCodecName::AacLatm,
                 AudioCodecName::Ac3,
                 AudioCodecName::Eac3,

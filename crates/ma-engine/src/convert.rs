@@ -518,6 +518,7 @@ fn pts_order(o: PtsOrder) -> PtsOrderName {
 fn audio_codec(c: AudioCodec) -> AudioCodecName {
     match c {
         AudioCodec::AacAdts => AudioCodecName::AacAdts,
+        AudioCodec::Aac => AudioCodecName::Aac,
         AudioCodec::AacLatm => AudioCodecName::AacLatm,
         AudioCodec::Ac3 => AudioCodecName::Ac3,
         AudioCodec::Eac3 => AudioCodecName::Eac3,
@@ -582,6 +583,7 @@ fn unit(u: &Unit) -> UnitView {
         kind: unit_kind(u.kind),
         time_kind: time_kind(u.time_kind),
         pts33: u.pts33,
+        raw_time: u.raw_time,
         duration: u.duration,
         time: u.time,
         seg: u.seg,
@@ -1398,6 +1400,7 @@ mod tests {
             kind,
             time_kind,
             pts33: Some(9),
+            raw_time: None,
             duration: None,
             time: None,
             seg: None,
@@ -1482,6 +1485,7 @@ mod tests {
             audio_codec(AudioCodec::AacLatm),
             audio_codec(AudioCodec::Ac3),
             audio_codec(AudioCodec::MpegAudio),
+            audio_codec(AudioCodec::Aac),
         ];
         assert_eq!(
             names,
@@ -1489,7 +1493,8 @@ mod tests {
                 AudioCodecName::AacAdts,
                 AudioCodecName::AacLatm,
                 AudioCodecName::Ac3,
-                AudioCodecName::MpegAudio
+                AudioCodecName::MpegAudio,
+                AudioCodecName::Aac
             ]
         );
         assert_eq!(unit_kind(UnitKind::AudioFrame), UnitKindName::AudioFrame);

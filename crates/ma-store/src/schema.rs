@@ -5,8 +5,8 @@
 //! - `frames` : détail des images, `(track, idx) → data` ;
 //! - `pcrs` : échantillons de PCR, clé `(pid, offset)` ;
 //! - `tracks` : pistes autres que les vidéos analysées ;
-//! - `units` : unités horodatées dans le repère de leur piste, clé `(pid, seq)`, index `(pid,
-//!   time)` (recouvrement, début), `(pid, seg, time)` (requêtes dans un segment de piste) et un
+//! - `units` : unités horodatées dans le repère de leur piste (instant brut d'un MP4 en
+//!   `raw_time`), clé `(pid, seq)`, index `(pid, time)` (recouvrement, début), `(pid, seg, time)` (requêtes dans un segment de piste) et un
 //!   index partiel sur les unités sans `time` (rares) : `(pid, seq, pts33, time)` (unités sans
 //!   instant entre deux rangs, couvrant) ;
 //! - `track_segments` : segments de PTS de chaque piste (repère, bornes en temps et en position),
@@ -35,7 +35,8 @@
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)` et `(segment)` (voir `events.rs`).
 //!
-//! Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` (et
+//! Version 17 (M8b, Tâche 9) : colonne `raw_time` de `units` (instant brut signé d'un échantillon
+//! MP4, `NULL` pour un TS). Version 16 (M8a, Tâche 17c) : colonnes `manifest_playlist` et `manifest_line` de `messages` (et
 //! leur index partiel) et de `message_counts` (dans la clé, et leur index) ; la 15 (M8a, Tâche 13)
 //! avait ajouté la table `events`, la 14 (M8-0) `track_segments` et l'index partiel des unités
 //! sans instant. Une base n'est jamais rouverte (jetable, créée à l'ouverture d'une session) :
@@ -43,8 +44,8 @@
 
 use rusqlite::Connection;
 
-/// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "16";
+/// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
+pub const SCHEMA_VERSION: &str = "17";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -75,7 +76,7 @@ const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
          pid INTEGER NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL,
          size INTEGER NOT NULL, kind INTEGER NOT NULL, time_kind INTEGER NOT NULL,
          pts33 INTEGER, duration INTEGER, time INTEGER, seg INTEGER,
-         seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL,
+         seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL, raw_time INTEGER,
          PRIMARY KEY(pid, seq)) WITHOUT ROWID;
      CREATE INDEX units_time ON units(pid, time);
      CREATE INDEX units_seg ON units(pid, seg, time);

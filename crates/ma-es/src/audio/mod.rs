@@ -73,11 +73,13 @@ pub trait AudioFramer: Send {
 }
 
 /// Découpeur pour `codec`. AC-3 et E-AC-3 partagent la même syntaxe (`bsid`) : chacun découpe
-/// aussi les trames de l'autre.
+/// aussi les trames de l'autre. AAC brut (`AudioCodec::Aac`, échantillons MP4) n'a pas de mot de
+/// synchronisation et n'est jamais découpé dans un flux (une trame par échantillon, lue dans les
+/// tables) : le découpeur ADTS est rendu par totalité, il n'y trouve aucune trame.
 #[must_use]
 pub fn audio_framer(codec: AudioCodec) -> Box<dyn AudioFramer> {
     match codec {
-        AudioCodec::AacAdts => Box::new(Framer::new(adts::Adts)),
+        AudioCodec::AacAdts | AudioCodec::Aac => Box::new(Framer::new(adts::Adts)),
         AudioCodec::AacLatm => Box::new(Framer::new(latm::Latm::default())),
         AudioCodec::Ac3 | AudioCodec::Eac3 => Box::new(Framer::new(ac3::Ac3)),
         AudioCodec::MpegAudio => Box::new(Framer::new(mpeg::Mpeg)),

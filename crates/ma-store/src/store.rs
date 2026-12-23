@@ -1728,8 +1728,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("16".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "16");
+        assert_eq!(version, Value::Text("17".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "17");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -2105,6 +2105,7 @@ mod tests {
             kind: UnitKind::AudioFrame,
             time_kind: TimeKind::Pts,
             pts33: Some(1_000),
+            raw_time: None,
             duration: Some(2_160),
             time: Some(1_000),
             seg: Some(0),
@@ -2166,6 +2167,7 @@ mod tests {
             kind: ma_core::UnitKind::Section,
             time_kind: ma_core::TimeKind::Arrival,
             pts33: None,
+            raw_time: None,
             duration: None,
             time: None,
             seg: None,

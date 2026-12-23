@@ -50,6 +50,7 @@ fn track_code(k: TrackKind) -> (u8, Option<u8>) {
                 AudioCodec::Ac3 => 2,
                 AudioCodec::Eac3 => 3,
                 AudioCodec::MpegAudio => 4,
+                AudioCodec::Aac => 5,
             }),
         ),
         TrackKind::Subtitles => (1, None),
@@ -69,6 +70,7 @@ fn track_kind(kind: u8, codec: Option<u8>) -> Option<TrackKind> {
             Some(2) => Some(AudioCodec::Ac3),
             Some(3) => Some(AudioCodec::Eac3),
             Some(4) => Some(AudioCodec::MpegAudio),
+            Some(5) => Some(AudioCodec::Aac),
             Some(_) => return None,
         }),
         1 => TrackKind::Subtitles,
@@ -159,7 +161,8 @@ pub(crate) fn insert_tracks(tx: &Transaction<'_>, rows: &[TrackRow]) -> rusqlite
 pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Result<()> {
     let mut st = tx.prepare_cached(
         "INSERT INTO units(pid, seq, offset, size, kind, time_kind, pts33, duration, time, seg, \
-         seg_hint, damaged) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         seg_hint, damaged, raw_time) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?;
     for u in rows {
         st.execute(params![
@@ -174,7 +177,8 @@ pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Res
             u.time,
             u.seg,
             u.seg_hint,
-            u.damaged
+            u.damaged,
+            u.raw_time
         ])?;
     }
     Ok(())
@@ -260,8 +264,8 @@ pub(crate) fn tracks(c: &Connection) -> rusqlite::Result<Vec<TrackRow>> {
     .collect()
 }
 
-const UNIT_COLUMNS: &str =
-    "pid, seq, offset, size, kind, time_kind, pts33, duration, time, seg, seg_hint, damaged";
+const UNIT_COLUMNS: &str = "pid, seq, offset, size, kind, time_kind, pts33, duration, time, seg, seg_hint, damaged, \
+     raw_time";
 
 fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
     Ok(Unit {
@@ -277,6 +281,7 @@ fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
         seg: r.get(9)?,
         seg_hint: r.get(10)?,
         damaged: r.get(11)?,
+        raw_time: r.get(12)?,
     })
 }
 
@@ -516,6 +521,7 @@ mod tests {
                     kind: UnitKind::AudioFrame,
                     time_kind: TimeKind::Pts,
                     pts33,
+                    raw_time: None,
                     duration: Some(2160),
                     time,
                     seg: time.map(|_| seg),
