@@ -150,7 +150,7 @@ export interface ExtRow {
 }
 
 /** Préférences de l'interface réglées ici. */
-export type DialogPrefs = Pick<UiPrefs, "density" | "themeFollowsSystem" | "syntaxHex">;
+export type DialogPrefs = Pick<UiPrefs, "density" | "themeFollowsSystem" | "syntaxHex" | "forgetUrlCredentials">;
 
 /** Ce que le dialogue montre et modifie. */
 export interface Draft {
@@ -294,7 +294,8 @@ export function checksOf(section: SettingsSection, d: Draft): { on: boolean[]; s
         on: [d.settings.video.hw_decode === "auto"],
         set: (v) => (x) => ({ ...x, settings: { ...x.settings, video: { ...x.settings.video, hw_decode: v ? "auto" : "off" } } }),
       };
-    // Réseau : « Ignorer les erreurs de certificat » ne se coche jamais en bloc (NET.TLS.02).
+    // Réseau : « Ignorer les erreurs de certificat » ne se coche jamais en bloc (NET.TLS.02), ni
+    // « Ne pas mémoriser les identifiants dans les récents » (choix de confidentialité).
     case "network":
     case "workspace":
       return { on: [], set: () => (x) => x };

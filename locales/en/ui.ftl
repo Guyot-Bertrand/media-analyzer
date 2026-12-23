@@ -1463,6 +1463,9 @@ set-net-ca-suggestions = Suggested folders and files
 set-net-insecure = Ignore certificate errors
 set-net-insecure-tip = Off by default. For a test server only: the connection is no longer authenticated.
 set-net-insecure-warn = The HTTPS connection is no longer verified: a third party could impersonate the server. Prefer declaring the certificate above. A “Certificate ignored” mark stays visible in the status bar.
+set-net-grp-recent = Recent URLs
+set-net-forget-credentials = Don’t remember credentials in the recents
+set-net-forget-credentials-tip = Off by default: an opened URL is kept whole in the recents, credentials (user and password) and query string included, and reopens without retyping. On: user and password are removed from the recents, including those already kept; the query string is kept. Preference of this interface
 set-net-note = Applies to the next URL opened; the open content is not re-read.
 set-ws-grp-folder = Folder
 set-ws-max = Maximum size
@@ -1747,7 +1750,7 @@ manifest-pl-rendition = Rendition { $number }
 manifest-show-reconstructed = Show reconstructed lines
 manifest-show-reconstructed-tip = Inserts the segments found on the server at their place, as unnumbered synthetic lines. Unchecked: exact original text.
 manifest-readonly = Original text · read-only
-manifest-readonly-tip = The text received from the server is never modified; lines added by the analysis are marked and unnumbered, and URL credentials (user and password) are hidden
+manifest-readonly-tip = The text received from the server is never modified, URL credentials included; lines added by the analysis are marked and unnumbered
 manifest-lines = { $n ->
     [one] { $count } line
    *[other] { $count } lines

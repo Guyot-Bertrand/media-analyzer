@@ -1,7 +1,7 @@
 // Modèle de la vue Manifeste (UI.MANIFEST.01, HLS.RECON.07) : playlists du manifeste (maître,
 // variantes, rendus), lignes affichées (texte d'origine numéroté, blocs de lignes reconstituées
-// repliables et masquables) et coloration des balises HLS. Le texte n'est jamais modifié ; seuls
-// les identifiants des URI (`user:pass@`) sont masqués à l'affichage et à la copie.
+// repliables et masquables) et coloration des balises HLS. Le texte n'est jamais modifié, ni à
+// l'affichage ni à la copie (identifiants des URI compris : l'outil sert au diagnostic).
 import type { ManifestLine, ManifestRef, StructureNode } from "@contract";
 import { bandwidthLabel } from "../StructureTree/tree";
 
@@ -139,10 +139,10 @@ export function shownRows(
 }
 
 /** Texte d'origine : les lignes du fichier, dans l'ordre, sans aucune ligne reconstituée. */
-export function originalText(lines: readonly ManifestLine[], show: (text: string) => string): string {
+export function originalText(lines: readonly ManifestLine[]): string {
   return lines
     .filter((l) => l.kind.type === "original")
-    .map((l) => show(l.text))
+    .map((l) => l.text)
     .join("\n");
 }
 

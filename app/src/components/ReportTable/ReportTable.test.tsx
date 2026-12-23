@@ -366,7 +366,7 @@ describe("report table", () => {
       rowsOf: (f) => (f?.manifest != null ? { count: 2, row: (r) => syntheticReportRow(40 + r, { manifest: at }) } : { count: 30, row: (r) => syntheticReportRow(r) }),
     });
     transport.on("export_report", (r) => ({ session: r.session, value: { job: 9 } }));
-    // Nom du rendu tiré du manifeste : un identifiant d'URL n'y paraît jamais.
+    // Nom du rendu tiré du manifeste : montré tel quel, identifiants d'URL compris (diagnostic).
     const manifest = syntheticOttTree().root;
     const rendition = manifest.children.find((c) => c.kind.type === "rendition");
     if (rendition?.kind.type !== "rendition") throw new Error("rendu absent");
@@ -386,8 +386,8 @@ describe("report table", () => {
     expect(counts.filter).toEqual({ manifest: at });
     const pill = screen.getByTestId("report-line-filter");
     expect(pill.textContent).toMatch(/^line 12 of Audio /);
-    expect(pill.textContent).not.toContain("secret");
-    expect(pill.getAttribute("aria-label")).not.toContain("secret");
+    expect(pill.textContent).toContain("https://user:secret@cdn.example/fra");
+    expect(pill.getAttribute("aria-label")).toContain("https://user:secret@cdn.example/fra");
     // Combinable : une gravité s'ajoute au critère de ligne.
     fireEvent.click(screen.getByTestId("report-chip-error"));
     await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ severities: ["error"], manifest: at }));

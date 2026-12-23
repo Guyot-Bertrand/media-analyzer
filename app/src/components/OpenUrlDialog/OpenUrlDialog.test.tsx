@@ -8,7 +8,7 @@ import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { fakeHost, renderWithApp } from "../../test/render";
-import { hideUserinfo, stripUserinfo, urlParts, validateUrl } from "./url";
+import { stripUserinfo, urlParts, validateUrl } from "./url";
 
 // Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
 vi.mock("../../video/gl", () => import("../../test/fakeGl"));
@@ -20,12 +20,12 @@ function urlRecent(path: string): RecentFile {
   return { path, size: null, modifiedMs: null, openedAt: OPENED, kind: "url" };
 }
 
-function renderApp(transport: FakeTransport, o: { recent?: RecentFile[]; host?: Host } = {}) {
+function renderApp(transport: FakeTransport, o: { recent?: RecentFile[]; host?: Host; forgetUrlCredentials?: boolean } = {}) {
   return renderWithApp(<App />, {
     transport,
     host: o.host ?? fakeHost,
     state: { settings: syntheticSettings() },
-    prefs: { recent: o.recent ?? [] },
+    prefs: { recent: o.recent ?? [], forgetUrlCredentials: o.forgetUrlCredentials ?? false },
   });
 }
 
@@ -51,16 +51,11 @@ describe("validateUrl", () => {
   });
 });
 
-describe("credentials never kept", () => {
-  test("hideUserinfo removes the credentials of every URL quoted in a text", () => {
-    covers("UI.URL.01");
-    expect(hideUserinfo("HTTP 404 sur https://bob:p@ss@cdn.lab/a.m3u8 puis http://x:y@h.lab/b")).toBe(
-      "HTTP 404 sur https://cdn.lab/a.m3u8 puis http://h.lab/b",
-    );
-    expect(hideUserinfo("mail a@b.c, rien à retirer")).toBe("mail a@b.c, rien à retirer");
-  });
-
-  test("stripUserinfo removes user and password, only in the authority", () => {
+// Décision du porteur (2026-12-22, M8b Tâche 0b) : l'outil sert au diagnostic, les identifiants
+// d'URL (`user:pass@`) et les jetons de la chaîne de requête sont montrés et gardés dans les récents ;
+// seul le réglage « Ne pas mémoriser les identifiants dans les récents » les retire des récents.
+describe("credentials shown and kept", () => {
+  test("stripUserinfo removes user and password, only in the authority (setting of the recents)", () => {
     covers("UI.URL.01");
     expect(stripUserinfo("https://bob:s3cret@host:8443/a/b.m3u8?x=y@z")).toBe("https://host:8443/a/b.m3u8?x=y@z");
     expect(stripUserinfo("http://bob@host/a")).toBe("http://host/a");
@@ -70,20 +65,44 @@ describe("credentials never kept", () => {
     expect(urlParts("https://bob:pw@h.lab:8443/v/index.m3u8?t=1")).toEqual({ name: "index.m3u8", host: "h.lab:8443" });
   });
 
-  test("a stored URL with credentials is cleaned when read and when written", () => {
+  test("a stored URL keeps its credentials and query string when read and when written", () => {
     covers("UI.URL.01");
-    const dirty = { recent: [{ path: "http://u:p@h/a.m3u8", size: 5, modifiedMs: 1, openedAt: 1, kind: "url" }] };
-    expect(readPrefs(dirty).recent).toEqual([
-      { path: "http://h/a.m3u8", size: null, modifiedMs: null, openedAt: 1, kind: "url" },
+    const kept = { recent: [{ path: "http://u:p@h/a.m3u8?token=t0k", size: 5, modifiedMs: 1, openedAt: 1, kind: "url" }] };
+    expect(readPrefs(kept).recent).toEqual([
+      { path: "http://u:p@h/a.m3u8?token=t0k", size: null, modifiedMs: null, openedAt: 1, kind: "url" },
     ]);
+    expect(readPrefs(kept).forgetUrlCredentials).toBe(false);
     const store = new Map<string, string>();
     const storage = {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => void store.set(k, v),
     } as unknown as Storage;
-    localPrefs(storage).save({ ...readPrefs({}), recent: [urlRecent("https://u:p@h/a.m3u8")] });
-    expect([...store.values()].join("")).not.toContain("p@");
-    expect([...store.values()].join("")).toContain("https://h/a.m3u8");
+    localPrefs(storage).save({ ...readPrefs({}), recent: [urlRecent("https://u:p@h/a.m3u8?token=t0k")] });
+    expect([...store.values()].join("")).toContain("https://u:p@h/a.m3u8?token=t0k");
+    expect(localPrefs(storage).load().recent[0]?.path).toBe("https://u:p@h/a.m3u8?token=t0k");
+  });
+
+  test("« don't remember credentials » removes user:pass@ before writing, keeps the query string", () => {
+    covers("UI.URL.01");
+    const stored = {
+      forgetUrlCredentials: true,
+      recent: [
+        { path: "http://u:p@h/a.m3u8?token=t0k", size: null, modifiedMs: null, openedAt: 2, kind: "url" },
+        { path: "/home/demo/u:p@x.ts", size: 1, modifiedMs: 1, openedAt: 1 },
+      ],
+    };
+    const read = readPrefs(stored);
+    expect(read.forgetUrlCredentials).toBe(true);
+    expect(read.recent.map((r) => r.path)).toEqual(["http://h/a.m3u8?token=t0k", "/home/demo/u:p@x.ts"]);
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    } as unknown as Storage;
+    localPrefs(storage).save({ ...readPrefs({}), forgetUrlCredentials: true, recent: [urlRecent("https://u:p@h/a.m3u8?token=t0k")] });
+    const raw = [...store.values()].join("");
+    expect(raw).not.toContain("u:p@");
+    expect(raw).toContain("https://h/a.m3u8?token=t0k");
   });
 });
 
@@ -120,7 +139,7 @@ describe("open URL dialog", () => {
     expect(screen.getByTestId("open-url-dialog")).toBeInTheDocument();
   });
 
-  test("an invalid URL is not sent; a valid one calls open_url and enters the recents without credentials", async () => {
+  test("an invalid URL is not sent; a valid one calls open_url and enters the recents as typed", async () => {
     covers("UI.URL.01");
     const stat = vi.fn(() => Promise.resolve(null));
     const transport = new FakeTransport().on("open_url", () => 4);
@@ -132,27 +151,44 @@ describe("open URL dialog", () => {
     fireEvent.click(screen.getByTestId("open-url-open"));
     expect(transport.calls).toHaveLength(0);
 
-    fireEvent.change(field, { target: { value: " https://bob:s3cret@cdn.lab/live/master.m3u8 " } });
+    fireEvent.change(field, { target: { value: " https://bob:s3cret@cdn.lab/live/master.m3u8?token=t0k " } });
     fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() => expect(transport.calls).toHaveLength(1));
-    // Le moteur reçoit l'URL saisie ; l'interface ne montre pas les identifiants.
+    // Le moteur reçoit l'URL saisie ; l'interface la montre et la garde telle quelle.
     expect(transport.calls[0]).toEqual({
       method: "open_url",
-      request: { url: "https://bob:s3cret@cdn.lab/live/master.m3u8" },
+      request: { url: "https://bob:s3cret@cdn.lab/live/master.m3u8?token=t0k" },
     });
-    expect(screen.getByTestId("welcome-opening")).toHaveTextContent("https://cdn.lab/live/master.m3u8");
-    expect(screen.getByTestId("welcome-opening")).not.toHaveTextContent("s3cret");
+    expect(screen.getByTestId("welcome-opening")).toHaveTextContent("https://bob:s3cret@cdn.lab/live/master.m3u8?token=t0k");
     act(() => store.setState({ connection: "up", sessionId: 4, session: syntheticReadySession(4) }));
     await waitFor(() => expect(store.getState().prefs.recent).toHaveLength(1));
     expect(store.getState().prefs.recent[0]).toEqual({
-      path: "https://cdn.lab/live/master.m3u8",
+      path: "https://bob:s3cret@cdn.lab/live/master.m3u8?token=t0k",
       size: null,
       modifiedMs: null,
       openedAt: expect.any(Number) as number,
       kind: "url",
     });
-    expect(JSON.stringify(store.getState().prefs)).not.toContain("s3cret");
     expect(stat).not.toHaveBeenCalled();
+  });
+
+  test("with « don't remember credentials », the recent loses user:pass@ but keeps the query string", async () => {
+    covers("UI.URL.01");
+    const transport = new FakeTransport().on("open_url", () => 4);
+    const { store } = renderApp(transport, { forgetUrlCredentials: true });
+    fireEvent.keyDown(document.body, CTRL_U);
+    const field = screen.getByTestId("open-url-field");
+    fireEvent.change(field, { target: { value: "https://bob:s3cret@cdn.lab/live/master.m3u8?token=t0k" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    expect(transport.calls[0]).toEqual({
+      method: "open_url",
+      request: { url: "https://bob:s3cret@cdn.lab/live/master.m3u8?token=t0k" },
+    });
+    act(() => store.setState({ connection: "up", sessionId: 4, session: syntheticReadySession(4) }));
+    await waitFor(() => expect(store.getState().prefs.recent).toHaveLength(1));
+    expect(store.getState().prefs.recent[0]?.path).toBe("https://cdn.lab/live/master.m3u8?token=t0k");
+    expect(JSON.stringify(store.getState().prefs.recent)).not.toContain("s3cret");
   });
 
   test("a network failure is shown by its kind with the URL", async () => {
@@ -189,19 +225,17 @@ describe("open URL dialog", () => {
 });
 
 describe("failed URL open", () => {
-  test("no credential is shown anywhere; the dialog action edits the typed URL", async () => {
+  test("the URL is shown as typed, credentials included; the dialog action edits the typed URL", async () => {
     covers("UI.URL.01");
-    const error: ApiError = { type: "io", kind: "other", net: { kind: "status", status: 404, url: "https://cdn.lab/x.m3u8" } };
+    const error: ApiError = { type: "io", kind: "other", net: { kind: "status", status: 404, url: "https://bob:p%40ss@cdn.lab/x.m3u8" } };
     const transport = new FakeTransport().on("open_url", () => error);
-    const { store } = renderApp(transport);
+    renderApp(transport);
     fireEvent.keyDown(document.body, CTRL_U);
     fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://bob:p%40ss@CDN.lab/x.m3u8" } });
     fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
-    expect(screen.getByTestId("welcome-opening")).toHaveTextContent("https://cdn.lab/x.m3u8");
+    expect(screen.getByTestId("welcome-opening")).toHaveTextContent("https://bob:p%40ss@cdn.lab/x.m3u8");
     const alert = await screen.findByRole("alertdialog");
-    expect(document.body.textContent).not.toContain("p%40ss");
-    expect(alert).toHaveTextContent("https://cdn.lab/x.m3u8");
-    expect(JSON.stringify(store.getState().prefs)).not.toContain("bob");
+    expect(alert).toHaveTextContent("https://bob:p%40ss@cdn.lab/x.m3u8");
     // « Modifier l'URL… » : la boîte revient avec la saisie, identifiants compris (champ seulement).
     fireEvent.click(within(alert).getByRole("button", { name: "Modifier l’URL…" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -211,20 +245,28 @@ describe("failed URL open", () => {
 });
 
 describe("URL in the recents", () => {
-  test("shown by its name and host, never read by stat, reopened by open_url", async () => {
+  test("shown by its name and host, never read by stat, reopened by open_url without retyping", async () => {
     covers("UI.URL.01");
     const stat = vi.fn(() => Promise.resolve(null));
-    const transport = new FakeTransport().on("open_url", (r) => (r.url === "https://cdn.lab/a/master.m3u8" ? (5) : 6));
-    renderApp(transport, { recent: [urlRecent("https://u:p@cdn.lab/a/master.m3u8")], host: { ...fakeHost, stat } });
+    const full = "https://u:p@cdn.lab/a/master.m3u8?token=t0k";
+    const transport = new FakeTransport().on("open_url", (r) => (r.url === full ? 5 : 6));
+    renderApp(transport, { recent: [urlRecent(full)], host: { ...fakeHost, stat } });
     const row = screen.getByTestId("recent-row");
     expect(row).toHaveTextContent("master.m3u8");
     expect(within(row).getByTestId("recent-dir")).toHaveTextContent("cdn.lab");
-    expect(row).not.toHaveTextContent("u:p");
     expect(row).toHaveAttribute("data-state", "unknown");
     fireEvent.click(row);
     await waitFor(() => expect(transport.calls).toHaveLength(1));
-    // Les identifiants n'étant pas mémorisés, l'URL rouverte n'en porte pas.
-    expect(transport.calls[0]).toEqual({ method: "open_url", request: { url: "https://cdn.lab/a/master.m3u8" } });
+    // Identifiants et jetons mémorisés : l'URL rouverte est l'URL entière.
+    expect(transport.calls[0]).toEqual({ method: "open_url", request: { url: full } });
     expect(stat).not.toHaveBeenCalled();
+  });
+
+  test("picked in the URL dialog, the recent fills the field with the whole URL", () => {
+    covers("UI.URL.01");
+    renderApp(new FakeTransport(), { recent: [urlRecent("https://u:p@cdn.lab/a/master.m3u8?token=t0k")] });
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.click(screen.getByTestId("open-url-recent"));
+    expect(screen.getByTestId("open-url-field")).toHaveValue("https://u:p@cdn.lab/a/master.m3u8?token=t0k");
   });
 });

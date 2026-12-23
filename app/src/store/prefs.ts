@@ -1,5 +1,6 @@
-// Préférences propres à l'interface (spec §3.5), hors du contrat : fichiers récents, densité des
-// tableaux, thème « système », base des valeurs de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
+// Préférences propres à l'interface (spec §3.5), hors du contrat : fichiers récents (et « Ne pas
+// mémoriser les identifiants dans les récents », Réglages › Réseau), densité des tableaux, thème
+// « système », base des valeurs de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
 // (`localPrefs`), stockage de la coque Tauri en M6b.
 import { stripUserinfo } from "../components/OpenUrlDialog/url";
 
@@ -14,8 +15,9 @@ export interface RecentFile {
   modifiedMs: number | null;
   openedAt: number;
   /**
-   * `"url"` : URL ouverte (`path` est l'URL, sans identifiants : jamais mémorisés, la rouvrir demande de
-   * les ressaisir) ; `size` et `modifiedMs` valent `null`. Absent : fichier.
+   * `"url"` : URL ouverte (`path` est l'URL entière, identifiants `user:pass@` et chaîne de requête
+   * compris, rouverte sans ressaisie ; sans `user:pass@` si `forgetUrlCredentials`) ; `size` et
+   * `modifiedMs` valent `null`. Absent : fichier.
    */
   kind?: "file" | "url";
   /**
@@ -43,6 +45,12 @@ export interface UiPrefs {
   openShowAll: boolean;
   /** Fenêtre d'ouverture : afficher les fichiers et dossiers cachés. */
   openShowHidden: boolean;
+  /**
+   * « Ne pas mémoriser les identifiants dans les récents » (Réglages › Réseau) : `user:pass@` retiré
+   * des URL récentes avant leur écriture, chaîne de requête gardée. Défaut : non (l'outil sert au
+   * diagnostic, l'URL est gardée telle que saisie).
+   */
+  forgetUrlCredentials: boolean;
   /**
    * Panneaux masqués (Ctrl+1/2/3). `null` : jamais choisi, d'après la largeur de la fenêtre
    * (repliés sur un écran de portable, maquette Portable).
@@ -80,6 +88,7 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   layout: Object.freeze({ structure: 15, data: 16, report: 20 }),
   openShowAll: false,
   openShowHidden: false,
+  forgetUrlCredentials: false,
   hidden: null,
 });
 
@@ -91,15 +100,21 @@ function isPercent(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
 }
 
+/** Chemin mémorisé d'une URL récente : entière, ou sans `user:pass@` si `forgetCredentials`. */
+export function recentUrlPath(url: string, forgetCredentials: boolean): string {
+  return forgetCredentials ? stripUserinfo(url) : url;
+}
+
 /**
- * Fichiers récents gardés : un seul par chemin (la première entrée, la plus récente), 10 au plus.
+ * Fichiers récents gardés : un seul par chemin (la première entrée, la plus récente), 10 au plus ;
+ * URL sans `user:pass@` si `forgetCredentials` (réglage « Ne pas mémoriser les identifiants dans
+ * les récents »).
  */
-export function capRecent(recent: readonly RecentFile[]): RecentFile[] {
+export function capRecent(recent: readonly RecentFile[], forgetCredentials = false): RecentFile[] {
   const seen = new Set<string>();
   const out: RecentFile[] = [];
   for (const entry of recent) {
-    // Jamais d'identifiants d'URL dans ce qui est mémorisé.
-    const r = entry.kind === "url" ? { ...entry, path: stripUserinfo(entry.path) } : entry;
+    const r = entry.kind === "url" && forgetCredentials ? { ...entry, path: stripUserinfo(entry.path) } : entry;
     if (seen.has(r.path)) continue;
     seen.add(r.path);
     out.push(r);
@@ -112,7 +127,7 @@ function isFiniteOrNull(v: unknown): v is number | null {
   return v === null || (typeof v === "number" && Number.isFinite(v));
 }
 
-function readRecent(v: unknown): RecentFile[] {
+function readRecent(v: unknown, forgetCredentials: boolean): RecentFile[] {
   if (!Array.isArray(v)) return DEFAULT_PREFS.recent;
   const out: RecentFile[] = [];
   for (const r of v as unknown[]) {
@@ -128,12 +143,11 @@ function readRecent(v: unknown): RecentFile[] {
       typeof openedAt === "number" &&
       Number.isFinite(openedAt)
     ) {
-      // Une URL relue des préférences perd d'éventuels identifiants (écrits par une version antérieure).
       const insecure = url && r["insecureTls"] === true ? { insecureTls: true } : {};
-      out.push(url ? { path: stripUserinfo(path), size: null, modifiedMs: null, openedAt, kind: "url", ...insecure } : { path, size, modifiedMs, openedAt });
+      out.push(url ? { path, size: null, modifiedMs: null, openedAt, kind: "url", ...insecure } : { path, size, modifiedMs, openedAt });
     }
   }
-  return capRecent(out);
+  return capRecent(out, forgetCredentials);
 }
 
 function readLayout(v: unknown): PanelLayout {
@@ -163,21 +177,25 @@ export function readPrefs(v: unknown): UiPrefs {
   const syntaxHex = v["syntaxHex"];
   const showAll = v["openShowAll"];
   const showHidden = v["openShowHidden"];
+  const forget = v["forgetUrlCredentials"];
+  const forgetUrlCredentials = typeof forget === "boolean" ? forget : DEFAULT_PREFS.forgetUrlCredentials;
   return {
-    recent: readRecent(v["recent"]),
+    recent: readRecent(v["recent"], forgetUrlCredentials),
     density: density === "compact" || density === "comfortable" ? density : DEFAULT_PREFS.density,
     themeFollowsSystem: typeof follows === "boolean" ? follows : DEFAULT_PREFS.themeFollowsSystem,
     syntaxHex: typeof syntaxHex === "boolean" ? syntaxHex : DEFAULT_PREFS.syntaxHex,
     layout: readLayout(v["layout"]),
     openShowAll: typeof showAll === "boolean" ? showAll : DEFAULT_PREFS.openShowAll,
     openShowHidden: typeof showHidden === "boolean" ? showHidden : DEFAULT_PREFS.openShowHidden,
+    forgetUrlCredentials,
     hidden: readHidden(v["hidden"]),
   };
 }
 
 /**
  * Préférences dans `storage` (clé « ma.prefs.v1 ») ; valeur absente ou illisible, ou stockage
- * inaccessible ⇒ `DEFAULT_PREFS` ; 10 fichiers récents au plus, un par chemin.
+ * inaccessible ⇒ `DEFAULT_PREFS` ; 10 fichiers récents au plus, un par chemin (URL sans
+ * `user:pass@` si `forgetUrlCredentials`).
  */
 export function localPrefs(storage: Storage): PrefsStorage {
   return {
@@ -191,7 +209,7 @@ export function localPrefs(storage: Storage): PrefsStorage {
     },
     save(p: UiPrefs): void {
       try {
-        storage.setItem(PREFS_KEY, JSON.stringify({ ...p, recent: capRecent(p.recent) }));
+        storage.setItem(PREFS_KEY, JSON.stringify({ ...p, recent: capRecent(p.recent, p.forgetUrlCredentials) }));
       } catch (e) {
         // Stockage plein ou refusé : les préférences valent pour la session de l'onglet.
         console.error("ui prefs not saved", e);

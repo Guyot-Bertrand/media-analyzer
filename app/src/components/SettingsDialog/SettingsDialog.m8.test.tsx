@@ -197,6 +197,29 @@ describe("network settings", () => {
     expect(writes(t)[0]?.settings.network?.insecure_tls).toBe(true);
   });
 
+  test("« don't remember credentials in the recents » is an interface preference, off by default, applied by OK", async () => {
+    covers("UI.SET.01", "UI.URL.01");
+    const { t } = engine();
+    const recent = [{ path: "https://u:p@cdn.example/a/master.m3u8?token=t0k", size: null, modifiedMs: null, openedAt: 1, kind: "url" as const }];
+    const { store } = renderWithApp(<Harness section="network" />, { transport: t, prefs: { recent } });
+    const d = await dialog();
+    const forget = within(d).getByRole("checkbox", { name: "Ne pas mémoriser les identifiants dans les récents" });
+    expect(forget).not.toBeChecked();
+    expect(forget).toHaveAttribute("data-testid", "set-net-forget-credentials");
+    expect(plain(forget.getAttribute("data-tip"))).toContain("chaîne de requête");
+    fireEvent.click(forget);
+    expect(forget).toBeChecked();
+    // Rien d'appliqué avant OK.
+    expect(store.getState().prefs.forgetUrlCredentials).toBe(false);
+    fireEvent.click(within(d).getByRole("button", { name: "OK" }));
+    await screen.findByTestId("closed");
+    // Préférence de l'interface : le contrat du moteur ne change pas.
+    expect(writes(t)).toEqual([]);
+    expect(store.getState().prefs.forgetUrlCredentials).toBe(true);
+    // Récents déjà gardés : `user:pass@` retiré, chaîne de requête gardée.
+    expect(store.getState().prefs.recent.map((r) => r.path)).toEqual(["https://cdn.example/a/master.m3u8?token=t0k"]);
+  });
+
   test("settings opened over absent sections and closed with OK write nothing", async () => {
     covers("UI.SET.01");
     const { t } = engine();
@@ -373,7 +396,7 @@ describe("ott settings", () => {
   test("a section present in the settings keeps its values; brought back to defaults it is still written", () => {
     covers("UI.SET.01", "HLS.RECON.04");
     const base: Settings = { ...syntheticSettings(), ott: { reconstruct: false, align_tolerance_ms: 25 } };
-    const prefs = { density: "compact", themeFollowsSystem: false, syntaxHex: false } as const;
+    const prefs = { density: "compact", themeFollowsSystem: false, syntaxHex: false, forgetUrlCredentials: false } as const;
     const d = draftOf(base, prefs);
     expect(d.numbers.align_tolerance_ms).toBe("25");
     const edited = { ...d, settings: { ...d.settings, ott: { reconstruct: true, align_tolerance_ms: 25 } }, numbers: { ...d.numbers, align_tolerance_ms: "0" } };

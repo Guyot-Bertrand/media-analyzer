@@ -15,9 +15,11 @@
 // (`ma-drag`) est rendu aux écrans par `dragging` (surlignage).
 //
 // URL (M8a, UI.URL.01) : Ctrl+U ou « Ouvrir une URL… » affiche la boîte de saisie (`OpenUrlDialog`),
-// `open_url` ouvre l'URL saisie. Les identifiants (`user:password@`) servent à l'ouverture mais ne
-// sont jamais montrés (barre de titre, message d'erreur) ni mémorisés : l'URL des récents en est
-// privée, la rouvrir depuis les récents demande de les ressaisir (par Ctrl+U) si le serveur en exige.
+// `open_url` ouvre l'URL saisie. L'outil sert au diagnostic (décision du porteur du 2026-12-22) :
+// l'URL est montrée (barre de titre, message d'erreur) et mémorisée dans les récents telle que
+// saisie, identifiants (`user:password@`) et chaîne de requête compris, et se rouvre sans ressaisie ;
+// le réglage « Ne pas mémoriser les identifiants dans les récents » retire `user:password@` des
+// récents (la rouvrir demande alors de les ressaisir, par Ctrl+U, si le serveur en exige).
 //
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
 import type { FormatChoice, OpenRequest, SessionId } from "@contract";
@@ -35,14 +37,14 @@ import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../a
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient, useHost } from "../../store/context";
-import type { RecentFile } from "../../store/prefs";
+import { recentUrlPath, type RecentFile } from "../../store/prefs";
 import type { Failure } from "../EmptyState/EmptyState";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { FileBrowser } from "../FileBrowser/FileBrowser";
 import { DropNotice, type Notice } from "./DropNotice";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
 import { OpenUrlDialog } from "../OpenUrlDialog/OpenUrlDialog";
-import { stripUserinfo, validateUrl } from "../OpenUrlDialog/url";
+import { validateUrl } from "../OpenUrlDialog/url";
 import { OPEN_SHORTCUT, OPEN_URL_SHORTCUT } from "../TitleBar/TitleBar";
 
 /** Format imposé à l'ouverture, et sa mémorisation pour l'extension. */
@@ -111,7 +113,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     id: SessionId;
     path: string;
     remember: boolean;
-    /** URL ouverte, sans identifiants (`path` en est alors la forme montrée). */
+    /** URL ouverte, telle que saisie (normalisée ; `path` vaut alors la même chose). */
     url?: string;
     /** URL telle que le moteur l'a reçue (identifiants compris), en mémoire seulement : pré-remplit « Modifier l'URL ». */
     typed?: string;
@@ -173,14 +175,15 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const openUrl = (raw: string): void => {
     const checked = validateUrl(raw);
     if (!checked.ok) return;
-    // Le moteur reçoit l'URL telle que saisie ; l'interface n'en montre ni n'en garde les identifiants.
-    const shown = stripUserinfo(checked.url);
+    // Le moteur reçoit l'URL telle que saisie, l'interface la montre de même (identifiants compris).
+    const shown = checked.url;
     begin(shown, () => client.call("open_url", { url: checked.url }), false, { shown, typed: checked.url });
   };
 
   const openRecent = (path: string): void => {
     const entry = store.getState().prefs.recent.find((r) => r.path === path);
-    if (entry?.kind === "url") openUrl(stripUserinfo(path));
+    // URL mémorisée entière : rouverte telle quelle, sans ressaisie.
+    if (entry?.kind === "url") openUrl(path);
     else open(path);
   };
 
@@ -295,9 +298,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       const s = store.getState();
       s.updatePrefs({ recent: [entry, ...s.prefs.recent.filter((r) => r.path !== entry.path)] });
     };
-    // URL : mémorisée sans identifiants, sans lecture de l'hôte (ni taille ni date).
+    // URL : mémorisée entière (sans `user:pass@` si le réglage le demande, `capRecent`), sans
+    // lecture de l'hôte (ni taille ni date).
     if (url !== undefined) {
-      record({ path: url, size: null, modifiedMs: null, openedAt: Date.now(), kind: "url" });
+      record({ path: recentUrlPath(url, store.getState().prefs.forgetUrlCredentials), size: null, modifiedMs: null, openedAt: Date.now(), kind: "url" });
       return;
     }
     const add = (size: number | null, modifiedMs: number | null): void =>
@@ -318,7 +322,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   useEffect(() => {
     if (!insecure || url === undefined || readyFile === null) return;
     const s = store.getState();
-    const entry = s.prefs.recent.find((r) => r.path === url);
+    const path = recentUrlPath(url, s.prefs.forgetUrlCredentials);
+    const entry = s.prefs.recent.find((r) => r.path === path);
     if (entry === undefined || entry.insecureTls === true) return;
     s.updatePrefs({ recent: s.prefs.recent.map((r) => (r === entry ? { ...r, insecureTls: true } : r)) });
   }, [insecure, url, readyFile, store]);

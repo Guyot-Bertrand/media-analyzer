@@ -1,5 +1,5 @@
 // Rubriques OTT du panneau Données (DataPanel.dc.html, DATA.SEG.01) : groupe « Segment » de l'image
-// courante (n° sur le total, séquence, URI copiable sans identifiants, origine listé / reconstitué,
+// courante (n° sur le total, séquence, URI copiable entière, origine listé / reconstitué,
 // début, durée déclarée ou « ≈ » mesurée) et « Événements actifs à cette image » (cartes repliables :
 // genre, identifiant, source ; schéma, durée ; données en hexadécimal une fois dépliées), avec leurs
 // liens vers les vues existantes (Segments, Segments › Événements, Manifeste à la ligne). Onglet
@@ -10,7 +10,6 @@ import { useEngineQuery, errorOf, valueOf } from "../../hooks/useEngineQuery";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore } from "../../store/context";
-import { hideUserinfo, stripUserinfo } from "../OpenUrlDialog/url";
 import { EventSource, eventSummary } from "../SegmentsView/SegmentDetail";
 import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
@@ -202,7 +201,7 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
   return (
     <>
       <Group id="manifest" titleId="data-group-manifest">
-        <KeyValue keyId="data-man-url" tipId="data-man-url-tip" value={file === null ? dash() : stripUserinfo(file.path)} raw />
+        <KeyValue keyId="data-man-url" tipId="data-man-url-tip" value={file === null ? dash() : file.path} raw />
         <KeyValue keyId="data-man-format" tipId="data-man-format-tip" value={k.type === "manifest" ? k.format.toUpperCase() : dash()} raw />
         <KeyValue keyId="data-man-type" tipId="data-man-type-tip" value={t(live ? "data-man-live" : "data-man-vod")} mono={false} />
         <KeyValue
@@ -227,16 +226,16 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
           <KeyValue
             keyId="data-var-access"
             tipId="data-var-access-tip"
-            value={ck.error === null ? t("data-var-reachable") : t("data-var-unreachable", { reason: hideUserinfo(ck.error) })}
+            value={ck.error === null ? t("data-var-reachable") : t("data-var-unreachable", { reason: ck.error })}
             mono={false}
           />
         </Group>
       )}
       {ck?.type === "rendition" && (
         <Group id="variant" titleId="data-group-rendition">
-          <KeyValue keyId="data-rend-name" tipId="data-rend-name-tip" value={hideUserinfo(ck.name)} raw />
+          <KeyValue keyId="data-rend-name" tipId="data-rend-name-tip" value={ck.name} raw />
           <KeyValue keyId="data-rend-kind" tipId="data-rend-kind-tip" value={t(`tree-rendition-${ck.kind}`)} mono={false} />
-          <KeyValue keyId="data-rend-language" tipId="data-rend-language-tip" value={ck.language === null ? dash() : hideUserinfo(ck.language)} raw />
+          <KeyValue keyId="data-rend-language" tipId="data-rend-language-tip" value={ck.language === null ? dash() : ck.language} raw />
         </Group>
       )}
     </>

@@ -7,7 +7,7 @@
 // (`selectStream`) ; la première vidéo est choisie par le store à l'ouverture (STRUCT.TREE.06).
 // Contenu OTT (UI.OTT.TREE.01) : manifeste, variantes (« 1080p · 6 Mb/s · avc1.640028 », durées listée
 // et reconstituée, cadenas du contenu chiffré HLS.ENC.01, « Analyser cette variante ») et rendus ;
-// aucun nœud par segment. Aucune URL n'est montrée avec ses identifiants.
+// aucun nœud par segment. Les URL sont montrées entières, identifiants compris (diagnostic).
 import type { InterpView, RatioView, StructureNode } from "@contract";
 import { Fragment, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure } from "../../api/errors";
@@ -21,7 +21,6 @@ import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { NBSP } from "../SegmentsView/format";
 import type { ManifestRef } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -111,15 +110,15 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | 
       return t("tree-raw-es", { codec: VIDEO_SHORT[k.codec] });
     case "other":
       return fileName ?? k.name;
-    // Contenu OTT (M8a) : jamais d'identifiants d'URL dans un nom.
+    // Contenu OTT (M8a) : nom tel que rendu par le moteur (identifiants d'URL compris).
     case "manifest":
-      return fileName === null ? t("tree-manifest") : t("tree-manifest-named", { format: "HLS", name: hideUserinfo(fileName) });
+      return fileName === null ? t("tree-manifest") : t("tree-manifest-named", { format: "HLS", name: fileName });
     case "variant":
       return variantLabel(k, l) ?? t("tree-variant", { number: k.variant });
     case "rendition": {
       const kind = t(`tree-rendition-${k.kind}`);
       const head = k.language === null ? kind : t("tree-rendition-lang", { kind, language: k.language });
-      return `${head} · ${hideUserinfo(k.name)}`;
+      return `${head} · ${k.name}`;
     }
     case "stream": {
       // Transport seul (dit par le moteur) : libellé générique, mention sur la ligne d'information.
@@ -184,7 +183,7 @@ function rowTip(
   if (row.notAnalysed) tip = `${t("tree-tip-na")} — ${summary}`;
   else if (node.children.length > 0) tip = t("tree-tip-agg", { summary });
   if (k.type === "variant") {
-    if (k.error !== null) tip = t("tree-variant-error-tip", { reason: hideUserinfo(k.error) });
+    if (k.error !== null) tip = t("tree-variant-error-tip", { reason: k.error });
     if (action === "pending") tip = `${t(reconstructing ? "tree-reconstruct-pending-tip" : "tree-variant-pending-tip")} — ${tip}`;
     else if (action !== null) tip = `${t("tree-variant-failed-tip", { reason: action.failed })} — ${tip}`;
     else if (k.analyzed) tip = `${t("tree-variant-analyzed-tip")} — ${tip}`;
@@ -346,7 +345,7 @@ function RowInfo({
       if (k.error !== null)
         return (
           <span className="st-error" data-testid="tree-variant-state" data-state="error">
-            {t("tree-variant-error", { reason: hideUserinfo(k.error) })}
+            {t("tree-variant-error", { reason: k.error })}
           </span>
         );
       // Durées listée et reconstituée (HLS.RECON.07) : la reconstituée seulement une fois mesurée,
@@ -693,7 +692,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
     }
     const st = store.getState();
     (how === "reconstruct" ? st.reconstructVariant(variant, previous) : st.analyzeVariant(variant, previous)).catch((e: unknown) =>
-      setRefusal({ session, variant, message: hideUserinfo(failureText(asFailure(e)).message) }),
+      setRefusal({ session, variant, message: failureText(asFailure(e)).message }),
     );
   };
   const analyzeVariant = (row: TreeRow): void => requestVariant(row, "analyze");
@@ -705,7 +704,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
     store
       .getState()
       .cancelVariant()
-      .catch((e: unknown) => setCancelFailure({ session, message: hideUserinfo(failureText(asFailure(e)).message) }));
+      .catch((e: unknown) => setCancelFailure({ session, message: failureText(asFailure(e)).message }));
   };
   const actionOf = (row: TreeRow): VariantAction => {
     const k = row.node?.kind;

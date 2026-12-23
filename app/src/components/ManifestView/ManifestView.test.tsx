@@ -1,6 +1,6 @@
 // Vue Manifeste (UI.MANIFEST.01, HLS.RECON.07) : lignes d'origine numérotées, lignes reconstituées
 // sans numéro et marquées « R », texte d'origine exact une fois les reconstituées masquées,
-// identifiants d'URL masqués, liste virtualisée d'une longue playlist, choix de la playlist, saut à
+// identifiants d'URL montrés tels quels (diagnostic), liste virtualisée d'une longue playlist, choix de la playlist, saut à
 // une ligne demandée, marge des messages vers le rapport, blocs repliables.
 import type { ManifestRef, ManifestText } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -12,7 +12,6 @@ import { manifestLine, reconstructedLine, syntheticManifestText } from "../../te
 import { ottVariant, syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { ManifestView } from "./ManifestView";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { originalText, playlistKey, TOKENS_MAX_LEN, tokensOf } from "./manifest";
 
 /** Hauteur visible simulée de la liste (jsdom ne calcule aucune mise en page) : 40 lignes. */
@@ -120,7 +119,7 @@ describe("manifest view", () => {
     expect(screen.queryAllByTestId("mf-block")).toEqual([]);
     const expected = ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:6", "#EXT-X-MEDIA-SEQUENCE:412", "#EXTINF:6.600,", "seg_0412.ts", "#EXTINF:6.000,", "seg_0413.ts"].join("\n");
     expect(shownText()).toBe(expected);
-    expect(originalText(text.lines, (x) => x)).toBe(expected);
+    expect(originalText(text.lines)).toBe(expected);
     fireEvent.click(screen.getByTestId("mf-copy"));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected));
     expect(await screen.findByText("Texte copié")).toBeInTheDocument();
@@ -129,39 +128,33 @@ describe("manifest view", () => {
     expect(lines()).toHaveLength(14);
   });
 
-  test("credentials in the URIs of the text are hidden, on screen and in the copy", async () => {
+  // Décision du porteur (2026-12-22, M8b Tâche 0b) : l'outil sert au diagnostic, le texte reçu est
+  // montré et copié tel quel, identifiants d'URL et jetons de la chaîne de requête compris.
+  test("credentials in the URIs of the text are shown as received, on screen and in the copy", async () => {
     covers("UI.MANIFEST.01");
     const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const original = [
+      "#EXTM3U",
+      '#EXT-X-KEY:METHOD=AES-128,URI="https://user:secret@keys.example/k1?sig=abc"',
+      "#EXTINF:6.000,",
+      "//user:secret@cdn.example/live/1080p/seg_0412.ts?token=t0k",
+    ];
     const text: ManifestText = {
-      uri: "https://user:secret@cdn.example/live/1080p/index.m3u8",
+      uri: "https://user:secret@cdn.example/live/1080p/index.m3u8?token=t0k",
       lines: [
-        manifestLine(1, "#EXTM3U"),
-        manifestLine(2, '#EXT-X-KEY:METHOD=AES-128,URI="https://user:secret@keys.example/k1"'),
-        manifestLine(3, "#EXTINF:6.000,"),
-        manifestLine(4, "https://user:secret@cdn.example/live/1080p/seg_0412.ts"),
-        reconstructedLine(1, "https://cdn.example/live/1080p/seg_0413.ts"),
+        ...original.map((l, k) => manifestLine(k + 1, l)),
+        reconstructedLine(1, "https://user:secret@cdn.example/live/1080p/seg_0413.ts"),
       ],
     };
     renderWithApp(<ManifestView manifest={tree()} />, { transport: engine({ "variant:1": text }), state: READY });
     await waitFor(() => expect(lines()).toHaveLength(5));
-    const view = screen.getByTestId("manifest-view");
-    expect(view.textContent).not.toContain("secret");
-    expect(view.textContent).not.toContain("user:");
-    expect(view.innerHTML).not.toContain("secret");
-    expect(shownText()).toContain('URI="https://keys.example/k1"');
-    expect(shownText()).toContain("https://cdn.example/live/1080p/seg_0412.ts");
-    expect(screen.getByTestId("mf-url")).toHaveTextContent("https://cdn.example/live/1080p/index.m3u8");
+    for (const l of original) expect(shownText()).toContain(l);
+    expect(screen.getByTestId("manifest-view").textContent).toContain("https://user:secret@cdn.example/live/1080p/seg_0413.ts");
+    expect(screen.getByTestId("mf-url")).toHaveTextContent("https://user:secret@cdn.example/live/1080p/index.m3u8?token=t0k");
     fireEvent.click(screen.getByTestId("mf-copy"));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    const copied = writeText.mock.calls[0]?.[0] ?? "";
-    expect(copied).not.toContain("secret");
-    expect(copied.split("\n")).toEqual([
-      "#EXTM3U",
-      '#EXT-X-KEY:METHOD=AES-128,URI="https://keys.example/k1"',
-      "#EXTINF:6.000,",
-      "https://cdn.example/live/1080p/seg_0412.ts",
-    ]);
+    expect((writeText.mock.calls[0]?.[0] ?? "").split("\n")).toEqual(original);
   });
 
   test("a playlist of 1 800 listed and 1 800 reconstructed segments renders only the visible lines and reaches the last", async () => {
@@ -292,54 +285,6 @@ describe("manifest view", () => {
     fireEvent.click(eight);
     fireEvent.keyDown(screen.getByTestId("mf-text-area"), { key: "Enter" });
     expect(store.getState().reportLine).toBeNull();
-  });
-
-  test("second defense: credentials are hidden in every form a URL parser reads", async () => {
-    covers("UI.MANIFEST.01");
-    // Le moteur masque déjà (analyseur de résolution) ; l'application refait le masquage, aux
-    // mêmes formes : sans schéma, `\\`, tabulation ou retour chariot, schéma spécial sans `//`, guillemets.
-    const text: ManifestText = {
-      uri: "https://cdn.example/live/1080p/index.m3u8",
-      lines: [
-        manifestLine(1, "//user:secret@other.example/a.ts"),
-        manifestLine(2, "\\\\user:secret@other.example\\b.ts"),
-        manifestLine(3, "ht\ttps://us\ter:sec\rret@other.example/c.ts"),
-        manifestLine(4, "http:user:secret@other.example/d.ts"),
-        manifestLine(5, '#EXT-X-KEY:METHOD=AES-128,URI="//u,x=1:secret@keys.example/k1",IV=0x01'),
-        manifestLine(6, '#EXT-X-MAP:URI="http:u:secret@cdn.example/init.mp4"'),
-        manifestLine(7, "https://bob:p@secret@cdn.example/e.ts"),
-      ],
-    };
-    renderWithApp(<ManifestView manifest={tree()} />, { transport: engine({ "variant:1": text }), state: READY });
-    await waitFor(() => expect(lines()).toHaveLength(7));
-    const view = screen.getByTestId("manifest-view");
-    expect(view.innerHTML).not.toContain("secret");
-    expect(view.innerHTML).not.toContain("sec\rret");
-    for (const l of text.lines) expect(hideUserinfo(l.text)).not.toMatch(/sec\r?ret|user|us\ter/);
-    expect(hideUserinfo("//user:secret@other.example/a.ts")).toBe("//other.example/a.ts");
-    expect(hideUserinfo('URI="//u,x=1:secret@keys.example/k1"')).toBe('URI="//keys.example/k1"');
-    for (const [a, b] of [
-      ["https:/u:secret@h.example/a", "https:/h.example/a"],
-      ["https:\\\\u:secret@h.example/a", "https:\\\\h.example/a"],
-      ["https:\\u:secret@h.example/a", "https:\\h.example/a"],
-      ["https:///u:secret@h.example/a", "https:///h.example/a"],
-      ['#EXT-X-KEY:METHOD=AES-128, URI = "//u:secret@k.example/k"', '#EXT-X-KEY:METHOD=AES-128, URI = "//k.example/k"'],
-      ['#EXT-X-MEDIA:NAME="a,URI=",URI="//u:secret@h.example/a.m3u8"', '#EXT-X-MEDIA:NAME="a,URI=",URI="//h.example/a.m3u8"'],
-      ['#EXT-X-DATERANGE:ID="ad",X-ASSET-URI="https://u:secret@ads.example/x.m3u8"', '#EXT-X-DATERANGE:ID="ad",X-ASSET-URI="https://ads.example/x.m3u8"'],
-    ]) {
-      expect(hideUserinfo(a ?? "")).toBe(b);
-    }
-    // Une barre seule sans schéma spécial n'ouvre pas d'autorité (chemin).
-    expect(hideUserinfo("a/b@c")).toBe("a/b@c");
-    expect(hideUserinfo("x:/b@c")).toBe("x:/b@c");
-    // Texte sans identifiants : intact (un `@` de chemin ou de prose n'est pas un identifiant).
-    for (const t of ["../a@b.ts", "mail a@b.c", "#EXT-X-BYTERANGE:1000@0", "erreur : x@y"]) expect(hideUserinfo(t)).toBe(t);
-    // Linéaire sur une ligne hostile de plusieurs Mio.
-    const t0 = performance.now();
-    hideUserinfo(`${"a".repeat(1 << 20)}@${"b:".repeat(1 << 19)}@`);
-    hideUserinfo("@".repeat(1 << 20));
-    hideUserinfo(`${"http:".repeat(1 << 18)}@`);
-    expect(performance.now() - t0).toBeLessThan(2000);
   });
 });
 

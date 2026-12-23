@@ -67,7 +67,7 @@ export const KeyValue = memo(function KeyValue(p: {
    * traduisible (`translate="no"`), jamais pseudo-localisée.
    */
   raw?: boolean;
-  /** Texte copié, s'il diffère de la valeur montrée (URI raccourcie : URL entière, sans identifiants). */
+  /** Texte copié, s'il diffère de la valeur montrée (URI raccourcie : URL entière, identifiants compris). */
   copyValue?: string;
 }): JSX.Element {
   const t = useT();

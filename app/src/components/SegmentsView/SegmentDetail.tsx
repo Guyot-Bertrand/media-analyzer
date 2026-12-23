@@ -1,5 +1,5 @@
 // Détail du segment choisi, sous la table (SegmentsView.dc.html, HANDOFF Q2) : en-tête (séquence,
-// URI entière sans identifiants, origine, taille et durée, « Aller à la 1re image », copie de
+// URI entière (identifiants compris), origine, taille et durée, « Aller à la 1re image », copie de
 // l'URL), paquets marquants d'un segment TS (PAT et PMT en tête, puis les paquets d'événements) et
 // événements du segment, ceux du manifeste marqués « manifeste » (`segment_detail`).
 import type { EventView, SegmentView, SessionId } from "@contract";
@@ -10,7 +10,6 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { formatHex, formatPid } from "../../format/pid";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "./format";
 
@@ -37,7 +36,7 @@ export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX
 /** Ce que dit un événement : schéma, valeur, identifiant (ce qui est connu). */
 export function eventSummary(e: EventView): string {
   const parts = [e.scheme, e.value, e.id === null ? null : `ID="${e.id}"`].filter((x): x is string => x !== null && x !== "");
-  return hideUserinfo(parts.join(" · "));
+  return parts.join(" · ");
 }
 
 export function SegmentDetail({

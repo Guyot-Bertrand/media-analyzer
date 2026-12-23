@@ -1,5 +1,5 @@
-// Panneau Données d'une variante OTT (DATA.SEG.01) : groupe « Segment » (n°, URI copiable sans
-// identifiants, origine, début, durée), événements actifs de l'image et leurs liens vers les vues
+// Panneau Données d'une variante OTT (DATA.SEG.01) : groupe « Segment » (n°, URI copiable entière
+// (identifiants compris), origine, début, durée), événements actifs de l'image et leurs liens vers les vues
 // existantes ; onglet « Manifeste » quand aucune variante n'est analysée.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { EventView, FrameData, SegmentView } from "@contract";
@@ -71,17 +71,15 @@ describe("data panel of a variant", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  test("the Segment group gives number, URI (copied without credentials), origin, start and duration", async () => {
+  test("the Segment group gives number, URI (copied whole, credentials included), origin, start and duration", async () => {
     covers("DATA.SEG.01", "HLS.RECON.07");
     renderPanel();
     await waitFor(() => expect(value("data-seg-n")).toBe("1 / 3"));
     expect(value("data-seg-seq")).toBe("401");
-    // URI raccourcie au nom du fichier ; jamais les identifiants, ni montrés ni copiés.
+    // URI raccourcie au nom du fichier ; copiée entière, identifiants compris (diagnostic).
     expect(value("data-seg-uri")).toBe("seg_401.ts");
-    expect(screen.getByTestId("data-panel").textContent).not.toContain("secret");
     fireEvent.click(within(row("data-seg-uri")).getByTestId("kv-value"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://cdn.example/live/1080p/seg_401.ts"));
-    expect(screen.getByTestId("data-copy-status").textContent).not.toContain("secret");
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://user:secret@cdn.example/live/1080p/seg_401.ts"));
     // Segment reconstitué : origine « R », durée mesurée.
     expect(value("data-seg-origin")).toBe("reconstitué");
     expect(screen.getByTestId("data-seg-chip")).toHaveTextContent("R");
@@ -157,8 +155,7 @@ describe("data panel of a manifest without an analyzed variant", () => {
     });
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Manifeste"]);
     expect(screen.getByRole("tab")).toHaveAttribute("aria-selected", "true");
-    expect(value("data-man-url")).toBe("https://cdn.example/live/master.m3u8");
-    expect(screen.getByTestId("data-panel").textContent).not.toContain("secret");
+    expect(value("data-man-url")).toBe("https://user:secret@cdn.example/live/master.m3u8");
     expect(value("data-man-type")).toBe("Direct (pas d’EXT-X-ENDLIST)");
     expect(value("data-man-variants")).toBe("2 variantes · 1 injoignable");
     expect(value("data-man-renditions")).toBe("1");

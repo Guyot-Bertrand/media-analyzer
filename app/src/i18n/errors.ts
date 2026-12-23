@@ -170,7 +170,7 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
     case "cancelled":
       return none("err-cancelled");
     case "io":
-      // Échec réseau : son genre, avec l'URL (sans identifiants, dite par le moteur).
+      // Échec réseau : son genre, avec l'URL (entière, identifiants compris, dite par le moteur).
       if (e.net !== undefined) {
         return {
           id: lookup(NET, e.net.kind, "err-io-other"),

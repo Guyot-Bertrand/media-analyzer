@@ -13,7 +13,7 @@ import { dirOf } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { stripUserinfo, urlParts } from "../OpenUrlDialog/url";
+import { urlParts } from "../OpenUrlDialog/url";
 import "./WelcomeScreen.css";
 
 /** État d'un fichier récent. */
@@ -145,8 +145,9 @@ export function RecentList({
           {recents.map((r, i) => {
             const state = states.get(r.path) ?? { kind: "checking" };
             const isUrl = r.kind === "url";
-            // Une URL se montre sans identifiants, même si la préférence en gardait.
-            const shownPath = isUrl ? stripUserinfo(r.path) : r.path;
+            // Une URL se montre entière (identifiants compris) dans l'infobulle ; la ligne en
+            // donne le nom et l'hôte.
+            const shownPath = r.path;
             const parts = isUrl ? urlParts(shownPath) : null;
             let info: string | null = null;
             if (isUrl) info = t("recent-info-url");

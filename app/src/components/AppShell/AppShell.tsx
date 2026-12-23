@@ -59,7 +59,6 @@ import { VideoView } from "../VideoView/VideoView";
 import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
 import { StreamHead } from "./StreamHead";
 import { fedByTransport, transportRunning } from "./exportPartial";
-import { stripUserinfo } from "../OpenUrlDialog/url";
 import "./AppShell.css";
 
 /** Genre d'un flux de l'arbre, cherché par PID. */
@@ -387,7 +386,7 @@ export function AppShell(): JSX.Element {
         onCloseFile={() => flow.closeFile()}
         onSettings={openSettings}
         exportMenu={{ items: exportItems, tip: exportTip }}
-        file={file === null ? null : { name: file.name, path: stripUserinfo(file.path) }}
+        file={file === null ? null : { name: file.name, path: file.path }}
         opening={flow.opening}
         navigation={
           ready && selection.video !== null

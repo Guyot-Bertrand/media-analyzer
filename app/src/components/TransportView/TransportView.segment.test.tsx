@@ -1,5 +1,5 @@
 // Bandeau segment de la vue Transport (UI.SEG.TRANSPORT.01) : champs du segment de l'image courante,
-// segment précédent et suivant (boutons, Page préc. / Page suiv.), URI copiée sans identifiants ;
+// segment précédent et suivant (boutons, Page préc. / Page suiv.), URI copiée entière ;
 // absent pour un fichier qui n'est pas une variante.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { FrameData } from "@contract";
@@ -71,12 +71,11 @@ describe("transport segment banner", () => {
     expect(field("start")).toBe("Début00:00:06.000");
     expect(field("duration")).toBe("Durée6,000 s");
     expect(screen.getByTestId("tr-seg-origin")).toHaveAttribute("data-origin", "listed");
-    // URI : nom du fichier montré, URL entière copiée, jamais d'identifiants.
-    expect(screen.getByTestId("tr-seg-uri")).toHaveTextContent("seg_401.ts");
-    expect(banner.textContent).not.toContain("secret");
+    // URI : nom du fichier montré, URL entière copiée et en infobulle, identifiants compris.
+    expect(within(banner).getByTestId("tr-seg-uri")).toHaveTextContent("seg_401.ts");
     fireEvent.click(screen.getByTestId("tr-seg-uri"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://cdn.example/live/1080p/seg_401.ts"));
-    expect(screen.getByTestId("tr-seg-uri").getAttribute("data-tip")).not.toContain("secret");
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://user:secret@cdn.example/live/1080p/seg_401.ts"));
+    expect(screen.getByTestId("tr-seg-uri").getAttribute("data-tip")).toContain("https://user:secret@cdn.example/live/1080p/seg_401.ts");
     // Les indicateurs TR 101 290 restent ceux du TS.
     expect(await screen.findAllByTestId("tr-row")).not.toHaveLength(0);
   });

@@ -46,7 +46,6 @@ import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { playlistName } from "../ManifestView/manifest";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import type { StructureNode } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
@@ -868,7 +867,7 @@ function LinePill({
   const l = useLocale() === "en" ? "en" : "fr";
   const label = t("report-line-filter", {
     line: formatInt(pos.line, l),
-    playlist: hideUserinfo(playlistName(pos.playlist, ott?.manifest ?? null, t, l)),
+    playlist: playlistName(pos.playlist, ott?.manifest ?? null, t, l),
   });
   return (
     <Tooltip content={t("report-line-filter-tip")}>

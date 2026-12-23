@@ -33,7 +33,6 @@ import { PositionBar } from "../PositionBar/PositionBar";
 import { MARK_BUCKETS, markerBuckets, markerLabels } from "../PositionBar/position";
 import { goToEvent, goToSegment } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
 import { BUTTON_KEYS, GOTO_SHORTCUT, ICONS, NEXT_ISSUE_SHORTCUT, PREV_ISSUE_SHORTCUT, NavButton, type ButtonId } from "./NavButton";
@@ -305,7 +304,7 @@ export function ThumbnailBar({
   });
   const ottMarks = ott ? valueOf(marksQ) : null;
   const marksError = ott ? errorOf(marksQ) : null;
-  const ottNote = marksError === null ? null : t("bar-ott-failed", { reason: hideUserinfo(failureText(marksError).message) });
+  const ottNote = marksError === null ? null : t("bar-ott-failed", { reason: failureText(marksError).message });
   /** Image d'une marque OTT (losange, limite), sinon ce qui l'empêche, dit sous la barre d'outils. */
   const goToMark = (go: (s: number) => Promise<boolean>): void => {
     if (session === null) return;
@@ -314,7 +313,7 @@ export function ThumbnailBar({
       (found) => {
         if (!found) setNotice(t("seg-no-frame"));
       },
-      (e: unknown) => setNotice(t("seg-go-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) })),
+      (e: unknown) => setNotice(t("seg-go-failed", { reason: failureText(asFailure(e)).message })),
     );
   };
   const onEvent = (seq: number): void => {

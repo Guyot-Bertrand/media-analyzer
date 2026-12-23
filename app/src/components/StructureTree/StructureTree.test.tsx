@@ -734,7 +734,7 @@ describe("OTT nodes", () => {
     expect(row("rendition:0")).toHaveAttribute("aria-current", "true");
   });
 
-  test("a failed variant has a red LED and its error in the tooltip, without credentials", async () => {
+  test("a failed variant has a red LED and its error in the tooltip, credentials shown as received", async () => {
     covers("UI.OTT.TREE.01");
     const error = "HTTP 404 sur https://user:secret@cdn.test/360p/index.m3u8";
     renderWithApp(<Harness />, {
@@ -749,12 +749,11 @@ describe("OTT nodes", () => {
     expect(row("variant:1")).toHaveAttribute("data-led", "err");
     const tip = row("variant:1").getAttribute("data-tip") ?? "";
     expect(tip).toContain("Playlist de la variante injoignable");
-    expect(tip).toContain("https://cdn.test/360p/index.m3u8");
-    expect(tip).not.toContain("secret");
-    expect(row("variant:1").textContent).not.toContain("secret");
+    // Diagnostic (décision du porteur, M8b Tâche 0b) : l'URL est montrée telle que reçue.
+    expect(tip).toContain("https://user:secret@cdn.test/360p/index.m3u8");
     expect(
       within(row("variant:1")).getByTestId("tree-variant-state"),
-    ).toHaveTextContent("https://cdn.test/360p/index.m3u8");
+    ).toHaveTextContent("https://user:secret@cdn.test/360p/index.m3u8");
   });
 
   test("five variants of 1800 segments make only manifest, variant and rendition nodes", async () => {

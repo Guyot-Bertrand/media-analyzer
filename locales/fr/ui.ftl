@@ -1463,6 +1463,9 @@ set-net-ca-suggestions = Dossiers et fichiers proposés
 set-net-insecure = Ignorer les erreurs de certificat
 set-net-insecure-tip = Désactivé par défaut. À réserver à un serveur de test : la connexion n’est plus authentifiée.
 set-net-insecure-warn = La connexion HTTPS n’est plus vérifiée : un intermédiaire pourrait se faire passer pour le serveur. Préférez déclarer le certificat ci-dessus. Une marque « Certificat ignoré » reste visible dans la barre d’état.
+set-net-grp-recent = URL récentes
+set-net-forget-credentials = Ne pas mémoriser les identifiants dans les récents
+set-net-forget-credentials-tip = Décoché par défaut : une URL ouverte est gardée entière dans les récents, identifiants (utilisateur et mot de passe) et chaîne de requête compris, et se rouvre sans ressaisie. Coché : utilisateur et mot de passe sont retirés des récents, ceux déjà gardés compris ; la chaîne de requête est gardée. Préférence de cette interface
 set-net-note = S’applique à la prochaine ouverture d’une URL ; le contenu ouvert n’est pas relu.
 set-ws-grp-folder = Dossier
 set-ws-max = Taille maximale
@@ -1747,7 +1750,7 @@ manifest-pl-rendition = Rendu { $number }
 manifest-show-reconstructed = Afficher les lignes reconstituées
 manifest-show-reconstructed-tip = Insère à leur place les segments trouvés sur le serveur, en lignes synthétiques non numérotées. Décoché : texte d’origine exact.
 manifest-readonly = Texte d’origine · lecture seule
-manifest-readonly-tip = Le texte reçu du serveur n’est jamais modifié ; les lignes ajoutées par l’analyse sont marquées et non numérotées, et les identifiants des URL (utilisateur et mot de passe) sont masqués
+manifest-readonly-tip = Le texte reçu du serveur n’est jamais modifié, identifiants des URL compris ; les lignes ajoutées par l’analyse sont marquées et non numérotées
 manifest-lines = { $n ->
     [one] { $count } ligne
    *[other] { $count } lignes

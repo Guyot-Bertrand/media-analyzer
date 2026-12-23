@@ -195,7 +195,7 @@ describe("segments table", () => {
     expect(screen.getByTestId("seg-sub-segments")).toHaveTextContent("450");
   });
 
-  test("a missing segment has a red LED and says « absent (404) »; no credential is ever shown", async () => {
+  test("a missing segment has a red LED and says « absent (404) »; the URI is shown whole, credentials included", async () => {
     covers("UI.SEG.TAB.01", "SEG.TABLE.01");
     const { container } = renderWithApp(<SegmentsView />, { transport: engine({ missing: 3 }), state: READY });
     await waitFor(() => expect(segRow(3)).toBeInTheDocument());
@@ -203,12 +203,10 @@ describe("segments table", () => {
     expect(segRow(3)).toHaveAttribute("data-state", "missing");
     expect(within(segRow(3)).getByTestId("seg-uri")).toHaveTextContent("seg_403.ts · absent (404)");
     expect(segRow(2)).toHaveAttribute("data-led", "ok");
-    expect(segRow(2).parentElement?.innerHTML ?? "").not.toContain("secret");
-    expect(segRow(2)).toHaveAttribute("data-tip", expect.stringContaining("https://cdn.example/live/1080p/seg_402.ts") as string);
+    expect(segRow(2)).toHaveAttribute("data-tip", expect.stringContaining("https://user:secret@cdn.example/live/1080p/seg_402.ts") as string);
     fireEvent.click(segRow(2));
     await screen.findByTestId("seg-packets");
-    expect(container.innerHTML).not.toContain("secret");
-    expect(container.innerHTML).not.toContain("user:");
+    expect(container.innerHTML).toContain("https://user:secret@cdn.example/live/1080p/seg_402.ts");
   });
 
   test("a click shows the segment detail below: notable packets, events, the manifest one marked", async () => {
@@ -230,7 +228,7 @@ describe("segments table", () => {
     expect(events[0]).toHaveTextContent("ligne 16");
     expect(within(events[1] as HTMLElement).queryByTestId("seg-event-manifest")).toBeNull();
     expect(events[1]).toHaveTextContent("segment · PID 0x0102");
-    expect(screen.getByTestId("seg-detail-uri")).toHaveTextContent("https://cdn.example/live/1080p/seg_402.ts");
+    expect(screen.getByTestId("seg-detail-uri")).toHaveTextContent("https://user:secret@cdn.example/live/1080p/seg_402.ts");
   });
 
   test("double-click or Enter goes to the segment's first picture (frame_data, then the current picture)", async () => {
@@ -267,14 +265,13 @@ describe("segments table", () => {
   });
 });
 
-test("a failure to reach the picture is told without the URL's credentials", async () => {
+test("a failure to reach the picture is told with the whole URL, credentials included", async () => {
   covers("UI.SEG.TAB.01");
   renderWithApp(<SegmentsView />, { transport: engine({ frameError: true }), state: READY });
   await waitFor(() => expect(segRow(2)).toBeInTheDocument());
   fireEvent.doubleClick(segRow(2));
   const notice = await screen.findByTestId("seg-notice");
-  expect(notice).toHaveTextContent("https://cdn.example/live/1080p/seg_402.ts");
-  expect(notice.textContent).not.toContain("secret");
+  expect(notice).toHaveTextContent("https://user:secret@cdn.example/live/1080p/seg_402.ts");
 });
 
 describe("events sub-tab", () => {

@@ -774,7 +774,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
     updatePrefs(p) {
       const merged = { ...get().prefs, ...p };
-      const prefs = { ...merged, recent: capRecent(merged.recent) };
+      const prefs = { ...merged, recent: capRecent(merged.recent, merged.forgetUrlCredentials) };
       prefsStorage.save(prefs);
       set({ prefs });
     },

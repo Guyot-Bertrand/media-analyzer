@@ -19,7 +19,6 @@ import { LifecyclePanel } from "../LifecyclePanel/LifecyclePanel";
 import { Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { CERT_IGNORED_PATH, LOCK_PATH, isEncrypted } from "../StructureTree/tree";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
@@ -240,7 +239,7 @@ export function StatusBar({
             <Tooltip
               content={t("status-cert-ignored-tip", {
                 n: insecureHosts.length,
-                hosts: insecureHosts.map((h) => hideUserinfo(h)).join(", "),
+                hosts: insecureHosts.join(", "),
               })}
             >
               <button

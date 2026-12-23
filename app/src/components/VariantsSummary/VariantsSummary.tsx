@@ -14,7 +14,6 @@ import { analysisPending, cancellable, pendingVariant, waitingRequest, type Vari
 import { useApp, useAppStore } from "../../store/context";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
-import { hideUserinfo, stripUserinfo } from "../OpenUrlDialog/url";
 import { LED_OF_STATE, durationLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { useToleranceText, useVariantName } from "../SegmentsView/AlignmentView";
@@ -255,7 +254,7 @@ export function VariantsSummary({
       .getState()
       .analyzeVariant(variant, previous)
       .catch((e: unknown) => {
-        setNotice({ owner, text: t("vs-analyze-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) });
+        setNotice({ owner, text: t("vs-analyze-failed", { reason: failureText(asFailure(e)).message }) });
         focusWanted.current = { what: "analyze", variant };
       });
   };
@@ -268,7 +267,7 @@ export function VariantsSummary({
     store
       .getState()
       .cancelVariant()
-      .catch((e: unknown) => setNotice({ owner, text: t("tree-cancel-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) }) }));
+      .catch((e: unknown) => setNotice({ owner, text: t("tree-cancel-failed", { reason: failureText(asFailure(e)).message }) }));
   };
 
   const n = (v: number): string => formatInt(v, l);
@@ -357,7 +356,7 @@ export function VariantsSummary({
         <td>
           {unreachable ? (
             <span className="vs-error" data-testid="vs-error">
-              {t("vs-unreachable", { reason: hideUserinfo(reason(v.error)) })}
+              {t("vs-unreachable", { reason: reason(v.error) })}
             </span>
           ) : align === null || c === null ? (
             <span className="vs-none">{t("vs-align-none")}</span>
@@ -386,11 +385,11 @@ export function VariantsSummary({
         <td>
           <Led state={led} size={12} label={t(LED_LABEL_IDS[led])} />
         </td>
-        <th scope="row">{hideUserinfo(label)}</th>
+        <th scope="row">{label}</th>
         <td className="vs-num vs-none">—</td>
         <td className="vs-num vs-none">—</td>
         <td className="mono" translate="no">
-          {hideUserinfo(r.group_id)}
+          {r.group_id}
         </td>
         <td className="vs-num vs-none">—</td>
         <td className="vs-none">—</td>
@@ -417,9 +416,9 @@ export function VariantsSummary({
       <div className="vs-head">
         <span className="vs-title">{t("vs-title")}</span>
         {file !== null && (
-          <Tooltip content={stripUserinfo(file.path)}>
+          <Tooltip content={file.path}>
             <span className="vs-file mono" tabIndex={0}>
-              {hideUserinfo(file.name)}
+              {file.name}
             </span>
           </Tooltip>
         )}

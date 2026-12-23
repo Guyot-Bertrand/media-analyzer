@@ -5,7 +5,7 @@ import { formatDecimal } from "../../i18n/format";
 import type { StoreApi } from "zustand";
 import type { AppState } from "../../store/app";
 import { beginNavigation, goToFrame } from "../../store/goto";
-import { stripUserinfo, urlParts } from "../OpenUrlDialog/url";
+import { urlParts } from "../OpenUrlDialog/url";
 
 /** Espace insécable entre une valeur et son unité. */
 export const NBSP = "\u00a0";
@@ -40,10 +40,9 @@ export const EVENT_KIND_NAME: Record<EventKindName, string> = {
   hls_cue: "EXT-X-CUE",
 };
 
-/** URI montrée : sans identifiants, raccourcie au dernier élément de chemin ; entière à part. */
+/** URI montrée : raccourcie au dernier élément de chemin ; entière à part (identifiants compris). */
 export function uriParts(uri: string): { short: string; full: string } {
-  const full = stripUserinfo(uri);
-  return { short: urlParts(full).name, full };
+  return { short: urlParts(uri).name, full: uri };
 }
 
 /**

@@ -1,6 +1,6 @@
 // Bandeau segment de la vue Transport (TransportView.dc.html, UI.SEG.TRANSPORT.01) : pour une
 // variante, segment de l'image courante (index sur le total, 1re image, début, durée, origine
-// listé ou reconstitué, URI copiable sans identifiants), segment précédent et suivant (boutons et
+// listé ou reconstitué, URI copiable entière), segment précédent et suivant (boutons et
 // Page préc. / Page suiv.), qui mènent à la 1re image indexée du segment voisin. Absent hors OTT
 // (`FrameData.segment` absent). Les vues TR 101 290 et débits restent celles du TS.
 import type { SegmentBrief, SegmentView, SessionId } from "@contract";
@@ -14,7 +14,6 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { copyText } from "../DataPanel/KeyValue";
 import { useFailureText } from "../EmptyState/EmptyState";
-import { hideUserinfo } from "../OpenUrlDialog/url";
 import { NBSP, goToDecode, seconds, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -88,7 +87,7 @@ export function SegmentBanner({ session }: { session: SessionId }): JSX.Element 
         }
         return goToDecode(client, store, session, target.first_frame);
       })
-      .catch((e: unknown) => setNotice(t("seg-go-failed", { reason: hideUserinfo(failureText(asFailure(e)).message) })));
+      .catch((e: unknown) => setNotice(t("seg-go-failed", { reason: failureText(asFailure(e)).message })));
   };
   useShortcuts([
     { keys: SEGMENT_SHORTCUTS.prev, run: () => step(-1), enabled: () => index !== null },
