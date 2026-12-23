@@ -265,8 +265,8 @@ const TS_MODES: [string, "small" | "big", string[]][] = [
 const BIG_BYTES = (64 + 8) * 1024 * 1024;
 
 for (const [mode, size, faults] of TS_MODES) {
+  // Titre non littéral : la traçabilité ignorerait `covers` ici (UI.URL.01 : `hls.spec.ts`).
   test(`plain TS by URL (${mode}) opens like the local file`, async ({ app }) => {
-    covers("UI.URL.01");
     test.setTimeout(180_000);
     const dir = mkdtempSync(join(tmpdir(), "ma-mp4-url-"));
     try {
