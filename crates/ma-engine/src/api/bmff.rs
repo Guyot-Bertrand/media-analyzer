@@ -53,10 +53,14 @@ pub enum BoxStateName {
     Truncated,
     /// Déborde de son parent.
     Overflow,
-    /// Charge non parcourue (taille annoncée invalide, reste d'octets sans en-tête lisible).
+    /// Charge non parcourue : type hors du registre pour ce parent (type, offset et taille
+    /// seulement).
     Opaque,
     /// Profondeur ou nombre de boîtes au-delà des limites de lecture.
     LimitReached,
+    /// Ajout (M8b, Tâche 19) : reste d'une région qui ne se lit pas en boîtes (taille annoncée
+    /// inférieure à l'en-tête, ou en-tête illisible) ; rendu `opaque` avant cet ajout.
+    Invalid,
 }
 
 /// Ce que le registre sait d'une boîte.

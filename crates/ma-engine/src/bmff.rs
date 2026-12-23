@@ -92,7 +92,8 @@ fn state_name(s: &BoxState) -> BoxStateName {
         BoxState::Ok => BoxStateName::Ok,
         BoxState::Truncated { .. } => BoxStateName::Truncated,
         BoxState::Overflow { .. } => BoxStateName::Overflow,
-        BoxState::Opaque | BoxState::Invalid { .. } => BoxStateName::Opaque,
+        BoxState::Opaque => BoxStateName::Opaque,
+        BoxState::Invalid { .. } => BoxStateName::Invalid,
         BoxState::LimitReached => BoxStateName::LimitReached,
     }
 }

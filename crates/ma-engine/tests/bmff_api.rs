@@ -1003,3 +1003,24 @@ fn track_counts_and_no_track_zero() {
     let events = value(&t, t.events(s, 1, 10, None), JobResult::into_events);
     assert_eq!(events.total, 3);
 }
+
+/// Reste illisible en boîtes (taille annoncée inférieure à l'en-tête) : état `invalid`, distinct
+/// d'une boîte de type inconnu (`opaque`) ; l'interface les nomme autrement (Tâche 19).
+#[ma_trace::covers("UI.BOX.01")]
+#[test]
+fn invalid_region_state_differs_from_unknown_type() {
+    let t = engine_with_ffmpeg();
+    let mut bytes = plain_mp4(10);
+    bytes.extend(plain_box(*b"zzzz", &[1, 2, 3, 4]));
+    // Taille annoncée 4 (< 8) : la suite du fichier ne se lit pas en boîtes.
+    bytes.extend(4u32.to_be_bytes());
+    bytes.extend(*b"bad!");
+    bytes.extend([0u8; 24]);
+    let path = write(&t, "invalid.mp4", &bytes);
+    let s = indexed_in(&t, &path);
+    let top = boxes(&t, s, BoxScopeRef::File, &[]);
+    let zzzz = &top.boxes[rank(&top, "zzzz") as usize];
+    assert_eq!(zzzz.state, BoxStateName::Opaque, "{top:?}");
+    let last = top.boxes.last().expect("reste");
+    assert_eq!(last.state, BoxStateName::Invalid, "{top:?}");
+}

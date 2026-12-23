@@ -2448,7 +2448,7 @@ export type BoxScopeRef = { "type": "file" } | { "type": "segment", index: numbe
 /**
  * État d'une boîte dans l'arbre.
  */
-export type BoxStateName = "ok" | "truncated" | "overflow" | "opaque" | "limit_reached";
+export type BoxStateName = "ok" | "truncated" | "overflow" | "opaque" | "limit_reached" | "invalid";
 
 /**
  * Ce que le registre sait d'une boîte.
