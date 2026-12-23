@@ -89,9 +89,21 @@ pub(crate) struct OtherPlan {
     pub(crate) tables: SampleTables,
 }
 
+/// Piste d'événements (entrée `evte`) : ses échantillons sont lus pour leurs `emib`
+/// (`super::events`) ; timescale de la piste, constats déjà émis (une fois chacun).
+#[derive(Debug)]
+pub(crate) struct EventTrack {
+    pub(crate) timescale: u32,
+    pub(crate) large: bool,
+    pub(crate) invalid: bool,
+    pub(crate) boxes: bool,
+}
+
 /// Unités d'une piste non vidéo, produites à la suite de la vidéo (voir le module).
 pub(crate) struct Follower<'t> {
     pub(crate) row: TrackRow,
+    /// Piste d'événements (entrée `evte`).
+    pub(crate) events: Option<EventTrack>,
     timeline: Timeline,
     pub(crate) ahead: Ahead<'t>,
     /// Échantillons annoncés par les tables.
@@ -128,6 +140,17 @@ impl<'t> Follower<'t> {
     ) -> Follower<'t> {
         Follower {
             row: plan.row.clone(),
+            events: plan
+                .track
+                .entries
+                .first()
+                .is_some_and(|e| matches!(e.config, CodecConfig::Event))
+                .then_some(EventTrack {
+                    timescale: plan.track.timescale,
+                    large: false,
+                    invalid: false,
+                    boxes: false,
+                }),
             timeline: Timeline::of(&plan.track, movie_timescale),
             ahead: Ahead::new(&plan.tables).with_cap(ahead),
             announced: plan.tables.announced,

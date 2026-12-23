@@ -108,6 +108,49 @@ impl Timeline {
         )
     }
 
+    /// Instant `time / timescale` (secondes) de la ligne de temps média de la piste dans
+    /// l'horloge commune (ticks de 90 kHz), liste d'édition comprise : celui d'un événement
+    /// (`emsg` version 1, `emib`), dont le `timescale` peut différer de celui de la piste. Même
+    /// arrondi unique que [`Self::common`] (égal à `common(time, 0)` quand `timescale` est celui
+    /// de la piste), calcul en `i128` saturé, résultat borné à `i64`. `None` si `timescale` ou
+    /// celui de la piste est nul.
+    #[must_use]
+    pub fn common_at(&self, time: i128, timescale: u32) -> Option<i64> {
+        if timescale == 0 || self.track_timescale == 0 {
+            return None;
+        }
+        let tp = i128::from(self.track_timescale);
+        let (tf, empty) = if self.movie_timescale == 0 {
+            (1, 0)
+        } else {
+            (i128::from(self.movie_timescale), i128::from(self.empty))
+        };
+        let mt = i128::from(self.media_time);
+        // Dans le timescale de la piste : la formule de `common` telle quelle.
+        let (num, den) = if timescale == self.track_timescale {
+            (
+                time.saturating_sub(mt)
+                    .saturating_mul(tf)
+                    .saturating_add(empty.saturating_mul(tp)),
+                tp * tf,
+            )
+        } else {
+            let te = i128::from(timescale);
+            (
+                time.saturating_mul(tp)
+                    .saturating_sub(mt.saturating_mul(te))
+                    .saturating_mul(tf)
+                    .saturating_add(empty.saturating_mul(te).saturating_mul(tp)),
+                te * tp * tf,
+            )
+        };
+        let v = num
+            .saturating_mul(90_000)
+            .saturating_add(den / 2)
+            .div_euclid(den);
+        Some(i64::try_from(v).unwrap_or(if v < 0 { i64::MIN } else { i64::MAX }))
+    }
+
     /// Durée de `start_dts` à `end_dts` dans l'horloge commune : `round(fin) − round(début)`.
     #[must_use]
     pub fn duration_common(&self, start_dts: u64, end_dts: u64) -> i64 {
@@ -120,5 +163,54 @@ impl Timeline {
     #[must_use]
     pub fn supported(&self) -> bool {
         self.supported
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tl(track_timescale: u32, movie_timescale: u32, media_time: i64, empty: u64) -> Timeline {
+        Timeline {
+            track_timescale,
+            movie_timescale,
+            media_time,
+            empty,
+            supported: true,
+        }
+    }
+
+    /// Même timescale que la piste : exactement `common` (même arrondi) ; autre timescale :
+    /// valeur exacte ; timescale nul : `None` ; valeurs extrêmes : bornées, sans panique.
+    #[test]
+    fn common_at_matches_common_and_scales() {
+        for t in [
+            tl(12_800, 1000, 1024, 0),
+            tl(48_000, 600, 0, 7),
+            tl(30_000, 0, 1001, 5),
+            tl(7, 3, -2, 1),
+        ] {
+            for dts in [0u64, 1, 511, 512, 1023, 1024, 99_999, 1 << 40] {
+                assert_eq!(
+                    t.common_at(i128::from(dts), t.track_timescale),
+                    Some(t.common(dts, 0)),
+                    "{t:?} {dts}"
+                );
+            }
+        }
+        // `fmp4_emsg` : 2,5 s en 90 kHz sur une piste à 12 800 Hz décalée de 1 024 : 2,42 s.
+        let v = tl(12_800, 1000, 1024, 0);
+        assert_eq!(v.common_at(225_000, 90_000), Some(217_800));
+        // Entrée vide de 500 ms (film à 1 000 Hz) en plus.
+        let e = tl(12_800, 1000, 1024, 500);
+        assert_eq!(e.common_at(225_000, 90_000), Some(262_800));
+        assert_eq!(v.common_at(1, 0), None);
+        assert_eq!(tl(0, 1000, 0, 0).common_at(1, 90_000), None);
+        let big = tl(u32::MAX, u32::MAX, i64::MIN, u64::MAX);
+        assert_eq!(
+            big.common_at(i128::from(u64::MAX), u32::MAX).map(|v| v > 0),
+            Some(true)
+        );
+        assert!(v.common_at(-i128::from(u64::MAX), 1).is_some_and(|x| x < 0));
     }
 }

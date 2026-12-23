@@ -1709,6 +1709,23 @@ impl Engine {
         Ok((media, state, video))
     }
 
+    /// Comme [`Self::ott_media`], un fichier MP4 seul compris (ses événements `emsg` et `emib`,
+    /// MP4.EVENT.01) : `Unsupported { NotOtt }` pour un autre format sans variante OTT.
+    fn event_media(&self, session: SessionId) -> Result<OttMedia, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        let d = s.lock();
+        let state = d.ott.as_ref().map(|c| Arc::clone(&c.state));
+        let video = d.video;
+        drop(d);
+        if media.ott().is_none() && !matches!(media.format(), ma_open::FormatKind::Bmff(_)) {
+            return Err(ott::not_ott());
+        }
+        Ok((media, state, video))
+    }
+
     /// Page de la table des segments de la variante ouverte (M8a, SEG.TABLE.01) : `count`
     /// lignes au plus (500) à partir du rang `from`. Lit la base (compteurs,
     /// événements, 1re image), donc différable (créneau `"segments"`).
@@ -1769,11 +1786,13 @@ impl Engine {
     }
 
     /// Page des événements (M8a, SEG.EVENT.01, SEG.EVENT.02) à partir du rang `from`, ceux du
-    /// segment `segment` s'il est donné (octets du segment et balises de sa playlist).
+    /// segment `segment` s'il est donné (octets du segment et balises de sa playlist) ; aussi
+    /// ceux d'un fichier MP4 seul (`emsg`, `emib`, MP4.EVENT.01 ; sans table, `segment` donné :
+    /// `Unsupported { NotOtt }`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }`,
-    /// `InvalidRequest { segment }`, erreurs de la base.
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NotOtt }` (ni
+    /// variante OTT ni MP4), `InvalidRequest { segment }`, erreurs de la base.
     pub fn events(
         &self,
         session: SessionId,
@@ -1781,7 +1800,7 @@ impl Engine {
         count: u32,
         segment: Option<u32>,
     ) -> Result<Reply<crate::api::EventPage>, ApiError> {
-        let reply = self.ott_media(session).and_then(|(media, _, video)| {
+        let reply = self.event_media(session).and_then(|(media, _, video)| {
             self.core.sched.query_api(
                 session,
                 "events",
@@ -2503,6 +2522,10 @@ impl Engine {
                             let segment = data.segment.as_ref().map(|b| b.index);
                             data.events =
                                 ott::frame_events(media.as_ref(), video, decode_idx, segment);
+                        } else if matches!(media.format(), ma_open::FormatKind::Bmff(_)) {
+                            // MP4 seul : événements `emsg`/`emib` par l'alignement (MP4.EVENT.01).
+                            data.events =
+                                ott::frame_events(media.as_ref(), video, decode_idx, None);
                         }
                         Ok(data)
                     },

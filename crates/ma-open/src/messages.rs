@@ -333,6 +333,37 @@ pub(crate) const MP4_FRAGMENTS_WITHOUT_MVEX: MsgDef = MsgDef {
     params: &["fragments"],
 };
 
+/// Avertissement : plus de `max` événements MP4 (`emsg`, `emib`) dans le fichier ; les suivants
+/// ne sont pas relevés.
+pub(crate) const MP4_EVENTS_CAPPED: MsgDef = MsgDef {
+    id: "mp4-events-capped",
+    params: &["max"],
+};
+
+/// Avertissement : plus de `limit` événements MP4 attendent d'être situés par rapport aux images
+/// (instant au-delà des images déjà lues) ; les plus anciens sont dits « non placés » sans
+/// attendre la fin de l'indexation, à tort s'ils tombent sur une image lue ensuite.
+pub(crate) const MP4_EVENTS_UNSETTLED: MsgDef = MsgDef {
+    id: "mp4-events-unsettled",
+    params: &["limit"],
+};
+
+/// Avertissement : échantillon `sample` (à partir de 1) de la piste d'événements `track`
+/// illisible (boîte autre que `emib`/`emeb`, coupée ou chaîne sans terminateur) ; ses
+/// événements ne sont pas relevés. Une fois par piste.
+pub(crate) const MP4_EVENT_SAMPLE_INVALID: MsgDef = MsgDef {
+    id: "mp4-event-sample-invalid",
+    params: &["track", "sample"],
+};
+
+/// Avertissement : échantillon `sample` (à partir de 1) de la piste d'événements `track` de
+/// `size` octets, au-delà de la limite de lecture (`limit` octets) ; ses événements ne sont pas
+/// relevés. Une fois par piste.
+pub(crate) const MP4_EVENT_SAMPLE_TOO_LARGE: MsgDef = MsgDef {
+    id: "mp4-event-sample-too-large",
+    params: &["track", "sample", "size", "limit"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -382,6 +413,10 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_TOO_MANY_FRAGMENTS,
     MP4_FRAGMENTS_WITHOUT_MVEX,
     MP4_VIDEO_TRACKS_LIMIT,
+    MP4_EVENTS_CAPPED,
+    MP4_EVENTS_UNSETTLED,
+    MP4_EVENT_SAMPLE_INVALID,
+    MP4_EVENT_SAMPLE_TOO_LARGE,
 ];
 
 #[cfg(test)]

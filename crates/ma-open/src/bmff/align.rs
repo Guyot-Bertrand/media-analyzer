@@ -88,3 +88,53 @@ pub(super) fn aligned(
     }
     Ok(al)
 }
+
+/// Images remontées au plus depuis la dernière image d'instant `≤ time` pour trouver celle de la
+/// période voulue ([`frame_at_time`]).
+const FRAME_SCAN: u32 = 64;
+
+/// Image de la vidéo `video` qui porte l'instant `time` dans la période `seg` : la 1re image
+/// publiée de la période dont l'intervalle `[T, T + D)` de l'alignement ([`frame_duration`],
+/// `FrameSpan` de [`aligned`]) contient `time`, cherchée par dichotomie sur les rangs de
+/// présentation (instants en mémoire) puis en remontant au plus [`FRAME_SCAN`] images (détail
+/// lu pour la période) ; son `decode_idx`.
+///
+/// # Errors
+/// Lecture du détail en base (`Discarded`, `Sqlite`…).
+pub(super) fn frame_at_time(
+    index: &BmffIndex,
+    lane: ReadLane,
+    (video, seg, time): (u32, u32, i64),
+) -> Result<Option<u32>, ma_store::StoreError> {
+    let pts = |p: u32| {
+        index
+            .decode_idx_of(video, p)
+            .and_then(|d| index.entry(video, d))
+            .map(|e| e.pts)
+    };
+    let (mut lo, mut hi) = (0u32, index.published(video));
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pts(mid).is_some_and(|t| t <= time) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let mut found = None;
+    for p in (lo.saturating_sub(FRAME_SCAN)..lo).rev() {
+        let (Some(t), Some(d)) = (pts(p), index.decode_idx_of(video, p)) else {
+            continue;
+        };
+        if time < t || time >= t.saturating_add(frame_duration(index, video, p)) {
+            continue;
+        }
+        if index
+            .sample_on(lane, video, d)?
+            .is_some_and(|s| s.period == seg)
+        {
+            found = Some(d);
+        }
+    }
+    Ok(found)
+}

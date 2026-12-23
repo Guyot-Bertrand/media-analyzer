@@ -13,7 +13,10 @@ import { LoadingState, ViewError } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "./format";
 
-/** Source d'un événement : « manifeste, ligne 16 » (marqué) ou « segment · PID 0x01F4 ». */
+/**
+ * Source d'un événement : « manifeste, ligne 16 » (marqué), « segment · PID 0x01F4 » (TS),
+ * « segment · emsg » (boîte `emsg` d'un MP4) ou « segment · piste 2 » (`emib` d'une piste MP4).
+ */
 export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX.Element {
   const t = useT();
   if (e.source.type === "manifest") {
@@ -26,9 +29,15 @@ export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX
       </span>
     );
   }
+  const text =
+    e.kind === "emsg"
+      ? t("seg-event-source-emsg")
+      : e.kind === "emib"
+        ? t("seg-event-source-track", { track: e.source.track })
+        : t("seg-event-source-segment", { pid: formatPid(e.source.track, upper) });
   return (
     <span className="sg-src" data-source="bytes">
-      {t("seg-event-source-segment", { pid: formatPid(e.source.track, upper) })}
+      {text}
     </span>
   );
 }

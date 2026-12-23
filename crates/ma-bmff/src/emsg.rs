@@ -18,6 +18,8 @@ pub enum EmsgTime {
 pub struct Emsg {
     /// Offset de la boîte.
     pub offset: u64,
+    /// Taille de la boîte, en-tête compris (annoncée ; 0 hors d'un fichier lu).
+    pub size: u64,
     pub version: u8,
     /// `scheme_id_uri` et `value` (UTF-8, octets invalides remplacés).
     pub scheme: String,
@@ -65,6 +67,7 @@ fn strings(c: &mut Cur<'_>, e: &mut Emsg) -> bool {
 pub(crate) fn parse_emsg(b: &[u8], payload_len: u64, offset: u64) -> (Emsg, bool) {
     let mut e = Emsg {
         offset,
+        size: 0,
         version: 0,
         scheme: String::new(),
         value: String::new(),

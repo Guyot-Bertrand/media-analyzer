@@ -363,9 +363,9 @@ fn kind_name(k: EventKind) -> EventKindName {
         EventKind::Id3 => EventKindName::Id3,
         EventKind::Scte35Section => EventKindName::Scte35Section,
         EventKind::HlsDateRange => EventKindName::HlsDateRange,
-        // `EventKind` est `#[non_exhaustive]` (genres de M8b) : un genre inconnu ici est une
-        // balise de manifeste.
-        _ => EventKindName::HlsCue,
+        EventKind::HlsCue => EventKindName::HlsCue,
+        EventKind::Emsg => EventKindName::Emsg,
+        EventKind::Emib => EventKindName::Emib,
     }
 }
 
@@ -377,19 +377,55 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Vue d'un événement : segment par l'octet (événement d'octets), image qui commence au plus
-/// tard à son octet.
+/// Piste montrée et son programme (TS), qui situent les événements sur les images.
+#[derive(Clone, Copy)]
+struct Shown {
+    video: Option<u32>,
+    program: Option<u16>,
+}
+
+impl Shown {
+    fn of(media: &dyn MediaFile, video: Option<u32>) -> Shown {
+        let video = shown_video(media, video);
+        Shown {
+            video,
+            program: video.and_then(|v| program_of(media, v)),
+        }
+    }
+}
+
+/// Image d'un événement d'octets (F12) : TS (ID3, SCTE-35), celle qui commence au plus tard à
+/// son octet ; MP4 (`emsg`, `emib`), celle de l'alignement qui porte son instant dans sa période
+/// (l'`emsg` précède son `moof` : son octet tomberait dans le fragment précédent), aucune s'il
+/// n'est pas placé.
+fn event_frame(media: &dyn MediaFile, shown: Shown, e: &EventRow) -> Option<u32> {
+    let EventSource::Bytes { offset, seg, .. } = e.source else {
+        return None;
+    };
+    match e.kind {
+        EventKind::Emsg | EventKind::Emib => {
+            let time = e.pts.filter(|_| e.placed)?;
+            media.frame_at_time(shown.video?, seg, time).ok().flatten()
+        }
+        EventKind::Id3 | EventKind::Scte35Section | EventKind::HlsDateRange | EventKind::HlsCue => {
+            media.frame_at(shown.program?, offset).ok().flatten()
+        }
+    }
+}
+
+/// Vue d'un événement : segment par l'octet (événement d'octets), image ([`event_frame`]).
 fn event_view(
     media: &dyn MediaFile,
     table: Option<&SegmentTable>,
-    program: Option<u16>,
+    shown: Shown,
     e: EventRow,
 ) -> EventView {
+    let frame = event_frame(media, shown, &e);
     let (source, segment, frame, time_s) = match e.source {
         EventSource::Bytes { offset, track, .. } => (
             EventSourceView::Bytes { offset, track },
             table.and_then(|t| t.locate(offset)),
-            program.and_then(|p| media.frame_at(p, offset).ok().flatten()),
+            frame,
             #[allow(clippy::cast_precision_loss)] // instant affiché
             e.pts.map(|p| p as f64 / 90_000.0),
         ),
@@ -447,12 +483,12 @@ pub(crate) fn events(
     let total = store
         .event_count(ReadLane::Query, filter.clone())
         .map_err(se)?;
-    let program = shown_video(media, video).and_then(|v| program_of(media, v));
+    let shown = Shown::of(media, video);
     let rows = store
         .events(ReadLane::Query, from, count.min(MAX_OTT_PAGE), filter)
         .map_err(se)?
         .into_iter()
-        .map(|e| event_view(media, table.as_deref(), program, e))
+        .map(|e| event_view(media, table.as_deref(), shown, e))
         .collect();
     Ok(EventPage { total, rows })
 }
@@ -477,6 +513,12 @@ pub(crate) fn segment_detail(
         .map(|r| head_psi(media, &r.virt))
         .unwrap_or_default();
     let events_psi = page.rows.iter().filter_map(|e| match e.source {
+        // Paquets TS seulement (un événement MP4 n'est pas dans un paquet).
+        EventSourceView::Bytes { .. }
+            if matches!(e.kind, EventKindName::Emsg | EventKindName::Emib) =>
+        {
+            None
+        }
         EventSourceView::Bytes { offset, track } => Some(PsiPacketView {
             offset,
             packet: offset / TS_PACKET,
@@ -664,17 +706,17 @@ pub(crate) fn frame_segment(
     })
 }
 
-/// Événements actifs pour une image (SEG.EVENT.01, SEG.EVENT.02) : ceux des unités rendues par
-/// l'alignement de l'image, puis ceux du manifeste de son segment ; `None` sans événement.
+/// Événements actifs pour une image (SEG.EVENT.01, SEG.EVENT.02, MP4.EVENT.01) : ceux des
+/// unités rendues par l'alignement de l'image, puis ceux du manifeste de son segment (variante
+/// OTT) ; `None` sans événement.
 pub(crate) fn frame_events(
     media: &dyn MediaFile,
     video: u32,
     decode_idx: u32,
     segment: Option<u32>,
 ) -> Option<Vec<EventView>> {
-    let ott = media.ott()?;
-    let table = ott.table.clone();
-    let program = program_of(media, video);
+    let table = media.ott().and_then(|o| o.table.clone());
+    let shown = Shown::of(media, Some(video));
     let store = media.store();
     let info = media.frame_info(video, decode_idx).ok()??;
     let mut out: Vec<EventView> = Vec::new();
@@ -687,7 +729,7 @@ pub(crate) fn frame_events(
         if let Ok(rows) = store.events_at(ReadLane::Query, &units) {
             out.extend(
                 rows.into_iter()
-                    .map(|e| event_view(media, table.as_deref(), program, e)),
+                    .map(|e| event_view(media, table.as_deref(), shown, e)),
             );
         }
     }
@@ -703,7 +745,7 @@ pub(crate) fn frame_events(
         out.extend(
             rows.into_iter()
                 .filter(|e| matches!(e.source, EventSource::ManifestLine { .. }))
-                .map(|e| event_view(media, Some(t), program, e)),
+                .map(|e| event_view(media, Some(t), shown, e)),
         );
     }
     (!out.is_empty()).then_some(out)

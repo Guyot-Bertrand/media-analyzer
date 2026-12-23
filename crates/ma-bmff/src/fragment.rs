@@ -201,7 +201,8 @@ fn read_emsg(
         .max_config_bytes
         .saturating_add(EMSG_DATA_MAX as u64);
     let (b, present, _) = read_capped(src, h, cap)?;
-    let (e, cut) = parse_emsg(&b, present, h.offset);
+    let (mut e, cut) = parse_emsg(&b, present, h.offset);
+    e.size = h.size;
     if cut {
         cx.read_limit(h.offset, path, present, cap);
     }

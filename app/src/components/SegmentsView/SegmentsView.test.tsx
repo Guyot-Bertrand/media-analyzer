@@ -9,6 +9,8 @@ import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent as event, syntheticSegment as seg, syntheticAlignmentPage as alignment, syntheticVariantsSummary as summary } from "../../test/fixtures/syntheticOtt";
 import { renderWithApp } from "../../test/render";
+import { EventSource } from "./SegmentDetail";
+import { EVENT_KIND_NAME } from "./format";
 import { SegmentsView } from "./SegmentsView";
 
 /** Hauteur visible simulée des listes (jsdom ne calcule aucune mise en page) : 10 lignes. */
@@ -415,5 +417,30 @@ describe("alignment sub-tab", () => {
     expect(screen.getByTestId("al-next")).toHaveFocus();
     fireEvent.click(screen.getByTestId("al-next"));
     expect(screen.getByTestId("al-next")).toHaveFocus();
+  });
+});
+
+describe("MP4 event source", () => {
+  test("an emsg says emsg and an emib its track, never a PID; their kinds keep their box names", () => {
+    covers("MP4.EVENT.01", "MP4.EVENT.02");
+    const emsg = { ...event(1), kind: "emsg" as const, source: { type: "bytes" as const, offset: 900, track: 0 } };
+    const emib = { ...event(2), kind: "emib" as const, source: { type: "bytes" as const, offset: 1200, track: 2 } };
+    renderWithApp(
+      <>
+        <span data-testid="s-emsg">
+          <EventSource e={emsg} upper />
+        </span>
+        <span data-testid="s-emib">
+          <EventSource e={emib} upper />
+        </span>
+        <span data-testid="s-id3">
+          <EventSource e={event(3)} upper />
+        </span>
+      </>,
+    );
+    expect(screen.getByTestId("s-emsg")).toHaveTextContent("segment · emsg");
+    expect(screen.getByTestId("s-emib")).toHaveTextContent("segment · piste 2");
+    expect(screen.getByTestId("s-id3")).toHaveTextContent("PID");
+    expect([EVENT_KIND_NAME.emsg, EVENT_KIND_NAME.emib]).toEqual(["emsg", "emib"]);
   });
 });

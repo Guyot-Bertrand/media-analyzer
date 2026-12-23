@@ -121,6 +121,10 @@ pub enum EventKindName {
     HlsDateRange,
     /// `EXT-X-CUE-OUT`, `EXT-X-CUE-OUT-CONT`, `EXT-X-CUE-IN`.
     HlsCue,
+    /// Boîte `emsg` d'un MP4 fragmenté (versions 0 et 1).
+    Emsg,
+    /// `emib` d'une piste d'événements MP4 (`evte`).
+    Emib,
 }
 
 /// Source d'un événement.
@@ -149,11 +153,13 @@ pub struct EventView {
     /// Segment de la table : par l'octet (événement d'octets), par la balise (manifeste) ;
     /// `None` hors de la table ou pour un événement non placé.
     pub segment: Option<u32>,
-    /// Image (ordre de décodage, piste montrée) qui commence au plus tard à l'octet de
-    /// l'événement ; `None` pour un événement de manifeste.
+    /// Image (ordre de décodage, piste montrée) : TS, celle qui commence au plus tard à l'octet
+    /// de l'événement ; MP4 (`emsg`, `emib`), celle de l'alignement qui porte son instant dans
+    /// sa période (`None` non placé) ; `None` pour un événement de manifeste.
     pub frame: Option<u32>,
     /// Instant dans la variante (s) : événement de manifeste placé ; PTS de l'unité (s) pour
-    /// un événement d'octets.
+    /// un événement d'octets TS ; instant de l'événement dans l'horloge commune (s) pour un
+    /// événement MP4.
     pub time_s: Option<f64>,
     pub duration_s: Option<f64>,
     pub scheme: Option<String>,

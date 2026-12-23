@@ -31,8 +31,8 @@ pub const MAX_EVENT_TEXT: usize = 256;
 /// (`WRITE_QUEUE` lots) ne retient pas plus de 64 Mio d'événements.
 pub const EVENT_BATCH_BYTES: usize = 4 << 20;
 
-/// Genre d'un événement. Ouvert : M8b ajoute `Emsg` et `Emib`.
-#[non_exhaustive]
+/// Genre d'un événement. Fermé (un genre oublié par un lecteur ne compile pas) : un genre de
+/// M8d le rouvrira s'il le faut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
     /// PES ID3 (métadonnées temporisées HLS) d'une piste TS.
@@ -43,16 +43,22 @@ pub enum EventKind {
     HlsDateRange,
     /// `EXT-X-CUE-OUT`, `EXT-X-CUE-OUT-CONT`, `EXT-X-CUE-IN`.
     HlsCue,
+    /// Boîte `emsg` d'un MP4 fragmenté (ISO/IEC 23009-1 §5.10.3.3), versions 0 et 1.
+    Emsg,
+    /// `emib` d'un échantillon d'une piste d'événements `evte` (ISO/IEC 23001-18).
+    Emib,
 }
 
 impl EventKind {
-    /// Code en base (les codes 4 et suivants sont réservés aux genres de M8b).
+    /// Code en base.
     fn code(self) -> u8 {
         match self {
             EventKind::Id3 => 0,
             EventKind::Scte35Section => 1,
             EventKind::HlsDateRange => 2,
             EventKind::HlsCue => 3,
+            EventKind::Emsg => 4,
+            EventKind::Emib => 5,
         }
     }
 
@@ -62,6 +68,8 @@ impl EventKind {
             1 => EventKind::Scte35Section,
             2 => EventKind::HlsDateRange,
             3 => EventKind::HlsCue,
+            4 => EventKind::Emsg,
+            5 => EventKind::Emib,
             _ => return None,
         })
     }
@@ -424,6 +432,24 @@ mod tests {
                 assert_eq!(got, *want, "ANALYZE {analyzed} : {sql}");
             }
         }
+    }
+
+    /// Chaque genre garde son code en base (codes 4 et 5 : genres MP4 de M8b).
+    #[test]
+    fn kinds_round_trip_through_their_codes() {
+        let all = [
+            EventKind::Id3,
+            EventKind::Scte35Section,
+            EventKind::HlsDateRange,
+            EventKind::HlsCue,
+            EventKind::Emsg,
+            EventKind::Emib,
+        ];
+        for (k, kind) in all.into_iter().enumerate() {
+            assert_eq!(usize::from(kind.code()), k);
+            assert_eq!(EventKind::of(kind.code()), Some(kind));
+        }
+        assert_eq!(EventKind::of(6), None);
     }
 
     #[test]

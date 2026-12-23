@@ -689,6 +689,18 @@ pub trait MediaFile: Send + Sync {
     fn frame_at(&self, program: u16, offset: u64) -> Result<Option<u32>, StoreError> {
         self.frame_at_on(ma_store::ReadLane::Query, program, offset)
     }
+    /// Image de la vidéo `video` qui porte l'instant `time` (horloge commune, 90 kHz) dans la
+    /// période `seg` : son `decode_idx`, la 1re image de la période dont l'intervalle
+    /// `[T, T + D)` (ceux de l'alignement) contient `time` ; `None` sans telle image publiée ou
+    /// pour un format qui ne place pas ses événements par l'instant (TS : [`MediaFile::frame_at`]).
+    /// Sert aux événements d'un MP4 (`emsg`, `emib`), placés par l'alignement.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn frame_at_time(&self, video: u32, seg: u32, time: i64) -> Result<Option<u32>, StoreError> {
+        let _ = (video, seg, time);
+        Ok(None)
+    }
     /// [`MediaFile::frame_at`] sur la voie `lane` de la base (tâche de fond, export du rapport :
     /// [`ma_store::ReadLane::Analysis`]).
     ///

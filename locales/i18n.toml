@@ -126,6 +126,7 @@ same_text = [
     "seg-detail-col-version",
     "seg-detail-title",
     "seg-event-source-segment",
+    "seg-event-source-emsg",
     "seg-sub-segments",
     "seg-total",
     "tab-segments",

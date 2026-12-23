@@ -1616,6 +1616,8 @@ seg-detail-no-events = No event in this segment
 seg-event-source-manifest = manifest
 seg-event-line = line { $line }
 seg-event-source-segment = segment · PID { $pid }
+seg-event-source-emsg = segment · emsg
+seg-event-source-track = segment · track { $track }
 seg-event-unplaced = not placed
 
 ev-title = Events

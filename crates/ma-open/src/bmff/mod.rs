@@ -18,6 +18,7 @@
 mod align;
 mod annexb;
 mod bytes;
+mod events;
 mod fragments;
 mod head;
 mod index;
@@ -28,6 +29,7 @@ mod source;
 mod tracks;
 
 pub use annexb::{AnnexBError, to_annex_b};
+pub use events::{EMSG_TRACK, MAX_MP4_EVENTS};
 pub use fragments::{FragmentList, FragmentRow, MAX_FRAGMENTS};
 pub use head::HEAD_BYTES;
 pub use index::{BMFF_RECORD_BYTES, BmffIndex, BmffSample};

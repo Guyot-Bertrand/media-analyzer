@@ -38,6 +38,8 @@ export const EVENT_KIND_NAME: Record<EventKindName, string> = {
   scte35_section: "SCTE-35",
   hls_date_range: "EXT-X-DATERANGE",
   hls_cue: "EXT-X-CUE",
+  emsg: "emsg",
+  emib: "emib",
 };
 
 /** URI montrée : raccourcie au dernier élément de chemin ; entière à part (identifiants compris). */

@@ -746,6 +746,7 @@ fn emsg_events_bounded() {
         f.emsg = (0..per)
             .map(|i| ma_bmff::Emsg {
                 offset: f.moof_offset - 10,
+                size: 0,
                 version: 0,
                 scheme: "urn:a".into(),
                 value: String::new(),
@@ -958,6 +959,7 @@ fn pending_sidx_capacity_bounded() {
 fn event(f: &Fragment, id: u32, data: u8) -> ma_bmff::Emsg {
     ma_bmff::Emsg {
         offset: f.moof_offset - 10,
+        size: 0,
         version: 0,
         scheme: "urn:a".into(),
         value: String::new(),

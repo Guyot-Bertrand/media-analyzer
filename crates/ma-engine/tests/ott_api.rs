@@ -1793,3 +1793,47 @@ fn segment_detail_starts_with_pat_and_pmt() {
     let summary = value(&t, t.variants(next), JobResult::into_variants);
     assert!(summary.variants.iter().all(|v| v.reconstructed_s.is_none()));
 }
+
+/// F12 : un `emsg` d'un fMP4 seul est listé avec son genre, son instant (`pts / 90 000`) et
+/// l'image de l'alignement qui porte cet instant (pas celle qui contient l'octet de la boîte,
+/// dernière image du fragment précédent) ; l'image le rend dans ses événements ; un `emsg` hors
+/// du fichier n'a pas d'image.
+#[ma_trace::covers("MP4.EVENT.01")]
+#[test]
+fn emsg_event_view_frame_and_kind() {
+    use ma_engine::api::{EventKindName, EventSourceView};
+    let t = engine_with_ffmpeg();
+    let id = t.open(&ma_testkit::corpus_file("fmp4_emsg"), None);
+    wait_ready(&t.rx, id);
+    wait_index(&t);
+    let video = t
+        .engine
+        .session()
+        .file
+        .and_then(|f| f.video)
+        .expect("piste montrée");
+    let page = value(&t, t.events(id, 1, 100, None), JobResult::into_events);
+    assert_eq!(page.total, 3, "{:#?}", page.rows);
+    for e in &page.rows {
+        assert_eq!(e.kind, EventKindName::Emsg);
+        assert!(matches!(e.source, EventSourceView::Bytes { track: 0, .. }));
+        assert_eq!(e.segment, None);
+    }
+    let scte = &page.rows[0];
+    assert_eq!(scte.time_s, Some(217_800.0 / 90_000.0));
+    let frame = scte.frame.expect("image de l'emsg");
+    let data = value(
+        &t,
+        t.frame_data(id, video, frame),
+        JobResult::into_frame_data,
+    );
+    // Image 60 en présentation (2,40 s) : [2,40 s ; 2,44 s) porte 2,42 s.
+    assert_eq!((data.entry.pres_idx, data.entry.time), (60, 216_000));
+    let on = data.events.expect("événements de l'image");
+    assert!(on.iter().any(|e| e.seq == scte.seq), "{on:#?}");
+    // L'octet de l'emsg tombe avant le fragment 2 (images 50 à 74 en décodage) : jamais son image.
+    assert!(frame >= 50, "{frame}");
+    let out = &page.rows[2];
+    assert!(!out.placed);
+    assert_eq!(out.frame, None);
+}

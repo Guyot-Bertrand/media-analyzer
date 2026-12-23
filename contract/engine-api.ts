@@ -2132,7 +2132,7 @@ version: number | null, };
 /**
  * Genre d'un événement (`SEG.EVENT`).
  */
-export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_cue";
+export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_cue" | "emsg" | "emib";
 
 /**
  * Source d'un événement.
@@ -2153,13 +2153,15 @@ seq: number, kind: EventKindName, source: EventSourceView,
  */
 segment: number | null,
 /**
- * Image (ordre de décodage, piste montrée) qui commence au plus tard à l'octet de
- * l'événement ; `None` pour un événement de manifeste.
+ * Image (ordre de décodage, piste montrée) : TS, celle qui commence au plus tard à l'octet
+ * de l'événement ; MP4 (`emsg`, `emib`), celle de l'alignement qui porte son instant dans
+ * sa période (`None` non placé) ; `None` pour un événement de manifeste.
  */
 frame: number | null,
 /**
  * Instant dans la variante (s) : événement de manifeste placé ; PTS de l'unité (s) pour
- * un événement d'octets.
+ * un événement d'octets TS ; instant de l'événement dans l'horloge commune (s) pour un
+ * événement MP4.
  */
 time_s: number | null, duration_s: number | null, scheme: string | null, value: string | null, id: string | null,
 /**
