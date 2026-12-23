@@ -70,6 +70,7 @@ export function SegmentTable({
   reveal = null,
   onRevealed,
   onActiveRow,
+  local = false,
 }: {
   session: SessionId;
   compact: boolean;
@@ -79,6 +80,8 @@ export function SegmentTable({
   onRevealed?: () => void;
   /** Ligne rendue active (clic, clavier, ligne demandée ailleurs) : frise des fragments. */
   onActiveRow?: (row: number) => void;
+  /** fMP4 local (fragments d'un fichier seul) : ni légende d'origine, détail vide propre. */
+  local?: boolean;
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
@@ -208,23 +211,29 @@ export function SegmentTable({
       <div className="sg-table-area">
         {body}
         <div className="sg-foot">
-          <span className="sg-legend">{t("seg-legend")}</span>
-          <span className="sg-origin">
-            <span className="sg-origin-chip mono" aria-hidden="true">
-              L
-            </span>
-            {t("seg-origin-listed")}
-          </span>
-          <span className="sg-origin sg-reconstructed-sample">
-            <span className="sg-origin-chip mono" aria-hidden="true">
-              R
-            </span>
-            {t("seg-origin-reconstructed")}
-          </span>
-          <span className="sg-origin">
-            <Led state="err" size={11} label={t(LED_LABEL_IDS.err)} />
-            {t("seg-legend-missing")}
-          </span>
+          {!local && (
+            <>
+              <span className="sg-legend" data-testid="seg-legend">
+                {t("seg-legend")}
+              </span>
+              <span className="sg-origin">
+                <span className="sg-origin-chip mono" aria-hidden="true">
+                  L
+                </span>
+                {t("seg-origin-listed")}
+              </span>
+              <span className="sg-origin sg-reconstructed-sample">
+                <span className="sg-origin-chip mono" aria-hidden="true">
+                  R
+                </span>
+                {t("seg-origin-reconstructed")}
+              </span>
+              <span className="sg-origin">
+                <Led state="err" size={11} label={t(LED_LABEL_IDS.err)} />
+                {t("seg-legend-missing")}
+              </span>
+            </>
+          )}
           <span className="sg-spacer" />
           {shownNotice !== null && (
             <span className="sg-notice" role="alert" data-testid="seg-notice">
@@ -239,7 +248,7 @@ export function SegmentTable({
           {total !== null && <span className="mono">{t("seg-total", { n: total, count: n(total) })}</span>}
         </div>
       </div>
-      <SegmentDetail session={session} segment={selected ?? null} onGo={() => active !== null && open(active)} />
+      <SegmentDetail session={session} segment={selected ?? null} local={local} onGo={() => active !== null && open(active)} />
     </div>
   );
 }

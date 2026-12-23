@@ -522,6 +522,24 @@ describe("fragment timeline band", () => {
     expect(screen.queryByTestId("frag-timeline")).toBeNull();
   });
 
+  test("a local fMP4 has no Alignment subtab, no origin legend, and an empty detail about its boxes", async () => {
+    covers("UI.SEG.TAB.01");
+    const transport = withTimeline();
+    const { unmount } = renderWithApp(<SegmentsView root={syntheticMp4Tree({ kind: "fragmented", fragments: 8 }).root} />, { transport, state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    expect(screen.queryByTestId("seg-sub-alignment")).toBeNull();
+    expect(screen.getByTestId("seg-sub-segments")).toBeInTheDocument();
+    expect(screen.getByTestId("seg-sub-events")).toBeInTheDocument();
+    expect(screen.queryByTestId("seg-legend")).toBeNull();
+    expect(screen.getByTestId("seg-detail")).toHaveTextContent("Choisissez un fragment pour voir ses boîtes et ses événements");
+    unmount();
+    // Variante : les trois sous-onglets et la légende.
+    renderWithApp(<SegmentsView root={syntheticCmafTree().root} />, { transport: withTimeline(), state: READY });
+    await waitFor(() => expect(segRow(0)).toBeInTheDocument());
+    expect(screen.getByTestId("seg-sub-alignment")).toBeInTheDocument();
+    expect(screen.getByTestId("seg-legend")).toBeInTheDocument();
+  });
+
   test("the timeline folds and stays folded; no timeline for a TS variant", async () => {
     const transport = withTimeline();
     const { store, unmount } = renderWithApp(<SegmentsView root={syntheticMp4Tree({ kind: "fragmented", fragments: 8 }).root} />, { transport, state: READY });

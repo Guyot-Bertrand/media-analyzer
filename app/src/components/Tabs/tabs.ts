@@ -4,8 +4,10 @@
 
 export interface TabSpec {
   id: "video" | "syntax" | "transport" | "bitrate" | "segments" | "manifest" | "variants" | "boxes" | (string & {});
-  /** Identifiant Fluent du libellé ; l'infobulle est `<labelId>-tip`. */
+  /** Identifiant Fluent du libellé ; l'infobulle est `<labelId>-tip`, sauf `tipId`. */
   labelId: string;
+  /** Infobulle propre à la source (Segments d'un fMP4 local : ses fragments, pas une variante). */
+  tipId?: string;
   available: boolean;
 }
 
@@ -60,9 +62,15 @@ export interface OttTabs {
  */
 export type TabSource = "mp4" | "fmp4" | "fragment" | "cmaf";
 
-/** Onglet ouvert par défaut d'une source (`Main.dc.html` : Transport pour un MP4) ; `null` : le premier. */
+/**
+ * Onglet ouvert par défaut d'une source ; `null` : le premier disponible. Toujours `null` : un MP4
+ * ou un fMP4 « s'ouvre comme un TS » (spec M8 §3.4), sur la vue Vidéo (Ruling 45 ; l'onglet
+ * Transport de `Main.dc.html` n'est que l'état d'aperçu de la maquette). Un MP4 audio seul, sans
+ * onglet Vidéo, s'ouvre ainsi sur Transport.
+ */
 export function defaultTabFor(source: TabSource | null): TabSpec["id"] | null {
-  return source === "mp4" || source === "fmp4" ? "transport" : null;
+  void source;
+  return null;
 }
 
 /**
@@ -93,6 +101,6 @@ export function tabsFor(
     return [...MVP_TABS.filter((r) => r.spec.id === "video" || r.spec.id === "syntax").map((r) => ({ ...r.spec })), { ...BOXES_TAB }];
   }
   const base = rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
-  if (source === "fmp4") return [...base, { ...OTT_TABS.segments }, { ...BOXES_TAB }];
+  if (source === "fmp4") return [...base, { ...OTT_TABS.segments, tipId: "tab-segments-fmp4-tip" }, { ...BOXES_TAB }];
   return source === "mp4" ? [...base, { ...BOXES_TAB }] : base;
 }

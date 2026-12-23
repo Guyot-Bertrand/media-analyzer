@@ -73,9 +73,9 @@ test("tabs follow the source: an mp4 with Boxes and without Segments, a local fM
   expect(tabsFor({ kind: null }, MVP_TABS, null, "mp4").every((t) => !t.available)).toBe(true);
 });
 
-test("an mp4 opens on Transport (Main.dc.html), everything else on the first tab", () => {
-  expect(defaultTabFor("mp4")).toBe("transport");
-  expect(defaultTabFor("fmp4")).toBe("transport");
+test("an mp4 opens like a TS, on the first tab (spec §3.4, Ruling 45)", () => {
+  expect(defaultTabFor("mp4")).toBeNull();
+  expect(defaultTabFor("fmp4")).toBeNull();
   expect(defaultTabFor("fragment")).toBeNull();
   expect(defaultTabFor("cmaf")).toBeNull();
   expect(defaultTabFor(null)).toBeNull();

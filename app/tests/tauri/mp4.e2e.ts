@@ -2,15 +2,15 @@
 // `mp4_h264_aac` passé à la commande (arbre `moov` › pistes, image 10 lue sur les pixels, vue
 // Transport « sans objet », groupe MP4 du panneau Données, nombre d'images du manifeste), puis le
 // même fichier par URL (`test-http-server`, même nombre d'images) ; maître de `hls_cmaf` par URL,
-// variante 0, segment 3 et son arbre de boîtes ; enfin `frag_lone` rendu par le dialogue d'ouverture
-// (`MA_TEST_DIALOG`) : carte « segment d'initialisation manquant », init proposé utilisé, images.
+// variante 0, segment 3 et son arbre de boîtes ; enfin `frag_lone` ouvert par notre fenêtre
+// d'ouverture (Ctrl+O) : carte « segment d'initialisation manquant », init proposé utilisé, images.
 // Aucune requête ne sort de la machine.
 import { dirname, join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
 import { covers } from "../../src/test/covers";
 import { startTestHttpServer, type TestHttpServer } from "../bridge/http-server";
 import { manifestFile } from "../bridge/manifest";
-import { goTo, guardConsole, session, until, waitFrame, waitOpened } from "./harness";
+import { goTo, guardConsole, openByDialog, session, until, waitFrame, waitOpened } from "./harness";
 
 /** Attente bornée d'une étape du moteur (ouverture, indexation, analyse d'une variante). */
 const STEP_TIMEOUT_MS = 60_000;
@@ -83,8 +83,8 @@ describe("mp4", () => {
     if (file === null) throw new Error("mp4.e2e : fichier de la commande attendu (wdio.conf.ts)");
     const entry = manifestFile("mp4_h264_aac");
     await waitOpened(file);
-    // Un MP4 s'ouvre sur sa vue Transport (résumé des pistes) : image sur la vue Vidéo.
-    await $("#tab-video").click();
+    // Un MP4 s'ouvre comme un TS, sur la vue Vidéo (spec §3.4, Ruling 45).
+    await until("vue Vidéo ouverte", async () => (await $("#tab-video").getAttribute("aria-selected")) === "true");
     await waitFrame(0);
     // Arbre : film et pistes.
     await treeRow("moov").waitForDisplayed({ timeout: STEP_TIMEOUT_MS });
@@ -143,13 +143,9 @@ describe("mp4", () => {
   it("frag_lone alone shows the missing init card, the proposed init brings its images", async () => {
     covers("MP4.FRAG.01", "UI.MP4.FRAG.01");
     const { dialog } = session();
-    if (dialog === null) throw new Error("mp4.e2e : dialogue injecté attendu (wdio.conf.ts)");
+    if (dialog === null) throw new Error("mp4.e2e : fichier à ouvrir par la fenêtre attendu (wdio.conf.ts)");
     const entry = manifestFile("frag_lone");
-    await browser.execute(() => {
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    });
-    await browser.keys(["Control", "o"]);
-    await waitOpened(dialog);
+    await openByDialog(dialog);
     const card = $('[data-testid="fragment-init"]');
     await card.waitForDisplayed({ timeout: STEP_TIMEOUT_MS });
     expect(await textOf('[data-testid="fragment-init"]')).toContain("segment d’initialisation manquant");

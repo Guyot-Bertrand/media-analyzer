@@ -179,8 +179,8 @@ describe("app shell", () => {
   test("an mp4, a local fMP4 and an fMP4 variant select their video track on opening, from an empty selection", async () => {
     const base = syntheticReadySession(1);
     const cases = [
-      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Boîtes"], "transport"],
-      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Boîtes"], "transport"],
+      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Boîtes"], "video"],
+      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Boîtes"], "video"],
       ["cmaf", syntheticCmafTree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Manifeste", "Variantes"], "video"],
     ] as const;
     for (const [kind, tree, expected, first] of cases) {

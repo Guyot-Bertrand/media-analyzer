@@ -57,10 +57,13 @@ export function eventSummary(e: EventView): string {
 export function SegmentDetail({
   session,
   segment,
+  local = false,
   onGo,
 }: {
   session: SessionId;
   segment: SegmentView | null;
+  /** fMP4 local : le détail d'un fragment est son arbre de boîtes (pas de paquets marquants). */
+  local?: boolean;
   onGo: () => void;
 }): JSX.Element {
   const t = useT();
@@ -83,7 +86,7 @@ export function SegmentDetail({
   if (segment === null) {
     return (
       <section className="sg-detail" aria-label={t("seg-detail-label")} data-testid="seg-detail">
-        <span className="sg-detail-none">{t("seg-detail-none")}</span>
+        <span className="sg-detail-none">{t(local ? "seg-detail-none-boxes" : "seg-detail-none")}</span>
       </section>
     );
   }
