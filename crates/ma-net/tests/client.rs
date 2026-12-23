@@ -568,6 +568,13 @@ fn credentials_are_shown_in_errors_and_masked_in_logs() {
     for log in [format!("{err:?}"), err.to_string()] {
         assert!(!log.contains("alice") && !log.contains("secret"), "{log}");
     }
+    // Converti en `IoError` (chemin de toutes les erreurs d'ouverture) : URL gardée entière,
+    // formes de journal masquées.
+    let io = IoError::from(err.clone());
+    assert!(matches!(&io, IoError::Net { url: u, .. } if u.contains("alice:secret@")));
+    for log in [format!("{io:?}"), io.to_string()] {
+        assert!(!log.contains("alice") && !log.contains("secret"), "{log}");
+    }
     // Journal d'ouverture : la source ouverte avec `user:pass@` ne les écrit pas.
     let mut url = server.url("/a.ts");
     url.set_username("alice").unwrap();
@@ -788,6 +795,16 @@ fn length_without_accept_ranges_probes_range_beyond_cap() {
     assert_eq!(src.len(), len);
     assert!(!src.is_in_memory());
     let mut buf = vec![0u8; 4096];
+    assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
+    assert_eq!(buf, data);
+    // Revue finale (engine m2) : plage servie sans longueur entière (`bytes 0-0/*`) : la
+    // longueur du `HEAD` sert, lectures par plage, jamais `TooLarge`.
+    server.clear_faults("/big.ts");
+    server.fault("/big.ts", Fault::NoTotal);
+    let src = HttpSource::open(client(), server.url("/big.ts"), Arc::default())
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(src.len(), len);
+    assert!(!src.is_in_memory());
     assert_eq!(src.read_at(len - 4096, &mut buf).unwrap(), 4096);
     assert_eq!(buf, data);
     // `Range` ignoré : refus, sans lecture de la ressource.

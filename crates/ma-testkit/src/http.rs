@@ -53,6 +53,9 @@ pub enum Fault {
     /// `Range` servi (`206`) sans être annoncé : aucun `Accept-Ranges` (serveur qui lit les
     /// plages sans le dire).
     NoAcceptRanges,
+    /// Comme `NoAcceptRanges`, et la longueur entière tue dans `Content-Range`
+    /// (`bytes a-b/*`).
+    NoTotal,
     /// `HEAD` refusé (`405`).
     NoHead,
     /// Pas de `Content-Length` : le corps se termine à la fermeture de la connexion.
@@ -389,6 +392,7 @@ struct Active {
     stall_after: Option<usize>,
     no_range: bool,
     no_accept_ranges: bool,
+    no_total: bool,
     no_head: bool,
     no_length: bool,
     latency: Option<Duration>,
@@ -441,6 +445,10 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
             }
             Fault::NoRange => a.no_range = true,
             Fault::NoAcceptRanges => a.no_accept_ranges = true,
+            Fault::NoTotal => {
+                a.no_accept_ranges = true;
+                a.no_total = true;
+            }
             Fault::NoHead => a.no_head = true,
             Fault::NoLength => a.no_length = true,
             Fault::Latency(d) => a.latency = Some(*d),
@@ -588,7 +596,11 @@ fn respond<S: Write>(s: &mut S, req: &Request, st: &State) -> io::Result<bool> {
             206,
             a,
             b - a + 1,
-            format!("Content-Range: bytes {a}-{b}/{len}\r\n"),
+            if f.no_total {
+                format!("Content-Range: bytes {a}-{b}/*\r\n")
+            } else {
+                format!("Content-Range: bytes {a}-{b}/{len}\r\n")
+            },
         ),
         None => (200, 0, len, String::new()),
     };
@@ -727,6 +739,7 @@ pub fn parse_fault(s: &str) -> Result<Fault, String> {
         "cut-once" => Fault::CutOnce(size(arg)?),
         "no-range" => Fault::NoRange,
         "no-accept-ranges" => Fault::NoAcceptRanges,
+        "no-total" => Fault::NoTotal,
         "no-head" => Fault::NoHead,
         "no-length" => Fault::NoLength,
         "latency" => Fault::Latency(Duration::from_millis(num(arg)?)),
@@ -749,6 +762,7 @@ mod tests {
             parse_fault("no-accept-ranges").unwrap(),
             Fault::NoAcceptRanges
         );
+        assert_eq!(parse_fault("no-total").unwrap(), Fault::NoTotal);
         assert_eq!(parse_fault("status:503").unwrap(), Fault::Status(503));
         assert_eq!(parse_fault("cut-once:1000").unwrap(), Fault::CutOnce(1000));
         assert_eq!(

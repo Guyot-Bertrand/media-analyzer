@@ -104,7 +104,7 @@ impl HttpSource {
             && let Some(len) = m.len
         {
             if len > MAX_UNRANGED_BYTES {
-                return Self::probe_over_cap(client, &m.final_url, cancel);
+                return Self::probe_over_cap(client, &m.final_url, len, cancel);
             }
             let (url, data) = client.get_final(&m.final_url, None, MAX_UNRANGED_BYTES, &cancel)?;
             return Ok(HttpSource {
@@ -174,18 +174,21 @@ impl HttpSource {
         }
     }
 
-    /// Longueur annoncée au-delà de [`MAX_UNRANGED_BYTES`] sans `Accept-Ranges` : sonde `GET
-    /// Range` d'un octet (corps d'un `200` abandonné). `206` avec la longueur entière : lectures
-    /// par plage (serveur qui lit `Range` sans l'annoncer) ; sinon `TooLarge`.
+    /// Longueur `head_len` annoncée par `HEAD` au-delà de [`MAX_UNRANGED_BYTES`] sans
+    /// `Accept-Ranges` : sonde `GET Range` d'un octet (corps d'un `200` abandonné). `206` :
+    /// lectures par plage (serveur qui lit `Range` sans l'annoncer), sur la longueur entière de
+    /// `Content-Range`, ou celle du `HEAD` si la réponse la tait (`bytes 0-0/*`). `200` (plage
+    /// ignorée) : `TooLarge`, le serveur ne permet pas la lecture partielle.
     fn probe_over_cap(
         client: Arc<HttpClient>,
         url: &Url,
+        head_len: u64,
         cancel: Arc<AtomicBool>,
     ) -> Result<HttpSource, IoError> {
         match client.get_range_or_prefix_meta(url, 0..1, &cancel) {
             Ok((
                 HttpMeta {
-                    total: Some(total),
+                    total,
                     etag,
                     last_modified,
                     final_url,
@@ -197,7 +200,7 @@ impl HttpSource {
                 client,
                 url: final_url,
                 cancel,
-                len: total,
+                len: total.unwrap_or(head_len),
                 mode: Mode::Ranged {
                     etag,
                     last_modified,
