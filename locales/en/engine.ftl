@@ -552,5 +552,9 @@ mp4-box-read-limit = Box too large to be read whole ({ $size } bytes): only the 
 mp4-count-limit = Analyzer limit reached ({ $kind ->
     [tracks] tracks
     [sample-entries] sample entries
+    [track-fragments] track fragments
+    [emsg] emsg boxes
+    [sidx] sidx boxes
+    [pssh] pssh boxes
    *[parameter-sets] parameter sets
 }: { $limit }); the following ones are ignored.

@@ -35,7 +35,8 @@ pub const MP4_BOX_REMNANT: MsgDef = MsgDef {
     params: &["size"],
 };
 /// Erreur : limite de lecture atteinte (`kind` : `depth` ou `boxes`, `limit` : sa valeur) ; la
-/// branche (ou, pour `boxes`, le reste du fichier) n'est pas lue.
+/// branche (ou, pour `boxes`, le reste du fichier) n'est pas lue. Avertissement quand le lecteur
+/// de fragments s'arrête après `boxes` boîtes sans `moof`.
 pub const MP4_BOX_LIMIT: MsgDef = MsgDef {
     id: "mp4-box-limit",
     params: &["kind", "limit"],
@@ -54,7 +55,9 @@ pub const MP4_BOX_READ_LIMIT: MsgDef = MsgDef {
     params: &["size", "limit"],
 };
 /// Avertissement : nombre d'éléments au-delà de la limite de l'analyseur (`kind` : `tracks`,
-/// `sample-entries` ou `parameter-sets` ; `limit` : éléments gardés) ; les suivants sont ignorés.
+/// `sample-entries`, `parameter-sets`, `track-fragments` (`traf` d'un `moof`), `emsg`, `sidx`
+/// (d'un fragment) ou `pssh` (d'un film) ; `limit` : éléments gardés) ; les suivants sont
+/// ignorés.
 pub const MP4_COUNT_LIMIT: MsgDef = MsgDef {
     id: "mp4-count-limit",
     params: &["kind", "limit"],

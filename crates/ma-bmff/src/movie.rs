@@ -15,6 +15,7 @@ use crate::finding::{Finding, SubFamily};
 use crate::header::FourCc;
 use crate::messages::MP4_COUNT_LIMIT;
 use crate::path::BoxPath;
+use crate::protection::{Pssh, parse_pssh};
 use crate::sample_entry::{SampleEntry, child, parse_entry};
 use crate::source::{ByteSource, ReadError};
 use crate::tree::{BoxTree, Limits};
@@ -65,7 +66,8 @@ impl Brands {
     }
 }
 
-/// Valeurs par défaut d'une piste fragmentée (`trex`) ; lues par la Tâche 6.
+/// Valeurs par défaut des échantillons d'une piste fragmentée (`trex`) : `entry` est le
+/// `default_sample_description_index`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trex {
     pub track_id: u32,
@@ -75,20 +77,12 @@ pub struct Trex {
     pub flags: u32,
 }
 
-/// `mvex` : durée du film fragmenté (`mehd`) et `trex` ; lu par la Tâche 6, `None` jusque-là.
+/// `mvex` : durée du film fragmenté (`mehd`, timescale du film ; `None` sans `mehd`) et `trex`
+/// (au plus `Limits::max_tracks`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovieExtends {
     pub fragment_duration: Option<u64>,
     pub trex: Vec<Trex>,
-}
-
-/// Boîte `pssh` ; lue par la Tâche 6, liste vide jusque-là.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pssh {
-    pub offset: u64,
-    pub system: [u8; 16],
-    pub kids: Vec<[u8; 16]>,
-    pub data_len: u32,
 }
 
 /// Entrée de la liste d'édition : `duration` en timescale du film, `media_time` en timescale de
@@ -134,7 +128,9 @@ pub struct Movie {
     pub timescale: u32,
     pub duration: u64,
     pub tracks: Vec<Track>,
+    /// `mvex` du `moov` (film fragmenté) ; `None` sans `mvex`.
     pub extends: Option<MovieExtends>,
+    /// `pssh` filles du `moov`, dans l'ordre (au plus `Limits::max_side_boxes`).
     pub pssh: Vec<Pssh>,
     /// Nœud du 1er `moov` de premier niveau.
     pub moov: Option<u32>,
@@ -261,6 +257,112 @@ impl Ctx<'_> {
         self.findings.push(f);
     }
 
+    fn limit_at(&mut self, offset: u64, path: BoxPath, kind: &str, limit: u32) {
+        self.findings.push(
+            Finding::new(
+                &MP4_COUNT_LIMIT,
+                Severity::Warning,
+                SubFamily::Structure,
+                offset,
+                path,
+            )
+            .param("kind", Param::Text(kind.into()))
+            .param("limit", Param::UInt(u64::from(limit))),
+        );
+    }
+
+    /// `mvex` : `mehd` et `trex` (au plus `max_tracks`).
+    fn extends(
+        &mut self,
+        moov: u32,
+        moov_path: &BoxPath,
+    ) -> Result<Option<MovieExtends>, ReadError> {
+        let (src, tree) = (self.src, self.tree);
+        let Some(mvex) = child(tree, moov, *b"mvex") else {
+            return Ok(None);
+        };
+        let mut ext = MovieExtends {
+            fragment_duration: None,
+            trex: Vec::new(),
+        };
+        if let Some(b) = head(src, tree, child(tree, mvex, *b"mehd"), 12)? {
+            let mut c = Cur::new(&b);
+            ext.fragment_duration = match c.full() {
+                Some((1, _)) => c.u64(),
+                Some(_) => c.u32().map(u64::from),
+                None => None,
+            };
+        }
+        let max = self.limits.max_tracks;
+        for &n in &tree.nodes[mvex as usize].children {
+            if tree.nodes[n as usize].header.kind != *b"trex" {
+                continue;
+            }
+            if ext.trex.len() >= max as usize {
+                let mut path = moov_path.clone();
+                path.0.push((*b"mvex", 0));
+                let at = tree.nodes[mvex as usize].header.offset;
+                self.limit_at(at, path, "tracks", max);
+                break;
+            }
+            let b = read_head(src, tree, n, 24)?;
+            let mut c = Cur::new(&b);
+            let t = (|| {
+                c.full()?;
+                Some(Trex {
+                    track_id: c.u32()?,
+                    entry: c.u32()?,
+                    duration: c.u32()?,
+                    size: c.u32()?,
+                    flags: c.u32()?,
+                })
+            })();
+            // Un `trex` coupé garde ce qui a été lu : piste seule, défauts nuls.
+            let t = t.unwrap_or_else(|| {
+                let mut c = Cur::new(&b);
+                let track_id = c.full().and_then(|_| c.u32()).unwrap_or(0);
+                Trex {
+                    track_id,
+                    entry: 0,
+                    duration: 0,
+                    size: 0,
+                    flags: 0,
+                }
+            });
+            ext.trex.push(t);
+        }
+        Ok(Some(ext))
+    }
+
+    /// `pssh` filles du `moov` (au plus `max_side_boxes`) ; chemins construits au fil des boîtes.
+    fn pssh(&mut self, moov: u32, moov_path: &BoxPath) -> Result<Vec<Pssh>, ReadError> {
+        let (src, tree) = (self.src, self.tree);
+        let max = self.limits.max_side_boxes;
+        let mut out = Vec::new();
+        for &n in &tree.nodes[moov as usize].children {
+            if tree.nodes[n as usize].header.kind != *b"pssh" {
+                continue;
+            }
+            if out.len() >= max as usize {
+                let at = tree.nodes[moov as usize].header.offset;
+                self.limit_at(at, moov_path.clone(), "pssh", max);
+                break;
+            }
+            let mut path = moov_path.clone();
+            path.0
+                .push((*b"pssh", u32::try_from(out.len()).unwrap_or(u32::MAX)));
+            out.push(parse_pssh(
+                src,
+                tree,
+                n,
+                path,
+                self.limits.max_config_bytes,
+                &mut self.findings,
+            )?);
+        }
+        Ok(out)
+    }
+
     fn track(&mut self, trak: u32, path: BoxPath) -> Result<Track, ReadError> {
         let (src, tree) = (self.src, self.tree);
         let mut t = Track {
@@ -350,8 +452,8 @@ impl Ctx<'_> {
 /// (`mvhd`, pistes dans l'ordre, au plus `Limits::max_tracks`). Sans `moov` (fragment seul) :
 /// aucune piste, timescale 0. Les coupes dues aux limites de l'analyseur sont des constats
 /// ([`Movie::findings`]). Seule une erreur de la source (ou l'annulation, vue avant chaque
-/// piste) fait échouer la lecture. `extends`, `pssh` et `SampleEntry::protection` sont lus par
-/// la Tâche 6 (vides ici).
+/// piste) fait échouer la lecture. `mvex` donne [`Movie::extends`], les `pssh` filles du `moov`
+/// [`Movie::pssh`] ; le `sinf` de chaque entrée, `SampleEntry::protection`.
 pub fn parse_movie(
     src: &dyn ByteSource,
     tree: &BoxTree,
@@ -412,6 +514,8 @@ pub fn parse_movie(
         rank += 1;
         movie.tracks.push(ctx.track(n, path)?);
     }
+    movie.extends = ctx.extends(moov, &moov_path)?;
+    movie.pssh = ctx.pssh(moov, &moov_path)?;
     movie.findings = ctx.findings;
     Ok(movie)
 }

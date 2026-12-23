@@ -9,19 +9,9 @@ use crate::cursor::{Cur, read_head, read_payload};
 use crate::finding::{Finding, SubFamily};
 use crate::header::FourCc;
 use crate::messages::MP4_COUNT_LIMIT;
+use crate::protection::{Protection, parse_sinf};
 use crate::source::{ByteSource, ReadError};
 use crate::tree::{BoxTree, Limits};
-
-/// Signalisation du chiffrement d'une entrée (`sinf`) ; lue par la Tâche 6, `None` jusque-là.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Protection {
-    pub scheme: FourCc,
-    pub scheme_version: u32,
-    pub original: FourCc,
-    pub default_kid: Option<[u8; 16]>,
-    pub per_sample_iv: u8,
-    pub protected: bool,
-}
 
 /// Entrée d'échantillon.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +21,7 @@ pub struct SampleEntry {
     /// Format d'origine : `frma` d'une entrée chiffrée, sinon `format`.
     pub original: FourCc,
     pub config: CodecConfig,
+    /// Chiffrement signalé (`sinf`) ; `None` sans `sinf`.
     pub protection: Option<Protection>,
     /// Offset de la boîte de l'entrée.
     pub offset: u64,
@@ -234,7 +225,7 @@ pub(crate) fn parse_entry(
         format,
         original,
         config,
-        protection: None,
+        protection: parse_sinf(src, tree, node)?,
         offset: n.header.offset,
         config_offset,
         pcm_frame_bytes: pcm_frame_bytes(original, &audio),

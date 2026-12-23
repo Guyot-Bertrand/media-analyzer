@@ -5,7 +5,7 @@ use std::fmt;
 use crate::header::FourCc;
 
 /// Chemin d'une boîte : `(type, rang parmi les sœurs de même type)` depuis le premier niveau.
-/// Affiché « moov/trak[1]/mdia/minf/stbl/stsz » (rang entre crochets quand il est non nul).
+/// Affiché « `moov/trak[1]/mdia/minf/stbl/stsz` » (rang entre crochets quand il est non nul).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct BoxPath(pub Vec<(FourCc, u32)>);
 

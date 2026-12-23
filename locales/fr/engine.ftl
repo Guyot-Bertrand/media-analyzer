@@ -552,5 +552,9 @@ mp4-box-read-limit = Boîte trop grande pour être lue en entier ({ $size } octe
 mp4-count-limit = Limite de l'analyseur atteinte ({ $kind ->
     [tracks] pistes
     [sample-entries] entrées d'échantillon
+    [track-fragments] fragments de piste
+    [emsg] boîtes emsg
+    [sidx] boîtes sidx
+    [pssh] boîtes pssh
    *[parameter-sets] jeux de paramètres
 } : { $limit }) ; les suivants sont ignorés.

@@ -12,6 +12,10 @@
 //! - **Échantillons** : [`samples`] tire des tables d'une piste non fragmentée ses [`Sample`]
 //!   (offset, taille, décodage, composition, synchronisme) ; [`Timeline`] en donne l'instant de
 //!   présentation (liste d'édition) et l'horloge commune de 90 kHz ([`to_90k`]).
+//! - **Fragments** : [`FragmentReader`] lit un à un les [`Fragment`] d'un fMP4 ou d'un fragment
+//!   seul (`styp`, [`Sidx`], [`Emsg`], `moof` et ses [`Traf`], `mdat`), valeurs par défaut
+//!   `trun` > `tfhd` > `trex`. [`parse_event_sample`] lit les échantillons d'une piste `evte`.
+//! - **Chiffrement** : [`Protection`] (`sinf` d'une entrée), [`Pssh`] du film, [`drm_system`].
 //! - **Bornes** : [`Limits`] (profondeur, nombre de boîtes, taille d'une feuille lue) ; aucune
 //!   taille annoncée n'est allouée ; arithmétique saturée sur les tailles 64 bits.
 //!
@@ -19,24 +23,34 @@
 
 mod config;
 mod cursor;
+mod emsg;
+mod event_sample;
 mod finding;
+mod fragment;
 mod header;
 pub mod messages;
 mod movie;
 mod path;
+mod protection;
 mod sample_entry;
+mod sidx;
 mod source;
 mod tables;
 mod timeline;
 mod tree;
 
 pub use config::{AvcConfig, CodecConfig, HevcConfig, parse_avcc, parse_hvcc};
+pub use emsg::{EMSG_DATA_MAX, Emsg, EmsgTime};
+pub use event_sample::{Emib, EventSample, parse_event_sample};
 pub use finding::{Finding, SubFamily};
+pub use fragment::{Fragment, FragmentReader, Traf};
 pub use header::{BoxHeader, FourCc, read_header};
 pub use messages::MESSAGES;
-pub use movie::{Brands, Edit, Movie, MovieExtends, Pssh, Track, Trex, parse_movie};
+pub use movie::{Brands, Edit, Movie, MovieExtends, Track, Trex, parse_movie};
 pub use path::{BoxPath, fourcc_text, write_fourcc};
-pub use sample_entry::{Protection, SampleEntry};
+pub use protection::{DrmSystem, Protection, Pssh, drm_system};
+pub use sample_entry::SampleEntry;
+pub use sidx::{Sidx, SidxRef};
 pub use source::{ByteSource, ReadError};
 pub use tables::{Sample, SampleBudget, SampleList, Truncation, samples};
 pub use timeline::{Timeline, to_90k};

@@ -1,14 +1,18 @@
 //! Arbre des boîtes ISO BMFF (`ma_bmff::read_tree`) sur des octets quelconques : jamais de
 //! panique, arbre cohérent et borné par `Limits`, lecture paresseuse égale à l'arbre, chaque
 //! constat désigne un nœud ; film (`parse_movie`) et échantillons de chaque piste (`samples`,
-//! bornés par `Limits`), instants de présentation (`Timeline`) sans débordement (la Tâche 6 y
-//! ajoute les fragments).
+//! bornés par `Limits`), instants de présentation (`Timeline`) sans débordement ; fragments
+//! (`FragmentReader`, avec et sans film) bornés par `Limits`, échantillons d'événements
+//! (`parse_event_sample`) sur les octets entiers et sur ceux de chaque échantillon.
 #![no_main]
 
 use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
-use ma_bmff::{Limits, SampleBudget, Timeline, children, parse_movie, read_tree, samples};
+use ma_bmff::{
+    EMSG_DATA_MAX, FragmentReader, Limits, Movie, SampleBudget, Timeline, children,
+    parse_event_sample, parse_movie, read_tree, samples,
+};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits {
@@ -20,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
         max_tracks: 4,
         max_sample_entries: 2,
         max_parameter_sets: 4,
+        max_side_boxes: 2,
         ..Limits::default()
     };
     let cancel = AtomicBool::new(false);
@@ -85,4 +90,39 @@ fuzz_target!(|data: &[u8]| {
             let _ = tl.duration_common(s.dts, s.dts.saturating_add(u64::from(s.duration)));
         }
     }
+    fragments(data, Some(&movie), &limits);
+    fragments(data, None, &limits);
+    let _ = parse_event_sample(data);
 });
+
+/// Tous les fragments de `data` : lecture qui avance, bornée par `Limits` (un budget
+/// d'échantillons pour tout le lecteur).
+fn fragments(data: &[u8], movie: Option<&Movie>, limits: &Limits) {
+    let len = data.len() as u64;
+    let mut reader = FragmentReader::new(movie);
+    let mut at = 0u64;
+    let mut total = 0u64;
+    while let Some(f) = reader
+        .next(&data, at, len, limits)
+        .expect("une tranche en mémoire ne fait pas échouer la lecture")
+    {
+        assert!(f.range.start >= at && f.range.end > at && f.moof_offset >= f.range.start);
+        at = f.range.end;
+        assert!(f.trafs.len() <= limits.max_tracks as usize);
+        assert!(f.sidx.len() <= limits.max_side_boxes as usize);
+        assert!(f.emsg.len() <= limits.max_side_boxes as usize);
+        assert!(f.emsg.iter().all(|e| e.data.len() <= EMSG_DATA_MAX));
+        for t in &f.trafs {
+            total += t.samples.len() as u64;
+            for s in t.samples.iter().take(16) {
+                let start = usize::try_from(s.offset).unwrap_or(usize::MAX);
+                let end = start.saturating_add(s.size as usize);
+                if let Some(b) = data.get(start..end) {
+                    let _ = parse_event_sample(b);
+                }
+            }
+        }
+    }
+    assert!(total <= limits.max_samples);
+    let _ = reader.take_findings();
+}

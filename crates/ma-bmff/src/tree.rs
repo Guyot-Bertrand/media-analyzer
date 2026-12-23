@@ -62,6 +62,9 @@ pub struct Limits {
     pub max_sample_entries: u32,
     /// Unités (jeux de paramètres) gardées au plus par enregistrement de configuration.
     pub max_parameter_sets: u32,
+    /// Boîtes d'accompagnement gardées au plus : `emsg` et `sidx` d'un fragment, `pssh` d'un
+    /// film.
+    pub max_side_boxes: u32,
 }
 
 impl Default for Limits {
@@ -75,6 +78,7 @@ impl Default for Limits {
             max_tracks: 1024,
             max_sample_entries: 256,
             max_parameter_sets: 256,
+            max_side_boxes: 1024,
         }
     }
 }

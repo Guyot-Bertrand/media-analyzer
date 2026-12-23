@@ -76,7 +76,8 @@ pub struct SampleList {
     pub findings: Vec<Finding>,
 }
 
-/// Échantillon d'une piste, dans l'ordre de décodage.
+/// Échantillon d'une piste, dans l'ordre de décodage (tables d'un film non fragmenté ou `trun`
+/// d'un fragment, voir [`crate::Traf`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
     /// Offset absolu de ses octets.
@@ -91,7 +92,8 @@ pub struct Sample {
     pub sync: bool,
     /// `sample_description_index` (à partir de 1) de son morceau.
     pub entry: u32,
-    /// Numéro de son morceau (à partir de 1, rang dans `stco`/`co64`).
+    /// Numéro de son morceau (à partir de 1, rang dans `stco`/`co64`) ; dans un fragment, rang
+    /// de son `trun` dans le `traf`.
     pub chunk: u32,
 }
 

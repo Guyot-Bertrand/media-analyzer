@@ -12,6 +12,9 @@ pub enum ReadError {
     Cancelled,
     /// Erreur d'entrée-sortie (genre seulement : le message reste à l'appelant).
     Io { kind: std::io::ErrorKind },
+    /// Octets qui ne sont pas la structure attendue (par exemple un échantillon d'événement qui
+    /// n'est ni `emib` ni `emeb`).
+    Invalid,
 }
 
 impl fmt::Display for ReadError {
@@ -20,6 +23,7 @@ impl fmt::Display for ReadError {
             ReadError::Eof => f.write_str("lecture au-delà de la fin de la source"),
             ReadError::Cancelled => f.write_str("lecture annulée"),
             ReadError::Io { kind } => write!(f, "erreur d'entrée-sortie : {kind}"),
+            ReadError::Invalid => f.write_str("structure invalide"),
         }
     }
 }
