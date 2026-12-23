@@ -634,8 +634,13 @@ fn elst_beyond_track() {
 #[covers("MP4.CHECK.04")]
 fn elst_rate_unsupported() {
     let f = elst_finding(vec![edit(320, 0, 0x0002_0000)], "mp4-elst-rate-unsupported");
-    assert_eq!(param(&f, "rate"), &Param::Int(2));
+    assert_eq!(param(&f, "rate"), &Param::Text("2".into()));
     assert_eq!(f.severity, Severity::Warning);
+    // Vitesse fractionnaire : 0,5 n'est pas lue « 0 » (partie entière).
+    let f = elst_finding(vec![edit(320, 0, 0x0000_8000)], "mp4-elst-rate-unsupported");
+    assert_eq!(param(&f, "rate"), &Param::Text("0.5".into()));
+    let f = elst_finding(vec![edit(320, 0, 0x0001_4000)], "mp4-elst-rate-unsupported");
+    assert_eq!(param(&f, "rate"), &Param::Text("1.25".into()));
 }
 
 #[test]

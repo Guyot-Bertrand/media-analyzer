@@ -80,7 +80,7 @@ fn track(cx: &mut Ctx<'_>, t: &Track, elst: u32, media_end: i128) {
             Severity::Warning,
             vec![
                 ("entry", Param::UInt(i as u64 + 1)),
-                ("rate", Param::Int(i64::from(e.rate >> 16))),
+                ("rate", Param::Text(fixed_16_16(e.rate))),
             ],
         );
     }
@@ -105,4 +105,12 @@ fn track(cx: &mut Ctx<'_>, t: &Track, elst: u32, media_end: i128) {
             vec![("entry", Param::UInt(i as u64 + 1))],
         );
     }
+}
+
+/// `media_rate` (virgule fixe 16.16 signée) en décimal, au plus 4 décimales, zéros de fin
+/// retirés : `0x8000` → « 0.5 », `0x0002_0000` → « 2 ».
+fn fixed_16_16(rate: i32) -> String {
+    let s = format!("{:.4}", f64::from(rate) / 65_536.0);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
 }

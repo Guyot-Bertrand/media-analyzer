@@ -322,6 +322,13 @@ fn audio_specific_config(b: &[u8]) -> Option<(u8, u32, u8)> {
             reported = 29;
         }
     }
+    // HE-AAC v2 : le cœur est mono, la stéréo paramétrique (PS, 14496-3) en sort 2 voies,
+    // comme le rapportent FFmpeg et les décodeurs.
+    let channels = if reported == 29 && channels == 1 {
+        2
+    } else {
+        channels
+    };
     Some((
         u8::try_from(reported).unwrap_or(u8::MAX),
         rate,
@@ -355,6 +362,14 @@ mod tests {
         );
         // Sans signalisation : la fréquence du cœur.
         assert_eq!(audio_specific_config(&[0x13, 0x10]), Some((2, 24_000, 2)));
+        // HE-AAC v2 explicite : AOT 29, 24 kHz, cœur mono, extension 48 kHz : 2 voies en
+        // sortie (PS).
+        assert_eq!(
+            audio_specific_config(&[0xEB, 0x09, 0x88]),
+            Some((29, 48_000, 2))
+        );
+        // AAC-LC mono sans PS : 1 voie.
+        assert_eq!(audio_specific_config(&[0x13, 0x08]), Some((2, 24_000, 1)));
     }
 
     #[test]
