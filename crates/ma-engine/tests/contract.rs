@@ -344,6 +344,8 @@ fn each_reason_has_its_own_catalogued_message() {
         UnsupportedReason::Codec,
         UnsupportedReason::NoSyntax,
         UnsupportedReason::PathNotUtf8,
+        UnsupportedReason::NotMp4,
+        UnsupportedReason::NotFragment,
     ]
     .map(|reason| ApiError::Unsupported { reason })
     .into_iter()
@@ -447,6 +449,9 @@ fn errors_have_a_catalogued_message() {
         ApiError::Workspace {
             message: carried.clone(),
         },
+        ApiError::InitIncompatible {
+            message: carried.clone(),
+        },
     ] {
         assert_eq!(error.message(), carried);
     }
@@ -478,7 +483,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 16] {
+fn every_request_field() -> [RequestField; 17] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -496,6 +501,7 @@ fn every_request_field() -> [RequestField; 16] {
         RequestField::Segment,
         RequestField::Buckets,
         RequestField::Playlist,
+        RequestField::Len,
     ];
     for field in all {
         match field {
@@ -514,7 +520,8 @@ fn every_request_field() -> [RequestField; 16] {
             | RequestField::Rendition
             | RequestField::Segment
             | RequestField::Buckets
-            | RequestField::Playlist => {}
+            | RequestField::Playlist
+            | RequestField::Len => {}
         }
     }
     all
@@ -735,6 +742,12 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         "count" | "limit" | "points" | "window_ms" | "out_width" | "out_height" => {
             serde_json::json!(16)
         }
+        // Requêtes MP4 (M8b) : chemin d'indices, portée, longueur, segment d'initialisation.
+        "path" if request.starts_with("Box") => serde_json::json!([0]),
+        "scope" => serde_json::json!({"type": "file"}),
+        "len" => serde_json::json!(16),
+        "init" => serde_json::json!("/home/demo/init.mp4"),
+        "from" if request.starts_with("Box") => serde_json::json!(0),
         "path" => serde_json::json!("ts_ref.ts"),
         "url" => serde_json::json!("http://127.0.0.1:1/master.m3u8"),
         "playlist" => serde_json::json!({"type": "master"}),
@@ -837,6 +850,11 @@ fn every_request_parses_from_its_required_fields_only() {
         SegmentAlignmentRequest,
         WorkspaceUsageRequest,
         EmptyWorkspaceRequest,
+        BoxesRequest,
+        BoxDetailRequest,
+        BoxBytesRequest,
+        Mp4SummaryRequest,
+        SetInitSegmentRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -911,7 +929,8 @@ fn method_table_is_exact() {
         ExportReportRequest, ExportViewRequest, OpenUrlRequest, AnalyzeVariantRequest,
         AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
         OttMarksRequest, ReconstructRequest, ManifestTextRequest, VariantsRequest,
-        SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest;
+        SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
+        BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()
@@ -943,7 +962,7 @@ fn method_table_is_exact() {
 /// Bornes exportées : présentes dans le TypeScript avec la valeur des constantes du moteur.
 #[test]
 fn bounds_are_exported_with_their_values() {
-    let expected: [(&str, u64); 28] = [
+    let expected: [(&str, u64); 31] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -978,6 +997,9 @@ fn bounds_are_exported_with_their_values() {
         ("MAX_SIZE_MIB_MAX", 1_048_576),
         ("MAX_SIZE_MIB_DEFAULT", 20_480),
         ("ALIGN_TOLERANCE_MS_MAX", 1000),
+        ("MAX_BOX_PAGE", u64::from(ma_engine::api::MAX_BOX_PAGE)),
+        ("MAX_BOX_ENTRIES", u64::from(ma_engine::api::MAX_BOX_ENTRIES)),
+        ("MAX_BOX_BYTES_PAGE", u64::from(ma_engine::api::MAX_BOX_BYTES_PAGE)),
     ];
     let names: Vec<&str> = ts::BOUNDS.iter().map(|b| b.name).collect();
     assert_eq!(names, expected.map(|(n, _)| n));

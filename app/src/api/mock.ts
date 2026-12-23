@@ -248,7 +248,9 @@ export const MOCK_TREE: Readonly<Record<string, readonly DirEntry[]>> = {
   ],
   [`${MOCK_HOME}/corpus`]: [
     mockFile("es_h264.h264", 65_536),
+    mockFile("fmp4_ref.mp4", 1_332_091),
     mockFile("master.m3u8", 128),
+    mockFile("mp4_h264_aac.mp4", 1_332_469),
     mockFile("mpts_3prog.ts", 1_128_000),
     mockFile("tr_cc.ts", 376_000),
     mockFile("ts_ref.ts", 752_000),

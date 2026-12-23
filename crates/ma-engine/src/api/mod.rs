@@ -19,6 +19,7 @@
 //! `report_target` → `Option<FrameRef>` ; `set_settings` → `Settings`, comme `settings` ;
 //! `select_video`, `close`, `cancel_job` → `()`), et les octets hors JSON (`frame_pixels`, `syntax_bytes`).
 
+mod bmff;
 #[cfg(feature = "dispatch")]
 pub mod dispatch;
 mod error;
@@ -39,6 +40,11 @@ mod syntax;
 mod transport;
 pub mod ts;
 
+pub use bmff::{
+    BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
+    BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
+    Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow,
+};
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
     UnsupportedReason,
@@ -76,6 +82,9 @@ pub use methods::{
     ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
     SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
     WorkspaceUsageRequest,
+};
+pub use methods::{
+    BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
 };
 pub use ott::{
     AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventPage, EventSourceView,

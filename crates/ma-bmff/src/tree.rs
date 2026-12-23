@@ -728,6 +728,52 @@ pub fn read_tree(
     Ok(b.tree)
 }
 
+/// Boîtes de premier niveau de la plage `range` (lecture paresseuse de l'interface, UI.BOX.01),
+/// avec leur état, sans constat ni fille : au plus `max` boîtes, coupe silencieuse (demander une
+/// boîte de plus que nécessaire pour savoir s'il y en a d'autres). Seuls les en-têtes sont lus
+/// (et, pour un conteneur, les quelques octets qui précèdent ses filles) : jamais la charge d'un
+/// `mdat`. Égales aux racines de [`read_tree`] sur la même plage.
+///
+/// # Errors
+/// Celles de la source.
+pub fn top_level(
+    src: &dyn ByteSource,
+    range: Range<u64>,
+    max: u32,
+    limits: &Limits,
+) -> Result<Vec<(BoxHeader, BoxState)>, ReadError> {
+    let end = range.end.min(src.len());
+    let start = range.start.min(end);
+    let r = Region {
+        start,
+        end,
+        faulty: false,
+        top: true,
+        owner: None,
+        depth: 1,
+    };
+    let mut out = Vec::new();
+    let mut pos = start;
+    while out.len() < max as usize {
+        match step(src, pos, &r, limits)? {
+            Step::Box(e) => {
+                pos = e.header.end();
+                out.push((e.header, e.state));
+            }
+            Step::Invalid(h, cause) => {
+                let declared = match cause {
+                    Invalid::Size { declared } => Some(declared),
+                    Invalid::Short { .. } | Invalid::Remnant { .. } => None,
+                };
+                out.push((h, BoxState::Invalid { declared }));
+                break;
+            }
+            Step::Done => break,
+        }
+    }
+    Ok(out)
+}
+
 /// Filles directes de `parent` (lecture paresseuse de l'interface, UI.BOX.01), avec leur état,
 /// sans constat. `state` : état de `parent` dans l'arbre (ou dans la liste qui l'a donné) ; sa
 /// partie lisible s'arrête à la fin du grand-parent pour [`BoxState::Overflow`], à la fin de la

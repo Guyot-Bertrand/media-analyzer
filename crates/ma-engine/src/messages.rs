@@ -143,6 +143,16 @@ pub(crate) const API_UNSUPPORTED_ENCRYPTED: MsgDef = MsgDef {
     id: "api-unsupported-encrypted",
     params: &[],
 };
+/// Requête MP4 sur un contenu qui n'est pas ISO BMFF (M8b).
+pub(crate) const API_UNSUPPORTED_NOT_MP4: MsgDef = MsgDef {
+    id: "api-unsupported-not-mp4",
+    params: &[],
+};
+/// Segment d'initialisation désigné pour un contenu qui n'est pas un fragment seul (M8b).
+pub(crate) const API_UNSUPPORTED_NOT_FRAGMENT: MsgDef = MsgDef {
+    id: "api-unsupported-not-fragment",
+    params: &[],
+};
 /// Image non décodable : avant le premier point d'accès aléatoire.
 pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
     id: "api-not-decodable-before-first-rap",
@@ -1082,6 +1092,8 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_PATH_NOT_UTF8,
     API_UNSUPPORTED_NOT_OTT,
     API_UNSUPPORTED_ENCRYPTED,
+    API_UNSUPPORTED_NOT_MP4,
+    API_UNSUPPORTED_NOT_FRAGMENT,
     API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,

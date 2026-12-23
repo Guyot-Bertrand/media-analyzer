@@ -232,6 +232,8 @@ pub struct BmffIndex {
     default_video: RwLock<Option<u32>>,
     /// Fragment ouvert seul, posé à la fin de la lecture de ses fragments (Tâche 16).
     fragment_only: OnceLock<FragmentOnly>,
+    /// Structure relevée par la passe (Tâche 17, `super::inspect`).
+    pub(crate) structure: super::inspect::StructureCell,
 }
 
 impl BmffIndex {
@@ -253,6 +255,7 @@ impl BmffIndex {
             kind: RwLock::new(None),
             default_video: RwLock::new(None),
             fragment_only: OnceLock::new(),
+            structure: super::inspect::StructureCell::default(),
         }
     }
 

@@ -2514,6 +2514,7 @@ dependencies = [
  "fluent-bundle",
  "libc",
  "ma-bits",
+ "ma-bmff",
  "ma-core",
  "ma-decode",
  "ma-engine",

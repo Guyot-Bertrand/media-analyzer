@@ -423,6 +423,21 @@ impl SampleTables {
         acc
     }
 
+    /// Octets des [`Self::bound`] premiers échantillons (somme des tailles de `stsz`/`stz2`,
+    /// trames PCM `QuickTime` non converties) : débit moyen d'une piste.
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        match &self.sizes {
+            Sizes::Constant { size, .. } => u64::from(*size).saturating_mul(self.total),
+            Sizes::Each { sizes, .. } => {
+                let n = usize::try_from(self.total)
+                    .unwrap_or(usize::MAX)
+                    .min(sizes.len());
+                sizes[..n].iter().map(|&s| u64::from(s)).sum()
+            }
+        }
+    }
+
     /// Octets tenus en mémoire par les tables (borne de l'index, PERF.INDEX.02).
     #[must_use]
     pub fn heap_bytes(&self) -> usize {

@@ -439,6 +439,60 @@ fn node_cells(kind: &NodeKind, program: Option<u16>) -> [Cell; 5] {
             Cell::Absent,
             Cell::Absent,
         ],
+        NodeKind::Bmff { .. }
+        | NodeKind::Movie { .. }
+        | NodeKind::InitSegment { .. }
+        | NodeKind::Track { .. } => mp4_cells(kind),
+    }
+}
+
+/// Cellules d'un nœud MP4 (M8b) : noms normatifs ; la colonne du PID porte le `track_ID` d'une
+/// piste, celle du codec la marque majeure de la racine ou le format de l'entrée d'une piste.
+fn mp4_cells(kind: &NodeKind) -> [Cell; 5] {
+    let absent = || {
+        [
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ]
+    };
+    match kind {
+        NodeKind::Bmff { major_brand, .. } => [
+            Cell::Name("bmff", "ISO BMFF"),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            major_brand.clone().map_or(Cell::Absent, Cell::Plain),
+        ],
+        NodeKind::Movie { .. } => [
+            Cell::Name("movie", "moov"),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ],
+        NodeKind::InitSegment { .. } => [
+            Cell::Name("init_segment", "init"),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+        ],
+        NodeKind::Track {
+            track_id,
+            kind,
+            codec,
+            ..
+        } => [
+            stream_kind(*kind),
+            num(track_id),
+            Cell::Absent,
+            Cell::Absent,
+            codec.clone().map_or(Cell::Absent, Cell::Plain),
+        ],
+        _ => absent(),
     }
 }
 

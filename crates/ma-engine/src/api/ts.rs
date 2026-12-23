@@ -27,6 +27,9 @@ use super::methods::{
     SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
     WorkspaceUsageRequest,
 };
+use super::methods::{
+    BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
+};
 use super::settings::{
     ALIGN_TOLERANCE_MS, CONNECT_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB,
     DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES, JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S,
@@ -62,6 +65,10 @@ use super::{
     OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
     SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow,
     VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
+};
+use super::{
+    BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
+    BoxScopeRef, BoxStateName, BoxView, Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -294,6 +301,21 @@ pub const TYPES: &[TypeEntry] = contract_types![
     AlignmentPage,
     WorkspaceUsageView,
     CleanupSummary,
+    // MP4 (M8b).
+    BmffKindName,
+    BoxScopeRef,
+    BoxStateName,
+    BoxKnownName,
+    BoxView,
+    BoxPage,
+    BoxFieldView,
+    BoxEntriesView,
+    BoxDetail,
+    BoxBytes,
+    Mp4TrackRow,
+    Mp4FragmentSummary,
+    Mp4Summary,
+    Mp4SampleView,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -344,6 +366,11 @@ pub const TYPES: &[TypeEntry] = contract_types![
     SegmentAlignmentRequest,
     WorkspaceUsageRequest,
     EmptyWorkspaceRequest,
+    BoxesRequest,
+    BoxDetailRequest,
+    BoxBytesRequest,
+    Mp4SummaryRequest,
+    SetInitSegmentRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];
@@ -543,6 +570,21 @@ pub const BOUNDS: &[Bound] = &[
         name: "ALIGN_TOLERANCE_MS_MAX",
         value: *ALIGN_TOLERANCE_MS.end() as u64,
         doc: "Valeur maximale de `ott.align_tolerance_ms` (ramenée à la borne ; 0 : automatique).",
+    },
+    Bound {
+        name: "MAX_BOX_PAGE",
+        value: super::MAX_BOX_PAGE as u64,
+        doc: "Boîtes rendues au plus par `boxes` (`truncated` au-delà).",
+    },
+    Bound {
+        name: "MAX_BOX_ENTRIES",
+        value: super::MAX_BOX_ENTRIES as u64,
+        doc: "`count` maximal de `box_detail` (entrées d'une table).",
+    },
+    Bound {
+        name: "MAX_BOX_BYTES_PAGE",
+        value: super::MAX_BOX_BYTES_PAGE as u64,
+        doc: "`len` maximal de `box_bytes` (octets d'une page).",
     },
 ];
 

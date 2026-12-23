@@ -785,6 +785,11 @@ pub trait MediaFile: Send + Sync {
     fn ott(&self) -> Option<&OttMedia> {
         None
     }
+    /// Média ISO BMFF (MP4, MOV, fMP4, fragment seul ; arbre des boîtes, structure) ; `None`
+    /// pour un autre format.
+    fn bmff(&self) -> Option<&crate::bmff::BmffMedia> {
+        None
+    }
     /// Index d'un flux de transport (époques, segments de PTS) ; `None` pour un autre format.
     fn ts_index(&self) -> Option<&Arc<ma_ts::TsIndex>> {
         None

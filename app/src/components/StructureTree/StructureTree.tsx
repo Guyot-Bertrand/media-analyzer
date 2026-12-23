@@ -120,6 +120,15 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | 
       const head = k.language === null ? kind : t("tree-rendition-lang", { kind, language: k.language });
       return `${head} · ${k.name}`;
     }
+    // MP4 (M8b) : noms normatifs, segment d'initialisation par son URL, piste par son numéro.
+    case "bmff":
+      return fileName ?? "ISO BMFF";
+    case "movie":
+      return "moov";
+    case "init_segment":
+      return k.uri;
+    case "track":
+      return t("tree-mp4-track", { id: k.track_id, handler: k.handler });
     case "stream": {
       // Transport seul (dit par le moteur) : libellé générique, mention sur la ligne d'information.
       if (isNotAnalysed(node)) return kindName(node, t);

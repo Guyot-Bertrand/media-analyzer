@@ -1562,6 +1562,7 @@ impl Pass<'_> {
             }
             self.place_emsg(&frag.emsg, period, cur.start, reference.map(|r| r.1));
             self.note_lone_tracks(&frag);
+            self.index.structure.add_fragment(&frag);
             push_trafs(
                 std::mem::take(&mut frag.trafs),
                 (period, frag.index.saturating_add(1)),
@@ -1862,6 +1863,7 @@ impl Pass<'_> {
         for f in &movie.findings {
             self.warn(to_message(f, segment, None, &self.declared));
         }
+        self.index.structure.add_movie(moov_at, &movie);
         reader.set_movie(&movie);
         for f in &checker.finish() {
             self.warn(finding_message(f, &self.declared));
@@ -2524,6 +2526,9 @@ fn read_film(
     for f in &movie.findings {
         pass.warn(finding_message(f, &pass.declared));
     }
+    if let Some((at, _)) = moov {
+        pass.index.structure.add_movie(at, &movie);
+    }
     // Forme affichée alignée sur la décision : `mvex` vu hors de la tête, ou `moof` vu dans la
     // tête sans `mvex`.
     if moov.is_some() && (pass.fragmented != detected || pass.relabel) {
@@ -2711,6 +2716,7 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
         let tables = sample_tables(&bytes, &tree, track, &limits, &budget, pass.cancel)
             .map_err(|e| read_error(&bytes, &e))?;
         budget.consume(tables.bound());
+        pass.index.structure.add_tables(track.track_id, &tables);
         for f in &tables.findings {
             pass.warn(finding_message(f, &pass.declared));
         }
@@ -2827,6 +2833,7 @@ fn index_lone(
         &heads,
     )?;
     let tracks = pass.lone_tracks.take().unwrap_or_default();
+    pass.index.structure.set_lone_tracks(&tracks);
     // Init suggéré (fragment local) : annulé avec la passe.
     let suggested_init = path.and_then(|p| suggest_for(&p, &tracks, pass.cancel));
     pass.check()?;
@@ -2994,6 +3001,10 @@ pub struct BmffMedia {
     session: Option<Arc<AtomicBool>>,
     /// Borne de l'espace de travail atteinte : la fin d'indexation est `WorkspaceFull`.
     full: Arc<AtomicBool>,
+    /// Bornes de lecture (arbre des boîtes de l'interface).
+    limits: Limits,
+    /// Table des segments d'une variante (ou d'un fragment rouvert avec un init désigné).
+    table: Option<Arc<SegmentTable>>,
 }
 
 /// Ce qu'une variante fMP4 donne en plus de sa ressource segmentée : partie OTT (sa table fait
@@ -3061,6 +3072,7 @@ impl BmffMedia {
         lone: Option<Lone>,
     ) -> BmffMedia {
         let table = extras.as_ref().map(|x| Arc::clone(&x.table));
+        let kept_table = table.clone();
         let full = Arc::new(AtomicBool::new(false));
         let guard = workspace.map(|w| WorkspaceGuard::new(w, Arc::clone(&full)));
         let soft = extras
@@ -3133,6 +3145,8 @@ impl BmffMedia {
             session: extras.as_ref().map(|x| Arc::clone(&x.session)),
             full,
             ott: extras.and_then(|x| x.ott),
+            limits: reader.limits.clone(),
+            table: kept_table,
         }
     }
 
@@ -3147,6 +3161,25 @@ impl BmffMedia {
     #[must_use]
     pub fn index(&self) -> &Arc<BmffIndex> {
         &self.index
+    }
+
+    /// Liste des fragments, sans copie de l'`Arc`.
+    pub(super) fn fragments_list(&self) -> &FragmentList {
+        &self.fragments
+    }
+
+    /// Source brute (lectures exactes, hors du cache de blocs).
+    pub(super) fn raw(&self) -> &Source {
+        self.io.source()
+    }
+
+    pub(super) fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    /// Table des segments (variante, ou fragment rouvert avec un init désigné).
+    pub fn segment_table(&self) -> Option<&Arc<SegmentTable>> {
+        self.table.as_ref()
     }
 
     /// Fragment ouvert seul (MP4.FRAG.01) : pistes de ses `tfhd` et init suggéré ; `None` pour
@@ -3318,6 +3351,10 @@ impl MediaFile for BmffMedia {
 
     fn ott(&self) -> Option<&OttMedia> {
         self.ott.as_ref()
+    }
+
+    fn bmff(&self) -> Option<&BmffMedia> {
+        Some(self)
     }
 
     /// `offset` : 1er octet de l'échantillon ; `pts`/`dts` : instants du flux (tables, sans liste

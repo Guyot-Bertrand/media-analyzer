@@ -448,6 +448,31 @@ pub fn decode_fields(
     Ok(Some(out.d))
 }
 
+/// La boîte de type `kind` (UUID `uuid`) placée dans `parent` a un décodeur de champs
+/// ([`decode_fields`] la décode, conteneurs compris) ; sans lire un octet (liste des boîtes de
+/// l'interface : état « décodée » d'une ligne). `parent` absent : décidé comme par
+/// [`decode_fields`] sans contexte, ses types ambigus (`©xxx`) étant décodés dans les deux cas.
+#[must_use]
+pub fn is_decoded(kind: FourCc, uuid: Option<&[u8; 16]>, parent: Option<FourCc>) -> bool {
+    let empty: &[u8] = &[];
+    let header = BoxHeader {
+        kind,
+        uuid: uuid.copied(),
+        offset: 0,
+        header_len: 8,
+        size: 8,
+        to_end: false,
+        large: false,
+    };
+    let limits = Limits::default();
+    let ctx = DecodeContext {
+        parent,
+        iv_size: None,
+    };
+    let mut r = Reader::new(&empty, &header, &limits, &ctx);
+    decoder(kind, uuid, parent, &mut r).is_some()
+}
+
 /// Page d'octets de la boîte (en-tête compris) : `len` octets au plus à partir de `from`
 /// (compté depuis le 1er octet de la boîte), bornés par la fin de la boîte et de la source.
 ///

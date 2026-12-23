@@ -382,6 +382,11 @@ pub struct FrameData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub events: Option<Vec<EventView>>,
+    /// Ajout v1 (M8b) : échantillon MP4 de l'image (piste, numéro, temps, place) ; absent hors
+    /// MP4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mp4: Option<super::Mp4SampleView>,
 }
 
 /// Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).

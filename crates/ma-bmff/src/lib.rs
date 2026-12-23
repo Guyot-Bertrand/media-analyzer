@@ -58,6 +58,7 @@ pub use event_sample::{Emib, EventBoxes, EventSample, parse_event_sample};
 pub use fields::{
     BYTES_HEAD, DecodeContext, Decoded, FIELD_KEYS, FIELD_LABEL_PREFIX, Field, FieldValue,
     HEX_PAGE, MAX_TABLE_PAGE, TEXT_MAX, Table, decode_fields, field_label_key, hex_page,
+    is_decoded,
 };
 pub use finding::{Finding, SubFamily};
 pub use fragment::{Fragment, FragmentReader, MDAT_SEARCH, Traf, Trailing};
@@ -76,4 +77,5 @@ pub use tables::{
 pub use timeline::{Timeline, to_90k};
 pub use tree::{
     BoxNode, BoxState, BoxTree, Container, Limits, NO_KIND, children, container, read_tree,
+    top_level,
 };

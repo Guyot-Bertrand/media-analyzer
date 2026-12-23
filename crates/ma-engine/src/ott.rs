@@ -120,6 +120,10 @@ pub(crate) fn message_segment(
     params: &[(String, Param)],
     offset: Option<u64>,
 ) -> Option<u32> {
+    // fMP4 local (M8b) : le fragment qui contient la position.
+    if let Some(b) = crate::bmff::local_fragments(media) {
+        return b.fragments().locate(offset?);
+    }
     let ott = media.ott()?;
     let table = ott.table.as_ref()?;
     if let Some(o) = offset {
@@ -150,9 +154,14 @@ pub(crate) fn message_box_pos(
     let path = text_param(params, "box").filter(|p| !p.is_empty())?;
     let offset = offset?;
     let start = match segment {
+        // fMP4 local (M8b) : relatif au début du fragment.
         Some(s) => {
-            let ott = media.ott()?;
-            ott.table.as_ref()?.rows(s, 1).first()?.virt.start
+            if let Some(b) = crate::bmff::local_fragments(media) {
+                b.fragment_row(s)?.range.start
+            } else {
+                let ott = media.ott()?;
+                ott.table.as_ref()?.rows(s, 1).first()?.virt.start
+            }
         }
         None => 0,
     };
@@ -467,6 +476,18 @@ pub(crate) fn events(
     let table = media.ott().and_then(|o| o.table.clone());
     let filter = match segment {
         None => None,
+        // fMP4 local (M8b) : événements d'octets du fragment.
+        Some(i) if table.is_none() && crate::bmff::local_fragments(media).is_some() => {
+            let row = crate::bmff::local_fragments(media)
+                .and_then(|b| b.fragment_row(i))
+                .ok_or(ApiError::InvalidRequest {
+                    field: RequestField::Segment,
+                })?;
+            Some(EventFilter {
+                segment: u32::MAX,
+                bytes: row.range,
+            })
+        }
         Some(i) => {
             let t = table.as_ref().ok_or_else(not_ott)?;
             let row = t
@@ -494,6 +515,32 @@ pub(crate) fn events(
     Ok(EventPage { total, rows })
 }
 
+/// Événements d'octets placés dans `bytes` (ressource), `limit` au plus (boîte `emsg` d'un MP4,
+/// M8b).
+///
+/// # Errors
+/// Erreurs de la base.
+pub(crate) fn events_in(
+    media: &dyn MediaFile,
+    video: Option<u32>,
+    bytes: std::ops::Range<u64>,
+    limit: u32,
+) -> Result<Vec<EventView>, ApiError> {
+    let table = media.ott().and_then(|o| o.table.clone());
+    let shown = Shown::of(media, video);
+    let filter = EventFilter {
+        segment: u32::MAX,
+        bytes,
+    };
+    Ok(media
+        .store()
+        .events(ReadLane::Query, 1, limit, Some(filter))
+        .map_err(|e| convert::store_error(&e))?
+        .into_iter()
+        .map(|e| event_view(media, table.as_deref(), shown, e))
+        .collect())
+}
+
 /// Détail d'un segment (`Engine::segment_detail`) : paquets des événements d'octets (les 64
 /// premiers) et événements.
 ///
@@ -503,7 +550,19 @@ pub(crate) fn segment_detail(
     media: &dyn MediaFile,
     video: Option<u32>,
     segment: u32,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<SegmentDetail, ApiError> {
+    // fMP4 local (M8b) : un fragment, sans paquet ; ses boîtes de premier niveau.
+    if crate::bmff::local_fragments(media).is_some() {
+        let page = events(media, video, 1, MAX_DETAIL_EVENTS, Some(segment))?;
+        let boxes = crate::bmff::segment_boxes(media, segment, cancel)?;
+        return Ok(SegmentDetail {
+            index: segment,
+            psi: Vec::new(),
+            events: page.rows,
+            boxes,
+        });
+    }
     let table = table_of(media)?;
     let page = events(media, video, 1, MAX_DETAIL_EVENTS, Some(segment))?;
     // PAT et PMT en tête du segment d'abord (brief : « PAT/PMT en tête »), puis les paquets
@@ -535,10 +594,16 @@ pub(crate) fn segment_detail(
     });
     psi.extend(events_psi);
     psi.truncate(MAX_DETAIL_PACKETS);
+    // Variante fMP4 (M8b) : premier niveau des boîtes du segment.
+    let boxes = match media.bmff() {
+        Some(_) => crate::bmff::segment_boxes(media, segment, cancel)?,
+        None => None,
+    };
     Ok(SegmentDetail {
         index: segment,
         psi,
         events: page.rows,
+        boxes,
     })
 }
 
@@ -1113,6 +1178,7 @@ pub(crate) fn manifest_structure(
     let m = &state.manifest;
     let done = state.control_ended();
     let ts_root = matches!(inner.root.kind, NodeKind::TransportStream { .. });
+    let bmff_root = matches!(inner.root.kind, NodeKind::Bmff { .. });
     let (root_errors, root_warnings) = (inner.root.errors, inner.root.warnings);
     let mut inner_root = Some(inner.root);
     let mut children: Vec<StructureNode> = m
@@ -1123,6 +1189,9 @@ pub(crate) fn manifest_structure(
             let (errors, warnings) = state.counts(|msg| variant_of(msg) == Some(v.id));
             let sub = if analyzed && ts_root {
                 inner_root.take().into_iter().collect()
+            } else if analyzed && bmff_root {
+                // Variante fMP4 (M8b) : ses segments d'initialisation, sans racine `bmff`.
+                inner_root.take().map(|r| r.children).unwrap_or_default()
             } else {
                 Vec::new()
             };

@@ -34,6 +34,7 @@ use super::{
     AlignmentPage, CleanupSummary, EventPage, ManifestRef, ManifestText, OttMarks, SegmentDetail,
     SegmentPage, VariantsSummary, WorkspaceUsageView,
 };
+use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -626,6 +627,71 @@ request!(WorkspaceUsageRequest, workspace_usage -> WorkspaceUsageView, |_| ());
 pub struct EmptyWorkspaceRequest {}
 request!(EmptyWorkspaceRequest, empty_workspace -> CleanupSummary, |_| ());
 
+/// `boxes` (M8b) : un niveau de l'arbre des boîtes : premier niveau de la portée `scope`
+/// (`path` vide) ou filles de la boîte au chemin `path` (au plus `MAX_BOX_PAGE`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxesRequest {
+    pub session: SessionId,
+    pub scope: BoxScopeRef,
+    pub path: Vec<u32>,
+}
+request!(BoxesRequest, boxes -> Reply<BoxPage>, |r| (r.session, r.scope, r.path));
+
+/// `box_detail` (M8b) : détail de la boîte au chemin `path` (registre, champs décodés), page
+/// `from..from + count` de sa table d'entrées (`count` ≤ `MAX_BOX_ENTRIES`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxDetailRequest {
+    pub session: SessionId,
+    pub scope: BoxScopeRef,
+    pub path: Vec<u32>,
+    #[ts(type = "number")]
+    pub from: u64,
+    pub count: u32,
+}
+request!(
+    BoxDetailRequest,
+    box_detail -> Reply<BoxDetail>,
+    |r| (r.session, r.scope, r.path, r.from, r.count)
+);
+
+/// `box_bytes` (M8b) : `len` octets (≤ `MAX_BOX_BYTES_PAGE`) de la boîte au chemin `path`, à
+/// partir de `from` (depuis son 1er octet, en-tête compris).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BoxBytesRequest {
+    pub session: SessionId,
+    pub scope: BoxScopeRef,
+    pub path: Vec<u32>,
+    #[ts(type = "number")]
+    pub from: u64,
+    pub len: u32,
+}
+request!(
+    BoxBytesRequest,
+    box_bytes -> Reply<BoxBytes>,
+    |r| (r.session, r.scope, r.path, r.from, r.len)
+);
+
+/// `mp4_summary` (M8b) : résumé d'un MP4 (pistes, fragments).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Mp4SummaryRequest {
+    pub session: SessionId,
+}
+request!(Mp4SummaryRequest, mp4_summary -> Reply<Mp4Summary>, |r| (r.session));
+
+/// `set_init_segment` (M8b) : rouvre le fragment seul de la session avec le segment
+/// d'initialisation `init` (chemin ou URL) dans une nouvelle session, rendue ; refusé
+/// (`mp4-init-incompatible`), la session du fragment reste ouverte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SetInitSegmentRequest {
+    pub session: SessionId,
+    pub init: String,
+}
+request!(
+    SetInitSegmentRequest,
+    set_init_segment -> SessionId,
+    |r| (r.session, &r.init)
+);
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -680,7 +746,12 @@ macro_rules! with_json_methods {
             $crate::api::methods::VariantsRequest,
             $crate::api::methods::SegmentAlignmentRequest,
             $crate::api::methods::WorkspaceUsageRequest,
-            $crate::api::methods::EmptyWorkspaceRequest
+            $crate::api::methods::EmptyWorkspaceRequest,
+            $crate::api::methods::BoxesRequest,
+            $crate::api::methods::BoxDetailRequest,
+            $crate::api::methods::BoxBytesRequest,
+            $crate::api::methods::Mp4SummaryRequest,
+            $crate::api::methods::SetInitSegmentRequest
         ]
     };
 }

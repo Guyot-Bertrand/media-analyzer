@@ -74,6 +74,9 @@ err-unsupported-codec = Video codec or profile not supported by the decoder.
 err-unsupported-no-syntax = Syntax not available for this file format.
 err-unsupported-encrypted = Encrypted variant: pictures are indexed and navigable, never decoded.
 err-unsupported-not-ott = Operation only possible on OTT content (HLS manifest).
+err-unsupported-not-mp4 = Operation only possible on an MP4 (ISO BMFF) file.
+err-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
+err-init-incompatible = Initialization segment refused; the fragment stays open.
 err-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
 err-unsupported-other = Operation not supported for this file.
 err-workspace = The working database could not be created or used.
@@ -799,6 +802,7 @@ tree-footer-renditions = { $n ->
    *[other] { $count } renditions
 }
 tree-raw-es = { $codec } elementary stream
+tree-mp4-track = Track { $id } ({ $handler })
 tree-video-info = { $width } × { $height } · { $fps } fps · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
 tree-video-loading = Reading the format…
@@ -2094,3 +2098,22 @@ box-field-white-point-x = White point, x
 box-field-white-point-y = White point, y
 box-field-width = Width
 box-field-width-fraction = Width, fractional part (1/65536)
+
+## MP4 box tree notes (engine, Task 17)
+box-note-brands = brands { $brands }
+box-note-track = track { $id }
+box-note-samples = { $count ->
+    [one] { $count } sample
+   *[other] { $count } samples
+}
+box-note-entries = { $count ->
+    [one] { $count } entry
+   *[other] { $count } entries
+}
+box-note-sequence = sequence { $sequence }
+box-note-cut = Box reading cut short (end of file or read limit): some fields or entries are missing.
+box-note-invalid-count = Entry count that the box size cannot hold: the table is not read.
+box-field-tfdt-expected = expected { $expected } (difference { $delta })
+box-field-sequence-previous = previous { $previous }
+box-field-cut = Reading cut short
+box-field-invalid-count = Invalid entry count

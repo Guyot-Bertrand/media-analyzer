@@ -11,6 +11,7 @@ use super::{
 use super::{
     AlignmentPage, EventPage, ManifestText, OttMarks, SegmentDetail, SegmentPage, VariantsSummary,
 };
+use super::{BoxBytes, BoxDetail, BoxPage, Mp4Summary};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -155,6 +156,14 @@ pub enum JobResult {
     Variants { value: VariantsSummary },
     /// Ajout v1 (M8a) : réponse différée de `Engine::segment_alignment`.
     SegmentAlignment { value: AlignmentPage },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::boxes`.
+    Boxes { value: BoxPage },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::box_detail`.
+    BoxDetail { value: BoxDetail },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::box_bytes`.
+    BoxBytes { value: BoxBytes },
+    /// Ajout v1 (M8b) : réponse différée de `Engine::mp4_summary`.
+    Mp4Summary { value: Mp4Summary },
 }
 
 /// `JobResult::into_<variante>` pour chaque variante qui porte une valeur.
@@ -202,6 +211,10 @@ into_variant! {
     into_manifest_text => ManifestText: ManifestText,
     into_variants => Variants: VariantsSummary,
     into_segment_alignment => SegmentAlignment: AlignmentPage,
+    into_boxes => Boxes: BoxPage,
+    into_box_detail => BoxDetail: BoxDetail,
+    into_box_bytes => BoxBytes: BoxBytes,
+    into_mp4_summary => Mp4Summary: Mp4Summary,
 }
 
 #[cfg(test)]

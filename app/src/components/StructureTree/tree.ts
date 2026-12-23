@@ -79,7 +79,22 @@ function iconOf(node: StructureNode): TreeIcon {
     case "transport_stream":
     case "other":
     case "manifest":
+    case "bmff":
+    case "movie":
+    case "init_segment":
       return "ts";
+    case "track":
+      switch (k.kind.type) {
+        case "video":
+          return "video";
+        case "audio":
+          return "audio";
+        case "subtitles":
+        case "teletext":
+          return "sub";
+        default:
+          return "data";
+      }
     case "variant":
       return "video";
     case "rendition":

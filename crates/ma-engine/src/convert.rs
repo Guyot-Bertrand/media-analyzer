@@ -515,7 +515,21 @@ fn pts_order(o: PtsOrder) -> PtsOrderName {
     }
 }
 
-fn audio_codec(c: AudioCodec) -> AudioCodecName {
+/// Refus d'un segment d'initialisation désigné : `mp4-init-incompatible`, raison et piste (0
+/// si la raison n'en cite pas).
+pub(crate) fn init_incompatible(m: &ma_open::InitMismatch) -> ApiError {
+    ApiError::InitIncompatible {
+        message: MsgRef::with(
+            ma_open::MP4_INIT_INCOMPATIBLE,
+            vec![
+                ("reason", ParamValue::Text(m.reason().to_owned())),
+                ("track", ParamValue::UInt(u64::from(m.track().unwrap_or(0)))),
+            ],
+        ),
+    }
+}
+
+pub(crate) fn audio_codec(c: AudioCodec) -> AudioCodecName {
     match c {
         AudioCodec::AacAdts => AudioCodecName::AacAdts,
         AudioCodec::Aac => AudioCodecName::Aac,
@@ -947,11 +961,9 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
             net: None,
         },
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
-        // `InitIncompatible` : rendu par `Registry::open_with_init` seulement, que le moteur
-        // n'appelle pas encore ; la Tâche 17 de M8b en fait `mp4-init-incompatible`.
-        OpenError::Unrecognized | OpenError::InitIncompatible(_) => {
-            unsupported(UnsupportedReason::Unrecognized)
-        }
+        OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
+        // Segment d'initialisation désigné refusé (`Engine::set_init_segment`, M8b).
+        OpenError::InitIncompatible(m) => init_incompatible(m),
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),
         OpenError::Io(e) => io_error(e),
         OpenError::Workspace(e) => workspace_error(e),

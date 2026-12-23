@@ -74,6 +74,9 @@ err-unsupported-codec = Codec ou profil vidéo non pris en charge par le décode
 err-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
 err-unsupported-encrypted = Variante chiffrée : images indexées et navigables, jamais décodées.
 err-unsupported-not-ott = Opération possible seulement sur un contenu OTT (manifeste HLS).
+err-unsupported-not-mp4 = Opération possible seulement sur un fichier MP4 (ISO BMFF).
+err-unsupported-not-fragment = Un segment d'initialisation ne se désigne que pour un fragment ouvert seul.
+err-init-incompatible = Segment d'initialisation refusé ; le fragment reste ouvert.
 err-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n’est pas du texte UTF-8.
 err-unsupported-other = Opération non prise en charge pour ce fichier.
 err-workspace = La base de travail n’a pas pu être créée ou utilisée.
@@ -799,6 +802,7 @@ tree-footer-renditions = { $n ->
    *[other] { $count } rendus
 }
 tree-raw-es = Flux élémentaire { $codec }
+tree-mp4-track = Piste { $id } ({ $handler })
 tree-video-info = { $width } × { $height } · { $fps } im/s · { $profile }
 tree-video-info-no-rate = { $width } × { $height } · { $profile }
 tree-video-loading = Définition en cours de lecture…
@@ -2094,3 +2098,22 @@ box-field-white-point-x = Point blanc, x
 box-field-white-point-y = Point blanc, y
 box-field-width = Largeur
 box-field-width-fraction = Largeur, partie fractionnaire (1/65536)
+
+## Notes de l'arbre des boîtes MP4 (moteur, Tâche 17)
+box-note-brands = marques { $brands }
+box-note-track = piste { $id }
+box-note-samples = { $count ->
+    [one] { $count } échantillon
+   *[other] { $count } échantillons
+}
+box-note-entries = { $count ->
+    [one] { $count } entrée
+   *[other] { $count } entrées
+}
+box-note-sequence = séquence { $sequence }
+box-note-cut = Lecture de la boîte coupée (fin du fichier ou limite de lecture) : des champs ou des entrées manquent.
+box-note-invalid-count = Nombre d'entrées que la taille de la boîte ne peut contenir : la table n'est pas lue.
+box-field-tfdt-expected = attendu { $expected } (écart { $delta })
+box-field-sequence-previous = précédent { $previous }
+box-field-cut = Lecture coupée
+box-field-invalid-count = Nombre d'entrées invalide

@@ -1400,6 +1400,52 @@ pub(crate) fn span_counts(
     Ok((errors, warnings))
 }
 
+/// Messages d'une famille enregistrés à une même position (arbre des boîtes d'un MP4, LED d'une
+/// boîte et « Voir le message » ; UI.BOX.01) : la pire gravité et le plus petit `seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OffsetMark {
+    pub offset: u64,
+    pub severity: Severity,
+    pub seq: u64,
+}
+
+/// Repères ([`OffsetMark`]) des messages de la famille `family` dont la position est dans
+/// `offsets`, analyses courantes, par position croissante, `limit` positions au plus.
+pub(crate) fn offset_marks(
+    c: &Connection,
+    offsets: &std::ops::Range<u64>,
+    family: Family,
+    limit: u32,
+) -> rusqlite::Result<Vec<OffsetMark>> {
+    let runs = scoped_runs(c, &RunScope::Current)?;
+    let run_clause = runs
+        .as_ref()
+        .map_or_else(String::new, |r| format!(" AND run IN ({})", marks(r.len())));
+    let sql = format!(
+        "SELECT offset, min(severity), min(seq) FROM messages WHERE offset >= ? AND offset < ? \
+         AND family = ?{run_clause} GROUP BY offset ORDER BY offset LIMIT ?"
+    );
+    let args: Vec<Value> = [
+        clamp_i64(offsets.start),
+        clamp_i64(offsets.end),
+        Value::from(family_code(family)),
+    ]
+    .into_iter()
+    .chain(runs.iter().flatten().map(|&r| Value::from(i64::from(r))))
+    .chain(std::iter::once(Value::from(i64::from(limit))))
+    .collect();
+    let mut st = c.prepare_cached(&sql)?;
+    let rows = st.query_map(params_from_iter(&args), |r| {
+        let offset: i64 = r.get(0)?;
+        Ok(OffsetMark {
+            offset: u64::try_from(offset).unwrap_or(0),
+            severity: severity_of(r.get(1)?).ok_or_else(|| bad_column(1, "gravité"))?,
+            seq: r.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
 fn group_row(r: &Row<'_>) -> rusqlite::Result<MessageGroup> {
     let pid: Option<i64> = r.get(1)?;
     Ok(MessageGroup {

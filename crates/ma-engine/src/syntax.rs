@@ -607,6 +607,7 @@ pub(crate) fn data(
         tiles: d.tiles.as_ref().map(convert::tile_grid),
         segment: None,
         events: None,
+        mp4: None,
     })
 }
 

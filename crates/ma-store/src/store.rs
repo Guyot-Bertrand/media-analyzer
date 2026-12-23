@@ -1625,6 +1625,25 @@ impl Store {
         self.read(ReadLane::Query, |c| report::counts_by_track(c, f))
     }
 
+    /// Repères des messages de la famille `family` positionnés dans `offsets` (analyses
+    /// courantes) : pire gravité et 1er `seq` par position, `limit` positions au plus, par
+    /// position croissante (arbre des boîtes d'un MP4 : LED d'une boîte et de ses filles, message
+    /// d'une boîte ; UI.BOX.01).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn offset_marks(
+        &self,
+        lane: ReadLane,
+        offsets: std::ops::Range<u64>,
+        family: ma_core::Family,
+        limit: u32,
+    ) -> Result<Vec<crate::report::OffsetMark>, StoreError> {
+        self.read(lane, move |c| {
+            report::offset_marks(c, &offsets, family, limit)
+        })
+    }
+
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
     ///
     /// # Errors

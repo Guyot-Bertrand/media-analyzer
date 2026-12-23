@@ -24,6 +24,7 @@ mod fragment_only;
 mod fragments;
 mod head;
 mod index;
+mod inspect;
 mod media;
 mod reader;
 mod report;
@@ -39,6 +40,10 @@ pub(crate) use fragment_only::{check_init, fragment_tracks};
 pub use fragments::{FragmentList, FragmentRow, MAX_FRAGMENTS};
 pub use head::HEAD_BYTES;
 pub use index::{BMFF_RECORD_BYTES, BmffIndex, BmffSample};
+pub use inspect::{
+    BmffStructure, BoxBytesData, BoxDetailData, BoxEntry, BoxError, BoxField, BoxKnown, BoxNote,
+    BoxScope, MAX_LIST, MAX_MARKS, MovieInfo, TrackInfo, TrackStats,
+};
 pub(crate) use media::BmffExtras;
 pub use media::BmffMedia;
 pub use reader::{BmffKind, BmffReader, detect_bmff};

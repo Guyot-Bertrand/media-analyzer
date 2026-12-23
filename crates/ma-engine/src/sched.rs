@@ -102,6 +102,11 @@ impl CancelToken {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
+
+    /// Drapeau partagé (lectures annulables des crates du dessous).
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
 }
 
 /// Résultat d'un travail, type effacé (repris par `take_result`).

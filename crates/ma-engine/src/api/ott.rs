@@ -108,6 +108,10 @@ pub struct SegmentDetail {
     pub index: u32,
     pub psi: Vec<PsiPacketView>,
     pub events: Vec<EventView>,
+    /// Ajout v1 (M8b) : premier niveau des boîtes du segment (fMP4 ; absent pour un TS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boxes: Option<super::BoxPage>,
 }
 
 /// Genre d'un événement (`SEG.EVENT`).

@@ -68,6 +68,8 @@ const UNSUPPORTED = {
   path_not_utf8: "err-unsupported-path-not-utf8",
   not_ott: "err-unsupported-not-ott",
   encrypted: "err-unsupported-encrypted",
+  not_mp4: "err-unsupported-not-mp4",
+  not_fragment: "err-unsupported-not-fragment",
 } as const satisfies Record<UnsupportedReason, string>;
 
 /** Genre d'échec propre au mock d'enregistrements. */
@@ -115,6 +117,7 @@ const TYPES = {
   workspace: true,
   settings_changed: true,
   internal: true,
+  init_incompatible: true,
 } as const satisfies Record<ApiError["type"], true>;
 
 /** Types connus d'`ApiError` (pour les tests d'exhaustivité). */
@@ -190,6 +193,8 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
       return none("err-settings-changed");
     case "internal":
       return none("err-internal");
+    case "init_incompatible":
+      return none("err-init-incompatible");
     default: {
       const unknown: never = e;
       void unknown;
@@ -199,7 +204,8 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
 }
 
 /**
- * Message du moteur qui précise une erreur (`decode`, `workspace`, `internal`), à rendre par
+ * Message du moteur qui précise une erreur (`decode`, `workspace`, `internal`,
+ * `init_incompatible`), à rendre par
  * `useMsg` sous le message de `errorMessage` ; `null` pour les autres erreurs.
  */
 export function errorDetail(e: ApiError | TransportFailure): MsgRef | null {
@@ -208,6 +214,7 @@ export function errorDetail(e: ApiError | TransportFailure): MsgRef | null {
     case "decode":
     case "workspace":
     case "internal":
+    case "init_incompatible":
       return e.message;
     default:
       return null;
