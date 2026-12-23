@@ -422,11 +422,43 @@ fn clear_video_kept_behind_encrypted_ones() {
     assert_eq!(with_id(&msgs, "mp4-video-tracks-limit").len(), 1);
 }
 
-/// Ruling 30 : vidéo par défaut (1re image attendue) : la vidéo en clair, même placée après une
-/// vidéo chiffrée dans le `moov` (la chiffrée, indexée sans lecture, publie plus tôt).
+/// Fichier en mémoire dont chaque lecture prend `delay` (source lente ou distante).
+#[derive(Debug)]
+struct Slow {
+    data: Vec<u8>,
+    delay: Duration,
+}
+
+impl ReadAt for Slow {
+    fn len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        std::thread::sleep(self.delay);
+        let from = (offset as usize).min(self.data.len());
+        let n = buf.len().min(self.data.len() - from);
+        buf[..n].copy_from_slice(&self.data[from..from + n]);
+        Ok(n)
+    }
+}
+
+impl SourceImpl for Slow {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        Ok(())
+    }
+
+    fn locality(&self) -> Locality {
+        Locality::Local
+    }
+}
+
+/// Rulings 30 et 31 : vidéo par défaut = la 1re vidéo en clair, choisie après la lecture du
+/// `moov`, même placée après une vidéo chiffrée et même si la chiffrée (indexée sans lecture)
+/// publie ses images bien avant : source lente, chaque lecture plus longue qu'une tranche
+/// d'attente de `first_frame`.
 #[test]
 fn default_video_is_the_clear_one() {
-    let dir = tempfile::tempdir().unwrap();
     let es = std::fs::read(corpus_file("es_h264")).unwrap();
     let (config, samples) = es_samples(&es, Codec::H264, 4, 3600);
     let tracks = vec![
@@ -437,14 +469,27 @@ fn default_video_is_the_clear_one() {
         ),
         video_track(2, avc_entry(config), samples),
     ];
-    let bytes = build(&spec(tracks, Layout::MoovFirst, Vec::new()));
-    let path = dir.path().join("two.mp4");
-    std::fs::write(&path, &bytes).unwrap();
-    for _ in 0..5 {
-        let m = open_file(&path);
-        assert_eq!(m.wait_first_frame().unwrap(), 2);
-        wait_end(&*m).unwrap();
-    }
+    let data = build(&spec(tracks, Layout::MoovFirst, Vec::new()));
+    let reader = BmffReader::default();
+    let src = Arc::new(Slow {
+        data: data.clone(),
+        delay: Duration::from_millis(150),
+    });
+    let input = Input {
+        location: Location::File("slow.mp4".into()),
+        source: Source::Http(Arc::clone(&src) as Arc<dyn SourceImpl>),
+        // Tête : `ftyp` et début du `moov` seulement, le reste lu par la source lente.
+        head: data[..512].to_vec(),
+        resolver: Arc::new(FsResolver),
+        workspace: None,
+    };
+    let kind = reader.detect(&input.head).unwrap();
+    let m = reader.open(input, kind, store()).unwrap();
+    assert_eq!(m.wait_first_frame().unwrap(), 2);
+    // La chiffrée était bien publiée la première (sinon le test ne prouve rien).
+    let idx = m.index_source(1).unwrap();
+    assert!(!idx.is_empty());
+    m.cancel_index();
     // Sans vidéo en clair : la chiffrée.
     let m = open_file(&corpus_file("mp4_cenc"));
     assert_eq!(m.wait_first_frame().unwrap(), 1);

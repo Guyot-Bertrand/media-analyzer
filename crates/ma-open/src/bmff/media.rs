@@ -2096,6 +2096,23 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
     Ok((movie.timescale, plans, others, fragments))
 }
 
+/// Vidéo par défaut (Ruling 31 de M8b) : la 1re vidéo en clair, dans l'ordre du `moov`, qui a
+/// des échantillons (dans ses tables, ou à venir dans les fragments d'un film fragmenté), sinon
+/// la 1re chiffrée qui en a, sinon la 1re vidéo indexée.
+fn default_video(plans: &[VideoPlan], fragmented: bool) -> Option<u32> {
+    let has_samples = |p: &&VideoPlan| fragmented || p.2.bound() > 0;
+    let pick = |encrypted: bool| {
+        plans
+            .iter()
+            .filter(|p| p.1.encrypted() == encrypted)
+            .find(has_samples)
+            .map(|p| p.0.track_id)
+    };
+    pick(false)
+        .or_else(|| pick(true))
+        .or_else(|| plans.first().map(|p| p.0.track_id))
+}
+
 fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Result<(), IndexError> {
     let src = pass.src;
     let len = src.len();
@@ -2109,10 +2126,13 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
     }
     pass.index.set_others(others.len());
     pass.events = Mp4Events::new(plans.first().map(|p| p.1.track_id));
+    let fragmented = fragments.is_some();
+    // Vidéo par défaut, fixée avant toute publication (pas de course entre pistes).
+    pass.index
+        .set_default_video(default_video(&plans, fragmented));
     for p in &plans {
         pass.index.add_track(Arc::clone(&p.1));
     }
-    let fragmented = fragments.is_some();
     pass.fragmented = fragmented;
     let mut followers: Vec<Follower<'_>> = others
         .iter()
@@ -2324,33 +2344,40 @@ impl BmffMedia {
         self.bmff_source(track).filter(|s| !s.conf.encrypted())
     }
 
-    /// Attend, au plus `timeout`, une 1re image publiée ou la fin de la passe ; rend la 1re
-    /// piste vidéo qui a une image, une vidéo en clair avant une chiffrée (vidéo par défaut :
-    /// celle qui se décode). S'il existe une vidéo en clair, l'attente dure jusqu'à sa 1re image
-    /// (ou la fin de la passe), même si une chiffrée en a déjà.
+    /// Attend, au plus `timeout`, la 1re image de la vidéo par défaut
+    /// ([`BmffIndex::default_video`], choisie après la lecture du `moov` : la 1re vidéo en clair
+    /// qui a des échantillons, sinon la 1re chiffrée) ou la fin de la passe ; rend cette vidéo
+    /// dès qu'elle a une image, jamais une autre avant la fin de la passe (une vidéo chiffrée,
+    /// indexée sans lecture, publie souvent la première). Passe finie sans image de la vidéo par
+    /// défaut : la 1re vidéo qui a une image (en clair d'abord). L'attente totale est bornée par
+    /// l'appelant ([`first_frame`]).
     fn wait_frame(&self, timeout: Duration) -> Result<Option<u32>, IndexError> {
         let index = &self.index;
-        let clear = |t: u32| index.conf(t).is_some_and(|c| !c.encrypted());
-        // Pistes relues à chaque réveil : elles sont déclarées après la lecture du `moov`.
-        index.changed.wait_while(timeout, || {
-            let ids: Vec<u32> = index.videos().into_iter().map(|(t, _)| t).collect();
-            let ready = if ids.iter().any(|&t| clear(t)) {
-                ids.iter().any(|&t| clear(t) && index.published(t) > 0)
-            } else {
-                index.published_total() > 0
-            };
-            !index.pass_ended() && !ready
-        });
+        let target_ready = || {
+            index
+                .default_video()
+                .is_some_and(|t| index.published(t) > 0)
+        };
+        index
+            .changed
+            .wait_while(timeout, || !index.pass_ended() && !target_ready());
+        if target_ready() {
+            return Ok(index.default_video());
+        }
         let ended = index.pass_ended();
+        if !ended {
+            return Ok(None);
+        }
         let complete = index.progress().complete;
         // Passe en échec : une erreur seulement si aucune image n'a été publiée (les images
         // d'avant l'erreur restent lisibles ; `index_end` rapporte l'erreur).
-        if ended && !complete && index.published_total() == 0 {
+        if !complete && index.published_total() == 0 {
             return Err(match self.worker().wait() {
                 Err(e) => e,
                 Ok(()) => IndexError::Io(PANICKED),
             });
         }
+        let clear = |t: u32| index.conf(t).is_some_and(|c| !c.encrypted());
         let published: Vec<u32> = index
             .videos()
             .into_iter()

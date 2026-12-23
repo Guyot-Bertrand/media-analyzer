@@ -227,6 +227,8 @@ pub struct BmffIndex {
     pub(crate) changed: Signal,
     /// Forme décidée à la lecture du `moov` (`mvex`), si elle diffère de celle de la tête.
     kind: RwLock<Option<BmffKind>>,
+    /// Vidéo par défaut, choisie après la lecture du `moov` ([`Self::set_default_video`]).
+    default_video: RwLock<Option<u32>>,
 }
 
 impl BmffIndex {
@@ -246,6 +248,7 @@ impl BmffIndex {
             ended: AtomicBool::new(false),
             changed: Signal::new(),
             kind: RwLock::new(None),
+            default_video: RwLock::new(None),
         }
     }
 
@@ -294,6 +297,25 @@ impl BmffIndex {
     #[must_use]
     pub fn decided_kind(&self) -> Option<BmffKind> {
         *self.kind.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Vidéo par défaut (Ruling 31 de M8b) : choisie une fois, après la lecture du `moov` et
+    /// avant toute publication, par l'indexeur.
+    pub(crate) fn set_default_video(&self, track: Option<u32>) {
+        *self
+            .default_video
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = track;
+        self.changed.notify();
+    }
+
+    /// Vidéo par défaut ; `None` avant la lecture du `moov` ou sans vidéo indexée.
+    #[must_use]
+    pub fn default_video(&self) -> Option<u32> {
+        *self
+            .default_video
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Pistes non vidéo listées par la passe.
