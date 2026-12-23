@@ -368,6 +368,8 @@ export function firstVideo(node: StructureNode): { pid: number | null; video: nu
     return { pid: k.pid, video: k.video };
   }
   if (k.type === "raw_es") return { pid: null, video: k.video };
+  // Piste MP4 (M8b) : `video` présent seulement pour une piste vidéo indexée ; track_ID en `pid`.
+  if (k.type === "track" && k.video !== null) return { pid: k.track_id, video: k.video };
   for (const child of node.children) {
     const found = firstVideo(child);
     if (found !== null) return found;

@@ -80,6 +80,47 @@ pub struct TrackInfo {
     pub kind: TrackKind,
     /// Taille des IV par défaut (`tenc`) de la 1re entrée chiffrée.
     pub iv_size: Option<u8>,
+    /// Entrées de la liste d'édition (`edts/elst`) ; 0 sans liste.
+    pub edits: u32,
+}
+
+/// Disposition des boîtes de premier niveau lues avec le film (arbre jusqu'au `moov`, ou tout
+/// le fichier non fragmenté) : `moov` et `mdat`, sans lecture du contenu d'un `mdat`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileLayout {
+    /// Offset et taille du 1er `moov`.
+    pub moov: Option<(u64, u64)>,
+    /// Un `mdat` précède le `moov` (fichier sans `+faststart` : `moov` en fin).
+    pub moov_after_mdat: bool,
+    /// `mdat` de premier niveau lus et leur taille totale.
+    pub mdat_count: u32,
+    pub mdat_bytes: u64,
+}
+
+impl FileLayout {
+    /// Disposition des boîtes de premier niveau de `tree`.
+    #[must_use]
+    pub fn of(tree: &ma_bmff::BoxTree) -> Self {
+        let mut out = Self::default();
+        let mut first_mdat: Option<u64> = None;
+        for &r in &tree.roots {
+            let Some(n) = tree.nodes.get(r as usize) else {
+                continue;
+            };
+            let h = &n.header;
+            match &h.kind {
+                b"moov" if out.moov.is_none() => out.moov = Some((h.offset, h.size)),
+                b"mdat" => {
+                    out.mdat_count = out.mdat_count.saturating_add(1);
+                    out.mdat_bytes = out.mdat_bytes.saturating_add(h.size);
+                    first_mdat.get_or_insert(h.offset);
+                }
+                _ => {}
+            }
+        }
+        out.moov_after_mdat = matches!((out.moov, first_mdat), (Some((m, _)), Some(d)) if d < m);
+        out
+    }
 }
 
 /// Film (`moov`) : celui du fichier, ou celui d'un segment d'initialisation d'une variante.
@@ -131,6 +172,8 @@ pub struct BmffStructure {
     pub sidx: bool,
     /// Fragment seul : pistes de ses `tfhd`.
     pub lone_tracks: Vec<u32>,
+    /// Boîtes de premier niveau lues avec le film du fichier ; `None` sans film lu du fichier.
+    pub layout: Option<FileLayout>,
 }
 
 impl BmffStructure {
@@ -189,6 +232,7 @@ fn track_info(t: &Track) -> TrackInfo {
         encrypted: protected.is_some(),
         kind: classify(t).0,
         iv_size: protected.map(|p| p.per_sample_iv),
+        edits: u32::try_from(t.edits.len()).unwrap_or(u32::MAX),
     }
 }
 
@@ -210,6 +254,11 @@ impl StructureCell {
     pub(crate) fn get(&self) -> (Arc<BmffStructure>, u32) {
         let g = self.value.read().unwrap_or_else(PoisonError::into_inner);
         (Arc::clone(&g), self.generation.load(Ordering::Acquire))
+    }
+
+    /// Disposition des boîtes de premier niveau du fichier (lue avec son film).
+    pub(crate) fn set_layout(&self, layout: FileLayout) {
+        self.update(|s| s.layout = Some(layout));
     }
 
     /// Film lu (`moov` à `moov_offset`) ; un film déjà relevé à cet offset n'est pas repris.

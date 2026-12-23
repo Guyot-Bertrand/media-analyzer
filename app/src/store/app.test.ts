@@ -15,6 +15,7 @@ import {
 } from "../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../test/render";
 import { SETTINGS_ATTEMPTS, createAppStore, firstVideo } from "./app";
+import { syntheticCmafTree, syntheticMp4Tree } from "../test/fixtures/syntheticTree";
 import { useApp } from "./context";
 import { beginNavigation } from "./goto";
 import { DEFAULT_PREFS, type UiPrefs, localPrefs, memoryPrefs } from "./prefs";
@@ -275,6 +276,17 @@ describe("app store", () => {
     expect(s.current).toEqual({ video: 0x0100, presIdx: 0 });
     expect(s.session?.file?.name).toBe("one_program.ts");
     expect(s.generation).toBe(1);
+  });
+
+  test("first video of an mp4, a local fMP4 and an fMP4 variant is its first video track", () => {
+    expect(firstVideo(syntheticMp4Tree().root)).toEqual({ pid: 1, video: 1 });
+    expect(firstVideo(syntheticMp4Tree({ kind: "fragmented", fragments: 500 }).root)).toEqual({ pid: 1, video: 1 });
+    expect(firstVideo(syntheticCmafTree().root)).toEqual({ pid: 1, video: 1 });
+    // Piste sans vidéo indexée (audio) : jamais choisie.
+    const audioOnly = syntheticMp4Tree();
+    const moov = audioOnly.root.children[0]!;
+    moov.children = moov.children.slice(1);
+    expect(firstVideo(audioOnly.root)).toBeNull();
   });
 
   test("first video is the first stream the engine says is indexed", () => {

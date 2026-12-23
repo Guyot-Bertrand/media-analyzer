@@ -44,7 +44,7 @@ pub mod ts;
 pub use bmff::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
     BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
-    Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked,
+    Mp4FragmentSummary, Mp4Layout, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked,
 };
 pub use boxes::{
     BOX_GROUP_COUNT, BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock,

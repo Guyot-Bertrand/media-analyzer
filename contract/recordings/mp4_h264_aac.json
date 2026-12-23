@@ -166,7 +166,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "generation": 3,
+          "generation": 4,
           "root": {
             "children": [
               {
@@ -661,25 +661,30 @@
         "value": {
           "fragments": null,
           "kind": "mp4",
+          "layout": {"mdat_bytes": 1324055, "mdat_count": 1, "moov_after_mdat": true, "moov_offset": 1324095, "moov_size": 8374},
           "tracks": [
             {
               "codec": "avc1",
               "duration_s": 10.0,
+              "edits": 1,
               "encrypted": false,
               "handler": "vide",
               "kind": {"type": "video"},
               "mean_bps": 995082,
               "samples": 250,
+              "timescale": 12800,
               "track_id": 1
             },
             {
               "codec": "mp4a",
               "duration_s": 10.021333333333333,
+              "edits": 1,
               "encrypted": false,
               "handler": "soun",
               "kind": {"codec": "aac", "type": "audio"},
               "mean_bps": 64018,
               "samples": 470,
+              "timescale": 48000,
               "track_id": 2
             }
           ],
@@ -1363,7 +1368,7 @@
       "session": 1,
       "type": "index_progress"
     },
-    {"generation": 3, "session": 1, "type": "structure_changed"},
+    {"generation": 4, "session": 1, "type": "structure_changed"},
     {
       "counts": {
         "errors": 0,

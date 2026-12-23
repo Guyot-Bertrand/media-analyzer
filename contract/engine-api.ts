@@ -2549,12 +2549,32 @@ export type Mp4TrackRow = { track_id: number, kind: StreamKindName, handler: str
 /**
  * Débit moyen (octets des échantillons sur la durée), bits par seconde.
  */
-mean_bps: number | null, encrypted: boolean, };
+mean_bps: number | null, encrypted: boolean,
+/**
+ * Ajout v1 (M8b, Tâche 18) : timescale de la piste (`mdhd`) ; absent pour une piste d'un
+ * fragment seul (sans `moov`).
+ */
+timescale?: number | null,
+/**
+ * Ajout v1 (M8b, Tâche 18) : entrées de la liste d'édition (`edts/elst`, 0 sans liste) ;
+ * absent sans `moov`.
+ */
+edits?: number | null, };
 
 /**
  * Fragments du résumé MP4 : nombre, durées extrêmes, `sidx` vu, marque CMAF.
  */
-export type Mp4FragmentSummary = { count: number, min_s: number | null, max_s: number | null, sidx: boolean, cmaf: boolean, };
+export type Mp4FragmentSummary = { count: number, min_s: number | null, max_s: number | null, sidx: boolean, cmaf: boolean,
+/**
+ * Ajout v1 (M8b, Tâche 18) : discontinuités de `tfdt` relevées (messages `mp4-tfdt-gap`
+ * des analyses courantes).
+ */
+tfdt_gaps?: number | null,
+/**
+ * Ajout v1 (M8b, Tâche 18) : événements relevés (`emsg`, `emib` ; d'une variante, aussi
+ * ceux de son manifeste).
+ */
+events?: number | null, };
 
 /**
  * Résumé d'un MP4 (`mp4_summary`) : pistes (sans la pseudo-piste des événements), fragments.
@@ -2564,12 +2584,24 @@ export type Mp4Summary = { kind: BmffKindName, tracks: Array<Mp4TrackRow>, fragm
  * Échantillons des `traf` d'aucune piste suivie (`track_ID` absent du film, ou au-delà de
  * la limite de pistes) ; `None` s'il n'y en a pas.
  */
-untracked: Mp4Untracked | null, };
+untracked: Mp4Untracked | null,
+/**
+ * Ajout v1 (M8b, Tâche 18) : disposition des boîtes de premier niveau du fichier ; absent
+ * pour une variante ou un fragment seul.
+ */
+layout?: Mp4Layout | null, };
 
 /**
  * Échantillons comptés hors des pistes (`Mp4Summary::untracked`).
  */
 export type Mp4Untracked = { trafs: number, samples: number, bytes: number, };
+
+/**
+ * Disposition des boîtes de premier niveau d'un fichier MP4 (`Mp4Summary::layout`) : `moov`
+ * (offset, taille, placé après un `mdat` : fichier sans `+faststart`) et `mdat` (nombre, taille
+ * totale ; d'un MP4 fragmenté, ceux d'avant le `moov` seulement).
+ */
+export type Mp4Layout = { moov_offset: number | null, moov_size: number | null, moov_after_mdat: boolean, mdat_count: number, mdat_bytes: number, };
 
 /**
  * Échantillon MP4 d'une image (`FrameData::mp4`).

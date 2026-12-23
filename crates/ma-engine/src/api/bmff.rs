@@ -178,6 +178,16 @@ pub struct Mp4TrackRow {
     #[ts(type = "number | null")]
     pub mean_bps: Option<u64>,
     pub encrypted: bool,
+    /// Ajout v1 (M8b, Tâche 18) : timescale de la piste (`mdhd`) ; absent pour une piste d'un
+    /// fragment seul (sans `moov`).
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timescale: Option<u32>,
+    /// Ajout v1 (M8b, Tâche 18) : entrées de la liste d'édition (`edts/elst`, 0 sans liste) ;
+    /// absent sans `moov`.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<u32>,
 }
 
 /// Fragments du résumé MP4 : nombre, durées extrêmes, `sidx` vu, marque CMAF.
@@ -188,6 +198,31 @@ pub struct Mp4FragmentSummary {
     pub max_s: Option<f64>,
     pub sidx: bool,
     pub cmaf: bool,
+    /// Ajout v1 (M8b, Tâche 18) : discontinuités de `tfdt` relevées (messages `mp4-tfdt-gap`
+    /// des analyses courantes).
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tfdt_gaps: Option<u64>,
+    /// Ajout v1 (M8b, Tâche 18) : événements relevés (`emsg`, `emib` ; d'une variante, aussi
+    /// ceux de son manifeste).
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<u64>,
+}
+
+/// Disposition des boîtes de premier niveau d'un fichier MP4 (`Mp4Summary::layout`) : `moov`
+/// (offset, taille, placé après un `mdat` : fichier sans `+faststart`) et `mdat` (nombre, taille
+/// totale ; d'un MP4 fragmenté, ceux d'avant le `moov` seulement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Mp4Layout {
+    #[ts(type = "number | null")]
+    pub moov_offset: Option<u64>,
+    #[ts(type = "number | null")]
+    pub moov_size: Option<u64>,
+    pub moov_after_mdat: bool,
+    pub mdat_count: u32,
+    #[ts(type = "number")]
+    pub mdat_bytes: u64,
 }
 
 /// Résumé d'un MP4 (`mp4_summary`) : pistes (sans la pseudo-piste des événements), fragments.
@@ -199,6 +234,11 @@ pub struct Mp4Summary {
     /// Échantillons des `traf` d'aucune piste suivie (`track_ID` absent du film, ou au-delà de
     /// la limite de pistes) ; `None` s'il n'y en a pas.
     pub untracked: Option<Mp4Untracked>,
+    /// Ajout v1 (M8b, Tâche 18) : disposition des boîtes de premier niveau du fichier ; absent
+    /// pour une variante ou un fragment seul.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Mp4Layout>,
 }
 
 /// Échantillons comptés hors des pistes (`Mp4Summary::untracked`).

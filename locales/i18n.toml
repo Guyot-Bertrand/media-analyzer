@@ -224,6 +224,7 @@ same_text = [
     "transport-mp4-fragmentation",
     "transport-mp4-fragments",
     "transport-mp4-sidx-tip",
+    "transport-mp4-structure",
     "tree-bmff-fragment",
     "tree-bmff-fragments",
     "tree-track-id-tip",

@@ -49,7 +49,7 @@ pub use head::HEAD_BYTES;
 pub use index::{BMFF_RECORD_BYTES, BmffIndex, BmffSample};
 pub use inspect::{
     BmffStructure, BoxBytesData, BoxDetailData, BoxEntry, BoxError, BoxField, BoxKnown, BoxNote,
-    BoxScope, GROUP_BYTES, MAX_LIST, MovieInfo, TrackInfo, TrackStats, UntrackedStats,
+    BoxScope, FileLayout, GROUP_BYTES, MAX_LIST, MovieInfo, TrackInfo, TrackStats, UntrackedStats,
 };
 pub(crate) use media::BmffExtras;
 pub use media::BmffMedia;

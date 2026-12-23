@@ -1,8 +1,10 @@
 // Vue Transport d'un MP4 (TransportView.dc.html, `source` mp4, fragment ou cmaf) : TR 101 290 ne
 // s'applique qu'au MPEG-2 TS, la vue le dit (« TR 101 290 sans objet pour ce conteneur ») et montre
 // à la place le résumé du moteur (`mp4_summary`) : tableau des pistes (track_ID, nature, codec,
-// durée, échantillons, débit moyen ; sans la pseudo-piste des événements, écartée par le moteur),
-// fragments d'un fMP4 et échantillons des `traf` d'aucune piste déclarée. Aucun indicateur, aucune
+// timescale, durée, échantillons, débit moyen ; sans la pseudo-piste des événements, écartée par le
+// moteur), structure d'un MP4 (`moov` en fin de fichier, en avertissement : point d'attention n° 1
+// du plan ; taille du `mdat` ; listes d'édition), fragments d'un fMP4 (nombre, durées, `tfdt`
+// discontinus, événements, `sidx`) et échantillons des `traf` d'aucune piste déclarée. Aucun indicateur, aucune
 // analyse TR 101 290 lancée d'ici. Le bandeau segment d'une variante reste au-dessus.
 import type { Mp4Summary as Mp4SummaryValue, Mp4TrackRow } from "@contract";
 import { useState, type JSX } from "react";
@@ -11,14 +13,17 @@ import { formatBytes, formatDecimal, formatInt, formatRate } from "../../i18n/fo
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { EmptyState, LoadingState, ViewError } from "../EmptyState/EmptyState";
-import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { clockLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { SegmentBanner } from "./SegmentBanner";
 import "./TransportView.css";
 
 /** Colonnes du tableau des pistes : identifiant Fluent (infobulle `<id>-tip`), sauf `track_ID` (normatif). */
-const COLUMNS = ["id", "kind", "codec", "duration", "samples", "rate"] as const;
+const COLUMNS = ["id", "kind", "codec", "timescale", "duration", "samples", "rate"] as const;
+
+/** Colonnes de nom normatif (jamais traduit). */
+const RAW_COLUMNS: ReadonlySet<string> = new Set(["id", "timescale"]);
 
 export function Mp4Summary({ variant, compact = false }: { variant: boolean; compact?: boolean }): JSX.Element {
   const t = useT();
@@ -71,6 +76,16 @@ function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => st
   const seconds = (s: number): string => `${formatDecimal(s, 3, l)}\u00a0s`;
   const f = value.fragments;
   const u = value.untracked;
+  const lay = value.layout;
+  const hex = (v: number): string => `0x${v.toString(16).toUpperCase()}`;
+  // Listes d'édition : un nombre d'entrées commun à toutes les pistes, sinon celui de chaque piste.
+  const counts = value.tracks.map((tr) => tr.edits).filter((e): e is number => e != null);
+  const edits =
+    counts.length === 0
+      ? null
+      : counts.every((c) => c === counts[0])
+        ? t("transport-mp4-edits", { n: counts[0] ?? 0, count: n(counts[0] ?? 0) })
+        : counts.map(n).join(" / ");
   const cell = (tr: Mp4TrackRow, c: (typeof COLUMNS)[number]): string => {
     switch (c) {
       case "id":
@@ -79,6 +94,8 @@ function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => st
         return t(`tree-track-kind-${tr.kind.type}`);
       case "codec":
         return tr.codec ?? tr.handler;
+      case "timescale":
+        return tr.timescale == null ? "—" : n(tr.timescale);
       case "duration":
         return tr.duration_s === null ? "—" : clockLabel(tr.duration_s);
       case "samples":
@@ -98,8 +115,8 @@ function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => st
             <tr>
               {COLUMNS.map((c) => (
                 <Tooltip key={c} content={t(`transport-mp4-col-${c}-tip`)}>
-                  <th scope="col" className={`tr-mp4-c-${c}`} translate={c === "id" ? "no" : undefined}>
-                    {c === "id" ? "track_ID" : t(`transport-mp4-col-${c}`)}
+                  <th scope="col" className={`tr-mp4-c-${c}`} translate={RAW_COLUMNS.has(c) ? "no" : undefined}>
+                    {c === "id" ? "track_ID" : c === "timescale" ? "timescale" : t(`transport-mp4-col-${c}`)}
                   </th>
                 </Tooltip>
               ))}
@@ -129,13 +146,33 @@ function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => st
       </section>
       <section className="tr-mp4-section" aria-labelledby="tr-mp4-frags">
         <span className="tr-mp4-title" id="tr-mp4-frags">
-          {t("transport-mp4-fragments")}
+          {t(f === null ? "transport-mp4-structure" : "transport-mp4-fragments")}
         </span>
         {f === null ? (
           <div className="tr-mp4-kpis">
             <Kpi label={t("transport-mp4-fragmentation")} tip={t("transport-mp4-fragmentation-tip")} testId="mp4-fragmentation">
               {t("transport-mp4-fragmentation-none")}
             </Kpi>
+            {lay != null && (
+              <>
+                <Kpi
+                  label="moov"
+                  tip={lay.moov_offset === null ? t("transport-mp4-moov-tip-none") : t("transport-mp4-moov-tip", { offset: hex(lay.moov_offset) })}
+                  testId="mp4-moov"
+                  led={lay.moov_after_mdat ? "warn" : "ok"}
+                >
+                  {t(lay.moov_after_mdat ? "transport-mp4-moov-end" : "transport-mp4-moov-start")}
+                </Kpi>
+                <Kpi label="mdat" tip={t("transport-mp4-mdat-tip", { n: lay.mdat_count, count: n(lay.mdat_count) })} testId="mp4-mdat">
+                  {formatBytes(lay.mdat_bytes, l)}
+                </Kpi>
+              </>
+            )}
+            {edits !== null && (
+              <Kpi label="edts / elst" tip={t("transport-mp4-edits-tip")} testId="mp4-edits">
+                {edits}
+              </Kpi>
+            )}
           </div>
         ) : (
           <div className="tr-mp4-kpis" data-testid="mp4-fragments">
@@ -149,11 +186,23 @@ function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => st
                   ? seconds(f.min_s)
                   : `${seconds(f.min_s)} – ${seconds(f.max_s)}`}
             </Kpi>
+            {f.tfdt_gaps != null && (
+              <Kpi
+                label="tfdt"
+                tip={t("transport-mp4-tfdt-tip")}
+                testId="mp4-tfdt"
+                led={f.tfdt_gaps > 0 ? "err" : "ok"}
+              >
+                {f.tfdt_gaps > 0 ? t("transport-mp4-tfdt-gaps", { n: f.tfdt_gaps, count: n(f.tfdt_gaps) }) : t("transport-mp4-tfdt-ok")}
+              </Kpi>
+            )}
+            {f.events != null && (
+              <Kpi label="emsg" tip={t("transport-mp4-events-tip")} testId="mp4-emsg">
+                {n(f.events)}
+              </Kpi>
+            )}
             <Kpi label="sidx" tip={t("transport-mp4-sidx-tip")}>
               {t(f.sidx ? "transport-mp4-present" : "transport-mp4-absent")}
-            </Kpi>
-            <Kpi label="CMAF" tip={t("transport-mp4-cmaf-tip")}>
-              {t(f.cmaf ? "transport-mp4-yes" : "transport-mp4-no")}
             </Kpi>
           </div>
         )}
@@ -162,12 +211,28 @@ function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => st
   );
 }
 
-function Kpi({ label, tip, testId, children }: { label: string; tip: string; testId?: string; children: string }): JSX.Element {
+function Kpi({
+  label,
+  tip,
+  testId,
+  led,
+  children,
+}: {
+  label: string;
+  tip: string;
+  testId?: string;
+  led?: LedState;
+  children: string;
+}): JSX.Element {
+  const t = useT();
   return (
     <Tooltip content={tip}>
       <div className="tr-mp4-kpi" data-testid={testId}>
         <span className="tr-mp4-kpi-label">{label}</span>
-        <span className="tr-mp4-kpi-value mono">{children}</span>
+        <span className="tr-mp4-kpi-value mono">
+          {led !== undefined && <Led state={led} size={11} label={t(LED_LABEL_IDS[led])} />}
+          {children}
+        </span>
       </div>
     </Tooltip>
   );

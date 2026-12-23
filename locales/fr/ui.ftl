@@ -1038,11 +1038,30 @@ transport-mp4-fragmentation-none = aucune (moov + mdat)
 transport-mp4-durations = Durées
 transport-mp4-durations-tip = Durée la plus courte et la plus longue d’un fragment (trun)
 transport-mp4-sidx-tip = Segment index (sidx)
-transport-mp4-cmaf-tip = Marque CMAF (ftyp ou styp)
 transport-mp4-present = présent
 transport-mp4-absent = absent
-transport-mp4-yes = oui
-transport-mp4-no = non
+transport-mp4-col-timescale-tip = Unités de temps par seconde de la piste (mdhd)
+transport-mp4-structure = Structure
+transport-mp4-moov-start = début de fichier
+transport-mp4-moov-end = fin de fichier
+transport-mp4-moov-tip = Offset { $offset }. En fin de fichier (après le mdat), la lecture progressive attend la fin du téléchargement
+transport-mp4-moov-tip-none = Pas de moov dans le fichier
+transport-mp4-mdat-tip = { $n ->
+    [one] { $count } boîte mdat, taille totale
+   *[other] { $count } boîtes mdat, taille totale
+}
+transport-mp4-edits = { $n ->
+    [one] { $count } entrée
+   *[other] { $count } entrées
+}
+transport-mp4-edits-tip = Entrées de la liste d’édition (edts / elst) de chaque piste
+transport-mp4-tfdt-ok = continu
+transport-mp4-tfdt-gaps = { $n ->
+    [one] { $count } discontinuité
+   *[other] { $count } discontinuités
+}
+transport-mp4-tfdt-tip = baseMediaDecodeTime : trous ou recouvrements entre fragments d’une piste
+transport-mp4-events-tip = Événements relevés (emsg, emib)
 tr-state-none = Aucune analyse TR 101 290 lancée
 tr-none-body = L’analyse TR 101 290 et les débits se font en une passe sur le fichier, en arrière-plan.
 tr-state-waiting = Analyse en attente (fin de l’indexation ou passe en cours)

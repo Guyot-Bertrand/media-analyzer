@@ -94,7 +94,7 @@ export function DataPanel({
   const locale = useLocale();
   const l = locale === "en" ? "en" : "fr";
   const n = (v: number): string => formatInt(v, l);
-  const seconds = (ticks: number): string => `${formatDecimal(ticks / 90_000, 3, l)} s`;
+  const seconds = (ticks: number): string => `${formatDecimal(ticks / 90_000, 3, l)}\u00a0s`;
   const interp = (v: InterpView | null): string => (v === null ? "—" : v.type === "name" ? v.name : msg(v.message));
 
   const sessionId = useApp((s) => s.sessionId);
@@ -507,7 +507,7 @@ function Mp4Group({
   if (sample === null) {
     return <Group id="mp4" titleId="data-group-mp4" error={error}>{error === null && <Pending />}</Group>;
   }
-  const secs = (v: number): string => (sample.timescale > 0 ? ` · ${formatDecimal(v / sample.timescale, 3, l)} s` : "");
+  const secs = (v: number): string => (sample.timescale > 0 ? ` · ${formatDecimal(v / sample.timescale, 3, l)}\u00a0s` : "");
   const cts = sample.cts_offset;
   return (
     <Group id="mp4" titleId="data-group-mp4" error={error}>

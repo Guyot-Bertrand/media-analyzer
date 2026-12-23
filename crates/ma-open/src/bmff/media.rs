@@ -2616,6 +2616,9 @@ fn read_film(
     if let Some((at, _)) = moov {
         pass.index.structure.add_movie(at, &movie);
     }
+    pass.index
+        .structure
+        .set_layout(crate::bmff::FileLayout::of(&tree));
     // Forme affichée alignée sur la décision : `mvex` vu hors de la tête, ou `moof` vu dans la
     // tête sans `mvex`.
     if moov.is_some() && (pass.fragmented != detected || pass.relabel) {

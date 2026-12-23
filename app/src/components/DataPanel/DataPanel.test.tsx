@@ -460,6 +460,8 @@ describe("data panel of an mp4", () => {
     expect(value("data-mp4-sample")).toBe("13");
     expect(value("data-mp4-timestamp")).toBe("6 400 · 0,500 s");
     expect(value("data-mp4-cts")).toBe("+1 024 · 0,080 s");
+    // Espace insécable avant l'unité.
+    expect(within(row("data-mp4-timestamp")).getByTestId("kv-text").textContent).toBe("6\u202f400 · 0,500\u00a0s");
     expect(value("data-mp4-position")).toBe("0x2E1C40B8");
     expect(value("data-mp4-chunk")).toBe("3 600");
     expect(within(row("data-mp4-track")).getByTestId("kv-key").getAttribute("data-tip")).toBe("track_ID (tkhd)");

@@ -23,8 +23,8 @@ use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
 use ma_open::{FsResolver, Location, Resolver};
 use ma_store::MessageFilter;
 use ma_testkit::bmff::{
-    DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples, find_boxes,
-    shift_tfdt, top_level,
+    DefaultsIn, EditSpec, Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples,
+    find_boxes, shift_tfdt, top_level,
 };
 use ma_testkit::{corpus_annex, corpus_dir, corpus_file};
 
@@ -653,6 +653,61 @@ fn mp4_summary_and_frame_data() {
             reason: UnsupportedReason::NoTransport
         })
     );
+}
+
+/// Résumé d'un MP4 : timescale et liste d'édition de chaque piste, disposition des boîtes de
+/// premier niveau (`moov` après le `mdat` d'un fichier sans `+faststart`, point d'attention n° 1
+/// du plan), lues avec le film, sans lecture du `mdat`.
+#[test]
+fn mp4_summary_layout_timescale_and_edits() {
+    let t = engine_with_ffmpeg();
+    for (layout, after) in [(Layout::MoovLast, true), (Layout::MoovFirst, false)] {
+        let mut track = video_track(30);
+        track.edits = vec![EditSpec {
+            duration: 1_000,
+            media_time: 0,
+            rate: 0x1_0000,
+        }];
+        let bytes = build(&Mp4Spec {
+            ftyp: Some((*b"isom", vec![*b"isom", *b"avc1"])),
+            movie_timescale: 1000,
+            tracks: vec![track],
+            layout,
+            co64: false,
+            stz2: false,
+            emsg: Vec::new(),
+            pssh: Vec::new(),
+        });
+        let tops = top_level(&bytes);
+        let moov = tops.iter().find(|b| b.1 == *b"moov").unwrap();
+        let mdat = tops.iter().find(|b| b.1 == *b"mdat").unwrap();
+        let path = write(&t, if after { "last.mp4" } else { "first.mp4" }, &bytes);
+        let s = indexed_in(&t, &path);
+        let sum = value(&t, t.mp4_summary(s), JobResult::into_mp4_summary);
+        assert_eq!(sum.tracks[0].timescale, Some(90_000));
+        assert_eq!(sum.tracks[0].edits, Some(1));
+        let l = sum.layout.expect("disposition du fichier");
+        assert_eq!(l.moov_after_mdat, after);
+        assert_eq!(l.moov_offset, Some(moov.0 as u64));
+        assert_eq!(l.moov_size, Some(moov.2 as u64));
+        assert_eq!((l.mdat_count, l.mdat_bytes), (1, mdat.2 as u64));
+        assert_eq!(sum.fragments.as_ref().and_then(|f| f.tfdt_gaps), None);
+    }
+}
+
+/// Résumé d'un fMP4 : discontinuités de `tfdt` (messages du rapport) et événements relevés.
+#[test]
+fn mp4_summary_counts_tfdt_gaps_and_events() {
+    let t = engine_with_ffmpeg();
+    let mut bytes = fmp4(40, 4);
+    shift_tfdt(&mut bytes, 5, 90_000);
+    let path = write(&t, "gap.mp4", &bytes);
+    let s = indexed_in(&t, &path);
+    let sum = value(&t, t.mp4_summary(s), JobResult::into_mp4_summary);
+    let f = sum.fragments.expect("fragments");
+    assert!(f.tfdt_gaps.is_some_and(|n| n >= 1), "{f:?}");
+    assert_eq!(f.events, Some(0));
+    assert_eq!(sum.tracks[0].edits, Some(0));
 }
 
 /// fMP4 hostile : chaque fragment impair cite un `track_ID` neuf, absent du film. L'arbre ne

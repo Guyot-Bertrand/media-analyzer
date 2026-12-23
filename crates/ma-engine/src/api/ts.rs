@@ -72,8 +72,8 @@ use super::{
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
-    BoxScopeRef, BoxStateName, BoxView, Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow,
-    Mp4Untracked,
+    BoxScopeRef, BoxStateName, BoxView, Mp4FragmentSummary, Mp4Layout, Mp4SampleView, Mp4Summary,
+    Mp4TrackRow, Mp4Untracked,
 };
 use super::{
     BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock, BoxPlace,
@@ -326,6 +326,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     Mp4FragmentSummary,
     Mp4Summary,
     Mp4Untracked,
+    Mp4Layout,
     Mp4SampleView,
     // Onglet Boîtes (M8b, Tâche 17b).
     BoxMapBlock,

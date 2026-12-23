@@ -20,8 +20,9 @@ use ma_store::ReadLane;
 use crate::api::{
     ApiError, BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName,
     BoxPage, BoxScopeRef, BoxStateName, BoxView, MAX_BOX_BYTES_PAGE, MAX_BOX_ENTRIES, MAX_BOX_PAGE,
-    Mp4FragmentSummary, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked, MsgRef, NodeState,
-    RequestField, SegmentPage, SegmentStateName, SegmentView, StreamKindName, UnsupportedReason,
+    Mp4FragmentSummary, Mp4Layout, Mp4SampleView, Mp4Summary, Mp4TrackRow, Mp4Untracked, MsgRef,
+    NodeState, RequestField, SegmentPage, SegmentStateName, SegmentView, StreamKindName,
+    UnsupportedReason,
 };
 use crate::api::{
     BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock, BoxPlace,
@@ -330,10 +331,27 @@ pub(crate) fn summary(media: &dyn MediaFile) -> Result<Mp4Summary, ApiError> {
                 samples: stats.map_or(0, |x| x.samples),
                 mean_bps,
                 encrypted: info.is_some_and(|t| t.encrypted),
+                timescale: info.map(|t| t.timescale),
+                edits: info.map(|t| t.edits),
             }
         })
         .collect();
     let fragmented = matches!(kind, BmffKind::Fragmented | BmffKind::Fragment);
+    // Discontinuités de `tfdt` et événements : relus dans le rapport et la table des événements
+    // (rien n'est relu du fichier).
+    let (tfdt_gaps, events) = if fragmented {
+        let store = media.store();
+        let se = |e: ma_store::StoreError| convert::store_error(&e);
+        let filter = ma_store::MessageFilter {
+            ids: vec![ma_bmff::messages::MP4_TFDT_GAP.id.to_owned()],
+            ..ma_store::MessageFilter::default()
+        };
+        let c = store.message_counts(&filter).map_err(se)?;
+        let events = store.event_count(ReadLane::Query, None).map_err(se)?;
+        (Some(c.errors + c.warnings + c.infos), Some(events))
+    } else {
+        (None, None)
+    };
     let fragments = fragmented.then(|| {
         let list = b.fragments();
         let rows = list.rows(0, list.len());
@@ -351,6 +369,8 @@ pub(crate) fn summary(media: &dyn MediaFile) -> Result<Mp4Summary, ApiError> {
             max_s,
             sidx: s.sidx,
             cmaf: s.brands.as_ref().is_some_and(ma_bmff::Brands::is_cmaf),
+            tfdt_gaps,
+            events,
         }
     });
     let u = s.untracked;
@@ -362,6 +382,13 @@ pub(crate) fn summary(media: &dyn MediaFile) -> Result<Mp4Summary, ApiError> {
             trafs: u.trafs,
             samples: u.samples,
             bytes: u.bytes,
+        }),
+        layout: s.layout.map(|l| Mp4Layout {
+            moov_offset: l.moov.map(|m| m.0),
+            moov_size: l.moov.map(|m| m.1),
+            moov_after_mdat: l.moov_after_mdat,
+            mdat_count: l.mdat_count,
+            mdat_bytes: l.mdat_bytes,
         }),
     })
 }

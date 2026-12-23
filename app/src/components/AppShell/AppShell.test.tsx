@@ -17,7 +17,7 @@ import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
-import { syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
+import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
 import type { Shortcut } from "../../hooks/useShortcuts";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
@@ -176,24 +176,39 @@ describe("app shell", () => {
     expect(viewTabs().getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
   });
 
-  test("an mp4 opens on Transport without Segments, a local fMP4 has Segments", async () => {
-    for (const [kind, fragments, expected] of [
-      ["mp4", null, ["Vidéo", "Syntaxe", "Transport", "Débits"]],
-      ["fragmented", 500, ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments"]],
-    ] as const) {
+  test("an mp4, a local fMP4 and an fMP4 variant select their video track on opening, from an empty selection", async () => {
+    const base = syntheticReadySession(1);
+    const cases = [
+      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits"], "transport"],
+      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments"], "transport"],
+      ["cmaf", syntheticCmafTree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Manifeste", "Variantes"], "video"],
+    ] as const;
+    for (const [kind, tree, expected, first] of cases) {
+      const session = {
+        ...base,
+        file: base.file === null ? null : { ...base.file, root: kind === "cmaf" ? base.file.root : { type: "bmff" as const, kind } },
+      };
       const transport = new FakeTransport()
-        .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticMp4Tree({ kind, fragments }) }))
-        .on("mp4_summary", (r) => ({ type: "ready", session: r.session, value: { kind, tracks: [], fragments: null, untracked: null } }));
-      const base = syntheticReadySession(1);
-      const session = { ...base, file: base.file === null ? null : { ...base.file, root: { type: "bmff" as const, kind } } };
-      const { unmount } = renderWithApp(<Shell />, {
+        .on("session", () => session)
+        .on("lifecycle", () => ({ messages: [] }))
+        .on("jobs", (r) => ({ session: r.session, value: { jobs: [] } }))
+        .on("settings", () => syntheticSettings())
+        .on("select_video", (r) => ({ session: r.session, value: null }))
+        .on("structure", (r) => ({ type: "ready", session: r.session, value: tree }))
+        .on("mp4_summary", (r) => ({ type: "ready", session: r.session, value: { kind: "mp4", tracks: [], fragments: null, untracked: null } }));
+      const { store, unmount } = renderWithApp(<Shell />, {
         transport,
         prefs: { hidden: SHOWN },
-        state: { sessionId: 1, session, selection: { video: 1, pid: 1 } },
+        state: { sessionId: 1, session },
       });
-      await waitFor(() => expect(screen.getByTestId("view")).toHaveAttribute("data-tab", "transport"));
-      expect(viewTabs().getAllByRole("tab").map((t) => t.textContent)).toEqual(expected);
-      expect(viewTabs().getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
+      expect(store.getState().selection).toEqual({ pid: null, video: null });
+      act(() => transport.emit({ type: "session", session: 1, state: "ready", error: null }));
+      await waitFor(() => expect(store.getState().selection).toEqual({ pid: 1, video: 1 }));
+      expect(store.getState().current).toEqual({ video: 1, presIdx: 0 });
+      await waitFor(() => expect(viewTabs().getAllByRole("tab").map((t) => t.textContent)).toEqual(expected));
+      await waitFor(() => expect(screen.getByTestId("view")).toHaveAttribute("data-tab", first));
+      // En-tête du flux : le track_ID de la piste, jamais un PID de TS.
+      expect(plainText(screen.getByTestId("stream-head").textContent)).toBe("track 1 · avc1");
       unmount();
     }
   });
