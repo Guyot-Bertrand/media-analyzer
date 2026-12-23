@@ -14,6 +14,8 @@ workspace = true
 testing = []
 
 [dependencies]
+# Masquage des identifiants d'URL dans les formes de journal de `IoError::Net`.
+ma-core = { path = "../ma-core" }
 thiserror = "2"
 
 [dev-dependencies]
