@@ -281,6 +281,9 @@ for (const [mode, size, faults] of TS_MODES) {
       await openUrl(page, server.url("ts_ref.ts"));
       await expect(row(page, "ts")).toBeVisible();
       await expect(page.getByTestId("posbar-cursor")).toBeAttached({ timeout: STEP_TIMEOUT_MS });
+      // Fichier entier servi : autant d'images que le fichier local (manifeste du corpus). Le gros
+      // fichier, prolongé par un trou, n'en a pas plus mais se lit par plages : ouverture seule.
+      if (size === "small") expect(await lastPres(page)).toBe(manifestFile("ts_ref").frames - 1);
     } finally {
       await server?.stop();
       server = null;
