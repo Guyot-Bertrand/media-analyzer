@@ -12,9 +12,9 @@ use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
 use ma_bmff::{
-    BYTES_HEAD, BoxTree, DecodeContext, EMSG_DATA_MAX, FieldValue, FragmentReader, HEX_PAGE, Limits,
-    MAX_TABLE_PAGE, Movie, ReadError, SampleBudget, TEXT_MAX, Timeline, children, decode_fields,
-    hex_page, parse_event_sample, parse_movie, read_tree, samples,
+    BYTES_HEAD, BoxTree, DecodeContext, EMSG_DATA_MAX, FieldValue, FragmentReader, HEX_PAGE,
+    Limits, MAX_TABLE_PAGE, Movie, ReadError, SampleBudget, TEXT_MAX, Timeline, children,
+    decode_fields, hex_page, parse_event_sample, parse_movie, read_tree, samples,
 };
 
 fuzz_target!(|data: &[u8]| {
