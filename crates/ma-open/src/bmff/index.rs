@@ -30,6 +30,7 @@ use ma_es::{AuMeta, NalLeading, ParamSet, RapClass, rap_kind};
 use ma_store::{Detail, FrameIndex, ReadLane, Store, StoreError};
 
 use super::head::EntryConf;
+use super::reader::BmffKind;
 
 /// Octets d'une ligne de détail en base ([`BmffSample`] sérialisé, petit-boutiste).
 pub const BMFF_RECORD_BYTES: usize = 40;
@@ -224,6 +225,8 @@ pub struct BmffIndex {
     ended: AtomicBool,
     /// Réveil des attentes, notifié après chaque publication et à la fin de la passe.
     pub(crate) changed: Signal,
+    /// Forme décidée à la lecture du `moov` (`mvex`), si elle diffère de celle de la tête.
+    kind: RwLock<Option<BmffKind>>,
 }
 
 impl BmffIndex {
@@ -242,6 +245,7 @@ impl BmffIndex {
             }),
             ended: AtomicBool::new(false),
             changed: Signal::new(),
+            kind: RwLock::new(None),
         }
     }
 
@@ -279,6 +283,17 @@ impl BmffIndex {
     pub(crate) fn end_pass(&self) {
         self.ended.store(true, Ordering::SeqCst);
         self.changed.notify();
+    }
+
+    /// Forme décidée par la lecture du `moov`.
+    pub(crate) fn set_kind(&self, kind: BmffKind) {
+        *self.kind.write().unwrap_or_else(PoisonError::into_inner) = Some(kind);
+    }
+
+    /// Forme décidée par la lecture du `moov` ; `None` avant elle.
+    #[must_use]
+    pub fn decided_kind(&self) -> Option<BmffKind> {
+        *self.kind.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Pistes non vidéo listées par la passe.

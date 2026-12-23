@@ -61,8 +61,11 @@
 //! - **Mémoire** : les échantillons d'un fragment (au plus `Limits::max_fragment_samples`, coupe
 //!   `mp4-sample-limit`) sont en mémoire le temps de leur traitement, déplacés vers les pistes,
 //!   jamais copiés ; une piste non vidéo qui devance la vidéo de plus de [`FOLLOW_BACKLOG`]
-//!   échantillons est publiée sans attendre la vidéo, sans effet sur les statuts d'alignement
-//!   (son horizon reste le minimum de sa fenêtre).
+//!   échantillons, et les plus chargées quand la somme des arriérés de toutes les pistes non
+//!   vidéo dépasse [`FOLLOW_TOTAL_BACKLOG`], sont publiées sans attendre la vidéo, sans effet sur
+//!   les statuts d'alignement (l'horizon d'une piste reste le minimum de sa fenêtre).
+//! - **Forme affichée** : celle de la tête, corrigée par le `moov` (`mvex` seul fait un film
+//!   fragmenté : `mvex` hors de la tête, ou `moof` vu dans la tête sans `mvex`).
 //!
 //! # Fermeture
 //!
@@ -126,6 +129,9 @@ const FOLLOW_BATCH: usize = 4096;
 /// Échantillons reçus d'avance au plus par une piste non vidéo d'un fMP4 avant d'être rendus sans
 /// attendre la vidéo.
 const FOLLOW_BACKLOG: usize = 16 * AHEAD;
+/// Somme des arriérés de toutes les pistes non vidéo d'un fMP4 au plus (au-delà, les plus chargées
+/// sont vidées sans attendre la vidéo).
+const FOLLOW_TOTAL_BACKLOG: usize = 1 << 20;
 /// Lecture anticipée des en-têtes de fragments d'une ressource distante (une requête par
 /// fragment en général).
 const FRAGMENT_READ_AHEAD: usize = 64 << 10;
@@ -913,12 +919,15 @@ impl Pass<'_> {
         followers: &mut [Follower<'_>],
         limit: Option<i64>,
     ) -> Result<(), IndexError> {
-        for f in followers.iter_mut() {
+        let flush = backlog_flush(followers);
+        for (k, f) in followers.iter_mut().enumerate() {
             if f.reported {
                 continue;
             }
-            // fMP4 : une piste qui devance trop la vidéo est vidée sans attendre (mémoire bornée).
-            let limit = limit.filter(|_| f.ahead.backlog() <= FOLLOW_BACKLOG);
+            // fMP4 : une piste qui devance trop la vidéo, ou les plus chargées quand la somme des
+            // arriérés dépasse la borne, sont vidées sans attendre (mémoire bornée).
+            let limit =
+                limit.filter(|_| f.ahead.backlog() <= FOLLOW_BACKLOG && !flush.contains(&k));
             loop {
                 self.check()?;
                 let units = f.take(limit, FOLLOW_BATCH);
@@ -1164,6 +1173,27 @@ impl Pass<'_> {
     }
 }
 
+/// Rangs des pistes non vidéo à vider sans attendre la vidéo pour que la somme des arriérés
+/// retombe sous [`FOLLOW_TOTAL_BACKLOG`] : les plus chargées d'abord (sans effet sur les statuts
+/// d'alignement : l'horizon d'une piste reste le minimum de sa fenêtre).
+fn backlog_flush(followers: &[Follower<'_>]) -> Vec<usize> {
+    let mut total: usize = followers.iter().map(|f| f.ahead.backlog()).sum();
+    if total <= FOLLOW_TOTAL_BACKLOG {
+        return Vec::new();
+    }
+    let mut by_size: Vec<usize> = (0..followers.len()).collect();
+    by_size.sort_by_key(|&k| std::cmp::Reverse(followers[k].ahead.backlog()));
+    let mut out = Vec::new();
+    for k in by_size {
+        if total <= FOLLOW_TOTAL_BACKLOG {
+            break;
+        }
+        total -= followers[k].ahead.backlog();
+        out.push(k);
+    }
+    out
+}
+
 // Secondes d'une ligne (affichage) : instants de 90 kHz exacts en `f64` jusqu'à 2^53 ticks.
 #[allow(clippy::cast_precision_loss)]
 /// Ligne de la liste des fragments pour `frag`, de période `period` ; calculée avant que ses
@@ -1371,6 +1401,7 @@ fn read_film(
     limits: &Limits,
 ) -> Result<(ma_bmff::BoxTree, ma_bmff::Movie), IndexError> {
     let len = pass.src.len();
+    let detected = pass.fragmented;
     let moov = fetch_moov(pass, bytes, limits)?;
     // Film fragmenté : `mvex` dans le `moov` (vu dans la tête ou non) ; un `moof` vu dans la
     // tête sans `mvex` ne suffit pas (arbre lu en entier, constat plus bas).
@@ -1390,6 +1421,15 @@ fn read_film(
         parse_movie(&*bytes, &tree, limits, pass.cancel).map_err(|e| read_error(bytes, &e))?;
     for f in &movie.findings {
         pass.warn(finding_message(f));
+    }
+    // Forme affichée alignée sur la décision : `mvex` vu hors de la tête, ou `moof` vu dans la
+    // tête sans `mvex`.
+    if moov.is_some() && pass.fragmented != detected {
+        pass.index.set_kind(match (pass.fragmented, movie.mov) {
+            (true, _) => BmffKind::Fragmented,
+            (false, true) => BmffKind::Mov,
+            (false, false) => BmffKind::Mp4,
+        });
     }
     // `moof` sans `mvex` (non conforme) : index des tables seules, fragments signalés.
     let moofs = tree.find(&[*b"moof"]);
@@ -1747,8 +1787,9 @@ impl Drop for BmffMedia {
 }
 
 impl MediaFile for BmffMedia {
+    /// Forme de la tête, corrigée par la lecture du `moov` (`mvex` seul fait un film fragmenté).
     fn format(&self) -> FormatKind {
-        FormatKind::Bmff(self.kind)
+        FormatKind::Bmff(self.index.decided_kind().unwrap_or(self.kind))
     }
 
     fn videos(&self) -> Vec<VideoTrack> {

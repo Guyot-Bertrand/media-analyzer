@@ -524,8 +524,9 @@ fn mvex_beyond_the_head_is_still_fragmented() {
         data: bytes,
     });
     let m = open_gated_head(&src, &BmffReader::default(), 64);
-    assert_ne!(m.format(), FormatKind::Bmff(ma_open::BmffKind::Fragmented));
     m.wait_first_frame().unwrap();
+    // Forme corrigée à la lecture du `moov`.
+    assert_eq!(m.format(), FormatKind::Bmff(ma_open::BmffKind::Fragmented));
     assert!(m.index_end().is_none());
     src.gate.store(u64::MAX, Ordering::SeqCst);
     wait_end(&m).unwrap();
@@ -619,13 +620,25 @@ fn moof_without_mvex_is_reported() {
     let mut plain = fmp4_spec(50, 10, false);
     plain.layout = Layout::MoovFirst;
     let mut bytes = build(&plain);
-    let frags = fmp4(20, 10, false);
+    // Sans `styp` : le `moof` est la 4e boîte, vue par la détection.
+    let mut tail = fmp4_spec(20, 10, false);
+    if let Layout::Fragmented { styp, .. } = &mut tail.layout {
+        *styp = None;
+    }
+    let frags = build(&tail);
     let moov = top_level(&frags)
         .into_iter()
         .find(|b| &b.1 == b"moov")
         .unwrap();
     bytes.extend_from_slice(&frags[moov.0 + moov.2..]);
+    assert_eq!(
+        ma_open::detect_bmff(&bytes),
+        Some(ma_open::BmffKind::Fragmented),
+        "`moof` vu dans la tête"
+    );
     let m = indexed_bytes(&bytes, dir.path(), "nomvex.mp4");
+    // Forme alignée sur la décision : MP4 non fragmenté (et constat).
+    assert_eq!(m.format(), FormatKind::Bmff(ma_open::BmffKind::Mp4));
     assert_eq!(m.source(1).unwrap().len(), 50);
     let found: Vec<_> = messages(&*m)
         .into_iter()
@@ -717,4 +730,52 @@ fn hidden_reorder_reports_the_real_window() {
         matches!(window, Some(ma_core::Param::UInt(w)) if w < 4),
         "{window:?}"
     );
+}
+
+/// Relecture 1, I1 : cent pistes non vidéo en avance sur la vidéo, chacune sous la borne par
+/// piste (`moof` hostile de 65 000 échantillons sans champ par échantillon) : la somme des
+/// arriérés est bornée (PERF.INDEX.02, 200 Mo), sans effet sur l'indexation.
+#[ma_trace::covers("PERF.INDEX.02")]
+#[test]
+fn many_tracks_backlog_memory_bounded() {
+    const TRACKS: u32 = 100;
+    let mut spec = fmp4_spec(20, 10, true);
+    let audio = spec.tracks[1].clone();
+    for id in 3..=TRACKS + 1 {
+        let mut t = audio.clone();
+        t.track_id = id;
+        spec.tracks.push(t);
+    }
+    let mut bytes = build(&spec);
+    for id in 2..=TRACKS + 1 {
+        let mut moof = BoxBuf::new(*b"moof");
+        let mut mfhd = BoxBuf::full(*b"mfhd", 0, 0);
+        mfhd.u32(id + 10);
+        moof.child(mfhd);
+        let mut traf = BoxBuf::new(*b"traf");
+        let mut tfhd = BoxBuf::full(*b"tfhd", 0, 0x02_0038);
+        tfhd.u32(id).u32(1024).u32(0).u32(0x0200_0000);
+        traf.child(tfhd);
+        let mut trun = BoxBuf::full(*b"trun", 0, 0x01);
+        trun.u32(65_000).i32(0);
+        traf.child(trun);
+        moof.child(traf);
+        bytes.extend(moof.finish());
+        let mut mdat = BoxBuf::new(*b"mdat");
+        mdat.zeros(16);
+        bytes.extend(mdat.finish());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tracks.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    drop(bytes);
+    let before = vm_hwm();
+    let m = open_file(&path);
+    wait_end(&*m).unwrap();
+    let grown = vm_hwm().saturating_sub(before);
+    assert!(grown < 200 << 20, "VmHWM +{} Mio", grown >> 20);
+    assert_eq!(m.source(1).unwrap().len(), 20);
+    // Toutes les unités publiées.
+    let units = m.store().units(TRACKS + 1, 0..u64::MAX).unwrap();
+    assert_eq!(units.len(), 20 + 65_000);
 }
