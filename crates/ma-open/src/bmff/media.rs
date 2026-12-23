@@ -33,6 +33,30 @@
 //!
 //! L'avancement compte les échantillons vidéo traités, rapportés à la taille du fichier.
 //!
+//! # Film fragmenté (fMP4, CMAF ; MP4.PARSE.03)
+//!
+//! Forme reconnue à l'ouverture (`mvex`) : l'arbre du film n'est lu que jusqu'au `moov`. Les
+//! fragments sont ensuite lus un à un (`ma_bmff::FragmentReader`, depuis le début du fichier :
+//! chemins des constats justes ; en distant, en-têtes lus par blocs de
+//! [`FRAGMENT_READ_AHEAD`] octets). Après chaque fragment : sa ligne est publiée
+//! ([`FragmentList`], au plus `BmffReader::max_fragments` lignes, puis `mp4-too-many-fragments`,
+//! l'indexation continuant), ses échantillons sont versés aux pistes (numéro de fragment en
+//! morceau, période en cours), puis chaque piste vidéo traite ce qui est devenu traitable et les
+//! autres pistes suivent la vidéo la plus avancée. Toutes les pistes avancent ensemble ; la 1re
+//! publication n'attend pas [`FIRST_BATCH`] images.
+//!
+//! - **Lecture anticipée** : le dernier échantillon connu d'une piste attend le fragment suivant
+//!   (`Ahead::processable`) ; la fenêtre des rangs de présentation est faite des échantillons déjà
+//!   lus (au plus [`AHEAD`]). Un réordonnancement qui dépasse le fragment suivant sans qu'aucun
+//!   échantillon connu ne le trahisse (structure anormale) est signalé comme dans un MP4
+//!   (`mp4-presentation-order`). Pour un fichier courant, images, PTS, types et alignement sont
+//!   ceux du MP4 d'origine.
+//! - **Périodes** : une nouvelle période s'ouvre au 1er fragment dont la plage contient ou suit
+//!   un offset des discontinuités déclarées (`Discontinuities`, vide pour un fichier).
+//! - **Mémoire** : les échantillons d'un fragment sont en mémoire le temps de leur traitement ;
+//!   une piste non vidéo qui devance la vidéo de plus de [`FOLLOW_BACKLOG`] échantillons est
+//!   rendue sans attendre.
+//!
 //! # Fermeture
 //!
 //! Comme les autres lecteurs : `close` annule la passe sans l'attendre et supprime la base ; les
@@ -44,11 +68,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ma_bmff::{
-    CodecConfig, Finding, Limits, ReadError, Sample, SampleBudget, SampleTables, Timeline, Track,
-    parse_movie, read_tree, sample_tables, to_90k,
+    CodecConfig, Finding, Fragment, FragmentReader, Limits, ReadError, Sample, SampleBudget,
+    SampleTables, Timeline, Track, parse_movie, read_tree, sample_tables, to_90k,
 };
 use ma_core::{
-    Alignment, AuSource, Codec, Family, Message, MessageSink, Param, Progress, Severity,
+    Alignment, AuSource, Codec, Discontinuities, Family, Message, MessageSink, Param, Progress,
+    Severity,
 };
 use ma_es::{AuBoundary, AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{BlockCache, CacheConfig, IoError, Locality, ReadAt, Source, SourceHealth};
@@ -56,6 +81,7 @@ use ma_store::{MAX_UNIT_TICKS, ReadLane, RunId, RunKind, RunStatus, Store, Store
 use ma_ts::{BytePos, IndexError, SyntaxEvents};
 
 use super::bytes::BmffBytes;
+use super::fragments::{FragmentList, FragmentRow};
 use super::head::{EntryConf, MAX_HEAD_UNITS, Span, head_of, run_end, window_end};
 use super::index::{BmffIndex, BmffSample, EntryBuilder, MAX_PENDING, TrackConf};
 use super::reader::{BmffKind, BmffReader};
@@ -64,8 +90,9 @@ use super::tracks::{Follower, OtherPlan, classify};
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
     MP4_CODEC_UNSUPPORTED, MP4_HEAD_UNITS_LIMIT, MP4_NO_VIDEO, MP4_PARAM_SETS_LIMIT,
-    MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID, MP4_SAMPLES_BEYOND_FILE, MP4_TRACK_ENCRYPTED,
-    MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER, RECOVERY_UNRESOLVED,
+    MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID, MP4_SAMPLES_BEYOND_FILE,
+    MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ENCRYPTED, MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER,
+    RECOVERY_UNRESOLVED,
 };
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
 use crate::registry::{AlignError, FormatKind, FrameInfo, Input, MediaFile, OpenError, VideoTrack};
@@ -89,6 +116,12 @@ pub(crate) const MAX_PARAM_BYTES: u64 = 64 << 20;
 const CHECK_EVERY: u64 = 64;
 /// Unités d'une piste non vidéo envoyées au plus par lot.
 const FOLLOW_BATCH: usize = 4096;
+/// Échantillons reçus d'avance au plus par une piste non vidéo d'un fMP4 avant d'être rendus sans
+/// attendre la vidéo.
+const FOLLOW_BACKLOG: usize = 16 * AHEAD;
+/// Lecture anticipée des en-têtes de fragments d'une ressource distante (une requête par
+/// fragment en général).
+const FRAGMENT_READ_AHEAD: usize = 64 << 10;
 /// Avance des pistes non vidéo sur la vidéo indexée (ticks de 90 kHz) : de quoi couvrir la
 /// dernière image publiée et la plus longue unité comptée par l'alignement.
 const FOLLOW_LEAD: i64 = 2 * MAX_UNIT_TICKS;
@@ -242,46 +275,97 @@ fn file_offset(spans: &VecDeque<Span>, conv: u64) -> u64 {
 }
 
 /// Lecture anticipée des échantillons d'une piste : au plus [`AHEAD`] échantillons, avec leur
-/// PTS, et le plus petit de ces PTS (file monotone). Sert aussi aux pistes non vidéo
-/// ([`super::tracks::Follower`]).
+/// PTS et leur période, et le plus petit de ces PTS (file monotone). Sert aussi aux pistes non
+/// vidéo ([`super::tracks::Follower`]).
+///
+/// Échantillons des tables du `moov` d'abord, puis ceux des fragments, versés par la passe
+/// ([`Self::push_fragment`]) dans une file d'attente tant que la fenêtre est pleine. Tant que
+/// d'autres fragments peuvent venir (`open`), le dernier échantillon connu n'est pas rendu
+/// traitable ([`Self::processable`]) : son PTS suivant est encore inconnu.
 pub(super) struct Ahead<'t> {
-    iter: ma_bmff::SampleIter<'t>,
+    /// Tables du `moov` ; `None` une fois épuisées.
+    iter: Option<ma_bmff::SampleIter<'t>>,
+    /// Échantillons des fragments pas encore dans la fenêtre, avec leur période.
+    queue: VecDeque<(Sample, u32)>,
+    /// D'autres fragments peuvent encore en verser.
+    open: bool,
     pub(super) samples: VecDeque<Sample>,
     pub(super) pts: VecDeque<i64>,
+    periods: VecDeque<u32>,
     /// `(rang, PTS)` croissants : minimum glissant.
     mins: VecDeque<(u64, i64)>,
     /// Rang (ordre de décodage) du 1er échantillon de `samples`.
     pub(super) first: u64,
     /// Fin de la piste atteinte : échantillon hors du fichier (rang, à partir de 0), ou fin des
-    /// tables.
+    /// tables (et des fragments).
     pub(super) beyond: Option<u64>,
     pub(super) ended: bool,
+    /// Échantillons versés par les fragments.
+    pub(super) pushed: u64,
 }
 
 impl<'t> Ahead<'t> {
     pub(super) fn new(tables: &'t SampleTables) -> Ahead<'t> {
         Ahead {
-            iter: tables.iter(),
+            iter: Some(tables.iter()),
+            queue: VecDeque::new(),
+            open: false,
             samples: VecDeque::new(),
             pts: VecDeque::new(),
+            periods: VecDeque::new(),
             mins: VecDeque::new(),
             first: 0,
             beyond: None,
             ended: false,
+            pushed: 0,
         }
+    }
+
+    /// Lecture d'un fichier fragmenté : des échantillons viendront des fragments.
+    pub(super) fn open(mut self) -> Ahead<'t> {
+        self.open = true;
+        self
+    }
+
+    /// Plus aucun fragment à venir.
+    pub(super) fn close(&mut self) {
+        self.open = false;
+    }
+
+    /// Verse les échantillons d'un fragment, de période `period` (ignorés une fois la piste
+    /// arrêtée) ; `chunk` : numéro du fragment (à partir de 1).
+    pub(super) fn push_fragment(&mut self, samples: &[Sample], period: u32, chunk: u32) {
+        if self.ended {
+            return;
+        }
+        self.pushed += samples.len() as u64;
+        self.queue
+            .extend(samples.iter().map(|s| (Sample { chunk, ..*s }, period)));
+    }
+
+    /// Échantillons reçus et pas encore rendus (fenêtre et file).
+    pub(super) fn backlog(&self) -> usize {
+        self.samples.len() + self.queue.len()
     }
 
     /// Complète la fenêtre ; un échantillon qui dépasse `len` arrête la piste.
     pub(super) fn fill(&mut self, timeline: &Timeline, len: u64) {
         while !self.ended && self.samples.len() < AHEAD {
-            let Some(s) = self.iter.next() else {
-                self.ended = true;
+            let next = if let Some(s) = self.iter.as_mut().and_then(Iterator::next) {
+                Some((s, 0))
+            } else {
+                self.iter = None;
+                self.queue.pop_front()
+            };
+            let Some((s, period)) = next else {
+                self.ended = !self.open;
                 break;
             };
             let rank = self.first + self.samples.len() as u64;
             if s.offset.saturating_add(u64::from(s.size)) > len {
                 self.beyond = Some(rank);
                 self.ended = true;
+                self.queue.clear();
                 break;
             }
             let pts = timeline.common(s.dts, s.cts_offset);
@@ -291,24 +375,58 @@ impl<'t> Ahead<'t> {
             self.mins.push_back((rank, pts));
             self.samples.push_back(s);
             self.pts.push_back(pts);
+            self.periods.push_back(period);
         }
     }
 
-    /// Retire le 1er échantillon : lui, son PTS.
-    pub(super) fn pop(&mut self) -> Option<(Sample, i64)> {
+    /// Échantillons de la fenêtre traitables maintenant : tous, sauf le dernier connu tant que
+    /// d'autres fragments peuvent suivre (rien d'autre n'est connu après lui).
+    pub(super) fn processable(&self) -> usize {
+        if self.ended || self.iter.is_some() || !self.queue.is_empty() {
+            self.samples.len()
+        } else {
+            self.samples.len().saturating_sub(1)
+        }
+    }
+
+    /// Retire le 1er échantillon : lui, son PTS, sa période.
+    pub(super) fn pop(&mut self) -> Option<(Sample, i64, u32)> {
         let s = self.samples.pop_front()?;
         let p = self.pts.pop_front()?;
+        let period = self.periods.pop_front().unwrap_or(0);
         if self.mins.front().is_some_and(|&(r, _)| r == self.first) {
             self.mins.pop_front();
         }
         self.first += 1;
-        Some((s, p))
+        Some((s, p, period))
     }
 
     /// Plus petit PTS des échantillons de la fenêtre.
     pub(super) fn min(&self) -> Option<i64> {
         self.mins.front().map(|&(_, p)| p)
     }
+}
+
+/// Échantillon dont la tête est lue : lui, son PTS, sa période, plus petit PTS des suivants
+/// connus, début de la fenêtre lue.
+#[derive(Clone, Copy)]
+struct HeadAt<'s> {
+    s: &'s Sample,
+    pts: i64,
+    period: u32,
+    ahead_min: Option<i64>,
+    base: u64,
+}
+
+/// Piste vidéo en cours d'indexation : état, découpeur, lecture anticipée, repère.
+struct VideoRun<'t> {
+    tp: TrackPass<'t>,
+    framer: Box<dyn AuFramer>,
+    ahead: Ahead<'t>,
+    timeline: Timeline,
+    /// Échantillons annoncés par les tables du `moov`, et listés.
+    announced: u64,
+    tables_total: u64,
 }
 
 /// Échantillon poussé au découpeur, en attente de son AU.
@@ -358,8 +476,8 @@ struct Reported {
 }
 
 impl TrackPass<'_> {
-    /// Détail de l'échantillon `s`, de rang `k` (drapeaux des tables).
-    fn sample(&self, k: u64, s: &Sample) -> BmffSample {
+    /// Détail de l'échantillon `s`, de rang `k`, de période `period` (drapeaux des tables).
+    fn sample(&self, k: u64, s: &Sample, period: u32) -> BmffSample {
         let encrypted = self.conf.entry(s.entry).is_some_and(|e| e.encrypted);
         // Entrée inutilisable ou au-delà de 16 bits : 0 (aucune entrée, AU refusée).
         let entry = if self.conf.entry(s.entry).is_some() && s.entry <= 0xFFFF {
@@ -373,7 +491,7 @@ impl TrackPass<'_> {
             sample: u32::try_from(k + 1).unwrap_or(u32::MAX),
             dts_raw: i64::try_from(s.dts).unwrap_or(i64::MAX),
             cts_offset: s.cts_offset,
-            period: 0,
+            period,
             chunk_or_fragment: s.chunk,
             flags: u32::from(s.sync)
                 | if encrypted { BmffSample::ENCRYPTED } else { 0 }
@@ -445,6 +563,15 @@ struct Pass<'a> {
     /// Échantillons vidéo à traiter (borne des tables), et traités (avancement).
     total: u64,
     done: u64,
+    /// fMP4 : fin du dernier fragment lu (avancement en octets).
+    frag_done: Option<u64>,
+    /// Discontinuités déclarées (source segmentée ; vide pour un fichier) : périodes.
+    disc: Arc<Discontinuities>,
+    /// Liste des fragments publiée.
+    fragments: Arc<FragmentList>,
+    /// Forme fragmentée reconnue à l'ouverture (arbre du film lu jusqu'au `moov`), puis film
+    /// fragmenté lu (`mvex`).
+    fragmented: bool,
 }
 
 impl Pass<'_> {
@@ -460,6 +587,9 @@ impl Pass<'_> {
 
     /// Avancement en octets : échantillons traités rapportés à la taille du fichier.
     fn bytes_done(&self) -> u64 {
+        if let Some(done) = self.frag_done {
+            return done.min(self.src.len());
+        }
         if self.total == 0 {
             return 0;
         }
@@ -526,7 +656,8 @@ impl Pass<'_> {
         let due = if tp.first_done {
             tp.last_publish.elapsed() >= PUBLISH_EVERY
         } else {
-            pending >= FIRST_BATCH
+            // fMP4 : 1re publication dès qu'une image est publiable.
+            self.fragmented || pending >= FIRST_BATCH
         };
         if !(all || due || tp.builder.pending() >= MAX_PENDING) {
             self.index.advance(self.bytes_done());
@@ -588,57 +719,86 @@ impl Pass<'_> {
         self.warn(m);
     }
 
+    /// Piste vidéo `conf` de tables `tables` et de repère `timeline`, prête à l'indexation ;
+    /// `fragmented` : ses échantillons viendront aussi des fragments.
+    fn video_run<'t>(
+        &self,
+        conf: &'t TrackConf,
+        tables: &'t SampleTables,
+        timeline: Timeline,
+        fragmented: bool,
+    ) -> VideoRun<'t> {
+        let now = Instant::now();
+        let ahead = Ahead::new(tables);
+        VideoRun {
+            tp: TrackPass {
+                conf,
+                builder: EntryBuilder::new(conf.codec),
+                events: SyntaxEvents::new(conf.codec, conf.track_id, None),
+                starts: VecDeque::new(),
+                spans: VecDeque::new(),
+                conv: 0,
+                first_done: false,
+                last_publish: now,
+                given: None,
+                inband: false,
+                param_rows: 0,
+                param_bytes: 0,
+                params_capped: false,
+                reported: Reported::default(),
+                max_pts: i64::MIN,
+                followed_at: now,
+            },
+            framer: ma_es::framer_with(
+                conf.codec,
+                FramerOptions {
+                    syntax: self.syntax,
+                },
+            ),
+            ahead: if fragmented { ahead.open() } else { ahead },
+            timeline,
+            announced: tables.announced,
+            tables_total: tables.bound(),
+        }
+    }
+
     /// Indexe la piste vidéo `conf` de tables `tables` (voir le module) ; les pistes non vidéo
     /// `followers` suivent ses publications.
     fn track(
         &mut self,
         conf: &TrackConf,
         tables: &SampleTables,
-        timeline: &Timeline,
+        timeline: Timeline,
         head: &BmffBytes<'_>,
         followers: &mut [Follower<'_>],
     ) -> Result<(), IndexError> {
-        let now = Instant::now();
-        let mut tp = TrackPass {
-            conf,
-            builder: EntryBuilder::new(conf.codec),
-            events: SyntaxEvents::new(conf.codec, conf.track_id, None),
-            starts: VecDeque::new(),
-            spans: VecDeque::new(),
-            conv: 0,
-            first_done: false,
-            last_publish: now,
-            given: None,
-            inband: false,
-            param_rows: 0,
-            param_bytes: 0,
-            params_capped: false,
-            reported: Reported::default(),
-            max_pts: i64::MIN,
-            followed_at: now,
-        };
-        let mut framer = ma_es::framer_with(
-            conf.codec,
-            FramerOptions {
-                syntax: self.syntax,
-            },
-        );
+        let mut vr = self.video_run(conf, tables, timeline, false);
+        self.pump(&mut vr, head, followers)?;
+        self.finish_video(&mut vr)
+    }
+
+    /// Traite les échantillons traitables de `vr` ([`Ahead::processable`]) : têtes lues par
+    /// séries, poussées au découpeur, publications ; les pistes non vidéo `followers` suivent.
+    fn pump(
+        &mut self,
+        vr: &mut VideoRun<'_>,
+        head: &BmffBytes<'_>,
+        followers: &mut [Follower<'_>],
+    ) -> Result<(), IndexError> {
         let remote = self.src.locality() == Locality::Remote;
         let len = self.src.len();
-        let mut ahead = Ahead::new(tables);
-        let mut aus = Vec::new();
-        let mut evs = Vec::new();
         let mut window = Vec::new();
         loop {
             self.check()?;
-            ahead.fill(timeline, len);
-            if ahead.samples.is_empty() {
+            vr.ahead.fill(&vr.timeline, len);
+            let avail = vr.ahead.processable();
+            if avail == 0 {
                 break;
             }
-            let end = run_end(ahead.samples.make_contiguous(), 0, remote);
-            let run: Vec<(Sample, i64)> = (0..end).filter_map(|_| ahead.pop()).collect();
-            tp.max_pts = run.iter().fold(tp.max_pts, |m, r| m.max(r.1));
-            ahead.fill(timeline, len);
+            let end = run_end(&vr.ahead.samples.make_contiguous()[..avail], 0, remote);
+            let run: Vec<(Sample, i64, u32)> = (0..end).filter_map(|_| vr.ahead.pop()).collect();
+            vr.tp.max_pts = run.iter().fold(vr.tp.max_pts, |m, r| m.max(r.1));
+            vr.ahead.fill(&vr.timeline, len);
             let base = run[0].0.offset;
             let last = &run[run.len() - 1].0;
             let n = usize::try_from(window_end(last).saturating_sub(base)).unwrap_or(0);
@@ -648,52 +808,68 @@ impl Pass<'_> {
                 .map_err(|e| read_error(head, &e))?;
             // Plus petit PTS après chaque échantillon de la série : suite de la série, puis
             // fenêtre restante.
-            let mut after = vec![ahead.min(); run.len()];
+            let mut after = vec![vr.ahead.min(); run.len()];
             for j in (0..run.len().saturating_sub(1)).rev() {
                 let next = run[j + 1].1;
                 after[j] = Some(after[j + 1].map_or(next, |m| m.min(next)));
             }
-            for ((s, pts), ahead_min) in run.iter().zip(after) {
-                self.sample_head(&mut tp, framer.as_mut(), s, *pts, ahead_min, base, &window)?;
+            for ((s, pts, period), ahead_min) in run.iter().zip(after) {
+                let at = HeadAt {
+                    s,
+                    pts: *pts,
+                    period: *period,
+                    ahead_min,
+                    base,
+                };
+                self.sample_head(&mut vr.tp, vr.framer.as_mut(), &at, &window)?;
                 if self.done.is_multiple_of(CHECK_EVERY) {
                     self.check()?;
-                    self.drain(&mut tp)?;
+                    self.drain(&mut vr.tp)?;
                 }
             }
-            self.drain(&mut tp)?;
-            self.step(&mut tp, false)?;
-            if tp.last_publish != tp.followed_at {
-                tp.followed_at = tp.last_publish;
-                self.follow(followers, Some(tp.max_pts.saturating_add(FOLLOW_LEAD)))?;
+            self.drain(&mut vr.tp)?;
+            self.step(&mut vr.tp, false)?;
+            if vr.tp.last_publish != vr.tp.followed_at {
+                vr.tp.followed_at = vr.tp.last_publish;
+                self.follow(followers, Some(vr.tp.max_pts.saturating_add(FOLLOW_LEAD)))?;
             }
         }
-        if let Some(rank) = ahead.beyond {
+        Ok(())
+    }
+
+    /// Fin de la piste vidéo de `vr` (tout traité) : coupe signalée, AU restantes résolues,
+    /// dernière publication.
+    fn finish_video(&mut self, vr: &mut VideoRun<'_>) -> Result<(), IndexError> {
+        let tp = &mut vr.tp;
+        if let Some(rank) = vr.ahead.beyond {
             let m = Message::new(
                 &MP4_SAMPLES_BEYOND_FILE,
                 Severity::Warning,
                 Family::File,
                 SUB_FAMILY,
             )
-            .param("track", Param::UInt(u64::from(conf.track_id)))
+            .param("track", Param::UInt(u64::from(tp.conf.track_id)))
             .param("sample", Param::UInt(rank + 1))
-            .param("announced", Param::UInt(tables.announced));
+            .param("announced", Param::UInt(vr.announced + vr.ahead.pushed));
             self.warn(m);
         }
-        framer.finish(&mut aus);
-        take_events(framer.as_mut(), &mut tp.events, &tp.spans, &mut evs);
+        let mut aus = Vec::new();
+        let mut evs = Vec::new();
+        vr.framer.finish(&mut aus);
+        take_events(vr.framer.as_mut(), &mut tp.events, &tp.spans, &mut evs);
         tp.add_aus(&mut aus);
         let mut resolved = 0usize;
         while !tp.starts.is_empty() {
             tp.resolve_next(None);
             resolved += 1;
             if resolved.is_multiple_of(MAX_PENDING) {
-                self.step(&mut tp, false)?;
+                self.step(tp, false)?;
             }
         }
         let added = tp.builder.resolved();
         tp.events.finish(added);
-        tp.events.report_lost(framer.dropped_events());
-        self.step(&mut tp, true)?;
+        tp.events.report_lost(vr.framer.dropped_events());
+        self.step(tp, true)?;
         Ok(())
     }
 
@@ -708,12 +884,14 @@ impl Pass<'_> {
             if f.reported {
                 continue;
             }
+            // fMP4 : une piste qui devance trop la vidéo est vidée sans attendre (mémoire bornée).
+            let limit = limit.filter(|_| f.ahead.backlog() <= FOLLOW_BACKLOG);
             loop {
                 self.check()?;
                 let units = f.take(limit, FOLLOW_BATCH);
                 let n = units.len();
-                let (seg, horizon) = f.marks();
-                if n == 0 && seg.is_none() && horizon.is_none() {
+                let (segs, horizon) = f.marks();
+                if n == 0 && segs.is_empty() && horizon.is_none() {
                     break;
                 }
                 if let Some((k, false)) = f.went_back {
@@ -739,7 +917,7 @@ impl Pass<'_> {
                 self.done += n as u64;
                 self.index.store().put_units_with_segments(
                     units,
-                    seg.into_iter().collect(),
+                    segs,
                     horizon.map(|h| (f.row.pid, h)).into_iter().collect(),
                 )?;
                 self.index.advance(self.bytes_done());
@@ -758,7 +936,7 @@ impl Pass<'_> {
                     )
                     .param("track", Param::UInt(u64::from(f.row.pid)))
                     .param("sample", Param::UInt(rank + 1))
-                    .param("announced", Param::UInt(f.announced));
+                    .param("announced", Param::UInt(f.announced + f.ahead.pushed));
                     self.warn(m);
                 }
             }
@@ -766,21 +944,109 @@ impl Pass<'_> {
         Ok(())
     }
 
-    /// Tête de l'échantillon `s` (PTS `pts`) lue dans `window` (octets à partir de `base`),
-    /// poussée au découpeur ; AU rendues résolues.
-    #[allow(clippy::too_many_arguments)]
+    /// fMP4 : lit les fragments un à un (voir le module) ; verse leurs échantillons aux pistes
+    /// vidéo `runs` et aux autres pistes `followers` (repères `timelines`), publie la ligne de
+    /// chaque fragment, indexe ce qui est devenu traitable. Les constats de `ma-bmff` (coupes)
+    /// vont au flux de messages.
+    fn read_fragments(
+        &mut self,
+        reader: &mut FragmentReader,
+        runs: &mut [VideoRun<'_>],
+        followers: &mut [Follower<'_>],
+        timelines: &[Timeline],
+        heads: &BmffBytes<'_>,
+    ) -> Result<(), IndexError> {
+        let src = self.src;
+        let len = src.len();
+        let mut bytes = BmffBytes::new(src, self.cancel);
+        if src.locality() == Locality::Remote {
+            bytes = bytes.read_ahead(FRAGMENT_READ_AHEAD);
+        }
+        let limits = self.limits.clone();
+        let mut disc = self.disc.cursor();
+        let mut period = 0u32;
+        let mut from = 0u64;
+        let mut capped = false;
+        loop {
+            self.check()?;
+            let Some(frag) = reader
+                .next(&bytes, from, len, &limits, self.cancel)
+                .map_err(|e| read_error(&bytes, &e))?
+            else {
+                break;
+            };
+            for f in &frag.findings {
+                self.warn(finding_message(f));
+            }
+            let end = frag.range.end.min(len);
+            // Nouvelle période au 1er fragment dont la plage contient ou suit une discontinuité.
+            if disc.hit(end.saturating_sub(1)) && frag.index > 0 {
+                period += 1;
+            }
+            let row = fragment_row(&frag, period, runs, followers, timelines);
+            let chunk = frag.index.saturating_add(1);
+            for traf in &frag.trafs {
+                if let Some(vr) = runs
+                    .iter_mut()
+                    .find(|r| r.tp.conf.track_id == traf.track_id)
+                {
+                    vr.ahead.push_fragment(&traf.samples, period, chunk);
+                } else if let Some(f) = followers.iter_mut().find(|f| f.row.pid == traf.track_id) {
+                    f.ahead.push_fragment(&traf.samples, period, chunk);
+                }
+            }
+            if !self.fragments.push(row) && !capped {
+                capped = true;
+                let m = Message::new(
+                    &MP4_TOO_MANY_FRAGMENTS,
+                    Severity::Warning,
+                    Family::File,
+                    SUB_FAMILY,
+                )
+                .param("limit", Param::UInt(u64::from(self.fragments.cap())))
+                .at(frag.moof_offset);
+                self.warn(m);
+            }
+            self.frag_done = Some(end);
+            from = frag.range.end;
+            for vr in runs.iter_mut() {
+                self.pump(vr, heads, followers)?;
+            }
+            // Autres pistes : jusqu'à la vidéo la plus avancée (toutes sans vidéo).
+            let limit = runs
+                .iter()
+                .map(|r| r.tp.max_pts)
+                .max()
+                .map(|m| m.saturating_add(FOLLOW_LEAD));
+            self.follow(followers, limit)?;
+            self.index.advance(self.bytes_done());
+        }
+        if let Some(t) = reader.take_trailing() {
+            for f in &t.findings {
+                self.warn(finding_message(f));
+            }
+        }
+        Ok(())
+    }
+
+    /// Tête de l'échantillon `at.s` lue dans `window` (octets à partir de `at.base`), poussée
+    /// au découpeur ; AU rendues résolues.
     fn sample_head(
         &mut self,
         tp: &mut TrackPass<'_>,
         framer: &mut dyn AuFramer,
-        s: &Sample,
-        pts: i64,
-        ahead_min: Option<i64>,
-        base: u64,
+        at: &HeadAt<'_>,
         window: &[u8],
     ) -> Result<(), IndexError> {
+        let HeadAt {
+            s,
+            pts,
+            period,
+            ahead_min,
+            base,
+        } = *at;
         let k = tp.next_rank();
-        let sample = tp.sample(k, s);
+        let sample = tp.sample(k, s, period);
         let entry = tp.conf.entry(s.entry).filter(|_| s.entry <= 0xFFFF);
         let params = entry.is_some_and(|e| !e.params.is_empty());
         // Attente bornée (S4) : au plafond, les plus anciens sont résolus sans AU.
@@ -864,28 +1130,113 @@ impl Pass<'_> {
     }
 }
 
+// Secondes d'une ligne (affichage) : instants de 90 kHz exacts en `f64` jusqu'à 2^53 ticks.
+#[allow(clippy::cast_precision_loss)]
+/// Ligne de la liste des fragments pour `frag`, de période `period` ; calculée avant que ses
+/// échantillons soient versés aux pistes (rang de la 1re image).
+fn fragment_row(
+    frag: &Fragment,
+    period: u32,
+    runs: &[VideoRun<'_>],
+    followers: &[Follower<'_>],
+    timelines: &[Timeline],
+) -> FragmentRow {
+    let traf_of = |id: u32| {
+        frag.trafs
+            .iter()
+            .find(|t| t.track_id == id && !t.samples.is_empty())
+    };
+    // Piste de référence : 1re vidéo lue présente, sinon 1re piste connue présente.
+    let reference = runs
+        .iter()
+        .find_map(|r| traf_of(r.tp.conf.track_id).map(|t| (t, r.timeline)))
+        .or_else(|| {
+            frag.trafs
+                .iter()
+                .filter(|t| !t.samples.is_empty())
+                .find_map(|t| {
+                    followers
+                        .iter()
+                        .position(|f| f.row.pid == t.track_id)
+                        .and_then(|k| timelines.get(k))
+                        .map(|tl| (t, *tl))
+                })
+        });
+    let (start_s, duration_s) = reference.map_or((None, None), |(t, tl)| {
+        let start = t
+            .samples
+            .iter()
+            .map(|s| tl.common(s.dts, s.cts_offset))
+            .min();
+        let first = t.samples.iter().map(|s| s.dts).min().unwrap_or(0);
+        let end = t
+            .samples
+            .iter()
+            .map(|s| s.dts.saturating_add(u64::from(s.duration)))
+            .max()
+            .unwrap_or(first);
+        let ticks = |v: i64| v as f64 / 90_000.0;
+        (
+            start.map(ticks),
+            Some(ticks(tl.duration_common(first, end))),
+        )
+    });
+    let first_frame = runs.first().and_then(|r| {
+        traf_of(r.tp.conf.track_id)?;
+        if r.ahead.ended {
+            return None;
+        }
+        u32::try_from(r.tables_total + r.ahead.pushed).ok()
+    });
+    FragmentRow {
+        index: frag.index,
+        range: frag.range.clone(),
+        moof_offset: frag.moof_offset,
+        sequence: frag.sequence,
+        period,
+        tracks: frag.trafs.iter().map(|t| t.track_id).collect(),
+        start_s,
+        duration_s,
+        samples: u32::try_from(frag.trafs.iter().map(|t| t.samples.len()).sum::<usize>())
+            .unwrap_or(u32::MAX),
+        emsg: u32::try_from(frag.emsg.len()).unwrap_or(u32::MAX),
+        first_frame,
+    }
+}
+
+/// Réglages de la passe : syntaxe, bornes de `ma-bmff`, discontinuités, liste des fragments.
+struct PassSettings {
+    syntax: SyntaxLevel,
+    limits: Limits,
+    disc: Arc<Discontinuities>,
+    fragments: Arc<FragmentList>,
+    fragmented: bool,
+}
+
 /// Passe d'indexation (voir le module) ; les messages vont dans `Store::message_sink()` (ceux
 /// de la syntaxe dans l'analyse `syntax_run`, close ici).
-#[allow(clippy::too_many_arguments)]
 fn run(
     io: &BlockCache<Source>,
     head: Vec<u8>,
     health: &SourceHealth,
     index: &BmffIndex,
     cancel: &AtomicBool,
-    syntax: SyntaxLevel,
     syntax_run: Result<Option<RunId>, StoreError>,
-    limits: Limits,
+    settings: PassSettings,
 ) -> Result<(), IndexError> {
     let mut pass = Pass {
         src: io.source(),
         index,
         cancel,
-        syntax,
+        syntax: settings.syntax,
         sinks: Sinks::new(index.store(), syntax_run?),
-        limits,
+        limits: settings.limits,
         total: 0,
         done: 0,
+        frag_done: None,
+        disc: settings.disc,
+        fragments: settings.fragments,
+        fragmented: settings.fragmented,
     };
     let r = index_all(&mut pass, head, health);
     if let Err(e) = &r {
@@ -901,12 +1252,13 @@ fn run(
 }
 
 /// Lit le 1er `moov` de premier niveau en entier (gardé dans `bytes`), sauf au-delà de
-/// `Limits::max_box_bytes` (`mp4-box-read-limit`).
+/// `Limits::max_box_bytes` (`mp4-box-read-limit`) ; rend son offset et sa fin (`None` sans
+/// `moov`).
 fn fetch_moov(
     pass: &mut Pass<'_>,
     bytes: &mut BmffBytes<'_>,
     limits: &Limits,
-) -> Result<(), IndexError> {
+) -> Result<Option<(u64, u64)>, IndexError> {
     let moov = find_moov(bytes, limits).map_err(|e| read_error(bytes, &e))?;
     if let Some((at, size)) = moov {
         if size <= limits.max_box_bytes {
@@ -925,7 +1277,30 @@ fn fetch_moov(
             pass.warn(m);
         }
     }
-    Ok(())
+    Ok(moov.map(|(at, size)| (at, at.saturating_add(size))))
+}
+
+/// Le `moov` `[at, end)` a une fille `mvex` (film fragmenté) : en-têtes de ses filles seuls, au
+/// plus `Limits::max_boxes`.
+fn has_mvex(
+    bytes: &BmffBytes<'_>,
+    (at, end): (u64, u64),
+    limits: &Limits,
+) -> Result<bool, ReadError> {
+    let mut pos = at.saturating_add(8);
+    for _ in 0..limits.max_boxes {
+        let Some(h) = ma_bmff::read_header(bytes, pos, end)? else {
+            break;
+        };
+        if &h.kind == b"mvex" {
+            return Ok(true);
+        }
+        if h.size < u64::from(h.header_len) {
+            break;
+        }
+        pos = pos.saturating_add(h.size);
+    }
+    Ok(false)
 }
 
 /// Avertissement d'une piste vidéo chiffrée (schéma de sa 1re entrée protégée).
@@ -948,29 +1323,51 @@ fn encrypted_message(track: &Track) -> Message {
 /// Piste vidéo à indexer : piste, configuration, tables.
 type VideoPlan = (Track, Arc<TrackConf>, SampleTables);
 
-/// Film et pistes lus (étapes 1 et 2 du module) : timescale du film, vidéos, autres pistes.
-type MoviePlan = (u32, Vec<VideoPlan>, Vec<OtherPlan>);
+/// Film et pistes lus (étapes 1 et 2 du module) : timescale du film, vidéos, autres pistes,
+/// lecteur des fragments d'un film fragmenté (`mvex`).
+type MoviePlan = (u32, Vec<VideoPlan>, Vec<OtherPlan>, Option<FragmentReader>);
+
+/// Arbre et film (étapes 1 et 2 du module), constats versés au flux de messages ; `moov` gardé
+/// dans `bytes`. Film fragmenté : arbre lu jusqu'au `moov` seulement, les fragments sont lus
+/// ensuite, un à un (sinon tous les en-têtes du fichier avant la 1re image).
+fn read_film(
+    pass: &mut Pass<'_>,
+    bytes: &mut BmffBytes<'_>,
+    limits: &Limits,
+) -> Result<(ma_bmff::BoxTree, ma_bmff::Movie), IndexError> {
+    let len = pass.src.len();
+    let moov = fetch_moov(pass, bytes, limits)?;
+    // Forme fragmentée vue dans la tête, sinon `mvex` dans le `moov` (plus grand que la tête).
+    if let Some(m) = moov
+        && !pass.fragmented
+    {
+        pass.fragmented = has_mvex(bytes, m, limits).map_err(|e| read_error(bytes, &e))?;
+    }
+    let tree_end = moov
+        .filter(|_| pass.fragmented)
+        .map_or(len, |m| m.1)
+        .min(len);
+    let tree =
+        read_tree(&*bytes, 0..tree_end, limits, pass.cancel).map_err(|e| read_error(bytes, &e))?;
+    for f in &tree.findings {
+        pass.warn(finding_message(f));
+    }
+    let movie =
+        parse_movie(&*bytes, &tree, limits, pass.cancel).map_err(|e| read_error(bytes, &e))?;
+    for f in &movie.findings {
+        pass.warn(finding_message(f));
+    }
+    Ok((tree, movie))
+}
 
 /// Film, tables des pistes vidéo et des autres pistes (étapes 1 et 2 du module) ; les octets du
 /// `moov` sont lâchés au retour. Un `track_ID` déjà pris écarte la piste (S5), quelle qu'elle
 /// soit ; un film sans vidéo lue s'ouvre quand même (`mp4-no-video`, information).
 fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError> {
-    let src = pass.src;
-    let len = src.len();
     let limits = pass.limits.clone();
-    let mut bytes = BmffBytes::new(src, pass.cancel);
+    let mut bytes = BmffBytes::new(pass.src, pass.cancel);
     bytes.keep(0, head.to_vec());
-    fetch_moov(pass, &mut bytes, &limits)?;
-    let tree =
-        read_tree(&bytes, 0..len, &limits, pass.cancel).map_err(|e| read_error(&bytes, &e))?;
-    for f in &tree.findings {
-        pass.warn(finding_message(f));
-    }
-    let movie =
-        parse_movie(&bytes, &tree, &limits, pass.cancel).map_err(|e| read_error(&bytes, &e))?;
-    for f in &movie.findings {
-        pass.warn(finding_message(f));
-    }
+    let (tree, movie) = read_film(pass, &mut bytes, &limits)?;
     let mut budget = SampleBudget::new(&limits);
     let mut plans: Vec<VideoPlan> = Vec::new();
     let mut others: Vec<OtherPlan> = Vec::new();
@@ -1059,13 +1456,17 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
                 .param("tracks", Param::UInt(others.len() as u64)),
         );
     }
-    Ok((movie.timescale, plans, others))
+    let fragments = movie
+        .extends
+        .is_some()
+        .then(|| FragmentReader::new(Some(&movie)));
+    Ok((movie.timescale, plans, others, fragments))
 }
 
 fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Result<(), IndexError> {
     let src = pass.src;
     let len = src.len();
-    let (timescale, plans, others) = read_movie(pass, &head)?;
+    let (timescale, plans, others, fragments) = read_movie(pass, &head)?;
     pass.total = plans.iter().map(|p| p.2.bound()).sum::<u64>()
         + others.iter().map(|o| o.tables.bound()).sum::<u64>();
     if !others.is_empty() {
@@ -1077,16 +1478,44 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
     for p in &plans {
         pass.index.add_track(Arc::clone(&p.1));
     }
+    let fragmented = fragments.is_some();
+    pass.fragmented = fragmented;
     let mut followers: Vec<Follower<'_>> = others
         .iter()
-        .map(|o| Follower::new(o, timescale, len))
+        .map(|o| {
+            let f = Follower::new(o, timescale, len);
+            if fragmented { f.fragmented() } else { f }
+        })
         .collect();
     // Têtes : la tête de la ressource seule reste gardée.
     let mut heads = BmffBytes::new(src, pass.cancel);
     heads.keep(0, head);
-    for (track, conf, tables) in &plans {
-        let timeline = Timeline::of(track, timescale);
-        pass.track(conf, tables, &timeline, &heads, &mut followers)?;
+    if let Some(mut reader) = fragments {
+        // fMP4 : toutes les pistes avancent ensemble, fragment par fragment.
+        let mut runs: Vec<VideoRun<'_>> = plans
+            .iter()
+            .map(|(track, conf, tables)| {
+                pass.video_run(conf, tables, Timeline::of(track, timescale), true)
+            })
+            .collect();
+        let timelines: Vec<Timeline> = others
+            .iter()
+            .map(|o| Timeline::of(&o.track, timescale))
+            .collect();
+        pass.read_fragments(&mut reader, &mut runs, &mut followers, &timelines, &heads)?;
+        for vr in &mut runs {
+            vr.ahead.close();
+            pass.pump(vr, &heads, &mut followers)?;
+            pass.finish_video(vr)?;
+        }
+        for f in &mut followers {
+            f.ahead.close();
+        }
+    } else {
+        for (track, conf, tables) in &plans {
+            let timeline = Timeline::of(track, timescale);
+            pass.track(conf, tables, timeline, &heads, &mut followers)?;
+        }
     }
     pass.follow(&mut followers, None)?;
     pass.sinks.flush()?;
@@ -1121,6 +1550,7 @@ pub struct BmffMedia {
     background: Arc<dyn ReadAt>,
     /// Segments et décomptes des pistes lus par l'alignement.
     facts: ma_align::FactsCache,
+    fragments: Arc<FragmentList>,
 }
 
 impl BmffMedia {
@@ -1151,13 +1581,20 @@ impl BmffMedia {
             Arc::clone(&cancel),
             Arc::clone(&health),
         );
-        let limits = reader.limits.clone();
+        let fragments = Arc::new(FragmentList::with_cap(reader.max_fragments));
+        let settings = PassSettings {
+            syntax,
+            limits: reader.limits.clone(),
+            disc: Discontinuities::empty(),
+            fragments: Arc::clone(&fragments),
+            fragmented: kind == BmffKind::Fragmented,
+        };
         let head = input.head;
         let spawned = std::thread::Builder::new()
             .name("ma-index".into())
             .spawn(move || {
                 let _ended = PassEnd(&c);
-                run(&i, head, &h, &c, &flag, syntax, syntax_run, limits)
+                run(&i, head, &h, &c, &flag, syntax_run, settings)
             });
         let worker = match spawned {
             Ok(t) => Worker {
@@ -1183,7 +1620,15 @@ impl BmffMedia {
             closed: AtomicBool::new(false),
             background: background(reader.background_reader.as_ref(), direct),
             facts: ma_align::FactsCache::default(),
+            fragments,
         }
+    }
+
+    /// Liste des fragments d'un MP4 fragmenté (vide pour un autre fichier), lisible pendant
+    /// l'indexation.
+    #[must_use]
+    pub fn fragments(&self) -> Arc<FragmentList> {
+        Arc::clone(&self.fragments)
     }
 
     /// Index du fichier.

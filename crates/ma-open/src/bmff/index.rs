@@ -1,4 +1,4 @@
-//! Index d'un fichier BMFF non fragmenté, construit **à partir des tables** (PERF.MP4.OPEN.01) :
+//! Index d'un fichier BMFF, construit **à partir des tables** (PERF.MP4.OPEN.01) ou des fragments :
 //! une table d'images ([`FrameIndex`], ligne de détail [`BmffSample`]) par piste vidéo, publiée
 //! pendant l'indexation, détail en base (`Store::put_frames`, piste = `track_ID`).
 //!
@@ -67,9 +67,9 @@ pub struct BmffSample {
     /// Temps de décodage, en timescale de la piste.
     pub dts_raw: i64,
     pub cts_offset: i32,
-    /// Période (0 pour un fichier non fragmenté).
+    /// Période (0 pour un fichier ; discontinuités d'une source segmentée).
     pub period: u32,
-    /// Morceau (`stco`) ou fragment de l'échantillon, à partir de 1.
+    /// Morceau (`stco`) ou fragment (rang dans le fichier) de l'échantillon, à partir de 1.
     pub chunk_or_fragment: u32,
     pub flags: u32,
 }

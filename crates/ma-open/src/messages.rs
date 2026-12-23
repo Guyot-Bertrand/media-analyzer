@@ -310,6 +310,13 @@ pub(crate) const MP4_TRACK_ORDER: MsgDef = MsgDef {
     params: &["track", "sample", "window"],
 };
 
+/// Avertissement : liste des fragments d'un MP4 fragmenté arrêtée à `limit` lignes (borne
+/// mémoire) ; l'indexation des fragments suivants continue.
+pub(crate) const MP4_TOO_MANY_FRAGMENTS: MsgDef = MsgDef {
+    id: "mp4-too-many-fragments",
+    params: &["limit"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -356,6 +363,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_TRACK_ID_DUPLICATE,
     MP4_NO_VIDEO,
     MP4_TRACK_ORDER,
+    MP4_TOO_MANY_FRAGMENTS,
 ];
 
 #[cfg(test)]

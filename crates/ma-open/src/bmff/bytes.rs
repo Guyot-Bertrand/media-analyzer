@@ -1,7 +1,9 @@
 //! [`ma_bmff::ByteSource`] sur une source de `ma-io` ([`ReadAt`]) : lectures annulables, pièces
 //! déjà lues gardées en mémoire (tête de la ressource, en-têtes du premier niveau, `moov`), pour
 //! que la lecture de l'arbre et des tables ne refasse aucune lecture (une requête par lecture sur
-//! une ressource HTTP).
+//! une ressource HTTP). Lecture anticipée par blocs en option ([`BmffBytes::read_ahead`]) : les
+//! en-têtes successifs d'un fichier fragmenté (`styp`, `sidx`, `moof`, en-tête du `mdat`) tiennent
+//! alors en une requête par fragment.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +13,9 @@ use ma_io::{IoError, ReadAt};
 
 use crate::es_file::read_full;
 
+/// Lecture anticipée : taille de bloc, dernier bloc lu (offset, octets).
+type Block = (usize, Mutex<(u64, Vec<u8>)>);
+
 /// Source d'octets de l'indexation d'un fichier BMFF (voir le module).
 pub(crate) struct BmffBytes<'a> {
     src: &'a dyn ReadAt,
@@ -19,6 +24,8 @@ pub(crate) struct BmffBytes<'a> {
     pieces: Vec<(u64, Vec<u8>)>,
     /// Dernière erreur de la source, rendue à l'appelant ([`ReadError`] n'en garde que le genre).
     error: Mutex<Option<IoError>>,
+    /// Lecture anticipée : taille de bloc et dernier bloc lu (offset, octets).
+    ahead: Option<Block>,
 }
 
 impl<'a> BmffBytes<'a> {
@@ -28,7 +35,15 @@ impl<'a> BmffBytes<'a> {
             cancel,
             pieces: Vec::new(),
             error: Mutex::new(None),
+            ahead: None,
         }
+    }
+
+    /// Lit par blocs de `block` octets (au moins), le dernier gardé : une lecture plus courte
+    /// qu'un bloc hors du dernier bloc en lit un nouveau à partir de son offset.
+    pub(crate) fn read_ahead(mut self, block: usize) -> BmffBytes<'a> {
+        self.ahead = Some((block, Mutex::new((0, Vec::new()))));
+        self
     }
 
     /// Garde `bytes`, lus à `offset`.
@@ -86,6 +101,30 @@ impl ByteSource for BmffBytes<'_> {
             buf.copy_from_slice(&b[from..from + buf.len()]);
             return Ok(());
         }
+        if let Some((block, last)) = &self.ahead
+            && buf.len() < *block
+        {
+            let mut last = last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let covered = last.0 <= offset && end <= last.0.saturating_add(last.1.len() as u64);
+            if !covered {
+                let n = (*block as u64).min(self.src.len() - offset);
+                let mut b = vec![0u8; usize::try_from(n).map_err(|_| ReadError::Eof)?];
+                self.read_source(offset, &mut b)?;
+                *last = (offset, b);
+            }
+            let from = usize::try_from(offset - last.0).map_err(|_| ReadError::Eof)?;
+            buf.copy_from_slice(&last.1[from..from + buf.len()]);
+            return Ok(());
+        }
+        self.read_source(offset, buf)
+    }
+}
+
+impl BmffBytes<'_> {
+    /// Lecture de la source, erreur gardée pour [`Self::take_error`].
+    fn read_source(&self, offset: u64, buf: &mut [u8]) -> Result<(), ReadError> {
         read_full(self.src, offset, buf).map_err(|e| {
             let kind = match &e {
                 IoError::Truncated { .. } => std::io::ErrorKind::UnexpectedEof,
@@ -123,5 +162,28 @@ mod tests {
         assert_eq!(b.read_at(254, &mut buf), Err(ReadError::Eof));
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(b.read_at(12, &mut buf), Err(ReadError::Cancelled));
+    }
+
+    #[test]
+    fn read_ahead_serves_neighbouring_reads_from_one_block() {
+        let data: Vec<u8> = (0..=255).collect();
+        let mem = MemSource::new(data);
+        let cancel = AtomicBool::new(false);
+        let b = BmffBytes::new(&mem, &cancel).read_ahead(64);
+        let mut buf = [0u8; 8];
+        b.read_at(10, &mut buf).unwrap();
+        b.read_at(60, &mut buf).unwrap();
+        assert_eq!(buf, [60, 61, 62, 63, 64, 65, 66, 67]);
+        assert_eq!(mem.calls(), 1);
+        // Au-delà du bloc : un nouveau bloc, borné à la fin de la source.
+        b.read_at(70, &mut buf).unwrap();
+        assert_eq!(mem.calls(), 2);
+        b.read_at(250, &mut [0u8; 6]).unwrap();
+        assert_eq!(mem.calls(), 3);
+        // Lecture d'au moins un bloc : directe.
+        let mut big = [0u8; 100];
+        b.read_at(0, &mut big).unwrap();
+        assert_eq!(big[99], 99);
+        assert_eq!(mem.calls(), 4);
     }
 }

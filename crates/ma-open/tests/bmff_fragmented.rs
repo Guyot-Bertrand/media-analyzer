@@ -1,0 +1,529 @@
+//! MP4 fragmentés (M8b, Tâche 10) : index lu fragment par fragment, mêmes images et même
+//! alignement que le MP4 d'origine, liste des fragments (plages, `sequence_number`, 1re image),
+//! 1re image publiée sans attendre la fin, liste bornée.
+
+// Offsets et tailles de tests : bornés par construction (fichiers de quelques Mo).
+#![allow(clippy::cast_possible_truncation)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use ma_core::Codec;
+use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
+use ma_open::{
+    BmffMedia, BmffReader, FormatKind, FsResolver, Input, Launch, Location, MediaFile, OpenError,
+    OpenOptions, Registry,
+};
+use ma_store::{MessageFilter, PageFrom, Store, StoreOptions, StoredMessage, Workspace};
+use ma_testkit::bmff::{
+    DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
+    es_samples, top_level,
+};
+use ma_testkit::{annexb_units, corpus_file};
+
+/// Délai de garde des attentes.
+const WAIT: Duration = Duration::from_secs(60);
+
+fn workspace() -> Arc<Workspace> {
+    Arc::new(Workspace::temporary().unwrap())
+}
+
+fn store() -> Arc<Store> {
+    workspace().create_store(StoreOptions::default()).unwrap()
+}
+
+fn open_file(path: &Path) -> Box<dyn MediaFile> {
+    Registry::mvp_opts(OpenOptions {
+        syntax: Launch::WithIndex,
+        ..OpenOptions::default()
+    })
+    .open(
+        Location::File(path.to_path_buf()),
+        Arc::new(FsResolver),
+        &workspace(),
+        StoreOptions::default(),
+    )
+    .unwrap()
+}
+
+/// Fin de l'indexation (au plus `WAIT`).
+fn wait_end(m: &dyn MediaFile) -> Result<(), OpenError> {
+    let t0 = Instant::now();
+    loop {
+        if let Some(end) = m.index_end() {
+            return end;
+        }
+        assert!(t0.elapsed() < WAIT, "indexation sans fin");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn indexed(path: &Path) -> Box<dyn MediaFile> {
+    let m = open_file(path);
+    wait_end(&*m).unwrap();
+    m.store().flush().unwrap();
+    m
+}
+
+fn messages(m: &dyn MediaFile) -> Vec<StoredMessage> {
+    m.store().flush().unwrap();
+    m.store()
+        .messages(&MessageFilter::default(), PageFrom::Start, 100_000)
+        .unwrap()
+}
+
+/// Fichier en mémoire, local ; les lectures qui dépassent `gate` attendent la levée de la
+/// barrière.
+#[derive(Debug)]
+struct Gated {
+    data: Vec<u8>,
+    gate: AtomicU64,
+}
+
+impl ReadAt for Gated {
+    fn len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        let t0 = Instant::now();
+        while offset + buf.len() as u64 > self.gate.load(Ordering::SeqCst) {
+            assert!(t0.elapsed() < WAIT, "barrière jamais levée");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let from = (offset as usize).min(self.data.len());
+        let n = buf.len().min(self.data.len() - from);
+        buf[..n].copy_from_slice(&self.data[from..from + n]);
+        Ok(n)
+    }
+}
+
+impl SourceImpl for Gated {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        Ok(())
+    }
+
+    fn locality(&self) -> Locality {
+        Locality::Local
+    }
+}
+
+/// Ouverture directe par `reader` d'un fichier en mémoire à barrière.
+fn open_gated(src: &Arc<Gated>, reader: &BmffReader) -> BmffMedia {
+    open_gated_head(src, reader, 64 << 10)
+}
+
+/// [`open_gated`], tête de `head` octets.
+fn open_gated_head(src: &Arc<Gated>, reader: &BmffReader, head: usize) -> BmffMedia {
+    let input = Input {
+        location: Location::File("gated.mp4".into()),
+        source: Source::Http(Arc::clone(src) as Arc<dyn SourceImpl>),
+        head: src.data[..head.min(src.data.len())].to_vec(),
+        resolver: Arc::new(FsResolver),
+        workspace: None,
+    };
+    reader.open_media(input, store()).unwrap()
+}
+
+/// `es_h264` aux unités coupées à 200 octets (le découpeur ne lit que les en-têtes).
+fn short_h264() -> Vec<u8> {
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let mut short = Vec::new();
+    for (_, u) in annexb_units(&es, true) {
+        short.extend([0, 0, 0, 1]);
+        short.extend(&u[..u.len().min(200)]);
+    }
+    short
+}
+
+/// fMP4 : vidéo (piste 1, `frames` images de `short_h264` répété, 40 ms) et, si `audio`, AAC
+/// (piste 2, 48 kHz, une trame de 1 920 ticks, 40 ms, par image),
+/// `per_fragment` échantillons de chaque piste par fragment, `styp` devant chaque fragment.
+fn fmp4(frames: usize, per_fragment: u32, audio: bool) -> Vec<u8> {
+    let es = short_h264();
+    let (config, base) = es_samples(&es, Codec::H264, 4, 3600);
+    // Images répétées par cycles entiers de `es_h264` (GOP fermés).
+    let samples: Vec<SampleSpec> = base.iter().cycle().take(frames).cloned().collect();
+    let mut tracks = vec![TrackSpec {
+        track_id: 1,
+        handler: *b"vide",
+        timescale: 90_000,
+        language: *b"und",
+        entries: vec![SampleEntrySpec::Avc {
+            config,
+            width: 1280,
+            height: 720,
+        }],
+        samples,
+        edits: Vec::new(),
+        length_size: 4,
+    }];
+    if audio {
+        tracks.push(TrackSpec {
+            track_id: 2,
+            handler: *b"soun",
+            timescale: 48_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Mp4a {
+                esds: aac_esds(&[0x11, 0x90]),
+                rate: 48_000,
+                channels: 2,
+                qt_version: 0,
+            }],
+            samples: vec![
+                SampleSpec {
+                    data: vec![0; 16],
+                    duration: 1920,
+                    cts: 0,
+                    sync: true,
+                    entry: 1,
+                };
+                frames
+            ],
+            edits: Vec::new(),
+            length_size: 0,
+        });
+    }
+    build(&Mp4Spec {
+        ftyp: Some((*b"iso6", vec![*b"iso6", *b"cmfc"])),
+        movie_timescale: 1000,
+        tracks,
+        layout: Layout::Fragmented {
+            samples_per_fragment: per_fragment,
+            sidx: false,
+            styp: Some(vec![*b"msdh", *b"msix"]),
+            tfdt: true,
+            one_track_per_fragment: false,
+            defaults_in: DefaultsIn::Trun,
+        },
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    })
+}
+
+fn video(m: &dyn MediaFile) -> u32 {
+    m.videos().first().expect("une vidéo").id
+}
+
+#[ma_trace::covers("MP4.OPEN.01")]
+#[ma_trace::covers("MP4.PARSE.03")]
+#[test]
+fn fmp4_frames_equal_plain_mp4() {
+    let frag = indexed(&corpus_file("fmp4_ref"));
+    let plain = indexed(&corpus_file("mp4_h264_aac"));
+    assert!(matches!(
+        frag.format(),
+        FormatKind::Bmff(ma_open::BmffKind::Fragmented)
+    ));
+    let (a, b) = (
+        frag.source(video(&*frag)).unwrap(),
+        plain.source(video(&*plain)).unwrap(),
+    );
+    assert_eq!(a.len(), 250);
+    assert_eq!(a.len(), b.len());
+    for d in 0..a.len() {
+        let (x, y) = (a.entry(d).unwrap(), b.entry(d).unwrap());
+        assert_eq!(x.pts, y.pts, "image {d}");
+        assert_eq!(x.pres_idx, y.pres_idx, "image {d}");
+        assert_eq!(x.picture, y.picture, "image {d}");
+        assert_eq!(x.rap, y.rap, "image {d}");
+        // Mêmes octets d'AU (jeux insérés devant les points d'accès compris).
+        let (mut au_frag, mut au_plain) = (Vec::new(), Vec::new());
+        a.read_au(d, &mut au_frag).unwrap();
+        b.read_au(d, &mut au_plain).unwrap();
+        assert_eq!(au_frag, au_plain, "image {d}");
+    }
+    assert!(frag.progress().complete);
+}
+
+#[ma_trace::covers("MP4.ALIGN.01")]
+#[test]
+fn fmp4_alignment_equals_mp4() {
+    let frag = indexed(&corpus_file("fmp4_ref"));
+    let plain = indexed(&corpus_file("mp4_h264_aac"));
+    let (vf, vp) = (video(&*frag), video(&*plain));
+    let n = frag.source(vf).unwrap().len();
+    let key = |al: &ma_core::Alignment| {
+        al.tracks
+            .iter()
+            .map(|t| {
+                let units: Vec<(Option<i64>, Option<u32>)> =
+                    t.units.iter().map(|u| (u.time, u.duration)).collect();
+                (t.pid, t.status.clone(), units)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut seen = 0;
+    for p in 0..n {
+        let (a, b) = (
+            frag.alignment(vf, p).unwrap(),
+            plain.alignment(vp, p).unwrap(),
+        );
+        assert_eq!((a.time, a.duration), (b.time, b.duration), "image {p}");
+        assert_eq!(key(&a), key(&b), "image {p}");
+        seen += a.tracks.iter().map(|t| t.units.len()).sum::<usize>();
+    }
+    assert!(seen > 0, "aucune unité alignée");
+}
+
+#[ma_trace::covers("MP4.PARSE.03")]
+#[test]
+fn fragment_rows_ranges() {
+    // Corpus : un `moof` par image-clé, `sidx` en tête du 1er fragment, `mfra` en fin.
+    let bytes = std::fs::read(corpus_file("fmp4_ref")).unwrap();
+    let src = Arc::new(Gated {
+        data: bytes.clone(),
+        gate: AtomicU64::new(u64::MAX),
+    });
+    let m = open_gated(&src, &BmffReader::default());
+    wait_end(&m).unwrap();
+    let list = m.fragments();
+    let top = top_level(&bytes);
+    let moofs: Vec<_> = top.iter().filter(|b| &b.1 == b"moof").collect();
+    assert_eq!(list.len() as usize, moofs.len());
+    let rows = list.rows(0, u32::MAX);
+    assert_eq!(rows.len(), moofs.len());
+    let moov_end = top
+        .iter()
+        .find(|b| &b.1 == b"moov")
+        .map(|b| (b.0 + b.2) as u64)
+        .unwrap();
+    assert_eq!(rows[0].range.start, moov_end);
+    let mut last_first = None;
+    for (i, (r, moof)) in rows.iter().zip(&moofs).enumerate() {
+        assert_eq!(r.index, i as u32);
+        assert_eq!(r.moof_offset, moof.0 as u64);
+        assert_eq!(r.sequence, Some(i as u32 + 1));
+        assert_eq!(r.period, 0);
+        let mdat = top.iter().find(|b| b.0 == moof.0 + moof.2).unwrap();
+        assert_eq!(&mdat.1, b"mdat");
+        assert_eq!(r.range.end, (mdat.0 + mdat.2) as u64);
+        if let Some(next) = rows.get(i + 1) {
+            assert_eq!(next.range.start, r.range.end, "fragment {i}");
+        }
+        assert_eq!(r.tracks, [1, 2]);
+        // 1re image : 0 au 1er fragment, croissante, et c'est un point d'accès (un `moof` par
+        // image-clé).
+        let first = r.first_frame.expect("une image");
+        assert!(last_first.is_none_or(|l| first > l), "fragment {i}");
+        assert_eq!(i == 0, first == 0);
+        let src = m.source(1).unwrap();
+        assert_ne!(
+            src.entry(first).unwrap().rap,
+            ma_core::RapKind::None,
+            "fragment {i}"
+        );
+        last_first = Some(first);
+        assert!(r.samples > 0);
+        assert!(r.start_s.is_some() && r.duration_s.is_some_and(|d| d > 0.0));
+        assert_eq!(r.emsg, 0);
+        // `locate` : le `moof` et le dernier octet du fragment.
+        assert_eq!(list.locate(r.moof_offset), Some(i as u32));
+        assert_eq!(list.locate(r.range.end - 1), Some(i as u32));
+    }
+    // 1re image d'un fragment = images vidéo des fragments précédents : fichier construit,
+    // 10 images (et 10 trames) par fragment.
+    let bytes = fmp4(100, 10, true);
+    let src = Arc::new(Gated {
+        data: bytes.clone(),
+        gate: AtomicU64::new(u64::MAX),
+    });
+    let m = open_gated(&src, &BmffReader::default());
+    wait_end(&m).unwrap();
+    let list = m.fragments();
+    assert_eq!(list.len(), 10);
+    let rows = list.rows(2, 3);
+    assert_eq!(rows.len(), 3);
+    for (k, r) in (2u32..).zip(&rows) {
+        assert_eq!(r.index, k);
+        assert_eq!(r.sequence, Some(k + 1));
+        assert_eq!(r.samples, 20);
+        assert_eq!(r.first_frame, Some(k * 10));
+        assert_eq!(r.tracks, [1, 2]);
+        // 10 images de 40 ms.
+        let start = r.start_s.unwrap();
+        assert!((start - f64::from(k) * 0.4).abs() < 1e-6, "{start}");
+        assert!((r.duration_s.unwrap() - 0.4).abs() < 1e-6);
+    }
+    assert!(list.rows(9, 10).len() == 1 && list.rows(10, 1).is_empty());
+    assert_eq!(list.locate(0), None, "`ftyp` hors de tout fragment");
+    assert_eq!(
+        m.source(1).unwrap().len(),
+        100,
+        "toutes les images indexées"
+    );
+}
+
+#[test]
+fn fmp4_first_frame_before_end() {
+    let bytes = std::fs::read(corpus_file("fmp4_ref")).unwrap();
+    let moofs: Vec<usize> = top_level(&bytes)
+        .iter()
+        .filter(|b| &b.1 == b"moof")
+        .map(|b| b.0)
+        .collect();
+    // Lectures arrêtées au 5e fragment.
+    let src = Arc::new(Gated {
+        data: bytes,
+        gate: AtomicU64::new(moofs[4] as u64),
+    });
+    let m = open_gated(&src, &BmffReader::default());
+    m.wait_first_frame().unwrap();
+    let published = m.source(1).unwrap().len();
+    assert!(published > 0 && published < 250, "{published} images");
+    assert!(!m.progress().complete);
+    assert!(m.index_end().is_none());
+    assert!(m.fragments().len() < 5);
+    src.gate.store(u64::MAX, Ordering::SeqCst);
+    wait_end(&m).unwrap();
+    assert_eq!(m.source(1).unwrap().len(), 250);
+}
+
+/// Point d'attention 5 : 40 000 fragments d'un échantillon ; la 1re image ne dépend pas du
+/// nombre de fragments.
+#[test]
+fn many_fragments_first_frame_early() {
+    let bytes = fmp4(40_000, 1, false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("many.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    drop(bytes);
+    let t0 = Instant::now();
+    let m = open_file(&path);
+    m.wait_first_frame().unwrap();
+    let first = t0.elapsed();
+    assert!(m.index_end().is_none(), "indexation déjà finie");
+    assert!(first < Duration::from_secs(1), "1re image en {first:?}");
+    wait_end(&*m).unwrap();
+    assert_eq!(m.source(1).unwrap().len(), 40_000);
+    m.close();
+    // Liste des fragments : ouverture directe (type concret).
+    let src = Arc::new(Gated {
+        data: std::fs::read(&path).unwrap(),
+        gate: AtomicU64::new(u64::MAX),
+    });
+    let m = open_gated(&src, &BmffReader::default());
+    wait_end(&m).unwrap();
+    assert_eq!(m.fragments().len(), 40_000);
+    let last = m.fragments().rows(39_999, 1);
+    assert_eq!(last[0].first_frame, Some(39_999));
+}
+
+#[test]
+fn fragments_beyond_cap_stop_listing() {
+    let bytes = fmp4(300, 10, true);
+    let src = Arc::new(Gated {
+        data: bytes,
+        gate: AtomicU64::new(u64::MAX),
+    });
+    let reader = BmffReader {
+        max_fragments: 12,
+        ..BmffReader::default()
+    };
+    let m = open_gated(&src, &reader);
+    wait_end(&m).unwrap();
+    // L'indexation continue, la liste ne grandit plus.
+    assert_eq!(m.source(1).unwrap().len(), 300);
+    assert_eq!(m.fragments().len(), 12);
+    let msgs = messages(&m);
+    let cut: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-too-many-fragments")
+        .collect();
+    assert_eq!(cut.len(), 1, "{msgs:?}");
+    assert_eq!(cut[0].severity, ma_core::Severity::Warning);
+    // Sans la borne : les 30 fragments.
+    let m = open_gated(
+        &Arc::new(Gated {
+            data: fmp4(300, 10, true),
+            gate: AtomicU64::new(u64::MAX),
+        }),
+        &BmffReader::default(),
+    );
+    wait_end(&m).unwrap();
+    assert_eq!(m.fragments().len(), 30);
+    assert!(
+        messages(&m)
+            .iter()
+            .all(|x| x.id != "mp4-too-many-fragments")
+    );
+}
+
+#[ma_trace::covers("MP4.PARSE.03")]
+#[test]
+fn emsg_counted_per_fragment() {
+    // `fmp4_emsg` : un `emsg` devant les fragments 2, 3 et 4 (rangs à partir de 0).
+    let bytes = std::fs::read(corpus_file("fmp4_emsg")).unwrap();
+    let src = Arc::new(Gated {
+        data: bytes,
+        gate: AtomicU64::new(u64::MAX),
+    });
+    let m = open_gated(&src, &BmffReader::default());
+    wait_end(&m).unwrap();
+    let rows = m.fragments().rows(0, u32::MAX);
+    assert!(rows.len() >= 5);
+    let emsg: Vec<u32> = rows.iter().map(|r| r.emsg).collect();
+    for (k, &n) in emsg.iter().enumerate() {
+        assert_eq!(n, u32::from((2..=4).contains(&k)), "{emsg:?}");
+    }
+    assert_eq!(m.source(1).unwrap().len(), 250);
+}
+
+/// fMP4 coupé au milieu du dernier `mdat` : les images d'avant la coupe restent, la coupe est
+/// signalée.
+#[test]
+fn truncated_fmp4_keeps_frames_before_the_cut() {
+    let mut bytes = fmp4(100, 10, true);
+    let last_mdat = top_level(&bytes)
+        .iter()
+        .rev()
+        .find(|b| &b.1 == b"mdat")
+        .map(|b| b.0)
+        .unwrap();
+    bytes.truncate(last_mdat + 8 + 40);
+    let src = Arc::new(Gated {
+        data: bytes,
+        gate: AtomicU64::new(u64::MAX),
+    });
+    let m = open_gated(&src, &BmffReader::default());
+    wait_end(&m).unwrap();
+    let n = m.source(1).unwrap().len();
+    assert!((90..100).contains(&n), "{n} images");
+    assert_eq!(m.fragments().len(), 10);
+    let msgs = messages(&m);
+    let cut: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-samples-beyond-file")
+        .collect();
+    assert!(!cut.is_empty(), "{msgs:?}");
+    assert!(cut.iter().all(|x| x.severity == ma_core::Severity::Warning));
+}
+
+/// `mvex` hors de la tête lue à l'ouverture (`moov` plus grand que la tête) : film fragmenté
+/// reconnu à la lecture du `moov` (arbre lu jusqu'au `moov` seulement : 1re image sans lire
+/// les fragments suivants), fragments lus.
+#[test]
+fn mvex_beyond_the_head_is_still_fragmented() {
+    let bytes = fmp4(100, 10, true);
+    let moofs: Vec<usize> = top_level(&bytes)
+        .iter()
+        .filter(|b| &b.1 == b"moof")
+        .map(|b| b.0)
+        .collect();
+    let src = Arc::new(Gated {
+        gate: AtomicU64::new(moofs[4] as u64),
+        data: bytes,
+    });
+    let m = open_gated_head(&src, &BmffReader::default(), 64);
+    assert_ne!(m.format(), FormatKind::Bmff(ma_open::BmffKind::Fragmented));
+    m.wait_first_frame().unwrap();
+    assert!(m.index_end().is_none());
+    src.gate.store(u64::MAX, Ordering::SeqCst);
+    wait_end(&m).unwrap();
+    assert_eq!(m.source(1).unwrap().len(), 100);
+    assert_eq!(m.fragments().len(), 10);
+}

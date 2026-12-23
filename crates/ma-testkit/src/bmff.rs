@@ -946,7 +946,7 @@ fn traf(
     first: usize,
     count: usize,
     data_offset: i32,
-    tfdt: bool,
+    tfdt: Option<u64>,
     mode: DefaultsIn,
 ) -> BoxBuf {
     let ss = &t.samples[first..first + count];
@@ -974,9 +974,9 @@ fn traf(
     }
     let mut traf = BoxBuf::new(*b"traf");
     traf.child(tfhd);
-    if tfdt {
+    if let Some(base) = tfdt {
         let mut b = BoxBuf::full(*b"tfdt", 1, 0);
-        b.u64(media_duration(&t.samples[..first]));
+        b.u64(base);
         traf.child(b);
     }
     let mut flags = 0x01;
@@ -1017,12 +1017,30 @@ fn traf(
     traf
 }
 
-/// `moof` et `mdat` d'une paire : `(piste, premier, nombre)` par `traf`.
+/// Temps de décodage cumulés de chaque piste (`[piste][rang]`, un de plus que d'échantillons) :
+/// calcul linéaire, un fichier de 40 000 fragments se construit vite.
+fn decode_starts(spec: &Mp4Spec) -> Vec<Vec<u64>> {
+    spec.tracks
+        .iter()
+        .map(|t| {
+            let mut acc = 0u64;
+            let mut v = vec![0];
+            v.extend(t.samples.iter().map(|s| {
+                acc += u64::from(s.duration);
+                acc
+            }));
+            v
+        })
+        .collect()
+}
+
+/// `moof` et `mdat` d'une paire : `(piste, premier, nombre)` par `traf` ; `tfdt` : temps de
+/// décodage cumulés de chaque piste (`tfdt[piste][rang]`), `None` sans `tfdt`.
 fn fragment(
     spec: &Mp4Spec,
     unit: &[(usize, usize, usize)],
     seq: usize,
-    tfdt: bool,
+    tfdt: Option<&[Vec<u64>]>,
     mode: DefaultsIn,
 ) -> (Vec<u8>, Vec<u8>) {
     let data: Vec<Vec<u8>> = unit
@@ -1040,7 +1058,8 @@ fn fragment(
         mfhd.u32(u32_of(seq + 1));
         moof.child(mfhd);
         for (&(t, first, n), &off) in unit.iter().zip(offsets) {
-            moof.child(traf(&spec.tracks[t], first, n, off, tfdt, mode));
+            let base = tfdt.map(|d| d[t][first]);
+            moof.child(traf(&spec.tracks[t], first, n, off, base, mode));
         }
         moof.finish()
     };
@@ -1165,8 +1184,15 @@ pub fn build(spec: &Mp4Spec) -> Vec<u8> {
                     units.push(present);
                 }
             }
+            let starts = decode_starts(spec);
             for (f, unit) in units.iter().enumerate() {
-                let (moof, mdat) = fragment(spec, unit, f, *tfdt, *defaults_in);
+                let (moof, mdat) = fragment(
+                    spec,
+                    unit,
+                    f,
+                    tfdt.then_some(starts.as_slice()),
+                    *defaults_in,
+                );
                 let emsgs: Vec<u8> = spec
                     .emsg
                     .iter()

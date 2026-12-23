@@ -16,11 +16,11 @@
 //!
 //! # Unités
 //!
-//! Une unité par échantillon, en ordre de décodage, lue dans les tables seules (aucun octet du
-//! `mdat`) : `offset` et `size` de l'échantillon, `time_kind = Pts`, `pts33` toujours absent
+//! Une unité par échantillon, en ordre de décodage, lue dans les tables ou les fragments seuls
+//! (aucun octet du `mdat`) : `offset` et `size` de l'échantillon, `time_kind = Pts`, `pts33` toujours absent
 //! (aucun instant n'est ramené à 33 bits, D2/F4), `raw_time` = instant brut dans le repère de la
 //! piste (liste d'édition appliquée, signé : une amorce AAC reste négative), `time` = instant dans
-//! l'horloge commune (`Timeline::common`), `seg` = période (0 pour un fichier non fragmenté),
+//! l'horloge commune (`Timeline::common`), `seg` = période (0 pour un fichier),
 //! durée (`Timeline::duration_common`) pour une trame audio seulement. Aucune unité n'est sans
 //! instant : l'alignement par période (`PeriodPicker`, sans borne en position) n'a jamais
 //! d'unité sans `time` à compter.
@@ -31,8 +31,8 @@
 //!
 //! # Segment et horizon
 //!
-//! Un segment de piste par période (`TrackSegment`, ancré à sa 1re unité : `anchor` = son
-//! instant, `anchor_raw33 = 0`, sans objet hors TS ; `lo`/`hi` bornes des instants ;
+//! Un segment de piste par période (`TrackSegment` ; en fMP4, chaque nouvelle période ouvre le
+//! sien), ancré à sa 1re unité : `anchor` = son instant, `anchor_raw33 = 0`, sans objet hors TS ; `lo`/`hi` bornes des instants ;
 //! `first_offset` = offset de la 1re unité ; `end_offset` ouvert, aucune époque PCR), renvoyé
 //! quand il change. L'horizon (`TrackHorizon`) est le plus petit instant des échantillons lus
 //! d'avance (fenêtre de [`super::media::AHEAD`] échantillons, comme l'ordre de présentation d'une
@@ -100,11 +100,13 @@ pub(crate) struct Follower<'t> {
     next_seq: u64,
     seg: Option<TrackSegment>,
     seg_changed: bool,
+    /// Segments de périodes closes pas encore rendus par [`Self::marks`].
+    closed: Vec<TrackSegment>,
     horizon: Option<TrackHorizon>,
     /// Fin de piste constatée (message de coupe émis une fois).
     pub(crate) reported: bool,
-    /// Période des échantillons (`seg` des unités, du segment et de l'horizon) : 0 pour un
-    /// fichier non fragmenté (les fragments la donneront).
+    /// Période du dernier échantillon rendu (`seg` des unités, du segment et de l'horizon) : 0
+    /// pour un fichier non fragmenté, celle de son fragment sinon.
     period: u32,
     /// Tables coupées par une limite (la piste s'arrête avant sa fin).
     truncated: bool,
@@ -126,6 +128,7 @@ impl<'t> Follower<'t> {
             next_seq: 0,
             seg: None,
             seg_changed: false,
+            closed: Vec::new(),
             horizon: None,
             reported: false,
             period: 0,
@@ -133,6 +136,12 @@ impl<'t> Follower<'t> {
             end: None,
             went_back: None,
         }
+    }
+
+    /// Piste d'un film fragmenté : ses échantillons viennent aussi des fragments.
+    pub(crate) fn fragmented(mut self) -> Follower<'t> {
+        self.ahead = self.ahead.open();
+        self
     }
 
     /// Fin de la dernière unité si la piste est coupée avant sa fin (échantillons au-delà du
@@ -146,27 +155,40 @@ impl<'t> Follower<'t> {
         }
     }
 
-    /// Plus aucun échantillon à rendre.
+    /// Plus aucun échantillon à rendre (ni à venir d'un fragment).
     pub(crate) fn finished(&mut self) -> bool {
         self.ahead.fill(&self.timeline, self.len);
-        self.ahead.samples.is_empty()
+        self.ahead.ended && self.ahead.samples.is_empty()
     }
 
     /// Unités suivantes, au plus `max`, jusqu'à la première d'instant supérieur à `limit`
-    /// (`None` : sans limite).
+    /// (`None` : sans limite) ; en fMP4, le dernier échantillon connu attend le fragment suivant
+    /// ([`Ahead::processable`]).
     pub(crate) fn take(&mut self, limit: Option<i64>, max: usize) -> Vec<Unit> {
         let mut out = Vec::new();
         while out.len() < max {
             self.ahead.fill(&self.timeline, self.len);
+            if self.ahead.processable() == 0 {
+                break;
+            }
             let Some(&time) = self.ahead.pts.front() else {
                 break;
             };
             if limit.is_some_and(|l| time > l) {
                 break;
             }
-            let Some((s, time)) = self.ahead.pop() else {
+            let Some((s, time, period)) = self.ahead.pop() else {
                 break;
             };
+            if period != self.period {
+                self.period = period;
+                // Nouvelle période : son propre segment.
+                if let Some(seg) = self.seg.take()
+                    && std::mem::take(&mut self.seg_changed)
+                {
+                    self.closed.push(seg);
+                }
+            }
             if self.went_back.is_none() && self.horizon.is_some_and(|h| time < h.time) {
                 self.went_back = Some((self.next_seq, false));
             }
@@ -226,15 +248,14 @@ impl<'t> Follower<'t> {
         }
     }
 
-    /// Segment changé et horizon avancé depuis le dernier appel, à publier avec les unités
-    /// rendues par [`Self::take`].
-    pub(crate) fn marks(&mut self) -> (Option<TrackSegment>, Option<TrackHorizon>) {
-        let seg = if self.seg_changed {
+    /// Segments changés (périodes closes, puis période en cours) et horizon avancé depuis le
+    /// dernier appel, à publier avec les unités rendues par [`Self::take`].
+    pub(crate) fn marks(&mut self) -> (Vec<TrackSegment>, Option<TrackHorizon>) {
+        let mut seg = std::mem::take(&mut self.closed);
+        if self.seg_changed {
             self.seg_changed = false;
-            self.seg
-        } else {
-            None
-        };
+            seg.extend(self.seg);
+        }
         let next = if self.finished() {
             TrackHorizon {
                 seg: self.period,
@@ -347,7 +368,7 @@ mod tests {
                 let more = lot.len() == 1000;
                 units.extend(lot);
                 let (s, h) = f.marks();
-                seg = s.or(seg);
+                seg = s.last().copied().or(seg);
                 if let Some(h) = h {
                     horizons.push((units.len(), h.time));
                 }
@@ -374,6 +395,44 @@ mod tests {
             && u.pts33.is_none()
             && u.duration == Some(1920)
             && u.seg == Some(0)));
+    }
+
+    /// fMP4 : échantillons versés par les fragments (après ceux des tables), le dernier connu
+    /// retenu tant que d'autres peuvent venir ; une nouvelle période ouvre son propre segment.
+    #[test]
+    fn fragment_samples_hold_back_the_last_and_split_periods() {
+        let (plan, ts, len) = aac_plan(2);
+        let mut f = Follower::new(&plan, ts, len).fragmented();
+        let frag: Vec<ma_bmff::Sample> = (0..3u64)
+            .map(|k| ma_bmff::Sample {
+                offset: 0,
+                size: 4,
+                dts: 2048 + 1024 * k,
+                cts_offset: 0,
+                duration: 1024,
+                sync: true,
+                entry: 1,
+                chunk: 9,
+            })
+            .collect();
+        f.ahead.push_fragment(&frag, 1, 1);
+        assert_eq!(f.ahead.pushed, 3);
+        let units = f.take(None, 100);
+        // Tables (2) puis fragment sans son dernier échantillon.
+        assert_eq!(units.len(), 4);
+        assert!(!f.finished());
+        assert_eq!(
+            units.iter().map(|u| u.seg).collect::<Vec<_>>(),
+            [Some(0), Some(0), Some(1), Some(1)]
+        );
+        let (segs, _) = f.marks();
+        assert_eq!(segs.iter().map(|s| s.seg).collect::<Vec<_>>(), [0, 1]);
+        f.ahead.close();
+        assert_eq!(f.take(None, 100).len(), 1);
+        assert!(f.finished());
+        let (segs, h) = f.marks();
+        assert_eq!(segs.len(), 1);
+        assert_eq!(h.map(|h| (h.seg, h.time)), Some((1, i64::MAX)));
     }
 
     fn track(handler: [u8; 4], format: [u8; 4], config: CodecConfig) -> Track {

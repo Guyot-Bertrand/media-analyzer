@@ -156,6 +156,9 @@ pub struct BmffReader {
     pub syntax: Launch,
     pub background_reader: Option<BackgroundReader>,
     pub limits: ma_bmff::Limits,
+    /// Lignes de la liste des fragments au plus ([`super::MAX_FRAGMENTS`] ; abaissée par les
+    /// tests).
+    pub max_fragments: u32,
 }
 
 impl std::fmt::Debug for BmffReader {
@@ -166,6 +169,7 @@ impl std::fmt::Debug for BmffReader {
                 "background_reader",
                 &wrap_name(self.background_reader.as_ref()),
             )
+            .field("max_fragments", &self.max_fragments)
             .finish_non_exhaustive()
     }
 }
@@ -176,6 +180,7 @@ impl Default for BmffReader {
             syntax: DEFAULT_SYNTAX_LAUNCH,
             background_reader: None,
             limits: ma_bmff::Limits::default(),
+            max_fragments: super::MAX_FRAGMENTS,
         }
     }
 }
