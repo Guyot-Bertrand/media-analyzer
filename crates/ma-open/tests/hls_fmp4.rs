@@ -16,15 +16,16 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ma_bmff::{CodecConfig, Limits, parse_movie, read_tree};
-use ma_core::{Param, Severity, Unit};
+use ma_core::{AudioCodec, Param, Severity, TrackKind, Unit};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
-    AlignmentTable, ControlEvent, ControlOptions, ManifestControl, NeedMore, NetResolver,
-    OttManifest, SegmentRow, SegmentState, VariantRef, init_info, open_manifest, probe_head_fmp4,
+    AlignmentTable, ControlEvent, ControlOptions, Discovery, ManifestControl, NeedMore,
+    NetResolver, OttManifest, Reconstructed, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState,
+    VariantRef, init_info, open_manifest, probe_head_fmp4,
 };
 use ma_open::{
-    BmffKind, EMSG_TRACK, FormatKind, FsResolver, Location, MediaFile, OpenError, Registry,
-    Resolver, VariantInput,
+    BmffKind, BmffReader, EMSG_TRACK, FormatKind, FsResolver, Location, MediaFile, OpenError,
+    Registry, Resolver, VariantInput,
 };
 use ma_store::{
     EventRow, EventSource, MessageFilter, PageFrom, ReadLane, StoreOptions, StoredMessage,
@@ -43,6 +44,8 @@ struct Env {
     // Ordre de `Drop` : le serveur s'arrête avant que le dossier servi disparaisse.
     server: TestServer,
     fx: Option<HlsFixture>,
+    /// Dossier servi d'une variante écrite par le test.
+    tmp: Option<tempfile::TempDir>,
     master: String,
     ws: Arc<Workspace>,
     cancel: Arc<AtomicBool>,
@@ -62,6 +65,7 @@ fn env_at(dir: PathBuf, master: &str, fx: Option<HlsFixture>) -> Env {
     Env {
         server,
         fx,
+        tmp: None,
         master: master.to_owned(),
         ws: Arc::new(Workspace::temporary().unwrap()),
         cancel,
@@ -592,5 +596,245 @@ fn events_never_cross_period_end_to_end() {
     assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
     assert_ne!(seen[0].1, seen[1].1);
     assert_eq!(src.len(), HLS_CMAF_FRAMES);
+    m.close();
+}
+
+// ------------------------------------------------------------------ tour de correction 1
+
+/// Messages `id` de paramètre `reason` = `reason`.
+fn init_changes<'a>(msgs: &'a [StoredMessage], reason: &str) -> Vec<&'a StoredMessage> {
+    msgs.iter()
+        .filter(|m| {
+            m.id == "mp4-init-change-track"
+                && param(m, "reason") == Some(&Param::Text(reason.into()))
+        })
+        .collect()
+}
+
+/// Borne de l'espace de travail atteinte : l'indexation d'une variante fMP4 s'arrête avec
+/// `store-workspace-full` et la fin `WorkspaceFull`, comme celle d'une variante TS.
+#[ma_trace::covers("WORK.MAX.01")]
+#[test]
+fn workspace_full_stops_fmp4_index() {
+    let env = env(&HlsSpec::fmp4("hls_cmaf", 1, 5));
+    let m = env.manifest();
+    let store = env.ws.create_store(StoreOptions::default()).unwrap();
+    env.ws.set_max_bytes(Some(1));
+    let media = env
+        .registry
+        .open_variant(&m, VariantRef::Variant(0), env.input(), store)
+        .unwrap();
+    let end = wait_end(&*media);
+    assert!(matches!(end, Err(OpenError::WorkspaceFull)), "{end:?}");
+    let n = frames(&*media);
+    assert!(n > 0 && n < HLS_CMAF_FRAMES, "{n}");
+    let msgs = messages(&*media);
+    assert!(
+        ids(&msgs).contains(&"store-workspace-full"),
+        "{:?}",
+        ids(&msgs)
+    );
+    media.close();
+}
+
+/// Trou de `tfdt` à la limite segment reconstitué → 1er listé : avertissement marqué
+/// `reconstructed` ; entre deux segments listés : erreur sans marque (parité avec le TS).
+#[ma_trace::covers("HLS.RECON.06")]
+#[test]
+fn reconstructed_boundary_tfdt_gap_is_soft() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.window = Some((2, 4));
+    // Un trou au début du segment 2 (1er listé), un autre au début du segment 4.
+    spec.tfdt_shift = vec![((0, 2), 12_800), ((0, 3), 12_800), ((0, 4), 25_600)];
+    let env = env(&spec);
+    let fx = env.fx.as_ref().unwrap();
+    let before: Vec<SegmentPlan> = (0..2)
+        .map(|k| SegmentPlan {
+            seq: k as u64,
+            uri: env.server.url(&format!("/{}", fx.segment(0, k))),
+            origin: SegmentOrigin::Reconstructed,
+            declared_start: None,
+            declared_duration: None,
+            byterange: None,
+            discontinuity: false,
+            key: None,
+            init: None,
+        })
+        .collect();
+    let r = Arc::new(Reconstructed {
+        before,
+        after: Vec::new(),
+        via: Discovery::Probe,
+    });
+    let m = env.manifest();
+    let input = VariantInput {
+        reconstructed: Some(r),
+        ..env.input()
+    };
+    let store = env.ws.create_store(StoreOptions::default()).unwrap();
+    let media = env
+        .registry
+        .open_variant(&m, VariantRef::Variant(0), input, store)
+        .unwrap();
+    wait_end(&*media).unwrap();
+    assert_eq!(frames(&*media), HLS_CMAF_FRAMES);
+    let msgs = messages(&*media);
+    let gap_at = |seg: u64| -> Vec<&StoredMessage> {
+        msgs.iter()
+            .filter(|m| m.id == "mp4-tfdt-gap" && param(m, "segment") == Some(&Param::UInt(seg)))
+            .collect()
+    };
+    let marked = |m: &StoredMessage| param(m, "reconstructed") == Some(&Param::Text("true".into()));
+    let soft = gap_at(2);
+    assert_eq!(soft.len(), 1, "{msgs:?}");
+    assert_eq!(soft[0].severity, Severity::Warning);
+    assert!(marked(soft[0]), "{:?}", soft[0]);
+    let hard = gap_at(4);
+    assert_eq!(hard.len(), 1, "{msgs:?}");
+    assert_eq!(hard[0].severity, Severity::Error);
+    assert!(!marked(hard[0]));
+    media.close();
+}
+
+/// `fmp4_ref` (H.264 piste 1, AAC piste 2, un fragment par seconde) découpé en variante HLS : un
+/// segment par fragment, `init0.mp4` (`ftyp` + `moov`), puis à partir du segment `change`
+/// `init1.mp4` = `patch(init0)`.
+fn ref_variant(change: usize, patch: impl Fn(&mut Vec<u8>)) -> Env {
+    let bytes = std::fs::read(corpus_file("fmp4_ref")).unwrap();
+    let mut init = Vec::new();
+    let mut segs: Vec<Vec<u8>> = Vec::new();
+    for (o, kind, size) in ma_testkit::bmff::top_level(&bytes) {
+        let b = &bytes[o..o + size];
+        match &kind {
+            b"ftyp" | b"moov" => init.extend_from_slice(b),
+            b"moof" => segs.push(b.to_vec()),
+            b"mdat" => segs.last_mut().unwrap().extend_from_slice(b),
+            _ => {}
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut init1 = init.clone();
+    patch(&mut init1);
+    std::fs::write(tmp.path().join("init0.mp4"), &init).unwrap();
+    std::fs::write(tmp.path().join("init1.mp4"), &init1).unwrap();
+    let mut pl = String::from(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+         #EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init0.mp4\"\n",
+    );
+    for (k, seg) in segs.iter().enumerate() {
+        std::fs::write(tmp.path().join(format!("seg{k}.m4s")), seg).unwrap();
+        if k == change {
+            pl.push_str("#EXT-X-MAP:URI=\"init1.mp4\"\n");
+        }
+        pl.push_str("#EXTINF:1.0,\nseg");
+        pl.push_str(&k.to_string());
+        pl.push_str(".m4s\n");
+    }
+    pl.push_str("#EXT-X-ENDLIST\n");
+    std::fs::write(tmp.path().join("v.m3u8"), pl).unwrap();
+    std::fs::write(
+        tmp.path().join("master.m3u8"),
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv.m3u8\n",
+    )
+    .unwrap();
+    let mut env = env_at(tmp.path().to_path_buf(), "master.m3u8", None);
+    env.tmp = Some(tmp);
+    env
+}
+
+/// Octets virtuels où commence l'init 1.
+fn init1_start(m: &dyn MediaFile) -> u64 {
+    let table = m.ott().unwrap().table.as_ref().unwrap();
+    table.inits()[1].virt.start
+}
+
+/// Le nouvel init change le codec de l'audio (entrée `mp4a` devenue `ac-3`) : constat, nature
+/// de la piste réécrite, ses unités continuent.
+#[test]
+fn new_init_audio_codec_change_applied_and_reported() {
+    let env = ref_variant(5, |b| {
+        let at = b.windows(4).position(|w| w == b"mp4a").unwrap();
+        b[at..at + 4].copy_from_slice(b"ac-3");
+    });
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let config = init_changes(&msgs, "config");
+    assert_eq!(config.len(), 1, "{msgs:?}");
+    assert_eq!(param(config[0], "track"), Some(&Param::UInt(2)));
+    assert_eq!(param(config[0], "segment"), Some(&Param::UInt(5)));
+    assert_eq!(config[0].severity, Severity::Warning);
+    let tracks = m.store().tracks().unwrap();
+    let audio = tracks.iter().find(|t| t.pid == 2).unwrap();
+    assert_eq!(
+        audio.kind,
+        TrackKind::Audio(Some(AudioCodec::Ac3)),
+        "{tracks:?}"
+    );
+    let start = init1_start(&*m);
+    let units = m.store().units(2, 0..u64::MAX).unwrap();
+    assert!(units.iter().any(|u| u.offset >= start), "{units:?}");
+    m.close();
+}
+
+/// Le nouvel init renumérote l'audio (2 → 3) : piste 2 absente (constat, ses `traf` suivants non
+/// indexés, jamais sur l'ancienne ligne de temps), piste 3 nouvelle (constat, non indexée) ; la
+/// vidéo continue.
+#[test]
+fn new_init_track_renumbered_reported() {
+    let env = ref_variant(5, |b| {
+        assert!(ma_testkit::bmff::set_track_id(b, 2, 3) > 0);
+    });
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let absent = init_changes(&msgs, "absent");
+    assert_eq!(absent.len(), 1, "{msgs:?}");
+    assert_eq!(param(absent[0], "track"), Some(&Param::UInt(2)));
+    let new = init_changes(&msgs, "new");
+    assert_eq!(new.len(), 1, "{msgs:?}");
+    assert_eq!(param(new[0], "track"), Some(&Param::UInt(3)));
+    let start = init1_start(&*m);
+    let units = m.store().units(2, 0..u64::MAX).unwrap();
+    assert_ne!(units.len(), 0);
+    assert!(units.iter().all(|u| u.offset < start), "{units:?}");
+    assert!(frame_offsets(&*m).iter().any(|&o| o > start));
+    m.close();
+}
+
+/// Init dont une grosse boîte précède le `moov` : l'init entier dépasse la limite de lecture,
+/// il n'est pas chargé (`mp4-box-read-limit`, segment de l'init), la lecture continue.
+#[test]
+fn init_with_big_box_before_moov_not_loaded() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.map_change_at = Some(3);
+    let mut env = env(&spec);
+    let path = env.fx.as_ref().unwrap().dir().join("v0/init1.mp4");
+    let init = std::fs::read(&path).unwrap();
+    let top = ma_testkit::bmff::top_level(&init);
+    let moov = top.iter().find(|t| t.1 == *b"moov").unwrap().0;
+    let mut big = init[..moov].to_vec();
+    let free_len = 200 << 10;
+    big.extend_from_slice(&u32::try_from(free_len).unwrap().to_be_bytes());
+    big.extend_from_slice(b"free");
+    big.resize(big.len() + free_len - 8, 0);
+    big.extend_from_slice(&init[moov..]);
+    std::fs::write(&path, big).unwrap();
+    let limit = 64 << 10;
+    env.registry = Registry::mvp().with_bmff(BmffReader {
+        limits: Limits {
+            max_box_bytes: limit,
+            ..Limits::default()
+        },
+        ..BmffReader::default()
+    });
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let cut: Vec<&StoredMessage> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-box-read-limit")
+        .collect();
+    assert_eq!(cut.len(), 1, "{msgs:?}");
+    assert_eq!(param(cut[0], "segment"), Some(&Param::UInt(3)));
+    assert_eq!(param(cut[0], "limit"), Some(&Param::UInt(limit)));
+    assert_eq!(frames(&*m), HLS_CMAF_FRAMES);
     m.close();
 }

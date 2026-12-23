@@ -572,8 +572,10 @@ mp4-fragments-without-mvex = Fichier non conforme : { $fragments } fragment(s) (
 mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vidéo ; { $limit } sont indexées image par image (en clair d'abord, puis chiffrées, dans l'ordre du fichier), les autres sont listées sans index d'images.
 mp4-init-change-track = Nouvel init : { $reason ->
         [codec] la piste vidéo { $track } y change de codec ; ses images suivantes ne sont pas indexées.
+        [config] la piste { $track } y change de codec ; sa nouvelle configuration est appliquée.
+        [new] la piste { $track } y apparaît sans être dans le film ; ses échantillons ne sont pas indexés.
         [entries] limite de l'analyseur atteinte, plus de { $limit } entrées d'échantillon pour la piste vidéo { $track } ; les images des entrées nouvelles ne sont pas lues.
-       *[absent] la piste vidéo { $track } n'y est plus ; ses images suivantes ne sont pas indexées.
+       *[absent] la piste { $track } n'y est plus ; ses échantillons suivants ne sont pas indexés.
     }
 mp4-events-capped = Limite de l'analyseur atteinte : plus de { $max } événements MP4 (emsg, emib) dans le fichier ; les suivants ne sont pas relevés.
 mp4-events-unsettled = Limite de l'analyseur atteinte : plus de { $limit } événements MP4 attendent d'être situés par rapport aux images ; les plus anciens sont dits non placés sans attendre la fin de l'indexation, à tort s'ils tombent sur une image lue ensuite.

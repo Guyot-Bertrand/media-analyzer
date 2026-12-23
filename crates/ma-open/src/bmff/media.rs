@@ -103,7 +103,9 @@ use ma_es::{AuBoundary, AuFramer, AuMeta, EsEvent, FramerOptions, RapClass, Synt
 use ma_io::{
     BlockCache, CacheConfig, IoError, Locality, NetErrorKind, ReadAt, Source, SourceHealth,
 };
-use ma_store::{MAX_UNIT_TICKS, ReadLane, RunId, RunKind, RunStatus, Store, StoreError, TrackRow};
+use ma_store::{
+    MAX_UNIT_TICKS, ReadLane, RunId, RunKind, RunStatus, Store, StoreError, TrackRow, Workspace,
+};
 use ma_ts::{BytePos, IndexError, SyntaxEvents};
 
 use super::align::frame_at_time;
@@ -261,6 +263,9 @@ fn push_trafs(
             .iter_mut()
             .find(|r| r.tp.conf.track_id == traf.track_id)
         {
+            if vr.detached {
+                continue;
+            }
             let mut samples = traf.samples;
             if let Some(map) = &vr.entry_map {
                 for s in &mut samples {
@@ -272,11 +277,24 @@ fn push_trafs(
                 }
             }
             vr.ahead.push_fragment(samples, period, chunk, vr.timeline);
-        } else if let Some(f) = followers.iter_mut().find(|f| f.row.pid == traf.track_id) {
+        } else if let Some(f) = followers
+            .iter_mut()
+            .find(|f| f.row.pid == traf.track_id && !f.detached)
+        {
             let tl = f.timeline();
             f.ahead.push_fragment(traf.samples, period, chunk, tl);
         }
     }
+}
+
+/// Constat de continuité des fragments (suite des `tfdt`, des `mfhd`) : ceux qu'une
+/// discontinuité non déclarée explique.
+fn is_continuity(f: &Finding) -> bool {
+    [
+        ma_bmff::messages::MP4_TFDT_GAP.id,
+        ma_bmff::messages::MP4_MFHD_NOT_INCREASING.id,
+    ]
+    .contains(&f.def.id)
 }
 
 /// `m` avec le contexte `segment` (segment de variante) s'il y en a un.
@@ -297,10 +315,15 @@ fn init_change_message(track: u32, reason: &str, moov_at: u64, segment: Option<u
         STRUCTURE_SUB,
     )
     .param("track", Param::UInt(u64::from(track)))
-    .on_track(track)
     .param("reason", Param::Text(reason.to_owned()))
     .param("limit", Param::UInt(MAX_TRACK_ENTRIES as u64))
     .at(moov_at);
+    // Une piste qui n'est pas dans le film n'est pas une piste déclarée.
+    let m = if reason == "new" {
+        m
+    } else {
+        m.on_track(track)
+    };
     with_segment(m, segment)
 }
 
@@ -641,6 +664,8 @@ struct VideoRun<'t> {
     /// Depuis un nouvel init : entrée de la piste de chaque `sample_description_index` de cet
     /// init (rang − 1 ⇒ entrée, 0 : aucune) ; `None` : celles du `moov` du film, telles quelles.
     entry_map: Option<Vec<u32>>,
+    /// Absente d'un nouvel init, ou d'un autre codec : ses `traf` ne sont plus indexés.
+    detached: bool,
 }
 
 /// Échantillon poussé au découpeur, en attente de son AU.
@@ -801,6 +826,40 @@ struct Pass<'a> {
     /// Événements MP4 (`emsg`, `emib`, [`super::events`]) et date de leur dernière écriture.
     events: Mp4Events,
     events_written: Instant,
+    /// Variante : borne de l'espace de travail (`WORK.MAX.01`).
+    guard: Option<WorkspaceGuard>,
+    /// Variante : début de chaque segment qui touche un segment reconstitué (HLS.RECON.06).
+    soft: Arc<[u64]>,
+    /// Pistes d'un nouvel init absentes du film, déjà signalées (une fois chacune).
+    unknown_tracks: HashSet<u32>,
+}
+
+/// Borne de l'espace de travail d'une variante fMP4 (`WORK.MAX.01`, comme `IndexGuard` du TS) :
+/// `Workspace::over_budget` dès la 1re image publiée, puis toutes les [`GUARD_ENTRIES`] images
+/// publiées et au plus tard tous les [`GUARD_BYTES`] octets lus ; vraie, la passe s'arrête comme
+/// par une annulation avec `store-workspace-full`, et sa fin est `OpenError::WorkspaceFull`.
+pub(crate) struct WorkspaceGuard {
+    pub(crate) workspace: Arc<Workspace>,
+    /// Borne atteinte : partagé avec le média (fin d'indexation `WorkspaceFull`).
+    pub(crate) full: Arc<AtomicBool>,
+    next_entries: u64,
+    next_bytes: u64,
+}
+
+/// Images publiées entre deux contrôles de la borne de l'espace de travail.
+const GUARD_ENTRIES: u64 = 4_096;
+/// Octets lus au plus entre deux contrôles de la borne.
+const GUARD_BYTES: u64 = 256 << 20;
+
+impl WorkspaceGuard {
+    pub(crate) fn new(workspace: Arc<Workspace>, full: Arc<AtomicBool>) -> WorkspaceGuard {
+        WorkspaceGuard {
+            workspace,
+            full,
+            next_entries: 1,
+            next_bytes: GUARD_BYTES,
+        }
+    }
 }
 
 impl Pass<'_> {
@@ -1004,6 +1063,7 @@ impl Pass<'_> {
             announced: tables.announced,
             tables_total: tables.bound(),
             entry_map: None,
+            detached: false,
         }
     }
 
@@ -1453,9 +1513,7 @@ impl Pass<'_> {
                 // Discontinuité déclarée : suite des `tfdt` et des `mfhd` réamorcée (décision 8).
                 checker.declare();
             }
-            for f in &checker.see(&frag, at) {
-                self.warn(finding_message(f, &self.declared));
-            }
+            self.see_fragment(checker, &frag, at);
             let row = fragment_row(&frag, period, runs, followers, timelines);
             // `emsg` du fragment : v0 rapporté au début de son segment (variante, ou `styp` d'un
             // fichier qui en a : segment CMAF à morceaux), sinon de son fragment.
@@ -1488,6 +1546,26 @@ impl Pass<'_> {
             self.warn(finding_message(f, &self.declared));
         }
         Ok(())
+    }
+
+    /// Contrôles de suite du fragment `frag` (frontière `at`). 1er fragment d'un segment qui
+    /// touche un segment reconstitué (HLS.RECON.06) : une rupture de continuité y est un
+    /// avertissement marqué `reconstructed`.
+    fn see_fragment(&mut self, checker: &mut FragmentChecker, frag: &Fragment, at: Boundary) {
+        let soft = at.segment_start
+            && self
+                .table
+                .as_deref()
+                .zip(at.segment)
+                .is_some_and(|(t, i)| self.soft.binary_search(&t.fixed(i).virt.start).is_ok());
+        for f in &checker.see(frag, at) {
+            let m = finding_message(f, &self.declared);
+            self.warn(if soft && is_continuity(f) {
+                m.at_soft_boundary()
+            } else {
+                m
+            });
+        }
     }
 
     /// Ligne du fragment publiée ; au-delà du plafond de la liste, `mp4-too-many-fragments`
@@ -1526,7 +1604,34 @@ impl Pass<'_> {
             .map(|m| m.saturating_add(FOLLOW_LEAD));
         self.follow(followers, limit)?;
         self.index.advance(self.bytes_done());
-        Ok(())
+        self.budget(runs)
+    }
+
+    /// Borne de l'espace de travail ([`WorkspaceGuard`]) : `Cancelled` quand elle est atteinte
+    /// (message `store-workspace-full` émis).
+    fn budget(&mut self, runs: &[VideoRun<'_>]) -> Result<(), IndexError> {
+        let done = self.bytes_done();
+        let entries: u64 = runs
+            .iter()
+            .map(|r| u64::from(self.index.published(r.tp.conf.track_id)))
+            .sum();
+        let Some(g) = &mut self.guard else {
+            return Ok(());
+        };
+        if entries < g.next_entries && done < g.next_bytes {
+            return Ok(());
+        }
+        g.next_entries = entries.max(1) + GUARD_ENTRIES;
+        g.next_bytes = done.saturating_add(GUARD_BYTES);
+        if !g.workspace.over_budget() {
+            return Ok(());
+        }
+        g.full.store(true, Ordering::Relaxed);
+        let max = g.workspace.max_bytes().unwrap_or(0) >> 20;
+        let m = Message::new(&ma_store::WORKSPACE_FULL, Severity::Error, Family::File, "")
+            .param("max", Param::UInt(max));
+        self.warn(m);
+        Err(IndexError::Cancelled)
     }
 
     /// Boîtes lues après le dernier fragment (de la ressource, ou du segment de variante `at`) :
@@ -1648,7 +1753,9 @@ impl Pass<'_> {
         timelines: &mut [Timeline],
     ) -> Result<(), IndexError> {
         let limits = self.limits.clone();
-        let size = moov_end.saturating_sub(moov_at);
+        // Tout l'init lu (boîtes devant le `moov` comprises) tient dans la limite : une grosse
+        // boîte devant le `moov` n'est jamais chargée en mémoire.
+        let size = moov_end.saturating_sub(start);
         if size > limits.max_box_bytes {
             let m = Message::new(
                 &ma_bmff::messages::MP4_BOX_READ_LIMIT,
@@ -1682,6 +1789,21 @@ impl Pass<'_> {
         }
         let cmaf = movie.ftyp.as_ref().is_some_and(ma_bmff::Brands::is_cmaf);
         *checker = FragmentChecker::new(Some(&movie), cmaf);
+        self.init_videos(&movie, moov_at, segment, runs);
+        self.init_others(&movie, moov_at, segment, (runs, followers, timelines));
+        Ok(())
+    }
+
+    /// Nouvel init `movie` (`moov` à `moov_at`, segment `segment`), vidéos lues : voir
+    /// [`Self::new_init`]. Vidéo absente ou d'un autre codec : détachée (ses `traf` suivants ne
+    /// sont pas indexés) jusqu'à un init qui la rend.
+    fn init_videos(
+        &mut self,
+        movie: &ma_bmff::Movie,
+        moov_at: u64,
+        segment: Option<u32>,
+        runs: &mut [VideoRun<'_>],
+    ) {
         let systems = drm_systems(&movie.pssh);
         for vr in runs.iter_mut() {
             let id = vr.tp.conf.track_id;
@@ -1692,11 +1814,12 @@ impl Pass<'_> {
             let conf = track.and_then(|t| video_conf(t).ok());
             let (Some(track), Some(conf)) = (track, conf.filter(|c| c.codec == vr.tp.conf.codec))
             else {
-                vr.entry_map = Some(Vec::new());
+                vr.detached = true;
                 let reason = if track.is_some() { "codec" } else { "absent" };
                 self.warn(init_change_message(id, reason, moov_at, segment));
                 continue;
             };
+            vr.detached = false;
             let was_encrypted = vr.tp.conf.encrypted();
             let mut merged = (*vr.tp.conf).clone();
             let mut map = Vec::with_capacity(conf.entries.len());
@@ -1736,16 +1859,55 @@ impl Pass<'_> {
             vr.entry_map = Some(map);
             vr.timeline = Timeline::of(track, movie.timescale);
         }
+    }
+
+    /// Nouvel init `movie`, autres pistes : présente, elle prend la ligne de temps du nouvel
+    /// init, et sa nouvelle nature quand son codec change (ligne de piste réécrite,
+    /// `mp4-init-change-track` raison `config`) ; absente, elle est détachée (`absent` ; ses
+    /// `traf` suivants ne sont pas indexés, jamais sur l'ancienne ligne de temps) jusqu'à un
+    /// init qui la rend. Une piste du nouvel init que le film n'a pas n'est pas indexée (`new`,
+    /// une fois par piste).
+    fn init_others(
+        &mut self,
+        movie: &ma_bmff::Movie,
+        moov_at: u64,
+        segment: Option<u32>,
+        (runs, followers, timelines): (&[VideoRun<'_>], &mut [Follower<'_>], &mut [Timeline]),
+    ) {
         for (k, f) in followers.iter_mut().enumerate() {
-            if let Some(t) = movie.tracks.iter().find(|t| t.track_id == f.row.pid) {
-                let tl = Timeline::of(t, movie.timescale);
-                f.set_timeline(tl);
-                if let Some(slot) = timelines.get_mut(k) {
-                    *slot = tl;
+            let id = f.row.pid;
+            let Some(t) = movie.tracks.iter().find(|t| t.track_id == id) else {
+                if !f.detached {
+                    f.detached = true;
+                    self.warn(init_change_message(id, "absent", moov_at, segment));
                 }
+                continue;
+            };
+            f.detached = false;
+            let (kind, unit) = classify(t);
+            if (kind, unit) != (f.row.kind, f.row.unit) {
+                f.row.kind = kind;
+                f.row.unit = unit;
+                f.set_events(t);
+                // Base jetée ou écrivain arrêté : la passe s'arrêtera au prochain contrôle.
+                let _ = self.index.store().put_tracks(vec![f.row.clone()]);
+                self.warn(init_change_message(id, "config", moov_at, segment));
+            }
+            let tl = Timeline::of(t, movie.timescale);
+            f.set_timeline(tl);
+            if let Some(slot) = timelines.get_mut(k) {
+                *slot = tl;
             }
         }
-        Ok(())
+        for t in &movie.tracks {
+            let id = t.track_id;
+            let known = self.declared.contains(&id)
+                || runs.iter().any(|r| r.tp.conf.track_id == id)
+                || followers.iter().any(|f| f.row.pid == id);
+            if !known && self.unknown_tracks.insert(id) {
+                self.warn(init_change_message(id, "new", moov_at, segment));
+            }
+        }
     }
 
     /// Échantillon `at.s` d'une piste chiffrée, résolu d'après les tables seules (MP4.ENC.01 :
@@ -1933,7 +2095,7 @@ fn fragment_reference(
             .any(|t| t.track_id == id && !t.samples.is_empty())
     };
     runs.iter()
-        .find(|r| present(r.tp.conf.track_id))
+        .find(|r| !r.detached && present(r.tp.conf.track_id))
         .map(|r| (r.tp.conf.track_id, r.timeline))
         .or_else(|| {
             frag.trafs
@@ -1942,7 +2104,7 @@ fn fragment_reference(
                 .find_map(|t| {
                     followers
                         .iter()
-                        .position(|f| f.row.pid == t.track_id)
+                        .position(|f| f.row.pid == t.track_id && !f.detached)
                         .and_then(|k| timelines.get(k))
                         .map(|tl| (t.track_id, *tl))
                 })
@@ -2059,6 +2221,8 @@ struct PassSettings {
     table: Option<Arc<SegmentTable>>,
     fragments: Arc<FragmentList>,
     fragmented: bool,
+    guard: Option<WorkspaceGuard>,
+    soft: Arc<[u64]>,
 }
 
 /// Passe d'indexation (voir le module) ; les messages vont dans `Store::message_sink()` (ceux
@@ -2090,6 +2254,9 @@ fn run(
         declared: HashSet::new(),
         events: Mp4Events::new(None),
         events_written: Instant::now(),
+        guard: settings.guard,
+        soft: settings.soft,
+        unknown_tracks: HashSet::new(),
     };
     let r = index_all(&mut pass, head, health);
     if let Err(e) = &r {
@@ -2642,13 +2809,20 @@ pub struct BmffMedia {
     ott: Option<OttMedia>,
     /// Jeton de la session OTT, levé par `close` (requêtes en cours des segments).
     session: Option<Arc<AtomicBool>>,
+    /// Borne de l'espace de travail atteinte : la fin d'indexation est `WorkspaceFull`.
+    full: Arc<AtomicBool>,
 }
 
 /// Ce qu'une variante fMP4 donne en plus de sa ressource segmentée : partie OTT (sa table fait
-/// les discontinuités et la lecture segment par segment), jeton de la session.
+/// les discontinuités et la lecture segment par segment), jeton de la session, espace de travail
+/// (borne, `WORK.MAX.01`), limites qui touchent un segment reconstitué (HLS.RECON.06 : octet
+/// virtuel de début de segment ; un défaut de continuité de fragments levé au 1er fragment d'un
+/// tel segment devient un avertissement marqué `reconstructed`).
 pub(crate) struct BmffExtras {
     pub(crate) ott: OttMedia,
     pub(crate) session: Arc<AtomicBool>,
+    pub(crate) workspace: Arc<Workspace>,
+    pub(crate) soft_boundaries: Arc<[u64]>,
 }
 
 impl BmffMedia {
@@ -2673,6 +2847,13 @@ impl BmffMedia {
         extras: Option<BmffExtras>,
     ) -> BmffMedia {
         let table = extras.as_ref().and_then(|x| x.ott.table.clone());
+        let full = Arc::new(AtomicBool::new(false));
+        let guard = extras
+            .as_ref()
+            .map(|x| WorkspaceGuard::new(Arc::clone(&x.workspace), Arc::clone(&full)));
+        let soft = extras
+            .as_ref()
+            .map_or_else(|| Arc::from([]), |x| Arc::clone(&x.soft_boundaries));
         let cfg = CacheConfig::for_locality(file.locality());
         let len = file.len();
         let syntax = syntax_level(reader.syntax);
@@ -2702,6 +2883,8 @@ impl BmffMedia {
             table,
             fragments: Arc::clone(&fragments),
             fragmented: kind == BmffKind::Fragmented,
+            guard,
+            soft,
         };
         let spawned = std::thread::Builder::new()
             .name("ma-index".into())
@@ -2735,6 +2918,7 @@ impl BmffMedia {
             facts: ma_align::FactsCache::default(),
             fragments,
             session: extras.as_ref().map(|x| Arc::clone(&x.session)),
+            full,
             ott: extras.map(|x| x.ott),
         }
     }
@@ -2951,7 +3135,14 @@ impl MediaFile for BmffMedia {
         if !worker.is_finished() {
             return None;
         }
-        Some(worker.settle().map_or(Ok(()), |e| Err(index_error(e))))
+        Some(worker.settle().map_or(Ok(()), |e| {
+            Err(match index_error(e) {
+                OpenError::Abandoned if self.full.load(Ordering::Relaxed) => {
+                    OpenError::WorkspaceFull
+                }
+                e => e,
+            })
+        }))
     }
 
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {

@@ -100,6 +100,7 @@ pub(crate) struct EventTrack {
 }
 
 /// Unités d'une piste non vidéo, produites à la suite de la vidéo (voir le module).
+#[allow(clippy::struct_excessive_bools)] // états indépendants d'une piste
 pub(crate) struct Follower<'t> {
     pub(crate) row: TrackRow,
     /// Piste d'événements (entrée `evte`).
@@ -128,6 +129,8 @@ pub(crate) struct Follower<'t> {
     /// 1er échantillon (rang à partir de 0) dont l'instant précède l'horizon déjà publié, et
     /// s'il a été signalé par l'appelant (`mp4-track-order`, une fois par piste).
     pub(crate) went_back: Option<(u64, bool)>,
+    /// Absente d'un nouvel init (variante fMP4) : ses `traf` ne sont plus indexés.
+    pub(crate) detached: bool,
 }
 
 impl<'t> Follower<'t> {
@@ -165,6 +168,7 @@ impl<'t> Follower<'t> {
             truncated: plan.tables.truncated.is_some(),
             end: None,
             went_back: None,
+            detached: false,
         }
     }
 
@@ -177,6 +181,27 @@ impl<'t> Follower<'t> {
     /// suivantes ; l'instant de présentation vient de la ligne de temps de chaque fragment).
     pub(crate) fn set_timeline(&mut self, timeline: Timeline) {
         self.timeline = timeline;
+    }
+
+    /// Nouvel init de piste `track` (codec changé) : piste d'événements selon sa 1re entrée.
+    pub(crate) fn set_events(&mut self, track: &Track) {
+        let event = track
+            .entries
+            .first()
+            .is_some_and(|e| matches!(e.config, CodecConfig::Event));
+        self.events = match self.events.take() {
+            Some(ev) if event => Some(EventTrack {
+                timescale: track.timescale,
+                ..ev
+            }),
+            _ if event => Some(EventTrack {
+                timescale: track.timescale,
+                large: false,
+                invalid: false,
+                boxes: false,
+            }),
+            _ => None,
+        };
     }
 
     /// Piste d'un film fragmenté : ses échantillons viennent aussi des fragments.

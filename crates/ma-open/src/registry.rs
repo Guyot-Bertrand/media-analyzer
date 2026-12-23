@@ -893,6 +893,14 @@ impl Registry {
         }
     }
 
+    /// Variantes fMP4 de [`Registry::open_variant`] lues par `bmff` (limites abaissées par les
+    /// tests).
+    #[must_use]
+    pub fn with_bmff(mut self, bmff: BmffReader) -> Registry {
+        self.bmff = bmff;
+        self
+    }
+
     /// Noms des lecteurs, dans l'ordre.
     #[must_use]
     pub fn names(&self) -> Vec<&'static str> {

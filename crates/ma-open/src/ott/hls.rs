@@ -984,20 +984,13 @@ pub(crate) fn open_variant(
         );
     }
     if fmp4 {
-        let (head, kind) = probe_bmff(&src, &table)?;
         let extras = BmffExtras {
             ott: ott(Some(Arc::clone(&table))),
             session: input.cancel,
+            workspace: input.workspace,
+            soft_boundaries: soft_boundaries(&table, before),
         };
-        let media = BmffMedia::start_with(
-            Source::Segmented(Arc::new(src)),
-            head,
-            kind,
-            store,
-            bmff,
-            Some(extras),
-        );
-        return Ok(Box::new(media));
+        return open_fmp4(src, &table, extras, store, bmff);
     }
     let kind = probe_variant(&src, &table)?;
     let extras = TsExtras {
@@ -1097,6 +1090,24 @@ fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKi
         }
     }
     detected(&head, base).ok_or(OpenError::Unrecognized)
+}
+
+/// Variante fMP4 lue par le lecteur BMFF `bmff` : tête ([`probe_bmff`]), puis indexation de la
+/// ressource segmentée `src` (init puis fragments) avec `extras`.
+///
+/// # Errors
+/// Celles de [`probe_bmff`].
+fn open_fmp4(
+    src: SegmentedSource,
+    table: &SegmentTable,
+    extras: BmffExtras,
+    store: Arc<Store>,
+    bmff: &BmffReader,
+) -> Result<Box<dyn MediaFile>, OpenError> {
+    let (head, kind) = probe_bmff(&src, table)?;
+    let src = Source::Segmented(Arc::new(src));
+    let media = BmffMedia::start_with(src, head, kind, store, bmff, Some(extras));
+    Ok(Box::new(media))
 }
 
 /// Tête d'une variante fMP4 (au plus `PROBE_BYTES` octets, jusqu'à la fin de son 1er morceau :

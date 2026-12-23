@@ -572,8 +572,10 @@ mp4-fragments-without-mvex = Non-conforming file: { $fragments } fragment(s) (mo
 mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; { $limit } are indexed frame by frame (clear ones first, then encrypted ones, in file order), the others are listed without a frame index.
 mp4-init-change-track = New init: { $reason ->
         [codec] video track { $track } changes codec; its following frames are not indexed.
+        [config] track { $track } changes codec; its new configuration is applied.
+        [new] track { $track } appears without being in the movie; its samples are not indexed.
         [entries] analyzer limit reached, more than { $limit } sample entries for video track { $track }; frames of the new entries are not read.
-       *[absent] video track { $track } is no longer there; its following frames are not indexed.
+       *[absent] track { $track } is no longer there; its following samples are not indexed.
     }
 mp4-events-capped = Analyzer limit reached: more than { $max } MP4 events (emsg, emib) in the file; the following ones are not recorded.
 mp4-events-unsettled = Analyzer limit reached: more than { $limit } MP4 events are waiting to be placed against the frames; the oldest ones are marked unplaced without waiting for the end of indexing, wrongly if they fall on a frame read later.
