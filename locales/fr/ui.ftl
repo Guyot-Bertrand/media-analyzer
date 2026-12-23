@@ -2486,3 +2486,7 @@ analysis-status-auto-hw = lancées automatiquement (décodage matériel VA-API)
 analysis-status-auto-always = lancées d’office (réglages)
 analysis-status-sep = { " · " }
 analysis-kind-manifest = manifeste
+frag-init-remote = Fragment lu sur le réseau : désignez l’URL de son segment d’initialisation (aucune recherche dans son dossier)
+frag-init-use-remembered = Utiliser { $name } (mémorisé)
+frag-init-use-remembered-tip = Associer le segment d’initialisation mémorisé pour les fragments de ce dossier
+analysis-status-starting = Analyses en cours de lancement

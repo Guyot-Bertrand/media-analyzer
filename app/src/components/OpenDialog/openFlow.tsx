@@ -380,7 +380,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     const fragment = s.session?.file?.path ?? null;
     if (session === null || fragment === null) return;
     await client.call("set_init_segment", { session, init });
-    // Accepté : proposé en premier aux fragments du même dossier (identifiants retirés à
+    // Accepté : proposé aux fragments du même dossier, après la suggestion du moteur (identifiants retirés à
     // l'écriture si le réglage le demande, `updatePrefs`).
     const p = store.getState();
     p.updatePrefs({ fragmentInits: [{ folder: folderOf(fragment), init }, ...p.prefs.fragmentInits] });

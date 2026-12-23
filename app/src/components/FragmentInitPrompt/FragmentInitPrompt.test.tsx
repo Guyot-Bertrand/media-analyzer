@@ -304,6 +304,33 @@ describe("fragment init prompt", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
+  test("without a suggestion, the init remembered for the folder is the one proposed", async () => {
+    const remembered = [{ folder: "/home/demo/live/", init: "/home/demo/live/master_init.mp4" }];
+    const { setCalls } = setup({ suggested: null, prefs: { fragmentInits: remembered } });
+    await waitFor(() => expect(plain(card().textContent)).toContain("Mémorisé pour les fragments de ce dossier"));
+    expect(plain(card().textContent)).not.toContain("Aucun segment");
+    fireEvent.click(within(card()).getByRole("button", { name: "Utiliser master_init.mp4" }));
+    await waitFor(() => expect(setCalls()).toEqual([{ session: 1, init: "/home/demo/live/master_init.mp4" }]));
+  });
+
+  test("a remote fragment announces no folder search; a remembered url is still proposed", async () => {
+    const url = "https://cdn.example/live/seg_0415.m4s";
+    setup({ path: url, suggested: null, complete: false });
+    await waitFor(() => expect(card()).toBeInTheDocument());
+    const text = plain(card().textContent);
+    expect(text).toContain("Fragment lu sur le réseau : désignez l’URL de son segment d’initialisation");
+    expect(text).not.toContain("Recherche");
+    expect(text).not.toContain("Aucun segment");
+  });
+
+  test("a remote fragment proposes the url remembered for its folder", async () => {
+    const remembered = [{ folder: "https://cdn.example/live/", init: "https://demo:secret@cdn.example/live/init.mp4" }];
+    const { setCalls } = setup({ path: "https://cdn.example/live/seg_0415.m4s", suggested: null, prefs: { fragmentInits: remembered } });
+    await waitFor(() => expect(plain(card().textContent)).toContain("Mémorisé pour les fragments de ce dossier"));
+    fireEvent.click(within(card()).getByRole("button", { name: "Utiliser init.mp4" }));
+    await waitFor(() => expect(setCalls()).toEqual([{ session: 1, init: "https://demo:secret@cdn.example/live/init.mp4" }]));
+  });
+
   test("the suggestion not yet known is said as a search, never as none found", async () => {
     const { store, holder, transport } = setup({ complete: false, suggested: null });
     await waitFor(() => expect(card()).toBeInTheDocument());
@@ -346,14 +373,18 @@ describe("fragment init prompt", () => {
     act(() => transport.emit({ type: "session", session: 2, state: "ready", error: null }));
     await waitFor(() => expect(screen.getByTestId("video-view")).toBeInTheDocument());
 
-    // Un autre fragment du même dossier : l'init mémorisé passe avant la suggestion.
+    // Un autre fragment du même dossier : la suggestion du moteur en premier, l'init mémorisé ensuite.
     const prefs = store.getState().prefs;
     const other = setup({ prefs, path: "/home/demo/live/seg_0416.m4s" });
     await waitFor(() => expect(screen.getAllByRole("region", { name: TITLE }).at(-1)).toBeInTheDocument());
     const second = screen.getAllByRole("region", { name: TITLE }).at(-1) as HTMLElement;
+    expect(plain(second.textContent)).toContain("Segment d’initialisation trouvé dans le même dossier");
     expect(plain(second.textContent)).toContain("Mémorisé pour les fragments de ce dossier");
+    expect(within(second).getByText(SUGGESTED)).toBeInTheDocument();
     expect(within(second).getByText(url)).toBeInTheDocument();
-    fireEvent.click(within(second).getByRole("button", { name: "Utiliser init.mp4" }));
+    const buttons = within(second).getAllByRole("button", { name: /^Utiliser init\.mp4/ });
+    expect(buttons.map((b) => b.textContent)).toEqual(["Utiliser init.mp4", "Utiliser init.mp4 (mémorisé)"]);
+    fireEvent.click(within(second).getByRole("button", { name: "Utiliser init.mp4 (mémorisé)" }));
     await waitFor(() => expect(other.setCalls()).toEqual([{ session: 1, init: url }]));
   });
 

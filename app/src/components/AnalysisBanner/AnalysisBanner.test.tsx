@@ -194,6 +194,33 @@ describe("analysis status line (Ruling 41)", () => {
     expect(screen.getByTestId("analysis-slot")).toContainElement(line);
   });
 
+  test("the line follows the end and the interruption of the analyses (job events)", async () => {
+    for (const [end, text] of [
+      ["done", "Analyses terminées : TR 101 290, débits"],
+      ["cancelled", "Analyses interrompues : TR 101 290, débits"],
+    ] as const) {
+      const states: { tr: RunState } = { tr: "running" };
+      const r = setupWith([]);
+      r.transport.on("analyses", (q) => ({
+        session: q.session,
+        value: { analyses: [status("tr101290", states.tr, true), status("bitrate", states.tr, true), status("syntax", null, true, false)] },
+      }));
+      act(() => r.transport.emit({ type: "job", job: syntheticTrJob("running", 0.5) }));
+      await waitFor(() => expect(plain(screen.getByTestId("analysis-status").textContent)).toContain("Analyses en cours : TR 101 290, débits"));
+      // Fin de la tâche (le nombre de tâches ne change pas) : l'état est relu.
+      states.tr = end === "done" ? "complete" : "cancelled";
+      act(() => r.transport.emit({ type: "job", job: syntheticTrJob(end, 1) }));
+      await waitFor(() => expect(plain(screen.getByTestId("analysis-status").textContent)).toContain(text));
+      r.unmount();
+    }
+  });
+
+  test("automatic launch decided, no job yet: said as being started, not as waiting", async () => {
+    setupWith([status("tr101290", null, true), status("bitrate", null, true), status("syntax", null, true)]);
+    const line = await screen.findByTestId("analysis-status");
+    expect(plain(line.textContent)).toBe("Analyses en cours de lancement · lancées automatiquement (décodage matériel VA-API)");
+  });
+
   test("finished analyses, and analyses always launched by the settings", async () => {
     setupWith([status("tr101290", "complete", true), status("bitrate", "complete", true), status("syntax", "complete", true)], {
       launch: "always",

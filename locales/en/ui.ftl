@@ -2486,3 +2486,7 @@ analysis-status-auto-hw = started automatically (VA-API hardware decoding)
 analysis-status-auto-always = always started (settings)
 analysis-status-sep = { " · " }
 analysis-kind-manifest = manifest
+frag-init-remote = Fragment read over the network: set the URL of its initialization segment (no search in its folder)
+frag-init-use-remembered = Use { $name } (remembered)
+frag-init-use-remembered-tip = Associate the initialization segment remembered for fragments in this folder
+analysis-status-starting = Analyses being started

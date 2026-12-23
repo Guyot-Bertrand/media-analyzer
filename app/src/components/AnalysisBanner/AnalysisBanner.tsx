@@ -60,6 +60,8 @@ function statusText(
   else if (stopped.length > 0) text = t("analysis-status-stopped", { kinds: list(stopped) });
   else if (done.length > 0) text = t("analysis-status-done", { kinds: list(done) });
   else if (closed) return t("analysis-status-later");
+  // Lancement automatique décidé, tâche pas encore connue : en cours de lancement.
+  else if (analyses.some((a) => a.auto === true)) text = t("analysis-status-starting");
   else return t("analysis-status-waiting");
   // Lancement automatique retenu par le moteur : d'office (réglages) ou d'après le décodage matériel.
   if (!analyses.some((a) => a.auto === true)) return text;
@@ -73,7 +75,14 @@ export function AnalysisBanner(): JSX.Element | null {
   const failureText = useFailureText();
   const sessionId = useApp((s) => s.sessionId);
   const available = useApp((s) => s.analysisAvailable);
-  const jobCount = useApp((s) => Object.keys(s.jobs).length);
+  // Tâches de la session et leur état (pas leur avancement) : une tâche lancée, finie ou interrompue
+  // fait relire l'état des analyses (les tâches finies restent dans `jobs` : leur nombre ne suffit pas).
+  const jobStates = useApp((s) =>
+    Object.values(s.jobs)
+      .filter((j) => j.session === s.sessionId)
+      .map((j) => `${j.job}=${j.state}`)
+      .join(","),
+  );
   // Dernière étape de la session (numéro croissant, jamais plafonné comme la liste).
   const lifecycleSeq = useApp((s) => s.lifecycle.at(-1)?.seq ?? null);
   const decode = useApp((s) => {
@@ -99,7 +108,7 @@ export function AnalysisBanner(): JSX.Element | null {
   // Lecture voulue : toute tâche ou étape de la session (une passe tout juste lancée depuis une vue
   // compte) la rend périmée ; tant que sa relecture n'est pas revenue, « Lancer » reste inactif
   // (jamais une passe en cours remplacée par une proposition d'avant son lancement).
-  const readKey = `${sessionId ?? ""}:${available === null ? "" : available.join(",")}:${jobCount}:${lifecycleSeq ?? ""}:${reads}`;
+  const readKey = `${sessionId ?? ""}:${available === null ? "" : available.join(",")}:${jobStates}:${lifecycleSeq ?? ""}:${reads}`;
   const [proposal, setProposal] = useState<
     | { session: number; key: string; kinds: AnalysisKind[]; analyses: AnalysisStatus[] }
     | { session: number; key: string; failed: Failure }

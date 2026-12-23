@@ -1,9 +1,10 @@
 // Fragment fMP4 ouvert seul (M8b, UI.MP4.FRAG.01, `FragmentInit.dc.html`) : à la place de la vue
 // Vidéo, une carte dit pourquoi il n'y a pas d'image (pas de `moov`), ce qui est déjà disponible
 // (boîtes, événements, `tfdt` et échantillons, d'après `mp4_summary`) et propose le segment
-// d'initialisation : celui mémorisé pour le dossier du fragment d'abord (`prefs.fragmentInits`),
-// sinon celui que le moteur a trouvé dans le même dossier (`suggested_init`, connu à la fin de la
-// passe d'indexation : « recherche » jusque-là, jamais « aucun » avant). « Utiliser » (Entrée) le
+// d'initialisation : celui que le moteur a trouvé dans le même dossier d'abord (`suggested_init`,
+// connu à la fin de la passe d'indexation : « recherche » jusque-là, jamais « aucun » avant), puis
+// celui mémorisé pour le dossier du fragment (`prefs.fragmentInits`), second bouton s'il diffère.
+// Fragment lu sur le réseau : le moteur ne cherche pas, la carte le dit. « Utiliser » (Entrée) le
 // désigne ; « Choisir un fichier ou une URL… » (Ctrl+I) ouvre un champ (chemin, ou URL vérifiée
 // par `validateUrl`) et « Parcourir… » (fenêtre d'ouverture ou dialogue natif). Un refus du moteur
 // (`mp4-init-incompatible`, fragment distant et init local) est dit dans la carte : le fragment
@@ -79,7 +80,12 @@ export function FragmentInitPrompt({
   const file = useApp((s) => s.session?.file ?? null);
   const path = file?.path ?? "";
   const remembered = useApp((s) => rememberedInit(s.prefs.fragmentInits, path));
-  const candidate = remembered ?? node.suggested_init;
+  // Suggestion du moteur en premier ; l'init mémorisé ensuite (seul s'il n'y a pas de suggestion).
+  const candidate = node.suggested_init ?? remembered;
+  const fromMemory = node.suggested_init === null && remembered !== null;
+  const otherRemembered = node.suggested_init !== null && remembered !== null && remembered !== node.suggested_init ? remembered : null;
+  // Fragment lu sur le réseau : aucune recherche dans son dossier (moteur).
+  const remote = SCHEME.test(path);
   // Suggestion connue (fin de la passe vue une fois) : « aucune » ne s'affiche jamais avant.
   const [known, setKnown] = useState(settled);
   if (settled && !known) setKnown(true);
@@ -218,11 +224,21 @@ export function FragmentInitPrompt({
         <div className="fi-found" aria-busy={busy}>
           {candidate !== null ? (
             <>
-              <span className="fi-label">{t(remembered !== null ? "frag-init-remembered" : "frag-init-found")}</span>
+              <span className="fi-label">{t(fromMemory ? "frag-init-remembered" : "frag-init-found")}</span>
               <span className="fi-path mono" translate="no">
                 {candidate}
               </span>
+              {otherRemembered !== null && (
+                <>
+                  <span className="fi-label">{t("frag-init-remembered")}</span>
+                  <span className="fi-path mono" translate="no">
+                    {otherRemembered}
+                  </span>
+                </>
+              )}
             </>
+          ) : remote ? (
+            <span className="fi-label">{t("frag-init-remote")}</span>
           ) : known ? (
             <span className="fi-label">{t("frag-init-none")}</span>
           ) : (
@@ -236,6 +252,13 @@ export function FragmentInitPrompt({
               <Tooltip content={t("frag-init-use-tip")} shortcut={USE_INIT_SHORTCUT}>
                 <button type="button" className="fi-button fi-primary" disabled={busy} onClick={() => designate(candidate)}>
                   {t("frag-init-use", { name: shortName(candidate) })}
+                </button>
+              </Tooltip>
+            )}
+            {otherRemembered !== null && (
+              <Tooltip content={t("frag-init-use-remembered-tip")}>
+                <button type="button" className="fi-button" disabled={busy} onClick={() => designate(otherRemembered)}>
+                  {t("frag-init-use-remembered", { name: shortName(otherRemembered) })}
                 </button>
               </Tooltip>
             )}
