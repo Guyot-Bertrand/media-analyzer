@@ -13,7 +13,8 @@ pub struct BoxHeader {
     pub uuid: Option<[u8; 16]>,
     /// Offset du premier octet de la boîte (en-tête compris).
     pub offset: u64,
-    /// Longueur de l'en-tête : 8, 16 (`largesize`), plus 16 pour `uuid`.
+    /// Longueur de l'en-tête : 8, 16 (`largesize`), plus 16 pour `uuid` ; 0 pour un reste
+    /// d'octets sans en-tête lisible ([`crate::BoxState::Invalid`]).
     pub header_len: u8,
     /// Taille totale, en-tête compris : la taille annoncée, ou, pour une taille 0, la distance
     /// jusqu'à la fin demandée (`to_end`). Peut être inférieure à `header_len` (taille
@@ -55,10 +56,12 @@ impl BoxHeader {
 pub(crate) enum HeaderRead {
     /// `offset` atteint `end` : plus de boîte.
     End,
-    /// En-tête incomplet : il demande `needed` octets, la source n'en a que `available`.
+    /// En-tête incomplet : il demande `needed` octets, la source n'en a que `available` ; type
+    /// lu s'il y a au moins 8 octets.
     Short {
         needed: u8,
         available: u64,
+        kind: Option<FourCc>,
     },
     Header(BoxHeader),
 }
@@ -83,14 +86,22 @@ pub(crate) fn parse_header(
         return Ok(HeaderRead::End);
     }
     let available = src.len().saturating_sub(offset);
-    let short = |needed: u8| HeaderRead::Short { needed, available };
     if available < 8 {
-        return Ok(short(8));
+        return Ok(HeaderRead::Short {
+            needed: 8,
+            available,
+            kind: None,
+        });
     }
     let mut head = [0u8; 8];
     src.read_at(offset, &mut head)?;
     let size32 = be_u32(&head);
     let kind: FourCc = [head[4], head[5], head[6], head[7]];
+    let short = |needed: u8| HeaderRead::Short {
+        needed,
+        available,
+        kind: Some(kind),
+    };
     let large = size32 == 1;
     let mut header_len: u8 = 8;
     let mut size = u64::from(size32);
@@ -99,7 +110,7 @@ pub(crate) fn parse_header(
             return Ok(short(16));
         }
         let mut b = [0u8; 8];
-        src.read_at(offset + 8, &mut b)?;
+        src.read_at(offset.saturating_add(8), &mut b)?;
         size = be_u64(&b);
         header_len = 16;
     }
@@ -122,7 +133,7 @@ pub(crate) fn parse_header(
             return Ok(short(needed));
         }
         let mut u = [0u8; 16];
-        src.read_at(offset + u64::from(header_len), &mut u)?;
+        src.read_at(offset.saturating_add(u64::from(header_len)), &mut u)?;
         uuid = Some(u);
         header_len = needed;
     }

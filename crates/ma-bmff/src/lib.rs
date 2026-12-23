@@ -24,4 +24,6 @@ pub use header::{BoxHeader, FourCc, read_header};
 pub use messages::MESSAGES;
 pub use path::{BoxPath, fourcc_text, write_fourcc};
 pub use source::{ByteSource, ReadError};
-pub use tree::{BoxNode, BoxState, BoxTree, Container, Limits, children, container, read_tree};
+pub use tree::{
+    BoxNode, BoxState, BoxTree, Container, Limits, NO_KIND, children, container, read_tree,
+};

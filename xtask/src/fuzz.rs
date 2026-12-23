@@ -495,9 +495,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
 /// Extensions des fichiers ISO BMFF du corpus (amorces de `bmff_parse`).
 const BMFF_EXTENSIONS: [&str; 4] = ["mp4", "mov", "m4s", "m4a"];
 
-/// Amorces de `bmff_parse` : les `SEED_BYTES` premiers octets de chaque MP4, MOV ou fragment du
-/// corpus (le `moov` d'un fichier sans `+faststart` n'y est pas : les fichiers fragmentés et
-/// `faststart` le couvrent).
+/// Amorces de `bmff_parse` : les `SEED_BYTES` premiers et derniers octets de chaque MP4, MOV ou
+/// fragment du corpus (le `moov` d'un fichier sans `+faststart` est en fin), plus des boîtes
+/// construites ([`bmff_built_seeds`]).
 fn seed_bmff(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus)
         .into_iter()
@@ -510,15 +510,100 @@ fn seed_bmff(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
         })
         .collect();
     files.sort();
+    let mut n = 0;
     for p in &files {
-        let mut head = Vec::new();
-        std::fs::File::open(p)?
-            .take(SEED_BYTES as u64)
-            .read_to_end(&mut head)?;
+        let bytes = std::fs::read(p)?;
         let name = p.file_name().unwrap_or_default().to_string_lossy();
-        write_seed(dest, &name, &head)?;
+        write_seed(dest, &name, &bytes)?;
+        n += 1;
+        if bytes.len() > SEED_BYTES {
+            write_seed(
+                dest,
+                &format!("{name}.tail"),
+                &bytes[bytes.len() - SEED_BYTES..],
+            )?;
+            n += 1;
+        }
     }
-    Ok(files.len())
+    for (name, bytes) in bmff_built_seeds() {
+        write_seed(dest, name, &bytes)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Boîtes construites que le corpus n'a pas : descriptions de son `QuickTime` v1 et v2, `meta`
+/// ISO et `QuickTime`, `uuid`, `largesize`, taille 0, `stsd` à plusieurs entrées.
+fn bmff_built_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use ma_testkit::bmff::BoxBuf;
+    let leaf = |kind: [u8; 4], n: usize| {
+        let mut b = BoxBuf::new(kind);
+        b.zeros(n);
+        b
+    };
+    let sound = |version: u16, extra: usize| {
+        let mut e = BoxBuf::new(*b"mp4a");
+        e.zeros(6).u16(1).u16(version).u16(0).u32(0);
+        e.u16(2).u16(16).u16(0xfffe).u16(0).u32(48_000 << 16);
+        for _ in 0..extra / 4 {
+            e.u32(0x400);
+        }
+        let mut wave = BoxBuf::new(*b"wave");
+        let mut frma = BoxBuf::new(*b"frma");
+        frma.fourcc(*b"mp4a");
+        wave.child(frma)
+            .child(leaf(*b"mp4a", 4))
+            .child(leaf(*b"esds", 20))
+            .child(BoxBuf::new([0; 4]));
+        e.child(wave);
+        let mut stsd = BoxBuf::full(*b"stsd", 0, 0);
+        stsd.u32(1).child(e);
+        let mut stbl = BoxBuf::new(*b"stbl");
+        stbl.child(stsd);
+        stbl.finish()
+    };
+    let meta = {
+        let mut iso = BoxBuf::full(*b"meta", 0, 0);
+        iso.child(leaf(*b"hdlr", 25));
+        let mut item = BoxBuf::new(*b"\xa9nam");
+        item.child(leaf(*b"data", 12));
+        let mut ilst = BoxBuf::new(*b"ilst");
+        ilst.child(item);
+        iso.child(ilst);
+        let mut qt = BoxBuf::new(*b"meta");
+        qt.child(leaf(*b"hdlr", 25)).child(leaf(*b"keys", 8));
+        let mut udta = BoxBuf::new(*b"udta");
+        udta.child(iso).child(qt);
+        let mut moov = BoxBuf::new(*b"moov");
+        moov.child(udta);
+        moov.finish()
+    };
+    let sizes = {
+        let mut uuid = BoxBuf::new(*b"uuid");
+        uuid.bytes(&[7; 16]).zeros(8);
+        let mut v = uuid.finish();
+        v.extend(leaf(*b"free", 8).large().finish());
+        v.extend(leaf(*b"mdat", 16).to_end().finish());
+        v
+    };
+    let entries = {
+        let mut avc = BoxBuf::new(*b"avc1");
+        avc.zeros(78)
+            .child(leaf(*b"avcC", 10))
+            .child(leaf(*b"pasp", 8));
+        let mut hvc = BoxBuf::new(*b"hvc1");
+        hvc.zeros(78).child(leaf(*b"hvcC", 23));
+        let mut stsd = BoxBuf::full(*b"stsd", 0, 0);
+        stsd.u32(3).child(avc).child(hvc).child(leaf(*b"evte", 8));
+        stsd.finish()
+    };
+    vec![
+        ("built_qt_sound_v1", sound(1, 16)),
+        ("built_qt_sound_v2", sound(2, 36)),
+        ("built_meta", meta),
+        ("built_sizes", sizes),
+        ("built_stsd_entries", entries),
+    ]
 }
 
 /// Préfixes des artefacts de plantage de libFuzzer (`-artifact_prefix` : `fuzz/artifacts/<cible>/`).

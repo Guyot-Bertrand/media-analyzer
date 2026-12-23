@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use ma_bmff::{
-    BoxHeader, BoxState, BoxTree, ByteSource, FourCc, Limits, MESSAGES, ReadError, SubFamily,
-    children, read_header, read_tree,
+    BoxHeader, BoxState, BoxTree, ByteSource, FourCc, Limits, MESSAGES, NO_KIND, ReadError,
+    SubFamily, children, read_header, read_tree,
 };
 use ma_core::{Param, Severity};
 use ma_testkit::bmff::{BoxBuf, find_boxes, top_level};
@@ -25,8 +25,32 @@ fn tree_with(bytes: &[u8], limits: &Limits) -> BoxTree {
     .unwrap()
 }
 
+/// Arbre sur toute la source ; chaque constat désigne un nœud, et l'arbre couvre la source sans
+/// trou au premier niveau.
 fn tree(bytes: &[u8]) -> BoxTree {
-    tree_with(bytes, &Limits::default())
+    let t = tree_with(bytes, &Limits::default());
+    assert_findings_resolve(&t);
+    let mut at = 0;
+    for &r in &t.roots {
+        let h = &t.nodes[r as usize].header;
+        assert_eq!(h.offset, at, "trou avant {}", t.path_of(r));
+        at = h.end().min(bytes.len() as u64);
+    }
+    assert_eq!(at, bytes.len() as u64);
+    t
+}
+
+fn assert_findings_resolve(t: &BoxTree) {
+    for f in &t.findings {
+        if f.path.0.is_empty() {
+            assert_eq!(f.def.id, "mp4-box-limit", "{f:?}");
+            continue;
+        }
+        let n = t
+            .node_at(&f.path)
+            .unwrap_or_else(|| panic!("{} sans nœud", f.path));
+        assert_eq!(t.path_of(n), f.path);
+    }
 }
 
 fn corpus(name: &str) -> Vec<u8> {
@@ -260,13 +284,37 @@ fn box_beyond_eof_truncated() {
         BoxState::Truncated { .. }
     ));
 
-    // Moins de 8 octets en fin de fichier : un en-tête coupé.
+    // Moins de 8 octets en fin de fichier : un en-tête coupé, gardé en boîte invalide.
     let mut bytes = ftyp();
     bytes.extend([0, 0, 0]);
     let t = tree(&bytes);
-    assert_eq!(ids(&t), vec!["mp4-box-truncated"]);
-    assert_eq!(t.findings[0].offset, 20);
-    assert_eq!(root_kinds(&t), vec![*b"ftyp"]);
+    assert_eq!(ids(&t), vec!["mp4-box-header-truncated"]);
+    let f = &t.findings[0];
+    assert_eq!(f.offset, 20);
+    assert_eq!(
+        f.params,
+        vec![("needed", Param::UInt(8)), ("available", Param::UInt(3))]
+    );
+    assert_eq!(root_kinds(&t), vec![*b"ftyp", NO_KIND]);
+    let rest = &t.nodes[t.roots[1] as usize];
+    assert_eq!(rest.state, BoxState::Invalid { declared: None });
+    assert_eq!(
+        (rest.header.offset, rest.header.size, rest.header.header_len),
+        (20, 3, 0)
+    );
+
+    // `largesize` coupé : type lu, 16 octets d'en-tête attendus.
+    let mut bytes = ftyp();
+    bytes.extend([0, 0, 0, 1]);
+    bytes.extend(*b"mdat");
+    bytes.extend([0, 0]);
+    let t = tree(&bytes);
+    assert_eq!(ids(&t), vec!["mp4-box-header-truncated"]);
+    assert_eq!(
+        t.findings[0].params,
+        vec![("needed", Param::UInt(16)), ("available", Param::UInt(10))]
+    );
+    assert_eq!(t.findings[0].path.to_string(), "mdat");
 }
 
 #[test]
@@ -315,9 +363,30 @@ fn size_smaller_than_header() {
     assert_eq!(f.path.to_string(), "moov/free");
     assert_eq!(f.offset, 20 + 8 + 108);
     assert_eq!(f.params, vec![("size", Param::UInt(3))]);
-    // La lecture du `moov` s'arrête à la boîte fautive, celle du fichier continue.
+    // La boîte fautive couvre le reste du `moov` (le `trak` compris) ; la lecture du fichier
+    // continue.
+    let free = &t.nodes[t.find(&[*b"moov", *b"free"])[0] as usize];
+    assert_eq!(free.state, BoxState::Invalid { declared: Some(3) });
+    assert_eq!(
+        (free.header.size, free.header.end()),
+        (8 + 28, 20 + 8 + 108 + 8 + 28)
+    );
+    assert!(free.children.is_empty());
     assert_eq!(t.find(&[*b"moov", *b"mvhd"]).len(), 1);
     assert!(t.find(&[*b"moov", *b"trak"]).is_empty());
+    assert_eq!(root_kinds(&t), vec![*b"ftyp", *b"moov", *b"mdat"]);
+
+    // Moins de 8 octets en fin de `moov` : reste gardé en boîte invalide.
+    let mut bytes = ftyp();
+    let mut moov = BoxBuf::new(*b"moov");
+    moov.child(leaf(*b"mvhd", 100)).zeros(5);
+    bytes.extend(moov.finish());
+    bytes.extend(leaf(*b"mdat", 8).finish());
+    let t = tree(&bytes);
+    assert_eq!(ids(&t), vec!["mp4-box-remnant"]);
+    assert_eq!(t.findings[0].params, vec![("size", Param::UInt(5))]);
+    let rest = t.node_at(&t.findings[0].path).unwrap();
+    assert_eq!(t.nodes[rest as usize].header.size, 5);
     assert_eq!(root_kinds(&t), vec![*b"ftyp", *b"moov", *b"mdat"]);
 
     // `largesize` inférieur à son en-tête de 16 octets.
@@ -326,6 +395,9 @@ fn size_smaller_than_header() {
     let t = tree(&bytes);
     assert_eq!(ids(&t), vec!["mp4-box-size-invalid"]);
     assert_eq!(t.findings[0].params, vec![("size", Param::UInt(12))]);
+    let mdat = &t.nodes[t.roots[1] as usize];
+    assert_eq!(mdat.state, BoxState::Invalid { declared: Some(12) });
+    assert_eq!(mdat.header.end(), bytes.len() as u64);
 }
 
 #[test]
@@ -447,7 +519,7 @@ fn assert_lazy_equal(bytes: &[u8]) {
     let limits = Limits::default();
     for (i, n) in t.nodes.iter().enumerate() {
         let kinds = kinds_of(&t, i as u32);
-        let lazy = children(&bytes, &n.header, &kinds, &limits).unwrap();
+        let lazy = children(&bytes, &n.header, &n.state, &kinds, &limits).unwrap();
         let eager: Vec<(BoxHeader, BoxState)> = n
             .children
             .iter()
@@ -472,32 +544,165 @@ fn lazy_children_equal_tree() {
         .unwrap();
     cut.truncate(moov.0 + moov.2 / 2);
     assert_lazy_equal(&cut);
+    assert_lazy_equal(&nested_overflow());
+    assert_lazy_equal(&overflow_beyond_eof());
+    assert_lazy_equal(&quicktime_entry(1, 16, true));
+    let mut invalid = ftyp();
+    let mut moov = BoxBuf::new(*b"moov");
+    moov.child(leaf(*b"mvhd", 100))
+        .child(leaf(*b"free", 0).size_override(3))
+        .child(leaf(*b"trak", 20));
+    invalid.extend(moov.finish());
+    assert_lazy_equal(&invalid);
+}
+
+/// `moov` › `trak` › `mdia` qui déborde du `trak` sans dépasser le fichier : ses dernières filles
+/// franchissent la fin du `trak`, les octets suivants sont des sœurs du `trak`.
+fn nested_overflow() -> Vec<u8> {
+    let mut mdia = BoxBuf::new(*b"mdia");
+    mdia.child(leaf(*b"mdhd", 24))
+        .child(leaf(*b"hdlr", 40))
+        .child(leaf(*b"minf", 60));
+    let mdia = mdia.size_override(8 + 32 + 48 + 68);
+    let mut trak = BoxBuf::new(*b"trak");
+    // Le `trak` s'arrête au milieu du `minf`.
+    let mut inner = mdia.finish();
+    inner.truncate(8 + 32 + 48 + 20);
+    trak.child(leaf(*b"tkhd", 84)).bytes(&inner);
+    let mut moov = BoxBuf::new(*b"moov");
+    moov.child(trak)
+        .child(leaf(*b"udta", 40))
+        .child(leaf(*b"free", 12));
+    let mut bytes = ftyp();
+    bytes.extend(moov.finish());
+    bytes.extend(leaf(*b"mdat", 16).finish());
+    bytes
+}
+
+/// `trak` qui déborde du `moov` et dont le `mdia` annonce une taille au-delà de la fin du
+/// fichier, suivi d'un long `free` : le `mdia` déborde (de la fin lisible du `trak`, celle du
+/// `moov`), il n'est pas tronqué.
+fn overflow_beyond_eof() -> Vec<u8> {
+    let mut mdia = BoxBuf::new(*b"mdia");
+    mdia.child(leaf(*b"mdhd", 24));
+    let mut trak = BoxBuf::new(*b"trak");
+    trak.child(leaf(*b"tkhd", 84))
+        .child(mdia.size_override(100_000));
+    let mut moov = BoxBuf::new(*b"moov");
+    moov.child(leaf(*b"mvhd", 100))
+        .child(trak.size_override(50_000));
+    let mut bytes = ftyp();
+    bytes.extend(moov.finish());
+    bytes.extend(leaf(*b"free", 2_000).finish());
+    bytes
 }
 
 #[test]
-fn quicktime_sound_description_v1_children() {
-    // `mp4a` QuickTime version 1 : 16 octets de plus avant `wave` › `frma`, `mp4a`, `esds`.
+#[covers("MP4.PARSE.01", "MP4.CHECK.02")]
+fn overflow_chain_beyond_eof_stays_overflow() {
+    let bytes = overflow_beyond_eof();
+    let t = tree(&bytes);
+    assert_eq!(ids(&t), vec!["mp4-box-overflow"]);
+    let moov = &t.nodes[t.find(&[*b"moov"])[0] as usize];
+    let mdia = &t.nodes[t.find(&[*b"moov", *b"trak", *b"mdia"])[0] as usize];
+    assert_eq!(
+        mdia.state,
+        BoxState::Overflow {
+            parent_end: moov.header.end()
+        }
+    );
+    assert_eq!(root_kinds(&t), vec![*b"ftyp", *b"moov", *b"free"]);
+}
+
+#[test]
+#[covers("MP4.PARSE.01", "MP4.CHECK.02")]
+fn nested_overflow_one_message() {
+    let bytes = nested_overflow();
+    let t = tree(&bytes);
+    assert_eq!(ids(&t), vec!["mp4-box-overflow"]);
+    assert_eq!(t.findings[0].path.to_string(), "moov/trak/mdia");
+    let trak = &t.nodes[t.find(&[*b"moov", *b"trak"])[0] as usize];
+    let minf = &t.nodes[t.find(&[*b"moov", *b"trak", *b"mdia", *b"minf"])[0] as usize];
+    assert_eq!(
+        minf.state,
+        BoxState::Overflow {
+            parent_end: trak.header.end()
+        }
+    );
+    // Lecture paresseuse : la fin lisible du `mdia` est celle du `trak`.
+    let mdia = t.find(&[*b"moov", *b"trak", *b"mdia"])[0];
+    let n = &t.nodes[mdia as usize];
+    let lazy = children(
+        &bytes.as_slice(),
+        &n.header,
+        &n.state,
+        &kinds_of(&t, mdia),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(lazy.len(), 3);
+    assert_eq!(lazy[2].1, minf.state);
+}
+
+/// `stsd` › une entrée `mp4a` de version `version` suivie de `extra` octets de champs, puis (si
+/// `with_wave`) `wave` › `frma`, `mp4a`, `esds`, terminateur ; sinon `esds` directement.
+fn quicktime_entry(version: u16, extra: usize, with_wave: bool) -> Vec<u8> {
     let mut entry = BoxBuf::new(*b"mp4a");
     entry.zeros(6).u16(1); // réservé, data_reference_index
-    entry.u16(1).u16(0).u32(0); // version 1, révision, vendeur
+    entry.u16(version).u16(0).u32(0); // version, révision, vendeur
     entry.u16(2).u16(16).u16(0xfffe).u16(0).u32(48_000 << 16);
-    entry.u32(1024).u32(0).u32(0).u32(2); // champs QuickTime v1
-    let mut wave = BoxBuf::new(*b"wave");
-    let mut frma = BoxBuf::new(*b"frma");
-    frma.fourcc(*b"mp4a");
-    wave.child(frma)
-        .child(leaf(*b"mp4a", 4))
-        .child(leaf(*b"esds", 20))
-        .child(BoxBuf::new([0; 4]));
-    entry.child(wave);
+    // Champs QuickTime v1 (16 octets) ou v2 (36) : valeurs non nulles, jamais un en-tête plausible.
+    for i in 0..extra / 4 {
+        entry.u32(0x0000_0400 + i as u32);
+    }
+    if with_wave {
+        let mut wave = BoxBuf::new(*b"wave");
+        let mut frma = BoxBuf::new(*b"frma");
+        frma.fourcc(*b"mp4a");
+        wave.child(frma)
+            .child(leaf(*b"mp4a", 4))
+            .child(leaf(*b"esds", 20))
+            .child(BoxBuf::new([0; 4]));
+        entry.child(wave);
+    } else {
+        entry.child(leaf(*b"esds", 20));
+    }
     let mut stsd = BoxBuf::full(*b"stsd", 0, 0);
     stsd.u32(1).child(entry);
-    let bytes = stsd.finish();
-    let t = tree(&bytes);
+    stsd.finish()
+}
+
+#[test]
+#[covers("MP4.PARSE.01")]
+fn quicktime_sound_description_v1_children() {
+    let t = tree(&quicktime_entry(1, 16, true));
     assert!(t.findings.is_empty(), "{:?}", ids(&t));
     assert_eq!(t.find(&[*b"stsd", *b"mp4a", *b"wave", *b"esds"]).len(), 1);
     let inner = t.find(&[*b"stsd", *b"mp4a", *b"wave", *b"mp4a"]);
     assert!(t.nodes[inner[0] as usize].children.is_empty());
+}
+
+#[test]
+#[covers("MP4.PARSE.01")]
+fn quicktime_sound_description_v2_children() {
+    let t = tree(&quicktime_entry(2, 36, true));
+    assert!(t.findings.is_empty(), "{:?}", ids(&t));
+    assert_eq!(t.find(&[*b"stsd", *b"mp4a", *b"wave", *b"esds"]).len(), 1);
+    let mp4a = &t.nodes[t.find(&[*b"stsd", *b"mp4a"])[0] as usize];
+    assert_eq!(mp4a.children.len(), 1);
+}
+
+#[test]
+#[covers("MP4.PARSE.01")]
+fn iso_audio_sample_entry_v1_and_fallback() {
+    // ISO `AudioSampleEntryV1` : version 1 sans champs QuickTime, filles dès 28 octets.
+    let t = tree(&quicktime_entry(1, 0, false));
+    assert!(t.findings.is_empty(), "{:?}", ids(&t));
+    assert_eq!(t.find(&[*b"stsd", *b"mp4a", *b"esds"]).len(), 1);
+    // Version 2 annoncée, rien de plausible à +64 : repli sur 28, `esds` lu.
+    let t = tree(&quicktime_entry(2, 0, false));
+    assert!(t.findings.is_empty(), "{:?}", ids(&t));
+    assert_eq!(t.find(&[*b"stsd", *b"mp4a", *b"esds"]).len(), 1);
 }
 
 #[test]

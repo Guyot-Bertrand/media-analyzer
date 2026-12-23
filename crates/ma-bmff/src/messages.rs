@@ -4,8 +4,8 @@
 
 use ma_core::MsgDef;
 
-/// Erreur : la boîte dépasse la fin du fichier (ou de la plage lue). `size` : taille annoncée
-/// (ou longueur d'en-tête attendue pour un en-tête coupé), `available` : octets présents.
+/// Erreur : la boîte dépasse la fin du fichier (ou de la plage lue). `size` : taille annoncée,
+/// `available` : octets présents.
 pub const MP4_BOX_TRUNCATED: MsgDef = MsgDef {
     id: "mp4-box-truncated",
     params: &["size", "available"],
@@ -15,9 +15,23 @@ pub const MP4_BOX_OVERFLOW: MsgDef = MsgDef {
     id: "mp4-box-overflow",
     params: &["parent"],
 };
-/// Erreur : taille annoncée inférieure à l'en-tête ; la lecture du parent s'arrête là.
+/// Erreur : taille annoncée (`size`) inférieure à l'en-tête ; la boîte, étendue jusqu'à la fin
+/// du parent, est [`crate::BoxState::Invalid`] et la lecture du parent s'arrête là.
 pub const MP4_BOX_SIZE_INVALID: MsgDef = MsgDef {
     id: "mp4-box-size-invalid",
+    params: &["size"],
+};
+/// Erreur : l'en-tête d'une boîte est coupé par la fin du fichier (`needed` : longueur d'en-tête
+/// attendue, 8, 16 ou plus ; `available` : octets présents). Le reste forme une boîte
+/// [`crate::BoxState::Invalid`].
+pub const MP4_BOX_HEADER_TRUNCATED: MsgDef = MsgDef {
+    id: "mp4-box-header-truncated",
+    params: &["needed", "available"],
+};
+/// Erreur : moins de 8 octets restent avant la fin du parent, trop peu pour une boîte (`size` :
+/// octets restants). Ils forment une boîte [`crate::BoxState::Invalid`].
+pub const MP4_BOX_REMNANT: MsgDef = MsgDef {
+    id: "mp4-box-remnant",
     params: &["size"],
 };
 /// Erreur : limite de lecture atteinte (`kind` : `depth` ou `boxes`, `limit` : sa valeur) ; la
@@ -32,5 +46,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_BOX_TRUNCATED,
     MP4_BOX_OVERFLOW,
     MP4_BOX_SIZE_INVALID,
+    MP4_BOX_HEADER_TRUNCATED,
+    MP4_BOX_REMNANT,
     MP4_BOX_LIMIT,
 ];
