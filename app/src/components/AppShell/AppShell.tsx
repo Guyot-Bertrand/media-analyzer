@@ -48,6 +48,7 @@ import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
 import { LED_OF_STATE, bmffSource } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
+import { BoxesView } from "../BoxesView/BoxesView";
 import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
 import { ManifestView } from "../ManifestView/ManifestView";
 import { useReconstructed } from "../ManifestView/useReconstructed";
@@ -463,6 +464,7 @@ export function AppShell(): JSX.Element {
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                         {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
                         {activeTab === "segments" && <SegmentsView compact={narrow} />}
+                        {activeTab === "boxes" && <BoxesView root={root} compact={narrow} />}
                         {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
                         {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
                       </div>

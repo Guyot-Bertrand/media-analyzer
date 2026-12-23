@@ -9,6 +9,7 @@ import type { PanelId } from "../AppShell/layout";
 import { EXPORT_SHORTCUT } from "../ReportTable/ReportTable";
 import { SYNTAX_SHORTCUTS } from "../SyntaxView/SyntaxView";
 import { VIDEO_SHORTCUTS } from "../VideoView/VideoView";
+import { BOX_SHORTCUTS } from "../BoxTree/BoxTree";
 
 /** Une ligne : identifiant du libellé et toutes les notations liées (`useShortcuts`, alias compris). */
 export interface ShortcutRow {
@@ -98,6 +99,21 @@ export function shortcutGroups(): ShortcutGroup[] {
         { labelId: "syntax-expand", keys: [SYNTAX_SHORTCUTS.expand] },
         { labelId: "syntax-collapse", keys: [SYNTAX_SHORTCUTS.collapse, SYNTAX_SHORTCUTS.collapseAlt] },
         { labelId: "syntax-hex", keys: [SYNTAX_SHORTCUTS.hex] },
+      ],
+    },
+    {
+      // Vue Boîtes (F21) : actifs seulement avec le focus dans la vue (Ctrl+G y ouvre son « Aller à »).
+      titleId: "shortcuts-group-boxes",
+      rows: [
+        { labelId: "box-search", keys: [BOX_SHORTCUTS.search] },
+        { labelId: "box-search-next", keys: [BOX_SHORTCUTS.next] },
+        { labelId: "box-search-prev", keys: [BOX_SHORTCUTS.prev] },
+        { labelId: "shortcuts-boxes-goto", keys: [BOX_SHORTCUTS.goto] },
+        { labelId: "shortcuts-boxes-fold", keys: [BOX_SHORTCUTS.fold], keysLabelId: "key-left" },
+        { labelId: "shortcuts-boxes-unfold", keys: [BOX_SHORTCUTS.unfold], keysLabelId: "key-right" },
+        { labelId: "box-page-prev", keys: [BOX_SHORTCUTS.pagePrev], keysLabelId: "key-page-up" },
+        { labelId: "box-page-next", keys: [BOX_SHORTCUTS.pageNext], keysLabelId: "key-page-down" },
+        { labelId: "shortcuts-boxes-image", keys: [BOX_SHORTCUTS.image], keysLabelId: "key-enter" },
       ],
     },
     {

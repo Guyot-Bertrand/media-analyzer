@@ -1,13 +1,16 @@
 // Détail du segment choisi, sous la table (SegmentsView.dc.html, HANDOFF Q2) : en-tête (séquence,
 // URI entière (identifiants compris), origine, taille et durée, « Aller à la 1re image », copie de
 // l'URL), paquets marquants d'un segment TS (PAT et PMT en tête, puis les paquets d'événements) et
-// événements du segment, ceux du manifeste marqués « manifeste » (`segment_detail`).
+// événements du segment, ceux du manifeste marqués « manifeste » (`segment_detail`). Segment fMP4
+// (M8b) : son arbre des boîtes à la place (BoxTree sans barre d'outils, premier niveau donné par
+// `segment_detail`), qui sert aussi une boîte demandée par le rapport dans ce segment.
 import type { EventView, SegmentView, SessionId } from "@contract";
-import { useState, type JSX } from "react";
+import { useCallback, useMemo, useState, type JSX } from "react";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { useApp } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
+import { BoxTree } from "../BoxTree/BoxTree";
 import { formatHex, formatPid } from "../../format/pid";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -67,6 +70,15 @@ export function SegmentDetail({
   const q = useEngineQuery("segment_detail", segment === null ? null : { session, segment: segment.index }, { attempt });
   const detail = valueOf(q);
   const [copied, setCopied] = useState<{ index: number; ok: boolean } | null>(null);
+  const store = useAppStore();
+  const boxTarget = useApp((s) => s.boxTarget);
+  // Piste montrée (track_ID d'une piste MP4) : seuls ses `trun` mènent à leurs images.
+  const pid = useApp((s) => s.selection.pid);
+  const video = useApp((s) => s.selection.video);
+  const trackVideo = useCallback((id: number) => (id === pid ? video : null), [pid, video]);
+  const served = useCallback(() => store.setState({ boxTarget: null }), [store]);
+  const segIndex = segment?.index ?? null;
+  const scope = useMemo(() => (segIndex === null ? null : ({ type: "segment", index: segIndex } as const)), [segIndex]);
 
   if (segment === null) {
     return (
@@ -98,6 +110,25 @@ export function SegmentDetail({
   let body: JSX.Element;
   if (shown === null) {
     body = q.status === "error" ? <ViewError error={q.error} onRetry={() => setAttempt((a) => a + 1)} /> : <LoadingState />;
+  } else if (shown.boxes !== undefined && scope !== null) {
+    const target = boxTarget !== null && boxTarget.scope.type === "segment" && boxTarget.scope.index === segment.index ? boxTarget : null;
+    body = (
+      <div className="sg-detail-boxes">
+        <BoxTree
+          key={segment.index}
+          session={session}
+          scope={scope}
+          rootLabel={uri.short}
+          initial={shown.boxes}
+          toolbar={false}
+          compact
+          trackVideo={trackVideo}
+          firstFrame={segment.first_frame}
+          target={target}
+          onTargetServed={served}
+        />
+      </div>
+    );
   } else {
     body = (
       <div className="sg-detail-body">
@@ -159,7 +190,7 @@ export function SegmentDetail({
   }
 
   return (
-    <section className="sg-detail" aria-label={t("seg-detail-label")} data-testid="seg-detail">
+    <section className={shown?.boxes !== undefined ? "sg-detail sg-detail--boxes" : "sg-detail"} aria-label={t("seg-detail-label")} data-testid="seg-detail">
       <div className="sg-detail-head">
         <span className="sg-detail-title">{t("seg-detail-title", { seq: formatInt(segment.seq, l) })}</span>
         <span className="sg-detail-uri mono" data-testid="seg-detail-uri">

@@ -3,7 +3,7 @@
 // sous-titres…, HANDOFF §6) s'ajoutent au registre sans toucher à la barre.
 
 export interface TabSpec {
-  id: "video" | "syntax" | "transport" | "bitrate" | "segments" | "manifest" | "variants" | (string & {});
+  id: "video" | "syntax" | "transport" | "bitrate" | "segments" | "manifest" | "variants" | "boxes" | (string & {});
   /** Identifiant Fluent du libellé ; l'infobulle est `<labelId>-tip`. */
   labelId: string;
   available: boolean;
@@ -39,6 +39,13 @@ export const OTT_TABS: { segments: TabSpec; manifest: TabSpec; variants: TabSpec
 };
 
 /**
+ * Onglet Boîtes (M8b, UI.BOX.01, `Main.dc.html`) : arbre des boîtes du fichier (`BoxScopeRef::File`)
+ * d'un MP4 non fragmenté, d'un fMP4 local et d'un fragment seul ; une variante fMP4 n'en a pas
+ * (arbre dans le détail du segment).
+ */
+export const BOXES_TAB: TabSpec = { id: "boxes", labelId: "tab-boxes", available: true };
+
+/**
  * Manifeste ouvert : `analyzed` si une variante ou un rendu est analysé (session prête). `null` : pas
  * de manifeste (fichier local).
  */
@@ -63,8 +70,9 @@ export function defaultTabFor(source: TabSource | null): TabSpec["id"] | null {
  * du MVP, tous indisponibles. Manifeste sans variante analysée : Variantes (ouvert par défaut)
  * puis Manifeste (`M8Variantes`) ; avec une variante ou un rendu analysé : ceux de la sélection,
  * puis Segments, Manifeste (l'ordre de `Main.dc.html`) et Variantes (Ruling 28 : gardé après
- * l'analyse). Source ISO BMFF (`source`) : Segments après ceux de la sélection pour un fMP4 local,
- * Vidéo et Syntaxe seules pour un fragment seul ; une variante fMP4 suit le manifeste.
+ * l'analyse). Source ISO BMFF (`source`) : Boîtes après ceux de la sélection (après Segments pour
+ * un fMP4 local), Vidéo, Syntaxe et Boîtes pour un fragment seul ; une variante fMP4 suit le
+ * manifeste.
  */
 export function tabsFor(
   selection: { kind: SelectionKind },
@@ -81,7 +89,10 @@ export function tabsFor(
   if (kind === null) return MVP_TABS.map((r) => ({ ...r.spec, available: false }));
   // Fragment seul : Vidéo et Syntaxe, quelle que soit la sélection (sans segment d'initialisation,
   // la vue Vidéo dit ce qui manque).
-  if (source === "fragment") return MVP_TABS.filter((r) => r.spec.id === "video" || r.spec.id === "syntax").map((r) => ({ ...r.spec }));
+  if (source === "fragment") {
+    return [...MVP_TABS.filter((r) => r.spec.id === "video" || r.spec.id === "syntax").map((r) => ({ ...r.spec })), { ...BOXES_TAB }];
+  }
   const base = rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
-  return source === "fmp4" ? [...base, { ...OTT_TABS.segments }] : base;
+  if (source === "fmp4") return [...base, { ...OTT_TABS.segments }, { ...BOXES_TAB }];
+  return source === "mp4" ? [...base, { ...BOXES_TAB }] : base;
 }

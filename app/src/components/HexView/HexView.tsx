@@ -3,7 +3,9 @@
 // cette AU), octets d'émulation compris et marqués. Les octets qui portent l'élément sont surlignés
 // et ses bits marqués sous l'en-tête ; un clic sur un octet (ou Entrée sur l'octet actif) choisit le
 // premier élément qui y commence. Lignes de 16 octets virtualisées (`windowFor`) ; un seul arrêt de
-// tabulation, octet actif décrit au clavier.
+// tabulation, octet actif décrit au clavier. Réutilisée pour le mode Octets du détail d'une boîte
+// (M8b, BoxTree.dc.html) : page de 4 Kio, adresses depuis `base`, en-tête surligné (`marked`), sans
+// bits ni second afficheur.
 import { useViewport } from "../../hooks/useViewport";
 import type { SyntaxNodeView } from "@contract";
 import { useCallback, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
@@ -40,6 +42,12 @@ export function HexView({
   upper,
   status,
   onPick,
+  base = 0,
+  marked: markedRange,
+  summary: summaryText,
+  title,
+  legend,
+  bits: showBits = true,
 }: {
   unit: HexUnit | null;
   /** Octets de l'AU (`syntax_bytes`), `null` tant qu'ils ne sont pas là. */
@@ -51,6 +59,16 @@ export function HexView({
   status: ReactNode;
   /** Octet cliqué, en octets depuis le début de l'unité dans le flux. */
   onPick: (byte: number) => void;
+  /** Ajouté aux adresses montrées (octets d'une boîte : son offset dans la portée). */
+  base?: number;
+  /** Octets surlignés sans élément de syntaxe (en-tête d'une boîte), depuis le début de l'unité. */
+  marked?: { first: number; last: number } | null;
+  /** En-tête de la vue, titre et légende, à la place de ceux de la vue Syntaxe. */
+  summary?: string;
+  title?: string;
+  legend?: string;
+  /** Bits de l'élément sous l'en-tête (vue Syntaxe). */
+  bits?: boolean;
 }): JSX.Element {
   const t = useT();
   const locale = useLocale();
@@ -59,9 +77,10 @@ export function HexView({
   const baseId = useId();
   const hex = (v: number, digits: number): string => formatHex(v, digits, upper);
 
-  const range = unit !== null && node !== null ? streamBytesOf(node.bit_offset, node.bit_len, unit.emulation) : null;
+  const range =
+    markedRange !== undefined ? markedRange : unit !== null && node !== null ? streamBytesOf(node.bit_offset, node.bit_len, unit.emulation) : null;
   const marked = (rel: number): boolean =>
-    range !== null && node !== null && unit !== null && rel >= range.first && rel <= range.last && unwrappedByteOf(rel, unit.emulation) !== null;
+    range !== null && (node !== null || markedRange !== undefined) && unit !== null && rel >= range.first && rel <= range.last && unwrappedByteOf(rel, unit.emulation) !== null;
 
   // Octet actif (clavier), propre à l'unité ; suit la sélection.
   const [activeState, setActiveState] = useState<{ owner: string; byte: number } | null>(null);
@@ -156,7 +175,7 @@ export function HexView({
 
   // Bits de l'élément, octet par octet (au plus `MAX_BIT_BYTES` octets ; au-delà, dit).
   let bitStrip: ReactNode = null;
-  if (ready && unit !== null && node !== null && range !== null) {
+  if (showBits && ready && unit !== null && node !== null && range !== null) {
     const span = range.last - range.first + 1;
     if (span > MAX_BIT_BYTES) {
       bitStrip = (
@@ -229,7 +248,7 @@ export function HexView({
       }
       visible.push(
         <div key={r} role="row" className="hx-row" style={{ top: win.top + (r - win.first) * ROW_H }}>
-          <span className="hx-addr">{hex(unit.auOffset + r * PER_ROW, 8)}</span>
+          <span className="hx-addr">{hex(base + unit.auOffset + r * PER_ROW, 8)}</span>
           <span className="hx-cells">{cells}</span>
           <span className="hx-ascii" aria-hidden="true">
             {ascii}
@@ -243,7 +262,7 @@ export function HexView({
   const activeDesc =
     ready && unit !== null && activeValue !== null
       ? t(unwrappedByteOf(active, unit.emulation) === null ? "hex-active-emulation" : "hex-active", {
-          addr: hex(unit.auOffset + active, 2),
+          addr: hex(base + unit.auOffset + active, 2),
           value: hex(activeValue, 2),
           bits: activeValue.toString(2).padStart(8, "0"),
         })
@@ -251,14 +270,14 @@ export function HexView({
   const [focused, setFocused] = useState(false);
 
   return (
-    <section className="hx" aria-label={t("hex-title")} data-testid="hex-view">
+    <section className="hx" aria-label={title ?? t("hex-title")} data-testid="hex-view">
       <div className="hx-head">
-        <span className="hx-title">{t("hex-title")}</span>
+        <span className="hx-title">{title ?? t("hex-title")}</span>
         <span className="hx-summary" data-testid="hex-summary">
-          {summary}
+          {summaryText ?? summary}
         </span>
         <span className="hx-spacer" />
-        <span className="hx-legend">{t("hex-legend")}</span>
+        <span className="hx-legend">{legend ?? t("hex-legend")}</span>
       </div>
       {bitStrip}
       {status === null && missing > 0 && unit !== null && (

@@ -230,6 +230,21 @@ same_text = [
     "tree-track-id-tip",
     "tree-track-kind-audio",
     "tree-track-kind-scte35",
+
+    # Arbre des boîtes et position MP4 du rapport (Tâche 19) : noms normatifs des en-têtes de
+    # boîte (version, flags, largesize), « Offset », « Table », « fragments », notation « @ » et
+    # « track » (track_ID, comme l'en-tête du flux de la Tâche 18).
+    "box-col-offset",
+    "box-group-count",
+    "box-group-fragments",
+    "box-group-time",
+    "box-meta-flags",
+    "box-meta-large",
+    "box-meta-offset",
+    "box-meta-version",
+    "box-mode-table",
+    "report-pos-box",
+    "stream-head-track",
 ]
 
 # Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
@@ -536,6 +551,13 @@ file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"
 [[dynamic_prefixes]]
 prefix = "box-field-"
 file = "crates/ma-bmff/src/fields/mod.rs"
+
+# États des boîtes en mots (Q3 · A) : `box-state-` suivi de l'état, de `-head` ou de `-tip`,
+# composés par l'arbre et le détail des boîtes (Tâche 19).
+[[dynamic_prefixes]]
+prefix = "box-state-"
+file = "app/src/components/BoxTree/BoxTree.tsx"
+needle = "box-state-${"
 
 # Libellés des sous-familles MP4 : `report-sub-mp4-` suivi du nom de `ma_bmff::SubFamily` en
 # minuscules, composé par l'interface (Tâche 19).

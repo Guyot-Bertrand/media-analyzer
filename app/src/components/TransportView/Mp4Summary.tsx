@@ -44,7 +44,7 @@ export function Mp4Summary({ variant, compact = false }: { variant: boolean; com
   if (session === null) body = <EmptyState led="off" title={t("tr-no-file")} />;
   else if (q.status === "error") body = <ViewError error={q.error} onRetry={() => setAttempt((a) => a + 1)} />;
   else if (value === null) body = <LoadingState />;
-  else body = <Summary value={value} n={n} l={l} />;
+  else body = <Summary value={value} n={n} l={l} variant={variant} />;
 
   return (
     <div className={compact ? "tr compact" : "tr"} data-testid="transport-view">
@@ -71,7 +71,7 @@ export function Mp4Summary({ variant, compact = false }: { variant: boolean; com
   );
 }
 
-function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => string; l: "fr" | "en" }): JSX.Element {
+function Summary({ value, n, l, variant }: { value: Mp4SummaryValue; n: (v: number) => string; l: "fr" | "en"; variant: boolean }): JSX.Element {
   const t = useT();
   const seconds = (s: number): string => `${formatDecimal(s, 3, l)}\u00a0s`;
   const f = value.fragments;
@@ -197,7 +197,8 @@ function Summary({ value, n, l }: { value: Mp4SummaryValue; n: (v: number) => st
               </Kpi>
             )}
             {f.events != null && (
-              <Kpi label="emsg" tip={t("transport-mp4-events-tip")} testId="mp4-emsg">
+              // Variante : le compte comprend les événements du manifeste, pas seulement les emsg.
+              <Kpi label={variant ? t("transport-mp4-events") : "emsg"} tip={t(variant ? "transport-mp4-events-variant-tip" : "transport-mp4-events-tip")} testId="mp4-emsg">
                 {n(f.events)}
               </Kpi>
             )}

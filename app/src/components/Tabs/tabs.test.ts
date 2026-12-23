@@ -47,15 +47,18 @@ test("a manifest shows Variantes and Manifeste until a variant is analyzed, then
   expect(ids(tabsFor({ kind: "video" }))).not.toContain("manifest");
 });
 
-test("tabs follow the source: an mp4 without Segments, a local fMP4 with Segments, a lone fragment Video and Syntax", () => {
-  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "mp4"))).toEqual(["video", "syntax", "transport", "bitrate"]);
-  expect(ids(tabsFor({ kind: "audio" }, MVP_TABS, null, "mp4"))).toEqual(["transport", "bitrate"]);
-  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "fmp4"))).toEqual(["video", "syntax", "transport", "bitrate", "segments"]);
-  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, null, "fmp4"))).toEqual(["transport", "bitrate", "segments"]);
-  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "fragment"))).toEqual(["video", "syntax"]);
-  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, null, "fragment"))).toEqual(["video", "syntax"]);
+test("tabs follow the source: an mp4 with Boxes and without Segments, a local fMP4 with Segments and Boxes, a lone fragment Video, Syntax and Boxes", () => {
+  covers("UI.BOX.01");
+  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "mp4"))).toEqual(["video", "syntax", "transport", "bitrate", "boxes"]);
+  expect(ids(tabsFor({ kind: "audio" }, MVP_TABS, null, "mp4"))).toEqual(["transport", "bitrate", "boxes"]);
+  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "fmp4"))).toEqual(["video", "syntax", "transport", "bitrate", "segments", "boxes"]);
+  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, null, "fmp4"))).toEqual(["transport", "bitrate", "segments", "boxes"]);
+  expect(ids(tabsFor({ kind: "video" }, MVP_TABS, null, "fragment"))).toEqual(["video", "syntax", "boxes"]);
+  expect(ids(tabsFor({ kind: "ts" }, MVP_TABS, null, "fragment"))).toEqual(["video", "syntax", "boxes"]);
+  expect(tabsFor({ kind: "video" }, MVP_TABS, null, "mp4").find((t) => t.id === "boxes")?.labelId).toBe("tab-boxes");
   expect(tabsFor({ kind: "video" }, MVP_TABS, null, "fmp4").every((t) => t.available)).toBe(true);
-  // Variante fMP4 (CMAF) d'un manifeste : l'ordre de M8a, inchangé.
+  // Variante fMP4 (CMAF) d'un manifeste : l'ordre de M8a, inchangé, sans Boîtes (arbre dans le
+  // détail du segment).
   expect(ids(tabsFor({ kind: "video" }, MVP_TABS, { analyzed: true }, "cmaf"))).toEqual([
     "video",
     "syntax",

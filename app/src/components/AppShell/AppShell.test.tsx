@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
@@ -19,7 +19,6 @@ import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
-import type { Shortcut } from "../../hooks/useShortcuts";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
 import { AppShell, viewToExport } from "./AppShell";
 import { layoutFor } from "./layout";
@@ -30,9 +29,9 @@ vi.mock("../../hooks/useShortcuts", async (orig) => {
   const m = await orig<typeof import("../../hooks/useShortcuts")>();
   return {
     ...m,
-    useShortcuts: (list: Shortcut[]) => {
-      for (const s of list) bound.add(s.keys);
-      m.useShortcuts(list);
+    useShortcuts: (...args: Parameters<typeof m.useShortcuts>) => {
+      for (const s of args[0]) bound.add(s.keys);
+      m.useShortcuts(...args);
     },
   };
 });
@@ -179,8 +178,8 @@ describe("app shell", () => {
   test("an mp4, a local fMP4 and an fMP4 variant select their video track on opening, from an empty selection", async () => {
     const base = syntheticReadySession(1);
     const cases = [
-      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits"], "transport"],
-      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments"], "transport"],
+      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Boîtes"], "transport"],
+      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Boîtes"], "transport"],
       ["cmaf", syntheticCmafTree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Manifeste", "Variantes"], "video"],
     ] as const;
     for (const [kind, tree, expected, first] of cases) {
@@ -619,7 +618,7 @@ describe("view export", () => {
     expect(screen.getAllByRole("menuitem")).toHaveLength(3);
   });
 
-  test("shortcuts dialog lists exactly the keys bound by the views", () => {
+  test("shortcuts dialog lists exactly the keys bound by the views", async () => {
     bound.clear();
     renderWithApp(<Shell />, {
       transport: new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() })),
@@ -628,6 +627,19 @@ describe("view export", () => {
     });
     // Vidéo montée d'office ; Syntaxe ensuite (Alt+2) : chaque vue câble ses touches à son montage.
     fireEvent.keyDown(document.body, alt(2));
+    cleanup();
+    // Onglet Boîtes d'un MP4 (5e onglet d'une piste vidéo : Alt+5), touches de la vue.
+    renderWithApp(<Shell />, {
+      transport: new FakeTransport()
+        .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticMp4Tree() }))
+        .on("boxes", (r) => ({ type: "ready", session: r.session, value: { boxes: [], truncated: false } }))
+        .on("box_groups", (r) => ({ type: "ready", session: r.session, value: { groups: [] } })),
+      prefs: { hidden: SHOWN },
+      state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: 1, pid: 1 } },
+    });
+    await waitFor(() => expect(viewTabs().getByRole("tab", { name: "Boîtes" })).toBeInTheDocument());
+    fireEvent.keyDown(document.body, alt(5));
+    expect(screen.getByTestId("boxes-view")).toBeInTheDocument();
     const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
     expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
     expect([...listed].filter((k) => !bound.has(k))).toEqual([]);

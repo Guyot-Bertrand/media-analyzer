@@ -435,6 +435,40 @@ describe("report table", () => {
     expect(seqs()).toEqual([7]);
   });
 
+  test("an mp4 message: MP4 family filter, Position « path @ 0x… » or « seg. n + 0x… », a click opens the box", async () => {
+    covers("MP4.CHECK.01");
+    const mp4 = (r: number) =>
+      r === 0
+        ? syntheticReportRow(0, { family: "mp4", sub_family: "stsz", indicator: null, tr_priority: null, frame: null, offset: 0x6ac7_621d, box_pos: { path: "moov/trak[1]/mdia/minf/stbl/stsz", offset: 0x6ac7_621d } })
+        : r === 1
+          ? syntheticReportRow(1, { family: "mp4", sub_family: "tfdt", indicator: null, tr_priority: null, frame: null, offset: 0x9c, segment: 3, box_pos: { path: "moof/traf/tfdt", offset: 0x9c } })
+          : syntheticReportRow(2, { family: "mp4", sub_family: "moov", indicator: null, tr_priority: null, offset: 0x20, box_pos: { path: "moov", offset: 0x20 } });
+    const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 3, row: mp4 }) });
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0, 1, 2]));
+    const pos = (seq: number): HTMLElement => within(rows().find((r) => r.dataset["seq"] === String(seq)) as HTMLElement).getByTestId("report-pos-box");
+    expect(pos(0)).toHaveTextContent("moov/trak[1]/…/stsz @ 0x6AC7621D");
+    expect(pos(0)).toHaveAttribute("data-path", "moov/trak[1]/mdia/minf/stbl/stsz");
+    expect(pos(1)).toHaveTextContent("seg. 3 + 0x9C");
+    // Famille MP4 filtrable.
+    fireEvent.change(screen.getByTestId("report-family"), { target: { value: "mp4" } });
+    await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ families: ["mp4"] }));
+    // Clic : onglet Boîtes sur la boîte (portée du fichier), ou Segments et le segment (portée du segment).
+    fireEvent.click(pos(0));
+    expect(store.getState().boxTarget).toMatchObject({ scope: { type: "file" }, offset: 0x6ac7_621d });
+    expect(store.getState().viewRequest?.tab).toBe("boxes");
+    fireEvent.click(pos(1));
+    expect(store.getState().boxTarget).toMatchObject({ scope: { type: "segment", index: 3 }, offset: 0x9c });
+    expect(store.getState().viewRequest?.tab).toBe("segments");
+    expect(store.getState().segmentsTarget).toMatchObject({ sub: "segments", row: 3 });
+    // Un message qui a son image y mène aussi.
+    fireEvent.click(pos(2));
+    await waitFor(() => expect(store.getState().current?.presIdx).toBe(2));
+    expect(store.getState().viewRequest?.tab).toBe("boxes");
+  });
+
   test("a failed read is shown as a failure, never as no message", async () => {
     const { transport } = syntheticReportEngine({ total: 3 });
     transport.on("report_counts", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }));

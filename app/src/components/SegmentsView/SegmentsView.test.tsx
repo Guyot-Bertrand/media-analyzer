@@ -8,6 +8,7 @@ import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent as event, syntheticSegment as seg, syntheticAlignmentPage as alignment, syntheticVariantsSummary as summary } from "../../test/fixtures/syntheticOtt";
+import { moofChildren, segmentTop, trafChildren } from "../../test/fixtures/syntheticBoxes";
 import { renderWithApp } from "../../test/render";
 import { EventSource } from "./SegmentDetail";
 import { EVENT_KIND_NAME } from "./format";
@@ -452,5 +453,32 @@ describe("MP4 event source", () => {
     expect(screen.getByTestId("s-loose")).toHaveTextContent("fragment · piste 2");
     expect(screen.getByTestId("s-loose-emsg")).toHaveTextContent("fragment · emsg");
     expect([EVENT_KIND_NAME.emsg, EVENT_KIND_NAME.emib]).toEqual(["emsg", "emib"]);
+  });
+
+  test("an fMP4 segment's detail is its box tree, without toolbar: selecting segment 3 shows styp › emsg › moof › mfhd, traf › tfhd, tfdt, trun › mdat", async () => {
+    covers("UI.BOX.01");
+    const transport = engine()
+      .on("segment_detail", (r) => ({ type: "ready", session: r.session, value: { index: r.segment, psi: [], events: [], boxes: segmentTop() } }))
+      .on("boxes", (r) => ({ type: "ready", session: r.session, value: r.path.join("/") === "2" ? moofChildren() : trafChildren() }));
+    renderWithApp(<SegmentsView />, { transport, state: READY });
+    await waitFor(() => expect(segRow(3)).toBeInTheDocument());
+    fireEvent.click(segRow(3));
+    const detail = screen.getByTestId("seg-detail");
+    await waitFor(() => expect(within(detail).getAllByTestId("box-row").map((r) => r.dataset["kind"])).toEqual(["styp", "emsg", "moof", "mdat"]));
+    expect(within(detail).queryByRole("toolbar")).toBeNull();
+    expect(within(detail).queryByTestId("seg-packets")).toBeNull();
+    const rowOf = (kind: string): HTMLElement => within(detail).getAllByTestId("box-row").find((r) => r.dataset["kind"] === kind) as HTMLElement;
+    expect(within(rowOf("mdat")).getByTestId("box-offset")).toHaveTextContent("0x0005BD");
+    fireEvent.click(within(rowOf("moof")).getByTestId("box-caret"));
+    await waitFor(() => expect(rowOf("traf")).toBeDefined());
+    fireEvent.click(within(rowOf("traf")).getByTestId("box-caret"));
+    await waitFor(() =>
+      expect(within(detail).getAllByTestId("box-row").map((r) => r.dataset["kind"])).toEqual(["styp", "emsg", "moof", "mfhd", "traf", "tfhd", "tfdt", "trun", "mdat"]),
+    );
+    const asked = transport.calls.filter((c) => c.method === "boxes").map((c) => c.request as { scope: unknown; path: number[] });
+    expect(asked).toEqual([
+      expect.objectContaining({ scope: { type: "segment", index: 3 }, path: [2] }),
+      expect.objectContaining({ scope: { type: "segment", index: 3 }, path: [2, 1] }),
+    ]);
   });
 });

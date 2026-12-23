@@ -5,6 +5,7 @@
 // se demandent par `useEngineQuery`.
 import type {
   AnalysisKind,
+  BoxScopeRef,
   DecodeModeName,
   Event,
   IndexInfo,
@@ -116,6 +117,17 @@ export interface SegmentsTarget {
   sub: "segments" | "events";
   /** Rang de la ligne dans sa liste (à partir de 0). */
   row: number;
+  nonce: number;
+}
+
+/**
+ * Boîte à montrer (Rapport, position d'un message MP4, MP4.CHECK.01) : offset dans la portée
+ * `scope` (le fichier, ou le segment de `ReportRow.segment`), cherché par `box_goto` dans l'arbre
+ * de la portée. `nonce` change à chaque demande.
+ */
+export interface BoxTarget {
+  scope: BoxScopeRef;
+  offset: number;
   nonce: number;
 }
 
@@ -235,8 +247,15 @@ export interface AppState {
   segmentsTarget: SegmentsTarget | null;
   /** Onglet demandé à la vue centrale (losange de la barre, liens du panneau Données). */
   viewRequest: ViewRequest | null;
+  /** Boîte à montrer dans l'onglet Boîtes ou dans le détail d'un segment, ou `null` ; propre à la session. */
+  boxTarget: BoxTarget | null;
   /** Montre la ligne `row` de la liste `sub` de l'onglet Segments, et l'onglet. */
   showSegments(sub: SegmentsTarget["sub"], row: number): void;
+  /**
+   * Montre la boîte à `offset` de la portée `scope` : dans le détail de son segment (onglet
+   * Segments) pour une portée `segment`, sinon dans l'onglet Boîtes.
+   */
+  showBox(scope: BoxScopeRef, offset: number): void;
   /** Demande l'onglet `tab` de la vue centrale. */
   showView(tab: string): void;
   /** Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne). */
@@ -335,6 +354,7 @@ function sessionReset(): Pick<
   | "reportLine"
   | "insecureHosts"
   | "segmentsTarget"
+  | "boxTarget"
 > {
   return {
     index: null,
@@ -354,6 +374,7 @@ function sessionReset(): Pick<
     reportLine: null,
     insecureHosts: [],
     segmentsTarget: null,
+    boxTarget: null,
   };
 }
 
@@ -521,6 +542,16 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         segmentsTarget: { sub, row, nonce: ++segmentsNonce },
         viewRequest: { tab: "segments", nonce: (cur.viewRequest?.nonce ?? 0) + 1 },
       }));
+    },
+
+    showBox(scope, offset) {
+      set((cur) => {
+        const viewRequest = { tab: scope.type === "segment" ? "segments" : "boxes", nonce: (cur.viewRequest?.nonce ?? 0) + 1 };
+        const boxTarget = { scope, offset, nonce: (cur.boxTarget?.nonce ?? 0) + 1 };
+        return scope.type === "segment"
+          ? { boxTarget, viewRequest, segmentsTarget: { sub: "segments", row: scope.index, nonce: ++segmentsNonce } }
+          : { boxTarget, viewRequest };
+      });
     },
 
     showView(tab) {

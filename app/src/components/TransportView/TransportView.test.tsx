@@ -414,6 +414,12 @@ describe("transport view of an mp4", () => {
     );
   });
 
+  test("a variant's event count includes its manifest's: labelled « Événements », not emsg", async () => {
+    renderMp4(syntheticCmafTree().root, summary({ kind: "fragmented", fragments: { count: 10, min_s: 6, max_s: 6, sidx: false, cmaf: true, events: 3 } }));
+    await waitFor(() => expect(screen.getByTestId("mp4-emsg")).toBeInTheDocument());
+    expect(plain(screen.getByTestId("mp4-emsg").textContent)).toBe("Événements3");
+  });
+
   test("an fMP4 variant says TR 101 290 does not apply, in english too", async () => {
     renderMp4(syntheticCmafTree().root, summary({ kind: "fragmented", fragments: { count: 10, min_s: 6, max_s: 6, sidx: false, cmaf: true } }), "en");
     await waitFor(() => expect(screen.getAllByTestId("mp4-track-row")).toHaveLength(2));

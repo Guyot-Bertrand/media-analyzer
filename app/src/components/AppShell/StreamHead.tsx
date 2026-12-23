@@ -74,7 +74,7 @@ export function StreamHead({ root, hexUpper }: { root: StructureNode | null; hex
   // Piste MP4 : codec de la séquence lue (nom court), sinon celui de l'arbre (type d'entrée).
   const codec = track && show !== null ? CODEC_SHORT_NAMES[show.codec] : codecOf(root, pid);
   const parts: { text: string; mono: boolean; normative: boolean }[] = [];
-  if (pid !== null) parts.push({ text: track ? `track ${pid}` : formatPid(pid, hexUpper), mono: true, normative: true });
+  if (pid !== null) parts.push({ text: track ? t("stream-head-track", { id: String(pid) }) : formatPid(pid, hexUpper), mono: true, normative: true });
   const profile = show?.profile ?? null;
   const interp = (v: InterpView): string => (v.type === "name" ? v.name : msg(v.message));
   const codecText = [codec, profile === null ? null : interp(profile)].filter((x) => x !== null && x !== "").join(" ");
