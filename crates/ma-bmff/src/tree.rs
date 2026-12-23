@@ -49,6 +49,9 @@ pub struct Limits {
     pub max_boxes: u32,
     /// Taille maximale d'une boîte feuille lue en entier (champs des boîtes connues).
     pub max_box_bytes: u64,
+    /// Échantillons gardés au plus pour une piste dont `stsz` donne une taille constante (le
+    /// compte n'est alors borné par aucun octet présent ; voir `samples`).
+    pub max_samples: u64,
 }
 
 impl Default for Limits {
@@ -57,6 +60,7 @@ impl Default for Limits {
             max_depth: 16,
             max_boxes: 1_000_000,
             max_box_bytes: 64 << 20,
+            max_samples: 8_000_000,
         }
     }
 }
@@ -234,9 +238,8 @@ fn sample_entry(kind: FourCc) -> Container {
     match &kind {
         b"avc1" | b"avc2" | b"avc3" | b"avc4" | b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"dva1"
         | b"dvav" | b"vvc1" | b"vvi1" | b"mp4v" | b"encv" | b"vp08" | b"vp09" | b"av01"
-        | b"s263" | b"mjp2" | b"jpeg" | b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" => {
-            Container::SampleEntry { skip: 78 }
-        }
+        | b"s263" | b"mjp2" | b"jpeg" | b"m2v1" | b"apch" | b"apcn" | b"apcs" | b"apco"
+        | b"ap4h" => Container::SampleEntry { skip: 78 },
         b"mp4a" | b"ac-3" | b"ec-3" | b"ac-4" | b"enca" | b"lpcm" | b"Opus" | b"fLaC" | b"alac"
         | b"sowt" | b"twos" | b"ipcm" | b"fpcm" | b"mha1" | b"mhm1" | b".mp3" | b"samr"
         | b"sawb" => Container::SampleEntry { skip: AUDIO_SKIP },
@@ -256,7 +259,7 @@ const KNOWN_LEAVES: &[&FourCc] = &[
     b"btrt", b"pasp", b"colr", b"clap", b"fiel", b"chan", b"dOps", b"dfLa", b"av1C", b"vpcC",
     b"dvcC", b"dvvC", b"lhvC", b"vvcC", b"url ", b"urn ", b"data", b"keys", b"elng", b"iloc",
     b"iinf", b"pitm", b"idat", b"iref", b"ID32", b"vttC", b"vlab", b"kind", b"cprt", b"silb",
-    b"evti", b"emeb",
+    b"evti", b"emeb", b"pnot",
 ];
 
 fn known(kind: FourCc, parent: Option<FourCc>) -> bool {

@@ -1,17 +1,19 @@
 //! Arbre des boîtes ISO BMFF (`ma_bmff::read_tree`) sur des octets quelconques : jamais de
 //! panique, arbre cohérent et borné par `Limits`, lecture paresseuse égale à l'arbre, chaque
-//! constat désigne un nœud (les tâches suivantes y ajoutent la lecture du film et des
-//! fragments).
+//! constat désigne un nœud ; film (`parse_movie`) et échantillons de chaque piste (`samples`,
+//! bornés par `Limits`), instants de présentation (`Timeline`) sans débordement (la Tâche 6 y
+//! ajoute les fragments).
 #![no_main]
 
 use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::fuzz_target;
-use ma_bmff::{Limits, children, read_tree};
+use ma_bmff::{Limits, Timeline, children, parse_movie, read_tree, samples};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits {
         max_boxes: 4_096,
+        max_samples: 4_096,
         ..Limits::default()
     };
     let cancel = AtomicBool::new(false);
@@ -49,6 +51,21 @@ fuzz_target!(|data: &[u8]| {
                 })
                 .collect();
             assert_eq!(lazy, eager, "{path}");
+        }
+    }
+    let movie = parse_movie(&data, &tree, &limits)
+        .expect("une tranche en mémoire ne fait pas échouer la lecture");
+    assert!(movie.tracks.len() <= tree.nodes.len());
+    for track in &movie.tracks {
+        let list = samples(&data, &tree, track, &limits)
+            .expect("une tranche en mémoire ne fait pas échouer la lecture");
+        // Jamais plus d'échantillons (ni de place réservée) que la limite.
+        assert!(list.capacity() as u64 <= limits.max_samples);
+        let tl = Timeline::of(track, movie.timescale);
+        for s in &list {
+            let _ = tl.common(s.dts, s.cts_offset);
+            let _ = tl.raw_presentation(s.dts, s.cts_offset);
+            let _ = tl.duration_common(s.dts, s.dts.saturating_add(u64::from(s.duration)));
         }
     }
 });
