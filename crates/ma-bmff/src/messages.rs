@@ -65,7 +65,10 @@ pub const MP4_BOX_READ_LIMIT: MsgDef = MsgDef {
 /// (d'un fragment), `pssh` (d'un film) ou `event-boxes` (boîtes d'un échantillon d'événement,
 /// [`crate::EventBoxes::truncated`]) ; `limit` : éléments gardés) ; les suivants sont
 /// ignorés. `chunks` : morceaux gardés pour le contrôle de recouvrement des échantillons
-/// ([`crate::check_movie`]) ; les suivants ne sont pas comparés.
+/// ([`crate::check_movie`]) ; les suivants ne sont pas comparés. `sidx-references` : références
+/// de `sidx` en attente de leurs fragments ([`crate::FragmentChecker`]) ; les `sidx` suivants ne
+/// sont pas contrôlés. `emsg-events` : événements `emsg` distincts retenus pour le contrôle des
+/// conflits ; les suivants ne sont pas comparés.
 pub const MP4_COUNT_LIMIT: MsgDef = MsgDef {
     id: "mp4-count-limit",
     params: &["kind", "limit"],
@@ -168,6 +171,102 @@ pub const MP4_ELST_PARTIAL: MsgDef = MsgDef {
     params: &["track", "entries"],
 };
 
+// ------------------------------------------------------ contrôles des fragments (`FragmentChecker`)
+//
+// `fragment` : numéro du fragment (à partir de 1) ; `segment` (contexte) : segment de la variante.
+
+/// Erreur (`Fragments`) : `mfhd.sequence_number` (`sequence`) non supérieur à celui du fragment
+/// précédent (`previous`).
+pub const MP4_MFHD_NOT_INCREASING: MsgDef = MsgDef {
+    id: "mp4-mfhd-not-increasing",
+    params: &["fragment", "sequence", "previous"],
+};
+/// Erreur (`Fragments`) : le `tfdt` de la piste `track` (`found`) ne suit pas la fin du fragment
+/// précédent de la piste (`expected`) : trou (`delta` > 0) ou recouvrement (`delta` < 0) au-delà
+/// de [`crate::TFDT_TOLERANCE_TICKS`], en ticks de la piste.
+pub const MP4_TFDT_GAP: MsgDef = MsgDef {
+    id: "mp4-tfdt-gap",
+    params: &["fragment", "track", "expected", "found", "delta"],
+};
+/// Erreur (`Fragments`) : des échantillons du `trun` (`count` dans le fragment, 1re piste en
+/// cause `track`) ne sont pas en entier dans le `mdat` qui suit le `moof`.
+pub const MP4_TRUN_OUTSIDE_MDAT: MsgDef = MsgDef {
+    id: "mp4-trun-outside-mdat",
+    params: &["fragment", "track", "count"],
+};
+/// Erreur (`Fragments`) : le `tfhd` cite la piste `track`, absente du `moov`.
+pub const MP4_TFHD_UNKNOWN_TRACK: MsgDef = MsgDef {
+    id: "mp4-tfhd-unknown-track",
+    params: &["fragment", "track"],
+};
+/// Erreur (`Fragments`) : la référence `reference` (à partir de 1) du `sidx` ne correspond pas
+/// aux fragments qu'elle couvre ; `field` : `size` (ne finit pas à la fin d'un fragment),
+/// `duration` (somme des durées de la piste) ou `sap` (SAP de type 1 ou 2 annoncé, 1er
+/// échantillon non synchrone). Un constat par `sidx` et par champ.
+pub const MP4_SIDX_MISMATCH: MsgDef = MsgDef {
+    id: "mp4-sidx-mismatch",
+    params: &["fragment", "field", "reference"],
+};
+/// Erreur (`Cmaf`) : `count` fragments de piste (`traf`) dans un fragment CMAF (un seul permis).
+pub const MP4_CMAF_MULTIPLE_TRACKS: MsgDef = MsgDef {
+    id: "mp4-cmaf-multiple-tracks",
+    params: &["fragment", "count"],
+};
+/// Erreur (`Cmaf`) : 2e fragment dans un même segment CMAF (constat une fois par segment).
+pub const MP4_CMAF_MULTIPLE_FRAGMENTS: MsgDef = MsgDef {
+    id: "mp4-cmaf-multiple-fragments",
+    params: &["fragment"],
+};
+/// Erreur (`Cmaf`) : le 1er échantillon de la piste `track` du segment n'est pas synchrone.
+pub const MP4_CMAF_NOT_SAP: MsgDef = MsgDef {
+    id: "mp4-cmaf-not-sap",
+    params: &["fragment", "track"],
+};
+/// Erreur (`Cmaf`) : `traf` de la piste `track` sans `tfdt`.
+pub const MP4_CMAF_TFDT_MISSING: MsgDef = MsgDef {
+    id: "mp4-cmaf-tfdt-missing",
+    params: &["fragment", "track"],
+};
+/// Erreur (`Cmaf`) : le segment d'initialisation porte `count` échantillons de la piste `track`.
+pub const MP4_CMAF_INIT_HAS_SAMPLES: MsgDef = MsgDef {
+    id: "mp4-cmaf-init-has-samples",
+    params: &["track", "count"],
+};
+/// Erreur (`Cmaf`) : `emsg` après le 1er `moof` du segment, sous marque CMAF (hors CMAF :
+/// [`MP4_EMSG_MISPLACED`], jamais les deux).
+pub const MP4_CMAF_EMSG_AFTER_MOOF: MsgDef = MsgDef {
+    id: "mp4-cmaf-emsg-after-moof",
+    params: &["fragment"],
+};
+/// Avertissement (`Fragments`) : `emsg` de version `version` inconnue (ni 0 ni 1) ; ses champs
+/// ne sont pas lus.
+pub const MP4_EMSG_VERSION_UNKNOWN: MsgDef = MsgDef {
+    id: "mp4-emsg-version-unknown",
+    params: &["fragment", "version"],
+};
+/// Erreur (`Fragments`) : `emsg` à `scheme_id_uri` vide.
+pub const MP4_EMSG_SCHEME_EMPTY: MsgDef = MsgDef {
+    id: "mp4-emsg-scheme-empty",
+    params: &["fragment"],
+};
+/// Erreur (`Fragments`) : `emsg` de `timescale` nul (instant et durée sans unité).
+pub const MP4_EMSG_TIMESCALE_ZERO: MsgDef = MsgDef {
+    id: "mp4-emsg-timescale-zero",
+    params: &["fragment"],
+};
+/// Erreur (`Fragments`) : `emsg` après le 1er `moof` du segment, hors marque CMAF (ISO/IEC
+/// 23009-1 : avant le 1er `moof`).
+pub const MP4_EMSG_MISPLACED: MsgDef = MsgDef {
+    id: "mp4-emsg-misplaced",
+    params: &["fragment"],
+};
+/// Erreur (`Fragments`) : `emsg` de même schéma (`scheme`, coupé à 200 caractères), valeur et
+/// identifiant (`id`) qu'un précédent, aux données différentes.
+pub const MP4_EMSG_CONFLICT: MsgDef = MsgDef {
+    id: "mp4-emsg-conflict",
+    params: &["fragment", "scheme", "id"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     MP4_BOX_TRUNCATED,
@@ -194,4 +293,20 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_ELST_BEYOND_TRACK,
     MP4_ELST_RATE_UNSUPPORTED,
     MP4_ELST_PARTIAL,
+    MP4_MFHD_NOT_INCREASING,
+    MP4_TFDT_GAP,
+    MP4_TRUN_OUTSIDE_MDAT,
+    MP4_TFHD_UNKNOWN_TRACK,
+    MP4_SIDX_MISMATCH,
+    MP4_CMAF_MULTIPLE_TRACKS,
+    MP4_CMAF_MULTIPLE_FRAGMENTS,
+    MP4_CMAF_NOT_SAP,
+    MP4_CMAF_TFDT_MISSING,
+    MP4_CMAF_INIT_HAS_SAMPLES,
+    MP4_CMAF_EMSG_AFTER_MOOF,
+    MP4_EMSG_VERSION_UNKNOWN,
+    MP4_EMSG_SCHEME_EMPTY,
+    MP4_EMSG_TIMESCALE_ZERO,
+    MP4_EMSG_MISPLACED,
+    MP4_EMSG_CONFLICT,
 ];

@@ -572,6 +572,8 @@ mp4-count-limit = Analyzer limit reached ({ $kind ->
     [pssh] pssh boxes
     [event-boxes] event boxes (emib)
     [chunks] chunks compared for sample overlaps
+    [sidx-references] sidx references awaiting their fragments
+    [emsg-events] distinct emsg events compared
    *[parameter-sets] parameter sets
 }: { $limit }); the following ones are ignored.
 
@@ -598,3 +600,25 @@ mp4-elst-partial = Track { $track }: edit list only partly supported ({ $entries
     [1] empty entry after the normal one); only the normal entry is applied.
    *[other] { $entries } normal entries); only the first normal entry is applied.
 }
+
+# Fragment, CMAF and emsg checks (ma-bmff, FragmentChecker)
+mp4-mfhd-not-increasing = Fragment { $fragment }: sequence number (mfhd) { $sequence }, not greater than the previous fragment's ({ $previous }).
+mp4-tfdt-gap = Fragment { $fragment }, track { $track }: the base decode time (tfdt) is { $found }, while the track's previous fragment ends at { $expected }: difference of { $delta } ticks (positive: gap, negative: overlap), beyond the one-tick tolerance.
+mp4-trun-outside-mdat = Fragment { $fragment }, track { $track }: { $count } trun sample(s) are not entirely inside the media data box (mdat) following the moof.
+mp4-tfhd-unknown-track = Fragment { $fragment }: the tfhd refers to track { $track }, which is not in the moov.
+mp4-sidx-mismatch = Fragment { $fragment }: reference { $reference } of the segment index (sidx) does not match the fragments it covers ({ $field ->
+    [size] its size does not end at the end of a fragment
+    [duration] its duration differs from that of the track's samples
+   *[sap] access point announced, but the first sample is not a sync sample
+}).
+mp4-cmaf-multiple-tracks = Fragment { $fragment }: { $count } track fragments (traf); CMAF allows only one per fragment.
+mp4-cmaf-multiple-fragments = Fragment { $fragment }: second fragment in the same segment; CMAF allows only one per segment.
+mp4-cmaf-not-sap = Fragment { $fragment }, track { $track }: the segment does not start with a sync sample (access point), as CMAF requires.
+mp4-cmaf-tfdt-missing = Fragment { $fragment }, track { $track }: base decode time (tfdt) missing, required by CMAF.
+mp4-cmaf-init-has-samples = Track { $track }: the CMAF initialization segment carries { $count } sample(s); it must carry none.
+mp4-cmaf-emsg-after-moof = Fragment { $fragment }: emsg box after the segment's first moof; CMAF requires it before.
+mp4-emsg-version-unknown = Fragment { $fragment }: emsg box of unknown version { $version }; its fields are not read.
+mp4-emsg-scheme-empty = Fragment { $fragment }: emsg box without a scheme (empty scheme_id_uri).
+mp4-emsg-timescale-zero = Fragment { $fragment }: emsg box with a zero timescale; its time and duration have no unit.
+mp4-emsg-misplaced = Fragment { $fragment }: emsg box after the segment's first moof; it must precede it (ISO/IEC 23009-1).
+mp4-emsg-conflict = Fragment { $fragment }: emsg box with the same scheme ({ $scheme }), value and ID ({ $id }) as an earlier one, but different data.

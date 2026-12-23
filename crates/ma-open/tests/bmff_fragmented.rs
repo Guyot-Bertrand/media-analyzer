@@ -945,3 +945,46 @@ fn many_video_tracks_capped() {
     assert!(rows.iter().any(|r| r.pid == 17));
     assert!(rows.iter().any(|r| r.pid == TRACKS));
 }
+
+/// Tâche 12 : les contrôles des fragments passent dans la passe d'indexation : un `tfdt`
+/// décalé lève `mp4-tfdt-gap` (famille MP4, numéro de fragment, piste) ; une seule piste par
+/// fragment sous la marque CMAF du fichier (`cmfc`), le fMP4 propre ne lève aucun message de
+/// contrôle des fragments ; `fmp4_ref` non plus.
+#[ma_trace::covers("MP4.CHECK.05")]
+#[test]
+fn fragment_checks_run_in_the_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let checks = |m: &dyn MediaFile| -> Vec<StoredMessage> {
+        messages(m)
+            .into_iter()
+            .filter(|x| x.sub_family == "Fragments" || x.sub_family == "Cmaf")
+            .collect()
+    };
+    let clean = indexed_bytes(&fmp4(100, 25, false), dir.path(), "clean.mp4");
+    assert_eq!(checks(&*clean), Vec::new());
+    assert_eq!(checks(&*indexed(&corpus_file("fmp4_ref"))), Vec::new());
+    let mut bytes = fmp4(100, 25, false);
+    for k in 2..4 {
+        ma_testkit::bmff::shift_tfdt(&mut bytes, k, 900);
+    }
+    let m = indexed_bytes(&bytes, dir.path(), "gap.mp4");
+    let found = checks(&*m);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let g = &found[0];
+    assert_eq!(g.id, "mp4-tfdt-gap");
+    assert_eq!(g.family, ma_core::Family::Mp4);
+    assert_eq!(g.severity, ma_core::Severity::Error);
+    let p = |n: &str| {
+        g.params
+            .iter()
+            .find(|(k, _)| k == n)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(p("fragment"), Some(ma_core::Param::UInt(3)));
+    assert_eq!(p("track"), Some(ma_core::Param::UInt(1)));
+    assert_eq!(p("delta"), Some(ma_core::Param::Int(900)));
+    assert_eq!(
+        p("box"),
+        Some(ma_core::Param::Text("moof[2]/traf/tfdt".into()))
+    );
+}

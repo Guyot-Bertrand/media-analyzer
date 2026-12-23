@@ -573,7 +573,8 @@ impl FragmentReader {
                     if cut {
                         cx.read_limit(h.offset, path(), present, cap);
                     }
-                    side.sidx.extend(parse_sidx(&b, h.offset));
+                    side.sidx
+                        .extend(parse_sidx(&b, h.offset).map(|s| Sidx { end: h.end(), ..s }));
                 }
                 b"emsg" if side.emsg.len() < max_side => {
                     side.emsg.push(read_emsg(cx, src, &h, path())?);

@@ -572,6 +572,8 @@ mp4-count-limit = Limite de l'analyseur atteinte ({ $kind ->
     [pssh] boîtes pssh
     [event-boxes] boîtes d'événement (emib)
     [chunks] morceaux comparés pour les recouvrements d'échantillons
+    [sidx-references] références de sidx en attente de leurs fragments
+    [emsg-events] événements emsg distincts comparés
    *[parameter-sets] jeux de paramètres
 } : { $limit }) ; les suivants sont ignorés.
 
@@ -598,3 +600,25 @@ mp4-elst-partial = Piste { $track } : liste d'édition prise en charge en partie
     [1] entrée vide après l'entrée normale) ; seule l'entrée normale est appliquée.
    *[other] { $entries } entrées normales) ; seule la première entrée normale est appliquée.
 }
+
+# Contrôles des fragments, CMAF et emsg (ma-bmff, FragmentChecker)
+mp4-mfhd-not-increasing = Fragment { $fragment } : numéro de séquence (mfhd) { $sequence }, non supérieur à celui du fragment précédent ({ $previous }).
+mp4-tfdt-gap = Fragment { $fragment }, piste { $track } : le temps de décodage de base (tfdt) vaut { $found }, alors que le fragment précédent de la piste finit à { $expected } : écart de { $delta } ticks (positif : trou, négatif : recouvrement), au-delà de la tolérance d'un tick.
+mp4-trun-outside-mdat = Fragment { $fragment }, piste { $track } : { $count } échantillon(s) du trun ne sont pas en entier dans la boîte de données (mdat) qui suit le moof.
+mp4-tfhd-unknown-track = Fragment { $fragment } : le tfhd cite la piste { $track }, absente du moov.
+mp4-sidx-mismatch = Fragment { $fragment } : la référence { $reference } de l'index de segment (sidx) ne correspond pas aux fragments qu'elle couvre ({ $field ->
+    [size] sa taille ne finit pas à la fin d'un fragment
+    [duration] sa durée diffère de celle des échantillons de la piste
+   *[sap] point d'accès annoncé, mais le 1er échantillon n'est pas synchrone
+}).
+mp4-cmaf-multiple-tracks = Fragment { $fragment } : { $count } fragments de piste (traf) ; CMAF n'en permet qu'un par fragment.
+mp4-cmaf-multiple-fragments = Fragment { $fragment } : 2e fragment du même segment ; CMAF n'en permet qu'un par segment.
+mp4-cmaf-not-sap = Fragment { $fragment }, piste { $track } : le segment ne commence pas par un échantillon synchrone (point d'accès), comme CMAF l'exige.
+mp4-cmaf-tfdt-missing = Fragment { $fragment }, piste { $track } : temps de décodage de base (tfdt) absent, exigé par CMAF.
+mp4-cmaf-init-has-samples = Piste { $track } : le segment d'initialisation CMAF porte { $count } échantillon(s) ; il ne doit en porter aucun.
+mp4-cmaf-emsg-after-moof = Fragment { $fragment } : boîte emsg après le 1er moof du segment ; CMAF l'exige avant.
+mp4-emsg-version-unknown = Fragment { $fragment } : boîte emsg de version { $version } inconnue ; ses champs ne sont pas lus.
+mp4-emsg-scheme-empty = Fragment { $fragment } : boîte emsg sans schéma (scheme_id_uri vide).
+mp4-emsg-timescale-zero = Fragment { $fragment } : boîte emsg de timescale nul ; son instant et sa durée n'ont pas d'unité.
+mp4-emsg-misplaced = Fragment { $fragment } : boîte emsg après le 1er moof du segment ; elle doit le précéder (ISO/IEC 23009-1).
+mp4-emsg-conflict = Fragment { $fragment } : boîte emsg de même schéma ({ $scheme }), valeur et identifiant ({ $id }) qu'une précédente, mais aux données différentes.

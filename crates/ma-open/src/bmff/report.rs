@@ -8,7 +8,7 @@ use ma_core::{Family, Message, Param};
 /// Constat ⇒ message : famille [`Family::Mp4`], sous-famille `f.sub.name()`, offset `f.offset`
 /// (octet virtuel dans une variante), paramètres du constat, puis le contexte : `box` (chemin de
 /// la boîte en cause, absent pour un constat du fichier entier), `segment` (rang du segment de la
-/// variante ou du fMP4 local, s'il y en a un) ; `decode_idx` si le constat vise un échantillon
+/// variante ou du fMP4 local, s'il y en a un : `segment`, sinon celui du constat) ; `decode_idx` si le constat vise un échantillon
 /// vidéo indexé (renvoi vers l'image) ; piste du message ([`Message::track`]) si la piste du
 /// constat est dans `declared` (pistes du `moov` : un `track_ID` forgé dans un fragment ne
 /// contourne pas la sourdine).
@@ -28,7 +28,7 @@ pub(crate) fn to_message(
     if !f.path.0.is_empty() {
         m = m.param("box", Param::Text(f.path.to_string()));
     }
-    if let Some(s) = segment {
+    if let Some(s) = segment.or(f.segment) {
         m = m.param("segment", Param::UInt(u64::from(s)));
     }
     if let Some(d) = decode_idx {

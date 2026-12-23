@@ -30,11 +30,20 @@
 //!   constat d'information `mp4-data-external` à la place.
 //! - `mvhd.next_track_ID` : pas contrôlé (`FFmpeg` 6.1 écrit en fragmenté une valeur trop petite ;
 //!   MP4.CHECK.02 ne le demande pas).
-//! - Fragments (`moof`), CMAF, `emsg` : Tâches 12 et suivantes.
+//! - Fragments (`moof`), CMAF, `emsg` : [`FragmentChecker`] (MP4.CHECK.05 à 07, fragment par
+//!   fragment, voir [`fragments`]).
 
+mod cmaf;
 mod edit;
+mod emsg;
+mod fragments;
 mod structure;
 mod tables;
+
+pub use emsg::MAX_EMSG_EVENTS;
+pub use fragments::{
+    Boundary, FragmentChecker, MAX_ACTIVE_SIDX, MAX_PENDING_REFS, TFDT_TOLERANCE_TICKS,
+};
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;

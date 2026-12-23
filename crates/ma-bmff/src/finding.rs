@@ -34,8 +34,9 @@ impl SubFamily {
 }
 
 /// Constat : message, gravité, sous-famille, offset de la boîte en cause et son chemin (renvoi :
-/// paramètre de contexte `box` du message), piste, échantillon et fragment éventuels, paramètres
-/// déclarés du message.
+/// paramètre de contexte `box` du message), piste, échantillon, fragment (rang à partir de 0) et
+/// segment de variante (paramètre de contexte `segment`) éventuels, paramètres déclarés du
+/// message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub def: &'static MsgDef,
@@ -46,11 +47,12 @@ pub struct Finding {
     pub track: Option<u32>,
     pub sample: Option<u64>,
     pub fragment: Option<u32>,
+    pub segment: Option<u32>,
     pub params: Vec<(&'static str, Param)>,
 }
 
 impl Finding {
-    /// Constat sans piste, échantillon ni fragment.
+    /// Constat sans piste, échantillon, fragment ni segment.
     #[must_use]
     pub fn new(
         def: &'static MsgDef,
@@ -68,6 +70,7 @@ impl Finding {
             track: None,
             sample: None,
             fragment: None,
+            segment: None,
             params: Vec::new(),
         }
     }

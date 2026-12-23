@@ -7,6 +7,9 @@ use crate::cursor::Cur;
 pub struct Sidx {
     /// Offset de la boîte.
     pub offset: u64,
+    /// Fin de la boîte, ancre des références (`first_offset` compte à partir d'elle) ; vaut
+    /// `offset` hors du lecteur de fragments (décodage de champs, taille inconnue).
+    pub end: u64,
     pub reference_id: u32,
     pub timescale: u32,
     /// `earliest_presentation_time`, en `timescale`.
@@ -60,6 +63,7 @@ pub(crate) fn parse_sidx(b: &[u8], offset: u64) -> Option<Sidx> {
     }
     Some(Sidx {
         offset,
+        end: offset,
         reference_id,
         timescale,
         earliest_pt,

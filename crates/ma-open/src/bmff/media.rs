@@ -57,6 +57,10 @@
 //!   images, PTS, types et alignement sont ceux du MP4 d'origine.
 //! - **Temps de décodage** : un fragment sans `tfdt` continue les tables du `moov` de sa piste
 //!   (`FragmentReader::seed_dts`, ISO 14496-12).
+//! - **Contrôles** (MP4.CHECK.05 à 07) : chaque fragment, les boîtes qui suivent le dernier et
+//!   la fin de lecture passent par `ma_bmff::FragmentChecker` (CMAF d'après les marques du
+//!   `ftyp`) ; une nouvelle période (discontinuité déclarée) réamorce la suite des `tfdt` et des
+//!   `mfhd` (décision 8). Un init CMAF à échantillons est signalé après les tables.
 //! - **Film sans `mvex`** : des `moof` de premier niveau sont signalés
 //!   (`mp4-fragments-without-mvex`) ; seules les tables du `moov` sont indexées.
 //! - **Périodes** : une nouvelle période s'ouvre au 1er fragment dont la plage contient ou suit
@@ -82,8 +86,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ma_bmff::{
-    CodecConfig, Finding, Fragment, FragmentReader, Limits, ReadError, Sample, SampleBudget,
-    SampleTables, Timeline, Track, parse_movie, read_tree, sample_tables, to_90k,
+    Boundary, CodecConfig, Finding, Fragment, FragmentChecker, FragmentReader, Limits, ReadError,
+    Sample, SampleBudget, SampleTables, Timeline, Track, parse_movie, read_tree, sample_tables,
+    to_90k,
 };
 use ma_core::{
     Alignment, AuSource, Codec, Discontinuities, Family, Message, MessageSink, Param, Progress,
@@ -1051,7 +1056,7 @@ impl Pass<'_> {
     /// vont au flux de messages.
     fn read_fragments(
         &mut self,
-        reader: &mut FragmentReader,
+        (reader, checker): (&mut FragmentReader, &mut FragmentChecker),
         runs: &mut [VideoRun<'_>],
         followers: &mut [Follower<'_>],
         timelines: &[Timeline],
@@ -1083,6 +1088,11 @@ impl Pass<'_> {
             // Nouvelle période au 1er fragment dont la plage contient ou suit une discontinuité.
             if disc.hit(end.saturating_sub(1)) && frag.index > 0 {
                 period += 1;
+                // Discontinuité déclarée : suite des `tfdt` et des `mfhd` réamorcée (décision 8).
+                checker.declare();
+            }
+            for f in &checker.see(&frag, Boundary::default()) {
+                self.warn(finding_message(f, &self.declared));
             }
             let row = fragment_row(&frag, period, runs, followers, timelines);
             let chunk = frag.index.saturating_add(1);
@@ -1127,6 +1137,12 @@ impl Pass<'_> {
             for f in &t.findings {
                 self.warn(finding_message(f, &self.declared));
             }
+            for f in &checker.see_trailing(&t, Boundary::default()) {
+                self.warn(finding_message(f, &self.declared));
+            }
+        }
+        for f in &checker.finish() {
+            self.warn(finding_message(f, &self.declared));
         }
         Ok(())
     }
@@ -1457,8 +1473,13 @@ fn encrypted_message(track: &Track) -> Message {
 type VideoPlan = (Track, Arc<TrackConf>, SampleTables);
 
 /// Film et pistes lus (étapes 1 et 2 du module) : timescale du film, vidéos, autres pistes,
-/// lecteur des fragments d'un film fragmenté (`mvex`).
-type MoviePlan = (u32, Vec<VideoPlan>, Vec<OtherPlan>, Option<FragmentReader>);
+/// lecteur et contrôleur des fragments d'un film fragmenté (`mvex`).
+type MoviePlan = (
+    u32,
+    Vec<VideoPlan>,
+    Vec<OtherPlan>,
+    Option<(FragmentReader, FragmentChecker)>,
+);
 
 /// Arbre et film (étapes 1 et 2 du module), constats versés au flux de messages ; `moov` gardé
 /// dans `bytes`. Film fragmenté : arbre lu jusqu'au `moov` seulement, les fragments sont lus
@@ -1587,6 +1608,30 @@ fn cap_videos(pass: &mut Pass<'_>, chosen: &mut [(&Track, Option<TrackConf>)]) {
     }
 }
 
+/// Film fragmenté (`mvex`) : lecteur et contrôleur des fragments (MP4.CHECK.05 à 07, CMAF
+/// d'après les marques du `ftyp`) ; un init CMAF à échantillons est signalé ici, sur les tables
+/// lues. `None` sans `mvex`.
+fn fragment_pass(
+    pass: &mut Pass<'_>,
+    tree: &ma_bmff::BoxTree,
+    movie: &ma_bmff::Movie,
+    plans: &[VideoPlan],
+    others: &[OtherPlan],
+) -> Option<(FragmentReader, FragmentChecker)> {
+    movie.extends.as_ref()?;
+    let cmaf = movie.ftyp.as_ref().is_some_and(ma_bmff::Brands::is_cmaf);
+    let mut checker = FragmentChecker::new(Some(movie), cmaf);
+    let pairs: Vec<(u32, &SampleTables)> = plans
+        .iter()
+        .map(|p| (p.0.track_id, &p.2))
+        .chain(others.iter().map(|o| (o.track.track_id, &o.tables)))
+        .collect();
+    for f in &checker.init_samples(tree, &pairs) {
+        pass.warn(finding_message(f, &pass.declared));
+    }
+    Some((FragmentReader::new(Some(movie)), checker))
+}
+
 /// Film, tables des pistes vidéo et des autres pistes (étapes 1 et 2 du module) ; les octets du
 /// `moov` sont lâchés au retour. Un `track_ID` déjà pris écarte la piste (S5), quelle qu'elle
 /// soit ; un film sans vidéo lue s'ouvre quand même (`mp4-no-video`, information).
@@ -1687,10 +1732,7 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
                 .param("tracks", Param::UInt(others.len() as u64)),
         );
     }
-    let fragments = movie
-        .extends
-        .is_some()
-        .then(|| FragmentReader::new(Some(&movie)));
+    let fragments = fragment_pass(pass, &tree, &movie, &plans, &others);
     Ok((movie.timescale, plans, others, fragments))
 }
 
@@ -1721,7 +1763,7 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
     // Têtes : la tête de la ressource seule reste gardée.
     let mut heads = BmffBytes::new(src, pass.cancel);
     heads.keep(0, head);
-    if let Some(mut reader) = fragments {
+    if let Some((mut reader, mut checker)) = fragments {
         // Sans `tfdt`, un fragment continue les tables du `moov` de sa piste (ISO 14496-12).
         let tables = plans
             .iter()
@@ -1741,7 +1783,13 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
             .iter()
             .map(|o| Timeline::of(&o.track, timescale))
             .collect();
-        pass.read_fragments(&mut reader, &mut runs, &mut followers, &timelines, &heads)?;
+        pass.read_fragments(
+            (&mut reader, &mut checker),
+            &mut runs,
+            &mut followers,
+            &timelines,
+            &heads,
+        )?;
         for vr in &mut runs {
             vr.ahead.close();
             pass.pump(vr, &heads, &mut followers)?;
