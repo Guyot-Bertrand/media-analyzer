@@ -54,7 +54,11 @@ test("open window browses the mock tree from the home folder", async ({ page }) 
   await expect(entries.first()).toHaveAttribute("data-name", "corpus");
   await entries.first().dblclick();
   await expect(field).toHaveValue("/home/demo/corpus/");
-  await expect(entries).toHaveCount(4);
+  // Tous ouvrables, MP4, fMP4 et playlist HLS compris (revue finale de M8b).
+  await expect(entries).toHaveCount(7);
+  for (const name of ["fmp4_ref.mp4", "master.m3u8", "mp4_h264_aac.mp4"]) {
+    await expect(dialog.locator(`[data-testid="open-entry"][data-name="${name}"]`)).toHaveCount(1);
+  }
   // Clavier : Retour arrière remonte, Entrée redescend dans le dossier quitté.
   const list = dialog.getByTestId("open-list");
   await list.focus();
