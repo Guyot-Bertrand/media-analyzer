@@ -876,3 +876,72 @@ fn thousand_tracks_lookahead_bounded_fragmented() {
     let units = m.store().units(TRACKS + 1, 0..u64::MAX).unwrap();
     assert_eq!(units.len(), 20 + SAMPLES as usize);
 }
+
+/// Ruling 24 : 400 pistes vidéo en fMP4, un `moof` de 4 000 échantillons de 8 octets chacune :
+/// seules les 16 premières sont indexées image par image (les suivantes sont listées sans index
+/// d'images, `VideoOther`), constat `mp4-video-tracks-limit` (PERF.INDEX.02, 200 Mo).
+#[ma_trace::covers("PERF.INDEX.02")]
+#[test]
+fn many_video_tracks_capped() {
+    const TRACKS: u32 = 400;
+    const SAMPLES: u32 = 4000;
+    let mut spec = fmp4_spec(20, 10, false);
+    let video = spec.tracks[0].clone();
+    for id in 2..=TRACKS {
+        let mut t = video.clone();
+        t.track_id = id;
+        spec.tracks.push(t);
+    }
+    let mut bytes = build(&spec);
+    for id in 1..=TRACKS {
+        let mut moof = BoxBuf::new(*b"moof");
+        let mut mfhd = BoxBuf::full(*b"mfhd", 0, 0);
+        mfhd.u32(id + 10);
+        moof.child(mfhd);
+        let mut traf = BoxBuf::new(*b"traf");
+        // default-base-is-moof, durée, taille et drapeaux par défaut (synchro).
+        let mut tfhd = BoxBuf::full(*b"tfhd", 0, 0x02_0038);
+        tfhd.u32(id).u32(3600).u32(8).u32(0x0200_0000);
+        traf.child(tfhd);
+        let mut trun = BoxBuf::full(*b"trun", 0, 0x01);
+        trun.u32(SAMPLES).i32(0);
+        traf.child(trun);
+        moof.child(traf);
+        bytes.extend(moof.finish());
+        let mut mdat = BoxBuf::new(*b"mdat");
+        mdat.zeros(8 * SAMPLES as usize);
+        bytes.extend(mdat.finish());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("videos.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    drop(bytes);
+    drop(spec);
+    let before = vm_hwm();
+    let m = open_file(&path);
+    wait_end(&*m).unwrap();
+    let grown = vm_hwm().saturating_sub(before);
+    assert!(grown < 200 << 20, "VmHWM +{} Mio", grown >> 20);
+    let videos: Vec<u32> = m.videos().iter().map(|v| v.id).collect();
+    assert_eq!(videos, (1..=16).collect::<Vec<u32>>());
+    assert!(m.source(1).unwrap().len() >= 20);
+    let msgs = messages(&*m);
+    let cap: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-video-tracks-limit")
+        .collect();
+    assert_eq!(cap.len(), 1);
+    let param = |k: &str| {
+        cap[0]
+            .params
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(param("tracks"), Some(ma_core::Param::UInt(400)));
+    assert_eq!(param("limit"), Some(ma_core::Param::UInt(16)));
+    // Les suivantes restent listées (unités sans index d'images).
+    let rows = m.store().tracks().unwrap();
+    assert!(rows.iter().any(|r| r.pid == 17));
+    assert!(rows.iter().any(|r| r.pid == TRACKS));
+}

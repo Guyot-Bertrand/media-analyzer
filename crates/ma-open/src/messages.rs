@@ -317,6 +317,13 @@ pub(crate) const MP4_TOO_MANY_FRAGMENTS: MsgDef = MsgDef {
     params: &["limit"],
 };
 
+/// Avertissement : film à `tracks` pistes vidéo lisibles ; seules les `limit` premières (ordre du
+/// `moov`) sont indexées image par image, les suivantes sont listées sans index d'images.
+pub(crate) const MP4_VIDEO_TRACKS_LIMIT: MsgDef = MsgDef {
+    id: "mp4-video-tracks-limit",
+    params: &["tracks", "limit"],
+};
+
 /// Avertissement : `moof` de premier niveau (`fragments` : leur nombre) dans un film sans
 /// `mvex` (non conforme) ; seules les tables du `moov` sont indexées, les fragments sont ignorés.
 pub(crate) const MP4_FRAGMENTS_WITHOUT_MVEX: MsgDef = MsgDef {
@@ -372,6 +379,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_TRACK_ORDER,
     MP4_TOO_MANY_FRAGMENTS,
     MP4_FRAGMENTS_WITHOUT_MVEX,
+    MP4_VIDEO_TRACKS_LIMIT,
 ];
 
 #[cfg(test)]

@@ -12,7 +12,9 @@
 //!    `moov` sont alors lâchés. Constats de `ma-bmff` (arbre, film, tables) versés au flux de
 //!    messages. Une vidéo de codec non pris en charge (`av01`, `vp09`…) est listée sans piste
 //!    vidéo, message `mp4-codec-unsupported` (information) ; une piste chiffrée est indexée,
-//!    jamais décodée (`mp4-track-encrypted`, garde provisoire jusqu'à la Tâche 14).
+//!    jamais décodée (`mp4-track-encrypted`, garde provisoire jusqu'à la Tâche 14). Au plus
+//!    [`MAX_VIDEO_TRACKS`] vidéos sont indexées ; les suivantes sont listées de même
+//!    (`mp4-video-tracks-limit`, avertissement).
 //! 3. **Têtes des échantillons vidéo** ([`super::head`]) : séries d'échantillons voisins d'un même
 //!    morceau lues en une lecture (en distant, têtes séparées de plus de 64 Kio lues à part,
 //!    Ruling 18), converties en Annex B et passées au découpeur de `ma-es` ; chaque frontière
@@ -104,7 +106,7 @@ use crate::messages::{
     MP4_CODEC_UNSUPPORTED, MP4_FRAGMENTS_WITHOUT_MVEX, MP4_HEAD_UNITS_LIMIT, MP4_NO_VIDEO,
     MP4_PARAM_SETS_LIMIT, MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID,
     MP4_SAMPLES_BEYOND_FILE, MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ENCRYPTED, MP4_TRACK_ID_DUPLICATE,
-    MP4_TRACK_ORDER, RECOVERY_UNRESOLVED,
+    MP4_TRACK_ORDER, MP4_VIDEO_TRACKS_LIMIT, RECOVERY_UNRESOLVED,
 };
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
 use crate::registry::{AlignError, FormatKind, FrameInfo, Input, MediaFile, OpenError, VideoTrack};
@@ -134,6 +136,10 @@ const FOLLOW_BACKLOG: usize = 16 * AHEAD;
 /// Somme des arriérés de toutes les pistes non vidéo d'un fMP4 au plus (au-delà, les plus chargées
 /// sont vidées sans attendre la vidéo).
 const FOLLOW_TOTAL_BACKLOG: usize = 1 << 20;
+/// Pistes vidéo indexées image par image au plus (ordre du `moov`) : chacune garde son état
+/// (fenêtre de [`AHEAD`], entrées en attente, découpeur), et en fMP4 toutes avancent ensemble ;
+/// les suivantes sont listées sans index d'images (`mp4-video-tracks-limit`, PERF.INDEX.02).
+pub(crate) const MAX_VIDEO_TRACKS: usize = 16;
 /// Échantillons d'anticipation de toutes les pistes non vidéo ensemble (partagés à parts égales,
 /// au plus [`AHEAD`] et au moins [`OTHER_AHEAD_MIN`] chacune) : mémoire bornée quel que soit le
 /// nombre de pistes (PERF.INDEX.02).
@@ -1494,6 +1500,32 @@ fn read_film(
     Ok((tree, movie))
 }
 
+/// Au-delà de [`MAX_VIDEO_TRACKS`] vidéos lisibles, les suivantes perdent leur configuration :
+/// listées sans index d'images (`VideoOther`, unités suivies sous le budget commun des pistes non
+/// vidéo), constat `mp4-video-tracks-limit`.
+fn cap_videos(pass: &mut Pass<'_>, chosen: &mut [(&Track, Option<TrackConf>)]) {
+    let readable = chosen.iter().filter(|(_, c)| c.is_some()).count();
+    if readable > MAX_VIDEO_TRACKS {
+        pass.warn(
+            Message::new(
+                &MP4_VIDEO_TRACKS_LIMIT,
+                Severity::Warning,
+                Family::File,
+                SUB_FAMILY,
+            )
+            .param("tracks", Param::UInt(readable as u64))
+            .param("limit", Param::UInt(MAX_VIDEO_TRACKS as u64)),
+        );
+        for (_, conf) in chosen
+            .iter_mut()
+            .filter(|(_, c)| c.is_some())
+            .skip(MAX_VIDEO_TRACKS)
+        {
+            *conf = None;
+        }
+    }
+}
+
 /// Film, tables des pistes vidéo et des autres pistes (étapes 1 et 2 du module) ; les octets du
 /// `moov` sont lâchés au retour. Un `track_ID` déjà pris écarte la piste (S5), quelle qu'elle
 /// soit ; un film sans vidéo lue s'ouvre quand même (`mp4-no-video`, information).
@@ -1543,6 +1575,7 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
         };
         chosen.push((track, conf));
     }
+    cap_videos(pass, &mut chosen);
     // Tables des vidéos d'abord (budget d'échantillons commun : une longue piste audio placée
     // avant ne coupe pas la vidéo), puis celles des autres pistes, dans l'ordre du `moov`.
     let mut tables_of = |pass: &mut Pass<'_>, track: &Track| -> Result<SampleTables, IndexError> {
