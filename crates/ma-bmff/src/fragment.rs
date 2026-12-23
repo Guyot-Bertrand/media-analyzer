@@ -22,6 +22,8 @@
 //! - Charge d'un `moof` lue dans la limite de `Limits::max_box_bytes` (`mp4-box-read-limit`) ;
 //!   les `trun` coupés gardent leurs échantillons présents.
 //! - `traf` d'un `moof` : au plus `Limits::max_tracks` (`mp4-count-limit`, `track-fragments`).
+//! - Filles d'un `moof` ou d'un `traf` : lues à la demande, sans liste en mémoire, au plus
+//!   `Limits::max_boxes` (`mp4-count-limit`, `child-boxes`).
 //! - `emsg` et `sidx` d'un fragment : au plus `Limits::max_side_boxes` chacun
 //!   (`mp4-count-limit`, `emsg` ou `sidx`).
 //! - Échantillons : un budget `Limits::max_samples` pour tout ce que lit le lecteur (comme les
@@ -224,36 +226,62 @@ fn read_capped(
     Ok((buf, present, present > cap))
 }
 
-/// Boîtes filles d'une charge en mémoire : `(type, offset dans b, charge)`. Une boîte coupée par
-/// la fin de `b` garde sa partie présente ; une taille invalide arrête la liste.
-fn boxes(b: &[u8]) -> Vec<(FourCc, usize, &[u8])> {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    while b.len() - at >= 8 {
+/// Boîtes filles d'une charge en mémoire, lues à la demande : `(type, offset dans b, charge)`.
+/// Une boîte coupée par la fin de `b` garde sa partie présente ; une taille invalide arrête la
+/// liste. Au plus `max` filles : au-delà, l'itérateur s'arrête et [`Children::capped`] est vrai
+/// (aucune liste gardée en mémoire : un `moof` forgé de millions de petites boîtes ne coûte que
+/// son tampon).
+fn boxes(b: &[u8], max: u32) -> Children<'_> {
+    Children {
+        b,
+        at: 0,
+        left: max,
+        capped: false,
+    }
+}
+
+/// Itérateur de [`boxes`].
+struct Children<'a> {
+    b: &'a [u8],
+    at: usize,
+    left: u32,
+    capped: bool,
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = (FourCc, usize, &'a [u8]);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (b, at) = (self.b, self.at);
+        if b.len().saturating_sub(at) < 8 {
+            return None;
+        }
+        if self.left == 0 {
+            self.capped = true;
+            return None;
+        }
         let mut c = Cur::new(&b[at..]);
         let (Some(size), Some(kind)) = (c.u32(), c.fourcc()) else {
-            break;
+            return None;
         };
         let (size, header) = match size {
             0 => ((b.len() - at) as u64, 8u8),
-            1 => match c.u64() {
-                Some(s) => (s, 16),
-                None => break,
-            },
+            1 => (c.u64()?, 16),
             n => (u64::from(n), 8),
         };
         if size < u64::from(header) {
-            break;
+            self.at = b.len();
+            return None;
         }
         let end = usize::try_from(size)
             .ok()
             .and_then(|s| at.checked_add(s))
             .map_or(b.len(), |e| e.min(b.len()));
         let start = at.saturating_add(usize::from(header)).min(end);
-        out.push((kind, at, &b[start..end]));
-        at = end;
+        self.at = end;
+        self.left -= 1;
+        Some((kind, at, &b[start..end]))
     }
-    out
 }
 
 /// Champs de `tfhd`.
@@ -703,7 +731,8 @@ impl FragmentReader {
         let mut sequence = None;
         let mut trafs = Vec::new();
         let mut prev_end = None;
-        for (kind, _, body) in boxes(&buf) {
+        let mut children = boxes(&buf, limits.max_boxes);
+        for (kind, _, body) in children.by_ref() {
             match &kind {
                 b"mfhd" if sequence.is_none() => sequence = parse_mfhd(body),
                 b"traf" => {
@@ -727,6 +756,9 @@ impl FragmentReader {
                 }
                 _ => {}
             }
+        }
+        if children.capped {
+            cx.count_limit(moof.offset, moof_path, "child-boxes", limits.max_boxes);
         }
         let mut range_end = moof.end();
         let mut mdat = None;
@@ -759,15 +791,23 @@ impl FragmentReader {
         prev_end: &mut Option<u64>,
         path: BoxPath,
     ) -> Traf {
-        let children = boxes(body);
-        let tfhd = children
-            .iter()
-            .find(|c| &c.0 == b"tfhd")
-            .map_or_else(Tfhd::default, |c| parse_tfhd(c.2));
-        let tfdt = children
-            .iter()
-            .find(|c| &c.0 == b"tfdt")
-            .and_then(|c| parse_tfdt(c.2));
+        // Deux parcours paresseux (`tfhd` et `tfdt` d'abord, puis les `trun`), sans liste des
+        // filles : au plus `max_boxes` chacun.
+        let max = cx.limits.max_boxes;
+        let (mut tfhd, mut tfdt) = (None, None);
+        let mut children = boxes(body, max);
+        for (kind, _, b) in children.by_ref() {
+            match &kind {
+                b"tfhd" if tfhd.is_none() => tfhd = Some(parse_tfhd(b)),
+                b"tfdt" if tfdt.is_none() => tfdt = Some(parse_tfdt(b)),
+                _ => {}
+            }
+        }
+        if children.capped {
+            cx.count_limit(moof_offset, path.clone(), "child-boxes", max);
+        }
+        let tfhd = tfhd.unwrap_or_default();
+        let tfdt = tfdt.flatten();
         let trex = self.trex.get(&tfhd.track_id);
         let d = Defaults {
             duration: tfhd.duration.or(trex.map(|t| t.duration)).unwrap_or(0),
@@ -799,8 +839,7 @@ impl FragmentReader {
             budget: &mut allowed,
             src_len: cx.src_len,
         };
-        for (j, b) in children
-            .iter()
+        for (j, b) in boxes(body, max)
             .filter(|c| &c.0 == b"trun")
             .map(|c| c.2)
             .enumerate()
@@ -877,10 +916,18 @@ mod tests {
         let b = [
             0, 0, 0, 10, b'a', b'b', b'c', b'd', 1, 2, 0, 0, 0, 4, b'x', b'x', b'x', b'x',
         ];
-        let v = boxes(&b);
+        let v: Vec<_> = boxes(&b, u32::MAX).collect();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].2, [1, 2]);
-        let v = boxes(&b[..9]);
+        let v: Vec<_> = boxes(&b[..9], u32::MAX).collect();
         assert_eq!(v[0].2, [1]);
+        // Plafond : 2 filles lues sur 3, coupe signalée ; sans coupe, `capped` reste faux.
+        let three = [[0u8, 0, 0, 8, b'f', b'r', b'e', b'e']; 3].concat();
+        let mut it = boxes(&three, 2);
+        assert_eq!(it.by_ref().count(), 2);
+        assert!(it.capped);
+        let mut it = boxes(&three, 3);
+        assert_eq!(it.by_ref().count(), 3);
+        assert!(!it.capped);
     }
 }

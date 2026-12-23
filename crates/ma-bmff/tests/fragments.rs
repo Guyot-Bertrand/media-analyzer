@@ -664,3 +664,67 @@ fn seeded_dts_continue_the_moov_tables() {
     let audio = f.trafs.iter().find(|t| t.track_id == 2).unwrap();
     assert_eq!(audio.samples[0].dts, 0);
 }
+
+/// `moof` forgé : `mfhd`, `n` boîtes `free` vides, puis un `traf` (piste 1, un échantillon de
+/// 3 octets) ; si `in_traf`, les `free` sont dans le `traf`, devant son `trun`.
+fn moof_with_frees(n: usize, in_traf: bool) -> Vec<u8> {
+    let free = [0u8, 0, 0, 8, b'f', b'r', b'e', b'e'];
+    let mut m = BoxBuf::new(*b"moof");
+    let mut mfhd = BoxBuf::full(*b"mfhd", 0, 0);
+    mfhd.u32(1);
+    m.child(mfhd);
+    if !in_traf {
+        m.bytes(&free.repeat(n));
+    }
+    let mut traf = BoxBuf::new(*b"traf");
+    let mut tfhd = BoxBuf::full(*b"tfhd", 0, 0x02_0000);
+    tfhd.u32(1);
+    traf.child(tfhd);
+    if in_traf {
+        traf.bytes(&free.repeat(n));
+    }
+    let mut trun = BoxBuf::full(*b"trun", 0, 0x300);
+    trun.u32(1).u32(10).u32(3);
+    traf.child(trun);
+    m.child(traf);
+    m.finish()
+}
+
+#[test]
+#[covers("MP4.PARSE.03", "PERF.INDEX.02")]
+fn forged_moof_children_are_bounded_and_reported() {
+    let kinds = |f: &Fragment| -> Vec<String> {
+        f.findings
+            .iter()
+            .filter(|x| x.def.id == "mp4-count-limit")
+            .map(|x| format!("{:?}", x.params))
+            .collect()
+    };
+    // 200 000 filles sous les limites par défaut : lues à la demande, le `traf` qui suit est lu.
+    let bytes = moof_with_frees(200_000, false);
+    let frags = read_all(&bytes, None, 0, &Limits::default());
+    assert_eq!(frags.len(), 1);
+    assert_eq!(frags[0].trafs.len(), 1);
+    assert_eq!(frags[0].trafs[0].samples.len(), 1);
+    assert!(kinds(&frags[0]).is_empty());
+    // Plafond `max_boxes` atteint dans le `moof` : parcours arrêté, constat `child-boxes`.
+    let limits = Limits {
+        max_boxes: 1_000,
+        ..Limits::default()
+    };
+    let frags = read_all(&bytes, None, 0, &limits);
+    assert_eq!(frags.len(), 1);
+    assert!(frags[0].trafs.is_empty());
+    let k = kinds(&frags[0]);
+    assert_eq!(k.len(), 1);
+    assert!(k[0].contains("child-boxes") && k[0].contains("1000"), "{k:?}");
+    // Dans un `traf` : même plafond, même constat, `tfhd` gardé.
+    let bytes = moof_with_frees(5_000, true);
+    let frags = read_all(&bytes, None, 0, &limits);
+    assert_eq!(frags[0].trafs.len(), 1);
+    assert_eq!(frags[0].trafs[0].track_id, 1);
+    assert!(frags[0].trafs[0].samples.is_empty());
+    let k = kinds(&frags[0]);
+    assert_eq!(k.len(), 1);
+    assert!(k[0].contains("child-boxes"), "{k:?}");
+}

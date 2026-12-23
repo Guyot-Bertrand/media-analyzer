@@ -598,6 +598,7 @@ mp4-count-limit = Analyzer limit reached ({ $kind ->
     [tracks] tracks
     [sample-entries] sample entries
     [track-fragments] track fragments
+    [child-boxes] child boxes of a moof or traf
     [emsg] emsg boxes
     [sidx] sidx boxes
     [pssh] pssh boxes

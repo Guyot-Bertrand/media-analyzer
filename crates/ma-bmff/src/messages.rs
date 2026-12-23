@@ -61,7 +61,8 @@ pub const MP4_BOX_READ_LIMIT: MsgDef = MsgDef {
     params: &["size", "limit"],
 };
 /// Avertissement : nombre d'éléments au-delà de la limite de l'analyseur (`kind` : `tracks`,
-/// `sample-entries`, `parameter-sets`, `track-fragments` (`traf` d'un `moof`), `emsg`, `sidx`
+/// `sample-entries`, `parameter-sets`, `track-fragments` (`traf` d'un `moof`), `child-boxes`
+/// (filles d'un `moof` ou d'un `traf`), `emsg`, `sidx`
 /// (d'un fragment), `pssh` (d'un film) ou `event-boxes` (boîtes d'un échantillon d'événement,
 /// [`crate::EventBoxes::truncated`]) ; `limit` : éléments gardés) ; les suivants sont
 /// ignorés. `chunks` : morceaux gardés pour le contrôle de recouvrement des échantillons
@@ -157,8 +158,8 @@ pub const MP4_ELST_BEYOND_TRACK: MsgDef = MsgDef {
     id: "mp4-elst-beyond-track",
     params: &["track", "entry"],
 };
-/// Avertissement (`Samples`) : entrée `entry` de vitesse `rate` (partie entière de
-/// `media_rate`) autre que 1 : lue à vitesse 1.
+/// Avertissement (`Samples`) : entrée `entry` de vitesse `rate` (`media_rate` 16.16 en texte
+/// décimal, point comme séparateur, par exemple « 0.5 ») autre que 1 : lue à vitesse 1.
 pub const MP4_ELST_RATE_UNSUPPORTED: MsgDef = MsgDef {
     id: "mp4-elst-rate-unsupported",
     params: &["track", "entry", "rate"],
