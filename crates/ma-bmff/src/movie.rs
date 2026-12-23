@@ -367,14 +367,17 @@ pub(crate) fn language(code: u16) -> Option<String> {
     s
 }
 
+/// Entrées de `elst` : les `entry_count` premières présentes (un reliquat après elles est
+/// ignoré, une liste coupée garde ce qui est lu).
 pub(crate) fn parse_elst(b: &[u8]) -> Vec<Edit> {
     let mut c = Cur::new(b);
-    let (Some((version, _)), Some(_)) = (c.full(), c.u32()) else {
+    let (Some((version, _)), Some(count)) = (c.full(), c.u32()) else {
         return Vec::new();
     };
     let width = if version == 1 { 20 } else { 12 };
-    let mut out = Vec::with_capacity(c.remaining() / width);
-    loop {
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity((c.remaining() / width).min(count));
+    while out.len() < count {
         let e = if version == 1 {
             (|| {
                 Some(Edit {
@@ -397,6 +400,7 @@ pub(crate) fn parse_elst(b: &[u8]) -> Vec<Edit> {
             None => return out,
         }
     }
+    out
 }
 
 /// Lecture du film : source, arbre, limites, constats.

@@ -1,0 +1,624 @@
+//! Contrôles de conformité d'un film (`check_movie`) : structure des boîtes (MP4.CHECK.02),
+//! tables d'échantillons (MP4.CHECK.03), liste d'édition (MP4.CHECK.04). Chaque fichier fautif
+//! est construit par `ma_testkit::bmff` et lève exactement son message (aucun autre constat de
+//! la lecture ni des contrôles), avec sa piste et son échantillon ; le corpus propre n'en lève
+//! aucun.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::assert_is_empty
+)]
+
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+use ma_bmff::{
+    Finding, Limits, MESSAGES, SampleBudget, SubFamily, check_movie, parse_movie, read_tree,
+    sample_tables,
+};
+use ma_core::{Param, Severity};
+use ma_testkit::bmff::{
+    BoxBuf, EditSpec, FourCc, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds,
+    append_to_moov, build, find_boxes, patch_u32,
+};
+use ma_testkit::corpus_file;
+use ma_trace::covers;
+
+/// Tous les constats d'un fichier : arbre, film, tables, contrôles.
+fn findings_with(bytes: &[u8], limits: &Limits) -> Vec<Finding> {
+    let cancel = AtomicBool::new(false);
+    let tree = read_tree(&bytes, 0..bytes.len() as u64, limits, &cancel).unwrap();
+    let movie = parse_movie(&bytes, &tree, limits, &cancel).unwrap();
+    let mut out = tree.findings.clone();
+    out.extend(movie.findings.iter().cloned());
+    let mut budget = SampleBudget::new(limits);
+    let mut tables = Vec::new();
+    for t in &movie.tracks {
+        let tb = sample_tables(&bytes, &tree, t, limits, &budget, &cancel).unwrap();
+        budget.consume(tb.bound());
+        out.extend(tb.findings.iter().cloned());
+        tables.push((t.track_id, tb));
+    }
+    let pairs: Vec<(u32, &ma_bmff::SampleTables)> = tables.iter().map(|(id, t)| (*id, t)).collect();
+    out.extend(check_movie(&bytes, &tree, &movie, &pairs, &cancel).unwrap());
+    out
+}
+
+fn findings(bytes: &[u8]) -> Vec<Finding> {
+    findings_with(bytes, &Limits::default())
+}
+
+fn ids(f: &[Finding]) -> Vec<&'static str> {
+    f.iter().map(|f| f.def.id).collect()
+}
+
+/// Le seul constat de `bytes`, d'identifiant `id`.
+fn only(bytes: &[u8], id: &str) -> Finding {
+    let f = findings(bytes);
+    assert_eq!(ids(&f), vec![id], "{f:#?}");
+    f.into_iter().next().unwrap()
+}
+
+fn param<'a>(f: &'a Finding, name: &str) -> &'a Param {
+    &f.params
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("paramètre {name} absent : {f:?}"))
+        .1
+}
+
+const STBL: [FourCc; 5] = [*b"moov", *b"trak", *b"mdia", *b"minf", *b"stbl"];
+
+fn stbl_path(kind: FourCc) -> Vec<FourCc> {
+    let mut p = STBL.to_vec();
+    p.push(kind);
+    p
+}
+
+/// Offset de la charge (après version et drapeaux pour une boîte complète, `full`) de la
+/// `index`-ième boîte au chemin `path`.
+fn body(bytes: &[u8], path: &[FourCc], index: usize, full: bool) -> usize {
+    let (o, _) = find_boxes(bytes, path)[index];
+    o + 8 + if full { 4 } else { 0 }
+}
+
+/// Change le type de la `index`-ième boîte au chemin `path` en `free` (boîte retirée).
+fn remove(bytes: &mut [u8], path: &[FourCc], index: usize) {
+    let (o, _) = find_boxes(bytes, path)[index];
+    bytes[o + 4..o + 8].copy_from_slice(b"free");
+}
+
+fn be32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+/// Vidéo de `n` échantillons de `size` octets, 512 ticks (timescale 12 800), décalage de
+/// composition `cts(k)`, synchrones 1 et 9.
+fn video(n: usize, size: usize, cts: impl Fn(usize) -> i32, edits: Vec<EditSpec>) -> TrackSpec {
+    TrackSpec {
+        track_id: 1,
+        handler: *b"vide",
+        timescale: 12_800,
+        language: *b"und",
+        entries: vec![SampleEntrySpec::Avc {
+            config: vec![1, 0x64, 0, 0x1F, 0xFF, 0xE0, 0],
+            width: 320,
+            height: 240,
+        }],
+        samples: (0..n)
+            .map(|k| SampleSpec {
+                data: vec![k as u8; size],
+                duration: 512,
+                cts: cts(k),
+                sync: k % 8 == 0,
+                entry: 1,
+            })
+            .collect(),
+        edits,
+        length_size: 4,
+    }
+}
+
+fn audio() -> TrackSpec {
+    TrackSpec {
+        track_id: 2,
+        handler: *b"soun",
+        timescale: 48_000,
+        language: *b"und",
+        entries: vec![SampleEntrySpec::Mp4a {
+            esds: aac_esds(&[0x11, 0x90]),
+            rate: 48_000,
+            channels: 2,
+            qt_version: 0,
+        }],
+        samples: vec![
+            SampleSpec {
+                data: vec![0xA5; 20],
+                duration: 1024,
+                cts: 0,
+                sync: true,
+                entry: 1,
+            };
+            24
+        ],
+        edits: Vec::new(),
+        length_size: 0,
+    }
+}
+
+fn file(tracks: Vec<TrackSpec>) -> Vec<u8> {
+    build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"mp41"])),
+        movie_timescale: 1000,
+        tracks,
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    })
+}
+
+/// Fichier propre : vidéo (16 échantillons de 50 octets, décalage constant 1 024) et audio.
+fn base() -> Vec<u8> {
+    file(vec![video(16, 50, |_| 1024, Vec::new()), audio()])
+}
+
+fn edit(duration: u64, media_time: i64, rate: i32) -> EditSpec {
+    EditSpec {
+        duration,
+        media_time,
+        rate,
+    }
+}
+
+#[test]
+fn base_is_clean() {
+    assert!(findings(&base()).is_empty(), "{:#?}", findings(&base()));
+}
+
+// ------------------------------------------------------------------------- MP4.CHECK.02
+
+/// Retire la 1re boîte au chemin `path` : un seul constat `mp4-box-missing`, du type `kind`,
+/// dans le parent `parent` (chemin du constat : le parent).
+fn assert_missing(path: &[FourCc], parent: &str) {
+    let mut b = base();
+    remove(&mut b, path, 0);
+    let f = only(&b, "mp4-box-missing");
+    let kind = String::from_utf8(path.last().unwrap().to_vec()).unwrap();
+    assert_eq!(param(&f, "kind"), &Param::Text(kind));
+    assert_eq!(param(&f, "parent"), &Param::Text(parent.to_owned()));
+    assert_eq!(f.severity, Severity::Error);
+    assert_eq!(f.sub, SubFamily::Structure);
+    if parent == "top" {
+        assert!(f.path.0.is_empty());
+    } else {
+        assert_eq!(f.path.to_string(), parent);
+    }
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_ftyp() {
+    assert_missing(&[*b"ftyp"], "top");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_moov() {
+    // `ftyp` + `mdat` sans `moof` : `moov` absent (avec un `moof`, ce serait un fragment seul).
+    assert_missing(&[*b"moov"], "top");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_mvhd() {
+    assert_missing(&[*b"moov", *b"mvhd"], "moov");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_trak() {
+    let mut b = base();
+    remove(&mut b, &[*b"moov", *b"trak"], 1);
+    remove(&mut b, &[*b"moov", *b"trak"], 0);
+    let f = only(&b, "mp4-box-missing");
+    assert_eq!(param(&f, "kind"), &Param::Text("trak".into()));
+    assert_eq!(f.path.to_string(), "moov");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_tkhd() {
+    assert_missing(&[*b"moov", *b"trak", *b"tkhd"], "moov/trak");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_mdia() {
+    assert_missing(&[*b"moov", *b"trak", *b"mdia"], "moov/trak");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_mdhd() {
+    assert_missing(&[*b"moov", *b"trak", *b"mdia", *b"mdhd"], "moov/trak/mdia");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_hdlr() {
+    assert_missing(&[*b"moov", *b"trak", *b"mdia", *b"hdlr"], "moov/trak/mdia");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_stbl() {
+    assert_missing(&STBL, "moov/trak/mdia/minf");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_stsd() {
+    assert_missing(&stbl_path(*b"stsd"), "moov/trak/mdia/minf/stbl");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_stts() {
+    assert_missing(&stbl_path(*b"stts"), "moov/trak/mdia/minf/stbl");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_stsc() {
+    assert_missing(&stbl_path(*b"stsc"), "moov/trak/mdia/minf/stbl");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_stsz() {
+    assert_missing(&stbl_path(*b"stsz"), "moov/trak/mdia/minf/stbl");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn missing_mandatory_box_stco() {
+    assert_missing(&stbl_path(*b"stco"), "moov/trak/mdia/minf/stbl");
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn ftyp_absent_in_mov_is_fine() {
+    let bytes = std::fs::read(corpus_file("mov_noftyp")).unwrap();
+    assert!(findings(&bytes).is_empty(), "{:#?}", findings(&bytes));
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn duplicate_mvhd() {
+    let mut b = base();
+    let (o, size) = find_boxes(&b, &[*b"moov", *b"mvhd"])[0];
+    let mvhd = b[o..o + size].to_vec();
+    append_to_moov(&mut b, &mvhd);
+    let f = only(&b, "mp4-box-duplicate");
+    assert_eq!(param(&f, "kind"), &Param::Text("mvhd".into()));
+    assert_eq!(f.path.to_string(), "moov/mvhd[1]");
+    assert_eq!(f.severity, Severity::Error);
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn unknown_version() {
+    let mut b = base();
+    let at = body(&b, &[*b"moov", *b"trak", *b"mdia", *b"mdhd"], 0, false);
+    b[at] = 2;
+    let f = only(&b, "mp4-box-version-unknown");
+    assert_eq!(param(&f, "kind"), &Param::Text("mdhd".into()));
+    assert_eq!(param(&f, "version"), &Param::UInt(2));
+    assert_eq!(f.path.to_string(), "moov/trak/mdia/mdhd");
+    assert_eq!(f.severity, Severity::Warning);
+}
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn unknown_flags() {
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"stts"), 0, false);
+    b[at + 3] = 1;
+    let f = only(&b, "mp4-box-flags-unknown");
+    assert_eq!(param(&f, "kind"), &Param::Text("stts".into()));
+    assert_eq!(param(&f, "flags"), &Param::UInt(1));
+    assert_eq!(f.severity, Severity::Warning);
+}
+
+/// `mp4-box-limit` est une limite de l'analyseur : un avertissement, pas une faute du fichier
+/// (Ruling 13) ; les boîtes non lues ne sont pas dites absentes.
+#[test]
+fn box_limit_is_a_warning_without_missing_boxes() {
+    let limits = Limits {
+        max_boxes: 12,
+        ..Limits::default()
+    };
+    let f = findings_with(&base(), &limits);
+    assert!(f.iter().any(|f| f.def.id == "mp4-box-limit"), "{f:#?}");
+    for f in &f {
+        assert_eq!(f.severity, Severity::Warning, "{f:?}");
+        assert_ne!(f.def.id, "mp4-box-missing");
+    }
+}
+
+// ------------------------------------------------------------------------- MP4.CHECK.03
+
+/// Constat de la piste vidéo (1) sur la table `table`.
+fn assert_on(f: &Finding, table: &str, sample: Option<u64>) {
+    assert_eq!(f.track, Some(1), "{f:?}");
+    assert_eq!(f.sample, sample, "{f:?}");
+    assert_eq!(param(f, "track"), &Param::UInt(1));
+    if let Some(s) = sample {
+        assert_eq!(param(f, "sample"), &Param::UInt(s));
+    }
+    assert_eq!(
+        f.path.to_string(),
+        format!("moov/trak/mdia/minf/stbl/{table}")
+    );
+    assert_eq!(f.sub, SubFamily::Samples);
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn count_mismatch_stts_stsz() {
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"stts"), 0, true);
+    patch_u32(&mut b, at + 4, 17);
+    let f = only(&b, "mp4-sample-count-mismatch");
+    assert_on(&f, "stts", None);
+    assert_eq!(param(&f, "table"), &Param::Text("stts".into()));
+    assert_eq!(param(&f, "count"), &Param::UInt(17));
+    assert_eq!(param(&f, "expected"), &Param::UInt(16));
+    assert_eq!(f.severity, Severity::Error);
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn count_mismatch_ctts() {
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"ctts"), 0, true);
+    patch_u32(&mut b, at + 4, 15);
+    let f = only(&b, "mp4-sample-count-mismatch");
+    assert_on(&f, "ctts", None);
+    assert_eq!(param(&f, "count"), &Param::UInt(15));
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn count_mismatch_stsc() {
+    // Une seule entrée (1, 8, 1) : 7 par morceau, 2 morceaux → 14 échantillons sur 16.
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"stsc"), 0, true);
+    assert_eq!(be32(&b, at), 1);
+    patch_u32(&mut b, at + 8, 7);
+    let f = only(&b, "mp4-sample-count-mismatch");
+    assert_on(&f, "stsc", None);
+    assert_eq!(param(&f, "count"), &Param::UInt(14));
+    assert_eq!(param(&f, "expected"), &Param::UInt(16));
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn sample_out_of_file() {
+    // Dernier échantillon vidéo agrandi au-delà de la fin du fichier : sa taille est en cause.
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"stsz"), 0, true);
+    patch_u32(&mut b, at + 8 + 4 * 15, 1 << 20);
+    let f = only(&b, "mp4-sample-out-of-file");
+    assert_on(&f, "stsz", Some(16));
+    assert_eq!(f.severity, Severity::Error);
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn sample_outside_mdat() {
+    // 1er morceau vidéo placé au début du fichier (`ftyp`, `moov`) : son offset est en cause.
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"stco"), 0, true);
+    patch_u32(&mut b, at + 4, 0);
+    let f = only(&b, "mp4-sample-outside-mdat");
+    assert_on(&f, "stco", Some(1));
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn samples_overlap() {
+    // 1er morceau audio placé sur le 1er morceau vidéo.
+    let mut b = base();
+    let v = be32(&b, body(&b, &stbl_path(*b"stco"), 0, true) + 4);
+    let at = body(&b, &stbl_path(*b"stco"), 1, true);
+    patch_u32(&mut b, at + 4, v);
+    let f = only(&b, "mp4-sample-overlap");
+    assert_on(&f, "stco", Some(1));
+    assert_eq!(param(&f, "other_track"), &Param::UInt(2));
+    assert_eq!(param(&f, "other_sample"), &Param::UInt(1));
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn stss_out_of_range() {
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"stss"), 0, true);
+    assert_eq!(be32(&b, at), 2);
+    patch_u32(&mut b, at + 8, 40);
+    let f = only(&b, "mp4-stss-out-of-range");
+    assert_on(&f, "stss", Some(40));
+    assert_eq!(param(&f, "count"), &Param::UInt(16));
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn dts_not_increasing() {
+    let mut b = base();
+    let at = body(&b, &stbl_path(*b"stts"), 0, true);
+    assert_eq!(be32(&b, at), 1);
+    patch_u32(&mut b, at + 8, 0);
+    let f = only(&b, "mp4-dts-not-increasing");
+    assert_on(&f, "stts", Some(2));
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn negative_pts_without_elst() {
+    let b = file(vec![
+        video(16, 50, |k| if k == 0 { -1024 } else { 0 }, Vec::new()),
+        audio(),
+    ]);
+    let f = only(&b, "mp4-negative-pts");
+    assert_on(&f, "ctts", Some(1));
+    assert_eq!(f.severity, Severity::Error);
+}
+
+#[test]
+#[covers("MP4.CHECK.03")]
+fn negative_pts_compensated_by_elst() {
+    // Durée de la piste : 16 × 512 / 12 800 s = 640 ms.
+    let b = file(vec![
+        video(
+            16,
+            50,
+            |k| if k == 0 { -1024 } else { 0 },
+            vec![edit(640, 0, 0x0001_0000)],
+        ),
+        audio(),
+    ]);
+    assert!(findings(&b).is_empty(), "{:#?}", findings(&b));
+}
+
+/// Tables coupées par une limite : pas de contrôle de compte (Ruling 11), seul le constat de la
+/// limite (un avertissement).
+#[test]
+#[covers("MP4.CHECK.03")]
+fn truncated_tables_skip_count_check() {
+    let limits = Limits {
+        max_samples: 10,
+        ..Limits::default()
+    };
+    let f = findings_with(&base(), &limits);
+    assert!(!f.is_empty());
+    for f in &f {
+        assert_eq!(f.def.id, "mp4-sample-limit", "{f:?}");
+        assert_eq!(f.severity, Severity::Warning);
+    }
+}
+
+/// Taille constante et compte borné par la source (`Truncation::Source`) : le dernier
+/// échantillon listé est hors du fichier, constaté ; pas de contrôle de compte.
+#[test]
+#[covers("MP4.CHECK.03")]
+fn constant_size_beyond_source_is_out_of_file() {
+    let mut b = file(vec![video(16, 50, |_| 1024, Vec::new())]);
+    let at = body(&b, &stbl_path(*b"stsz"), 0, true);
+    // Taille constante 50, compte annoncé 10⁹.
+    let stsz_size = find_boxes(&b, &stbl_path(*b"stsz"))[0].1;
+    assert!(stsz_size >= 20);
+    patch_u32(&mut b, at, 50);
+    patch_u32(&mut b, at + 4, 1_000_000_000);
+    // Un seul morceau de 10⁹ échantillons : la liste va jusqu'à la fin de la source.
+    let stsc = body(&b, &stbl_path(*b"stsc"), 0, true);
+    patch_u32(&mut b, stsc + 8, 1_000_000_000);
+    let f = findings(&b);
+    let out: Vec<&Finding> = f
+        .iter()
+        .filter(|f| f.def.id == "mp4-sample-out-of-file")
+        .collect();
+    assert_eq!(out.len(), 1, "{f:#?}");
+    assert!(f.iter().all(|f| f.def.id != "mp4-sample-count-mismatch"));
+}
+
+// ------------------------------------------------------------------------- MP4.CHECK.04
+
+fn elst_finding(edits: Vec<EditSpec>, id: &str) -> Finding {
+    let b = file(vec![video(16, 50, |_| 0, edits), audio()]);
+    let f = only(&b, id);
+    assert_eq!(f.track, Some(1));
+    assert_eq!(param(&f, "track"), &Param::UInt(1));
+    assert_eq!(f.path.to_string(), "moov/trak/edts/elst");
+    assert_eq!(f.sub, SubFamily::Samples);
+    f
+}
+
+#[test]
+#[covers("MP4.CHECK.04")]
+fn elst_beyond_track() {
+    let f = elst_finding(vec![edit(2000, 0, 0x0001_0000)], "mp4-elst-beyond-track");
+    assert_eq!(param(&f, "entry"), &Param::UInt(1));
+    assert_eq!(f.severity, Severity::Warning);
+}
+
+#[test]
+#[covers("MP4.CHECK.04")]
+fn elst_rate_unsupported() {
+    let f = elst_finding(vec![edit(320, 0, 0x0002_0000)], "mp4-elst-rate-unsupported");
+    assert_eq!(param(&f, "rate"), &Param::Int(2));
+    assert_eq!(f.severity, Severity::Warning);
+}
+
+#[test]
+#[covers("MP4.CHECK.04")]
+fn elst_empty_list_info() {
+    let mut b = file(vec![
+        video(16, 50, |_| 0, vec![edit(640, 0, 0x0001_0000)]),
+        audio(),
+    ]);
+    let at = body(&b, &[*b"moov", *b"trak", *b"edts", *b"elst"], 0, true);
+    patch_u32(&mut b, at, 0);
+    let f = only(&b, "mp4-elst-partial");
+    assert_eq!(param(&f, "entries"), &Param::UInt(0));
+    assert_eq!(f.severity, Severity::Info);
+    assert_eq!(f.track, Some(1));
+}
+
+#[test]
+#[covers("MP4.CHECK.04")]
+fn elst_two_entries_info() {
+    let f = elst_finding(
+        vec![edit(320, 0, 0x0001_0000), edit(320, 4096, 0x0001_0000)],
+        "mp4-elst-partial",
+    );
+    assert_eq!(param(&f, "entries"), &Param::UInt(2));
+    assert_eq!(f.severity, Severity::Info);
+}
+
+// ------------------------------------------------------------------------- corpus, catalogue
+
+#[test]
+#[covers("MP4.CHECK.02")]
+fn clean_corpus_no_mp4_message() {
+    for name in [
+        "mp4_h264_aac",
+        "mp4_hevc",
+        "mp4_aac_ac3",
+        "mov_h264",
+        "mov_noftyp",
+        "fmp4_ref",
+    ] {
+        let bytes = std::fs::read(corpus_file(name)).unwrap();
+        let f = findings(&bytes);
+        assert!(f.is_empty(), "{name} : {f:#?}");
+    }
+}
+
+/// Un fichier hors de toute forme connue (boîte isolée) ne panique pas et reste borné.
+#[test]
+fn lone_box_is_handled() {
+    let mut b = BoxBuf::new(*b"mdat");
+    b.zeros(16);
+    let bytes = b.finish();
+    let f = findings(&bytes);
+    assert_eq!(ids(&f), vec!["mp4-box-missing"], "{f:#?}");
+}
+
+#[test]
+fn catalog_complete() {
+    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+    let issues = ma_testkit::check_catalog(MESSAGES, &locales);
+    assert!(issues.is_empty(), "{issues:?}");
+}

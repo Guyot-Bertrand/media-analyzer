@@ -18,11 +18,14 @@
 //! - **Chiffrement** : [`Protection`] (`sinf` d'une entrée), [`Pssh`] du film, [`drm_system`].
 //! - **Registre et champs** : [`box_info`] (MP4RA figée, UUID connus) nomme toute boîte ;
 //!   [`decode_fields`] en décode les champs (tables par page), [`hex_page`] en montre les octets.
+//! - **Contrôles** : [`check_movie`] vérifie la structure du film, les tables d'échantillons et
+//!   la liste d'édition (MP4.CHECK.02 à 04), en constats de la famille `MP4`.
 //! - **Bornes** : [`Limits`] (profondeur, nombre de boîtes, taille d'une feuille lue) ; aucune
 //!   taille annoncée n'est allouée ; arithmétique saturée sur les tailles 64 bits.
 //!
 //! Sans `unsafe`, sans dépendance externe (`ma-core` seulement).
 
+mod check;
 mod config;
 mod cursor;
 mod emsg;
@@ -43,6 +46,7 @@ mod tables;
 mod timeline;
 mod tree;
 
+pub use check::{MAX_CHUNKS, check_movie};
 pub use config::{AvcConfig, CodecConfig, HevcConfig, parse_avcc, parse_hvcc};
 pub use emsg::{EMSG_DATA_MAX, Emsg, EmsgTime};
 pub use event_sample::{Emib, EventBoxes, EventSample, parse_event_sample};

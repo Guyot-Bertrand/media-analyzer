@@ -438,6 +438,41 @@ impl SampleTables {
             + self.pcm.capacity() * 8
     }
 
+    /// Échantillons comptés par `stts` (somme des comptes présents).
+    pub(crate) fn stts_count(&self) -> u64 {
+        self.durations.iter().map(|&(n, _)| u64::from(n)).sum()
+    }
+
+    /// Échantillons comptés par `ctts` (somme des comptes présents).
+    pub(crate) fn ctts_count(&self) -> u64 {
+        self.cts.iter().map(|&(n, _)| u64::from(n)).sum()
+    }
+
+    /// Échantillons que `stsc` place dans les morceaux de `stco`/`co64` (même lecture que le
+    /// parcours : une entrée vaut jusqu'à la suivante, un morceau avant la 1re entrée est vide).
+    pub(crate) fn stsc_count(&self) -> u64 {
+        let mut at = 0usize;
+        let mut sum = 0u64;
+        for c in 1..=self.offsets.len() {
+            let c = u32::try_from(c).unwrap_or(u32::MAX);
+            while at + 1 < self.chunks.len() && self.chunks[at + 1].0 <= c {
+                at += 1;
+            }
+            let Some(&(first, n, _)) = self.chunks.get(at) else {
+                break;
+            };
+            if first <= c {
+                sum = sum.saturating_add(u64::from(n));
+            }
+        }
+        sum
+    }
+
+    /// Numéros (à partir de 1) présents de `stss`, triés, sans doublon ; `None` sans `stss`.
+    pub(crate) fn sync_numbers(&self) -> Option<&[u32]> {
+        self.sync.as_deref()
+    }
+
     /// Parcours des échantillons, ordre de décodage.
     #[must_use]
     pub fn iter(&self) -> SampleIter<'_> {

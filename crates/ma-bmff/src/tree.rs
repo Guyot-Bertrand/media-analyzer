@@ -500,8 +500,14 @@ impl Builder<'_> {
         path: BoxPath,
         params: Vec<(&'static str, Param)>,
     ) {
+        // Limite de l'analyseur : un avertissement, pas une faute du fichier (Ruling 13).
+        let severity = if def.id == MP4_BOX_LIMIT.id {
+            Severity::Warning
+        } else {
+            Severity::Error
+        };
         let f = params.into_iter().fold(
-            Finding::new(def, Severity::Error, SubFamily::Structure, offset, path),
+            Finding::new(def, severity, SubFamily::Structure, offset, path),
             |f, (name, v)| f.param(name, v),
         );
         self.tree.findings.push(f);

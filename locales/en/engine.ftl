@@ -570,5 +570,29 @@ mp4-count-limit = Analyzer limit reached ({ $kind ->
     [sidx] sidx boxes
     [pssh] pssh boxes
     [event-boxes] event boxes (emib)
+    [chunks] chunks compared for sample overlaps
    *[parameter-sets] parameter sets
 }: { $limit }); the following ones are ignored.
+
+# MP4 conformance checks (ma-bmff, check_movie)
+mp4-box-missing = Mandatory box missing: { $kind } { $parent ->
+    [top] at the top level of the file
+   *[other] in { $parent }
+}.
+mp4-box-duplicate = Duplicate { $kind } box where only one is allowed; only the first is read.
+mp4-box-version-unknown = Unknown version { $version } for the { $kind } box; it is read as the latest known version.
+mp4-box-flags-unknown = Unknown flags for the { $kind } box (value { $flags }); they are ignored.
+mp4-sample-count-mismatch = Track { $track }: { $table } counts { $count } sample(s), the size table announces { $expected }.
+mp4-sample-out-of-file = Track { $track }: sample { $sample } runs past the end of the file.
+mp4-sample-outside-mdat = Track { $track }: sample { $sample } is not (entirely) inside a media data box (mdat).
+mp4-sample-overlap = Track { $track }: sample { $sample } overlaps sample { $other_sample } of track { $other_track }.
+mp4-stss-out-of-range = Track { $track }: the sync sample table (stss) lists sample { $sample }, outside the track's { $count } samples.
+mp4-dts-not-increasing = Track { $track }: the decoding time of sample { $sample } is not later than the previous one (zero duration in stts).
+mp4-negative-pts = Track { $track }: sample { $sample } has a negative presentation time (composition offset), with no edit list to compensate.
+mp4-elst-beyond-track = Track { $track }: edit list entry { $entry } goes past the end of the track's media.
+mp4-elst-rate-unsupported = Track { $track }: edit list entry { $entry } has rate { $rate }; it is played at rate 1.
+mp4-elst-partial = Track { $track }: edit list only partly supported ({ $entries ->
+    [0] no normal entry
+    [1] empty entry after the normal one
+   *[other] { $entries } normal entries
+}); only the first normal entry is applied.
