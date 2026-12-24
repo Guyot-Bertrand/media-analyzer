@@ -329,9 +329,9 @@
   domain: F1
   lot: M8
   acceptance:
-    - Sur le MP4 long du corpus, la 1re image s'affiche en moins de 1 s et l'indexation finit en moins de 10 % du temps d'indexation du TS de même contenu.
+    - Sur le MP4 long du corpus, la 1re image s'affiche en moins de 1 s et l'indexation finit en moins de 200 ms.
   levels: [measure]
-  source: spec M8 §10
+  source: spec M8 §10 ; décision du porteur du 2026-12-24 (option B)
   status: validated
 
 - id: PERF.MP4.NAV.01

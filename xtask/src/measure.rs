@@ -15,7 +15,7 @@
 //! Écran réel (`--screen real`) : jamais sans `--real-screen-consent`, posé par le porteur qui a
 //! donné son accord pour cette série (spec M7 §5).
 
-use crate::requirements::{self, Level};
+use crate::requirements::{self, Level, Status};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
@@ -376,7 +376,9 @@ fn bench_cmd(
     }
 }
 
-/// Exigences de niveau `measure` du référentiel, dans l'ordre des fichiers.
+/// Exigences de niveau `measure` du référentiel, dans l'ordre des fichiers, hors `draft` : une
+/// exigence en projet n'a pas encore de banc (M8d : `PERF.DASH.OPEN.01` et `PERF.DASH.NAV.01`,
+/// bancs de la Tâche 18 du plan).
 fn measured_reqs(root: &Path) -> anyhow::Result<Vec<String>> {
     let (_, reqs) = requirements::load(&root.join("requirements")).map_err(|d| {
         let lines: Vec<String> = d.iter().map(ToString::to_string).collect();
@@ -384,7 +386,7 @@ fn measured_reqs(root: &Path) -> anyhow::Result<Vec<String>> {
     })?;
     Ok(reqs
         .into_iter()
-        .filter(|r| r.levels.contains(&Level::Measure))
+        .filter(|r| r.levels.contains(&Level::Measure) && r.status != Status::Draft)
         .map(|r| r.id)
         .collect())
 }
@@ -815,8 +817,10 @@ fn nav_series(name: &str, runs: &[serde_json::Value], loads: &[f64]) -> serde_js
     })
 }
 
-/// Séries du banc du moteur : `mp4_long` (avec `indexPctOfTs`, indexation de `mp4_long` en % de
-/// celle de `ts_cbr25_loop`, médianes), `ts_cbr25_loop` et la variante 0 de `hls_cmaf`.
+/// Séries du banc du moteur : `mp4_long`, `ts_cbr25_loop` et la variante 0 de `hls_cmaf`.
+/// `indexPctOfTs` (indexation de `mp4_long` en % de celle de `ts_cbr25_loop`, médianes) reste
+/// dans la série de `mp4_long` pour information : depuis la décision du porteur du 2026-12-24
+/// (option B), PERF.MP4.OPEN.01 juge l'indexation en valeur absolue (`indexMs`), sans le TS.
 fn engine_series(
     mp4: &[serde_json::Value],
     ts: &[serde_json::Value],
@@ -830,10 +834,6 @@ fn engine_series(
         _ => None,
     };
     mp4_s["indexPctOfTs"] = serde_json::json!(pct);
-    // Le rapport ne vaut que si les deux fichiers ont toutes leurs exécutions.
-    if ts.len() < mp4.len() {
-        mp4_s["runs"] = serde_json::json!(ts.len());
-    }
     serde_json::json!({ "series": [mp4_s, ts_s, nav_series(CMAF_V0, cmaf, loads)] })
 }
 
@@ -1599,8 +1599,9 @@ fn ott_values(req: &str) -> Vec<Value> {
 /// Critères du banc du moteur (M8b, Tâche 21 ; [`run_engine`]) : `session_bench`, scénario de
 /// navigation (1re image demandée dès `Ready`, indexation, 100 sauts, pas avant et arrière),
 /// [`ENGINE_RUNS`] exécutions entrelacées, médiane retenue :
-/// - PERF.MP4.OPEN.01 : 1re image de `mp4_long` sous 1 s ; indexation de `mp4_long` sous 10 % de
-///   celle de `ts_cbr25_loop` (même contenu, en TS).
+/// - PERF.MP4.OPEN.01 : 1re image de `mp4_long` sous 1 s ; indexation de `mp4_long` sous 200 ms
+///   (décision du porteur du 2026-12-24, option B ; l'ancien critère « sous 10 % de celle de
+///   `ts_cbr25_loop` » n'est plus qu'une information, `indexPctOfTs`).
 /// - PERF.MP4.NAV.01 : seuils du MVP (PERF.SEEK.01 : sauts p95 sous 500 ms ; PERF.STEP.01 : pas
 ///   avant p95 sous 100 ms ; PERF.STEP.02 : pas arrière p95 sous 100 ms et max sous 250 ms) sur
 ///   `mp4_long` et sur la variante 0 de `hls_cmaf` (segments en cache après l'indexation ; 250
@@ -1647,10 +1648,10 @@ fn mp4_values(req: &str) -> Vec<Value> {
             .engine(),
             Value::new(
                 MP4_LONG,
-                "indexPctOfTs",
-                "mp4_long indexation, en % de celle de ts_cbr25_loop (médianes de 3)",
-                "%",
-                Some(10.0),
+                "indexMs",
+                "mp4_long indexation (médiane de 3)",
+                "ms",
+                Some(200.0),
             )
             .count("runs", ENGINE_RUNS as u64)
             .engine(),
@@ -3463,9 +3464,9 @@ mod tests {
         assert!(!needs_window("PERF.MP4.NAV.01") && needs_engine("PERF.MP4.NAV.01"));
         assert!(needs_window("PERF.SEEK.01") && !needs_engine("PERF.SEEK.01"));
         let mp4 = [
-            bench_run(300.0, 900.0, 40.0, 5.0, (6.0, 30.0), 199),
-            bench_run(500.0, 1100.0, 60.0, 7.0, (8.0, 50.0), 200),
-            bench_run(400.0, 1000.0, 50.0, 6.0, (7.0, 40.0), 200),
+            bench_run(300.0, 60.0, 40.0, 5.0, (6.0, 30.0), 199),
+            bench_run(500.0, 80.0, 60.0, 7.0, (8.0, 50.0), 200),
+            bench_run(400.0, 70.0, 50.0, 6.0, (7.0, 40.0), 200),
         ];
         let ts = [
             bench_run(100.0, 20_000.0, 1.0, 1.0, (1.0, 1.0), 200),
@@ -3482,9 +3483,33 @@ mod tests {
         let open = window_results(Some(&joined), None, "PERF.MP4.OPEN.01");
         assert_eq!(open[0].value, Some(400.0));
         assert_eq!(open[0].verdict, Verdict::Passed);
-        // 1 000 ms sur 20 000 ms : 5 %.
-        assert_eq!(open[1].value, Some(5.0));
+        // Indexation : médiane de 60, 80 et 70 ms, sous le seuil absolu de 200 ms (option B).
+        assert_eq!(open[1].value, Some(70.0));
         assert_eq!(open[1].verdict, Verdict::Passed);
+        // Le rapport au TS reste dans la série, pour information seulement : 70 sur 20 000 ms.
+        assert_eq!(engine["series"][0]["indexPctOfTs"], serde_json::json!(0.35));
+        // Au-dessus de 200 ms : échec, quel que soit le temps du TS.
+        let slow: Vec<_> = mp4
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                r["progressive"]["index_ms"] = serde_json::json!(250.0);
+                r
+            })
+            .collect();
+        let slow = engine_series(&slow, &ts, &cmaf, &[0.5, 0.7, 0.6]);
+        let slow = join_series(None, Some(&slow)).unwrap();
+        let open_slow = window_results(Some(&slow), None, "PERF.MP4.OPEN.01");
+        assert_eq!(open_slow[1].value, Some(250.0));
+        assert_eq!(open_slow[1].verdict, Verdict::Failed);
+        // Le TS n'est plus un critère : une série de TS incomplète ne rend pas manquant le MP4.
+        let ts_short = engine_series(&mp4, &ts[..1], &cmaf, &[0.5, 0.7, 0.6]);
+        let ts_short = join_series(None, Some(&ts_short)).unwrap();
+        assert!(
+            window_results(Some(&ts_short), None, "PERF.MP4.OPEN.01")
+                .iter()
+                .all(|r| r.verdict == Verdict::Passed)
+        );
         let nav = window_results(Some(&joined), None, "PERF.MP4.NAV.01");
         let values: Vec<Option<f64>> = nav.iter().map(|r| r.value).collect();
         assert_eq!(
@@ -3548,5 +3573,13 @@ mod tests {
             .into_iter()
             .collect()
         );
+        // Exigences `draft` de niveau `measure` (PERF.DASH.*, bancs en Tâche 18 de M8d) : écartées.
+        let (_, all) = requirements::load(&crate::repo_root().join("requirements")).unwrap();
+        for r in all
+            .iter()
+            .filter(|r| r.levels.contains(&Level::Measure) && r.status == Status::Draft)
+        {
+            assert!(!reqs.contains(&r.id), "{}", r.id);
+        }
     }
 }
