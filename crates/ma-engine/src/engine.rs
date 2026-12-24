@@ -321,6 +321,9 @@ pub(crate) struct Core {
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
+    /// Crochet de banc : contrôles déclaré/mesuré coupés (`TestHooks::no_declared`).
+    #[cfg(feature = "bench")]
+    no_declared: bool,
     reaper: Reaper,
 }
 
@@ -369,6 +372,12 @@ impl Core {
         let gate = Arc::clone(&self.gate);
         let wrap: BackgroundReader = Arc::new(move |r| gate.wrap(r));
         let settings = self.settings.get();
+        #[cfg_attr(not(feature = "bench"), allow(unused_mut))]
+        let mut declared = crate::settings::declared_options(&settings);
+        #[cfg(feature = "bench")]
+        if self.no_declared {
+            declared.enabled = false;
+        }
         let o = OpenOptions {
             analysis: AnalysisOptions {
                 config: settings.tr101290.to_config(),
@@ -378,7 +387,7 @@ impl Core {
             },
             syntax: Launch::OnDemand,
             background_reader: Some(wrap),
-            declared: crate::settings::declared_options(&settings),
+            declared,
         };
         match &self.registry {
             Some(make) => make(o),
@@ -1472,6 +1481,8 @@ impl Engine {
             user_downloads,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
+            #[cfg(feature = "bench")]
+            no_declared: test.no_declared,
             reaper,
         });
         core.apply_workspace_max();
