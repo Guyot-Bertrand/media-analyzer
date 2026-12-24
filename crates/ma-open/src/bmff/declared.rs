@@ -58,6 +58,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_bmff::{
     BoxPath, BoxTree, CodecConfig, Colr, Finding, FlagSource, FourCc, Fragment, Movie, SampleEntry,
@@ -1358,7 +1359,13 @@ impl DeclaredChecker {
     /// Tables du 1er film lues : MP4 non fragmenté, contrôles des durées et des listes
     /// d'édition (Tâches 6 et 7) ; fMP4, échantillons des tables du `moov` comptés avec ceux
     /// des fragments.
-    pub(crate) fn tables(&mut self, pairs: &[(u32, &SampleTables)]) -> Vec<(Finding, Option<u32>)> {
+    /// Parcours des échantillons annulable (`cancel`, lu toutes les [`WALK_CHECK`] échantillons) :
+    /// annulé, aucun constat de durée ni de liste d'édition.
+    pub(crate) fn tables(
+        &mut self,
+        pairs: &[(u32, &SampleTables)],
+        cancel: &AtomicBool,
+    ) -> Vec<(Finding, Option<u32>)> {
         if !self.on() {
             return Vec::new();
         }
@@ -1366,11 +1373,11 @@ impl DeclaredChecker {
             return Vec::new();
         };
         if film.fragmented {
-            let limits = film.moov_tables(pairs);
+            let limits = film.moov_tables(pairs, cancel);
             self.limits.extend(limits);
             Vec::new()
         } else {
-            film.check_tables(pairs)
+            film.check_tables(pairs, cancel)
                 .into_iter()
                 .map(|f| (f, None))
                 .collect()
@@ -1676,6 +1683,12 @@ struct TrackTimes {
     counts: HashMap<u32, u64>,
     /// fMP4 : plus de [`MAX_DURATIONS`] durées distinctes ; plus d'image.
     too_many: bool,
+    /// Échantillons parcourus pour la liste d'édition (tests).
+    #[cfg(test)]
+    walked: u64,
+    /// Annulation posée après ce nombre d'échantillons parcourus (tests).
+    #[cfg(test)]
+    cancel_at: Option<u64>,
 }
 
 impl TrackTimes {
@@ -1732,6 +1745,11 @@ impl TrackTimes {
         }
         self.too_many = true;
         self.counts = HashMap::new();
+        self.durations_limit()
+    }
+
+    /// `mp4-decl-limit` (`durations`) de la piste, sur son `mdhd`.
+    fn durations_limit(&self) -> Option<Finding> {
         let at = self.mdhd_at.as_ref()?;
         Some(limit_finding(
             self.track,
@@ -1751,16 +1769,60 @@ fn composition(s: &ma_bmff::Sample) -> i64 {
         .saturating_add(i64::from(s.cts_offset))
 }
 
-/// Durée la plus fréquente de suites (compte, durée), la plus courte à compte égal.
-fn mode(runs: impl Iterator<Item = (u64, u32)>) -> Option<u64> {
+/// Image d'une piste tirée de ses tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Aucun échantillon.
+    Empty,
+    Frame(u64),
+    /// Plus de [`MAX_DURATIONS`] durées distinctes : pas d'image.
+    TooMany,
+}
+
+/// Durée la plus fréquente de suites (compte, durée), la plus courte à compte égal ; au plus
+/// [`MAX_DURATIONS`] durées distinctes comptées.
+fn mode(runs: impl Iterator<Item = (u64, u32)>) -> Mode {
     let mut counts: HashMap<u32, u64> = HashMap::new();
     for (n, d) in runs {
-        *counts.entry(d).or_default() += n;
+        if let Some(c) = counts.get_mut(&d) {
+            *c += n;
+        } else if counts.len() < MAX_DURATIONS {
+            counts.insert(d, n);
+        } else {
+            return Mode::TooMany;
+        }
     }
     counts
         .into_iter()
         .max_by_key(|&(d, n)| (n, std::cmp::Reverse(d)))
-        .map(|(d, _)| u64::from(d))
+        .map_or(Mode::Empty, |(d, _)| Mode::Frame(u64::from(d)))
+}
+
+/// Échantillons parcourus entre deux lectures de l'annulation.
+const WALK_CHECK: usize = 4096;
+
+/// Instants de composition des échantillons de `tables` vus par `t`, jusqu'à ce que toutes ses
+/// entrées cherchées soient trouvées ; faux si annulé (`cancel` lu toutes les [`WALK_CHECK`]
+/// échantillons).
+fn walk(t: &mut TrackTimes, tables: &SampleTables, cancel: &AtomicBool) -> bool {
+    for (k, s) in tables.iter().enumerate() {
+        if t.wanted.iter().all(Wanted::found) {
+            break;
+        }
+        if k % WALK_CHECK == 0 && cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        t.see_ct(composition(&s));
+        #[cfg(test)]
+        {
+            t.walked += 1;
+            // Annulation demandée par un autre fil au milieu du parcours (tests).
+            if Some(t.walked) == t.cancel_at {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    true
 }
 
 /// Durées et listes d'édition du 1er film (voir le module).
@@ -1775,6 +1837,9 @@ struct FilmTimes {
     /// Variante HLS, nouvel init, fragment ou tables coupés par une limite de l'analyseur :
     /// aucun contrôle d'agrégat d'un fMP4.
     skip: bool,
+    /// Un `track_ID` en double (piste écartée par la passe, `mp4-track-id-duplicate`) : seule la
+    /// 1re piste de chaque identifiant est gardée, `mvhd` et `mehd` ne sont pas jugés.
+    duplicate: bool,
 }
 
 /// Boîte au bout du chemin `kinds` sous le nœud `n`.
@@ -1796,7 +1861,15 @@ impl FilmTimes {
         let moov = movie.moov.filter(|&n| (n as usize) < tree.nodes.len());
         let mut limits = Vec::new();
         let mut tracks = Vec::new();
+        let mut seen = HashSet::new();
+        let mut duplicate = false;
         for t in &movie.tracks {
+            // Comme la passe (S5) : la 1re piste de chaque identifiant, ses tables parcourues une
+            // seule fois.
+            if !seen.insert(t.track_id) {
+                duplicate = true;
+                continue;
+            }
             let node = Some(t.node).filter(|&n| (n as usize) < tree.nodes.len());
             let at = |kinds: &[[u8; 4]]| node.and_then(|n| descend(tree, n, kinds));
             let elst_at = at(&[*b"edts", *b"elst"]);
@@ -1841,6 +1914,10 @@ impl FilmTimes {
                 sum: 0,
                 counts: HashMap::new(),
                 too_many: false,
+                #[cfg(test)]
+                walked: 0,
+                #[cfg(test)]
+                cancel_at: None,
             });
         }
         let film = FilmTimes {
@@ -1854,17 +1931,23 @@ impl FilmTimes {
                 .and_then(|e| e.fragment_duration)
                 .zip(moov.and_then(|n| descend(tree, n, &[*b"mvex", *b"mehd"]))),
             tracks,
-            skip: false,
+            skip: duplicate,
+            duplicate,
         };
         (film, limits)
     }
 
     /// MP4 non fragmenté : `mdhd`, `tkhd`, `mvhd`, listes d'édition vidéo contre les tables.
-    fn check_tables(&mut self, pairs: &[(u32, &SampleTables)]) -> Vec<Finding> {
+    fn check_tables(
+        &mut self,
+        pairs: &[(u32, &SampleTables)],
+        cancel: &AtomicBool,
+    ) -> Vec<Finding> {
         let mut out = Vec::new();
         let t_m = self.timescale;
-        // `mvhd` : jugé si toutes les pistes ont leurs tables entières.
-        let mut whole = t_m > 0;
+        // `mvhd` : jugé si toutes les pistes ont leurs tables entières (et une seule piste par
+        // identifiant).
+        let mut whole = t_m > 0 && !self.duplicate;
         // Plus long `tkhd` mesuré : durée, image et timescale de sa piste, piste.
         let mut longest: Option<(Span, u64, u32, u32)> = None;
         for t in &mut self.tracks {
@@ -1873,14 +1956,21 @@ impl FilmTimes {
                 whole = false;
                 continue;
             };
-            let f = mode(tables.duration_runs());
-            let Some(f) = f.filter(|_| t.timescale > 0) else {
-                // Piste sans échantillon : une liste d'édition non vide ferait d'elle la plus
-                // longue sans image pour la juger.
-                if t.edit_sum.is_some_and(|s| s > 0) {
+            let f = match mode(tables.duration_runs()) {
+                Mode::Frame(f) if t.timescale > 0 => f,
+                Mode::TooMany => {
                     whole = false;
+                    out.extend(t.durations_limit());
+                    continue;
                 }
-                continue;
+                _ => {
+                    // Piste sans échantillon : une liste d'édition non vide ferait d'elle la
+                    // plus longue sans image pour la juger.
+                    if t.edit_sum.is_some_and(|s| s > 0) {
+                        whole = false;
+                    }
+                    continue;
+                }
             };
             let samples = Span {
                 ticks: tables.end_dts(),
@@ -1924,13 +2014,8 @@ impl FilmTimes {
                     longest = Some((tkhd, f, t.timescale, t.track));
                 }
             }
-            if !t.wanted.is_empty() {
-                for s in tables {
-                    t.see_ct(composition(&s));
-                    if t.wanted.iter().all(Wanted::found) {
-                        break;
-                    }
-                }
+            if !walk(t, tables, cancel) {
+                return Vec::new();
             }
         }
         if whole
@@ -1945,7 +2030,7 @@ impl FilmTimes {
     }
 
     /// fMP4 : échantillons des tables du `moov` ; constats de limite.
-    fn moov_tables(&mut self, pairs: &[(u32, &SampleTables)]) -> Vec<Finding> {
+    fn moov_tables(&mut self, pairs: &[(u32, &SampleTables)], cancel: &AtomicBool) -> Vec<Finding> {
         let mut out = Vec::new();
         for t in &mut self.tracks {
             let Some(tables) = pairs.iter().find(|(id, _)| *id == t.track).map(|p| p.1) else {
@@ -1958,10 +2043,9 @@ impl FilmTimes {
             for (n, d) in tables.duration_runs() {
                 out.extend(t.count(d, n));
             }
-            if !t.wanted.is_empty() && tables.bound() > 0 {
-                for s in tables {
-                    t.see_ct(composition(&s));
-                }
+            if !walk(t, tables, cancel) {
+                self.skip = true;
+                break;
             }
         }
         out
@@ -2286,6 +2370,8 @@ mod tests {
             sum: 0,
             counts: HashMap::new(),
             too_many: false,
+            walked: 0,
+            cancel_at: None,
         };
         let n = u32::try_from(MAX_DURATIONS).unwrap();
         for d in 1..=n {
@@ -2306,6 +2392,157 @@ mod tests {
         assert_eq!(limits[0].severity, Severity::Warning);
         assert!(t.counts.is_empty());
         assert_eq!(t.frame(), None);
+    }
+
+    /// MP4 non fragmenté forgé : vidéos `ids` (même `track_ID` possible) de `n` échantillons
+    /// d'un octet, d'une image de 512 au timescale 12 800, liste d'édition d'une entrée dont le
+    /// `media_time` (1) ne tombe sur aucun échantillon ; `mvhd` faux (+ 1 s).
+    fn forged_film(ids: &[u32], n: usize) -> (BoxTree, Movie, Vec<SampleTables>) {
+        let samples: Vec<SampleSpec> = (0..n)
+            .map(|k| SampleSpec {
+                data: vec![0],
+                duration: 512,
+                cts: 0,
+                sync: k == 0,
+                entry: 1,
+            })
+            .collect();
+        let tracks = ids
+            .iter()
+            .map(|&id| TrackSpec {
+                track_id: id,
+                handler: *b"vide",
+                timescale: 12_800,
+                language: *b"und",
+                entries: vec![SampleEntrySpec::Raw {
+                    fourcc: *b"vp09",
+                    body: vec![0; 78],
+                }],
+                samples: samples.clone(),
+                edits: vec![ma_testkit::bmff::EditSpec {
+                    duration: (n as u64) * 40,
+                    media_time: 1,
+                    rate: 1,
+                }],
+                length_size: 0,
+            })
+            .collect();
+        let bytes = build(&Mp4Spec {
+            ftyp: Some((*b"isom", vec![*b"isom"])),
+            movie_timescale: 1000,
+            tracks,
+            layout: Layout::MoovFirst,
+            co64: false,
+            stz2: false,
+            emsg: Vec::new(),
+            pssh: Vec::new(),
+        });
+        let bytes = ma_testkit::bmff_edit::apply(
+            &bytes,
+            &[ma_testkit::bmff_edit::BoxEdit::Set {
+                at: ma_testkit::bmff_edit::BoxSel::parse("moov/mvhd").unwrap(),
+                field: "duration".to_owned(),
+                value: i64::try_from(n).unwrap() * 40 + 1000,
+            }],
+        )
+        .unwrap();
+        let limits = ma_bmff::Limits::default();
+        let cancel = AtomicBool::new(false);
+        let tree = ma_bmff::read_tree(&bytes, 0..bytes.len() as u64, &limits, &cancel).unwrap();
+        let movie = ma_bmff::parse_movie(&bytes, &tree, &limits, &cancel).unwrap();
+        let budget = ma_bmff::SampleBudget::new(&limits);
+        let tables = movie
+            .tracks
+            .iter()
+            .map(|t| ma_bmff::sample_tables(&bytes, &tree, t, &limits, &budget, &cancel).unwrap())
+            .collect();
+        (tree, movie, tables)
+    }
+
+    /// S4 : pistes forgées de même `track_ID` : seule la 1re est gardée, ses tables parcourues
+    /// une fois ; `mvhd` (faux) n'est pas jugé, la passe ayant écarté la piste en double
+    /// (`mp4-track-id-duplicate`).
+    #[test]
+    fn duplicate_track_ids_walked_once() {
+        const N: usize = 50_000;
+        let (tree, movie, tables) = forged_film(&[1, 1, 1], N);
+        assert_eq!(movie.tracks.len(), 3);
+        let (mut film, _) = FilmTimes::of(&tree, &movie);
+        assert_eq!(film.tracks.len(), 1);
+        assert!(film.duplicate);
+        // Comme `read_movie` : une seule paire par identifiant.
+        let pairs = [(1u32, &tables[0])];
+        let out = film.check_tables(&pairs, &AtomicBool::new(false));
+        assert_eq!(film.tracks[0].walked, N as u64, "un seul parcours");
+        let ids: Vec<(&str, Option<String>)> = out
+            .iter()
+            .map(|f| {
+                (
+                    f.def.id,
+                    f.params
+                        .iter()
+                        .find(|(k, _)| *k == "field")
+                        .map(|(_, v)| format!("{v:?}")),
+                )
+            })
+            .collect();
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        assert_eq!(ids[0].0, "mp4-decl-elst-not-on-sample");
+        // Sans doublon, `mvhd` est jugé (contrôle du montage).
+        let (tree, movie, tables) = forged_film(&[1], 100);
+        let (mut film, _) = FilmTimes::of(&tree, &movie);
+        let out = film.check_tables(&[(1, &tables[0])], &AtomicBool::new(false));
+        assert!(
+            out.iter().any(|f| f.def.id == "mp4-decl-duration"),
+            "{out:#?}"
+        );
+    }
+
+    /// S4 : annulation pendant le parcours d'une grande table : le parcours s'arrête à la
+    /// lecture suivante de `cancel` (au plus [`WALK_CHECK`] échantillons après), aucun constat.
+    /// Sans délai : l'annulation est posée sur un état (nombre d'échantillons parcourus).
+    #[test]
+    fn cancel_during_check_tables() {
+        const N: usize = 400_000;
+        let (tree, movie, tables) = forged_film(&[1], N);
+        // Sans annulation : parcours entier.
+        let (mut film, _) = FilmTimes::of(&tree, &movie);
+        let out = film.check_tables(&[(1, &tables[0])], &AtomicBool::new(false));
+        assert_eq!(film.tracks[0].walked, N as u64);
+        assert_eq!(out.len(), 2, "{out:#?}");
+        // Annulation déjà demandée : rien de parcouru.
+        let (mut film, _) = FilmTimes::of(&tree, &movie);
+        let out = film.check_tables(&[(1, &tables[0])], &AtomicBool::new(true));
+        assert_eq!(film.tracks[0].walked, 0);
+        assert!(out.is_empty(), "{out:#?}");
+        // Annulation posée au 10 000e échantillon (comme par la passe, d'un autre fil) : arrêt à
+        // la lecture suivante de `cancel`, aucun constat.
+        let cancel = AtomicBool::new(false);
+        let (mut film, _) = FilmTimes::of(&tree, &movie);
+        film.tracks[0].cancel_at = Some(10_000);
+        let out = film.check_tables(&[(1, &tables[0])], &cancel);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert_eq!(film.tracks[0].walked, 3 * WALK_CHECK as u64);
+        assert!(out.is_empty(), "{out:#?}");
+        // fMP4 : même arrêt dans les tables du `moov`, plus aucun contrôle d'agrégat.
+        let cancel = AtomicBool::new(false);
+        let (mut film, _) = FilmTimes::of(&tree, &movie);
+        film.tracks[0].cancel_at = Some(10_000);
+        let _ = film.moov_tables(&[(1, &tables[0])], &cancel);
+        assert_eq!(film.tracks[0].walked, 3 * WALK_CHECK as u64);
+        assert!(film.skip);
+    }
+
+    /// S4 : `mode` ne compte pas plus de [`MAX_DURATIONS`] durées distinctes.
+    #[test]
+    fn mode_distinct_durations_capped() {
+        let n = u32::try_from(MAX_DURATIONS).unwrap();
+        assert_eq!(
+            mode((1..=n).map(|d| (u64::from(d % 7 + 1), d))),
+            Mode::Frame(6)
+        );
+        assert_eq!(mode((1..=n + 1).map(|d| (1, d))), Mode::TooMany);
+        assert_eq!(mode(std::iter::empty()), Mode::Empty);
     }
 
     /// `es_h264` aux unités coupées à 200 octets.

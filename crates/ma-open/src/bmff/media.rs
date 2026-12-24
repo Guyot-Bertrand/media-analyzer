@@ -2853,7 +2853,7 @@ fn check_film(
         })();
         pass.warn(to_message(f, None, frame, &pass.declared));
     }
-    for (f, frame) in pass.decl_check.tables(&pairs) {
+    for (f, frame) in pass.decl_check.tables(&pairs, pass.cancel) {
         pass.warn(to_message(&f, None, frame, &pass.declared));
     }
     Ok(())

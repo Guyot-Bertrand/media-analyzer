@@ -462,3 +462,72 @@ fn long_video_edit_list_limit_warned() {
     assert_eq!(text(x, "box"), "moov/trak/edts/elst");
     assert_eq!(x.severity, ma_core::Severity::Warning);
 }
+
+/// Revue de la Tâche 6 (⚠️) : une vidéo au-delà du plafond des vidéos lues (`cap_videos`, 16)
+/// garde ses tables (piste « autre », `mp4-video-tracks-limit`) : `mvhd` reste jugé contre
+/// toutes les pistes.
+#[ma_trace::covers("MP4.DECL.04")]
+#[test]
+fn capped_videos_still_judge_mvhd() {
+    use ma_core::Codec;
+    use ma_testkit::bmff::{Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples};
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, Codec::H264, 4, 3600);
+    // 17 vidéos, la 17e la plus longue (20 images contre 10) : c'est elle qui donne `mvhd`.
+    let tracks: Vec<TrackSpec> = (1..=17u32)
+        .map(|id| TrackSpec {
+            track_id: id,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Avc {
+                config: config.clone(),
+                width: 1280,
+                height: 720,
+            }],
+            samples: samples
+                .iter()
+                .take(if id == 17 { 20 } else { 10 })
+                .cloned()
+                .collect(),
+            edits: Vec::new(),
+            length_size: 4,
+        })
+        .collect();
+    let bytes = build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom"])),
+        movie_timescale: 1000,
+        tracks,
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    let mvhd = body(&bytes, "moov/mvhd");
+    let dur = be32(mvhd, 16);
+    assert_eq!(dur, 800, "20 images de 40 ms");
+    let clean = declared_of(&bytes);
+    assert!(clean.is_empty(), "{clean:#?}");
+    let bytes = apply(&bytes, &[set("moov/mvhd", "duration", (dur + 1000) as i64)]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.mp4");
+    std::fs::write(&path, &bytes).unwrap();
+    let m = open_file(&path);
+    wait_end(&*m).unwrap();
+    m.store().flush().unwrap();
+    let all = m
+        .store()
+        .messages(&MessageFilter::default(), PageFrom::Start, 100_000)
+        .unwrap();
+    assert_eq!(
+        all.iter()
+            .filter(|x| x.id == "mp4-video-tracks-limit")
+            .count(),
+        1
+    );
+    let d = declared(&*m);
+    let x = only(&d, DURATION, "mvhd", 17);
+    assert_eq!(uint(x, "declared_ticks"), dur + 1000);
+    assert_eq!(uint(x, "measured_ticks"), dur);
+}
