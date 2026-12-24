@@ -657,8 +657,8 @@ mp4-emsg-misplaced = Fragment { $fragment } : boîte emsg après le 1er moof du
 mp4-emsg-conflict = Fragment { $fragment } : boîte emsg de même schéma ({ $scheme }), valeur et identifiant ({ $id }) qu'une précédente, mais aux données différentes.
 
 # Déclaré contre mesuré (ma-open, M8c) : ce que le MP4 déclare comparé à ce que le flux mesure
-mp4-decl-sync-not-rap = Piste { $track } : { $field } déclare l'échantillon { $sample } synchrone ({ $declared }), mais le flux n'y a pas de point d'accès (image { $measured }, type de NAL { $nal_type }) ; { $count } échantillon(s) en tout sur la piste.
-mp4-decl-rap-not-sync = Piste { $track } : l'échantillon { $sample } est un point d'accès du flux ({ $measured }), mais { $field } ne le déclare pas synchrone ({ $declared }) ; { $count } échantillon(s) en tout sur la piste.
+mp4-decl-sync-not-rap = Piste { $track } : { $field } déclare l'échantillon { $sample } synchrone ({ $declared }), mais le flux n'y a pas de point d'accès (image { $measured }, type de NAL { $nal_type }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
+mp4-decl-rap-not-sync = Piste { $track } : l'échantillon { $sample } est un point d'accès du flux ({ $measured }), mais { $field } ne le déclare pas synchrone ({ $declared }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
 mp4-decl-config-field = Piste { $track } : la configuration du codec déclare { $field } = { $declared }, le flux a { $measured }.
 mp4-decl-param-set = Piste { $track } : le jeu de paramètres { $kind } { $id } de l'entrée d'échantillon diffère de celui du flux ({ $field } : déclaré { $declared }, mesuré { $measured }) ; { $count } occurrence(s).
 mp4-decl-dims = Piste { $track } : dimension déclarée { $field } = { $declared }, le flux a { $measured }.

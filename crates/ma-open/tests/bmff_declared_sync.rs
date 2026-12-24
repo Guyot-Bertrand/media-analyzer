@@ -375,40 +375,67 @@ fn many_fragments_one_message_with_count() {
     assert_eq!(uint(sync[0], "count"), expected as u64);
 }
 
-/// Point d'attention 2 : indexation annulée à la barrière (fin du 2e fragment) ; seuls les
-/// constats de ce qui a été indexé sortent.
+/// Point d'attention 2 : deux fragments faux (rangs 1 et 8, échantillons 25 à 49 et 200 à 224,
+/// tous synchrones). La barrière avance fragment par fragment (une publication a lieu au plus
+/// toutes les 100 ms) jusqu'à ce que le 1er fragment faux soit publié, bien avant le 2e ; puis
+/// `cancel_index`, levée, fin de passe. Le 1er défaut est compté exactement, le 2e jamais : le
+/// constat ne sort que par `finish(false)` (chemin d'erreur de la passe).
 #[test]
 fn cancelled_index_rap_counts_only_indexed() {
-    let (bytes, _) = trun_defect();
-    let mdats: Vec<usize> = top_level(&bytes)
+    let es = es_h264();
+    let aus = es_aus(&es);
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    for k in (25..50).chain(200..225) {
+        samples[k].sync = true;
+    }
+    let bytes = build(&h264_spec(config, samples, trun_layout(25)));
+    let first: Vec<usize> = non_rap(&aus)
+        .into_iter()
+        .filter(|k| (25..50).contains(k))
+        .collect();
+    assert!(
+        !first.is_empty(),
+        "aucune image non point d'accès au fragment 1"
+    );
+    let ends: Vec<u64> = top_level(&bytes)
         .iter()
         .filter(|b| &b.1 == b"mdat")
-        .map(|b| b.0 + b.2)
+        .map(|b| (b.0 + b.2) as u64)
         .collect();
     let src = Arc::new(Gated {
-        gate: AtomicU64::new(mdats[1] as u64),
+        gate: AtomicU64::new(ends[0]),
         data: bytes,
     });
     let m = open_gated(&src, &BmffReader::default());
     let t0 = Instant::now();
-    while m.index().published(1) == 0 {
-        assert!(t0.elapsed() < WAIT, "aucune image publiée");
-        std::thread::sleep(Duration::from_millis(2));
+    let mut k = 0;
+    while m.index().published(1) < 50 {
+        assert!(t0.elapsed() < WAIT, "fragment 1 jamais publié");
+        std::thread::sleep(Duration::from_millis(150));
+        k += 1;
+        assert!(
+            k < 7,
+            "barrière au fragment {k} sans publication du fragment 1"
+        );
+        src.gate.store(ends[k], std::sync::atomic::Ordering::SeqCst);
     }
     m.cancel_index();
     // La passe, bloquée dans `read_at` à la barrière, voit l'annulation à son prochain contrôle.
     src.release();
     assert!(m.index().wait_pass_end(Duration::from_secs(10)));
-    let indexed = u64::from(m.index().published(1));
-    assert!(indexed < 250, "indexation non arrêtée ({indexed} images)");
+    assert!(
+        !m.progress().complete,
+        "indexation complète malgré l'annulation"
+    );
+    let indexed = m.index().published(1);
+    assert!(indexed < 200, "2e fragment faux indexé ({indexed} images)");
     let d = declared(&m);
-    for x in &d {
-        assert!(
-            [SYNC_NOT_RAP, RAP_NOT_SYNC].contains(&x.id.as_str()),
-            "constat d'agrégat sur une indexation annulée : {x:#?}"
-        );
-        assert!(uint(x, "count") <= indexed, "{x:#?} ({indexed} indexés)");
-    }
+    assert_eq!(d.len(), 1, "{d:#?}");
+    let x = &d[0];
+    assert_eq!(x.id, SYNC_NOT_RAP);
+    assert_eq!(text(x, "box"), "moof[1]/traf/trun");
+    assert_eq!(uint(x, "sample"), first[0] as u64 + 1);
+    assert_eq!(uint(x, "count"), first.len() as u64);
 }
 
 /// Point d'attention 4 : vidéo chiffrée, typée depuis `stss` sans lecture du flux ; aucun
@@ -456,4 +483,47 @@ fn encrypted_track_no_stream_checks() {
     let dir = tempfile::tempdir().unwrap();
     let m = indexed_bytes(&edited, dir.path(), "cenc_stss.mp4");
     assert!(declared(&*m).is_empty(), "{:#?}", declared(&*m));
+}
+
+/// Drapeaux déclarés par le seul `trex` (Ruling 18 de la revue) : `short_h264` dont chaque
+/// échantillon est complété par une unité de remplissage (NAL 12) à une taille commune, tous
+/// synchrones ; durées et tailles uniformes ⇒ `DefaultsIn::Trex`. Le constat est rangé sous
+/// `trex`, à la boîte `moov/mvex/trex` de l'init.
+#[ma_trace::covers("MP4.DECL.01")]
+#[test]
+fn trex_default_flags_positioned_in_init() {
+    let es = short_h264();
+    let aus = es_aus(&es);
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    let target = samples.iter().map(|s| s.data.len()).max().unwrap() + 8;
+    for s in &mut samples {
+        let n = target - s.data.len() - 4;
+        s.data.extend(u32::try_from(n).unwrap().to_be_bytes());
+        s.data.push(0x0C);
+        s.data.extend(std::iter::repeat_n(0xFF, n - 2));
+        s.data.push(0x80);
+        s.sync = true;
+    }
+    let bad = non_rap(&aus);
+    let layout = Layout::Fragmented {
+        samples_per_fragment: 25,
+        sidx: false,
+        styp: None,
+        tfdt: true,
+        one_track_per_fragment: false,
+        defaults_in: DefaultsIn::Trex,
+    };
+    let bytes = build(&h264_spec(config, samples, layout));
+    let trex = find_boxes(&bytes, &[*b"moov", *b"mvex", *b"trex"])[0].0 as u64;
+    let dir = tempfile::tempdir().unwrap();
+    let m = indexed_bytes(&bytes, dir.path(), "trex.mp4");
+    let d = declared(&*m);
+    assert_eq!(d.len(), 1, "{d:#?}");
+    let x = &d[0];
+    assert_eq!(x.id, SYNC_NOT_RAP);
+    assert_eq!(text(x, "field"), "trex");
+    assert_eq!(text(x, "box"), "moov/mvex/trex");
+    assert_eq!(x.offset, Some(trex));
+    assert_eq!(uint(x, "count"), bad.len() as u64);
+    assert_eq!(uint(x, "sample"), bad[0] as u64 + 1);
 }

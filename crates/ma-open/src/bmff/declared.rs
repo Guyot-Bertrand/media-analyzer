@@ -13,9 +13,11 @@
 //! Un message par (période, piste, message, `field`), avec le compte et la 1re occurrence
 //! (`sample`, image) : un fMP4 de 40 000 fragments faux n'en lève qu'un.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use ma_bmff::{BoxPath, BoxTree, Finding, FlagSource, Fragment, Movie, SampleTables, SubFamily};
+use ma_bmff::{
+    BoxPath, BoxTree, Finding, FlagSource, FourCc, Movie, SampleTables, SubFamily, Traf,
+};
 use ma_core::{MsgDef, Param, ParamKind, PictureType, Severity};
 use ma_es::RapClass;
 
@@ -74,31 +76,65 @@ struct FlagBox {
     path: BoxPath,
 }
 
-/// `traf` d'une vidéo en attente de ses échantillons : numéro du fragment (à partir de 1),
-/// nombre d'échantillons, plages (1er rang dans le `traf`, boîte qui déclare).
-struct TrafDecl {
-    fragment: u32,
-    samples: u32,
-    runs: Vec<(u32, FlagBox)>,
+/// Plage d'échantillons d'un `traf` dont le drapeau vient de la même boîte : 1er rang dans le
+/// `traf`, sorte, offset, rang du `trun` (sorties `trun`). Le chemin n'est construit qu'à la
+/// création d'un constat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Run {
+    first: u32,
+    source: FlagSource,
+    offset: u64,
+    trun: u32,
 }
 
-/// `traf` en attente gardés au plus par piste (une vidéo détachée n'en consomme plus : les plus
-/// anciens sont lâchés).
-const MAX_TRAFS: usize = 1 << 16;
+/// `traf` d'une vidéo indexée en attente de ses échantillons : numéro du fragment (à partir de
+/// 1), segment de variante, rangs du `moof` et du `traf` (chemin `moof[m]/traf[t]`), nombre
+/// d'échantillons, plages.
+struct TrafDecl {
+    fragment: u32,
+    segment: Option<u32>,
+    ranks: Option<(u32, u32)>,
+    samples: u32,
+    runs: Vec<Run>,
+}
+
+/// Plages gardées au plus, toutes pistes confondues. Seules les vidéos indexées en gardent, et
+/// seulement pour leurs échantillons pas encore jugés (fenêtre de lecture anticipée et images
+/// pas encore publiées, quelques milliers par piste) : la borne ne se touche que sur un fichier
+/// forgé (un `trun` par échantillon sur des millions d'échantillons en attente). Au-delà, la
+/// piste qui déborde n'a plus ses drapeaux de fragments contrôlés (dégradation documentée, sans
+/// message : ses points d'accès déjà jugés restent rapportés).
+pub(crate) const MAX_RUNS: usize = 1 << 18;
+
+/// `trex` dont le chemin est gardé au plus (tous inits confondus).
+const MAX_TREX_PATHS: usize = 4096;
 
 /// Suite des `traf` d'une vidéo et position dans le 1er.
 #[derive(Default)]
 struct TrafQueue {
     trafs: VecDeque<TrafDecl>,
     at: u32,
+    /// Plages des `traf` de la file.
+    runs: usize,
+}
+
+/// Boîte d'un échantillon de fragment retrouvée dans la file : plage, segment, rangs.
+#[derive(Clone, Copy)]
+struct Hit {
+    run: Run,
+    segment: Option<u32>,
+    ranks: Option<(u32, u32)>,
 }
 
 impl TrafQueue {
     /// Boîte qui déclare le drapeau du prochain échantillon du fragment `fragment` (les `traf`
-    /// des fragments précédents, sautés par la passe, sont lâchés).
-    fn next(&mut self, fragment: u32) -> Option<FlagBox> {
+    /// des fragments précédents, sautés par la passe, sont lâchés : leurs plages sont ôtées de
+    /// `queued`).
+    fn next(&mut self, fragment: u32, queued: &mut usize) -> Option<Hit> {
         while let Some(t) = self.trafs.front() {
             if t.fragment < fragment || self.at >= t.samples {
+                *queued = queued.saturating_sub(t.runs.len());
+                self.runs = self.runs.saturating_sub(t.runs.len());
                 self.trafs.pop_front();
                 self.at = 0;
             } else {
@@ -111,8 +147,12 @@ impl TrafQueue {
         }
         let i = self.at;
         self.at += 1;
-        let k = t.runs.partition_point(|r| r.0 <= i).checked_sub(1)?;
-        Some(t.runs[k].1.clone())
+        let k = t.runs.partition_point(|r| r.first <= i).checked_sub(1)?;
+        Some(Hit {
+            run: t.runs[k],
+            segment: t.segment,
+            ranks: t.ranks,
+        })
     }
 }
 
@@ -122,6 +162,7 @@ struct Agg {
     severity: Severity,
     track: u32,
     at: FlagBox,
+    segment: Option<u32>,
     measured: &'static str,
     sample: u32,
     decode_idx: u32,
@@ -134,13 +175,24 @@ pub(crate) struct DeclaredChecker {
     opts: DeclaredOptions,
     /// Un `moov` a été lu (sans lui, tout appel est ignoré).
     movie: bool,
+    /// Période de l'init en vigueur : celle du 1er fragment qui le suit pour un nouvel init
+    /// (après la discontinuité qu'il ouvre), `None` tant que ce fragment n'est pas lu.
+    #[allow(dead_code)] // Lu par les contrôles de la Tâche 5 (comparaison réamorcée par init).
+    init_period: Option<u32>,
     /// Vidéos de l'init en vigueur : boîte qui déclare les drapeaux de leurs tables (`stss`, ou
     /// `stbl` sans `stss`).
     stss: HashMap<u32, FlagBox>,
-    /// `trex` de l'init en vigueur : offset ⇒ chemin.
+    /// `trex` lus (tous inits) : offset ⇒ chemin.
     trex: HashMap<u64, BoxPath>,
-    /// `traf` des vidéos en attente de leurs échantillons.
+    /// `traf` des vidéos indexées en attente de leurs échantillons.
     trafs: HashMap<u32, TrafQueue>,
+    /// Plages gardées dans `trafs` (au plus [`MAX_RUNS`]).
+    queued: usize,
+    /// Pistes dont la file a débordé : drapeaux de fragments plus contrôlés.
+    overflowed: HashSet<u32>,
+    /// Plus grand nombre de plages gardées par piste (mesure de la borne, tests).
+    #[cfg(test)]
+    peak: HashMap<u32, usize>,
     /// Constats par (période, piste, message, `field`).
     aggs: BTreeMap<(u32, u32, &'static str, &'static str), Agg>,
 }
@@ -182,9 +234,14 @@ impl DeclaredChecker {
         DeclaredChecker {
             opts,
             movie: false,
+            init_period: None,
             stss: HashMap::new(),
             trex: HashMap::new(),
             trafs: HashMap::new(),
+            queued: 0,
+            overflowed: HashSet::new(),
+            #[cfg(test)]
+            peak: HashMap::new(),
             aggs: BTreeMap::new(),
         }
     }
@@ -193,15 +250,16 @@ impl DeclaredChecker {
         self.opts.enabled && self.movie
     }
 
-    /// Chaque `moov` lu, le 1er compris (période 0), puis chaque nouvel init : boîte qui déclare
+    /// Chaque `moov` lu, le 1er compris (période `Some(0)`), puis chaque nouvel init (`None` :
+    /// période du 1er fragment qui le suit, voir [`Self::fragment_period`]) : boîte qui déclare
     /// les drapeaux des tables de chaque vidéo (`stss`, ou `stbl` sans `stss`), chemins des
-    /// `trex` ; les comparaisons suivantes sont rangées sous `period` (points d'accès : période
-    /// de chaque échantillon, `BmffSample::period`).
-    pub(crate) fn set_movie(&mut self, tree: &BoxTree, movie: &Movie, period: u32) {
+    /// `trex`. Les points d'accès sont rangés sous la période de chaque échantillon
+    /// (`BmffSample::period`).
+    pub(crate) fn set_movie(&mut self, tree: &BoxTree, movie: &Movie, period: Option<u32>) {
         if !self.opts.enabled {
             return;
         }
-        let _ = period;
+        self.init_period = period;
         self.movie = true;
         self.stss.clear();
         for t in movie.tracks.iter().filter(|t| &t.handler == b"vide") {
@@ -227,11 +285,38 @@ impl DeclaredChecker {
                 },
             );
         }
-        self.trex.clear();
         for x in movie.extends.iter().flat_map(|e| &e.trex) {
+            if self.trex.len() >= MAX_TREX_PATHS {
+                break;
+            }
             if let Some(n) = tree.node_starting_at(x.offset) {
                 self.trex.insert(x.offset, tree.path_of(n));
             }
+        }
+    }
+
+    /// Période du fragment lu (après la discontinuité qu'il franchit) : celle d'un nouvel init
+    /// qui le précède.
+    pub(crate) fn fragment_period(&mut self, period: u32) {
+        self.init_period.get_or_insert(period);
+    }
+
+    /// Chemin de la boîte de `hit`.
+    fn path_of(&self, hit: &Hit) -> BoxPath {
+        let traf = |extra: Option<(FourCc, u32)>| {
+            let mut p = Vec::new();
+            if let Some((m, t)) = hit.ranks {
+                p.push((*b"moof", m));
+                p.push((*b"traf", t));
+            }
+            p.extend(extra);
+            BoxPath(p)
+        };
+        match hit.run.source {
+            FlagSource::TrunSample | FlagSource::TrunFirst => traf(Some((*b"trun", hit.run.trun))),
+            FlagSource::Tfhd => traf(Some((*b"tfhd", 0))),
+            FlagSource::Trex => self.trex.get(&hit.run.offset).cloned().unwrap_or_default(),
+            FlagSource::Stss | FlagSource::NoStss => traf(None),
         }
     }
 
@@ -241,11 +326,11 @@ impl DeclaredChecker {
         if !self.on() {
             return;
         }
-        let at = if s.in_fragment {
+        let hit = if s.in_fragment && !self.overflowed.contains(&track) {
             let q = self.trafs.entry(track).or_default();
-            q.next(s.sample.chunk_or_fragment)
+            q.next(s.sample.chunk_or_fragment, &mut self.queued)
         } else {
-            self.stss.get(&track).cloned()
+            None
         };
         let Some(rap) = s.rap else {
             return;
@@ -263,24 +348,46 @@ impl DeclaredChecker {
             },
             (true, _) => return,
         };
-        let Some(at) = at else {
-            return;
+        let (source, offset, segment) = match (&hit, s.in_fragment) {
+            (Some(h), _) => (h.run.source, h.run.offset, h.segment),
+            (None, false) => match self.stss.get(&track) {
+                Some(b) => (b.source, b.offset, None),
+                None => return,
+            },
+            (None, true) => return,
         };
-        let key = (s.sample.period, track, def.id, at.source.name());
-        self.aggs
-            .entry(key)
-            .and_modify(|a| a.count += 1)
-            .or_insert(Agg {
+        let key = (s.sample.period, track, def.id, source.name());
+        if let Some(a) = self.aggs.get_mut(&key) {
+            a.count += 1;
+            return;
+        }
+        let path = match &hit {
+            Some(h) => self.path_of(h),
+            None => self
+                .stss
+                .get(&track)
+                .map(|b| b.path.clone())
+                .unwrap_or_default(),
+        };
+        self.aggs.insert(
+            key,
+            Agg {
                 def,
                 severity,
                 track,
-                at,
+                at: FlagBox {
+                    source,
+                    offset,
+                    path,
+                },
+                segment,
                 measured,
                 sample: s.sample.sample,
                 decode_idx: s.decode_idx,
                 nal_type: s.nal_type,
                 count: 1,
-            });
+            },
+        );
     }
 
     /// Jeu de paramètres vu dans le flux de la piste `track` (entrée `entry`) : Tâche 5.
@@ -300,57 +407,67 @@ impl DeclaredChecker {
         Vec::new()
     }
 
-    /// Range, avant la résolution de ses échantillons, la boîte qui déclare les drapeaux de
-    /// chaque échantillon de chaque `traf` vidéo de `f` (par plages).
-    pub(crate) fn fragment(&mut self, f: &Fragment) {
-        if !self.on() {
+    /// `traf` `t` du fragment numéro `fragment` (à partir de 1, segment `segment`) versé à une
+    /// vidéo indexée (ni détachée ni finie : `push_trafs`), avant la résolution de ses
+    /// échantillons : boîte qui déclare le drapeau de chacun, par plages. Au-delà de
+    /// [`MAX_RUNS`] plages gardées, la piste n'est plus contrôlée (voir [`MAX_RUNS`]).
+    pub(crate) fn traf(&mut self, fragment: u32, segment: Option<u32>, t: &Traf) {
+        if !self.on() || t.samples.is_empty() || self.overflowed.contains(&t.track_id) {
             return;
         }
-        let number = f.index.saturating_add(1);
-        for t in &f.trafs {
-            if !self.stss.contains_key(&t.track_id) || t.samples.is_empty() {
+        let mut runs: Vec<Run> = Vec::new();
+        for (i, s) in (0u32..).zip(&t.samples) {
+            let (source, offset) = t.flag_source(i);
+            if runs
+                .last()
+                .is_some_and(|r| r.source == source && r.offset == offset)
+            {
                 continue;
             }
-            let mut runs: Vec<(u32, FlagBox)> = Vec::new();
-            for (i, s) in (0u32..).zip(&t.samples) {
-                let (source, offset) = t.flag_source(i);
-                if runs
-                    .last()
-                    .is_some_and(|r| r.1.source == source && r.1.offset == offset)
-                {
-                    continue;
-                }
-                let mut path = t.flag_decl.traf_path().clone();
-                match source {
-                    FlagSource::TrunSample | FlagSource::TrunFirst => {
-                        path.0.push((*b"trun", s.chunk.saturating_sub(1)));
-                    }
-                    FlagSource::Tfhd => path.0.push((*b"tfhd", 0)),
-                    FlagSource::Trex => {
-                        path = self.trex.get(&offset).cloned().unwrap_or_default();
-                    }
-                    FlagSource::Stss | FlagSource::NoStss => {}
-                }
-                runs.push((
-                    i,
-                    FlagBox {
-                        source,
-                        offset,
-                        path,
-                    },
-                ));
-            }
-            let q = self.trafs.entry(t.track_id).or_default();
-            if q.trafs.len() >= MAX_TRAFS {
-                q.trafs.pop_front();
-                q.at = 0;
-            }
-            q.trafs.push_back(TrafDecl {
-                fragment: number,
-                samples: u32::try_from(t.samples.len()).unwrap_or(u32::MAX),
-                runs,
+            runs.push(Run {
+                first: i,
+                source,
+                offset,
+                trun: s.chunk.saturating_sub(1),
             });
         }
+        if self.queued + runs.len() > MAX_RUNS {
+            self.overflowed.insert(t.track_id);
+            self.drop_track(t.track_id);
+            return;
+        }
+        let ranks = match t.flag_decl.traf_path().0.as_slice() {
+            [(_, m), (_, k)] => Some((*m, *k)),
+            _ => None,
+        };
+        self.queued += runs.len();
+        let q = self.trafs.entry(t.track_id).or_default();
+        q.runs += runs.len();
+        q.trafs.push_back(TrafDecl {
+            fragment,
+            segment,
+            ranks,
+            samples: u32::try_from(t.samples.len()).unwrap_or(u32::MAX),
+            runs,
+        });
+        #[cfg(test)]
+        {
+            let p = self.peak.entry(t.track_id).or_default();
+            *p = (*p).max(q.runs);
+        }
+    }
+
+    /// Vidéo finie (ou détachée sans retour) : sa file est lâchée.
+    pub(crate) fn drop_track(&mut self, track: u32) {
+        if let Some(q) = self.trafs.remove(&track) {
+            self.queued = self.queued.saturating_sub(q.runs);
+        }
+    }
+
+    /// Plus grand nombre de plages gardées par piste (tests).
+    #[cfg(test)]
+    pub(crate) fn peaks(&self) -> HashMap<u32, usize> {
+        self.peak.clone()
     }
 
     /// Fin de l'indexation : constats agrégés (un par période, piste, message, `field`) ;
@@ -358,6 +475,7 @@ impl DeclaredChecker {
     pub(crate) fn finish(&mut self, complete: bool) -> Vec<(Finding, Option<u32>)> {
         let _ = complete;
         self.trafs.clear();
+        self.queued = 0;
         std::mem::take(&mut self.aggs)
             .into_values()
             .map(|a| {
@@ -386,8 +504,190 @@ impl DeclaredChecker {
                 }
                 f.track = Some(a.track);
                 f.sample = Some(u64::from(a.sample));
+                f.segment = a.segment;
                 (f, Some(a.decode_idx))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use ma_bmff::{FlagDecl, Sample};
+    use ma_core::Codec;
+    use ma_store::{StoreOptions, Workspace};
+    use ma_testkit::bmff::{
+        DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, build, es_samples,
+    };
+    use ma_testkit::{annexb_units, corpus_file};
+
+    use super::*;
+    use crate::{FsResolver, Location, Registry};
+
+    /// `traf` d'un échantillon synchrone de la piste `track`, sans boîte de drapeaux connue.
+    fn one_sample_traf(track: u32) -> Traf {
+        Traf {
+            track_id: track,
+            tfdt: None,
+            entry: 1,
+            samples: vec![Sample {
+                offset: 0,
+                size: 1,
+                dts: 0,
+                cts_offset: 0,
+                duration: 1,
+                sync: true,
+                entry: 1,
+                chunk: 1,
+            }],
+            flag_decl: FlagDecl::default(),
+        }
+    }
+
+    /// Plages gardées au plus [`MAX_RUNS`], toutes pistes : la piste qui déborde n'est plus
+    /// contrôlée et sa file est lâchée ; les autres continuent.
+    #[test]
+    fn queued_runs_total_is_capped() {
+        let mut c = DeclaredChecker::new(DeclaredOptions::default());
+        c.movie = true;
+        c.traf(1, None, &one_sample_traf(2));
+        for k in 0..u32::try_from(MAX_RUNS).unwrap() + 8 {
+            c.traf(k + 2, None, &one_sample_traf(1));
+            assert!(c.queued <= MAX_RUNS, "{} plages gardées", c.queued);
+        }
+        assert!(c.overflowed.contains(&1));
+        assert!(!c.trafs.contains_key(&1));
+        assert_eq!(c.queued, 1, "seule la plage de la piste 2 reste");
+        // La piste débordée n'est plus jugée ; l'autre l'est toujours.
+        let seen = |track_sample: u32, fragment: u32| DeclSeen {
+            sample: BmffSample {
+                offset: 0,
+                size: 1,
+                sample: track_sample,
+                dts_raw: 0,
+                cts_offset: 0,
+                period: 0,
+                chunk_or_fragment: fragment,
+                flags: BmffSample::SYNC,
+            },
+            rap: Some(RapClass::None),
+            picture: PictureType::P,
+            decode_idx: track_sample - 1,
+            nal_type: 1,
+            in_fragment: true,
+        };
+        c.video_sample(1, &seen(1, 2));
+        c.video_sample(2, &seen(1, 1));
+        let out = c.finish(false);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0.track, Some(2));
+        // Une piste débordée ne regarde plus ses `traf`.
+        c.movie = true;
+        c.traf(9, None, &one_sample_traf(1));
+        assert_eq!(c.queued, 0);
+    }
+
+    /// `es_h264` aux unités coupées à 200 octets.
+    fn short_h264() -> Vec<u8> {
+        let es = std::fs::read(corpus_file("es_h264")).unwrap();
+        let mut short = Vec::new();
+        for (_, u) in annexb_units(&es, true) {
+            short.extend([0, 0, 0, 1]);
+            short.extend(&u[..u.len().min(200)]);
+        }
+        short
+    }
+
+    /// fMP4 forgé : vidéo H.264 indexée (piste 1) et vidéo `vp09` non lue (piste 2, listée sans
+    /// index), 2 000 fragments d'un échantillon chacune, drapeaux par échantillon dans les
+    /// `trun`. Les `traf` de la piste 2 ne sont jamais gardés.
+    #[test]
+    fn unindexed_video_trafs_never_queued() {
+        const N: usize = 2_000;
+        let (config, base) = es_samples(&short_h264(), Codec::H264, 4, 3600);
+        let video: Vec<SampleSpec> = base.iter().cycle().take(N).cloned().collect();
+        let other: Vec<SampleSpec> = (0..N)
+            .map(|k| SampleSpec {
+                data: vec![0; 16],
+                duration: 3600,
+                cts: 0,
+                sync: k % 2 == 0,
+                entry: 1,
+            })
+            .collect();
+        let track = |id: u32, entry: SampleEntrySpec, samples: Vec<SampleSpec>, ls: u8| TrackSpec {
+            track_id: id,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![entry],
+            samples,
+            edits: Vec::new(),
+            length_size: ls,
+        };
+        let bytes = build(&Mp4Spec {
+            ftyp: Some((*b"iso6", vec![*b"iso6"])),
+            movie_timescale: 1000,
+            tracks: vec![
+                track(
+                    1,
+                    SampleEntrySpec::Avc {
+                        config,
+                        width: 1280,
+                        height: 720,
+                    },
+                    video,
+                    4,
+                ),
+                track(
+                    2,
+                    SampleEntrySpec::Raw {
+                        fourcc: *b"vp09",
+                        body: vec![0; 78],
+                    },
+                    other,
+                    0,
+                ),
+            ],
+            layout: Layout::Fragmented {
+                samples_per_fragment: 1,
+                sidx: false,
+                styp: None,
+                tfdt: true,
+                one_track_per_fragment: false,
+                defaults_in: DefaultsIn::Trun,
+            },
+            co64: false,
+            stz2: false,
+            emsg: Vec::new(),
+            pssh: Vec::new(),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forged.mp4");
+        std::fs::write(&path, bytes).unwrap();
+        let m = Registry::mvp()
+            .open(
+                Location::File(path),
+                Arc::new(FsResolver),
+                &Arc::new(Workspace::temporary().unwrap()),
+                StoreOptions::default(),
+            )
+            .unwrap();
+        let t0 = Instant::now();
+        while m.index_end().is_none() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(60),
+                "indexation sans fin"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        m.index_end().unwrap().unwrap();
+        let index = m.bmff().unwrap().index();
+        assert_eq!(index.declared_peak(2), 0, "piste non indexée gardée");
+        let peak = index.declared_peak(1);
+        assert!(peak > 0 && peak < N, "{peak} plages gardées pour la vidéo");
     }
 }

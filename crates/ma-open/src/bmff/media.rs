@@ -278,8 +278,8 @@ impl SegCursor {
 /// un nouvel init en a ajouté (`VideoRun::entry_map`).
 fn push_trafs(
     trafs: Vec<ma_bmff::Traf>,
-    (period, chunk): (u32, u32),
-    runs: &mut [VideoRun<'_>],
+    (period, chunk, segment): (u32, u32, Option<u32>),
+    (runs, decl): (&mut [VideoRun<'_>], &mut DeclaredChecker),
     followers: &mut [Follower<'_>],
 ) {
     for traf in trafs {
@@ -289,6 +289,10 @@ fn push_trafs(
         {
             if vr.detached {
                 continue;
+            }
+            // Vidéo indexée qui prend ces échantillons : le contrôleur garde leurs boîtes.
+            if !vr.ahead.ended {
+                decl.traf(chunk, segment, &traf);
             }
             let mut samples = traf.samples;
             if let Some(map) = &vr.entry_map {
@@ -966,6 +970,8 @@ impl Pass<'_> {
     /// Constats du contrôleur déclaré/mesuré versés (`complete` : indexation complète, voir
     /// [`DeclaredChecker::finish`]).
     fn finish_declared(&mut self, complete: bool) {
+        #[cfg(test)]
+        self.index.set_declared_peaks(self.decl_check.peaks());
         for (f, frame) in self.decl_check.finish(complete) {
             let m = to_message(&f, None, frame, &self.declared);
             self.warn(m);
@@ -986,7 +992,7 @@ impl Pass<'_> {
     fn drain(&mut self, tp: &mut TrackPass) -> Result<(), StoreError> {
         // Images publiées (ou publiées par l'appelant juste après) seulement : une passe arrêtée
         // ne juge que ce qui a été indexé.
-        let published = tp.builder.resolved() - u32::try_from(tp.builder.pending()).unwrap_or(0);
+        let published = tp.builder.published();
         let ready = tp.decl_seen.partition_point(|d| d.decode_idx < published);
         for d in tp.decl_seen.drain(..ready) {
             self.decl_check.video_sample(tp.conf.track_id, &d);
@@ -1298,6 +1304,8 @@ impl Pass<'_> {
         tp.events.finish(added);
         tp.events.report_lost(vr.framer.dropped_events());
         self.step(tp, true)?;
+        // Tout est jugé : la file des `traf` de la piste est lâchée.
+        self.decl_check.drop_track(tp.conf.track_id);
         Ok(())
     }
 
@@ -1579,7 +1587,7 @@ impl Pass<'_> {
             match self.moov_ahead(&bytes, from, end) {
                 Ok(Some(init)) => self.new_init(
                     init,
-                    (seg, period),
+                    seg,
                     (&mut *reader, &mut *checker),
                     runs,
                     followers,
@@ -1618,7 +1626,7 @@ impl Pass<'_> {
                 // Discontinuité déclarée : suite des `tfdt` et des `mfhd` réamorcée (décision 8).
                 checker.declare();
             }
-            self.see_fragment(checker, &frag, at);
+            self.see_fragment(checker, &frag, (at, period));
             let mut row = fragment_row(&frag, period, runs, followers, timelines);
             tops.rank(&bytes, &frag, frag_end, &mut row, &limits);
             // `emsg` du fragment : v0 rapporté au début de son segment (variante, ou `styp` d'un
@@ -1637,8 +1645,8 @@ impl Pass<'_> {
                 .add_fragment(&frag, self.limits.max_tracks);
             push_trafs(
                 std::mem::take(&mut frag.trafs),
-                (period, frag.index.saturating_add(1)),
-                runs,
+                (period, frag.index.saturating_add(1), seg),
+                (runs, &mut self.decl_check),
                 followers,
             );
             self.publish_fragment(row, frag.moof_offset, &mut capped);
@@ -1674,9 +1682,14 @@ impl Pass<'_> {
     /// Contrôles de suite du fragment `frag` (frontière `at`). 1er fragment d'un segment qui
     /// touche un segment reconstitué (HLS.RECON.06) : une rupture de continuité y est un
     /// avertissement marqué `reconstructed`.
-    /// Le contrôleur déclaré/mesuré range ses boîtes de drapeaux (avant la résolution de ses
-    /// échantillons).
-    fn see_fragment(&mut self, checker: &mut FragmentChecker, frag: &Fragment, at: Boundary) {
+    /// `period` : période du fragment (après la discontinuité qu'il franchit), celle d'un nouvel
+    /// init qui le précède pour le contrôleur déclaré/mesuré.
+    fn see_fragment(
+        &mut self,
+        checker: &mut FragmentChecker,
+        frag: &Fragment,
+        (at, period): (Boundary, u32),
+    ) {
         let soft = at.segment_start
             && self
                 .table
@@ -1691,7 +1704,7 @@ impl Pass<'_> {
                 m
             });
         }
-        self.decl_check.fragment(frag);
+        self.decl_check.fragment_period(period);
     }
 
     /// Ligne du fragment publiée ; au-delà du plafond de la liste, `mp4-too-many-fragments`
@@ -1900,7 +1913,7 @@ impl Pass<'_> {
             moov_end,
             boxes,
         }: InitAt,
-        (segment, period): (Option<u32>, u32),
+        segment: Option<u32>,
         (reader, checker): (&mut FragmentReader, &mut FragmentChecker),
         runs: &mut [VideoRun<'_>],
         followers: &mut [Follower<'_>],
@@ -1940,7 +1953,8 @@ impl Pass<'_> {
         }
         self.index.structure.add_movie(moov_at, &movie);
         reader.set_movie(&movie);
-        self.decl_check.set_movie(&tree, &movie, period);
+        // Période : celle du 1er fragment qui suit l'init (`see_fragment`).
+        self.decl_check.set_movie(&tree, &movie, None);
         for f in &checker.finish() {
             self.warn(finding_message(f, &self.declared));
         }
@@ -2698,7 +2712,7 @@ fn read_film(
     let movie =
         parse_movie(&*bytes, &tree, limits, pass.cancel).map_err(|e| read_error(bytes, &e))?;
     pass.declared = movie.tracks.iter().map(|t| t.track_id).collect();
-    pass.decl_check.set_movie(&tree, &movie, 0);
+    pass.decl_check.set_movie(&tree, &movie, Some(0));
     for f in &movie.findings {
         pass.warn(finding_message(f, &pass.declared));
     }

@@ -238,9 +238,33 @@ pub struct BmffIndex {
     fragment_only: OnceLock<FragmentOnly>,
     /// Structure relevée par la passe (Tâche 17, `super::inspect`).
     pub(crate) structure: super::inspect::StructureCell,
+    /// Plus grand nombre de plages de drapeaux gardées par piste par le contrôleur déclaré/mesuré
+    /// (mesure de sa borne, tests).
+    #[cfg(test)]
+    declared_peaks: std::sync::Mutex<std::collections::HashMap<u32, usize>>,
 }
 
 impl BmffIndex {
+    /// Pose les mesures du contrôleur déclaré/mesuré (tests).
+    #[cfg(test)]
+    pub(crate) fn set_declared_peaks(&self, peaks: std::collections::HashMap<u32, usize>) {
+        *self
+            .declared_peaks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = peaks;
+    }
+
+    /// Plus grand nombre de plages de drapeaux gardées pour la piste `track` (tests).
+    #[cfg(test)]
+    pub(crate) fn declared_peak(&self, track: u32) -> usize {
+        self.declared_peaks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&track)
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub(crate) fn new(bytes_total: u64, store: Arc<Store>) -> BmffIndex {
         BmffIndex {
             store,
@@ -260,6 +284,8 @@ impl BmffIndex {
             default_video: RwLock::new(None),
             fragment_only: OnceLock::new(),
             structure: super::inspect::StructureCell::default(),
+            #[cfg(test)]
+            declared_peaks: std::sync::Mutex::default(),
         }
     }
 
@@ -878,6 +904,11 @@ impl EntryBuilder {
             .copied()
             .unwrap_or(self.base);
         (n - self.base) as usize
+    }
+
+    /// Images publiées (prises par [`Self::take`]).
+    pub(crate) fn published(&self) -> u32 {
+        self.base
     }
 
     /// Lot publiable (voir [`Self::publishable`]) ; `None` s'il est vide.

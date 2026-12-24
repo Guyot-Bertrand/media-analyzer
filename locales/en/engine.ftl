@@ -657,8 +657,8 @@ mp4-emsg-misplaced = Fragment { $fragment }: emsg box after the segment's first 
 mp4-emsg-conflict = Fragment { $fragment }: emsg box with the same scheme ({ $scheme }), value and ID ({ $id }) as an earlier one, but different data.
 
 # Declared vs measured (ma-open, M8c): what the MP4 declares compared with what the stream measures
-mp4-decl-sync-not-rap = Track { $track }: { $field } declares sample { $sample } as sync ({ $declared }), but the stream has no access point there (picture { $measured }, NAL type { $nal_type }); { $count } sample(s) in total on the track.
-mp4-decl-rap-not-sync = Track { $track }: sample { $sample } is an access point in the stream ({ $measured }), but { $field } does not declare it as sync ({ $declared }); { $count } sample(s) in total on the track.
+mp4-decl-sync-not-rap = Track { $track }: { $field } declares sample { $sample } as sync ({ $declared }), but the stream has no access point there (picture { $measured }, NAL type { $nal_type }); { $count } such sample(s) for { $field } in the period.
+mp4-decl-rap-not-sync = Track { $track }: sample { $sample } is an access point in the stream ({ $measured }), but { $field } does not declare it as sync ({ $declared }); { $count } such sample(s) for { $field } in the period.
 mp4-decl-config-field = Track { $track }: the codec configuration declares { $field } = { $declared }, the stream has { $measured }.
 mp4-decl-param-set = Track { $track }: parameter set { $kind } { $id } of the sample entry differs from the stream's ({ $field }: declared { $declared }, measured { $measured }); { $count } occurrence(s).
 mp4-decl-dims = Track { $track }: declared dimension { $field } = { $declared }, the stream has { $measured }.
