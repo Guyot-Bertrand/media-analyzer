@@ -389,21 +389,77 @@ describe("download, then open", () => {
     expect(within(dialog).queryByTestId("open-url-failure")).toBeNull();
   });
 
-  test("a resource that is a playlist offers the HLS local copy", async () => {
-    covers("NET.DL.01", "NET.DL.02");
-    const refused = { type: "download" as const, message: { id: "download-is-playlist", params: [] } };
-    const transport = new FakeTransport()
-      .on("download_start", () => refused)
-      .on("download_plan", () => new Promise(() => undefined));
-    renderApp(transport);
+  /** Refus `download-is-playlist` d'un genre lu par le moteur. */
+  const isPlaylist = (kind: string | null) =>
+    ({
+      type: "download" as const,
+      message: { id: "download-is-playlist", params: kind === null ? [] : [["kind", { type: "text", value: kind }]] },
+    }) satisfies ApiError;
+
+  /** Demande « Télécharger puis ouvrir » de `url`, que le moteur refuse comme playlist. */
+  const downloadPlaylist = (url: string): void => {
     fireEvent.keyDown(document.body, CTRL_U);
-    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://cdn.lab/live/index" } });
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: url } });
     fireEvent.click(screen.getByTestId("open-url-download"));
     fireEvent.click(screen.getByTestId("open-url-open"));
-    const failure = await screen.findByTestId("open-url-failure");
-    expect(failure).toHaveTextContent("Cette ressource est une playlist");
-    fireEvent.click(within(failure).getByRole("button", { name: "Copie locale HLS…" }));
+  };
+
+  test("a resource that is an HLS playlist warns, and offers opening directly or the HLS local copy", async () => {
+    covers("NET.DL.01", "NET.DL.02");
+    const transport = new FakeTransport()
+      .on("download_start", () => isPlaylist("hls"))
+      .on("download_plan", () => new Promise(() => undefined));
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/live/index");
+    const note = await screen.findByTestId("open-url-playlist");
+    // Un avertissement, pas un échec : le téléchargement reste un choix.
+    expect(screen.queryByTestId("open-url-failure")).toBeNull();
+    expect(note).not.toHaveAttribute("role", "alert");
+    expect(note).toHaveTextContent("Cette adresse est une playlist HLS");
+    expect(note).toHaveTextContent("s’ouvrir directement depuis le serveur");
+    expect(note).not.toHaveTextContent("Échec");
+    expect(within(note).getByRole("img", { name: "Avertissement" })).toBeInTheDocument();
+    // L'ouverture directe est l'action principale ; « Télécharger » ne l'est plus.
+    expect(within(note).getByTestId("open-url-open-direct")).toHaveClass("button-primary");
+    expect(screen.getByTestId("open-url-open")).toHaveClass("button-secondary");
+    fireEvent.click(within(note).getByRole("button", { name: "Copie locale HLS…" }));
     expect(screen.getByTestId("hls-copy-dialog")).toBeInTheDocument();
     expect(screen.getByTestId("hls-copy-pending")).toBeInTheDocument();
+  });
+
+  test("opening without downloading opens the playlist URL directly, as with the box unchecked", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => isPlaylist("hls")).on("open_url", () => 4);
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/live/index");
+    fireEvent.click(await screen.findByTestId("open-url-open-direct"));
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "open_url")).toHaveLength(1));
+    expect(transport.calls.at(-1)).toEqual({ method: "open_url", request: { url: "https://cdn.lab/live/index" } });
+    expect(transport.calls.filter((c) => c.method === "download_start")).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByTestId("open-url-dialog")).toBeNull());
+  });
+
+  test("a DASH manifest warns and offers opening directly, without a local copy", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => isPlaylist("dash"));
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/vod/manifest");
+    const note = await screen.findByTestId("open-url-playlist");
+    expect(note).toHaveTextContent("Cette adresse est un manifeste DASH");
+    expect(note).not.toHaveTextContent("HLS");
+    expect(within(note).getByTestId("open-url-open-direct")).toBeInTheDocument();
+    expect(screen.queryByTestId("open-url-hls-copy")).toBeNull();
+  });
+
+  test("a playlist refusal whose kind the engine does not say is shown as a plain failure", async () => {
+    covers("NET.DL.01");
+    // Le genre n'est jamais deviné (une URL en .m3u8 va d'emblée à la copie HLS, jamais ici).
+    const transport = new FakeTransport().on("download_start", () => isPlaylist(null));
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/live/index");
+    const failure = await screen.findByTestId("open-url-failure");
+    expect(failure).toHaveTextContent("Échec du téléchargement");
+    expect(screen.queryByTestId("open-url-playlist")).toBeNull();
+    expect(screen.queryByTestId("open-url-hls-copy")).toBeNull();
   });
 });

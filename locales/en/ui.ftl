@@ -2517,7 +2517,7 @@ analysis-status-starting = Analyses being started
 ## Download, then open (M8c, NET.DL.01, NET.DL.02; no mockup, Ruling 4)
 
 open-url-download = Download, then open
-open-url-download-tip = Fetch the resource locally, then open it as a local file; an HLS playlist (.m3u8) is copied with its segments
+open-url-download-tip = Optional: unchecked, the URL opens directly from the server. Checked, the resource is first copied locally, then opened as a local file; an HLS playlist (.m3u8) is copied with its segments (offline analysis, a frozen state of a live stream)
 open-url-dest = Save to
 open-url-dest-workspace = Workspace
 open-url-dest-workspace-tip = In the workspace: counted in its maximum size, deleted by “Empty the workspace”
@@ -2526,6 +2526,11 @@ open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept;
 open-url-download-go = Download
 open-url-download-go-tip = Download, then open (Enter)
 open-url-hls-copy = HLS local copy…
+open-url-playlist-hls = This address is an HLS playlist. It can be opened directly from the server, or copied locally (playlist and segments): the copy allows offline analysis and freezes the state of a live stream.
+open-url-playlist-dash = This address is a DASH manifest. It can be opened directly from the server.
+open-url-open-direct = Open without downloading
+open-url-open-direct-tip = Open the URL directly from the server, with no local copy
+open-url-hls-copy-tip = Choose the variants to copy locally, with their segments
 download-title = Download
 download-title-hls = HLS local copy
 download-starting = Starting the download…

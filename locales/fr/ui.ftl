@@ -2517,7 +2517,7 @@ analysis-status-starting = Analyses en cours de lancement
 ## Télécharger puis ouvrir (M8c, NET.DL.01, NET.DL.02 ; sans maquette, Ruling 4)
 
 open-url-download = Télécharger puis ouvrir
-open-url-download-tip = Rapatrier la ressource en local, puis l’ouvrir comme un fichier local ; une playlist HLS (.m3u8) est copiée avec ses segments
+open-url-download-tip = Facultatif : sans cette case, l’URL s’ouvre directement depuis le serveur. Cochée, la ressource est d’abord copiée en local puis ouverte comme un fichier local ; une playlist HLS (.m3u8) est copiée avec ses segments (analyse hors ligne, état figé d’un direct)
 open-url-dest = Destination
 open-url-dest-workspace = Espace de travail
 open-url-dest-workspace-tip = Dans l’espace de travail : compté dans sa taille maximale, supprimé par « Vider l’espace de travail »
@@ -2526,6 +2526,11 @@ open-url-dest-downloads-tip = Dans votre dossier Téléchargements (XDG_DOWNLOAD
 open-url-download-go = Télécharger
 open-url-download-go-tip = Télécharger puis ouvrir (Entrée)
 open-url-hls-copy = Copie locale HLS…
+open-url-playlist-hls = Cette adresse est une playlist HLS. Elle peut s’ouvrir directement depuis le serveur, ou être copiée localement (playlist et segments) : la copie permet l’analyse hors ligne et fige l’état d’un flux en direct.
+open-url-playlist-dash = Cette adresse est un manifeste DASH. Il peut s’ouvrir directement depuis le serveur.
+open-url-open-direct = Ouvrir sans télécharger
+open-url-open-direct-tip = Ouvrir l’URL directement depuis le serveur, sans copie locale
+open-url-hls-copy-tip = Choisir les variantes à copier en local, avec leurs segments
 download-title = Téléchargement
 download-title-hls = Copie locale HLS
 download-starting = Démarrage du téléchargement…

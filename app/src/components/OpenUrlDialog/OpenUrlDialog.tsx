@@ -10,8 +10,10 @@
 // elle, la destination (espace de travail par défaut, ou dossier Téléchargements), dont le
 // dernier choix est retenu (`prefs.downloadDest`, par `onDestChange`). Cochée, « Ouvrir » devient
 // « Télécharger » et rend l'URL à `onDownload`. Retour d'un échec : le message (`failure`) est dit
-// dans le dialogue, et une ressource qui s'est révélée être une playlist (`download-is-playlist`)
-// propose la copie locale HLS (`onHlsCopy`).
+// dans le dialogue. Une ressource qui s'est révélée être une playlist (`download-is-playlist`)
+// n'est pas un échec : un avertissement dit le genre lu par le moteur (HLS ou DASH), propose
+// « Ouvrir sans télécharger » (`onOpen`, comme la case décochée) et, pour HLS seulement, la copie
+// locale (`onHlsCopy`) ; la copie DASH vient en M8d (NET.DL.03). Le téléchargement reste un choix.
 import type { DownloadDest } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -39,13 +41,25 @@ const DEST_KEYS: Record<DownloadDest, { label: string; tip: string }> = {
   downloads: { label: "open-url-dest-downloads", tip: "open-url-dest-downloads-tip" },
 };
 
+/** Genre d'une playlist refusée au téléchargement, d'après le contenu lu (paramètre `kind`). */
+export type PlaylistKind = "hls" | "dash";
+
 /** Échec d'un téléchargement, dit dans le dialogue au retour : message, précision du moteur. */
 export interface DownloadFailureText {
   message: string;
   detail: string | null;
-  /** La ressource est une playlist (`download-is-playlist`) : la copie locale HLS est proposée. */
-  playlist: boolean;
+  /**
+   * La ressource est une playlist (`download-is-playlist`) dont le moteur dit le genre :
+   * avertissement, ouverture directe, copie locale HLS. `null` : échec ordinaire.
+   */
+  playlist: PlaylistKind | null;
 }
+
+/** Texte de l'avertissement de chaque genre (clés écrites en entier : `cargo xtask i18n check`). */
+const PLAYLIST_KEYS: Record<PlaylistKind, string> = {
+  hls: "open-url-playlist-hls",
+  dash: "open-url-playlist-dash",
+};
 
 export function OpenUrlDialog({
   recents,
@@ -75,7 +89,7 @@ export function OpenUrlDialog({
   onDestChange?: (dest: DownloadDest) => void;
   /** « Télécharger » : la case est cochée. */
   onDownload?: (url: string, dest: DownloadDest) => void;
-  /** Copie locale HLS de l'URL (proposée après `download-is-playlist`). */
+  /** Copie locale HLS de l'URL (proposée après `download-is-playlist` d'une playlist HLS). */
   onHlsCopy?: (url: string, dest: DownloadDest) => void;
 }): JSX.Element {
   useModal();
@@ -91,6 +105,9 @@ export function OpenUrlDialog({
   const checked = validateUrl(value);
   const canDownload = onDownload !== undefined;
   const urls = recents.filter((r) => r.kind === "url");
+  // Playlist lue au lieu d'une ressource seule : retélécharger redonnerait le même refus, l'action
+  // principale devient l'ouverture directe.
+  const playlist = shownFailure?.playlist ?? null;
 
   useEffect(() => {
     const before = document.activeElement;
@@ -232,22 +249,46 @@ export function OpenUrlDialog({
             </div>
           </div>
         )}
-        {shownFailure !== null && (
+        {shownFailure !== null && playlist !== null && (
+          <div className="open-url-playlist" role="status" data-testid="open-url-playlist" data-kind={playlist}>
+            <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
+            <div className="open-url-failure-text">
+              <span>{t(PLAYLIST_KEYS[playlist])}</span>
+              {checked.ok && (
+                <div className="open-url-playlist-actions">
+                  <Tooltip content={t("open-url-open-direct-tip")}>
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      data-testid="open-url-open-direct"
+                      onClick={() => onOpen(checked.url)}
+                    >
+                      {t("open-url-open-direct")}
+                    </button>
+                  </Tooltip>
+                  {playlist === "hls" && onHlsCopy !== undefined && (
+                    <Tooltip content={t("open-url-hls-copy-tip")}>
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        data-testid="open-url-hls-copy"
+                        onClick={() => onHlsCopy(checked.url, dest)}
+                      >
+                        {t("open-url-hls-copy")}
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        {shownFailure !== null && playlist === null && (
           <div className="open-url-failure" role="alert" data-testid="open-url-failure">
             <Led state="err" size={12} label={t(LED_LABEL_IDS.err)} />
             <div className="open-url-failure-text">
               <span>{shownFailure.message}</span>
               {shownFailure.detail !== null && <span className="open-url-failure-detail">{shownFailure.detail}</span>}
-              {shownFailure.playlist && onHlsCopy !== undefined && checked.ok && (
-                <button
-                  type="button"
-                  className="button button-secondary open-url-failure-action"
-                  data-testid="open-url-hls-copy"
-                  onClick={() => onHlsCopy(checked.url, dest)}
-                >
-                  {t("open-url-hls-copy")}
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -303,7 +344,7 @@ export function OpenUrlDialog({
           <Tooltip content={t(download ? "open-url-download-go-tip" : "open-url-open-tip")}>
             <button
               type="button"
-              className="button button-primary"
+              className={playlist === null ? "button button-primary" : "button button-secondary"}
               data-testid="open-url-open"
               aria-disabled={!checked.ok || undefined}
               onClick={confirm}

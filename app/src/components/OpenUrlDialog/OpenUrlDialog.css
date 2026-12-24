@@ -234,6 +234,15 @@
   color: var(--text-2);
 }
 
-.open-url-failure-action {
-  align-self: flex-start;
+.open-url-playlist {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.open-url-playlist-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
 }

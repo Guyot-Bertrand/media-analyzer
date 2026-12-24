@@ -4,7 +4,8 @@
 // lui). 1) `ts_ref.ts` téléchargé puis ouvert comme un fichier local : image 0 peinte. 2) Copie
 // locale de `hls_cmaf` réduite à une variante : manifeste local ouvert, message « copie locale de
 // <URL> » au rapport, et « Voir l'original » dans la vue Manifeste (choix partiel : le maître est
-// réécrit, son original gardé).
+// réécrit, son original gardé). 3) Playlist servie sans extension : avertissement (pas un échec),
+// « Ouvrir sans télécharger » l'ouvre directement depuis le serveur.
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -84,6 +85,39 @@ test("hls_cmaf copied with one variant opens as a local manifest", async ({ app 
   await original.check();
   await expect(page.getByTestId("manifest-view")).toContainText("v1/index.m3u8");
   await expect(page.getByTestId("manifest-view")).not.toContainText(`${server.origin}/v1/index.m3u8`);
+});
+
+test("a playlist downloaded as a single resource warns, then opens directly without downloading", async ({ app }) => {
+  covers("NET.DL.01");
+  test.setTimeout(180_000);
+  const { page } = app;
+  // Maître de hls_cmaf servi aussi sous un nom sans extension : seul le contenu dit HLS.
+  const dir = mkdtempSync(join(tmpdir(), "ma-dl-playlist-"));
+  try {
+    cpSync(dirname(corpusFile("hls_cmaf/master.m3u8")), dir, { recursive: true });
+    cpSync(join(dir, "master.m3u8"), join(dir, "live"));
+    server = await startTestHttpServer(dir);
+    const url = server.url("live");
+    await page.keyboard.press("Control+u");
+    await page.getByTestId("open-url-field").fill(url);
+    await page.getByTestId("open-url-download").check();
+    await page.getByTestId("open-url-open").click();
+    const note = page.getByTestId("open-url-playlist");
+    await expect(note).toBeVisible({ timeout: STEP_TIMEOUT_MS });
+    await expect(note).toHaveAttribute("data-kind", "hls");
+    await expect(note).toContainText("Cette adresse est une playlist HLS");
+    await expect(page.getByTestId("open-url-failure")).toHaveCount(0);
+    await expect(note.getByTestId("open-url-hls-copy")).toBeVisible();
+    await note.getByTestId("open-url-open-direct").click();
+    await expect(page.getByTestId("open-url-dialog")).toBeHidden();
+    await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready", { timeout: STEP_TIMEOUT_MS });
+    // Ouverte depuis le serveur : aucun téléchargement suivi, pas de copie locale.
+    await expect(page.getByTestId("download-panel")).toBeHidden();
+    await expect(page.locator("#tab-manifest")).toBeVisible({ timeout: STEP_TIMEOUT_MS });
+    await expect(page.getByTestId("report-row").filter({ hasText: "Copie locale de" })).toHaveCount(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Revue M7 : à 1366 × 768 (écran du porteur), la fenêtre de choix d'un maître à dix variantes

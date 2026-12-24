@@ -66,7 +66,7 @@ import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { FileBrowser } from "../FileBrowser/FileBrowser";
 import { DropNotice, type Notice } from "./DropNotice";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
-import { OpenUrlDialog, type DownloadFailureText } from "../OpenUrlDialog/OpenUrlDialog";
+import { OpenUrlDialog, type DownloadFailureText, type PlaylistKind } from "../OpenUrlDialog/OpenUrlDialog";
 import { isHlsUrl, validateUrl } from "../OpenUrlDialog/url";
 import { OPEN_SHORTCUT, OPEN_URL_SHORTCUT } from "../TitleBar/TitleBar";
 
@@ -138,6 +138,17 @@ interface DownloadRun {
 
 /** Durée d'affichage du message d'un dépôt. */
 const NOTICE_MS = 6000;
+
+/**
+ * Genre d'une playlist refusée au téléchargement (`download-is-playlist`), tel que le moteur l'a lu
+ * (`kind`) ; `null` pour tout autre échec, ou un genre non dit (jamais deviné d'après l'URL).
+ */
+function playlistKind(f: Failure): PlaylistKind | null {
+  if (!(f instanceof EngineFailure) || f.error.type !== "download" || f.error.message.id !== "download-is-playlist") return null;
+  const kind = f.error.message.params.find(([k]) => k === "kind")?.[1];
+  if (kind?.type !== "text") return null;
+  return kind.value === "hls" || kind.value === "dash" ? kind.value : null;
+}
 
 function focusOpenButton(): void {
   document.querySelector<HTMLElement>(FOCUS_AFTER)?.focus();
@@ -332,8 +343,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   /** Échec d'un téléchargement, tel que le dialogue d'URL le dit. */
   const downloadFailure = (f: Failure): DownloadFailureText => {
     const { message, detail } = failureText(f);
-    const playlist = f instanceof EngineFailure && f.error.type === "download" && f.error.message.id === "download-is-playlist";
-    return { message, detail, playlist };
+    return { message, detail, playlist: playlistKind(f) };
   };
 
   // Application à fenêtre : abonnements aux fichiers, puis fichier de la commande (dans cet ordre).
