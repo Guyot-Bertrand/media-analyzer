@@ -6079,6 +6079,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "ma-bmff",
  "ma-core",
  "ma-testkit",
  "ma-trace",

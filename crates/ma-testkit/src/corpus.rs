@@ -745,8 +745,8 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 75);
-        assert_eq!(all().len(), 75);
+        assert_eq!(entries().len(), 79);
+        assert_eq!(all().len(), 79);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 4);
         let flood = manifest("tr_flood");
@@ -820,6 +820,10 @@ mod tests {
             "hls_cmaf",
             "frag_lone",
             "mp4_long",
+            "mp4_decl",
+            "fmp4_decl",
+            "mp4_intra_refresh",
+            "mp4_open_gop",
         ];
         let bmff: Vec<&str> = all()
             .iter()

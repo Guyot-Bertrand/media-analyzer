@@ -2813,3 +2813,120 @@ track_id = 1
 handler = "vide"
 codec = "h264"
 samples = 5750
+
+# Sources propres de M8c (déclaré/mesuré, Tâche 2 du plan M8c) : ce que le MP4 déclare (`colr`, `pasp`, `btrt`,
+# `esds`, drapeaux) est égal à ce que le flux mesure. Recettes : `xtask/src/corpus/mp4.rs` (`Kind::Decl`) ; les
+# débits déclarés (`btrt`, `esds` : `maxBitrate` sur fenêtres glissantes d'une seconde, `avgBitrate`) sont
+# réécrits aux débits mesurés par `ma_bmff::rates` (`ma_testkit::bmff_edit`), FFmpeg 6.1 écrivant
+# `maxBitrate` = `avgBitrate`. Sources de l'injecteur de défauts de M8c (Tâche 9).
+
+# `mp4_decl` : H.264 High à 2 B, SPS/PPS répétés dans le flux (`repeat-headers=1`), SAR 1:1, BT.709 en plage
+# limitée (`colr` nclx), AAC 48 kHz 128 kb/s ; `moov` en tête (`+faststart`).
+[[file]]
+name = "mp4_decl"
+file = "mp4_decl.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "closed_gop", "audio"]
+big = false
+fingerprint = "fnv1a64:db7359879c9ed05e"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 100
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 189
+
+# `fmp4_decl` : `mp4_decl` refragmenté sans réencodage (un fragment par GOP, `sidx` global par piste,
+# `default-base-is-moof`).
+[[file]]
+name = "fmp4_decl"
+file = "fmp4_decl.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "fragmented", "closed_gop", "audio"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:9a5726ac46a4b5c8"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 100
+
+[[file.track]]
+track_id = 2
+handler = "soun"
+codec = "aac"
+samples = 189
+
+# `mp4_intra_refresh` : `h264_360p_intra_refresh` remultiplexé en MP4 (`-c copy`) : une seule IDR, points de
+# reprise sur des P (SEI recovery point, M8-0).
+[[file]]
+name = "mp4_intra_refresh"
+file = "mp4_intra_refresh.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "intra_refresh", "recovery_point", "single_idr"]
+big = false
+derived_from = "h264_360p_intra_refresh"
+fingerprint = "fnv1a64:b2281a79fd63da4e"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 100
+
+# `mp4_open_gop` : `h264_720p_recovery` remultiplexé en MP4 (`-c copy`) : I non IDR à point de reprise
+# (GOP ouvert).
+[[file]]
+name = "mp4_open_gop"
+file = "mp4_open_gop.mp4"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 3
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "open_gop", "recovery_point", "single_idr"]
+big = false
+derived_from = "h264_720p_recovery"
+fingerprint = "fnv1a64:d11d8f804fc958e7"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 250

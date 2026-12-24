@@ -4283,8 +4283,8 @@ mod tests {
         assert_eq!(find("hls_ts_ref").variant.len(), 2);
     }
 
-    /// Les 13 entrées ISO BMFF (M8b) : lues avec leurs pistes, recette connue, sources générées
-    /// avant elles.
+    /// Les 17 entrées ISO BMFF (13 de M8b, 4 sources propres de M8c) : lues avec leurs pistes,
+    /// recette connue, sources générées avant elles.
     #[test]
     fn bmff_entries_are_read_with_their_tracks() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -4307,6 +4307,10 @@ mod tests {
                 "hls_cmaf",
                 "frag_lone",
                 "mp4_long",
+                "mp4_decl",
+                "fmp4_decl",
+                "mp4_intra_refresh",
+                "mp4_open_gop",
             ]
         );
         for e in &bmff {
@@ -4456,7 +4460,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 75);
+        assert_eq!(entries.len(), 79);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 5);
         for e in &entries {
             let kinds = [

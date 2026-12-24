@@ -1618,11 +1618,11 @@ pub fn es_samples(
 // Réécriture
 // ---------------------------------------------------------------------------------------------
 
-fn be32(b: &[u8], at: usize) -> u32 {
+pub(crate) fn be32(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-fn be64(b: &[u8], at: usize) -> u64 {
+pub(crate) fn be64(b: &[u8], at: usize) -> u64 {
     (u64::from(be32(b, at)) << 32) | u64::from(be32(b, at + 4))
 }
 
@@ -1631,7 +1631,7 @@ fn patch_u64(bytes: &mut [u8], at: usize, v: u64) {
 }
 
 /// `(type, en-tête, taille)` de la boîte à `at`, bornée par `end` ; `None` si illisible.
-fn read_head(b: &[u8], at: usize, end: usize) -> Option<(FourCc, usize, usize)> {
+pub(crate) fn read_head(b: &[u8], at: usize, end: usize) -> Option<(FourCc, usize, usize)> {
     if at.checked_add(8)? > end {
         return None;
     }
@@ -1654,7 +1654,7 @@ fn header_len(b: &[u8], at: usize) -> usize {
 }
 
 /// Octets à sauter dans le corps d'un conteneur connu avant ses filles.
-fn child_skip(b: &[u8], body: usize, kind: FourCc) -> Option<usize> {
+pub(crate) fn child_skip(b: &[u8], body: usize, kind: FourCc) -> Option<usize> {
     Some(match &kind {
         b"moov" | b"trak" | b"mdia" | b"minf" | b"dinf" | b"stbl" | b"edts" | b"mvex" | b"moof"
         | b"traf" | b"mfra" | b"udta" | b"sinf" | b"schi" | b"wave" | b"tref" => 0,

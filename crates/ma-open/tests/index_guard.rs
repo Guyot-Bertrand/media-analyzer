@@ -427,7 +427,7 @@ fn diff_reports_every_differing_slice() {
 }
 
 /// Fichier soumis à la garde : tout le corpus de M8-0 ; les entrées ISO BMFF (feature `bmff`,
-/// M8b) n'existaient pas à c988648 et sont lues par leur propre chemin.
+/// M8b et M8c) n'existaient pas à c988648 et sont lues par leur propre chemin.
 fn guarded(e: &CorpusEntry) -> bool {
     !e.has("bmff")
 }
@@ -435,7 +435,7 @@ fn guarded(e: &CorpusEntry) -> bool {
 #[test]
 fn bmff_entries_are_not_guarded() {
     let bmff: Vec<&CorpusEntry> = ma_testkit::all().iter().filter(|e| e.has("bmff")).collect();
-    assert_eq!(bmff.len(), 13);
+    assert_eq!(bmff.len(), 17);
     assert!(bmff.iter().all(|e| !guarded(e)));
     assert!(
         ma_testkit::all()
