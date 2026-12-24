@@ -163,6 +163,7 @@ Chaque sous-plan a son propre plan, écrit au moment de le lancer, comme pour M2
 ## 6. Non-objectifs
 
 - Le direct : relecture du manifeste, fenêtre glissante, fichier qui grossit (M14).
+- Résolution de `xlink` DASH (M14, décision du porteur du 2026-12-23) : un élément à `xlink:href` est signalé, non résolu (`DASH.CHECK.11`).
 - Déchiffrement (AES-128, SAMPLE-AES, CENC/CBCS) : signalé, pas déchiffré, mais l'ajout futur d'une clé est prévu (§3.2). DRM : jamais.
 - Analyse **simultanée** de plusieurs variantes, ou d'une variante vidéo alignée avec un rendu audio ou sous-titres d'un autre groupe (`EXT-X-MEDIA`, AdaptationSet séparé). On analyse un média à la fois.
 - Analyse des trames d'un rendu audio séparé (décision 6, M9).
