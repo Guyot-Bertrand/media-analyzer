@@ -403,6 +403,9 @@ fn flag_source_skips_empty_trun() {
     // Au-delà des échantillons : le défaut.
     assert_eq!(t.flag_source(3), (FlagSource::Tfhd, tfhd));
     assert_eq!((t.samples[0].sync, t.samples[1].sync), (true, false));
+    // Chemin du `traf` ; rang d'un `trun` parmi ses sœurs = `chunk` − 1 (`trun` vide compté).
+    assert_eq!(t.flag_decl.traf_path().to_string(), "moof/traf");
+    assert_eq!(t.samples[2].chunk, 3);
 }
 
 #[test]

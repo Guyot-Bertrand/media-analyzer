@@ -145,6 +145,8 @@ impl FlagSource {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FlagDecl {
     traf: u64,
+    /// Chemin du `traf` (« `moof[2]/traf` »).
+    path: BoxPath,
     tfhd: Option<u64>,
     tfhd_flags: bool,
     trex: Option<u64>,
@@ -173,6 +175,15 @@ impl TrunDecl {
             per_sample: flags & 0x400 != 0,
             first,
         }
+    }
+}
+
+impl FlagDecl {
+    /// Chemin du `traf` (« `moof[2]/traf` ») : celui d'un `trun` lui ajoute `trun[rang]` (rang du
+    /// `trun` = `Sample::chunk` − 1), celui du `tfhd`, `tfhd`.
+    #[must_use]
+    pub fn traf_path(&self) -> &BoxPath {
+        &self.path
     }
 }
 
@@ -978,7 +989,7 @@ impl FragmentReader {
                 Severity::Warning,
                 SubFamily::Fragments,
                 moof_offset,
-                path,
+                path.clone(),
             )
             .param("track", Param::UInt(u64::from(track)))
             .param("limit", Param::UInt(out.len() as u64))
@@ -994,7 +1005,7 @@ impl FragmentReader {
             tfdt,
             entry,
             samples: out,
-            flag_decl: decl,
+            flag_decl: FlagDecl { path, ..decl },
         }
     }
 }

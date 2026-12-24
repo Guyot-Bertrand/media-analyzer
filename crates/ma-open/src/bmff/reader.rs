@@ -181,6 +181,8 @@ pub struct BmffReader {
     /// Lignes de la liste des fragments au plus ([`super::MAX_FRAGMENTS`] ; abaissée par les
     /// tests).
     pub max_fragments: u32,
+    /// Contrôles déclaré/mesuré (M8c).
+    pub declared: super::DeclaredOptions,
 }
 
 impl std::fmt::Debug for BmffReader {
@@ -192,6 +194,7 @@ impl std::fmt::Debug for BmffReader {
                 &wrap_name(self.background_reader.as_ref()),
             )
             .field("max_fragments", &self.max_fragments)
+            .field("declared", &self.declared)
             .finish_non_exhaustive()
     }
 }
@@ -203,6 +206,7 @@ impl Default for BmffReader {
             background_reader: None,
             limits: ma_bmff::Limits::default(),
             max_fragments: super::MAX_FRAGMENTS,
+            declared: super::DeclaredOptions::default(),
         }
     }
 }

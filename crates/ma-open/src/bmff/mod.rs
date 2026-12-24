@@ -20,6 +20,7 @@ mod aggregate;
 mod align;
 mod annexb;
 mod bytes;
+mod declared;
 mod events;
 mod fragment_only;
 mod fragments;
@@ -39,6 +40,7 @@ pub use aggregate::{
     TimelineAggregate, TimelineBlock, TimelineData,
 };
 pub use annexb::{AnnexBError, to_annex_b};
+pub use declared::DeclaredOptions;
 pub use events::{EMSG_TRACK, MAX_MP4_EVENTS};
 pub use fragment_only::{
     FragmentOnly, InitMismatch, MAX_CHECKED_FRAGMENTS, MAX_LISTED, MAX_LONE_TRACKS, suggest_init,

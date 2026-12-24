@@ -619,6 +619,7 @@ report-sub-mp4-structure = Structure
 report-sub-mp4-samples = Samples
 report-sub-mp4-fragments = Fragments
 report-sub-mp4-cmaf = CMAF
+report-sub-mp4-declared = Declared vs measured
 report-subfamily = Subfamily
 report-subfamily-tip = Filter by subfamily, exact name (for example p1, continuity, h264)
 report-search = Search descriptions

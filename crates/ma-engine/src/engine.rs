@@ -362,6 +362,7 @@ impl Core {
             },
             syntax: Launch::OnDemand,
             background_reader: Some(wrap),
+            ..OpenOptions::default()
         };
         match &self.registry {
             Some(make) => make(o),

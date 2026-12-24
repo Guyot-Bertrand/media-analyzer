@@ -115,3 +115,69 @@ fn mp4_defect_in_family_with_box() {
         "{all:#?}"
     );
 }
+
+/// MP4 de `stsz_defect` sans défaut de table, dont `stss` cite la 1re image P : rend les
+/// octets et le rang de cette image.
+fn stss_cites_p() -> (Vec<u8>, u32) {
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let mut framer = ma_es::framer(Codec::H264);
+    let mut aus = Vec::new();
+    framer.push(&es, &mut aus);
+    framer.finish(&mut aus);
+    let k = aus
+        .iter()
+        .position(|a| a.meta.picture == ma_core::PictureType::P)
+        .expect("une image P");
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    samples[k].sync = true;
+    let bytes = build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"avc1"])),
+        movie_timescale: 1000,
+        tracks: vec![TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Avc {
+                config,
+                width: 1280,
+                height: 720,
+            }],
+            samples,
+            edits: Vec::new(),
+            length_size: 4,
+        }],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    (bytes, u32::try_from(k).unwrap())
+}
+
+#[ma_trace::covers("MP4.DECL.01")]
+#[test]
+fn declared_row_in_report() {
+    let (bytes, k) = stss_cites_p();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stss.mp4");
+    std::fs::write(&path, bytes).unwrap();
+    let t = engine_with_ffmpeg();
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let mp4 = ReportFilter {
+        families: vec![FamilyName::Mp4],
+        ..ReportFilter::default()
+    };
+    let rows = page(&t, s, &mp4).rows;
+    let declared: Vec<_> = rows.iter().filter(|r| r.sub_family == "Declared").collect();
+    assert_eq!(declared.len(), 1, "{rows:#?}");
+    let r = declared[0];
+    assert_eq!(r.family, FamilyName::Mp4);
+    assert_eq!(r.description.id, "mp4-decl-sync-not-rap");
+    let pos = r.box_pos.as_ref().expect("box_pos");
+    assert_eq!(pos.path, "moov/trak/mdia/minf/stbl/stss");
+    assert_eq!(r.frame.map(|f| f.decode_idx), Some(k));
+}

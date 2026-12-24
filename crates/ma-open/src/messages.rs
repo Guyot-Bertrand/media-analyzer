@@ -414,6 +414,98 @@ pub const MP4_INIT_INCOMPATIBLE: MsgDef = MsgDef {
     params: &["reason", "track", "size", "limit"],
 };
 
+// Déclaré contre mesuré (M8c, `super::bmff::declared` ; famille `Mp4`, sous-famille `Declared`).
+// Paramètres communs : `track`, `field` (nom normatif du champ ou de la boîte qui déclare),
+// `declared`, `measured` ; contexte `box` : chemin de la boîte qui déclare. Un message par
+// (période, piste, message, `field`), avec le compte et la 1re occurrence.
+
+/// Erreur : échantillon déclaré synchrone (`declared` = `sync`) qui n'est pas un point d'accès
+/// dans le flux (`measured` : type d'image `I`, `P`, `B` ; `nal_type` : type de NAL de sa 1re
+/// tranche) ; `sample` : 1er (à partir de 1), `count` : tous.
+pub(crate) const MP4_DECL_SYNC_NOT_RAP: MsgDef = MsgDef {
+    id: "mp4-decl-sync-not-rap",
+    params: &[
+        "track", "field", "declared", "measured", "sample", "count", "nal_type",
+    ],
+};
+/// Avertissement : point d'accès du flux (`measured` : `IDR`, `CRA`, `BLA` ou `I`) non déclaré
+/// synchrone ; `sample` : 1er, `count` : tous.
+pub(crate) const MP4_DECL_RAP_NOT_SYNC: MsgDef = MsgDef {
+    id: "mp4-decl-rap-not-sync",
+    params: &["track", "field", "declared", "measured", "sample", "count"],
+};
+/// Avertissement : champ de la configuration (`avcC`, `hvcC` : `profile`, `compatibility`,
+/// `level`, `tier`, `profile_space`) différent du jeu de paramètres du flux.
+pub(crate) const MP4_DECL_CONFIG_FIELD: MsgDef = MsgDef {
+    id: "mp4-decl-config-field",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Erreur : jeu de paramètres `kind` (`SPS`, `PPS`, `VPS`) d'identifiant `id` de l'entrée
+/// différent de celui du flux (`field` : champ en cause, ou `bytes`) ; `count` : occurrences.
+pub(crate) const MP4_DECL_PARAM_SET: MsgDef = MsgDef {
+    id: "mp4-decl-param-set",
+    params: &[
+        "track", "field", "declared", "measured", "kind", "id", "count",
+    ],
+};
+/// Avertissement : dimensions déclarées (`width`, `height` de l'entrée ; `display_width`,
+/// `display_height` du `tkhd`) différentes de celles du flux.
+pub(crate) const MP4_DECL_DIMS: MsgDef = MsgDef {
+    id: "mp4-decl-dims",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Avertissement : rapport d'aspect des pixels de `pasp` (« h:v ») différent de celui du flux.
+pub(crate) const MP4_DECL_PASP: MsgDef = MsgDef {
+    id: "mp4-decl-pasp",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Avertissement : couleurs de `colr` (`colour_primaries`, `transfer_characteristics`,
+/// `matrix_coefficients`, `full_range`) différentes de celles du flux.
+pub(crate) const MP4_DECL_COLR: MsgDef = MsgDef {
+    id: "mp4-decl-colr",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Avertissement : durée déclarée (`field` : `mvhd`, `mdhd`, `tkhd`, `mehd` ; `declared`,
+/// `measured` en ms) différente de celle des échantillons au-delà d'une image ou d'une trame ;
+/// `declared_ticks`, `measured_ticks` en `timescale`.
+pub(crate) const MP4_DECL_DURATION: MsgDef = MsgDef {
+    id: "mp4-decl-duration",
+    params: &[
+        "track",
+        "field",
+        "declared",
+        "measured",
+        "declared_ticks",
+        "measured_ticks",
+        "timescale",
+    ],
+};
+/// Avertissement : `media_time` de l'entrée `entry` d'une liste d'édition vidéo qui ne tombe
+/// sur aucun échantillon.
+pub(crate) const MP4_DECL_ELST_NOT_ON_SAMPLE: MsgDef = MsgDef {
+    id: "mp4-decl-elst-not-on-sample",
+    params: &["track", "field", "declared", "measured", "entry"],
+};
+/// Avertissement : débit déclaré (`field` : `avgBitrate`, `maxBitrate` ; `source` : `btrt`,
+/// `esds` ; en bit/s) qui s'écarte du débit mesuré de plus de `tolerance_pct` %.
+pub(crate) const MP4_DECL_BITRATE: MsgDef = MsgDef {
+    id: "mp4-decl-bitrate",
+    params: &[
+        "track",
+        "field",
+        "declared",
+        "measured",
+        "source",
+        "tolerance_pct",
+    ],
+};
+/// Avertissement : fréquence d'images du flux (VUI, « num/den » réduit) différente de celle des
+/// durées d'échantillons (`stts` constant).
+pub(crate) const MP4_DECL_FRAME_RATE: MsgDef = MsgDef {
+    id: "mp4-decl-frame-rate",
+    params: &["track", "field", "declared", "measured"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -471,6 +563,17 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_EVENT_SAMPLE_TOO_LARGE,
     MP4_FRAGMENT_NO_INIT,
     MP4_INIT_INCOMPATIBLE,
+    MP4_DECL_SYNC_NOT_RAP,
+    MP4_DECL_RAP_NOT_SYNC,
+    MP4_DECL_CONFIG_FIELD,
+    MP4_DECL_PARAM_SET,
+    MP4_DECL_DIMS,
+    MP4_DECL_PASP,
+    MP4_DECL_COLR,
+    MP4_DECL_DURATION,
+    MP4_DECL_ELST_NOT_ON_SAMPLE,
+    MP4_DECL_BITRATE,
+    MP4_DECL_FRAME_RATE,
 ];
 
 #[cfg(test)]

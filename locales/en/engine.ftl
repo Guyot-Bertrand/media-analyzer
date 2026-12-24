@@ -655,3 +655,16 @@ mp4-emsg-scheme-empty = Fragment { $fragment }: emsg box without a scheme (empty
 mp4-emsg-timescale-zero = Fragment { $fragment }: emsg box with a zero timescale; its time and duration have no unit.
 mp4-emsg-misplaced = Fragment { $fragment }: emsg box after the segment's first moof; it must precede it (ISO/IEC 23009-1).
 mp4-emsg-conflict = Fragment { $fragment }: emsg box with the same scheme ({ $scheme }), value and ID ({ $id }) as an earlier one, but different data.
+
+# Declared vs measured (ma-open, M8c): what the MP4 declares compared with what the stream measures
+mp4-decl-sync-not-rap = Track { $track }: { $field } declares sample { $sample } as sync ({ $declared }), but the stream has no access point there (picture { $measured }, NAL type { $nal_type }); { $count } sample(s) in total on the track.
+mp4-decl-rap-not-sync = Track { $track }: sample { $sample } is an access point in the stream ({ $measured }), but { $field } does not declare it as sync ({ $declared }); { $count } sample(s) in total on the track.
+mp4-decl-config-field = Track { $track }: the codec configuration declares { $field } = { $declared }, the stream has { $measured }.
+mp4-decl-param-set = Track { $track }: parameter set { $kind } { $id } of the sample entry differs from the stream's ({ $field }: declared { $declared }, measured { $measured }); { $count } occurrence(s).
+mp4-decl-dims = Track { $track }: declared dimension { $field } = { $declared }, the stream has { $measured }.
+mp4-decl-pasp = Track { $track }: declared pixel aspect ratio (pasp, { $field }) { $declared }, the stream has { $measured }.
+mp4-decl-colr = Track { $track }: declared colour (colr) { $field } = { $declared }, the stream has { $measured }.
+mp4-decl-duration = Track { $track }: duration declared by { $field } is { $declared } ms ({ $declared_ticks } ticks), the samples last { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
+mp4-decl-elst-not-on-sample = Track { $track }: video edit list entry { $entry } starts at a media time ({ $field } declared { $declared }) that is not on a sample (measured: { $measured }).
+mp4-decl-bitrate = Track { $track }: declared bit rate { $field } ({ $source }) is { $declared } bit/s, measured bit rate is { $measured } bit/s, a difference beyond { $tolerance_pct } %.
+mp4-decl-frame-rate = Track { $track }: frame rate ({ $field }) declared { $declared }, measured { $measured }.
